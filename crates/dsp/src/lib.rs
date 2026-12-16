@@ -2,6 +2,8 @@
 
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
+/// Stereo Chorus mit zwei oder drei modulierten Stimmen pro Seite.
+pub mod chorus;
 /// Stereo Kompressor mit weichem Knie, externem Sidechain und Parallelmix.
 pub mod compressor;
 /// Stereo Delay mit Tempo Sync und Ping Pong.
