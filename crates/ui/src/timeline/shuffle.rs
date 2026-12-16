@@ -21,61 +21,321 @@
 //! * Jede Geste ist ein [`GroupClipEdit`], also ein Undo Schritt. Nachrückende Clips sind Teile
 //!   der Art [`ClipEditKind::Shift`] und behalten ihren Platz in der Clip Liste.
 
-use rustdaw_model::{ClipId, Project};
+use std::collections::HashMap;
 
-use super::edit::{GrabZone, Preview};
+use rustdaw_model::{Clip, ClipId, Project, Tick, TrackId};
+
+use super::edit::{ClipEditKind, ClipPlacement, GrabZone, Preview, ReplaceClipEdit, placement_of};
 use super::group::GroupClipEdit;
+use crate::history::Edit;
+
+/// Vorschau für `clip` auf `track` mit neuem Beginn, Länge und Offset bleiben.
+fn shifted_preview(clip: &Clip, track: TrackId, start: u64) -> Preview {
+    Preview {
+        clip: clip.id,
+        track,
+        start: Tick(start),
+        length: clip.length,
+        offset: clip.offset,
+        copy: false,
+    }
+}
+
+/// Die späteren Clips auf `track` (Beginn am oder hinter `from`, ohne `except`), jeder um
+/// `delta` verschoben, nie vor Tick 0. Unveränderte fehlen.
+fn tail(project: &Project, track: TrackId, from: Tick, delta: i64, except: ClipId) -> Vec<Preview> {
+    if delta == 0 {
+        return Vec::new();
+    }
+    project.track(track).map_or_else(Vec::new, |t| {
+        t.clips
+            .iter()
+            .filter(|c| c.id != except && c.start >= from)
+            .map(|c| shifted_preview(c, track, c.start.0.saturating_add_signed(delta)))
+            .collect()
+    })
+}
+
+/// Längenunterschied `to - from` als vorzeichenbehaftete Zahl, gesättigt.
+fn diff(to: Tick, from: Tick) -> i64 {
+    let d = i128::from(to.0) - i128::from(from.0);
+    d.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
 
 /// Die Vorschauen eines Zugs am Inneren eines Clips im Modus Shuffle: zuerst `primary` (der
 /// gezogene Clip, mit `copy` die Kopie), dann alle nachrückenden Clips. Leer, wenn es den Clip
 /// nicht gibt.
-pub fn shuffle_move_previews(_project: &Project, _primary: Preview) -> Vec<Preview> {
-    Vec::new()
+pub fn shuffle_move_previews(project: &Project, primary: Preview) -> Vec<Preview> {
+    let Some(origin) = placement_of(project, primary.clip) else {
+        return Vec::new();
+    };
+    let o = &origin.clip;
+    let mut out = vec![primary];
+    if !primary.copy && primary.track == origin.track {
+        // Auf derselben Spur wandert der Rest mit.
+        out.extend(tail(
+            project,
+            origin.track,
+            o.end(),
+            diff(primary.start, o.start),
+            o.id,
+        ));
+        return out;
+    }
+    // Neuer Beginn je Clip, zuerst die Lücke an der alten Stelle schließen ...
+    let mut moved: HashMap<ClipId, (TrackId, u64)> = HashMap::new();
+    if !primary.copy {
+        let close = diff(Tick::ZERO, o.length);
+        for pv in tail(project, origin.track, o.end(), close, o.id) {
+            moved.insert(pv.clip, (pv.track, pv.start.0));
+        }
+    }
+    // ... dann am Ziel eine öffnen. Bei einer Kopie rückt auch das Original, wenn es dahinter liegt.
+    if let Some(target) = project.track(primary.track) {
+        for c in &target.clips {
+            if !primary.copy && c.id == o.id {
+                continue;
+            }
+            let now = moved.get(&c.id).map_or(c.start.0, |(_, s)| *s);
+            if now >= primary.start.0 {
+                moved.insert(c.id, (target.id, now.saturating_add(primary.length.0)));
+            }
+        }
+    }
+    // In der Reihenfolge der Spuren und Clip Listen, damit die Vorschau stabil bleibt.
+    for track in &project.tracks {
+        for c in &track.clips {
+            if let Some((t, start)) = moved.get(&c.id)
+                && (*t != track.id || *start != c.start.0)
+            {
+                out.push(shifted_preview(c, *t, *start));
+            }
+        }
+    }
+    out
 }
 
 /// Die Vorschauen eines Zugs am Rand eines Clips im Modus Shuffle: zuerst der Clip selbst (am
 /// linken Rand mit festem Beginn), dann die nachrückenden Clips. Leer bei [`GrabZone::Body`] und
 /// wenn es den Clip nicht gibt.
 pub fn shuffle_resize_previews(
-    _project: &Project,
-    _primary: Preview,
-    _zone: GrabZone,
+    project: &Project,
+    primary: Preview,
+    zone: GrabZone,
 ) -> Vec<Preview> {
-    Vec::new()
+    let Some(origin) = placement_of(project, primary.clip) else {
+        return Vec::new();
+    };
+    let o = &origin.clip;
+    let main = match zone {
+        GrabZone::Body => return Vec::new(),
+        // Der Beginn bleibt stehen, Länge und Offset kommen aus dem normalen Zug.
+        GrabZone::LeftEdge => Preview {
+            start: o.start,
+            ..primary
+        },
+        GrabZone::RightEdge => primary,
+    };
+    let mut out = vec![main];
+    out.extend(tail(
+        project,
+        origin.track,
+        o.end(),
+        diff(main.length, o.length),
+        o.id,
+    ));
+    out
+}
+
+/// Ersetzt `before` durch `clip` am selben Platz der Clip Liste.
+fn in_place(kind: ClipEditKind, before: ClipPlacement, clip: Clip) -> ReplaceClipEdit {
+    ReplaceClipEdit {
+        kind,
+        after: Some(ClipPlacement {
+            clip,
+            ..before.clone()
+        }),
+        before: Some(before),
+        also: None,
+    }
+}
+
+/// Der Edit für den bearbeiteten Clip, `None` wenn sich nichts ändert.
+fn main_edit(
+    scratch: &Project,
+    pv: &Preview,
+    copy: bool,
+    new_id: impl FnOnce() -> ClipId,
+) -> Option<ReplaceClipEdit> {
+    let before = placement_of(scratch, pv.clip)?;
+    let c = &before.clip;
+    let clip = |id: ClipId| Clip {
+        id,
+        start: pv.start,
+        length: pv.length,
+        offset: pv.offset,
+        ..c.clone()
+    };
+    let len = scratch.track(pv.track)?.clips.len();
+    if copy {
+        return Some(ReplaceClipEdit {
+            kind: ClipEditKind::Copy,
+            before: None,
+            after: Some(ClipPlacement {
+                track: pv.track,
+                index: len,
+                clip: clip(new_id()),
+            }),
+            also: None,
+        });
+    }
+    if (pv.length, pv.offset) != (c.length, c.offset) {
+        return Some(in_place(ClipEditKind::Resize, before.clone(), clip(c.id)));
+    }
+    if pv.start == c.start && pv.track == before.track {
+        return None;
+    }
+    // Wie beim normalen Verschieben liegt der Clip danach oben.
+    let others = len - usize::from(pv.track == before.track).min(len);
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Move,
+        after: Some(ClipPlacement {
+            track: pv.track,
+            index: others,
+            clip: clip(c.id),
+        }),
+        before: Some(before.clone()),
+        also: None,
+    })
+}
+
+/// Edit für einen nachrückenden Clip am selben Platz, `None` wenn er schon dort steht.
+fn shift_edit(scratch: &Project, pv: &Preview) -> Option<ReplaceClipEdit> {
+    let before = placement_of(scratch, pv.clip)?;
+    if before.clip.start == pv.start {
+        return None;
+    }
+    let clip = Clip {
+        start: pv.start,
+        ..before.clip.clone()
+    };
+    Some(in_place(ClipEditKind::Shift, before, clip))
 }
 
 /// Edit aus Vorschauen wie von [`shuffle_move_previews`] oder [`shuffle_resize_previews`]: der
 /// erste Eintrag ist der bearbeitete Clip, mit `copy` entsteht eine Kopie mit der Kennung aus
 /// `new_id`. `None`, wenn sich nichts ändert.
 pub fn shuffle_edit(
-    _project: &Project,
-    _previews: &[Preview],
-    _copy: bool,
-    _new_id: impl FnOnce() -> ClipId,
+    project: &Project,
+    previews: &[Preview],
+    copy: bool,
+    new_id: impl FnOnce() -> ClipId,
 ) -> Option<GroupClipEdit> {
-    None
+    let (first, rest) = previews.split_first()?;
+    let mut scratch = project.clone();
+    let main = main_edit(&scratch, first, copy, new_id)?;
+    let kind = main.kind;
+    main.apply_project(&mut scratch);
+    let mut edits = vec![main];
+    for pv in rest {
+        // Nachrückende Clips wechseln nie die Spur.
+        if let Some(edit) = shift_edit(&scratch, pv) {
+            edit.apply_project(&mut scratch);
+            edits.push(edit);
+        }
+    }
+    Some(GroupClipEdit { kind, edits })
 }
 
 /// Edit zum Löschen aller `ids` im Modus Shuffle, `None` wenn keiner davon existiert.
-pub fn shuffle_delete_edit(_project: &Project, _ids: &[ClipId]) -> Option<GroupClipEdit> {
-    None
+pub fn shuffle_delete_edit(project: &Project, ids: &[ClipId]) -> Option<GroupClipEdit> {
+    let mut places: Vec<ClipPlacement> = ids
+        .iter()
+        .filter_map(|id| placement_of(project, *id))
+        .collect();
+    // Von hinten nach vorn, damit jeder nur die Clips hinter sich verschiebt.
+    places.sort_by_key(|p| std::cmp::Reverse(p.clip.start));
+    let mut scratch = project.clone();
+    let mut edits = Vec::new();
+    for place in places {
+        let Some(before) = placement_of(&scratch, place.clip.id) else {
+            continue;
+        };
+        let (track, end, length, id) = (
+            before.track,
+            before.clip.end(),
+            before.clip.length,
+            before.clip.id,
+        );
+        let delete = ReplaceClipEdit {
+            kind: ClipEditKind::Delete,
+            before: Some(before),
+            after: None,
+            also: None,
+        };
+        delete.apply_project(&mut scratch);
+        edits.push(delete);
+        for pv in tail(&scratch, track, end, diff(Tick::ZERO, length), id) {
+            if let Some(edit) = shift_edit(&scratch, &pv) {
+                edit.apply_project(&mut scratch);
+                edits.push(edit);
+            }
+        }
+    }
+    (!edits.is_empty()).then_some(GroupClipEdit {
+        kind: ClipEditKind::Delete,
+        edits,
+    })
 }
 
 /// Edit zum Duplizieren von `clip` direkt hinter das Original im Modus Shuffle: die späteren
 /// Clips rücken um die Länge nach hinten. `None`, wenn es den Clip nicht gibt.
 pub fn shuffle_duplicate_edit(
-    _project: &Project,
-    _clip: ClipId,
-    _new_id: ClipId,
+    project: &Project,
+    clip: ClipId,
+    new_id: ClipId,
 ) -> Option<GroupClipEdit> {
-    None
+    let origin = placement_of(project, clip)?;
+    let o = &origin.clip;
+    let mut scratch = project.clone();
+    let mut edits = Vec::new();
+    for pv in tail(
+        project,
+        origin.track,
+        o.end(),
+        diff(o.length, Tick::ZERO),
+        o.id,
+    ) {
+        if let Some(edit) = shift_edit(&scratch, &pv) {
+            edit.apply_project(&mut scratch);
+            edits.push(edit);
+        }
+    }
+    let len = scratch.track(origin.track)?.clips.len();
+    let duplicate = ReplaceClipEdit {
+        kind: ClipEditKind::Duplicate,
+        before: None,
+        after: Some(ClipPlacement {
+            track: origin.track,
+            index: len,
+            clip: Clip {
+                id: new_id,
+                start: o.end(),
+                ..o.clone()
+            },
+        }),
+        also: None,
+    };
+    edits.push(duplicate);
+    Some(GroupClipEdit {
+        kind: ClipEditKind::Duplicate,
+        edits,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::Edit;
-    use crate::timeline::edit::ClipEditKind;
     use rustdaw_model::{AssetId, Clip, ClipContent, Rgb, Tick, Track, TrackId, TrackKind};
 
     fn clip(n: u32, start: u64, length: u64) -> Clip {
@@ -149,7 +409,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_on_the_same_track_takes_the_later_clips_along() {
         let p = project();
         // Clip 2 (100..200) um 50 nach hinten: Clip 3 (ab 300) wandert mit, 1 und 4 bleiben.
@@ -161,7 +420,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_to_another_track_closes_and_opens_gaps() {
         let p = project();
         // Clip 2 (100..200) auf Spur 2 bei 150: Spur 1 schließt die Lücke (3 auf 200),
@@ -174,7 +432,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn copying_only_opens_a_gap_at_the_target() {
         let p = project();
         let mut copy = pv(&p, 1, 2, 100);
@@ -187,7 +444,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_clips_have_no_previews() {
         let p = project();
         let mut ghost = pv(&p, 1, 1, 0);
@@ -198,7 +454,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn right_edge_moves_the_later_clips_by_the_length_change() {
         let p = project();
         let mut longer = pv(&p, 2, 1, 100);
@@ -212,7 +467,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn left_edge_keeps_the_start_and_trims_the_content() {
         let p = project();
         // Der normale Zug am linken Rand: Beginn 130, Länge 70, Offset 30.
@@ -227,7 +481,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_edit_is_one_undo_step_and_restores_the_order() {
         let p = project();
         let previews = shuffle_move_previews(&p, pv(&p, 2, 2, 150));
@@ -255,7 +508,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn copy_edit_uses_the_new_id_and_keeps_the_original() {
         let p = project();
         let mut copy = pv(&p, 1, 2, 100);
@@ -276,7 +528,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_edit_changes_length_and_offset_in_place() {
         let p = project();
         let mut trimmed = pv(&p, 2, 1, 130);
@@ -299,7 +550,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unchanged_previews_make_no_edit() {
         let p = project();
         let previews = shuffle_move_previews(&p, pv(&p, 2, 1, 100));
@@ -308,7 +558,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn deleting_closes_the_gap() {
         let p = project();
         let edit = shuffle_delete_edit(&p, &[ClipId(2)]).expect("Edit");
@@ -327,7 +576,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn deleting_several_clips_works_from_the_back() {
         let p = project();
         // 1 (0..100) und 3 (300..400): erst 3 (nichts dahinter), dann 1, dann rückt 2 vor
@@ -341,10 +589,12 @@ mod tests {
         assert_eq!(q, p);
         assert_eq!(edit.label(), "3 Clips löschen (Shuffle)");
         assert_eq!(shuffle_delete_edit(&p, &[ClipId(99)]), None);
+        // Ohne spätere Clips rückt nichts nach, das Label nennt den Clip.
+        let edit = shuffle_delete_edit(&p, &[ClipId(3)]).expect("Edit");
+        assert_eq!(edit.label(), "Clip C3 löschen");
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicating_opens_a_gap_behind_the_original() {
         let p = project();
         let edit = shuffle_duplicate_edit(&p, ClipId(2), ClipId(77)).expect("Edit");
