@@ -654,6 +654,17 @@ const CHEVRON_GAP: f32 = 4.0;
 /// Ab dieser Spaltenbreite steht der Titel mit Fenster ("INSERTS A-E"), darunter gekürzt.
 const HEADER_FULL_TITLE_W: f32 = 170.0;
 
+/// Ab dieser Breite steht der kurze Titel ("INS") neben dem Umschalter, darunter kein Titel.
+#[cfg_attr(not(test), expect(dead_code, reason = "used in next commit"))]
+const HEADER_SHORT_TITLE_W: f32 = 150.0;
+
+/// Titel einer Spalte, `None` wenn neben dem Umschalter kein Platz mehr ist.
+#[cfg_attr(not(test), expect(dead_code, reason = "used in next commit"))]
+fn header_label(long: &str, short: &str, window: SlotWindow, width: f32) -> Option<String> {
+    let _ = (long, short, window, width);
+    todo!()
+}
+
 /// Titel einer Spalte der Kopfzeile: lang mit Fenster, kurz ohne, wenn die Spalte schmal ist
 /// (der Umschalter zeigt das Fenster ohnehin).
 fn header_title(long: &str, short: &str, window: SlotWindow, width: f32) -> String {
@@ -1113,6 +1124,22 @@ mod tests {
                 ListRow::AddSend => "+Send".to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn header_titles_shrink_and_vanish_in_narrow_columns() {
+        let w = SlotWindow::ALL[0];
+        assert_eq!(
+            header_label("INSERTS", "INS", w, 234.0),
+            Some(format!("INSERTS {}", w.label()))
+        );
+        assert_eq!(
+            header_label("INSERTS", "INS", w, HEADER_SHORT_TITLE_W),
+            Some("INS".to_string())
+        );
+        // Darunter passt neben dem Umschalter kein Titel mehr, er fällt weg.
+        assert_eq!(header_label("INSERTS", "INS", w, 110.0), None);
     }
 
     #[test]
