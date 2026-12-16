@@ -4,6 +4,8 @@
 pub mod assets;
 pub mod audio_settings;
 pub mod bottom_panel;
+pub mod bpm_ask;
+pub mod bpm_dialog;
 pub mod browser;
 pub mod chrome;
 pub mod commands;
@@ -101,6 +103,28 @@ pub fn run_with_devices(
     probe: Arc<dyn song::import::AudioProbe>,
     devices: Rc<dyn audio_settings::AudioDevices>,
 ) {
+    run_with_preferences(
+        link,
+        rows,
+        audio,
+        probe,
+        devices,
+        Rc::new(bpm_ask::MemoryPreferences::default()),
+    );
+}
+
+/// Wie [`run_with_devices`], mit einem Speicher für Einstellungen der Oberfläche: `prefs` merkt
+/// die Antwort auf "BPM automatisch erkennen?" (siehe [`bpm_ask::Preferences`]). Die app setzt
+/// ihn mit einer Datei um, `ui` greift nie selbst auf Dateien zu. Ohne ihn gilt ein Speicher im
+/// Arbeitsspeicher, nichts bleibt über den Neustart.
+pub fn run_with_preferences(
+    link: Box<dyn EngineLink>,
+    rows: Vec<TrackRow>,
+    audio: AudioInfo,
+    probe: Arc<dyn song::import::AudioProbe>,
+    devices: Rc<dyn audio_settings::AudioDevices>,
+    prefs: Rc<dyn bpm_ask::Preferences>,
+) {
     application()
         .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -145,6 +169,7 @@ pub fn run_with_devices(
                         shell.set_audio_info(audio, cx);
                         shell.set_audio_probe(probe, cx);
                         shell.set_audio_devices(devices);
+                        shell.set_preferences(prefs);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

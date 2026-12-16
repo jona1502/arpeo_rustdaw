@@ -18,6 +18,7 @@ use super::state::ChromeState;
 use super::time_display::{bpm_text, format_time, sig_text};
 use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
+use crate::bpm_ask::BpmAnswer;
 use crate::design::{
     FIELD_DOT, FIELD_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_TIME, FONT_TITLE, FONT_TRACK,
     ICON_XL, TRANSPORT_BUTTON, TRANSPORT_H,
@@ -45,6 +46,8 @@ pub struct TransportBarProps<'a> {
     pub docks: DockLayout,
     /// Raster der Song Seite, für Anzeige und Popup.
     pub snap: Snap,
+    /// Gemerkte Antwort auf "BPM automatisch erkennen?", für das Auto BPM Popup.
+    pub bpm_answer: Option<BpmAnswer>,
     /// Schmale Fenster: Dock Knöpfe nur mit Icon, kürzerer Lautstärkeregler.
     pub compact: bool,
 }
@@ -159,7 +162,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
     let tempo = anchored_below(
         tempo,
         panel_if(chrome.popup, TransportPopup::AutoBpm, || {
-            auto_bpm_panel(chrome.auto_bpm, &t, cx)
+            auto_bpm_panel(chrome.auto_bpm, props.bpm_answer, &t, cx)
         }),
     );
 

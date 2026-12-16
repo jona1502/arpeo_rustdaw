@@ -80,6 +80,9 @@ pub enum SongEvent {
     ImportAudio(Box<ImportAudioEdit>),
     /// Meldung für die Titelleiste, etwa das Ergebnis eines Imports.
     Status(String),
+    /// Nach [`SongEvent::ImportAudio`]: die Dateinamen der angelegten Clips. Die Shell fragt dann
+    /// (je nach Auto BPM), ob das Tempo erkannt werden soll.
+    AudioImported(Vec<String>),
     /// Die Seite hat eine Sektion angelegt, geändert oder gelöscht (Zeitleiste).
     /// Der Edit ist schon angewendet.
     Arrange(ArrangeEdit),
@@ -336,6 +339,9 @@ impl SongPage {
             cx.emit(SongEvent::ImportAudio(Box::new(edit)));
         }
         cx.emit(SongEvent::Status(plan.report.message()));
+        if !plan.report.file_names.is_empty() {
+            cx.emit(SongEvent::AudioImported(plan.report.file_names));
+        }
         self.project_edited(cx);
     }
 

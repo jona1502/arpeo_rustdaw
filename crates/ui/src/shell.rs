@@ -14,6 +14,11 @@ use gpui::{
 
 use crate::audio_settings::{AudioDevices, AudioHost};
 use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
+use crate::bpm_ask::{
+    BpmAnswer, DETECT_PENDING_MESSAGE, Decision, MemoryPreferences, Preferences, answer_to_store,
+    decide,
+};
+use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::popup::TransportPopup;
@@ -292,6 +297,13 @@ pub struct Shell {
     palette: Option<(Entity<Palette>, Subscription)>,
     /// Die offene Übersicht der Tastenkürzel samt Abo, `None` wenn geschlossen.
     shortcuts: Option<(Entity<ShortcutsOverlay>, Subscription)>,
+    /// Wo die Oberfläche Einstellungen merkt (die Antwort auf "BPM automatisch erkennen?").
+    prefs: Rc<dyn Preferences>,
+    /// Das offene Fenster "BPM automatisch erkennen?" samt Abo, `None` wenn geschlossen.
+    bpm_dialog: Option<(Entity<BpmDialog>, Subscription)>,
+    /// Die Dateien, nach denen gefragt werden soll. Das Fenster öffnet beim nächsten Zeichnen
+    /// (dort gibt es das Fenster für den Fokus), und es gehört zu diesen Dateien.
+    bpm_request: Option<Vec<String>>,
     /// Ein Befehl will die Übersicht öffnen, das geschieht beim nächsten Zeichnen (dort gibt es
     /// das Fenster für den Fokus).
     shortcuts_requested: bool,
@@ -321,6 +333,7 @@ impl Shell {
                 SongEvent::Status(text) => {
                     shell.status = Some((text.clone().into(), Instant::now()));
                 }
+                SongEvent::AudioImported(names) => shell.on_audio_imported(names, cx),
                 SongEvent::Arrange(edit) => shell.state.record(edit.clone()),
                 SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
@@ -396,6 +409,9 @@ impl Shell {
             palette: None,
             shortcuts: None,
             shortcuts_requested: false,
+            prefs: Rc::new(MemoryPreferences::default()),
+            bpm_dialog: None,
+            bpm_request: None,
             _poller: poller,
         }
     }
@@ -450,6 +466,80 @@ impl Shell {
     pub fn set_audio_probe(&mut self, probe: Arc<dyn AudioProbe>, cx: &mut Context<Self>) {
         self.song_page
             .update(cx, |page, _| page.set_audio_probe(probe));
+    }
+
+    /// Reicht den Speicher für Einstellungen der Oberfläche an die Shell weiter (siehe
+    /// [`Preferences`]). Ohne ihn gilt ein Speicher im Arbeitsspeicher, nichts bleibt über den
+    /// Neustart.
+    pub fn set_preferences(&mut self, prefs: Rc<dyn Preferences>) {
+        self.prefs = prefs;
+    }
+
+    /// Audio Dateien sind importiert (ein Undo Schritt ist schon aufgezeichnet). Fragt je nach
+    /// Auto BPM und gemerkter Antwort, erkennt gleich oder tut nichts (siehe [`decide`]).
+    fn on_audio_imported(&mut self, names: &[String], cx: &mut Context<Self>) {
+        match decide(self.chrome.auto_bpm, self.prefs.bpm_answer()) {
+            Decision::Ask => self.bpm_request = Some(names.to_vec()),
+            Decision::Detect => self.detect_tempo(names, cx),
+            Decision::Skip => {}
+        }
+        cx.notify();
+    }
+
+    /// Die eine Stelle, an der später die Tempo Erkennung für `names` (Dateinamen der gerade
+    /// importierten Clips) angeschlossen wird. Bis es sie gibt (TECHSTACK, offene Frage 6),
+    /// meldet sie nur, dass sie folgt, und ändert nichts am Song.
+    fn detect_tempo(&mut self, names: &[String], cx: &mut Context<Self>) {
+        let _ = names;
+        self.status = Some((DETECT_PENDING_MESSAGE.into(), Instant::now()));
+        cx.notify();
+    }
+
+    /// Öffnet das Fenster "BPM automatisch erkennen?" mit Fokus darin. Ein schon offenes wird
+    /// durch das neue ersetzt.
+    fn open_bpm_dialog(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let dialog = cx.new(|cx| BpmDialog::new(&names, theme, cx));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            move |shell, _dialog, event: &BpmDialogEvent, window, cx| {
+                let BpmDialogEvent::Answer { answer, remember } = *event;
+                shell.answer_bpm_dialog(answer, remember, &names, window, cx);
+            },
+        );
+        let focus = dialog.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.bpm_dialog = Some((dialog, sub));
+        cx.notify();
+    }
+
+    /// Antwort aus dem Fenster: merkt sie bei gesetztem Haken, schließt das Fenster und erkennt,
+    /// wenn die Antwort "Erkennen" ist.
+    fn answer_bpm_dialog(
+        &mut self,
+        answer: BpmAnswer,
+        remember: bool,
+        names: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(store) = answer_to_store(answer, remember) {
+            self.prefs.set_bpm_answer(Some(store));
+        }
+        if self.bpm_dialog.take().is_some() {
+            window.focus(&self.focus, cx);
+        }
+        if answer == BpmAnswer::Detect {
+            self.detect_tempo(names, cx);
+        }
+        cx.notify();
+    }
+
+    /// Vergisst die gemerkte Antwort: beim nächsten Import fragt die Shell wieder.
+    pub(crate) fn reset_bpm_answer(&mut self, cx: &mut Context<Self>) {
+        self.prefs.set_bpm_answer(None);
+        cx.notify();
     }
 
     /// Ablage im Arrangement. Auf der Song Seite legt sie Clips an (auf einer neuen Spur ab
@@ -1030,6 +1120,9 @@ impl Render for Shell {
         if std::mem::take(&mut self.shortcuts_requested) && self.shortcuts.is_none() {
             self.toggle_shortcuts(window, cx);
         }
+        if let Some(names) = self.bpm_request.take() {
+            self.open_bpm_dialog(names, window, cx);
+        }
         let area = Self::dock_area(window);
         let left_w = self.docks.visible_size(DockSide::Left, area);
         let right_w = self.docks.visible_size(DockSide::Right, area);
@@ -1068,6 +1161,7 @@ impl Render for Shell {
                 page: self.page,
                 docks: self.docks,
                 snap: self.song_page.read(cx).snap(cx),
+                bpm_answer: self.prefs.bpm_answer(),
                 compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,
             },
             cx,
@@ -1083,6 +1177,7 @@ impl Render for Shell {
         let palette = self.palette.as_ref().map(|(p, _)| p.clone());
         let shortcuts = self.shortcuts.as_ref().map(|(s, _)| s.clone());
         let audio_window = self.audio_settings.view();
+        let bpm_dialog = self.bpm_dialog.as_ref().map(|(d, _)| d.clone());
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
             .key_context("Shell")
@@ -1228,6 +1323,7 @@ impl Render for Shell {
             .children(palette.map(|p| deferred(p).with_priority(5)))
             .children(shortcuts.map(|s| deferred(s).with_priority(5)))
             .children(audio_window.map(|w| deferred(w).with_priority(5)))
+            .children(bpm_dialog.map(|d| deferred(d).with_priority(5)))
             .children(frame_overlay)
     }
 }

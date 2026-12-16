@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::popup::{TransportPopup, grid_choices, signature_header};
+use crate::bpm_ask::{BpmAnswer, remembered_label};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_STATUS};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -89,7 +90,7 @@ fn separator(t: &Theme) -> Div {
 }
 
 /// Zeile mit Kästchen und Beschriftung, `on` füllt das Kästchen.
-fn check_row(id: &'static str, label: &str, on: bool, t: &Theme) -> Stateful<Div> {
+pub(crate) fn check_row(id: &'static str, label: &str, on: bool, t: &Theme) -> Stateful<Div> {
     row(id, t)
         .gap(px(10.0))
         .child(
@@ -117,9 +118,15 @@ fn row(id: impl Into<gpui::ElementId>, t: &Theme) -> Stateful<Div> {
         .hover(|s| s.bg(Hsla::from(t.control)))
 }
 
-/// Popup zu Auto BPM: ein Schalter. Nur Anzeige, eine Tempo Erkennung gibt es noch nicht.
-pub fn auto_bpm_panel(on: bool, t: &Theme, cx: &mut Context<Shell>) -> Stateful<Div> {
-    frame("popup-auto-bpm", TransportPopup::AutoBpm, t, cx)
+/// Popup zu Auto BPM: der Schalter, die gemerkte Antwort auf "BPM automatisch erkennen?" (falls
+/// es eine gibt) mit einem Knopf zum Zurücksetzen. Eine Tempo Erkennung gibt es noch nicht.
+pub fn auto_bpm_panel(
+    on: bool,
+    remembered: Option<BpmAnswer>,
+    t: &Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let mut panel = frame("popup-auto-bpm", TransportPopup::AutoBpm, t, cx)
         .child(
             check_row("popup-auto-bpm-toggle", "Auto BPM", on, t).on_click(cx.listener(
                 |shell, _, _window, cx| {
@@ -128,7 +135,20 @@ pub fn auto_bpm_panel(on: bool, t: &Theme, cx: &mut Context<Shell>) -> Stateful<
                 },
             )),
         )
-        .child(note("Noch ohne Erkennung, nur Anzeige.".to_owned(), t))
+        .child(note("Noch ohne Erkennung, nur Anzeige.".to_owned(), t));
+    if let Some(label) = remembered_label(remembered) {
+        panel = panel
+            .child(separator(t))
+            .child(note(label.to_owned(), t))
+            .child(
+                row("popup-auto-bpm-reset", t)
+                    .child("Gemerkte Antwort zurücksetzen")
+                    .on_click(cx.listener(|shell, _, _window, cx| {
+                        shell.reset_bpm_answer(cx);
+                    })),
+            );
+    }
+    panel
 }
 
 /// Popup zum Raster: Taktart als Kopfzeile, Rasterwerte, Schalter "Einrasten". `snap` ist das

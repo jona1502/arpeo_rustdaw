@@ -21,7 +21,9 @@ use rustdaw_app::audio_conf;
 use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::decode_probe::AnyProbe;
+use rustdaw_app::ui_conf::{self, FilePreferences};
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
+use rustdaw_ui::bpm_ask::{MemoryPreferences, Preferences};
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::mock::{MockEngine, demo_rows};
@@ -107,5 +109,12 @@ fn main() {
             }
         }
     };
-    rustdaw_ui::run_with_devices(link, rows, audio, Arc::new(AnyProbe), devices);
+    // Mit der Mock Engine bleibt die Antwort im Arbeitsspeicher, die Datei des Nutzers bleibt
+    // unberührt.
+    let prefs: Rc<dyn Preferences> = if mock_requested() {
+        Rc::new(MemoryPreferences::default())
+    } else {
+        Rc::new(FilePreferences::open(ui_conf::default_path()))
+    };
+    rustdaw_ui::run_with_preferences(link, rows, audio, Arc::new(AnyProbe), devices, prefs);
 }

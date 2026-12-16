@@ -319,6 +319,9 @@ pub struct ImportReport {
     pub wrong_track: bool,
     /// Namen der neu angelegten Spuren, in der Reihenfolge der Dateien.
     pub track_names: Vec<String>,
+    /// Dateinamen (mit Endung) der angelegten Clips, in der Reihenfolge der Dateien. Die Frage
+    /// nach der Tempo Erkennung nennt sie.
+    pub file_names: Vec<String>,
 }
 
 impl ImportReport {
@@ -525,6 +528,11 @@ pub fn plan_import(
             }
         };
         let name = name_from_path(&item.path);
+        report.file_names.push(
+            item.path
+                .file_name()
+                .map_or_else(|| name.clone(), |f| f.to_string_lossy().into_owned()),
+        );
         let existing = if target.keep_track {
             loop {
                 match project.tracks.get(cursor) {
@@ -687,6 +695,24 @@ mod tests {
     /// Ablage mit Alt: Clip auf die Spur unter der Maus.
     fn alt(track: Option<TrackId>, tick: u64) -> DropTarget {
         at(track, tick).with_keep_track(true)
+    }
+
+    #[test]
+    fn the_report_lists_the_file_names_of_imported_clips_only() {
+        let mut project = Project::new("t");
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &[
+                "/m/kick.mp3",
+                "/m/broken.wav",
+                "/m/notes.txt",
+                "/m/snare.wav",
+            ],
+            at(None, 0),
+        );
+        assert_eq!(out.report.file_names, vec!["kick.mp3", "snare.wav"]);
     }
 
     // --- Dauer in Ticks ---
