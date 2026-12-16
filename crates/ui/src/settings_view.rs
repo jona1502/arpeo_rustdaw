@@ -82,8 +82,8 @@ impl SettingsWindow {
 
 /// Ob die Taste das Fenster schließt. Das Fenster liegt außerhalb des Kontexts "Shell", das
 /// Kürzel Strg+Komma erreicht die Shell hier nicht, also schließt es das Fenster selbst.
-fn closes_window(key: &str, _control: bool) -> bool {
-    key == "escape"
+fn closes_window(key: &str, control: bool) -> bool {
+    key == "escape" || (control && key == ",")
 }
 
 impl EventEmitter<SettingsEvent> for SettingsWindow {}
