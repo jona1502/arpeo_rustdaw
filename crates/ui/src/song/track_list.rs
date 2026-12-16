@@ -84,10 +84,12 @@ pub fn db_label(db: f32) -> String {
     format!("{text} dB")
 }
 
-/// Die Spuren, die die Spurliste zeigt: alles außer Bus Spuren. Busse sind Send Ziele ohne
-/// eigene Zeile im Entwurf.
+/// Die Spuren der Spurliste von oben nach unten: erst alle normalen Spuren, darunter alle Bus
+/// Spuren (Send Spuren), jeweils in der Reihenfolge der Projektliste.
 pub fn list_tracks(project: &Project) -> impl Iterator<Item = &Track> {
-    project.tracks.iter().filter(|t| t.kind != TrackKind::Bus)
+    let normal = project.tracks.iter().filter(|t| t.kind != TrackKind::Bus);
+    let buses = project.tracks.iter().filter(|t| t.kind == TrackKind::Bus);
+    normal.chain(buses)
 }
 
 /// Die Insert Plätze im Fenster: der Name des Plugins oder `None` für einen freien Platz.
@@ -103,8 +105,8 @@ pub fn insert_cells(track: &Track, window: SlotWindow) -> Vec<Option<&str>> {
 }
 
 /// Ob die Zeile einen Aufnahme Knopf hat. Bus Spuren nehmen nichts auf.
-pub fn has_rec_button(_track: &Track) -> bool {
-    true
+pub fn has_rec_button(track: &Track) -> bool {
+    track.kind != TrackKind::Bus
 }
 
 /// Wie viele "+" Felder die Send Spalte zeigt. Ohne Chips ein Feld pro freiem Platz (fünf
@@ -627,7 +629,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn list_tracks_puts_buses_after_the_normal_tracks() {
         let mut p = fixture();
         // Ein Bus mitten zwischen den Spuren und eine Spur am Ende.
@@ -646,7 +647,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_buses_lack_the_rec_button() {
         let p = fixture();
         for t in &p.tracks {

@@ -1,29 +1,57 @@
 //! Send Spuren: Namen, Farben und die Edits, die eine neue Bus Spur anlegen.
 
-use rustdaw_model::Project;
+use rustdaw_model::{Project, Rgb, Track, TrackKind};
 
 use crate::history::AddTrackEdit;
 use crate::theme::Theme;
 
+/// Buchstaben der ersten 26 Send Spuren.
+const LETTERS: [char; 26] = [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
+    'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+];
+
 /// Der Name der nächsten Send Spur: "Send A", "Send B", und so weiter bis "Send Z", danach
 /// "Send 27", "Send 28". Vergeben wird der erste Name, den keine Spur trägt. Nach einem Undo
 /// ist der Name der entfernten Spur also wieder frei.
-pub fn next_send_name(_project: &Project) -> String {
-    unimplemented!()
+pub fn next_send_name(project: &Project) -> String {
+    let free = |name: &String| !project.tracks.iter().any(|t| &t.name == name);
+    // Höchstens so viele Namen sind belegt wie Spuren da sind, der Suchlauf endet also.
+    (0..=project.tracks.len())
+        .map(|n| match LETTERS.get(n) {
+            Some(letter) => format!("Send {letter}"),
+            None => format!("Send {}", n + 1),
+        })
+        .find(free)
+        .unwrap_or_else(|| "Send".to_string())
 }
 
 /// Baut den Edit für eine neue Send Spur: Art Bus, Name aus [`next_send_name`], Farbe reihum
 /// aus der Palette des Themes (nach Zahl der vorhandenen Bus Spuren), neue Kennung aus dem
 /// Projekt. Der Edit ist noch nicht angewendet.
-pub fn new_send_edit(_project: &mut Project, _theme: &Theme) -> AddTrackEdit {
-    unimplemented!()
+pub fn new_send_edit(project: &mut Project, theme: &Theme) -> AddTrackEdit {
+    let name = next_send_name(project);
+    let buses = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Bus)
+        .count();
+    let palette = theme.track_palette;
+    // Die Palette hat feste Länge ungleich null, der Rest liegt immer im Bereich.
+    let color = palette
+        .get(buses % palette.len())
+        .map_or(Rgb(0, 0, 0), |c| Rgb(c.r, c.g, c.b));
+    let id = project.next_track_id();
+    AddTrackEdit {
+        track: Track::new(id, name, color, TrackKind::Bus),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::history::Edit;
-    use rustdaw_model::{Rgb, Track, TrackId, TrackKind};
+    use rustdaw_model::{Slot, TrackId};
 
     fn add(project: &mut Project) -> AddTrackEdit {
         let edit = new_send_edit(project, &Theme::dark());
@@ -36,7 +64,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn names_run_a_b_c() {
         let mut p = Project::new("t");
         assert_eq!(next_send_name(&p), "Send A");
@@ -48,7 +75,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn undo_frees_the_name_again() {
         let mut p = Project::new("t");
         add(&mut p);
@@ -66,7 +92,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_gap_in_the_middle_is_filled_first() {
         let mut p = Project::new("t");
         add(&mut p);
@@ -77,7 +102,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn any_track_with_the_name_blocks_it() {
         let mut p = Project::new("t");
         let id = p.next_track_id();
@@ -87,7 +111,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn after_z_the_names_count_numbers() {
         let mut p = Project::new("t");
         for _ in 0..26 {
@@ -100,7 +123,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_send_is_an_empty_bus_with_a_fresh_id() {
         let mut p = Project::new("t");
         let first = add(&mut p).track;
@@ -109,12 +131,7 @@ mod tests {
         assert_ne!(first.id, second.id);
         assert!(first.clips.is_empty());
         assert!(!first.mute && !first.solo && !first.rec_arm);
-        assert!(
-            first
-                .inserts
-                .iter()
-                .all(|s| *s == rustdaw_model::Slot::Empty)
-        );
+        assert!(first.inserts.iter().all(|s| *s == Slot::Empty));
         assert!(first.sends.iter().all(|s| s.target.is_none()));
         assert_eq!(
             p.track(TrackId(first.id.0)).map(|t| &t.name),
@@ -123,7 +140,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colors_cycle_through_the_palette_by_bus_count() {
         let palette = Theme::dark().track_palette;
         let mut p = Project::new("t");
@@ -135,7 +151,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn creating_the_edit_does_not_touch_the_track_list() {
         let mut p = Project::new("t");
         let _ = new_send_edit(&mut p, &Theme::dark());

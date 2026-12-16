@@ -216,16 +216,18 @@ impl Edit for AddTrackEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn apply_project(&self, _project: &mut Project) {
-        unimplemented!()
+    fn apply_project(&self, project: &mut Project) {
+        if project.track(self.track.id).is_none() {
+            project.tracks.push(self.track.clone());
+        }
     }
 
-    fn revert_project(&self, _project: &mut Project) {
-        unimplemented!()
+    fn revert_project(&self, project: &mut Project) {
+        project.tracks.retain(|t| t.id != self.track.id);
     }
 
     fn label(&self) -> String {
-        unimplemented!()
+        format!("Spur {} anlegen", self.track.name)
     }
 }
 
@@ -851,7 +853,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_track_edit_appends_and_reverts_exactly_its_id() {
         let mut project = project_with_track();
         let before = project.clone();
@@ -870,7 +871,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_track_edit_does_not_duplicate_and_ignores_missing_tracks() {
         let mut project = project_with_track();
         let edit = bus_edit(5, "Send A");
@@ -883,7 +883,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_track_edit_label_names_the_track_and_makes_no_engine_commands() {
         let edit = bus_edit(5, "Send B");
         assert_eq!(edit.label(), "Spur Send B anlegen");
@@ -892,7 +891,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_track_edit_undoes_and_redoes_through_the_history() {
         let (mut h, now) = history();
         let mut project = project_with_track();

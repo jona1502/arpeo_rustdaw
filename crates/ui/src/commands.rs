@@ -106,7 +106,7 @@ pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 13] = [
+    const DEFAULTS: [CommandInfo; 14] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -184,6 +184,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Wiederholen",
             category: "Bearbeiten",
             default_keys: &["ctrl-shift-z", "ctrl-y"],
+        },
+        CommandInfo {
+            id: TRACK_ADD_SEND,
+            title: "Send Spur hinzufügen",
+            category: "Spur",
+            default_keys: &[],
         },
     ];
     let mut registry = CommandRegistry::new();
@@ -301,7 +307,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_add_send_track_without_a_shortcut() {
         let r = default_registry();
         let info = r.get(TRACK_ADD_SEND);
