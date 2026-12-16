@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
 
 use rustdaw_ui::audio_settings::{
     AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, StreamTiming,
@@ -355,6 +356,10 @@ impl AudioController {
         }
     }
 
+    /// Schließt einen erfolgreichen Neustart nach einem hängenden Stream ab.
+    #[allow(dead_code)] // Stub, folgt im nächsten Commit.
+    fn complete_restart(&self, _opened: Opened, _handle: EngineHandle) {}
+
     /// Schließt ein erfolgreiches Anwenden ab: neue Engine einhängen, Zähler zurücksetzen,
     /// Auswahl merken und speichern, und der Oberfläche melden, was jetzt läuft.
     fn complete_apply(&self, wanted: AudioSelection, opened: Opened, handle: EngineHandle) {
@@ -423,6 +428,29 @@ impl AudioDevices for AudioController {
     }
 
     fn poll(&self, sink: &mut dyn FnMut(AudioEvent)) {
+        self.poll_at(Instant::now(), sink);
+    }
+
+    fn current(&self) -> AudioSelection {
+        self.state.borrow().current.clone()
+    }
+
+    fn dropouts(&self) -> Option<u32> {
+        Some(self.parts.health.dropouts())
+    }
+
+    fn timing(&self) -> Option<StreamTiming> {
+        let health = &self.parts.health;
+        Some(StreamTiming {
+            block: health.block_frames(),
+            output_delay: health.output_delay(),
+        })
+    }
+}
+
+impl AudioController {
+    /// [`AudioDevices::poll`] zum Zeitpunkt `now`.
+    fn poll_at(&self, _now: Instant, sink: &mut dyn FnMut(AudioEvent)) {
         let finished_devices = {
             let state = self.state.borrow();
             match state
@@ -484,22 +512,6 @@ impl AudioDevices for AudioController {
             sink(event);
         }
     }
-
-    fn current(&self) -> AudioSelection {
-        self.state.borrow().current.clone()
-    }
-
-    fn dropouts(&self) -> Option<u32> {
-        Some(self.parts.health.dropouts())
-    }
-
-    fn timing(&self) -> Option<StreamTiming> {
-        let health = &self.parts.health;
-        Some(StreamTiming {
-            block: health.block_frames(),
-            output_delay: health.output_delay(),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -511,7 +523,7 @@ mod tests {
     use rustdaw_protocol::Command;
     use std::rc::Rc;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     fn range(
         channels: u16,
@@ -1067,5 +1079,70 @@ mod tests {
         assert_eq!(c.current().input.as_deref(), Some("Mikro"));
         let events = drain(&c);
         assert!(matches!(events.as_slice(), [AudioEvent::Devices(Ok(_))]));
+    }
+
+    // Hängender Stream
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_stalled_stream_is_restarted_with_the_running_selection() {
+        let (c, _core, _old) = controller(None);
+        c.parts
+            .health
+            .mark_fault(crate::bridge::StreamFault::Driver);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        c.poll_at(t0, &mut |e| got.push(e));
+        assert!(got.is_empty(), "noch keine Frist um");
+        c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
+        // "Intern" gibt es nicht: der Neustart scheitert und sagt es, ohne Fenster Fehler.
+        let events = wait(&c);
+        let [AudioEvent::Notice(message)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert!(message.contains("Intern"), "{message}");
+        assert_eq!(c.current().output.as_deref(), Some("Intern"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_stream_that_still_renders_is_not_restarted() {
+        let (c, _core, _old) = controller(None);
+        c.parts
+            .health
+            .mark_fault(crate::bridge::StreamFault::Driver);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        c.poll_at(t0, &mut |e| got.push(e));
+        c.parts.health.note_block(64, None);
+        c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
+        assert!(got.is_empty());
+        assert!(c.state.borrow().apply.is_none(), "kein Neustart unterwegs");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_finished_restart_swaps_the_engine_without_saving() {
+        let dir = TempDir::new("restart");
+        let path = dir.0.join("audio.conf");
+        let (c, core, _old) = controller(Some(path.clone()));
+        let (mut fresh, handle) = new_engine(48_000.0);
+        c.complete_restart(running(), handle);
+        let events = drain(&c);
+        assert!(
+            matches!(events.as_slice(), [AudioEvent::Notice(m)] if m.contains("neu gestartet")),
+            "{events:?}"
+        );
+        assert!(!path.exists(), "ein Neustart ändert die Auswahl nicht");
+        core.borrow_mut().send(Command::ToggleStep {
+            track: TrackId(1),
+            step: 3,
+        });
+        let mut out = vec![0.0f32; 2];
+        fresh.render(&mut out);
+        assert!(
+            fresh.pattern_snapshot()[1][3],
+            "Befehle gehen an die neue Engine"
+        );
     }
 }
