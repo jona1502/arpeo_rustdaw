@@ -9,6 +9,7 @@
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Project, Tick};
 
 use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
+use super::gain::clip_gain_db;
 use super::viewport::{Snap, drag_snap};
 
 /// Ein Eintrag des Clip Kontextmenüs. Die Farbauswahl ist kein Eintrag, sie hat eine eigene Zeile.
@@ -24,6 +25,8 @@ pub enum ClipMenuItem {
     SplitAtMouse,
     /// Piano Roll öffnen (nur MIDI).
     OpenPianoRoll,
+    /// Clip Gain auf 0 dB zurücksetzen (nur Audio mit Gain ungleich 0 dB).
+    ResetGain,
     /// Tempo aus der Audio Datei des Clips erkennen (nur Audio).
     DetectTempo,
     /// Löschen.
@@ -39,6 +42,7 @@ impl ClipMenuItem {
             Self::SplitAtPlayhead => "Teilen am Abspielkopf",
             Self::SplitAtMouse => "Teilen an der Maus",
             Self::OpenPianoRoll => "In Piano Roll öffnen",
+            Self::ResetGain => "Clip Gain zurücksetzen",
             Self::DetectTempo => "Tempo aus Clip erkennen",
             Self::Delete => "Löschen",
         }
@@ -152,7 +156,8 @@ pub fn split_edit(
 
 /// Die Einträge des Kontextmenüs für `clip`, in Anzeigereihenfolge. Teilen am Abspielkopf nur,
 /// wenn der Kopf im Inneren liegt, Teilen an der Maus nur, wenn `mouse_split` (schon gerastet)
-/// im Inneren liegt, die Piano Roll nur bei MIDI Clips, die Tempo Erkennung nur bei Audio Clips. Leer, wenn es den Clip nicht gibt.
+/// im Inneren liegt, die Piano Roll nur bei MIDI Clips, die Tempo Erkennung nur bei Audio Clips,
+/// das Zurücksetzen des Gains nur bei Audio Clips mit Gain ungleich 0 dB. Leer, wenn es den Clip nicht gibt.
 pub fn menu_items(
     project: &Project,
     clip: ClipId,
@@ -172,6 +177,9 @@ pub fn menu_items(
     if matches!(c.content, ClipContent::Midi { .. }) {
         items.push(ClipMenuItem::OpenPianoRoll);
     } else {
+        if clip_gain_db(c).is_some_and(|db| db != 0.0) {
+            items.push(ClipMenuItem::ResetGain);
+        }
         items.push(ClipMenuItem::DetectTempo);
     }
     items.push(ClipMenuItem::Delete);
@@ -376,13 +384,14 @@ mod tests {
                 Duplicate,
                 SplitAtPlayhead,
                 SplitAtMouse,
+                ResetGain,
                 DetectTempo,
                 Delete
             ]
         );
         assert_eq!(
             menu_items(&p, ClipId(10), Tick(0), Tick(1000)),
-            [Rename, Duplicate, DetectTempo, Delete]
+            [Rename, Duplicate, ResetGain, DetectTempo, Delete]
         );
         assert_eq!(
             menu_items(&p, ClipId(20), Tick(500), Tick(500)),
@@ -396,6 +405,20 @@ mod tests {
             ]
         );
         assert!(menu_items(&p, ClipId(99), Tick(2000), Tick(2000)).is_empty());
+    }
+
+    #[test]
+    fn reset_gain_is_offered_only_for_audio_clips_off_zero_db() {
+        let mut p = project();
+        let at = |p: &Project, id: u32| menu_items(p, ClipId(id), Tick(0), Tick(0));
+        assert!(at(&p, 10).contains(&ClipMenuItem::ResetGain));
+        assert!(!at(&p, 20).contains(&ClipMenuItem::ResetGain), "MIDI");
+        p.tracks[0].clips[1].content = ClipContent::Audio {
+            asset: AssetId(7),
+            gain_db: 0.0,
+        };
+        assert!(!at(&p, 11).contains(&ClipMenuItem::ResetGain), "0 dB");
+        assert_eq!(ClipMenuItem::ResetGain.label(), "Clip Gain zurücksetzen");
     }
 
     #[test]

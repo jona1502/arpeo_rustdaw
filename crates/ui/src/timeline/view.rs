@@ -29,6 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use gpui::StatefulInteractiveElement as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, Div, EventEmitter, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
@@ -38,6 +39,7 @@ use gpui::{
 use rustdaw_model::{ClipId, Project, Rgb, SectionId, Tick, TrackId};
 use rustdaw_protocol::Event;
 
+use self::gain::GainDragState;
 use super::actions::{
     CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT, SelectAllClips, SplitClip,
 };
@@ -51,7 +53,9 @@ use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
     placement_of, recolor_edit, rename_edit,
 };
-use super::geometry::{clamp_scroll_y, clip_rect, row_at, row_top, rows_view_h_in, section_rect};
+use super::geometry::{
+    Rect, clamp_scroll_y, clip_rect, row_at, row_top, rows_view_h_in, section_rect,
+};
 use super::group::{GroupClipEdit, group_delete_edit, group_recolor_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
@@ -69,6 +73,7 @@ use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 
+mod gain;
 mod tools;
 
 /// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
@@ -216,6 +221,12 @@ pub struct TimelineView {
     drag: DragState,
     /// Der Zeiger steht auf einem Clip Rand (Mauszeiger Größe ändern).
     hover_edge: bool,
+    /// Clip unter dem Zeiger, zeigt seinen Gain Griff.
+    hover_clip: Option<ClipId>,
+    /// Der Zeiger steht auf einem Gain Griff (Mauszeiger Höhe ändern).
+    hover_handle: bool,
+    /// Laufender Zug am Gain Griff.
+    gain_drag: Option<GainDragState>,
     /// Laufender Rahmen der Rahmenauswahl.
     marquee: Option<Marquee>,
     /// Schnitt unter der Maus mit der Schere (für die Schnittlinie).
@@ -256,6 +267,9 @@ impl TimelineView {
             tool: Tool::Select,
             drag: DragState::default(),
             hover_edge: false,
+            hover_clip: None,
+            hover_handle: false,
+            gain_drag: None,
             marquee: None,
             cut: None,
             drag_snap: Snap::Off,
@@ -588,6 +602,10 @@ impl TimelineView {
             return;
         }
         self.sync_width();
+        if self.gain_drag.is_some() {
+            self.gain_move(event, cx);
+            return;
+        }
         if self.marquee.is_some() {
             self.on_marquee_move(event, cx);
             return;
@@ -619,7 +637,8 @@ impl TimelineView {
                 y,
             )
             .is_some_and(|(_, _, zone)| zone != GrabZone::Body);
-        if edge != self.hover_edge {
+        let gain_hover = self.update_gain_hover(x, y);
+        if edge != self.hover_edge || gain_hover {
             self.hover_edge = edge;
             cx.notify();
         }
@@ -630,6 +649,10 @@ impl TimelineView {
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         if self.arrange_drag.is_some() {
             self.finish_arrange_drag(event.position, cx);
+            return;
+        }
+        if self.gain_drag.is_some() {
+            self.finish_gain_drag(cx);
             return;
         }
         if self.marquee.is_some() {
@@ -778,6 +801,11 @@ impl TimelineView {
             }
             Hit::Clip { clip, .. } if self.tool == Tool::Marquee => {
                 self.begin_marquee((x, y), event.modifiers, Some(clip));
+            }
+            Hit::Clip { track, clip }
+                if self.tool == Tool::Select && self.on_gain_handle(clip, x, y) =>
+            {
+                self.gain_down(track, clip, event.click_count, y, cx);
             }
             Hit::Clip { track, clip } => {
                 let extend = event.modifiers.shift || event.modifiers.control;
@@ -1110,6 +1138,7 @@ impl TimelineView {
                 self.select_and_emit(track, clip, cx);
                 cx.emit(TimelineEvent::DetectTempo { clip });
             }
+            ClipMenuItem::ResetGain => self.reset_gain_of(clip, cx),
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
         }
         cx.notify();
@@ -1189,6 +1218,9 @@ impl Render for TimelineView {
             previews: self.drag_previews(),
             marquee: self.marquee_rect(),
             cut: self.cut,
+            hover: self.hover_clip,
+            gain_preview: self.gain_preview(),
+            gain_label: self.gain_drag.as_ref().map(|g| g.drag.clip),
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
@@ -1197,6 +1229,7 @@ impl Render for TimelineView {
             Some(GrabZone::LeftEdge | GrabZone::RightEdge)
         );
         let mut root = div()
+            .id("timeline")
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1205,6 +1238,9 @@ impl Render for TimelineView {
             .key_context(key_context_for(self.editing.is_some()))
             .track_focus(&focus)
             .when(self.hover_edge || resizing, |d| d.cursor_ew_resize())
+            .when(self.hover_handle || self.gain_drag.is_some(), |d| {
+                d.cursor_ns_resize()
+            })
             .when(self.tool != Tool::Select, |d| d.cursor_crosshair())
             .on_action(cx.listener(|this, _: &DeleteClip, _, cx| this.delete_selected(cx)))
             .on_action(cx.listener(|this, _: &DuplicateClip, _, cx| this.duplicate_selected(cx)))
@@ -1218,6 +1254,14 @@ impl Render for TimelineView {
                     this.update_cut(x, y, event.modifiers.alt, cx);
                 },
             ))
+            // Verlässt der Zeiger die Zeitleiste, verschwindet der Gain Griff des Clips darunter.
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && (this.hover_clip.is_some() || this.hover_handle) {
+                    this.hover_clip = None;
+                    this.hover_handle = false;
+                    cx.notify();
+                }
+            }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let alt = window.modifiers().alt;

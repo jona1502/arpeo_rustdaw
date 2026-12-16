@@ -41,8 +41,10 @@ impl TimelineView {
 
     /// Escape: bricht Menü, Zug oder Rahmen ab, sonst hebt es die Auswahl auf.
     pub(super) fn cancel_or_deselect(&mut self, cx: &mut Context<Self>) {
-        let cancelled =
-            self.menu.take().is_some() || self.drag.cancel() || self.marquee.take().is_some();
+        let cancelled = self.menu.take().is_some()
+            || self.drag.cancel()
+            || self.marquee.take().is_some()
+            || self.gain_drag.take().is_some();
         if cancelled {
             self.click_on_up = None;
             cx.notify();
