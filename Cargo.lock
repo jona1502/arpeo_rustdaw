@@ -4593,6 +4593,7 @@ dependencies = [
  "hound",
  "rustdaw-analysis",
  "rustdaw-engine",
+ "rustdaw-io",
  "rustdaw-model",
  "rustdaw-protocol",
  "rustdaw-ui",
