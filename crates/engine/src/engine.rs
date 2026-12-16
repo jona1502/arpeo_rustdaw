@@ -36,12 +36,30 @@ pub enum Command {
     Play,
     Stop,
     SetBpm(f32),
-    ToggleStep { track: usize, step: usize },
-    SetStep { track: usize, step: usize, on: bool },
-    SetGain { track: usize, gain: f32 },
-    SetPan { track: usize, pan: f32 },
-    SetMute { track: usize, mute: bool },
+    ToggleStep {
+        track: usize,
+        step: usize,
+    },
+    SetStep {
+        track: usize,
+        step: usize,
+        on: bool,
+    },
+    SetGain {
+        track: usize,
+        gain: f32,
+    },
+    SetPan {
+        track: usize,
+        pan: f32,
+    },
+    SetMute {
+        track: usize,
+        mute: bool,
+    },
     SetMaster(f32),
+    /// Swing von 0.0 (gerade) bis 1.0 (volle Triole), siehe `Engine::swing`.
+    SetSwing(f32),
 }
 
 /// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
@@ -147,6 +165,7 @@ pub struct Engine {
     bpm: f32,
     playing: bool,
     master: f32,
+    swing: f32,
     tracks: Vec<Track>,
     /// Ein Sampler je Spur, gleiche Reihenfolge wie `tracks`.
     samplers: Vec<Sampler<MAX_VOICES>>,
@@ -185,6 +204,7 @@ impl Engine {
             bpm: 120.0,
             playing: false,
             master: 0.8,
+            swing: 0.0,
             tracks,
             samplers,
             step: 0,
@@ -213,6 +233,12 @@ impl Engine {
     /// zeigt, was das Geraet bekommt.
     pub fn latency_samples(&self) -> usize {
         self.limiter.latency_samples()
+    }
+
+    /// Aktueller Swing, 0.0 bis 1.0.
+    pub fn swing(&self) -> f32 {
+        // Platzhalter, `SetSwing` wirkt erst im naechsten Commit.
+        self.swing
     }
 
     /// Aktuelle Pegelabsenkung des Master Begrenzers in dB (positiv).
@@ -289,6 +315,8 @@ impl Engine {
                 | Command::SetGain { .. }
                 | Command::SetPan { .. }
                 | Command::SetMaster(_) => {}
+                // Platzhalter, die Umsetzung folgt im naechsten Commit.
+                Command::SetSwing(_) => {}
             }
         }
     }
@@ -698,6 +726,93 @@ mod tests {
         let above = out.chunks(2).filter(|f| f[0].abs() > 0.3).count();
         assert!(above < 2 * 176, "Ueberlagerung dauert zu lange: {above}");
         assert!(peak > 0.2, "Anschlag fehlt: {peak}");
+    }
+
+    /// Eine Spur bei 48 kHz, nur Steps 0 bis 3, Sample kuerzer als ein Step.
+    fn swing_engine(swing: f32) -> (Engine, CommandSender) {
+        let (mut tx, rx) = command_queue();
+        let track = Track::new("t", vec![0.25; 1000], pattern(&[0, 1, 2, 3]));
+        let mut e = Engine::new(48_000.0, rx, vec![track]);
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.send(Command::SetSwing(swing)).unwrap();
+        tx.send(Command::Play).unwrap();
+        e.render(&mut []);
+        (e, tx)
+    }
+
+    /// Einsatzframes (ohne Begrenzer Latenz) bei der Blockgroesse `block`.
+    fn onsets_at(mut e: Engine, block: usize) -> Vec<usize> {
+        let latency = e.latency_samples();
+        let mut out = vec![0.0f32; 2 * 22_000];
+        for b in out.chunks_mut(2 * block) {
+            e.render(b);
+        }
+        (0..22_000)
+            .filter(|&i| out[2 * i].abs() > 0.01 && (i == 0 || out[2 * (i - 1)].abs() <= 0.01))
+            .map(|i| i - latency)
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn swing_delays_odd_steps_by_a_third_of_a_sixteenth() {
+        // 120 BPM bei 48 kHz: ein 16tel hat 6000 Frames, volle Triole verschiebt um 2000.
+        for block in [64usize, 333, 4096] {
+            for (swing, delay) in [(0.0f32, 0usize), (0.5, 1000), (1.0, 2000)] {
+                let (e, _tx) = swing_engine(swing);
+                let on = onsets_at(e, block);
+                let want = [0, 6000 + delay, 12_000, 18_000 + delay];
+                assert_eq!(on.len(), 4, "Blockgroesse {block}, Swing {swing}: {on:?}");
+                for (got, want) in on.iter().zip(want) {
+                    assert!(
+                        got.abs_diff(want) <= 1,
+                        "Blockgroesse {block}, Swing {swing}: {on:?} statt {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn swing_keeps_tempo_and_playhead() {
+        let (mut e, _tx) = swing_engine(1.0);
+        let head = e.playhead();
+        let mut buf = vec![0.0f32; 2 * 6001];
+        e.render(&mut buf);
+        // Der Zaehler laeuft im geraden Raster, nur der Anschlag ist verschoben.
+        assert_eq!(head.load(Ordering::Relaxed), 1);
+        let mut buf = vec![0.0f32; 2 * 6000];
+        e.render(&mut buf);
+        assert_eq!(head.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn swing_command_clamps_and_ignores_non_finite() {
+        let (mut e, mut tx) = demo_engine(SR);
+        assert_eq!(e.swing(), 0.0);
+        for (cmd, want) in [
+            (0.4f32, 0.4f32),
+            (f32::NAN, 0.4),
+            (f32::INFINITY, 0.4),
+            (5.0, 1.0),
+            (-2.0, 0.0),
+        ] {
+            tx.send(Command::SetSwing(cmd)).unwrap();
+            e.render(&mut []);
+            assert_eq!(e.swing(), want, "Eingabe {cmd}");
+        }
     }
 
     #[test]
