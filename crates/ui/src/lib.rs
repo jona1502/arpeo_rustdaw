@@ -12,6 +12,7 @@ pub mod commands;
 pub mod design;
 pub mod dnd;
 pub mod dock;
+pub mod eq_curve;
 pub mod fx_params;
 pub mod history;
 pub mod history_panel;
