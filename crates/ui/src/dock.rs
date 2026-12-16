@@ -1,8 +1,13 @@
 //! Andockbereiche um den Hauptbereich: Zustand, Größengrenzen und Ziehen, ohne gpui.
 
+use gpui::{
+    App, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, Styled, Window, div,
+    px,
+};
+
 use crate::layout::{
-    BOTTOM_DOCK_HEIGHT, DOCK_MAX_FRACTION, DOCK_MIN_SIZE, MAIN_MIN_HEIGHT, MAIN_MIN_WIDTH,
-    RIGHT_DOCK_WIDTH, SIDEBAR_WIDTH,
+    BOTTOM_DOCK_HEIGHT, DOCK_HANDLE_SIZE, DOCK_MAX_FRACTION, DOCK_MIN_SIZE, MAIN_MIN_HEIGHT,
+    MAIN_MIN_WIDTH, RIGHT_DOCK_WIDTH, SIDEBAR_WIDTH,
 };
 
 /// Seite, an der ein Dock sitzt.
@@ -155,6 +160,73 @@ impl DockLayout {
         let height = h - self.visible_size(DockSide::Bottom, window);
         (width.max(0.0), height.max(0.0))
     }
+}
+
+/// Ein laufendes Ziehen am Griff eines Docks.
+///
+/// Merkt sich Layout und Mausposition vom Beginn. Jede Mausposition rechnet vom Anfang aus,
+/// nicht von der letzten Position, damit das Dock nicht davonläuft, wenn die Maus über eine
+/// Grenze hinaus und wieder zurück fährt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockDrag {
+    side: DockSide,
+    origin: (f32, f32),
+    start: DockLayout,
+}
+
+impl DockDrag {
+    /// Beginnt ein Ziehen am Dock `side`. `origin` ist die Mausposition im Fenster.
+    pub fn new(side: DockSide, origin: (f32, f32), start: DockLayout) -> Self {
+        Self {
+            side,
+            origin,
+            start,
+        }
+    }
+
+    /// Die Seite, die gezogen wird.
+    pub fn side(&self) -> DockSide {
+        self.side
+    }
+
+    /// Layout, das zur Mausposition `pos` gehört. Der Griff liegt innen am Hauptbereich:
+    /// nach rechts ziehen vergrößert das linke Dock, nach links das rechte, nach oben das untere.
+    pub fn layout_at(&self, pos: (f32, f32), window: (f32, f32)) -> DockLayout {
+        let delta = match self.side {
+            DockSide::Left => pos.0 - self.origin.0,
+            DockSide::Right => self.origin.0 - pos.0,
+            DockSide::Bottom => self.origin.1 - pos.1,
+        };
+        let mut layout = self.start;
+        layout.resize(self.side, delta, window);
+        layout
+    }
+}
+
+/// Griffzone zwischen Dock und Hauptbereich, [`DOCK_HANDLE_SIZE`] breit, mit Größen Cursor.
+///
+/// `on_down` bekommt den Mausdruck mit der linken Taste. Mausbewegung und Loslassen hört die
+/// Shell am Wurzelelement ab, damit das Ziehen auch außerhalb der schmalen Zone weiterläuft.
+pub fn handle(
+    side: DockSide,
+    theme: &crate::theme::Theme,
+    on_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let id = match side {
+        DockSide::Left => "dock-handle-left",
+        DockSide::Right => "dock-handle-right",
+        DockSide::Bottom => "dock-handle-bottom",
+    };
+    let accent = Hsla::from(theme.accent);
+    let zone = div().id(id).flex_none().bg(Hsla::from(theme.border));
+    let zone = match side {
+        DockSide::Bottom => zone.w_full().h(px(DOCK_HANDLE_SIZE)).cursor_row_resize(),
+        DockSide::Left | DockSide::Right => {
+            zone.h_full().w(px(DOCK_HANDLE_SIZE)).cursor_col_resize()
+        }
+    };
+    zone.hover(move |style| style.bg(accent))
+        .on_mouse_down(MouseButton::Left, on_down)
 }
 
 /// Fenstermaße ohne NaN, Unendlich und negative Werte.
@@ -362,6 +434,40 @@ mod tests {
         let mut l = DockLayout::default();
         l.left.size = f32::NAN;
         assert_eq!(l.visible_size(DockSide::Left, WIN), DOCK_MIN_SIZE);
+    }
+
+    #[test]
+    fn drag_directions_follow_the_handle_side() {
+        let mut l = all_visible();
+        l.left.size = 300.0;
+        l.right.size = 300.0;
+        l.bottom.size = 250.0;
+        let at = |side, pos| DockDrag::new(side, (500.0, 500.0), l).layout_at(pos, WIN);
+        assert_eq!(at(DockSide::Left, (540.0, 500.0)).left.size, 340.0);
+        assert_eq!(at(DockSide::Right, (540.0, 500.0)).right.size, 260.0);
+        assert_eq!(at(DockSide::Bottom, (500.0, 460.0)).bottom.size, 290.0);
+    }
+
+    #[test]
+    fn drag_measures_from_the_start_and_does_not_drift() {
+        let l = DockLayout::default();
+        let drag = DockDrag::new(DockSide::Left, (240.0, 300.0), l);
+        // weit über die Obergrenze hinaus und wieder zurück: Größe folgt der Maus
+        let far = drag.layout_at((5000.0, 300.0), WIN);
+        assert_eq!(far.left.size, WIN.0 * DOCK_MAX_FRACTION);
+        let back = drag.layout_at((260.0, 300.0), WIN);
+        assert_eq!(back.left.size, SIDEBAR_WIDTH + 20.0);
+        let tiny = drag.layout_at((-5000.0, 300.0), WIN);
+        assert_eq!(tiny.left.size, DOCK_MIN_SIZE);
+    }
+
+    #[test]
+    fn drag_with_non_finite_position_changes_nothing() {
+        let l = DockLayout::default();
+        let drag = DockDrag::new(DockSide::Left, (240.0, 300.0), l);
+        assert_eq!(drag.layout_at((f32::NAN, 0.0), WIN), l);
+        assert_eq!(drag.layout_at((f32::INFINITY, 0.0), WIN), l);
+        assert_eq!(drag.side(), DockSide::Left);
     }
 
     #[test]
