@@ -2,6 +2,8 @@
 
 pub mod audio_conf;
 #[cfg(feature = "gui")]
+pub mod audio_control;
+#[cfg(feature = "gui")]
 pub mod audio_probe;
 pub mod bridge;
 #[cfg(feature = "audio")]
