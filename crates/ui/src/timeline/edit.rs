@@ -422,6 +422,8 @@ pub enum ClipEditKind {
     Duplicate,
     /// Mit Alt gezogen: Kopie an anderer Stelle.
     Copy,
+    /// Per Doppelklick neu angelegt (leerer MIDI Clip).
+    Create,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -446,7 +448,9 @@ impl ReplaceClipEdit {
     /// Kennung des neu angelegten Clips bei Duplizieren und Kopieren.
     pub fn new_clip_id(&self) -> Option<ClipId> {
         match self.kind {
-            ClipEditKind::Duplicate | ClipEditKind::Copy => self.after.as_ref().map(|a| a.clip.id),
+            ClipEditKind::Duplicate | ClipEditKind::Copy | ClipEditKind::Create => {
+                self.after.as_ref().map(|a| a.clip.id)
+            }
             _ => None,
         }
     }
@@ -511,6 +515,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Delete => "löschen",
             ClipEditKind::Duplicate => "duplizieren",
             ClipEditKind::Copy => "kopieren",
+            ClipEditKind::Create => "anlegen",
         };
         if name.is_empty() {
             format!("Clip {what}")
