@@ -5,9 +5,10 @@
 //! über dieselbe Kennung aus wie die Befehlspalette.
 
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, HELP_SHORTCUTS, VIEW_PAGE_BEAT,
-    VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, HELP_SHORTCUTS, TRACK_ADD_AUDIO,
+    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
+    TRACK_EXPAND_ALL, TRACK_RENAME, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -77,9 +78,16 @@ impl Menu {
                 Command(VIEW_TOGGLE_PAGE),
             ],
             Menu::Track => &[
-                Disabled("Spur hinzufügen"),
-                Disabled("Spur duplizieren"),
-                Disabled("Spur löschen"),
+                Command(TRACK_ADD_AUDIO),
+                Command(TRACK_ADD_MIDI),
+                Command(TRACK_DUPLICATE),
+                Command(TRACK_DELETE),
+                Command(TRACK_RENAME),
+                Separator,
+                Command(TRACK_ADD_SEND),
+                Separator,
+                Command(TRACK_COLLAPSE_ALL),
+                Command(TRACK_EXPAND_ALL),
             ],
             Menu::Tools => &[
                 Disabled("Tempo erkennen"),
@@ -161,12 +169,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_menu_offers_the_track_commands_in_groups() {
-        use crate::commands::{
-            TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
-            TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-        };
         use MenuItem::{Command, Separator};
         assert_eq!(
             Menu::Track.items(),
