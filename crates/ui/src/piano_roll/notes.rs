@@ -101,6 +101,23 @@ pub fn place_note(
     sorted(out)
 }
 
+/// Setzt einen Akkord: je eine Note bei `root_pitch + interval` für jedes Intervall.
+///
+/// Anfang, Länge und Velocity wie bei [`place_note`]. Töne über 127 fallen weg, Töne, die schon
+/// mit gleichem Anfang und gleicher Tonhöhe liegen, werden nicht verdoppelt. Ohne Intervalle
+/// bleibt die Liste gleich.
+pub fn place_chord(
+    notes: &[Note],
+    tick: Tick,
+    root_pitch: u8,
+    intervals: &[u8],
+    grid: Grid,
+    last_length: Option<Tick>,
+) -> Vec<Note> {
+    let _ = (tick, root_pitch, intervals, grid, last_length);
+    notes.to_vec()
+}
+
 /// Die Noten an den (sortierten, gültigen) Indizes `idx`, zum Ändern.
 fn picked<'a>(notes: &'a mut [Note], idx: &'a [usize]) -> impl Iterator<Item = &'a mut Note> {
     notes
@@ -449,5 +466,69 @@ mod tests {
         assert_eq!(black, vec![61, 63, 66, 68, 70]);
         assert!(!is_black_key(0));
         assert!(is_black_key(127 - 1));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn chord_sets_every_tone_at_the_snapped_start() {
+        let out = place_chord(&[], Tick(250), 60, &[0, 4, 7], grid(Snap::Div(16)), None);
+        let pitches: Vec<u8> = out.iter().map(|n| n.pitch).collect();
+        assert_eq!(pitches, vec![60, 64, 67]);
+        assert!(
+            out.iter()
+                .all(|n| n.start == Tick(240) && n.length == Tick(SIXTEENTH))
+        );
+        assert!(out.iter().all(|n| n.velocity == DEFAULT_VELOCITY));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn chord_uses_the_last_length() {
+        let out = place_chord(
+            &[],
+            Tick(0),
+            60,
+            &[0, 7],
+            grid(Snap::Div(4)),
+            Some(Tick(77)),
+        );
+        assert!(out.iter().all(|n| n.length == Tick(77)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn chord_drops_tones_above_127() {
+        let out = place_chord(&[], Tick(0), 125, &[0, 4, 7], grid(Snap::Div(4)), None);
+        let pitches: Vec<u8> = out.iter().map(|n| n.pitch).collect();
+        assert_eq!(pitches, vec![125]);
+        let out = place_chord(&[], Tick(0), 127, &[0, 12], grid(Snap::Div(4)), None);
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn chord_does_not_double_existing_notes_and_keeps_order() {
+        let existing = vec![n(0, 50, 64), n(480, 50, 40)];
+        let out = place_chord(&existing, Tick(0), 60, &[0, 4, 7], grid(Snap::Div(4)), None);
+        assert_eq!(
+            out.iter()
+                .filter(|n| n.start == Tick(0) && n.pitch == 64)
+                .count(),
+            1
+        );
+        assert!(out.contains(&n(0, 50, 64)));
+        assert_eq!(out.len(), 4);
+        assert!(
+            out.windows(2)
+                .all(|w| (w[0].start, w[0].pitch) <= (w[1].start, w[1].pitch))
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn chord_without_intervals_changes_nothing() {
+        let existing = vec![n(0, 50, 64)];
+        let out = place_chord(&existing, Tick(0), 60, &[], grid(Snap::Div(4)), None);
+        assert_eq!(out, existing);
     }
 }
