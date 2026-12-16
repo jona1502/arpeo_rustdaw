@@ -35,8 +35,8 @@ use crate::song::asset_peaks::AssetPeaks;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
-    AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, plan_import,
-    probe_files, target_rejects_audio,
+    AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, drop_log_line,
+    plan_import, probe_files, target_rejects_audio,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::new_track::new_track_edit;
@@ -257,7 +257,12 @@ impl SongPage {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
+        // Eine Zeile auf stderr, damit man sieht, dass die Ablage im UI Thread angekommen ist.
+        eprintln!("{}", drop_log_line(paths.len()));
         if paths.is_empty() {
+            // Meldet "Keine Datei abgelegt", statt still nichts zu tun (etwa wenn die Plattform
+            // eine Ablage ohne lesbare Pfade liefert).
+            cx.emit(SongEvent::Status(ImportReport::default().message()));
             return;
         }
         if target_rejects_audio(&self.project, target) {
