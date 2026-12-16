@@ -528,6 +528,11 @@ pub fn plan_import(
             }
         };
         let name = name_from_path(&item.path);
+        report.file_names.push(
+            item.path
+                .file_name()
+                .map_or_else(|| name.clone(), |f| f.to_string_lossy().into_owned()),
+        );
         let existing = if target.keep_track {
             loop {
                 match project.tracks.get(cursor) {
@@ -693,7 +698,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_report_lists_the_file_names_of_imported_clips_only() {
         let mut project = Project::new("t");
         let mut assets = AssetTable::new();

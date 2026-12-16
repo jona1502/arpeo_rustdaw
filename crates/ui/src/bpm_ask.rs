@@ -34,26 +34,33 @@ pub const DETECT_PENDING_MESSAGE: &str = "Tempo Erkennung folgt noch";
 /// Entscheidet nach einem Import: bei ausgeschaltetem Auto BPM nie fragen und nie erkennen, sonst
 /// gilt die gemerkte Antwort, und ohne sie wird gefragt.
 pub fn decide(auto_bpm: bool, remembered: Option<BpmAnswer>) -> Decision {
-    let _ = (auto_bpm, remembered);
-    todo!("implemented in next commit")
+    match (auto_bpm, remembered) {
+        (false, _) | (true, Some(BpmAnswer::Skip)) => Decision::Skip,
+        (true, Some(BpmAnswer::Detect)) => Decision::Detect,
+        (true, None) => Decision::Ask,
+    }
 }
 
 /// Text des Fensters: der Dateiname in Anführungszeichen bei einer Datei, sonst die Anzahl.
 pub fn question_text(names: &[String]) -> String {
-    let _ = names;
-    todo!("implemented in next commit")
+    let what = match names {
+        [one] => format!("„{one}“"),
+        many => format!("{} Dateien", many.len()),
+    };
+    format!("Für {what} das Tempo erkennen und den Song daran anpassen?")
 }
 
 /// Was beim Antworten gemerkt wird: die Antwort bei gesetztem Haken "Antwort merken", sonst nichts.
 pub fn answer_to_store(answer: BpmAnswer, remember: bool) -> Option<BpmAnswer> {
-    let _ = (answer, remember);
-    todo!("implemented in next commit")
+    remember.then_some(answer)
 }
 
 /// Zeile im Auto BPM Popup, `None` ohne gemerkte Antwort.
 pub fn remembered_label(remembered: Option<BpmAnswer>) -> Option<&'static str> {
-    let _ = remembered;
-    todo!("implemented in next commit")
+    match remembered? {
+        BpmAnswer::Detect => Some("Gemerkt: immer erkennen"),
+        BpmAnswer::Skip => Some("Gemerkt: nie erkennen"),
+    }
 }
 
 /// Speicher für Einstellungen der Oberfläche. Die app setzt ihn mit einer Datei um. Der Aufruf
@@ -86,7 +93,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn auto_bpm_off_never_asks_and_never_detects() {
         for remembered in [None, Some(BpmAnswer::Detect), Some(BpmAnswer::Skip)] {
             assert_eq!(decide(false, remembered), Decision::Skip);
@@ -94,7 +100,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn auto_bpm_on_asks_until_an_answer_is_remembered() {
         assert_eq!(decide(true, None), Decision::Ask);
         assert_eq!(decide(true, Some(BpmAnswer::Detect)), Decision::Detect);
@@ -102,7 +107,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_question_names_one_file_or_counts_several() {
         let one = vec!["kick.mp3".to_owned()];
         assert_eq!(
@@ -117,7 +121,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_a_ticked_box_stores_the_answer() {
         assert_eq!(
             answer_to_store(BpmAnswer::Detect, true),
@@ -132,7 +135,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_popup_line_names_the_remembered_answer() {
         assert_eq!(
             remembered_label(Some(BpmAnswer::Detect)),
