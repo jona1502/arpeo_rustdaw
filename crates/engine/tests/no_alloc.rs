@@ -511,6 +511,71 @@ fn render_with_plan_seek_loop_and_swaps_neither_allocates_nor_frees() {
 }
 
 #[test]
+#[ignore = "implemented in next commit"]
+fn render_with_song_end_wraps_neither_allocates_nor_frees() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let pos = engine.position();
+    // Kurzer Song, damit viele Spruenge an den Anfang in die Messung fallen. Bei 120 BPM sind
+    // 4100 Samples 164 Ticks.
+    const END_TICK: u64 = 164;
+    let with_end = |id| {
+        let mut p = song_plan(id, 30_000);
+        p.song_end = Some(4100);
+        p
+    };
+    unmeasured(|| tx.set_plan(with_end(1))).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut loop_on = false;
+    let mut checked = 0;
+    for i in 0..400u32 {
+        // Spruenge am Songende, auch mitten in Ueberblendungen, Seeks hinter das Ende, Schleife
+        // an und aus, Plan Tausch, Stop und Play.
+        unmeasured(|| {
+            if i % 7 == 0 {
+                tx.set_plan(with_end(i + 2)).unwrap();
+            }
+            if i % 5 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 37 % 400),
+                })
+                .unwrap();
+            }
+            if i % 11 == 0 {
+                loop_on = i % 22 == 0;
+                tx.send(Command::SetLoop { on: loop_on }).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Stop).unwrap();
+            }
+            if i % 13 == 2 {
+                tx.send(Command::Play).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        // Ohne Schleife bleibt die laufende Wiedergabe immer vor dem Songende.
+        if !loop_on && i % 13 >= 2 {
+            let tick = pos.read().tick;
+            assert!(tick < END_TICK, "Runde {i}: Tick {tick}");
+            checked += 1;
+        }
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(checked > 100, "nur {checked} Pruefungen");
+    unmeasured(|| tx.reclaim());
+}
+
+#[test]
 fn plan_swaps_and_seeks_mid_fade_neither_allocate_nor_free() {
     use rustdaw_engine::PLAN_FADE_FRAMES;
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
