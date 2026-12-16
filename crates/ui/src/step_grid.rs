@@ -137,6 +137,15 @@ impl StepGrid {
         }
     }
 
+    /// Übernimmt einen Befehl, den die Shell selbst an die Engine geschickt hat (Undo, Redo),
+    /// und zeichnet bei Änderung neu. Es wird nichts weitergemeldet, die Shell kennt den
+    /// Befehl bereits.
+    pub fn apply_command(&mut self, cmd: &Command, cx: &mut Context<Self>) {
+        if self.state.apply_command(cmd) {
+            cx.notify();
+        }
+    }
+
     /// Der Zustand des Grids, etwa für Tests der Einbindung.
     pub fn state(&self) -> &StepGridState {
         &self.state
