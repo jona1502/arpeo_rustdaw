@@ -392,10 +392,12 @@ impl TimelineView {
     }
 
     /// Ablage von Dateien: meldet Spur und Tick unter der Maus (`position` im Fenster).
+    /// `keep_track` ist Alt beim Ablegen.
     fn on_drop_files(
         &mut self,
         paths: Vec<PathBuf>,
         position: gpui::Point<Pixels>,
+        keep_track: bool,
         cx: &mut Context<Self>,
     ) {
         // Ein laufender Clip Zug und eine Ablage schließen sich praktisch aus (beide halten die
@@ -415,6 +417,8 @@ impl TimelineView {
             x,
             y,
         );
+        // Alt beim Ablegen: alte Regel, Clip auf die Spur unter der Maus.
+        let target = target.with_keep_track(keep_track);
         cx.emit(FilesDropped { paths, target });
     }
 
@@ -927,11 +931,13 @@ impl Render for TimelineView {
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.on_drop_files(paths.paths().to_vec(), window.mouse_position(), cx);
+                let alt = window.modifiers().alt;
+                this.on_drop_files(paths.paths().to_vec(), window.mouse_position(), alt, cx);
             }))
             .on_drop(cx.listener(|this, payload: &DragPayload, window, cx| {
                 if let DragPayload::Files(paths) = payload {
-                    this.on_drop_files(paths.clone(), window.mouse_position(), cx);
+                    let alt = window.modifiers().alt;
+                    this.on_drop_files(paths.clone(), window.mouse_position(), alt, cx);
                 }
             }))
             .on_mouse_down(
