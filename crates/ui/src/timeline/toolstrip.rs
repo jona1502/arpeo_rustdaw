@@ -252,6 +252,12 @@ impl Toolstrip {
         cx.notify();
     }
 
+    /// Setzt den Edit Modus von außen (Kürzel, Befehl). Meldet nichts.
+    pub fn set_edit_mode(&mut self, mode: EditMode, cx: &mut Context<Self>) {
+        self.state.edit_mode = mode;
+        cx.notify();
+    }
+
     /// Setzt das Werkzeug von außen, etwa per Kürzel. Meldet nichts.
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.state.tool = tool;
