@@ -3,15 +3,25 @@
 //! Die Seite besitzt das Projekt (ADR 0010). Änderungen der Spurliste (M, S, Rec) wendet sie
 //! sofort an und meldet sie als [`SongEvent`], die Shell legt sie in ihre Historie.
 
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui::{
-    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use rustdaw_model::{Project, TrackId};
 
 use crate::design::{INSERTS_W, RULER_H, TOOLSTRIP_H, TRACK_LIST_W, TRACK_NAME_W};
 use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
+use crate::song::asset_peaks::AssetPeaks;
 use crate::song::demo::demo_project;
+use crate::song::import::{
+    AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, plan_import,
+    probe_files, target_rejects_audio,
+};
 use crate::song::send_track::new_send_edit;
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::theme::Theme;
@@ -24,6 +34,11 @@ pub enum SongEvent {
     Edit(TrackFlagEdit),
     /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
     AddTrack(Box<AddTrackEdit>),
+    /// Die Seite hat Audio Dateien als Clips (und neue Spuren) angelegt. Der Edit ist schon
+    /// angewendet, es ist ein einziger Schritt für die ganze Ablage.
+    ImportAudio(Box<ImportAudioEdit>),
+    /// Meldung für die Titelleiste, etwa das Ergebnis eines Imports.
+    Status(String),
 }
 
 /// Die Song Seite mit Spurliste.
@@ -35,6 +50,12 @@ pub struct SongPage {
     /// Vertikaler Scroll Zustand der Spurliste. Die Zeitleiste teilt ihn später, damit beide
     /// Spalten zusammen laufen.
     scroll: ScrollHandle,
+    /// Die Audio Dateien des Projekts: Pfad, Dauer und grobe Spitzenwerte je [`AssetId`].
+    ///
+    /// [`AssetId`]: rustdaw_model::AssetId
+    assets: Rc<RefCell<AssetTable>>,
+    /// Liest abgelegte Dateien, die app speist sie ein. Vorgabe: liest nichts.
+    probe: Arc<dyn AudioProbe>,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -49,6 +70,8 @@ impl SongPage {
     pub fn with_project(project: Project, theme: Theme) -> Self {
         Self {
             theme,
+            assets: Rc::new(RefCell::new(AssetTable::seeded_from(&project))),
+            probe: Arc::new(NoProbe),
             project,
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
@@ -65,6 +88,71 @@ impl SongPage {
     /// `cx.notify()` auf.
     pub fn project_mut(&mut self) -> &mut Project {
         &mut self.project
+    }
+
+    /// Setzt die Leseschicht für abgelegte Audio Dateien (siehe [`AudioProbe`]).
+    pub fn set_audio_probe(&mut self, probe: Arc<dyn AudioProbe>) {
+        self.probe = probe;
+    }
+
+    /// Wellenform Quelle über den Audio Dateien der Seite. Die Zeitleiste bekommt sie mit
+    /// `TimelineView::set_peak_source`, damit importierte Clips ihre echte Wellenform zeigen.
+    pub fn asset_peaks(&self) -> AssetPeaks {
+        AssetPeaks::new(self.assets.clone())
+    }
+
+    /// Legt aus abgelegten Dateien Clips an: je Datei einer, ab `target.tick`, auf der Zielspur
+    /// und darunter, sonst auf neuen Audio Spuren. Die Dateien werden im Hintergrund gelesen,
+    /// danach folgt ein einziger Edit ([`SongEvent::ImportAudio`]) und eine Meldung
+    /// ([`SongEvent::Status`]). MIDI und Send Spuren lehnen die Ablage ab.
+    pub fn import_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        if target_rejects_audio(&self.project, target) {
+            let report = ImportReport {
+                wrong_track: true,
+                ..ImportReport::default()
+            };
+            cx.emit(SongEvent::Status(report.message()));
+            return;
+        }
+        let probe = self.probe.clone();
+        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &paths) });
+        cx.spawn(async move |this, cx| {
+            let probed = reading.await;
+            // Schlägt das fehl, ist die Seite weg und es gibt nichts mehr anzulegen.
+            this.update(cx, |page, cx| page.finish_import(probed, target, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Zweiter Teil von [`SongPage::import_files`] im UI Thread: plant, wendet an, meldet.
+    fn finish_import(
+        &mut self,
+        probed: Vec<crate::song::import::Probed>,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = plan_import(
+            &mut self.project,
+            &mut self.assets.borrow_mut(),
+            &self.theme,
+            probed,
+            target,
+        );
+        if let Some(edit) = plan.edit {
+            edit.apply_project(&mut self.project);
+            cx.emit(SongEvent::ImportAudio(Box::new(edit)));
+        }
+        cx.emit(SongEvent::Status(plan.report.message()));
+        cx.notify();
     }
 
     /// Der Scroll Zustand der Spurliste, damit die Zeitleiste ihn teilen kann.

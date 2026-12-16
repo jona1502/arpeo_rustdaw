@@ -6,22 +6,25 @@
 //! Scroll Position mit der Spurliste ab.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Bounds, Context, EventEmitter, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, ScrollEvent, Styled, Window, div, px,
+    Bounds, Context, EventEmitter, ExternalPaths, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, ScrollEvent, Styled, Window, div, px,
 };
 use rustdaw_model::{ClipId, Project, Tick, TrackId};
 
 use super::canvas::{TimelineInput, timeline_canvas};
 use super::geometry::{clamp_scroll_y, rows_view_h};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test, seek_tick, wheel_action};
-use super::peaks::{PeakCache, PlaceholderPeaks};
+use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::toolstrip::{ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
 use crate::design::TRACK_ROW_H;
+use crate::dnd::DragPayload;
+use crate::song::import::{DropTarget, drop_target};
 use crate::theme::Theme;
 
 /// Ereignis der Zeitleiste an ihren Besitzer.
@@ -37,6 +40,16 @@ pub enum TimelineEvent {
     ViewportChanged(Viewport),
     /// Senkrechte Scroll Position hat sich geändert (Pixel), für den Abgleich mit der Spurliste.
     ScrollYChanged(f32),
+}
+
+/// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
+/// Besitzer (die Song Seite) ruft damit `SongPage::import_files`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilesDropped {
+    /// Die abgelegten Pfade, unsortiert nach Art.
+    pub paths: Vec<PathBuf>,
+    /// Spur unter der Maus (oder keine) und gerasteter Tick.
+    pub target: DropTarget,
 }
 
 /// Die Zeitleiste als gpui Ansicht.
@@ -107,6 +120,13 @@ impl TimelineView {
         });
         self.project = project;
         self.scroll_y = self.clamped_scroll(self.scroll_y);
+        cx.notify();
+    }
+
+    /// Tauscht die Quelle der Wellenformen, etwa gegen die Spitzenwerte importierter Dateien.
+    /// Der Cache wird geleert.
+    pub fn set_peak_source(&mut self, source: Box<dyn PeakSource>, cx: &mut Context<Self>) {
+        *self.peaks.borrow_mut() = PeakCache::new(source);
         cx.notify();
     }
 
@@ -202,6 +222,27 @@ impl TimelineView {
         )
     }
 
+    /// Ablage von Dateien: meldet Spur und Tick unter der Maus (`position` im Fenster).
+    fn on_drop_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        position: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_width();
+        let (x, y) = self.local(position);
+        let target = drop_target(
+            &self.project,
+            &self.viewport,
+            self.snap,
+            self.row_h,
+            self.scroll_y,
+            x,
+            y,
+        );
+        cx.emit(FilesDropped { paths, target });
+    }
+
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.sync_width();
         let delta = event.delta.pixel_delta(px(WHEEL_LINE_PX));
@@ -269,6 +310,8 @@ impl TimelineView {
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
 
+impl EventEmitter<FilesDropped> for TimelineView {}
+
 impl Render for TimelineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input = TimelineInput {
@@ -286,6 +329,14 @@ impl Render for TimelineView {
             .size_full()
             .overflow_hidden()
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.on_drop_files(paths.paths().to_vec(), window.mouse_position(), cx);
+            }))
+            .on_drop(cx.listener(|this, payload: &DragPayload, window, cx| {
+                if let DragPayload::Files(paths) = payload {
+                    this.on_drop_files(paths.clone(), window.mouse_position(), cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| this.on_mouse_down(event, cx)),
