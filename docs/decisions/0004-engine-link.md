@@ -53,3 +53,10 @@ Checkpoint 3 von M1: Ein gpui Fenster schickt Play und Stop an die echte Engine 
 * **Teilen.** `send` braucht `&mut self`. Die Bridge ist der einzige Sender und besitzt ihn. Müsste ein zweiter Thread senden, kommt der Sender auf der Oberflächenseite in einen Mutex, nie der Empfänger.
 * **`Command` ist `Copy`.** Alle Varianten sind klein (höchstens zwei `usize` oder ein `usize` und ein `f32`), der Ring speichert sie ohne Heap.
 * **Test.** `tests/no_alloc.rs` zählt Allokationen über einen globalen Allokator und prüft, dass `render` mit Befehlen keine macht.
+
+## Nachtrag Sampler Stimmen und Step Versatz
+
+* **Ein Sampler je Spur.** Die handgebaute Stimmen Liste der Engine ist weg. `Engine::new` legt je Spur einen `dsp::Sampler<8>` an (`MAX_VOICES`), One Shot, Grundnote 60 gleich der Anschlagnote der Steps, Huellkurve ohne eigene Form (Attack 0, Sustain 1), keine Anschlagdynamik. Das Sample teilt sich der Sampler per `Arc` mit der Spur und hat die Rate der Engine, die Abspielrate ist also genau 1. Gain, Pan, Mute und Master wirken wie zuvor nach dem Sampler.
+* **Step Versatz.** `render` arbeitet in Stuecken von `LIMITER_BLOCK` Frames. Der Step Zaehler laeuft weiter je Frame, beim Feuern ruft die Engine `note_on(.., offset)` mit dem Frame im Stueck auf, der Sampler startet die Stimme sample genau dort. Das Timing bleibt wie vorher (bei 120 BPM und 44.1 kHz feuert Step 1 auf Frame 5513), der erste Step feuert auf Frame 0 und klingt um die Latenz des Begrenzers verspaetet. Zwischenpuffer fuer den Sampler Ausgang liegen im Konstruktor bereit, `render` allokiert nicht (`tests/no_alloc.rs` rendert Bloecke unter und ueber dem Stueck mit allen Steps aktiv).
+* **Hörbare Änderung.** Schlaegt ein Step dieselbe Note an, waehrend das Sample noch klingt, blendet der Sampler die alte Stimme in 4 ms aus und startet die neue danach, statt beide zu addieren. Der Golden Hash des Offline Renders wurde deshalb bewusst neu gesetzt.
+* **Choke.** Nicht aktiv. Die Demo hat nur eine Hi Hat, kein offenes und geschlossenes Paar. Kommt das Paar, setzt man `choke` in den `SamplerParams` der Hat Spur.
