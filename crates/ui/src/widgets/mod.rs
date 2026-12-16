@@ -5,6 +5,7 @@
 
 pub mod checkbox;
 pub mod dropdown;
+pub mod knob;
 pub mod mini_meter;
 pub mod segmented;
 pub mod slider;
