@@ -17,6 +17,10 @@ Planung und Arbeitsweise in [docs/project](project).
 
 Der Index mit allen Entscheidungen steht in [decisions/README.md](decisions/README.md).
 
+## Stand
+
+Zusammenfassungen des Projektstands in [docs/status](status). Aktuell [2026-12-16.md](status/2026-12-16.md), die Nacht bis 16.12.2026 4 Uhr und wo es weitergeht.
+
 ## Design
 
 Entwürfe und Bilder in [docs/design](design). Aktuell [songidee1.png](design/songidee1.png), der Entwurf der Song Seite.
@@ -27,3 +31,4 @@ Entwürfe und Bilder in [docs/design](design). Aktuell [songidee1.png](design/so
 * Planung und Arbeitsweise in `docs/project`
 * Konzepte in `docs/concepts`
 * Bilder und Entwürfe in `docs/design`
+* Zusammenfassungen des Stands als `docs/status/JJJJ-MM-TT.md`
