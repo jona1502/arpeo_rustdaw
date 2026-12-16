@@ -469,17 +469,32 @@ impl<P, I> OpenMenu<P, I> {
 
     /// Öffnet die Farbauswahl der Spur, jedes andere offene Menü geht zu.
     pub fn open_color(&mut self, track: TrackId) {
-        let _ = track;
+        *self = Self::Color(track);
     }
 
     /// Die Spur, deren Farbauswahl offen ist.
     pub fn color(&self) -> Option<TrackId> {
-        None
+        match self {
+            Self::Color(track) => Some(*track),
+            _ => None,
+        }
     }
 
     /// Nimmt die Farbauswahl heraus und schließt sie. Ist ein anderes Menü offen, bleibt es.
     pub fn take_color(&mut self) -> Option<TrackId> {
-        None
+        match std::mem::take(self) {
+            Self::Color(track) => Some(track),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    /// Ob irgendein Menü offen ist, auch die Farbauswahl. Das Send Overlay macht jedem offenen
+    /// Menü der Seite Platz und umgekehrt.
+    pub fn is_open(&self) -> bool {
+        !matches!(self, Self::None)
     }
 
     /// Schließt jedes Menü.
@@ -1041,7 +1056,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_color_picker_is_part_of_the_one_open_menu() {
         let mut menu: OpenMenu<(i32, i32), u8> = OpenMenu::default();
         assert_eq!(menu.color(), None);
@@ -1063,8 +1077,10 @@ mod tests {
         assert_eq!(menu.take_color(), Some(TrackId(6)));
         assert_eq!(menu, OpenMenu::None);
         menu.open_color(TrackId(1));
+        assert!(menu.is_open(), "die Farbauswahl zählt als offenes Menü");
         menu.close();
         assert_eq!(menu.color(), None);
+        assert!(!menu.is_open());
     }
 
     #[test]

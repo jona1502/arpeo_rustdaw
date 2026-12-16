@@ -361,6 +361,7 @@ impl SongPage {
         // Das Send Overlay ist das neuere: ein offenes Menü der Seite (Spur oder Insert) schließt.
         self.close_menu(cx);
         self.close_insert_menu(cx);
+        self.dismiss_color_picker(window, cx);
         self.sends
             .open(track, slot, anchor, Kind::Menu(MenuKind::Add), window, cx);
     }
@@ -379,6 +380,7 @@ impl SongPage {
         }
         self.close_menu(cx);
         self.close_insert_menu(cx);
+        self.dismiss_color_picker(window, cx);
         self.sends
             .open(track, slot, at, Kind::Menu(MenuKind::Chip), window, cx);
     }
@@ -417,6 +419,7 @@ impl SongPage {
         );
         self.close_menu(cx);
         self.close_insert_menu(cx);
+        self.dismiss_color_picker(window, cx);
         self.sends.open(
             track,
             slot,
@@ -487,6 +490,11 @@ impl SongPage {
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::AddSendTrack(Box::new(edit)));
         self.project_edited(cx);
+    }
+
+    /// Schließt das Send Overlay sofort und gibt den Fokus zurück.
+    pub(crate) fn close_send_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sends.close(window, cx, true);
     }
 
     /// Gleicht das Overlay mit dem Projekt ab, siehe [`SendsView`]. Vor jedem Zeichnen.

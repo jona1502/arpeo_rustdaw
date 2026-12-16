@@ -341,8 +341,8 @@ pub fn remove_send_edit(project: &Project, track: TrackId, slot: usize) -> Optio
 /// Die beiden Overlays der Song Seite, die sich ausschließen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
-    /// Das offene Menü der Song Seite (`OpenMenu`): Kontextmenü einer Spur oder Menü eines
-    /// Insert Platzes.
+    /// Das offene Menü der Song Seite (`OpenMenu`): Kontextmenü einer Spur, Menü eines Insert
+    /// Platzes oder Farbauswahl.
     Menu,
     /// Menü oder Fenster an einem Send Feld.
     Send,

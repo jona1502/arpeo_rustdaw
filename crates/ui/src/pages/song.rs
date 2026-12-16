@@ -94,9 +94,10 @@ pub enum SongEvent {
     AddSendTrack(Box<AddSendTrackEdit>),
 }
 
-/// Die offene Farbauswahl einer Spur.
+/// Fokus und Rückgabe der offenen Farbauswahl. Dass sie offen ist und für welche Spur, steht
+/// in `SongPage::menu` ([`OpenMenu::Color`]), hier nur, was daran hängt.
 struct ColorPicker {
-    /// Die Spur, deren Farbe gewählt wird.
+    /// Die Spur der Auswahl, damit ein Wechsel des Menüs auffällt.
     track: TrackId,
     /// Fokus der Auswahl, damit Escape sie schließen kann.
     focus: FocusHandle,
@@ -135,11 +136,12 @@ pub struct SongPage {
     timeline: Entity<TimelineView>,
     /// Die eine Quelle der senkrechten Scroll Position von Spurliste und Zeitleiste.
     scroll: SharedScroll,
-    /// Das offene Menü, höchstens eines: Spur Kontextmenü oder Menü eines Insert Platzes.
+    /// Das offene Menü, höchstens eines: Spur Kontextmenü, Menü eines Insert Platzes oder
+    /// Farbauswahl einer Spur.
     menu: OpenMenu<Point<Pixels>, InsertMenu>,
     /// Der gewählte Clip der Zeitleiste mit seiner Spur.
     selected: Option<(TrackId, ClipId)>,
-    /// Die geöffnete Farbauswahl, höchstens eine.
+    /// Fokus der geöffneten Farbauswahl, solange `menu` sie offen hält.
     picker: Option<ColorPicker>,
     /// Fokus, den die nächste Zeichnung zurückgibt, nachdem die Farbauswahl geschlossen wurde.
     pending_focus: Option<FocusHandle>,
@@ -419,6 +421,7 @@ impl SongPage {
     /// Farbe schon, tauschen beide. Ändert sich nichts (gleiche Farbe, Spur fehlt), gibt es
     /// keinen Edit.
     pub fn set_track_color(&mut self, track: TrackId, color: Rgb, cx: &mut Context<Self>) {
+        self.menu.take_color();
         self.drop_picker();
         if let Some(edit) = set_color_edit(&self.project, track, color) {
             edit.apply_project(&mut self.project);
@@ -430,6 +433,7 @@ impl SongPage {
     /// Ersetzt das Projekt durch das Demo Projekt "Night Passage". Das ist ein Edit, Undo
     /// bringt das bisherige Projekt zurück.
     pub fn load_demo(&mut self, cx: &mut Context<Self>) {
+        self.menu.take_color();
         self.drop_picker();
         let edit = ReplaceProjectEdit {
             label: "Demo Projekt laden".to_string(),
@@ -443,7 +447,7 @@ impl SongPage {
 
     /// Die Spur, deren Farbauswahl offen ist.
     pub fn color_picker(&self) -> Option<TrackId> {
-        self.picker.as_ref().map(|p| p.track)
+        self.menu.color()
     }
 
     /// Der Fokus der offenen Farbauswahl, an den die Ansicht ihr Popover bindet.
@@ -452,7 +456,7 @@ impl SongPage {
     }
 
     /// Öffnet die Farbauswahl der Spur mit Fokus darin, oder schließt sie, wenn sie dieser
-    /// Spur schon offen ist. Eine Auswahl einer anderen Spur wird ersetzt.
+    /// Spur schon offen ist. Jedes andere offene Menü und das Send Overlay gehen zu.
     pub fn toggle_color_picker(
         &mut self,
         track: TrackId,
@@ -460,11 +464,20 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) {
         if self.color_picker() == Some(track) {
+            self.menu.close();
             self.drop_picker();
         } else {
-            let restore = window.focused(cx);
+            // Erst das Send Overlay schließen: es gibt den Fokus zurück, den die Auswahl danach
+            // als ihren Rückgabefokus merkt.
+            self.close_send_overlay(window, cx);
+            // Eine Auswahl einer anderen Spur wird ersetzt, der ursprüngliche Fokus bleibt.
+            let restore = match self.picker.take() {
+                Some(old) => old.restore,
+                None => window.focused(cx),
+            };
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            self.menu.open_color(track);
             self.picker = Some(ColorPicker {
                 track,
                 focus,
@@ -476,8 +489,20 @@ impl SongPage {
 
     /// Schließt die Farbauswahl.
     pub fn close_color_picker(&mut self, cx: &mut Context<Self>) {
-        if self.picker.is_some() {
+        if self.menu.take_color().is_some() {
             self.drop_picker();
+            cx.notify();
+        }
+    }
+
+    /// Schließt die Farbauswahl sofort und gibt den Fokus zurück, bevor ein anderes Overlay
+    /// ihn für sich nimmt.
+    pub(crate) fn dismiss_color_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.take_color();
+        if let Some(picker) = self.picker.take() {
+            if let Some(restore) = picker.restore {
+                window.focus(&restore, cx);
+            }
             cx.notify();
         }
     }
@@ -715,10 +740,23 @@ impl SongPage {
         }
     }
 
-    /// Schließt die Farbauswahl und merkt vor, den Fokus zurückzugeben.
+    /// Gibt den Fokus der Farbauswahl auf und merkt vor, ihn bei der nächsten Zeichnung
+    /// zurückzugeben. Das Menü selbst schließt der Aufrufer.
     fn drop_picker(&mut self) {
         if let Some(picker) = self.picker.take() {
             self.pending_focus = picker.restore;
+        }
+    }
+
+    /// Gleicht den Fokus der Farbauswahl mit dem offenen Menü ab: hat ein anderes Menü sie
+    /// ersetzt oder geschlossen (Spur Menü, Insert Menü, Escape), geht der Fokus zurück.
+    fn sync_color_picker(&mut self) {
+        let stale = self
+            .picker
+            .as_ref()
+            .is_some_and(|p| self.menu.color() != Some(p.track));
+        if stale {
+            self.drop_picker();
         }
     }
 
@@ -821,10 +859,11 @@ impl SongPage {
 
 impl Render for SongPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_color_picker();
         if let Some(focus) = self.pending_focus.take() {
             window.focus(&focus, cx);
         }
-        self.sync_send_overlay(!matches!(self.menu, OpenMenu::None), window, cx);
+        self.sync_send_overlay(self.menu.is_open(), window, cx);
         let send_ui = self.sends.ui();
         if self.focus_pending {
             self.focus_pending = false;
