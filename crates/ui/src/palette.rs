@@ -166,6 +166,11 @@ impl Palette {
         }
     }
 
+    /// Setzt das Theme, damit die Palette zum hellen oder dunklen Modus der Shell passt.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+    }
+
     /// Zustand der Palette, etwa für Tests der Einbindung.
     pub fn state(&self) -> &PaletteState {
         &self.state

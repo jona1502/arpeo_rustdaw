@@ -235,7 +235,12 @@ impl Shell {
             self.close_palette(window, cx);
             return;
         }
-        let palette = cx.new(|cx| Palette::new(default_registry(), cx));
+        let theme = self.theme;
+        let palette = cx.new(|cx| {
+            let mut palette = Palette::new(default_registry(), cx);
+            palette.set_theme(theme);
+            palette
+        });
         let sub = cx.subscribe_in(
             &palette,
             window,
