@@ -1,6 +1,9 @@
 //! Maße und Umrechnungen der Mixer Ansicht ohne gpui.
 
+use rustdaw_model::{Slot, Track};
+
 use crate::mixer::db_to_position;
+use crate::song::track_list::SlotWindow;
 
 /// Breite eines Kanalzugs in Pixeln.
 pub const STRIP_W: f32 = 92.0;
@@ -8,8 +11,10 @@ pub const STRIP_W: f32 = 92.0;
 /// Höhe der Fader Bahn in Pixeln.
 pub const FADER_H: f32 = 180.0;
 
-/// Höhe einer Insert Zeile in Pixeln.
-pub const SLOT_H: f32 = 18.0;
+/// Höhe einer Insert Zeile in Pixeln. Fünf Zeilen (ein Fenster A bis E oder F bis J) statt
+/// zehn, damit der Kanalzug im 320 Pixel hohen Dock nicht noch länger wird als nötig: zehn
+/// Zeilen wären rund 110 Pixel mehr, das Dock scrollt ohnehin senkrecht.
+pub const SLOT_H: f32 = 16.0;
 
 /// Deckkraft eines nicht hörbaren Kanalzugs.
 pub const DIM_OPACITY: f32 = 0.45;
@@ -59,6 +64,38 @@ pub fn slot_letter(index: usize) -> char {
         Ok(i) if i < 10 => char::from(b'A' + i),
         _ => '?',
     }
+}
+
+/// Eine Zeile der Insert Spalte eines Kanalzugs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotRow {
+    /// Platz in der Spur, 0 bis 9.
+    pub slot: usize,
+    /// Buchstabe des Platzes, A bis J.
+    pub letter: char,
+    /// Name des Plugins, `None` bei freiem Platz.
+    pub plugin: Option<String>,
+    /// Ob das Plugin umgangen wird, bei freiem Platz `false`.
+    pub bypass: bool,
+}
+
+/// Die Zeilen der Insert Spalte für das Fenster `window`, immer fünf, von oben nach unten.
+pub fn slot_rows(track: &Track, window: SlotWindow) -> Vec<SlotRow> {
+    window
+        .range()
+        .map(|slot| {
+            let (plugin, bypass) = match track.inserts.get(slot) {
+                Some(Slot::Plugin { name, bypass }) => (Some(name.clone()), *bypass),
+                _ => (None, false),
+            };
+            SlotRow {
+                slot,
+                letter: slot_letter(slot),
+                plugin,
+                bypass,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -112,5 +149,39 @@ mod tests {
         assert_eq!(slot_letter(9), 'J');
         assert_eq!(slot_letter(10), '?');
         assert_eq!(slot_letter(usize::MAX), '?');
+    }
+
+    fn track_with(plugins: &[(usize, &str, bool)]) -> Track {
+        let mut t = Track::new(
+            rustdaw_model::TrackId(0),
+            "Drums",
+            rustdaw_model::Rgb(1, 2, 3),
+            rustdaw_model::TrackKind::Audio,
+        );
+        for &(i, name, bypass) in plugins {
+            t.inserts[i] = rustdaw_model::Slot::Plugin {
+                name: name.to_string(),
+                bypass,
+            };
+        }
+        t
+    }
+
+    #[test]
+    fn slot_rows_cover_the_window_with_letters() {
+        let t = track_with(&[(1, "EQ", false), (6, "Comp", true)]);
+        let ae = slot_rows(&t, SlotWindow::AE);
+        assert_eq!(ae.len(), 5);
+        assert_eq!(ae[0].letter, 'A');
+        assert_eq!(ae[0].plugin, None);
+        assert_eq!(ae[1].slot, 1);
+        assert_eq!(ae[1].plugin.as_deref(), Some("EQ"));
+        assert!(!ae[1].bypass);
+        let fj = slot_rows(&t, SlotWindow::FJ);
+        assert_eq!(fj.len(), 5);
+        assert_eq!((fj[0].slot, fj[0].letter), (5, 'F'));
+        assert_eq!(fj[1].plugin.as_deref(), Some("Comp"));
+        assert!(fj[1].bypass);
+        assert_eq!(fj[4].letter, 'J');
     }
 }
