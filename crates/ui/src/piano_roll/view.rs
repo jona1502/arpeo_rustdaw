@@ -23,7 +23,10 @@
 //! dieser Änderungen ist ein Undo Schritt. Strg+Z und Strg+Y behandelt die Ansicht nicht, sie
 //! erreichen den globalen Undo. In der
 //! Velocity Spur setzt senkrechtes Ziehen die Velocity. Das Mausrad scrollt senkrecht, Umschalt
-//! mit Rad waagerecht, Strg mit Rad zoomt waagerecht.
+//! mit Rad waagerecht, Strg mit Rad zoomt waagerecht, Alt mit Rad (oder Strg+Umschalt mit Rad) zoomt senkrecht
+//! ([`super::geometry::ROW_H_MIN`] bis [`super::geometry::ROW_H_MAX`] Pixel pro Taste) und hält
+//! die Taste unter dem Zeiger fest. Die Taste `f` zoomt auf die Noten des Clips (ohne Noten
+//! auf den ganzen Clip um C4), nur außerhalb der Schritteingabe, `f` ist keine Klaviertaste.
 //!
 //! Der Knopf "Eingabe" schaltet die Schritteingabe ein: die Tasten des Tastaturklaviers setzen
 //! Noten an den Schrittcursor (siehe [`super::step_input`]), Pfeil hoch und runter wechseln die
@@ -65,8 +68,8 @@ use super::NotesEdit;
 use super::chords::Chord;
 use super::clipboard::Board;
 use super::geometry::{
-    KEYS_W, ROW_H, clamp_scroll_y, initial_scroll_y, split_heights, y_to_pitch_clamped,
-    y_to_velocity,
+    KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_heights,
+    y_to_pitch_clamped, y_to_velocity,
 };
 use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
@@ -137,6 +140,8 @@ pub struct PianoRollView {
     selected: Vec<usize>,
     viewport: Viewport,
     scroll_y: f32,
+    /// Höhe einer Tastenzeile in Pixel, per Alt+Rad oder Strg+Umschalt+Rad zoombar.
+    row_h: f32,
     /// Ob Zoom und Scroll beim nächsten bekannten Maß auf den Clip gesetzt werden.
     pending_fit: bool,
     theme: Theme,
@@ -182,6 +187,7 @@ impl PianoRollView {
             selected: Vec::new(),
             viewport: Viewport::new(0.0, INITIAL_PX_PER_TICK),
             scroll_y: 0.0,
+            row_h: ROW_H,
             pending_fit: false,
             theme,
             grid: Grid {
@@ -311,9 +317,24 @@ impl PianoRollView {
         if let (true, Some(open)) = (self.pending_fit, &self.open) {
             self.pending_fit = false;
             self.viewport.zoom_to_fit(Tick::ZERO..open.length);
-            self.scroll_y = initial_scroll_y(&open.notes, ROW_H, layout.grid_h);
+            self.scroll_y = initial_scroll_y(&open.notes, self.row_h, layout.grid_h);
         }
-        self.scroll_y = clamp_scroll_y(self.scroll_y, ROW_H, layout.grid_h);
+        self.scroll_y = clamp_scroll_y(self.scroll_y, self.row_h, layout.grid_h);
+    }
+
+    /// "Auf Noten zoomen": passt Zoom und Ausschnitt waagerecht und senkrecht an die Noten des
+    /// offenen Clips an, ohne Noten an den ganzen Clip um C4.
+    fn fit_to_notes(&mut self) {
+        let Some(layout) = self.layout() else {
+            return;
+        };
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let fit = fit_to_notes(&open.notes, open.length, layout.grid_h);
+        self.viewport.zoom_to_fit(fit.range);
+        self.row_h = fit.row_h;
+        self.scroll_y = fit.scroll_y;
     }
 
     /// Position eines Fensterpunkts in der Ansicht.
@@ -329,7 +350,7 @@ impl PianoRollView {
         let (x, y) = self.local(position);
         Pointer {
             tick: self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)),
-            pitch: y_to_pitch_clamped(y, ROW_H, self.scroll_y),
+            pitch: y_to_pitch_clamped(y, self.row_h, self.scroll_y),
             velocity: y_to_velocity(y - layout.grid_h, layout.lane_h),
         }
     }
@@ -400,6 +421,7 @@ impl Render for PianoRollView {
             grid: self.grid,
             scale: self.scale,
             scroll_y: self.scroll_y,
+            row_h: self.row_h,
             color: open.color.or(self.track_color).map_or(t.accent, |c| Color {
                 r: c.0,
                 g: c.1,

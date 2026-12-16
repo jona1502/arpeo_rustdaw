@@ -8,7 +8,7 @@ use rustdaw_model::{Note, Tick};
 
 use super::super::cliplen::HANDLE_H;
 use super::super::geometry::{
-    KEYS_W, ROW_H, note_rect, pitch_top, split_heights, velocity_bar_h, visible_pitches,
+    KEYS_W, note_rect, pitch_top, split_heights, velocity_bar_h, visible_pitches,
 };
 use super::super::notes::{Grid, is_black_key, pitch_name};
 use super::super::scale::ScaleSetting;
@@ -42,6 +42,8 @@ pub(super) struct PaintInput {
     pub(super) grid: Grid,
     pub(super) scale: ScaleSetting,
     pub(super) scroll_y: f32,
+    /// Höhe einer Tastenzeile in Pixel.
+    pub(super) row_h: f32,
     pub(super) color: Color,
     pub(super) clip_len: Tick,
     /// Ob der Griff am Clipende hervorgehoben ist (Hover oder Zug).
@@ -207,15 +209,15 @@ fn paint_grid(
 ) {
     let t = &input.theme;
     let pal = palette(t);
-    for pitch in visible_pitches(ROW_H, input.scroll_y, grid_h) {
-        let y = pitch_top(pitch, ROW_H, input.scroll_y);
+    for pitch in visible_pitches(input.row_h, input.scroll_y, grid_h) {
+        let y = pitch_top(pitch, input.row_h, input.scroll_y);
         let base = if is_black_key(pitch) {
             pal.black_row
         } else {
             pal.white_row
         };
         let row = row_color(base, input.scale, pitch, t);
-        window.paint_quad(fill(frame.rect(KEYS_W, y, grid_w, ROW_H), hsla(row)));
+        window.paint_quad(fill(frame.rect(KEYS_W, y, grid_w, input.row_h), hsla(row)));
         // Unter jedem C (Oktavgrenze) eine kräftigere Linie, sonst eine feine unter jeder Zeile.
         let line = if pitch % 12 == 0 {
             t.border
@@ -223,7 +225,7 @@ fn paint_grid(
             t.grid_beat
         };
         window.paint_quad(fill(
-            frame.rect(KEYS_W, y + ROW_H - 1.0, grid_w, 1.0),
+            frame.rect(KEYS_W, y + input.row_h - 1.0, grid_w, 1.0),
             hsla(line),
         ));
     }
@@ -240,7 +242,7 @@ fn paint_grid(
     }
     paint_clip_handle(input, end, frame, (grid_w, grid_h), window);
     for note in &input.ghosts {
-        let r = note_rect(note, viewport, ROW_H, input.scroll_y);
+        let r = note_rect(note, viewport, input.row_h, input.scroll_y);
         if r.right() < 0.0 || r.x > grid_w || r.bottom() < 0.0 || r.y > grid_h {
             continue;
         }
@@ -261,7 +263,7 @@ fn paint_grid(
         ));
     }
     for (i, note) in input.notes.iter().enumerate() {
-        let r = note_rect(note, viewport, ROW_H, input.scroll_y);
+        let r = note_rect(note, viewport, input.row_h, input.scroll_y);
         if r.right() < 0.0 || r.x > grid_w || r.bottom() < 0.0 || r.y > grid_h {
             continue;
         }
@@ -297,18 +299,21 @@ fn paint_grid(
 fn paint_keys(input: &PaintInput, frame: &Frame, grid_h: f32, window: &mut Window, cx: &mut App) {
     let t = &input.theme;
     let pal = palette(t);
-    for pitch in visible_pitches(ROW_H, input.scroll_y, grid_h) {
-        let y = pitch_top(pitch, ROW_H, input.scroll_y);
-        window.paint_quad(fill(frame.rect(0.0, y, KEYS_W, ROW_H), hsla(pal.white_key)));
+    for pitch in visible_pitches(input.row_h, input.scroll_y, grid_h) {
+        let y = pitch_top(pitch, input.row_h, input.scroll_y);
+        window.paint_quad(fill(
+            frame.rect(0.0, y, KEYS_W, input.row_h),
+            hsla(pal.white_key),
+        ));
         if is_black_key(pitch) {
             let black_w = KEYS_W * BLACK_KEY_FRAC;
             window.paint_quad(fill(
-                frame.rect(0.0, y, black_w, ROW_H),
+                frame.rect(0.0, y, black_w, input.row_h),
                 hsla(pal.black_key),
             ));
         } else {
             window.paint_quad(fill(
-                frame.rect(0.0, y + ROW_H - 1.0, KEYS_W, 1.0),
+                frame.rect(0.0, y + input.row_h - 1.0, KEYS_W, 1.0),
                 hsla(t.border),
             ));
         }
@@ -319,7 +324,7 @@ fn paint_keys(input: &PaintInput, frame: &Frame, grid_h: f32, window: &mut Windo
                 FONT_SMALL,
                 hsla(pal.key_label),
                 frame.origin,
-                (6.0, y + ROW_H / 2.0),
+                (6.0, y + input.row_h / 2.0),
                 window,
                 cx,
             );
