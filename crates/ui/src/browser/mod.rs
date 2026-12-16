@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod tree;
+
 use gpui::{
     AppContext, Context, ExternalPaths, Hsla, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
