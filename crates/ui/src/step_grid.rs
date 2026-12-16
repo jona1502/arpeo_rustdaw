@@ -107,6 +107,12 @@ impl StepGrid {
         }
     }
 
+    /// Wechselt das Theme und zeichnet neu.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// Übernimmt ein Ereignis der Engine und zeichnet bei Änderung neu.
     pub fn apply_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         let before = self.state.playhead();
