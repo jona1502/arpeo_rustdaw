@@ -17,12 +17,12 @@ pub trait Effect {
 
 /// Legt eine Verzoegerungsleitung aus `len` Nullen an und beschreibt jede Seite einmal.
 ///
-/// `vec![0.0; n]` holt grosse Puffer als nur reservierte Seiten, die das System erst beim
+/// `vec![0; n]` holt grosse Puffer als nur reservierte Seiten, die das System erst beim
 /// ersten Zugriff einblendet. Ohne dieses Vorbeschreiben passierte das im Audio Thread.
 /// `black_box` verbirgt die Herkunft des Speichers, damit der Compiler das Fuellen nicht
 /// als ueberfluessig streicht.
-pub(crate) fn prefaulted_line(len: usize) -> Vec<f32> {
-    let mut buf = vec![0.0; len];
-    std::hint::black_box(buf.as_mut_slice()).fill(0.0);
+pub(crate) fn prefaulted_line<T: Copy + Default>(len: usize) -> Vec<T> {
+    let mut buf = vec![T::default(); len];
+    std::hint::black_box(buf.as_mut_slice()).fill(T::default());
     buf
 }

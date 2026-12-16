@@ -9,7 +9,7 @@
 //! Raumgroesse und Daempfung wirken nur in der Rueckkopplung der Kammfilter, ein Sprung dort
 //! erscheint nicht am Ausgang, sie gelten sofort. Die Vorverzoegerung springt.
 
-use crate::effect::Effect;
+use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, coef};
 
@@ -53,7 +53,7 @@ impl Comb {
     fn new(tuning: usize, max_rate: f32) -> Self {
         let cap = (tuning as f32 * max_rate / BASE_RATE).ceil() as usize + 1;
         Self {
-            buf: vec![0.0; cap],
+            buf: prefaulted_line(cap),
             len: cap,
             idx: 0,
             store: 0.0,
@@ -96,7 +96,7 @@ impl Allpass {
     fn new(tuning: usize, max_rate: f32) -> Self {
         let cap = (tuning as f32 * max_rate / BASE_RATE).ceil() as usize + 1;
         Self {
-            buf: vec![0.0; cap],
+            buf: prefaulted_line(cap),
             len: cap,
             idx: 0,
         }
@@ -165,7 +165,7 @@ impl Reverb {
                 .iter()
                 .map(|&t| Allpass::new(t + STEREO_SPREAD, max))
                 .collect(),
-            predelay: vec![0.0; predelay_cap],
+            predelay: prefaulted_line(predelay_cap),
             predelay_write: 0,
             predelay_samples: 0,
             sample_rate: 48_000.0,
