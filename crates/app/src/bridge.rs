@@ -9,11 +9,11 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
 use rustdaw_engine::{Command as EngineCommand, Engine, demo_engine};
-use rustdaw_protocol::{Command, Event, Level};
+use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 /// Kleinstes Tempo, das die Engine annimmt.
 pub const BPM_MIN: f32 = 20.0;
@@ -26,21 +26,69 @@ pub const SCRATCH_FRAMES: usize = 1024;
 /// Länge des Zwischenpuffers in Samples (Stereo).
 pub const SCRATCH_LEN: usize = 2 * SCRATCH_FRAMES;
 
+/// Begrenzt ein Tempo wie die Engine auf [`BPM_MIN`] bis [`BPM_MAX`].
+fn clamp_bpm(bpm: f32) -> f32 {
+    bpm.clamp(BPM_MIN, BPM_MAX)
+}
+
 /// Übersetzt einen Befehl der Oberfläche in den der Engine.
 ///
 /// `None`, wenn die Engine dazu nichts versteht oder der Wert unbrauchbar ist.
-pub fn translate(_cmd: Command) -> Option<EngineCommand> {
-    todo!()
+pub fn translate(cmd: Command) -> Option<EngineCommand> {
+    match cmd {
+        Command::Play => Some(EngineCommand::Play),
+        Command::Stop => Some(EngineCommand::Stop),
+        // Die Engine klemmt selbst, hier wird mitgeklemmt, damit das bestätigte Tempo
+        // dem entspricht, was sie nutzt. Ein NaN würde sie sich als Tempo merken.
+        Command::SetTempo { bpm } if bpm.is_finite() => Some(EngineCommand::SetBpm(clamp_bpm(bpm))),
+        Command::SetTempo { .. } => None,
+        Command::ToggleStep { track, step } => Some(EngineCommand::ToggleStep {
+            track: track.0 as usize,
+            step: usize::from(step),
+        }),
+        // Die Engine hat noch keine Parameter nach ParamId. Sobald Spur A auf das Protokoll
+        // umstellt, entfällt diese Brücke ohnehin.
+        Command::SetParam { .. } => None,
+    }
 }
 
 /// Peak und RMS je Kanal eines interleaved Stereo Blocks: `(peak_l, peak_r, rms_l, rms_r)`.
 ///
 /// Linear, nie negativ. Ein leerer Block und nicht endliche Samples ergeben 0.
-pub fn block_levels(_buf: &[f32]) -> (f32, f32, f32, f32) {
-    todo!()
+///
+/// Läuft im Audio Thread: nur Arithmetik über den Puffer, keine Allokation, kein Index, eine
+/// Division nur durch eine geprüfte Frame Zahl größer 0. Ein unvollständiges letztes Frame
+/// wird ignoriert.
+pub fn block_levels(buf: &[f32]) -> (f32, f32, f32, f32) {
+    let (frames, _rest) = buf.as_chunks::<2>();
+    if frames.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
+    // f64, damit die Summe der Quadrate auch bei großen Blöcken und Samples nicht überläuft.
+    let (mut sum_l, mut sum_r) = (0.0f64, 0.0f64);
+    for &[l, r] in frames {
+        // Ein NaN oder Inf würde als Peak oder RMS in der Anzeige hängen bleiben.
+        let l = if l.is_finite() { l } else { 0.0 };
+        let r = if r.is_finite() { r } else { 0.0 };
+        peak_l = peak_l.max(l.abs());
+        peak_r = peak_r.max(r.abs());
+        sum_l += f64::from(l) * f64::from(l);
+        sum_r += f64::from(r) * f64::from(r);
+    }
+    let n = frames.len() as f64; // größer 0, oben geprüft
+    (
+        peak_l,
+        peak_r,
+        (sum_l / n).sqrt() as f32,
+        (sum_r / n).sqrt() as f32,
+    )
 }
 
 /// Pegel vom Audio Thread zur Oberfläche, nur über Atomics.
+///
+/// Alle Werte sind `f32::to_bits` mit `Ordering::Relaxed`. Es gibt keine Reihenfolge zwischen
+/// den vier Werten zu wahren, jeder steht für sich, deshalb reicht Relaxed.
 #[derive(Debug, Default)]
 pub struct LevelMeter {
     peak_l: AtomicU32,
@@ -51,29 +99,80 @@ pub struct LevelMeter {
 
 impl LevelMeter {
     /// Misst einen Block und hält Peaks bis zum nächsten [`LevelMeter::take`].
-    pub fn publish(&self, _buf: &[f32]) {
-        let _ = (&self.peak_l, &self.peak_r, &self.rms_l, &self.rms_r);
-        todo!()
+    ///
+    /// Audio Thread: keine Allokation, keine Sperre, keine Ausgabe, kein Panic.
+    pub fn publish(&self, buf: &[f32]) {
+        let (peak_l, peak_r, rms_l, rms_r) = block_levels(buf);
+        // `block_levels` liefert nur endliche Werte größer oder gleich 0 (kein -0.0, weil
+        // `abs` und `sqrt` es nicht erzeugen). Für solche f32 ordnen die Bitmuster als u32
+        // genauso wie die Werte, deshalb ist `fetch_max` auf den Bits der Maximalwert.
+        self.peak_l.fetch_max(peak_l.to_bits(), Ordering::Relaxed);
+        self.peak_r.fetch_max(peak_r.to_bits(), Ordering::Relaxed);
+        self.rms_l.store(rms_l.to_bits(), Ordering::Relaxed);
+        self.rms_r.store(rms_r.to_bits(), Ordering::Relaxed);
     }
 
-    /// Liest die Pegel und setzt die Peaks zurück.
+    /// Liest die Pegel und setzt die Peaks zurück. Der RMS bleibt der des letzten Blocks.
     pub fn take(&self) -> Level {
-        todo!()
+        Level {
+            peak_l: f32::from_bits(self.peak_l.swap(0, Ordering::Relaxed)),
+            peak_r: f32::from_bits(self.peak_r.swap(0, Ordering::Relaxed)),
+            rms_l: f32::from_bits(self.rms_l.load(Ordering::Relaxed)),
+            rms_r: f32::from_bits(self.rms_r.load(Ordering::Relaxed)),
+        }
     }
 }
 
 /// Der Inhalt des Audio Callbacks: rendert `data` und misst den Pegel.
+///
+/// Die Engine rendert immer Stereo. Hat das Gerät mehr oder weniger Kanäle, geht das Ergebnis
+/// über `scratch` und wird verteilt: Kanal 0 links, Kanal 1 rechts, alle weiteren still. Der
+/// Pegel ist der des Stereo Mixes, nicht der der Gerätekanäle. Bei mehr als 2 Kanälen und
+/// mehr Frames als `scratch` fasst, wird in Stücken gerendert und jedes Stück veröffentlicht.
+///
+/// Audio Thread: keine Allokation, keine Sperre, keine Ausgabe, kein Panic, auch nicht bei
+/// leerem `data` oder `channels == 0`.
 pub fn render_block(
-    _engine: &mut Engine,
-    _scratch: &mut [f32; SCRATCH_LEN],
-    _data: &mut [f32],
-    _channels: usize,
-    _meter: &LevelMeter,
+    engine: &mut Engine,
+    scratch: &mut [f32; SCRATCH_LEN],
+    data: &mut [f32],
+    channels: usize,
+    meter: &LevelMeter,
 ) {
-    todo!()
+    if channels == 2 {
+        engine.render(data);
+        meter.publish(data);
+        return;
+    }
+    if channels == 0 {
+        // `chunks_mut(0)` würde paniken, und ein Gerät ohne Kanäle bekommt Stille.
+        data.fill(0.0);
+        return;
+    }
+    for chunk in data.chunks_mut(channels * SCRATCH_FRAMES) {
+        let frames = chunk.len() / channels;
+        let Some(stereo) = scratch.get_mut(..frames * 2) else {
+            return; // kann nicht vorkommen, frames ist höchstens SCRATCH_FRAMES
+        };
+        engine.render(stereo);
+        meter.publish(stereo);
+        let (frames_in, _) = stereo.as_chunks::<2>();
+        for (&[left, right], dst) in frames_in.iter().zip(chunk.chunks_exact_mut(channels)) {
+            for (k, out) in dst.iter_mut().enumerate() {
+                *out = match k {
+                    0 => left,
+                    1 => right,
+                    _ => 0.0,
+                };
+            }
+        }
+    }
 }
 
 /// Zustand der Brücke ohne cpal.
+///
+/// Führt den Transport selbst, weil die Engine ihn nicht meldet, und bestätigt jeden
+/// Transport Befehl der Oberfläche als [`Event::Transport`].
 pub struct BridgeCore {
     tx: Sender<EngineCommand>,
     playhead: Arc<AtomicUsize>,
@@ -86,9 +185,9 @@ pub struct BridgeCore {
 
 impl BridgeCore {
     /// Kern samt Demo Engine, die der Aufrufer in den Audio Thread bringt.
-    pub fn demo(_sample_rate: f32) -> (Self, Engine) {
-        let (engine, tx) = demo_engine(_sample_rate);
-        let _ = Self {
+    pub fn demo(sample_rate: f32) -> (Self, Engine) {
+        let (engine, tx) = demo_engine(sample_rate);
+        let core = Self {
             playhead: engine.playhead(),
             tx,
             meter: Arc::default(),
@@ -97,30 +196,142 @@ impl BridgeCore {
             last_playhead: 0,
             pending: VecDeque::new(),
         };
-        todo!()
+        (core, engine)
     }
 
     /// Der Pegelspeicher, den der Audio Callback füllt.
     pub fn meter(&self) -> Arc<LevelMeter> {
-        let _ = (
-            &self.tx,
-            &self.playhead,
-            &self.meter,
-            self.playing,
-            self.bpm,
-        );
-        let _ = (self.last_playhead, &self.pending);
-        todo!()
+        Arc::clone(&self.meter)
     }
 
     /// Nimmt einen Befehl der Oberfläche entgegen.
-    pub fn send(&mut self, _cmd: Command) {
-        todo!()
+    ///
+    /// Ist die Engine nicht mehr da, geht der Befehl verloren, der Zustand der Brücke und die
+    /// Bestätigung gelten trotzdem, damit die Oberfläche bedienbar bleibt.
+    pub fn send(&mut self, cmd: Command) {
+        if let Some(engine_cmd) = translate(cmd) {
+            let _ = self.tx.send(engine_cmd);
+        }
+        match cmd {
+            Command::Play => self.playing = true,
+            Command::Stop => self.playing = false,
+            Command::SetTempo { bpm } if bpm.is_finite() => self.bpm = clamp_bpm(bpm),
+            Command::SetTempo { .. } | Command::ToggleStep { .. } | Command::SetParam { .. } => {}
+        }
+        if matches!(
+            cmd,
+            Command::Play | Command::Stop | Command::SetTempo { .. }
+        ) {
+            self.pending.push_back(Event::Transport {
+                playing: self.playing,
+                bpm: self.bpm,
+            });
+        }
     }
 
     /// Übergibt anstehende Ereignisse, dann Playhead bei Änderung, dann den Pegel.
-    pub fn poll(&mut self, _sink: &mut dyn FnMut(Event)) {
-        todo!()
+    pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        while let Some(event) = self.pending.pop_front() {
+            sink(event);
+        }
+        let head = self.playhead.load(Ordering::Relaxed);
+        if head != self.last_playhead {
+            self.last_playhead = head;
+            sink(Event::Playhead {
+                step: u16::try_from(head).unwrap_or(u16::MAX),
+            });
+        }
+        sink(Event::Level {
+            target: MeterTarget::Master,
+            level: self.meter.take(),
+        });
+    }
+}
+
+/// Brücke zum echten Audio Gerät: Engine im cpal Callback, Befehle und Ereignisse über
+/// [`BridgeCore`].
+///
+/// Hält den cpal Stream am Leben, mit dem Drop endet der Ton.
+#[cfg(feature = "audio")]
+pub struct EngineBridge {
+    core: BridgeCore,
+    _stream: Option<cpal::Stream>,
+}
+
+#[cfg(feature = "audio")]
+impl EngineBridge {
+    /// Öffnet das Standard Ausgabegerät. Gelingt das nicht, etwa ohne Soundkarte in der CI,
+    /// steht eine Zeile auf stderr und die Brücke läuft ohne Ton weiter, statt zu paniken.
+    pub fn start() -> Self {
+        match Self::open() {
+            Ok(bridge) => bridge,
+            Err(err) => {
+                eprintln!("rustdaw: kein Audio ({err}), die Oberflaeche laeuft ohne Ton");
+                Self::silent()
+            }
+        }
+    }
+
+    /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
+    /// Pegel bleibt 0.
+    pub fn silent() -> Self {
+        // Die Engine wird nie gerendert und gleich verworfen, `send` ignoriert den Fehler.
+        let (core, _engine) = BridgeCore::demo(48_000.0);
+        Self {
+            core,
+            _stream: None,
+        }
+    }
+
+    /// Öffnet den Ausgabestream wie `daw` (f32 Format, Mehrkanal über `render_block`).
+    fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or("kein Ausgabegeraet gefunden")?;
+        let supported = device.default_output_config()?;
+        if supported.sample_format() != cpal::SampleFormat::F32 {
+            return Err(
+                "das Geraet nutzt kein f32 Format, bitte PipeWire oder PulseAudio ALSA Plugin nutzen"
+                    .into(),
+            );
+        }
+        let config: cpal::StreamConfig = supported.config();
+        let sample_rate = config.sample_rate.0 as f32;
+        let channels = usize::from(config.channels);
+
+        let (core, mut engine) = BridgeCore::demo(sample_rate);
+        let meter = core.meter();
+        let mut scratch = [0.0f32; SCRATCH_LEN];
+        let stream = device.build_output_stream(
+            &config,
+            move |data: &mut [f32], _| {
+                render_block(&mut engine, &mut scratch, data, channels, &meter);
+            },
+            |err| eprintln!("Audio Fehler {err}"),
+            None,
+        )?;
+        stream.play()?;
+        eprintln!(
+            "rustdaw: Ausgabe {} mit {sample_rate} Hz, {channels} Kanaele",
+            device.name().unwrap_or_default()
+        );
+        Ok(Self {
+            core,
+            _stream: Some(stream),
+        })
+    }
+}
+
+#[cfg(all(feature = "audio", feature = "gui"))]
+impl rustdaw_ui::link::EngineLink for EngineBridge {
+    fn send(&mut self, cmd: Command) {
+        self.core.send(cmd);
+    }
+
+    fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        self.core.poll(sink);
     }
 }
 
@@ -128,7 +339,6 @@ impl BridgeCore {
 mod tests {
     use super::*;
     use rustdaw_model::{ParamId, TrackId};
-    use rustdaw_protocol::MeterTarget;
 
     const SR: f32 = 48_000.0;
 
@@ -158,7 +368,6 @@ mod tests {
     // translate
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn translate_passes_play_and_stop_through() {
         assert!(matches!(
             translate(Command::Play),
@@ -171,7 +380,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn translate_maps_tempo_to_set_bpm_within_20_and_400() {
         for (asked, sent) in [(133.0, 133.0), (5.0, 20.0), (1000.0, 400.0)] {
             match translate(Command::SetTempo { bpm: asked }) {
@@ -182,14 +390,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn translate_drops_non_finite_tempo() {
         assert!(translate(Command::SetTempo { bpm: f32::NAN }).is_none());
         assert!(translate(Command::SetTempo { bpm: f32::INFINITY }).is_none());
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn translate_maps_toggle_step_to_usize_indices() {
         let cmd = Command::ToggleStep {
             track: TrackId(2),
@@ -202,7 +408,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn translate_ignores_set_param_for_now() {
         let cmd = Command::SetParam {
             param: ParamId(1),
@@ -214,13 +419,11 @@ mod tests {
     // block_levels
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_levels_of_silence_are_zero() {
         assert_eq!(block_levels(&[0.0; 64]), (0.0, 0.0, 0.0, 0.0));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_levels_of_a_square_wave_of_0_5() {
         let buf: Vec<f32> = (0..64)
             .flat_map(|i| {
@@ -235,7 +438,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_levels_keep_unequal_channels_apart() {
         // links Gleichspannung 1.0, rechts abwechselnd 0.25 und 0
         let buf = [1.0, 0.25, 1.0, 0.0, 1.0, 0.25, 1.0, 0.0];
@@ -248,14 +450,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_levels_of_an_empty_buffer_are_zero_and_do_not_panic() {
         assert_eq!(block_levels(&[]), (0.0, 0.0, 0.0, 0.0));
         assert_eq!(block_levels(&[0.9]), (0.0, 0.0, 0.0, 0.0), "no full frame");
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_levels_ignore_non_finite_samples() {
         let (pl, pr, rl, rr) = block_levels(&[f32::NAN, f32::INFINITY, 0.5, -0.5]);
         for v in [pl, pr, rl, rr] {
@@ -268,7 +468,6 @@ mod tests {
     // LevelMeter
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_meter_keeps_the_maximum_peak_until_taken() {
         let m = LevelMeter::default();
         m.publish(&[0.2, 0.1, 0.2, 0.1]);
@@ -281,7 +480,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_meter_take_resets_peaks_but_keeps_the_last_rms() {
         let m = LevelMeter::default();
         m.publish(&[0.5, 0.5, 0.5, 0.5]);
@@ -295,7 +493,6 @@ mod tests {
     // BridgeCore
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn play_stop_and_tempo_are_confirmed_by_transport_events() {
         let (mut core, _engine) = BridgeCore::demo(SR);
         core.send(Command::Play);
@@ -330,7 +527,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_param_and_bad_tempo_leave_the_state_alone() {
         let (mut core, _engine) = BridgeCore::demo(SR);
         core.send(Command::SetParam {
@@ -346,7 +542,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sending_to_a_gone_engine_does_not_panic() {
         let (mut core, engine) = BridgeCore::demo(SR);
         drop(engine);
@@ -364,7 +559,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn poll_reports_a_level_every_time_and_the_playhead_only_on_change() {
         let (mut core, _engine) = BridgeCore::demo(SR);
         let first = events(&mut core);
@@ -383,7 +577,6 @@ mod tests {
     // Engine und Brücke zusammen, ohne Soundkarte
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn play_makes_the_first_block_audible_on_the_master_meter() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
@@ -405,7 +598,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_stopped_engine_stays_silent() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
@@ -418,7 +610,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_step_reaches_the_engine() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
@@ -434,7 +625,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn more_channels_get_left_and_right_and_silence_and_are_measured_on_the_stereo_mix() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
@@ -457,7 +647,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn degenerate_channel_counts_and_empty_blocks_do_not_panic() {
         let (core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
@@ -467,5 +656,18 @@ mod tests {
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 0, &meter);
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 1, &meter);
         render_block(&mut engine, &mut scratch, &mut [0.0; 7], 2, &meter);
+    }
+
+    #[cfg(feature = "audio")]
+    #[test]
+    fn silent_bridge_still_confirms_the_transport_and_reports_silence() {
+        let mut bridge = EngineBridge::silent();
+        bridge.core.send(Command::Play);
+        let got = events(&mut bridge.core);
+        assert!(got.contains(&Event::Transport {
+            playing: true,
+            bpm: 120.0
+        }));
+        assert_eq!(master_level(&got).peak_l, 0.0);
     }
 }
