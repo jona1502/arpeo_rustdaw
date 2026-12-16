@@ -330,4 +330,11 @@ mod tests {
         assert_eq!(items.first(), Some(&MenuItem::Command(TOOLS_DETECT_TEMPO)));
         assert!(!items.iter().any(|i| matches!(i, MenuItem::Disabled(_))));
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn view_menu_offers_the_history_panel() {
+        let items = Menu::View.items();
+        assert!(items.contains(&MenuItem::Command(CommandId("view.history"))));
+    }
 }

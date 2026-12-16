@@ -810,4 +810,14 @@ mod tests {
         assert!(search(&r, "clip").contains(&MIXER_RESET_CLIPS));
         assert!(search(&r, "zurücks").contains(&MIXER_RESET_CLIPS));
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_history_view_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.all().iter().find(|c| c.id.as_str() == "view.history");
+        assert_eq!(info.map(|c| c.title), Some("Verlauf anzeigen"));
+        assert_eq!(info.map(|c| c.category), Some("Ansicht"));
+        assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+    }
 }

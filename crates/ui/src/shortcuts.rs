@@ -697,4 +697,17 @@ mod tests {
                 .any(|r| r.keys.contains("Clip-Anzeigen zurücksetzen"))
         );
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn history_panel_lists_its_keys() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Verlauf");
+        for keys in ["Klick auf einen Schritt", "Pfeil hoch", "Pos1", "Ende"] {
+            assert!(
+                rows.iter().any(|r| r.keys.contains(keys)),
+                "{keys} fehlt: {rows:?}"
+            );
+        }
+    }
 }

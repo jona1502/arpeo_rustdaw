@@ -128,4 +128,11 @@ mod tests {
         assert!(docks.state(DockSide::Bottom).visible);
         assert_eq!(tab, BottomTab::PianoRoll);
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn history_tab_comes_last_and_is_called_verlauf() {
+        let titles: Vec<_> = BottomTab::ALL.iter().map(|t| t.title()).collect();
+        assert_eq!(titles, ["Mixer", "Piano Roll", "Verlauf"]);
+    }
 }
