@@ -8,7 +8,7 @@
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
 use crate::plan::Plan;
-use crate::plan_mix::PlanTrackValue;
+use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 use crate::playback::Playback;
 use crate::position::{PositionReader, PositionWriter};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -392,7 +392,8 @@ pub struct Engine {
     position: PositionWriter,
     /// Plan, Songposition in Samples, Schleife und Ueberblendung (ADR 0019).
     playback: Playback,
-    /// Pegel je Spur (Post Fader) und Master (nach dem Begrenzer), im Konstruktor angelegt.
+    /// Pegel je Spur (Post Fader), je Plan Spur (nach ihrem Fader) und Master (nach dem
+    /// Begrenzer), im Konstruktor angelegt.
     meters: MeterWriter,
     limiter: Limiter,
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
@@ -448,7 +449,7 @@ impl Engine {
             playhead: Arc::new(AtomicUsize::new(0)),
             position: PositionWriter::default(),
             playback: Playback::new(sample_rate),
-            meters: MeterWriter::new(n_tracks, sample_rate),
+            meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
@@ -468,7 +469,7 @@ impl Engine {
         Arc::clone(&self.playhead)
     }
 
-    /// Pegel aller Spuren und des Masters, lesbar aus jedem Thread (siehe `meter`).
+    /// Pegel aller Spuren, der Plan Spuren und des Masters, lesbar aus jedem Thread (siehe `meter`).
     ///
     /// Die Bank entsteht im Konstruktor, der Leser ist nur ein weiterer `Arc` darauf. Wer die
     /// Engine in den Audio Callback verschiebt, holt sich den Leser vorher, wie `playhead`.
@@ -790,6 +791,8 @@ impl Engine {
             }
             // Bereiche des Plans in den Master Bus, vor Master Lautstaerke, Inserts und Begrenzer.
             self.playback.render(self.playing, bl, br, &mut self.rx);
+            // Die Plan Spuren messen nach ihrem Fader, je Stueck wie die Spuren.
+            self.playback.commit_meters(&mut self.meters, n);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
             for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
                 let master = self.master_ramp.tick();

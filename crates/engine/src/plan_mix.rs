@@ -12,10 +12,11 @@
 //! **Mischung.** Jede Plan Spur bis [`PLAN_MIX_TRACKS`] hat einen Bus. Ihre Bereiche (mit Pegel
 //! des Bereichs und Ueberblendung) und ihr Instrument mischen dort hinein, der Bus laeuft ueber den
 //! Fader der Spur (Pegel, Pan mit gleicher Leistung, Mute, Solo) in die Summe vor dem Master. Nach
-//! Spuren dahinter mischen wie vorher mit den festen Werten
-//! ihres Plans direkt in die Summe.
+//! dem Fader misst das Meter der Spur. Spuren dahinter mischen wie vorher mit den festen Werten
+//! ihres Plans direkt in die Summe, ohne Meter.
 
 use crate::engine::PARAM_RAMP_MS;
+use crate::meter::{ChunkStats, MeterWriter};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{MAX_TRACK_GAIN, Plan, PlanTrack};
 use crate::playback::pan_gains;
@@ -53,6 +54,8 @@ pub(crate) struct PlanMixer {
     used: Box<[bool]>,
     /// Faktor links und rechts je Spur aus Pegel, Pan, Mute und Solo, als Rampe zum Ziel.
     faders: Box<[(Ramp, Ramp)]>,
+    /// Werte nach dem Fader fuer die Meter seit dem letzten [`PlanMixer::commit_meters`].
+    stats: Box<[ChunkStats]>,
 }
 
 impl PlanMixer {
@@ -65,6 +68,7 @@ impl PlanMixer {
             used: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             faders: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
                 .into_boxed_slice(),
+            stats: vec![ChunkStats::default(); PLAN_MIX_TRACKS].into_boxed_slice(),
         }
     }
 
@@ -113,11 +117,18 @@ impl PlanMixer {
         Some((l, r))
     }
 
-    /// Fuehrt jeden benutzten Bus ueber seinen Fader additiv in `out_l` und `out_r`. Ein Bus ohne Signal laesst seinen Fader auf das
+    /// Fuehrt jeden benutzten Bus ueber seinen Fader additiv in `out_l` und `out_r` und sammelt
+    /// die Werte nach dem Fader fuer die Meter. Ein Bus ohne Signal laesst seinen Fader auf das
     /// Ziel springen, hoerbar ist das nicht.
     pub(crate) fn finish(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let n = out_l.len().min(out_r.len()).min(NOTE_BLOCK);
-        for (i, (&used, (fl, fr))) in self.used.iter().zip(self.faders.iter_mut()).enumerate() {
+        for (i, ((&used, (fl, fr)), stats)) in self
+            .used
+            .iter()
+            .zip(self.faders.iter_mut())
+            .zip(self.stats.iter_mut())
+            .enumerate()
+        {
             if !used {
                 fl.snap();
                 fr.snap();
@@ -137,7 +148,17 @@ impl PlanMixer {
                 let (l, r) = (l * fl.tick(), r * fr.tick());
                 *dl += l;
                 *dr += r;
+                stats.add(l, r);
             }
+        }
+    }
+
+    /// Schreibt die seit dem letzten Aufruf gesammelten Werte in die Meter der Plan Spuren, als
+    /// ein Stueck von `frames` Frames. Spuren ohne Signal messen Stille.
+    pub(crate) fn commit_meters(&mut self, meters: &mut MeterWriter, frames: usize) {
+        for (i, stats) in self.stats.iter_mut().enumerate() {
+            meters.commit_plan(i, stats, frames);
+            *stats = ChunkStats::default();
         }
     }
 }

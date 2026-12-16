@@ -20,6 +20,7 @@
 //! mehr braucht.
 
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
+use crate::meter::MeterWriter;
 use crate::notes::{NOTE_BLOCK, NoteBank};
 use crate::plan::Plan;
 use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
@@ -140,6 +141,12 @@ impl Playback {
 
     pub(crate) fn set_loop(&mut self, on: bool) {
         self.loop_on = on;
+    }
+
+    /// Schreibt die Pegel der Plan Spuren seit dem letzten Aufruf in die Meter, fuer ein Stueck
+    /// von `frames` Frames. Ohne Plan messen alle Plan Spuren Stille.
+    pub(crate) fn commit_meters(&mut self, meters: &mut MeterWriter, frames: usize) {
+        self.mixer.commit_meters(meters, frames);
     }
 
     /// `SetPlanTrack`: setzt einen Live Wert in die Spur des aktuellen Plans. Ohne Plan, fuer

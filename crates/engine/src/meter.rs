@@ -3,12 +3,13 @@
 //! Die Engine misst in `render` je Stueck (hoechstens `LIMITER_BLOCK` Frames) Spitze und
 //! Effektivwert jedes Kanals und schreibt sie als `f32::to_bits` in `AtomicU32` (Relaxed).
 //! Die Bank wird einmal im Konstruktor der Engine angelegt und hat feste Groesse: ein Platz je
-//! Spur und einer fuer den Master. Der Audio Thread allokiert nicht, sperrt nicht und gibt
+//! Spur, einer je Plan Spur bis `PLAN_MIX_TRACKS` und einer fuer den Master. Der Audio Thread allokiert nicht, sperrt nicht und gibt
 //! nichts aus. Lesen darf jeder Thread ueber einen [`MeterReader`], den `Engine::meters`
 //! liefert und der sich beliebig klonen laesst.
 //!
-//! Messpunkte: Spur nach den Inserts und nach Gain, Pan und Mute (Post Fader), Master nach
-//! dem Begrenzer, also genau das, was das Geraet bekommt.
+//! Messpunkte: Spur nach den Inserts und nach Gain, Pan und Mute (Post Fader), Plan Spur nach
+//! ihrem Fader (Pegel, Pan, Mute, Solo), Master nach dem Begrenzer, also genau das, was das
+//! Geraet bekommt.
 //!
 //! * **Spitze** ist der groesste Betrag seit dem letzten [`MeterReader::take_track`] oder
 //!   [`MeterReader::take_master`]. So geht zwischen zwei Abfragen keine Spitze verloren,
@@ -80,10 +81,14 @@ impl Slot {
     }
 }
 
-/// Die Plaetze aller Spuren, der Master liegt dahinter auf dem letzten Platz.
+/// Die Plaetze aller Spuren, dahinter die der Plan Spuren, der Master auf dem letzten Platz.
 #[derive(Debug)]
 struct Bank {
     slots: Box<[Slot]>,
+    /// Anzahl der Spuren des Testmusters, ihre Plaetze liegen vorn.
+    tracks: usize,
+    /// Anzahl der Plan Spuren, ihre Plaetze folgen den Spuren.
+    plan_tracks: usize,
 }
 
 /// Lesezugriff auf die Pegel, fuer jeden Thread. Klonen kopiert nur den `Arc`.
@@ -98,22 +103,23 @@ pub struct MeterReader {
 impl MeterReader {
     /// Anzahl der Spuren, die gemessen werden (ohne Master).
     pub fn track_count(&self) -> usize {
-        self.bank.slots.len().saturating_sub(1)
+        self.bank.tracks
     }
 
-    /// Anzahl der Plan Spuren, die gemessen werden. Stub, folgt im naechsten Commit.
+    /// Anzahl der Plan Spuren mit Meter (Index wie `Plan::tracks`), in der Engine
+    /// `PLAN_MIX_TRACKS`. Gemessen wird nach dem Fader der Plan Spur.
     pub fn plan_track_count(&self) -> usize {
-        0
+        self.bank.plan_tracks
     }
 
-    /// Liest eine Plan Spur, ohne zurueckzusetzen. Stub, folgt im naechsten Commit.
-    pub fn plan_track(&self, _track: usize) -> Option<MeterReading> {
-        None
+    /// Liest eine Plan Spur, ohne zurueckzusetzen. `None` bei Spuren ohne Meter.
+    pub fn plan_track(&self, track: usize) -> Option<MeterReading> {
+        self.plan_slot(track).map(Slot::read)
     }
 
-    /// Liest eine Plan Spur und setzt Spitze und Clip zurueck. Stub, folgt im naechsten Commit.
-    pub fn take_plan_track(&self, _track: usize) -> Option<MeterReading> {
-        None
+    /// Liest eine Plan Spur und setzt Spitze und Clip zurueck. `None` bei Spuren ohne Meter.
+    pub fn take_plan_track(&self, track: usize) -> Option<MeterReading> {
+        self.plan_slot(track).map(Slot::take)
     }
 
     /// Liest eine Spur, ohne zurueckzusetzen. `None` bei unbekannter Spur.
@@ -139,6 +145,14 @@ impl MeterReader {
     fn track_slot(&self, track: usize) -> Option<&Slot> {
         if track < self.track_count() {
             self.bank.slots.get(track)
+        } else {
+            None
+        }
+    }
+
+    fn plan_slot(&self, track: usize) -> Option<&Slot> {
+        if track < self.bank.plan_tracks {
+            self.bank.slots.get(self.bank.tracks + track)
         } else {
             None
         }
@@ -182,12 +196,24 @@ pub(crate) struct MeterWriter {
 
 impl MeterWriter {
     /// Legt die Bank fuer `tracks` Spuren und den Master an, ausserhalb des Audio Threads.
+    #[cfg(test)]
     pub(crate) fn new(tracks: usize, sample_rate: f32) -> Self {
-        let slots = (0..=tracks).map(|_| Slot::default()).collect();
+        Self::with_plan_tracks(tracks, 0, sample_rate)
+    }
+
+    /// Legt die Bank fuer `tracks` Spuren, `plan_tracks` Plan Spuren und den Master an,
+    /// ausserhalb des Audio Threads.
+    pub(crate) fn with_plan_tracks(tracks: usize, plan_tracks: usize, sample_rate: f32) -> Self {
+        let len = tracks + plan_tracks + 1;
+        let slots = (0..len).map(|_| Slot::default()).collect();
         let tau_frames = RMS_TIME_MS * 0.001 * sample_rate;
         Self {
-            bank: Arc::new(Bank { slots }),
-            mean_sq: vec![[0.0; 2]; tracks + 1].into_boxed_slice(),
+            bank: Arc::new(Bank {
+                slots,
+                tracks,
+                plan_tracks,
+            }),
+            mean_sq: vec![[0.0; 2]; len].into_boxed_slice(),
             inv_tau_frames: if tau_frames > 0.0 {
                 1.0 / tau_frames
             } else {
@@ -206,6 +232,14 @@ impl MeterWriter {
     /// Platz des Masters.
     pub(crate) fn master(&self) -> usize {
         self.mean_sq.len().saturating_sub(1)
+    }
+
+    /// Schreibt die Werte eines Stuecks in den Platz der Plan Spur `track`, wie [`Self::commit`].
+    /// Eine Plan Spur ohne Meter wird ignoriert.
+    pub(crate) fn commit_plan(&mut self, track: usize, stats: &ChunkStats, frames: usize) {
+        if track < self.bank.plan_tracks {
+            self.commit(self.bank.tracks + track, stats, frames);
+        }
     }
 
     /// Schreibt die Werte eines Stuecks von `frames` Frames in den Platz `slot`.

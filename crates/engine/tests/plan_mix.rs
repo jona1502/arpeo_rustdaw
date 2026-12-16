@@ -271,7 +271,6 @@ fn tracks_past_the_mixer_play_with_their_plan_values() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn every_plan_track_up_to_the_mixer_size_has_a_meter() {
     let (e, _tx) = demo_engine(SR as f32);
     let meters = e.meters();
@@ -284,7 +283,6 @@ fn every_plan_track_up_to_the_mixer_size_has_a_meter() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn plan_track_meters_are_post_fader_and_follow_live_values() {
     let (mut e, mut tx, _) = playing(plan(
         1,
@@ -321,7 +319,6 @@ fn plan_track_meters_are_post_fader_and_follow_live_values() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn plan_track_meters_do_not_depend_on_block_size() {
     let run = |block: usize| {
         let (mut e, _tx, _) = playing(plan(1, vec![left()], vec![dc(0, 0.3)]));
