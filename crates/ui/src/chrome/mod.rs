@@ -5,6 +5,8 @@
 
 pub mod audio_info;
 pub mod menu;
+pub mod state;
 pub mod time_display;
 
 pub use audio_info::AudioInfo;
+pub use state::ChromeState;
