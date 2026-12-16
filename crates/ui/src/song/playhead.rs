@@ -1,15 +1,15 @@
 //! Abspielkopf der Song Seite zwischen den Ereignissen der Engine, ohne gpui.
 //!
-//! Die Engine meldet die Position nur alle Sechzehntel (`Event::Playhead { step }`). Würde die
-//! Oberfläche den Kopf nur dann setzen, spränge er in Schritten von 240 Ticks. Die
-//! [`PlayheadClock`] rechnet zwischen zwei Ereignissen linear mit Tempo und [`PPQ`] weiter und
-//! führt sich beim nächsten Ereignis sanft nach, statt zu springen. Sie ist ein Übergang:
-//! Sobald die Engine die Position mit Sample oder Tick Genauigkeit liefert, bleibt sie als
-//! Glättung (siehe ADR 0011, Nachtrag flüssiger Abspielkopf).
+//! Die Engine meldet die Songposition als `Event::Position { tick, plan }`, etwa 60 mal pro
+//! Sekunde (ADR 0019). Die [`PlayheadClock`] rechnet zwischen zwei Meldungen linear mit Tempo
+//! und [`PPQ`] weiter und führt sich bei der nächsten sanft nach, statt zu springen (siehe
+//! ADR 0011, Nachtrag flüssiger Abspielkopf).
 //!
-//! [`SongPosition`] setzt davor die Step Meldung (0 bis 15, ein Takt in Endlosschleife) in die
-//! Position im Song um, damit der Kopf über den ersten Takt hinaus zu den Clips läuft (ADR 0011,
-//! Nachtrag Songposition).
+//! Solange keine Position angekommen ist (die echte Engine meldet bis zur Integration in
+//! ADR 0019 Schritt 5 nur Steps), gilt der Übergang: Die Engine meldet nur alle Sechzehntel
+//! (`Event::Playhead { step }`), und [`SongPosition`] setzt die Step Meldung (0 bis 15, ein Takt
+//! in Endlosschleife) in die Position im Song um, damit der Kopf über den ersten Takt hinaus zu
+//! den Clips läuft (ADR 0011, Nachtrag Songposition). Mit der ersten Position entfällt das.
 
 use std::time::Instant;
 
@@ -227,8 +227,12 @@ pub struct PlayheadClock {
     ceiling: f64,
     /// Letzter bestätigter Tick, gegen den ein Rücksprung erkannt wird.
     confirmed: f64,
-    /// Rechnet die Steps der Engine in die Position im Song um.
+    /// Rechnet die Steps der Engine in die Position im Song um, solange `exact` nicht gilt.
+    /// Hält auch den Schleifenbereich für beide Wege.
     song: SongPosition,
+    /// Die Engine hat mindestens einmal [`Event::Position`] gemeldet. Dann gilt nur noch diese,
+    /// Steps bewegen den Kopf nicht mehr und Stop lässt ihn stehen (ADR 0019).
+    exact: bool,
 }
 
 impl PlayheadClock {
@@ -244,6 +248,7 @@ impl PlayheadClock {
             ceiling: 0.0,
             confirmed: 0.0,
             song: SongPosition::new(),
+            exact: false,
         }
     }
 
@@ -317,22 +322,27 @@ impl PlayheadClock {
         self.jump(tick.0 as f64, now);
     }
 
-    /// Übernimmt ein Ereignis der Engine: Positionen (`Playhead`) und Transport (Play, Stop,
-    /// Tempo). Pegel haben keinen Bezug und werden ignoriert.
+    /// Übernimmt ein Ereignis der Engine: Positionen (`Position`, ohne sie `Playhead`) und
+    /// Transport (Play, Stop, Tempo). Pegel haben keinen Bezug und werden ignoriert.
     pub fn apply_event(&mut self, event: &Event, now: Instant) {
         match *event {
+            Event::Position { tick, .. } => {
+                self.exact = true;
+                self.on_position(Tick(tick), now);
+            }
+            // Mit Songposition gehört der Step nur noch zum Testmuster der Beat Seite.
+            Event::Playhead { .. } if self.exact => {}
             Event::Playhead { step } => {
                 let tick = self.song.on_step(step, self.playing);
                 self.on_position(tick, now);
             }
             Event::Transport { playing, bpm } => self.on_transport(playing, bpm, now),
-            // Die Uhr übernimmt die Songposition im nächsten Commit (ADR 0019).
-            Event::Level { .. } | Event::Position { .. } => {}
+            Event::Level { .. } => {}
         }
     }
 
-    /// Die Engine bestätigt, dass der Kopf jetzt bei `tick` steht. Heute kommt das einmal je
-    /// Sechzehntel, mit einer genaueren Meldung der Engine bleibt die Glättung gleich.
+    /// Die Engine bestätigt, dass der Kopf jetzt bei `tick` steht: etwa 60 mal pro Sekunde mit
+    /// [`Event::Position`], ohne sie einmal je Sechzehntel aus den Steps.
     pub fn on_position(&mut self, tick: Tick, now: Instant) {
         let c = tick.0 as f64;
         if !self.playing {
@@ -366,12 +376,17 @@ impl PlayheadClock {
     fn on_transport(&mut self, playing: bool, bpm: f32, now: Instant) {
         let bpm = Self::sane_bpm(bpm);
         if !playing {
+            // Mit Songposition hält Stop den Kopf an, wo er ist (ADR 0019), die Engine meldet
+            // die genaue Stelle gleich danach. Ohne sie setzt die Engine auf den Anfang zurück.
+            let head = if self.exact { self.ticks_at(now) } else { 0.0 };
             if let Some(bpm) = bpm {
                 self.bpm = bpm;
             }
             self.playing = false;
-            self.song.reset();
-            self.jump(0.0, now);
+            if !self.exact {
+                self.song.reset();
+            }
+            self.jump(head, now);
             return;
         }
         if !self.playing {
@@ -1107,7 +1122,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_position_moves_the_head_beyond_the_first_bar() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -1119,7 +1133,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_position_is_not_wrapped_at_the_song_length() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -1130,7 +1143,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn after_a_position_the_steps_no_longer_move_the_head() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -1143,7 +1155,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_position_while_stopped_sets_the_head() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -1153,7 +1164,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn with_positions_stop_keeps_the_head_where_it_is() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -1172,7 +1182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_position_at_the_loop_start_after_its_end_is_a_hard_jump() {
         let base = Instant::now();
         let mut clock = looped_clock(base, BAR, 2 * BAR);
@@ -1184,7 +1193,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_seek_answered_by_a_position_lands_there() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -1231,7 +1239,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn positions_are_smoothed_and_run_over_the_whole_song() {
         for (bpm, seed) in [(120.0, 11), (174.0, 12), (60.0, 13)] {
             let samples = simulate_positions(bpm, 4.0, 6.0, seed);
@@ -1256,7 +1263,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_time_display_counts_bars_from_the_position() {
         use crate::chrome::time_display::format_position;
         use rustdaw_model::TempoMap;
