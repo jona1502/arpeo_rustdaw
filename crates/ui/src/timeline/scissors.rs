@@ -4,12 +4,6 @@
 //! genau (wie [`split_tick`]). Landet er am Rand des Clips, entstünde ein leerer Teil, dann gibt
 //! es keinen Schnitt und keine Linie.
 
-#![expect(
-    unused_imports,
-    unused_variables,
-    reason = "Rumpf folgt im nächsten Commit"
-)]
-
 use rustdaw_model::{ClipId, Project, Tick, TrackId};
 
 use super::geometry::{clip_rect, row_top};
@@ -49,7 +43,26 @@ pub fn scissors_cut(
     x: f32,
     y: f32,
 ) -> Option<Cut> {
-    todo!("implemented in next commit")
+    let Hit::Clip { track, clip } = hit_test_in(project, viewport, header_h, row_h, scroll_y, x, y)
+    else {
+        return None;
+    };
+    let tick = split_tick(project, snap, alt, viewport.x_to_tick(f64::from(x)));
+    if !can_split(project, clip, tick) {
+        return None;
+    }
+    let index = project.tracks.iter().position(|t| t.id == track)?;
+    let found = project.track(track)?.clips.iter().find(|c| c.id == clip)?;
+    let top = header_h + row_top(index, row_h, scroll_y);
+    let rect = clip_rect(found, viewport, top, row_h.height(index));
+    Some(Cut {
+        track,
+        clip,
+        tick,
+        x: viewport.tick_to_x(tick) as f32,
+        y: rect.y,
+        h: rect.h,
+    })
 }
 
 #[cfg(test)]
@@ -93,7 +106,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cut_snaps_to_the_grid() {
         // x = 130 sind Tick 5200, auf Viertel (960) gerastet: 4800.
         let c = cut(Snap::Div(4), false, 130.0, ROW_H / 2.0).expect("Schnitt");
@@ -105,7 +117,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_cuts_exactly_under_the_pointer() {
         let c = cut(Snap::Div(4), true, 130.0, ROW_H / 2.0).expect("Schnitt");
         assert_eq!(c.tick, Tick(5200));
@@ -113,7 +124,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_line_spans_the_clip_height() {
         let c = cut(Snap::Off, false, 130.0, ROW_H / 2.0).expect("Schnitt");
         let vp = Viewport::new(960.0, 0.025);
@@ -122,7 +132,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_cut_outside_a_clip() {
         assert_eq!(cut(Snap::Off, false, 50.0, ROW_H / 2.0), None);
         assert_eq!(cut(Snap::Off, false, 130.0, ROW_H * 3.0), None);
@@ -131,7 +140,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_cut_when_the_snap_lands_on_the_clip_edge() {
         // x = 97 sind Tick 3880, auf Takte gerastet: 3840, der Anfang des Clips.
         assert_eq!(cut(Snap::Bar, false, 97.0, ROW_H / 2.0), None);
