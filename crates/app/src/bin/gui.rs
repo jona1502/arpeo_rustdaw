@@ -20,6 +20,7 @@ use std::sync::Arc;
 use rustdaw_app::audio_conf;
 use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
+use rustdaw_app::cached_probe::CachedProbe;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::tempo_decode::AnalysisDetector;
 use rustdaw_app::ui_conf::{self, FilePreferences};
@@ -28,6 +29,7 @@ use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
+use rustdaw_ui::song::import::AudioProbe;
 use rustdaw_ui::step_grid::TrackRow;
 use rustdaw_ui::tempo_detect::{FixedDetector, TempoDetector};
 
@@ -124,13 +126,12 @@ fn main() {
     } else {
         Arc::new(AnalysisDetector)
     };
-    rustdaw_ui::run_with_detector(
-        link,
-        rows,
-        audio,
-        Arc::new(AnyProbe),
-        devices,
-        prefs,
-        detector,
-    );
+    // Der Wellenform Cache liegt im Cache Ordner des Nutzers. Die Mock Engine schreibt dort
+    // nichts hin, wie bei den Einstellungen.
+    let probe: Arc<dyn AudioProbe> = if mock_requested() {
+        Arc::new(AnyProbe)
+    } else {
+        Arc::new(CachedProbe::for_user(AnyProbe))
+    };
+    rustdaw_ui::run_with_detector(link, rows, audio, probe, devices, prefs, detector);
 }

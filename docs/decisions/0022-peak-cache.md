@@ -1,0 +1,22 @@
+# 0022 Wellenform Cache auf der Platte
+
+Beim Import dekodiert die app jede Audio Datei vollständig und baut daraus Dauer, grobe Spitzenwerte und die feine Min/Max Wellenform (`PeakPyramid`, ADR 0008, Nachtrag Feine Wellenform). Zieht man dieselbe Datei erneut auf die Song Seite oder startet die DAW neu, passiert das alles noch einmal. Bei langen MP3 oder FLAC Dateien dauert das Sekunden. ROADMAP M3 Spur A verlangt einen Wellenform Cache, TECHSTACK sagt, Wellenformen werden aus dem Peak Cache gezeichnet.
+
+## Entscheidung
+
+* **Ort.** Format und Speicher liegen in `rustdaw_analysis::peak_cache` (`PeakCache`, `SourceKey`, `CachedPeaks`, `encode`, `decode`), nur mit `std`, ohne Zugriff auf die Umgebung. Die app setzt in `cached_probe` die Leseschicht `CachedProbe` um `AnyProbe` und wählt den Ordner. `ui` liest und schreibt weiter keine Dateien, `model`, `protocol` und `engine` sind unverändert. Keine neue Abhängigkeit. Nicht zu verwechseln mit `ui::timeline::peaks::PeakCache`, dem Zwischenspeicher fertiger Spalten im Arbeitsspeicher der Zeitleiste.
+* **Ordner.** `$XDG_CACHE_HOME/rustdaw/peaks`, ein relativer oder leerer Wert gilt nicht, sonst `~/.cache/rustdaw/peaks`. Ohne beides läuft der Import ohne Cache. Mit der Mock Engine bleibt der Cache aus, wie die Einstellungen (ADR 0018).
+* **Schlüssel.** Kanonischer Pfad, Dateigröße und Änderungszeit in Sekunden und Nanosekunden, dazu die Format Version. Der Dateiname ist der FNV-1a Hash (64 Bit) des Pfads mit Endung `.peaks`, der volle Schlüssel steht im Kopf. Weicht etwas ab, ist das ein Fehlschlag. Der Schlüssel wird vor dem Dekodieren gelesen, ändert sich die Datei währenddessen, passt der Eintrag beim nächsten Mal nicht und wird neu gebaut.
+* **Format.** Little endian ohne Ausrichtung: Kennung `RDAWPEAK`, Version `u32` (jetzt 1), Pfad, Größe, Änderungszeit, Dauer `f64`, Frames, Blockgröße der Ebene 0, Anzahl und Werte der groben Spitzenwerte (`f32`) und der Blöcke der Ebene 0 (`f32` Paare), am Ende eine FNV-1a Prüfsumme über alles davor. Die Tabelle steht in der Moduldoku. Nur Ebene 0 wird gespeichert, `PeakPyramid::from_base` baut die übrigen beim Laden. Das halbiert die Datei und ergibt genau dieselben Ebenen wie beim Dekodieren.
+* **Kaputte Dateien.** Falsche Kennung, andere Version, falsche Prüfsumme, falsche Länge, ungültige Werte oder ein fremder Schlüssel ergeben `None`, nie einen Fehler und nie eine Panik. Die Längen werden vor jeder Anlage gegen die Dateigröße geprüft, Dateien über 64 MiB nicht gelesen. Der nächste Import überschreibt den Eintrag.
+* **Schreiben.** In eine Temporärdatei `.<hash>.<pid>.<zähler>.tmp` im selben Ordner, dann `rename`. Ein Leser sieht nur die alte oder die neue Datei. Scheitert ein Schritt, wird die Temporärdatei gelöscht. Kein `fsync`: nach einem Stromausfall fängt die Prüfsumme eine leere oder halbe Datei ab, und der Eintrag wird neu gebaut.
+* **Obergrenze.** `PeakCache::with_max_bytes`, in der app 512 MiB. Nach jedem Schreiben werden `*.peaks` Dateien nach Änderungszeit, älteste zuerst, gelöscht, bis die Summe passt. Ein Treffer setzt die Änderungszeit auf jetzt, so verhält sich das wie LRU. Der gerade geschriebene Eintrag bleibt immer, andere Dateien im Ordner bleiben unberührt.
+* **Threads.** `CachedProbe::probe` läuft im Hintergrund Task des Imports, wie das Dekodieren. Nie im UI Thread, nie im Audio Thread. Fehler des Caches (Ordner nicht beschreibbar, Platte voll) führen zum normalen Dekodieren, Fehler beim Dekodieren werden nicht gespeichert.
+
+## Folgen
+
+* Ein zweiter Import derselben, unveränderten Datei liest nur noch eine Datei von höchstens gut 8 MiB, meist wenige KiB bis wenige MiB, und baut die Ebenen in linearer Zeit.
+* Wer das Format ändert, erhöht `FORMAT_VERSION`. Alte Einträge werden dann still neu gebaut, eine Migration gibt es nicht.
+* Eine Datei, die mit gleicher Größe und gleicher Änderungszeit ersetzt wird (etwa `touch -r` nach dem Bearbeiten), wird nicht erkannt. Ein Hash über den Inhalt würde das lösen, kostet aber das Lesen der ganzen Datei.
+* Temporärdateien, die nach einem Absturz mitten im Schreiben liegen bleiben, räumt noch niemand weg. Sie werden nie gelesen und zählen nicht zur Obergrenze.
+* Offen: Projekt Cache im Projektordner (TECHSTACK, Projektformat mit Cache Ordner) statt oder neben dem Nutzer Cache, ein Schalter in den Einstellungen zum Leeren, und der Peak Cache für Aufnahmen und gerenderte Clips, sobald es sie gibt.

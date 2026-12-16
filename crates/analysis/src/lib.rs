@@ -5,6 +5,8 @@
 
 use realfft::RealFftPlanner;
 
+pub mod peak_cache;
+
 /// Kürzeste Eingabe in Sekunden, für die ein Tempo erkannt wird.
 pub const MIN_SECONDS: f64 = 4.0;
 
