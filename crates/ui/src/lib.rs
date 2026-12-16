@@ -19,6 +19,7 @@ pub mod step_grid;
 pub mod theme;
 pub mod timeline;
 pub mod transport;
+pub mod widgets;
 
 use gpui::{
     App, AppContext, Bounds, KeyBinding, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
