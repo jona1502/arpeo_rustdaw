@@ -168,16 +168,38 @@ impl Edit for TrackFlagEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn apply_project(&self, _project: &mut Project) {
-        unimplemented!()
+    fn apply_project(&self, project: &mut Project) {
+        self.set(project, self.value);
     }
 
-    fn revert_project(&self, _project: &mut Project) {
-        unimplemented!()
+    fn revert_project(&self, project: &mut Project) {
+        self.set(project, !self.value);
     }
 
     fn label(&self) -> String {
-        unimplemented!()
+        let name = &self.name;
+        match (self.flag, self.value) {
+            (TrackFlag::Mute, true) => format!("{name} stummschalten"),
+            (TrackFlag::Mute, false) => format!("{name} nicht mehr stumm"),
+            (TrackFlag::Solo, true) => format!("{name} solo schalten"),
+            (TrackFlag::Solo, false) => format!("{name} nicht mehr solo"),
+            (TrackFlag::RecArm, true) => format!("{name} aufnahmebereit"),
+            (TrackFlag::RecArm, false) => format!("{name} nicht mehr aufnahmebereit"),
+        }
+    }
+}
+
+impl TrackFlagEdit {
+    /// Setzt den Schalter, eine fehlende Spur bleibt unberührt.
+    fn set(&self, project: &mut Project, value: bool) {
+        let Some(track) = project.track_mut(self.track) else {
+            return;
+        };
+        match self.flag {
+            TrackFlag::Mute => track.mute = value,
+            TrackFlag::Solo => track.solo = value,
+            TrackFlag::RecArm => track.rec_arm = value,
+        }
     }
 }
 
@@ -243,33 +265,40 @@ impl History {
     }
 
     /// Nimmt den letzten Edit zurück und liefert seine Befehle, `None` bei leerem Stapel.
+    ///
+    /// Für Aufrufer ohne Projekt: Änderungen eines Edits am Projekt (siehe
+    /// [`Edit::revert_project`]) gehen dabei verloren. Wer Projekt Edits aufzeichnet, nimmt
+    /// [`History::undo_in`].
     pub fn undo(&mut self) -> Option<Commands> {
+        self.undo_in(&mut Project::default())
+    }
+
+    /// Wendet den zuletzt zurückgenommenen Edit erneut an, `None` bei leerem Stapel. Wie
+    /// [`History::undo`] ohne Projekt, siehe [`History::redo_in`].
+    pub fn redo(&mut self) -> Option<Commands> {
+        self.redo_in(&mut Project::default())
+    }
+
+    /// Wie [`History::undo`], nimmt aber auch die Änderung am Projekt zurück.
+    pub fn undo_in(&mut self, project: &mut Project) -> Option<Commands> {
         let edit = self.undo.pop_back()?;
         let mut out = Commands::new();
         edit.revert(&mut out);
+        edit.revert_project(project);
         self.redo.push(edit);
         self.last_push = None;
         Some(out)
     }
 
-    /// Wendet den zuletzt zurückgenommenen Edit erneut an, `None` bei leerem Stapel.
-    pub fn redo(&mut self) -> Option<Commands> {
+    /// Wie [`History::redo`], wendet aber auch die Änderung am Projekt erneut an.
+    pub fn redo_in(&mut self, project: &mut Project) -> Option<Commands> {
         let edit = self.redo.pop()?;
         let mut out = Commands::new();
         edit.apply(&mut out);
+        edit.apply_project(project);
         self.undo.push_back(edit);
         self.last_push = None;
         Some(out)
-    }
-
-    /// Wie [`History::undo`], nimmt aber auch die Änderung am Projekt zurück.
-    pub fn undo_in(&mut self, _project: &mut Project) -> Option<Commands> {
-        unimplemented!()
-    }
-
-    /// Wie [`History::redo`], wendet aber auch die Änderung am Projekt erneut an.
-    pub fn redo_in(&mut self, _project: &mut Project) -> Option<Commands> {
-        unimplemented!()
     }
 
     /// Ob es etwas rückgängig zu machen gibt.
@@ -680,7 +709,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flag_edit_sets_the_value_and_reverts_to_the_opposite() {
         for f in [TrackFlag::Mute, TrackFlag::Solo, TrackFlag::RecArm] {
             let mut project = project_with_track();
@@ -693,7 +721,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flag_edit_touches_only_its_own_flag() {
         let mut project = project_with_track();
         flag(TrackFlag::Solo, true).apply_project(&mut project);
@@ -710,7 +737,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flag_edit_on_a_missing_track_changes_nothing() {
         let mut project = project_with_track();
         let before = project.clone();
@@ -722,7 +748,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flag_edit_labels_are_german_and_name_the_track() {
         assert_eq!(flag(TrackFlag::Mute, true).label(), "Drums stummschalten");
         assert_eq!(
@@ -745,7 +770,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn undo_in_and_redo_in_move_the_project_back_and_forth() {
         let (mut h, now) = history();
         let mut project = project_with_track();
@@ -761,7 +785,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn project_and_engine_edits_share_one_history_in_order() {
         let (mut h, now) = history();
         let mut project = project_with_track();
@@ -780,7 +803,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn undo_in_and_redo_in_on_empty_stacks_are_none() {
         let mut h = History::new();
         let mut project = project_with_track();
