@@ -45,22 +45,35 @@ pub fn hit_test(
     x: f32,
     y: f32,
 ) -> Hit {
+    hit_test_in(project, viewport, HEADER_H, row_h, scroll_y, x, y)
+}
+
+/// Wie [`hit_test`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
+pub fn hit_test_in(
+    project: &Project,
+    viewport: &Viewport,
+    header_h: f32,
+    row_h: f32,
+    scroll_y: f32,
+    x: f32,
+    y: f32,
+) -> Hit {
     if !(x.is_finite() && y.is_finite()) || y < 0.0 {
         return Hit::Empty;
     }
     if y < SECTION_TOP {
         return Hit::Ruler;
     }
-    if y < HEADER_H {
+    if y < header_h {
         return Hit::Header;
     }
-    let Some(index) = row_at(y - HEADER_H, project.tracks.len(), row_h, scroll_y) else {
+    let Some(index) = row_at(y - header_h, project.tracks.len(), row_h, scroll_y) else {
         return Hit::Empty;
     };
     let Some(track) = project.tracks.get(index) else {
         return Hit::Empty;
     };
-    let top = HEADER_H + row_top(index, row_h, scroll_y);
+    let top = header_h + row_top(index, row_h, scroll_y);
     match track
         .clips
         .iter()
@@ -73,19 +86,6 @@ pub fn hit_test(
         },
         None => Hit::Row(track.id),
     }
-}
-
-/// Wie [`hit_test`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
-pub fn hit_test_in(
-    _project: &Project,
-    _viewport: &Viewport,
-    _header_h: f32,
-    _row_h: f32,
-    _scroll_y: f32,
-    _x: f32,
-    _y: f32,
-) -> Hit {
-    unimplemented!()
 }
 
 /// Ein Schritt des Mausrads in Pixeln, `dy` positiv beim Drehen vom Nutzer weg (nach oben).
@@ -231,7 +231,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_test_in_moves_the_rows_with_the_header() {
         let (p, vp) = (project(), viewport());
         let h = HEADER_H - 34.0;

@@ -61,12 +61,12 @@ impl Rect {
 
 /// Höhe des Bereichs mit den Spurzeilen, wenn die Zeitleiste `total_h` hoch ist.
 pub fn rows_view_h(total_h: f32) -> f32 {
-    (total_h - HEADER_H).max(0.0)
+    rows_view_h_in(total_h, HEADER_H)
 }
 
 /// Wie [`rows_view_h`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
-pub fn rows_view_h_in(_total_h: f32, _header_h: f32) -> f32 {
-    unimplemented!()
+pub fn rows_view_h_in(total_h: f32, header_h: f32) -> f32 {
+    (total_h - header_h).max(0.0)
 }
 
 /// Obere Kante der Zeile `index` relativ zum Spurbereich (unter [`HEADER_H`]), mit Scroll.
@@ -284,7 +284,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rows_view_height_follows_a_smaller_header() {
         assert_eq!(rows_view_h_in(200.0, 80.0), 120.0);
         assert_eq!(rows_view_h_in(50.0, 80.0), 0.0);
