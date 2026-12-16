@@ -456,6 +456,8 @@ impl TimelineView {
         match *event {
             ToolstripEvent::Snap(snap) => self.set_snap(snap, cx),
             ToolstripEvent::Zoom(dir) => self.zoom(dir, cx),
+            // Folgt in der Umsetzung, siehe nächster Commit.
+            ToolstripEvent::Follow(_) | ToolstripEvent::Fit(_) => {}
             ToolstripEvent::Tool(tool) => {
                 self.tool = tool;
                 self.drag.cancel();

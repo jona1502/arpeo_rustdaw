@@ -173,6 +173,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn view_menu_offers_follow_and_fit_after_the_pages() {
+        use crate::commands::{VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_TOGGLE_FOLLOW};
+        let items = Menu::View.items();
+        let pos = |id| items.iter().position(|i| *i == MenuItem::Command(id));
+        let page = pos(VIEW_TOGGLE_PAGE).expect("Seite");
+        for id in [VIEW_TOGGLE_FOLLOW, VIEW_FIT_ALL, VIEW_FIT_SELECTION] {
+            assert!(pos(id).expect("im Menü") > page, "{}", id.as_str());
+        }
+    }
+
+    #[test]
     fn track_menu_offers_the_track_commands_in_groups() {
         use MenuItem::{Command, Separator};
         assert_eq!(

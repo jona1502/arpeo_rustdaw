@@ -391,6 +391,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_timeline_group_lists_follow_and_fit() {
+        let group = CONTEXT_GROUPS
+            .iter()
+            .find(|g| g.title == "Zeitleiste")
+            .expect("Zeitleiste");
+        let text = |keys: &str| group.rows.iter().find(|(k, _)| *k == keys).map(|(_, t)| *t);
+        assert_eq!(
+            text("F"),
+            Some("Mitlaufen mit dem Abspielkopf ein oder aus")
+        );
+        assert_eq!(text("Umschalt+Z"), Some("Ganzen Song zeigen"));
+        assert_eq!(text("Z"), Some("Gewählte Clips zeigen"));
+    }
+
+    #[test]
     fn every_registry_key_appears_in_the_overview() {
         let registry = default_registry();
         let groups = all_groups(&registry);
