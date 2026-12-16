@@ -11,8 +11,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use rustdaw_analysis::peak_cache::PeakCache;
+use rustdaw_analysis::PeakPyramid;
+use rustdaw_analysis::peak_cache::{CachedPeaks, PeakCache, SourceKey};
 use rustdaw_ui::song::import::{AudioInfo, AudioProbe, ProbeError};
+use rustdaw_ui::song::peak_levels::PeakLevels;
 
 /// Obergrenze für alle Cache Dateien zusammen. Ein Eintrag ist höchstens gut 8 MiB groß (die
 /// feinste Ebene, siehe [`crate::peak_detail::MAX_BASE_BLOCKS`]), meist viel kleiner.
@@ -20,8 +22,12 @@ pub const DEFAULT_MAX_BYTES: u64 = 512 << 20;
 
 /// Ordner des Caches: `$XDG_CACHE_HOME/rustdaw/peaks`, sonst `~/.cache/rustdaw/peaks`. Ein
 /// relativer oder leerer `xdg` Wert gilt nicht. `None`, wenn beides fehlt.
-pub fn cache_dir(_xdg: Option<&OsStr>, _home: Option<&OsStr>) -> Option<PathBuf> {
-    None
+pub fn cache_dir(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
+        Some(dir) => dir.to_path_buf(),
+        None => Path::new(home.filter(|h| !h.is_empty())?).join(".cache"),
+    };
+    Some(base.join("rustdaw").join("peaks"))
 }
 
 /// [`cache_dir`] aus der Umgebung des Prozesses.
@@ -53,8 +59,63 @@ impl<P> CachedProbe<P> {
 
 impl<P: AudioProbe> AudioProbe for CachedProbe<P> {
     fn probe(&self, path: &Path) -> Result<AudioInfo, ProbeError> {
-        let _ = &self.cache;
-        self.inner.probe(path)
+        // Ohne Cache, oder wenn die Datei keinen Schlüssel hat (fehlt), meldet `inner` selbst.
+        let Some((cache, key)) = self
+            .cache
+            .as_ref()
+            .and_then(|cache| Some((cache, SourceKey::of(path).ok()?)))
+        else {
+            return self.inner.probe(path);
+        };
+        if let Some(cached) = cache.load(&key) {
+            return Ok(from_cached(cached));
+        }
+        // Der Schlüssel stammt von vor dem Dekodieren. Ändert sich die Datei währenddessen,
+        // passt der Eintrag beim nächsten Mal nicht mehr und wird neu gebaut.
+        let info = self.inner.probe(path)?;
+        let _ = cache.store(&key, &to_cached(&info));
+        Ok(info)
+    }
+}
+
+/// Was von einem Ergebnis in den Cache geht: Dauer, grobe Spitzenwerte und die feinste Ebene.
+/// Die höheren Ebenen baut [`PeakPyramid::from_base`] beim Laden genauso wie
+/// [`crate::peak_detail::DetailBuilder`] beim Dekodieren.
+fn to_cached(info: &AudioInfo) -> CachedPeaks {
+    let (frames, pyramid) = match &info.detail {
+        Some(detail) => (
+            detail.frames(),
+            PeakPyramid::from_base(
+                detail.bucket_size(0),
+                detail
+                    .level(0)
+                    .map(<[(f32, f32)]>::to_vec)
+                    .unwrap_or_default(),
+            ),
+        ),
+        None => (0, PeakPyramid::from_base(1, Vec::new())),
+    };
+    CachedPeaks {
+        duration_seconds: info.duration_seconds,
+        frames,
+        overview: info.peaks.clone(),
+        pyramid,
+    }
+}
+
+/// Umkehrung von [`to_cached`]. Eine Wellenform ohne Ebenen wird zu `detail: None`.
+fn from_cached(cached: CachedPeaks) -> AudioInfo {
+    let pyramid = &cached.pyramid;
+    let detail = (pyramid.level_count() > 0).then(|| {
+        let levels = (0..pyramid.level_count())
+            .filter_map(|level| pyramid.level(level).map(<[(f32, f32)]>::to_vec))
+            .collect();
+        PeakLevels::new(pyramid.bucket_size(0), cached.frames, levels)
+    });
+    AudioInfo {
+        duration_seconds: cached.duration_seconds,
+        peaks: cached.overview,
+        detail,
     }
 }
 
@@ -63,7 +124,6 @@ mod tests {
     use super::*;
     use crate::audio_probe::HoundProbe;
     use hound::{SampleFormat, WavSpec, WavWriter};
-    use rustdaw_analysis::peak_cache::SourceKey;
     use std::fs;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -147,7 +207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cache_dir_follows_xdg_then_home() {
         let os = |s: &'static str| Some(OsStr::new(s));
         assert_eq!(
@@ -171,7 +230,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn second_probe_comes_from_the_cache_and_matches_the_decoder() {
         let tmp = TempDir::new("hit");
         let wav = tmp.0.join("a.wav");
@@ -188,7 +246,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_cache_survives_a_restart() {
         let tmp = TempDir::new("restart");
         let wav = tmp.0.join("a.wav");
@@ -203,7 +260,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_changed_file_is_decoded_again() {
         let tmp = TempDir::new("changed");
         let wav = tmp.0.join("a.wav");
@@ -221,7 +277,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_corrupt_entry_is_decoded_again_and_repaired() {
         let tmp = TempDir::new("corrupt");
         let wav = tmp.0.join("a.wav");
@@ -237,7 +292,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn info_without_detail_round_trips() {
         let tmp = TempDir::new("nodetail");
         let file = tmp.0.join("a.mp3");
@@ -255,7 +309,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn errors_are_not_cached() {
         let tmp = TempDir::new("errors");
         let file = tmp.0.join("kaputt.wav");
@@ -274,7 +327,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unusable_cache_still_decodes() {
         let tmp = TempDir::new("unusable");
         let wav = tmp.0.join("a.wav");
