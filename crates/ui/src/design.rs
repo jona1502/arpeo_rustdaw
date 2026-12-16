@@ -203,7 +203,7 @@ pub const ICON_WINDOW: f32 = 18.0;
 pub const TRANSPORT_BUTTON: f32 = 44.0;
 /// Breite eines Fensterknopfs, die Mitten im Entwurf liegen 38 Pixel auseinander.
 pub const WINDOW_BUTTON_W: f32 = 38.0;
-/// Höhe von Feldern der Transportleiste (Auto BPM, Umschalter SONG und BEAT).
+/// Höhe von Feldern der Transportleiste (Umschalter SONG und BEAT).
 pub const FIELD_H: f32 = 34.0;
 /// Breite eines Segments im Umschalter SONG und BEAT.
 pub const SEGMENT_W: f32 = 94.0;
@@ -211,8 +211,6 @@ pub const SEGMENT_W: f32 = 94.0;
 pub const FIELD_RADIUS: f32 = 6.0;
 /// Durchmesser des Audio Punkts in der Titelleiste.
 pub const STATUS_DOT: f32 = 14.0;
-/// Durchmesser des Punkts im Feld Auto BPM.
-pub const FIELD_DOT: f32 = 11.0;
 /// Breite des CPU Balkens.
 pub const CPU_BAR_W: f32 = 86.0;
 /// Höhe des CPU Balkens.
