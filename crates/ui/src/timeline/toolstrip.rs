@@ -9,6 +9,7 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Window, deferred, div, px,
 };
 
+use super::editmode::EditMode;
 use super::viewport::{Snap, Viewport};
 use crate::assets::{Icon, icon};
 use crate::design::{
@@ -95,6 +96,8 @@ pub enum ToolstripEvent {
     Snap(Snap),
     /// Zoom ein oder aus wurde geklickt.
     Zoom(ZoomDir),
+    /// Ein anderer Edit Modus ist gewählt.
+    EditMode(EditMode),
 }
 
 /// Zustand der Werkzeugleiste.
@@ -104,6 +107,7 @@ pub struct ToolstripState {
     snap: Snap,
     menu_open: bool,
     follow: bool,
+    edit_mode: EditMode,
 }
 
 impl Default for ToolstripState {
@@ -113,6 +117,7 @@ impl Default for ToolstripState {
             snap: Snap::DEFAULT,
             menu_open: false,
             follow: true,
+            edit_mode: EditMode::Grid,
         }
     }
 }
@@ -126,6 +131,16 @@ impl ToolstripState {
     /// Aktives Snap Raster.
     pub fn snap(&self) -> Snap {
         self.snap
+    }
+
+    /// Aktiver Edit Modus.
+    pub fn edit_mode(&self) -> EditMode {
+        self.edit_mode
+    }
+
+    /// Wählt einen Edit Modus und schließt die Liste. Das Ereignis kommt nur bei einer Änderung.
+    pub fn select_edit_mode(&mut self, _mode: EditMode) -> Option<ToolstripEvent> {
+        None
     }
 
     /// Ob die Snap Auswahlliste offen ist.
@@ -466,6 +481,28 @@ mod tests {
         assert_eq!(s.snap().label(), "1/16");
         assert!(!s.menu_open());
         assert!(Snap::ALL.contains(&s.snap()));
+    }
+
+    #[test]
+    fn grid_is_the_default_edit_mode() {
+        assert_eq!(ToolstripState::default().edit_mode(), EditMode::Grid);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn selecting_an_edit_mode_closes_the_menu_and_reports_changes() {
+        let mut s = ToolstripState::default();
+        s.toggle_menu();
+        assert_eq!(
+            s.select_edit_mode(EditMode::Shuffle),
+            Some(ToolstripEvent::EditMode(EditMode::Shuffle))
+        );
+        assert_eq!(s.edit_mode(), EditMode::Shuffle);
+        assert!(!s.menu_open());
+        assert_eq!(s.select_edit_mode(EditMode::Shuffle), None);
+        // Werkzeug und Raster bleiben.
+        assert_eq!(s.tool(), Tool::Select);
+        assert_eq!(s.snap(), Snap::DEFAULT);
     }
 
     #[test]

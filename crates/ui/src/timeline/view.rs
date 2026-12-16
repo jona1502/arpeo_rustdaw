@@ -542,6 +542,7 @@ impl TimelineView {
             ToolstripEvent::Follow(on) => self.set_follow(on, cx),
             ToolstripEvent::Fit(FitKind::All) => self.zoom_fit_all(cx),
             ToolstripEvent::Fit(FitKind::Selection) => self.zoom_fit_selection(cx),
+            ToolstripEvent::EditMode(_) => {}
             ToolstripEvent::Tool(tool) => {
                 self.tool = tool;
                 self.drag.cancel();
