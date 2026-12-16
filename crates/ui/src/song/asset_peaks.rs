@@ -75,12 +75,25 @@ impl PeakSource for AssetPeaks {
         }
         PlaceholderPeaks.peaks(clip, columns, out);
     }
+
+    fn detail(
+        &self,
+        clip: &Clip,
+        from: f64,
+        to: f64,
+        columns: usize,
+        out: &mut Vec<(f32, f32)>,
+    ) -> bool {
+        let _ = (clip, from, to, columns, out);
+        todo!("implemented in next commit")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::song::import::AssetInfo;
+    use crate::song::peak_levels::PeakLevels;
     use rustdaw_model::{AssetId, ClipId, Tick};
     use std::path::PathBuf;
 
@@ -194,6 +207,86 @@ mod tests {
         assert_eq!(out.len(), 3);
         resample(&[0.5], f64::NAN, f64::NAN, 2, &mut out);
         assert_eq!(out.len(), 2);
+    }
+
+    fn table_with_detail(
+        frames: u64,
+        base: Vec<(f32, f32)>,
+        nominal: u64,
+    ) -> (AssetPeaks, AssetId) {
+        let levels = vec![base];
+        let mut table = AssetTable::new();
+        let id = table.register(AssetInfo {
+            path: PathBuf::from("/a/d.wav"),
+            duration_seconds: 1.0,
+            nominal_ticks: Tick(nominal),
+            peaks: vec![0.5],
+            detail: Some(PeakLevels::new(256, frames, levels)),
+        });
+        (AssetPeaks::new(Rc::new(RefCell::new(table))), id)
+    }
+
+    fn detail_of(
+        source: &AssetPeaks,
+        clip: &Clip,
+        from: f64,
+        to: f64,
+        columns: usize,
+    ) -> Option<Vec<(f32, f32)>> {
+        let mut out = Vec::new();
+        source
+            .detail(clip, from, to, columns, &mut out)
+            .then_some(out)
+    }
+
+    const BLOCKS: [(f32, f32); 4] = [(-0.5, 0.5), (-1.0, 0.2), (-0.1, 0.9), (0.0, 0.3)];
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn detail_follows_clip_offset_and_length() {
+        let (source, id) = table_with_detail(1024, BLOCKS.to_vec(), 1000);
+        // Ganzer Clip, ganze Datei.
+        let whole = audio_clip(id, 0, 1000);
+        assert_eq!(detail_of(&source, &whole, 0.0, 1.0, 4).unwrap(), BLOCKS);
+        // Auf der zweiten Hälfte der Datei gekürzt: nur die letzten zwei Blöcke.
+        let trimmed = audio_clip(id, 500, 500);
+        assert_eq!(
+            detail_of(&source, &trimmed, 0.0, 1.0, 2).unwrap(),
+            [BLOCKS[2], BLOCKS[3]]
+        );
+        // Zweite Hälfte des gekürzten Clips: der letzte Block.
+        assert_eq!(
+            detail_of(&source, &trimmed, 0.5, 1.0, 1).unwrap(),
+            [BLOCKS[3]]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn detail_past_the_file_end_is_silent() {
+        let (source, id) = table_with_detail(1024, BLOCKS.to_vec(), 1000);
+        let clip = audio_clip(id, 500, 1000);
+        let out = detail_of(&source, &clip, 0.0, 1.0, 4).unwrap();
+        assert_eq!(out[0], BLOCKS[2]);
+        assert_eq!(out[3], (0.0, 0.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn detail_is_absent_without_data() {
+        let (table, id) = table_with_peaks_only();
+        let source = AssetPeaks::new(table);
+        let clip = audio_clip(id, 0, 1000);
+        assert!(detail_of(&source, &clip, 0.0, 1.0, 4).is_none());
+        // Unbekanntes Asset (Demo) und MIDI ebenso.
+        assert!(detail_of(&source, &audio_clip(AssetId(500), 0, 1000), 0.0, 1.0, 4).is_none());
+        let mut midi = audio_clip(id, 0, 1000);
+        midi.content = ClipContent::Midi { notes: Vec::new() };
+        assert!(detail_of(&source, &midi, 0.0, 1.0, 4).is_none());
+    }
+
+    fn table_with_peaks_only() -> (Rc<RefCell<AssetTable>>, AssetId) {
+        table_with(&[0.5, 0.5], 1000)
     }
 
     /// Importierter Clip, dann mit dem Clip Zug (`timeline::edit`) am linken Rand gekürzt und
