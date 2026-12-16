@@ -59,10 +59,49 @@ pub const FONT_CHIP: f32 = 12.0;
 /// Schriftgröße der dB Werte an den Sends.
 pub const FONT_SMALL: f32 = 11.0;
 
+// Kopf der Song Seite (Titelleiste und Transportleiste), gemessen am Entwurf. Die Mitten und
+// Abstände der Elemente stehen in `chrome::titlebar` und `chrome::transport_bar`.
+
+/// Schriftgröße des Logos "rustdaw" (Breite 77 Pixel, Inter Medium).
+pub const FONT_LOGO: f32 = 20.0;
+/// Schriftgröße der Audio Anzeige in der Titelleiste (Breite von "PipeWire" 63 Pixel).
+pub const FONT_STATUS: f32 = 15.0;
+/// Kantenlänge der Icons in der Transportleiste. Der Entwurf zeigt Glyphen von etwa 23 Pixeln
+/// ohne Rand, Lucide füllt rund 83 Prozent der Fläche, daraus folgen 28.
+pub const ICON_XL: f32 = 28.0;
+/// Kantenlänge der Fenster Icons (Minus, Quadrat, Kreuz, Glyphen 14 Pixel).
+pub const ICON_WINDOW: f32 = 18.0;
+/// Kantenlänge eines Transportknopfs. Die Mitten liegen im Entwurf 63,4 Pixel auseinander.
+pub const TRANSPORT_BUTTON: f32 = 44.0;
+/// Breite eines Fensterknopfs, die Mitten im Entwurf liegen 38 Pixel auseinander.
+pub const WINDOW_BUTTON_W: f32 = 38.0;
+/// Höhe von Feldern der Transportleiste (Auto BPM, Umschalter SONG und BEAT).
+pub const FIELD_H: f32 = 34.0;
+/// Breite eines Segments im Umschalter SONG und BEAT.
+pub const SEGMENT_W: f32 = 94.0;
+/// Eckenradius von Feldern, Umschalter und Menüs.
+pub const FIELD_RADIUS: f32 = 6.0;
+/// Durchmesser des Audio Punkts in der Titelleiste.
+pub const STATUS_DOT: f32 = 14.0;
+/// Durchmesser des Punkts im Feld Auto BPM.
+pub const FIELD_DOT: f32 = 11.0;
+/// Breite des CPU Balkens.
+pub const CPU_BAR_W: f32 = 86.0;
+/// Höhe des CPU Balkens.
+pub const CPU_BAR_H: f32 = 13.0;
+/// Breite der kleinen Pegelanzeige neben dem CPU Balken. Im Entwurf gibt es sie nicht.
+pub const MASTER_METER_W: f32 = 44.0;
+/// Höhe eines der beiden Pegelbalken.
+pub const MASTER_METER_H: f32 = 4.0;
+/// Breite der unsichtbaren Zone am Fensterrand, an der sich die Größe ziehen lässt.
+pub const RESIZE_EDGE: f32 = 5.0;
+
 const _: () = {
     assert!(TRACK_LIST_W == 656.0);
     assert!(TRACK_ROW_EXPANDED_H > TRACK_ROW_H);
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
     assert!(FONT_LABEL < FONT_TRACK && FONT_TRACK < FONT_TITLE && FONT_TITLE < FONT_TIME);
     assert!(TRACK_BUTTON < TRACK_ROW_H && CHIP_H < TRACK_ROW_H);
+    assert!(TRANSPORT_BUTTON <= TRANSPORT_H && FIELD_H < TRANSPORT_H);
+    assert!(WINDOW_BUTTON_W > ICON_WINDOW && ICON_XL < TRANSPORT_BUTTON);
 };
