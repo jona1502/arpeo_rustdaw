@@ -13,7 +13,8 @@
 //! **Kein Haengen.** Seek, Schleifenende, Stop und Plan Tausch rufen [`NoteBank::release_all`]:
 //! alle Stimmen klingen in [`PLAN_FADE_FRAMES`] Frames aus, auch schon losgelassene. Eine Note,
 //! die vor der neuen Position begann, startet nicht neu. `Plan::normalize` sorgt dafuer, dass
-//! jedes Ein ein Aus hat.
+//! jedes Ein ein Aus hat. Laeuft die Warteschlange eines Synths in einem Stueck voll, fallen Ein
+//! und Aus einer Note gemeinsam weg, und ein Aus, das nicht mehr passt, greift am Ende des Stuecks.
 //!
 //! **Mischung.** Jedes Instrument laeuft ueber Pegel, Pan, Mute und Solo seiner Plan Spur, als
 //! Rampe ueber [`PARAM_RAMP_MS`], in dieselbe Summe wie die Audio Bereiche. Die Ueberblendung der
@@ -76,6 +77,9 @@ pub(crate) struct NoteBank {
     faders: Box<[(Ramp, Ramp)]>,
     /// Ob im laufenden Stueck Ereignisse fuer das Instrument eingeplant sind.
     pending: Box<[bool]>,
+    /// Je Instrument die Tonhoehen (ein Bit je Tonhoehe 0 bis 255), deren Ein nicht mehr in die
+    /// Warteschlange passte. Ihr Aus wird ebenfalls verworfen.
+    dropped: Box<[[u128; 2]]>,
     scratch_l: Box<[f32]>,
     scratch_r: Box<[f32]>,
     /// Ausklingzeit von `release_all` in Sekunden.
@@ -99,6 +103,7 @@ impl NoteBank {
             faders: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_NOTE_TRACKS]
                 .into_boxed_slice(),
             pending: vec![false; PLAN_NOTE_TRACKS].into_boxed_slice(),
+            dropped: vec![[0; 2]; PLAN_NOTE_TRACKS].into_boxed_slice(),
             scratch_l: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             scratch_r: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             cut_seconds: PLAN_FADE_FRAMES as f32 / sample_rate,
@@ -111,6 +116,7 @@ impl NoteBank {
             s.release_all_in(self.cut_seconds);
         }
         self.pending.fill(false);
+        self.dropped.fill([0; 2]);
     }
 
     /// Uebernimmt Pegel, Pan, Mute und Solo der Spuren eines neuen Plans als Ziel der Fader.
@@ -183,6 +189,11 @@ impl NoteBank {
 
     /// Reicht die Ereignisse in `[pos, pos + n)` mit Versatz an die Instrumente. Noten stummer
     /// Spuren, unbekannter Spuren und Spuren ohne Instrument fallen weg.
+    ///
+    /// Passt ein Ein nicht mehr in die Warteschlange des Synths, faellt auch sein Aus weg, auch in
+    /// einem spaeteren Stueck. Das stimmt, weil `Plan::normalize` Ein und Aus je Spur und
+    /// Tonhoehe abwechseln laesst: das naechste Ereignis dieser Tonhoehe ist das Aus des
+    /// verworfenen Ein. Ein Aus, das nicht mehr passt, stellt der Synth selbst zurueck.
     fn schedule(&mut self, plan: &Plan, pos: u64, n: usize) {
         let end = pos.saturating_add(n as u64);
         let lo = plan.notes.partition_point(|e| e.sample < pos);
@@ -196,17 +207,28 @@ impl NoteBank {
                 .tracks
                 .get(e.track)
                 .is_some_and(|t| !t.mute && (!solo || t.solo));
-            let (true, Some(s), Some(pending)) = (
+            let (true, Some(s), Some(pending), Some(dropped)) = (
                 audible,
                 self.instruments.get_mut(e.track),
                 self.pending.get_mut(e.track),
+                self.dropped.get_mut(e.track),
             ) else {
                 continue;
             };
             // Kleiner als `n`, passt also in usize.
             let offset = (e.sample - pos) as usize;
+            let (half, bit) = (usize::from(e.pitch >> 7), 1u128 << (e.pitch & 127));
+            let Some(bits) = dropped.get_mut(half) else {
+                continue; // kann nicht vorkommen, `half` ist 0 oder 1
+            };
             if e.on {
-                s.note_on(e.pitch, e.velocity, offset);
+                if !s.note_on(e.pitch, e.velocity, offset) {
+                    *bits |= bit;
+                    continue;
+                }
+            } else if *bits & bit != 0 {
+                *bits &= !bit;
+                continue;
             } else {
                 s.note_off(e.pitch, offset);
             }
@@ -217,8 +239,7 @@ impl NoteBank {
     /// Tonhoehen der Spur `track`, deren Ein verworfen wurde und deren Aus noch aussteht.
     #[cfg(test)]
     fn dropped(&self, track: usize) -> [u128; 2] {
-        let _ = track;
-        [0; 2]
+        self.dropped.get(track).copied().unwrap_or_default()
     }
 }
 
@@ -284,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_off_of_a_dropped_note_on_is_dropped_too() {
         let plan = crowded_plan();
         let mut bank = NoteBank::new(SR as f32);
