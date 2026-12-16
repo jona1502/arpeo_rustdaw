@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Event, Level, MeterTarget};
 
+use crate::mixer::db_to_position;
+
 /// So lange bleibt die Peak Linie auf dem Maximum, bevor sie fällt, in Sekunden.
 pub const HOLD_S: f32 = 1.5;
 /// So schnell fällt die Peak Linie nach der Haltezeit, in dB pro Sekunde.
@@ -24,29 +26,69 @@ pub const SCALE_TICKS_DB: [f32; 6] = [0.0, -3.0, -6.0, -12.0, -24.0, -48.0];
 
 /// Rechnet eine lineare Amplitude in dBFS um. Null, negative und nicht endliche Werte ergeben
 /// minus unendlich, ebenso alles unter [`SILENCE_DB`].
-pub fn linear_to_db(_linear: f32) -> f32 {
-    todo!()
+pub fn linear_to_db(linear: f32) -> f32 {
+    if !(linear.is_finite() && linear > 0.0) {
+        return f32::NEG_INFINITY;
+    }
+    let db = 20.0 * linear.log10();
+    if db < SILENCE_DB {
+        f32::NEG_INFINITY
+    } else {
+        db
+    }
+}
+
+/// Lässt einen Pegel `dt` Sekunden mit `rate` dB pro Sekunde fallen. Unter [`SILENCE_DB`]
+/// wird er minus unendlich, minus unendlich bleibt es.
+fn fall(db: f32, dt: f32, rate: f32) -> f32 {
+    if !db.is_finite() {
+        return db;
+    }
+    let lowered = db - rate * dt;
+    if lowered < SILENCE_DB {
+        f32::NEG_INFINITY
+    } else {
+        lowered
+    }
+}
+
+/// Ob `dt` ein brauchbarer Zeitschritt ist: endlich und größer als null.
+fn valid_dt(dt: f32) -> bool {
+    dt.is_finite() && dt > 0.0
 }
 
 /// Pegel als Text für die Zahlenanzeige mit einer Nachkommastelle und deutschem Komma:
 /// "-3,2", "0,0", "+1,5". Minus unendlich und NaN ergeben "-∞".
-pub fn format_peak_db(_db: f32) -> String {
-    todo!()
+pub fn format_peak_db(db: f32) -> String {
+    if !db.is_finite() {
+        return "-∞".to_string();
+    }
+    // `+ 0.0` macht aus -0,0 eine 0, damit nie "-0,0" erscheint.
+    let rounded = (db * 10.0).round() / 10.0 + 0.0;
+    let text = format!("{rounded:.1}").replace('.', ",");
+    if rounded > 0.0 {
+        format!("+{text}")
+    } else {
+        text
+    }
 }
 
 /// Beschriftung einer Skalenmarke: ganze dB, etwa "0" oder "-12".
-pub fn format_tick_label(_db: f32) -> String {
-    todo!()
+pub fn format_tick_label(db: f32) -> String {
+    format!("{}", db.round() as i32)
 }
 
 /// Abstand von der Oberkante eines Meters der Höhe `height` bis zur Marke `db`.
-pub fn tick_y(_db: f32, _height: f32) -> f32 {
-    todo!()
+pub fn tick_y(db: f32, height: f32) -> f32 {
+    (1.0 - db_to_position(db)) * height
 }
 
 /// Alle Marken der Skala als (dB, Abstand von oben) für einen Meter der Höhe `height`.
-pub fn scale_ticks(_height: f32) -> Vec<(f32, f32)> {
-    todo!()
+pub fn scale_ticks(height: f32) -> Vec<(f32, f32)> {
+    SCALE_TICKS_DB
+        .iter()
+        .map(|&db| (db, tick_y(db, height)))
+        .collect()
 }
 
 /// Ein Kanal: Spitzen und RMS Balken mit Abfall und die Peak Linie mit Haltezeit.
@@ -76,18 +118,33 @@ impl ChannelMeter {
     }
 
     /// Übernimmt lineare Messwerte. Höhere Werte wirken sofort, tiefere erst durch den Abfall.
-    pub fn push(&mut self, _peak: f32, _rms: f32) {
-        todo!()
+    pub fn push(&mut self, peak: f32, rms: f32) {
+        let peak = linear_to_db(peak);
+        self.peak_db = self.peak_db.max(peak);
+        self.rms_db = self.rms_db.max(linear_to_db(rms));
+        if peak.is_finite() && peak >= self.hold_db {
+            self.hold_db = peak;
+            self.hold_left = HOLD_S;
+        }
     }
 
     /// Lässt alles um `dt` Sekunden altern. Ungültige Zeiten ändern nichts.
-    pub fn tick(&mut self, _dt: f32) {
-        todo!()
+    pub fn tick(&mut self, dt: f32) {
+        if !valid_dt(dt) {
+            return;
+        }
+        self.peak_db = fall(self.peak_db, dt, BAR_FALL_DB_PER_S);
+        self.rms_db = fall(self.rms_db, dt, BAR_FALL_DB_PER_S);
+        // Erst läuft die Haltezeit ab, was von `dt` übrig bleibt, lässt die Linie fallen.
+        let held = dt.min(self.hold_left);
+        self.hold_left -= held;
+        self.hold_db = fall(self.hold_db, dt - held, HOLD_FALL_DB_PER_S);
     }
 
     /// Setzt die Peak Linie zurück.
     pub fn reset_hold(&mut self) {
-        todo!()
+        self.hold_db = f32::NEG_INFINITY;
+        self.hold_left = 0.0;
     }
 
     /// Spitzenpegel des Balkens in dB.
@@ -97,17 +154,19 @@ impl ChannelMeter {
 
     /// Höhe des Spitzenbalkens, 0 bis 1.
     pub fn peak_frac(&self) -> f32 {
-        todo!()
+        db_to_position(self.peak_db)
     }
 
     /// Höhe des RMS Balkens, 0 bis 1.
     pub fn rms_frac(&self) -> f32 {
-        todo!()
+        db_to_position(self.rms_db)
     }
 
     /// Höhe der Peak Linie, 0 bis 1, `None` ohne gehaltenen Wert.
     pub fn hold_frac(&self) -> Option<f32> {
-        todo!()
+        self.hold_db
+            .is_finite()
+            .then(|| db_to_position(self.hold_db))
     }
 }
 
@@ -140,24 +199,35 @@ impl StripMeter {
     }
 
     /// Übernimmt die Messwerte eines [`Event::Level`].
-    pub fn push(&mut self, _level: Level) {
-        todo!()
+    pub fn push(&mut self, level: Level) {
+        self.left.push(level.peak_l, level.rms_l);
+        self.right.push(level.peak_r, level.rms_r);
+        let top = linear_to_db(level.peak_l).max(linear_to_db(level.peak_r));
+        self.max_db = self.max_db.max(top);
+        if top >= CLIP_DB {
+            self.clipped = true;
+        }
     }
 
     /// Lässt die Anzeige um `dt` Sekunden altern. Gibt `true` zurück, wenn sich etwas
     /// Sichtbares geändert hat.
-    pub fn tick(&mut self, _dt: f32) -> bool {
-        todo!()
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let before = *self;
+        self.left.tick(dt);
+        self.right.tick(dt);
+        *self != before
     }
 
     /// Setzt Zahlenanzeige und Peak Linien zurück. Die Clip Anzeige bleibt.
     pub fn reset_peak(&mut self) {
-        todo!()
+        self.max_db = f32::NEG_INFINITY;
+        self.left.reset_hold();
+        self.right.reset_hold();
     }
 
     /// Löscht die Clip Anzeige.
     pub fn reset_clip(&mut self) {
-        todo!()
+        self.clipped = false;
     }
 
     /// Ob seit dem letzten Löschen übersteuert wurde.
@@ -172,7 +242,7 @@ impl StripMeter {
 
     /// Text der Zahlenanzeige, siehe [`format_peak_db`].
     pub fn readout(&self) -> String {
-        todo!()
+        format_peak_db(self.max_db)
     }
 }
 
@@ -190,13 +260,23 @@ impl MixerMeters {
     }
 
     /// Übernimmt [`Event::Level`], andere Ereignisse ändern nichts.
-    pub fn apply(&mut self, _event: &Event) {
-        todo!()
+    pub fn apply(&mut self, event: &Event) {
+        let Event::Level { target, level } = *event else {
+            return;
+        };
+        match target {
+            MeterTarget::Master => self.master.push(level),
+            MeterTarget::Track(id) => self.tracks.entry(id).or_default().push(level),
+        }
     }
 
     /// Lässt alles um `dt` Sekunden altern. `true`, wenn sich etwas Sichtbares geändert hat.
-    pub fn tick(&mut self, _dt: f32) -> bool {
-        todo!()
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let mut changed = self.master.tick(dt);
+        for strip in self.tracks.values_mut() {
+            changed |= strip.tick(dt);
+        }
+        changed
     }
 
     /// Der Meter einer Spur, `None` solange noch kein Pegel kam.
@@ -210,18 +290,32 @@ impl MixerMeters {
     }
 
     /// Setzt die Zahlenanzeige und Peak Linien eines Ziels zurück.
-    pub fn reset_peak(&mut self, _target: MeterTarget) {
-        todo!()
+    pub fn reset_peak(&mut self, target: MeterTarget) {
+        if let Some(strip) = self.strip_mut(target) {
+            strip.reset_peak();
+        }
     }
 
     /// Löscht die Clip Anzeige eines Ziels.
-    pub fn reset_clip(&mut self, _target: MeterTarget) {
-        todo!()
+    pub fn reset_clip(&mut self, target: MeterTarget) {
+        if let Some(strip) = self.strip_mut(target) {
+            strip.reset_clip();
+        }
     }
 
     /// Löscht alle Clip Anzeigen, auch die des Masters.
     pub fn reset_all_clips(&mut self) {
-        todo!()
+        self.master.reset_clip();
+        for strip in self.tracks.values_mut() {
+            strip.reset_clip();
+        }
+    }
+
+    fn strip_mut(&mut self, target: MeterTarget) -> Option<&mut StripMeter> {
+        match target {
+            MeterTarget::Master => Some(&mut self.master),
+            MeterTarget::Track(id) => self.tracks.get_mut(&id),
+        }
     }
 }
 
@@ -253,7 +347,6 @@ mod tests {
     // --- Umrechnung und Formate ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn linear_to_db_handles_unity_half_and_silence() {
         assert!(close(linear_to_db(1.0), 0.0));
         assert!(close(linear_to_db(0.5), -6.0206));
@@ -265,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn readout_uses_german_comma_and_infinity() {
         assert_eq!(format_peak_db(-3.2), "-3,2");
         assert_eq!(format_peak_db(-12.0), "-12,0");
@@ -276,14 +368,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn readout_never_shows_minus_zero() {
         assert_eq!(format_peak_db(-0.04), "0,0");
         assert_eq!(format_peak_db(-0.0), "0,0");
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_labels_are_whole_numbers() {
         assert_eq!(format_tick_label(0.0), "0");
         assert_eq!(format_tick_label(-3.0), "-3");
@@ -293,7 +383,6 @@ mod tests {
     // --- Skala ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ticks_follow_the_fader_curve() {
         // 0 dB liegt bei drei Vierteln der Bahn, also ein Viertel von oben.
         assert!(close(tick_y(0.0, 200.0), 50.0));
@@ -303,7 +392,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn scale_has_all_ticks_top_to_bottom() {
         let ticks = scale_ticks(180.0);
         let dbs: Vec<f32> = ticks.iter().map(|t| t.0).collect();
@@ -317,7 +405,6 @@ mod tests {
     // --- Peak Hold ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hold_line_rises_at_once_and_stays_for_the_hold_time() {
         let mut c = ChannelMeter::new();
         c.push(0.5, 0.0);
@@ -328,7 +415,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hold_line_falls_after_the_hold_time() {
         let mut c = ChannelMeter::new();
         c.push(1.0, 0.0);
@@ -340,7 +426,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hold_fall_uses_the_constant_rate_and_ends_in_silence() {
         let mut c = ChannelMeter::new();
         c.push(1.0, 0.0); // 0 dB
@@ -353,7 +438,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hold_time_can_end_inside_one_tick() {
         let mut a = ChannelMeter::new();
         a.push(1.0, 0.0);
@@ -366,7 +450,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_peak_restarts_the_hold_and_lower_ones_do_not() {
         let mut c = ChannelMeter::new();
         c.push(0.5, 0.0);
@@ -388,7 +471,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bars_fall_faster_than_they_rise() {
         let mut c = ChannelMeter::new();
         c.push(1.0, 0.5);
@@ -402,7 +484,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_time_steps_and_bad_levels_change_nothing() {
         let mut c = ChannelMeter::new();
         c.push(0.5, 0.2);
@@ -416,7 +497,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_hold_clears_only_the_line() {
         let mut c = ChannelMeter::new();
         c.push(0.5, 0.0);
@@ -428,7 +508,6 @@ mod tests {
     // --- Zahlenanzeige und Clip ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn readout_shows_the_maximum_of_both_channels_until_reset() {
         let mut s = StripMeter::new();
         assert_eq!(s.readout(), "-∞");
@@ -445,7 +524,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_latches_at_minus_point_one_db_and_survives_quiet_signal() {
         let mut s = StripMeter::new();
         s.push(lvl(0.98));
@@ -458,7 +536,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_on_one_channel_is_enough_and_values_above_zero_count() {
         let mut s = StripMeter::new();
         s.push(level(0.1, 1.0, 0.0, 0.0));
@@ -470,7 +547,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_clip_clears_only_the_clip_flag() {
         let mut s = StripMeter::new();
         s.push(lvl(1.0));
@@ -482,7 +558,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_reports_visible_changes_only() {
         let mut s = StripMeter::new();
         assert!(!s.tick(0.1), "Stille bleibt Stille");
@@ -495,7 +570,6 @@ mod tests {
     // --- Alle Meter ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_events_go_to_their_target() {
         let mut m = MixerMeters::new();
         assert!(m.track(TrackId(1)).is_none());
@@ -510,7 +584,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn other_events_change_nothing() {
         let mut m = MixerMeters::new();
         m.apply(&Event::Playhead { step: 3 });
@@ -518,7 +591,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_all_clips_clears_tracks_and_master_but_keeps_readouts() {
         let mut m = MixerMeters::new();
         m.apply(&event(MeterTarget::Track(TrackId(0)), lvl(1.0)));
@@ -530,7 +602,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn single_target_resets_leave_the_others_alone() {
         let mut m = MixerMeters::new();
         m.apply(&event(MeterTarget::Track(TrackId(0)), lvl(1.0)));
@@ -551,7 +622,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mixer_tick_ages_every_strip() {
         let mut m = MixerMeters::new();
         assert!(!m.tick(0.1));
