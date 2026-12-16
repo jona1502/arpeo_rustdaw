@@ -5,6 +5,7 @@ pub mod browser;
 pub mod commands;
 pub mod dnd;
 pub mod dock;
+pub mod history;
 pub mod layout;
 pub mod link;
 pub mod meter;
@@ -22,6 +23,7 @@ use gpui_platform::application;
 use link::EngineLink;
 use palette::OpenCommandPalette;
 use shell::ToggleTheme;
+use shell::{Redo, Undo};
 use step_grid::TrackRow;
 use transport::TogglePlay;
 
@@ -29,7 +31,8 @@ use transport::TogglePlay;
 ///
 /// `link` ist die Verbindung zur Engine, die der Aufrufer einspeist. Die Oberfläche kennt nur
 /// den Trait [`EngineLink`], nie die Engine selbst. `rows` sind die Spuren, die das Step Grid
-/// beim Start zeigt, der Aufrufer liest sie aus der Engine. Die Leertaste schaltet Play und Stop um.
+/// beim Start zeigt, der Aufrufer liest sie aus der Engine. Die Leertaste schaltet Play und
+/// Stop um, Strg+Z nimmt die letzte Änderung zurück, Strg+Umschalt+Z und Strg+Y wiederholen sie.
 ///
 /// Die Wahl zwischen Wayland und X11 trifft gpui über die Umgebung: ist
 /// `WAYLAND_DISPLAY` gesetzt, gilt Wayland, sonst X11 über `DISPLAY`.
@@ -44,6 +47,9 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
         .run(|cx: &mut App| {
             cx.bind_keys([
                 KeyBinding::new("space", TogglePlay, Some("Shell")),
+                KeyBinding::new("ctrl-z", Undo, Some("Shell")),
+                KeyBinding::new("ctrl-shift-z", Redo, Some("Shell")),
+                KeyBinding::new("ctrl-y", Redo, Some("Shell")),
                 KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
                 KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
