@@ -1,13 +1,42 @@
 //! De Esser mit Detektor Band, Wideband und Split Modus und Hoermodus.
 //!
-//! Dies ist erst das Geruest, die Wirkung folgt im naechsten Commit.
+//! Verfahren pro Sample: Je Kanal filtert ein Biquad das Eingangssignal zum Detektor Band
+//! (Bandpass um die Mittenfrequenz mit Guete Q, oder Hochpass ab der Frequenz). Ein Spitzen
+//! Detektor (sofortiger Anstieg, feste Abfallzeit von 2 ms) misst das Band, beide Kanaele sind
+//! gekoppelt (der lautere zaehlt, es gibt eine gemeinsame Absenkung). Der Pegel ueber der
+//! Schwelle wird mit hartem Knie durch das Verhaeltnis in eine Ziel Absenkung in dB verwandelt,
+//! die mit Anstiegs und Rueckstellzeit geglaettet wird.
+//!
+//! Wideband senkt das ganze Signal ab. Split zerlegt das Signal mit einem Tiefpass 4. Ordnung
+//! (zwei Butterworth Biquads, Linkwitz Riley) als Weiche in Tiefen `tief` und Hoehen
+//! `ein - tief` und senkt nur die Hoehen ab: `aus = tief + (ein - tief) * gain`. Ohne
+//! Absenkung ist das Ergebnis exakt das Eingangssignal, die Tiefen bleiben unberuehrt. Ein
+//! Hochpass allein taugt nicht, seine Phasendrehung liesse die Subtraktion nur wenig absenken. Die Weiche liegt bei der Detektor Frequenz (Hochpass) oder
+//! bei 0,7 mal der Mittenfrequenz (Bandpass), damit das Band selbst in den Hoehen liegt. Im
+//! Hoermodus ist die Ausgabe das Detektor Band, sonst nichts.
+//!
+//! Alle Zustaende liegen im Konstruktor, danach gibt es keine Allokation.
 
+use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use std::f32::consts::FRAC_1_SQRT_2;
+
+/// Abfallzeit des Spitzen Detektors in Sekunden.
+const DETECTOR_RELEASE_SECS: f32 = 0.002;
+/// Kleinster erkannter Pegel (-120 dB), schuetzt vor log10(0).
+const MIN_LEVEL: f32 = 1e-6;
+/// Faktor von dB auf den natuerlichen Logarithmus des Amplitudenfaktors.
+const DB_TO_NEPER: f32 = std::f32::consts::LN_10 / 20.0;
+/// Lage der Weiche im Split Modus relativ zur Mittenfrequenz des Bandpasses.
+const SPLIT_FACTOR: f32 = 0.7;
+const MIN_SR: f32 = 8_000.0;
+const MAX_SR: f32 = 768_000.0;
 
 /// Form des Detektor Filters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetectorFilter {
-    /// Bandpass um die Mittenfrequenz.
+    /// Bandpass um die Mittenfrequenz, Breite ueber die Guete.
     BandPass,
     /// Hochpass ab der Frequenz.
     HighPass,
@@ -18,62 +47,248 @@ pub enum DetectorFilter {
 pub enum DeEsserMode {
     /// Das ganze Signal wird abgesenkt.
     Wideband,
-    /// Nur das obere Band wird abgesenkt.
+    /// Nur das obere Band oberhalb der Weiche wird abgesenkt.
     Split,
 }
 
-/// Stereo De Esser (Platzhalter).
+/// Wertet nur endliche Werte aus und begrenzt sie auf den Bereich.
+fn set_clamped(slot: &mut f32, value: f32, lo: f32, hi: f32) {
+    if value.is_finite() {
+        *slot = value.clamp(lo, hi);
+    }
+}
+
+fn time_coef(ms: f32, sr: f32) -> f32 {
+    1.0 - (-1.0 / (ms * 0.001 * sr)).exp()
+}
+
+/// Stereo De Esser mit Absenkungsanzeige.
 pub struct DeEsser {
     sr: f32,
+    freq_hz: f32,
+    q: f32,
+    filter: DetectorFilter,
+    threshold_db: f32,
+    ratio: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    mode: DeEsserMode,
+    listen: bool,
+    // Abgeleitete Koeffizienten
+    attack_coef: f32,
+    release_coef: f32,
+    detector_decay: f32,
+    // Zustand
+    det_l: Biquad,
+    det_r: Biquad,
+    split_l: [Biquad; 2],
+    split_r: [Biquad; 2],
+    env: f32,
+    /// Absenkung in dB (<= 0).
+    gr: f32,
 }
 
 impl DeEsser {
-    /// Neuer De Esser.
+    /// Neuer De Esser: Bandpass 6,5 kHz, Q 2, -30 dB, 4:1, 0,5 ms, 50 ms, Wideband.
     pub fn new(sample_rate: f32) -> Self {
-        Self { sr: sample_rate }
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(MIN_SR, MAX_SR)
+        } else {
+            48_000.0
+        };
+        let det = || Biquad::new(sr, FilterKind::BandPass, 6500.0, 2.0, 0.0);
+        let split = || {
+            let lp = || {
+                Biquad::new(
+                    sr,
+                    FilterKind::LowPass,
+                    6500.0 * SPLIT_FACTOR,
+                    FRAC_1_SQRT_2,
+                    0.0,
+                )
+            };
+            [lp(), lp()]
+        };
+        let mut d = Self {
+            sr,
+            freq_hz: 6500.0,
+            q: 2.0,
+            filter: DetectorFilter::BandPass,
+            threshold_db: -30.0,
+            ratio: 4.0,
+            attack_ms: 0.5,
+            release_ms: 50.0,
+            mode: DeEsserMode::Wideband,
+            listen: false,
+            attack_coef: 0.0,
+            release_coef: 0.0,
+            detector_decay: 0.0,
+            det_l: det(),
+            det_r: det(),
+            split_l: split(),
+            split_r: split(),
+            env: 0.0,
+            gr: 0.0,
+        };
+        d.update_coefs();
+        d.update_filters();
+        d
     }
 
-    /// Mittenfrequenz des Detektors in Hz.
-    pub fn set_frequency_hz(&mut self, _hz: f32) {}
+    /// Mittenfrequenz (Bandpass) oder Eckfrequenz (Hochpass) des Detektors in Hz (1000 bis 16000).
+    pub fn set_frequency_hz(&mut self, hz: f32) {
+        set_clamped(&mut self.freq_hz, hz, 1000.0, 16_000.0);
+        self.update_filters();
+    }
 
-    /// Guete des Detektor Bandpasses.
-    pub fn set_q(&mut self, _q: f32) {}
+    /// Guete des Detektor Bandpasses (0,3 bis 10), im Hochpass ohne Wirkung.
+    pub fn set_q(&mut self, q: f32) {
+        set_clamped(&mut self.q, q, 0.3, 10.0);
+        self.update_filters();
+    }
 
     /// Form des Detektor Filters.
-    pub fn set_filter(&mut self, _filter: DetectorFilter) {}
+    pub fn set_filter(&mut self, filter: DetectorFilter) {
+        self.filter = filter;
+        self.update_filters();
+    }
 
-    /// Schwelle in dB.
-    pub fn set_threshold_db(&mut self, _db: f32) {}
+    /// Schwelle in dB (-60 bis 0), gemessen am Pegel des Detektor Bandes.
+    pub fn set_threshold_db(&mut self, db: f32) {
+        set_clamped(&mut self.threshold_db, db, -60.0, 0.0);
+    }
 
-    /// Verhaeltnis.
-    pub fn set_ratio(&mut self, _ratio: f32) {}
+    /// Verhaeltnis 1:1 bis 100:1, bestimmt wie stark der Pegel ueber der Schwelle abgesenkt wird.
+    pub fn set_ratio(&mut self, ratio: f32) {
+        set_clamped(&mut self.ratio, ratio, 1.0, 100.0);
+    }
 
-    /// Anstiegszeit in ms.
-    pub fn set_attack_ms(&mut self, _ms: f32) {}
+    /// Anstiegszeit in Millisekunden (0,01 bis 50).
+    pub fn set_attack_ms(&mut self, ms: f32) {
+        set_clamped(&mut self.attack_ms, ms, 0.01, 50.0);
+        self.update_coefs();
+    }
 
-    /// Rueckstellzeit in ms.
-    pub fn set_release_ms(&mut self, _ms: f32) {}
+    /// Rueckstellzeit in Millisekunden (1 bis 1000).
+    pub fn set_release_ms(&mut self, ms: f32) {
+        set_clamped(&mut self.release_ms, ms, 1.0, 1000.0);
+        self.update_coefs();
+    }
 
-    /// Wirkung der Absenkung.
-    pub fn set_mode(&mut self, _mode: DeEsserMode) {}
+    /// Wirkung der Absenkung, siehe [`DeEsserMode`].
+    pub fn set_mode(&mut self, mode: DeEsserMode) {
+        self.mode = mode;
+    }
 
-    /// Hoermodus: Ausgabe ist das Detektor Band.
-    pub fn set_listen(&mut self, _listen: bool) {}
+    /// Hoermodus: die Ausgabe ist das Detektor Band, zum Einstellen der Frequenz.
+    pub fn set_listen(&mut self, listen: bool) {
+        self.listen = listen;
+    }
 
-    /// Aktuelle Absenkung in dB als positive Zahl.
+    /// Aktuelle Absenkung in dB als positive Zahl, fuer die Anzeige.
     pub fn gain_reduction_db(&self) -> f32 {
-        0.0
+        let gr = -self.gr.min(0.0);
+        if gr < 1e-6 { 0.0 } else { gr }
+    }
+
+    fn update_coefs(&mut self) {
+        self.attack_coef = time_coef(self.attack_ms, self.sr);
+        self.release_coef = time_coef(self.release_ms, self.sr);
+        self.detector_decay = (-1.0 / (DETECTOR_RELEASE_SECS * self.sr)).exp();
+    }
+
+    fn update_filters(&mut self) {
+        let (kind, q, split_hz) = match self.filter {
+            DetectorFilter::BandPass => (FilterKind::BandPass, self.q, self.freq_hz * SPLIT_FACTOR),
+            DetectorFilter::HighPass => (FilterKind::HighPass, FRAC_1_SQRT_2, self.freq_hz),
+        };
+        for f in [&mut self.det_l, &mut self.det_r] {
+            f.set_kind(kind);
+            f.set_params(self.freq_hz, q, 0.0);
+            f.snap();
+        }
+        for f in self.split_l.iter_mut().chain(self.split_r.iter_mut()) {
+            f.set_params(split_hz, FRAC_1_SQRT_2, 0.0);
+            f.snap();
+        }
+    }
+
+    /// Verarbeitet ein Stereo Sample.
+    fn tick(&mut self, in_l: f32, in_r: f32) -> (f32, f32) {
+        let in_l = sanitize(in_l);
+        let in_r = sanitize(in_r);
+        let band_l = self.det_l.process_sample(in_l);
+        let band_r = self.det_r.process_sample(in_r);
+
+        let peak = band_l.abs().max(band_r.abs());
+        self.env = flush_denormal(peak.max(self.env * self.detector_decay));
+        let level_db = 20.0 * self.env.max(MIN_LEVEL).log10();
+        let over = (level_db - self.threshold_db).max(0.0);
+        let target = -over * (1.0 - 1.0 / self.ratio);
+        let coef = if target < self.gr {
+            self.attack_coef
+        } else {
+            self.release_coef
+        };
+        self.gr = flush_denormal(self.gr + coef * (target - self.gr));
+        let gain = (self.gr * DB_TO_NEPER).exp();
+
+        if self.listen {
+            return (sanitize(band_l), sanitize(band_r));
+        }
+        match self.mode {
+            DeEsserMode::Wideband => (sanitize(in_l * gain), sanitize(in_r * gain)),
+            DeEsserMode::Split => {
+                let low_l = self.split_l[0].process_sample(in_l);
+                let low_l = self.split_l[1].process_sample(low_l);
+                let low_r = self.split_r[0].process_sample(in_r);
+                let low_r = self.split_r[1].process_sample(low_r);
+                (
+                    sanitize(low_l + (in_l - low_l) * gain),
+                    sanitize(low_r + (in_r - low_r) * gain),
+                )
+            }
+        }
     }
 }
 
 impl Effect for DeEsser {
-    fn reset(&mut self) {}
-
-    fn set_sample_rate(&mut self, sr: f32) {
-        self.sr = sr;
+    fn reset(&mut self) {
+        for f in [&mut self.det_l, &mut self.det_r]
+            .into_iter()
+            .chain(self.split_l.iter_mut())
+            .chain(self.split_r.iter_mut())
+        {
+            f.reset();
+        }
+        self.env = 0.0;
+        self.gr = 0.0;
     }
 
-    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+    fn set_sample_rate(&mut self, sr: f32) {
+        if !(sr.is_finite() && (MIN_SR..=MAX_SR).contains(&sr)) {
+            return;
+        }
+        self.sr = sr;
+        for f in [&mut self.det_l, &mut self.det_r]
+            .into_iter()
+            .chain(self.split_l.iter_mut())
+            .chain(self.split_r.iter_mut())
+        {
+            f.set_sample_rate(sr);
+        }
+        self.update_coefs();
+        self.update_filters();
+        self.reset();
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let (out_l, out_r) = self.tick(*l, *r);
+            *l = out_l;
+            *r = out_r;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -112,7 +327,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reduces_sibilance_more_than_a_low_tone() {
         let n = 24_000;
         let mut d = de_esser();
@@ -127,7 +341,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn below_threshold_passes_unchanged() {
         let n = 24_000;
         let mut d = de_esser();
@@ -137,7 +350,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn high_pass_detector_reduces_highs_only() {
         let n = 24_000;
         let mut d = de_esser();
@@ -166,7 +378,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn split_mode_leaves_lows_untouched() {
         let n = 24_000;
         let input = mixed(n);
@@ -187,7 +398,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn listen_mode_outputs_the_detector_band() {
         let n = 24_000;
         let mut d = de_esser();
@@ -204,7 +414,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn releases_after_the_burst() {
         let mut d = de_esser();
         let mut input = scaled(7000.0, 0.3, 4800);
@@ -218,7 +427,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_input_gives_finite_output() {
         for listen in [false, true] {
             for mode in [DeEsserMode::Wideband, DeEsserMode::Split] {
@@ -238,7 +446,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn setters_ignore_non_finite_and_clamp() {
         let n = 24_000;
         let high = scaled(7000.0, 0.3, n);
