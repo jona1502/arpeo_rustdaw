@@ -5,7 +5,7 @@
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
-use crate::insert::{InsertChain, InsertKind, InsertTarget};
+use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -73,6 +73,14 @@ pub enum Command {
         slot: usize,
         bypass: bool,
     },
+    /// Waehlt die Schluesselquelle (Spurindex) eines Kompressor Platzes, `None` nimmt wieder das
+    /// eigene Eingangssignal. Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
+    /// allen Inserts und dem Fader, aus demselben Block. Siehe `insert`.
+    SetInsertSidechain {
+        target: InsertTarget,
+        slot: usize,
+        source: Option<usize>,
+    },
     /// Setzt einen Parameter der gewaehlten Art, Tabelle in `insert`.
     SetInsertParam {
         target: InsertTarget,
@@ -101,33 +109,106 @@ impl std::fmt::Display for CommandQueueFull {
 
 impl std::error::Error for CommandQueueFull {}
 
+/// Plaetze im Ring der fertig gebauten Instanzen, eine je `SetInsertKind` mit Art.
+const FX_CAPACITY: usize = COMMAND_CAPACITY;
+/// Plaetze im Rueckgabe Ring. Hoechstens so viele Instanzen kommen zurueck, wie Befehle seit dem
+/// letzten Leeren durch den Sender verarbeitet wurden (hoechstens ein voller Befehlsring plus
+/// der eine Befehl, der dem Leeren folgte), dazu ein Platz Reserve.
+const BACK_CAPACITY: usize = COMMAND_CAPACITY + 2;
+
 /// Sendeseite der Befehlswarteschlange, gehoert genau einem Thread (Oberflaeche).
 ///
 /// Wartefrei (rtrb), `send` braucht `&mut self`. Wer sie zwischen Threads teilen muss, packt sie
 /// auf der Seite der Oberflaeche in einen Mutex, nie auf der Seite des Audio Threads.
-pub struct CommandSender(Producer<Command>);
+///
+/// Fuer `SetInsertKind` mit Art baut `send` die Effekt Instanz (allokiert, auf der Seite der
+/// Oberflaeche) und reicht sie ueber einen zweiten Ring vor dem Befehl weiter. Dieselbe Methode
+/// gibt die Instanzen frei, die die Engine zurueckschickt. Es muss also weiter gesendet werden,
+/// damit zurueckgegebene Instanzen verschwinden, was bei jedem Wechsel ohnehin geschieht.
+pub struct CommandSender {
+    cmds: Producer<Command>,
+    fx: Producer<Box<InsertFx>>,
+    back: Consumer<Box<InsertFx>>,
+    sample_rate: f32,
+}
 
 /// Empfangsseite der Befehlswarteschlange, gehoert der Engine (Audio Thread).
-pub struct CommandReceiver(Consumer<Command>);
+pub struct CommandReceiver {
+    cmds: Consumer<Command>,
+    fx: Consumer<Box<InsertFx>>,
+    back: Producer<Box<InsertFx>>,
+}
 
 impl CommandSender {
-    /// Reiht einen Befehl ein. Ist der Ring voll, kommt `Err` zurueck, der Befehl geht verloren.
+    /// Reiht einen Befehl ein. Ist ein Ring voll, kommt `Err` zurueck, der Befehl geht verloren.
     pub fn send(&mut self, cmd: Command) -> Result<(), CommandQueueFull> {
-        self.0.push(cmd).map_err(|_| CommandQueueFull)
+        // Zurueckgegebene Instanzen hier freigeben, nie im Audio Thread.
+        while let Ok(old) = self.back.pop() {
+            drop(old);
+        }
+        if let Command::SetInsertKind { kind: Some(k), .. } = cmd {
+            // Beide Ringe pruefen, bevor etwas gebaut wird: danach darf kein Push scheitern,
+            // sonst kaemen Instanzen und Befehle aus dem Takt.
+            if self.cmds.slots() == 0 || self.fx.slots() == 0 {
+                return Err(CommandQueueFull);
+            }
+            let fx = Box::new(InsertFx::new(k, self.sample_rate));
+            self.fx.push(fx).map_err(|_| CommandQueueFull)?;
+        }
+        self.cmds.push(cmd).map_err(|_| CommandQueueFull)
     }
 }
 
 impl CommandReceiver {
     /// Holt den naechsten Befehl, ohne Sperre und ohne Allokation.
     pub fn try_recv(&mut self) -> Option<Command> {
-        self.0.pop().ok()
+        self.cmds.pop().ok()
+    }
+
+    /// Holt die zu einem `SetInsertKind` gehoerende Instanz.
+    fn take_fx(&mut self) -> Option<Box<InsertFx>> {
+        self.fx.pop().ok()
+    }
+
+    /// Schickt eine nicht mehr gebrauchte Instanz zur Freigabe an die Sendeseite.
+    fn give_back(&mut self, fx: Box<InsertFx>) {
+        if let Err(rtrb::PushError::Full(fx)) = self.back.push(fx) {
+            // Kann nicht vorkommen (siehe `BACK_CAPACITY`). Freigeben im Audio Thread waere
+            // eine Allokation, also lieber verlieren.
+            std::mem::forget(fx);
+        }
     }
 }
 
-/// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads (der Ring wird hier allokiert).
-pub fn command_queue() -> (CommandSender, CommandReceiver) {
-    let (tx, rx) = RingBuffer::new(COMMAND_CAPACITY);
-    (CommandSender(tx), CommandReceiver(rx))
+/// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads (die Ringe werden hier
+/// allokiert). `sample_rate` ist die der Engine, mit ihr baut der Sender die Effekte.
+pub fn command_queue(sample_rate: f32) -> (CommandSender, CommandReceiver) {
+    let sample_rate = valid_rate(sample_rate);
+    let (cmds_tx, cmds_rx) = RingBuffer::new(COMMAND_CAPACITY);
+    let (fx_tx, fx_rx) = RingBuffer::new(FX_CAPACITY);
+    let (back_tx, back_rx) = RingBuffer::new(BACK_CAPACITY);
+    (
+        CommandSender {
+            cmds: cmds_tx,
+            fx: fx_tx,
+            back: back_rx,
+            sample_rate,
+        },
+        CommandReceiver {
+            cmds: cmds_rx,
+            fx: fx_rx,
+            back: back_tx,
+        },
+    )
+}
+
+/// Eine unbrauchbare Abtastrate wuerde die Steplaenge zu 0 oder NaN machen.
+fn valid_rate(sample_rate: f32) -> f32 {
+    if sample_rate.is_finite() && sample_rate > 0.0 {
+        sample_rate
+    } else {
+        48_000.0
+    }
 }
 
 /// Eine Spur, ein Sample, 16 Steps, Lautstaerke und Panorama.
@@ -195,6 +276,10 @@ pub struct Engine {
     gains: Vec<(f32, f32)>,
     /// Insert Kette je Spur (vor Gain und Pan), gleiche Reihenfolge wie `tracks`.
     inserts: Vec<InsertChain>,
+    /// Signal jeder Spur nach dem Sampler und vor den Inserts im aktuellen Stueck, der Schluessel
+    /// fuer Sidechains. Im Konstruktor angelegt, je `LIMITER_BLOCK` Frames.
+    key_l: Vec<Vec<f32>>,
+    key_r: Vec<Vec<f32>>,
     /// Insert Kette des Masters, hinter der Master Lautstaerke und vor dem Begrenzer.
     master_inserts: InsertChain,
     playhead: Arc<AtomicUsize>,
@@ -209,13 +294,9 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(sample_rate: f32, rx: CommandReceiver, tracks: Vec<Track>) -> Self {
-        // Eine unbrauchbare Abtastrate wuerde die Steplaenge zu 0 oder NaN machen.
-        let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 {
-            sample_rate
-        } else {
-            48_000.0
-        };
-        let gains = vec![(0.0, 0.0); tracks.len()];
+        let sample_rate = valid_rate(sample_rate);
+        let n_tracks = tracks.len();
+        let gains = vec![(0.0, 0.0); n_tracks];
         let inserts = tracks
             .iter()
             .map(|_| InsertChain::new(sample_rate))
@@ -240,6 +321,8 @@ impl Engine {
             rx,
             gains,
             inserts,
+            key_l: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
+            key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             master_inserts: InsertChain::new(sample_rate),
             playhead: Arc::new(AtomicUsize::new(0)),
             limiter,
@@ -287,6 +370,24 @@ impl Engine {
     /// Laenge eines 16tel Steps in Frames.
     fn step_frames(&self) -> f64 {
         60.0 / self.bpm as f64 / 4.0 * self.sample_rate as f64
+    }
+
+    /// Art des Insert Platzes, `None` bei leerem Platz oder unbekanntem Ziel.
+    pub fn insert_kind(&self, target: InsertTarget, slot: usize) -> Option<InsertKind> {
+        match target {
+            InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Master => Some(&self.master_inserts),
+        }
+        .and_then(|c| c.kind(slot))
+    }
+
+    /// Schluesselquelle des Insert Platzes, `None` ohne Quelle oder bei unbekanntem Ziel.
+    pub fn insert_sidechain(&self, target: InsertTarget, slot: usize) -> Option<usize> {
+        match target {
+            InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Master => Some(&self.master_inserts),
+        }
+        .and_then(|c| c.sidechain(slot))
     }
 
     /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
@@ -363,8 +464,17 @@ impl Engine {
                 // NaN und inf beim Swing: ignorieren, der alte Wert bleibt.
                 Command::SetSwing(_) => {}
                 Command::SetInsertKind { target, slot, kind } => {
-                    if let Some(chain) = self.chain_mut(target) {
-                        chain.set_kind(slot, kind);
+                    // Jeder Befehl mit Art hat genau eine Instanz im zweiten Ring, auch bei
+                    // unbekanntem Ziel, sonst kaemen die Ringe aus dem Takt.
+                    let new = kind.and_then(|_| self.rx.take_fx());
+                    let old = match (self.chain_mut(target), new) {
+                        (Some(chain), Some(fx)) => chain.install(slot, fx),
+                        (Some(chain), None) if kind.is_none() => chain.clear(slot),
+                        (None, Some(fx)) => Some(fx),
+                        _ => None,
+                    };
+                    if let Some(old) = old {
+                        self.rx.give_back(old);
                     }
                 }
                 Command::SetInsertBypass {
@@ -374,6 +484,17 @@ impl Engine {
                 } => {
                     if let Some(chain) = self.chain_mut(target) {
                         chain.set_bypass(slot, bypass);
+                    }
+                }
+                Command::SetInsertSidechain {
+                    target,
+                    slot,
+                    source,
+                } => {
+                    // Eine unbekannte Quellspur wird ignoriert, `None` loest die Quelle immer.
+                    let known = source.is_none_or(|src| src < self.tracks.len());
+                    if let Some(chain) = self.chain_mut(target).filter(|_| known) {
+                        chain.set_sidechain(slot, source);
                     }
                 }
                 Command::SetInsertParam {
@@ -459,17 +580,34 @@ impl Engine {
                 }
             }
 
-            bl.fill(0.0);
-            br.fill(0.0);
-            for ((sampler, &(gl, gr)), chain) in self
+            // Erst alle Sampler in die Schluesselpuffer: so liegt der Schluessel jeder Spur vor,
+            // bevor irgendeine Kette laeuft, egal in welcher Reihenfolge die Spuren stehen.
+            for ((sampler, kl), kr) in self
                 .samplers
                 .iter_mut()
-                .zip(self.gains.iter())
-                .zip(self.inserts.iter_mut())
+                .zip(self.key_l.iter_mut())
+                .zip(self.key_r.iter_mut())
             {
-                sampler.render(sl, sr);
+                if let (Some(kl), Some(kr)) = (kl.get_mut(..n), kr.get_mut(..n)) {
+                    sampler.render(kl, kr);
+                }
+            }
+            bl.fill(0.0);
+            br.fill(0.0);
+            for (((chain, &(gl, gr)), kl), kr) in self
+                .inserts
+                .iter_mut()
+                .zip(self.gains.iter())
+                .zip(self.key_l.iter())
+                .zip(self.key_r.iter())
+            {
+                let (Some(kl), Some(kr)) = (kl.get(..n), kr.get(..n)) else {
+                    break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK
+                };
+                sl.copy_from_slice(kl);
+                sr.copy_from_slice(kr);
                 // Pre Fader: die Inserts sehen das Signal vor Gain, Pan und Mute.
-                chain.process(sl, sr);
+                chain.process_keyed(sl, sr, &self.key_l, &self.key_r);
                 for (((dl, dr), &l), &r) in bl
                     .iter_mut()
                     .zip(br.iter_mut())
@@ -486,7 +624,8 @@ impl Engine {
                 *dr = sanitize(*dr * self.master);
             }
             // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
-            self.master_inserts.process(bl, br);
+            self.master_inserts
+                .process_keyed(bl, br, &self.key_l, &self.key_r);
             self.limiter.process(bl, br);
             // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
@@ -510,7 +649,7 @@ fn pattern(on: &[usize]) -> [bool; STEPS] {
 
 /// Ein kleiner Demo Beat mit Kick, Snare und Hi Hat.
 pub fn demo_engine(sample_rate: f32) -> (Engine, CommandSender) {
-    let (tx, rx) = command_queue();
+    let (tx, rx) = command_queue(sample_rate);
     let tracks = vec![
         Track::new("kick", samples::kick(sample_rate), pattern(&[0, 4, 8, 12])),
         Track::new("snare", samples::snare(sample_rate), pattern(&[4, 12])),
@@ -526,6 +665,7 @@ pub fn demo_engine(sample_rate: f32) -> (Engine, CommandSender) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::insert::INSERT_SLOTS;
 
     const SR: f32 = 44100.0;
 
@@ -613,7 +753,7 @@ mod tests {
     }
 
     fn one_track_engine(sample: Vec<f32>) -> (Engine, CommandSender) {
-        let (tx, rx) = command_queue();
+        let (tx, rx) = command_queue(SR);
         let track = Track::new("t", sample, pattern(&[0, 1, 2, 3]));
         (Engine::new(SR, rx, vec![track]), tx)
     }
@@ -656,7 +796,7 @@ mod tests {
     #[test]
     fn invalid_sample_rate_and_odd_buffers_do_not_panic() {
         for sr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            let (mut tx, rx) = command_queue();
+            let (mut tx, rx) = command_queue(SR);
             let track = Track::new("t", vec![0.5; 16], pattern(&[0]));
             let mut e = Engine::new(sr, rx, vec![track]);
             tx.send(Command::Play).unwrap();
@@ -710,7 +850,7 @@ mod tests {
     fn loud_input_never_exceeds_the_ceiling() {
         let (mut e, mut tx) = loud_engine();
         tx.send(Command::Play).unwrap();
-        let mut buf = vec![0.0f32; 2 * 30_000];
+        let mut buf = vec![0.0f32; 2 * 36_000];
         // Blockgroessen, die nicht zur internen Stueckelung passen.
         for block in buf.chunks_mut(2 * 333) {
             e.render(block);
@@ -756,7 +896,7 @@ mod tests {
 
     /// Eine Spur, nur links, Gain 1, Master 1: Ausgang entspricht dem Sample.
     fn plain_engine(sample: Vec<f32>, steps: &[usize]) -> (Engine, CommandSender) {
-        let (tx, rx) = command_queue();
+        let (tx, rx) = command_queue(SR);
         let track = Track::new("t", sample, pattern(steps));
         let mut e = Engine::new(SR, rx, vec![track]);
         let mut tx = tx;
@@ -824,7 +964,7 @@ mod tests {
 
     /// Eine Spur bei 48 kHz, nur Steps 0 bis 3, Sample kuerzer als ein Step.
     fn swing_engine(swing: f32) -> (Engine, CommandSender) {
-        let (mut tx, rx) = command_queue();
+        let (mut tx, rx) = command_queue(SR);
         let track = Track::new("t", vec![0.25; 1000], pattern(&[0, 1, 2, 3]));
         let mut e = Engine::new(48_000.0, rx, vec![track]);
         tx.send(Command::SetPan {
@@ -960,7 +1100,7 @@ mod tests {
 
     #[test]
     fn queue_keeps_order() {
-        let (mut tx, mut rx) = command_queue();
+        let (mut tx, mut rx) = command_queue(SR);
         tx.send(Command::Play).unwrap();
         tx.send(Command::SetBpm(90.0)).unwrap();
         tx.send(Command::Stop).unwrap();
@@ -972,7 +1112,7 @@ mod tests {
 
     #[test]
     fn full_queue_returns_error_instead_of_blocking() {
-        let (mut tx, mut rx) = command_queue();
+        let (mut tx, mut rx) = command_queue(SR);
         for _ in 0..COMMAND_CAPACITY {
             tx.send(Command::Play).unwrap();
         }
@@ -991,5 +1131,269 @@ mod tests {
         e.render(&mut [0.0; 16]);
         assert_eq!(e.bpm, 200.0);
         assert_eq!(e.master, 0.5);
+    }
+
+    #[test]
+    fn kind_commands_build_instances_on_the_sender_side() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let t = InsertTarget::Track(0);
+        for kind in [InsertKind::Delay, InsertKind::Eq, InsertKind::Reverb] {
+            tx.send(Command::SetInsertKind {
+                target: t,
+                slot: 1,
+                kind: Some(kind),
+            })
+            .unwrap();
+            e.render(&mut [0.0; 64]);
+            assert_eq!(e.insert_kind(t, 1), Some(kind));
+        }
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 1,
+            kind: None,
+        })
+        .unwrap();
+        e.render(&mut [0.0; 64]);
+        assert_eq!(e.insert_kind(t, 1), None);
+    }
+
+    #[test]
+    fn kind_commands_for_unknown_targets_do_not_desync_the_queues() {
+        let (mut e, mut tx) = demo_engine(SR);
+        for (target, slot) in [
+            (InsertTarget::Track(99), 0),
+            (InsertTarget::Track(0), 99),
+            (InsertTarget::Master, 99),
+        ] {
+            tx.send(Command::SetInsertKind {
+                target,
+                slot,
+                kind: Some(InsertKind::Reverb),
+            })
+            .unwrap();
+        }
+        // Danach muss ein gueltiger Befehl noch die passende Instanz bekommen.
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Master,
+            slot: 0,
+            kind: Some(InsertKind::Limiter),
+        })
+        .unwrap();
+        e.render(&mut [0.0; 64]);
+        assert_eq!(
+            e.insert_kind(InsertTarget::Master, 0),
+            Some(InsertKind::Limiter)
+        );
+    }
+
+    #[test]
+    fn many_kind_switches_never_fill_the_queues() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let kinds = [InsertKind::Eq, InsertKind::Delay, InsertKind::Limiter];
+        for i in 0..5000usize {
+            tx.send(Command::SetInsertKind {
+                target: InsertTarget::Track(i % 3),
+                slot: i % INSERT_SLOTS,
+                kind: Some(kinds[i % 3]),
+            })
+            .expect("Ring voll");
+            if i % 700 == 699 {
+                e.render(&mut [0.0; 64]);
+            }
+        }
+        e.render(&mut [0.0; 64]);
+    }
+
+    /// Engine mit unhoerbarer Kick (Gain 0, nur als Schluessel) und einem Pad, das durchgehend klingt.
+    /// Die Kick schlaegt bei Step 4 an (Frame 22050 bei 120 BPM), das Pad bei Step 0.
+    fn duck_engine(sidechain: Option<Option<usize>>) -> Engine {
+        let (mut tx, rx) = command_queue(SR);
+        let kick: Vec<f32> = (0..4000)
+            .map(|i| (std::f32::consts::TAU * 80.0 * i as f32 / SR).sin() * 0.9)
+            .collect();
+        let pad: Vec<f32> = (0..40_000)
+            .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin() * 0.25)
+            .collect();
+        let tracks = vec![
+            Track::new("kick", kick, pattern(&[4])),
+            Track::new("pad", pad, pattern(&[0])),
+        ];
+        let mut e = Engine::new(SR, rx, tracks);
+        // Gain 0 macht die Kick unhoerbar, der Schluessel liegt davor. Mute taete es nicht: eine
+        // stumme Spur feuert ihre Steps gar nicht erst.
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 0.0,
+        })
+        .unwrap();
+        if let Some(source) = sidechain {
+            let t = InsertTarget::Track(1);
+            tx.send(Command::SetInsertKind {
+                target: t,
+                slot: 0,
+                kind: Some(InsertKind::Compressor),
+            })
+            .unwrap();
+            for (param, value) in [(0, -30.0), (1, 20.0), (3, 0.5), (4, 30.0)] {
+                tx.send(Command::SetInsertParam {
+                    target: t,
+                    slot: 0,
+                    param,
+                    value,
+                })
+                .unwrap();
+            }
+            tx.send(Command::SetInsertSidechain {
+                target: t,
+                slot: 0,
+                source,
+            })
+            .unwrap();
+        }
+        tx.send(Command::Play).unwrap();
+        e.render(&mut []);
+        e
+    }
+
+    /// Effektivwert der linken Seite in den Frames `from..to` eines Laufs von 36000 Frames.
+    fn duck_rms(mut e: Engine, from: usize, to: usize) -> f32 {
+        let mut out = vec![0.0f32; 2 * 36_000];
+        for block in out.chunks_mut(2 * 500) {
+            e.render(block);
+        }
+        let left: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+        let w = &left[from..to];
+        (w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn kick_ducks_the_pad_only_while_it_plays() {
+        let plain = |from, to| duck_rms(duck_engine(None), from, to);
+        let keyed = |from, to| duck_rms(duck_engine(Some(Some(0))), from, to);
+        // Vor der Kick ist der Schluessel still: das Pad bleibt, wie es ist.
+        let (before_plain, before_keyed) = (plain(8000, 20_000), keyed(8000, 20_000));
+        assert!(
+            (before_keyed / before_plain - 1.0).abs() < 0.02,
+            "Pad vor der Kick veraendert: {before_keyed} gegen {before_plain}"
+        );
+        // Waehrend der Kick sinkt es deutlich, danach kommt es zurueck.
+        let (during_plain, during_keyed) = (plain(22_300, 24_000), keyed(22_300, 24_000));
+        assert!(
+            during_keyed < during_plain * 0.3,
+            "Pad nicht abgesenkt: {during_keyed} gegen {during_plain}"
+        );
+        let (after_plain, after_keyed) = (plain(34_000, 36_000), keyed(34_000, 36_000));
+        assert!(
+            (after_keyed / after_plain - 1.0).abs() < 0.1,
+            "Pad kommt nicht zurueck: {after_keyed} gegen {after_plain}"
+        );
+    }
+
+    #[test]
+    fn without_a_source_the_kick_does_not_duck_the_pad() {
+        // Eigenes Signal als Schluessel: das Pad liegt gleichmaessig ueber der Schwelle,
+        // die Kick (Gain 0) aendert nichts daran.
+        let own = |from, to| duck_rms(duck_engine(Some(None)), from, to);
+        let before = own(12_000, 20_000);
+        let during = own(22_300, 24_000);
+        assert!(
+            (during / before - 1.0).abs() < 0.05,
+            "Kick wirkt ohne Quelle: {during} gegen {before}"
+        );
+    }
+
+    #[test]
+    fn a_track_can_key_itself_without_a_cycle() {
+        // Der Schluessel ist das Signal vor allen Inserts, ein Kreis ist nicht moeglich.
+        // Eigene Spur an erster Stelle heisst: dasselbe Ergebnis wie ohne Quelle.
+        let render = |source| {
+            let mut e = duck_engine(Some(source));
+            let mut out = vec![0.0f32; 2 * 36_000];
+            for block in out.chunks_mut(2 * 500) {
+                e.render(block);
+            }
+            out
+        };
+        let own = render(None);
+        let selfkey = render(Some(1));
+        assert!(own.iter().all(|v| v.is_finite()));
+        assert!(
+            own.iter()
+                .zip(&selfkey)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    fn sidechain_command_validates_source_and_slot_kind() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let t = InsertTarget::Track(0);
+        let send = |tx: &mut CommandSender, slot, source| {
+            tx.send(Command::SetInsertSidechain {
+                target: t,
+                slot,
+                source,
+            })
+            .unwrap();
+        };
+        // Leerer Platz und Platz anderer Art nehmen keine Quelle an.
+        send(&mut tx, 0, Some(1));
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 1,
+            kind: Some(InsertKind::Delay),
+        })
+        .unwrap();
+        send(&mut tx, 1, Some(1));
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 2,
+            kind: Some(InsertKind::Compressor),
+        })
+        .unwrap();
+        // Unbekannte Quellspur und unbekannter Platz werden ignoriert.
+        send(&mut tx, 2, Some(99));
+        send(&mut tx, 99, Some(1));
+        e.render(&mut []);
+        for slot in [0, 1, 2, 99] {
+            assert_eq!(e.insert_sidechain(t, slot), None, "Platz {slot}");
+        }
+        send(&mut tx, 2, Some(1));
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 2), Some(1));
+        // Ein Kompressor am Master darf eine Spur als Quelle nehmen.
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Master,
+            slot: 0,
+            kind: Some(InsertKind::Compressor),
+        })
+        .unwrap();
+        tx.send(Command::SetInsertSidechain {
+            target: InsertTarget::Master,
+            slot: 0,
+            source: Some(0),
+        })
+        .unwrap();
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(InsertTarget::Master, 0), Some(0));
+        // `None` loest die Quelle, ein Wechsel der Art ebenfalls.
+        send(&mut tx, 2, None);
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 2), None);
+        send(&mut tx, 2, Some(0));
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 2,
+            kind: Some(InsertKind::Eq),
+        })
+        .unwrap();
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 2,
+            kind: Some(InsertKind::Compressor),
+        })
+        .unwrap();
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 2), None);
     }
 }

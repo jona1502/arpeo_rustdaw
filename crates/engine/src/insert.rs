@@ -1,13 +1,13 @@
 //! Insert Ketten fuer Spuren und Master.
 //!
-//! Jede Spur und der Master haben eine Kette mit `INSERT_SLOTS` Plaetzen. Jeder Platz haelt
-//! von jeder Effektart eine fertig gebaute Instanz (`ParametricEq`, `Delay`, `Reverb`,
-//! `Limiter`) und merkt sich nur, welche davon klingt (`kind`). Das Umschalten der Art ist
-//! deshalb ein Index Wechsel plus `reset` der neuen Instanz (Puffer mit Nullen fuellen), im
-//! Audio Thread wird weder allokiert noch ein `Box<dyn Effect>` gebaut. Der Preis ist
-//! Speicher: ein Delay mit 2 s Puffer und ein Hall liegen in jedem Platz bereit, bei der
-//! Demo (3 Spuren plus Master, je 4 Plaetze) rund 12 MB bei 48 kHz. Das ist beim Start
-//! einmalig und fuer eine DAW unkritisch.
+//! Jede Spur und der Master haben eine Kette mit `INSERT_SLOTS` Plaetzen. Ein Platz haelt
+//! hoechstens eine Instanz (`Box<InsertFx>`), nur die gewaehlte Art kostet Speicher. Die
+//! Instanz wird nie im Audio Thread gebaut oder freigegeben: die Sendeseite
+//! (`CommandSender`) baut sie und reicht sie ueber einen zweiten Ring an die Engine, die
+//! Engine tauscht nur Zeiger (`install`) und schickt die alte Instanz ueber einen
+//! Rueckgabe Ring zurueck, wo die Sendeseite sie freigibt. Die Abwaegung steht im ADR 0004
+//! (Nachtrag Effekte 2). Beim Wechsel der Art gehen die Parameter der alten Art verloren,
+//! die Oberflaeche kennt ihren Zustand und sendet ihn neu.
 //!
 //! Die Reihenfolge der Plaetze ist die Reihenfolge der Bearbeitung, leere Plaetze und
 //! uebersprungene (Bypass) Plaetze kosten nichts und lassen das Signal bitgleich.
@@ -31,17 +31,73 @@
 //! | Reverb  | 4       | Vorverzoegerung in ms (0 bis 200)                      |
 //! | Limiter | 0       | Obergrenze in dBFS (-60 bis 0)                         |
 //! | Limiter | 1       | Rueckstellzeit in ms (1 bis 2000)                      |
+//! | Compressor | 0    | Schwelle in dB (-80 bis 0, Start -18)                  |
+//! | Compressor | 1    | Verhaeltnis (1 bis 100, Start 2)                       |
+//! | Compressor | 2    | Kniebreite in dB (0 bis 48, Start 6)                   |
+//! | Compressor | 3    | Anstiegszeit in ms (0.01 bis 500, Start 10)            |
+//! | Compressor | 4    | Rueckstellzeit in ms (1 bis 5000, Start 100)           |
+//! | Compressor | 5    | Ausgleich in dB (-24 bis 36, Start 0)                  |
+//! | Compressor | 6    | Mischung (0 trocken bis 1 voll, Start 1)               |
+//! | Compressor | 7    | Auto Rueckstellung ein (Wert ab 0.5) oder aus (Start)  |
+//! | Compressor | 8    | Auto Ausgleich ein (Wert ab 0.5) oder aus (Start)      |
+//! | Compressor | 9    | Detektor: Effektivwert (ab 0.5) oder Spitze (Start)    |
+//! | Compressor | 10   | Hochpass im Detektor in Hz (20 bis 2000, 0 aus, Start) |
+//! | Compressor | 11   | Kanalkopplung (0 bis 1, Start 1)                       |
+//! | Chorus  | 0       | Rate in Hz (0.05 bis 10, Start 0.8)                    |
+//! | Chorus  | 1       | Tiefe (0 bis 1, Start 0.5)                             |
+//! | Chorus  | 2       | Verzoegerung in ms (5 bis 30, Start 12)                |
+//! | Chorus  | 3       | Rueckkopplung (-0.8 bis 0.8, Start 0)                  |
+//! | Chorus  | 4       | Mischung (0 bis 1, Start 0.5)                          |
+//! | Chorus  | 5       | Breite (0 mono bis 1, Start 1)                         |
+//! | Chorus  | 6       | Stimmen je Seite (2 oder 3, gerundet, Start 3)         |
+//! | Flanger | 0       | Rate in Hz (0.01 bis 20, Start 0.3)                    |
+//! | Flanger | 1       | Tiefe (0 bis 1, Start 0.7)                             |
+//! | Flanger | 2       | Verzoegerung in ms (0.2 bis 8, Start 2)                |
+//! | Flanger | 3       | Rueckkopplung (-0.95 bis 0.95, Start 0.5)              |
+//! | Flanger | 4       | Mischung (0 bis 1, Start 0.5)                          |
+//! | Flanger | 5       | Stereo Versatz (0 bis 1, Start 0.5)                    |
+//! | Phaser  | 0       | Rate in Hz (0.01 bis 20, Start 0.4)                    |
+//! | Phaser  | 1       | Tiefe (0 bis 1, Start 0.7)                             |
+//! | Phaser  | 2       | Mittenfrequenz in Hz (100 bis 8000, Start 1000)        |
+//! | Phaser  | 3       | Rueckkopplung (-0.95 bis 0.95, Start 0.3)              |
+//! | Phaser  | 4       | Mischung (0 bis 1, Start 0.5)                          |
+//! | Phaser  | 5       | Stereo Versatz (0 bis 1, Start 0.5)                    |
+//! | Phaser  | 6       | Stufen (4, 6, 8 oder 12, sonst abgerundet, Start 4)    |
+//! | Saturation | 0    | Kennlinie, gerundet: 0 weich, 1 hart, 2 Roehre, 3 Faltung |
+//! | Saturation | 1    | Drive in dB (0 bis 40, Start 6)                        |
+//! | Saturation | 2    | Ausgangspegel in dB (-24 bis 12, Start 0)              |
+//! | Saturation | 3    | Mischung (0 bis 1, Start 1)                            |
+//! | Saturation | 4    | Klang (Tiefpass) in Hz (200 bis 20000, Start 20000)    |
+//! | Saturation | 5    | 2x Oversampling ein (ab 0.5, Start) oder aus           |
+//! | Bitcrusher | 0    | Bittiefe (1 bis 24, Start 8)                           |
+//! | Bitcrusher | 1    | Ziel Abtastrate in Hz (100 bis 192000, Start 12000)    |
+//! | Bitcrusher | 2    | Mischung (0 bis 1, Start 1)                            |
+//!
+//! Sidechain: Ein Kompressor Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
+//! `SetInsertSidechain`). Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
+//! allen Inserts, vor Gain, Pan und Mute (Pre Fader), aus dem aktuellen Block. Weil er vor jedem
+//! Insert abgegriffen wird, haengt er nie von einer Insert Kette ab: es gibt keine Kreise, auch
+//! nicht, wenn eine Spur sich selbst oder zwei Spuren sich gegenseitig als Quelle nehmen. Gain
+//! und Pan der Quellspur aendern den Schluessel nicht, auch bei Gain 0 schluesselt sie weiter.
+//! Mute dagegen hindert die Spur, ihre Steps anzuschlagen, dann gibt es keinen neuen Schluessel. Die Engine rendert dafuer erst alle Sampler
+//! in feste Schluesselpuffer und fuehrt danach die Ketten aus. Auch der Master Kompressor kann
+//! eine Spur als Quelle nehmen. Eine neue Art im Platz loest die Quelle.
 //!
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
-//! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die gerade gewaehlte Art,
-//! die anderen Instanzen im Platz behalten ihre Werte fuer den Fall, dass man zurueckschaltet.
+//! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //! Der Limiter als Insert hat seine Vorausschau Latenz (1 ms), sie wird nicht ausgeglichen.
 
+use rustdaw_dsp::bitcrusher::Bitcrusher;
+use rustdaw_dsp::chorus::Chorus;
+use rustdaw_dsp::compressor::{Compressor, DetectorMode};
 use rustdaw_dsp::delay::Delay;
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::eq::{NUM_BANDS, ParametricEq};
+use rustdaw_dsp::flanger::Flanger;
 use rustdaw_dsp::limiter::Limiter;
+use rustdaw_dsp::phaser::Phaser;
 use rustdaw_dsp::reverb::Reverb;
+use rustdaw_dsp::saturation::{Saturation, SaturationMode};
 
 /// Plaetze je Kette.
 pub const INSERT_SLOTS: usize = 4;
@@ -57,6 +113,12 @@ pub enum InsertKind {
     Delay,
     Reverb,
     Limiter,
+    Compressor,
+    Chorus,
+    Flanger,
+    Phaser,
+    Saturation,
+    Bitcrusher,
 }
 
 impl InsertKind {
@@ -66,6 +128,10 @@ impl InsertKind {
             Self::Eq => (NUM_BANDS * 4) as u8,
             Self::Delay | Self::Reverb => 5,
             Self::Limiter => 2,
+            Self::Compressor => 12,
+            Self::Chorus | Self::Phaser => 7,
+            Self::Flanger | Self::Saturation => 6,
+            Self::Bitcrusher => 3,
         }
     }
 }
@@ -77,102 +143,85 @@ pub enum InsertTarget {
     Master,
 }
 
-/// Ein Platz: je eine Instanz jeder Art, `kind` waehlt die klingende.
-struct InsertSlot {
-    kind: Option<InsertKind>,
-    bypass: bool,
-    eq: ParametricEq,
-    delay: Delay,
-    reverb: Reverb,
-    limiter: Limiter,
+/// Eine fertig gebaute Effekt Instanz fuer einen Insert Platz.
+///
+/// Bauen und Freigeben allokieren und gehoeren nicht in den Audio Thread, siehe Moduldoku.
+// Die Varianten sind verschieden gross (der EQ haelt seine Baender inline), die Instanz liegt ohnehin
+// einzeln auf dem Heap und der Unterschied ist klein gegen die Puffer von Delay und Hall.
+#[allow(clippy::large_enum_variant)]
+pub enum InsertFx {
+    Eq(ParametricEq),
+    Delay(Delay),
+    Reverb(Reverb),
+    Limiter(Limiter),
+    Compressor(Compressor),
+    Chorus(Chorus),
+    Flanger(Flanger),
+    Phaser(Phaser),
+    Saturation(Saturation),
+    Bitcrusher(Bitcrusher),
 }
 
-impl InsertSlot {
-    fn new(sample_rate: f32) -> Self {
-        Self {
-            kind: None,
-            bypass: false,
-            eq: ParametricEq::new(sample_rate),
-            delay: Delay::new(sample_rate, sample_rate, DELAY_MAX_MS),
-            reverb: Reverb::new(sample_rate, sample_rate),
-            limiter: Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS),
-        }
-    }
-
-    /// Loescht den Zustand der klingenden Instanz (Fahnen, Filterspeicher).
-    fn reset_active(&mut self) {
-        match self.kind {
-            Some(InsertKind::Eq) => self.eq.reset(),
-            Some(InsertKind::Delay) => self.delay.reset(),
-            Some(InsertKind::Reverb) => self.reverb.reset(),
-            Some(InsertKind::Limiter) => self.limiter.reset(),
-            None => {}
-        }
-    }
-}
-
-/// Feste Kette von `INSERT_SLOTS` Plaetzen, komplett im Konstruktor angelegt.
-pub struct InsertChain {
-    slots: [InsertSlot; INSERT_SLOTS],
-}
-
-impl InsertChain {
-    /// Baut die Kette, hier wird allokiert (nicht im Audio Thread).
-    pub fn new(sample_rate: f32) -> Self {
-        Self {
-            slots: std::array::from_fn(|_| InsertSlot::new(sample_rate)),
-        }
-    }
-
-    /// Art des Platzes, `None` bei leerem Platz oder Index ausserhalb.
-    pub fn kind(&self, slot: usize) -> Option<InsertKind> {
-        self.slots.get(slot).and_then(|s| s.kind)
-    }
-
-    /// Ob der Platz im Bypass steht.
-    pub fn bypassed(&self, slot: usize) -> bool {
-        self.slots.get(slot).is_some_and(|s| s.bypass)
-    }
-
-    /// Waehlt die Art des Platzes, `None` leert ihn. Eine neue Art startet mit leerem
-    /// Zustand, dieselbe Art noch einmal aendert nichts. Der Bypass bleibt erhalten.
-    pub fn set_kind(&mut self, slot: usize, kind: Option<InsertKind>) {
-        if let Some(s) = self.slots.get_mut(slot).filter(|s| s.kind != kind) {
-            s.kind = kind;
-            s.reset_active();
-        }
-    }
-
-    /// Schaltet den Bypass. Beim Zurueckschalten startet der Effekt mit leerem Zustand,
-    /// damit keine alte Fahne wieder auftaucht.
-    pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
-        if let Some(s) = self.slots.get_mut(slot) {
-            if s.bypass && !bypass {
-                s.reset_active();
-            }
-            s.bypass = bypass;
-        }
-    }
-
-    /// Setzt einen Parameter der klingenden Art, siehe Tabelle in der Moduldoku. Liefert
-    /// `true`, wenn der Wert angenommen wurde.
-    pub fn set_param(&mut self, slot: usize, param: u8, value: f32) -> bool {
-        if !value.is_finite() {
-            return false;
-        }
-        let Some(s) = self.slots.get_mut(slot) else {
-            return false;
-        };
-        let Some(kind) = s.kind.filter(|k| param < k.param_count()) else {
-            return false;
-        };
+impl InsertFx {
+    /// Baut eine Instanz der Art, hier wird allokiert (nicht im Audio Thread).
+    pub fn new(kind: InsertKind, sample_rate: f32) -> Self {
         match kind {
-            InsertKind::Eq => {
+            InsertKind::Eq => Self::Eq(ParametricEq::new(sample_rate)),
+            InsertKind::Delay => Self::Delay(Delay::new(sample_rate, sample_rate, DELAY_MAX_MS)),
+            InsertKind::Reverb => Self::Reverb(Reverb::new(sample_rate, sample_rate)),
+            InsertKind::Limiter => {
+                Self::Limiter(Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS))
+            }
+            InsertKind::Compressor => Self::Compressor(Compressor::new(sample_rate)),
+            InsertKind::Chorus => Self::Chorus(Chorus::new(sample_rate, sample_rate)),
+            InsertKind::Flanger => Self::Flanger(Flanger::new(sample_rate, sample_rate)),
+            InsertKind::Phaser => Self::Phaser(Phaser::new(sample_rate, sample_rate)),
+            InsertKind::Saturation => Self::Saturation(Saturation::new(sample_rate, sample_rate)),
+            InsertKind::Bitcrusher => Self::Bitcrusher(Bitcrusher::new(sample_rate)),
+        }
+    }
+
+    /// Art der Instanz.
+    pub fn kind(&self) -> InsertKind {
+        match self {
+            Self::Eq(_) => InsertKind::Eq,
+            Self::Delay(_) => InsertKind::Delay,
+            Self::Reverb(_) => InsertKind::Reverb,
+            Self::Limiter(_) => InsertKind::Limiter,
+            Self::Compressor(_) => InsertKind::Compressor,
+            Self::Chorus(_) => InsertKind::Chorus,
+            Self::Flanger(_) => InsertKind::Flanger,
+            Self::Phaser(_) => InsertKind::Phaser,
+            Self::Saturation(_) => InsertKind::Saturation,
+            Self::Bitcrusher(_) => InsertKind::Bitcrusher,
+        }
+    }
+
+    /// Loescht den Zustand (Fahnen, Filterspeicher).
+    fn reset(&mut self) {
+        match self {
+            Self::Eq(fx) => fx.reset(),
+            Self::Delay(fx) => fx.reset(),
+            Self::Reverb(fx) => fx.reset(),
+            Self::Limiter(fx) => fx.reset(),
+            Self::Compressor(fx) => fx.reset(),
+            Self::Chorus(fx) => fx.reset(),
+            Self::Flanger(fx) => fx.reset(),
+            Self::Phaser(fx) => fx.reset(),
+            Self::Saturation(fx) => fx.reset(),
+            Self::Bitcrusher(fx) => fx.reset(),
+        }
+    }
+
+    /// Setzt einen Parameter, `param` ist schon gegen `param_count` geprueft.
+    fn set_param(&mut self, param: u8, value: f32) -> bool {
+        match self {
+            Self::Eq(eq) => {
                 if let Some(band) = param.checked_sub(15) {
-                    s.eq.set_enabled(usize::from(band), value >= 0.5);
+                    eq.set_enabled(usize::from(band), value >= 0.5);
                 } else {
                     let index = usize::from(param / 3);
-                    let Some(mut b) = s.eq.band(index) else {
+                    let Some(mut b) = eq.band(index) else {
                         return false;
                     };
                     match param % 3 {
@@ -180,41 +229,261 @@ impl InsertChain {
                         1 => b.q = value,
                         _ => b.gain_db = value,
                     }
-                    s.eq.set_band(index, b);
+                    eq.set_band(index, b);
                 }
             }
-            InsertKind::Delay => match param {
-                0 => s.delay.set_time_ms(value),
-                1 => s.delay.set_feedback(value),
-                2 => s.delay.set_mix(value),
-                3 => s.delay.set_ping_pong(value >= 0.5),
-                _ => s.delay.set_damping_hz(value),
+            Self::Delay(d) => match param {
+                0 => d.set_time_ms(value),
+                1 => d.set_feedback(value),
+                2 => d.set_mix(value),
+                3 => d.set_ping_pong(value >= 0.5),
+                _ => d.set_damping_hz(value),
             },
-            InsertKind::Reverb => match param {
-                0 => s.reverb.set_room_size(value),
-                1 => s.reverb.set_damping(value),
-                2 => s.reverb.set_width(value),
-                3 => s.reverb.set_mix(value),
-                _ => s.reverb.set_predelay_ms(value),
+            Self::Reverb(r) => match param {
+                0 => r.set_room_size(value),
+                1 => r.set_damping(value),
+                2 => r.set_width(value),
+                3 => r.set_mix(value),
+                _ => r.set_predelay_ms(value),
             },
-            InsertKind::Limiter => match param {
-                0 => s.limiter.set_ceiling_db(value),
-                _ => s.limiter.set_release_ms(value),
+            Self::Limiter(l) => match param {
+                0 => l.set_ceiling_db(value),
+                _ => l.set_release_ms(value),
+            },
+            Self::Compressor(c) => match param {
+                0 => c.set_threshold_db(value),
+                1 => c.set_ratio(value),
+                2 => c.set_knee_db(value),
+                3 => c.set_attack_ms(value),
+                4 => c.set_release_ms(value),
+                5 => c.set_makeup_db(value),
+                6 => c.set_mix(value),
+                7 => c.set_auto_release(value >= 0.5),
+                8 => c.set_auto_makeup(value >= 0.5),
+                9 => c.set_detector(if value >= 0.5 {
+                    DetectorMode::Rms
+                } else {
+                    DetectorMode::Peak
+                }),
+                10 => c.set_sidechain_hpf_hz(value),
+                _ => c.set_stereo_link(value),
+            },
+            Self::Chorus(c) => match param {
+                0 => c.set_rate_hz(value),
+                1 => c.set_depth(value),
+                2 => c.set_delay_ms(value),
+                3 => c.set_feedback(value),
+                4 => c.set_mix(value),
+                5 => c.set_spread(value),
+                _ => c.set_voices(value.round() as usize),
+            },
+            Self::Flanger(f) => match param {
+                0 => f.set_rate_hz(value),
+                1 => f.set_depth(value),
+                2 => f.set_delay_ms(value),
+                3 => f.set_feedback(value),
+                4 => f.set_mix(value),
+                _ => f.set_stereo_offset(value),
+            },
+            Self::Phaser(p) => match param {
+                0 => p.set_rate_hz(value),
+                1 => p.set_depth(value),
+                2 => p.set_center_hz(value),
+                3 => p.set_feedback(value),
+                4 => p.set_mix(value),
+                5 => p.set_stereo_offset(value),
+                _ => p.set_stages(value.max(0.0) as usize),
+            },
+            Self::Saturation(s) => match param {
+                0 => s.set_mode(match value.round() as i32 {
+                    ..=0 => SaturationMode::Soft,
+                    1 => SaturationMode::Hard,
+                    2 => SaturationMode::Tube,
+                    _ => SaturationMode::Fold,
+                }),
+                1 => s.set_drive_db(value),
+                2 => s.set_output_db(value),
+                3 => s.set_mix(value),
+                4 => s.set_tone_hz(value),
+                _ => s.set_oversampling(value >= 0.5),
+            },
+            Self::Bitcrusher(b) => match param {
+                0 => b.set_bits(value),
+                1 => b.set_rate_hz(value),
+                _ => b.set_mix(value),
             },
         }
         true
     }
 
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        match self {
+            Self::Eq(fx) => fx.process(left, right),
+            Self::Delay(fx) => fx.process(left, right),
+            Self::Reverb(fx) => fx.process(left, right),
+            Self::Limiter(fx) => fx.process(left, right),
+            Self::Compressor(fx) => fx.process(left, right),
+            Self::Chorus(fx) => fx.process(left, right),
+            Self::Flanger(fx) => fx.process(left, right),
+            Self::Phaser(fx) => fx.process(left, right),
+            Self::Saturation(fx) => fx.process(left, right),
+            Self::Bitcrusher(fx) => fx.process(left, right),
+        }
+    }
+}
+
+/// Ein Platz: keine oder eine Instanz.
+struct InsertSlot {
+    fx: Option<Box<InsertFx>>,
+    bypass: bool,
+    /// Spurindex der Schluesselquelle, nur fuer einen Kompressor.
+    sidechain: Option<usize>,
+}
+
+/// Feste Kette von `INSERT_SLOTS` Plaetzen. Die Plaetze sind leer angelegt, Instanzen kommen
+/// ueber `install`.
+pub struct InsertChain {
+    slots: [InsertSlot; INSERT_SLOTS],
+    sample_rate: f32,
+}
+
+impl InsertChain {
+    /// Baut eine leere Kette, hier wird nichts Grosses allokiert.
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            slots: std::array::from_fn(|_| InsertSlot {
+                fx: None,
+                bypass: false,
+                sidechain: None,
+            }),
+            sample_rate,
+        }
+    }
+
+    /// Art des Platzes, `None` bei leerem Platz oder Index ausserhalb.
+    pub fn kind(&self, slot: usize) -> Option<InsertKind> {
+        self.slots
+            .get(slot)
+            .and_then(|s| s.fx.as_deref())
+            .map(InsertFx::kind)
+    }
+
+    /// Ob der Platz im Bypass steht.
+    pub fn bypassed(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|s| s.bypass)
+    }
+
+    /// Setzt eine fertig gebaute Instanz in den Platz, nur ein Zeigertausch ohne Allokation.
+    /// Gibt zurueck, was nicht mehr gebraucht wird und ausserhalb des Audio Threads
+    /// freizugeben ist: die alte Instanz, oder die neue selbst bei unbekanntem Platz und bei
+    /// gleicher Art (dann bleibt die laufende Instanz mit ihren Parametern). Der Bypass bleibt.
+    pub fn install(&mut self, slot: usize, fx: Box<InsertFx>) -> Option<Box<InsertFx>> {
+        let Some(s) = self.slots.get_mut(slot) else {
+            return Some(fx);
+        };
+        if s.fx.as_ref().is_some_and(|old| old.kind() == fx.kind()) {
+            return Some(fx);
+        }
+        // Eine neue Art ist eine frische Instanz, eine alte Quelle gilt nicht mehr.
+        s.sidechain = None;
+        s.fx.replace(fx)
+    }
+
+    /// Leert den Platz und gibt die alte Instanz zurueck, `None` bei leerem Platz.
+    pub fn clear(&mut self, slot: usize) -> Option<Box<InsertFx>> {
+        self.slots.get_mut(slot).and_then(|s| {
+            s.sidechain = None;
+            s.fx.take()
+        })
+    }
+
+    /// Setzt die Schluesselquelle eines Kompressor Platzes. `None` loest sie und gilt fuer jeden
+    /// bekannten Platz, eine Quelle nimmt nur ein Platz mit Kompressor an. Ob die Spur existiert,
+    /// prueft der Aufrufer. Liefert `true`, wenn der Wert gilt.
+    pub fn set_sidechain(&mut self, slot: usize, source: Option<usize>) -> bool {
+        if source.is_some() && self.kind(slot) != Some(InsertKind::Compressor) {
+            return false;
+        }
+        let Some(s) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        s.sidechain = source;
+        true
+    }
+
+    /// Schluesselquelle des Platzes, `None` ohne Quelle oder bei Index ausserhalb.
+    pub fn sidechain(&self, slot: usize) -> Option<usize> {
+        self.slots.get(slot).and_then(|s| s.sidechain)
+    }
+
+    /// Bequemer Weg fuer Offline Code und Tests: baut die Instanz selbst und gibt die alte
+    /// frei. Allokiert, also nicht im Audio Thread.
+    pub fn set_kind(&mut self, slot: usize, kind: Option<InsertKind>) {
+        let old = match kind {
+            Some(k) => self.install(slot, Box::new(InsertFx::new(k, self.sample_rate))),
+            None => self.clear(slot),
+        };
+        drop(old);
+    }
+
+    /// Schaltet den Bypass. Beim Zurueckschalten startet der Effekt mit leerem Zustand,
+    /// damit keine alte Fahne wieder auftaucht.
+    pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            if s.bypass
+                && !bypass
+                && let Some(fx) = s.fx.as_deref_mut()
+            {
+                fx.reset();
+            }
+            s.bypass = bypass;
+        }
+    }
+
+    /// Setzt einen Parameter der Instanz im Platz, siehe Tabelle in der Moduldoku. Liefert
+    /// `true`, wenn der Wert angenommen wurde.
+    pub fn set_param(&mut self, slot: usize, param: u8, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        self.slots
+            .get_mut(slot)
+            .and_then(|s| s.fx.as_deref_mut())
+            .filter(|fx| param < fx.kind().param_count())
+            .is_some_and(|fx| fx.set_param(param, value))
+    }
+
     /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht im Bypass
-    /// sind. Eine leere Kette fasst die Puffer nicht an.
+    /// sind. Eine leere Kette fasst die Puffer nicht an. Ein Kompressor hoert auf sein eigenes
+    /// Eingangssignal.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_keyed(left, right, &[], &[]);
+    }
+
+    /// Wie `process`, ein Kompressor mit Quelle hoert aber auf deren Schluessel: `key_l[i]` und
+    /// `key_r[i]` sind die Kanaele der Spur `i` im selben Block (mindestens so lang wie `left`).
+    /// Fehlt die Spur oder ist ihr Puffer zu kurz, hoert der Kompressor auf sich selbst.
+    pub fn process_keyed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key_l: &[Vec<f32>],
+        key_r: &[Vec<f32>],
+    ) {
+        let n = left.len().min(right.len());
         for s in self.slots.iter_mut().filter(|s| !s.bypass) {
-            match s.kind {
-                Some(InsertKind::Eq) => s.eq.process(left, right),
-                Some(InsertKind::Delay) => s.delay.process(left, right),
-                Some(InsertKind::Reverb) => s.reverb.process(left, right),
-                Some(InsertKind::Limiter) => s.limiter.process(left, right),
-                None => {}
+            let Some(fx) = s.fx.as_deref_mut() else {
+                continue;
+            };
+            if let (InsertFx::Compressor(c), Some(src)) = (&mut *fx, s.sidechain)
+                && let (Some(kl), Some(kr)) = (
+                    key_l.get(src).and_then(|k| k.get(..n)),
+                    key_r.get(src).and_then(|k| k.get(..n)),
+                )
+            {
+                c.process_sidechain(left, right, kl, kr);
+            } else {
+                fx.process(left, right);
             }
         }
     }
@@ -377,5 +646,233 @@ mod tests {
         chain.set_kind(0, None);
         assert!(chain.bypassed(0));
         assert_eq!(chain.kind(0), None);
+    }
+
+    #[test]
+    fn install_returns_the_replaced_instance() {
+        let mut chain = InsertChain::new(SR);
+        let delay = Box::new(InsertFx::new(InsertKind::Delay, SR));
+        assert!(chain.install(0, delay).is_none());
+        assert_eq!(chain.kind(0), Some(InsertKind::Delay));
+        let old = chain.install(0, Box::new(InsertFx::new(InsertKind::Eq, SR)));
+        assert_eq!(old.map(|b| b.kind()), Some(InsertKind::Delay));
+        assert_eq!(chain.kind(0), Some(InsertKind::Eq));
+    }
+
+    #[test]
+    fn install_of_same_kind_keeps_the_old_instance() {
+        let mut chain = InsertChain::new(SR);
+        chain.install(0, Box::new(InsertFx::new(InsertKind::Delay, SR)));
+        chain.set_param(0, 2, 1.0);
+        let spare = chain.install(0, Box::new(InsertFx::new(InsertKind::Delay, SR)));
+        assert_eq!(spare.map(|b| b.kind()), Some(InsertKind::Delay));
+        // Die alte Instanz klingt weiter, ihr Parameter (Mischung 1) ist noch da.
+        let mut burst = vec![0.0f32; 4800];
+        burst[0] = 1.0;
+        let out = run(&mut chain, &burst);
+        assert!(out[0].abs() < 1e-3, "Direktsignal bei Mischung 1");
+    }
+
+    #[test]
+    fn install_into_unknown_slot_hands_the_instance_back() {
+        let mut chain = InsertChain::new(SR);
+        let back = chain.install(INSERT_SLOTS, Box::new(InsertFx::new(InsertKind::Eq, SR)));
+        assert_eq!(back.map(|b| b.kind()), Some(InsertKind::Eq));
+    }
+
+    #[test]
+    fn clear_empties_the_slot_and_returns_the_instance() {
+        let mut chain = InsertChain::new(SR);
+        assert!(chain.clear(0).is_none());
+        chain.install(0, Box::new(InsertFx::new(InsertKind::Reverb, SR)));
+        let old = chain.clear(0);
+        assert_eq!(old.map(|b| b.kind()), Some(InsertKind::Reverb));
+        assert_eq!(chain.kind(0), None);
+        assert!(chain.clear(INSERT_SLOTS).is_none());
+    }
+
+    /// Dokumentierte Bereiche (kleinster, groesster Wert) je Parameter der neuen Arten.
+    const NEW_KINDS: [(InsertKind, &[(f32, f32)]); 6] = [
+        (
+            InsertKind::Compressor,
+            &[
+                (-80.0, 0.0),
+                (1.0, 100.0),
+                (0.0, 48.0),
+                (0.01, 500.0),
+                (1.0, 5000.0),
+                (-24.0, 36.0),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (0.0, 2000.0),
+                (0.0, 1.0),
+            ],
+        ),
+        (
+            InsertKind::Chorus,
+            &[
+                (0.05, 10.0),
+                (0.0, 1.0),
+                (5.0, 30.0),
+                (-0.8, 0.8),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (2.0, 3.0),
+            ],
+        ),
+        (
+            InsertKind::Flanger,
+            &[
+                (0.01, 20.0),
+                (0.0, 1.0),
+                (0.2, 8.0),
+                (-0.95, 0.95),
+                (0.0, 1.0),
+                (0.0, 1.0),
+            ],
+        ),
+        (
+            InsertKind::Phaser,
+            &[
+                (0.01, 20.0),
+                (0.0, 1.0),
+                (100.0, 8000.0),
+                (-0.95, 0.95),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (4.0, 12.0),
+            ],
+        ),
+        (
+            InsertKind::Saturation,
+            &[
+                (0.0, 3.0),
+                (0.0, 40.0),
+                (-24.0, 12.0),
+                (0.0, 1.0),
+                (200.0, 20_000.0),
+                (0.0, 1.0),
+            ],
+        ),
+        (
+            InsertKind::Bitcrusher,
+            &[(1.0, 24.0), (100.0, 192_000.0), (0.0, 1.0)],
+        ),
+    ];
+
+    fn noisy(n: usize) -> Vec<f32> {
+        let mut seed = 12345u32;
+        (0..n)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+                (std::f32::consts::TAU * 220.0 * i as f32 / SR).sin() * 0.8 + noise * 0.4
+            })
+            .collect()
+    }
+
+    #[test]
+    fn new_kinds_have_the_documented_table_sizes() {
+        for (kind, table) in NEW_KINDS {
+            assert_eq!(usize::from(kind.param_count()), table.len(), "{kind:?}");
+        }
+        assert_eq!(InsertKind::Compressor.param_count(), 12);
+    }
+
+    #[test]
+    fn new_kinds_process_and_stay_finite_at_every_bound() {
+        for (kind, table) in NEW_KINDS {
+            for extreme in 0..3 {
+                let mut chain = InsertChain::new(SR);
+                chain.set_kind(0, Some(kind));
+                for (param, &(lo, hi)) in table.iter().enumerate() {
+                    let value = match extreme {
+                        0 => lo,
+                        1 => hi,
+                        // Weit ausserhalb: dsp klemmt.
+                        _ => {
+                            if param % 2 == 0 {
+                                1e9
+                            } else {
+                                -1e9
+                            }
+                        }
+                    };
+                    assert!(chain.set_param(0, param as u8, value), "{kind:?} {param}");
+                }
+                let out = run(&mut chain, &noisy(9600));
+                assert!(
+                    out.iter().all(|v| v.is_finite() && v.abs() < 500.0),
+                    "{kind:?} Variante {extreme} nicht endlich oder ueber +36 dB Ausgleich"
+                );
+                assert!(!chain.set_param(0, table.len() as u8, 0.5), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn modulation_kinds_change_the_signal_at_full_mix() {
+        let input = noisy(9600);
+        for (kind, mix_param) in [
+            (InsertKind::Chorus, 4),
+            (InsertKind::Flanger, 4),
+            (InsertKind::Phaser, 4),
+        ] {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(kind));
+            assert!(chain.set_param(0, mix_param, 1.0));
+            let out = run(&mut chain, &input);
+            let diff: f32 = input.iter().zip(&out).map(|(a, b)| (a - b).abs()).sum();
+            assert!(diff > 10.0, "{kind:?} aendert nichts: {diff}");
+        }
+    }
+
+    #[test]
+    fn compressor_slot_reduces_a_loud_signal() {
+        let input = sine(440.0, 9600);
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Compressor));
+        assert!(chain.set_param(0, 0, -30.0));
+        assert!(chain.set_param(0, 1, 10.0));
+        assert!(chain.set_param(0, 3, 1.0));
+        let out = run(&mut chain, &input);
+        assert!(rms(&out[4800..]) < rms(&input[4800..]) * 0.5);
+    }
+
+    #[test]
+    fn saturation_mode_param_picks_the_curve() {
+        let input = sine(200.0, 4800);
+        let peak = |mode: f32| {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(InsertKind::Saturation));
+            chain.set_param(0, 0, mode);
+            chain.set_param(0, 1, 30.0);
+            chain.set_param(0, 4, 20_000.0);
+            run(&mut chain, &input)
+        };
+        let hard = peak(1.0);
+        assert!(hard.iter().all(|v| v.abs() <= 1.05), "Hard ueber 1");
+        let fold = peak(3.0);
+        let diff: f32 = hard.iter().zip(&fold).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 10.0, "Fold klingt wie Hard");
+    }
+
+    #[test]
+    fn bitcrusher_quantises_to_few_levels() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Bitcrusher));
+        chain.set_param(0, 0, 2.0);
+        chain.set_param(0, 1, 192_000.0);
+        chain.set_param(0, 2, 1.0);
+        let out = run(&mut chain, &sine(300.0, 4800));
+        let mut levels: Vec<i32> = out[2400..]
+            .iter()
+            .map(|v| (v * 1000.0).round() as i32)
+            .collect();
+        levels.sort_unstable();
+        levels.dedup();
+        assert!(levels.len() <= 4, "zu viele Stufen: {}", levels.len());
     }
 }
