@@ -194,4 +194,85 @@ mod tests {
         resample(&[0.5], f64::NAN, f64::NAN, 2, &mut out);
         assert_eq!(out.len(), 2);
     }
+
+    /// Importierter Clip, dann mit dem Clip Zug (`timeline::edit`) am linken Rand gekürzt und
+    /// verschoben: die Wellenform folgt `offset` und `length`, nicht dem Beginn.
+    #[test]
+    fn peaks_follow_the_offset_after_resize_left_and_move() {
+        use crate::history::Edit;
+        use crate::song::import::{
+            AudioInfo, AudioProbe, DropTarget, ProbeError, plan_import, probe_files,
+        };
+        use crate::theme::Theme;
+        use crate::timeline::edit::{DragState, GrabZone, Pointer};
+        use crate::timeline::viewport::Snap;
+        use rustdaw_model::{Project, TrackId};
+        use std::path::Path;
+
+        struct Probe;
+        impl AudioProbe for Probe {
+            fn probe(&self, _path: &Path) -> Result<AudioInfo, ProbeError> {
+                Ok(AudioInfo {
+                    duration_seconds: 2.0,
+                    peaks: vec![0.1, 0.2, 0.3, 0.4],
+                })
+            }
+        }
+        let ptr = |tick: f64, track: u32| Pointer {
+            tick,
+            track: Some(TrackId(track)),
+            px: (tick as f32, 0.0),
+            alt: false,
+        };
+
+        let mut project = Project::new("t");
+        let mut assets = AssetTable::new();
+        let probed = probe_files(&Probe, &[PathBuf::from("/a/a.wav")]);
+        let plan = plan_import(
+            &mut project,
+            &mut assets,
+            &Theme::dark(),
+            probed,
+            DropTarget::new_track(Tick(1920)),
+        );
+        let edit = plan.edit.expect("edit");
+        edit.apply_project(&mut project);
+        let track = project.tracks[0].id;
+        let clip = project.tracks[0].clips[0].clone();
+        // 2 s bei 120 bpm: 3840 Ticks, ab 1920.
+        assert_eq!((clip.start, clip.length), (Tick(1920), Tick(3840)));
+        let source = AssetPeaks::new(Rc::new(RefCell::new(assets)));
+        assert_eq!(run(&source, &clip, 4), [0.1, 0.2, 0.3, 0.4]);
+
+        // Linken Rand um eine Viertel (960 Ticks) nach rechts: der Inhalt bleibt stehen.
+        let mut drag = DragState::default();
+        assert!(drag.begin(
+            &project,
+            track,
+            clip.id,
+            GrabZone::LeftEdge,
+            ptr(1920.0, track.0)
+        ));
+        drag.update(&project, Snap::Div(4), ptr(1920.0 + 960.0, track.0));
+        let view = drag.preview().expect("Vorschau");
+        assert_eq!(
+            (view.start, view.length, view.offset),
+            (Tick(2880), Tick(2880), Tick(960))
+        );
+        let trimmed = Clip {
+            start: view.start,
+            length: view.length,
+            offset: view.offset,
+            ..clip.clone()
+        };
+        // Es bleiben die letzten drei Viertel der Datei.
+        assert_eq!(run(&source, &trimmed, 3), [0.2, 0.3, 0.4]);
+
+        // Verschieben ändert Beginn, aber nicht den Ausschnitt.
+        let moved = Clip {
+            start: Tick(9600),
+            ..trimmed
+        };
+        assert_eq!(run(&source, &moved, 3), [0.2, 0.3, 0.4]);
+    }
 }
