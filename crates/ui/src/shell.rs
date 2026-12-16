@@ -4,19 +4,35 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Subscription,
-    Task, Window, actions, div, px,
+    AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    actions, div, px,
 };
 
+use crate::browser::{Browser, StatusMessage};
+use crate::commands::{
+    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_TOGGLE_THEME,
+    default_registry,
+};
+use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::layout::{STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
+use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::step_grid::{StepGrid, TrackRow};
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeMode};
 use crate::transport::{self, TogglePlay, TransportState};
 use rustdaw_protocol::{Command, Event};
+
+actions!(
+    rustdaw,
+    [
+        /// Schaltet zwischen hellem und dunklem Theme um (Strg+Umschalt+T).
+        ToggleTheme
+    ]
+);
 
 actions!(
     shell,
@@ -120,6 +136,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Wurzelansicht des Fensters: obere Leiste mit Transport und Pegel, Step Grid im Hauptbereich.
 pub struct Shell {
+    mode: ThemeMode,
     theme: Theme,
     state: ShellState,
     focus: FocusHandle,
@@ -128,20 +145,32 @@ pub struct Shell {
     /// Laufendes Ziehen an einem Dock Griff.
     drag: Option<DockDrag>,
     grid: Entity<StepGrid>,
+    browser: Entity<Browser>,
+    /// Letzte Meldung in der Statusleiste, etwa nach einem Drop.
+    status: Option<SharedString>,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
+    /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
+    _browser_status: Subscription,
+    /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
+    palette: Option<(Entity<Palette>, Subscription)>,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
     _poller: Task<()>,
 }
 
 impl Shell {
-    /// Erzeugt die Shell mit dem dunklen Theme über der gegebenen Verbindung und startet den
+    /// Erzeugt die Shell mit dem dunklen Theme (Start Modus) über der gegebenen Verbindung und startet den
     /// Timer, der sie abfragt. `rows` sind die Spuren, die das Step Grid zeigt.
     pub fn new(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, cx: &mut Context<Self>) -> Self {
         let grid = cx.new(|_| StepGrid::new(rows));
         let grid_commands = cx.subscribe(&grid, |shell, _grid, cmd: &Command, cx| {
             shell.state.send_command(*cmd);
             shell.forward_events(cx);
+            cx.notify();
+        });
+        let browser = cx.new(|_| Browser::new());
+        let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
+            shell.status = Some(msg.0.clone().into());
             cx.notify();
         });
         let poller = cx.spawn(async move |this, cx| {
@@ -154,14 +183,19 @@ impl Shell {
             }
         });
         Self {
-            theme: Theme::dark(),
+            mode: ThemeMode::default(),
+            theme: Theme::for_mode(ThemeMode::default()),
             state: ShellState::new(link),
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
             docks: DockLayout::default(),
             drag: None,
             grid,
+            browser,
+            status: None,
             _grid_commands: grid_commands,
+            _browser_status: browser_status,
+            palette: None,
             _poller: poller,
         }
     }
@@ -194,6 +228,71 @@ impl Shell {
                 grid.apply_event(event, cx);
             }
         });
+    }
+
+    /// Ablage im Arrangement: noch ohne Wirkung, nur die Meldung in der Statusleiste.
+    fn drop_on_arrangement(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let dropped = paths.iter().filter(|p| is_audio_path(p)).count();
+        self.status = Some(drop_message(dropped, paths.len().saturating_sub(dropped)).into());
+        cx.notify();
+    }
+
+    /// Schaltet das Theme um und gibt es an Step Grid und Browser weiter.
+    pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.mode = self.mode.toggled();
+        self.theme = Theme::for_mode(self.mode);
+        let theme = self.theme;
+        self.grid.update(cx, |grid, cx| grid.set_theme(theme, cx));
+        self.browser
+            .update(cx, |browser, cx| browser.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    /// Öffnet die Befehlspalette mit Fokus darin, oder schließt sie, wenn sie offen ist.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let theme = self.theme;
+        let palette = cx.new(|cx| {
+            let mut palette = Palette::new(default_registry(), cx);
+            palette.set_theme(theme);
+            palette
+        });
+        let sub = cx.subscribe_in(
+            &palette,
+            window,
+            |shell, _palette, event: &PaletteEvent, window, cx| {
+                shell.close_palette(window, cx);
+                if let PaletteEvent::Run(id) = event {
+                    shell.run_command(*id, cx);
+                }
+            },
+        );
+        let focus = palette.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.palette = Some((palette, sub));
+        cx.notify();
+    }
+
+    /// Schließt die Palette und gibt den Fokus an die Shell zurück.
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Führt den Befehl zur Kennung aus. Unbekannte Kennungen tun nichts.
+    fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
+        match id {
+            TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
+            TRANSPORT_PLAY => self.play(cx),
+            TRANSPORT_STOP => self.stop(cx),
+            VIEW_TOGGLE_THEME => self.toggle_theme(cx),
+            _ => {}
+        }
     }
 
     /// Blendet das Dock der Seite ein oder aus.
@@ -251,8 +350,6 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let transport = transport::view(&self.state.transport, &t, cx);
-        let meter = meter::view(&self.state.meter, &t);
         let area = Self::dock_area(window);
         let left_w = self.docks.visible_size(DockSide::Left, area);
         let right_w = self.docks.visible_size(DockSide::Right, area);
@@ -266,11 +363,34 @@ impl Render for Shell {
                 }),
             )
         };
+        let accent = Hsla::from(t.accent);
+        let status = self.status.clone().unwrap_or_default();
+        let transport = transport::view(&self.state.transport, &t, cx);
+        let meter = meter::view(&self.state.meter, &t);
+        let theme_label = match self.mode {
+            ThemeMode::Dark => "Hell",
+            ThemeMode::Light => "Dunkel",
+        };
+        let theme_button: Stateful<gpui::Div> = div()
+            .id("theme-toggle")
+            .flex()
+            .flex_none()
+            .items_center()
+            .px_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_color(Hsla::from(t.text))
+            .hover(|s| s.bg(Hsla::from(t.border)))
+            .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_theme(cx)))
+            .child(theme_label);
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
-        div()
+        let palette = self.palette.as_ref().map(|(p, _)| p.clone());
+        // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
+        let root = div()
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
+            .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
             .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
                 shell.toggle_dock(DockSide::Left, cx)
             }))
@@ -293,6 +413,9 @@ impl Render for Shell {
             }))
             .capture_any_mouse_up(cx.listener(|shell, _: &MouseUpEvent, _window, _cx| {
                 shell.drag = None;
+            }))
+            .on_action(cx.listener(|shell, _: &OpenCommandPalette, window, cx| {
+                shell.toggle_palette(window, cx)
             }))
             .flex()
             .flex_col()
@@ -329,8 +452,7 @@ impl Render for Shell {
                                 .h_full()
                                 .flex_none()
                                 .bg(Hsla::from(t.surface))
-                                .p_3()
-                                .child("Browser"),
+                                .child(self.browser.clone()),
                         )
                         .child(handle(DockSide::Left, cx))
                     })
@@ -343,11 +465,41 @@ impl Render for Shell {
                             .h_full()
                             .child(
                                 div()
+                                    .id("arrangement")
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
                                     .bg(Hsla::from(t.background))
                                     .p_3()
+                                    .border_2()
+                                    .border_color(Hsla::from(t.background))
+                                    .can_drop(|value, _window, _cx| {
+                                        value
+                                            .downcast_ref::<DragPayload>()
+                                            .is_none_or(|p| accepts(DropZone::Arrangement, p))
+                                    })
+                                    .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                                        s.border_color(accent)
+                                    })
+                                    .drag_over::<DragPayload>(move |s, payload, _, _| {
+                                        if accepts(DropZone::Arrangement, payload) {
+                                            s.border_color(accent)
+                                        } else {
+                                            s
+                                        }
+                                    })
+                                    .on_drop(cx.listener(
+                                        |shell, paths: &ExternalPaths, _window, cx| {
+                                            shell.drop_on_arrangement(paths.paths(), cx);
+                                        },
+                                    ))
+                                    .on_drop(cx.listener(
+                                        |shell, payload: &DragPayload, _window, cx| {
+                                            if let DragPayload::Files(paths) = payload {
+                                                shell.drop_on_arrangement(paths, cx);
+                                            }
+                                        },
+                                    ))
                                     .child(self.grid.clone()),
                             )
                             .when(bottom_h > 0.0, |col| {
@@ -382,8 +534,13 @@ impl Render for Shell {
                     .border_t_1()
                     .border_color(Hsla::from(t.border))
                     .text_xs()
-                    .text_color(Hsla::from(t.text_muted)),
-            )
+                    .text_color(Hsla::from(t.text_muted))
+                    .gap_4()
+                    .child(status)
+                    .child(div().flex_1())
+                    .child(theme_button),
+            );
+        div().size_full().child(root).children(palette)
     }
 }
 

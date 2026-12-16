@@ -1,10 +1,14 @@
 //! Zeichnet die Oberfläche und kennt nur protocol und model.
 #![deny(missing_docs)]
 
+pub mod browser;
+pub mod commands;
+pub mod dnd;
 pub mod dock;
 pub mod layout;
 pub mod link;
 pub mod meter;
+pub mod palette;
 pub mod shell;
 pub mod step_grid;
 pub mod theme;
@@ -16,6 +20,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use link::EngineLink;
+use palette::OpenCommandPalette;
+use shell::ToggleTheme;
 use step_grid::TrackRow;
 use transport::TogglePlay;
 
@@ -38,6 +44,8 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
         .run(|cx: &mut App| {
             cx.bind_keys([
                 KeyBinding::new("space", TogglePlay, Some("Shell")),
+                KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
+                KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
             ]);
