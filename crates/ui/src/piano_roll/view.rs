@@ -11,7 +11,15 @@
 //! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
 //! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten. Klick wählt (Umschalt fügt zur
 //! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge. Entf und
-//! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. In der
+//! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. Mit Fokus
+//! gilt außerdem (Logik in [`super::clipboard`]): Strg+A wählt alle Noten, Strg+C kopiert die
+//! Auswahl in eine interne Zwischenablage, Strg+X schneidet sie aus, Strg+V fügt sie ein
+//! (bei der Schritteingabe am Cursor, sonst hinter dem zuletzt kopierten oder eingefügten Block,
+//! aufs Raster gerastet, Überstand über das Clipende fällt weg), Strg+D dupliziert die Auswahl
+//! direkt hinter sich. Ohne Schritteingabe verschieben die Pfeile die Auswahl: hoch und runter
+//! um einen Halbton (mit Umschalt eine Oktave), links und rechts um einen Rasterschritt. Jede
+//! dieser Änderungen ist ein Undo Schritt. Strg+Z und Strg+Y behandelt die Ansicht nicht, sie
+//! erreichen den globalen Undo. In der
 //! Velocity Spur setzt senkrechtes Ziehen die Velocity. Das Mausrad scrollt senkrecht, Umschalt
 //! mit Rad waagerecht, Strg mit Rad zoomt waagerecht.
 //!
@@ -53,6 +61,7 @@ use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, Tick, TimeSig, TrackId
 use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
 use super::chords::Chord;
+use super::clipboard::Board;
 use super::geometry::{
     KEYS_W, ROW_H, clamp_scroll_y, initial_scroll_y, split_heights, y_to_pitch_clamped,
     y_to_velocity,
@@ -138,6 +147,10 @@ pub struct PianoRollView {
     step_mode: bool,
     /// Cursor und gehaltene Tasten der Schritteingabe.
     step: StepInput,
+    /// Interne Zwischenablage von Strg+C und Strg+X, bleibt über Clipwechsel erhalten.
+    board: Option<Board>,
+    /// Wo Strg+V ohne Schritteingabe einfügt: hinter dem zuletzt kopierten oder eingefügten Block.
+    paste_at: Tick,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -169,6 +182,8 @@ impl PianoRollView {
             blur: None,
             step_mode: false,
             step: StepInput::new(),
+            board: None,
+            paste_at: Tick::ZERO,
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
     }
