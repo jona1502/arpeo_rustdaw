@@ -138,12 +138,13 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
     }
 }
 
-/// Die Einfügemarke beim Ziehen: eine Linie in Akzentfarbe in der Lücke `gap` der Zeilen.
-pub fn drop_marker(gap: usize, t: &Theme) -> Div {
+/// Die Einfügemarke beim Ziehen: eine Linie in Akzentfarbe an der Linie `line` der Zeilen
+/// (0 über der ersten Zeile, siehe [`line_for_gap`](crate::song::track_ops::line_for_gap)).
+pub fn drop_marker(line: usize, t: &Theme) -> Div {
     div()
         .absolute()
         .left_0()
-        .top(px(gap as f32 * TRACK_ROW_H - DROP_LINE_H / 2.0))
+        .top(px(line as f32 * TRACK_ROW_H - DROP_LINE_H / 2.0))
         .w(px(TRACK_LIST_W))
         .h(px(DROP_LINE_H))
         .bg(Hsla::from(t.accent))

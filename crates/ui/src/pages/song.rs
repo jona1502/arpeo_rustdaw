@@ -46,7 +46,7 @@ use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
     NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
-    duplicate_edit, rename_edit, selection_after_delete,
+    duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
 };
 use crate::song::wiring::{
     SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
@@ -901,10 +901,10 @@ impl Render for SongPage {
             &send_ui,
             cx,
         );
-        let marker = self
-            .drag
-            .filter(TrackDrag::is_active)
-            .map(|d| track_manage_view::drop_marker(d.gap(), &t));
+        let marker = self.drag.filter(TrackDrag::is_active).map(|d| {
+            let line = line_for_gap(&self.project, d.track, d.gap());
+            track_manage_view::drop_marker(line, &t)
+        });
         let track_menu = match self.menu {
             OpenMenu::Track(_, at) => Some(track_manage_view::context_menu(at, &t, cx)),
             _ => None,

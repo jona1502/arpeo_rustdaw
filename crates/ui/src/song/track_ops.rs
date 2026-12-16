@@ -351,16 +351,17 @@ pub fn nearest_gap(y: f32, row_h: f32, rows: usize) -> usize {
 /// die keine Spur ist: `normal` ist die Zahl der normalen Spuren, die Linien hinter der
 /// Zeile "+ Spur" zählen eine Zeile mehr als die Lücken.
 pub fn gap_for_line(normal: usize, line: usize) -> usize {
-    let _ = normal;
-    line
+    if line <= normal { line } else { line - 1 }
 }
 
 /// Die Linie der Spurliste, an der die Einfügemarke für die Lücke `gap` der Spur `track`
 /// steht. Für normale Spuren ist es die Lücke selbst, für Send Spuren eine Linie mehr
 /// (unter der Zeile "+ Spur"). Eine unbekannte Spur ergibt die Lücke selbst.
 pub fn line_for_gap(project: &Project, track: TrackId, gap: usize) -> usize {
-    let _ = (project, track);
-    gap
+    match project.track(track) {
+        Some(t) if t.kind == TrackKind::Bus => gap + 1,
+        _ => gap,
+    }
 }
 
 /// Klemmt eine Lücke auf die Gruppe der Spur, damit normale Spuren nie zwischen Send Spuren
@@ -560,7 +561,14 @@ impl TrackDrag {
         if !self.active {
             return;
         }
-        let gap = nearest_gap(content_y, row_h, project.tracks.len());
+        // Die Liste hat zwei Zeilen mehr als Spuren: "+ Spur" und "+ Send Spur".
+        let line = nearest_gap(content_y, row_h, project.tracks.len() + 2);
+        let normal = project
+            .tracks
+            .iter()
+            .filter(|t| t.kind != TrackKind::Bus)
+            .count();
+        let gap = gap_for_line(normal, line);
         if let Some(gap) = clamp_gap(project, self.track, gap) {
             self.gap = gap;
         }
@@ -1136,7 +1144,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gap_and_line_skip_the_plus_track_row() {
         // Drei normale Spuren: Linien 0 bis 3 sind Lücken 0 bis 3, Linie 3 liegt über der
         // Zeile "+ Spur", Linie 4 unter ihr (noch Lücke 3), danach eine Linie mehr als Lücken.
@@ -1158,7 +1165,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_counts_the_plus_track_row_as_no_track() {
         let p = mixed();
         // Zeilen: 0 Drums, 1 Bass, 2 Piano, 3 "+ Spur", 4 Room, 5 Delay, 6 "+ Send Spur".

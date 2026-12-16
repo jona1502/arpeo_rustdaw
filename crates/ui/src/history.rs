@@ -215,6 +215,22 @@ pub struct AddTrackEdit {
     pub track: Track,
 }
 
+/// Legt die Spur nach der Regel der Spurliste ein: Send Spuren (Bus) ans Ende, alle anderen
+/// hinter die letzte Spur, die kein Bus ist. So stehen die normalen Spuren immer vor den
+/// Send Spuren, auch wenn ein Import oder "Spur hinzufügen" später dazukommt.
+pub fn insert_track_in_order(project: &mut Project, track: Track) {
+    let at = if track.kind == TrackKind::Bus {
+        project.tracks.len()
+    } else {
+        project
+            .tracks
+            .iter()
+            .rposition(|t| t.kind != TrackKind::Bus)
+            .map_or(0, |last| last + 1)
+    };
+    project.tracks.insert(at, track);
+}
+
 impl Edit for AddTrackEdit {
     fn apply(&self, _out: &mut Commands) {}
 
@@ -224,16 +240,7 @@ impl Edit for AddTrackEdit {
         if project.track(self.track.id).is_some() {
             return;
         }
-        let at = if self.track.kind == TrackKind::Bus {
-            project.tracks.len()
-        } else {
-            project
-                .tracks
-                .iter()
-                .rposition(|t| t.kind != TrackKind::Bus)
-                .map_or(0, |last| last + 1)
-        };
-        project.tracks.insert(at, self.track.clone());
+        insert_track_in_order(project, self.track.clone());
     }
 
     fn revert_project(&self, project: &mut Project) {

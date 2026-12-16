@@ -17,8 +17,9 @@ use rustdaw_model::{AssetId, Clip, ClipContent, Project, Rgb, Tick, Track, Track
 
 use crate::design::HEADER_H;
 use crate::dnd::is_audio_path;
-use crate::history::{Commands, Edit};
+use crate::history::{Commands, Edit, insert_track_in_order};
 use crate::song::colors::free_color_among;
+use crate::song::wiring::GAP_TRACK_ID;
 use crate::theme::Theme;
 use crate::timeline::geometry::row_at;
 use crate::timeline::input::seek_tick;
@@ -226,9 +227,11 @@ pub fn drop_target_in(
     y: f32,
 ) -> DropTarget {
     let tick = seek_tick(project, viewport, snap, x);
+    // Die Zeile "+ Spur" ist in der Zeitleiste eine leere Platzhalter Spur, aber keine Spur.
     let track = row_at(y - header_h, project.tracks.len(), row_h, scroll_y)
         .and_then(|index| project.tracks.get(index))
-        .map(|t| t.id);
+        .map(|t| t.id)
+        .filter(|&id| id != GAP_TRACK_ID);
     DropTarget { track, tick }
 }
 
@@ -366,7 +369,7 @@ impl Edit for ImportAudioEdit {
             if let Some(track) = &entry.new_track
                 && project.track(track.id).is_none()
             {
-                project.tracks.push(track.clone());
+                insert_track_in_order(project, track.clone());
             }
             if let Some(track) = project.track_mut(entry.track)
                 && !track.clips.iter().any(|c| c.id == entry.clip.id)
@@ -1128,7 +1131,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drop_on_the_plus_track_row_targets_no_track() {
         use crate::design::{HEADER_H, TRACK_ROW_H};
         let project = project_with(&[TrackKind::Audio, TrackKind::Audio, TrackKind::Bus]);
@@ -1153,7 +1155,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drop_on_the_plus_track_row_creates_a_new_track_behind_the_normal_ones() {
         use crate::design::{HEADER_H, TRACK_ROW_H};
         let mut project = project_with(&[TrackKind::Audio, TrackKind::Bus]);
@@ -1187,7 +1188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_tracks_of_an_import_stay_in_front_of_the_send_tracks() {
         let mut project = project_with(&[TrackKind::Audio, TrackKind::Bus, TrackKind::Bus]);
         let mut assets = AssetTable::new();
