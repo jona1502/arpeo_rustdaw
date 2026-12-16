@@ -5,7 +5,7 @@ Fortsetzung von [2026-12-16.md](2026-12-16.md). Du bist Spur B (Oberfläche und 
 ## Wo der Code steht
 
 * Alles liegt auf `main`, letzter Merge ist PR 50 (`ae8a499`).
-* Keine offenen Pull Requests. In Arbeit ist noch die Schrittweise Noteneingabe mit der Tastatur (siehe unten).
+* Offen sind PR 51 (Schrittweise Noteneingabe) und PR 52 (dieses Dokument). Beide warten auf deine Freigabe zum Merge.
 * Auf `ae8a499` laufen `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (mit und ohne `--all-features`) und `cargo test` sauber durch, 1001 Tests grün.
 * Die GUI startet mit `RUSTDAW_MOCK=1` ohne Panic. Dabei war der untere Bereich zu, Mixer und Piano Roll sind also nur über Tests geprüft, nicht per Auge oder Screenshot.
 * Die CI auf GitHub läuft weiter nicht, weil die Abrechnung fehlt. Jeder Merge lief auf deine ausdrückliche Freigabe.
@@ -32,9 +32,9 @@ Fortsetzung von [2026-12-16.md](2026-12-16.md). Du bist Spur B (Oberfläche und 
 * ADR 0014: Unterer Bereich mit Mixer und Piano Roll. Die nächste neue ADR bekommt die Nummer 0015.
 * Keine Änderung an `model` und `protocol`. Alles läuft über die vorhandenen Clip und Noten Typen.
 
-## In Arbeit
+## Zum Merge bereit
 
-Schrittweise Noteneingabe in der Piano Roll (Branch `feat/stepinput`): Knopf „Eingabe“ in der Kopfleiste, dann setzt jede Klaviertaste eine Note an einem Eingabe Cursor, gleichzeitig gedrückte Tasten ergeben einen Akkord, nach dem Loslassen rückt der Cursor um einen Rasterschritt weiter. Pfeil hoch und runter wechseln die Oktave. Ton gibt es dabei nicht, weil das Protokoll noch keine Note Ereignisse kennt.
+PR 51, Schrittweise Noteneingabe in der Piano Roll (Branch `feat/stepinput`): Knopf „Eingabe“ in der Kopfleiste, daneben steht die Oktave. Jede Klaviertaste setzt eine Note am Eingabe Cursor, einen Rasterschritt lang. Gleichzeitig gedrückte Tasten ergeben einen Akkord, nach dem Loslassen aller Tasten rückt der Cursor einen Schritt weiter. Pfeil hoch und runter wechseln die Oktave, Pfeil links, rechts und Rücktaste bewegen den Cursor, ein Klick auf eine leere Stelle setzt ihn. Ton gibt es dabei nicht, weil das Protokoll noch keine Note Ereignisse kennt. Die Qualitätstore sind grün (1015 Tests), von Hand getestet ist die Eingabe noch nicht.
 
 ## Selbst testen
 
@@ -51,7 +51,8 @@ Ohne Audiogerät `RUSTDAW_MOCK=1` davor setzen. Dann:
 3. Noten setzen, ziehen, in der Länge ändern, Velocity unten ändern, Strg+Z probieren.
 4. Grundton, Skala und Akkord in der Kopfleiste der Piano Roll ausprobieren.
 5. F9 drücken und im Mixer Fader und Pan bewegen, Doppelklick setzt zurück.
-6. Abschnitts und Akkordleiste im leeren Projekt ansehen, ob der Hinweis gut lesbar ist.
+6. Nach dem Merge von PR 51: in der Piano Roll „Eingabe“ drücken und mit `y`, `x`, `c` und `q`, `w`, `e` Noten setzen.
+7. Abschnitts und Akkordleiste im leeren Projekt ansehen, ob der Hinweis gut lesbar ist.
 
 ## Weiter offen
 
