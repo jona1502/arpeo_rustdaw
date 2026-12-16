@@ -60,7 +60,11 @@ pub fn format_pan(pan: f32) -> String {
 
 /// Klemmt einen Spurpegel auf höchstens +6 dB, NaN ergibt minus unendlich (stumm).
 pub fn clamp_db(db: f32) -> f32 {
-    db
+    if db.is_nan() {
+        f32::NEG_INFINITY
+    } else {
+        db.min(MAX_DB)
+    }
 }
 
 /// Klemmt ein Panorama auf -1 bis 1, NaN ergibt 0 (Mitte).

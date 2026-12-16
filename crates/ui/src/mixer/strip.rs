@@ -5,7 +5,7 @@ use std::any::Any;
 use rustdaw_model::{Project, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
-use crate::mixer::{clamp_pan, format_db, format_pan};
+use crate::mixer::{clamp_db, clamp_pan, format_db, format_pan};
 use crate::song::track_ops::display_order;
 
 /// Setzt die Lautstärke einer Spur. Zurücknehmen stellt den alten Wert wieder her.
@@ -31,13 +31,13 @@ impl Edit for SetVolumeEdit {
 
     fn apply_project(&self, project: &mut Project) {
         if let Some(track) = project.track_mut(self.track) {
-            track.volume_db = self.to;
+            track.volume_db = clamp_db(self.to);
         }
     }
 
     fn revert_project(&self, project: &mut Project) {
         if let Some(track) = project.track_mut(self.track) {
-            track.volume_db = self.from;
+            track.volume_db = clamp_db(self.from);
         }
     }
 
@@ -203,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn volume_edit_never_writes_nan_or_above_max() {
         let mut p = drums();
         volume(0.0, f32::NAN).apply_project(&mut p);
