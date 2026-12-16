@@ -29,6 +29,7 @@ pub mod rows;
 pub mod scissors;
 pub mod selection;
 pub mod shuffle;
+pub mod slip;
 pub mod split;
 pub mod spot;
 pub mod toolstrip;
