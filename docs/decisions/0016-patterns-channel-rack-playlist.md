@@ -131,3 +131,24 @@ Reihenfolge:
 * Der Schnappschuss kopiert Patterns pro Änderung. Bei vielen Channels und langen Patterns ist das messbar, Spur A beobachtet das und kann später auf geteilte `Arc` pro Pattern wechseln.
 * Der Mixer (ADR 0014) bleibt unverändert: `Channel::target` zeigt auf `Track`s, `volume_db` des Channels wirkt vor dem Zug.
 * Noten außerhalb des Rasters sind im Step Grid nur gedämpft sichtbar, Bearbeitung dort läuft über die Piano Roll.
+
+## Nachtrag: Beat Seite nach den Entwürfen beatidee1.1 und beatidee1.2
+
+Status dieses ADR bleibt Vorschlag. Die Beat Seite bekommt trotzdem schon den Aufbau der Entwürfe, aber nur mit dem, was `model` und `protocol` heute kennen. `model`, `protocol`, `engine` und `app` bleiben unverändert.
+
+* **Aufbau.** Werkzeugleiste (Auswahl, Snap, Zoom, Pattern, Add to Song), links die Seitenleiste mit dem aufklappbaren Ordner Samples und dem Pattern Pool, oben die Anordnung mit der Spalte TRACK und Takten 1 bis 16, unten der Editor mit den Reitern Steps, Piano Roll, Clips und Devices und einem Knopf zum Maximieren. Reine Logik ohne gpui in `ui::beat` (`layout`, `pads`, `preview`, `editor`), Ansicht in `pages/beat.rs`, die Zeilen des Reiters Steps zeichnet weiter `step_grid.rs`.
+* **Was echt ist.** Die Zeilen sind die Zeilen des Step Grids (die Schleife der Engine mit 16 Steps, `ToggleStep`), Malen, Zeilenmenü, Tastaturcursor und Undo bleiben wie bisher. In der Anordnung steht pro Zeile ein Block "Pattern 1" im ersten Takt mit den Steps der Zeile als Punkte oder, ab mehr als der Hälfte aktiver Steps, als Striche, dazu der Abspielkopf aus `Event::Playhead`. Zoom, Maximieren, Ordner Samples und Reiterwahl sind Sitzungszustand der Seite (`BeatUi`). Der Reiter Piano Roll zeigt dieselbe `PianoRollView` wie das untere Dock (der in der Zeitleiste gewählte MIDI Clip). Solange die Beat Seite sie zeigt, steht im unteren Dock nur ein Hinweis, eine Ansicht hängt nie an zwei Stellen. `focus_guard::orphaned` kennt dafür den Reiter des Editors: Fokus im Step Grid gilt nur im Reiter Steps, Fokus in der Piano Roll auch im Reiter Piano Roll der sichtbaren Beat Seite.
+* **Platzhalter.** Alles Weitere steht gedämpft und ohne Wirkung da, der Hinweis beim Überfahren nennt den Grund (`beat::editor::Placeholder`). Jede Lücke braucht eine Entscheidung beider Personen:
+  1. Pattern Pool mit mehreren Patterns, Pattern Wahl, neues Pattern: `Pattern`, `PatternId`, `Project::patterns` aus diesem ADR.
+  2. Pattern Blöcke an beliebiger Stelle und Länge der Anordnung: `ClipContent::Pattern` oder eigene Playlist (Frage 2), dazu ein eigenes Beat Arrangement im Projekt, wie es `docs/concepts/BEAT-TO-SONG.md` Abschnitt 7 verlangt. Dieser ADR kennt bisher nur Pattern Clips auf der Song Zeitleiste.
+  3. Add to Song: braucht 1 und 2 und eine Undo Transaktion über beide Arrangements.
+  4. Steps pro Pattern (der Entwurf zeigt 16 als Auswahl): `Pattern::length`, heute fest `STEPS = 16` in der Engine.
+  5. Swing pro Pattern im Entwurf, dieser ADR schlägt `Project::swing` global vor (Frage 5).
+  6. Probability pro Step und die Lanes Pan, Fine Pitch und Probability unter der Piano Roll: weder `Note` noch dieser ADR kennen solche Felder. Vorschlag für später: optionale Felder an `Note` oder eine eigene Lane pro Pattern.
+  7. Sample Wahl, Lautstärke, Pan, Stumm und Solo pro Channel: `Channel` mit `ChannelSource::Sample`, `volume_db`, `pan`, `mute`, `solo`.
+  8. Sample Editor mit Wellenform, Start, Ende und Tonhöhe in Halbtönen: Felder an `ChannelSource::Sample` (oder an einem Sampler Zustand) und der Sampler aus Spur A. Die Wellenform braucht die Peaks aus ADR 0022 für das Sample des Channels.
+  9. Aufnahme scharf in einer Pattern Zeile: offen, ob eine Zeile der Beat Anordnung überhaupt aufnehmen kann oder nur auf Song Spuren.
+  10. Reiter Clips (Clip Launcher, M5) und Devices (Instrumente und Inserts pro Channel, `Channel::target`).
+  11. Werkzeuge, Scale, Chords, Arp, Strum und Humanize in der Kopfleiste der Piano Roll laut beatidee1.1: Skala und Akkord Stempel gibt es schon in der Piano Roll, Arp, Strum und Humanize nicht. Das betrifft nur `ui`, gehört aber zur Piano Roll und nicht zu diesem Umbau.
+* **Snap.** Die Werkzeugleiste zeigt fest 1/16, weil ein Step ein Sechzehntel ist. Ein wählbares Raster wird erst mit freien Pattern Blöcken sinnvoll.
+* Nicht von Hand geprüft: Aussehen gegen die Entwürfe, Aufteilung bei kleinen Fenstern (die Zeile im Reiter Steps braucht rund 1200 Pixel Breite), Hinweise beim Überfahren, Fokus beim Reiterwechsel, Malen in den Pads, Zoom und waagrechtes Scrollen der Anordnung, Hinweis im unteren Dock bei gleichzeitig offener Piano Roll.
