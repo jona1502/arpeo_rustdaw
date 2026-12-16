@@ -75,6 +75,7 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
                 KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
             ]);
+            timeline::actions::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {
