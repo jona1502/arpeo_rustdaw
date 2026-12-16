@@ -32,6 +32,7 @@ use crate::song::wiring::{
     SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
 };
 use crate::theme::Theme;
+use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{TimelineEvent, TimelineView};
@@ -44,6 +45,9 @@ pub enum SongEvent {
     Edit(TrackFlagEdit),
     /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
     AddTrack(Box<AddTrackEdit>),
+    /// Die Seite hat einen Clip bearbeitet (verschoben, gekürzt, kopiert, gelöscht,
+    /// dupliziert). Der Edit ist schon angewendet.
+    ClipEdit(Box<ReplaceClipEdit>),
     /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
     /// Der Edit ist schon angewendet.
     Insert(Box<InsertEdit>),
@@ -298,20 +302,28 @@ impl SongPage {
 
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
     fn on_timeline(&mut self, event: &TimelineEvent, cx: &mut Context<Self>) {
-        match *event {
+        match event {
             // Die Engine kennt noch kein Springen, der Kopf wandert nur in der Anzeige. Der
             // nächste Ereignis der Engine setzt ihn wieder.
             TimelineEvent::Seek(tick) => self
                 .timeline
-                .update(cx, |timeline, cx| timeline.set_playhead(tick, cx)),
-            TimelineEvent::Select(selection) => self.selected = selection,
+                .update(cx, |timeline, cx| timeline.set_playhead(*tick, cx)),
+            TimelineEvent::Select(selection) => self.selected = *selection,
             // Die Zeitleiste steht schon dort, nur die Spurliste muss folgen.
             TimelineEvent::ScrollYChanged(y) => {
-                if self.scroll.from_timeline(y) {
+                if self.scroll.from_timeline(*y) {
                     cx.notify();
                 }
             }
             TimelineEvent::ViewportChanged(_) => {}
+            // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
+            // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
+            TimelineEvent::Edit(edit) => {
+                edit.reserve_ids(&mut self.project);
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::ClipEdit(edit.clone()));
+                self.project_edited(cx);
+            }
         }
     }
 

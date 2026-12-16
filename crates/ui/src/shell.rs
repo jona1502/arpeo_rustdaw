@@ -265,6 +265,7 @@ impl Shell {
             match event {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
                     InsertEdit::Move(e) => shell.state.record(e.clone()),

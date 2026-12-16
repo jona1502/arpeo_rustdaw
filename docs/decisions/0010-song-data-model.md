@@ -69,6 +69,27 @@ Mit dem ersten Projekt Edit (Mute, Solo und Aufnahme einer Spur, ausgelöst in d
 * Wer das Projekt später in die app verlegt (Engine Schnappschüsse), ändert `Shell::undo` und `redo`, nicht die Edits.
 * Solange `undo` und `redo` ohne Projekt existieren, kann ein Aufrufer versehentlich Projekt Edits aufzeichnen und ohne Projekt zurücknehmen. Dann ändert sich nur der Stapel, nicht das Projekt. Die Shell nutzt ausschließlich die `_in` Formen.
 
+## Nachtrag Clip Bearbeitung
+
+Die Zeitleiste bearbeitet Clips mit dem Werkzeug Auswahl. Die Logik liegt ohne gpui in `ui::timeline::edit`, die Ansicht (`TimelineView`) übersetzt nur Mausereignisse.
+
+### Entscheidung
+
+* **Ziehen verschiebt.** Der Beginn des Clips rastet auf das Snap Raster (Taktart an dieser Stelle), bei Snap Aus ist er frei, nie vor Tick 0. Senkrecht wechselt der Clip auf eine andere Spur nur bei gleicher Art (Audio auf Audio, MIDI auf MIDI). Bus Spuren nehmen keine Clips. Steht der Zeiger über einer unpassenden Spur oder außerhalb der Zeilen, bleibt das Ziel auf der letzten passenden Spur. Alt beim Loslassen kopiert statt zu verschieben, das Original bleibt, die Kopie bekommt eine neue `ClipId`.
+* **Ränder ändern die Länge.** Die Greifzone ist 6 px breit (bei sehr schmalen Clips höchstens ein Drittel der Breite), der Mauszeiger wird `ResizeLeftRight`. Links ändern sich Beginn und Länge, `offset` wächst um dieselbe Strecke wie der Beginn, damit der Inhalt stehen bleibt. Der Clip reicht dabei nie vor den Anfang seines Materials (`offset` bleibt mindestens 0), ein Clip ohne Offset lässt sich links also nicht verlängern. Rechts ändert sich nur die Länge. Das Ende des Materials kennt das Modell nicht, nach rechts ist die Länge nicht begrenzt.
+* **Mindestlänge** ist ein Snap Schritt, bei Snap Aus ein Tick. Ist ein Clip schon kürzer als ein Schritt, wird er beim Ziehen an den Rändern nicht länger.
+* **Überlappung ist erlaubt (v1).** Auf derselben Spur dürfen Clips sich überdecken, es wird nichts gekürzt oder verdrängt. Der bewegte, kopierte oder duplizierte Clip steht am Ende der Clip Liste und liegt damit oben (Zeichnen und Treffertest nehmen den späteren zuerst). Ein Rand Ziehen ändert die Reihenfolge nicht.
+* **Entf und Rücktaste löschen** den gewählten Clip, **Strg+D** dupliziert ihn direkt dahinter (Beginn gleich Ende des Originals, gleiche Spur, neue Kennung, die Kopie ist danach gewählt), **Escape** bricht einen laufenden Zug ab. Die Kürzel gelten nur im Tastaturkontext `Timeline`, den die Zeitleiste auf ihr eigenes Element setzt und der nur nach einem Klick in sie (mit Fokus) aktiv ist. Ein Textfeld anderswo hat den Fokus selbst und behält Entf und Rücktaste.
+* **Eine Bewegung unter 3 px ist ein Klick** und ändert nichts. Wer an den Startpunkt zurückkehrt, erzeugt keinen Edit.
+* **Ein Edit pro Geste.** Während des Ziehens bleibt das Projekt unverändert, die Ansicht zeichnet eine Vorschau. Beim Loslassen entsteht genau ein `ReplaceClipEdit { kind, before, after }` (`kind` ist `Move`, `Resize`, `Delete`, `Duplicate` oder `Copy`, nur für das Label). Er nimmt `before` heraus und setzt `after` ein, mit nur `before` ist es ein Löschen, mit nur `after` ein Anlegen. `ClipPlacement` hält zusätzlich den Index in der Clip Liste, damit Zurücknehmen die Reihenfolge exakt wiederherstellt. Fehlt die Zielspur, ändert der Edit nichts, damit kein Clip verloren geht. Ein generischer Edit wurde drei oder vier Typen vorgezogen, weil Anwenden und Zurücknehmen in allen Fällen dasselbe Muster sind.
+* **Neue Kennungen** kommen aus `Project::next_clip_id`. Die Ansicht hält nur ein `Arc<Project>` und vergibt die Kennung aus ihrer Kopie, spiegelt den Edit dort und meldet `TimelineEvent::Edit`. Der Besitzer ruft vor dem ersten `apply_project` einmal `ReplaceClipEdit::reserve_ids` auf, damit sein Zähler nie dieselbe Kennung noch einmal vergibt, und zeichnet den Edit auf (`SongEvent`, wie bei `TrackFlagEdit`).
+
+### Folgen
+
+* Die Engine bekommt noch keine Clips (Schnappschüsse kommen später), der Edit erzeugt wie `TrackFlagEdit` keine Befehle.
+* Die Kennungsvergabe aus der Kopie der Ansicht ist ein Behelf, solange das Projekt in der Song Seite liegt und die Ansicht nur einen `Arc` kennt. Gehört der Zähler später einer Stelle, kann `reserve_ids` entfallen.
+* Offen: Mehrfachauswahl, Rahmenauswahl und Schere (haben noch keine Logik), Kürzen oder Verdrängen überlappender Clips, Länge nach dem Ende des Materials begrenzen (braucht die Länge der Audio Datei im Modell), Alt als Snap Umgehung, Scrollen beim Ziehen an den Rand, Ziehen über die Grenzen der Zeitleiste hinaus (das Loslassen außerhalb schließt den Zug mit dem letzten Stand ab).
+
 ## Nachtrag Inserts
 
 Die Insert Plätze der Spurliste sind bedienbar (nur Oberfläche und Projektdaten, die Effekte verarbeiten noch nichts, das DSP ist Aufgabe von Spur A).
