@@ -21,11 +21,11 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, TRACK_ADD_AUDIO,
-    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME, TRANSPORT_PLAY,
-    TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, HELP_SHORTCUTS,
+    TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
@@ -50,6 +50,7 @@ use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
 use crate::piano_roll::wiring::{clip_meter, ghost_notes, selected_clip};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, Key};
+use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::track_manage_view::RenameTrack;
@@ -83,6 +84,8 @@ actions!(
         ToggleBottomDock,
         /// Wechselt zwischen Song und Beat Seite (Tab).
         TogglePage,
+        /// Zeigt die Übersicht der Tastenkürzel oder schließt sie (F1).
+        ShowShortcuts,
     ]
 );
 
@@ -285,6 +288,11 @@ pub struct Shell {
     pub(crate) effects: EffectLayer,
     /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// Die offene Übersicht der Tastenkürzel samt Abo, `None` wenn geschlossen.
+    shortcuts: Option<(Entity<ShortcutsOverlay>, Subscription)>,
+    /// Ein Befehl will die Übersicht öffnen, das geschieht beim nächsten Zeichnen (dort gibt es
+    /// das Fenster für den Fokus).
+    shortcuts_requested: bool,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
     _poller: Task<()>,
 }
@@ -381,6 +389,8 @@ impl Shell {
             _browser_status: browser_status,
             effects: EffectLayer::default(),
             palette: None,
+            shortcuts: None,
+            shortcuts_requested: false,
             _poller: poller,
         }
     }
@@ -526,6 +536,38 @@ impl Shell {
         }
     }
 
+    /// Öffnet die Übersicht der Tastenkürzel mit Fokus darin, oder schließt sie, wenn sie offen
+    /// ist.
+    fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts.is_some() {
+            self.close_shortcuts(window, cx);
+            return;
+        }
+        // Die Palette würde sonst unter der Übersicht offen bleiben.
+        self.close_palette(window, cx);
+        let theme = self.theme;
+        let overlay = cx.new(|cx| ShortcutsOverlay::new(&default_registry(), theme, cx));
+        let sub = cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _overlay, _event: &ShortcutsEvent, window, cx| {
+                shell.close_shortcuts(window, cx);
+            },
+        );
+        let focus = overlay.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.shortcuts = Some((overlay, sub));
+        cx.notify();
+    }
+
+    /// Schließt die Übersicht und gibt den Fokus an die Shell zurück.
+    fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
     /// Setzt die Master Lautstärke auf `db` und meldet sie der Engine. Bedienung, kein Edit:
     /// nichts davon kommt in die Undo Historie.
     pub(crate) fn set_master_db(&mut self, db: f32, cx: &mut Context<Self>) {
@@ -592,6 +634,10 @@ impl Shell {
             // Geöffnet wird beim nächsten Zeichnen, dort gibt es das Fenster für den Fokus.
             AUDIO_SETTINGS => {
                 self.audio_settings.request_open();
+                cx.notify();
+            }
+            HELP_SHORTCUTS => {
+                self.shortcuts_requested = true;
                 cx.notify();
             }
             TRACK_ADD_SEND => self
@@ -940,6 +986,9 @@ impl Render for Shell {
         if self.audio_settings.take_open_request() {
             self.audio_settings.open(t, window, cx);
         }
+        if std::mem::take(&mut self.shortcuts_requested) && self.shortcuts.is_none() {
+            self.toggle_shortcuts(window, cx);
+        }
         let area = Self::dock_area(window);
         let left_w = self.docks.visible_size(DockSide::Left, area);
         let right_w = self.docks.visible_size(DockSide::Right, area);
@@ -990,6 +1039,7 @@ impl Render for Shell {
             Page::Beat => self.beat_page.clone().into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone());
+        let shortcuts = self.shortcuts.as_ref().map(|(s, _)| s.clone());
         let audio_window = self.audio_settings.view();
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
@@ -1026,6 +1076,9 @@ impl Render for Shell {
             }))
             .capture_any_mouse_up(cx.listener(|shell, _: &MouseUpEvent, _window, _cx| {
                 shell.drag = None;
+            }))
+            .on_action(cx.listener(|shell, _: &ShowShortcuts, window, cx| {
+                shell.toggle_shortcuts(window, cx)
             }))
             .on_action(cx.listener(|shell, _: &OpenCommandPalette, window, cx| {
                 shell.toggle_palette(window, cx)
@@ -1121,9 +1174,10 @@ impl Render for Shell {
             .size_full()
             .child(root)
             .children(effect_windows)
-            // Effektfenster sind verzögert gezeichnet (Priorität 3). Palette und Audio
-            // Einstellungen sind modal und liegen deshalb mit höherer Priorität darüber.
+            // Effektfenster sind verzögert gezeichnet (Priorität 3). Palette, Tastenkürzel und
+            // Audio Einstellungen sind modal und liegen deshalb mit höherer Priorität darüber.
             .children(palette.map(|p| deferred(p).with_priority(5)))
+            .children(shortcuts.map(|s| deferred(s).with_priority(5)))
             .children(audio_window.map(|w| deferred(w).with_priority(5)))
             .children(frame_overlay)
     }

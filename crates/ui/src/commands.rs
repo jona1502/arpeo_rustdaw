@@ -119,12 +119,14 @@ pub const TRACK_DELETE: CommandId = CommandId("track.delete");
 pub const TRACK_ADD_AUDIO: CommandId = CommandId("track.add_audio");
 /// Kennung: MIDI Spur hinzufügen.
 pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
+/// Kennung: Übersicht der Tastenkürzel öffnen.
+pub const HELP_SHORTCUTS: CommandId = CommandId("help.shortcuts");
 /// Kennung: Demo Projekt laden.
 pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 23] = [
+    const DEFAULTS: [CommandInfo; 24] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -256,6 +258,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Spur löschen",
             category: "Spur",
             default_keys: &[],
+        },
+        CommandInfo {
+            id: HELP_SHORTCUTS,
+            title: "Tastenkürzel anzeigen",
+            category: "Hilfe",
+            default_keys: &["f1"],
         },
         CommandInfo {
             id: FILE_LOAD_DEMO,
@@ -557,5 +565,21 @@ mod tests {
         assert!(info.default_keys.is_empty());
         // Die Palette findet ihn über den Titel.
         assert!(search(&registry, "audio ein").contains(&AUDIO_SETTINGS));
+    }
+
+    #[test]
+    fn default_registry_has_the_shortcut_overview_on_f1() {
+        let r = default_registry();
+        let info = r.get(HELP_SHORTCUTS).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "help.shortcuts");
+        assert_eq!(info.title, "Tastenkürzel anzeigen");
+        assert_eq!(info.default_keys, &["f1"]);
+        assert!(search(&r, "tastenk").contains(&HELP_SHORTCUTS));
+        let f1 = r
+            .all()
+            .iter()
+            .filter(|c| c.default_keys.contains(&"f1"))
+            .count();
+        assert_eq!(f1, 1);
     }
 }

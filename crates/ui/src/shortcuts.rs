@@ -1,0 +1,397 @@
+//! Übersicht der Tastenkürzel ohne gpui.
+//!
+//! Die globalen Kürzel werden aus dem Befehlsregister ([`crate::commands::default_registry`])
+//! erzeugt, nie von Hand wiederholt. Kürzel, die im Code einzelner Bereiche behandelt werden
+//! (Piano Roll, Zeitleiste, Browser, Maus), stehen in [`CONTEXT_GROUPS`]. Ein Test stellt sicher,
+//! dass kein Kürzel des Registers in der Übersicht fehlt.
+
+use crate::commands::{CommandRegistry, fuzzy_score};
+
+/// Eine Zeile der Übersicht: Kürzel und Beschreibung.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutRow {
+    /// Kürzel oder Geste in deutscher Schreibweise, mehrere getrennt durch " / ".
+    pub keys: String,
+    /// Was das Kürzel tut.
+    pub text: String,
+}
+
+/// Ein Bereich der Übersicht mit seinen Zeilen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutGroup {
+    /// Name des Bereichs.
+    pub title: String,
+    /// Die Zeilen in fester Reihenfolge.
+    pub rows: Vec<ShortcutRow>,
+}
+
+/// Ein Bereich mit Kürzeln, die im Code behandelt werden.
+#[derive(Clone, Copy, Debug)]
+pub struct ContextGroup {
+    /// Name des Bereichs.
+    pub title: &'static str,
+    /// Paare aus Kürzel (deutsch) und Beschreibung.
+    pub rows: &'static [(&'static str, &'static str)],
+}
+
+/// Kürzel und Gesten, die nicht im Befehlsregister stehen.
+pub const CONTEXT_GROUPS: &[ContextGroup] = &[
+    ContextGroup {
+        title: "Piano Roll",
+        rows: &[
+            ("Entf / Rücktaste", "Gewählte Noten löschen"),
+            ("Q", "Gewählte Noten quantisieren"),
+            ("Strg+A", "Alle Noten wählen"),
+            ("Strg+C", "Auswahl kopieren"),
+            ("Strg+X", "Auswahl ausschneiden"),
+            ("Strg+V", "Einfügen (bei Schritteingabe am Cursor)"),
+            ("Strg+D", "Auswahl direkt hinter sich duplizieren"),
+            (
+                "Pfeil hoch / Pfeil runter",
+                "Auswahl um einen Halbton verschieben",
+            ),
+            (
+                "Umschalt+Pfeil hoch / Umschalt+Pfeil runter",
+                "Auswahl um eine Oktave verschieben",
+            ),
+            (
+                "Pfeil links / Pfeil rechts",
+                "Auswahl um einen Rasterschritt verschieben",
+            ),
+            ("Esc", "Ziehen abbrechen"),
+            ("F", "Ansicht an die Noten anpassen"),
+            (
+                "Alt+Mausrad / Strg+Umschalt+Mausrad",
+                "Zeilenhöhe ändern (senkrecht zoomen)",
+            ),
+            (
+                "Y S X D C V G B H N J M , L . Ö -",
+                "Schritteingabe: Noten der unteren Tastenreihe setzen",
+            ),
+            (
+                "Q 2 W 3 E R 5 T 6 Z 7 U I 9 O 0 P",
+                "Schritteingabe: Noten der oberen Tastenreihe setzen (eine Oktave höher)",
+            ),
+            (
+                "Pfeil hoch / Pfeil runter",
+                "Schritteingabe: Oktave wechseln",
+            ),
+            (
+                "Pfeil links / Pfeil rechts / Rücktaste",
+                "Schritteingabe: Cursor bewegen",
+            ),
+        ],
+    },
+    ContextGroup {
+        title: "Zeitleiste",
+        rows: &[
+            ("Entf / Rücktaste", "Gewählten Clip löschen"),
+            ("Strg+D", "Gewählten Clip direkt dahinter duplizieren"),
+            ("Esc", "Laufenden Zug abbrechen"),
+            ("Eingabe", "Sektionsnamen übernehmen"),
+        ],
+    },
+    ContextGroup {
+        title: "Browser",
+        rows: &[
+            ("Pfeil hoch / Pfeil runter", "Auswahl bewegen"),
+            ("Pfeil rechts / Pfeil links", "Ordner öffnen oder schließen"),
+            ("Eingabe", "Auswahl öffnen"),
+            ("Esc", "Filter leeren"),
+            ("Text eingeben", "Liste filtern"),
+        ],
+    },
+    ContextGroup {
+        title: "Maus",
+        rows: &[
+            ("Klick auf die Zeitanzeige", "Zeitformat umschalten"),
+            ("Rechtsklick auf das Tempo", "Auto BPM ein oder aus"),
+            (
+                "Mausrad auf dem Tempo",
+                "Tempo ändern (mit Umschalt schneller)",
+            ),
+            ("Doppelklick auf einen MIDI Clip", "Piano Roll öffnen"),
+            ("Doppelklick auf eine leere Spur", "Clip anlegen"),
+            (
+                "Doppelklick auf die leere Sektionsleiste",
+                "Sektion anlegen",
+            ),
+            ("Doppelklick auf eine Sektion", "Sektion umbenennen"),
+        ],
+    },
+];
+
+/// Macht aus einem Kürzel im gpui Format die deutsche Anzeige, etwa `ctrl-shift-p` zu
+/// "Strg+Umschalt+P".
+pub fn german_keys(keys: &str) -> String {
+    keys.split('-')
+        .filter(|k| !k.is_empty())
+        .map(|key| match key {
+            "ctrl" => "Strg".to_owned(),
+            "shift" => "Umschalt".to_owned(),
+            "alt" => "Alt".to_owned(),
+            "space" => "Leertaste".to_owned(),
+            "enter" => "Eingabe".to_owned(),
+            "escape" => "Esc".to_owned(),
+            "delete" => "Entf".to_owned(),
+            "backspace" => "Rücktaste".to_owned(),
+            "up" => "Pfeil hoch".to_owned(),
+            "down" => "Pfeil runter".to_owned(),
+            "left" => "Pfeil links".to_owned(),
+            "right" => "Pfeil rechts".to_owned(),
+            other => {
+                let mut chars = other.chars();
+                chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join("+")
+}
+
+/// Alle Gruppen: erst die globalen Befehle aus dem Register nach Kategorie, dann
+/// [`CONTEXT_GROUPS`].
+pub fn all_groups(registry: &CommandRegistry) -> Vec<ShortcutGroup> {
+    let mut groups: Vec<ShortcutGroup> = Vec::new();
+    for info in registry.all().iter().filter(|c| !c.default_keys.is_empty()) {
+        let row = ShortcutRow {
+            keys: info
+                .default_keys
+                .iter()
+                .map(|k| german_keys(k))
+                .collect::<Vec<_>>()
+                .join(" / "),
+            text: info.title.to_owned(),
+        };
+        match groups.iter_mut().find(|g| g.title == info.category) {
+            Some(group) => group.rows.push(row),
+            None => groups.push(ShortcutGroup {
+                title: info.category.to_owned(),
+                rows: vec![row],
+            }),
+        }
+    }
+    groups.extend(CONTEXT_GROUPS.iter().map(|g| {
+        ShortcutGroup {
+            title: g.title.to_owned(),
+            rows: g
+                .rows
+                .iter()
+                .map(|(keys, text)| ShortcutRow {
+                    keys: (*keys).to_owned(),
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+        }
+    }));
+    groups
+}
+
+/// Zustand der Übersicht: Filtertext und die dazu passenden Gruppen.
+#[derive(Clone, Debug)]
+pub struct ShortcutsState {
+    groups: Vec<ShortcutGroup>,
+    query: String,
+}
+
+impl ShortcutsState {
+    /// Zustand mit leerem Filter, alles ist sichtbar.
+    pub fn new(registry: &CommandRegistry) -> Self {
+        Self {
+            groups: all_groups(registry),
+            query: String::new(),
+        }
+    }
+
+    /// Der Filtertext.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// Hängt Text an den Filter. Steuerzeichen werden ignoriert.
+    pub fn push_text(&mut self, text: &str) {
+        self.query.extend(text.chars().filter(|c| !c.is_control()));
+    }
+
+    /// Löscht das letzte Zeichen des Filters.
+    pub fn backspace(&mut self) {
+        self.query.pop();
+    }
+
+    /// Die Gruppen, die zum Filter passen. Leere Gruppen entfallen.
+    pub fn visible(&self) -> Vec<ShortcutGroup> {
+        self.groups
+            .iter()
+            .filter_map(|g| {
+                let rows: Vec<ShortcutRow> = g
+                    .rows
+                    .iter()
+                    .filter(|r| {
+                        fuzzy_score(&self.query, &r.text).is_some()
+                            || fuzzy_score(&self.query, &r.keys).is_some()
+                    })
+                    .cloned()
+                    .collect();
+                (!rows.is_empty()).then(|| ShortcutGroup {
+                    title: g.title.clone(),
+                    rows,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::default_registry;
+
+    fn rows_of<'a>(groups: &'a [ShortcutGroup], title: &str) -> &'a [ShortcutRow] {
+        groups
+            .iter()
+            .find(|g| g.title == title)
+            .map(|g| g.rows.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn has_row(rows: &[ShortcutRow], keys: &str) -> bool {
+        rows.iter().any(|r| r.keys.split(" / ").any(|k| k == keys))
+    }
+
+    #[test]
+    fn keys_are_shown_in_german() {
+        assert_eq!(german_keys("ctrl-shift-p"), "Strg+Umschalt+P");
+        assert_eq!(german_keys("space"), "Leertaste");
+        assert_eq!(german_keys("f1"), "F1");
+        assert_eq!(german_keys("delete"), "Entf");
+        assert_eq!(german_keys("backspace"), "Rücktaste");
+        assert_eq!(german_keys("up"), "Pfeil hoch");
+        assert_eq!(german_keys("down"), "Pfeil runter");
+        assert_eq!(german_keys("left"), "Pfeil links");
+        assert_eq!(german_keys("right"), "Pfeil rechts");
+        assert_eq!(german_keys("enter"), "Eingabe");
+        assert_eq!(german_keys("escape"), "Esc");
+        assert_eq!(german_keys("alt-tab"), "Alt+Tab");
+        assert_eq!(german_keys(""), "");
+    }
+
+    #[test]
+    fn every_registry_key_appears_in_the_overview() {
+        let registry = default_registry();
+        let groups = all_groups(&registry);
+        for info in registry.all() {
+            for keys in info.default_keys {
+                let shown = german_keys(keys);
+                let found = groups
+                    .iter()
+                    .flat_map(|g| &g.rows)
+                    .any(|r| r.text == info.title && r.keys.split(" / ").any(|k| k == shown));
+                assert!(
+                    found,
+                    "{} ({keys}) fehlt in der Übersicht",
+                    info.id.as_str()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn commands_without_keys_are_not_listed_and_f1_is_the_help_key() {
+        let registry = default_registry();
+        let groups = all_groups(&registry);
+        let texts: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert!(!texts.contains(&"Wiedergabe starten"));
+        assert!(has_row(rows_of(&groups, "Hilfe"), "F1"));
+    }
+
+    #[test]
+    fn context_shortcuts_follow_the_global_ones() {
+        let groups = all_groups(&default_registry());
+        let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+        let first_context = titles.iter().position(|t| *t == "Piano Roll");
+        let last_global = titles.iter().rposition(|t| *t == "Transport");
+        assert!(first_context > last_global, "{titles:?}");
+        for title in ["Piano Roll", "Zeitleiste", "Browser", "Maus"] {
+            assert!(titles.contains(&title), "{title} fehlt: {titles:?}");
+        }
+    }
+
+    #[test]
+    fn piano_roll_lists_the_keys_handled_in_code() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Piano Roll");
+        for keys in [
+            "Entf",
+            "Rücktaste",
+            "Q",
+            "Strg+A",
+            "Strg+C",
+            "Strg+X",
+            "Strg+V",
+            "Strg+D",
+            "Umschalt+Pfeil hoch",
+            "Pfeil hoch",
+            "Esc",
+        ] {
+            assert!(has_row(rows, keys), "{keys} fehlt: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn timeline_and_browser_list_their_keys() {
+        let groups = all_groups(&default_registry());
+        let timeline = rows_of(&groups, "Zeitleiste");
+        assert!(has_row(timeline, "Strg+D"));
+        assert!(has_row(timeline, "Entf"));
+        let browser = rows_of(&groups, "Browser");
+        assert!(has_row(browser, "Eingabe"));
+        assert!(has_row(browser, "Pfeil hoch"));
+    }
+
+    #[test]
+    fn empty_filter_shows_everything() {
+        let registry = default_registry();
+        let state = ShortcutsState::new(&registry);
+        assert_eq!(state.visible(), all_groups(&registry));
+    }
+
+    #[test]
+    fn filter_keeps_matching_rows_and_drops_empty_groups() {
+        let mut state = ShortcutsState::new(&default_registry());
+        state.push_text("quantis");
+        let visible = state.visible();
+        assert!(!visible.is_empty());
+        assert!(visible.iter().all(|g| !g.rows.is_empty()));
+        assert!(has_row(rows_of(&visible, "Piano Roll"), "Q"));
+        assert!(rows_of(&visible, "Transport").is_empty());
+        state.push_text("zzzqqq");
+        assert!(state.visible().is_empty());
+    }
+
+    #[test]
+    fn filter_matches_the_key_text_and_backspace_widens_again() {
+        let registry = default_registry();
+        let mut state = ShortcutsState::new(&registry);
+        state.push_text("f9");
+        assert!(
+            state
+                .visible()
+                .iter()
+                .flat_map(|g| &g.rows)
+                .any(|r| r.keys == "F9")
+        );
+        state.push_text("x\n");
+        assert_eq!(state.query(), "f9x");
+        state.backspace();
+        state.backspace();
+        state.backspace();
+        assert_eq!(state.query(), "");
+        assert_eq!(state.visible(), all_groups(&registry));
+    }
+}
