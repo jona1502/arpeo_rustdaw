@@ -139,7 +139,7 @@ const MIN_VELOCITY: u8 = 1;
 const MAX_VELOCITY: u8 = 127;
 
 /// Die gültigen, nicht doppelten Indizes aus `selected` als Notenliste Positionen.
-fn valid(notes: &[Note], selected: &[usize]) -> Vec<usize> {
+pub(super) fn valid(notes: &[Note], selected: &[usize]) -> Vec<usize> {
     let mut v: Vec<usize> = selected
         .iter()
         .copied()

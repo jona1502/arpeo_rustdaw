@@ -7,7 +7,8 @@
 
 use rustdaw_model::{Note, Tick};
 
-use super::notes::Grid;
+use super::geometry::indices_of;
+use super::notes::{FALLBACK_LENGTH, Grid, clamp_to_clip, move_notes, sort_notes, valid};
 
 /// Kopierte Noten mit Anfängen relativ zur frühesten kopierten Note.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,21 +32,39 @@ pub struct Placed {
 
 /// Alle Indizes einer Liste der Länge `len`.
 pub fn select_all(len: usize) -> Vec<usize> {
-    let _ = len;
-    Vec::new()
+    (0..len).collect()
 }
 
 /// Kopiert die gewählten Noten, `None` ohne gültige Auswahl.
 pub fn copy_selection(notes: &[Note], selected: &[usize]) -> Option<Board> {
-    let _ = (notes, selected);
-    None
+    let idx = valid(notes, selected);
+    let chosen: Vec<Note> = idx.iter().filter_map(|i| notes.get(*i).copied()).collect();
+    let first = chosen.iter().map(|n| n.start.0).min()?;
+    let end = chosen
+        .iter()
+        .map(|n| n.start.saturating_add(n.length).0)
+        .max()?;
+    let mut rel: Vec<Note> = chosen
+        .iter()
+        .map(|n| Note {
+            start: Tick(n.start.0 - first),
+            ..*n
+        })
+        .collect();
+    sort_notes(&mut rel);
+    Some(Board {
+        notes: rel,
+        span: Tick(end - first),
+    })
 }
 
 /// Rundet `span` auf ein Vielfaches des Rasterschritts auf, mindestens ein Schritt. Ohne Raster
 /// bleibt `span`.
 pub fn round_up_to_grid(span: Tick, grid: Grid) -> Tick {
-    let _ = grid;
-    span
+    let Some(step) = grid.step() else {
+        return span;
+    };
+    Tick(span.0.div_ceil(step).max(1).saturating_mul(step))
 }
 
 /// Fügt `board` bei `at` (gerastet) ein.
@@ -53,16 +72,22 @@ pub fn round_up_to_grid(span: Tick, grid: Grid) -> Tick {
 /// Noten ab `len` fallen weg, längere werden gekürzt. Eine Note, die mit Anfang und Tonhöhe
 /// schon in der Liste liegt, wird nicht verdoppelt. `None`, wenn nichts übrig bleibt.
 pub fn paste(notes: &[Note], board: &Board, at: Tick, len: Tick, grid: Grid) -> Option<Placed> {
-    let _ = (notes, board, at, len, grid);
-    None
+    let at = grid.snap(at);
+    place(notes, board, at, len, grid)
 }
 
 /// Dupliziert die gewählten Noten direkt hinter sich: um die auf den Rasterschritt aufgerundete
 /// Länge vom frühesten Anfang bis zum spätesten Ende. `None` ohne Auswahl oder wenn nichts in
 /// den Clip passt.
 pub fn duplicate(notes: &[Note], selected: &[usize], len: Tick, grid: Grid) -> Option<Placed> {
-    let _ = (notes, selected, len, grid);
-    None
+    let board = copy_selection(notes, selected)?;
+    let first = valid(notes, selected)
+        .iter()
+        .filter_map(|i| notes.get(*i))
+        .map(|n| n.start)
+        .min()?;
+    let at = first.saturating_add(round_up_to_grid(board.span, grid));
+    place(notes, &board, at, len, grid)
 }
 
 /// Verschiebt die Auswahl um `steps` Rasterschritte und `semitones` Halbtöne.
@@ -78,8 +103,63 @@ pub fn nudge(
     len: Tick,
     grid: Grid,
 ) -> Option<Placed> {
-    let _ = (notes, selected, steps, semitones, len, grid);
-    None
+    let idx = valid(notes, selected);
+    let chosen: Vec<Note> = idx.iter().filter_map(|i| notes.get(*i).copied()).collect();
+    if chosen.is_empty() {
+        return None;
+    }
+    let step = i64::try_from(grid.step().unwrap_or(FALLBACK_LENGTH.0)).unwrap_or(i64::MAX);
+    let dt = i64::from(steps).saturating_mul(step);
+    let after = move_notes(notes, &idx, dt, semitones, grid);
+    let all: Vec<usize> = (0..chosen.len()).collect();
+    let moved = move_notes(&chosen, &all, dt, semitones, grid);
+    if after == notes || moved.iter().any(|n| n.start >= len) {
+        return None;
+    }
+    let selected = indices_of(&after, &moved);
+    let next = moved
+        .iter()
+        .map(|n| n.start.saturating_add(n.length))
+        .max()
+        .unwrap_or(Tick::ZERO);
+    Some(Placed {
+        after,
+        selected,
+        next,
+    })
+}
+
+/// Legt die Noten von `board` ab `at` in die Liste, ohne `at` zu rasten.
+fn place(notes: &[Note], board: &Board, at: Tick, len: Tick, grid: Grid) -> Option<Placed> {
+    let shifted: Vec<Note> = board
+        .notes
+        .iter()
+        .map(|n| Note {
+            start: at.saturating_add(n.start),
+            ..*n
+        })
+        .collect();
+    let fresh: Vec<Note> = clamp_to_clip(&shifted, len)
+        .into_iter()
+        .filter(|n| {
+            !notes
+                .iter()
+                .any(|o| o.start == n.start && o.pitch == n.pitch)
+        })
+        .collect();
+    if fresh.is_empty() {
+        return None;
+    }
+    let mut after = notes.to_vec();
+    after.extend_from_slice(&fresh);
+    sort_notes(&mut after);
+    let selected = indices_of(&after, &fresh);
+    let next = at.saturating_add(round_up_to_grid(board.span, grid));
+    Some(Placed {
+        after,
+        selected,
+        next,
+    })
 }
 
 #[cfg(test)]
@@ -124,14 +204,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn select_all_lists_every_index() {
         assert_eq!(select_all(3), vec![0, 1, 2]);
         assert!(select_all(0).is_empty());
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn copy_stores_starts_relative_to_the_earliest_note() {
         let notes = [n(0, 10, 50), n(STEP, STEP, 60), n(STEP * 3, STEP, 62)];
         let board = copy_selection(&notes, &[2, 1]).expect("board");
@@ -140,7 +218,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn copy_without_valid_selection_is_none() {
         let notes = [n(0, 10, 50)];
         assert_eq!(copy_selection(&notes, &[]), None);
@@ -148,7 +225,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn round_up_goes_to_the_next_step_and_never_below_one() {
         assert_eq!(round_up_to_grid(Tick(STEP), grid()), Tick(STEP));
         assert_eq!(round_up_to_grid(Tick(STEP + 1), grid()), Tick(STEP * 2));
@@ -157,7 +233,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paste_snaps_selects_the_copies_and_reports_the_block_end() {
         let notes = [n(0, STEP, 60)];
         let board = copy_selection(&notes, &[0]).expect("board");
@@ -169,7 +244,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paste_clips_at_the_clip_end_and_drops_notes_behind_it() {
         let board = Board {
             notes: vec![n(0, STEP * 4, 60), n(STEP * 2, STEP, 62)],
@@ -182,7 +256,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paste_does_not_double_a_note_with_same_start_and_pitch() {
         let notes = [n(0, STEP, 60)];
         let board = copy_selection(&notes, &[0]).expect("board");
@@ -190,7 +263,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn repeated_paste_at_next_lays_blocks_one_after_another() {
         let mut notes = vec![n(0, STEP, 60), n(STEP, STEP, 62)];
         let board = copy_selection(&notes, &[0, 1]).expect("board");
@@ -208,7 +280,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_puts_copies_after_the_rounded_up_span() {
         let notes = [
             n(STEP, STEP, 60),
@@ -226,7 +297,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_without_selection_or_room_is_none() {
         let notes = [n(0, STEP, 60)];
         assert_eq!(duplicate(&notes, &[], LEN, grid()), None);
@@ -235,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nudge_moves_pitch_and_time_and_keeps_the_selection() {
         let notes = [n(0, STEP, 60), n(STEP, STEP, 64)];
         let placed = nudge(&notes, &[0, 1], 1, 12, LEN, grid()).expect("placed");
@@ -244,7 +313,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nudge_clamps_pitch_as_a_group_and_start_at_zero() {
         let notes = [n(0, STEP, 120), n(STEP, STEP, 126)];
         let up = nudge(&notes, &[0, 1], 0, 12, LEN, grid()).expect("placed");
@@ -256,7 +324,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nudge_right_stops_at_the_clip_end_and_ignores_empty_selection() {
         let notes = [n(LEN.0 - STEP, STEP, 60)];
         assert_eq!(nudge(&notes, &[0], 1, 0, LEN, grid()), None);
@@ -264,7 +331,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nudge_reorders_and_selects_the_moved_notes_only() {
         let notes = [n(0, STEP, 60), n(0, STEP, 70)];
         let placed = nudge(&notes, &[0], 0, 20, LEN, grid()).expect("placed");
