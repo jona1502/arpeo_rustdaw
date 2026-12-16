@@ -22,8 +22,8 @@
 
 use std::sync::Arc;
 
-use rustdaw_engine::{ClipAudio, Plan};
-use rustdaw_model::{AssetId, Project, Tick};
+use rustdaw_engine::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+use rustdaw_model::{AssetId, ClipContent, PPQ, Project, Tick};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +51,7 @@ impl PlanIds {
 
     /// Die nächste Kennung.
     pub fn next_id(&mut self) -> u32 {
-        // Stub bis zum nächsten Commit.
+        self.last = self.last.checked_add(1).unwrap_or(1);
         self.last
     }
 }
@@ -68,9 +68,92 @@ pub fn build_plan(
     assets: &[AssetTiming],
     mut audio: impl FnMut(AssetId) -> Option<Arc<ClipAudio>>,
 ) -> Plan {
-    // Stub bis zum nächsten Commit.
-    let _ = (project, assets, &mut audio);
-    Plan::new(id, sample_rate)
+    let mut plan = Plan::new(id, sample_rate);
+    plan.tempo = tempo_table(sample_rate, project);
+    plan.tracks = project
+        .tracks
+        .iter()
+        .map(|t| PlanTrack {
+            gain: db_to_gain(t.volume_db),
+            pan: t.pan,
+            mute: t.mute,
+            solo: t.solo,
+        })
+        .collect();
+    for (index, track) in project.tracks.iter().enumerate() {
+        for clip in &track.clips {
+            let ClipContent::Audio { asset, gain_db } = clip.content else {
+                continue;
+            };
+            let Some(source) = audio(asset) else {
+                continue;
+            };
+            let timing = assets.iter().find(|a| a.id == asset);
+            let start = plan.tempo.tick_to_sample(clip.start.0);
+            let end = plan.tempo.tick_to_sample(clip.end().0);
+            let offset =
+                seconds_to_samples(offset_seconds(project, timing, clip.offset), sample_rate);
+            let material = (source.len() as u64).saturating_sub(offset);
+            let len = end.saturating_sub(start).min(material);
+            if len == 0 {
+                continue;
+            }
+            plan.regions.push(AudioRegion {
+                start_sample: start,
+                len_samples: len,
+                source_offset_samples: offset,
+                gain: db_to_gain(gain_db),
+                track: index,
+                audio: source,
+            });
+        }
+    }
+    plan.loop_range = project.loop_range.map(|(a, b)| {
+        (
+            plan.tempo.tick_to_sample(a.0),
+            plan.tempo.tick_to_sample(b.0),
+        )
+    });
+    plan
+}
+
+/// Tempo Tabelle aus allen Tempo Punkten des Projekts.
+fn tempo_table(sample_rate: u32, project: &Project) -> TempoTable {
+    let changes: Vec<(u64, f64)> = project
+        .tempo_map
+        .tempo_points()
+        .iter()
+        .map(|p| (p.tick.0, p.bpm))
+        .collect();
+    TempoTable::from_bpm(sample_rate, u32::try_from(PPQ).unwrap_or(960), &changes)
+}
+
+/// Wie weit der Clip in sein Material hineinreicht, in Sekunden.
+fn offset_seconds(project: &Project, timing: Option<&AssetTiming>, offset: Tick) -> f64 {
+    if offset == Tick::ZERO {
+        return 0.0;
+    }
+    match timing {
+        Some(t)
+            if t.nominal_ticks.0 > 0
+                && t.duration_seconds.is_finite()
+                && t.duration_seconds > 0.0 =>
+        {
+            offset.0 as f64 / t.nominal_ticks.0 as f64 * t.duration_seconds
+        }
+        _ => project.tempo_map.tick_to_seconds(offset),
+    }
+}
+
+/// Sekunden in Samples, gerundet. Negativ und NaN ergeben 0, zu groß sättigt.
+fn seconds_to_samples(seconds: f64, sample_rate: u32) -> u64 {
+    // `as` sättigt und macht aus NaN 0.
+    (seconds * f64::from(sample_rate)).round().max(0.0) as u64
+}
+
+/// Dezibel in lineare Verstärkung. Nicht endliche Werte bereinigt `Plan::normalize`.
+fn db_to_gain(db: f32) -> f32 {
+    10.0f32.powf(db / 20.0)
 }
 
 #[cfg(test)]
@@ -134,7 +217,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn start_and_length_follow_the_tempo_at_120_bpm() {
         let mut p = project(120.0);
         // 960 Ticks sind bei 120 BPM eine halbe Sekunde.
@@ -151,7 +233,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn start_and_length_follow_the_tempo_at_90_bpm() {
         let mut p = project(90.0);
         // Ein Viertel dauert bei 90 BPM 2/3 Sekunden, 32000 Samples.
@@ -163,7 +244,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_tempo_change_moves_later_clips_but_does_not_stretch_them() {
         let mut p = project(120.0);
         p.tempo_map.set_tempo(Tick(1_920), 60.0);
@@ -178,7 +258,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_offset_is_the_share_of_nominal_ticks_in_the_file() {
         let mut p = project(120.0);
         add_clip(&mut p, 0, 1, (0, 960, 480), 0.0);
@@ -198,7 +277,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_nominal_ticks_the_offset_follows_the_tempo_map() {
         let mut p = project(90.0);
         add_clip(&mut p, 0, 1, (0, 960, 960), 0.0);
@@ -207,7 +285,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_db_becomes_linear() {
         let mut p = project(120.0);
         add_clip(&mut p, 0, 1, (0, 960, 0), -6.020_6);
@@ -219,7 +296,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_region_ends_with_its_material() {
         let mut p = project(120.0);
         // 1 s Material, Offset 0,25 s, Clip 1 s lang: es bleiben 0,75 s.
@@ -233,7 +309,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_loop_range_becomes_samples() {
         let mut p = project(120.0);
         p.loop_range = Some((Tick(1_920), Tick(3_840)));
@@ -244,7 +319,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sources_that_are_not_loaded_are_left_out() {
         let mut p = project(120.0);
         add_clip(&mut p, 0, 1, (0, 960, 0), 0.0);
@@ -262,7 +336,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tracks_follow_the_project_order_with_their_mixer_values() {
         let mut p = project(120.0);
         for (name, kind) in [("b", TrackKind::Midi), ("c", TrackKind::Audio)] {
@@ -285,7 +358,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plan_ids_start_at_one_increase_and_skip_zero() {
         let mut ids = PlanIds::new();
         assert_eq!(ids.next_id(), 1);
@@ -296,7 +368,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_loaded_wav_sounds_at_the_right_sample_in_the_engine() {
         use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
         use crate::clip_sync::tests::temp_dir;
