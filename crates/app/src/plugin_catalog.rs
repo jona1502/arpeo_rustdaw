@@ -17,9 +17,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use rustdaw_plugins::cache::ScanCache;
-use rustdaw_plugins::catalog::RefreshReport;
-use rustdaw_plugins::discover::default_clap_search_paths;
-use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, SCANNER_BIN, ScanCommand};
+use rustdaw_plugins::catalog::{RefreshReport, refresh};
+use rustdaw_plugins::discover::{default_clap_search_paths, find_clap_files};
+use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, SCANNER_BIN, ScanCommand, run_scan};
 
 pub use rustdaw_plugins::{PluginFormat, PluginInfo, PluginKind};
 
@@ -82,8 +82,11 @@ impl PluginCatalog for NoPlugins {
 /// `~/.config/rustdaw/plugins.cache`. Ein relativer oder leerer `xdg` Wert gilt nicht. `None`,
 /// wenn beides fehlt.
 pub fn cache_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let _ = (xdg, home);
-    None
+    let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
+        Some(dir) => dir.to_path_buf(),
+        None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
+    };
+    Some(base.join("rustdaw").join("plugins.cache"))
 }
 
 /// [`cache_path`] aus der Umgebung des Prozesses.
@@ -114,12 +117,22 @@ impl ScannedCatalog {
         timeout: Duration,
         cache_path: Option<PathBuf>,
     ) -> Self {
+        let cache = match &cache_path {
+            Some(path) => {
+                let loaded = ScanCache::load(path);
+                if let Some(warning) = loaded.warning {
+                    eprintln!("rustdaw: {warning}");
+                }
+                loaded.cache
+            }
+            None => ScanCache::new(),
+        };
         Self {
             search_dirs,
             command,
             timeout,
             cache_path,
-            cache: Mutex::new(ScanCache::new()),
+            cache: Mutex::new(cache),
         }
     }
 
@@ -140,31 +153,55 @@ impl ScannedCatalog {
         // Ein Panik in einem anderen Thread lässt den Cache gültig zurück, er wird nur ersetzt.
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn save(&self, cache: &ScanCache) {
+        if let Some(path) = &self.cache_path
+            && let Err(e) = cache.save(path)
+        {
+            eprintln!(
+                "rustdaw: Plugin Cache {} nicht geschrieben: {e}",
+                path.display()
+            );
+        }
+    }
 }
 
 impl PluginCatalog for ScannedCatalog {
     fn plugins(&self) -> Vec<PluginInfo> {
-        let _ = (
-            self.lock(),
-            &self.search_dirs,
-            &self.command,
-            self.timeout,
-            &self.cache_path,
-        );
-        Vec::new()
+        let mut list = self.lock().plugins();
+        list.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
     }
 
     fn blocked(&self) -> Vec<(PathBuf, String)> {
-        Vec::new()
+        self.lock().blocked()
     }
 
     fn rescan(&self) -> RefreshReport {
-        RefreshReport::default()
+        let files = find_clap_files(&self.search_dirs);
+        // Der Scan dauert, deshalb läuft er auf einer Kopie, damit `plugins` solange antwortet.
+        // Ein `unblock` während des Scans geht dabei verloren.
+        let mut cache = self.lock().clone();
+        let report = refresh(&mut cache, &files, |file| {
+            run_scan(&self.command, file, self.timeout)
+        });
+        self.save(&cache);
+        *self.lock() = cache;
+        report
     }
 
     fn unblock(&self, path: &Path) -> bool {
-        let _ = path;
-        false
+        let mut cache = self.lock();
+        let changed = cache.unblock(path);
+        if changed {
+            self.save(&cache);
+        }
+        changed
     }
 }
 
@@ -233,7 +270,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cache_path_follows_xdg_config_home() {
         assert_eq!(
             cache_path(Some(OsStr::new("/x")), Some(OsStr::new("/home/u"))),
@@ -248,7 +284,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rescan_lists_effects_sorted_and_blocks_the_crash() {
         let (root, command) = setup("rescan");
         let catalog = catalog(&root, command);
@@ -273,7 +308,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_reopened_catalog_lists_from_the_cache_file_without_scanning() {
         let (root, command) = setup("reopen");
         catalog(&root, command).rescan();
@@ -288,7 +322,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unblock_is_saved_and_the_file_is_scanned_again() {
         let (root, command) = setup("unblock");
         let first = catalog(&root, command.clone());
