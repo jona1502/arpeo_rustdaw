@@ -1,0 +1,405 @@
+//! Zeichnen der Piano Roll: Raster, Klaviatur, Noten, Ghost Notes und Velocity Spur.
+
+use gpui::{
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Hsla, Pixels, Point,
+    SharedString, TextAlign, TextRun, Window, fill, font, point, px, quad, size,
+};
+use rustdaw_model::{Note, Tick};
+
+use super::super::geometry::{
+    KEYS_W, ROW_H, note_rect, pitch_top, split_heights, velocity_bar_h, visible_pitches,
+};
+use super::super::notes::{Grid, is_black_key, pitch_name};
+use super::super::scale::ScaleSetting;
+use crate::assets::FONT_FAMILY;
+use crate::design::FONT_SMALL;
+use crate::theme::{Color, Theme};
+use crate::timeline::viewport::{GridKind, Viewport};
+
+/// Breite eines Velocity Balkens in Pixel.
+const BAR_W: f32 = 3.0;
+/// Anteil der Klaviaturbreite, den eine schwarze Taste einnimmt.
+const BLACK_KEY_FRAC: f32 = 0.62;
+/// Deckkraft der Füllung einer Ghost Note.
+const GHOST_FILL_ALPHA: f32 = 0.10;
+/// Deckkraft des Umrisses einer Ghost Note.
+const GHOST_BORDER_ALPHA: f32 = 0.45;
+/// Anteil in Prozent, mit dem Zeilen außerhalb der Skala abgedunkelt werden.
+const OUT_OF_SCALE_PERCENT: u8 = 30;
+/// Anteil in Prozent, mit dem Grundton Zeilen zum Akzent hin gefärbt werden.
+const ROOT_ROW_PERCENT: u8 = 14;
+
+/// Alles, was zum Zeichnen nötig ist.
+pub(super) struct PaintInput {
+    pub(super) notes: Vec<Note>,
+    pub(super) ghosts: Vec<Note>,
+    pub(super) selected: Vec<usize>,
+    pub(super) viewport: Viewport,
+    pub(super) theme: Theme,
+    pub(super) grid: Grid,
+    pub(super) scale: ScaleSetting,
+    pub(super) scroll_y: f32,
+    pub(super) color: Color,
+    pub(super) clip_len: Tick,
+    /// Schrittcursor der Schritteingabe, `None` bei ausgeschalteter Eingabe.
+    pub(super) step_cursor: Option<Tick>,
+}
+
+fn hsla(c: Color) -> Hsla {
+    Hsla::from(c)
+}
+
+/// Rechtecke in lokalen Pixeln auf das Fenster umrechnen.
+#[derive(Clone, Copy)]
+struct Frame {
+    origin: Point<Pixels>,
+}
+
+impl Frame {
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            point(self.origin.x + px(x), self.origin.y + px(y)),
+            size(px(w.max(0.0)), px(h.max(0.0))),
+        )
+    }
+}
+
+/// Farben von Tasten und Zeilen, abhängig davon, ob das Theme dunkel ist.
+struct Palette {
+    white_row: Color,
+    black_row: Color,
+    white_key: Color,
+    black_key: Color,
+    key_label: Color,
+}
+
+fn palette(t: &Theme) -> Palette {
+    let sum = |c: Color| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
+    let dark_theme = sum(t.background) < sum(t.text);
+    let (light, dark) = if dark_theme {
+        (t.text, t.background)
+    } else {
+        (t.background, t.text)
+    };
+    let (white_row, black_row) = if dark_theme {
+        (t.background.mix(t.text, 5), t.background)
+    } else {
+        (t.background, t.background.mix(t.text, 8))
+    };
+    Palette {
+        white_row,
+        black_row,
+        white_key: light.mix(dark, 6),
+        black_key: dark.mix(light, 6),
+        key_label: dark.mix(light, 25),
+    }
+}
+
+/// Farbe einer Zeile: außerhalb der Skala abgedunkelt, auf dem Grundton zum Akzent gefärbt.
+/// Bei chromatischer Skala bleibt `base`.
+fn row_color(base: Color, scale: ScaleSetting, pitch: u8, t: &Theme) -> Color {
+    if !scale.highlights() {
+        base
+    } else if !scale.in_scale(pitch) {
+        base.mix(Color { r: 0, g: 0, b: 0 }, OUT_OF_SCALE_PERCENT)
+    } else if scale.is_root(pitch) {
+        base.mix(t.accent, ROOT_ROW_PERCENT)
+    } else {
+        base
+    }
+}
+
+pub(super) fn paint_roll(
+    input: &PaintInput,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = &input.theme;
+    let frame = Frame {
+        origin: bounds.origin,
+    };
+    let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+    let (grid_h, lane_h) = split_heights(h);
+    let grid_w = (w - KEYS_W).max(0.0);
+    let mut viewport = input.viewport;
+    viewport.set_width_px(f64::from(grid_w));
+    window.paint_quad(fill(bounds, hsla(t.background)));
+    let mask = |r: Bounds<Pixels>| Some(ContentMask { bounds: r });
+    window.with_content_mask(mask(frame.rect(KEYS_W, 0.0, grid_w, grid_h)), |window| {
+        paint_grid(input, &viewport, &frame, grid_w, grid_h, window);
+    });
+    window.with_content_mask(mask(frame.rect(0.0, 0.0, KEYS_W, grid_h)), |window| {
+        paint_keys(input, &frame, grid_h, window, cx);
+    });
+    window.with_content_mask(mask(frame.rect(0.0, grid_h, w, lane_h)), |window| {
+        paint_lane(
+            input,
+            &viewport,
+            &frame,
+            (grid_w, grid_h, lane_h),
+            window,
+            cx,
+        );
+    });
+}
+
+/// Taktlinien und Raster senkrecht über `y` bis `y + h`.
+fn paint_vlines(
+    input: &PaintInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    (y, h): (f32, f32),
+    window: &mut Window,
+) {
+    let t = &input.theme;
+    for line in viewport.grid_lines(input.grid.meter, input.grid.snap) {
+        let color = match line.kind {
+            GridKind::Bar => t.border,
+            GridKind::Beat => t.grid_bar,
+            GridKind::Subdivision => t.grid_beat,
+        };
+        let x = (line.x as f32).round() + KEYS_W;
+        window.paint_quad(fill(frame.rect(x, y, 1.0, h), hsla(color)));
+    }
+}
+
+fn paint_grid(
+    input: &PaintInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    grid_w: f32,
+    grid_h: f32,
+    window: &mut Window,
+) {
+    let t = &input.theme;
+    let pal = palette(t);
+    for pitch in visible_pitches(ROW_H, input.scroll_y, grid_h) {
+        let y = pitch_top(pitch, ROW_H, input.scroll_y);
+        let base = if is_black_key(pitch) {
+            pal.black_row
+        } else {
+            pal.white_row
+        };
+        let row = row_color(base, input.scale, pitch, t);
+        window.paint_quad(fill(frame.rect(KEYS_W, y, grid_w, ROW_H), hsla(row)));
+        // Unter jedem C (Oktavgrenze) eine kräftigere Linie, sonst eine feine unter jeder Zeile.
+        let line = if pitch % 12 == 0 {
+            t.border
+        } else {
+            t.grid_beat
+        };
+        window.paint_quad(fill(
+            frame.rect(KEYS_W, y + ROW_H - 1.0, grid_w, 1.0),
+            hsla(line),
+        ));
+    }
+    paint_vlines(input, viewport, frame, (0.0, grid_h), window);
+    // Hinter dem Clipende zählen Noten nicht mehr, der Bereich wird abgedunkelt.
+    let end = viewport.tick_to_x(input.clip_len) as f32;
+    if end < grid_w {
+        let shade = Hsla {
+            a: 0.25,
+            ..gpui::black()
+        };
+        let x = end.max(0.0);
+        window.paint_quad(fill(frame.rect(KEYS_W + x, 0.0, grid_w - x, grid_h), shade));
+    }
+    for note in &input.ghosts {
+        let r = note_rect(note, viewport, ROW_H, input.scroll_y);
+        if r.right() < 0.0 || r.x > grid_w || r.bottom() < 0.0 || r.y > grid_h {
+            continue;
+        }
+        let base = hsla(input.color);
+        window.paint_quad(quad(
+            frame.rect(KEYS_W + r.x, r.y + 1.0, r.w.max(2.0), r.h - 2.0),
+            Corners::all(px(2.0)),
+            Hsla {
+                a: GHOST_FILL_ALPHA,
+                ..base
+            },
+            Edges::all(px(1.0)),
+            Hsla {
+                a: GHOST_BORDER_ALPHA,
+                ..base
+            },
+            BorderStyle::Solid,
+        ));
+    }
+    for (i, note) in input.notes.iter().enumerate() {
+        let r = note_rect(note, viewport, ROW_H, input.scroll_y);
+        if r.right() < 0.0 || r.x > grid_w || r.bottom() < 0.0 || r.y > grid_h {
+            continue;
+        }
+        let selected = input.selected.binary_search(&i).is_ok();
+        // Lautere Noten sind kräftiger gefärbt.
+        let strength = 55 + (u32::from(note.velocity.min(127)) * 45 / 127) as u8;
+        let mut fill_c = t.background.mix(input.color, strength);
+        let mut border = t.background.mix(input.color, 100);
+        if selected {
+            fill_c = fill_c.mix(t.text, 40);
+            border = t.text;
+        }
+        window.paint_quad(quad(
+            frame.rect(KEYS_W + r.x, r.y + 1.0, r.w.max(2.0), r.h - 2.0),
+            Corners::all(px(2.0)),
+            hsla(fill_c),
+            Edges::all(px(1.0)),
+            hsla(border),
+            BorderStyle::Solid,
+        ));
+    }
+    if let Some(tick) = input.step_cursor {
+        let x = viewport.tick_to_x(tick) as f32;
+        if (0.0..grid_w).contains(&x) {
+            window.paint_quad(fill(
+                frame.rect(KEYS_W + x.round(), 0.0, 2.0, grid_h),
+                hsla(t.playhead),
+            ));
+        }
+    }
+}
+
+fn paint_keys(input: &PaintInput, frame: &Frame, grid_h: f32, window: &mut Window, cx: &mut App) {
+    let t = &input.theme;
+    let pal = palette(t);
+    for pitch in visible_pitches(ROW_H, input.scroll_y, grid_h) {
+        let y = pitch_top(pitch, ROW_H, input.scroll_y);
+        window.paint_quad(fill(frame.rect(0.0, y, KEYS_W, ROW_H), hsla(pal.white_key)));
+        if is_black_key(pitch) {
+            let black_w = KEYS_W * BLACK_KEY_FRAC;
+            window.paint_quad(fill(
+                frame.rect(0.0, y, black_w, ROW_H),
+                hsla(pal.black_key),
+            ));
+        } else {
+            window.paint_quad(fill(
+                frame.rect(0.0, y + ROW_H - 1.0, KEYS_W, 1.0),
+                hsla(t.border),
+            ));
+        }
+        if pitch % 12 == 0 {
+            let name = SharedString::from(pitch_name(pitch));
+            paint_text(
+                &name,
+                FONT_SMALL,
+                hsla(pal.key_label),
+                frame.origin,
+                (6.0, y + ROW_H / 2.0),
+                window,
+                cx,
+            );
+        }
+    }
+    window.paint_quad(fill(
+        frame.rect(KEYS_W - 1.0, 0.0, 1.0, grid_h),
+        hsla(t.border_strong),
+    ));
+}
+
+fn paint_lane(
+    input: &PaintInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    (grid_w, top, lane_h): (f32, f32, f32),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = &input.theme;
+    window.paint_quad(fill(
+        frame.rect(0.0, top, KEYS_W + grid_w, lane_h),
+        hsla(t.panel),
+    ));
+    window.paint_quad(fill(frame.rect(0.0, top, KEYS_W, lane_h), hsla(t.surface)));
+    paint_vlines(input, viewport, frame, (top, lane_h), window);
+    for (i, note) in input.notes.iter().enumerate() {
+        let x = viewport.tick_to_x(note.start) as f32;
+        if x < -BAR_W || x > grid_w + BAR_W {
+            continue;
+        }
+        let bar_h = velocity_bar_h(note.velocity, lane_h);
+        let color = if input.selected.binary_search(&i).is_ok() {
+            input.color.mix(t.text, 45)
+        } else {
+            input.color
+        };
+        let bar = frame.rect(KEYS_W + x - BAR_W / 2.0, top + lane_h - bar_h, BAR_W, bar_h);
+        window.paint_quad(fill(bar, hsla(color)));
+    }
+    window.paint_quad(fill(
+        frame.rect(0.0, top, KEYS_W + grid_w, 1.0),
+        hsla(t.border_strong),
+    ));
+    let label = SharedString::new_static("Velocity");
+    paint_text(
+        &label,
+        FONT_SMALL,
+        hsla(t.text_dim),
+        frame.origin,
+        (8.0, top + 14.0),
+        window,
+        cx,
+    );
+}
+
+/// Zeichnet eine Zeile Text, `at.1` ist die senkrechte Mitte der Zeile.
+fn paint_text(
+    text: &SharedString,
+    size: f32,
+    color: Hsla,
+    origin: Point<Pixels>,
+    at: (f32, f32),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut f = font(FONT_FAMILY);
+    f.weight = FontWeight::NORMAL;
+    let run = TextRun {
+        len: text.len(),
+        font: f,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), px(size), &[run], None);
+    let line_h = px(size * 1.3);
+    let top = point(origin.x + px(at.0), origin.y + px(at.1) - line_h / 2.0);
+    // Ein Fehler beim Zeichnen eines Textes ist nicht zu beheben, die Ansicht bleibt benutzbar.
+    let _ = line.paint(top, line_h, TextAlign::Left, None, window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_are_dimmed_outside_the_scale_and_tinted_on_the_root() {
+        use crate::piano_roll::scale::Scale;
+        let t = Theme::dark();
+        let base = t.background.mix(t.text, 5);
+        let c_major = ScaleSetting {
+            root: 0,
+            scale: Scale::Major,
+        };
+        assert_eq!(row_color(base, c_major, 62, &t), base);
+        assert_eq!(row_color(base, c_major, 61, &t), {
+            base.mix(Color { r: 0, g: 0, b: 0 }, OUT_OF_SCALE_PERCENT)
+        });
+        assert_ne!(row_color(base, c_major, 60, &t), base);
+        // Chromatisch: nichts ändert sich, auch nicht auf dem Grundton.
+        let off = ScaleSetting::default();
+        assert!((0..=127).all(|p| row_color(base, off, p, &t) == base));
+    }
+
+    #[test]
+    fn palette_keys_contrast_with_each_other_in_both_themes() {
+        for t in [Theme::dark(), Theme::light()] {
+            let p = palette(&t);
+            assert!(Theme::contrast_ratio(p.white_key, p.black_key) > 5.0);
+            assert!(Theme::contrast_ratio(p.white_key, p.key_label) > 3.0);
+        }
+    }
+}
