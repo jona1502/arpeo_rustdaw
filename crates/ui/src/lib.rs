@@ -76,6 +76,7 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
                 KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
                 KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
             ]);
+            timeline::actions::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {

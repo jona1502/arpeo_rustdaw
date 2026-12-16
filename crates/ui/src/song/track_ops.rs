@@ -441,6 +441,60 @@ impl TrackMenuItem {
     }
 }
 
+/// Das offene Menü der Song Seite. Es ist immer höchstens eines offen: das Kontextmenü eines
+/// Spurkopfs oder das Menü eines Insert Platzes. Wer eines öffnet, schließt das andere.
+///
+/// `P` ist die Stelle im Fenster, `I` das Insert Menü, beide gehören der Ansicht.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum OpenMenu<P, I> {
+    /// Nichts offen.
+    #[default]
+    None,
+    /// Kontextmenü einer Spur an der Stelle `P`.
+    Track(TrackId, P),
+    /// Menü eines Insert Platzes.
+    Insert(I),
+}
+
+impl<P, I> OpenMenu<P, I> {
+    /// Öffnet das Spur Menü, ein offenes Insert Menü geht zu.
+    pub fn open_track(&mut self, track: TrackId, at: P) {
+        *self = Self::Track(track, at);
+    }
+
+    /// Öffnet das Insert Menü, ein offenes Spur Menü geht zu.
+    pub fn open_insert(&mut self, menu: I) {
+        *self = Self::Insert(menu);
+    }
+
+    /// Nimmt das Spur Menü heraus und schließt es. Ist ein anderes offen, bleibt es.
+    pub fn take_track(&mut self) -> Option<(TrackId, P)> {
+        match std::mem::take(self) {
+            Self::Track(track, at) => Some((track, at)),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    /// Nimmt das Insert Menü heraus und schließt es. Ist ein anderes offen, bleibt es.
+    pub fn take_insert(&mut self) -> Option<I> {
+        match std::mem::take(self) {
+            Self::Insert(menu) => Some(menu),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    /// Schließt jedes Menü.
+    pub fn close(&mut self) {
+        *self = Self::None;
+    }
+}
+
 /// Zustand eines laufenden Ziehens am Spurkopf.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackDrag {
@@ -1002,6 +1056,24 @@ mod tests {
     }
 
     // ---- Menü und Ziehen ----
+
+    #[test]
+    fn only_one_menu_is_open_at_a_time() {
+        let mut menu: OpenMenu<(i32, i32), u8> = OpenMenu::default();
+        assert_eq!(menu, OpenMenu::None);
+        menu.open_track(TrackId(1), (5, 6));
+        menu.open_insert(7);
+        // Das Insert Menü hat das Spur Menü geschlossen.
+        assert_eq!(menu.take_track(), None);
+        assert_eq!(menu, OpenMenu::Insert(7));
+        menu.open_track(TrackId(2), (1, 1));
+        assert_eq!(menu.take_insert(), None);
+        assert_eq!(menu.take_track(), Some((TrackId(2), (1, 1))));
+        assert_eq!(menu, OpenMenu::None);
+        menu.open_insert(3);
+        menu.close();
+        assert_eq!(menu, OpenMenu::None);
+    }
 
     #[test]
     fn menu_items_in_order_with_labels() {
