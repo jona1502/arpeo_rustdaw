@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod audio_settings;
+pub mod bottom_panel;
 pub mod browser;
 pub mod chrome;
 pub mod commands;

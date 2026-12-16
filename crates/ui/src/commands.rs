@@ -95,6 +95,10 @@ pub const VIEW_TOGGLE_LEFT_DOCK: CommandId = CommandId("view.toggle_left_dock");
 pub const VIEW_TOGGLE_RIGHT_DOCK: CommandId = CommandId("view.toggle_right_dock");
 /// Kennung: unteren Bereich ein oder aus.
 pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_dock");
+/// Kennung: Mixer im unteren Bereich zeigen oder ausblenden.
+pub const VIEW_MIXER: CommandId = CommandId("view.mixer");
+/// Kennung: Piano Roll im unteren Bereich zeigen oder ausblenden.
+pub const VIEW_PIANO_ROLL: CommandId = CommandId("view.piano_roll");
 /// Kennung: zur Song Seite wechseln.
 pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
 /// Kennung: zur Beat Seite wechseln.
@@ -120,7 +124,7 @@ pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 21] = [
+    const DEFAULTS: [CommandInfo; 23] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -168,6 +172,18 @@ pub fn default_registry() -> CommandRegistry {
             title: "Unteren Bereich ein oder aus",
             category: "Ansicht",
             default_keys: &["ctrl-j"],
+        },
+        CommandInfo {
+            id: VIEW_MIXER,
+            title: "Mixer anzeigen",
+            category: "Ansicht",
+            default_keys: &["f9"],
+        },
+        CommandInfo {
+            id: VIEW_PIANO_ROLL,
+            title: "Piano Roll anzeigen",
+            category: "Ansicht",
+            default_keys: &["f7"],
         },
         CommandInfo {
             id: VIEW_PAGE_SONG,
@@ -347,6 +363,24 @@ mod tests {
         assert_eq!(keys("view.toggle_left_dock"), Some(&["ctrl-b"][..]));
         assert_eq!(keys("view.toggle_bottom_dock"), Some(&["ctrl-j"][..]));
         assert_eq!(keys("view.toggle_right_dock"), Some(&[][..]));
+    }
+
+    #[test]
+    fn default_registry_has_mixer_on_f9_and_piano_roll_on_f7() {
+        let r = default_registry();
+        let info = |id: CommandId| r.all().iter().find(|c| c.id == id).copied();
+        let mixer = info(VIEW_MIXER).expect("mixer");
+        let piano = info(VIEW_PIANO_ROLL).expect("piano roll");
+        assert_eq!(
+            (mixer.title, mixer.default_keys),
+            ("Mixer anzeigen", &["f9"][..])
+        );
+        assert_eq!(
+            (piano.title, piano.default_keys),
+            ("Piano Roll anzeigen", &["f7"][..])
+        );
+        assert_eq!(mixer.category, "Ansicht");
+        assert_eq!(piano.category, "Ansicht");
     }
 
     #[test]
