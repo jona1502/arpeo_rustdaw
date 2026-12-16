@@ -208,8 +208,12 @@ pub fn scale_peak(peak: f32, linear: f32) -> (f32, bool) {
 /// mit dem Faktor `linear`, werden auf `-1.0..=1.0` begrenzt, und das Flag sagt, ob eines davon
 /// übersteuert. Das Vorzeichen bleibt erhalten.
 pub fn scale_range(range: (f32, f32), linear: f32) -> ((f32, f32), bool) {
-    let _ = (range, linear);
-    todo!("implemented in next commit")
+    let signed = |v: f32| {
+        let (h, over) = scale_peak(v.abs(), linear);
+        (if v < 0.0 { -h } else { h }, over)
+    };
+    let ((lo, over_lo), (hi, over_hi)) = (signed(range.0), signed(range.1));
+    ((lo, hi), over_lo || over_hi)
 }
 
 /// Edit, der `clip` auf `db` setzt. `None` bei MIDI, unbekanntem Clip oder gleichem Wert.
@@ -643,7 +647,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ranges_scale_both_ends_and_keep_their_sign() {
         let ((lo, hi), clipped) = scale_range((-0.4, 0.5), 1.5);
         assert!(close(lo, -0.6) && close(hi, 0.75) && !clipped);
