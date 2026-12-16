@@ -5,6 +5,7 @@
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
+use crate::insert::{InsertKind, InsertTarget};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -60,6 +61,25 @@ pub enum Command {
     SetMaster(f32),
     /// Swing von 0.0 (gerade) bis 1.0 (volle Triole), siehe `Engine::swing`.
     SetSwing(f32),
+    /// Waehlt die Effektart eines Insert Platzes, `None` leert ihn. Siehe `insert`.
+    SetInsertKind {
+        target: InsertTarget,
+        slot: usize,
+        kind: Option<InsertKind>,
+    },
+    /// Schaltet den Bypass eines Insert Platzes.
+    SetInsertBypass {
+        target: InsertTarget,
+        slot: usize,
+        bypass: bool,
+    },
+    /// Setzt einen Parameter der gewaehlten Art, Tabelle in `insert`.
+    SetInsertParam {
+        target: InsertTarget,
+        slot: usize,
+        param: u8,
+        value: f32,
+    },
 }
 
 /// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
@@ -324,6 +344,10 @@ impl Engine {
                 Command::SetSwing(w) if w.is_finite() => self.swing = w.clamp(0.0, 1.0),
                 // NaN und inf beim Swing: ignorieren, der alte Wert bleibt.
                 Command::SetSwing(_) => {}
+                // Geruest: die Wirkung folgt im naechsten Commit.
+                Command::SetInsertKind { .. }
+                | Command::SetInsertBypass { .. }
+                | Command::SetInsertParam { .. } => {}
             }
         }
     }
