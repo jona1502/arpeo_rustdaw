@@ -1,0 +1,333 @@
+//! Befehlsregister und unscharfe Suche ohne gpui.
+//!
+//! Jeder Befehl der Oberfläche hat eine stabile [`CommandId`], einen Titel, eine Kategorie und
+//! Standardkürzel. Die Befehlspalette durchsucht dieses Register, die Shell bildet die Ids auf
+//! ihre Aktionen ab. Neue Befehle sind eine Zeile in [`default_registry`].
+
+use std::fmt;
+
+/// Stabile Kennung eines Befehls, etwa `transport.toggle_play`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CommandId(pub &'static str);
+
+impl CommandId {
+    /// Die Kennung als Text.
+    pub fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+/// Beschreibung eines Befehls für Suche und Anzeige.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandInfo {
+    /// Eindeutige Kennung.
+    pub id: CommandId,
+    /// Anzeigetitel, Deutsch.
+    pub title: &'static str,
+    /// Kategorie zur Gruppierung, etwa `Transport`.
+    pub category: &'static str,
+    /// Standardkürzel im gpui Format, etwa `ctrl-shift-p`. Leer, wenn es keines gibt.
+    pub default_keys: &'static [&'static str],
+}
+
+/// Fehler beim Registrieren: die Kennung ist schon vergeben.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DuplicateCommand(pub CommandId);
+
+impl fmt::Display for DuplicateCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Befehl {} ist schon registriert", self.0.0)
+    }
+}
+
+impl std::error::Error for DuplicateCommand {}
+
+/// Alle bekannten Befehle in der Reihenfolge der Registrierung.
+#[derive(Clone, Debug, Default)]
+pub struct CommandRegistry {
+    commands: Vec<CommandInfo>,
+}
+
+impl CommandRegistry {
+    /// Leeres Register.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Nimmt einen Befehl auf. Eine doppelte Kennung wird abgelehnt, das Register bleibt dann
+    /// unverändert.
+    pub fn register(&mut self, info: CommandInfo) -> Result<(), DuplicateCommand> {
+        if self.get(info.id).is_some() {
+            return Err(DuplicateCommand(info.id));
+        }
+        self.commands.push(info);
+        Ok(())
+    }
+
+    /// Der Befehl zur Kennung, falls bekannt.
+    pub fn get(&self, id: CommandId) -> Option<&CommandInfo> {
+        self.commands.iter().find(|c| c.id == id)
+    }
+
+    /// Alle Befehle in stabiler Reihenfolge (Registrierung).
+    pub fn all(&self) -> &[CommandInfo] {
+        &self.commands
+    }
+}
+
+/// Kennung: Wiedergabe umschalten.
+pub const TRANSPORT_TOGGLE_PLAY: CommandId = CommandId("transport.toggle_play");
+/// Kennung: Wiedergabe starten.
+pub const TRANSPORT_PLAY: CommandId = CommandId("transport.play");
+/// Kennung: Wiedergabe stoppen.
+pub const TRANSPORT_STOP: CommandId = CommandId("transport.stop");
+/// Kennung: Befehlspalette öffnen.
+pub const VIEW_COMMAND_PALETTE: CommandId = CommandId("view.command_palette");
+/// Wechselt zwischen hellem und dunklem Theme.
+pub const VIEW_TOGGLE_THEME: CommandId = CommandId("view.toggle_theme");
+/// Kennung: linke Seitenleiste ein oder aus.
+pub const VIEW_TOGGLE_LEFT_DOCK: CommandId = CommandId("view.toggle_left_dock");
+/// Kennung: rechte Seitenleiste ein oder aus.
+pub const VIEW_TOGGLE_RIGHT_DOCK: CommandId = CommandId("view.toggle_right_dock");
+/// Kennung: unteren Bereich ein oder aus.
+pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_dock");
+
+/// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
+pub fn default_registry() -> CommandRegistry {
+    const DEFAULTS: [CommandInfo; 8] = [
+        CommandInfo {
+            id: TRANSPORT_TOGGLE_PLAY,
+            title: "Wiedergabe starten oder stoppen",
+            category: "Transport",
+            default_keys: &["space"],
+        },
+        CommandInfo {
+            id: TRANSPORT_PLAY,
+            title: "Wiedergabe starten",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRANSPORT_STOP,
+            title: "Wiedergabe stoppen",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_COMMAND_PALETTE,
+            title: "Befehlspalette",
+            category: "Ansicht",
+            default_keys: &["ctrl-shift-p"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_THEME,
+            title: "Theme hell oder dunkel",
+            category: "Ansicht",
+            default_keys: &["ctrl-shift-t"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_LEFT_DOCK,
+            title: "Linke Seitenleiste ein oder aus",
+            category: "Ansicht",
+            default_keys: &["ctrl-b"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_RIGHT_DOCK,
+            title: "Rechte Seitenleiste ein oder aus",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_BOTTOM_DOCK,
+            title: "Unteren Bereich ein oder aus",
+            category: "Ansicht",
+            default_keys: &["ctrl-j"],
+        },
+    ];
+    let mut registry = CommandRegistry::new();
+    for info in DEFAULTS {
+        // Die Kennungen oben sind verschieden, ein Fehler hieße nur: der Befehl fehlt.
+        let _ = registry.register(info);
+    }
+    registry
+}
+
+/// Bewertet, wie gut `query` auf `text` passt. `None`, wenn nicht alle Zeichen der Anfrage in
+/// Reihenfolge vorkommen. Je höher, desto besser. Eine leere Anfrage passt auf alles mit 0.
+pub fn fuzzy_score(query: &str, text: &str) -> Option<u32> {
+    const BASE: u32 = 10;
+    const WORD_START: u32 = 15;
+    const CONTIGUOUS: u32 = 10;
+    let mut wanted = query.chars().flat_map(char::to_lowercase).peekable();
+    let mut score = 0u32;
+    let mut prev: Option<char> = None;
+    let mut prev_matched = false;
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let is_match = wanted.peek() == Some(&c);
+        if is_match {
+            wanted.next();
+            score += BASE;
+            if prev.is_none_or(|p| !p.is_alphanumeric()) {
+                score += WORD_START;
+            }
+            if prev_matched {
+                score += CONTIGUOUS;
+            }
+        }
+        prev_matched = is_match;
+        prev = Some(c);
+    }
+    wanted.peek().is_none().then_some(score)
+}
+
+/// Befehle, die zur Anfrage passen, bester Treffer zuerst, bei Gleichstand nach Titel.
+pub fn search(registry: &CommandRegistry, query: &str) -> Vec<CommandId> {
+    let mut hits: Vec<(u32, &CommandInfo)> = registry
+        .all()
+        .iter()
+        .filter_map(|c| {
+            let by_title = fuzzy_score(query, c.title);
+            let by_id = fuzzy_score(query, c.id.as_str());
+            by_title.max(by_id).map(|score| (score, c))
+        })
+        .collect();
+    hits.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then_with(|| a.title.cmp(b.title)));
+    hits.into_iter().map(|(_, c)| c.id).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(id: &'static str, title: &'static str) -> CommandInfo {
+        CommandInfo {
+            id: CommandId(id),
+            title,
+            category: "Test",
+            default_keys: &[],
+        }
+    }
+
+    #[test]
+    fn duplicate_id_is_rejected_and_registry_unchanged() {
+        let mut r = CommandRegistry::new();
+        assert_eq!(r.register(info("a.b", "Eins")), Ok(()));
+        assert_eq!(
+            r.register(info("a.b", "Zwei")),
+            Err(DuplicateCommand(CommandId("a.b")))
+        );
+        assert_eq!(r.all().len(), 1);
+        assert_eq!(r.get(CommandId("a.b")).map(|c| c.title), Some("Eins"));
+    }
+
+    #[test]
+    fn order_is_stable_and_get_finds_commands() {
+        let mut r = CommandRegistry::new();
+        for (id, t) in [("c", "C"), ("a", "A"), ("b", "B")] {
+            assert!(r.register(info(id, t)).is_ok());
+        }
+        let ids: Vec<_> = r.all().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["c", "a", "b"]);
+        assert!(r.get(CommandId("zzz")).is_none());
+    }
+
+    #[test]
+    fn default_registry_has_the_dock_toggles() {
+        let r = default_registry();
+        let keys = |id: &str| {
+            r.all()
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.default_keys)
+        };
+        assert_eq!(keys("view.toggle_left_dock"), Some(&["ctrl-b"][..]));
+        assert_eq!(keys("view.toggle_bottom_dock"), Some(&["ctrl-j"][..]));
+        assert_eq!(keys("view.toggle_right_dock"), Some(&[][..]));
+    }
+
+    #[test]
+    fn default_registry_has_the_theme_toggle() {
+        let r = default_registry();
+        let theme = r
+            .all()
+            .iter()
+            .find(|c| c.id.as_str() == "view.toggle_theme");
+        assert_eq!(theme.map(|c| c.default_keys), Some(&["ctrl-shift-t"][..]));
+    }
+
+    #[test]
+    fn default_registry_has_the_transport_and_palette_commands() {
+        let r = default_registry();
+        for id in [
+            TRANSPORT_TOGGLE_PLAY,
+            TRANSPORT_PLAY,
+            TRANSPORT_STOP,
+            VIEW_COMMAND_PALETTE,
+        ] {
+            assert!(r.get(id).is_some(), "{} fehlt", id.as_str());
+        }
+        assert_eq!(
+            r.get(TRANSPORT_TOGGLE_PLAY).map(|c| c.default_keys),
+            Some(&["space"][..])
+        );
+        assert_eq!(
+            r.get(VIEW_COMMAND_PALETTE).map(|c| c.default_keys),
+            Some(&["ctrl-shift-p"][..])
+        );
+    }
+
+    #[test]
+    fn fuzzy_matches_in_order_only() {
+        assert!(fuzzy_score("wst", "Wiedergabe starten").is_some());
+        assert!(fuzzy_score("xw", "Wiedergabe starten").is_none());
+        assert!(fuzzy_score("zzz", "Wiedergabe").is_none());
+        assert!(fuzzy_score("aa", "a").is_none());
+    }
+
+    #[test]
+    fn fuzzy_ignores_case_including_unicode() {
+        assert!(fuzzy_score("WIE", "wiedergabe").is_some());
+        assert!(fuzzy_score("befehl", "Befehlspalette").is_some());
+        assert!(fuzzy_score("ÄÖ", "äöl").is_some());
+    }
+
+    #[test]
+    fn word_start_beats_middle_and_contiguous_beats_scattered() {
+        let start = fuzzy_score("s", "Stop");
+        let middle = fuzzy_score("s", "Mist");
+        assert!(start > middle, "{start:?} {middle:?}");
+        let word = fuzzy_score("p", "Wiedergabe play");
+        let mid = fuzzy_score("p", "Wiedergabe apl");
+        assert!(word > mid, "{word:?} {mid:?}");
+        let tight = fuzzy_score("ab", "xxabxx");
+        let loose = fuzzy_score("ab", "xaxxbx");
+        assert!(tight > loose, "{tight:?} {loose:?}");
+    }
+
+    #[test]
+    fn empty_query_matches_everything_with_zero() {
+        assert_eq!(fuzzy_score("", "irgendwas"), Some(0));
+        assert_eq!(fuzzy_score("", ""), Some(0));
+    }
+
+    #[test]
+    fn search_sorts_by_score_then_title() {
+        let mut r = CommandRegistry::new();
+        assert!(r.register(info("m", "Mist")).is_ok());
+        assert!(r.register(info("s2", "Stop B")).is_ok());
+        assert!(r.register(info("s1", "Stop A")).is_ok());
+        let ids: Vec<_> = search(&r, "s").iter().map(|c| c.as_str()).collect();
+        // Wortanfang zuerst, bei Gleichstand nach Titel.
+        assert_eq!(ids, ["s1", "s2", "m"]);
+        assert_eq!(search(&r, "qqq"), Vec::<CommandId>::new());
+    }
+
+    #[test]
+    fn empty_search_lists_everything_sorted_by_title() {
+        let mut r = CommandRegistry::new();
+        assert!(r.register(info("b", "Beta")).is_ok());
+        assert!(r.register(info("a", "Alpha")).is_ok());
+        let ids: Vec<_> = search(&r, "").iter().map(|c| c.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
+}

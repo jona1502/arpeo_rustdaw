@@ -1,10 +1,15 @@
 //! Zeichnet die Oberfläche und kennt nur protocol und model.
 #![deny(missing_docs)]
 
+pub mod browser;
+pub mod commands;
+pub mod dnd;
+pub mod dock;
 pub mod history;
 pub mod layout;
 pub mod link;
 pub mod meter;
+pub mod palette;
 pub mod shell;
 pub mod step_grid;
 pub mod theme;
@@ -16,6 +21,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use link::EngineLink;
+use palette::OpenCommandPalette;
+use shell::ToggleTheme;
 use shell::{Redo, Undo};
 use step_grid::TrackRow;
 use transport::TogglePlay;
@@ -43,6 +50,10 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
                 KeyBinding::new("ctrl-z", Undo, Some("Shell")),
                 KeyBinding::new("ctrl-shift-z", Redo, Some("Shell")),
                 KeyBinding::new("ctrl-y", Redo, Some("Shell")),
+                KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
+                KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
+                KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
+                KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
             ]);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
