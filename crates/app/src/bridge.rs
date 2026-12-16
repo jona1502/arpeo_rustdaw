@@ -660,6 +660,22 @@ mod tests {
         render_block(&mut engine, &mut scratch, &mut [0.0; 7], 2, &meter);
     }
 
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn samples_past_the_last_full_frame_are_silenced() {
+        let (core, mut engine) = BridgeCore::demo(SR);
+        let meter = core.meter();
+        let mut scratch = [0.0; SCRATCH_LEN];
+        // Stereo mit ungerader Länge: das letzte Sample gehört zu keinem Frame.
+        let mut stereo = [1.0f32; 7];
+        render_block(&mut engine, &mut scratch, &mut stereo, 2, &meter);
+        assert_eq!(stereo[6], 0.0);
+        // Sechs Kanäle, 2 volle Frames plus 3 lose Samples.
+        let mut surround = [1.0f32; 15];
+        render_block(&mut engine, &mut scratch, &mut surround, 6, &meter);
+        assert!(surround[12..].iter().all(|&s| s == 0.0));
+    }
+
     #[cfg(feature = "audio")]
     #[test]
     fn silent_bridge_still_confirms_the_transport_and_reports_silence() {
