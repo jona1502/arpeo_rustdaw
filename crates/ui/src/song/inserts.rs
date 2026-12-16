@@ -398,14 +398,15 @@ mod tests {
     }
 
     #[test]
-    fn only_deesser_and_gate_stay_without_a_parameter_table() {
+    #[ignore = "implemented in next commit"]
+    fn every_builtin_has_a_parameter_table() {
         use crate::fx_params::FxKind;
         let without: Vec<&str> = EFFECTS
             .iter()
             .filter(|e| FxKind::from_name(e.short).is_none())
             .map(|e| e.short)
             .collect();
-        assert_eq!(without, ["DeEss", "Gate"]);
+        assert!(without.is_empty(), "{without:?}");
     }
 
     #[test]

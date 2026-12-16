@@ -31,6 +31,10 @@ pub enum FxKind {
     Saturation,
     /// Bitcrusher.
     Bitcrusher,
+    /// Noise Gate.
+    Gate,
+    /// De Esser.
+    DeEsser,
 }
 
 /// Wie ein Parameter bedient wird.
@@ -125,6 +129,7 @@ impl FxKind {
             Self::Phaser => PHASER.len(),
             Self::Saturation => SATURATION.len(),
             Self::Bitcrusher => BITCRUSHER.len(),
+            Self::Gate | Self::DeEsser => 0,
         }
     }
 
@@ -141,6 +146,7 @@ impl FxKind {
             Self::Phaser => PHASER.get(index).copied(),
             Self::Saturation => SATURATION.get(index).copied(),
             Self::Bitcrusher => BITCRUSHER.get(index).copied(),
+            Self::Gate | Self::DeEsser => None,
         }
     }
 }
@@ -443,7 +449,7 @@ mod tests {
         assert_eq!(FxKind::from_name("Delay"), Some(FxKind::Delay));
         assert_eq!(FxKind::from_name("Reverb"), Some(FxKind::Reverb));
         assert_eq!(FxKind::from_name("Limiter"), Some(FxKind::Limiter));
-        for other in ["DeEss", "Gate", "", "eq", "comp"] {
+        for other in ["", "eq", "comp", "gate"] {
             assert_eq!(FxKind::from_name(other), None, "{other}");
         }
     }
@@ -720,5 +726,47 @@ mod tests {
         assert_eq!(stages.choice_index(f32::NAN), 0);
         let knob = FxKind::Delay.param(0).expect("Zeit").control;
         assert_eq!(knob.choice_index(500.0), 0, "kein Choice");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn gate_and_deesser_names_and_counts() {
+        assert_eq!(FxKind::from_name("Gate"), Some(FxKind::Gate));
+        assert_eq!(FxKind::from_name("DeEss"), Some(FxKind::DeEsser));
+        for kind in [FxKind::Gate, FxKind::DeEsser] {
+            assert_eq!(kind.param_count(), 9, "{kind:?}");
+            assert!(kind.param(8).is_some());
+            assert!(kind.param(9).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn gate_table_matches_the_engine() {
+        let k = FxKind::Gate;
+        check(k, 0, (-80.0, 0.0, -40.0, Linear, Db));
+        check(k, 1, (0.0, 80.0, 80.0, Linear, Db));
+        check(k, 2, (1.0, 100.0, 100.0, Log, NoUnit));
+        check(k, 3, (0.01, 500.0, 1.0, Log, Ms));
+        check(k, 4, (0.0, 2000.0, 50.0, Log, Ms));
+        check(k, 5, (1.0, 5000.0, 100.0, Log, Ms));
+        check(k, 6, (0.0, 24.0, 3.0, Linear, Db));
+        check(k, 7, (0.0, 2000.0, 0.0, Log, Hz));
+        check(k, 8, (0.0, 20_000.0, 0.0, Log, Hz));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn deesser_table_matches_the_engine() {
+        let k = FxKind::DeEsser;
+        check(k, 0, (1000.0, 16_000.0, 6500.0, Log, Hz));
+        check(k, 1, (0.3, 10.0, 2.0, Log, NoUnit));
+        assert_eq!(choice(k, 2), (vec!["Band", "Hoch"], vec![0.0, 1.0], 0));
+        check(k, 3, (-60.0, 0.0, -30.0, Linear, Db));
+        check(k, 4, (1.0, 100.0, 4.0, Log, NoUnit));
+        check(k, 5, (0.01, 50.0, 0.5, Log, Ms));
+        check(k, 6, (1.0, 1000.0, 50.0, Log, Ms));
+        assert_eq!(choice(k, 7), (vec!["Wide", "Split"], vec![0.0, 1.0], 0));
+        assert!(!toggle_default(k, 8), "Hörmodus startet aus");
     }
 }
