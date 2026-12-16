@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use rustdaw_model::TrackId;
+use rustdaw_model::{Project, TrackId};
 use rustdaw_protocol::Command;
 
 use crate::transport::bpm_label;
@@ -31,6 +31,13 @@ pub trait Edit: fmt::Debug {
 
     /// Hängt die Befehle an `out`, die die Änderung zurücknehmen.
     fn revert(&self, out: &mut Commands);
+
+    /// Wendet die Änderung (erneut) auf das Projekt an. Standard: ändert nichts, so wie die
+    /// Edits der Beat Seite, die nur Befehle an die Engine erzeugen.
+    fn apply_project(&self, _project: &mut Project) {}
+
+    /// Nimmt die Änderung am Projekt zurück. Standard: ändert nichts.
+    fn revert_project(&self, _project: &mut Project) {}
 
     /// Beschreibung für Statusleiste und späteren Verlauf, auf Deutsch.
     fn label(&self) -> String;
@@ -129,6 +136,51 @@ impl Edit for SetTempoEdit {
     }
 }
 
+/// Ein Schalter einer Spur, den M, S und Aufnahme umlegen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackFlag {
+    /// Stumm.
+    Mute,
+    /// Solo.
+    Solo,
+    /// Aufnahme scharf.
+    RecArm,
+}
+
+/// Setzt einen Schalter einer Spur auf `value`. Zurücknehmen setzt ihn auf das Gegenteil.
+///
+/// Der Edit ändert nur das Projekt. Die Engine bekommt noch keine Spuren (Schnappschüsse
+/// kommen später, siehe ADR 0010), also erzeugt er keine Befehle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackFlagEdit {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Name der Spur zum Zeitpunkt der Änderung, nur für das Label.
+    pub name: String,
+    /// Welcher Schalter.
+    pub flag: TrackFlag,
+    /// Der Wert nach dem Anwenden.
+    pub value: bool,
+}
+
+impl Edit for TrackFlagEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, _project: &mut Project) {
+        unimplemented!()
+    }
+
+    fn revert_project(&self, _project: &mut Project) {
+        unimplemented!()
+    }
+
+    fn label(&self) -> String {
+        unimplemented!()
+    }
+}
+
 /// Zwei Stapel mit Edits: was sich rückgängig machen lässt und was sich wiederholen lässt.
 pub struct History {
     undo: VecDeque<Box<dyn Edit>>,
@@ -210,6 +262,16 @@ impl History {
         Some(out)
     }
 
+    /// Wie [`History::undo`], nimmt aber auch die Änderung am Projekt zurück.
+    pub fn undo_in(&mut self, _project: &mut Project) -> Option<Commands> {
+        unimplemented!()
+    }
+
+    /// Wie [`History::redo`], wendet aber auch die Änderung am Projekt erneut an.
+    pub fn redo_in(&mut self, _project: &mut Project) -> Option<Commands> {
+        unimplemented!()
+    }
+
     /// Ob es etwas rückgängig zu machen gibt.
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -252,6 +314,7 @@ impl History {
 mod tests {
     use super::*;
     use crate::step_grid::{StepGridState, TrackRow};
+    use rustdaw_model::{Rgb, Track, TrackKind};
 
     fn toggle_cmd(track: u32, step: u16) -> Command {
         Command::ToggleStep {
@@ -588,5 +651,148 @@ mod tests {
         }
         assert_eq!(g, end);
         assert_eq!(last_tempo, Some(90.0));
+    }
+
+    fn project_with_track() -> Project {
+        let mut project = Project::new("Test");
+        let id = project.next_track_id();
+        project
+            .tracks
+            .push(Track::new(id, "Drums", Rgb(1, 2, 3), TrackKind::Audio));
+        project
+    }
+
+    fn flag(flag: TrackFlag, value: bool) -> TrackFlagEdit {
+        TrackFlagEdit {
+            track: TrackId(0),
+            name: "Drums".to_string(),
+            flag,
+            value,
+        }
+    }
+
+    fn state(project: &Project, flag: TrackFlag) -> Option<bool> {
+        project.track(TrackId(0)).map(|t| match flag {
+            TrackFlag::Mute => t.mute,
+            TrackFlag::Solo => t.solo,
+            TrackFlag::RecArm => t.rec_arm,
+        })
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn flag_edit_sets_the_value_and_reverts_to_the_opposite() {
+        for f in [TrackFlag::Mute, TrackFlag::Solo, TrackFlag::RecArm] {
+            let mut project = project_with_track();
+            let edit = flag(f, true);
+            edit.apply_project(&mut project);
+            assert_eq!(state(&project, f), Some(true), "{f:?}");
+            edit.revert_project(&mut project);
+            assert_eq!(state(&project, f), Some(false), "{f:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn flag_edit_touches_only_its_own_flag() {
+        let mut project = project_with_track();
+        flag(TrackFlag::Solo, true).apply_project(&mut project);
+        assert_eq!(state(&project, TrackFlag::Solo), Some(true));
+        assert_eq!(state(&project, TrackFlag::Mute), Some(false));
+        assert_eq!(state(&project, TrackFlag::RecArm), Some(false));
+    }
+
+    #[test]
+    fn flag_edit_creates_no_engine_commands() {
+        let edit = flag(TrackFlag::Mute, true);
+        assert!(applied(&edit).is_empty());
+        assert!(reverted(&edit).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn flag_edit_on_a_missing_track_changes_nothing() {
+        let mut project = project_with_track();
+        let before = project.clone();
+        let mut edit = flag(TrackFlag::Mute, true);
+        edit.track = TrackId(99);
+        edit.apply_project(&mut project);
+        edit.revert_project(&mut project);
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn flag_edit_labels_are_german_and_name_the_track() {
+        assert_eq!(flag(TrackFlag::Mute, true).label(), "Drums stummschalten");
+        assert_eq!(
+            flag(TrackFlag::Mute, false).label(),
+            "Drums nicht mehr stumm"
+        );
+        assert_eq!(flag(TrackFlag::Solo, true).label(), "Drums solo schalten");
+        assert_eq!(
+            flag(TrackFlag::Solo, false).label(),
+            "Drums nicht mehr solo"
+        );
+        assert_eq!(
+            flag(TrackFlag::RecArm, true).label(),
+            "Drums aufnahmebereit"
+        );
+        assert_eq!(
+            flag(TrackFlag::RecArm, false).label(),
+            "Drums nicht mehr aufnahmebereit"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn undo_in_and_redo_in_move_the_project_back_and_forth() {
+        let (mut h, now) = history();
+        let mut project = project_with_track();
+        let edit = flag(TrackFlag::Mute, true);
+        edit.apply_project(&mut project);
+        h.push_at(edit, now);
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(state(&project, TrackFlag::Mute), Some(false));
+        assert!(h.can_redo());
+        assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
+        assert_eq!(state(&project, TrackFlag::Mute), Some(true));
+        assert!(h.can_undo());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn project_and_engine_edits_share_one_history_in_order() {
+        let (mut h, now) = history();
+        let mut project = project_with_track();
+        h.push_at(toggle(0, 3), now);
+        let edit = flag(TrackFlag::RecArm, true);
+        edit.apply_project(&mut project);
+        h.push_at(edit, ms(now, 10));
+        assert_eq!(h.undo_label().as_deref(), Some("Drums aufnahmebereit"));
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(state(&project, TrackFlag::RecArm), Some(false));
+        assert_eq!(h.undo_in(&mut project), Some(vec![toggle_cmd(0, 3)]));
+        assert_eq!(h.undo_in(&mut project), None);
+        assert_eq!(h.redo_in(&mut project), Some(vec![toggle_cmd(0, 3)]));
+        assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
+        assert_eq!(state(&project, TrackFlag::RecArm), Some(true));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn undo_in_and_redo_in_on_empty_stacks_are_none() {
+        let mut h = History::new();
+        let mut project = project_with_track();
+        assert_eq!(h.undo_in(&mut project), None);
+        assert_eq!(h.redo_in(&mut project), None);
+    }
+
+    #[test]
+    fn flag_edits_never_merge() {
+        let (mut h, now) = history();
+        h.push_at(flag(TrackFlag::Mute, true), now);
+        h.push_at(flag(TrackFlag::Mute, false), ms(now, 10));
+        assert_eq!(h.undo_len(), 2);
     }
 }
