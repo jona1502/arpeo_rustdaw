@@ -19,4 +19,5 @@ pub mod sanitize;
 #[cfg(test)]
 mod testutil;
 pub mod svf;
+pub mod synth;
 pub mod voices;
