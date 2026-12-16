@@ -1,12 +1,13 @@
-//! Werkzeugleiste der Song Seite: Werkzeug, Snap und Zoom.
+//! Werkzeugleiste der Song Seite: Werkzeug, Snap, Edit Modus und Zoom.
 //!
 //! Dieser Teil ist der Zustand ohne gpui. Die Ansicht [`Toolstrip`] zeichnet ihn und meldet
 //! Änderungen als [`ToolstripEvent`]. Werkzeuglogik (was Schere oder Rahmenauswahl tun) gibt es
 //! hier nicht, nur die Wahl.
 
 use gpui::{
-    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, deferred, div, px,
+    AppContext as _, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div,
+    px,
 };
 
 use super::editmode::EditMode;
@@ -208,6 +209,25 @@ impl ToolstripState {
     }
 }
 
+/// Hinweis über einem Edit Modus Knopf: Erklärung und Taste.
+struct ModeTip(SharedString, Theme);
+
+impl Render for ModeTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.1;
+        div()
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(TOOL_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .bg(Hsla::from(t.surface))
+            .text_size(px(FONT_CHIP))
+            .text_color(Hsla::from(t.text))
+            .child(self.0.clone())
+    }
+}
+
 /// Höhe eines Eintrags der Snap Liste.
 const MENU_ITEM_H: f32 = 28.0;
 
@@ -316,6 +336,40 @@ impl Render for Toolstrip {
                     cx.notify();
                 },
             ))
+        });
+
+        // Edit Modi als Textknöpfe, aktiv wie ein gewähltes Werkzeug.
+        let modes = EditMode::ALL.into_iter().enumerate().map(|(i, mode)| {
+            let active = state.edit_mode() == mode;
+            let base = div()
+                .id(("edit-mode", i))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(px(TOOL_BUTTON_H))
+                .px(px(8.0))
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(FONT_CHIP + 1.0))
+                .text_color(Hsla::from(if active { t.accent } else { t.text }))
+                .child(mode.label());
+            let base = if active {
+                base.border_color(Hsla::from(t.accent))
+                    .bg(Hsla::from(bar_bg.mix(t.accent, CLIP_TINT_PERCENT)))
+            } else {
+                base.border_color(gpui::transparent_black())
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+            };
+            let tip: SharedString = format!("{} (Taste {})", mode.hint(), i + 1).into();
+            base.tooltip(move |_, cx| cx.new(|_| ModeTip(tip.clone(), t)).into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(event) = this.state.select_edit_mode(mode) {
+                        cx.emit(event);
+                    }
+                    cx.notify();
+                }))
         });
 
         let zoom = |id: &'static str, glyph: Icon, dir: ZoomDir, cx: &mut Context<Self>| {
@@ -461,6 +515,16 @@ impl Render for Toolstrip {
                     .child("Snap"),
             )
             .child(snap_box)
+            .child(div().flex_none().ml(px(21.0)).child(separator()))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.0))
+                    .ml(px(20.0))
+                    .children(modes),
+            )
             .child(div().flex_none().ml(px(21.0)).child(separator()))
             .child(
                 div()
