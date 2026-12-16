@@ -148,3 +148,23 @@ Die Insert Plätze der Spurliste sind bedienbar (nur Oberfläche und Projektdate
 
 * Das Menü schließt bei Klick daneben, nicht mit Escape (es gibt kein neues Tastenkürzel).
 * Spurschnappschüsse für die Engine (siehe oben) müssen später entscheiden, wie `name` auf einen echten Effekt abgebildet wird. Bis dahin ist der Name nur Anzeige.
+
+## Nachtrag Sends
+
+Sends sind in der Spurliste der Song Seite bedienbar. Das betrifft nur Oberfläche und Projektdaten, die Engine bekommt keine Sends und es gibt kein Audio Routing (Spur A).
+
+### Entscheidung
+
+* **Anlegen.** Ein Klick auf "+" in der Sends Spalte einer normalen Spur öffnet ein kleines Menü mit den Namen aller Send Spuren. Die Wahl legt auf dem freien Platz des "+" (das n-te "+" gehört zum n-ten freien Platz des Fensters A-E oder F-J) einen Send mit Ziel, **-12 dB** und **Post** an. -12 dB statt 0 dB, weil ein Effekt Send auf Nullpegel das Signal überdeckt, und weil der Entwurf Werte zwischen -12 und -24 dB zeigt. Post, weil der Anteil dem Spur Regler folgen soll. Gibt es keine Send Spur, bietet das Menü nur "Neue Send Spur" an. Der Eintrag legt eine Send Spur an (Logik aus `send_track.rs`) und setzt den Send sofort darauf.
+* **Ein Undo Schritt für Spur und Send.** `AddSendTrackEdit { add: AddTrackEdit, send: SetSendEdit }` ist ein zusammengesetzter Edit. Die Alternative, zwei Edits mit gemeinsamem Label, scheiterte an der Historie: sie kennt keine Gruppen, und ein einzelnes Strg+Z ließe eine leere Send Spur zurück, die der Nutzer so nie angelegt hat. Zurücknehmen entfernt zuerst den Send, dann die Spur.
+* **Ändern über das Send Fenster.** Ein Klick auf einen Send Chip öffnet das `SendPopup` unter dem Chip. Die Lage folgt den Maßen des Chips (die Spurliste misst jedes Send Feld beim Zeichnen), `popup_position` hält das Fenster mit 8 px Rand im Programmfenster und setzt es über den Chip, wenn unten kein Platz ist. Der gewählte Chip hat einen Akzentrahmen. Die Ziele des Fensters sind alle Send Spuren. Jede Änderung (Pegel, Pan, Pre/Post, Mute, Ziel) ist ein `SetSendEdit { track, slot, old, new }`, den die Seite sofort am Projekt anwendet und als `SongEvent::SetSend` meldet. Schließen geht mit dem Kreuz, Escape und einem Klick daneben (eine unsichtbare Fläche über dem Fenster, der Klick tut sonst nichts).
+* **Ziehen ist ein Schritt.** `SetSendEdit::merge` nimmt einen Edit auf, der denselben Regler (nur Pegel oder nur Pan) desselben Sends dort weiterzieht, wo der letzte aufhört. Anlegen, Entfernen, Ziel, Pre/Post und Mute fassen nie zusammen, auch nicht ein Pegel nach einem Pan. Gewählt wurde das Zusammenfassen in der Historie (wie beim Tempo, 500 ms seit dem letzten Edit) statt eines Edits erst beim Loslassen, weil der Send Regler kein Loslassen meldet und dafür `widgets::slider` hätte wachsen müssen. Folge: wer den Regler gedrückt hält und länger als 500 ms stillhält, bekommt beim Weiterziehen einen zweiten Schritt.
+* **Entfernen.** Ein Rechtsklick auf den Chip öffnet ein Menü mit "Entfernen". Es ist ein `SetSendEdit`, dessen `new` ein freier Platz (`Send::default()`) ist, `old` hält Pegel, Pan und Ziel für Undo.
+* **Keine Sends auf Send Spuren.** Spuren der Art Bus haben in v1 kein "+" in der Sends Spalte, und `add_send_edit` und `change_send_edit` lehnen sie ab. So entstehen keine Schleifen. Ziele sind nur Bus Spuren.
+* **Verwaiste Sends.** Verschwindet die Zielspur (Löschen einer Send Spur, falls es das gibt, oder Undo ihrer Anlage), bleibt der Send mit seiner Kennung stehen. Die Spurliste zeigt "?" als Name, und der Send lässt sich über das Chip Menü entfernen. Nichts räumt ihn von selbst auf, damit ein Undo der Spur den Send heil wiederfindet. Die Edits dieses Nachtrags erzeugen so einen Zustand nicht selbst: das Undo von `AddSendTrackEdit` nimmt Send und Spur zusammen zurück. Ein offenes Send Fenster, dessen Ziele sich durch Undo oder Redo ändern, schließt sich beim nächsten Zeichnen, ein anderer Wert desselben Sends geht ins offene Fenster.
+
+### Folgen
+
+* `track_list::rows` bekommt einen Parameter `SendUi` (offener Send und Ablage der Maße). Die Logik steht in `song/sends.rs`, die Ansicht in `song/send_overlay.rs`, die Edits liegen bewusst dort und nicht in `history.rs`, um Merge Konflikte mit anderen Edits klein zu halten.
+* `SongEvent` hat zwei neue Varianten, die Shell zeichnet sie in ihre Historie auf.
+* Offen: Löschen von Spuren (verwaiste Sends gezielt aufräumen oder verbieten), Sends auf mehr als einen Platz pro Ziel (heute erlaubt, auch doppelt auf dasselbe Ziel), Pegelanzeige im Send Fenster (bleibt leer, es gibt kein Audio).

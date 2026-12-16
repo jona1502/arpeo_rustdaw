@@ -35,7 +35,9 @@ use crate::song::import::{
     probe_files, target_rejects_audio,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
+use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
+use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
@@ -77,6 +79,10 @@ pub enum SongEvent {
     /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
     /// Der Edit ist schon angewendet.
     Insert(Box<InsertEdit>),
+    /// Die Seite hat einen Send geändert (anlegen, ändern, entfernen). Schon angewendet.
+    SetSend(SetSendEdit),
+    /// Die Seite hat eine Send Spur samt Send angelegt, ein Schritt. Schon angewendet.
+    AddSendTrack(Box<AddSendTrackEdit>),
 }
 
 /// Eine laufende Namenseingabe am Ort.
@@ -99,8 +105,8 @@ pub struct InsertMenu {
 
 /// Die Song Seite mit Spurliste.
 pub struct SongPage {
-    theme: Theme,
-    project: Project,
+    pub(crate) theme: Theme,
+    pub(crate) project: Project,
     insert_window: SlotWindow,
     send_window: SlotWindow,
     /// Werkzeugleiste über der ganzen Seite.
@@ -137,6 +143,8 @@ pub struct SongPage {
     rows_top: Rc<Cell<f32>>,
     /// Halten die Abos auf Werkzeugleiste und Zeitleiste am Leben.
     _subscriptions: [Subscription; 3],
+    /// Menüs und Send Fenster an den Send Feldern der Spurliste.
+    pub(crate) sends: SendsView,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -190,6 +198,7 @@ impl SongPage {
             drag: None,
             rows_top: Rc::new(Cell::new(0.0)),
             _subscriptions: subscriptions,
+            sends: SendsView::default(),
         }
     }
 
@@ -702,6 +711,8 @@ impl SongPage {
 
 impl Render for SongPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_send_overlay(!matches!(self.menu, OpenMenu::None), window, cx);
+        let send_ui = self.sends.ui();
         if self.focus_pending {
             self.focus_pending = false;
             if let Some(focus) = &self.rename_focus {
@@ -734,6 +745,7 @@ impl Render for SongPage {
             self.insert_window,
             self.send_window,
             &ui,
+            &send_ui,
             cx,
         );
         let marker = self
@@ -850,5 +862,6 @@ impl Render for SongPage {
                     ),
             )
             .children(track_menu)
+            .children(self.send_overlay(window, cx))
     }
 }
