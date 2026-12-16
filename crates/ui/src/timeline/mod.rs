@@ -28,6 +28,7 @@ pub mod peaks;
 pub mod rows;
 pub mod scissors;
 pub mod selection;
+pub mod shuffle;
 pub mod split;
 pub mod toolstrip;
 pub mod view;

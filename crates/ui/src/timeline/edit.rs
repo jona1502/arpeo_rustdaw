@@ -436,6 +436,8 @@ pub enum ClipEditKind {
     Recolor,
     /// Clip Gain geändert (Griff im Clip, Zurücksetzen im Kontextmenü).
     Gain,
+    /// Rückt im Edit Modus Shuffle nach, weil ein früherer Clip der Spur sich geändert hat.
+    Shift,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -557,6 +559,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Rename => "umbenennen",
             ClipEditKind::Recolor => "umfärben",
             ClipEditKind::Gain => "Gain ändern",
+            ClipEditKind::Shift => "nachrücken",
         };
         if name.is_empty() {
             format!("Clip {what}")
