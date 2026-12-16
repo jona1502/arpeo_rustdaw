@@ -1,6 +1,7 @@
 //! Piano Roll v1, Spur B: Notenlogik und Geometrie ohne gpui, dazu die Ansicht.
 
 pub mod chords;
+pub mod clipboard;
 pub mod geometry;
 pub mod notes;
 pub mod scale;
