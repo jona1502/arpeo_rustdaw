@@ -45,8 +45,10 @@ use transport::TogglePlay;
 /// hängt. Ein Fehler beim Öffnen des Fensters wird nur geloggt.
 pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
     application()
+        .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            assets::install_fonts(cx);
             cx.bind_keys([
                 KeyBinding::new("space", TogglePlay, Some("Shell")),
                 KeyBinding::new("ctrl-z", Undo, Some("Shell")),
