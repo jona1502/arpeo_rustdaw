@@ -29,9 +29,9 @@ use crate::commands::{
     HELP_SHORTCUTS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
     TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
     TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
-    VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
@@ -1001,6 +1001,11 @@ impl Shell {
             TRACK_EXPAND_ALL => self
                 .song_page
                 .update(cx, |page, cx| page.set_all_collapsed(false, cx)),
+            VIEW_TOGGLE_FOLLOW => self.song_page.update(cx, |page, cx| page.toggle_follow(cx)),
+            VIEW_FIT_ALL => self.song_page.update(cx, |page, cx| page.zoom_fit_all(cx)),
+            VIEW_FIT_SELECTION => self
+                .song_page
+                .update(cx, |page, cx| page.zoom_fit_selection(cx)),
             TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),

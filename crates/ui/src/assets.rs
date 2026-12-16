@@ -47,11 +47,17 @@ pub enum Icon {
     Close,
     /// Hinzufügen.
     Plus,
+    /// Mitlaufen mit dem Abspielkopf.
+    LocateFixed,
+    /// Alles zeigen.
+    Maximize,
+    /// Auswahl zeigen.
+    Focus,
 }
 
 impl Icon {
     /// Alle Icons, in der Reihenfolge der Deklaration.
-    pub const ALL: [Icon; 20] = [
+    pub const ALL: [Icon; 23] = [
         Icon::SkipBack,
         Icon::Play,
         Icon::PlayFilled,
@@ -72,6 +78,9 @@ impl Icon {
         Icon::Minus,
         Icon::Close,
         Icon::Plus,
+        Icon::LocateFixed,
+        Icon::Maximize,
+        Icon::Focus,
     ];
 
     /// Dateiname in Lucide ohne Endung.
@@ -97,6 +106,9 @@ impl Icon {
             Icon::Minus => "minus",
             Icon::Close => "x",
             Icon::Plus => "plus",
+            Icon::LocateFixed => "locate-fixed",
+            Icon::Maximize => "maximize",
+            Icon::Focus => "focus",
         }
     }
 
@@ -182,6 +194,18 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     ),
     ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    (
+        "icons/locate-fixed.svg",
+        include_bytes!("../assets/icons/locate-fixed.svg"),
+    ),
+    (
+        "icons/maximize.svg",
+        include_bytes!("../assets/icons/maximize.svg"),
+    ),
+    (
+        "icons/focus.svg",
+        include_bytes!("../assets/icons/focus.svg"),
+    ),
 ];
 
 /// Schriftschnitte von Inter: Regular, Medium, SemiBold, Bold.

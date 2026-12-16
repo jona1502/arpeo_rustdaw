@@ -109,6 +109,13 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ),
             ("S", "Gewählten Clip am Abspielkopf teilen"),
             ("L", "Schleife ein oder aus"),
+            ("F", "Mitlaufen mit dem Abspielkopf ein oder aus"),
+            ("Z", "Gewählte Clips zeigen"),
+            ("Umschalt+Z", "Ganzen Song zeigen"),
+            (
+                "Mausrad waagrecht bei laufender Wiedergabe",
+                "Scrollen von Hand pausiert das Mitlaufen, bis der Abspielkopf wieder im Bild ist",
+            ),
             (
                 "Esc",
                 "Laufenden Zug oder offenes Clip Menü abbrechen, sonst Auswahl aufheben",
@@ -388,6 +395,21 @@ mod tests {
         assert_eq!(german_keys("escape"), "Esc");
         assert_eq!(german_keys("alt-tab"), "Alt+Tab");
         assert_eq!(german_keys(""), "");
+    }
+
+    #[test]
+    fn the_timeline_group_lists_follow_and_fit() {
+        let group = CONTEXT_GROUPS
+            .iter()
+            .find(|g| g.title == "Zeitleiste")
+            .expect("Zeitleiste");
+        let text = |keys: &str| group.rows.iter().find(|(k, _)| *k == keys).map(|(_, t)| *t);
+        assert_eq!(
+            text("F"),
+            Some("Mitlaufen mit dem Abspielkopf ein oder aus")
+        );
+        assert_eq!(text("Umschalt+Z"), Some("Ganzen Song zeigen"));
+        assert_eq!(text("Z"), Some("Gewählte Clips zeigen"));
     }
 
     #[test]

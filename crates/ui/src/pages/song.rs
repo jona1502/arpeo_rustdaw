@@ -989,6 +989,24 @@ impl SongPage {
         cx.notify();
     }
 
+    /// Schaltet das Mitlaufen der Zeitleiste um (Befehl "Mitlaufen ein oder aus").
+    pub fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.toggle_follow(cx));
+    }
+
+    /// Zoomt die Zeitleiste auf den ganzen Song (Befehl "Alles zeigen").
+    pub fn zoom_fit_all(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.zoom_fit_all(cx));
+    }
+
+    /// Zoomt die Zeitleiste auf die gewählten Clips (Befehl "Auswahl zeigen").
+    pub fn zoom_fit_selection(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.zoom_fit_selection(cx));
+    }
+
     /// Schaltet die Schleife der Zeitleiste ein oder aus (Spiegel von `chrome.looping`). Ohne
     /// Bereich legt sie beim Einschalten den Standardbereich an.
     pub fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1008,6 +1026,12 @@ impl SongPage {
             }
             // Der Schalter liegt in der Transportleiste, die Shell schaltet ihn um.
             TimelineEvent::ToggleLoop => cx.emit(SongEvent::ToggleLoop),
+            // Die Werkzeugleiste zeigt den Zustand.
+            TimelineEvent::FollowChanged(on) => {
+                let on = *on;
+                self.toolstrip
+                    .update(cx, |strip, cx| strip.set_follow(on, cx));
+            }
             TimelineEvent::Select(selection) => {
                 self.selected = *selection;
                 // Die Piano Roll im unteren Dock folgt der Auswahl.

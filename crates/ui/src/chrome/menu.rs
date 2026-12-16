@@ -8,8 +8,9 @@ use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
     HELP_SHORTCUTS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
     TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
-    TRACK_RENAME, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    TRACK_RENAME, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -79,6 +80,10 @@ impl Menu {
                 Command(VIEW_PAGE_SONG),
                 Command(VIEW_PAGE_BEAT),
                 Command(VIEW_TOGGLE_PAGE),
+                Separator,
+                Command(VIEW_TOGGLE_FOLLOW),
+                Command(VIEW_FIT_ALL),
+                Command(VIEW_FIT_SELECTION),
             ],
             Menu::Track => &[
                 Command(TRACK_ADD_AUDIO),
@@ -169,6 +174,17 @@ mod tests {
             VIEW_TOGGLE_PAGE,
         ] {
             assert!(has(Menu::View, id), "View ohne {}", id.as_str());
+        }
+    }
+
+    #[test]
+    fn view_menu_offers_follow_and_fit_after_the_pages() {
+        use crate::commands::{VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_TOGGLE_FOLLOW};
+        let items = Menu::View.items();
+        let pos = |id| items.iter().position(|i| *i == MenuItem::Command(id));
+        let page = pos(VIEW_TOGGLE_PAGE).expect("Seite");
+        for id in [VIEW_TOGGLE_FOLLOW, VIEW_FIT_ALL, VIEW_FIT_SELECTION] {
+            assert!(pos(id).expect("im Menü") > page, "{}", id.as_str());
         }
     }
 

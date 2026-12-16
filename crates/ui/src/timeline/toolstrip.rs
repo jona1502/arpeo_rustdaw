@@ -73,9 +73,22 @@ pub fn zoom_step(viewport: &mut Viewport, dir: ZoomDir) {
     viewport.zoom_at(factor, viewport.width_px() / 2.0);
 }
 
+/// Was "Zoom anpassen" zeigen soll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FitKind {
+    /// Den ganzen Song.
+    All,
+    /// Die gewählten Clips.
+    Selection,
+}
+
 /// Ereignis der Werkzeugleiste.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolstripEvent {
+    /// Mitlaufen mit dem Abspielkopf wurde ein oder aus geschaltet.
+    Follow(bool),
+    /// "Alles zeigen" oder "Auswahl zeigen" wurde geklickt.
+    Fit(FitKind),
     /// Ein anderes Werkzeug ist gewählt.
     Tool(Tool),
     /// Ein anderes Snap Raster ist gewählt.
@@ -90,6 +103,7 @@ pub struct ToolstripState {
     tool: Tool,
     snap: Snap,
     menu_open: bool,
+    follow: bool,
 }
 
 impl Default for ToolstripState {
@@ -98,6 +112,7 @@ impl Default for ToolstripState {
             tool: Tool::Select,
             snap: Snap::DEFAULT,
             menu_open: false,
+            follow: true,
         }
     }
 }
@@ -148,6 +163,24 @@ impl ToolstripState {
         self.menu_open = false;
     }
 
+    /// Ob Mitlaufen eingeschaltet ist.
+    pub fn follow(&self) -> bool {
+        self.follow
+    }
+
+    /// Schaltet Mitlaufen um und meldet den neuen Zustand. Schließt die Liste.
+    pub fn toggle_follow(&mut self) -> ToolstripEvent {
+        self.menu_open = false;
+        self.follow = !self.follow;
+        ToolstripEvent::Follow(self.follow)
+    }
+
+    /// Ereignis für einen Klick auf "Alles zeigen" oder "Auswahl zeigen". Schließt die Liste.
+    pub fn fit(&mut self, kind: FitKind) -> ToolstripEvent {
+        self.menu_open = false;
+        ToolstripEvent::Fit(kind)
+    }
+
     /// Ereignis für einen Klick auf Zoom ein oder aus. Schließt die Liste.
     pub fn zoom(&mut self, dir: ZoomDir) -> ToolstripEvent {
         self.menu_open = false;
@@ -190,6 +223,12 @@ impl Toolstrip {
     /// Setzt das Snap Raster von außen, etwa aus einem gespeicherten Zustand. Meldet nichts.
     pub fn set_snap(&mut self, snap: Snap, cx: &mut Context<Self>) {
         self.state.snap = snap;
+        cx.notify();
+    }
+
+    /// Setzt Mitlaufen von außen (Kürzel, Palette). Meldet nichts.
+    pub fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.state.follow = on;
         cx.notify();
     }
 
@@ -256,6 +295,19 @@ impl Render for Toolstrip {
         let zoom = |id: &'static str, glyph: Icon, dir: ZoomDir, cx: &mut Context<Self>| {
             button(id, glyph, false).on_click(cx.listener(move |this, _, _, cx| {
                 cx.emit(this.state.zoom(dir));
+                cx.notify();
+            }))
+        };
+
+        let follow = button("Mitlaufen", Icon::LocateFixed, state.follow()).on_click(cx.listener(
+            |this, _, _, cx| {
+                cx.emit(this.state.toggle_follow());
+                cx.notify();
+            },
+        ));
+        let fit = |id: &'static str, glyph: Icon, kind: FitKind, cx: &mut Context<Self>| {
+            button(id, glyph, false).on_click(cx.listener(move |this, _, _, cx| {
+                cx.emit(this.state.fit(kind));
                 cx.notify();
             }))
         };
@@ -391,8 +443,12 @@ impl Render for Toolstrip {
                     .gap(px(7.0))
                     .ml(px(20.0))
                     .child(zoom("zoom-out", Icon::ZoomOut, ZoomDir::Out, cx))
-                    .child(zoom("zoom-in", Icon::ZoomIn, ZoomDir::In, cx)),
+                    .child(zoom("zoom-in", Icon::ZoomIn, ZoomDir::In, cx))
+                    .child(fit("Alles zeigen", Icon::Maximize, FitKind::All, cx))
+                    .child(fit("Auswahl zeigen", Icon::Focus, FitKind::Selection, cx)),
             )
+            .child(div().flex_none().ml(px(21.0)).child(separator()))
+            .child(div().flex_none().ml(px(20.0)).child(follow))
     }
 }
 
@@ -410,6 +466,28 @@ mod tests {
         assert_eq!(s.snap().label(), "1/16");
         assert!(!s.menu_open());
         assert!(Snap::ALL.contains(&s.snap()));
+    }
+
+    #[test]
+    fn follow_is_on_by_default_and_toggles_with_an_event() {
+        let mut s = ToolstripState::default();
+        assert!(s.follow());
+        assert_eq!(s.toggle_follow(), ToolstripEvent::Follow(false));
+        assert!(!s.follow());
+        assert_eq!(s.toggle_follow(), ToolstripEvent::Follow(true));
+        assert!(s.follow());
+    }
+
+    #[test]
+    fn fit_buttons_emit_their_kind_and_close_the_menu() {
+        let mut s = ToolstripState::default();
+        s.toggle_menu();
+        assert_eq!(s.fit(FitKind::All), ToolstripEvent::Fit(FitKind::All));
+        assert!(!s.menu_open());
+        assert_eq!(
+            s.fit(FitKind::Selection),
+            ToolstripEvent::Fit(FitKind::Selection)
+        );
     }
 
     #[test]

@@ -107,6 +107,12 @@ pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
 pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
 /// Kennung: zwischen Song und Beat Seite wechseln.
 pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
+/// Kennung: Mitlaufen der Zeitleiste mit dem Abspielkopf ein oder aus.
+pub const VIEW_TOGGLE_FOLLOW: CommandId = CommandId("view.toggle_follow");
+/// Kennung: die Zeitleiste auf den ganzen Song zoomen.
+pub const VIEW_FIT_ALL: CommandId = CommandId("view.fit_all");
+/// Kennung: die Zeitleiste auf die gewählten Clips zoomen.
+pub const VIEW_FIT_SELECTION: CommandId = CommandId("view.fit_selection");
 /// Kennung: Fenster Audio Einstellungen öffnen.
 pub const AUDIO_SETTINGS: CommandId = CommandId("audio.settings");
 /// Kennung: Fenster Einstellungen öffnen (Theme, Auto BPM, Raster, Browser).
@@ -140,7 +146,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 30] = [
+    const DEFAULTS: [CommandInfo; 33] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -224,6 +230,24 @@ pub fn default_registry() -> CommandRegistry {
             title: "Seite Song oder Beat wechseln",
             category: "Ansicht",
             default_keys: &["tab"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_FOLLOW,
+            title: "Mitlaufen ein oder aus",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_FIT_ALL,
+            title: "Alles zeigen",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_FIT_SELECTION,
+            title: "Auswahl zeigen",
+            category: "Ansicht",
+            default_keys: &[],
         },
         CommandInfo {
             id: EDIT_UNDO,
@@ -549,6 +573,27 @@ mod tests {
         assert_eq!(keys(VIEW_TOGGLE_PAGE), Some(&["tab"][..]));
         for id in [VIEW_PAGE_SONG, VIEW_PAGE_BEAT, VIEW_TOGGLE_PAGE] {
             assert_eq!(r.get(id).map(|c| c.category), Some("Ansicht"));
+        }
+    }
+
+    #[test]
+    fn default_registry_has_the_follow_and_fit_commands_without_global_keys() {
+        let r = default_registry();
+        for (id, text, title) in [
+            (
+                VIEW_TOGGLE_FOLLOW,
+                "view.toggle_follow",
+                "Mitlaufen ein oder aus",
+            ),
+            (VIEW_FIT_ALL, "view.fit_all", "Alles zeigen"),
+            (VIEW_FIT_SELECTION, "view.fit_selection", "Auswahl zeigen"),
+        ] {
+            let info = r.get(id).expect("Befehl fehlt");
+            assert_eq!(info.id.as_str(), text);
+            assert_eq!(info.title, title);
+            assert_eq!(info.category, "Ansicht");
+            // Die Tasten gelten nur im Kontext der Zeitleiste.
+            assert!(info.default_keys.is_empty());
         }
     }
 
