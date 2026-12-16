@@ -69,6 +69,27 @@ Mit dem ersten Projekt Edit (Mute, Solo und Aufnahme einer Spur, ausgelöst in d
 * Wer das Projekt später in die app verlegt (Engine Schnappschüsse), ändert `Shell::undo` und `redo`, nicht die Edits.
 * Solange `undo` und `redo` ohne Projekt existieren, kann ein Aufrufer versehentlich Projekt Edits aufzeichnen und ohne Projekt zurücknehmen. Dann ändert sich nur der Stapel, nicht das Projekt. Die Shell nutzt ausschließlich die `_in` Formen.
 
+## Nachtrag Spuren verwalten
+
+Spuren lassen sich umbenennen, löschen, duplizieren und umsortieren. Die Logik liegt ohne gpui in `ui::song::track_ops`, die Ansicht in `ui::song::track_manage_view`.
+
+### Entscheidung
+
+* **Vier Edits, ein Ereignis.** `RenameTrackEdit { track, from, to }`, `DeleteTrackEdit { index, track }`, `DuplicateTrackEdit { index, track }` und `MoveTrackEdit { from, to }` folgen dem Muster von `AddTrackEdit` (`apply_project`, `revert_project`, keine Befehle für die Engine). Die Seite meldet sie gebündelt als `SongEvent::Manage(TrackManageEdit)`, die Shell legt sie in die Historie. Sie fassen nie zusammen.
+* **Löschen** entfernt die Spur samt Clips. Der Edit hält Index in `Project::tracks` und die ganze Spur, Zurücknehmen setzt sie an dieselbe Stelle mit allen Daten und Kennungen wieder ein (ein Index hinter dem Ende hängt an). Die Kennung wird nicht neu vergeben.
+* **Sends auf gelöschte Spuren bleiben stehen.** Ein Send einer anderen Spur auf eine gelöschte Send Spur wird nicht still mitgelöscht. Sein Ziel zeigt auf eine Kennung, die es nicht gibt, die Spurliste zeigt "?" (wie schon für fehlende Ziele). Zurücknehmen des Löschens verbindet ihn wieder. Wer die Sends aufräumen will, tut das bewusst.
+* **Duplizieren** legt die Kopie direkt hinter dem Original an. Name "<Name> Kopie", neue `TrackId`, neue `ClipId`s aus den Zählern des Projekts, Rest unverändert (Inserts, Sends, Pegel), nur die Aufnahme Bereitschaft ist aus. Die Farbe ist vorläufig die erste der Theme Palette, die keine Spur trägt (`first_unused_color`), die Aufgabe "track-colors" ersetzt das durch `next_free_color`. Der Edit hält die fertige Kopie, Wiederholen nach Undo bringt dieselben Kennungen zurück.
+* **Verschieben** gilt nur innerhalb der Gruppe: normale Spuren nur unter normalen, Send Spuren nur unter Send Spuren. Die Spurliste zeigt erst alle normalen, dann alle Bus Spuren (siehe oben). `MoveTrackEdit` zählt in `Project::tracks`, die Ansicht arbeitet mit Lücken der angezeigten Liste, `move_edit` rechnet um und klemmt die Lücke auf die Gruppe. Auch eine gemischte Projektliste stimmt dabei.
+* **Auswahl.** `SongPage` kennt eine gewählte Spur (Klick auf den Spurkopf, dezente Hinterlegung in `control`). Die Auswahl ist Ansichtszustand, kein Edit, und kommt nicht in die Historie. Eine Spur, die es nicht mehr gibt (Undo einer Kopie), gilt nicht als gewählt. Nach dem Löschen der gewählten Spur rückt die Auswahl auf die nächste Spur der Liste, sonst die davor, sonst auf keine. Eine neue Kopie wird gewählt.
+* **Namenseingabe am Ort.** Doppelklick auf den Namen oder "Umbenennen" im Kontextmenü oder F2. Das Feld hat Schrift und Größe des Namens. Es nimmt Zeichen wie die Befehlspalette (`key_char`, Steuerzeichen ignoriert, Rücktaste), Enter übernimmt, Escape bricht ab, ein Klick daneben übernimmt. Ein leerer oder unveränderter Name ist kein Edit, der alte bleibt. Solange das Feld offen ist, schluckt es Leertaste (wird ein Leerzeichen), Tab, Undo, Redo und das Kürzel der Palette, damit Tippen nie die Wiedergabe startet.
+* **Bedienung.** Rechtsklick auf den Spurkopf öffnet ein Menü (Umbenennen, Duplizieren, Löschen). Spurkopf am Farbquadrat oder Namen greifen und ab 4 Pixel senkrecht ziehen, eine Linie in Akzentfarbe zeigt die Lücke. Palette Befehle `track.rename`, `track.duplicate`, `track.delete` wirken auf die gewählte Spur und nur auf der Song Seite. Das einzige neue Kürzel ist F2 für Umbenennen.
+
+### Folgen
+
+* Die Edits sind reine UI Edits auf `Project`, `model` und `protocol` sind unverändert.
+* Hängt die Engine später an Schnappschüsse des Projekts, genügt ein neuer Schnappschuss nach jedem dieser Edits, die Edits selbst bleiben.
+* Offen: ob Löschen einer Send Spur die Sends anderer Spuren optional mit entfernen soll, ob eine Kopie die Sends des Originals behalten soll (heute ja), und Mehrfachauswahl.
+
 ## Nachtrag Clip Bearbeitung
 
 Die Zeitleiste bearbeitet Clips mit dem Werkzeug Auswahl. Die Logik liegt ohne gpui in `ui::timeline::edit`, die Ansicht (`TimelineView`) übersetzt nur Mausereignisse.
