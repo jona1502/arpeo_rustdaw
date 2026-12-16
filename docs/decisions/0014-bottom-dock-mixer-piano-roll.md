@@ -51,3 +51,12 @@ M2 Spur B verlangt Mixer v1 und Piano Roll v1. Die Song Seite besitzt das Projek
 ## Nachtrag: Alt zieht frei
 
 * Alt beim Ziehen schaltet das Raster aus, für Verschieben und Länge einer Note und für den Griff am Clipende. `Grid::for_drag(alt)` liefert dasselbe Raster mit `Snap::Off`, die Taktart bleibt. Die Ansicht liest Alt bei jeder Mausbewegung neu. Noten sind dann Tick genau, die Mindestlänge einer Note ein Tick. Die Clip Länge behält ohne Raster die Mindestlänge einer Viertel (`cliplen::min_clip_length`). Umschalt (Auswahl erweitern) und das Mausrad mit Alt (senkrechter Zoom) bleiben unverändert, Alt war im Zug noch frei. Siehe ADR 0010 zu Strg (Kopieren) und den Fenstermanagern.
+
+## Nachtrag: Kanalzug mit Farbbalken, Umbenennen und Menü
+
+* Der Kanalzug zeigt die Spurfarbe als Balken am oberen Rand (`COLOR_BAR_H`) und darunter den Namen in Textfarbe. Ein langer Name endet mit einer Ellipse und steht beim Überfahren voll in einem Tooltip. Der Master heißt fest "Master" (`menu::strip_title`), hat weder Menü noch Umbenennen noch Farbe.
+* Doppelklick auf den Namen öffnet ein Eingabefeld am Ort (`NameInput` der Spurliste). Eingabe übernimmt, Escape bricht ab, ein Klick daneben übernimmt. Wie in der Spurliste gehören dem Feld Leertaste, Undo, Redo, Seitenwechsel und Palette, solange es läuft, und der Fokus geht danach zurück.
+* Rechtsklick auf einen Kanalzug außerhalb der Insert Plätze (die behalten ihr Menü, es entsteht nie beides) öffnet ein Menü: Umbenennen, Farbe (Raster der Palette, Ring an der eigenen Farbe, Punkt an Farben anderer Spuren), Stumm, Solo (mit Häkchen, solange an), Fader zurücksetzen (0 dB), Pan zurücksetzen (Mitte). Einträge, Beschriftung und Ereignisse liegen ohne gpui in `mixer/menu.rs`. Ein Zurücksetzen auf den schon gültigen Wert meldet nichts.
+* Alles läuft über die vorhandenen Edits: `MixerEvent::Rename` wird zum `RenameTrackEdit` (`track_ops::rename_edit`, der Shell Eintrag ist `TrackManageEdit::Rename` wie auf der Song Seite), `MixerEvent::Color` zum `SetTrackColorEdit` (`colors::set_color_edit`, eine vergebene Farbe tauscht mit der anderen Spur), Mute, Solo, Fader und Pan zu den bisherigen Edits. `MixerEvent` ist dafür nicht mehr `Copy`.
+* Ein Klick auf einen Kanalzug wählt die Spur auf der Song Seite (`MixerEvent::Select`, `SongPage::select_track`), kein Edit.
+* Keine Änderung an `model` und `protocol`. Nicht von Hand geprüft: Fokus und Tastatur im Namensfeld, Tooltip, Menü Lage am Fensterrand.
