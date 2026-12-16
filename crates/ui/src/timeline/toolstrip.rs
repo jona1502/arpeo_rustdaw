@@ -402,11 +402,13 @@ mod tests {
     use crate::timeline::viewport::{MAX_PX_PER_TICK, MIN_PX_PER_TICK};
 
     #[test]
-    fn defaults_are_select_and_quarter_note_snap() {
+    #[ignore = "implemented in next commit"]
+    fn defaults_are_select_and_sixteenth_note_snap() {
         let s = ToolstripState::default();
         assert_eq!(s.tool(), Tool::Select);
-        assert_eq!(s.snap(), Snap::Div(4));
-        assert_eq!(s.snap().label(), "1/4");
+        assert_eq!(s.snap(), Snap::DEFAULT);
+        assert_eq!(s.snap(), Snap::Div(16));
+        assert_eq!(s.snap().label(), "1/16");
         assert!(!s.menu_open());
         assert!(Snap::ALL.contains(&s.snap()));
     }

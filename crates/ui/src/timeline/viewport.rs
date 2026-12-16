@@ -69,6 +69,9 @@ pub enum Snap {
 }
 
 impl Snap {
+    /// Raster eines neuen Songs. Stub: wird im nächsten Commit 1/16.
+    pub const DEFAULT: Snap = Snap::Div(4);
+
     /// Alle Stufen für die Auswahlliste, vom Gröbsten zum Feinsten, `Off` zuerst.
     pub const ALL: [Snap; 12] = [
         Snap::Off,

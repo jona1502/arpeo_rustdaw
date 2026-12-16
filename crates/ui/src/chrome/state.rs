@@ -9,9 +9,11 @@ use rustdaw_protocol::Command;
 
 use super::audio_info::AudioInfo;
 use super::menu::Menu;
+use super::popup::TransportPopup;
 use super::time_display::TimeFormat;
 use super::volume::{MAX_DB, MIN_DB, db_to_gain, pos_to_db, snap_db, wheel_db, x_to_pos};
 use crate::link::MASTER_VOLUME;
+use crate::timeline::viewport::Snap;
 
 /// Wie lange eine Meldung (etwa nach einem Drop) in der Titelleiste stehen bleibt.
 pub const STATUS_TTL: Duration = Duration::from_secs(6);
@@ -81,6 +83,10 @@ pub struct ChromeState {
     pub time_format: TimeFormat,
     /// Auto BPM an. Nur Anzeige, eine Tempo Erkennung gibt es noch nicht.
     pub auto_bpm: bool,
+    /// Offenes Popup der Transportleiste.
+    pub popup: Option<TransportPopup>,
+    /// Zuletzt benutztes Raster, damit Einrasten nach dem Ausschalten es wiederherstellt.
+    pub last_grid: Snap,
 }
 
 impl ChromeState {
@@ -99,12 +105,43 @@ impl ChromeState {
             volume_track: Rc::new(Cell::new((0.0, 0.0))),
             time_format: TimeFormat::default(),
             auto_bpm: false,
+            popup: None,
+            last_grid: Snap::DEFAULT,
         }
     }
 
     /// Schaltet Auto BPM an oder aus (Rechtsklick auf die BPM Zahl oder Klick auf das Feld).
     pub fn toggle_auto_bpm(&mut self) {
         self.auto_bpm = !self.auto_bpm;
+    }
+
+    /// Öffnet ein Popup der Transportleiste (ein offenes anderes wird ersetzt).
+    pub fn open_popup(&mut self, popup: TransportPopup) {
+        let _ = popup;
+        todo!("implemented in next commit")
+    }
+
+    /// Schließt das Popup der Transportleiste.
+    pub fn close_popup(&mut self) {
+        todo!("implemented in next commit")
+    }
+
+    /// Merkt ein eingeschaltetes Raster. `Snap::Off` wird ignoriert.
+    pub fn remember_grid(&mut self, snap: Snap) {
+        let _ = snap;
+        todo!("implemented in next commit")
+    }
+
+    /// Schaltet das Einrasten um und gibt das neue Snap zurück, siehe [`super::popup::toggle_snap`].
+    pub fn toggle_snap(&mut self, current: Snap) -> Snap {
+        let _ = current;
+        todo!("implemented in next commit")
+    }
+
+    /// Wählt einen Rasterwert, merkt ihn und gibt ihn zurück. Schaltet Einrasten ein.
+    pub fn pick_grid(&mut self, snap: Snap) -> Snap {
+        let _ = snap;
+        todo!("implemented in next commit")
     }
 
     /// Ob das Projekt noch keinen eigenen Namen hat, also nie gespeichert wurde.
@@ -184,13 +221,42 @@ mod tests {
     }
 
     #[test]
-    fn auto_bpm_starts_off_and_toggles() {
+    #[ignore = "implemented in next commit"]
+    fn auto_bpm_starts_on_and_toggles() {
         let mut s = state();
-        assert!(!s.auto_bpm);
-        s.toggle_auto_bpm();
         assert!(s.auto_bpm);
         s.toggle_auto_bpm();
         assert!(!s.auto_bpm);
+        s.toggle_auto_bpm();
+        assert!(s.auto_bpm);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn popups_open_replace_and_close() {
+        let mut s = state();
+        assert_eq!(s.popup, None);
+        s.open_popup(TransportPopup::AutoBpm);
+        assert_eq!(s.popup, Some(TransportPopup::AutoBpm));
+        s.open_popup(TransportPopup::Grid);
+        assert_eq!(s.popup, Some(TransportPopup::Grid));
+        s.close_popup();
+        assert_eq!(s.popup, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_snap_toggle_remembers_the_picked_grid() {
+        let mut s = state();
+        assert_eq!(s.last_grid, Snap::Div(16));
+        assert_eq!(s.pick_grid(Snap::Triplet(8)), Snap::Triplet(8));
+        assert_eq!(s.toggle_snap(Snap::Triplet(8)), Snap::Off);
+        assert_eq!(s.toggle_snap(Snap::Off), Snap::Triplet(8));
+        // Das Einschalten im Toolstrip auf Aus merkt sich nichts, Off wird ignoriert.
+        s.remember_grid(Snap::Off);
+        assert_eq!(s.last_grid, Snap::Triplet(8));
+        s.remember_grid(Snap::Bar);
+        assert_eq!(s.last_grid, Snap::Bar);
     }
 
     #[test]
