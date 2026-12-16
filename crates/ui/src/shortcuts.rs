@@ -59,6 +59,11 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Auswahl um einen Rasterschritt verschieben",
             ),
             ("Esc", "Ziehen abbrechen"),
+            ("F", "Ansicht an die Noten anpassen"),
+            (
+                "Alt+Mausrad / Strg+Umschalt+Mausrad",
+                "Zeilenhöhe ändern (senkrecht zoomen)",
+            ),
             (
                 "Y S X D C V G B H N J M , L . Ö -",
                 "Schritteingabe: Noten der unteren Tastenreihe setzen",
@@ -83,7 +88,7 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Entf / Rücktaste", "Gewählten Clip löschen"),
             ("Strg+D", "Gewählten Clip direkt dahinter duplizieren"),
             ("Esc", "Laufenden Zug abbrechen"),
-            ("Eingabe", "Sektions oder Akkordnamen übernehmen"),
+            ("Eingabe", "Sektionsnamen übernehmen"),
         ],
     },
     ContextGroup {

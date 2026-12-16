@@ -5,9 +5,9 @@
 //! über dieselbe Kennung aus wie die Befehlspalette.
 
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_THEME,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, HELP_SHORTCUTS, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -81,7 +81,12 @@ impl Menu {
                 Disabled("Spur duplizieren"),
                 Disabled("Spur löschen"),
             ],
-            Menu::Tools => &[Disabled("Tempo erkennen"), Command(AUDIO_SETTINGS)],
+            Menu::Tools => &[
+                Disabled("Tempo erkennen"),
+                Command(AUDIO_SETTINGS),
+                Separator,
+                Command(HELP_SHORTCUTS),
+            ],
         }
     }
 }
@@ -231,7 +236,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tools_lists_the_shortcut_overview_after_a_separator() {
         use crate::commands::HELP_SHORTCUTS;
         let items = Menu::Tools.items();
