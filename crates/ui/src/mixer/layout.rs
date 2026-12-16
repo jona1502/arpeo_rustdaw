@@ -1,5 +1,7 @@
 //! Maße und Umrechnungen der Mixer Ansicht ohne gpui.
 
+use crate::mixer::db_to_position;
+
 /// Breite eines Kanalzugs in Pixeln.
 pub const STRIP_W: f32 = 92.0;
 
@@ -18,35 +20,45 @@ pub const DIM_OPACITY: f32 = 0.45;
 /// der Bahn bleibt der Wert außerhalb (der Regler klemmt selbst), nicht endliche Eingaben
 /// ergeben NaN.
 pub fn fader_pixel(local_y: f32, height: f32) -> f32 {
-    let _ = (local_y, height);
-    0.0
+    if local_y.is_finite() && height.is_finite() {
+        height - local_y
+    } else {
+        f32::NAN
+    }
 }
 
 /// Oberkante des Fader Griffs (Höhe `thumb`) für den Anteil `frac` (0 unten, 1 oben), geklemmt
 /// auf 0 bis 1. Die Griffmitte sitzt auf der Position, nicht endliche Anteile zählen als 0.
 pub fn thumb_top(frac: f32, height: f32, thumb: f32) -> f32 {
-    let _ = (frac, height, thumb);
-    0.0
+    let frac = if frac.is_finite() {
+        frac.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (1.0 - frac) * height - thumb / 2.0
 }
 
 /// Meter Anteil 0 bis 1 für einen linearen Spitzenwert (1,0 gleich 0 dB). Nutzt die Kennlinie
 /// des Faders, damit Meter und Fader zusammenpassen. Negative, nicht endliche und NaN Werte
 /// ergeben 0.
 pub fn meter_frac(peak: f32) -> f32 {
-    let _ = peak;
-    1.0
+    if !peak.is_finite() || peak <= 0.0 {
+        return 0.0;
+    }
+    db_to_position(20.0 * peak.log10())
 }
 
 /// Deckkraft eines Kanalzugs: voll für hörbar, [`DIM_OPACITY`] sonst.
 pub fn strip_opacity(audible: bool) -> f32 {
-    let _ = audible;
-    0.0
+    if audible { 1.0 } else { DIM_OPACITY }
 }
 
 /// Buchstabe des Insert Platzes: 0 ist A, 9 ist J, darüber hinaus "?".
 pub fn slot_letter(index: usize) -> char {
-    let _ = index;
-    ' '
+    match u8::try_from(index) {
+        Ok(i) if i < 10 => char::from(b'A' + i),
+        _ => '?',
+    }
 }
 
 #[cfg(test)]
@@ -54,7 +66,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fader_pixel_flips_the_axis() {
         assert_eq!(fader_pixel(0.0, 180.0), 180.0);
         assert_eq!(fader_pixel(180.0, 180.0), 0.0);
@@ -65,7 +76,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn thumb_is_centered_on_the_position() {
         assert_eq!(thumb_top(1.0, 180.0, 10.0), -5.0);
         assert_eq!(thumb_top(0.0, 180.0, 10.0), 175.0);
@@ -75,7 +85,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_follows_the_fader_curve() {
         assert_eq!(meter_frac(0.0), 0.0);
         assert!((meter_frac(1.0) - 0.75).abs() < 1e-5);
@@ -84,7 +93,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_survives_odd_input() {
         assert_eq!(meter_frac(-1.0), 0.0);
         assert_eq!(meter_frac(f32::NAN), 0.0);
@@ -93,14 +101,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn inaudible_strips_are_dimmed() {
         assert_eq!(strip_opacity(true), 1.0);
         assert_eq!(strip_opacity(false), DIM_OPACITY);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn slot_letters_run_a_to_j() {
         assert_eq!(slot_letter(0), 'A');
         assert_eq!(slot_letter(9), 'J');
