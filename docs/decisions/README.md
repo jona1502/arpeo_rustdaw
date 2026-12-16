@@ -22,6 +22,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0016 | Patterns, Channel Rack und Playlist (Vorschlag) | [0016-patterns-channel-rack-playlist.md](0016-patterns-channel-rack-playlist.md) |
 | 0017 | Effektfenster | [0017-effect-window.md](0017-effect-window.md) |
 | 0018 | Auto BPM Abfrage und UI Einstellungen | [0018-auto-bpm-ask.md](0018-auto-bpm-ask.md) |
+| 0019 | Wiedergabe von Clips über den ganzen Song (Vorschlag) | [0019-clip-playback.md](0019-clip-playback.md) |
 
 ## Vorlage
 
