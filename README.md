@@ -20,3 +20,7 @@ cargo test --workspace
 # Ohne Audio Feature und damit ohne alsa-lib bauen
 cargo build --workspace --no-default-features
 ```
+
+## Dokumentation
+
+Übersicht über Planung, Konzepte, Entscheidungen und Entwürfe in [docs/README.md](docs/README.md).

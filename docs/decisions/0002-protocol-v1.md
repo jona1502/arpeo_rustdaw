@@ -8,7 +8,7 @@ Die Engine nutzt heute noch ihr eigenes `Command` Enum mit mpsc. Sie wird mit di
 
 ## Entscheidung
 
-* **IDs als `u32` Newtypes.** `TrackId(u32)` und `ParamId(u32)` sind kopierbar, hashbar und sortierbar. Ein Slotmap Crate bringt Generationen, die wir hier nicht brauchen, und eine Abhängigkeit, die TECHSTACK.md nicht vorsieht. Die IDs sind stabil über die Lebenszeit eines Projekts, wie sie vergeben werden, ist noch offen.
+* **IDs als `u32` Newtypes.** `TrackId(u32)` und `ParamId(u32)` sind kopierbar, hashbar und sortierbar. Ein Slotmap Crate bringt Generationen, die wir hier nicht brauchen, und eine Abhängigkeit, die [TECHSTACK.md](../project/TECHSTACK.md) nicht vorsieht. Die IDs sind stabil über die Lebenszeit eines Projekts, wie sie vergeben werden, ist noch offen.
 * **Parameterwerte in Einheiten, nicht normalisiert.** `Command::SetParam` trägt den Wert in den Einheiten des Parameters, zum Beispiel Dezibel oder Hertz. Die Engine klemmt ihn mit dem `ParamDescriptor`. Die Kurve (linear, exponentiell, gestuft) wird nur für die Abbildung auf Regler gebraucht und bleibt in `model` (`normalize`, `denormalize`), nicht im Protokoll.
 * **`Copy` ohne Heap.** `Command` und `Event` sind `Copy`, besitzen keinen Heap (`!needs_drop`) und bleiben klein. Heute sind es 12 und 24 Bytes, Tests begrenzen sie auf 16 und 24. Der `ParamDescriptor` besitzt Strings und lebt nur außerhalb des Audio Threads.
 * **Pegel linear.** `Level` enthält Peak und RMS je Kanal als lineare Amplitude, nicht in Dezibel. Die Umrechnung macht die Oberfläche.

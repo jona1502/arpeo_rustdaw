@@ -158,7 +158,7 @@ Dazu bei Audio Änderungen der Offline Render Test und bei größeren Änderunge
 * Keine Geheimnisse, Schlüssel oder Zugangsdaten im Repository
 * Neue Abhängigkeiten nur mit Begründung im Pull Request, mit Lizenz und Pflegezustand
 * Keine Änderungen außerhalb des Auftrags, auch nicht gut gemeinte
-* Entscheidungen mit Gewicht werden kurz im Ordner docs unter decisions festgehalten, damit man später weiß warum
+* Entscheidungen mit Gewicht werden kurz im Ordner docs/decisions festgehalten, damit man später weiß warum. Jede neue Entscheidung bekommt eine Datei mit fortlaufender Nummer und eine Zeile im Index in docs/decisions/README.md
 
 ## Definition of Done
 
