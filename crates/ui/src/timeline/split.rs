@@ -24,6 +24,8 @@ pub enum ClipMenuItem {
     SplitAtMouse,
     /// Piano Roll öffnen (nur MIDI).
     OpenPianoRoll,
+    /// Tempo aus der Audio Datei des Clips erkennen (nur Audio).
+    DetectTempo,
     /// Löschen.
     Delete,
 }
@@ -37,6 +39,7 @@ impl ClipMenuItem {
             Self::SplitAtPlayhead => "Teilen am Abspielkopf",
             Self::SplitAtMouse => "Teilen an der Maus",
             Self::OpenPianoRoll => "In Piano Roll öffnen",
+            Self::DetectTempo => "Tempo aus Clip erkennen",
             Self::Delete => "Löschen",
         }
     }
@@ -394,5 +397,19 @@ mod tests {
         );
         assert_eq!(ClipMenuItem::SplitAtMouse.label(), "Teilen an der Maus");
         assert_eq!(ClipMenuItem::OpenPianoRoll.label(), "In Piano Roll öffnen");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn only_audio_clips_offer_the_tempo_detection_before_delete() {
+        let p = project();
+        let audio = menu_items(&p, ClipId(10), Tick(0), Tick(1000));
+        assert_eq!(
+            audio[audio.len() - 2..],
+            [ClipMenuItem::DetectTempo, ClipMenuItem::Delete]
+        );
+        let midi = menu_items(&p, ClipId(20), Tick(0), Tick(0));
+        assert!(!midi.contains(&ClipMenuItem::DetectTempo));
+        assert_eq!(ClipMenuItem::DetectTempo.label(), "Tempo aus Clip erkennen");
     }
 }

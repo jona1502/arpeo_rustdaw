@@ -1100,6 +1100,8 @@ impl TimelineView {
                 cx.emit(TimelineEvent::OpenClip { track, clip });
             }
             ClipMenuItem::Delete if multi => self.delete_selected(cx),
+            // Die Verdrahtung folgt im nächsten Commit.
+            ClipMenuItem::DetectTempo => {}
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
         }
         cx.notify();
