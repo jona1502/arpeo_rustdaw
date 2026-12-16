@@ -20,7 +20,7 @@
 //!   Ende der Clip Liste und liegt damit oben, andere Clips werden nicht gekürzt.
 //! * Eine Bewegung unter [`DRAG_THRESHOLD_PX`] zählt als Klick und ändert nichts.
 
-use rustdaw_model::{Clip, ClipId, Project, Tick, TimeSig, TrackId, TrackKind};
+use rustdaw_model::{Clip, ClipId, Project, Rgb, Tick, TimeSig, TrackId, TrackKind};
 
 use super::geometry::{Rect, clip_rect, row_top};
 use super::input::{Hit, hit_test_in};
@@ -117,7 +117,7 @@ fn meter_at(project: &Project, tick: Tick) -> TimeSig {
 }
 
 /// Rastet `tick` auf das Raster, mit der Taktart an dieser Stelle.
-fn snap_at(project: &Project, snap: Snap, tick: Tick) -> Tick {
+pub(super) fn snap_at(project: &Project, snap: Snap, tick: Tick) -> Tick {
     snap.snap(tick, meter_at(project, tick))
 }
 
@@ -279,6 +279,7 @@ impl ClipDrag {
                     index: self.target_len,
                     clip: self.moved_clip(new_id()),
                 }),
+                also: None,
             },
             GrabZone::Body => {
                 // Der Clip verlässt seinen Platz, auf der eigenen Spur zählt er nicht mit.
@@ -292,6 +293,7 @@ impl ClipDrag {
                         clip: self.moved_clip(self.origin.id),
                     }),
                     before: Some(before),
+                    also: None,
                 }
             }
             GrabZone::LeftEdge | GrabZone::RightEdge => ReplaceClipEdit {
@@ -302,6 +304,7 @@ impl ClipDrag {
                     clip: self.moved_clip(self.origin.id),
                 }),
                 before: Some(before),
+                also: None,
             },
         })
     }
@@ -425,6 +428,12 @@ pub enum ClipEditKind {
     Copy,
     /// Per Doppelklick neu angelegt (leerer MIDI Clip).
     Create,
+    /// In zwei Clips geteilt (Taste S oder Kontextmenü).
+    Split,
+    /// Umbenannt (Kontextmenü).
+    Rename,
+    /// Eigene Farbe gesetzt oder entfernt (Kontextmenü).
+    Recolor,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -440,6 +449,9 @@ pub struct ReplaceClipEdit {
     pub before: Option<ClipPlacement>,
     /// Der Clip nach der Änderung.
     pub after: Option<ClipPlacement>,
+    /// Ein zweiter Clip, der mit `after` zusammen eingesetzt wird. Nur beim Teilen: `after` ist
+    /// der linke Teil, `also` der rechte.
+    pub also: Option<ClipPlacement>,
 }
 
 /// Obergrenze für die Schleife in [`ReplaceClipEdit::reserve_ids`].
@@ -452,6 +464,7 @@ impl ReplaceClipEdit {
             ClipEditKind::Duplicate | ClipEditKind::Copy | ClipEditKind::Create => {
                 self.after.as_ref().map(|a| a.clip.id)
             }
+            ClipEditKind::Split => self.also.as_ref().map(|a| a.clip.id),
             _ => None,
         }
     }
@@ -470,23 +483,31 @@ impl ReplaceClipEdit {
         }
     }
 
-    /// Nimmt `remove` heraus und setzt `put` ein. Fehlt die Zielspur, bleibt alles wie es ist,
-    /// damit kein Clip verloren geht.
-    fn replace(project: &mut Project, remove: Option<&ClipPlacement>, put: Option<&ClipPlacement>) {
-        if put.is_some_and(|p| project.track(p.track).is_none()) {
+    /// Nimmt `remove` heraus und setzt `put` der Reihe nach ein. Fehlt eine Zielspur, bleibt alles
+    /// wie es ist, damit kein Clip verloren geht.
+    fn replace(
+        project: &mut Project,
+        remove: &[Option<&ClipPlacement>],
+        put: &[Option<&ClipPlacement>],
+    ) {
+        if put
+            .iter()
+            .flatten()
+            .any(|p| project.track(p.track).is_none())
+        {
             return;
         }
-        if let Some(r) = remove
-            && let Some(track) = project.track_mut(r.track)
-        {
-            track.clips.retain(|c| c.id != r.clip.id);
+        for r in remove.iter().flatten() {
+            if let Some(track) = project.track_mut(r.track) {
+                track.clips.retain(|c| c.id != r.clip.id);
+            }
         }
-        if let Some(p) = put
-            && let Some(track) = project.track_mut(p.track)
-        {
-            track.clips.retain(|c| c.id != p.clip.id);
-            let index = p.index.min(track.clips.len());
-            track.clips.insert(index, p.clip.clone());
+        for p in put.iter().flatten() {
+            if let Some(track) = project.track_mut(p.track) {
+                track.clips.retain(|c| c.id != p.clip.id);
+                let index = p.index.min(track.clips.len());
+                track.clips.insert(index, p.clip.clone());
+            }
         }
     }
 }
@@ -497,19 +518,32 @@ impl Edit for ReplaceClipEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        Self::replace(project, self.before.as_ref(), self.after.as_ref());
+        Self::replace(
+            project,
+            &[self.before.as_ref()],
+            &[self.after.as_ref(), self.also.as_ref()],
+        );
     }
 
     fn revert_project(&self, project: &mut Project) {
-        Self::replace(project, self.after.as_ref(), self.before.as_ref());
+        Self::replace(
+            project,
+            &[self.after.as_ref(), self.also.as_ref()],
+            &[self.before.as_ref()],
+        );
     }
 
     fn label(&self) -> String {
-        let name = self
-            .after
-            .as_ref()
-            .or(self.before.as_ref())
-            .map_or("", |p| p.clip.name.as_str());
+        if self.kind == ClipEditKind::Split {
+            return "Clip teilen".to_owned();
+        }
+        // Beim Umbenennen nennt das Label den alten Namen.
+        let named = if self.kind == ClipEditKind::Rename {
+            self.before.as_ref().or(self.after.as_ref())
+        } else {
+            self.after.as_ref().or(self.before.as_ref())
+        };
+        let name = named.map_or("", |p| p.clip.name.as_str());
         let what = match self.kind {
             ClipEditKind::Move => "verschieben",
             ClipEditKind::Resize => "in der Länge ändern",
@@ -517,6 +551,9 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Duplicate => "duplizieren",
             ClipEditKind::Copy => "kopieren",
             ClipEditKind::Create => "anlegen",
+            ClipEditKind::Split => "teilen",
+            ClipEditKind::Rename => "umbenennen",
+            ClipEditKind::Recolor => "umfärben",
         };
         if name.is_empty() {
             format!("Clip {what}")
@@ -557,6 +594,7 @@ pub fn resize_edit(project: &Project, clip: ClipId, length: Tick) -> Option<Repl
         kind: ClipEditKind::Resize,
         before: Some(before),
         after: Some(after),
+        also: None,
     })
 }
 
@@ -566,6 +604,7 @@ pub fn delete_edit(project: &Project, clip: ClipId) -> Option<ReplaceClipEdit> {
         kind: ClipEditKind::Delete,
         before: Some(placement_of(project, clip)?),
         after: None,
+        also: None,
     })
 }
 
@@ -587,7 +626,24 @@ pub fn duplicate_edit(project: &Project, clip: ClipId, new_id: ClipId) -> Option
             index: len,
             clip: copy,
         }),
+        also: None,
     })
+}
+
+/// Edit zum Umbenennen von `clip`. Der Name wird getrimmt. `None` bei leerem oder unverändertem
+/// Namen und wenn es den Clip nicht gibt.
+pub fn rename_edit(_project: &Project, _clip: ClipId, _name: &str) -> Option<ReplaceClipEdit> {
+    None
+}
+
+/// Edit zum Setzen der eigenen Farbe von `clip` (`None` = wieder die Spurfarbe). `None` wenn es
+/// den Clip nicht gibt oder sich die Farbe nicht ändert.
+pub fn recolor_edit(
+    _project: &Project,
+    _clip: ClipId,
+    _color: Option<Rgb>,
+) -> Option<ReplaceClipEdit> {
+    None
 }
 
 #[cfg(test)]
@@ -1265,5 +1321,46 @@ mod tests {
             (pv.start, pv.length, pv.offset),
             (Tick(31_721), Tick(6679), Tick(2921))
         );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rename_trims_and_undo_restores_the_name() {
+        let mut p = project();
+        let before = p.clone();
+        let edit = rename_edit(&p, ClipId(10), "  Intro ").expect("Edit");
+        assert_eq!(edit.label(), "Clip Take 10 umbenennen");
+        edit.apply_project(&mut p);
+        assert_eq!(find(&p, 10).map(|c| c.name.as_str()), Some("Intro"));
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rename_refuses_noops() {
+        let p = project();
+        assert_eq!(rename_edit(&p, ClipId(10), "Take 10"), None);
+        assert_eq!(rename_edit(&p, ClipId(10), "   "), None);
+        assert_eq!(rename_edit(&p, ClipId(99), "X"), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn recolor_sets_and_clears_the_own_colour() {
+        let mut p = project();
+        let before = p.clone();
+        let edit = recolor_edit(&p, ClipId(10), Some(Rgb(9, 8, 7))).expect("Edit");
+        edit.apply_project(&mut p);
+        assert_eq!(find(&p, 10).and_then(|c| c.color), Some(Rgb(9, 8, 7)));
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+        assert_eq!(recolor_edit(&p, ClipId(10), None), None);
+        assert_eq!(recolor_edit(&p, ClipId(99), Some(Rgb(1, 1, 1))), None);
+        let back = recolor_edit(&p, ClipId(10), Some(Rgb(9, 8, 7))).expect("Edit");
+        back.apply_project(&mut p);
+        let clear = recolor_edit(&p, ClipId(10), None).expect("Edit");
+        clear.apply_project(&mut p);
+        assert_eq!(find(&p, 10).and_then(|c| c.color), None);
     }
 }
