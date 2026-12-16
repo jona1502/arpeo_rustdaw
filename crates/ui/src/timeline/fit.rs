@@ -8,6 +8,7 @@ use std::ops::Range;
 use rustdaw_model::{ClipId, Project, Tick};
 
 use super::viewport::Viewport;
+use crate::song::playhead::song_length;
 
 /// So viele Takte zeigt "Alles zeigen" mindestens, auch bei leerem Projekt oder einem kurzen Clip.
 pub const MIN_FIT_BARS: u32 = 4;
@@ -18,27 +19,56 @@ pub const SELECTION_MARGIN: f64 = 0.05;
 /// Bereich für "Alles zeigen": vom Songanfang bis zum Ende des letzten Clips (auf einen Takt
 /// aufgerundet, wie die Songlänge), mindestens [`MIN_FIT_BARS`] Takte.
 pub fn fit_all_range(project: &Project) -> Range<Tick> {
-    let _ = project;
-    Tick::ZERO..Tick::ZERO
+    let map = &project.tempo_map;
+    let end = song_length(project).max(map.bar_start_tick(MIN_FIT_BARS + 1));
+    Tick::ZERO..end
 }
 
 /// Bereich für "Auswahl zeigen": die Ausdehnung der gewählten Clips mit [`SELECTION_MARGIN`]
 /// Rand, mindestens ein Takt lang (ein sehr kurzer Clip wird nicht auf Pixelgröße gezogen).
 /// `None`, wenn keine der Kennungen einen Clip im Projekt hat.
 pub fn fit_selection_range(project: &Project, selected: &[ClipId]) -> Option<Range<Tick>> {
-    let _ = (project, selected);
-    None
+    let clips = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| selected.contains(&c.id));
+    let (start, end) = clips.fold((None::<u64>, None::<u64>), |(s, e), c| {
+        (
+            Some(s.map_or(c.start.0, |s| s.min(c.start.0))),
+            Some(e.map_or(c.end().0, |e| e.max(c.end().0))),
+        )
+    });
+    let (start, end) = (start?, end?);
+    // Ein Takt als kürzeste Länge, der Clip steht dann in der Mitte.
+    let map = &project.tempo_map;
+    let bar = map
+        .bar_start_tick(2)
+        .0
+        .saturating_sub(map.bar_start_tick(1).0);
+    let len = (end - start).max(bar.max(1));
+    let pad = (len - (end - start)) / 2;
+    let margin = (len as f64 * SELECTION_MARGIN) as u64;
+    let before = pad.saturating_add(margin);
+    let lo = start.saturating_sub(before);
+    // Was links hinter Tick 0 fehlt, kommt rechts dazu, die Länge bleibt.
+    let missing = before - (start - lo);
+    let hi = end.saturating_add(before).saturating_add(missing);
+    Some(Tick(lo)..Tick(hi))
 }
 
 /// Wendet "Alles zeigen" auf den Ausschnitt an.
 pub fn fit_all(viewport: &mut Viewport, project: &Project) {
-    let _ = (viewport, project);
+    viewport.zoom_to_fit(fit_all_range(project));
 }
 
 /// Wendet "Auswahl zeigen" an. Liefert `false` und ändert nichts, wenn nichts gewählt ist.
 pub fn fit_selection(viewport: &mut Viewport, project: &Project, selected: &[ClipId]) -> bool {
-    let _ = (viewport, project, selected);
-    false
+    let Some(range) = fit_selection_range(project, selected) else {
+        return false;
+    };
+    viewport.zoom_to_fit(range);
+    true
 }
 
 #[cfg(test)]
@@ -75,20 +105,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_all_of_an_empty_project_is_four_bars() {
         assert_eq!(fit_all_range(&project(&[])), r(0, 4 * BAR));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_all_of_a_short_clip_is_still_four_bars() {
         let p = project(&[clip(1, BAR, 480)]);
         assert_eq!(fit_all_range(&p), r(0, 4 * BAR));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_all_reaches_the_last_clip_end_rounded_up_to_a_bar() {
         let p = project(&[clip(1, 0, 2 * BAR), clip(2, 6 * BAR, BAR + 10)]);
         assert_eq!(fit_all_range(&p), r(0, 8 * BAR));
@@ -104,7 +131,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_selection_spans_the_clips_with_a_margin() {
         let p = project(&[clip(1, 4 * BAR, 4 * BAR), clip(2, 12 * BAR, 4 * BAR)]);
         // Von Takt 5 bis Takt 17 (12 Takte), 5 % Rand: 0,6 Takte je Seite.
@@ -117,7 +143,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_selection_of_a_very_short_clip_spans_at_least_one_bar() {
         let p = project(&[clip(1, 8 * BAR, 120)]);
         let range = fit_selection_range(&p, &[ClipId(1)]).expect("Bereich");
@@ -128,7 +153,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_selection_near_the_start_never_goes_below_zero() {
         let p = project(&[clip(1, 0, 100)]);
         let range = fit_selection_range(&p, &[ClipId(1)]).expect("Bereich");
@@ -137,7 +161,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_all_fills_the_width_for_an_empty_project() {
         let mut v = Viewport::new(1000.0, 0.5);
         v.set_scroll_ticks(99_999.0);
@@ -147,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_selection_changes_nothing_without_a_selection() {
         let mut v = Viewport::new(1000.0, 0.01);
         v.set_scroll_ticks(500.0);
@@ -157,7 +179,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_selection_scrolls_to_the_range_start() {
         let p = project(&[clip(1, 4 * BAR, 4 * BAR)]);
         let mut v = Viewport::new(1000.0, 0.01);
@@ -169,7 +190,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_respects_the_zoom_limits() {
         // Ein extrem langes Projekt: der Maßstab bleibt über dem Minimum.
         let p = project(&[clip(1, 0, 4_000_000_000)]);
