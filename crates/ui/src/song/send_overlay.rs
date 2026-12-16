@@ -233,7 +233,14 @@ impl SendsView {
                 ((MENU_W, h), menu(&entries, &t, cx).into_any_element())
             }
         };
-        let (x, y) = popup_position(o.anchor, size, window_size);
+        // Das Feld wird jedes Bild neu vermessen: scrollt die Spurliste, wandert das Fenster mit
+        // (Position des Chips im Fenster, schon um die Scroll Position verschoben). Das Menü am
+        // Mauszeiger behält seinen Punkt.
+        let anchor = match o.kind {
+            Kind::Menu(MenuKind::Chip) => o.anchor,
+            _ => self.bounds.get(o.track, o.slot).unwrap_or(o.anchor),
+        };
+        let (x, y) = popup_position(anchor, size, window_size);
         let close = |page: &mut SongPage, window: &mut Window, cx: &mut Context<SongPage>| {
             page.sends.close(window, cx, true);
         };
@@ -452,14 +459,14 @@ impl SongPage {
     fn record_send(&mut self, edit: SetSendEdit, cx: &mut Context<Self>) {
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::SetSend(edit));
-        cx.notify();
+        self.project_edited(cx);
     }
 
     /// Wendet den Edit "Send Spur samt Send" an und meldet ihn.
     fn record_send_track(&mut self, edit: AddSendTrackEdit, cx: &mut Context<Self>) {
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::AddSendTrack(Box::new(edit)));
-        cx.notify();
+        self.project_edited(cx);
     }
 
     /// Gleicht das Overlay mit dem Projekt ab, siehe [`SendsView`]. Vor jedem Zeichnen.
