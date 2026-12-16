@@ -273,7 +273,14 @@ impl Engine {
                         self.countdown = 0.0;
                     }
                 }
-                Command::Stop => self.playing = false,
+                Command::Stop => {
+                    self.playing = false;
+                    // Wartende Anschlaege (etwa vom Swing verzoegert) fallen weg, klingende
+                    // Stimmen blenden kurz aus, statt abzureissen oder weiterzuspielen.
+                    for sampler in &mut self.samplers {
+                        sampler.stop_all();
+                    }
+                }
                 Command::SetBpm(b) if b.is_finite() => self.bpm = b.clamp(20.0, 400.0),
                 Command::ToggleStep { track, step } => {
                     if let Some(s) = self
@@ -811,7 +818,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stop_drops_swing_delayed_notes() {
         // 48 kHz, 120 BPM, Swing 1: Step 1 feuert auf Frame 6000, klingt aber erst auf 8000.
         let (mut e, mut tx) = swing_engine(1.0);
@@ -827,7 +833,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stop_fades_sounding_voices_without_click() {
         let (mut e, mut tx) = plain_engine(vec![0.25; 20_000], &[0]);
         let mut out = vec![0.0f32; 2 * 4000];
