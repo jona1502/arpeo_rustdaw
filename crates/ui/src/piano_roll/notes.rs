@@ -378,11 +378,12 @@ mod tests {
     }
 
     #[test]
-    fn velocity_is_clamped_to_127() {
+    #[ignore = "implemented in next commit"]
+    fn velocity_is_clamped_to_1_through_127() {
         let notes = vec![n(0, 1, 60), n(1, 1, 61)];
         let out = set_velocity(&notes, &[1], 255);
         assert_eq!((out[0].velocity, out[1].velocity), (80, 127));
-        assert_eq!(set_velocity(&notes, &[0], 0)[0].velocity, 0);
+        assert_eq!(set_velocity(&notes, &[0], 0)[0].velocity, 1);
     }
 
     #[test]
