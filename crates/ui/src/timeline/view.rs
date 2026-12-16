@@ -766,6 +766,18 @@ impl TimelineView {
         cx.emit(TimelineEvent::GroupEdit(Box::new(edit)));
     }
 
+    /// Ob gerade ein Zug mit der Maus läuft, der Song oder Schleife ändern kann: Clip, Inhalt,
+    /// Gain, Sektion, Marker oder Schleifenbereich. Solange meldet die Shell keinen neuen Stand
+    /// an die app (ADR 0019, Schritt 3).
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_dragging()
+            || self.content_slip.is_some()
+            || self.gain_drag.is_some()
+            || self.arrange_drag.is_some()
+            || self.marker_drag.is_some()
+            || self.loop_drag.is_some()
+    }
+
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.marker_drag.is_some() {
             self.sync_width();

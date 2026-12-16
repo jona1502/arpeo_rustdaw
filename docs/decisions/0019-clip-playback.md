@@ -193,3 +193,14 @@ Umgesetzt im Crate `engine`, ohne neue Abhängigkeit und ohne Änderung an `prot
 **Testmuster.** Ohne Plan oder mit leerem Plan läuft es unverändert, der Golden Hash bleibt gleich. Sobald der Plan Bereiche oder Noten hat, feuert es nicht mehr, klingende Stimmen blenden aus.
 
 **Position für die Oberfläche.** `Engine::position()` liefert einen `PositionReader`, `read()` gibt `SongPosition { tick, plan }` zurück. Die Engine schreibt am Ende jedes Blocks die Position des nächsten Frames, Tick und Plan über einen Seqlock aus Atomics, ein Leser sieht nie ein gemischtes Paar. Ohne Plan ist beides 0, die app vergibt Plan Kennungen also ab 1. Die app liest etwa 60 mal pro Sekunde und schickt daraus `Event::Position`. Der Ausgang ist um `Engine::latency_samples` verspätet, das zieht die app bei Bedarf ab.
+
+## Nachtrag: Übergabe des Songs an die app (16.12.2026)
+
+Schritt 3, Teil "Veröffentlichen des Plans bei Änderungen, gedrosselt", steht ohne Plan Typ der Engine.
+
+* **Schnittstelle.** `ui` meldet über das Trait `SongSink` (`crates/ui/src/song/publish.rs`) einen unveränderlichen `SongSnapshot`: das Projekt als `Arc<Project>`, die benutzten Audio Dateien aus der `AssetTable` (`AssetId`, Pfad, Dauer, `nominal_ticks`, nach Kennung sortiert) und eine Revision, die mit jeder Meldung steigt. Ohne app gilt `NoSink`. Die app speist den Empfänger über `Ports` und `run_with_ports` ein.
+* **Tempo und Schleife im Stand.** Tempo und Schleifenbereich liegen heute nicht im Projekt, sondern in Transportleiste und Zeitleiste. Der Stand trägt deshalb bei Tick 0 das Tempo der Transportleiste in der Tempo Karte und den Schleifenbereich der Zeitleiste in `loop_range`, auch bei ausgeschalteter Schleife (ein und aus schaltet `SetLoop`). `model` bleibt unberührt.
+* **Ein Haken.** Jede übernommene Änderung läuft über `SongPage::project_edited` und zählt dort die Revision der Seite hoch (Edits, Undo, Redo, Import, neues Projekt, Demo). Die Shell prüft in jedem Timer Takt den Schlüssel aus dieser Revision, Tempo und Schleifenbereich.
+* **Drosselung.** Höchstens eine Meldung je 50 ms, Änderungen dazwischen fallen zusammen, der letzte Stand kommt immer an. Solange ein Zug in der Zeitleiste oder an einem Spurkopf läuft, gibt es keine Meldung, der Endstand folgt beim Loslassen.
+* **app.** `ChannelSink` schickt den Stand über einen Kanal an einen eigenen Thread (`crates/app/src/song_port.rs`), der UI Thread wartet nie. Dort verlangt `ClipSync` jede benutzte Datei beim `ClipLoader` und entfernt unbenutzte mit `retain`, ein Fehler steht je Quelle und Pfad einmal auf stderr. Die Mock Engine und eine Brücke ohne Gerät laden nichts.
+* **Offen für Schritt 5.** `SongOwner::plan_due` meldet, wann der Plan neu zu bauen ist (neue Revision oder neue Generation des Laders). Dort kommen Plan Bau und Versand an die Engine hinzu. Ein Wechsel der Rate in den Audio Einstellungen erreicht den Lader noch nicht (`ClipLoader::set_sample_rate` ist da, die Verdrahtung fehlt).

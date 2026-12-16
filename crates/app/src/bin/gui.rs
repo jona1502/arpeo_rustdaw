@@ -11,6 +11,10 @@
 //! und meldet das auf stderr und in der Statusleiste. Das Fenster "Audio Einstellungen" wechselt
 //! Gerät, Rate und Puffer im Betrieb, mit der Mock Engine über Beispielgeräte.
 //!
+//! Mit der echten Engine meldet die Oberfläche jeden Stand des Songs an einen eigenen Thread
+//! ([`rustdaw_app::song_port`]), der die benutzten Audio Dateien auf die Rate der Engine lädt.
+//! Fehler beim Laden stehen einmal auf stderr. Die Mock Engine lädt nichts.
+//!
 //! Die Mock Engine zeigt dieselben Zeilen wie die Demo der echten Engine (kick, snare, hat),
 //! siehe [`rustdaw_ui::mock::demo_rows`].
 
@@ -22,14 +26,17 @@ use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::cached_probe::CachedProbe;
 use rustdaw_app::decode_probe::AnyProbe;
+use rustdaw_app::song_port;
 use rustdaw_app::tempo_decode::AnalysisDetector;
 use rustdaw_app::ui_conf::{self, FilePreferences};
+use rustdaw_ui::Ports;
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::song::import::AudioProbe;
+use rustdaw_ui::song::publish::{NoSink, SongSink};
 use rustdaw_ui::step_grid::TrackRow;
 use rustdaw_ui::tempo_detect::{FixedDetector, TempoDetector};
 
@@ -45,6 +52,7 @@ type Started = (
     Vec<TrackRow>,
     AudioInfo,
     Rc<dyn AudioDevices>,
+    Rc<dyn SongSink>,
 );
 
 fn mock() -> Started {
@@ -54,7 +62,24 @@ fn mock() -> Started {
         rows,
         AudioInfo::mock(),
         Rc::new(MockDevices::new()),
+        Rc::new(NoSink),
     )
+}
+
+/// Empfänger für den Stand des Songs: ein eigener Thread mit dem Clip Lader für die Rate der
+/// Engine. Ohne Gerät (Rate 0) oder wenn er nicht startet, lädt die app nichts.
+fn song_sink(sample_rate: u32) -> Rc<dyn SongSink> {
+    if sample_rate == 0 {
+        return Rc::new(NoSink);
+    }
+    match song_port::spawn(sample_rate) {
+        // Der Thread endet von selbst, wenn die Oberfläche den Sender fallen lässt.
+        Ok((sink, _thread)) => Rc::new(sink),
+        Err(err) => {
+            eprintln!("rustdaw: kein Clip Lader ({err}), Audio Clips werden nicht geladen");
+            Rc::new(NoSink)
+        }
+    }
 }
 
 /// Angaben der Titelleiste aus dem geöffneten Gerät.
@@ -89,6 +114,7 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
         })
         .collect();
     let audio = audio_info(&bridge);
+    let song = song_sink(audio.sample_rate);
     let devices: Rc<dyn AudioDevices> = match (bridge.parts(), bridge.opened()) {
         (Some(parts), Some(opened)) => {
             let controller = AudioController::new(parts, opened, &loaded.conf, conf_path, notices);
@@ -97,14 +123,14 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
         }
         _ => Rc::new(MockDevices::new()),
     };
-    Ok((Box::new(bridge), rows, audio, devices))
+    Ok((Box::new(bridge), rows, audio, devices, song))
 }
 
 fn main() {
     // Vor jedem weiteren Thread: das Ziel für PipeWire anlegen, das der Stream Thread später
     // beim Wechsel des Geräts setzt.
     rustdaw_app::stream_host::prepare_target();
-    let (link, rows, audio, devices): Started = if mock_requested() {
+    let (link, rows, audio, devices, song): Started = if mock_requested() {
         eprintln!("rustdaw: Mock Engine (kein Audio), angefordert");
         mock()
     } else {
@@ -136,5 +162,16 @@ fn main() {
     } else {
         Arc::new(CachedProbe::for_user(AnyProbe))
     };
-    rustdaw_ui::run_with_detector(link, rows, audio, probe, devices, prefs, detector);
+    rustdaw_ui::run_with_ports(
+        link,
+        rows,
+        audio,
+        Ports {
+            probe,
+            devices,
+            prefs,
+            detector,
+            song,
+        },
+    );
 }

@@ -9,12 +9,15 @@ pub mod bridge;
 #[cfg(feature = "gui")]
 pub mod cached_probe;
 pub mod clip_loader;
+pub mod clip_sync;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
 pub mod json;
 pub mod offline;
 #[cfg(feature = "gui")]
 pub mod peak_detail;
+#[cfg(feature = "gui")]
+pub mod song_port;
 #[cfg(feature = "audio")]
 pub mod stream_host;
 pub mod system_audio;

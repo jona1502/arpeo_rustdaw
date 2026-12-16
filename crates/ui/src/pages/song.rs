@@ -41,6 +41,7 @@ use crate::song::import::{
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::new_track::new_track_edit;
+use crate::song::publish::{SongSnapshot, build_snapshot};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
@@ -425,6 +426,32 @@ impl SongPage {
     /// Zähler der Projektänderungen. Ändert er sich, hat sich das Projekt geändert.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Der Schleifenbereich der Zeitleiste, auch bei ausgeschalteter Schleife.
+    pub fn loop_range(&self, cx: &App) -> Option<(Tick, Tick)> {
+        self.timeline
+            .read(cx)
+            .loop_range()
+            .map(|range| (range.start, range.end))
+    }
+
+    /// Ob gerade ein Zug mit der Maus läuft (Zeitleiste oder Spurkopf). Solange gibt es keinen
+    /// neuen Stand für die app.
+    pub fn is_dragging(&self, cx: &App) -> bool {
+        self.drag.is_some() || self.timeline.read(cx).is_dragging()
+    }
+
+    /// Der Stand des Songs für die app (ADR 0019, Schritt 3), mit dem Tempo `bpm` der
+    /// Transportleiste.
+    pub fn song_snapshot(&self, revision: u64, bpm: f32, cx: &App) -> SongSnapshot {
+        build_snapshot(
+            revision,
+            &self.project,
+            &self.assets.borrow(),
+            bpm,
+            self.loop_range(cx),
+        )
     }
 
     /// Der gewählte Clip mit seiner Spur, `None` ohne Auswahl.
