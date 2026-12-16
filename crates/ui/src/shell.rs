@@ -12,7 +12,7 @@ use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
 use crate::theme::Theme;
 use crate::transport::{self, TogglePlay, TransportState};
-use rustdaw_protocol::Command;
+use rustdaw_protocol::{Command, Event};
 
 /// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
 ///
@@ -40,6 +40,15 @@ impl ShellState {
     pub fn toggle_play(&mut self) {
         let cmd = self.transport.toggle();
         self.send(cmd);
+    }
+
+    /// Schickt einen fertigen Befehl, etwa vom Step Grid, und holt die Antwort sofort ab.
+    pub fn send_command(&mut self, _cmd: Command) {}
+
+    /// Übergibt die seit dem letzten Aufruf gelesenen Ereignisse, damit die Shell sie an
+    /// weitere Ansichten (Step Grid) weiterreicht.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        Vec::new()
     }
 
     /// Schickt Play und holt die Antwort sofort ab.
@@ -231,6 +240,8 @@ impl Render for Shell {
 mod tests {
     use super::*;
     use crate::link::RecordingLink;
+    use crate::step_grid::{StepGridState, TrackRow};
+    use rustdaw_model::TrackId;
     use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
     fn state() -> (ShellState, RecordingLink) {
@@ -248,6 +259,69 @@ mod tests {
                 rms_r: 0.0,
             },
         }
+    }
+
+    fn grid() -> StepGridState {
+        StepGridState::new(vec![TrackRow {
+            id: TrackId(0),
+            name: "kick".into(),
+            steps: vec![false; 16],
+        }])
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn polled_playhead_reaches_the_step_grid_state() {
+        let (mut s, probe) = state();
+        let mut g = grid();
+        probe.push_event(Event::Playhead { step: 5 });
+        s.poll(0.0);
+        for e in s.take_events() {
+            g.apply(&e);
+        }
+        assert_eq!(g.playhead(), Some(5));
+        assert!(s.take_events().is_empty(), "events are handed out once");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn events_arrive_in_engine_order_including_non_playhead_ones() {
+        let (mut s, probe) = state();
+        probe.push_event(Event::Playhead { step: 2 });
+        probe.push_event(master(0.5));
+        s.poll(0.0);
+        let got = s.take_events();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], Event::Playhead { step: 2 });
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stop_confirmation_after_a_command_clears_the_grid_playhead() {
+        let (mut s, probe) = state();
+        let mut g = grid();
+        g.apply(&Event::Playhead { step: 3 });
+        probe.push_event(Event::Transport {
+            playing: false,
+            bpm: 120.0,
+        });
+        s.stop();
+        for e in s.take_events() {
+            g.apply(&e);
+        }
+        assert_eq!(g.playhead(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn grid_command_goes_to_the_link() {
+        let (mut s, probe) = state();
+        let cmd = Command::ToggleStep {
+            track: TrackId(1),
+            step: 4,
+        };
+        s.send_command(cmd);
+        assert_eq!(probe.sent(), vec![cmd]);
     }
 
     #[test]
