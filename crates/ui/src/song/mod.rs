@@ -7,6 +7,7 @@ pub mod demo;
 pub mod import;
 pub mod inserts;
 pub mod new_track;
+pub mod playhead;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;
