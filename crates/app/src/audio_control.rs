@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use rustdaw_ui::audio_settings::{
-    AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList,
+    AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, StreamTiming,
 };
 use rustdaw_ui::chrome::AudioInfo;
 
@@ -383,6 +383,14 @@ impl AudioDevices for AudioController {
     fn dropouts(&self) -> Option<u32> {
         Some(self.parts.health.dropouts())
     }
+
+    fn timing(&self) -> Option<StreamTiming> {
+        let health = &self.parts.health;
+        Some(StreamTiming {
+            block: health.block_frames(),
+            output_delay: health.output_delay(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -392,7 +400,6 @@ mod tests {
     use crate::stream_host::StreamHost;
     use rustdaw_model::TrackId;
     use rustdaw_protocol::Command;
-    use rustdaw_ui::audio_settings::StreamTiming;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -568,7 +575,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timing_reports_what_the_callback_measured() {
         let (c, _core, _old) = controller(None);
         assert_eq!(c.timing(), Some(StreamTiming::default()));

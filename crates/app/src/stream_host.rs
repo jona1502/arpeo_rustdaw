@@ -184,8 +184,9 @@ impl Slot {
     }
 }
 
-/// Der Audio Callback: füllt einen Block interleaved f32.
-pub type Callback = Box<dyn FnMut(&mut [f32]) + Send>;
+/// Der Audio Callback: füllt einen Block interleaved f32. Dazu kommt die Zeit vom Aufruf bis zur
+/// Wiedergabe des ersten Samples, wie der Treiber sie meldet, `None` ohne Angabe.
+pub type Callback = Box<dyn FnMut(&mut [f32], Option<std::time::Duration>) + Send>;
 
 /// Was tatsächlich geöffnet wurde.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,7 +277,11 @@ pub fn open_output<T>(
     let stream = device
         .build_output_stream(
             &config,
-            move |data: &mut [f32], _| callback(data),
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                // Unter ALSA ist das die Verzögerung im Puffer des Treibers (snd_pcm_delay).
+                let stamp = info.timestamp();
+                callback(data, stamp.playback.duration_since(&stamp.callback));
+            },
             on_error,
             None,
         )

@@ -308,16 +308,24 @@ impl StreamHealth {
             .saturating_add(self.overruns.load(Ordering::Relaxed))
     }
 
-    /// Setzt die Zähler auf 0, etwa nach dem Neustart der Ausgabe. Das Flag bleibt.
+    /// Setzt die Zähler und die Messung des Blocks auf 0, etwa nach dem Neustart der Ausgabe.
+    /// Das Flag bleibt.
     pub fn reset(&self) {
         self.errors.store(0, Ordering::Relaxed);
         self.overruns.store(0, Ordering::Relaxed);
+        self.block_frames.store(0, Ordering::Relaxed);
+        self.delay_nanos.store(0, Ordering::Relaxed);
     }
 
     /// Audio Thread: merkt Frames und Ausgabe Latenz eines Blocks, wie der Treiber sie meldet.
     /// `None` heißt, der Treiber nennt keine Latenz. Zu große Werte werden gekappt.
     pub fn note_block(&self, frames: usize, delay: Option<std::time::Duration>) {
-        let _ = (frames, delay);
+        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        let nanos = delay.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        self.block_frames.store(frames, Ordering::Relaxed);
+        // Ein leerer Block sagt nichts über die Latenz.
+        let nanos = if frames == 0 { 0 } else { nanos };
+        self.delay_nanos.store(nanos, Ordering::Relaxed);
     }
 
     /// Frames je Block des laufenden Streams, `None` vor dem ersten Block.
@@ -658,7 +666,8 @@ pub type Started = Result<(Opened, EngineHandle), String>;
 ///
 /// Die Engine bekommt die Master Verstärkung des Kerns, ihre Pegelbank kommt mit dem
 /// [`EngineHandle`] zurück. Der Audio Callback misst die
-/// Zeit je Block und zählt Blöcke, die länger dauerten als sie lang sind, als Aussetzer.
+/// Zeit je Block und zählt Blöcke, die länger dauerten als sie lang sind, als Aussetzer. Er
+/// merkt sich außerdem Frames und Ausgabe Latenz jedes Blocks ([`StreamHealth::note_block`]).
 #[cfg(feature = "audio")]
 pub fn start_output(
     host: &StreamHost,
@@ -677,7 +686,7 @@ pub fn start_output(
             let mut scratch = [0.0f32; SCRATCH_LEN];
             let channels = usize::from(channels);
             let mut denormals_off = false;
-            let callback: Callback = Box::new(move |data: &mut [f32]| {
+            let callback: Callback = Box::new(move |data: &mut [f32], delay| {
                 // Der Schalter gilt je Thread, also im Callback und nur beim ersten Aufruf.
                 if !denormals_off {
                     enable_ftz_daz();
@@ -689,6 +698,7 @@ pub fn start_output(
                 if deadline_missed(begin.elapsed(), frames, rate) {
                     health.mark_overrun();
                 }
+                health.note_block(frames, delay);
             });
             (callback, handle)
         };
@@ -1736,7 +1746,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_last_block_and_its_output_delay_are_kept_until_reset() {
         use std::time::Duration;
         let health = StreamHealth::default();
@@ -1756,7 +1765,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_and_delay_saturate_and_an_empty_block_is_unknown() {
         use std::time::Duration;
         let health = StreamHealth::default();
