@@ -95,6 +95,12 @@ pub enum TimelineEvent {
         /// Der Clip.
         clip: ClipId,
     },
+    /// Eintrag "Tempo aus Clip erkennen" im Clip Menü eines Audio Clips. Der Besitzer sucht die
+    /// Datei und erkennt.
+    DetectTempo {
+        /// Der Clip.
+        clip: ClipId,
+    },
     /// Ausschnitt oder Zoom haben sich geändert.
     ViewportChanged(Viewport),
     /// Senkrechte Scroll Position hat sich geändert (Pixel), für den Abgleich mit der Spurliste.
@@ -1100,6 +1106,10 @@ impl TimelineView {
                 cx.emit(TimelineEvent::OpenClip { track, clip });
             }
             ClipMenuItem::Delete if multi => self.delete_selected(cx),
+            ClipMenuItem::DetectTempo => {
+                self.select_and_emit(track, clip, cx);
+                cx.emit(TimelineEvent::DetectTempo { clip });
+            }
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
         }
         cx.notify();

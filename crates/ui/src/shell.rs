@@ -26,11 +26,11 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_THEME, default_registry,
+    HELP_SHORTCUTS, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
@@ -39,6 +39,9 @@ type PianoKey = (u64, Option<(TrackId, ClipId)>, Snap);
 
 /// Höhe der Reiterleiste im unteren Dock.
 const BOTTOM_TAB_H: f32 = 28.0;
+
+/// Meldung, wenn "Tempo erkennen" keinen Audio Clip mit Datei findet.
+const NO_TEMPO_SOURCE: &str = "Kein Audio Clip mit Datei gewählt";
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::history::{Commands, Edit, History, SetTempoEdit, ToggleStepEdit};
@@ -365,6 +368,10 @@ impl Shell {
                 },
                 SongEvent::SetSend(edit) => shell.state.record(*edit),
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::DetectTempo(Some(path)) => {
+                    shell.detect_tempo(std::slice::from_ref(path), cx)
+                }
+                SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
                 SongEvent::OpenEffect { track, slot } => shell.effects.request((*track, *slot)),
             }
@@ -536,6 +543,21 @@ impl Shell {
                 .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Befehl "Tempo erkennen": nimmt die Datei des gewählten Audio Clips der Song Seite, sonst
+    /// die des ersten Audio Clips mit Datei. Gibt es keine, meldet die Statusleiste das.
+    fn detect_tempo_of_selection(&mut self, cx: &mut Context<Self>) {
+        match self.song_page.read(cx).tempo_source() {
+            Some(path) => self.detect_tempo(&[path], cx),
+            None => self.report_no_tempo_source(cx),
+        }
+    }
+
+    /// Meldet in der Statusleiste, dass es keine Audio Datei zum Erkennen gibt.
+    fn report_no_tempo_source(&mut self, cx: &mut Context<Self>) {
+        self.status = Some((NO_TEMPO_SOURCE.into(), Instant::now()));
         cx.notify();
     }
 
@@ -850,6 +872,7 @@ impl Shell {
             TRACK_EXPAND_ALL => self
                 .song_page
                 .update(cx, |page, cx| page.set_all_collapsed(false, cx)),
+            TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
