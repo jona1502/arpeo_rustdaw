@@ -95,6 +95,13 @@ pub enum SongEvent {
     /// Doppelklick auf einen MIDI Clip: die Shell zeigt die Piano Roll. Der Clip ist schon
     /// gewählt ([`SongPage::selected`]).
     OpenPianoRoll,
+    /// Linksklick auf einen belegten Insert Chip: die Shell zeigt das Effektfenster.
+    OpenEffect {
+        /// Spur des Platzes.
+        track: TrackId,
+        /// Platz in der Spur, 0 bis 9.
+        slot: usize,
+    },
 }
 
 /// Fokus und Rückgabe der offenen Farbauswahl. Dass sie offen ist und für welche Spur, steht
@@ -543,6 +550,12 @@ impl SongPage {
     ) {
         self.menu.open_insert(InsertMenu { track, slot, at });
         cx.notify();
+    }
+
+    /// Bittet die Shell, das Effektfenster des belegten Platzes `slot` zu öffnen.
+    pub fn open_effect(&mut self, track: TrackId, slot: usize, cx: &mut Context<Self>) {
+        self.close_insert_menu(cx);
+        cx.emit(SongEvent::OpenEffect { track, slot });
     }
 
     /// Schließt das Insert Menü.

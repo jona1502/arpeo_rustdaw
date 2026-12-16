@@ -56,6 +56,8 @@ impl MixerEdit {
                 }
                 InsertChoice::Remove => inserts::remove_edit(project, track, slot)?,
             }),
+            // Das Effektfenster ist Oberfläche, kein Projekt Edit.
+            MixerEvent::OpenEffect { .. } => return None,
         };
         Some(edit)
     }
@@ -173,6 +175,20 @@ mod tests {
         let edit = MixerEdit::from_event(&p, &remove).expect("edit");
         edit.apply_project(&mut p);
         assert_eq!(p.track(TrackId(0)).expect("track").inserts[2], Slot::Empty);
+    }
+
+    #[test]
+    fn opening_an_effect_window_is_no_edit() {
+        let mut p = drums();
+        p.tracks[0].inserts[0] = rustdaw_model::Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        let event = MixerEvent::OpenEffect {
+            track: TrackId(0),
+            slot: 0,
+        };
+        assert_eq!(MixerEdit::from_event(&p, &event), None);
     }
 
     #[test]

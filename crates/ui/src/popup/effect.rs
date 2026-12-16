@@ -1,0 +1,397 @@
+//! Effektfenster: schwebende, verschiebbare Fenster für einen Insert Effekt.
+//!
+//! Die Ansicht zu [`crate::popup::effect_logic`]. Die Shell besitzt eine [`EffectLayer`] und
+//! zeichnet sie über der Oberfläche, wie das Send Fenster nur nicht an eine Seite gebunden,
+//! damit auch der Mixer Fenster öffnen kann. Die Fenster ändern kein Projekt selbst: Bypass
+//! und Entfernen gehen als Edits über die Shell (`effect_bypass`, `effect_remove`).
+//!
+//! Die Regler sind Attrappen ohne Werte. Parameter gehören nicht ins Modell, Klang und
+//! Werte liefert erst die Engine (Spur A, siehe ADR 0017).
+
+use std::collections::HashMap;
+
+use gpui::{
+    Anchor, AnyElement, App, Context, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Styled, TextOverflow, Window, anchored, deferred, div, point, px,
+};
+use rustdaw_model::Project;
+
+use crate::assets::{Icon, icon};
+use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
+use crate::popup::effect_logic::{
+    EFFECT_H, EFFECT_TITLE_H, EFFECT_W, EffectInfo, EffectWindows, Key, param_labels,
+};
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::widgets::checkbox::checkbox;
+
+/// Durchmesser einer Regler Attrappe in Pixeln.
+const KNOB: f32 = 40.0;
+/// Innenabstand des Rumpfes in Pixeln.
+const BODY_PAD: f32 = 14.0;
+
+/// Ein laufendes Verschieben: das Fenster und wo in ihm gegriffen wurde.
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    key: Key,
+    /// Abstand der Maus von der linken oberen Ecke des Fensters beim Greifen.
+    grab: (f32, f32),
+}
+
+/// Alle offenen Effektfenster samt Fokus und Verschieben, Teil der Shell.
+#[derive(Default)]
+pub struct EffectLayer {
+    windows: EffectWindows,
+    focus: HashMap<Key, FocusHandle>,
+    drag: Option<Drag>,
+    /// Ein Öffnen, das die Shell beim nächsten Zeichnen ausführt (dort gibt es das Fenster).
+    pending: Option<Key>,
+}
+
+impl EffectLayer {
+    /// Merkt vor, dass das Fenster für `key` geöffnet werden soll.
+    pub fn request(&mut self, key: Key) {
+        self.pending = Some(key);
+    }
+
+    /// Das vorgemerkte Öffnen, einmal.
+    pub fn take_request(&mut self) -> Option<Key> {
+        self.pending.take()
+    }
+
+    /// Die offenen Fenster, von hinten nach vorn.
+    pub fn keys(&self) -> &[Key] {
+        self.windows.keys()
+    }
+
+    /// Öffnet das Fenster oder holt es nach vorn, und gibt ihm den Fokus.
+    pub fn open(&mut self, key: Key, window: &mut Window, cx: &mut Context<Shell>) {
+        self.windows.open(key, size_of(window));
+        let focus = self
+            .focus
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Holt das Fenster nach vorn und gibt ihm den Fokus.
+    fn raise(&mut self, key: Key, window: &mut Window, cx: &mut Context<Shell>) {
+        if self.windows.focus(key) {
+            if let Some(focus) = self.focus.get(&key) {
+                window.focus(focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Schließt das Fenster. Der Fokus geht an das nächste Fenster, sonst an `fallback`.
+    pub fn close(
+        &mut self,
+        key: Key,
+        fallback: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        if self.windows.close(key) {
+            self.after_close(&[key], fallback, window, cx);
+        }
+    }
+
+    /// Räumt nach geschlossenen Fenstern auf und gibt den Fokus weiter.
+    pub fn after_close(
+        &mut self,
+        closed: &[Key],
+        fallback: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        for key in closed {
+            self.focus.remove(key);
+        }
+        if self.drag.is_some_and(|d| closed.contains(&d.key)) {
+            self.drag = None;
+        }
+        let next = self.windows.top().and_then(|k| self.focus.get(&k));
+        window.focus(next.unwrap_or(fallback), cx);
+        cx.notify();
+    }
+
+    /// Schließt Fenster, deren Platz nicht mehr belegt ist, und gibt sie zurück. Danach
+    /// gehört [`EffectLayer::after_close`] aufgerufen.
+    pub fn close_stale(&mut self, project: &Project) -> Vec<Key> {
+        self.windows.sync(project)
+    }
+
+    /// Die Fenster als Elemente, von hinten nach vorn, und beim Verschieben eine unsichtbare
+    /// Fläche über allem, die die Mausbewegung auffängt. `infos` sind die Angaben je offenem
+    /// Fenster in der Reihenfolge von [`EffectLayer::keys`].
+    pub fn render(
+        &self,
+        infos: &[(Key, EffectInfo)],
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Shell>,
+    ) -> Vec<AnyElement> {
+        let view = size_of(window);
+        let mut out = Vec::with_capacity(infos.len() + 1);
+        for (key, info) in infos {
+            let Some(pos) = self.windows.position(*key, view) else {
+                continue;
+            };
+            let Some(focus) = self.focus.get(key) else {
+                continue;
+            };
+            out.push(effect_window(*key, info, pos, focus, theme, cx));
+        }
+        if self.drag.is_some() {
+            out.push(drag_surface(window, cx));
+        }
+        out
+    }
+
+    fn start_drag(&mut self, key: Key, mouse: (f32, f32), window: &Window) {
+        if let Some(pos) = self.windows.position(key, size_of(window)) {
+            self.drag = Some(Drag {
+                key,
+                grab: (mouse.0 - pos.0, mouse.1 - pos.1),
+            });
+        }
+    }
+
+    fn drag_to(&mut self, mouse: (f32, f32), window: &Window) {
+        if let Some(d) = self.drag {
+            let pos = (mouse.0 - d.grab.0, mouse.1 - d.grab.1);
+            self.windows.move_to(d.key, pos, size_of(window));
+        }
+    }
+}
+
+/// Größe des Hauptfensters als Paar.
+fn size_of(window: &Window) -> (f32, f32) {
+    let v = window.viewport_size();
+    (f32::from(v.width), f32::from(v.height))
+}
+
+fn mouse(p: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+    (f32::from(p.x), f32::from(p.y))
+}
+
+/// Unsichtbare Fläche über dem ganzen Fenster, solange ein Fenster gezogen wird. Sie sieht
+/// Bewegung und Loslassen auch dann, wenn die Maus schneller ist als das Fenster.
+fn drag_surface(window: &Window, cx: &mut Context<Shell>) -> AnyElement {
+    let view = window.viewport_size();
+    deferred(
+        anchored()
+            .position(point(px(0.0), px(0.0)))
+            .anchor(Anchor::TopLeft)
+            .child(
+                div()
+                    .id("effect-drag-surface")
+                    .occlude()
+                    .w(view.width)
+                    .h(view.height)
+                    .cursor_grabbing()
+                    .on_mouse_move(cx.listener(|shell, e: &MouseMoveEvent, window, cx| {
+                        if e.pressed_button == Some(MouseButton::Left) {
+                            shell.effects.drag_to(mouse(e.position), window);
+                        } else {
+                            // Die Taste wurde außerhalb losgelassen.
+                            shell.effects.drag = None;
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|shell, _: &MouseUpEvent, _, cx| {
+                            shell.effects.drag = None;
+                            cx.notify();
+                        }),
+                    ),
+            ),
+    )
+    .with_priority(3)
+    .into_any_element()
+}
+
+/// Ein Effektfenster an der Stelle `pos`: Titelleiste mit Kreuz, darunter der Rumpf.
+fn effect_window(
+    key: Key,
+    info: &EffectInfo,
+    pos: (f32, f32),
+    focus: &FocusHandle,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let t = *theme;
+    let text = Hsla::from(t.text);
+    let muted = Hsla::from(t.text_muted);
+    let shell = cx.entity();
+    let on_bypass = move |_: bool, _: &mut Window, cx: &mut App| {
+        shell.update(cx, |shell, cx| shell.effect_bypass(key, cx));
+    };
+    let close = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+        let fallback = shell.focus_handle().clone();
+        shell.effects.close(key, &fallback, window, cx);
+    };
+    let title_bar = div()
+        .id(format!("effect-title-{}-{}", key.0.0, key.1))
+        .flex()
+        .items_center()
+        .flex_none()
+        .h(px(EFFECT_TITLE_H))
+        .pl(px(BODY_PAD))
+        .pr(px(6.0))
+        .gap(px(6.0))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .cursor_grab()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |shell, e: &MouseDownEvent, window, cx| {
+                shell.effects.raise(key, window, cx);
+                shell.effects.start_drag(key, mouse(e.position), window);
+                cx.notify();
+            }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_overflow(TextOverflow::Truncate("…".into()))
+                .text_size(px(FONT_RULER))
+                .font_weight(FontWeight::MEDIUM)
+                .child(info.title.clone()),
+        )
+        .child(
+            div()
+                .id(format!("effect-close-{}-{}", key.0.0, key.1))
+                .flex_none()
+                .size(px(20.0))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |shell, _: &MouseDownEvent, window, cx| {
+                        // Kein Ziehen aus dem Kreuz heraus.
+                        cx.stop_propagation();
+                        close(shell, window, cx);
+                    }),
+                )
+                .child(icon(Icon::Close).w(px(20.0)).h(px(20.0)).text_color(text)),
+        );
+    let knobs = param_labels(&info.effect).iter().fold(
+        div().flex().flex_row().flex_wrap().gap(px(14.0)),
+        |row, label| {
+            row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .size(px(KNOB))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(Hsla::from(t.border_strong))
+                            .bg(Hsla::from(t.control)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SMALL))
+                            .text_color(muted)
+                            .child(*label),
+                    ),
+            )
+        },
+    );
+    let body = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .gap(px(12.0))
+        .p(px(BODY_PAD))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(checkbox(
+                    "effect-bypass",
+                    "Bypass",
+                    info.bypass,
+                    &t,
+                    on_bypass,
+                ))
+                .child(
+                    div()
+                        .id(format!("effect-remove-{}-{}", key.0.0, key.1))
+                        .flex()
+                        .items_center()
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(Hsla::from(t.border))
+                        .bg(Hsla::from(t.control))
+                        .text_size(px(FONT_CHIP))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                                shell.effect_remove(key, cx);
+                            }),
+                        )
+                        .child("Entfernen"),
+                ),
+        )
+        .child(knobs)
+        .child(
+            div()
+                .text_size(px(FONT_SMALL))
+                .text_color(muted)
+                .child("Regler folgen, sobald die Engine den Effekt liefert (Spur A)."),
+        );
+    let panel = div()
+        .id(format!("effect-window-{}-{}", key.0.0, key.1))
+        .key_context("EffectWindow")
+        .track_focus(focus)
+        .occlude()
+        .flex()
+        .flex_col()
+        .w(px(EFFECT_W))
+        .h(px(EFFECT_H))
+        .rounded(px(POPUP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border_strong))
+        .bg(Hsla::from(t.panel))
+        .shadow_lg()
+        .text_color(text)
+        .on_key_down(cx.listener(move |shell, e: &KeyDownEvent, window, cx| {
+            if e.keystroke.key == "escape" {
+                close(shell, window, cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |shell, _: &MouseDownEvent, window, cx| {
+                shell.effects.raise(key, window, cx);
+            }),
+        )
+        .child(title_bar)
+        .child(body);
+    deferred(
+        anchored()
+            .position(point(px(pos.0), px(pos.1)))
+            .anchor(Anchor::TopLeft)
+            .child(panel),
+    )
+    .with_priority(1)
+    .into_any_element()
+}

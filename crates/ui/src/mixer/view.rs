@@ -79,6 +79,13 @@ pub enum MixerEvent {
         /// Die Wahl.
         choice: InsertChoice,
     },
+    /// Linksklick auf einen belegten Insert Platz: die Shell zeigt das Effektfenster. Kein Edit.
+    OpenEffect {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz in der Spur, 0 bis 9.
+        slot: usize,
+    },
 }
 
 /// Das offene Menü an einem Insert Platz.
@@ -561,6 +568,7 @@ impl MixerView {
                 Some(name) => (name.clone(), if row.bypass { t.text_dim } else { t.text }),
             };
             let slot = row.slot;
+            let filled = row.plugin.is_some();
             div()
                 .id(format!("mixer-insert-{}-{slot}", id.0))
                 .flex()
@@ -589,8 +597,20 @@ impl MixerView {
                         .child(label),
                 )
                 .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                    this.open_slot_menu(id, slot, e.position(), cx);
+                    if filled {
+                        this.menu = None;
+                        cx.emit(MixerEvent::OpenEffect { track: id, slot });
+                        cx.notify();
+                    } else {
+                        this.open_slot_menu(id, slot, e.position(), cx);
+                    }
                 }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.open_slot_menu(id, slot, e.position, cx);
+                    }),
+                )
         });
         let window_toggle = div()
             .id(format!("mixer-insert-window-{}", id.0))
