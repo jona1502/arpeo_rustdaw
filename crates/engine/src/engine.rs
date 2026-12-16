@@ -7,7 +7,9 @@
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
+use rustdaw_dsp::envelope::AdsrParams;
 use rustdaw_dsp::limiter::Limiter;
+use rustdaw_dsp::sampler::{SampleData, Sampler, SamplerMode, SamplerParams};
 use rustdaw_dsp::samples;
 use rustdaw_dsp::sanitize::sanitize;
 use std::f32::consts::FRAC_PI_4;
@@ -15,8 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const STEPS: usize = 16;
+/// Stimmen je Spur im Sampler.
 pub const MAX_VOICES: usize = 8;
-const INACTIVE: usize = usize::MAX;
+/// Note, mit der jeder Step den Sampler anschlaegt. Zugleich die Grundnote des Samples,
+/// das Sample klingt also in Originaltonhoehe.
+const STEP_NOTE: u8 = 60;
 
 /// Obergrenze des Master Begrenzers in dBFS.
 const LIMITER_CEILING_DB: f32 = -0.3;
@@ -95,8 +100,6 @@ pub struct Track {
     pub gain: f32,
     pub pan: f32,
     pub mute: bool,
-    voices: [usize; MAX_VOICES],
-    next_voice: usize,
 }
 
 impl Track {
@@ -108,15 +111,34 @@ impl Track {
             gain: 0.8,
             pan: 0.0,
             mute: false,
-            voices: [INACTIVE; MAX_VOICES],
-            next_voice: 0,
         }
     }
 
-    fn trigger(&mut self) {
-        // Reihum, die aelteste Stimme wird ueberschrieben, ohne Allokation.
-        self.voices[self.next_voice] = 0;
-        self.next_voice = (self.next_voice + 1) % MAX_VOICES;
+    /// Baut den Sampler dieser Spur, ausserhalb des Audio Threads (hier wird allokiert).
+    fn build_sampler(&self, sample_rate: f32) -> Sampler<MAX_VOICES> {
+        let mut sampler = Sampler::new(sample_rate);
+        sampler.set_params(&SamplerParams {
+            root_note: STEP_NOTE,
+            mode: SamplerMode::OneShot,
+            // Volle Stimme ohne Anschlagdynamik, Huellkurve ohne eigene Form:
+            // der Klang bleibt der des Samples.
+            velocity_amount: 0.0,
+            gain: 1.0,
+            amp_env: AdsrParams {
+                attack: 0.0,
+                decay: 0.0,
+                sustain: 1.0,
+                release: 0.0,
+            },
+            ..SamplerParams::default()
+        });
+        // Das Sample wurde mit der Rate der Engine gerechnet, das Verhaeltnis ist 1.
+        // Vorher war kein Sample gesetzt, es gibt nichts freizugeben.
+        let _ = sampler.set_sample(Some(SampleData::mono(
+            Arc::clone(&self.sample),
+            sample_rate,
+        )));
+        sampler
     }
 }
 
@@ -126,6 +148,8 @@ pub struct Engine {
     playing: bool,
     master: f32,
     tracks: Vec<Track>,
+    /// Ein Sampler je Spur, gleiche Reihenfolge wie `tracks`.
+    samplers: Vec<Sampler<MAX_VOICES>>,
     step: usize,
     countdown: f64,
     rx: CommandReceiver,
@@ -135,6 +159,9 @@ pub struct Engine {
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
     buf_l: Vec<f32>,
     buf_r: Vec<f32>,
+    // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
+    scratch_l: Vec<f32>,
+    scratch_r: Vec<f32>,
 }
 
 impl Engine {
@@ -146,6 +173,10 @@ impl Engine {
             48_000.0
         };
         let gains = vec![(0.0, 0.0); tracks.len()];
+        let samplers = tracks
+            .iter()
+            .map(|t| t.build_sampler(sample_rate))
+            .collect();
         // Der Begrenzer legt seine Puffer jetzt an, `render` allokiert nicht.
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
@@ -155,6 +186,7 @@ impl Engine {
             playing: false,
             master: 0.8,
             tracks,
+            samplers,
             step: 0,
             countdown: 0.0,
             rx,
@@ -163,6 +195,8 @@ impl Engine {
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
+            scratch_l: vec![0.0; LIMITER_BLOCK],
+            scratch_r: vec![0.0; LIMITER_BLOCK],
         }
     }
 
@@ -259,10 +293,12 @@ impl Engine {
         }
     }
 
-    fn fire_step(&mut self) {
-        for t in self.tracks.iter_mut() {
-            if !t.mute && t.steps[self.step] {
-                t.trigger();
+    /// Schlaegt alle Spuren an, deren Step aktiv ist. `offset` ist der Frame im aktuellen
+    /// Stueck, auf dem der Step beginnt, der Sampler startet die Stimme genau dort.
+    fn fire_step(&mut self, offset: usize) {
+        for (t, sampler) in self.tracks.iter().zip(self.samplers.iter_mut()) {
+            if !t.mute && t.steps.get(self.step).copied().unwrap_or(false) {
+                sampler.note_on(STEP_NOTE, 1.0, offset);
             }
         }
         self.playhead.store(self.step, Ordering::Relaxed);
@@ -283,42 +319,51 @@ impl Engine {
         let (frames, rest) = out.as_chunks_mut::<2>();
         // Ein loses Sample ohne Frame bekommt Stille statt alter Pufferwerte.
         rest.fill(0.0);
-        // Buffer voruebergehend aus self nehmen, damit `fire_step` frei bleibt.
+        // Puffer voruebergehend aus self nehmen, damit `fire_step` und die Sampler frei bleiben.
         // `take` ersetzt durch einen leeren Vec, das allokiert nicht.
         let mut buf_l = std::mem::take(&mut self.buf_l);
         let mut buf_r = std::mem::take(&mut self.buf_r);
+        let mut scratch_l = std::mem::take(&mut self.scratch_l);
+        let mut scratch_r = std::mem::take(&mut self.scratch_r);
         for chunk in frames.chunks_mut(LIMITER_BLOCK) {
             let n = chunk.len();
             let (Some(bl), Some(br)) = (buf_l.get_mut(..n), buf_r.get_mut(..n)) else {
                 break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK
             };
-            for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
-                if self.playing {
+            let (Some(sl), Some(sr)) = (scratch_l.get_mut(..n), scratch_r.get_mut(..n)) else {
+                break; // wie oben
+            };
+
+            // Steps im Stueck suchen. Der Zaehler laeuft wie zuvor je Frame, nur die Stimme
+            // startet jetzt ueber den Versatz im Sampler statt ueber den Aufruf im Frame.
+            if self.playing {
+                for offset in 0..n {
                     if self.countdown <= 0.0 {
-                        self.fire_step();
+                        self.fire_step(offset);
                         self.countdown += self.step_frames();
                     }
                     self.countdown -= 1.0;
                 }
+            }
 
-                let (mut l, mut r) = (0.0f32, 0.0f32);
-                for (t, &(gl, gr)) in self.tracks.iter_mut().zip(self.gains.iter()) {
-                    for v in t.voices.iter_mut() {
-                        if *v != INACTIVE {
-                            // `get` statt Index: ein leeres Sample beendet die Stimme sofort.
-                            if let Some(&s) = t.sample.get(*v) {
-                                l += s * gl;
-                                r += s * gr;
-                                *v += 1;
-                            } else {
-                                *v = INACTIVE;
-                            }
-                        }
-                    }
+            bl.fill(0.0);
+            br.fill(0.0);
+            for (sampler, &(gl, gr)) in self.samplers.iter_mut().zip(self.gains.iter()) {
+                sampler.render(sl, sr);
+                for (((dl, dr), &l), &r) in bl
+                    .iter_mut()
+                    .zip(br.iter_mut())
+                    .zip(sl.iter())
+                    .zip(sr.iter())
+                {
+                    *dl += l * gl;
+                    *dr += r * gr;
                 }
-                // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
-                *dl = sanitize(l * self.master);
-                *dr = sanitize(r * self.master);
+            }
+            // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
+            for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
+                *dl = sanitize(*dl * self.master);
+                *dr = sanitize(*dr * self.master);
             }
             self.limiter.process(bl, br);
             // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
@@ -328,6 +373,8 @@ impl Engine {
         }
         self.buf_l = buf_l;
         self.buf_r = buf_r;
+        self.scratch_l = scratch_l;
+        self.scratch_r = scratch_r;
     }
 }
 
@@ -585,9 +632,74 @@ mod tests {
         }
     }
 
+    /// Eine Spur, nur links, Gain 1, Master 1: Ausgang entspricht dem Sample.
+    fn plain_engine(sample: Vec<f32>, steps: &[usize]) -> (Engine, CommandSender) {
+        let (tx, rx) = command_queue();
+        let track = Track::new("t", sample, pattern(steps));
+        let mut e = Engine::new(SR, rx, vec![track]);
+        let mut tx = tx;
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.send(Command::Play).unwrap();
+        // Befehle uebernehmen, ohne dass schon ein Step Ton liefert.
+        e.render(&mut []);
+        (e, tx)
+    }
+
+    #[test]
+    fn step_onset_is_frame_accurate_across_block_sizes() {
+        // Bei 120 BPM feuert Step 1 auf Frame 5513 (Step 0 auf Frame 0, 5512.5 Frames je Step).
+        // Das Sample ist kuerzer als ein Step, davor und danach ist es still.
+        for block in [1usize, 64, 333, 512, 4096, 20_000] {
+            let (mut e, _tx) = plain_engine(vec![0.25; 3000], &[0, 1]);
+            let latency = e.latency_samples();
+            let mut out = vec![0.0f32; 2 * 12_000];
+            for b in out.chunks_mut(2 * block) {
+                e.render(b);
+            }
+            let onsets: Vec<usize> = out
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|&(i, f)| f[0].abs() > 0.01 && (i == 0 || out[2 * (i - 1)].abs() <= 0.01))
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(onsets.len(), 2, "Blockgroesse {block}: {onsets:?}");
+            let second = onsets[1] - latency;
+            assert!(
+                (5513..=5514).contains(&second),
+                "Blockgroesse {block}: zweiter Einsatz bei {second}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_hits_on_one_track_do_not_stack() {
+        // Das Sample ist laenger als ein Step. Ein erneuter Anschlag derselben Note ersetzt
+        // die laufende Stimme (kurzes Ausblenden), er addiert sich nicht darauf.
+        let (mut e, _tx) = plain_engine(vec![0.25; 20_000], &[0, 1, 2]);
+        let mut out = vec![0.0f32; 2 * 20_000];
+        for b in out.chunks_mut(2 * 512) {
+            e.render(b);
+        }
+        let peak = out.chunks(2).fold(0.0f32, |m, f| m.max(f[0].abs()));
+        assert!(peak < 0.3, "Anschlaege stapeln sich: {peak}");
+        assert!(peak > 0.2, "Anschlag fehlt: {peak}");
+    }
+
     #[test]
     fn render_matches_golden_hash() {
-        const GOLDEN: u64 = 0xbcfa_64b5_fd05_d92d;
+        const GOLDEN: u64 = 0x5f10_0e1f_6393_caf9;
         let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         let mut out = vec![0.0f32; 2 * 88200];
