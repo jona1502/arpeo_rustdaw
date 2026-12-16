@@ -31,6 +31,21 @@ pub fn orphaned(page: Page, bottom: Option<BottomTab>, held: FocusIn) -> bool {
         || (held.history && bottom != Some(BottomTab::History))
 }
 
+/// Wohin der Fokus nach dem Schließen eines Fensters (Palette, Übersicht, Einstellungen,
+/// BPM Frage) geht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// Zurück auf das Element, das ihn vor dem Öffnen hatte.
+    Previous,
+    /// Auf die Shell, weil das frühere Element nicht mehr gezeichnet wird.
+    Shell,
+}
+
+/// Entscheidet die Rückgabe des Fokus. `held` beschreibt, wo der Fokus vor dem Öffnen lag.
+pub fn restore_target(_page: Page, _bottom: Option<BottomTab>, _held: FocusIn) -> Restore {
+    Restore::Shell
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +100,41 @@ mod tests {
         assert!(!orphaned(Page::Beat, Some(BottomTab::History), held));
         assert!(orphaned(Page::Beat, None, held));
         assert!(orphaned(Page::Beat, Some(BottomTab::PianoRoll), held));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn restore_goes_back_to_an_element_that_is_still_drawn() {
+        let held = FocusIn { song: true, ..NONE };
+        assert_eq!(restore_target(Page::Song, None, held), Restore::Previous);
+        let held = FocusIn {
+            piano: true,
+            ..NONE
+        };
+        assert_eq!(
+            restore_target(Page::Beat, Some(BottomTab::PianoRoll), held),
+            Restore::Previous
+        );
+    }
+
+    #[test]
+    fn restore_falls_back_to_the_shell_when_the_element_is_gone() {
+        let held = FocusIn { song: true, ..NONE };
+        assert_eq!(restore_target(Page::Beat, None, held), Restore::Shell);
+        let held = FocusIn {
+            history: true,
+            ..NONE
+        };
+        assert_eq!(
+            restore_target(Page::Song, Some(BottomTab::Mixer), held),
+            Restore::Shell
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn restore_of_an_untracked_element_goes_back_to_it() {
+        // Fokus lag auf der Shell oder einem Element, das immer gezeichnet wird.
+        assert_eq!(restore_target(Page::Song, None, NONE), Restore::Previous);
     }
 }
