@@ -137,7 +137,7 @@ pub(crate) mod tests {
         assert!(s.wait_idle(WAIT).is_empty());
         assert!(ready(&s, AssetId(1)));
         assert!(ready(&s, AssetId(2)));
-        assert_eq!(s.loader().buffer(AssetId(2)).unwrap().left.len(), 960);
+        assert_eq!(s.loader().buffer(AssetId(2)).unwrap().len(), 960);
     }
 
     #[test]
