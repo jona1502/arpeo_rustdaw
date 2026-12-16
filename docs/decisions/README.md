@@ -16,6 +16,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0010 | Datenmodell der Song Seite | [0010-song-data-model.md](0010-song-data-model.md) |
 | 0011 | Seiten Song und Beat | [0011-pages.md](0011-pages.md) |
 | 0012 | Design Tokens, Icons und Schrift | [0012-design-tokens.md](0012-design-tokens.md) |
+| 0013 | Audio Einstellungen | [0013-audio-settings.md](0013-audio-settings.md) |
 
 ## Vorlage
 
