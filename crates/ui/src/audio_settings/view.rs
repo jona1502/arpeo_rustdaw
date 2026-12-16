@@ -22,11 +22,11 @@ use crate::theme::Theme;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 
 /// Breite des Fensters in Pixeln.
-pub const WINDOW_W: f32 = 560.0;
+pub const WINDOW_W: f32 = 660.0;
 /// Breite der Beschriftungen links in Pixeln.
 const LABEL_W: f32 = 150.0;
 /// Breite der Auswahlfelder in Pixeln.
-const FIELD_W: f32 = 340.0;
+const FIELD_W: f32 = 440.0;
 /// Höhe der Knöpfe in Pixeln.
 const BUTTON_H: f32 = 30.0;
 /// Breite der Knöpfe in Pixeln.

@@ -26,7 +26,7 @@ pub struct Message {
 }
 
 /// Längste Anzeige eines Gerätenamens in den Auswahlfeldern, in Zeichen.
-const NAME_MAX: usize = 44;
+const NAME_MAX: usize = 60;
 
 /// Was das Fenster weiß und anzeigt.
 #[derive(Clone, Debug)]
