@@ -77,6 +77,12 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(sample_rate: f32, rx: Receiver<Command>, tracks: Vec<Track>) -> Self {
+        // Eine unbrauchbare Abtastrate wuerde die Steplaenge zu 0 oder NaN machen.
+        let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
         let gains = vec![(0.0, 0.0); tracks.len()];
         Self {
             sample_rate,
@@ -122,7 +128,7 @@ impl Engine {
                     }
                 }
                 Command::Stop => self.playing = false,
-                Command::SetBpm(b) => self.bpm = b.clamp(20.0, 400.0),
+                Command::SetBpm(b) if b.is_finite() => self.bpm = b.clamp(20.0, 400.0),
                 Command::ToggleStep { track, step } => {
                     if let Some(s) = self
                         .tracks
@@ -141,12 +147,12 @@ impl Engine {
                         *s = on;
                     }
                 }
-                Command::SetGain { track, gain } => {
+                Command::SetGain { track, gain } if gain.is_finite() => {
                     if let Some(t) = self.tracks.get_mut(track) {
                         t.gain = gain.clamp(0.0, 2.0);
                     }
                 }
-                Command::SetPan { track, pan } => {
+                Command::SetPan { track, pan } if pan.is_finite() => {
                     if let Some(t) = self.tracks.get_mut(track) {
                         t.pan = pan.clamp(-1.0, 1.0);
                     }
@@ -156,7 +162,12 @@ impl Engine {
                         t.mute = mute;
                     }
                 }
-                Command::SetMaster(m) => self.master = m.clamp(0.0, 1.5),
+                Command::SetMaster(m) if m.is_finite() => self.master = m.clamp(0.0, 1.5),
+                // NaN und inf bei Tempo, Gain, Pan und Master: ignorieren, der alte Wert bleibt.
+                Command::SetBpm(_)
+                | Command::SetGain { .. }
+                | Command::SetPan { .. }
+                | Command::SetMaster(_) => {}
             }
         }
     }
@@ -182,7 +193,10 @@ impl Engine {
             *g = (angle.cos() * amp, angle.sin() * amp);
         }
 
-        for frame in out.as_chunks_mut::<2>().0 {
+        let (frames, rest) = out.as_chunks_mut::<2>();
+        // Ein loses Sample ohne Frame bekommt Stille statt alter Pufferwerte.
+        rest.fill(0.0);
+        for frame in frames {
             if self.playing {
                 if self.countdown <= 0.0 {
                     self.fire_step();
@@ -195,11 +209,12 @@ impl Engine {
             for (t, &(gl, gr)) in self.tracks.iter_mut().zip(self.gains.iter()) {
                 for v in t.voices.iter_mut() {
                     if *v != INACTIVE {
-                        let s = t.sample[*v];
-                        l += s * gl;
-                        r += s * gr;
-                        *v += 1;
-                        if *v >= t.sample.len() {
+                        // `get` statt Index: ein leeres Sample beendet die Stimme sofort.
+                        if let Some(&s) = t.sample.get(*v) {
+                            l += s * gl;
+                            r += s * gr;
+                            *v += 1;
+                        } else {
                             *v = INACTIVE;
                         }
                     }
@@ -325,7 +340,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_sample_does_not_panic() {
         let (mut e, tx) = one_track_engine(Vec::new());
         tx.send(Command::Play).unwrap();
@@ -335,7 +349,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_commands_are_ignored() {
         let (mut e, tx) = one_track_engine(vec![0.5; 64]);
         tx.send(Command::SetBpm(f32::NAN)).unwrap();
@@ -362,7 +375,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_sample_rate_and_odd_buffers_do_not_panic() {
         for sr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let (tx, rx) = channel();
