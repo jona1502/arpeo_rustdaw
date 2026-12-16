@@ -8,10 +8,10 @@
 //! * Die senkrechte Scroll Position hat eine Quelle ([`SharedScroll`]), beide Spalten lesen sie.
 //! * Der Abspielkopf folgt der Engine ([`playhead_from_event`]).
 
-use rustdaw_model::{ClipId, Project, Tick, TrackId};
+use rustdaw_model::{ClipId, Project, Rgb, Tick, Track, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
-use super::track_list::list_tracks;
+use super::track_list::{ListRow, list_rows};
 use crate::chrome::time_display::step_to_tick;
 use crate::design::{HEADER_H, RULER_H, TRACK_HEADER_H};
 
@@ -26,10 +26,13 @@ const _: () = {
     assert!(LIST_ROWS_TOP == HEADER_H);
 };
 
-/// Wie viele Zeilen die Spurliste hinter den Spuren zeigt (heute die Zeile "+ Send Spur"). Die
+/// Wie viele Zeilen die Spurliste hinter allen Spuren zeigt (die Zeile "+ Send Spur"). Die
 /// Zeitleiste bekommt dafür leere Zeilen gleicher Höhe, damit beide Spalten gleich weit
-/// scrollen und die Trennlinien bündig bleiben. Wer der Spurliste eine Zeile hinzufügt, erhöht
-/// den Wert.
+/// scrollen und die Trennlinien bündig bleiben. Die Zeile "+ Spur" steht dagegen mitten in der
+/// Liste: sie liegt in [`ordered_project`] als leere Platzhalter Spur ([`GAP_TRACK_ID`]) an
+/// ihrer Stelle. Wer der Spurliste eine Zeile hinzufügt (siehe `list_rows`), muss eine der
+/// beiden Stellen anpassen, der Test `every_list_row_has_a_timeline_row_at_the_same_height_and_place`
+/// schlägt sonst fehl.
 pub const TRAILING_ROWS: usize = 1;
 
 /// Kennung der leeren Platzhalter Spur, die [`ordered_project`] an die Stelle der Zeile
@@ -42,13 +45,28 @@ pub fn list_row_top(index: usize, row_h: f32, scroll_y: f32) -> f32 {
 }
 
 /// Eine Kopie des Projekts, deren Spuren in der Reihenfolge der Spurliste liegen (normale
-/// Spuren, darunter die Bus Spuren), damit die Zeitleiste dieselben Zeilen zeigt.
+/// Spuren, dann eine leere Platzhalter Spur für die Zeile "+ Spur", dann die Bus Spuren),
+/// damit die Zeitleiste dieselben Zeilen zeigt. Die Zeile "+ Send Spur" am Ende reserviert
+/// [`TRAILING_ROWS`].
 pub fn ordered_project(project: &Project) -> Project {
     // Die Kopie braucht die Zähler des Projekts, die privat sind, daher erst klonen und dann
     // die Spuren in Listenreihenfolge neu legen.
     let mut ordered = project.clone();
-    ordered.tracks = list_tracks(project).cloned().collect();
+    ordered.tracks = list_rows(project)
+        .into_iter()
+        .filter_map(|row| match row {
+            ListRow::Track(track) => Some(track.clone()),
+            ListRow::AddTrack => Some(gap_track()),
+            ListRow::AddSend => None,
+        })
+        .collect();
     ordered
+}
+
+/// Die leere Platzhalter Spur für die Zeile "+ Spur": ohne Clips, die Zeitleiste zeichnet nur
+/// eine leere Zeile.
+fn gap_track() -> Track {
+    Track::new(GAP_TRACK_ID, "", Rgb(0, 0, 0), TrackKind::Audio)
 }
 
 /// Ob es den Clip in der Spur noch gibt.
@@ -119,9 +137,7 @@ mod tests {
     use crate::design::TRACK_ROW_H;
     use crate::song::demo::demo_project;
     use crate::song::track_list::list_tracks;
-    use crate::song::track_list::{ListRow, list_rows};
     use crate::timeline::geometry::{max_scroll_y, row_top, rows_view_h};
-    use rustdaw_model::{Rgb, Track, TrackKind};
 
     fn names(p: &Project) -> Vec<String> {
         p.tracks.iter().map(|t| t.name.clone()).collect()
@@ -164,7 +180,7 @@ mod tests {
     #[test]
     fn at_max_scroll_the_last_row_ends_at_the_bottom_of_both_columns() {
         let p = mixed();
-        let rows = p.tracks.len() + TRAILING_ROWS;
+        let rows = ordered_project(&p).tracks.len() + TRAILING_ROWS;
         // Gleiche Höhe der Spalten unter dem Kopf: die Zeitleiste ist so hoch wie die Spalte
         // der Spurliste, ihr Zeilenbereich ist rows_view_h hoch.
         let total_h = 500.0;
@@ -177,7 +193,7 @@ mod tests {
         assert_eq!(list_bottom, total_h);
         assert_eq!(timeline_bottom, total_h);
         // Ohne die reservierten Zeilen würde die Zeitleiste früher anhalten.
-        assert!(max_scroll_y(p.tracks.len(), TRACK_ROW_H, view_h) < max);
+        assert!(max_scroll_y(rows - TRAILING_ROWS, TRACK_ROW_H, view_h) < max);
     }
 
     /// Projekte für die Bündigkeit: leer, nur normale Spuren, nur Busse, gemischt, Demo.
@@ -196,7 +212,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_list_row_has_a_timeline_row_at_the_same_height_and_place() {
         for p in layouts() {
             let rows = list_rows(&p);
@@ -230,7 +245,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_gap_row_has_no_clips_and_no_real_track_id() {
         for p in layouts() {
             let ordered = ordered_project(&p);
@@ -252,9 +266,19 @@ mod tests {
         let p = mixed();
         let list: Vec<String> = list_tracks(&p).map(|t| t.name.clone()).collect();
         let ordered = ordered_project(&p);
-        assert_eq!(names(&ordered), list);
-        // Die Busse stehen hinten, auch der in der Mitte der Projektliste.
+        // Ohne die Platzhalter Zeile sind es dieselben Spuren in derselben Reihenfolge.
+        let real: Vec<String> = ordered
+            .tracks
+            .iter()
+            .filter(|t| t.id != GAP_TRACK_ID)
+            .map(|t| t.name.clone())
+            .collect();
+        assert_eq!(real, list);
+        // Die Busse stehen hinten, auch der in der Mitte der Projektliste, und die Platzhalter
+        // Zeile liegt vor ihnen, hinter der letzten normalen Spur.
         assert_eq!(&list[list.len() - 2..], ["Room", "Plate"]);
+        let names = names(&ordered);
+        assert_eq!(&names[names.len() - 3..], ["", "Room", "Plate"]);
     }
 
     #[test]
@@ -266,18 +290,22 @@ mod tests {
         assert_eq!(ordered.sections, p.sections);
         assert_eq!(ordered.chords, p.chords);
         assert_eq!(ordered.loop_range, p.loop_range);
-        assert_eq!(ordered.tracks.len(), p.tracks.len());
+        assert_eq!(ordered.tracks.len(), p.tracks.len() + 1);
         for t in &p.tracks {
             assert_eq!(ordered.track(t.id), Some(t));
         }
     }
 
     #[test]
-    fn ordering_a_project_without_buses_changes_nothing() {
+    fn ordering_a_project_without_buses_only_appends_the_gap_row() {
         let p = demo_project();
-        assert_eq!(ordered_project(&p), p);
-        let empty = Project::new("leer");
-        assert_eq!(ordered_project(&empty), empty);
+        let ordered = ordered_project(&p);
+        assert_eq!(&ordered.tracks[..p.tracks.len()], &p.tracks[..]);
+        assert_eq!(ordered.tracks.len(), p.tracks.len() + 1);
+        // Ein leeres Projekt hat nur die Platzhalter Zeile für "+ Spur".
+        let empty = ordered_project(&Project::new("leer"));
+        assert_eq!(empty.tracks.len(), 1);
+        assert_eq!(empty.tracks[0].id, GAP_TRACK_ID);
     }
 
     #[test]

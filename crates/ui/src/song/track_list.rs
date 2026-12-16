@@ -109,8 +109,19 @@ pub enum ListRow<'a> {
 /// Alle Zeilen der Spurliste von oben nach unten: die normalen Spuren, "+ Spur", die Bus
 /// Spuren und "+ Send Spur". Die Ansicht und die Zeitleiste (siehe `song::wiring`) legen ihre
 /// Zeilen nach dieser einen Liste.
-pub fn list_rows(_project: &Project) -> Vec<ListRow<'_>> {
-    Vec::new()
+pub fn list_rows(project: &Project) -> Vec<ListRow<'_>> {
+    let mut rows: Vec<ListRow<'_>> = list_tracks(project)
+        .filter(|t| t.kind != TrackKind::Bus)
+        .map(ListRow::Track)
+        .collect();
+    rows.push(ListRow::AddTrack);
+    rows.extend(
+        list_tracks(project)
+            .filter(|t| t.kind == TrackKind::Bus)
+            .map(ListRow::Track),
+    );
+    rows.push(ListRow::AddSend);
+    rows
 }
 
 /// Die Insert Plätze im Fenster: der Name des Plugins oder `None` für einen freien Platz.
@@ -315,22 +326,16 @@ pub fn rows(
     picker: Option<(TrackId, &FocusHandle)>,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
-    let mut rows: Vec<Stateful<Div>> = Vec::new();
-    for track in list_tracks(project).filter(|t| t.kind != TrackKind::Bus) {
-        rows.push(row(project, track, theme, inserts, sends, picker, cx));
-    }
-    rows.push(
-        add_row("add-track", "Spur", theme)
-            .on_click(cx.listener(|page, _, _window, cx| page.add_track(TrackKind::Audio, cx))),
-    );
-    for track in list_tracks(project).filter(|t| t.kind == TrackKind::Bus) {
-        rows.push(row(project, track, theme, inserts, sends, picker, cx));
-    }
-    rows.push(
-        add_row("add-send-track", "Send Spur", theme)
-            .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx))),
-    );
-    rows
+    list_rows(project)
+        .into_iter()
+        .map(|entry| match entry {
+            ListRow::Track(track) => row(project, track, theme, inserts, sends, picker, cx),
+            ListRow::AddTrack => add_row("add-track", "Spur", theme)
+                .on_click(cx.listener(|page, _, _window, cx| page.add_track(TrackKind::Audio, cx))),
+            ListRow::AddSend => add_row("add-send-track", "Send Spur", theme)
+                .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx))),
+        })
+        .collect()
 }
 
 /// Eine Zeile "+ <Text>" am Ende einer Gruppe, der Aufrufer hängt den Klick an.
@@ -791,18 +796,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_project_lists_the_two_add_rows() {
         assert_eq!(row_names(&Project::new("t")), ["+Spur", "+Send"]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_track_sits_between_the_normal_tracks_and_the_buses() {
         let mut p = fixture();
         assert_eq!(row_names(&p).iter().filter(|n| *n == "+Spur").count(), 1);
         let names = row_names(&p);
-        let tail: Vec<&str> = names[names.len() - 6..]
+        let tail: Vec<&str> = names[names.len() - 7..names.len() - 1]
             .iter()
             .map(String::as_str)
             .collect();
