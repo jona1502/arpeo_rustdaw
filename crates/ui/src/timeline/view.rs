@@ -214,6 +214,9 @@ pub struct TimelineView {
     marquee: Option<Marquee>,
     /// Schnitt unter der Maus mit der Schere (für die Schnittlinie).
     cut: Option<Cut>,
+    /// Das Raster des laufenden Zugs (mit Alt aus), bestimmt die Mindestlänge beim Ziehen
+    /// einer ganzen Auswahl am Rand.
+    drag_snap: Snap,
     /// Was ein Klick ohne Zug an der Auswahl ändert: der Clip und ob umgeschaltet wird
     /// (Umschalt oder Strg) oder die Auswahl auf ihn schrumpft. Der Zug macht daraus nichts.
     click_on_up: Option<(ClipId, bool)>,
@@ -249,6 +252,7 @@ impl TimelineView {
             hover_edge: false,
             marquee: None,
             cut: None,
+            drag_snap: Snap::Off,
             click_on_up: None,
             focus: None,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
@@ -587,6 +591,7 @@ impl TimelineView {
                 let pointer = self.pointer(event.position, event.modifiers.control);
                 // Alt wird bei jeder Bewegung neu gelesen: mit Alt ist der Zug frei.
                 let snap = drag_snap(self.snap, event.modifiers.alt);
+                self.drag_snap = snap;
                 self.drag.update(&self.project, snap, pointer);
             } else {
                 // Die Taste wurde ausserhalb losgelassen, ohne dass wir es erfuhren.
