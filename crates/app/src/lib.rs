@@ -16,6 +16,8 @@ pub mod json;
 pub mod offline;
 #[cfg(feature = "gui")]
 pub mod peak_detail;
+pub mod plan_build;
+pub mod plan_link;
 #[cfg(feature = "gui")]
 pub mod song_port;
 #[cfg(feature = "audio")]

@@ -1,4 +1,4 @@
-//! Empfang der Song Stände aus der Oberfläche (ADR 0019, Schritt 3 und Vorbereitung von 5).
+//! Empfang der Song Stände aus der Oberfläche und Bau des Plans (ADR 0019, Schritte 3 und 5).
 //!
 //! Die Oberfläche meldet über [`SongSink`] gedrosselt einen [`SongSnapshot`]. [`ChannelSink`]
 //! reicht ihn über einen Kanal an einen eigenen Thread weiter, der UI Thread wartet nie. Dort
@@ -6,38 +6,61 @@
 //! Audio Datei wird verlangt, unbenutzte fallen heraus. Fehler beim Laden landen einmal auf
 //! stderr.
 //!
-//! Noch ohne Plan: Den Plan der Engine baut erst der Integrationsschritt (ADR 0019, Schritt 5).
-//! Der Haken dafür ist [`SongOwner::plan_due`], er meldet, wann der Plan neu zu bauen wäre.
+//! Sobald sich der Song (Revision) oder die bereiten Puffer (Generation des Laders) ändern, baut
+//! der Thread mit [`crate::plan_build::build_plan`] einen neuen Plan und schickt ihn über
+//! [`PlanOutbox`] an die Brücke, die ihn an die Engine reicht. Meldet die Brücke eine neue Engine
+//! ([`ChannelSink::rate_notifier`]), lädt der Lader auf deren Rate und der Plan wird neu gebaut.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use rustdaw_engine::Plan;
 use rustdaw_ui::song::publish::{SongSink, SongSnapshot};
 
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
 use crate::clip_sync::ClipSync;
+use crate::plan_build::{AssetTiming, PlanIds, build_plan};
+use crate::plan_link::PlanOutbox;
 
 /// Wie oft der Thread nach fertigen Ladevorgängen schaut, solange etwas lädt.
 pub const LOAD_POLL: Duration = Duration::from_millis(20);
 
+/// Nachricht an den Thread von [`spawn`].
+#[derive(Debug)]
+pub enum SongMessage {
+    /// Ein neuer Stand des Songs.
+    Snapshot(SongSnapshot),
+    /// Eine neue Engine mit dieser Rate ist eingehängt.
+    EngineRate(u32),
+}
+
 /// Schickt jeden Stand über einen Kanal an den Thread von [`spawn`]. Kehrt sofort zurück.
 pub struct ChannelSink {
-    tx: Sender<SongSnapshot>,
+    tx: Sender<SongMessage>,
 }
 
 impl ChannelSink {
     /// Sender und Empfänger eines neuen Kanals.
-    pub fn channel() -> (Self, Receiver<SongSnapshot>) {
+    pub fn channel() -> (Self, Receiver<SongMessage>) {
         let (tx, rx) = mpsc::channel();
         (Self { tx }, rx)
+    }
+
+    /// Meldet dem Thread die Rate einer neuen Engine, für [`crate::plan_link::PlanInbox`]. Der
+    /// Thread endet erst, wenn auch dieser Melder fallen gelassen ist.
+    pub fn rate_notifier(&self) -> impl FnMut(u32) + 'static {
+        let tx = self.tx.clone();
+        move |rate| {
+            let _ = tx.send(SongMessage::EngineRate(rate));
+        }
     }
 }
 
 impl SongSink for ChannelSink {
     fn publish(&self, snapshot: SongSnapshot) {
         // Ist der Thread weg, gibt es niemanden mehr, der den Stand braucht.
-        let _ = self.tx.send(snapshot);
+        let _ = self.tx.send(SongMessage::Snapshot(snapshot));
     }
 }
 
@@ -47,6 +70,7 @@ pub struct SongOwner {
     latest: Option<SongSnapshot>,
     /// Revision des Stands und Generation des Laders beim letzten [`SongOwner::plan_due`].
     planned: Option<(u64, u64)>,
+    ids: PlanIds,
 }
 
 impl SongOwner {
@@ -56,6 +80,7 @@ impl SongOwner {
             sync: ClipSync::new(loader),
             latest: None,
             planned: None,
+            ids: PlanIds::new(),
         }
     }
 
@@ -92,11 +117,16 @@ impl SongOwner {
         &self.sync
     }
 
+    /// Eine neue Engine mit der Rate `sample_rate` ist eingehängt. Der Lader lädt bei einer
+    /// anderen Rate alles neu, und der Plan ist in jedem Fall wieder fällig, denn die neue Engine
+    /// hat noch keinen.
+    pub fn set_engine_rate(&mut self, sample_rate: u32) {
+        self.sync.set_sample_rate(sample_rate);
+        self.planned = None;
+    }
+
     /// Der Stand, wenn sich seit dem letzten Aufruf Song (Revision) oder bereite Puffer
-    /// (Generation des Laders) geändert haben, sonst `None`.
-    ///
-    /// Haken für ADR 0019, Schritt 5: Dort baut die app aus diesem Stand und den Puffern des
-    /// Laders den Plan und schickt ihn an die Engine.
+    /// (Generation des Laders) geändert haben oder eine neue Engine da ist, sonst `None`.
     pub fn plan_due(&mut self) -> Option<&SongSnapshot> {
         let latest = self.latest.as_ref()?;
         let inputs = (latest.revision, self.sync.loader().generation());
@@ -106,46 +136,82 @@ impl SongOwner {
         self.planned = Some(inputs);
         Some(latest)
     }
+
+    /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
+    /// Laders und mit allen Quellen, die bereit sind. Kennungen zählen ab 1.
+    pub fn next_plan(&mut self) -> Option<Box<Plan>> {
+        let snapshot = self.plan_due()?.clone();
+        let timings: Vec<AssetTiming> = snapshot
+            .assets
+            .iter()
+            .map(|a| AssetTiming {
+                id: a.id,
+                duration_seconds: a.duration_seconds,
+                nominal_ticks: a.nominal_ticks,
+            })
+            .collect();
+        let loader = self.sync.loader();
+        let plan = build_plan(
+            self.ids.next_id(),
+            loader.sample_rate(),
+            &snapshot.project,
+            &timings,
+            |asset| loader.buffer(asset),
+        );
+        Some(Box::new(plan))
+    }
 }
 
 /// Startet den Besitzer in einem eigenen Thread mit einem Lader für die Engine Rate
-/// `sample_rate`. Der Thread endet, sobald der zurückgegebene Sender fallen gelassen ist.
-pub fn spawn(sample_rate: u32) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
+/// `sample_rate`. Fertige Pläne gehen an `plans`. Der Thread endet, sobald der zurückgegebene
+/// Sender und alle seine Melder ([`ChannelSink::rate_notifier`]) fallen gelassen sind.
+pub fn spawn(
+    sample_rate: u32,
+    plans: PlanOutbox,
+) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
     let loader = ClipLoader::new(sample_rate, DEFAULT_WORKERS)?;
     let (sink, rx) = ChannelSink::channel();
     let mut owner = SongOwner::new(loader);
     let thread = std::thread::Builder::new()
         .name("rustdaw-song".to_string())
-        .spawn(move || run(&mut owner, &rx))?;
+        .spawn(move || run(&mut owner, &rx, &plans))?;
     Ok((sink, thread))
 }
 
-/// Schleife des Threads: wartet auf Stände, schaut nach Ladevorgängen, solange etwas lädt, und
-/// endet, wenn der Sender weg ist.
-fn run(owner: &mut SongOwner, rx: &Receiver<SongSnapshot>) {
+/// Schleife des Threads: wartet auf Nachrichten, schaut nach Ladevorgängen, solange etwas lädt,
+/// schickt einen neuen Plan, sobald er fällig ist, und endet, wenn alle Sender weg sind.
+fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox) {
     loop {
         let message = if owner.sync().loader().is_idle() {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
             rx.recv_timeout(LOAD_POLL)
         };
-        match message {
-            Ok(mut snapshot) => {
-                // Nur der neueste Stand zählt.
-                while let Ok(newer) = rx.try_recv() {
-                    snapshot = newer;
-                }
-                owner.receive(snapshot);
-            }
-            Err(RecvTimeoutError::Timeout) => {}
+        let first = match message {
+            Ok(message) => Some(message),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
+        };
+        // Nur der neueste Stand zählt, jede neue Rate wird übernommen.
+        let mut snapshot = None;
+        for message in first
+            .into_iter()
+            .chain(std::iter::from_fn(|| rx.try_recv().ok()))
+        {
+            match message {
+                SongMessage::Snapshot(newer) => snapshot = Some(newer),
+                SongMessage::EngineRate(rate) => owner.set_engine_rate(rate),
+            }
+        }
+        if let Some(snapshot) = snapshot {
+            owner.receive(snapshot);
         }
         for line in owner.poll() {
             eprintln!("rustdaw: Audio Datei nicht geladen: {line}");
         }
-        if owner.plan_due().is_some() {
-            // TODO(ADR 0019, Schritt 5): Plan aus dem Stand und den Puffern des Laders bauen
-            // und über den Plan Ring an die Engine schicken.
+        if let Some(plan) = owner.next_plan() {
+            // Ist die Brücke weg, hört niemand mehr zu, der Thread endet mit dem Sender.
+            let _ = plans.send(plan);
         }
     }
 }
@@ -240,9 +306,103 @@ mod tests {
     fn the_thread_takes_snapshots_and_ends_with_the_sink() {
         let dir = temp_dir("thread");
         let a = write_fixture(&dir, "a.wav", 480);
-        let (sink, thread) = spawn(48_000).unwrap();
+        let (plans, _inbox) = crate::plan_link::plan_channel();
+        let (sink, thread) = spawn(48_000, plans).unwrap();
         sink.publish(snapshot(1, vec![source(1, &a)]));
         sink.publish(snapshot(2, Vec::new()));
+        drop(sink);
+        thread.join().expect("Thread endet ohne Panic");
+    }
+
+    /// Stand mit einem Projekt, in dem Quelle 1 ab Tick 960 (0,5 s bei 120 BPM) eine Sekunde lang
+    /// auf der ersten Spur liegt.
+    fn clip_snapshot(revision: u64, path: &Path) -> SongSnapshot {
+        let mut project = crate::plan_build::tests::project(120.0);
+        crate::plan_build::tests::add_clip(&mut project, 0, 1, (960, 1_920, 0), 0.0);
+        SongSnapshot {
+            revision,
+            project: Arc::new(project),
+            assets: vec![AssetSource {
+                id: AssetId(1),
+                path: path.to_path_buf(),
+                duration_seconds: 0.01,
+                nominal_ticks: Tick(19),
+            }],
+        }
+    }
+
+    #[test]
+    fn plans_count_from_one_and_carry_the_loaded_clips() {
+        let dir = temp_dir("plans");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        assert!(o.next_plan().is_none(), "vor dem ersten Stand");
+        o.receive(clip_snapshot(1, &a));
+        let first = o.next_plan().expect("fällig");
+        assert_eq!((first.id, first.sample_rate), (1, 48_000));
+        assert!(first.regions.is_empty(), "die Quelle lädt noch");
+        assert_eq!(first.tracks.len(), 1);
+        assert!(o.next_plan().is_none());
+        o.wait_idle(WAIT);
+        let second = o.next_plan().expect("die Quelle ist bereit");
+        assert_eq!(second.id, 2);
+        assert_eq!(second.regions.len(), 1);
+        assert_eq!(second.regions[0].start_sample, 24_000);
+        assert_eq!(
+            second.regions[0].len_samples, 480,
+            "gekürzt auf das Material"
+        );
+    }
+
+    #[test]
+    fn a_new_engine_reloads_at_its_rate_and_gets_a_new_plan() {
+        let dir = temp_dir("rate");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        o.receive(clip_snapshot(1, &a));
+        o.wait_idle(WAIT);
+        assert!(o.next_plan().is_some());
+        // Gleiche Rate, neue Engine: kein neues Laden, aber ein neuer Plan.
+        o.set_engine_rate(48_000);
+        assert_eq!(o.sync().loader().loads_started(), 1);
+        let same = o.next_plan().expect("die neue Engine braucht einen Plan");
+        assert_eq!(same.regions.len(), 1);
+        // Andere Rate: neu laden, bis dahin ein Plan ohne Bereiche für die neue Rate.
+        o.set_engine_rate(44_100);
+        assert_eq!(o.sync().loader().sample_rate(), 44_100);
+        let silent = o.next_plan().expect("fällig");
+        assert_eq!(silent.sample_rate, 44_100);
+        assert!(silent.regions.is_empty());
+        o.wait_idle(WAIT);
+        let reloaded = o.next_plan().expect("neu geladen");
+        assert_eq!(reloaded.regions.len(), 1);
+        assert_eq!(reloaded.regions[0].start_sample, 22_050);
+    }
+
+    #[test]
+    fn the_thread_sends_a_plan_that_sounds_in_the_engine() {
+        use rustdaw_engine::{Command, demo_engine};
+        let dir = temp_dir("e2e");
+        let a = write_fixture(&dir, "a.wav", 4_800);
+        let (plans, mut inbox) = crate::plan_link::plan_channel();
+        let (sink, thread) = spawn(48_000, plans).unwrap();
+        sink.publish(clip_snapshot(1, &a));
+        let deadline = std::time::Instant::now() + WAIT;
+        let plan = loop {
+            if let Some(plan) = inbox.take().filter(|p| !p.regions.is_empty()) {
+                break plan;
+            }
+            assert!(std::time::Instant::now() < deadline, "kein Plan mit Clip");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let (mut engine, mut tx) = demo_engine(48_000.0);
+        tx.set_plan(plan).unwrap();
+        tx.send(Command::Play).unwrap();
+        let out = crate::offline::render_aligned(&mut engine, 48_000, 30_000);
+        assert!(out.left[..24_000].iter().all(|&s| s == 0.0));
+        assert!(out.left[24_000] > 0.0, "der Clip beginnt bei 0,5 s");
+        assert!(out.right[24_000] < 0.0);
+        assert!(out.left[28_800..].iter().all(|s| s.abs() < 1e-6));
         drop(sink);
         thread.join().expect("Thread endet ohne Panic");
     }

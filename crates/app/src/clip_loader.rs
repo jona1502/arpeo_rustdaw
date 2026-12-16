@@ -3,7 +3,9 @@
 //! [`ClipLoader`] macht aus importierten Dateien fertige Puffer für den Wiedergabeplan: Er
 //! nimmt Aufträge an (`AssetId` und Pfad), dekodiert sie in eigenen Lader Threads mit
 //! [`rustdaw_io::load_audio`] auf die Rate der Engine und hält das Ergebnis als
-//! `Arc<AudioBuffer>`. Jede Quelle wird einmal geladen und von allen Bereichen des Plans geteilt.
+//! `Arc<ClipAudio>`, also schon im Format des Plans der Engine. Jede Quelle wird einmal geladen,
+//! einmal gewandelt (im Lader Thread) und von allen Bereichen und allen Plänen geteilt, ein neuer
+//! Plan kopiert kein Audio.
 //!
 //! Threads und Besitz:
 //!
@@ -32,7 +34,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustdaw_io::{AudioBuffer, load_audio};
+use rustdaw_engine::ClipAudio;
+use rustdaw_io::load_audio;
 use rustdaw_model::AssetId;
 
 /// Anzahl der Lader Threads, wenn die app nichts anderes wählt.
@@ -43,8 +46,8 @@ pub const DEFAULT_WORKERS: usize = 2;
 pub enum LoadState {
     /// Auftrag läuft oder wartet. Der Bereich im Plan spielt so lange Stille.
     Loading,
-    /// Dekodiert und auf die Rate des Laders gewandelt.
-    Ready(Arc<AudioBuffer>),
+    /// Dekodiert, auf die Rate des Laders gewandelt und fertig für den Plan.
+    Ready(Arc<ClipAudio>),
     /// Laden ist gescheitert, mit lesbarem Grund. Bleibt so, bis Pfad oder Rate wechseln oder
     /// der Eintrag entfernt wird.
     Failed(String),
@@ -82,7 +85,7 @@ struct Job {
 struct Done {
     asset: AssetId,
     ticket: u64,
-    result: Result<AudioBuffer, String>,
+    result: Result<ClipAudio, String>,
 }
 
 /// Lädt Quellen im Hintergrund und hält sie als geteilte Puffer bereit.
@@ -236,7 +239,7 @@ impl ClipLoader {
     }
 
     /// Der Puffer, falls die Quelle bereit ist. Ein Klon des `Arc`, für den Plan.
-    pub fn buffer(&self, asset: AssetId) -> Option<Arc<AudioBuffer>> {
+    pub fn buffer(&self, asset: AssetId) -> Option<Arc<ClipAudio>> {
         match self.state(asset)? {
             LoadState::Ready(buffer) => Some(Arc::clone(buffer)),
             _ => None,
@@ -338,8 +341,8 @@ impl ClipLoader {
 }
 
 /// Bytes der Samples beider Kanäle.
-fn buffer_bytes(buffer: &AudioBuffer) -> usize {
-    (buffer.left.len() + buffer.right.len()) * std::mem::size_of::<f32>()
+fn buffer_bytes(buffer: &ClipAudio) -> usize {
+    (buffer.left().len() + buffer.right().len()) * std::mem::size_of::<f32>()
 }
 
 /// Schleife eines Lader Threads: holt Aufträge, bis der Lader fallen gelassen wird.
@@ -369,20 +372,19 @@ fn worker(jobs: &Mutex<Receiver<Job>>, done: &Sender<Done>, rate: &AtomicU32) {
 
 /// Dekodiert eine Datei. Eine Panik im Dekoder wird zum Fehler, damit der Eintrag nicht ewig
 /// wartet und der Thread weiterläuft.
-fn decode(path: &Path, rate: u32) -> Result<AudioBuffer, String> {
+fn decode(path: &Path, rate: u32) -> Result<ClipAudio, String> {
     let loaded = catch_unwind(AssertUnwindSafe(|| load_audio(path, rate)))
         .map_err(|_| "Dekoder abgebrochen".to_string())?;
-    let mut buffer = loaded.map_err(|e| e.to_string())?;
-    // Der Puffer lebt lange und wird gezählt: überschüssige Kapazität zurückgeben.
-    buffer.left.shrink_to_fit();
-    buffer.right.shrink_to_fit();
-    Ok(buffer)
+    let buffer = loaded.map_err(|e| e.to_string())?;
+    // Einmal hier wandeln, nicht bei jedem Plan. `ClipAudio` gibt überschüssige Kapazität
+    // zurück, der Puffer lebt lange und wird gezählt.
+    Ok(ClipAudio::new(buffer.left, buffer.right))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_io::{WavFormat, write_wav};
+    use rustdaw_io::{AudioBuffer, WavFormat, write_wav};
     use std::path::PathBuf;
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -434,11 +436,11 @@ mod tests {
             }]
         );
         let buf = l.buffer(AssetId(1)).expect("bereit");
-        assert_eq!(buf.sample_rate, 48_000);
-        assert_eq!(buf.left.len(), 4_800);
-        assert_eq!(buf.right.len(), 4_800);
-        assert!((buf.left[0] + 0.5).abs() < 1e-6);
-        assert!((buf.right[0] - 0.5).abs() < 1e-6);
+        assert_eq!(l.sample_rate(), 48_000);
+        assert_eq!(buf.left().len(), 4_800);
+        assert_eq!(buf.right().len(), 4_800);
+        assert!((buf.left()[0] + 0.5).abs() < 1e-6);
+        assert!((buf.right()[0] - 0.5).abs() < 1e-6);
         assert_eq!(l.bytes(AssetId(1)), Some(bytes));
         assert_eq!(l.total_bytes(), bytes);
         assert!(l.is_idle());
@@ -453,11 +455,10 @@ mod tests {
         l.request(AssetId(1), &path);
         l.wait_idle(WAIT);
         let buf = l.buffer(AssetId(1)).expect("bereit");
-        assert_eq!(buf.sample_rate, 48_000);
         assert!(
-            (buf.left.len() as i64 - 48_000).abs() <= 4,
+            (buf.len() as i64 - 48_000).abs() <= 4,
             "Länge {}",
-            buf.left.len()
+            buf.len()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -478,7 +479,7 @@ mod tests {
                 "{asset:?}: {:?}",
                 l.state(asset)
             );
-            assert_eq!(l.buffer(asset), None);
+            assert!(l.buffer(asset).is_none());
             assert_eq!(l.bytes(asset), None);
         }
         assert!(
@@ -519,7 +520,7 @@ mod tests {
         assert!(l.request(AssetId(1), &long));
         let events = l.wait_idle(WAIT);
         assert_eq!(events.len(), 1, "das Ergebnis des alten Pfads verfällt");
-        assert_eq!(l.buffer(AssetId(1)).expect("bereit").left.len(), 960);
+        assert_eq!(l.buffer(AssetId(1)).expect("bereit").len(), 960);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -539,13 +540,12 @@ mod tests {
         assert_eq!(l.sample_rate(), 44_100);
         assert!(l.generation() > before, "bereite Puffer sind weggefallen");
         assert!(matches!(l.state(AssetId(1)), Some(LoadState::Loading)));
-        assert_eq!(l.buffer(AssetId(2)), None);
+        assert!(l.buffer(AssetId(2)).is_none());
         assert_eq!(l.loads_started(), 4);
         l.wait_idle(WAIT);
         for asset in [AssetId(1), AssetId(2)] {
             let buf = l.buffer(asset).expect("bereit");
-            assert_eq!(buf.sample_rate, 44_100);
-            assert!((buf.left.len() as i64 - 4_410).abs() <= 4, "{asset:?}");
+            assert!((buf.len() as i64 - 4_410).abs() <= 4, "{asset:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

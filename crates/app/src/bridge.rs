@@ -16,14 +16,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use rustdaw_engine::{
-    Command as EngineCommand, CommandSender, Engine, MeterReader, MeterReading, demo_engine,
-    enable_ftz_daz,
+    Command as EngineCommand, CommandSender, Engine, MeterReader, MeterReading, PositionReader,
+    SongPosition, demo_engine, enable_ftz_daz,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 #[cfg(feature = "audio")]
 use crate::audio_conf::AudioConf;
+use crate::plan_link::PlanInbox;
 #[cfg(feature = "audio")]
 use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
 
@@ -49,6 +50,8 @@ pub const MASTER_GAIN_MIN: f32 = 0.0;
 pub const MASTER_GAIN_MAX: f32 = 2.0;
 /// Dauer der Rampe zu einer neuen Master Verstärkung in Sekunden.
 pub const GAIN_RAMP_SECS: f32 = 0.015;
+/// Kürzester Abstand zweier [`Event::Position`] Meldungen, etwa 60 pro Sekunde (ADR 0019).
+pub const POSITION_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// Längste Rampe in Frames, damit eine absurde Abtastrate die Rampe nicht endlos macht.
 const MAX_RAMP_FRAMES: u32 = 1 << 20;
@@ -238,10 +241,9 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
         // Die Engine hat noch keine Parameter nach ParamId. Sobald Spur A auf das Protokoll
         // umstellt, entfällt diese Brücke ohnehin.
         Command::SetParam { .. } => None,
-        // TODO(ADR 0019 Schritt 5): auf `EngineCommand::Seek` und `EngineCommand::SetLoop`
-        // übersetzen, sobald die Brücke Pläne schickt. Bis dahin wirken Springen und Schleife
-        // nur in der Anzeige.
-        Command::Seek { .. } | Command::SetLoop { .. } => None,
+        // Die Engine rechnet mit der Tempo Tabelle ihres Plans um, ohne Plan wirkt beides nicht.
+        Command::Seek { tick } => Some(EngineCommand::Seek { tick }),
+        Command::SetLoop { on } => Some(EngineCommand::SetLoop { on }),
     }
 }
 
@@ -481,11 +483,20 @@ pub fn render_block(
     }
 }
 
-/// Der Zugang zu einer Engine: Befehlskanal, Abspielposition und Pegelbank.
+/// Der Zugang zu einer Engine: Befehlskanal, Abspielposition, Pegelbank und Rate.
 pub struct EngineHandle {
     tx: CommandSender,
     playhead: Arc<AtomicUsize>,
     meters: MeterReader,
+    position: PositionReader,
+    sample_rate: u32,
+}
+
+impl EngineHandle {
+    /// Rate der Engine in Hz, für die der Plan gebaut werden muss.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
 }
 
 /// Eine neue Demo Engine für `sample_rate`. Die Engine geht in den Audio Callback, der Zugang
@@ -494,12 +505,16 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let (engine, tx) = demo_engine(sample_rate);
     let playhead = engine.playhead();
     let meters = engine.meters();
+    let position = engine.position();
     (
         engine,
         EngineHandle {
             tx,
             playhead,
             meters,
+            position,
+            // `as` sättigt, eine Rate ist nie negativ oder größer als `u32`.
+            sample_rate: sample_rate.round() as u32,
         },
     )
 }
@@ -534,6 +549,16 @@ pub struct BridgeCore {
     initial: Vec<InitialTrack>,
     /// Der Zustand der Steps, wie die Oberfläche ihn kennt, für eine neue Engine.
     steps: Vec<Vec<bool>>,
+    /// Pläne aus dem Thread des Songs (ADR 0019), `None` ohne Song (Mock, ohne Gerät).
+    plans: Option<PlanInbox>,
+    /// Songposition der Engine, Quelle von [`Event::Position`].
+    position: PositionReader,
+    /// Zuletzt gemeldete Position und wann.
+    last_position: Option<(SongPosition, std::time::Instant)>,
+    /// Nach `Stop` und `Seek` wird die nächste Position ohne Drosselung gemeldet.
+    position_forced: bool,
+    /// Schleife an oder aus, wie die Oberfläche sie geschaltet hat, für eine neue Engine.
+    looping: bool,
 }
 
 impl BridgeCore {
@@ -570,6 +595,10 @@ impl BridgeCore {
         let core = Self {
             playhead: engine.playhead(),
             meters: engine.meters(),
+            position: engine.position(),
+            last_position: None,
+            position_forced: false,
+            looping: false,
             meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
             master: Arc::default(),
@@ -579,6 +608,7 @@ impl BridgeCore {
             pending: VecDeque::new(),
             steps: initial.iter().map(|t| t.steps.clone()).collect(),
             initial,
+            plans: None,
         };
         (core, engine)
     }
@@ -589,6 +619,8 @@ impl BridgeCore {
         self.tx = handle.tx;
         self.playhead = handle.playhead;
         self.meters = handle.meters;
+        self.position = handle.position;
+        self.last_position = None;
         // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
         self.last_playhead = 0;
         let tx = &mut self.tx;
@@ -600,9 +632,23 @@ impl BridgeCore {
                 let _ = tx.send(EngineCommand::SetStep { track, step, on });
             }
         }
+        if self.looping {
+            let _ = tx.send(EngineCommand::SetLoop { on: true });
+        }
         if self.playing {
             let _ = tx.send(EngineCommand::Play);
         }
+        // Die neue Engine hat keinen Plan: der Thread des Songs lädt auf ihre Rate und baut neu.
+        if let Some(plans) = &mut self.plans {
+            plans.engine_changed(handle.sample_rate);
+        }
+    }
+
+    /// Schließt den Weg der Pläne aus dem Thread des Songs an. Ab jetzt reicht [`Self::poll`]
+    /// jeden neuen Plan an die Engine und gibt zurückgekommene frei, und [`Self::adopt`] meldet
+    /// die Rate einer neuen Engine.
+    pub fn connect_plans(&mut self, plans: PlanInbox) {
+        self.plans = Some(plans);
     }
 
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
@@ -650,9 +696,11 @@ impl BridgeCore {
             Command::Stop => self.playing = false,
             Command::SetTempo { bpm } if bpm.is_finite() => self.bpm = clamp_bpm(bpm),
             Command::SetTempo { .. } | Command::ToggleStep { .. } | Command::SetParam { .. } => {}
-            // TODO(ADR 0019 Schritt 5): Seek und SetLoop an die Engine geben und deren
-            // `Event::Position` weiterreichen, bis dahin ändern sie den Zustand der Brücke nicht.
-            Command::Seek { .. } | Command::SetLoop { .. } => {}
+            Command::SetLoop { on } => self.looping = on,
+            Command::Seek { .. } => {}
+        }
+        if matches!(cmd, Command::Stop | Command::Seek { .. }) {
+            self.position_forced = true;
         }
         if matches!(
             cmd,
@@ -665,10 +713,21 @@ impl BridgeCore {
         }
     }
 
-    /// Übergibt anstehende Ereignisse, dann Playhead bei Änderung, dann die Pegel jeder Spur und
-    /// des Masters aus der Engine (siehe [`meter_events`]).
+    /// Reicht einen neuen Plan an die Engine und gibt zurückgekommene Pläne frei (außerhalb des
+    /// Audio Threads). Übergibt dann anstehende Ereignisse, die Songposition (siehe
+    /// [`Self::position_event`]), Playhead bei Änderung und die Pegel jeder Spur und des Masters
+    /// aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        match &mut self.plans {
+            Some(plans) => {
+                plans.deliver(&mut self.tx);
+            }
+            None => self.tx.reclaim(),
+        }
         while let Some(event) = self.pending.pop_front() {
+            sink(event);
+        }
+        if let Some(event) = self.position_event(std::time::Instant::now()) {
             sink(event);
         }
         let head = self.playhead.load(Ordering::Relaxed);
@@ -679,6 +738,35 @@ impl BridgeCore {
             });
         }
         meter_events(&self.meters, &self.meter_tracks, sink);
+    }
+}
+
+impl BridgeCore {
+    /// [`Event::Position`] aus der Engine, sobald sie einen Plan hat: bei jeder Änderung, aber
+    /// höchstens alle [`POSITION_INTERVAL`], nach `Stop` und `Seek` einmal sofort. Ohne Plan
+    /// (Kennung 0) gibt es keine Meldung, dann gilt für die Anzeige weiter der Step des
+    /// Testmusters.
+    fn position_event(&mut self, now: std::time::Instant) -> Option<Event> {
+        let position = self.position.read();
+        if position.plan == 0 {
+            return None;
+        }
+        let due = match self.last_position {
+            None => true,
+            Some((last, at)) => {
+                self.position_forced
+                    || (last != position && now.duration_since(at) >= POSITION_INTERVAL)
+            }
+        };
+        if !due {
+            return None;
+        }
+        self.position_forced = false;
+        self.last_position = Some((position, now));
+        Some(Event::Position {
+            tick: position.tick,
+            plan: position.plan,
+        })
     }
 }
 
@@ -887,6 +975,12 @@ impl EngineBridge {
             health: Arc::clone(&self.health),
             host: Rc::clone(self.host.as_ref()?),
         })
+    }
+
+    /// Schließt den Weg der Pläne aus dem Thread des Songs an (siehe
+    /// [`BridgeCore::connect_plans`]).
+    pub fn connect_plans(&self, plans: PlanInbox) {
+        self.core.borrow_mut().connect_plans(plans);
     }
 
     /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
@@ -1974,5 +2068,180 @@ mod tests {
         let mut out = vec![0.0f32; 2 * (old.latency_samples() + 64)];
         old.render(&mut out);
         assert!(out.iter().any(|s| s.abs() > 0.1));
+    }
+
+    /// Plan mit einem Bereich ab Sample 0 auf einer Spur, Quelle `audio`.
+    fn clip_plan(
+        id: u32,
+        rate: u32,
+        audio: &Arc<rustdaw_engine::ClipAudio>,
+    ) -> Box<rustdaw_engine::Plan> {
+        let mut plan = rustdaw_engine::Plan::new(id, rate);
+        plan.tracks = vec![rustdaw_engine::PlanTrack::default()];
+        plan.regions = vec![rustdaw_engine::AudioRegion {
+            start_sample: 0,
+            len_samples: audio.len() as u64,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::clone(audio),
+        }];
+        Box::new(plan)
+    }
+
+    #[test]
+    fn a_plan_from_the_song_reaches_the_engine_in_poll_and_sounds() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.3; 48_000]));
+        out.send(clip_plan(1, SR as u32, &audio));
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let mut buf = vec![0.0f32; 2 * (engine.latency_samples() + 512)];
+        engine.render(&mut buf);
+        assert!(buf.iter().any(|s| s.abs() > 0.1), "der Clip klingt");
+        assert_eq!(engine.position().read().plan, 1);
+    }
+
+    #[test]
+    fn poll_frees_replaced_plans_outside_the_audio_thread() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.3; 4_800]));
+        let mut buf = vec![0.0f32; 2 * 256];
+        out.send(clip_plan(1, SR as u32, &audio));
+        let _ = events(&mut core);
+        engine.render(&mut buf);
+        assert_eq!(
+            Arc::strong_count(&audio),
+            2,
+            "der Plan der Engine haelt die Quelle"
+        );
+        out.send(Box::new(rustdaw_engine::Plan::new(2, SR as u32)));
+        let _ = events(&mut core);
+        engine.render(&mut buf);
+        let _ = events(&mut core);
+        assert_eq!(
+            Arc::strong_count(&audio),
+            1,
+            "der alte Plan ist im Poll freigegeben"
+        );
+    }
+
+    #[test]
+    fn a_new_engine_reports_its_rate_to_the_song() {
+        let (mut core, _old) = BridgeCore::demo(SR);
+        let (_out, mut inbox) = crate::plan_link::plan_channel();
+        let rates = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = std::rc::Rc::clone(&rates);
+        inbox.on_engine_rate(move |rate| log.borrow_mut().push(rate));
+        core.connect_plans(inbox);
+        let (_fresh, handle) = new_engine(44_100.0);
+        assert_eq!(handle.sample_rate(), 44_100);
+        core.adopt(handle);
+        assert_eq!(*rates.borrow(), vec![44_100]);
+    }
+
+    /// Positionen in den Ereignissen.
+    fn positions(events: &[Event]) -> Vec<(u64, u32)> {
+        events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Position { tick, plan } => Some((tick, plan)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Kern mit angeschlossenem Plan Kanal, der Plan `plan` ist schon bei der Engine.
+    fn core_with_plan(plan: rustdaw_engine::Plan) -> (BridgeCore, Engine) {
+        let (mut core, engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send(Box::new(plan));
+        let _ = events(&mut core);
+        (core, engine)
+    }
+
+    #[test]
+    fn translate_maps_seek_and_loop_to_the_engine() {
+        assert!(matches!(
+            translate(Command::Seek { tick: 1_920 }),
+            Some(EngineCommand::Seek { tick: 1_920 })
+        ));
+        assert!(matches!(
+            translate(Command::SetLoop { on: true }),
+            Some(EngineCommand::SetLoop { on: true })
+        ));
+    }
+
+    #[test]
+    fn without_a_plan_there_is_no_position() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * 4_800];
+        engine.render(&mut buf);
+        core.send(Command::Seek { tick: 960 });
+        engine.render(&mut buf);
+        assert!(positions(&events(&mut core)).is_empty());
+    }
+
+    #[test]
+    fn the_position_is_reported_with_the_plan_and_throttled() {
+        // Plan ohne eigenes Tempo: 25 Samples je Tick.
+        let (mut core, mut engine) = core_with_plan(rustdaw_engine::Plan::new(1, SR as u32));
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * 2_500];
+        engine.render(&mut buf);
+        assert_eq!(positions(&events(&mut core)), vec![(100, 1)]);
+        engine.render(&mut buf);
+        assert!(
+            positions(&events(&mut core)).is_empty(),
+            "höchstens alle {POSITION_INTERVAL:?}"
+        );
+        std::thread::sleep(POSITION_INTERVAL);
+        assert_eq!(positions(&events(&mut core)), vec![(200, 1)]);
+        assert!(positions(&events(&mut core)).is_empty(), "keine Änderung");
+    }
+
+    #[test]
+    fn a_seek_reaches_the_engine_and_is_reported_at_once() {
+        let (mut core, mut engine) = core_with_plan(rustdaw_engine::Plan::new(1, SR as u32));
+        let mut buf = vec![0.0f32; 2 * 64];
+        engine.render(&mut buf);
+        let _ = events(&mut core);
+        core.send(Command::Seek { tick: 1_920 });
+        engine.render(&mut buf);
+        assert_eq!(positions(&events(&mut core)), vec![(1_920, 1)]);
+    }
+
+    #[test]
+    fn the_loop_reaches_the_engine_and_survives_a_new_engine() {
+        let mut plan = rustdaw_engine::Plan::new(1, SR as u32);
+        // Schleife über die ersten 100 Ticks.
+        plan.loop_range = Some((0, 2_500));
+        let (mut core, mut engine) = core_with_plan(plan.clone());
+        core.send(Command::SetLoop { on: true });
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * 3_000];
+        engine.render(&mut buf);
+        let reported = positions(&events(&mut core));
+        assert_eq!(
+            reported,
+            vec![(20, 1)],
+            "nach dem Ende zurück an den Anfang"
+        );
+        // Die neue Engine bekommt die Schleife wieder, sobald ihr Plan da ist.
+        let (mut fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        plan.id = 2;
+        out.send(Box::new(plan));
+        let _ = events(&mut core);
+        fresh.render(&mut buf);
+        assert_eq!(positions(&events(&mut core)), vec![(20, 2)]);
     }
 }

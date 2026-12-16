@@ -42,6 +42,12 @@ impl ClipSync {
         &self.loader
     }
 
+    /// Wechselt die Rate des Laders (siehe [`ClipLoader::set_sample_rate`]). Das Ergebnis sagt,
+    /// ob neu geladen wird.
+    pub fn set_sample_rate(&mut self, sample_rate: u32) -> bool {
+        self.loader.set_sample_rate(sample_rate)
+    }
+
     /// Gleicht den Lader mit den Quellen eines neuen Stands ab: verlangt jede (eine schon
     /// bekannte mit demselben Pfad lädt nicht neu) und entfernt alle anderen. Gibt die Zahl der
     /// neu gestarteten Ladevorgänge zurück.
@@ -137,7 +143,7 @@ pub(crate) mod tests {
         assert!(s.wait_idle(WAIT).is_empty());
         assert!(ready(&s, AssetId(1)));
         assert!(ready(&s, AssetId(2)));
-        assert_eq!(s.loader().buffer(AssetId(2)).unwrap().left.len(), 960);
+        assert_eq!(s.loader().buffer(AssetId(2)).unwrap().len(), 960);
     }
 
     #[test]

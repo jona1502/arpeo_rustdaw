@@ -1,0 +1,434 @@
+//! Plan Bauer (ADR 0019, Schritt 3 und 5): macht aus dem Projekt und den geladenen Quellen einen
+//! [`Plan`] für die Engine.
+//!
+//! Reine Funktion ohne gpui und ohne `ui`, damit sie auch ohne das Feature `gui` getestet wird.
+//! Die app ruft sie im Thread des Songs (`song_port`), nie im UI Thread und nie im Audio Thread.
+//!
+//! Umrechnung wie in ADR 0019 beschlossen:
+//!
+//! * Die Tempo Tabelle kommt aus der `TempoMap` des Projekts ([`TempoTable::from_bpm`]).
+//! * Beginn und Länge eines Audio Clips laufen über diese Tabelle (Dauer auf der Zeitleiste).
+//!   Beide Ränder werden gerundet wie bei `Seek` in der Engine, Gehörtes und Gesehenes stimmen
+//!   also auf das Sample überein.
+//! * Der `offset` ins Material wird wie bei der Wellenform in Sekunden ab Tick 0 gerechnet: als
+//!   Anteil von `nominal_ticks` an der Dauer der Datei (ADR 0008, Nachtrag). Fehlt diese Angabe,
+//!   gilt die Tempo Karte ab Tick 0.
+//! * Kein Dehnen: das Material läuft in Originalgeschwindigkeit, der Bereich endet spätestens am
+//!   Ende des Materials.
+//! * Spuren in der Reihenfolge des Projekts, der Index im Plan ist der Index in
+//!   `Project::tracks`.
+//! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
+//!   Generation meldet, baut die app den Plan neu.
+
+use std::sync::Arc;
+
+use rustdaw_engine::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+use rustdaw_model::{AssetId, ClipContent, PPQ, Project, Tick};
+
+/// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AssetTiming {
+    /// Kennung im Projekt.
+    pub id: AssetId,
+    /// Dauer der Datei in Sekunden.
+    pub duration_seconds: f64,
+    /// Länge in Ticks bei der Tempo Karte des Imports, ab Tick 0 gerechnet.
+    pub nominal_ticks: Tick,
+}
+
+/// Vergibt Plan Kennungen: ab 1, steigend. 0 heißt in der Engine "kein Plan" und wird auch nach
+/// einem Überlauf nie vergeben.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlanIds {
+    last: u32,
+}
+
+impl PlanIds {
+    /// Zähler vor der ersten Kennung.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Die nächste Kennung.
+    pub fn next_id(&mut self) -> u32 {
+        self.last = self.last.checked_add(1).unwrap_or(1);
+        self.last
+    }
+}
+
+/// Baut den Plan `id` für die Engine Rate `sample_rate`.
+///
+/// `assets` liefert Dauer und `nominal_ticks` je Quelle (für den Offset), `audio` den geladenen
+/// Puffer, `None` für Quellen, die noch nicht bereit sind. Der Plan ist noch nicht normalisiert,
+/// das tut `CommandSender::set_plan`.
+pub fn build_plan(
+    id: u32,
+    sample_rate: u32,
+    project: &Project,
+    assets: &[AssetTiming],
+    mut audio: impl FnMut(AssetId) -> Option<Arc<ClipAudio>>,
+) -> Plan {
+    let mut plan = Plan::new(id, sample_rate);
+    plan.tempo = tempo_table(sample_rate, project);
+    plan.tracks = project
+        .tracks
+        .iter()
+        .map(|t| PlanTrack {
+            gain: db_to_gain(t.volume_db),
+            pan: t.pan,
+            mute: t.mute,
+            solo: t.solo,
+        })
+        .collect();
+    for (index, track) in project.tracks.iter().enumerate() {
+        for clip in &track.clips {
+            let ClipContent::Audio { asset, gain_db } = clip.content else {
+                continue;
+            };
+            let Some(source) = audio(asset) else {
+                continue;
+            };
+            let timing = assets.iter().find(|a| a.id == asset);
+            let start = plan.tempo.tick_to_sample(clip.start.0);
+            let end = plan.tempo.tick_to_sample(clip.end().0);
+            let offset =
+                seconds_to_samples(offset_seconds(project, timing, clip.offset), sample_rate);
+            let material = (source.len() as u64).saturating_sub(offset);
+            let len = end.saturating_sub(start).min(material);
+            if len == 0 {
+                continue;
+            }
+            plan.regions.push(AudioRegion {
+                start_sample: start,
+                len_samples: len,
+                source_offset_samples: offset,
+                gain: db_to_gain(gain_db),
+                track: index,
+                audio: source,
+            });
+        }
+    }
+    plan.loop_range = project.loop_range.map(|(a, b)| {
+        (
+            plan.tempo.tick_to_sample(a.0),
+            plan.tempo.tick_to_sample(b.0),
+        )
+    });
+    plan
+}
+
+/// Tempo Tabelle aus allen Tempo Punkten des Projekts.
+fn tempo_table(sample_rate: u32, project: &Project) -> TempoTable {
+    let changes: Vec<(u64, f64)> = project
+        .tempo_map
+        .tempo_points()
+        .iter()
+        .map(|p| (p.tick.0, p.bpm))
+        .collect();
+    TempoTable::from_bpm(sample_rate, u32::try_from(PPQ).unwrap_or(960), &changes)
+}
+
+/// Wie weit der Clip in sein Material hineinreicht, in Sekunden.
+fn offset_seconds(project: &Project, timing: Option<&AssetTiming>, offset: Tick) -> f64 {
+    if offset == Tick::ZERO {
+        return 0.0;
+    }
+    match timing {
+        Some(t)
+            if t.nominal_ticks.0 > 0
+                && t.duration_seconds.is_finite()
+                && t.duration_seconds > 0.0 =>
+        {
+            offset.0 as f64 / t.nominal_ticks.0 as f64 * t.duration_seconds
+        }
+        _ => project.tempo_map.tick_to_seconds(offset),
+    }
+}
+
+/// Sekunden in Samples, gerundet. Negativ und NaN ergeben 0, zu groß sättigt.
+fn seconds_to_samples(seconds: f64, sample_rate: u32) -> u64 {
+    // `as` sättigt und macht aus NaN 0.
+    (seconds * f64::from(sample_rate)).round().max(0.0) as u64
+}
+
+/// Dezibel in lineare Verstärkung. Nicht endliche Werte bereinigt `Plan::normalize`.
+fn db_to_gain(db: f32) -> f32 {
+    10.0f32.powf(db / 20.0)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use rustdaw_engine::AudioRegion;
+    use rustdaw_model::{Clip, ClipContent, Rgb, Track, TrackKind};
+
+    const SR: u32 = 48_000;
+
+    /// Audio mit `frames` Frames, links und rechts verschieden.
+    fn audio(frames: usize) -> Arc<ClipAudio> {
+        Arc::new(ClipAudio::new(
+            (0..frames).map(|i| (i % 97) as f32 * 0.001).collect(),
+            (0..frames).map(|i| -((i % 89) as f32) * 0.001).collect(),
+        ))
+    }
+
+    /// Projekt mit `bpm` bei Tick 0 und einer leeren Audio Spur.
+    pub(crate) fn project(bpm: f64) -> Project {
+        let mut p = Project::new("t");
+        p.tempo_map.set_tempo(Tick::ZERO, bpm);
+        let id = p.next_track_id();
+        p.tracks
+            .push(Track::new(id, "a", Rgb(1, 2, 3), TrackKind::Audio));
+        p
+    }
+
+    /// Legt einen Audio Clip auf Spur `track`.
+    pub(crate) fn add_clip(
+        p: &mut Project,
+        track: usize,
+        asset: u32,
+        (start, length, offset): (u64, u64, u64),
+        gain_db: f32,
+    ) {
+        let id = p.next_clip_id();
+        p.tracks[track].clips.push(Clip {
+            id,
+            start: Tick(start),
+            length: Tick(length),
+            offset: Tick(offset),
+            name: "c".into(),
+            color: None,
+            content: ClipContent::Audio {
+                asset: AssetId(asset),
+                gain_db,
+            },
+        });
+    }
+
+    /// Plan mit einer Quelle `frames` lang für jede Kennung.
+    fn plan_with(p: &Project, assets: &[AssetTiming], frames: usize) -> Plan {
+        let a = audio(frames);
+        build_plan(1, SR, p, assets, |_| Some(Arc::clone(&a)))
+    }
+
+    fn one_region(plan: &Plan) -> &AudioRegion {
+        assert_eq!(plan.regions.len(), 1, "{:?}", plan.regions);
+        &plan.regions[0]
+    }
+
+    #[test]
+    fn start_and_length_follow_the_tempo_at_120_bpm() {
+        let mut p = project(120.0);
+        // 960 Ticks sind bei 120 BPM eine halbe Sekunde.
+        add_clip(&mut p, 0, 1, (960, 1920, 0), 0.0);
+        let plan = plan_with(&p, &[], 96_000);
+        let r = one_region(&plan);
+        assert_eq!(plan.id, 1);
+        assert_eq!(plan.sample_rate, SR);
+        assert_eq!(r.start_sample, 24_000);
+        assert_eq!(r.len_samples, 48_000);
+        assert_eq!(r.source_offset_samples, 0);
+        assert_eq!(r.track, 0);
+        assert!((r.gain - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn start_and_length_follow_the_tempo_at_90_bpm() {
+        let mut p = project(90.0);
+        // Ein Viertel dauert bei 90 BPM 2/3 Sekunden, 32000 Samples.
+        add_clip(&mut p, 0, 1, (960, 960, 0), 0.0);
+        let plan = plan_with(&p, &[], 96_000);
+        let r = one_region(&plan);
+        assert_eq!(r.start_sample, 32_000);
+        assert_eq!(r.len_samples, 32_000);
+    }
+
+    #[test]
+    fn a_tempo_change_moves_later_clips_but_does_not_stretch_them() {
+        let mut p = project(120.0);
+        p.tempo_map.set_tempo(Tick(1_920), 60.0);
+        // 1920 Ticks bei 120 BPM (1 s) und 960 Ticks bei 60 BPM (1 s).
+        add_clip(&mut p, 0, 1, (2_880, 960, 0), 0.0);
+        let plan = plan_with(&p, &[], 96_000);
+        let r = one_region(&plan);
+        assert_eq!(r.start_sample, 96_000);
+        assert_eq!(r.len_samples, 48_000);
+        assert_eq!(plan.tempo.segments().len(), 2);
+        assert_eq!(plan.tempo.tick_to_sample(1_920), 48_000);
+    }
+
+    #[test]
+    fn the_offset_is_the_share_of_nominal_ticks_in_the_file() {
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 1, (0, 960, 480), 0.0);
+        let timing = AssetTiming {
+            id: AssetId(1),
+            duration_seconds: 1.0,
+            nominal_ticks: Tick(1_920),
+        };
+        let r = one_region(&plan_with(&p, &[timing], 96_000)).clone();
+        assert_eq!(r.source_offset_samples, 12_000);
+        // Nach einer Tempo Änderung zählt weiter der Anteil an der Datei wie bei der
+        // Wellenform, nicht das neue Tempo.
+        p.tempo_map.set_tempo(Tick::ZERO, 60.0);
+        let r = one_region(&plan_with(&p, &[timing], 96_000)).clone();
+        assert_eq!(r.source_offset_samples, 12_000);
+        assert_eq!(r.len_samples, 48_000, "960 Ticks bei 60 BPM");
+    }
+
+    #[test]
+    fn without_nominal_ticks_the_offset_follows_the_tempo_map() {
+        let mut p = project(90.0);
+        add_clip(&mut p, 0, 1, (0, 960, 960), 0.0);
+        let plan = plan_with(&p, &[], 96_000);
+        assert_eq!(one_region(&plan).source_offset_samples, 32_000);
+    }
+
+    #[test]
+    fn gain_db_becomes_linear() {
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 1, (0, 960, 0), -6.020_6);
+        add_clip(&mut p, 0, 1, (960, 960, 0), 12.0);
+        let plan = plan_with(&p, &[], 96_000);
+        assert_eq!(plan.regions.len(), 2);
+        assert!((plan.regions[0].gain - 0.5).abs() < 1e-4);
+        assert!((plan.regions[1].gain - 3.981).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_region_ends_with_its_material() {
+        let mut p = project(120.0);
+        // 1 s Material, Offset 0,25 s, Clip 1 s lang: es bleiben 0,75 s.
+        add_clip(&mut p, 0, 1, (0, 1_920, 480), 0.0);
+        // Offset hinter dem Material: nichts zu spielen.
+        add_clip(&mut p, 0, 1, (3_840, 960, 3_840), 0.0);
+        let plan = plan_with(&p, &[], 48_000);
+        let r = one_region(&plan);
+        assert_eq!(r.source_offset_samples, 12_000);
+        assert_eq!(r.len_samples, 36_000);
+    }
+
+    #[test]
+    fn the_loop_range_becomes_samples() {
+        let mut p = project(120.0);
+        p.loop_range = Some((Tick(1_920), Tick(3_840)));
+        let plan = plan_with(&p, &[], 0);
+        assert_eq!(plan.loop_range, Some((48_000, 96_000)));
+        p.loop_range = None;
+        assert_eq!(plan_with(&p, &[], 0).loop_range, None);
+    }
+
+    #[test]
+    fn sources_that_are_not_loaded_are_left_out() {
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 1, (0, 960, 0), 0.0);
+        add_clip(&mut p, 0, 2, (960, 960, 0), 0.0);
+        let a = audio(96_000);
+        let plan = build_plan(1, SR, &p, &[], |asset| {
+            (asset == AssetId(2)).then(|| Arc::clone(&a))
+        });
+        let r = one_region(&plan);
+        assert_eq!(r.start_sample, 24_000);
+        assert!(
+            Arc::ptr_eq(&r.audio, &a),
+            "der Puffer wird geteilt, nicht kopiert"
+        );
+    }
+
+    #[test]
+    fn tracks_follow_the_project_order_with_their_mixer_values() {
+        let mut p = project(120.0);
+        for (name, kind) in [("b", TrackKind::Midi), ("c", TrackKind::Audio)] {
+            let id = p.next_track_id();
+            p.tracks.push(Track::new(id, name, Rgb(0, 0, 0), kind));
+        }
+        p.tracks[0].mute = true;
+        p.tracks[1].solo = true;
+        p.tracks[2].volume_db = -6.020_6;
+        p.tracks[2].pan = -0.5;
+        add_clip(&mut p, 2, 1, (0, 960, 0), 0.0);
+        let plan = plan_with(&p, &[], 96_000);
+        assert_eq!(plan.tracks.len(), 3);
+        assert!(plan.tracks[0].mute && !plan.tracks[0].solo);
+        assert!(plan.tracks[1].solo && !plan.tracks[1].mute);
+        assert!((plan.tracks[0].gain - 1.0).abs() < 1e-6);
+        assert!((plan.tracks[2].gain - 0.5).abs() < 1e-4);
+        assert!((plan.tracks[2].pan + 0.5).abs() < 1e-6);
+        assert_eq!(one_region(&plan).track, 2);
+    }
+
+    #[test]
+    fn plan_ids_start_at_one_increase_and_skip_zero() {
+        let mut ids = PlanIds::new();
+        assert_eq!(ids.next_id(), 1);
+        assert_eq!(ids.next_id(), 2);
+        let mut ids = PlanIds { last: u32::MAX - 1 };
+        assert_eq!(ids.next_id(), u32::MAX);
+        assert_eq!(ids.next_id(), 1);
+    }
+
+    #[test]
+    fn a_loaded_wav_sounds_at_the_right_sample_in_the_engine() {
+        use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
+        use crate::clip_sync::tests::temp_dir;
+        use crate::offline::render_aligned;
+        use rustdaw_engine::{Command, demo_engine};
+        use rustdaw_io::{AudioBuffer, WavFormat, write_wav};
+
+        // 1 s Material bei 48 kHz, links positiv, rechts negativ, nie 0.
+        let dir = temp_dir("planwire-e2e");
+        let path = dir.join("clip.wav");
+        let left: Vec<f32> = (0..48_000).map(|i| 0.1 + (i % 50) as f32 * 0.002).collect();
+        let right: Vec<f32> = left.iter().map(|v| -v).collect();
+        let file = AudioBuffer {
+            sample_rate: SR,
+            left: left.clone(),
+            right,
+        };
+        write_wav(&path, &file, WavFormat::Float32).unwrap();
+        let mut loader = ClipLoader::new(SR, DEFAULT_WORKERS).unwrap();
+        loader.request(AssetId(7), &path);
+        loader.wait_idle(std::time::Duration::from_secs(20));
+
+        // Beginn bei 0,5 s, Offset 0,25 s, 1 s lang: es klingen 0,75 s ab Sample 24000.
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 7, (960, 1_920, 480), 0.0);
+        let timing = AssetTiming {
+            id: AssetId(7),
+            duration_seconds: 1.0,
+            nominal_ticks: Tick(1_920),
+        };
+        let plan = build_plan(1, SR, &p, &[timing], |a| loader.buffer(a));
+        assert_eq!(plan.regions.len(), 1);
+
+        let (mut engine, mut tx) = demo_engine(SR as f32);
+        tx.set_plan(Box::new(plan)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let out = render_aligned(&mut engine, SR, 72_000);
+        let (start, end, offset) = (24_000, 60_000, 12_000);
+        assert!(
+            out.left[..start].iter().all(|&s| s == 0.0),
+            "vor dem Clip ist es still, auch das Testmuster schweigt"
+        );
+        assert!(out.left[start] > 0.0, "der Clip beginnt sample genau");
+        // Hinter der Einblendung des Starts ist der Ausgang das Material mal einem festen Faktor
+        // (Pan Mitte, Master), versetzt um Beginn und Offset.
+        let k = out.left[start] / left[offset];
+        assert!(k > 0.1, "Faktor {k}");
+        for i in start..end {
+            let want = left[offset + i - start] * k;
+            assert!(
+                (out.left[i] - want).abs() < 1e-4,
+                "Sample {i}: {} statt {want}",
+                out.left[i]
+            );
+            assert!(out.right[i] < 0.0, "rechts das Gegenteil, Sample {i}");
+        }
+        assert!(
+            out.left[end..].iter().all(|s| s.abs() < 1e-6),
+            "hinter dem Material ist es still"
+        );
+        tx.reclaim();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

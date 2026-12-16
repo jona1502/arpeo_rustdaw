@@ -12,8 +12,10 @@
 //! Gerät, Rate und Puffer im Betrieb, mit der Mock Engine über Beispielgeräte.
 //!
 //! Mit der echten Engine meldet die Oberfläche jeden Stand des Songs an einen eigenen Thread
-//! ([`rustdaw_app::song_port`]), der die benutzten Audio Dateien auf die Rate der Engine lädt.
-//! Fehler beim Laden stehen einmal auf stderr. Die Mock Engine lädt nichts.
+//! ([`rustdaw_app::song_port`]), der die benutzten Audio Dateien auf die Rate der Engine lädt,
+//! daraus den Wiedergabeplan baut und ihn über die Brücke an die Engine schickt
+//! ([`rustdaw_app::plan_link`]). Eine neue Rate in den Audio Einstellungen lädt neu. Fehler beim
+//! Laden stehen einmal auf stderr. Die Mock Engine lädt nichts.
 //!
 //! Die Mock Engine zeigt dieselben Zeilen wie die Demo der echten Engine (kick, snare, hat),
 //! siehe [`rustdaw_ui::mock::demo_rows`].
@@ -26,6 +28,7 @@ use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::cached_probe::CachedProbe;
 use rustdaw_app::decode_probe::AnyProbe;
+use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::song_port;
 use rustdaw_app::tempo_decode::AnalysisDetector;
 use rustdaw_app::ui_conf::{self, FilePreferences};
@@ -67,14 +70,20 @@ fn mock() -> Started {
 }
 
 /// Empfänger für den Stand des Songs: ein eigener Thread mit dem Clip Lader für die Rate der
-/// Engine. Ohne Gerät (Rate 0) oder wenn er nicht startet, lädt die app nichts.
-fn song_sink(sample_rate: u32) -> Rc<dyn SongSink> {
+/// Engine, der den Plan baut und über die Brücke an die Engine schickt. Ohne Gerät (Rate 0)
+/// oder wenn er nicht startet, lädt die app nichts.
+fn song_sink(bridge: &EngineBridge, sample_rate: u32) -> Rc<dyn SongSink> {
     if sample_rate == 0 {
         return Rc::new(NoSink);
     }
-    match song_port::spawn(sample_rate) {
-        // Der Thread endet von selbst, wenn die Oberfläche den Sender fallen lässt.
-        Ok((sink, _thread)) => Rc::new(sink),
+    let (outbox, mut inbox) = plan_channel();
+    match song_port::spawn(sample_rate, outbox) {
+        // Der Thread endet von selbst, wenn Oberfläche und Brücke ihre Sender fallen lassen.
+        Ok((sink, _thread)) => {
+            inbox.on_engine_rate(sink.rate_notifier());
+            bridge.connect_plans(inbox);
+            Rc::new(sink)
+        }
         Err(err) => {
             eprintln!("rustdaw: kein Clip Lader ({err}), Audio Clips werden nicht geladen");
             Rc::new(NoSink)
@@ -114,7 +123,7 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
         })
         .collect();
     let audio = audio_info(&bridge);
-    let song = song_sink(audio.sample_rate);
+    let song = song_sink(&bridge, audio.sample_rate);
     let devices: Rc<dyn AudioDevices> = match (bridge.parts(), bridge.opened()) {
         (Some(parts), Some(opened)) => {
             let controller = AudioController::new(parts, opened, &loaded.conf, conf_path, notices);
