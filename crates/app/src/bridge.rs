@@ -911,6 +911,24 @@ mod tests {
     // initial tracks
 
     #[test]
+    #[ignore = "the start pattern is cleared in the next commit"]
+    fn the_core_starts_with_an_empty_pattern_and_plays_silence() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let tracks = core.initial_tracks();
+        let names: Vec<&str> = tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["kick", "snare", "hat"]);
+        assert!(tracks.iter().all(|t| t.steps.len() == 16));
+        assert!(tracks.iter().all(|t| t.steps.iter().all(|&on| !on)));
+        core.send(Command::Play);
+        let mut out = vec![0.0f32; 4096];
+        for _ in 0..8 {
+            engine.render(&mut out);
+            assert!(out.iter().all(|&s| s == 0.0), "an empty pattern must stay silent");
+        }
+        assert!(engine.pattern_snapshot().iter().flatten().all(|&on| !on));
+    }
+
+    #[test]
     fn demo_core_reports_kick_snare_hat_with_their_patterns() {
         let (core, _engine) = BridgeCore::demo(SR);
         let tracks = core.initial_tracks();
