@@ -1,7 +1,9 @@
 pub mod engine;
+pub mod insert;
 
 pub use engine::{
     COMMAND_CAPACITY, Command, CommandQueueFull, CommandReceiver, CommandSender, Engine, STEPS,
     Track, command_queue, demo_engine,
 };
+pub use insert::{INSERT_SLOTS, InsertChain, InsertKind, InsertTarget};
 pub use rustdaw_dsp::denormal::enable_ftz_daz;

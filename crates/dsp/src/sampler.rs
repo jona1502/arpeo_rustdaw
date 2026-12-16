@@ -412,6 +412,21 @@ impl<const N: usize> Sampler<N> {
         }
     }
 
+    /// Verwirft wartende Ereignisse und blendet alle klingenden Stimmen in 4 ms aus.
+    ///
+    /// Anders als `all_notes_off` hoert man hier keine Release Phase der Huellkurve:
+    /// die Stimmen wandern in den Ausblend Pool, ihre Plaetze sind sofort frei. Das ist der
+    /// Transport Stop, nichts klickt und nichts klingt nach.
+    pub fn stop_all(&mut self) {
+        self.events.clear();
+        let Some(cfg) = self.cfg() else { return };
+        self.pool.all_notes_off();
+        for i in 0..N {
+            self.retire(i, cfg.fade_len);
+            self.pool.mark_free(i);
+        }
+    }
+
     /// Anzahl der klingenden Stimmen, ohne die ausblendenden.
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count()
@@ -888,6 +903,32 @@ mod tests {
         let (l, _) = block(&mut s, 600);
         // Zwei Sinuswellen (je hoechstens 0.027 je Sample) plus die Fade Rampe (1/192).
         assert!(max_step(&l) < 0.065, "{}", max_step(&l));
+    }
+
+    #[test]
+    fn stop_all_drops_queued_notes() {
+        let mut s = sampler(mono(vec![1.0; 48_000], SR), SamplerMode::OneShot);
+        s.note_on(60, 1.0, 300);
+        block(&mut s, 100);
+        s.stop_all();
+        let (l, _) = block(&mut s, 1000);
+        assert!(l.iter().all(|v| *v == 0.0), "wartende Note klang noch");
+        assert_eq!(s.active_voices(), 0);
+    }
+
+    #[test]
+    fn stop_all_fades_sounding_voices_without_click() {
+        let wave = mono(sine(200.0, SR, 48_000), SR);
+        let mut s = sampler(wave, SamplerMode::OneShot);
+        s.note_on(60, 1.0, 0);
+        block(&mut s, 333);
+        s.stop_all();
+        assert_eq!(s.active_voices(), 0);
+        let (l, _) = block(&mut s, 600);
+        // Ausblenden in 4 ms (192 Frames), danach Stille, kein Sprung.
+        assert!(l[0].abs() > 0.0 || l[1].abs() > 0.0, "kein Ausblenden");
+        assert!(l[200..].iter().all(|v| *v == 0.0));
+        assert!(max_step(&l) < 0.05, "{}", max_step(&l));
     }
 
     #[test]

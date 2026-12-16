@@ -5,6 +5,7 @@
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
+use crate::insert::{InsertChain, InsertKind, InsertTarget};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -60,6 +61,25 @@ pub enum Command {
     SetMaster(f32),
     /// Swing von 0.0 (gerade) bis 1.0 (volle Triole), siehe `Engine::swing`.
     SetSwing(f32),
+    /// Waehlt die Effektart eines Insert Platzes, `None` leert ihn. Siehe `insert`.
+    SetInsertKind {
+        target: InsertTarget,
+        slot: usize,
+        kind: Option<InsertKind>,
+    },
+    /// Schaltet den Bypass eines Insert Platzes.
+    SetInsertBypass {
+        target: InsertTarget,
+        slot: usize,
+        bypass: bool,
+    },
+    /// Setzt einen Parameter der gewaehlten Art, Tabelle in `insert`.
+    SetInsertParam {
+        target: InsertTarget,
+        slot: usize,
+        param: u8,
+        value: f32,
+    },
 }
 
 /// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
@@ -173,6 +193,10 @@ pub struct Engine {
     countdown: f64,
     rx: CommandReceiver,
     gains: Vec<(f32, f32)>,
+    /// Insert Kette je Spur (vor Gain und Pan), gleiche Reihenfolge wie `tracks`.
+    inserts: Vec<InsertChain>,
+    /// Insert Kette des Masters, hinter der Master Lautstaerke und vor dem Begrenzer.
+    master_inserts: InsertChain,
     playhead: Arc<AtomicUsize>,
     limiter: Limiter,
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
@@ -192,6 +216,10 @@ impl Engine {
             48_000.0
         };
         let gains = vec![(0.0, 0.0); tracks.len()];
+        let inserts = tracks
+            .iter()
+            .map(|_| InsertChain::new(sample_rate))
+            .collect();
         let samplers = tracks
             .iter()
             .map(|t| t.build_sampler(sample_rate))
@@ -211,6 +239,8 @@ impl Engine {
             countdown: 0.0,
             rx,
             gains,
+            inserts,
+            master_inserts: InsertChain::new(sample_rate),
             playhead: Arc::new(AtomicUsize::new(0)),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
@@ -259,6 +289,14 @@ impl Engine {
         60.0 / self.bpm as f64 / 4.0 * self.sample_rate as f64
     }
 
+    /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
+    fn chain_mut(&mut self, target: InsertTarget) -> Option<&mut InsertChain> {
+        match target {
+            InsertTarget::Track(i) => self.inserts.get_mut(i),
+            InsertTarget::Master => Some(&mut self.master_inserts),
+        }
+    }
+
     fn drain_commands(&mut self) {
         // Hoechstens eine Ringlaenge je Block, damit ein schneller Sender den Block nicht dehnt.
         for _ in 0..COMMAND_CAPACITY {
@@ -273,7 +311,14 @@ impl Engine {
                         self.countdown = 0.0;
                     }
                 }
-                Command::Stop => self.playing = false,
+                Command::Stop => {
+                    self.playing = false;
+                    // Wartende Anschlaege (etwa vom Swing verzoegert) fallen weg, klingende
+                    // Stimmen blenden kurz aus, statt abzureissen oder weiterzuspielen.
+                    for sampler in &mut self.samplers {
+                        sampler.stop_all();
+                    }
+                }
                 Command::SetBpm(b) if b.is_finite() => self.bpm = b.clamp(20.0, 400.0),
                 Command::ToggleStep { track, step } => {
                     if let Some(s) = self
@@ -317,6 +362,31 @@ impl Engine {
                 Command::SetSwing(w) if w.is_finite() => self.swing = w.clamp(0.0, 1.0),
                 // NaN und inf beim Swing: ignorieren, der alte Wert bleibt.
                 Command::SetSwing(_) => {}
+                Command::SetInsertKind { target, slot, kind } => {
+                    if let Some(chain) = self.chain_mut(target) {
+                        chain.set_kind(slot, kind);
+                    }
+                }
+                Command::SetInsertBypass {
+                    target,
+                    slot,
+                    bypass,
+                } => {
+                    if let Some(chain) = self.chain_mut(target) {
+                        chain.set_bypass(slot, bypass);
+                    }
+                }
+                Command::SetInsertParam {
+                    target,
+                    slot,
+                    param,
+                    value,
+                } => {
+                    // Unbekannter Parameter, Platz oder nicht endlicher Wert: ignoriert.
+                    if let Some(chain) = self.chain_mut(target) {
+                        chain.set_param(slot, param, value);
+                    }
+                }
             }
         }
     }
@@ -391,8 +461,15 @@ impl Engine {
 
             bl.fill(0.0);
             br.fill(0.0);
-            for (sampler, &(gl, gr)) in self.samplers.iter_mut().zip(self.gains.iter()) {
+            for ((sampler, &(gl, gr)), chain) in self
+                .samplers
+                .iter_mut()
+                .zip(self.gains.iter())
+                .zip(self.inserts.iter_mut())
+            {
                 sampler.render(sl, sr);
+                // Pre Fader: die Inserts sehen das Signal vor Gain, Pan und Mute.
+                chain.process(sl, sr);
                 for (((dl, dr), &l), &r) in bl
                     .iter_mut()
                     .zip(br.iter_mut())
@@ -408,6 +485,8 @@ impl Engine {
                 *dl = sanitize(*dl * self.master);
                 *dr = sanitize(*dr * self.master);
             }
+            // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
+            self.master_inserts.process(bl, br);
             self.limiter.process(bl, br);
             // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
@@ -808,6 +887,39 @@ mod tests {
         let mut buf = vec![0.0f32; 2 * 6000];
         e.render(&mut buf);
         assert_eq!(head.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn stop_drops_swing_delayed_notes() {
+        // 48 kHz, 120 BPM, Swing 1: Step 1 feuert auf Frame 6000, klingt aber erst auf 8000.
+        let (mut e, mut tx) = swing_engine(1.0);
+        let mut out = vec![0.0f32; 2 * 6500];
+        e.render(&mut out);
+        tx.send(Command::Stop).unwrap();
+        let mut after = vec![0.0f32; 2 * 10_000];
+        for b in after.chunks_mut(2 * 333) {
+            e.render(b);
+        }
+        // Das Sample (1000 Frames) ist laengst vorbei, die verzoegerte Note darf nie klingen.
+        assert!(after.iter().all(|s| s.abs() < 1e-6), "Note klang nach Stop");
+    }
+
+    #[test]
+    fn stop_fades_sounding_voices_without_click() {
+        let (mut e, mut tx) = plain_engine(vec![0.25; 20_000], &[0]);
+        let mut out = vec![0.0f32; 2 * 4000];
+        e.render(&mut out);
+        tx.send(Command::Stop).unwrap();
+        // Die Latenz des Begrenzers liegt hinter dem Stop, das Ausblenden ist dann schon im Gange.
+        let mut after = vec![0.0f32; 2 * 4000];
+        e.render(&mut after);
+        let left: Vec<f32> = after.chunks(2).map(|f| f[0]).collect();
+        let step = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(step < 0.01, "Sprung beim Stop: {step}");
+        assert!(left[500..].iter().all(|v| v.abs() < 1e-6), "klingt nach");
     }
 
     #[test]
