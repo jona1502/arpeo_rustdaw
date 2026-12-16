@@ -453,6 +453,12 @@ impl TimelineView {
         self.clamped_scroll(scroll_y)
     }
 
+    /// Höhe des Spurbereichs im letzten Frame, für den Besitzer, der eine Zeile ins Bild
+    /// scrollen will.
+    pub fn rows_view_h(&self) -> f32 {
+        self.view_h()
+    }
+
     /// Setzt die senkrechte Scroll Position von außen (Abgleich mit der Spurliste), geklemmt.
     /// Meldet nichts, damit sich beide Seiten nicht gegenseitig anstoßen.
     pub fn set_scroll_y(&mut self, scroll_y: f32, cx: &mut Context<Self>) {

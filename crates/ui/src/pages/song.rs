@@ -44,14 +44,23 @@ use crate::song::new_track::new_track_edit;
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
+use crate::song::track_actions::{
+    CollapseTrack, DuplicateTrack, ExpandTrack, LIST_CONTEXT, MoveTrackDown, MoveTrackUp,
+    NAV_CONTEXT, SelectFirstTrack, SelectLastTrack, SelectNextTrack, SelectPrevTrack,
+    ToggleTrackArm, ToggleTrackMute, ToggleTrackSolo,
+};
+use crate::song::track_keys;
+use crate::song::track_keys::{
+    Fold, MoveDir, Step, fold_change, move_step, reveal_scroll, row_index,
+};
 use crate::song::track_layout::{
     BORDER_HIT_W, Border, BorderDrag, Collapsed, ColumnWidths, row_layout,
 };
-use crate::song::track_list::{self, SlotWindow, toggle_edit};
+use crate::song::track_list::{self, SlotWindow, has_rec_button, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
     NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
-    duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
+    display_order, duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
 };
 use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_project};
 use crate::theme::Theme;
@@ -185,6 +194,9 @@ pub struct SongPage {
     track_sel: Option<TrackId>,
     /// Die Spur, deren Name gerade geändert wird.
     rename: Option<Renaming>,
+    /// Fokus der Spurliste: ein Klick auf eine Zeile setzt ihn hierher, damit die Pfeiltasten
+    /// die Spuren bewegen.
+    list_focus: FocusHandle,
     /// Fokus des Eingabefelds, entsteht beim ersten Umbenennen.
     rename_focus: Option<FocusHandle>,
     /// Das Eingabefeld soll beim nächsten Zeichnen den Fokus nehmen.
@@ -260,6 +272,7 @@ impl SongPage {
             pending_focus: None,
             track_sel: None,
             rename: None,
+            list_focus: cx.focus_handle(),
             rename_focus: None,
             focus_pending: false,
             restore_focus: None,
@@ -654,6 +667,78 @@ impl SongPage {
         if self.track_sel != track {
             self.track_sel = track;
             cx.notify();
+        }
+    }
+
+    /// Gibt der Spurliste den Tastaturfokus (nach einem Klick auf eine Zeile).
+    pub(crate) fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.list_focus, cx);
+    }
+
+    /// Wählt per Taste eine andere Spur und scrollt sie ins Bild. Der Mixer liest die Wahl
+    /// über die Song Seite, ein eigener Abgleich ist nicht nötig.
+    pub fn step_selection(&mut self, step: Step, cx: &mut Context<Self>) {
+        let order = display_order(&self.project);
+        let next = track_keys::step_selection(&order, self.selected_track(), step);
+        self.select_track(next, cx);
+        self.reveal_selected(cx);
+    }
+
+    /// Scrollt die gewählte Spur ganz ins Bild, mit der kleinsten Bewegung.
+    fn reveal_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .selected_track()
+            .and_then(|id| row_index(&self.project, id))
+        else {
+            return;
+        };
+        let rows = row_layout(&self.project, &self.collapsed);
+        let view_h = self.timeline.read(cx).rows_view_h();
+        let wanted = reveal_scroll(&rows, index, self.scroll.y(), view_h);
+        let current = self.scroll.y();
+        let timeline = &self.timeline;
+        let moved = self
+            .scroll
+            .from_list_wheel(current - wanted, |y| timeline.read(cx).clamp_scroll(y));
+        if let Some(y) = moved {
+            self.timeline
+                .update(cx, |timeline, cx| timeline.set_scroll_y(y, cx));
+            cx.notify();
+        }
+    }
+
+    /// Schiebt die gewählte Spur eine Zeile (ein Edit, ein Undo Schritt). Am Rand der Gruppe
+    /// passiert nichts.
+    pub fn move_selected(&mut self, dir: MoveDir, cx: &mut Context<Self>) {
+        let Some(edit) = self
+            .selected_track()
+            .and_then(|id| move_step(&self.project, id, dir))
+        else {
+            return;
+        };
+        self.apply_manage(TrackManageEdit::Move(edit), cx);
+        self.reveal_selected(cx);
+    }
+
+    /// Legt Stumm, Solo oder Aufnahme der gewählten Spur um. Bus Spuren haben keine Aufnahme.
+    pub fn toggle_selected_flag(&mut self, flag: TrackFlag, cx: &mut Context<Self>) {
+        let Some(track) = self.selected_track().and_then(|id| self.project.track(id)) else {
+            return;
+        };
+        if flag == TrackFlag::RecArm && !has_rec_button(track) {
+            return;
+        }
+        let id = track.id;
+        self.toggle_flag(id, flag, cx);
+    }
+
+    /// Klappt die gewählte Spur ein oder aus, wenn sie nicht schon so steht.
+    pub fn fold_selected(&mut self, fold: Fold, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_track() else {
+            return;
+        };
+        if fold_change(self.is_collapsed(id), fold).is_some() {
+            self.toggle_collapsed(id, cx);
         }
     }
 
@@ -1222,6 +1307,16 @@ impl Render for SongPage {
             .w(px(cols.total()))
             .h_full()
             .bg(Hsla::from(t.surface))
+            .key_context(LIST_CONTEXT)
+            .track_focus(&self.list_focus)
+            .on_action(
+                cx.listener(|page, _: &CollapseTrack, _, cx| {
+                    page.fold_selected(Fold::Collapse, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|page, _: &ExpandTrack, _, cx| page.fold_selected(Fold::Expand, cx)),
+            )
             .border_r_1()
             .border_color(Hsla::from(t.border_strong))
             .on_scroll(
@@ -1285,6 +1380,37 @@ impl Render for SongPage {
             .flex_col()
             .size_full()
             .bg(Hsla::from(t.background))
+            .key_context(NAV_CONTEXT)
+            .on_action(
+                cx.listener(|page, _: &SelectPrevTrack, _, cx| page.step_selection(Step::Prev, cx)),
+            )
+            .on_action(
+                cx.listener(|page, _: &SelectNextTrack, _, cx| page.step_selection(Step::Next, cx)),
+            )
+            .on_action(
+                cx.listener(|page, _: &SelectFirstTrack, _, cx| {
+                    page.step_selection(Step::First, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|page, _: &SelectLastTrack, _, cx| page.step_selection(Step::Last, cx)),
+            )
+            .on_action(
+                cx.listener(|page, _: &MoveTrackUp, _, cx| page.move_selected(MoveDir::Up, cx)),
+            )
+            .on_action(
+                cx.listener(|page, _: &MoveTrackDown, _, cx| page.move_selected(MoveDir::Down, cx)),
+            )
+            .on_action(cx.listener(|page, _: &ToggleTrackMute, _, cx| {
+                page.toggle_selected_flag(TrackFlag::Mute, cx)
+            }))
+            .on_action(cx.listener(|page, _: &ToggleTrackSolo, _, cx| {
+                page.toggle_selected_flag(TrackFlag::Solo, cx)
+            }))
+            .on_action(cx.listener(|page, _: &ToggleTrackArm, _, cx| {
+                page.toggle_selected_flag(TrackFlag::RecArm, cx)
+            }))
+            .on_action(cx.listener(|page, _: &DuplicateTrack, _, cx| page.duplicate_selected(cx)))
             .when(self.col_drag.is_some(), |d| d.cursor_col_resize())
             .on_mouse_move(cx.listener(|page, event, _, cx| page.drag_move(event, cx)))
             .on_mouse_up(

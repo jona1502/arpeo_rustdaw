@@ -68,7 +68,10 @@ pub fn selected_bg(theme: &Theme) -> Hsla {
 pub fn row_handlers(row: Stateful<Div>, id: TrackId, cx: &mut Context<SongPage>) -> Stateful<Div> {
     row.on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |page, _, _, cx| page.select_track(Some(id), cx)),
+        cx.listener(move |page, _, window, cx| {
+            page.focus_list(window, cx);
+            page.select_track(Some(id), cx)
+        }),
     )
     .on_mouse_down(
         MouseButton::Right,

@@ -178,6 +178,7 @@ pub fn run_with_detector(
                 KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
             ]);
             timeline::actions::bind_keys(cx);
+            song::track_actions::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {

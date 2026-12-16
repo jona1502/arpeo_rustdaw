@@ -136,6 +136,28 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Spurliste",
+        rows: &[
+            (
+                "Pfeil hoch / Pfeil runter",
+                "Vorige oder nächste Spur wählen",
+            ),
+            ("Pos1 / Ende", "Erste oder letzte Spur wählen"),
+            (
+                "Strg+Umschalt+Pfeil hoch / Strg+Umschalt+Pfeil runter",
+                "Gewählte Spur nach oben oder unten verschieben",
+            ),
+            (
+                "Pfeil links / Pfeil rechts",
+                "Gewählte Spur einklappen oder ausklappen",
+            ),
+            ("Umschalt+M", "Gewählte Spur stumm schalten"),
+            ("Umschalt+S", "Solo der gewählten Spur umschalten"),
+            ("Umschalt+R", "Aufnahme der gewählten Spur scharf schalten"),
+            ("Strg+Umschalt+D", "Gewählte Spur duplizieren"),
+        ],
+    },
+    ContextGroup {
         title: "Browser",
         rows: &[
             ("Pfeil hoch / Pfeil runter", "Auswahl bewegen"),
@@ -438,6 +460,38 @@ mod tests {
         );
         assert_eq!(text("Umschalt+Z"), Some("Ganzen Song zeigen"));
         assert_eq!(text("Z"), Some("Gewählte Clips zeigen"));
+    }
+
+    #[test]
+    fn the_track_list_group_lists_navigation_and_track_keys() {
+        let group = CONTEXT_GROUPS
+            .iter()
+            .find(|g| g.title == "Spurliste")
+            .expect("Spurliste");
+        let text = |keys: &str| group.rows.iter().find(|(k, _)| *k == keys).map(|(_, t)| *t);
+        assert_eq!(
+            text("Pfeil hoch / Pfeil runter"),
+            Some("Vorige oder nächste Spur wählen")
+        );
+        assert_eq!(text("Pos1 / Ende"), Some("Erste oder letzte Spur wählen"));
+        assert_eq!(
+            text("Strg+Umschalt+Pfeil hoch / Strg+Umschalt+Pfeil runter"),
+            Some("Gewählte Spur nach oben oder unten verschieben")
+        );
+        assert_eq!(
+            text("Pfeil links / Pfeil rechts"),
+            Some("Gewählte Spur einklappen oder ausklappen")
+        );
+        assert_eq!(text("Umschalt+M"), Some("Gewählte Spur stumm schalten"));
+        assert_eq!(
+            text("Umschalt+S"),
+            Some("Solo der gewählten Spur umschalten")
+        );
+        assert_eq!(
+            text("Umschalt+R"),
+            Some("Aufnahme der gewählten Spur scharf schalten")
+        );
+        assert_eq!(text("Strg+Umschalt+D"), Some("Gewählte Spur duplizieren"));
     }
 
     #[test]

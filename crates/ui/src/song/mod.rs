@@ -12,6 +12,8 @@ pub mod playhead;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;
+pub mod track_actions;
+pub mod track_keys;
 pub mod track_layout;
 pub mod track_list;
 pub mod track_manage_view;
