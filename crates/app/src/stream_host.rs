@@ -108,11 +108,69 @@ impl StreamHost {
     pub fn spawn() -> Self {
         Self
     }
+
+    /// Schickt einen Auftrag an den Thread. Er läuft dort in der Reihenfolge des Eingangs und
+    /// bekommt den Platz für den aktuellen Stream.
+    pub fn run(&self, job: impl FnOnce(&mut Slot) + Send + 'static) {
+        let _ = job;
+    }
+}
+
+/// Der Platz für den laufenden Stream im Thread des Hosts.
+#[derive(Default)]
+#[allow(dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
+pub struct Slot {
+    stream: Option<cpal::Stream>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn jobs_run_in_order_on_another_thread() {
+        let host = StreamHost::spawn();
+        let (tx, rx) = channel();
+        for n in 0..5 {
+            let tx = tx.clone();
+            host.run(move |_| tx.send((n, std::thread::current().id())).unwrap());
+        }
+        let got: Vec<_> = (0..5).map(|_| rx.recv().unwrap()).collect();
+        assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        assert!(got.iter().all(|g| g.1 != std::thread::current().id()));
+        assert!(got.iter().all(|g| g.1 == got[0].1));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_caller_does_not_wait_for_a_slow_job() {
+        let host = StreamHost::spawn();
+        let (done_tx, done_rx) = channel();
+        let start = std::time::Instant::now();
+        host.run(move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            done_tx.send(()).unwrap();
+        });
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        done_rx.recv().unwrap();
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn dropping_the_host_finishes_pending_jobs_and_ends_the_thread() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        {
+            let host = StreamHost::spawn();
+            for n in 0..3 {
+                let log = Arc::clone(&log);
+                host.run(move |_| log.lock().unwrap().push(n));
+            }
+        }
+        assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+    }
 
     fn range(channels: u16, min: u32, max: u32) -> ConfigRange {
         ConfigRange {
