@@ -117,6 +117,10 @@ pub struct Theme {
 /// Anteil der Spurfarbe an der Clip Füllung in Prozent, am Entwurf gemessen.
 pub const CLIP_TINT_PERCENT: u8 = 12;
 
+/// Anteil der Spurfarbe am 1 Pixel Rand eines Clips in Prozent. Gemessen am Piano Clip im
+/// Entwurf: Randpixel `2c303c` über Hintergrund `161a1e` bei Spurfarbe `9381c6`.
+pub const CLIP_BORDER_PERCENT: u8 = 20;
+
 /// Anzahl der Farben in [`Theme::track_palette`].
 pub const TRACK_PALETTE_LEN: usize = 8;
 
@@ -238,6 +242,12 @@ impl Theme {
         self.background.mix(track, CLIP_TINT_PERCENT)
     }
 
+    /// Randfarbe eines Clips: die Spurfarbe stärker als in [`Theme::clip_fill`] über den
+    /// Hintergrund gelegt.
+    pub const fn clip_border(&self, track: Color) -> Color {
+        self.background.mix(track, CLIP_BORDER_PERCENT)
+    }
+
     /// Kontrastverhältnis zweier Farben nach WCAG 2, Werte von 1 bis 21.
     pub fn contrast_ratio(a: Color, b: Color) -> f32 {
         let (la, lb) = (a.luminance(), b.luminance());
@@ -349,6 +359,18 @@ mod tests {
         assert_ne!(fill, t.background);
         let d = |a: u8, b: u8| a.abs_diff(b);
         assert!(d(fill.r, 0x23) <= 3 && d(fill.g, 0x26) <= 3 && d(fill.b, 0x31) <= 3);
+    }
+
+    #[test]
+    fn clip_border_sits_between_fill_and_track_colour() {
+        // Randpixel des Piano Clips im Entwurf: 0x2c303c.
+        let t = Theme::dark();
+        let track = t.track_palette[2];
+        let border = t.clip_border(track);
+        let d = |a: u8, b: u8| a.abs_diff(b);
+        assert!(d(border.r, 0x2c) <= 4 && d(border.g, 0x30) <= 4 && d(border.b, 0x3c) <= 4);
+        let fill = t.clip_fill(track);
+        assert!(border.b > fill.b && border.b < track.b);
     }
 
     #[test]

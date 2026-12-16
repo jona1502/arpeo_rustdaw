@@ -1,0 +1,314 @@
+//! Transportleiste: Zum Anfang, Play, Stop, Aufnahme, Schleife, Metronom, Zeit, Tempo,
+//! Taktart, Umschalter SONG und BEAT und die Dock Knöpfe.
+//!
+//! Zeile 2 des Entwurfs. Die Abstände stehen als dehnbare Lücken mit den Werten des Bildes
+//! (Pixel bei 1672 Breite) als Obergrenze.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, ScrollEvent,
+    Stateful, StatefulInteractiveElement, Styled, div, px,
+};
+
+use super::parts::{divider, gap, spacer, tabular_nums};
+use super::state::ChromeState;
+use super::time_display::{bpm_text, format_position, sig_text, step_to_tick};
+use super::volume_slider::{self, VolumeProps};
+use crate::assets::{Icon, icon};
+use crate::design::{
+    FIELD_DOT, FIELD_H, FIELD_RADIUS, FONT_LABEL, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL,
+    TRANSPORT_BUTTON, TRANSPORT_H,
+};
+use crate::dock::{DockLayout, DockSide};
+use crate::pages::{Page, switcher};
+use crate::shell::Shell;
+use crate::theme::{Color, Theme};
+use crate::transport::{BPM_STEP, BPM_STEP_FAST, TransportState};
+
+/// Was die Transportleiste pro Bild braucht, aus der Shell zusammengestellt.
+pub struct TransportBarProps<'a> {
+    /// Zustand der Leisten (Taktart, Knöpfe ohne Engine Wirkung).
+    pub chrome: &'a ChromeState,
+    /// Farben.
+    pub theme: &'a Theme,
+    /// Play und Tempo, wie die Engine sie bestätigt hat.
+    pub transport: &'a TransportState,
+    /// Aktueller Step des Playheads, `None` im Stillstand.
+    pub playhead: Option<u16>,
+    /// Aktive Seite für den Umschalter.
+    pub page: Page,
+    /// Welche Docks sichtbar sind.
+    pub docks: DockLayout,
+    /// Schmale Fenster: Dock Knöpfe nur mit Icon, kürzerer Lautstärkeregler.
+    pub compact: bool,
+}
+
+/// Zeichnet die Transportleiste.
+pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let t = *props.theme;
+    let chrome = props.chrome;
+    let position = format_position(step_to_tick(props.playhead.unwrap_or(0)), &chrome.tempo_map);
+    let playing = props.transport.playing;
+
+    let skip = icon_button("tr-start", Icon::SkipBack, t.text, false, &t).on_click(
+        // Zum Anfang: Stop setzt die Engine an den Anfang, einen eigenen Befehl gibt es noch nicht.
+        cx.listener(|shell, _, _window, cx| shell.stop(cx)),
+    );
+    let play = icon_button("tr-play", Icon::PlayFilled, t.accent, playing, &t)
+        .on_click(cx.listener(|shell, _, _window, cx| shell.play(cx)));
+    let stop = icon_button("tr-stop", Icon::Square, t.text, false, &t)
+        .on_click(cx.listener(|shell, _, _window, cx| shell.stop(cx)));
+    let record = icon_button("tr-rec", Icon::Circle, t.rec, chrome.recording, &t)
+        .relative()
+        .when(chrome.recording, |b| {
+            b.child(
+                div()
+                    .absolute()
+                    .top(px((TRANSPORT_BUTTON - 14.0) / 2.0))
+                    .left(px((TRANSPORT_BUTTON - 14.0) / 2.0))
+                    .size(px(14.0))
+                    .rounded_full()
+                    .bg(Hsla::from(t.rec)),
+            )
+        })
+        .on_click(cx.listener(|shell, _, _window, cx| {
+            shell.chrome.recording = !shell.chrome.recording;
+            cx.notify();
+        }));
+    let looping = icon_button(
+        "tr-loop",
+        Icon::Repeat,
+        if chrome.looping { t.accent } else { t.text },
+        chrome.looping,
+        &t,
+    )
+    .on_click(cx.listener(|shell, _, _window, cx| {
+        shell.chrome.looping = !shell.chrome.looping;
+        cx.notify();
+    }));
+    let metronome = icon_button(
+        "tr-metronome",
+        Icon::Metronome,
+        if chrome.metronome { t.accent } else { t.text },
+        chrome.metronome,
+        &t,
+    )
+    .on_click(cx.listener(|shell, _, _window, cx| {
+        shell.chrome.metronome = !shell.chrome.metronome;
+        cx.notify();
+    }));
+
+    let time = div()
+        .flex_none()
+        .text_size(px(FONT_TIME))
+        .font_features(tabular_nums())
+        .child(position);
+
+    // Tempo ändert sich nur per Mausrad: das geht über `nudge_bpm` und damit über
+    // `SetTempoEdit`, ist also rückgängig zu machen.
+    let tempo = div()
+        .id("tr-bpm")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(15.0))
+        .on_scroll(cx.listener(|shell, event: &ScrollEvent, _window, cx| {
+            let dy = f32::from(event.delta.pixel_delta(px(20.0)).y);
+            if dy == 0.0 || !dy.is_finite() {
+                return;
+            }
+            let step = if event.modifiers.shift {
+                BPM_STEP_FAST
+            } else {
+                BPM_STEP
+            };
+            shell.nudge_bpm(if dy > 0.0 { step } else { -step }, cx);
+        }))
+        .child(
+            div()
+                .text_size(px(FONT_TRACK))
+                .text_color(Hsla::from(t.text))
+                .child("BPM"),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_TITLE))
+                .font_features(tabular_nums())
+                .child(bpm_text(props.transport.bpm)),
+        );
+
+    // Nur Anzeige: Tempo Erkennung gibt es noch nicht.
+    let auto_bpm = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(FIELD_H))
+        .px(px(11.0))
+        .rounded(px(FIELD_RADIUS))
+        .bg(Hsla::from(t.control))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .text_size(px(FONT_LABEL))
+        .child(
+            div()
+                .flex_none()
+                .size(px(FIELD_DOT))
+                .rounded_full()
+                .bg(Hsla::from(t.accent)),
+        )
+        .child("Auto BPM");
+
+    let signature = div()
+        .flex_none()
+        .text_size(px(FONT_TITLE))
+        .child(sig_text(chrome.time_sig()));
+
+    // Master Lautstärke: wie Tempo und Zeit eine Bedienung des Mixes, daher zwischen Taktart
+    // und dem Umschalter der Seiten, vor dessen Trennlinie.
+    let volume = volume_slider::view(
+        VolumeProps {
+            db: chrome.master_db,
+            dragging: chrome.volume_dragging,
+            track: chrome.volume_track.clone(),
+            theme: &t,
+            compact: props.compact,
+        },
+        cx,
+    );
+
+    let compact = props.compact;
+    let browser = dock_button(
+        "dock-left",
+        Icon::Folder,
+        "Browser",
+        compact,
+        props.docks.state(DockSide::Left).visible,
+        &t,
+    )
+    .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_dock(DockSide::Left, cx)));
+    let editor = dock_button(
+        "dock-right",
+        Icon::Activity,
+        "Editor",
+        compact,
+        props.docks.state(DockSide::Right).visible,
+        &t,
+    )
+    .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_dock(DockSide::Right, cx)));
+    let mixer = dock_button(
+        "dock-bottom",
+        Icon::Sliders,
+        "Mixer",
+        compact,
+        props.docks.state(DockSide::Bottom).visible,
+        &t,
+    )
+    .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_dock(DockSide::Bottom, cx)));
+
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(TRANSPORT_H))
+        .w_full()
+        .pl(px(20.0))
+        .pr(px(17.0))
+        .bg(Hsla::from(t.surface))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .text_color(Hsla::from(t.text))
+        .child(skip)
+        .child(gap(19.4))
+        .child(play)
+        .child(gap(19.4))
+        .child(stop)
+        .child(gap(19.4))
+        .child(record)
+        .child(gap(19.4))
+        .child(looping)
+        .child(gap(19.4))
+        .child(metronome)
+        .child(gap(46.0))
+        .child(divider(&t, 28.0))
+        .child(gap(41.0))
+        .child(time)
+        .child(gap(37.0))
+        .child(divider(&t, 28.0))
+        .child(gap(36.0))
+        .child(tempo)
+        .child(gap(35.0))
+        .child(auto_bpm)
+        .child(gap(30.0))
+        .child(signature)
+        .child(gap(34.0))
+        .child(volume)
+        .child(gap(40.0))
+        .child(divider(&t, 28.0))
+        .child(gap(35.0))
+        .child(switcher::view(props.page, &t, cx))
+        .child(spacer())
+        .child(divider(&t, 28.0))
+        .child(gap(31.5))
+        .child(browser)
+        .child(gap(24.5))
+        .child(editor)
+        .child(gap(24.5))
+        .child(mixer)
+}
+
+/// Ein Transportknopf mit Icon. `active` hinterlegt ihn mit der Bedienelement Farbe.
+fn icon_button(
+    id: &'static str,
+    glyph: Icon,
+    color: Color,
+    active: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let hover = Hsla::from(t.control);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TRANSPORT_BUTTON))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .when(active, |d| d.bg(hover))
+        .hover(move |s| s.bg(hover))
+        .child(icon(glyph).size(px(ICON_XL)).text_color(Hsla::from(color)))
+}
+
+/// Knopf mit Icon und Beschriftung rechts in der Leiste. Sichtbares Dock hinterlegt ihn.
+fn dock_button(
+    id: &'static str,
+    glyph: Icon,
+    label: &'static str,
+    compact: bool,
+    active: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let hover = Hsla::from(t.control);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(TRANSPORT_BUTTON))
+        .px(px(6.0))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .when(active, |d| d.bg(hover))
+        .hover(move |s| s.bg(hover))
+        .child(icon(glyph).size(px(ICON_XL)).text_color(Hsla::from(t.text)))
+        .when(!compact, |b| {
+            b.child(
+                div()
+                    .text_size(px(FONT_TRACK))
+                    .font_weight(FontWeight::NORMAL)
+                    .child(label),
+            )
+        })
+}

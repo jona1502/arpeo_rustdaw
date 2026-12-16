@@ -1,0 +1,131 @@
+//! Aufklappmenü unter einem Menünamen der Titelleiste.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Context, Div, Hsla, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
+};
+
+use super::menu::{Menu, MenuItem, shortcut_text};
+use crate::commands::{CommandRegistry, EDIT_REDO, EDIT_UNDO};
+use crate::design::{FIELD_RADIUS, FONT_STATUS, TITLEBAR_H};
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+/// Höhe einer Zeile im Menü.
+const ROW_H: f32 = 30.0;
+/// Mindestbreite des Menüs.
+const MIN_W: f32 = 260.0;
+
+/// Was das Menü über Undo und Redo wissen muss: Beschriftung des nächsten Schritts, sonst
+/// ist der Eintrag grau.
+#[derive(Clone, Debug, Default)]
+pub struct HistoryLabels {
+    /// Beschreibung des nächsten Undo Schritts.
+    pub undo: Option<String>,
+    /// Beschreibung des nächsten Redo Schritts.
+    pub redo: Option<String>,
+}
+
+/// Zeichnet das Menü, absolut unter dem Namen. Ein Klick außerhalb unter der Titelleiste schließt
+/// es, ein Klick auf einen Befehl führt ihn aus und schließt es.
+pub fn view(
+    menu: Menu,
+    registry: &CommandRegistry,
+    labels: &HistoryLabels,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let t = *theme;
+    let rows: Vec<_> = menu
+        .items()
+        .iter()
+        .enumerate()
+        .map(|(ix, item)| match *item {
+            MenuItem::Separator => div()
+                .h(px(1.0))
+                .my(px(4.0))
+                .mx(px(8.0))
+                .bg(Hsla::from(t.border))
+                .into_any_element(),
+            MenuItem::Disabled(label) => {
+                row(ix, label.to_owned(), String::new(), false, &t).into_any_element()
+            }
+            MenuItem::Command(id) => {
+                let info = registry.get(id);
+                let title = info.map_or(id.as_str(), |i| i.title);
+                let keys = info
+                    .and_then(|i| i.default_keys.first())
+                    .map(|k| shortcut_text(k))
+                    .unwrap_or_default();
+                let (label, enabled) = match id {
+                    EDIT_UNDO => match &labels.undo {
+                        Some(what) => (format!("{title}: {what}"), true),
+                        None => (title.to_owned(), false),
+                    },
+                    EDIT_REDO => match &labels.redo {
+                        Some(what) => (format!("{title}: {what}"), true),
+                        None => (title.to_owned(), false),
+                    },
+                    _ => (title.to_owned(), true),
+                };
+                let item = row(ix, label, keys, enabled, &t);
+                if enabled {
+                    item.on_click(cx.listener(move |shell, _, _window, cx| {
+                        shell.chrome.close_menu();
+                        shell.run_command(id, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                } else {
+                    item.into_any_element()
+                }
+            }
+        })
+        .collect();
+    div()
+        .id("menu-dropdown")
+        .absolute()
+        .top(px(TITLEBAR_H - 1.0))
+        .left(px(0.0))
+        .min_w(px(MIN_W))
+        .py(px(4.0))
+        .rounded(px(FIELD_RADIUS))
+        .bg(Hsla::from(t.panel))
+        .border_1()
+        .border_color(Hsla::from(t.border_strong))
+        .shadow_lg()
+        .occlude()
+        .text_size(px(FONT_STATUS))
+        .on_mouse_down_out(cx.listener(|shell, event: &MouseDownEvent, _window, cx| {
+            // Klicks in der Titelleiste regeln die Namen selbst, sonst schlösse das Menü
+            // vor dem Umschalten und ginge sofort wieder auf.
+            if f32::from(event.position.y) > TITLEBAR_H {
+                shell.chrome.close_menu();
+                cx.notify();
+            }
+        }))
+        .children(rows)
+}
+
+/// Eine Zeile mit Beschriftung links und Kürzel rechts. Ohne `enabled` grau und ohne Hover.
+fn row(ix: usize, label: String, keys: String, enabled: bool, t: &Theme) -> gpui::Stateful<Div> {
+    let (fg, hover_bg) = (
+        if enabled { t.text } else { t.text_dim },
+        Hsla::from(t.control),
+    );
+    div()
+        .id(("menu-item", ix))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(24.0))
+        .h(px(ROW_H))
+        .px(px(12.0))
+        .mx(px(4.0))
+        .rounded(px(4.0))
+        .text_color(Hsla::from(fg))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(hover_bg)))
+        .child(label)
+        .child(div().text_color(Hsla::from(t.text_dim)).child(keys))
+}

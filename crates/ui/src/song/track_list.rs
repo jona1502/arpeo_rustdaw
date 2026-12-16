@@ -1,0 +1,855 @@
+//! Spurliste der Song Seite: Spalten TRACK, INSERTS und SENDS.
+//!
+//! Dieser Teil ist reine Logik ohne gpui: welche Spuren, welche Plätze und welche Texte
+//! gezeigt werden.
+
+use std::ops::Range;
+
+use gpui::{
+    Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
+};
+use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
+
+use crate::assets::{Icon, icon};
+use crate::design::{
+    CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
+    HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
+    ICON_S, INSERTS_PAD_L, INSERTS_W, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
+    SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
+    TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
+    TRACK_SWATCH,
+};
+use crate::history::{TrackFlag, TrackFlagEdit};
+use crate::pages::song::SongPage;
+use crate::theme::Theme;
+
+/// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
+pub const VISIBLE_SLOTS: usize = 5;
+
+/// Welche Hälfte der zehn Plätze eine Spalte zeigt: A bis E oder F bis J.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlotWindow {
+    /// Plätze A bis E (Index 0 bis 4), die Voreinstellung.
+    #[default]
+    AE,
+    /// Plätze F bis J (Index 5 bis 9).
+    FJ,
+}
+
+impl SlotWindow {
+    /// Beide Fenster in der Reihenfolge des Umschalters.
+    pub const ALL: [SlotWindow; 2] = [SlotWindow::AE, SlotWindow::FJ];
+
+    /// Indizes der gezeigten Plätze.
+    pub const fn range(self) -> Range<usize> {
+        match self {
+            Self::AE => 0..VISIBLE_SLOTS,
+            Self::FJ => VISIBLE_SLOTS..2 * VISIBLE_SLOTS,
+        }
+    }
+
+    /// Beschriftung im Umschalter, "A-E" oder "F-J".
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AE => "A-E",
+            Self::FJ => "F-J",
+        }
+    }
+}
+
+/// Ein Send Chip: Name des Ziels und fertig formatierter Pegel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendChip {
+    /// Platz des Sends in der Spur, 0 bis 9.
+    pub slot: usize,
+    /// Name der Zielspur, `?` wenn sie fehlt.
+    pub name: String,
+    /// Pegel, etwa `-14.0 dB`.
+    pub level: String,
+}
+
+/// Formatiert einen Pegel für die Chips: eine Nachkommastelle und " dB", also `-14.0 dB`.
+/// Minus unendlich wird `-∞ dB`, kein Wert (NaN) `- dB`, ein Wert, der auf null rundet, `0.0 dB`.
+pub fn db_label(db: f32) -> String {
+    if db == f32::NEG_INFINITY {
+        return "-∞ dB".to_string();
+    }
+    if db.is_nan() {
+        return "- dB".to_string();
+    }
+    let text = format!("{db:.1}");
+    // Kleine negative Werte runden auf "-0.0", das ist kein sinnvoller Anblick.
+    let text = if text == "-0.0" { "0.0" } else { &text };
+    format!("{text} dB")
+}
+
+/// Die Spuren der Spurliste von oben nach unten: erst alle normalen Spuren, darunter alle Bus
+/// Spuren (Send Spuren), jeweils in der Reihenfolge der Projektliste.
+pub fn list_tracks(project: &Project) -> impl Iterator<Item = &Track> {
+    let normal = project.tracks.iter().filter(|t| t.kind != TrackKind::Bus);
+    let buses = project.tracks.iter().filter(|t| t.kind == TrackKind::Bus);
+    normal.chain(buses)
+}
+
+/// Die Insert Plätze im Fenster: der Name des Plugins oder `None` für einen freien Platz.
+/// Immer [`VISIBLE_SLOTS`] Einträge.
+pub fn insert_cells(track: &Track, window: SlotWindow) -> Vec<Option<&str>> {
+    window
+        .range()
+        .map(|i| match track.inserts.get(i) {
+            Some(Slot::Plugin { name, .. }) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ob die Zeile einen Aufnahme Knopf hat. Bus Spuren nehmen nichts auf.
+pub fn has_rec_button(track: &Track) -> bool {
+    track.kind != TrackKind::Bus
+}
+
+/// Wie viele "+" Felder die Send Spalte zeigt. Ohne Chips ein Feld pro freiem Platz (fünf
+/// leere Felder wie bei den Inserts), mit Chips nur ein "+" am Ende, solange ein Platz frei ist.
+pub fn send_plus_count(track: &Track, window: SlotWindow) -> usize {
+    let free = window
+        .range()
+        .filter(|&i| track.sends.get(i).is_some_and(|s| s.target.is_none()))
+        .count();
+    let chips = window.range().count() - free.min(window.range().count());
+    if chips == 0 { free } else { free.min(1) }
+}
+
+/// Die belegten Sends im Fenster in Platz Reihenfolge. Freie Plätze zeigt die Liste nicht,
+/// am Ende steht ein einziges "+".
+pub fn send_chips(project: &Project, track: &Track, window: SlotWindow) -> Vec<SendChip> {
+    window
+        .range()
+        .filter_map(|slot| {
+            let send = track.sends.get(slot)?;
+            let target = send.target?;
+            Some(SendChip {
+                slot,
+                name: project
+                    .track(target)
+                    .map_or_else(|| "?".to_string(), |t| t.name.clone()),
+                level: db_label(send.level_db),
+            })
+        })
+        .collect()
+}
+
+/// Ob der Schalter der Spur gerade gesetzt ist.
+pub fn flag_value(track: &Track, flag: TrackFlag) -> bool {
+    match flag {
+        TrackFlag::Mute => track.mute,
+        TrackFlag::Solo => track.solo,
+        TrackFlag::RecArm => track.rec_arm,
+    }
+}
+
+/// Der Edit, der den Schalter der Spur umlegt, `None` wenn es die Spur nicht gibt.
+pub fn toggle_edit(project: &Project, track: TrackId, flag: TrackFlag) -> Option<TrackFlagEdit> {
+    let t = project.track(track)?;
+    Some(TrackFlagEdit {
+        track,
+        name: t.name.clone(),
+        flag,
+        value: !flag_value(t, flag),
+    })
+}
+
+// ---- Ansicht ----------------------------------------------------------------------------
+
+/// Kopfzeile der Spurliste: TRACK, INSERTS und SENDS mit je einem Umschalter A-E / F-J.
+///
+/// Der Titel der Spalten folgt dem gewählten Fenster ("INSERTS F-J"). Ein Klick auf A-E oder
+/// F-J schaltet das Fenster der Spalte in der Seite um.
+pub fn header(
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    cx: &mut Context<SongPage>,
+) -> Div {
+    let t = *theme;
+    let column = |w: f32| {
+        div()
+            .relative()
+            .flex_none()
+            .w(px(w))
+            .h_full()
+            .overflow_hidden()
+            .text_size(px(FONT_LABEL))
+            .text_color(Hsla::from(t.text))
+    };
+    let label = |text: String, pad_l: f32| {
+        div()
+            .flex()
+            .items_center()
+            .h(px(HEADER_LABEL_H))
+            .pl(px(pad_l))
+            .whitespace_nowrap()
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .w(px(TRACK_LIST_W))
+        .h(px(TRACK_HEADER_H))
+        .bg(Hsla::from(t.surface))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .child(column(TRACK_NAME_W).child(label("TRACK".to_string(), HEADER_TRACK_PAD_L)))
+        .child(
+            column(INSERTS_W)
+                .child(label(format!("INSERTS {}", inserts.label()), INSERTS_PAD_L))
+                .child(window_toggle(
+                    "inserts-window",
+                    inserts,
+                    HEADER_INSERTS_TOGGLE_PAD_R,
+                    &t,
+                    cx,
+                    SongPage::set_insert_window,
+                )),
+        )
+        .child(
+            column(SENDS_W)
+                .child(label(format!("SENDS {}", sends.label()), SENDS_PAD_L))
+                .child(window_toggle(
+                    "sends-window",
+                    sends,
+                    HEADER_SENDS_TOGGLE_PAD_R,
+                    &t,
+                    cx,
+                    SongPage::set_send_window,
+                )),
+        )
+}
+
+/// Der Umschalter "A-E | F-J": das aktive Fenster in Akzentfarbe und unterstrichen, das
+/// andere gedämpft. `pick` setzt das Fenster in der Seite.
+fn window_toggle(
+    id: &'static str,
+    active: SlotWindow,
+    pad_r: f32,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+    pick: fn(&mut SongPage, SlotWindow, &mut Context<SongPage>),
+) -> Div {
+    let t = *t;
+    let mut row = div()
+        .absolute()
+        .top_0()
+        .right(px(pad_r))
+        .flex()
+        .items_center()
+        .h(px(HEADER_LABEL_H))
+        .gap(px(8.0));
+    for (i, window) in SlotWindow::ALL.into_iter().enumerate() {
+        if i > 0 {
+            row = row.child(
+                div()
+                    .w(px(1.0))
+                    .h(px(FONT_LABEL))
+                    .bg(Hsla::from(t.border_strong)),
+            );
+        }
+        let selected = window == active;
+        let item = div()
+            .id(format!("{id}-{}", window.label()))
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .pb(px(1.0))
+            .child(window.label());
+        let item = if selected {
+            item.text_color(Hsla::from(t.accent))
+                .border_b_2()
+                .border_color(Hsla::from(t.accent))
+        } else {
+            item.text_color(Hsla::from(t.text_dim))
+                .border_b_2()
+                .border_color(gpui::transparent_black())
+                .hover(|s| s.text_color(Hsla::from(t.text)))
+        };
+        row = row.child(item.on_click(cx.listener(move |page, _, _window, cx| {
+            pick(page, window, cx);
+        })));
+    }
+    row
+}
+
+/// Die Zeilen der Spurliste, eine pro Spur außer Bussen, alle [`TRACK_ROW_H`] hoch.
+///
+/// Der Entwurf zeigt die Lead Vocal Zeile höher (darunter liegen Takes). Takes und Comping
+/// gehören nicht zu v1, deshalb haben alle Zeilen dieselbe Höhe.
+pub fn rows(
+    project: &Project,
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    cx: &mut Context<SongPage>,
+) -> Vec<Stateful<Div>> {
+    let mut rows: Vec<Stateful<Div>> = list_tracks(project)
+        .map(|track| row(project, track, theme, inserts, sends, cx))
+        .collect();
+    rows.push(add_send_row(theme, cx));
+    rows
+}
+
+/// Die letzte Zeile: "+ Send Spur" legt eine neue Send Spur unter den vorhandenen an.
+fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
+    let t = *theme;
+    div()
+        .id("add-send-track")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(TRACK_NAME_GAP))
+        .w(px(TRACK_LIST_W))
+        .h(px(TRACK_ROW_H))
+        .pl(px(TRACK_PAD_L))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .cursor_pointer()
+        .text_size(px(FONT_CHIP))
+        .text_color(Hsla::from(t.text_muted))
+        .hover(|s| s.text_color(Hsla::from(t.text)))
+        .child(
+            icon(Icon::Plus)
+                .size(px(ICON_S))
+                .flex_none()
+                .text_color(Hsla::from(t.text_muted)),
+        )
+        .child("Send Spur")
+        .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx)))
+}
+
+fn row(
+    project: &Project,
+    track: &Track,
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *theme;
+    let id = track.id;
+    let name_cell = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(TRACK_NAME_W))
+        .h_full()
+        .pl(px(TRACK_PAD_L))
+        .pr(px(TRACK_BUTTON_PAD_R))
+        .child(
+            div()
+                .flex_none()
+                .size(px(TRACK_SWATCH))
+                .rounded(px(CHIP_RADIUS))
+                .bg(rgb_hsla(track.color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .ml(px(TRACK_NAME_GAP))
+                .truncate()
+                .text_size(px(FONT_TRACK))
+                .text_color(Hsla::from(t.text))
+                .child(track.name.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(TRACK_BUTTON_GAP))
+                .child(flag_button(track, TrackFlag::Mute, &t, cx))
+                .child(flag_button(track, TrackFlag::Solo, &t, cx))
+                .child(if has_rec_button(track) {
+                    flag_button(track, TrackFlag::RecArm, &t, cx).into_any_element()
+                } else {
+                    // Leeres Feld, damit M und S bei Bussen an derselben Stelle bleiben.
+                    div().size(px(TRACK_BUTTON)).into_any_element()
+                }),
+        );
+
+    let mut insert_cell = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .w(px(INSERTS_W))
+        .h_full()
+        .pl(px(INSERTS_PAD_L))
+        .overflow_hidden();
+    for cell in insert_cells(track, inserts) {
+        insert_cell = match cell {
+            Some(name) => insert_cell.child(chip(name, &t)),
+            None => insert_cell.child(plus(&t)),
+        };
+    }
+
+    let mut send_cell = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .w(px(SENDS_W))
+        .h_full()
+        .pl(px(SENDS_PAD_L))
+        .overflow_hidden();
+    let chips = send_chips(project, track, sends);
+    for send in chips {
+        send_cell = send_cell.child(send_chip(&send, &t));
+    }
+    for _ in 0..send_plus_count(track, sends) {
+        send_cell = send_cell.child(plus(&t));
+    }
+
+    div()
+        .id(format!("track-row-{}", id.0))
+        .flex()
+        .flex_none()
+        .w(px(TRACK_LIST_W))
+        .h(px(TRACK_ROW_H))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .text_color(Hsla::from(t.text))
+        .child(name_cell)
+        .child(insert_cell)
+        .child(send_cell)
+}
+
+/// Ein Knopf M, S oder Rec. Gesetzt ist Mute gelb, Solo blau und Rec mit dunkelrotem Grund
+/// (so zeigt der Entwurf die scharfe Lead Vocal). Ein Klick legt den Schalter um.
+fn flag_button(
+    track: &Track,
+    flag: TrackFlag,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *t;
+    let on = flag_value(track, flag);
+    let id = track.id;
+    let tag = match flag {
+        TrackFlag::Mute => "mute",
+        TrackFlag::Solo => "solo",
+        TrackFlag::RecArm => "rec",
+    };
+    let button = div()
+        .id(format!("track-{tag}-{}", id.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TRACK_BUTTON))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .cursor_pointer()
+        .text_size(px(FONT_LABEL));
+    let button = match flag {
+        TrackFlag::Mute | TrackFlag::Solo => {
+            let (letter, active) = if flag == TrackFlag::Mute {
+                ("M", t.mute)
+            } else {
+                ("S", t.solo)
+            };
+            if on {
+                button
+                    .bg(Hsla::from(active))
+                    .border_color(Hsla::from(active))
+                    .text_color(Hsla::from(t.background))
+                    .child(letter)
+            } else {
+                button
+                    .bg(Hsla::from(t.control))
+                    .text_color(Hsla::from(t.text))
+                    .child(letter)
+            }
+        }
+        TrackFlag::RecArm => {
+            let ring = div()
+                .size(px(REC_RING))
+                .rounded_full()
+                .border_2()
+                .border_color(Hsla::from(if on { t.text } else { t.rec }));
+            if on {
+                button
+                    .bg(Hsla::from(t.rec_armed))
+                    .border_color(Hsla::from(t.rec_armed))
+                    .child(ring)
+            } else {
+                button.bg(Hsla::from(t.control)).child(ring)
+            }
+        }
+    };
+    button
+        .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+        .on_click(cx.listener(move |page, _, _window, cx| page.toggle_flag(id, flag, cx)))
+}
+
+/// Ein Insert Chip mit dem Namen des Plugins.
+fn chip(name: &str, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(CHIP_H))
+        .px(px(CHIP_PAD_X))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
+        .text_size(px(FONT_CHIP))
+        .text_color(Hsla::from(t.text))
+        .whitespace_nowrap()
+        .child(name.to_string())
+}
+
+/// Ein Send Chip: Name des Ziels und der Pegel in kleiner Schrift.
+fn send_chip(send: &SendChip, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(SEND_CHIP_GAP))
+        .h(px(SEND_CHIP_H))
+        .px(px(SEND_CHIP_PAD_X))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text))
+                .child(send.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_SMALL))
+                .text_color(Hsla::from(t.text_muted))
+                .child(send.level.clone()),
+        )
+}
+
+/// Das Plus Feld für einen freien Platz. Es schrumpft, wenn die Chips den Platz brauchen.
+fn plus(t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_shrink_1()
+        .items_center()
+        .justify_center()
+        .w(px(PLUS_W))
+        .min_w(px(PLUS_MIN_W))
+        .h(px(CHIP_H))
+        .overflow_hidden()
+        .child(
+            icon(Icon::Plus)
+                .size(px(ICON_S))
+                .flex_none()
+                .text_color(Hsla::from(t.text_muted)),
+        )
+}
+
+/// Eine Modellfarbe als gpui Farbe.
+fn rgb_hsla(c: Rgb) -> Hsla {
+    gpui::rgb(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::demo::demo_project;
+    use rustdaw_model::{Rgb, Send, Slot, TrackId, TrackKind};
+
+    /// Das Demo Projekt mit den Effekten aus dem Entwurf: Inserts und Sends belegt, dazu die
+    /// vier Bus Spuren als Send Ziele. Das Demo selbst startet bewusst leer, die Chips müssen
+    /// aber weiter getestet sein.
+    fn fixture() -> Project {
+        let mut p = demo_project();
+        let buses: Vec<TrackId> = ["Room", "Para", "Plate", "Delay"]
+            .into_iter()
+            .map(|name| {
+                let id = p.next_track_id();
+                p.tracks
+                    .push(Track::new(id, name, Rgb(0x8e, 0x94, 0x9a), TrackKind::Bus));
+                id
+            })
+            .collect();
+        let (room, para, plate, delay) = (buses[0], buses[1], buses[2], buses[3]);
+        #[allow(clippy::type_complexity)]
+        let table: [(&str, &[&str], [(TrackId, f32); 2]); 8] = [
+            (
+                "Drums",
+                &["EQ", "Comp", "Sat"],
+                [(room, -14.0), (para, -18.0)],
+            ),
+            ("Bass", &["EQ", "Comp"], [(room, -16.0), (plate, -20.0)]),
+            ("Piano", &["EQ", "Reverb"], [(room, -18.0), (delay, -22.0)]),
+            (
+                "Guitar L",
+                &["EQ", "Comp", "Sat"],
+                [(room, -15.0), (plate, -19.0)],
+            ),
+            ("Guitar R", &["EQ", "Comp"], [(room, -15.0), (plate, -19.0)]),
+            (
+                "Lead Vocal",
+                &["EQ", "Comp", "DeEss", "Reverb"],
+                [(room, -12.0), (delay, -18.0)],
+            ),
+            (
+                "Harmony",
+                &["EQ", "Comp", "Reverb"],
+                [(room, -17.0), (plate, -20.0)],
+            ),
+            ("Strings", &["Reverb"], [(room, -20.0), (delay, -24.0)]),
+        ];
+        for (name, plugins, sends) in table {
+            let Some(t) = p.tracks.iter_mut().find(|t| t.name == name) else {
+                panic!("{name} fehlt")
+            };
+            for (slot, plugin) in t.inserts.iter_mut().zip(plugins) {
+                *slot = Slot::Plugin {
+                    name: (*plugin).to_string(),
+                    bypass: false,
+                };
+            }
+            for (slot, (target, level_db)) in t.sends.iter_mut().zip(sends) {
+                *slot = Send {
+                    target: Some(target),
+                    level_db,
+                    ..Send::default()
+                };
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn windows_cover_slots_zero_to_five_and_five_to_ten() {
+        assert_eq!(SlotWindow::AE.range(), 0..5);
+        assert_eq!(SlotWindow::FJ.range(), 5..10);
+        assert_eq!(SlotWindow::AE.range().len(), VISIBLE_SLOTS);
+        assert_eq!(SlotWindow::FJ.range().end, rustdaw_model::INSERT_SLOTS);
+    }
+
+    #[test]
+    fn window_labels_and_default() {
+        assert_eq!(SlotWindow::AE.label(), "A-E");
+        assert_eq!(SlotWindow::FJ.label(), "F-J");
+        assert_eq!(SlotWindow::default(), SlotWindow::AE);
+        assert_eq!(SlotWindow::ALL, [SlotWindow::AE, SlotWindow::FJ]);
+    }
+
+    #[test]
+    fn db_label_has_one_decimal_and_unit() {
+        assert_eq!(db_label(-14.0), "-14.0 dB");
+        assert_eq!(db_label(-18.0), "-18.0 dB");
+        assert_eq!(db_label(-22.04), "-22.0 dB");
+        assert_eq!(db_label(-22.06), "-22.1 dB");
+        assert_eq!(db_label(3.0), "3.0 dB");
+        assert_eq!(db_label(0.0), "0.0 dB");
+    }
+
+    #[test]
+    fn db_label_never_shows_negative_zero_and_handles_non_finite_values() {
+        assert_eq!(db_label(-0.0), "0.0 dB");
+        assert_eq!(db_label(-0.04), "0.0 dB");
+        assert_eq!(db_label(f32::NEG_INFINITY), "-∞ dB");
+        assert_eq!(db_label(f32::NAN), "- dB");
+    }
+
+    #[test]
+    fn list_tracks_puts_buses_after_the_normal_tracks() {
+        let mut p = fixture();
+        // Ein Bus mitten zwischen den Spuren und eine Spur am Ende.
+        let id = p.next_track_id();
+        p.tracks
+            .insert(2, Track::new(id, "Mitte", Rgb(1, 1, 1), TrackKind::Bus));
+        let id = p.next_track_id();
+        p.tracks
+            .push(Track::new(id, "Ende", Rgb(1, 1, 1), TrackKind::Audio));
+        let names: Vec<&str> = list_tracks(&p).map(|t| t.name.as_str()).collect();
+        assert_eq!(names.len(), p.tracks.len());
+        assert_eq!(names[8], "Ende");
+        // Innerhalb der Gruppen bleibt die Reihenfolge der Liste.
+        assert_eq!(&names[9..], ["Mitte", "Room", "Para", "Plate", "Delay"]);
+        assert_eq!(&names[..3], ["Drums", "Bass", "Piano"]);
+    }
+
+    #[test]
+    fn only_buses_lack_the_rec_button() {
+        let p = fixture();
+        for t in &p.tracks {
+            assert_eq!(has_rec_button(t), t.kind != TrackKind::Bus, "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn list_tracks_without_buses_keeps_the_order() {
+        let p = demo_project();
+        assert_eq!(list_tracks(&p).count(), 8);
+        assert_eq!(
+            list_tracks(&p).next().map(|t| t.name.as_str()),
+            Some("Drums")
+        );
+        assert!(list_tracks(&p).all(|t| t.kind != TrackKind::Bus));
+        assert_eq!(list_tracks(&Project::new("leer")).count(), 0);
+    }
+
+    fn drums(p: &Project) -> &Track {
+        p.tracks
+            .iter()
+            .find(|t| t.name == "Drums")
+            .unwrap_or_else(|| panic!("Drums fehlt"))
+    }
+
+    #[test]
+    fn insert_cells_show_plugins_then_free_slots() {
+        let p = fixture();
+        assert_eq!(
+            insert_cells(drums(&p), SlotWindow::AE),
+            [Some("EQ"), Some("Comp"), Some("Sat"), None, None]
+        );
+        assert_eq!(insert_cells(drums(&p), SlotWindow::FJ), [None; 5]);
+    }
+
+    #[test]
+    fn insert_cells_follow_the_window_for_plugins_in_f_to_j() {
+        let mut t = Track::new(TrackId(0), "T", Rgb(0, 0, 0), TrackKind::Audio);
+        t.inserts[5] = Slot::Plugin {
+            name: "Limiter".into(),
+            bypass: false,
+        };
+        t.inserts[4] = Slot::Plugin {
+            name: "Sat".into(),
+            bypass: true,
+        };
+        assert_eq!(
+            insert_cells(&t, SlotWindow::AE),
+            [None, None, None, None, Some("Sat")]
+        );
+        assert_eq!(
+            insert_cells(&t, SlotWindow::FJ),
+            [Some("Limiter"), None, None, None, None]
+        );
+    }
+
+    #[test]
+    fn send_chips_name_the_bus_and_format_the_level() {
+        let p = fixture();
+        let chips = send_chips(&p, drums(&p), SlotWindow::AE);
+        assert_eq!(
+            chips,
+            [
+                SendChip {
+                    slot: 0,
+                    name: "Room".into(),
+                    level: "-14.0 dB".into()
+                },
+                SendChip {
+                    slot: 1,
+                    name: "Para".into(),
+                    level: "-18.0 dB".into()
+                },
+            ]
+        );
+        assert!(send_chips(&p, drums(&p), SlotWindow::FJ).is_empty());
+    }
+
+    #[test]
+    fn send_chips_skip_free_slots_and_survive_a_missing_target() {
+        let p = fixture();
+        let mut t = drums(&p).clone();
+        t.sends[0] = Send::default();
+        t.sends[7] = Send {
+            target: Some(TrackId(999)),
+            level_db: -6.0,
+            ..Send::default()
+        };
+        let ae = send_chips(&p, &t, SlotWindow::AE);
+        assert_eq!(ae.len(), 1);
+        assert_eq!(ae[0].slot, 1);
+        let fj = send_chips(&p, &t, SlotWindow::FJ);
+        assert_eq!(fj.len(), 1);
+        assert_eq!((fj[0].slot, fj[0].name.as_str()), (7, "?"));
+    }
+
+    #[test]
+    fn flag_value_reads_the_matching_field() {
+        let p = fixture();
+        let vocal = p.tracks.iter().find(|t| t.name == "Lead Vocal");
+        let Some(vocal) = vocal else {
+            panic!("Lead Vocal fehlt")
+        };
+        assert!(flag_value(vocal, TrackFlag::RecArm));
+        assert!(!flag_value(vocal, TrackFlag::Mute));
+        assert!(!flag_value(vocal, TrackFlag::Solo));
+    }
+
+    #[test]
+    fn toggle_edit_sets_the_opposite_value_and_names_the_track() {
+        let p = fixture();
+        let drums = drums(&p).id;
+        let edit = toggle_edit(&p, drums, TrackFlag::Mute);
+        assert_eq!(
+            edit,
+            Some(TrackFlagEdit {
+                track: drums,
+                name: "Drums".into(),
+                flag: TrackFlag::Mute,
+                value: true,
+            })
+        );
+        let vocal = p.tracks.iter().find(|t| t.rec_arm).map(|t| t.id);
+        let Some(vocal) = vocal else {
+            panic!("keine scharfe Spur")
+        };
+        let off = toggle_edit(&p, vocal, TrackFlag::RecArm);
+        assert_eq!(off.map(|e| e.value), Some(false));
+    }
+
+    #[test]
+    fn toggle_edit_for_a_missing_track_is_none() {
+        let p = fixture();
+        assert_eq!(toggle_edit(&p, TrackId(999), TrackFlag::Solo), None);
+    }
+
+    fn plus_count(p: &Project, name: &str, window: SlotWindow) -> usize {
+        let Some(t) = p.tracks.iter().find(|t| t.name == name) else {
+            panic!("{name} fehlt")
+        };
+        send_plus_count(t, window)
+    }
+
+    #[test]
+    fn empty_sends_show_five_plus_fields() {
+        let p = demo_project();
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 5);
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::FJ), 5);
+    }
+
+    #[test]
+    fn sends_with_chips_end_in_a_single_plus_while_a_slot_is_free() {
+        let p = fixture();
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 1);
+        // Im Fenster F-J ist nichts belegt: wieder fünf freie Felder.
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::FJ), 5);
+    }
+
+    #[test]
+    fn a_full_send_window_has_no_plus() {
+        let mut p = fixture();
+        let Some(t) = p.tracks.iter_mut().find(|t| t.name == "Drums") else {
+            panic!("Drums fehlt")
+        };
+        for send in &mut t.sends[..5] {
+            send.target = Some(TrackId(8));
+        }
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 0);
+    }
+}

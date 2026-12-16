@@ -1,0 +1,501 @@
+//! Werkzeugleiste der Song Seite: Werkzeug, Snap und Zoom.
+//!
+//! Dieser Teil ist der Zustand ohne gpui. Die Ansicht [`Toolstrip`] zeichnet ihn und meldet
+//! Änderungen als [`ToolstripEvent`]. Werkzeuglogik (was Schere oder Rahmenauswahl tun) gibt es
+//! hier nicht, nur die Wahl.
+
+use gpui::{
+    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, deferred, div, px,
+};
+
+use super::viewport::{Snap, Viewport};
+use crate::assets::{Icon, icon};
+use crate::design::{
+    FONT_CHIP, FONT_TRACK, ICON_L, SNAP_FIELD_H, SNAP_FIELD_W, TOOL_BUTTON_H, TOOL_BUTTON_W,
+    TOOL_GAP, TOOL_RADIUS, TOOLSTRIP_H, TOOLSTRIP_PAD_X, TOOLSTRIP_SEP_H,
+};
+use crate::theme::{CLIP_TINT_PERCENT, Theme};
+
+/// Zoomfaktor eines Klicks auf Zoom ein, Zoom aus teilt durch denselben Wert.
+pub const ZOOM_STEP: f64 = 1.25;
+
+/// Werkzeug der Zeitleiste.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    /// Auswahl, der Standard.
+    #[default]
+    Select,
+    /// Rahmenauswahl.
+    Marquee,
+    /// Schere.
+    Scissors,
+}
+
+impl Tool {
+    /// Alle Werkzeuge in der Reihenfolge der Leiste.
+    pub const ALL: [Tool; 3] = [Tool::Select, Tool::Marquee, Tool::Scissors];
+
+    /// Icon des Werkzeugs.
+    pub fn icon(self) -> Icon {
+        match self {
+            Tool::Select => Icon::Pointer,
+            Tool::Marquee => Icon::BoxSelect,
+            Tool::Scissors => Icon::Scissors,
+        }
+    }
+
+    /// Name für Hinweise.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "Auswahl",
+            Tool::Marquee => "Rahmenauswahl",
+            Tool::Scissors => "Schere",
+        }
+    }
+}
+
+/// Richtung eines Zoom Schritts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomDir {
+    /// Vergrößern.
+    In,
+    /// Verkleinern.
+    Out,
+}
+
+/// Ändert den Maßstab um [`ZOOM_STEP`] und hält den Tick in der Mitte des Ausschnitts fest.
+pub fn zoom_step(viewport: &mut Viewport, dir: ZoomDir) {
+    let factor = match dir {
+        ZoomDir::In => ZOOM_STEP,
+        ZoomDir::Out => 1.0 / ZOOM_STEP,
+    };
+    viewport.zoom_at(factor, viewport.width_px() / 2.0);
+}
+
+/// Ereignis der Werkzeugleiste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolstripEvent {
+    /// Ein anderes Werkzeug ist gewählt.
+    Tool(Tool),
+    /// Ein anderes Snap Raster ist gewählt.
+    Snap(Snap),
+    /// Zoom ein oder aus wurde geklickt.
+    Zoom(ZoomDir),
+}
+
+/// Zustand der Werkzeugleiste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolstripState {
+    tool: Tool,
+    snap: Snap,
+    menu_open: bool,
+}
+
+impl Default for ToolstripState {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Select,
+            snap: Snap::Div(4),
+            menu_open: false,
+        }
+    }
+}
+
+impl ToolstripState {
+    /// Aktives Werkzeug.
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    /// Aktives Snap Raster.
+    pub fn snap(&self) -> Snap {
+        self.snap
+    }
+
+    /// Ob die Snap Auswahlliste offen ist.
+    pub fn menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    /// Wählt ein Werkzeug. Das Ereignis kommt nur, wenn sich etwas ändert. Schließt die Liste.
+    pub fn select_tool(&mut self, tool: Tool) -> Option<ToolstripEvent> {
+        self.menu_open = false;
+        if self.tool == tool {
+            return None;
+        }
+        self.tool = tool;
+        Some(ToolstripEvent::Tool(tool))
+    }
+
+    /// Wählt ein Snap Raster und schließt die Liste. Das Ereignis kommt nur bei einer Änderung.
+    pub fn select_snap(&mut self, snap: Snap) -> Option<ToolstripEvent> {
+        self.menu_open = false;
+        if self.snap == snap {
+            return None;
+        }
+        self.snap = snap;
+        Some(ToolstripEvent::Snap(snap))
+    }
+
+    /// Öffnet oder schließt die Snap Liste.
+    pub fn toggle_menu(&mut self) {
+        self.menu_open = !self.menu_open;
+    }
+
+    /// Schließt die Snap Liste.
+    pub fn close_menu(&mut self) {
+        self.menu_open = false;
+    }
+
+    /// Ereignis für einen Klick auf Zoom ein oder aus. Schließt die Liste.
+    pub fn zoom(&mut self, dir: ZoomDir) -> ToolstripEvent {
+        self.menu_open = false;
+        ToolstripEvent::Zoom(dir)
+    }
+}
+
+/// Höhe eines Eintrags der Snap Liste.
+const MENU_ITEM_H: f32 = 28.0;
+
+/// Die Werkzeugleiste als Ansicht. Meldet Änderungen als [`ToolstripEvent`].
+///
+/// Verdrahtung: `cx.subscribe(&strip, ...)` und die Ereignisse an den Besitzer der Zeitleiste
+/// weitergeben, siehe `TimelineView::handle_toolstrip`.
+pub struct Toolstrip {
+    theme: Theme,
+    state: ToolstripState,
+}
+
+impl Toolstrip {
+    /// Leiste mit den Vorgaben des Entwurfs (Auswahl, Snap 1/4).
+    pub fn new(theme: Theme) -> Self {
+        Self {
+            theme,
+            state: ToolstripState::default(),
+        }
+    }
+
+    /// Der Zustand, zum Lesen.
+    pub fn state(&self) -> &ToolstripState {
+        &self.state
+    }
+
+    /// Wechselt das Theme und zeichnet neu.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// Setzt das Snap Raster von außen, etwa aus einem gespeicherten Zustand. Meldet nichts.
+    pub fn set_snap(&mut self, snap: Snap, cx: &mut Context<Self>) {
+        self.state.snap = snap;
+        cx.notify();
+    }
+
+    /// Setzt das Werkzeug von außen, etwa per Kürzel. Meldet nichts.
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.state.tool = tool;
+        cx.notify();
+    }
+}
+
+impl EventEmitter<ToolstripEvent> for Toolstrip {}
+
+/// Farbe der senkrechten Trenner: Stufe zwischen `border_strong` und `text_dim`. Im Entwurf
+/// ist der hellste Pixel `5f6972`, das trifft diese Mischung (`61676f`).
+fn separator_color(t: &Theme) -> Hsla {
+    Hsla::from(t.border_strong.mix(t.text_dim, 45))
+}
+
+impl Render for Toolstrip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        // Die Leiste hat im Entwurf dieselbe Farbe wie der Akkordstreifen (`1c2126`).
+        let bar_bg = t.chord_bg;
+        let state = self.state;
+
+        let button = |id: &'static str, glyph: Icon, active: bool| {
+            let base = div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(TOOL_BUTTON_W))
+                .h(px(TOOL_BUTTON_H))
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .cursor_pointer();
+            let color = if active { t.accent } else { t.text };
+            let base = if active {
+                base.border_color(Hsla::from(t.accent))
+                    .bg(Hsla::from(bar_bg.mix(t.accent, CLIP_TINT_PERCENT)))
+            } else {
+                base.border_color(gpui::transparent_black())
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+            };
+            base.child(
+                icon(glyph)
+                    .w(px(ICON_L))
+                    .h(px(ICON_L))
+                    .text_color(Hsla::from(color)),
+            )
+        };
+
+        let tools = Tool::ALL.map(|tool| {
+            button(tool.label(), tool.icon(), state.tool() == tool).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(event) = this.state.select_tool(tool) {
+                        cx.emit(event);
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+
+        let zoom = |id: &'static str, glyph: Icon, dir: ZoomDir, cx: &mut Context<Self>| {
+            button(id, glyph, false).on_click(cx.listener(move |this, _, _, cx| {
+                cx.emit(this.state.zoom(dir));
+                cx.notify();
+            }))
+        };
+
+        let separator = || {
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(px(TOOLSTRIP_SEP_H))
+                .bg(separator_color(&t))
+        };
+
+        let field = div()
+            .id("snap-field")
+            .flex()
+            .items_center()
+            .justify_between()
+            .w(px(SNAP_FIELD_W))
+            .h(px(SNAP_FIELD_H))
+            .pl(px(9.0))
+            .pr(px(5.0))
+            .rounded(px(TOOL_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(Hsla::from(t.control))
+            .cursor_pointer()
+            .text_size(px(FONT_TRACK))
+            .child(state.snap().label())
+            .child(
+                icon(Icon::ChevronDown)
+                    .w(px(ICON_L))
+                    .h(px(ICON_L))
+                    .text_color(Hsla::from(t.text)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.state.toggle_menu();
+                    cx.notify();
+                }),
+            );
+
+        let menu = state.menu_open().then(|| {
+            let items = Snap::ALL.into_iter().enumerate().map(|(i, snap)| {
+                let selected = snap == state.snap();
+                div()
+                    .id(("snap-item", i))
+                    .flex()
+                    .items_center()
+                    .h(px(MENU_ITEM_H))
+                    .px_3()
+                    .cursor_pointer()
+                    .text_size(px(FONT_CHIP + 1.0))
+                    .text_color(Hsla::from(if selected { t.accent } else { t.text }))
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+                    .child(snap.label())
+                    // Beim Drücken, nicht beim Loslassen: die Liste schließt sich schon beim
+                    // Drücken und wäre beim Loslassen weg.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(event) = this.state.select_snap(snap) {
+                                cx.emit(event);
+                            }
+                            cx.notify();
+                        }),
+                    )
+            });
+            deferred(
+                div()
+                    .absolute()
+                    .top(px(SNAP_FIELD_H + 4.0))
+                    .left_0()
+                    .w(px(SNAP_FIELD_W))
+                    .py_1()
+                    .occlude()
+                    .rounded(px(TOOL_RADIUS))
+                    .border_1()
+                    .border_color(Hsla::from(t.border_strong))
+                    .bg(Hsla::from(t.panel))
+                    .children(items),
+            )
+            .with_priority(1)
+        });
+
+        // Feld und Liste liegen in einem Rahmen: ein Klick auf das Feld zählt nicht als
+        // Klick daneben, ein Klick irgendwo sonst schließt die Liste.
+        let snap_box = div()
+            .relative()
+            .flex_none()
+            .ml(px(17.0))
+            .child(field)
+            .children(menu)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.state.menu_open() {
+                    this.state.close_menu();
+                    cx.notify();
+                }
+            }));
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .h(px(TOOLSTRIP_H))
+            .pl(px(TOOLSTRIP_PAD_X))
+            .bg(Hsla::from(bar_bg))
+            .border_b_1()
+            .border_color(Hsla::from(t.border))
+            .text_color(Hsla::from(t.text))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(TOOL_GAP))
+                    .children(tools),
+            )
+            .child(div().flex_none().ml(px(29.0)).child(separator()))
+            .child(
+                div()
+                    .flex_none()
+                    .ml(px(31.0))
+                    .text_size(px(FONT_TRACK))
+                    .child("Snap"),
+            )
+            .child(snap_box)
+            .child(div().flex_none().ml(px(21.0)).child(separator()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .ml(px(20.0))
+                    .child(zoom("zoom-out", Icon::ZoomOut, ZoomDir::Out, cx))
+                    .child(zoom("zoom-in", Icon::ZoomIn, ZoomDir::In, cx)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::viewport::{MAX_PX_PER_TICK, MIN_PX_PER_TICK};
+
+    #[test]
+    fn defaults_are_select_and_quarter_note_snap() {
+        let s = ToolstripState::default();
+        assert_eq!(s.tool(), Tool::Select);
+        assert_eq!(s.snap(), Snap::Div(4));
+        assert_eq!(s.snap().label(), "1/4");
+        assert!(!s.menu_open());
+        assert!(Snap::ALL.contains(&s.snap()));
+    }
+
+    #[test]
+    fn tools_have_distinct_icons_and_labels() {
+        let icons: Vec<Icon> = Tool::ALL.iter().map(|t| t.icon()).collect();
+        assert_eq!(icons, vec![Icon::Pointer, Icon::BoxSelect, Icon::Scissors]);
+        for t in Tool::ALL {
+            assert!(!t.label().is_empty());
+        }
+        assert_eq!(Tool::default(), Tool::ALL[0]);
+    }
+
+    #[test]
+    fn selecting_a_tool_reports_only_changes() {
+        let mut s = ToolstripState::default();
+        assert_eq!(s.select_tool(Tool::Select), None);
+        assert_eq!(
+            s.select_tool(Tool::Scissors),
+            Some(ToolstripEvent::Tool(Tool::Scissors))
+        );
+        assert_eq!(s.tool(), Tool::Scissors);
+        assert_eq!(s.select_tool(Tool::Scissors), None);
+    }
+
+    #[test]
+    fn selecting_a_snap_closes_the_menu_and_reports_changes() {
+        let mut s = ToolstripState::default();
+        s.toggle_menu();
+        assert!(s.menu_open());
+        assert_eq!(
+            s.select_snap(Snap::Div(8)),
+            Some(ToolstripEvent::Snap(Snap::Div(8)))
+        );
+        assert_eq!(s.snap(), Snap::Div(8));
+        assert!(!s.menu_open());
+        // Dasselbe nochmal: keine Meldung, Liste trotzdem zu.
+        s.toggle_menu();
+        assert_eq!(s.select_snap(Snap::Div(8)), None);
+        assert!(!s.menu_open());
+    }
+
+    #[test]
+    fn menu_toggles_and_closes() {
+        let mut s = ToolstripState::default();
+        s.toggle_menu();
+        s.toggle_menu();
+        assert!(!s.menu_open());
+        s.toggle_menu();
+        s.close_menu();
+        assert!(!s.menu_open());
+    }
+
+    #[test]
+    fn picking_a_tool_or_zooming_closes_the_menu() {
+        let mut s = ToolstripState::default();
+        s.toggle_menu();
+        s.select_tool(Tool::Marquee);
+        assert!(!s.menu_open());
+        s.toggle_menu();
+        assert_eq!(s.zoom(ZoomDir::In), ToolstripEvent::Zoom(ZoomDir::In));
+        assert!(!s.menu_open());
+    }
+
+    #[test]
+    fn zoom_steps_scale_by_the_step_and_keep_the_centre() {
+        let mut vp = Viewport::new(1000.0, 0.0135);
+        vp.set_scroll_ticks(20_000.0);
+        let centre = vp.x_to_tick_f64(500.0);
+        zoom_step(&mut vp, ZoomDir::In);
+        assert!((vp.px_per_tick() - 0.0135 * ZOOM_STEP).abs() < 1e-12);
+        assert!((vp.x_to_tick_f64(500.0) - centre).abs() < 1e-6);
+        zoom_step(&mut vp, ZoomDir::Out);
+        assert!((vp.px_per_tick() - 0.0135).abs() < 1e-12);
+        assert!((vp.x_to_tick_f64(500.0) - centre).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zoom_steps_stop_at_the_limits() {
+        let mut vp = Viewport::new(1000.0, MAX_PX_PER_TICK);
+        zoom_step(&mut vp, ZoomDir::In);
+        assert_eq!(vp.px_per_tick(), MAX_PX_PER_TICK);
+        let mut vp = Viewport::new(1000.0, MIN_PX_PER_TICK);
+        zoom_step(&mut vp, ZoomDir::Out);
+        assert_eq!(vp.px_per_tick(), MIN_PX_PER_TICK);
+        // Breite 0: kein Panic.
+        let mut vp = Viewport::new(0.0, 0.0135);
+        zoom_step(&mut vp, ZoomDir::In);
+    }
+}
