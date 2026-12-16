@@ -19,6 +19,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0013 | Audio Einstellungen | [0013-audio-settings.md](0013-audio-settings.md) |
 | 0014 | Unteres Dock mit Mixer und Piano Roll | [0014-bottom-dock-mixer-piano-roll.md](0014-bottom-dock-mixer-piano-roll.md) |
 | 0015 | Browser Version 1 | [0015-browser-v1.md](0015-browser-v1.md) |
+| 0016 | Patterns, Channel Rack und Playlist (Vorschlag) | [0016-patterns-channel-rack-playlist.md](0016-patterns-channel-rack-playlist.md) |
 | 0017 | Effektfenster | [0017-effect-window.md](0017-effect-window.md) |
 
 ## Vorlage
