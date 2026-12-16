@@ -163,3 +163,15 @@ Beide Personen haben zugestimmt. Seit dem Vorschlag hat sich der Code bewegt: `r
 **Abweichung beim Protokoll.** `PROTOCOL_VERSION` wird 2 mit `Command::Seek { tick }`, `Command::SetLoop { on }` und `Event::Position { tick, plan }`. `Event::Playhead { step }` bleibt für den Übergang stehen, solange die Beat Seite das Testmuster nutzt, und entfällt mit 0016.
 
 **Mischung in Schritt 1.** Die Bereiche des Plans laufen je Plan Spur über Lautstärke, Pan und Mute aus dem Plan in den Master, vor dessen Inserts und Begrenzer. Inserts und Meter je Plan Spur folgen in einem eigenen Schritt.
+
+## Nachtrag: Lader der app (16.12.2026)
+
+Schritt 4 auf Seite der app steht in `crates/app/src/clip_loader.rs` (`ClipLoader`), unabhängig vom Plan Typ der Engine. Dekodieren und Resampling kommen weiter aus `io::load_audio`.
+
+* **Threads.** Ein kleiner Pool von Lader Threads (Standard 2) holt Aufträge aus einem Kanal und meldet Ergebnisse über einen zweiten. `request` und `poll` kehren sofort zurück, dekodiert wird nie im UI Thread und nie im Audio Thread. Die Zuordnung `AssetId` zu Zustand liegt nur beim Besitzer, ohne Sperre. Die einzige Sperre schützt die Auftragswarteschlange der Lader Threads untereinander, der Audio Thread sieht davon nichts, er bekommt nur `Arc<AudioBuffer>` im Plan.
+* **Zustände.** `Loading`, `Ready(Arc<AudioBuffer>)`, `Failed(Grund)`. Jede Quelle wird einmal geladen, eine zweite Anfrage mit demselben Pfad ändert nichts. Ein gescheiterter Eintrag wird nicht von selbst wiederholt, erst ein neuer Pfad, eine neue Rate oder das Entfernen setzen ihn zurück.
+* **Veraltete Ergebnisse.** Jeder Auftrag trägt eine Nummer. Ein Ergebnis zählt nur, wenn der Eintrag noch auf diese Nummer wartet, sonst verfällt es (neuer Pfad, neue Rate, entfernter Eintrag).
+* **Rate Wechsel.** `set_sample_rate` lädt alle Einträge neu, bereite Puffer fallen sofort weg, ihre Bereiche spielen bis dahin Stille (Antwort 4). Aufträge für die alte Rate überspringen die Lader Threads.
+* **Neu veröffentlichen.** `generation()` steigt, wenn sich die Menge der bereiten Puffer ändert oder ein Fehler dazukommt. Weicht der Wert vom Stand des letzten Plans ab, baut die app den Plan neu. Ein neuer wartender Eintrag zählt nicht.
+* **Speicher.** `bytes(asset)` und `total_bytes()` melden die Größe, ohne Obergrenze (Antwort 9). Unbenutzte Quellen entfernt `retain`. Freigegeben wird ein Puffer erst, wenn auch der letzte Plan, der ihn hält, zurückgegeben ist, also nie im Audio Thread.
+* **Noch nicht verdrahtet.** Die Oberfläche vergibt die `AssetId` beim Import selbst (`AssetTable` in `ui`), die app sieht dort nur den Pfad. Die Anfragen beim Import und das Neuveröffentlichen des Plans kommen mit dem Integrationsschritt 5.
