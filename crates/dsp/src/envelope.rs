@@ -37,64 +37,178 @@ pub enum Stage {
     Release,
 }
 
+/// Kruemmung der exponentiellen Segmente: Anteil des Weges, den das Ziel
+/// hinter dem Endpunkt liegt. Kleiner heisst staerker gekruemmt.
+const EXP_OVERSHOOT: f32 = 0.05;
+
+/// Glaettung, mit der Sustain Aenderungen im Haltebereich nachgefahren werden.
+const SUSTAIN_SMOOTH: f32 = 0.01;
+
 /// ADSR Huellkurve, ein Wert pro Sample.
 #[derive(Clone, Debug)]
-pub struct Adsr;
+pub struct Adsr {
+    sample_rate: f32,
+    params: AdsrParams,
+    curve: Curve,
+    stage: Stage,
+    level: f32,
+    /// Endpunkt des laufenden Segments.
+    goal: f32,
+    rising: bool,
+    /// Linear: Schritt pro Sample.
+    step: f32,
+    /// Exponentiell: Zielwert hinter dem Endpunkt und Faktor pro Sample.
+    target: f32,
+    coef: f32,
+}
 
 impl Adsr {
     /// Neue Huellkurve im Zustand `Idle`.
-    pub fn new(_sample_rate: f32) -> Self {
-        Self
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            sample_rate: if sample_rate > 1.0 {
+                sample_rate
+            } else {
+                44_100.0
+            },
+            params: AdsrParams::default(),
+            curve: Curve::Exponential,
+            stage: Stage::Idle,
+            level: 0.0,
+            goal: 0.0,
+            rising: false,
+            step: 0.0,
+            target: 0.0,
+            coef: 0.0,
+        }
     }
 
     /// Setzt die Parameter, sie gelten ab dem naechsten Segmentstart.
-    pub fn set_params(&mut self, _params: AdsrParams) {
-        unimplemented!()
+    pub fn set_params(&mut self, params: AdsrParams) {
+        let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        self.params = AdsrParams {
+            attack: clean(params.attack),
+            decay: clean(params.decay),
+            sustain: if params.sustain.is_finite() {
+                params.sustain.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            release: clean(params.release),
+        };
     }
 
     /// Waehlt die Segmentform.
-    pub fn set_curve(&mut self, _curve: Curve) {
-        unimplemented!()
+    pub fn set_curve(&mut self, curve: Curve) {
+        self.curve = curve;
+    }
+
+    /// Richtet das Segment von `self.level` nach `goal` in `seconds` ein.
+    fn start_segment(&mut self, stage: Stage, goal: f32, seconds: f32) {
+        self.stage = stage;
+        self.goal = goal;
+        self.rising = goal > self.level;
+        let n = (seconds * self.sample_rate).max(1.0);
+        let dist = goal - self.level;
+        self.step = dist / n;
+        self.target = goal + dist * EXP_OVERSHOOT;
+        let ratio = EXP_OVERSHOOT / (1.0 + EXP_OVERSHOOT);
+        self.coef = ratio.powf(1.0 / n);
     }
 
     /// Note an, startet den Attack vom aktuellen Pegel (kein Knacken).
     pub fn gate_on(&mut self) {
-        unimplemented!()
+        self.start_segment(Stage::Attack, 1.0, self.params.attack);
     }
 
     /// Note aus, die Release Phase startet beim aktuellen Pegel.
     pub fn gate_off(&mut self) {
-        unimplemented!()
+        if self.stage == Stage::Idle {
+            return;
+        }
+        if self.level <= 0.0 {
+            self.reset();
+            return;
+        }
+        self.start_segment(Stage::Release, 0.0, self.params.release);
     }
 
     /// Setzt die Huellkurve sofort auf 0 zurueck.
     pub fn reset(&mut self) {
-        unimplemented!()
+        self.stage = Stage::Idle;
+        self.level = 0.0;
     }
 
     /// Aktuelles Segment.
     pub fn stage(&self) -> Stage {
-        unimplemented!()
+        self.stage
     }
 
     /// Aktueller Pegel.
     pub fn level(&self) -> f32 {
-        unimplemented!()
+        self.level
     }
 
     /// `true`, solange die Huellkurve nicht `Idle` ist.
     pub fn is_active(&self) -> bool {
-        unimplemented!()
+        self.stage != Stage::Idle
     }
 
     /// Berechnet den naechsten Pegel.
     pub fn next_sample(&mut self) -> f32 {
-        unimplemented!()
+        match self.stage {
+            Stage::Idle => {}
+            Stage::Sustain => {
+                let s = self.params.sustain;
+                self.level += (s - self.level) * SUSTAIN_SMOOTH;
+                if (s - self.level).abs() < 1e-6 {
+                    self.level = s;
+                }
+            }
+            Stage::Attack | Stage::Decay | Stage::Release => {
+                match self.curve {
+                    Curve::Linear => self.level += self.step,
+                    Curve::Exponential => {
+                        self.level = self.target + (self.level - self.target) * self.coef;
+                    }
+                }
+                let reached = if self.rising {
+                    self.level >= self.goal
+                } else {
+                    self.level <= self.goal
+                };
+                if reached {
+                    self.level = self.goal;
+                    self.advance();
+                }
+            }
+        }
+        self.level
+    }
+
+    /// Wechselt nach dem Ende eines Segments in das naechste.
+    fn advance(&mut self) {
+        match self.stage {
+            Stage::Attack => {
+                let sustain = self.params.sustain;
+                self.start_segment(Stage::Decay, sustain, self.params.decay);
+                // Ohne Abfall (Sustain 1) direkt halten.
+                if self.level <= sustain {
+                    self.stage = Stage::Sustain;
+                    self.level = sustain;
+                }
+            }
+            Stage::Decay => self.stage = Stage::Sustain,
+            Stage::Release => self.reset(),
+            Stage::Idle | Stage::Sustain => {}
+        }
     }
 
     /// Fuellt einen Block mit Pegeln.
-    pub fn process(&mut self, _out: &mut [f32]) {
-        unimplemented!()
+    pub fn process(&mut self, out: &mut [f32]) {
+        for s in out.iter_mut() {
+            *s = self.next_sample();
+        }
     }
 }
 
@@ -117,7 +231,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reaches_sustain_and_holds() {
         for curve in [Curve::Linear, Curve::Exponential] {
             let mut e = adsr(curve);
@@ -134,7 +247,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn attack_takes_about_attack_time() {
         for curve in [Curve::Linear, Curve::Exponential] {
             let mut e = adsr(curve);
@@ -149,7 +261,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn releases_to_zero_within_release_time() {
         for curve in [Curve::Linear, Curve::Exponential] {
             let mut e = adsr(curve);
@@ -172,7 +283,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_starts_from_current_level_without_jump() {
         for curve in [Curve::Linear, Curve::Exponential] {
             let mut e = adsr(curve);
@@ -193,7 +303,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn retrigger_continues_from_current_level() {
         for curve in [Curve::Linear, Curve::Exponential] {
             let mut e = adsr(curve);
@@ -218,7 +327,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_times_do_not_hang_or_produce_nan() {
         let mut e = Adsr::new(SR);
         e.set_params(AdsrParams {
@@ -238,7 +346,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gate_off_while_idle_stays_idle() {
         let mut e = adsr(Curve::Linear);
         e.gate_off();
