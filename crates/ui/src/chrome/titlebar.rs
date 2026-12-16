@@ -58,7 +58,7 @@ pub fn view(
     let menus = Menu::ALL.map(|menu| {
         let is_open = open == Some(menu);
         let dropdown = is_open.then(|| {
-            deferred(dropdown::view(menu, &registry, &props.history, &t, cx)).with_priority(1)
+            deferred(dropdown::view(menu, &registry, &props.history, &t, cx)).with_priority(4)
         });
         div()
             .id(menu.label())
