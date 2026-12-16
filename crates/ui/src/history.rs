@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use rustdaw_model::{Project, Track, TrackId};
+use rustdaw_model::{Project, Track, TrackId, TrackKind};
 use rustdaw_protocol::Command;
 
 use crate::transport::bpm_label;
@@ -203,8 +203,12 @@ impl TrackFlagEdit {
     }
 }
 
-/// Legt eine Spur an. Anwenden hängt sie ans Ende der Liste, Zurücknehmen entfernt genau
-/// diese Kennung wieder. Die Kennung vergibt der Aufrufer vor dem Aufzeichnen.
+/// Legt eine Spur an. Anwenden fügt sie in die Liste ein, Zurücknehmen entfernt genau diese
+/// Kennung wieder. Die Kennung vergibt der Aufrufer vor dem Aufzeichnen.
+///
+/// Eine Bus Spur (Send) kommt ans Ende der Liste, jede andere Spur hinter die letzte normale
+/// Spur, also vor alle Bus Spuren. So stehen die normalen Spuren immer vor den Send Spuren,
+/// auch in der Liste des Projekts und nicht erst in der Ansicht.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddTrackEdit {
     /// Die neue Spur, fertig mit Kennung, Name und Farbe.
@@ -217,9 +221,19 @@ impl Edit for AddTrackEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        if project.track(self.track.id).is_none() {
-            project.tracks.push(self.track.clone());
+        if project.track(self.track.id).is_some() {
+            return;
         }
+        let at = if self.track.kind == TrackKind::Bus {
+            project.tracks.len()
+        } else {
+            project
+                .tracks
+                .iter()
+                .rposition(|t| t.kind != TrackKind::Bus)
+                .map_or(0, |last| last + 1)
+        };
+        project.tracks.insert(at, self.track.clone());
     }
 
     fn revert_project(&self, project: &mut Project) {
@@ -371,7 +385,7 @@ impl History {
 mod tests {
     use super::*;
     use crate::step_grid::{StepGridState, TrackRow};
-    use rustdaw_model::{Rgb, Track, TrackKind};
+    use rustdaw_model::{Rgb, Track};
 
     fn toggle_cmd(track: u32, step: u16) -> Command {
         Command::ToggleStep {
@@ -881,7 +895,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_normal_track_goes_behind_the_last_normal_track() {
         let mut project = project_with_track();
         bus_edit(5, "Send A").apply_project(&mut project);
@@ -900,7 +913,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_normal_track_in_a_project_with_only_buses_goes_first() {
         let mut project = Project::new("t");
         bus_edit(1, "Send A").apply_project(&mut project);
@@ -909,7 +921,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_bus_track_still_goes_to_the_end() {
         let mut project = project_with_track();
         normal_edit(7, "Spur 1", TrackKind::Audio).apply_project(&mut project);
