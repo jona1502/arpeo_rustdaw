@@ -842,6 +842,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        if let MixerEvent::Select { track } = *event {
+            self.song_page
+                .update(cx, |page, cx| page.select_track(Some(track), cx));
+            return;
+        }
         let Some(edit) = MixerEdit::from_event(self.song_page.read(cx).project(), event) else {
             return;
         };
