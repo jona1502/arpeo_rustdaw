@@ -4,7 +4,7 @@ Die technische Grundlage von rustdaw. Versionen und Lizenzen wurden am 16.12.202
 
 ## Grundsätze
 
-1. Rust stable, Edition 2024, Toolchain per Datei im Repository festgelegt. Aktuell Rust 1.97
+1. Rust stable, Edition 2024, Toolchain per Datei im Repository festgelegt. Aktuell Rust 1.100.1
 2. Echtzeit zuerst. Im Audio Thread gibt es keine Allokation, keine Sperren, keine Dateizugriffe, keine Ausgabe und keine Panics
 3. Wenige Abhängigkeiten, gut gepflegt, mit passender Lizenz. Jede neue Abhängigkeit wird im Pull Request mit Version, Lizenz und Pflegezustand begründet
 4. Abhängigkeiten stehen hinter eigenen Schnittstellen, damit sie sich später tauschen lassen, vor allem Oberfläche, Zeit Dehnung und Plugin Formate
@@ -44,7 +44,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 ## Bausteine im Einzelnen
 
 ### Sprache und Build
-* Rust 1.97 stable, Cargo Workspace mit den Crates oben
+* Rust 1.100.1 stable, Cargo Workspace mit den Crates oben
 * Linker mold oder lld für schnelle Builds, bleibt austauschbar
 * Prüfungen fmt, clippy und Tests in der CI
 * Tester nextest für schnellere Testläufe
@@ -203,3 +203,4 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 
 * 16.12.2026 Rust, gpui, cpal, rtrb, symphonia, rubato, midir, clack als Grundlage gewählt, Begründung siehe oben
 * 16.12.2026 Flatpak nicht geplant, Auslieferung über AUR und Tarball
+* 16.12.2026 Toolchain auf Rust 1.100.1 statt 1.97 festgelegt, weil das die installierte stabile Version ist und es keinen Grund gibt, älter zu bauen
