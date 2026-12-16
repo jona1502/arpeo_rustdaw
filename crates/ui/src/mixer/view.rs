@@ -12,21 +12,22 @@ use std::sync::Arc;
 use gpui::{
     AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    Point, Render, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px,
 };
-use rustdaw_model::{Project, Slot, Track, TrackId};
+use rustdaw_model::{Project, Track, TrackId};
 
 use crate::design::{
-    CHIP_RADIUS, FONT_CHIP, FONT_SMALL, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
+    CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X,
+    INSERT_MENU_W, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
 };
 use crate::history::TrackFlag;
-use crate::mixer::InsertChoice;
 use crate::mixer::layout::{
-    FADER_H, SLOT_H, STRIP_W, fader_pixel, meter_frac, slot_letter, strip_opacity, thumb_top,
+    FADER_H, SLOT_H, STRIP_W, fader_pixel, meter_frac, slot_rows, strip_opacity, thumb_top,
 };
 use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
-use crate::song::track_list::rgb_hsla;
+use crate::mixer::{InsertChoice, choice_label, slot_menu};
+use crate::song::track_list::{SlotWindow, rgb_hsla};
 use crate::theme::Theme;
 use crate::widgets::mini_meter::{Level, fill_height, level_of};
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
@@ -80,6 +81,14 @@ pub enum MixerEvent {
     },
 }
 
+/// Das offene Menü an einem Insert Platz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OpenSlotMenu {
+    track: TrackId,
+    slot: usize,
+    at: Point<Pixels>,
+}
+
 /// Der Mixer als gpui Ansicht.
 pub struct MixerView {
     project: Arc<Project>,
@@ -89,6 +98,10 @@ pub struct MixerView {
     faders: HashMap<TrackId, SliderState>,
     fader_bounds: HashMap<TrackId, Rc<Cell<Bounds<Pixels>>>>,
     pans: HashMap<TrackId, Entity<Slider>>,
+    /// Fenster der Insert Spalte, gilt für alle Kanalzüge.
+    slot_window: SlotWindow,
+    /// Das offene Insert Menü, höchstens eines.
+    menu: Option<OpenSlotMenu>,
 }
 
 impl EventEmitter<MixerEvent> for MixerView {}
@@ -104,6 +117,8 @@ impl MixerView {
             faders: HashMap::new(),
             fader_bounds: HashMap::new(),
             pans: HashMap::new(),
+            slot_window: SlotWindow::default(),
+            menu: None,
         }
     }
 
@@ -222,6 +237,97 @@ impl MixerView {
             value,
         });
         cx.notify();
+    }
+
+    /// Öffnet das Menü am Insert Platz `slot` der Spur an der Stelle `at`.
+    fn open_slot_menu(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = Some(OpenSlotMenu { track, slot, at });
+        cx.notify();
+    }
+
+    fn close_slot_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Meldet die Wahl im Menü. Die Shell macht daraus den Edit der Song Seite und gibt den
+    /// neuen Stand über [`MixerView::set_project`] zurück, deshalb ändert die Ansicht nichts selbst.
+    fn pick_slot(&mut self, choice: InsertChoice, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else { return };
+        cx.emit(MixerEvent::Insert {
+            track: menu.track,
+            slot: menu.slot,
+            choice,
+        });
+        cx.notify();
+    }
+
+    /// Schaltet die Insert Spalte aller Kanalzüge zwischen A bis E und F bis J um.
+    fn toggle_slot_window(&mut self, cx: &mut Context<Self>) {
+        self.slot_window = match self.slot_window {
+            SlotWindow::AE => SlotWindow::FJ,
+            SlotWindow::FJ => SlotWindow::AE,
+        };
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// Das Insert Menü, `None` wenn keins offen ist oder Spur und Platz nicht mehr passen
+    /// (etwa nach einem Undo).
+    fn slot_menu_element(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = self.theme;
+        let menu = self.menu?;
+        let choices = slot_menu(self.project.track(menu.track)?, menu.slot);
+        if choices.is_empty() {
+            return None;
+        }
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .w(px(INSERT_MENU_W))
+            .py_1()
+            .occlude()
+            .rounded(px(FIELD_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(Hsla::from(t.panel))
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_slot_menu(cx);
+            }));
+        for (i, choice) in choices.into_iter().enumerate() {
+            panel = panel.child(
+                div()
+                    .id(format!("mixer-insert-menu-{i}"))
+                    .flex()
+                    .items_center()
+                    .h(px(INSERT_MENU_ITEM_H))
+                    .px(px(INSERT_MENU_PAD_X))
+                    .text_size(px(FONT_CHIP))
+                    .text_color(Hsla::from(t.text))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+                    .child(choice_label(choice))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_slot(choice, cx))),
+            );
+        }
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.at)
+                    .anchor(gpui::Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(panel),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 
     /// Mausposition als Pixel entlang der Fader Bahn.
@@ -449,14 +555,14 @@ impl MixerView {
         let t = self.theme;
         let id = track.id;
         let opacity = strip_opacity(is_audible(project, id));
-        let slots = track.inserts.iter().enumerate().map(|(i, slot)| {
-            let (label, color) = match slot {
-                Slot::Empty => (String::new(), t.text_muted),
-                Slot::Plugin { name, bypass } => {
-                    (name.clone(), if *bypass { t.text_dim } else { t.text })
-                }
+        let slots = slot_rows(track, self.slot_window).into_iter().map(|row| {
+            let (label, color) = match &row.plugin {
+                None => ("+".to_string(), t.text_muted),
+                Some(name) => (name.clone(), if row.bypass { t.text_dim } else { t.text }),
             };
+            let slot = row.slot;
             div()
+                .id(format!("mixer-insert-{}-{slot}", id.0))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -467,10 +573,12 @@ impl MixerView {
                 .rounded(px(CHIP_RADIUS))
                 .bg(Hsla::from(t.control))
                 .text_size(px(FONT_SMALL))
+                .cursor_pointer()
+                .hover(|s| s.bg(Hsla::from(t.border)))
                 .child(
                     div()
                         .text_color(Hsla::from(t.text_dim))
-                        .child(slot_letter(i).to_string()),
+                        .child(row.letter.to_string()),
                 )
                 .child(
                     div()
@@ -480,7 +588,18 @@ impl MixerView {
                         .text_color(Hsla::from(color))
                         .child(label),
                 )
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                    this.open_slot_menu(id, slot, e.position(), cx);
+                }))
         });
+        let window_toggle = div()
+            .id(format!("mixer-insert-window-{}", id.0))
+            .cursor_pointer()
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(t.text_muted))
+            .hover(|s| s.text_color(Hsla::from(t.text)))
+            .child(format!("INSERTS {}", self.slot_window.label()))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_slot_window(cx)));
         let pan = self.pans.get(&id).cloned();
         let levels = self.levels.get(&id).copied().unwrap_or((0.0, 0.0));
         self.strip_frame(opacity)
@@ -497,6 +616,7 @@ impl MixerView {
                     .whitespace_nowrap()
                     .child(track.name.clone()),
             )
+            .child(window_toggle)
             .child(div().flex().flex_col().gap(px(2.0)).children(slots))
             .children(pan)
             .child(
@@ -550,10 +670,12 @@ impl Render for MixerView {
             .filter_map(|id| project.track(id))
             .map(|track| self.strip(track, &project, cx).into_any_element())
             .collect();
+        let menu = self.slot_menu_element(cx);
         div()
             .flex()
             .size_full()
             .bg(Hsla::from(t.surface))
+            .children(menu)
             .child(
                 div()
                     .id("mixer-strips")

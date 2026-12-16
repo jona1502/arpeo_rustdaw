@@ -8,7 +8,8 @@ use rustdaw_model::Project;
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
 use crate::history::{Edit, TrackFlagEdit};
-use crate::song::inserts::SetSlotEdit;
+use crate::mixer::InsertChoice;
+use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
 
 /// Ein Edit aus dem Mixer.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +46,16 @@ impl MixerEdit {
                 flag,
                 value,
             }),
-            MixerEvent::Insert { .. } => return None,
+            MixerEvent::Insert {
+                track,
+                slot,
+                choice,
+            } => MixerEdit::Insert(match choice {
+                InsertChoice::Effect(i) => {
+                    inserts::insert_edit(project, track, slot, EFFECTS.get(i)?)?
+                }
+                InsertChoice::Remove => inserts::remove_edit(project, track, slot)?,
+            }),
         };
         Some(edit)
     }
@@ -133,9 +143,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_events_become_the_song_page_edit_and_undo() {
-        use crate::mixer::InsertChoice;
         use crate::song::inserts::EFFECTS;
         use rustdaw_model::Slot;
         let mut p = drums();
@@ -168,9 +176,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn impossible_insert_events_give_no_edit() {
-        use crate::mixer::InsertChoice;
         let p = drums();
         let cases = [
             (TrackId(9), 0, InsertChoice::Effect(0)),

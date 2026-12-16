@@ -7,6 +7,7 @@ pub mod strip;
 pub mod view;
 pub mod wiring;
 
+use crate::song::inserts::EFFECTS;
 use crate::widgets::slider::{MAX_DB, Scale};
 
 /// Wert, auf den ein Doppelklick den Fader zurücksetzt: 0 dB.
@@ -27,13 +28,22 @@ pub enum InsertChoice {
 /// Die Einträge des Menüs für den Platz `slot` der Spur: bei freiem Platz alle eingebauten
 /// Effekte, bei belegtem nur "Entfernen" (wie das Chip Menü der Spurliste, ohne Bypass und
 /// Verschieben). Leer, wenn der Platz nicht existiert.
-pub fn slot_menu(_track: &rustdaw_model::Track, _slot: usize) -> Vec<InsertChoice> {
-    Vec::new()
+pub fn slot_menu(track: &rustdaw_model::Track, slot: usize) -> Vec<InsertChoice> {
+    match track.inserts.get(slot) {
+        None => Vec::new(),
+        Some(rustdaw_model::Slot::Empty) => (0..EFFECTS.len()).map(InsertChoice::Effect).collect(),
+        Some(rustdaw_model::Slot::Plugin { .. }) => vec![InsertChoice::Remove],
+    }
 }
 
 /// Beschriftung eines Menü Eintrags: Kurzname des Effekts oder "Entfernen".
-pub fn choice_label(_choice: InsertChoice) -> String {
-    String::new()
+pub fn choice_label(choice: InsertChoice) -> String {
+    match choice {
+        InsertChoice::Effect(i) => EFFECTS
+            .get(i)
+            .map_or(String::new(), |e| e.short.to_string()),
+        InsertChoice::Remove => "Entfernen".to_string(),
+    }
 }
 
 /// Fader Position 0 bis 1 für einen Pegel in dB.
@@ -180,7 +190,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn menu_offers_effects_for_free_and_remove_for_filled_slots() {
         use rustdaw_model::{Rgb, Slot, Track, TrackId, TrackKind};
         let mut t = Track::new(TrackId(0), "T", Rgb(1, 2, 3), TrackKind::Audio);
@@ -196,7 +205,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn choice_labels_use_short_names_and_german_remove() {
         assert_eq!(choice_label(InsertChoice::Effect(0)), "EQ");
         assert_eq!(choice_label(InsertChoice::Remove), "Entfernen");

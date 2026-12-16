@@ -1,6 +1,6 @@
 //! Maße und Umrechnungen der Mixer Ansicht ohne gpui.
 
-use rustdaw_model::Track;
+use rustdaw_model::{Slot, Track};
 
 use crate::mixer::db_to_position;
 use crate::song::track_list::SlotWindow;
@@ -11,8 +11,10 @@ pub const STRIP_W: f32 = 92.0;
 /// Höhe der Fader Bahn in Pixeln.
 pub const FADER_H: f32 = 180.0;
 
-/// Höhe einer Insert Zeile in Pixeln.
-pub const SLOT_H: f32 = 18.0;
+/// Höhe einer Insert Zeile in Pixeln. Fünf Zeilen (ein Fenster A bis E oder F bis J) statt
+/// zehn, damit der Kanalzug im 320 Pixel hohen Dock nicht noch länger wird als nötig: zehn
+/// Zeilen wären rund 110 Pixel mehr, das Dock scrollt ohnehin senkrecht.
+pub const SLOT_H: f32 = 16.0;
 
 /// Deckkraft eines nicht hörbaren Kanalzugs.
 pub const DIM_OPACITY: f32 = 0.45;
@@ -78,8 +80,22 @@ pub struct SlotRow {
 }
 
 /// Die Zeilen der Insert Spalte für das Fenster `window`, immer fünf, von oben nach unten.
-pub fn slot_rows(_track: &Track, _window: SlotWindow) -> Vec<SlotRow> {
-    Vec::new()
+pub fn slot_rows(track: &Track, window: SlotWindow) -> Vec<SlotRow> {
+    window
+        .range()
+        .map(|slot| {
+            let (plugin, bypass) = match track.inserts.get(slot) {
+                Some(Slot::Plugin { name, bypass }) => (Some(name.clone()), *bypass),
+                _ => (None, false),
+            };
+            SlotRow {
+                slot,
+                letter: slot_letter(slot),
+                plugin,
+                bypass,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -152,7 +168,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn slot_rows_cover_the_window_with_letters() {
         let t = track_with(&[(1, "EQ", false), (6, "Comp", true)]);
         let ae = slot_rows(&t, SlotWindow::AE);
