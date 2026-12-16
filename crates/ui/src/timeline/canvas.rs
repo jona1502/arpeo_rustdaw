@@ -41,6 +41,7 @@ use super::geometry::{
 };
 use super::peaks::PeakCache;
 use super::rows::{RowHeights, RowLayout};
+use super::scissors::Cut;
 use super::viewport::{GridKind, Snap, Viewport};
 use crate::assets::FONT_FAMILY;
 use crate::design::{
@@ -67,8 +68,8 @@ pub struct TimelineInput {
     pub theme: Theme,
     /// Position des Abspielkopfs.
     pub playhead: Tick,
-    /// Gewählter Clip.
-    pub selected: Option<ClipId>,
+    /// Gewählte Clips.
+    pub selected: Vec<ClipId>,
     /// Senkrechte Scroll Position der Zeilen in Pixel.
     pub scroll_y: f32,
     /// Leere Zeilen hinter der letzten Spur, nur mit Trennlinie (Gegenstück zu Zeilen der
@@ -82,9 +83,13 @@ pub struct TimelineInput {
     pub header_h: f32,
     /// Sektionen während des Ziehens, sonst die des Projekts.
     pub arrange: Option<ArrangePreview>,
-    /// Vorschau eines gezogenen Clips. Der Clip steht dann an seinem Ziel statt am alten Platz
-    /// (bei einer Kopie bleibt auch das Original stehen).
-    pub preview: Option<Preview>,
+    /// Vorschauen der gezogenen Clips (einer, bei einer Gruppe alle gewählten). Ein Clip steht
+    /// dann an seinem Ziel statt am alten Platz (bei einer Kopie bleibt auch das Original stehen).
+    pub previews: Vec<Preview>,
+    /// Rahmen der Rahmenauswahl, lokal zur Zeitleiste.
+    pub marquee: Option<Rect>,
+    /// Schnittlinie der Schere unter dem Zeiger.
+    pub cut: Option<Cut>,
 }
 
 /// Taktart am linken Rand des Ausschnitts, sie bestimmt das Raster. Taktart Wechsel im
@@ -173,6 +178,7 @@ fn paint_timeline(
         }),
         |window| {
             paint_rows(input, &viewport, peaks, &frame, window, cx);
+            paint_tool_overlays(input, &frame, window);
         },
     );
     paint_header(input, &viewport, &frame, window, cx);
@@ -206,7 +212,11 @@ fn paint_rows(
         ));
     }
 
-    let ghost = input.preview.and_then(|pv| preview_clip(project, pv));
+    let ghosts: Vec<(Preview, Clip)> = input
+        .previews
+        .iter()
+        .filter_map(|pv| preview_clip(project, *pv))
+        .collect();
     let count = project.tracks.len() + input.extra_rows;
     let rows = &*input.rows;
     let range = visible_rows(count, rows, input.scroll_y, rows_h);
@@ -221,23 +231,26 @@ fn paint_rows(
         let Some(track) = project.tracks.get(index) else {
             continue;
         };
-        let hidden = input.preview.filter(|pv| !pv.copy).map(|pv| pv.clip);
         for clip in visible_clips(track, viewport) {
             // Ein gezogener Clip wird nur an seinem Ziel gezeichnet.
-            if hidden == Some(clip.id) {
+            if input
+                .previews
+                .iter()
+                .any(|pv| !pv.copy && pv.clip == clip.id)
+            {
                 continue;
             }
             let rect = clip_rect(clip, viewport, top, row_h);
             if rect.w < 1.0 {
                 continue;
             }
-            let selected = input.selected == Some(clip.id);
+            let selected = input.selected.contains(&clip.id);
             paint_clip(
                 clip, track, rect, selected, viewport, peaks, t, frame, window, cx,
             );
         }
         // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
-        if let Some((_, clip)) = ghost.as_ref().filter(|(pv, _)| pv.track == track.id) {
+        for (_, clip) in ghosts.iter().filter(|(pv, _)| pv.track == track.id) {
             let rect = clip_rect(clip, viewport, top, row_h);
             if rect.w >= 1.0 {
                 paint_clip(
@@ -499,6 +512,33 @@ fn paint_hint(
         window,
         cx,
     );
+}
+
+/// Deckkraft der Füllung des Auswahlrahmens.
+const MARQUEE_FILL_ALPHA: f32 = 0.18;
+/// Breite der Schnittlinie der Schere in Pixel.
+const CUT_LINE_W: f32 = 1.0;
+
+/// Rahmen der Rahmenauswahl (durchscheinend in der Akzentfarbe) und Schnittlinie der Schere.
+fn paint_tool_overlays(input: &TimelineInput, frame: &Frame, window: &mut Window) {
+    let accent = hsla(input.theme.accent);
+    if let Some(r) = input.marquee {
+        window.paint_quad(quad(
+            frame.bounds(r),
+            Corners::all(px(0.0)),
+            accent.opacity(MARQUEE_FILL_ALPHA),
+            Edges::all(px(1.0)),
+            accent,
+            BorderStyle::Solid,
+        ));
+    }
+    if let Some(cut) = input.cut {
+        let x = cut.x.round() - CUT_LINE_W / 2.0;
+        window.paint_quad(fill(
+            frame.bounds(Rect::new(x, cut.y, CUT_LINE_W, cut.h)),
+            hsla(input.theme.playhead),
+        ));
+    }
 }
 
 /// Abspielkopf: Linie über alle Zeilen, Dreieck im Lineal. Die Position bleibt eine
