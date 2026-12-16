@@ -189,6 +189,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn file_starts_with_new_project_and_lists_the_demo() {
+        use crate::commands::{FILE_LOAD_DEMO, FILE_NEW_PROJECT};
+        let items = Menu::File.items();
+        assert_eq!(items.first(), Some(&MenuItem::Command(FILE_NEW_PROJECT)));
+        assert!(items.contains(&MenuItem::Command(FILE_LOAD_DEMO)));
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i, MenuItem::Disabled("Neues Projekt")))
+        );
+    }
+
+    #[test]
     fn file_keeps_the_saving_entries_disabled() {
         let disabled: Vec<&str> = Menu::File
             .items()

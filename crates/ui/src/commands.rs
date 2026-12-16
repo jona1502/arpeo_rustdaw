@@ -128,6 +128,8 @@ pub const TRACK_COLLAPSE_ALL: CommandId = CommandId("track.collapse_all");
 pub const TRACK_EXPAND_ALL: CommandId = CommandId("track.expand_all");
 /// Kennung: Demo Projekt laden.
 pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
+/// Kennung: neues, leeres Projekt anlegen.
+pub const FILE_NEW_PROJECT: CommandId = CommandId("file.new_project");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
@@ -466,6 +468,17 @@ mod tests {
             assert_eq!(info.map(|c| c.category), Some("Spur"));
             assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
         }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_new_project_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(FILE_NEW_PROJECT);
+        assert_eq!(info.map(|c| c.id.as_str()), Some("file.new_project"));
+        assert_eq!(info.map(|c| c.title), Some("Neues Projekt"));
+        assert_eq!(info.map(|c| c.category), Some("Datei"));
+        assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
     }
 
     #[test]

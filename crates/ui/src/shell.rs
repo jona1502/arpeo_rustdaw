@@ -128,6 +128,9 @@ impl ShellState {
         &self.history
     }
 
+    /// Verwirft die Historie, etwa weil ein neues Projekt Undo und Redo ungültig macht.
+    pub fn clear_history(&mut self) {}
+
     /// Schickt Play oder Stop, je nach bestätigtem Zustand, und holt die Antwort sofort ab.
     pub fn toggle_play(&mut self) {
         let cmd = self.transport.toggle();
@@ -1339,9 +1342,10 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::ReplaceProjectEdit;
     use crate::link::RecordingLink;
     use crate::step_grid::{StepGridState, TrackRow};
-    use rustdaw_model::TrackId;
+    use rustdaw_model::{Project, TrackId};
     use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
     fn state() -> (ShellState, RecordingLink) {
@@ -1672,6 +1676,21 @@ mod tests {
         );
         assert!(st.undo().is_empty());
         assert_eq!(st.history().undo_label(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clearing_the_history_drops_undo_and_redo() {
+        let (mut s, _probe) = state();
+        s.record(ReplaceProjectEdit {
+            label: "Demo Projekt laden".into(),
+            old: Box::new(Project::new("A")),
+            new: Box::new(Project::new("B")),
+        });
+        assert!(s.history().can_undo());
+        s.clear_history();
+        assert!(!s.history().can_undo());
+        assert!(!s.history().can_redo());
     }
 
     #[test]
