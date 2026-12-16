@@ -19,7 +19,6 @@ pub const BASE_FRAMES: usize = 256;
 /// Obergrenze für die Blöcke der feinsten Ebene (gerade, damit sich Paare ergeben).
 pub const MAX_BASE_BLOCKS: usize = 1 << 20;
 
-#[allow(dead_code)] // Stub, im nächsten Commit genutzt
 /// Sammelt verschränkte Samples zu Blöcken aus Minimum und Maximum über alle Kanäle.
 pub struct DetailBuilder {
     channels: usize,
@@ -59,8 +58,48 @@ impl DetailBuilder {
 
     /// Nimmt verschränkte Samples auf. Nicht endliche Werte zählen als 0.
     pub fn push(&mut self, interleaved: &[f32]) {
-        let _ = interleaved;
-        todo!("implemented in next commit")
+        for &sample in interleaved {
+            let value = if sample.is_finite() { sample } else { 0.0 };
+            self.lo = self.lo.min(value);
+            self.hi = self.hi.max(value);
+            self.in_frame += 1;
+            if self.in_frame < self.channels {
+                continue;
+            }
+            self.in_frame = 0;
+            self.frames += 1;
+            self.in_block += 1;
+            if self.in_block == self.block_frames {
+                self.close_block();
+                if self.blocks.len() >= self.max_blocks {
+                    self.halve();
+                }
+            }
+        }
+    }
+
+    /// Hängt den laufenden Block an und beginnt einen neuen.
+    fn close_block(&mut self) {
+        self.blocks.push((self.lo, self.hi));
+        self.lo = f32::INFINITY;
+        self.hi = f32::NEG_INFINITY;
+        self.in_block = 0;
+    }
+
+    /// Fasst je zwei Blöcke zusammen und verdoppelt die Blockgröße. Der laufende Block ist
+    /// kürzer als die alte Blockgröße und passt damit in die neue.
+    fn halve(&mut self) {
+        self.blocks = self
+            .blocks
+            .chunks(2)
+            .map(|pair| {
+                pair.iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &(a, b)| {
+                        (lo.min(a), hi.max(b))
+                    })
+            })
+            .collect();
+        self.block_frames = self.block_frames.saturating_mul(2);
     }
 
     /// Frames, die bisher aufgenommen wurden.
@@ -69,9 +108,18 @@ impl DetailBuilder {
     }
 
     /// Schließt den letzten Block ab und baut die Ebenen. `None` ohne Frames.
-    pub fn finish(self) -> Option<PeakLevels> {
-        let _ = (PeakPyramid::from_base, PeakLevels::new);
-        todo!("implemented in next commit")
+    pub fn finish(mut self) -> Option<PeakLevels> {
+        if self.in_block > 0 {
+            self.close_block();
+        }
+        if self.blocks.is_empty() {
+            return None;
+        }
+        let pyramid = PeakPyramid::from_base(self.block_frames, self.blocks);
+        let levels = (0..pyramid.level_count())
+            .filter_map(|level| pyramid.level(level).map(<[(f32, f32)]>::to_vec))
+            .collect();
+        Some(PeakLevels::new(self.block_frames, self.frames, levels))
     }
 }
 
@@ -86,7 +134,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn blocks_hold_the_true_min_and_max() {
         let mut b = DetailBuilder::with_limits(1, 4, 1024);
         b.push(&[
@@ -103,7 +150,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn all_channels_count_not_a_mix() {
         let mut b = DetailBuilder::with_limits(2, 2, 1024);
         // Links +0,5 / rechts -0,5 würde sich im Mittel auslöschen.
@@ -113,7 +159,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chunk_borders_do_not_matter() {
         let samples: Vec<f32> = (0..1000)
             .map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0)
@@ -129,7 +174,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn long_input_is_capped_without_losing_extremes() {
         let mut b = DetailBuilder::with_limits(1, 4, 8);
         let mut samples = vec![0.1f32; 1000];
@@ -148,7 +192,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn real_limits_bound_the_memory() {
         // Höchstens 8 MiB für die feinste Ebene, unter 16 MiB insgesamt.
         assert_eq!(MAX_BASE_BLOCKS * 8, 8 << 20);
@@ -160,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_samples_count_as_silence() {
         let mut b = DetailBuilder::with_limits(1, 2, 16);
         b.push(&[f32::NAN, f32::INFINITY, 0.25, -0.25]);
@@ -169,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_frames_give_no_levels() {
         let b = DetailBuilder::with_limits(2, 4, 16);
         assert_eq!(b.frames(), 0);

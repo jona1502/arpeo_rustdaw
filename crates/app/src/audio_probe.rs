@@ -9,6 +9,8 @@ use std::path::Path;
 
 use rustdaw_ui::song::import::{AudioInfo, AudioProbe, MAX_ASSET_PEAKS, ProbeError};
 
+use crate::peak_detail::DetailBuilder;
+
 /// Frames je Spitzenwert, solange die Datei klein genug ist.
 pub const PEAK_FRAMES: usize = 256;
 
@@ -32,16 +34,20 @@ fn map_error(err: hound::Error) -> ProbeError {
 }
 
 /// Größter Betrag je Block von `block` Frames über alle Kanäle. Ein angefangener Block am Ende
-/// zählt mit. Nicht endliche Samples werden übergangen, Werte über 1 auf 1 begrenzt.
+/// zählt mit. Nicht endliche Samples werden übergangen, Werte über 1 auf 1 begrenzt. Dieselben
+/// Samples gehen zugleich in `detail`, die feine Min/Max Wellenform.
 fn block_peaks(
     samples: impl Iterator<Item = Result<f32, hound::Error>>,
     channels: usize,
     block: usize,
+    detail: &mut DetailBuilder,
 ) -> Result<Vec<f32>, hound::Error> {
     let mut peaks = Vec::new();
     let (mut peak, mut in_frame, mut in_block) = (0.0f32, 0, 0);
     for sample in samples {
-        let value = sample?.abs();
+        let sample = sample?;
+        detail.push(&[sample]);
+        let value = sample.abs();
         if value.is_finite() {
             peak = peak.max(value);
         }
@@ -72,8 +78,11 @@ impl AudioProbe for HoundProbe {
         let frames = reader.duration() as usize;
         let channels = usize::from(spec.channels.max(1));
         let block = block_frames(frames, MAX_ASSET_PEAKS);
+        let mut detail = DetailBuilder::new(channels);
         let peaks = match spec.sample_format {
-            hound::SampleFormat::Float => block_peaks(reader.samples::<f32>(), channels, block),
+            hound::SampleFormat::Float => {
+                block_peaks(reader.samples::<f32>(), channels, block, &mut detail)
+            }
             hound::SampleFormat::Int => {
                 // Voller Ausschlag der Bit Tiefe, 16 Bit sind 32768.
                 let full = (1u64 << (u32::from(spec.bits_per_sample).clamp(1, 32) - 1)) as f32;
@@ -81,6 +90,7 @@ impl AudioProbe for HoundProbe {
                     reader.samples::<i32>().map(|s| s.map(|v| v as f32 / full)),
                     channels,
                     block,
+                    &mut detail,
                 )
             }
         }
@@ -88,7 +98,7 @@ impl AudioProbe for HoundProbe {
         Ok(AudioInfo {
             duration_seconds: frames as f64 / f64::from(spec.sample_rate),
             peaks,
-            detail: None,
+            detail: detail.finish(),
         })
     }
 }
@@ -183,7 +193,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn wav_detail_has_true_min_and_max() {
         let file = TempWav::new("detail");
         let mut w = WavWriter::create(&file.0, spec(1, 8000, 16, SampleFormat::Int)).unwrap();

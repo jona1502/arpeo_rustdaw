@@ -14,8 +14,10 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use rustdaw_ui::song::import::{AudioInfo, AudioProbe, MAX_ASSET_PEAKS, ProbeError};
+use rustdaw_ui::song::peak_levels::PeakLevels;
 
 use crate::audio_probe::{HoundProbe, PEAK_FRAMES};
+use crate::peak_detail::DetailBuilder;
 
 /// Dekodiert MP3, FLAC und OGG Vorbis mit `symphonia`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,6 +32,7 @@ struct PeakCollector {
     in_frame: usize,
     in_block: usize,
     frames: u64,
+    detail: DetailBuilder,
 }
 
 impl PeakCollector {
@@ -41,12 +44,14 @@ impl PeakCollector {
             in_frame: 0,
             in_block: 0,
             frames: 0,
+            detail: DetailBuilder::new(channels),
         }
     }
 
     /// Nimmt verschränkte Samples auf. Nicht endliche Werte zählen nicht, Werte über 1 werden
     /// auf 1 begrenzt.
     fn push(&mut self, interleaved: &[f32]) {
+        self.detail.push(interleaved);
         for sample in interleaved {
             let value = sample.abs();
             if value.is_finite() {
@@ -67,8 +72,8 @@ impl PeakCollector {
     }
 
     /// Schließt den letzten Block ab und fasst die Blöcke so zusammen, dass höchstens
-    /// `max_peaks` Werte bleiben (größter Wert je Gruppe).
-    fn finish(mut self, max_peaks: usize) -> (u64, Vec<f32>) {
+    /// `max_peaks` Werte bleiben (größter Wert je Gruppe). Dazu kommt die feine Min/Max Wellenform.
+    fn finish(mut self, max_peaks: usize) -> (u64, Vec<f32>, Option<PeakLevels>) {
         if self.in_block > 0 {
             self.peaks.push(self.peak.min(1.0));
         }
@@ -81,7 +86,7 @@ impl PeakCollector {
                 .map(|c| c.iter().cloned().fold(0.0f32, f32::max))
                 .collect()
         };
-        (self.frames, peaks)
+        (self.frames, peaks, self.detail.finish())
     }
 }
 
@@ -157,11 +162,11 @@ impl AudioProbe for SymphoniaProbe {
         if rate == 0 {
             return Err(ProbeError::Unreadable("Abtastrate 0".to_string()));
         }
-        let (frames, peaks) = collector.finish(MAX_ASSET_PEAKS);
+        let (frames, peaks, detail) = collector.finish(MAX_ASSET_PEAKS);
         Ok(AudioInfo {
             duration_seconds: frames as f64 / f64::from(rate),
             peaks,
-            detail: None,
+            detail,
         })
     }
 }
@@ -224,7 +229,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flac_detail_covers_the_whole_sine() {
         let info = SymphoniaProbe.probe(&fixture("t.flac")).unwrap();
         let detail = info.detail.expect("Feindaten");
