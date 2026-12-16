@@ -1,0 +1,296 @@
+//! Die Audio Engine. Sie kennt weder Soundkarte noch Oberflaeche.
+//! Sie bekommt Befehle ueber einen Kanal und fuellt auf Anfrage einen Puffer.
+//! Dadurch laesst sie sich offline rendern und sauber testen.
+//!
+//! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
+//! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
+
+use crate::samples;
+use std::f32::consts::FRAC_PI_4;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+pub const STEPS: usize = 16;
+pub const MAX_VOICES: usize = 8;
+const INACTIVE: usize = usize::MAX;
+
+/// Alles was die Oberflaeche der Engine sagen kann.
+#[derive(Debug, Clone)]
+pub enum Command {
+    Play,
+    Stop,
+    SetBpm(f32),
+    ToggleStep { track: usize, step: usize },
+    SetStep { track: usize, step: usize, on: bool },
+    SetGain { track: usize, gain: f32 },
+    SetPan { track: usize, pan: f32 },
+    SetMute { track: usize, mute: bool },
+    SetMaster(f32),
+}
+
+/// Eine Spur, ein Sample, 16 Steps, Lautstaerke und Panorama.
+pub struct Track {
+    pub name: String,
+    sample: Arc<[f32]>,
+    pub steps: [bool; STEPS],
+    pub gain: f32,
+    pub pan: f32,
+    pub mute: bool,
+    voices: [usize; MAX_VOICES],
+    next_voice: usize,
+}
+
+impl Track {
+    pub fn new(name: &str, sample: Vec<f32>, steps: [bool; STEPS]) -> Self {
+        Self {
+            name: name.to_string(),
+            sample: sample.into(),
+            steps,
+            gain: 0.8,
+            pan: 0.0,
+            mute: false,
+            voices: [INACTIVE; MAX_VOICES],
+            next_voice: 0,
+        }
+    }
+
+    fn trigger(&mut self) {
+        // Reihum, die aelteste Stimme wird ueberschrieben, ohne Allokation.
+        self.voices[self.next_voice] = 0;
+        self.next_voice = (self.next_voice + 1) % MAX_VOICES;
+    }
+}
+
+pub struct Engine {
+    sample_rate: f32,
+    bpm: f32,
+    playing: bool,
+    master: f32,
+    tracks: Vec<Track>,
+    step: usize,
+    countdown: f64,
+    rx: Receiver<Command>,
+    gains: Vec<(f32, f32)>,
+    playhead: Arc<AtomicUsize>,
+}
+
+impl Engine {
+    pub fn new(sample_rate: f32, rx: Receiver<Command>, tracks: Vec<Track>) -> Self {
+        let gains = vec![(0.0, 0.0); tracks.len()];
+        Self {
+            sample_rate,
+            bpm: 120.0,
+            playing: false,
+            master: 0.8,
+            tracks,
+            step: 0,
+            countdown: 0.0,
+            rx,
+            gains,
+            playhead: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Zuletzt gespielter Step, fuer die Anzeige in der Oberflaeche.
+    pub fn playhead(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.playhead)
+    }
+
+    pub fn track_names(&self) -> Vec<String> {
+        self.tracks.iter().map(|t| t.name.clone()).collect()
+    }
+
+    /// Kopie der Patterns, damit die Oberflaeche eine eigene Sicht darauf halten kann.
+    pub fn pattern_snapshot(&self) -> Vec<[bool; STEPS]> {
+        self.tracks.iter().map(|t| t.steps).collect()
+    }
+
+    /// Laenge eines 16tel Steps in Frames.
+    fn step_frames(&self) -> f64 {
+        60.0 / self.bpm as f64 / 4.0 * self.sample_rate as f64
+    }
+
+    fn drain_commands(&mut self) {
+        while let Ok(cmd) = self.rx.try_recv() {
+            match cmd {
+                Command::Play => {
+                    if !self.playing {
+                        self.playing = true;
+                        self.step = 0;
+                        self.countdown = 0.0;
+                    }
+                }
+                Command::Stop => self.playing = false,
+                Command::SetBpm(b) => self.bpm = b.clamp(20.0, 400.0),
+                Command::ToggleStep { track, step } => {
+                    if let Some(s) = self.tracks.get_mut(track).and_then(|t| t.steps.get_mut(step)) {
+                        *s = !*s;
+                    }
+                }
+                Command::SetStep { track, step, on } => {
+                    if let Some(s) = self.tracks.get_mut(track).and_then(|t| t.steps.get_mut(step)) {
+                        *s = on;
+                    }
+                }
+                Command::SetGain { track, gain } => {
+                    if let Some(t) = self.tracks.get_mut(track) {
+                        t.gain = gain.clamp(0.0, 2.0);
+                    }
+                }
+                Command::SetPan { track, pan } => {
+                    if let Some(t) = self.tracks.get_mut(track) {
+                        t.pan = pan.clamp(-1.0, 1.0);
+                    }
+                }
+                Command::SetMute { track, mute } => {
+                    if let Some(t) = self.tracks.get_mut(track) {
+                        t.mute = mute;
+                    }
+                }
+                Command::SetMaster(m) => self.master = m.clamp(0.0, 1.5),
+            }
+        }
+    }
+
+    fn fire_step(&mut self) {
+        for t in self.tracks.iter_mut() {
+            if !t.mute && t.steps[self.step] {
+                t.trigger();
+            }
+        }
+        self.playhead.store(self.step, Ordering::Relaxed);
+        self.step = (self.step + 1) % STEPS;
+    }
+
+    /// Fuellt `out` mit Stereo Frames (links, rechts, links, rechts ...).
+    pub fn render(&mut self, out: &mut [f32]) {
+        self.drain_commands();
+
+        // Pan Gesetz mit gleicher Leistung, einmal pro Block berechnet.
+        for (g, t) in self.gains.iter_mut().zip(self.tracks.iter()) {
+            let angle = (t.pan + 1.0) * FRAC_PI_4;
+            let amp = if t.mute { 0.0 } else { t.gain };
+            *g = (angle.cos() * amp, angle.sin() * amp);
+        }
+
+        for frame in out.chunks_exact_mut(2) {
+            if self.playing {
+                if self.countdown <= 0.0 {
+                    self.fire_step();
+                    self.countdown += self.step_frames();
+                }
+                self.countdown -= 1.0;
+            }
+
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            for (t, &(gl, gr)) in self.tracks.iter_mut().zip(self.gains.iter()) {
+                for v in t.voices.iter_mut() {
+                    if *v != INACTIVE {
+                        let s = t.sample[*v];
+                        l += s * gl;
+                        r += s * gr;
+                        *v += 1;
+                        if *v >= t.sample.len() {
+                            *v = INACTIVE;
+                        }
+                    }
+                }
+            }
+            // tanh als weicher Begrenzer, damit nichts hart uebersteuert.
+            frame[0] = (l * self.master).tanh();
+            frame[1] = (r * self.master).tanh();
+        }
+    }
+}
+
+fn pattern(on: &[usize]) -> [bool; STEPS] {
+    let mut p = [false; STEPS];
+    for &i in on {
+        p[i] = true;
+    }
+    p
+}
+
+/// Ein kleiner Demo Beat mit Kick, Snare und Hi Hat.
+pub fn demo_engine(sample_rate: f32) -> (Engine, Sender<Command>) {
+    let (tx, rx) = channel();
+    let tracks = vec![
+        Track::new("kick", samples::kick(sample_rate), pattern(&[0, 4, 8, 12])),
+        Track::new("snare", samples::snare(sample_rate), pattern(&[4, 12])),
+        Track::new("hat", samples::hat(sample_rate), pattern(&[0, 2, 4, 6, 8, 10, 12, 14])),
+    ];
+    (Engine::new(sample_rate, rx, tracks), tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SR: f32 = 44100.0;
+
+    #[test]
+    fn silent_when_stopped() {
+        let (mut e, _tx) = demo_engine(SR);
+        let mut buf = vec![0.0f32; 2048];
+        e.render(&mut buf);
+        assert!(buf.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn first_step_fires_immediately() {
+        let (mut e, tx) = demo_engine(SR);
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2];
+        e.render(&mut buf);
+        assert!(buf[0].abs() > 0.1, "Kick auf Step 0 muss sofort klingen");
+    }
+
+    #[test]
+    fn step_timing_at_120_bpm() {
+        // Ein 16tel bei 120 BPM sind 5512.5 Frames.
+        let (mut e, tx) = demo_engine(SR);
+        let head = e.playhead();
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 5000];
+        e.render(&mut buf);
+        assert_eq!(head.load(Ordering::Relaxed), 0);
+        let mut buf = vec![0.0f32; 2 * 600];
+        e.render(&mut buf);
+        assert_eq!(head.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn output_is_finite_and_bounded() {
+        let (mut e, tx) = demo_engine(SR);
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 88200];
+        for chunk in buf.chunks_mut(512) {
+            e.render(chunk);
+        }
+        assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert!(buf.iter().any(|s| s.abs() > 0.2));
+    }
+
+    #[test]
+    fn commands_change_state() {
+        let (mut e, tx) = demo_engine(SR);
+        tx.send(Command::ToggleStep { track: 0, step: 1 }).unwrap();
+        tx.send(Command::SetMute { track: 2, mute: true }).unwrap();
+        tx.send(Command::SetBpm(9999.0)).unwrap();
+        let mut buf = vec![0.0f32; 2];
+        e.render(&mut buf);
+        assert!(e.tracks[0].steps[1]);
+        assert!(e.tracks[2].mute);
+        assert_eq!(e.bpm, 400.0);
+    }
+
+    #[test]
+    fn bad_indices_do_not_panic() {
+        let (mut e, tx) = demo_engine(SR);
+        tx.send(Command::ToggleStep { track: 99, step: 99 }).unwrap();
+        tx.send(Command::SetGain { track: 99, gain: 1.0 }).unwrap();
+        let mut buf = vec![0.0f32; 2];
+        e.render(&mut buf);
+    }
+}
