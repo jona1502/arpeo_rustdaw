@@ -33,3 +33,9 @@ M2 Spur B verlangt Mixer v1 und Piano Roll v1. Die Song Seite besitzt das Projek
 * Freie Plätze zeigen ein gedämpftes "+", belegte den Namen des Plugins (gedämpft bei Bypass). Ein Klick öffnet ein kleines Menü an der Klickstelle: bei freiem Platz die eingebauten Effekte (`EFFECTS`), bei belegtem nur "Entfernen". Bypass und Verschieben bleiben der Spurliste vorbehalten. Der Master hat im Modell keine Inserts und bekommt keine Spalte.
 * `MixerEvent::Insert { track, slot, choice }` wird in `mixer::wiring` mit `inserts::insert_edit` und `inserts::remove_edit` zum selben `SetSlotEdit` wie auf der Song Seite. Undo und Redo laufen damit gleich. Die Ansicht ändert nichts lokal, die Shell gibt den neuen Stand über die Revision zurück.
 * Ein Plugin Fenster öffnet der Mixer nicht, es gibt noch keine Effekte (Spur A).
+
+## Nachtrag: Doppelklick öffnet die Piano Roll
+
+* Ein Doppelklick auf einen MIDI Clip in der Zeitleiste wählt ihn und zeigt die Piano Roll im unteren Dock (`TimelineEvent::OpenClip`, dann `SongEvent::OpenPianoRoll`). `bottom_panel::ensure_tab` blendet das Dock ein und wechselt den Reiter, blendet aber nie aus, anders als `show_tab` bei F7. Die Piano Roll bekommt dabei den Tastaturfokus (`PianoRollView::request_focus`, beim nächsten Zeichnen).
+* Ein Doppelklick auf einen Audio Clip bleibt ohne Wirkung. Ein Doppelklick auf freie Fläche einer MIDI Spur legt wie bisher einen Clip an und wählt ihn, öffnet das Dock aber nicht.
+* Ist der gewählte Clip gelöscht oder nach Undo verschwunden, liefert `selected_clip` `None` und die Piano Roll zeigt ihren Hinweis für „kein Clip“.

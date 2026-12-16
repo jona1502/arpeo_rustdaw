@@ -70,6 +70,14 @@ pub fn create_clip_edit(
     })
 }
 
+/// Ob `clip` auf `track` ein MIDI Clip ist, den die Piano Roll öffnen kann.
+pub fn is_midi_clip(project: &Project, track: TrackId, clip: ClipId) -> bool {
+    project
+        .track(track)
+        .and_then(|t| t.clips.iter().find(|c| c.id == clip))
+        .is_some_and(|c| matches!(c.content, ClipContent::Midi { .. }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +186,25 @@ mod tests {
             None
         );
         assert_eq!(create_clip_edit(&p, TrackId(2), Tick(0), ClipId(5)), None);
+    }
+
+    #[test]
+    fn midi_clip_opens_in_the_piano_roll() {
+        let p = project();
+        assert!(is_midi_clip(&p, TrackId(1), ClipId(10)));
+    }
+
+    #[test]
+    fn audio_or_missing_clips_do_not_open() {
+        let mut p = project();
+        let mut audio = clip(20, 0, 3840);
+        audio.content = ClipContent::Audio {
+            asset: rustdaw_model::AssetId(1),
+            gain_db: 0.0,
+        };
+        p.tracks[1].clips.push(audio);
+        assert!(!is_midi_clip(&p, TrackId(2), ClipId(20)));
+        assert!(!is_midi_clip(&p, TrackId(1), ClipId(99)));
+        assert!(!is_midi_clip(&p, TrackId(9), ClipId(10)));
     }
 }

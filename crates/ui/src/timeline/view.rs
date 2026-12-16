@@ -49,7 +49,7 @@ use super::edit::{
 };
 use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect, visible_chords};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
-use super::new_clip::{create_clip_edit, free_span};
+use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
@@ -76,6 +76,14 @@ pub enum TimelineEvent {
     /// Auswahl hat sich geändert: Spur und Clip, oder `None` nach einem Klick ins Leere. Die
     /// Ansicht hat die Auswahl schon selbst übernommen.
     Select(Option<(TrackId, ClipId)>),
+    /// Doppelklick auf einen MIDI Clip. Vorher ging schon ein [`TimelineEvent::Select`] auf
+    /// denselben Clip raus. Der Besitzer zeigt die Piano Roll.
+    OpenClip {
+        /// Spur des Clips.
+        track: TrackId,
+        /// Der Clip.
+        clip: ClipId,
+    },
     /// Ausschnitt oder Zoom haben sich geändert.
     ViewportChanged(Viewport),
     /// Senkrechte Scroll Position hat sich geändert (Pixel), für den Abgleich mit der Spurliste.
@@ -655,6 +663,9 @@ impl TimelineView {
             Hit::Clip { track, clip } => {
                 self.selected = Some(clip);
                 cx.emit(TimelineEvent::Select(Some((track, clip))));
+                if event.click_count >= 2 && is_midi_clip(&self.project, track, clip) {
+                    cx.emit(TimelineEvent::OpenClip { track, clip });
+                }
                 if self.tool == Tool::Select {
                     let zone = clip_zone_in(
                         &self.project,

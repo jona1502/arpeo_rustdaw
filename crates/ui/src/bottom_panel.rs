@@ -40,6 +40,13 @@ pub fn show_tab(docks: &mut DockLayout, current: &mut BottomTab, tab: BottomTab)
     }
 }
 
+/// Zeigt `tab` im unteren Dock, ohne je auszublenden: anders als [`show_tab`] bleibt ein schon
+/// sichtbarer Reiter sichtbar.
+pub fn ensure_tab(docks: &mut DockLayout, current: &mut BottomTab, tab: BottomTab) {
+    docks.bottom.visible = true;
+    *current = tab;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +98,34 @@ mod tests {
         let mut tab = BottomTab::Mixer;
         show_tab(&mut docks, &mut tab, BottomTab::PianoRoll);
         assert_eq!((docks.left, docks.right), before);
+    }
+
+    #[test]
+    fn ensuring_a_tab_opens_the_hidden_dock() {
+        let mut docks = hidden();
+        let mut tab = BottomTab::Mixer;
+        ensure_tab(&mut docks, &mut tab, BottomTab::PianoRoll);
+        assert!(docks.state(DockSide::Bottom).visible);
+        assert_eq!(tab, BottomTab::PianoRoll);
+    }
+
+    #[test]
+    fn ensuring_the_visible_tab_keeps_the_dock_open() {
+        let mut docks = hidden();
+        let mut tab = BottomTab::Mixer;
+        ensure_tab(&mut docks, &mut tab, BottomTab::PianoRoll);
+        ensure_tab(&mut docks, &mut tab, BottomTab::PianoRoll);
+        assert!(docks.state(DockSide::Bottom).visible);
+        assert_eq!(tab, BottomTab::PianoRoll);
+    }
+
+    #[test]
+    fn ensuring_another_tab_switches_it() {
+        let mut docks = hidden();
+        let mut tab = BottomTab::Mixer;
+        ensure_tab(&mut docks, &mut tab, BottomTab::Mixer);
+        ensure_tab(&mut docks, &mut tab, BottomTab::PianoRoll);
+        assert!(docks.state(DockSide::Bottom).visible);
+        assert_eq!(tab, BottomTab::PianoRoll);
     }
 }
