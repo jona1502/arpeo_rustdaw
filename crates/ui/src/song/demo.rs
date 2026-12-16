@@ -294,6 +294,20 @@ mod tests {
     }
 
     #[test]
+    fn demo_track_colors_are_the_measured_design_colors() {
+        // Quadratfarben des Entwurfs (ADR 0012), damit der Sichtvergleich mit dem Bild stimmt,
+        // egal wie die Palette für neue Spuren aussieht.
+        let measured = [
+            0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xcd9f5b, 0xd57767, 0x917cc4, 0x569d98,
+        ];
+        let p = demo_project();
+        for (name, hex) in NAMES.iter().zip(measured) {
+            let (r, g, b) = ((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+            assert_eq!(track(&p, name).color, Rgb(r, g, b), "{name}");
+        }
+    }
+
+    #[test]
     fn only_piano_and_strings_are_midi() {
         let p = demo_project();
         for name in NAMES {

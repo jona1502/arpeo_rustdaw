@@ -491,6 +491,65 @@ mod tests {
         }
     }
 
+    /// Farbabstand CIE76 (euklidisch im Lab Raum, D65). Etwa 2,3 ist gerade noch sichtbar, ab
+    /// etwa 10 sind zwei Flächen nebeneinander klar verschieden.
+    fn delta_e(a: Color, b: Color) -> f32 {
+        fn lab(c: Color) -> [f32; 3] {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (r, g, bl) = (lin(c.r), lin(c.g), lin(c.b));
+            let x = (0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * bl) / 0.950_47;
+            let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175 * bl;
+            let z = (0.019_333_9 * r + 0.119_192 * g + 0.950_304_1 * bl) / 1.088_83;
+            let f = |t: f32| {
+                if t > 0.008_856 {
+                    t.cbrt()
+                } else {
+                    7.787 * t + 16.0 / 116.0
+                }
+            };
+            [
+                116.0 * f(y) - 16.0,
+                500.0 * (f(x) - f(y)),
+                200.0 * (f(y) - f(z)),
+            ]
+        }
+        let (a, b) = (lab(a), lab(b));
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    }
+
+    /// Kleinster erlaubter Abstand zweier Palettenfarben. Die Quadrate sind nur 16 Pixel groß
+    /// und stehen in der Spurliste untereinander, dazu kommen die Clips: der Wert liegt mit
+    /// Reserve über der Schwelle "klar verschieden" (etwa 10).
+    const MIN_PALETTE_DELTA_E: f32 = 15.0;
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn all_palette_colours_are_clearly_different_from_each_other() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            for (i, a) in t.track_palette.iter().enumerate() {
+                for (j, b) in t.track_palette.iter().enumerate().skip(i + 1) {
+                    let d = delta_e(*a, *b);
+                    assert!(d >= MIN_PALETTE_DELTA_E, "{mode:?} {i} {j}: {d:.1}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn delta_e_is_zero_for_equal_colours_and_large_for_black_and_white() {
+        let (black, white) = (Color::hex(0x000000), Color::hex(0xffffff));
+        assert_eq!(delta_e(black, black), 0.0);
+        assert!((delta_e(black, white) - 100.0).abs() < 0.5);
+    }
+
     #[test]
     fn song_surfaces_are_distinct_from_the_background() {
         for mode in MODES {
