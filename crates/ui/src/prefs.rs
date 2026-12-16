@@ -42,7 +42,9 @@ impl Preferences for MemoryPreferences {
         self.favorites.borrow().clone()
     }
 
-    fn set_favorites(&self, _favorites: &[PathBuf]) {}
+    fn set_favorites(&self, favorites: &[PathBuf]) {
+        *self.favorites.borrow_mut() = favorites.to_vec();
+    }
 }
 
 #[cfg(test)]
@@ -60,7 +62,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn memory_preferences_keep_favorites_apart_from_the_answer() {
         let prefs = MemoryPreferences::default();
         assert!(prefs.favorites().is_empty());

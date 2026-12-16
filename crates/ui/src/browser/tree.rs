@@ -191,7 +191,11 @@ impl TreeState {
 
     /// Ersetzt die Orte. Aufgeklappte Ordner unter Orten, die bleiben, bleiben offen, der Rest
     /// wird vergessen. Die Orte werden nicht auf Existenz geprüft (Favoriten dürfen fehlen).
-    pub fn set_places(&mut self, _places: Vec<PathBuf>) {}
+    pub fn set_places(&mut self, places: Vec<PathBuf>) {
+        self.open
+            .retain(|path, _| places.iter().any(|place| path.starts_with(place)));
+        self.places = places;
+    }
 
     /// Ob der Ordner aufgeklappt ist.
     pub fn is_expanded(&self, path: &Path) -> bool {
@@ -366,7 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_places_keeps_open_folders_of_kept_places_and_allows_missing_ones() {
         let dir = TempDir::new("setplaces");
         let keep = dir.path().join("keep");
