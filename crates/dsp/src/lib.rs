@@ -2,6 +2,8 @@
 
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
+/// Stereo Delay mit Tempo Sync und Ping Pong.
+pub mod delay;
 /// Gemeinsame Schnittstelle `Effect` fuer Stereo Effekte.
 pub mod effect;
 /// ADSR Huellkurve, auch fuer andere Instrumente wiederverwendbar.
@@ -12,8 +14,12 @@ pub mod eq;
 pub mod gain;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
 pub mod lfo;
+/// Lookahead Peak Limiter.
+pub mod limiter;
 /// Bandbegrenzte Oszillatoren (PolyBLEP), Sinus, Saege, Rechteck, Dreieck.
 pub mod osc;
+/// Algorithmischer Stereo Hall.
+pub mod reverb;
 /// Vorgerechnete Klangquellen wie Drum Samples.
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
