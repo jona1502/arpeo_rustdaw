@@ -76,8 +76,7 @@ pub fn caps_from_ranges(
 /// es immer gibt. Die Prüfung fragt alle Geräte ab, und ALSA öffnet dafür jedes einmal und
 /// schreibt für belegte "unable to open slave" auf stderr.
 pub fn input_check_needed(saved: Option<&str>, default_input: Option<&str>) -> bool {
-    let _ = (saved, default_input);
-    true
+    saved.is_some_and(|name| default_input != Some(name))
 }
 
 /// Fragt Ausgabe- und Eingabegeräte des Standard Hosts ab. Läuft im Thread des Hosts, die
@@ -180,11 +179,35 @@ impl AudioController {
 
     /// Fragt die Geräte im Hintergrund ab und prüft, ob das gemerkte Eingabegerät noch da ist.
     /// Fehlt es, gilt das Standardgerät und die Oberfläche bekommt eine Meldung.
+    ///
+    /// Ohne gemerkte Eingabe oder mit dem Standardgerät unterbleibt die Abfrage (siehe
+    /// [`input_check_needed`]). Der Auftrag lässt dann seinen Antwortkanal fallen, das ist für
+    /// eine stille Abfrage kein Fehler.
     pub fn check_saved_input(&self) {
-        self.start_devices(true);
+        let Some(saved) = self.state.borrow().current.input.clone() else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        if state.devices.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.parts.host.run(move |_| {
+            use cpal::traits::{DeviceTrait, HostTrait};
+            let default_in = cpal::default_host()
+                .default_input_device()
+                .and_then(|d| d.name().ok());
+            if input_check_needed(Some(&saved), default_in.as_deref()) {
+                let _ = tx.send(enumerate());
+            }
+        });
+        state.devices = Some(PendingDevices {
+            reply: rx,
+            silent: true,
+        });
     }
 
-    fn start_devices(&self, silent: bool) {
+    fn request_list(&self) {
         let mut state = self.state.borrow_mut();
         if state.devices.is_some() {
             return;
@@ -193,7 +216,10 @@ impl AudioController {
         self.parts.host.run(move |_| {
             let _ = tx.send(enumerate());
         });
-        state.devices = Some(PendingDevices { reply: rx, silent });
+        state.devices = Some(PendingDevices {
+            reply: rx,
+            silent: false,
+        });
     }
 
     /// Verarbeitet eine fertige Geräteabfrage.
@@ -252,7 +278,7 @@ impl AudioController {
 
 impl AudioDevices for AudioController {
     fn request_devices(&self) {
-        self.start_devices(false);
+        self.request_list();
     }
 
     fn apply(&self, selection: &AudioSelection) {
@@ -421,7 +447,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_saved_input_or_the_default_input_needs_no_check() {
         assert!(!input_check_needed(None, Some("default")));
         assert!(!input_check_needed(None, None));
