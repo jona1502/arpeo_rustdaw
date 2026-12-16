@@ -25,6 +25,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0019 | Wiedergabe von Clips über den ganzen Song (Vorschlag) | [0019-clip-playback.md](0019-clip-playback.md) |
 | 0020 | Einstellungsfenster | [0020-settings-window.md](0020-settings-window.md) |
 | 0021 | Audio Graph Grundgerüst (Vorschlag) | [0021-audio-graph.md](0021-audio-graph.md) |
+| 0022 | Wellenform Cache auf der Platte | [0022-peak-cache.md](0022-peak-cache.md) |
 
 ## Vorlage
 
