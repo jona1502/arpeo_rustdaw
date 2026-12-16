@@ -4,6 +4,7 @@ pub mod chords;
 pub mod geometry;
 pub mod notes;
 pub mod scale;
+pub mod step_input;
 pub mod view;
 pub mod wiring;
 
