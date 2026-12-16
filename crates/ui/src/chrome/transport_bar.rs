@@ -49,6 +49,8 @@ pub struct TransportBarProps<'a> {
     pub bpm_answer: Option<BpmAnswer>,
     /// Schmale Fenster: Dock Knöpfe nur mit Icon, kürzerer Lautstärkeregler.
     pub compact: bool,
+    /// Ob der Vollbild Mixer offen ist, der Knopf Mixer leuchtet dann im Akzent.
+    pub full_mixer: bool,
 }
 
 /// Zeichnet die Transportleiste.
@@ -215,6 +217,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         "Browser",
         compact,
         props.docks.state(DockSide::Left).visible,
+        false,
         &t,
     )
     .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_dock(DockSide::Left, cx)));
@@ -224,18 +227,22 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         "Editor",
         compact,
         props.docks.state(DockSide::Right).visible,
+        false,
         &t,
     )
     .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_dock(DockSide::Right, cx)));
+    // Wie im Entwurf öffnet der Knopf den Mixer im Vollbild (wie Tab). Das untere Dock
+    // bleibt über F9 und Strg+J erreichbar.
     let mixer = dock_button(
-        "dock-bottom",
+        "full-mixer",
         Icon::Sliders,
         "Mixer",
         compact,
-        props.docks.state(DockSide::Bottom).visible,
+        false,
+        props.full_mixer,
         &t,
     )
-    .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_dock(DockSide::Bottom, cx)));
+    .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_full_mixer(cx)));
 
     div()
         .flex()
@@ -309,16 +316,19 @@ fn icon_button(
         .child(icon(glyph).size(px(ICON_XL)).text_color(Hsla::from(color)))
 }
 
-/// Knopf mit Icon und Beschriftung rechts in der Leiste. Sichtbares Dock hinterlegt ihn.
+/// Knopf mit Icon und Beschriftung rechts in der Leiste. Sichtbares Dock hinterlegt ihn,
+/// `accent` rahmt ihn und färbt Icon und Text im Akzent (offener Vollbild Mixer).
 fn dock_button(
     id: &'static str,
     glyph: Icon,
     label: &'static str,
     compact: bool,
     active: bool,
+    accent: bool,
     t: &Theme,
 ) -> Stateful<Div> {
     let hover = Hsla::from(t.control);
+    let color = Hsla::from(if accent { t.accent } else { t.text });
     div()
         .id(id)
         .flex()
@@ -329,14 +339,21 @@ fn dock_button(
         .px(px(6.0))
         .rounded(px(8.0))
         .cursor_pointer()
+        .border_1()
+        .border_color(if accent {
+            color
+        } else {
+            gpui::transparent_black()
+        })
         .when(active, |d| d.bg(hover))
         .hover(move |s| s.bg(hover))
-        .child(icon(glyph).size(px(ICON_XL)).text_color(Hsla::from(t.text)))
+        .child(icon(glyph).size(px(ICON_XL)).text_color(color))
         .when(!compact, |b| {
             b.child(
                 div()
                     .text_size(px(FONT_TRACK))
                     .font_weight(FontWeight::NORMAL)
+                    .text_color(color)
                     .child(label),
             )
         })

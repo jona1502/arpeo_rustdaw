@@ -1828,6 +1828,7 @@ impl Render for Shell {
                 snap: self.song_page.read(cx).snap(cx),
                 bpm_answer: self.prefs.bpm_answer(),
                 compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,
+                full_mixer: self.full_mixer_open,
             },
             cx,
         );
