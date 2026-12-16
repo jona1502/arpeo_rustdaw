@@ -26,11 +26,11 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, MIXER_RESET_CLIPS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO,
-    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
-    TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
-    TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_MIXER, VIEW_PAGE_BEAT,
-    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
+    HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN,
+    TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_MIXER,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
     VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
     default_registry,
 };
@@ -1010,6 +1010,13 @@ impl Shell {
             VIEW_FIT_SELECTION => self
                 .song_page
                 .update(cx, |page, cx| page.zoom_fit_selection(cx)),
+            MARKER_ADD => self.song_page.update(cx, |page, cx| page.add_marker(cx)),
+            MARKER_PREV => self
+                .song_page
+                .update(cx, |page, cx| page.seek_prev_marker(cx)),
+            MARKER_NEXT => self
+                .song_page
+                .update(cx, |page, cx| page.seek_next_marker(cx)),
             TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),

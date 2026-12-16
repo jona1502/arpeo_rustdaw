@@ -113,6 +113,12 @@ pub const VIEW_TOGGLE_FOLLOW: CommandId = CommandId("view.toggle_follow");
 pub const VIEW_FIT_ALL: CommandId = CommandId("view.fit_all");
 /// Kennung: die Zeitleiste auf die gewählten Clips zoomen.
 pub const VIEW_FIT_SELECTION: CommandId = CommandId("view.fit_selection");
+/// Kennung: einen Marker am Abspielkopf setzen.
+pub const MARKER_ADD: CommandId = CommandId("marker.add");
+/// Kennung: zum vorigen Marker springen.
+pub const MARKER_PREV: CommandId = CommandId("marker.prev");
+/// Kennung: zum nächsten Marker springen.
+pub const MARKER_NEXT: CommandId = CommandId("marker.next");
 /// Kennung: Fenster Audio Einstellungen öffnen.
 pub const AUDIO_SETTINGS: CommandId = CommandId("audio.settings");
 /// Kennung: Fenster Einstellungen öffnen (Theme, Auto BPM, Raster, Browser).
@@ -149,7 +155,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 34] = [
+    const DEFAULTS: [CommandInfo; 37] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -250,6 +256,24 @@ pub fn default_registry() -> CommandRegistry {
             id: VIEW_FIT_SELECTION,
             title: "Auswahl zeigen",
             category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: MARKER_ADD,
+            title: "Marker setzen",
+            category: "Marker",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: MARKER_PREV,
+            title: "Zum vorigen Marker springen",
+            category: "Marker",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: MARKER_NEXT,
+            title: "Zum nächsten Marker springen",
+            category: "Marker",
             default_keys: &[],
         },
         CommandInfo {
@@ -604,6 +628,24 @@ mod tests {
             // Die Tasten gelten nur im Kontext der Zeitleiste.
             assert!(info.default_keys.is_empty());
         }
+    }
+
+    #[test]
+    fn default_registry_has_the_marker_commands_without_global_keys() {
+        let r = default_registry();
+        for (id, text, title) in [
+            (MARKER_ADD, "marker.add", "Marker setzen"),
+            (MARKER_PREV, "marker.prev", "Zum vorigen Marker springen"),
+            (MARKER_NEXT, "marker.next", "Zum nächsten Marker springen"),
+        ] {
+            let info = r.get(id).expect("Befehl fehlt");
+            assert_eq!(info.id.as_str(), text);
+            assert_eq!(info.title, title);
+            assert_eq!(info.category, "Marker");
+            // M, Komma und Punkt gelten nur im Kontext der Zeitleiste.
+            assert!(info.default_keys.is_empty());
+        }
+        assert!(search(&r, "marker").contains(&MARKER_ADD));
     }
 
     #[test]

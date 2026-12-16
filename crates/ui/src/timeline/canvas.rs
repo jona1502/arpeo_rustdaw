@@ -44,16 +44,17 @@ use super::geometry::{
     visible_sections,
 };
 use super::looprange::{LOOP_STRIP_H, LoopRange};
+use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
 use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window};
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::Cut;
 use super::viewport::{GridKind, Snap, Viewport};
 use crate::assets::FONT_FAMILY;
 use crate::design::{
-    CLIP_RADIUS, CLIP_SELECTED_BORDER, FONT_LABEL, FONT_RULER, NOTE_H, PLAYHEAD_TRI_H,
-    PLAYHEAD_TRI_TOP, PLAYHEAD_TRI_W, PLAYHEAD_W, RULER_H, RULER_LABEL_CY, RULER_TICK_H,
-    RULER_TICK_TOP, SECTION_H, SECTION_RADIUS, SECTION_TEXT_X, SECTION_TOP, SECTION_TRI_H,
-    SECTION_TRI_W, SECTION_TRI_X,
+    CLIP_RADIUS, CLIP_SELECTED_BORDER, FONT_LABEL, FONT_RULER, MARKER_LANE_H, MARKER_LANE_TOP,
+    NOTE_H, PLAYHEAD_TRI_H, PLAYHEAD_TRI_TOP, PLAYHEAD_TRI_W, PLAYHEAD_W, RULER_H, RULER_LABEL_CY,
+    RULER_TICK_H, RULER_TICK_TOP, SECTION_H, SECTION_RADIUS, SECTION_TEXT_X, SECTION_TOP,
+    SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
 };
 use crate::theme::{Color, Theme};
 
@@ -105,6 +106,8 @@ pub struct TimelineInput {
     pub loop_range: Option<LoopRange>,
     /// Die Schleife ist eingeschaltet.
     pub looping: bool,
+    /// Marker, nach Tick sortiert.
+    pub markers: Vec<Marker>,
 }
 
 /// Was beim Zeichnen eines Audio Clips zum Gain gehört.
@@ -633,6 +636,8 @@ fn paint_header(
         }
     }
 
+    paint_markers(input, viewport, frame, window, cx);
+
     // Sektionsleiste. Die Lücken zwischen den Blöcken zeigen den Hintergrund.
     window.paint_quad(fill(
         frame.bounds(Rect::new(0.0, SECTION_TOP, w, SECTION_H)),
@@ -682,6 +687,55 @@ fn paint_header(
 
     if let Some(hint) = section_hint(sections) {
         paint_hint(hint, cy, frame, hsla(t.text_muted), window, cx);
+    }
+}
+
+/// Marker in ihrer Spur: eine Stange und ein Fähnchen mit dem Namen. Ein Fähnchen endet vor dem
+/// nächsten Marker, der Name wird dort abgeschnitten.
+fn paint_markers(
+    input: &TimelineInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = &input.theme;
+    let cy = MARKER_LANE_TOP + 1.0 + FLAG_H / 2.0;
+    for (marker, x0, x1) in flag_spans(&input.markers, viewport) {
+        if !(x0.is_finite() && x1.is_finite()) || x1 < 0.0 || x0 > frame.width {
+            continue;
+        }
+        let pole = x0.round();
+        window.paint_quad(fill(
+            frame.bounds(Rect::new(pole, MARKER_LANE_TOP, 1.0, MARKER_LANE_H)),
+            hsla(t.accent),
+        ));
+        let flag = frame.bounds(Rect::new(
+            pole + 1.0,
+            MARKER_LANE_TOP + 1.0,
+            (x1 - pole - 1.0).max(0.0),
+            FLAG_H,
+        ));
+        window.paint_quad(quad(
+            flag,
+            Corners::all(px(2.0)),
+            hsla(t.accent),
+            Edges::all(px(0.0)),
+            transparent_black(),
+            BorderStyle::Solid,
+        ));
+        window.with_content_mask(Some(ContentMask { bounds: flag }), |window| {
+            let name = SharedString::from(marker.name.clone());
+            paint_text(
+                &name,
+                FONT_RULER,
+                FontWeight::MEDIUM,
+                hsla(t.on_accent),
+                frame.pt(pole + FLAG_PAD_X, cy),
+                window,
+                cx,
+            );
+        });
     }
 }
 

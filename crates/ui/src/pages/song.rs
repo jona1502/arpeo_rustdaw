@@ -1007,6 +1007,24 @@ impl SongPage {
             .update(cx, |timeline, cx| timeline.zoom_fit_selection(cx));
     }
 
+    /// Setzt einen Marker am Abspielkopf (Befehl "Marker setzen").
+    pub fn add_marker(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.add_marker_at_playhead(cx));
+    }
+
+    /// Springt zum vorigen Marker (Befehl "Zum vorigen Marker springen").
+    pub fn seek_prev_marker(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.seek_prev_marker(cx));
+    }
+
+    /// Springt zum nächsten Marker (Befehl "Zum nächsten Marker springen").
+    pub fn seek_next_marker(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.seek_next_marker(cx));
+    }
+
     /// Schaltet die Schleife der Zeitleiste ein oder aus (Spiegel von `chrome.looping`). Ohne
     /// Bereich legt sie beim Einschalten den Standardbereich an.
     pub fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {

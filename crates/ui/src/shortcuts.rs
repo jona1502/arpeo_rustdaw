@@ -112,6 +112,9 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("F", "Mitlaufen mit dem Abspielkopf ein oder aus"),
             ("Z", "Gewählte Clips zeigen"),
             ("Umschalt+Z", "Ganzen Song zeigen"),
+            ("M", "Marker am Abspielkopf setzen"),
+            (",", "Zum vorigen Marker springen"),
+            (".", "Zum nächsten Marker springen"),
             (
                 "Mausrad waagrecht bei laufender Wiedergabe",
                 "Scrollen von Hand pausiert das Mitlaufen, bis der Abspielkopf wieder im Bild ist",
@@ -233,6 +236,19 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             (
                 "Doppelklick auf den Schleifenbereich",
                 "Schleifenbereich löschen",
+            ),
+            (
+                "Klick auf einen Marker",
+                "Abspielkopf auf den Marker setzen",
+            ),
+            (
+                "Ziehen eines Markers",
+                "Marker verschieben (mit Alt frei, Esc bricht ab)",
+            ),
+            ("Doppelklick auf einen Marker", "Marker am Ort umbenennen"),
+            (
+                "Rechtsklick auf einen Marker",
+                "Menü mit Umbenennen, Löschen und Schleife bis zum nächsten Marker",
             ),
             ("Doppelklick auf eine leere Spur", "Clip anlegen"),
             (
@@ -557,6 +573,20 @@ mod tests {
         let mouse = rows_of(&groups, "Maus");
         assert!(has_row(mouse, "Ziehen im oberen Streifen des Lineals"));
         assert!(has_row(mouse, "Doppelklick auf den Schleifenbereich"));
+    }
+
+    #[test]
+    fn timeline_lists_the_marker_keys_and_gestures() {
+        let groups = all_groups(&default_registry());
+        let timeline = rows_of(&groups, "Zeitleiste");
+        assert!(has_row(timeline, "M"));
+        assert!(has_row(timeline, ","));
+        assert!(has_row(timeline, "."));
+        let mouse = rows_of(&groups, "Maus");
+        assert!(has_row(mouse, "Klick auf einen Marker"));
+        assert!(has_row(mouse, "Ziehen eines Markers"));
+        assert!(has_row(mouse, "Doppelklick auf einen Marker"));
+        assert!(has_row(mouse, "Rechtsklick auf einen Marker"));
     }
 
     #[test]

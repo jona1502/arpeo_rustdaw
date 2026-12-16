@@ -41,8 +41,8 @@ use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
 use super::actions::{
-    CancelClipDrag, DeleteClip, DuplicateClip, FitAll, FitSelection, KEY_CONTEXT, SelectAllClips,
-    SplitClip, ToggleFollow, ToggleLoop,
+    AddMarker, CancelClipDrag, DeleteClip, DuplicateClip, FitAll, FitSelection, KEY_CONTEXT,
+    NextMarker, PrevMarker, SelectAllClips, SplitClip, ToggleFollow, ToggleLoop,
 };
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
@@ -62,6 +62,7 @@ use super::geometry::{
 use super::group::{GroupClipEdit, group_delete_edit, group_recolor_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::looprange::LoopRange;
+use super::markers::{MarkerId, Markers};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
@@ -79,6 +80,7 @@ use crate::theme::Theme;
 
 mod gain;
 mod looping;
+mod markers;
 mod tools;
 
 /// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
@@ -169,6 +171,8 @@ struct Drag {
 enum EditSubject {
     /// Der Name einer Sektion.
     Arrange(EditTarget),
+    /// Der Name eines Markers.
+    Marker(MarkerId),
     /// Der Name eines Clips.
     Clip(ClipId),
 }
@@ -183,6 +187,8 @@ struct Editing {
 #[derive(Clone, Copy, Debug)]
 enum MenuTarget {
     Section(SectionId),
+    /// Ein Marker.
+    Marker(MarkerId),
     /// Ein Clip. `playhead` und `split` (gerasteter Tick unter dem Zeiger) gelten für den
     /// Moment des Rechtsklicks, damit das Menü beim Zeichnen nicht springt.
     Clip {
@@ -260,6 +266,10 @@ pub struct TimelineView {
     loop_drag: Option<looping::LoopDragState>,
     /// Mitlaufen mit dem Abspielkopf, siehe [`Follow`].
     follow: Follow,
+    /// Marker, Zustand der Oberfläche und nicht im Modell (siehe ADR 0011, Nachtrag Marker).
+    markers: Markers,
+    /// Laufender Zug an einem Marker.
+    marker_drag: Option<markers::MarkerDragState>,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -299,6 +309,8 @@ impl TimelineView {
             looping: false,
             loop_drag: None,
             follow: Follow::new(),
+            markers: Markers::new(),
+            marker_drag: None,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -684,6 +696,11 @@ impl TimelineView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.marker_drag.is_some() {
+            self.sync_width();
+            self.on_marker_move(event, cx);
+            return;
+        }
         if self.loop_drag.is_some() {
             self.sync_width();
             self.on_loop_move(event, cx);
@@ -741,6 +758,10 @@ impl TimelineView {
     /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Strg beim Loslassen
     /// macht aus dem Verschieben eine Kopie.
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.marker_drag.is_some() {
+            self.finish_marker_drag(cx);
+            return;
+        }
         if self.loop_drag.take().is_some() {
             cx.notify();
             return;
@@ -880,6 +901,14 @@ impl TimelineView {
         // Der obere Streifen des Lineals gehört dem Schleifenbereich, der Rest setzt den Kopf.
         if self.is_loop_strip(y) && x.is_finite() {
             self.on_loop_down(x, event.click_count, cx);
+            cx.notify();
+            return;
+        }
+        // Die Markerspur gehört den Fähnchen, daneben setzt ein Klick den Kopf.
+        if self.is_marker_lane(y)
+            && let Some(id) = self.marker_at(x, y)
+        {
+            self.on_marker_down(id, x, event.click_count, window, cx);
             cx.notify();
             return;
         }
@@ -1032,6 +1061,14 @@ impl TimelineView {
             window.focus(focus, cx);
         }
         let (x, y) = self.local(event.position);
+        if let Some(id) = self.marker_at(x, y) {
+            self.menu = Some(Menu {
+                at: event.position,
+                target: MenuTarget::Marker(id),
+            });
+            cx.notify();
+            return;
+        }
         let hit = hit_test_in(
             &self.project,
             &self.viewport,
@@ -1080,6 +1117,11 @@ impl TimelineView {
             EditSubject::Clip(id) => placement_of(&self.project, id)
                 .map(|p| p.clip.name)
                 .unwrap_or_default(),
+            EditSubject::Marker(id) => self
+                .markers
+                .get(id)
+                .map(|m| m.name.clone())
+                .unwrap_or_default(),
         };
         self.editing = Some(Editing {
             target,
@@ -1104,6 +1146,7 @@ impl TimelineView {
                         cx.emit(TimelineEvent::Arrange(request));
                     }
                 }
+                EditSubject::Marker(id) => self.commit_marker_name(id, editing.field.text()),
                 EditSubject::Clip(id) => {
                     if let Some(edit) = rename_edit(&self.project, id, editing.field.text()) {
                         self.emit_edit(edit, cx);
@@ -1275,6 +1318,7 @@ impl TimelineView {
                 let r = section_rect(s, &self.viewport);
                 Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
             }
+            EditSubject::Marker(id) => self.marker_input_rect(id),
             EditSubject::Clip(id) => {
                 let place = placement_of(&self.project, id)?;
                 let index = self
@@ -1328,6 +1372,7 @@ impl Render for TimelineView {
             gain_label: self.gain_drag.as_ref().map(|g| g.drag.clip),
             loop_range: self.loop_range,
             looping: self.looping,
+            markers: self.markers.all().to_vec(),
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
@@ -1358,6 +1403,9 @@ impl Render for TimelineView {
             .on_action(cx.listener(|this, _: &ToggleFollow, _, cx| this.toggle_follow(cx)))
             .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.zoom_fit_selection(cx)))
             .on_action(cx.listener(|this, _: &FitAll, _, cx| this.zoom_fit_all(cx)))
+            .on_action(cx.listener(|this, _: &AddMarker, _, cx| this.add_marker_at_playhead(cx)))
+            .on_action(cx.listener(|this, _: &PrevMarker, _, cx| this.seek_prev_marker(cx)))
+            .on_action(cx.listener(|this, _: &NextMarker, _, cx| this.seek_next_marker(cx)))
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, window, cx| {
                     // Alt allein bewegt die Maus nicht: die Schnittlinie folgt hier.
@@ -1443,6 +1491,7 @@ impl Render for TimelineView {
         if let Some(menu) = &self.menu {
             root = match menu.target {
                 MenuTarget::Section(_) => root.child(self.render_menu(menu.at, cx)),
+                MenuTarget::Marker(_) => root.child(self.render_marker_menu(menu.at, cx)),
                 MenuTarget::Clip {
                     clip,
                     playhead,

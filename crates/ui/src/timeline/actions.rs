@@ -1,5 +1,6 @@
 //! Tastenkürzel der Zeitleiste (Clips löschen, duplizieren, teilen, alle wählen, Zug oder Auswahl
-//! abbrechen, Schleife umschalten, Mitlaufen umschalten, Ansicht anpassen).
+//! abbrechen, Schleife umschalten, Mitlaufen umschalten, Ansicht anpassen, Marker setzen und
+//! anspringen).
 //!
 //! Die Kürzel gelten nur im Tastaturkontext [`KEY_CONTEXT`]. Den setzt die Zeitleiste auf ihr
 //! eigenes Element, und er ist nur aktiv, solange sie den Fokus hat (nach einem Klick hinein).
@@ -31,7 +32,13 @@ actions!(
         /// Zeigt die gewählten Clips (Z).
         FitSelection,
         /// Zeigt den ganzen Song (Umschalt+Z).
-        FitAll
+        FitAll,
+        /// Setzt einen Marker am Abspielkopf (M).
+        AddMarker,
+        /// Springt zum vorigen Marker (Komma).
+        PrevMarker,
+        /// Springt zum nächsten Marker (Punkt).
+        NextMarker
     ]
 );
 
@@ -48,5 +55,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f", ToggleFollow, Some(KEY_CONTEXT)),
         KeyBinding::new("z", FitSelection, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-z", FitAll, Some(KEY_CONTEXT)),
+        KeyBinding::new("m", AddMarker, Some(KEY_CONTEXT)),
+        KeyBinding::new(",", PrevMarker, Some(KEY_CONTEXT)),
+        KeyBinding::new(".", NextMarker, Some(KEY_CONTEXT)),
     ]);
 }

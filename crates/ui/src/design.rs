@@ -9,8 +9,9 @@ pub const TITLEBAR_H: f32 = 45.0;
 pub const TRANSPORT_H: f32 = 62.0;
 /// Höhe der Werkzeugleiste mit Auswahl, Schneiden, Snap und Zoom.
 pub const TOOLSTRIP_H: f32 = 50.0;
-/// Höhe des Lineals mit den Taktzahlen.
-pub const RULER_H: f32 = 50.0;
+/// Höhe des Lineals mit den Taktzahlen und der Markerspur (die Sektionsleiste ragt 3 Pixel
+/// hinein).
+pub const RULER_H: f32 = SECTION_TOP + 3.0;
 /// Höhe der Sektionsleiste.
 pub const SECTION_H: f32 = 26.0;
 /// Höhe der Kopfzeile der Spurliste (TRACK, INSERTS, SENDS): [`HEADER_H`] ohne das Lineal.
@@ -32,8 +33,13 @@ pub const TRACK_LIST_W: f32 = TRACK_NAME_W + INSERTS_W + SENDS_W;
 pub const BAR_W: f32 = 52.0;
 
 /// Abstand der Sektionsleiste vom oberen Rand der Zeitleiste. Im Entwurf beginnt sie bei y=207,
-/// das Lineal bei y=160, sie ragt also 3 Pixel in das Lineal hinein.
-pub const SECTION_TOP: f32 = 47.0;
+/// das Lineal bei y=160, sie ragt also 3 Pixel in das Lineal hinein. Die Markerspur schiebt sie
+/// um [`MARKER_LANE_H`] nach unten (siehe ADR 0011, Nachtrag Marker).
+pub const SECTION_TOP: f32 = MARKER_LANE_TOP + MARKER_LANE_H;
+/// Obere Kante der Markerspur, direkt unter den Taktstrichen des Lineals.
+pub const MARKER_LANE_TOP: f32 = 47.0;
+/// Höhe der Markerspur zwischen Taktstrichen und Sektionsleiste.
+pub const MARKER_LANE_H: f32 = 14.0;
 /// Höhe des Kopfbereichs der Zeitleiste über den Spurzeilen (Lineal und Sektionen). Gleich
 /// hoch wie der Kopf der Spurliste samt Lineal Platz, damit die Zeilen beider Seiten auf einer
 /// Höhe beginnen.
@@ -320,7 +326,8 @@ const _: () = {
     assert!(SLIDER_TRACK_H < SLIDER_THUMB);
     assert!(RULER_H < HEADER_H);
     assert!(SECTION_TOP < RULER_H);
-    assert!(RULER_TICK_TOP + RULER_TICK_H <= SECTION_TOP);
+    assert!(RULER_TICK_TOP + RULER_TICK_H <= MARKER_LANE_TOP);
+    assert!(MARKER_LANE_TOP + MARKER_LANE_H == SECTION_TOP);
     assert!(PLAYHEAD_TRI_TOP + PLAYHEAD_TRI_H <= RULER_TICK_TOP + RULER_TICK_H);
     assert!(2.0 * CLIP_INSET_Y < TRACK_ROW_H);
     assert!(TOOL_BUTTON_H < TOOLSTRIP_H && SNAP_FIELD_H < TOOLSTRIP_H);
