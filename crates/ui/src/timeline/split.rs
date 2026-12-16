@@ -9,6 +9,7 @@
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Project, Tick};
 
 use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
+use super::gain::clip_gain_db;
 use super::viewport::{Snap, drag_snap};
 
 /// Ein Eintrag des Clip Kontextmenüs. Die Farbauswahl ist kein Eintrag, sie hat eine eigene Zeile.
@@ -155,7 +156,8 @@ pub fn split_edit(
 
 /// Die Einträge des Kontextmenüs für `clip`, in Anzeigereihenfolge. Teilen am Abspielkopf nur,
 /// wenn der Kopf im Inneren liegt, Teilen an der Maus nur, wenn `mouse_split` (schon gerastet)
-/// im Inneren liegt, die Piano Roll nur bei MIDI Clips, die Tempo Erkennung nur bei Audio Clips. Leer, wenn es den Clip nicht gibt.
+/// im Inneren liegt, die Piano Roll nur bei MIDI Clips, die Tempo Erkennung nur bei Audio Clips,
+/// das Zurücksetzen des Gains nur bei Audio Clips mit Gain ungleich 0 dB. Leer, wenn es den Clip nicht gibt.
 pub fn menu_items(
     project: &Project,
     clip: ClipId,
@@ -175,6 +177,9 @@ pub fn menu_items(
     if matches!(c.content, ClipContent::Midi { .. }) {
         items.push(ClipMenuItem::OpenPianoRoll);
     } else {
+        if clip_gain_db(c).is_some_and(|db| db != 0.0) {
+            items.push(ClipMenuItem::ResetGain);
+        }
         items.push(ClipMenuItem::DetectTempo);
     }
     items.push(ClipMenuItem::Delete);
@@ -369,7 +374,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn menu_items_follow_the_clip_kind_and_the_positions() {
         let p = project();
         use ClipMenuItem::*;
@@ -404,7 +408,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_gain_is_offered_only_for_audio_clips_off_zero_db() {
         let mut p = project();
         let at = |p: &Project, id: u32| menu_items(p, ClipId(id), Tick(0), Tick(0));
