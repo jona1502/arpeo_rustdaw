@@ -2,7 +2,9 @@
 //!
 //! Jede Spur trägt eine eigene Farbe. Dieser Teil ist reine Logik ohne gpui.
 
-use rustdaw_model::{Project, Rgb};
+use rustdaw_model::{Project, Rgb, TrackId};
+
+use crate::history::SetTrackColorEdit;
 
 use crate::theme::Color;
 
@@ -58,6 +60,29 @@ fn spread_color(n: usize) -> Rgb {
 /// Eine Theme Farbe als Spurfarbe des Modells.
 fn to_rgb(c: Color) -> Rgb {
     Rgb(c.r, c.g, c.b)
+}
+
+/// Der Edit, der die Farbe einer Spur auf `new` setzt. Trägt eine andere Spur `new` schon,
+/// tauschen beide, die andere bekommt die bisherige Farbe der geänderten Spur. `None`, wenn es
+/// die Spur nicht gibt oder sie `new` schon trägt.
+pub fn set_color_edit(_project: &Project, _track: TrackId, _new: Rgb) -> Option<SetTrackColorEdit> {
+    None
+}
+
+/// Eine Zelle der Farbauswahl: eine Palettenfarbe und ihr Zustand für die gewählte Spur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swatch {
+    /// Die Palettenfarbe.
+    pub color: Rgb,
+    /// Die andere Spur, die diese Farbe trägt (die Zelle bekommt einen Punkt).
+    pub used_by: Option<TrackId>,
+    /// Ob die gewählte Spur selbst diese Farbe trägt (die Zelle bekommt einen Ring).
+    pub current: bool,
+}
+
+/// Die Zellen der Farbauswahl für `track`, eine je Palettenfarbe in Palettenreihenfolge.
+pub fn swatches(_project: &Project, _palette: &[Color], _track: TrackId) -> Vec<Swatch> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -172,5 +197,183 @@ mod tests {
             let c = derived_color(base, round);
             assert!(seen.insert(rgb(c)), "Runde {round}");
         }
+    }
+
+    fn sw(c: Color) -> Rgb {
+        rgb(c)
+    }
+
+    fn colour_of(p: &Project, i: usize) -> Rgb {
+        p.tracks[i].color
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_free_colour_is_set_without_a_swap() {
+        let palette = Theme::dark().track_palette;
+        let p = audio(&[palette[0], palette[1]]);
+        let id = p.tracks[0].id;
+        let edit = set_color_edit(&p, id, sw(palette[7])).expect("edit");
+        assert_eq!(edit.track, id);
+        assert_eq!(edit.old, sw(palette[0]));
+        assert_eq!(edit.new, sw(palette[7]));
+        assert_eq!(edit.swapped_with, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_used_colour_swaps_with_its_owner() {
+        let palette = Theme::dark().track_palette;
+        let p = audio(&[palette[0], palette[1], palette[2]]);
+        let (a, b) = (p.tracks[0].id, p.tracks[2].id);
+        let edit = set_color_edit(&p, a, sw(palette[2])).expect("edit");
+        assert_eq!(edit.old, sw(palette[0]));
+        assert_eq!(edit.new, sw(palette[2]));
+        assert_eq!(edit.swapped_with, Some((b, sw(palette[2]))));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_swap_works_across_track_kinds() {
+        let palette = Theme::dark().track_palette;
+        let p = project_with(&[(TrackKind::Audio, palette[0]), (TrackKind::Bus, palette[1])]);
+        let edit = set_color_edit(&p, p.tracks[1].id, sw(palette[0])).expect("edit");
+        assert_eq!(edit.swapped_with, Some((p.tracks[0].id, sw(palette[0]))));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn no_edit_for_the_same_colour_or_a_missing_track() {
+        let palette = Theme::dark().track_palette;
+        let p = audio(&[palette[0]]);
+        assert_eq!(set_color_edit(&p, p.tracks[0].id, sw(palette[0])), None);
+        assert_eq!(set_color_edit(&p, TrackId(99), sw(palette[1])), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn swatches_mark_current_and_used_colours() {
+        let palette = Theme::dark().track_palette;
+        let p = audio(&[palette[0], palette[2]]);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        let cells = swatches(&p, &palette, a);
+        assert_eq!(cells.len(), palette.len());
+        for (cell, c) in cells.iter().zip(palette) {
+            assert_eq!(cell.color, sw(c));
+        }
+        assert_eq!(
+            cells[0],
+            Swatch {
+                color: sw(palette[0]),
+                used_by: None,
+                current: true
+            }
+        );
+        assert_eq!(cells[1].used_by, None);
+        assert!(!cells[1].current);
+        assert_eq!(cells[2].used_by, Some(b));
+        assert!(!cells[2].current);
+        // Aus Sicht der anderen Spur ist es umgekehrt.
+        let other = swatches(&p, &palette, b);
+        assert_eq!(other[0].used_by, Some(a));
+        assert!(other[2].current && other[2].used_by.is_none());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_derived_colour_of_the_track_has_no_ring_in_the_grid() {
+        let palette = Theme::dark().track_palette;
+        let derived = sw(derived_color(palette[0], 1));
+        let p = project_with(&[(TrackKind::Audio, Color::hex(0))]);
+        let mut p = p;
+        p.tracks[0].color = derived;
+        let cells = swatches(&p, &palette, p.tracks[0].id);
+        assert!(cells.iter().all(|c| !c.current && c.used_by.is_none()));
+    }
+
+    /// Kleiner deterministischer Zufallsgenerator (LCG), damit die Folge fest ist.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap_or(0) % bound.max(1)
+        }
+    }
+
+    fn all_unique(p: &Project) -> bool {
+        let colours: HashSet<Rgb> = p.tracks.iter().map(|t| t.color).collect();
+        colours.len() == p.tracks.len()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn colours_stay_unique_after_any_fixed_sequence_of_edits() {
+        use crate::history::History;
+        use crate::song::new_track::new_track_edit;
+        let theme = Theme::dark();
+        let palette = theme.track_palette;
+        for seed in [1_u64, 7, 42, 2026] {
+            let mut rng = Lcg(seed);
+            let mut p = Project::new("t");
+            let mut h = History::new();
+            for step in 0..400 {
+                match rng.next(8) {
+                    0..=1 => {
+                        let kind = [TrackKind::Audio, TrackKind::Midi, TrackKind::Bus][rng.next(3)];
+                        let edit = new_track_edit(&mut p, kind, &theme);
+                        crate::history::Edit::apply_project(&edit, &mut p);
+                        h.push(edit);
+                    }
+                    2..=4 if !p.tracks.is_empty() => {
+                        let id = p.tracks[rng.next(p.tracks.len())].id;
+                        // Mal eine Palettenfarbe, mal eine abgeleitete Variante.
+                        let new = if rng.next(4) == 0 {
+                            sw(derived_color(
+                                palette[rng.next(palette.len())],
+                                1 + rng.next(4),
+                            ))
+                        } else {
+                            sw(palette[rng.next(palette.len())])
+                        };
+                        if let Some(edit) = set_color_edit(&p, id, new) {
+                            crate::history::Edit::apply_project(&edit, &mut p);
+                            h.push(edit);
+                        }
+                    }
+                    5 => {
+                        h.undo_in(&mut p);
+                    }
+                    6 => {
+                        h.redo_in(&mut p);
+                    }
+                    _ => {}
+                }
+                assert!(all_unique(&p), "Seed {seed}, Schritt {step}");
+            }
+            // Alles zurück: das Projekt ist wieder leer und die Farben eindeutig.
+            while h.undo_in(&mut p).is_some() {
+                assert!(all_unique(&p), "Seed {seed}, beim Zurücknehmen");
+            }
+            assert!(p.tracks.is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_edit_and_its_undo_restore_both_colours_exactly() {
+        let palette = Theme::dark().track_palette;
+        let mut p = audio(&[palette[0], palette[1], palette[2]]);
+        let before = p.clone();
+        let edit = set_color_edit(&p, p.tracks[0].id, sw(palette[2])).expect("edit");
+        crate::history::Edit::apply_project(&edit, &mut p);
+        assert_eq!(colour_of(&p, 0), sw(palette[2]));
+        assert_eq!(colour_of(&p, 2), sw(palette[0]));
+        assert_eq!(colour_of(&p, 1), sw(palette[1]));
+        crate::history::Edit::revert_project(&edit, &mut p);
+        assert_eq!(p, before);
     }
 }

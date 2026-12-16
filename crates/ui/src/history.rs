@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use rustdaw_model::{Project, Track, TrackId, TrackKind};
+use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
 use rustdaw_protocol::Command;
 
 use crate::transport::bpm_label;
@@ -245,6 +245,35 @@ impl Edit for AddTrackEdit {
     }
 }
 
+/// Setzt die Farbe einer Spur von `old` auf `new`. Trägt schon eine andere Spur `new`, tauschen
+/// beide: die andere bekommt `old`, so bleiben alle Farben eindeutig.
+///
+/// Der Edit ändert nur das Projekt und erzeugt keine Befehle für die Engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetTrackColorEdit {
+    /// Die Spur, deren Farbe der Nutzer ändert.
+    pub track: TrackId,
+    /// Name der Spur zum Zeitpunkt der Änderung, nur für das Label.
+    pub name: String,
+    /// Farbe vor der Änderung.
+    pub old: Rgb,
+    /// Farbe nach der Änderung.
+    pub new: Rgb,
+    /// Die andere Spur, die `new` vorher trug, mit ihrer Farbe vor dem Tausch. `None`, wenn
+    /// `new` frei war.
+    pub swapped_with: Option<(TrackId, Rgb)>,
+}
+
+impl Edit for SetTrackColorEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn label(&self) -> String {
+        String::new()
+    }
+}
+
 /// Zwei Stapel mit Edits: was sich rückgängig machen lässt und was sich wiederholen lässt.
 pub struct History {
     undo: VecDeque<Box<dyn Edit>>,
@@ -385,7 +414,7 @@ impl History {
 mod tests {
     use super::*;
     use crate::step_grid::{StepGridState, TrackRow};
-    use rustdaw_model::{Rgb, Track};
+    use rustdaw_model::Track;
 
     fn toggle_cmd(track: u32, step: u16) -> Command {
         Command::ToggleStep {
@@ -962,5 +991,131 @@ mod tests {
         assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
         assert_eq!(project.tracks.len(), 2);
         assert_eq!(project.tracks[1].id, TrackId(5));
+    }
+
+    fn recolor(track: u32, old: Rgb, new: Rgb, swap: Option<(u32, Rgb)>) -> SetTrackColorEdit {
+        SetTrackColorEdit {
+            track: TrackId(track),
+            name: "Drums".into(),
+            old,
+            new,
+            swapped_with: swap.map(|(id, c)| (TrackId(id), c)),
+        }
+    }
+
+    /// Zwei Spuren mit den Farben A (Spur 0) und B (Spur 1).
+    fn two_coloured_tracks() -> Project {
+        let mut project = project_with_track();
+        project.tracks[0].color = Rgb(10, 10, 10);
+        let id = project.next_track_id();
+        project
+            .tracks
+            .push(Track::new(id, "Bass", Rgb(20, 20, 20), TrackKind::Audio));
+        project
+    }
+
+    fn colours(project: &Project) -> Vec<Rgb> {
+        project.tracks.iter().map(|t| t.color).collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn colour_edit_without_a_swap_sets_and_restores_one_colour() {
+        let mut project = two_coloured_tracks();
+        let before = project.clone();
+        let edit = recolor(0, Rgb(10, 10, 10), Rgb(99, 1, 2), None);
+        edit.apply_project(&mut project);
+        assert_eq!(colours(&project), [Rgb(99, 1, 2), Rgb(20, 20, 20)]);
+        edit.revert_project(&mut project);
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn colour_edit_with_a_swap_gives_the_other_track_the_old_colour() {
+        let mut project = two_coloured_tracks();
+        let before = project.clone();
+        let edit = recolor(
+            0,
+            Rgb(10, 10, 10),
+            Rgb(20, 20, 20),
+            Some((1, Rgb(20, 20, 20))),
+        );
+        edit.apply_project(&mut project);
+        assert_eq!(colours(&project), [Rgb(20, 20, 20), Rgb(10, 10, 10)]);
+        edit.revert_project(&mut project);
+        assert_eq!(project, before);
+        // Wiederholen ist wieder derselbe Tausch.
+        edit.apply_project(&mut project);
+        assert_eq!(colours(&project), [Rgb(20, 20, 20), Rgb(10, 10, 10)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn colour_edit_for_a_missing_track_changes_nothing() {
+        let mut project = two_coloured_tracks();
+        let before = project.clone();
+        let edit = recolor(
+            77,
+            Rgb(1, 1, 1),
+            Rgb(20, 20, 20),
+            Some((1, Rgb(20, 20, 20))),
+        );
+        edit.apply_project(&mut project);
+        assert_eq!(project, before);
+        edit.revert_project(&mut project);
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn colour_edit_survives_a_missing_swap_partner() {
+        let mut project = two_coloured_tracks();
+        let edit = recolor(0, Rgb(10, 10, 10), Rgb(5, 5, 5), Some((88, Rgb(5, 5, 5))));
+        edit.apply_project(&mut project);
+        assert_eq!(colours(&project), [Rgb(5, 5, 5), Rgb(20, 20, 20)]);
+        edit.revert_project(&mut project);
+        assert_eq!(colours(&project), [Rgb(10, 10, 10), Rgb(20, 20, 20)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn colour_edit_label_names_the_track_and_makes_no_engine_commands() {
+        let edit = recolor(0, Rgb(1, 1, 1), Rgb(2, 2, 2), None);
+        assert_eq!(edit.label(), "Farbe von Drums ändern");
+        assert!(applied(&edit).is_empty());
+        assert!(reverted(&edit).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn colour_edit_undoes_and_redoes_through_the_history_and_never_merges() {
+        let (mut h, now) = history();
+        let mut project = two_coloured_tracks();
+        let before = project.clone();
+        for (i, edit) in [
+            recolor(
+                0,
+                Rgb(10, 10, 10),
+                Rgb(20, 20, 20),
+                Some((1, Rgb(20, 20, 20))),
+            ),
+            recolor(0, Rgb(20, 20, 20), Rgb(30, 30, 30), None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            edit.apply_project(&mut project);
+            h.push_at(edit, ms(now, i as u64));
+        }
+        assert_eq!(h.undo_len(), 2);
+        assert_eq!(colours(&project), [Rgb(30, 30, 30), Rgb(10, 10, 10)]);
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(colours(&project), [Rgb(20, 20, 20), Rgb(10, 10, 10)]);
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(project, before);
+        assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
+        assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
+        assert_eq!(colours(&project), [Rgb(30, 30, 30), Rgb(10, 10, 10)]);
     }
 }
