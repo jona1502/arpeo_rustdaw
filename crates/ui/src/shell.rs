@@ -12,9 +12,10 @@ use gpui::{
 
 use crate::browser::{Browser, StatusMessage};
 use crate::commands::{
-    CommandId, EDIT_REDO, EDIT_UNDO, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
@@ -254,8 +255,10 @@ impl Shell {
         let theme = Theme::for_mode(ThemeMode::default());
         let song_page = cx.new(|_| SongPage::new(theme));
         let song_edits = cx.subscribe(&song_page, |shell, _page, event: &SongEvent, cx| {
-            let SongEvent::Edit(edit) = event;
-            shell.state.record(edit.clone());
+            match event {
+                SongEvent::Edit(edit) => shell.state.record(edit.clone()),
+                SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
+            }
             cx.notify();
         });
         let beat_page = cx.new(|_| BeatPage::new(grid.clone(), theme));
@@ -406,6 +409,9 @@ impl Shell {
             VIEW_PAGE_SONG => self.set_page(Page::Song, cx),
             VIEW_PAGE_BEAT => self.set_page(Page::Beat, cx),
             VIEW_TOGGLE_PAGE => self.toggle_page(cx),
+            TRACK_ADD_SEND => self
+                .song_page
+                .update(cx, |page, cx| page.add_send_track(cx)),
             EDIT_UNDO => self.undo(cx),
             EDIT_REDO => self.redo(cx),
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
@@ -948,6 +954,23 @@ mod tests {
         assert_eq!(s.redo_in(&mut project), vec![toggle_cmd(1, 4)]);
         // Die Projekt Änderung selbst erzeugt nie einen Befehl für die Engine.
         assert_eq!(probe.sent().len(), 3);
+    }
+
+    #[test]
+    fn a_new_send_track_is_undone_and_redone_with_the_same_id() {
+        use crate::song::demo::demo_project;
+        use crate::song::send_track::new_send_edit;
+        let (mut s, _probe) = state();
+        let mut project = demo_project();
+        let edit = new_send_edit(&mut project, &Theme::dark());
+        let id = edit.track.id;
+        edit.apply_project(&mut project);
+        s.record(edit);
+        assert_eq!(project.tracks.len(), 9);
+        assert!(s.undo_in(&mut project).is_empty());
+        assert!(project.track(id).is_none());
+        assert!(s.redo_in(&mut project).is_empty());
+        assert_eq!(project.tracks.last().map(|t| t.id), Some(id));
     }
 
     #[test]

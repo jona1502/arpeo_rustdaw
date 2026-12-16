@@ -6,8 +6,8 @@
 use std::ops::Range;
 
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, ParentElement, Stateful, StatefulInteractiveElement,
-    Styled, div, px,
+    Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
@@ -289,9 +289,39 @@ pub fn rows(
     sends: SlotWindow,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
-    list_tracks(project)
+    let mut rows: Vec<Stateful<Div>> = list_tracks(project)
         .map(|track| row(project, track, theme, inserts, sends, cx))
-        .collect()
+        .collect();
+    rows.push(add_send_row(theme, cx));
+    rows
+}
+
+/// Die letzte Zeile: "+ Send Spur" legt eine neue Send Spur unter den vorhandenen an.
+fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
+    let t = *theme;
+    div()
+        .id("add-send-track")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(TRACK_NAME_GAP))
+        .w(px(TRACK_LIST_W))
+        .h(px(TRACK_ROW_H))
+        .pl(px(TRACK_PAD_L))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .cursor_pointer()
+        .text_size(px(FONT_CHIP))
+        .text_color(Hsla::from(t.text_muted))
+        .hover(|s| s.text_color(Hsla::from(t.text)))
+        .child(
+            icon(Icon::Plus)
+                .size(px(ICON_S))
+                .flex_none()
+                .text_color(Hsla::from(t.text_muted)),
+        )
+        .child("Send Spur")
+        .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx)))
 }
 
 fn row(
@@ -336,7 +366,12 @@ fn row(
                 .gap(px(TRACK_BUTTON_GAP))
                 .child(flag_button(track, TrackFlag::Mute, &t, cx))
                 .child(flag_button(track, TrackFlag::Solo, &t, cx))
-                .child(flag_button(track, TrackFlag::RecArm, &t, cx)),
+                .child(if has_rec_button(track) {
+                    flag_button(track, TrackFlag::RecArm, &t, cx).into_any_element()
+                } else {
+                    // Leeres Feld, damit M und S bei Bussen an derselben Stelle bleiben.
+                    div().size(px(TRACK_BUTTON)).into_any_element()
+                }),
         );
 
     let mut insert_cell = div()

@@ -10,17 +10,20 @@ use gpui::{
 use rustdaw_model::{Project, TrackId};
 
 use crate::design::{INSERTS_W, RULER_H, TOOLSTRIP_H, TRACK_LIST_W, TRACK_NAME_W};
-use crate::history::{Edit, TrackFlag, TrackFlagEdit};
+use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
 use crate::song::demo::demo_project;
+use crate::song::send_track::new_send_edit;
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::theme::Theme;
 
 /// Ereignis der Song Seite an die Shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SongEvent {
     /// Die Seite hat ihr Projekt geändert. Der Edit ist schon angewendet, die Shell zeichnet
     /// ihn nur noch in der Historie auf.
     Edit(TrackFlagEdit),
+    /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
+    AddTrack(Box<AddTrackEdit>),
 }
 
 /// Die Song Seite mit Spurliste.
@@ -102,6 +105,14 @@ impl SongPage {
         };
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::Edit(edit));
+        cx.notify();
+    }
+
+    /// Legt eine neue Send Spur (Bus) unter den vorhandenen an: wendet den Edit an und meldet ihn.
+    pub fn add_send_track(&mut self, cx: &mut Context<Self>) {
+        let edit = new_send_edit(&mut self.project, &self.theme);
+        edit.apply_project(&mut self.project);
+        cx.emit(SongEvent::AddTrack(Box::new(edit)));
         cx.notify();
     }
 
