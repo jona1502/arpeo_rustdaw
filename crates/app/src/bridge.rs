@@ -291,11 +291,16 @@ impl StreamFault {
     }
 }
 
+const FAULT_DEVICE_GONE: u8 = 1;
+const FAULT_DRIVER: u8 = 2;
+
 /// Die Art eines cpal Fehlers. Audio Thread: nur ein Vergleich, keine Allokation.
 #[cfg(feature = "audio")]
 pub fn fault_of(err: &cpal::StreamError) -> StreamFault {
-    let _ = err;
-    StreamFault::Driver
+    match err {
+        cpal::StreamError::DeviceNotAvailable => StreamFault::DeviceGone,
+        cpal::StreamError::BackendSpecific { .. } => StreamFault::Driver,
+    }
 }
 
 /// Zählt Fehler des cpal Streams und Blöcke, die zu spät fertig wurden.
@@ -306,6 +311,8 @@ pub fn fault_of(err: &cpal::StreamError) -> StreamFault {
 #[derive(Debug, Default)]
 pub struct StreamHealth {
     failed: std::sync::atomic::AtomicBool,
+    /// Art des letzten Fehlers, 0 heißt keiner (siehe [`StreamFault`]).
+    fault: std::sync::atomic::AtomicU8,
     errors: AtomicU32,
     overruns: AtomicU32,
     /// Frames des letzten Blocks, 0 heißt unbekannt.
@@ -324,13 +331,22 @@ impl StreamHealth {
     /// Audio Thread: wie [`StreamHealth::mark_failed`] und merkt die Art des Fehlers, der
     /// letzte gilt.
     pub fn mark_fault(&self, fault: StreamFault) {
-        let _ = fault;
+        let code = match fault {
+            StreamFault::DeviceGone => FAULT_DEVICE_GONE,
+            StreamFault::Driver => FAULT_DRIVER,
+        };
+        self.fault.store(code, Ordering::Relaxed);
         self.mark_failed();
     }
 
-    /// Die Art des letzten Fehlers seit dem Start, `None` ohne Fehler.
+    /// Die Art des letzten Fehlers seit dem Start, `None` ohne Fehler. Wie das Flag bleibt sie
+    /// über [`StreamHealth::reset`] hinweg.
     pub fn last_fault(&self) -> Option<StreamFault> {
-        None
+        match self.fault.load(Ordering::Relaxed) {
+            FAULT_DEVICE_GONE => Some(StreamFault::DeviceGone),
+            FAULT_DRIVER => Some(StreamFault::Driver),
+            _ => None,
+        }
     }
 
     /// Audio Thread: ein Block war später fertig als seine Dauer, es gab einen Aussetzer.
@@ -741,7 +757,7 @@ pub fn start_output(
             (callback, handle)
         };
         // Läuft unter ALSA im Audio Thread: nur zählen, nicht ausgeben.
-        let on_error = move |_err: cpal::StreamError| health_error.mark_failed();
+        let on_error = move |err: cpal::StreamError| health_error.mark_fault(fault_of(&err));
         let result = open_output(&plan, make, on_error).map(|(stream, opened, handle)| {
             slot.replace(stream);
             (opened, handle)
@@ -921,7 +937,10 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         // UI Thread: einen Stream Fehler genau einmal melden, nicht bei jedem Poll.
         if !self.error_reported && self.health.has_failed() {
             self.error_reported = true;
-            eprintln!("rustdaw: der Audio Stream hat einen Fehler gemeldet, der Ton kann fehlen");
+            let what = self.health.last_fault().map_or("", StreamFault::text);
+            eprintln!(
+                "rustdaw: der Audio Stream hat einen Fehler gemeldet ({what}), der Ton kann fehlen"
+            );
         }
         self.core.borrow_mut().poll(sink);
     }
@@ -1815,7 +1834,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_last_fault_is_kept_and_counts_as_a_dropout() {
         let health = StreamHealth::default();
         assert_eq!(health.last_fault(), None);
@@ -1833,7 +1851,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cpal_errors_map_to_their_fault() {
         assert_eq!(
             fault_of(&cpal::StreamError::DeviceNotAvailable),
