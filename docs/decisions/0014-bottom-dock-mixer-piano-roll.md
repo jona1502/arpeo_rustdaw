@@ -1,0 +1,28 @@
+# 0014 Unteres Dock mit Mixer und Piano Roll
+
+## Kontext
+
+M2 Spur B verlangt Mixer v1 und Piano Roll v1. Die Song Seite besitzt das Projekt (ADR 0010), die Shell die gemeinsame Historie (ADR 0005). Das untere Dock (ADR 0007) zeigte bisher nur einen Platzhalter. Beide Werkzeuge brauchen Platz unter der Zeitleiste, sind aber selten gleichzeitig nötig.
+
+## Entscheidung
+
+* **Reiter im unteren Dock.** `bottom_panel::BottomTab` mit den Reitern Mixer und Piano Roll. F9 zeigt den Mixer, F7 die Piano Roll, beide auch über die Palette. Drückt man die Taste des sichtbaren Reiters, blendet sich das Dock aus. Strg+J schaltet das Dock wie bisher. Gezeichnet wird nur der sichtbare Reiter, ein ausgeblendetes Dock zeichnet nichts.
+* **Logik und Ansicht getrennt.** `mixer/strip.rs`, `mixer/mod.rs`, `piano_roll/notes.rs` und `piano_roll/geometry.rs` enthalten reine Logik ohne gpui, mit Tests. `MixerView` und `PianoRollView` sind eigenständige gpui Komponenten ohne Historie. Sie wenden eine Änderung lokal sofort an und melden sie als Ereignis (`MixerEvent`, `PianoRollEvent`).
+* **Die Shell verdrahtet.** Sie macht aus jedem Ereignis einen Edit (`mixer::wiring::MixerEdit`, `piano_roll::NotesEdit`), wendet ihn über `SongPage::edit_project` an und legt ihn in die Historie. Undo und Redo gehen damit wie bei allen anderen Projektänderungen über die Song Seite.
+* **Revisionszähler.** `SongPage::revision` zählt jede Projektänderung. Die Shell beobachtet die Song Seite und gibt dem Mixer nur dann eine Kopie des Projekts, wenn sich die Revision geändert hat, der Piano Roll nur dann, wenn sich Revision, gewählter Clip oder Raster geändert haben. Die Song Seite zeichnet für den Abspielkopf sehr oft neu, eine Kopie bei jedem Bild wäre zu teuer.
+* **Mixer Edits.** Fader und Pan melden jede Bewegung. `SetVolumeEdit` und `SetPanEdit` fassen aufeinanderfolgende Schritte derselben Spur über `Edit::merge` zu einem Undo Schritt zusammen. Die Fader Kennlinie ist die vorhandene `Scale::Level` (−inf bis +6 dB, 0 dB bei 0,75). Der Lautstärke Edit klemmt seinen Wert, NaN wird stumm.
+* **Piano Roll Edits.** Die Piano Roll zeigt beim Ziehen nur eine lokale Vorschau und meldet beim Loslassen genau einen `NotesEdit`, der die ganze Notenliste des Clips ersetzt. Sie zeigt den in der Zeitleiste gewählten Clip, rastet mit dem Snap der Zeitleiste und der Taktart am Clipanfang. Velocity liegt immer in 1 bis 127, 0 wäre in MIDI Note Off.
+* **Keine Änderung an `model` und `protocol`.** Die Edits ändern nur vorhandene Felder (`volume_db`, `pan`, `mute`, `solo`, `ClipContent::Midi::notes`) und erzeugen keine Engine Befehle, wie `TrackFlagEdit`.
+
+## Abgrenzung zu Spur A
+
+* Pegel pro Spur gibt es von der Engine noch nicht. `MixerView::set_levels` erwartet lineare Spitzenwerte (1,0 = 0 dB), die Meter bleiben bis dahin leer.
+* Noten erklingen erst, wenn die Engine MIDI Clips spielt. Die Computer Tastatur als Klavier (`keys_piano`) ist deshalb nur Zustand ohne Ausgabe.
+* Der Doc Kommentar „nur zur Anzeige“ an `rustdaw_model::Note` bleibt, bis beide Personen über die Änderung an `model` entschieden haben.
+
+## Folgen
+
+* Das untere Dock startet 320 statt 200 Pixel hoch. Der Mixer scrollt senkrecht, wenn das Dock niedriger als ein Kanalzug ist.
+* Auswahl und Snap Wechsel lassen die Song Seite neu zeichnen, damit die Shell sie bemerkt.
+* Die Auswahl in der Piano Roll läuft über Indizes in die sortierte Notenliste. Ändert sich die Liste von außen (Undo), kann die Auswahl auf andere Noten zeigen.
+* Mixer und Piano Roll sind nicht per Screenshot geprüft.
