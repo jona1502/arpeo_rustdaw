@@ -1,19 +1,37 @@
 //! Wertfeld: Textanzeige von Pegel und Panorama.
 
+use super::slider::MIN_DB;
+
 /// Pegel als Text mit einer Nachkommastelle: "-12.0 dB", "+3.0 dB", "0.0 dB", "-inf dB".
 ///
 /// Minus unendlich, Werte unter dem Regelbereich und nicht endliche Werte erscheinen als
 /// "-inf dB". Ein Wert, der auf 0,0 rundet, hat kein Vorzeichen.
 pub fn format_db(db: f32) -> String {
-    let _ = db;
-    String::new()
+    if db.is_nan() || db <= MIN_DB {
+        return "-inf dB".to_string();
+    }
+    let tenths = (db * 10.0).round() / 10.0;
+    if tenths == 0.0 {
+        "0.0 dB".to_string()
+    } else if tenths > 0.0 {
+        format!("+{tenths:.1} dB")
+    } else {
+        format!("{tenths:.1} dB")
+    }
 }
 
 /// Panorama von -1 bis 1 als Text: "C" in der Mitte, sonst "L 20" bzw. "R 35" in Prozent.
 /// Werte außerhalb werden geklemmt, nicht endliche Werte gelten als Mitte.
 pub fn format_pan(pan: f32) -> String {
-    let _ = pan;
-    String::new()
+    if pan.is_nan() {
+        return "C".to_string();
+    }
+    let percent = (pan.clamp(-1.0, 1.0).abs() * 100.0).round() as u32;
+    match percent {
+        0 => "C".to_string(),
+        p if pan < 0.0 => format!("L {p}"),
+        p => format!("R {p}"),
+    }
 }
 
 #[cfg(test)]
@@ -21,7 +39,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn db_text() {
         assert_eq!(format_db(-12.0), "-12.0 dB");
         assert_eq!(format_db(3.0), "+3.0 dB");
@@ -33,7 +50,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn db_minus_infinity() {
         assert_eq!(format_db(f32::NEG_INFINITY), "-inf dB");
         assert_eq!(format_db(-72.0), "-inf dB");
@@ -42,7 +58,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_text() {
         assert_eq!(format_pan(0.0), "C");
         assert_eq!(format_pan(-0.2), "L 20");
@@ -54,7 +69,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_edge_cases() {
         assert_eq!(format_pan(0.004), "C");
         assert_eq!(format_pan(-0.004), "C");

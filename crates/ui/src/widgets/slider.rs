@@ -10,6 +10,21 @@ pub const MAX_DB: f32 = 6.0;
 /// Verhältnis von Mausweg zu Wertänderung im Feinmodus (Umschalt gedrückt).
 pub const FINE_FACTOR: f32 = 0.1;
 
+/// Stützpunkte der Pegel Kennlinie als (Anteil der Bahn, dB), dazwischen linear.
+///
+/// Begründung: Im Arbeitsbereich zwischen -12 und +6 dB braucht der Regler Feinheit, darunter
+/// zählt nur noch "leiser". Deshalb liegt 0 dB bei drei Vierteln der Bahn (48 dB je Bahnlänge
+/// zwischen -12 und 0 dB, 24 dB darüber bis +6 dB), und die Kennlinie wird nach unten
+/// steiler (96 dB je Bahnlänge bis -36 dB, 144 dB bis [`MIN_DB`]). Der Entwurf zeigt -12 dB
+/// genau in der Mitte der Bahn, was diese Kennlinie trifft. Anteil 0 ist minus unendlich.
+const LEVEL_POINTS: [(f32, f32); 5] = [
+    (0.0, MIN_DB),
+    (0.25, -36.0),
+    (0.5, -12.0),
+    (0.75, 0.0),
+    (1.0, MAX_DB),
+];
+
 /// Kennlinie eines Reglers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scale {
@@ -22,28 +37,85 @@ pub enum Scale {
 impl Scale {
     /// Der Standardwert, auf den ein Doppelklick zurücksetzt: 0 dB bzw. Mitte.
     pub fn default_value(self) -> f32 {
-        1.0
+        0.0
     }
 
     /// Bildet einen Wert auf den Anteil 0 bis 1 der Bahn ab. Werte außerhalb werden geklemmt,
     /// nicht endliche Werte ergeben 0.
     pub fn to_frac(self, value: f32) -> f32 {
-        let _ = value;
-        1.0
+        if value.is_nan() {
+            return 0.0;
+        }
+        match self {
+            Scale::Pan => ((value.clamp(-1.0, 1.0) + 1.0) / 2.0).clamp(0.0, 1.0),
+            Scale::Level => {
+                if value <= LEVEL_POINTS[0].1 {
+                    return 0.0;
+                }
+                if value >= MAX_DB {
+                    return 1.0;
+                }
+                for pair in LEVEL_POINTS.windows(2) {
+                    let ((f0, d0), (f1, d1)) = (pair[0], pair[1]);
+                    if value <= d1 {
+                        return f0 + (value - d0) / (d1 - d0) * (f1 - f0);
+                    }
+                }
+                1.0
+            }
+        }
     }
 
     /// Bildet einen Anteil 0 bis 1 auf den Wert ab. Anteile außerhalb werden geklemmt. Beim
     /// Pegel ergibt der Anteil 0 minus unendlich.
     pub fn from_frac(self, frac: f32) -> f32 {
-        let _ = frac;
-        1.0
+        match self {
+            Scale::Pan => {
+                if frac.is_nan() {
+                    return 0.0;
+                }
+                frac.clamp(0.0, 1.0) * 2.0 - 1.0
+            }
+            Scale::Level => {
+                if frac.is_nan() || frac <= 0.0 {
+                    return f32::NEG_INFINITY;
+                }
+                if frac >= 1.0 {
+                    return MAX_DB;
+                }
+                for pair in LEVEL_POINTS.windows(2) {
+                    let ((f0, d0), (f1, d1)) = (pair[0], pair[1]);
+                    if frac <= f1 {
+                        return d0 + (frac - f0) / (f1 - f0) * (d1 - d0);
+                    }
+                }
+                MAX_DB
+            }
+        }
     }
 
     /// Klemmt in den Bereich und rundet auf die Raster: 0,1 dB beim Pegel (alles bis
     /// [`MIN_DB`] wird minus unendlich), 0,01 beim Panorama.
     pub fn snap(self, value: f32) -> f32 {
-        let _ = value;
-        1.0
+        match self {
+            Scale::Pan => {
+                if value.is_nan() {
+                    return 0.0;
+                }
+                (value.clamp(-1.0, 1.0) * 100.0).round() / 100.0
+            }
+            Scale::Level => {
+                if value.is_nan() {
+                    return f32::NEG_INFINITY;
+                }
+                let rounded = (value.min(MAX_DB) * 10.0).round() / 10.0;
+                if rounded <= MIN_DB {
+                    f32::NEG_INFINITY
+                } else {
+                    rounded
+                }
+            }
+        }
     }
 }
 
@@ -70,7 +142,7 @@ impl SliderState {
     pub fn new(scale: Scale, value: f32) -> Self {
         Self {
             scale,
-            value,
+            value: scale.snap(value),
             default: scale.default_value(),
             drag: None,
         }
@@ -78,7 +150,7 @@ impl SliderState {
 
     /// Wie [`SliderState::new`], aber mit eigenem Standardwert für den Doppelklick.
     pub fn with_default(mut self, default: f32) -> Self {
-        self.default = default;
+        self.default = self.scale.snap(default);
         self
     }
 
@@ -100,28 +172,66 @@ impl SliderState {
     /// Setzt den Wert von außen (geklemmt, gerastet). Liefert `true`, wenn er sich ändert.
     /// Während des Ziehens bleibt der Wert unverändert.
     pub fn set_value(&mut self, value: f32) -> bool {
-        let _ = value;
-        false
+        if self.drag.is_some() {
+            return false;
+        }
+        self.store(value)
+    }
+
+    /// Übernimmt `value` (geklemmt, gerastet) und meldet, ob sich etwas geändert hat.
+    fn store(&mut self, value: f32) -> bool {
+        let value = self.scale.snap(value);
+        let changed = value != self.value;
+        self.value = value;
+        changed
     }
 
     /// Setzt auf den Standardwert zurück. Liefert `true` bei Änderung.
     pub fn reset(&mut self) -> bool {
-        false
+        self.store(self.default)
     }
 
     /// Beginnt eine Ziehbewegung bei `x` (Pixel ab Bahnanfang, `width` ist die Bahnlänge).
     /// Ohne `fine` springt der Griff unter die Maus, mit `fine` bleibt der Wert. Liefert `true`
     /// bei Änderung. Bei einer Bahnlänge von 0 oder weniger passiert nichts.
     pub fn begin_drag(&mut self, x: f32, width: f32, fine: bool) -> bool {
-        let _ = (x, width, fine);
-        false
+        if !valid_track(x, width) {
+            return false;
+        }
+        let frac_x = (x / width).clamp(0.0, 1.0);
+        let (anchor_frac, changed) = if fine {
+            (self.frac(), false)
+        } else {
+            (frac_x, self.store(self.scale.from_frac(frac_x)))
+        };
+        self.drag = Some(Drag {
+            anchor_x: x,
+            anchor_frac,
+            last_x: x,
+            fine,
+        });
+        changed
     }
 
     /// Setzt die Ziehbewegung bei `x` fort. Wechselt `fine` mitten im Ziehen, wird neu
     /// angesetzt, damit der Griff nicht springt. Liefert `true` bei Änderung.
     pub fn drag_to(&mut self, x: f32, width: f32, fine: bool) -> bool {
-        let _ = (x, width, fine);
-        false
+        let Some(mut drag) = self.drag else {
+            return false;
+        };
+        if !valid_track(x, width) {
+            return false;
+        }
+        if drag.fine != fine {
+            drag.anchor_x = drag.last_x;
+            drag.anchor_frac = self.frac();
+            drag.fine = fine;
+        }
+        drag.last_x = x;
+        let factor = if fine { FINE_FACTOR } else { 1.0 };
+        let frac = (drag.anchor_frac + (x - drag.anchor_x) / width * factor).clamp(0.0, 1.0);
+        self.drag = Some(drag);
+        self.store(self.scale.from_frac(frac))
     }
 
     /// Beendet die Ziehbewegung.
@@ -138,14 +248,23 @@ impl SliderState {
 /// Pixel `x` auf der Bahn der Länge `width` als Wert. Außerhalb der Bahn wird geklemmt, bei
 /// Länge 0 oder weniger und nicht endlichen Eingaben ist das Ergebnis der Standardwert.
 pub fn x_to_value(scale: Scale, x: f32, width: f32) -> f32 {
-    let _ = (x, width);
-    scale.default_value()
+    if !valid_track(x, width) {
+        return scale.default_value();
+    }
+    scale.from_frac((x / width).clamp(0.0, 1.0))
 }
 
 /// Pixel der Griffmitte für `value` auf der Bahn der Länge `width`.
 pub fn value_to_x(scale: Scale, value: f32, width: f32) -> f32 {
-    let _ = (value, width);
-    scale.default_value()
+    if !(width.is_finite() && width > 0.0) {
+        return 0.0;
+    }
+    scale.to_frac(value) * width
+}
+
+/// Eine Bahn der Länge `width` und ein Pixel `x` sind brauchbar.
+fn valid_track(x: f32, width: f32) -> bool {
+    x.is_finite() && width.is_finite() && width > 0.0
 }
 
 #[cfg(test)]
@@ -157,7 +276,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_anchor_points() {
         let s = Scale::Level;
         assert!(close(s.from_frac(1.0), 6.0));
@@ -173,7 +291,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_round_trip() {
         let s = Scale::Level;
         for db in [-70.0, -48.0, -24.0, -12.0, -3.0, 0.0, 2.5, 6.0] {
@@ -186,7 +303,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_is_monotonic() {
         let s = Scale::Level;
         let mut last = s.from_frac(0.0);
@@ -198,7 +314,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_clamps() {
         let s = Scale::Level;
         assert!(close(s.from_frac(2.0), 6.0));
@@ -213,7 +328,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_snaps_to_tenths() {
         assert!(close(Scale::Level.snap(-12.04), -12.0));
         assert!(close(Scale::Level.snap(-12.06), -12.1));
@@ -221,7 +335,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_is_linear_with_center() {
         let s = Scale::Pan;
         assert!(close(s.to_frac(0.0), 0.5));
@@ -236,14 +349,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn defaults() {
         assert_eq!(Scale::Level.default_value(), 0.0);
         assert_eq!(Scale::Pan.default_value(), 0.0);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn x_and_value_convert_back_and_forth() {
         for scale in [Scale::Level, Scale::Pan] {
             for x in [20.0, 49.0, 98.0, 147.0, 190.0] {
@@ -256,7 +367,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn x_clamps_to_track() {
         assert_eq!(x_to_value(Scale::Level, -10.0, 100.0), f32::NEG_INFINITY);
         assert!(close(x_to_value(Scale::Level, 500.0, 100.0), 6.0));
@@ -267,7 +377,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_value_clamps_and_reports_change() {
         let mut s = SliderState::new(Scale::Level, -12.0);
         assert!(close(s.value(), -12.0));
@@ -279,7 +388,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_goes_to_default() {
         let mut s = SliderState::new(Scale::Level, -12.0);
         assert!(s.reset());
@@ -291,7 +399,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn press_jumps_to_mouse() {
         let mut s = SliderState::new(Scale::Pan, 0.0);
         assert!(s.begin_drag(75.0, 100.0, false));
@@ -307,7 +414,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drag_follows_mouse_after_leaving_the_track() {
         let mut s = SliderState::new(Scale::Pan, 0.0);
         s.begin_drag(50.0, 100.0, false);
@@ -318,7 +424,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fine_drag_does_not_jump_and_moves_a_tenth() {
         let mut s = SliderState::new(Scale::Pan, 0.0);
         assert!(!s.begin_drag(90.0, 100.0, true));
@@ -329,7 +434,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn switching_fine_mode_midway_does_not_jump() {
         let mut s = SliderState::new(Scale::Pan, 0.0);
         s.begin_drag(50.0, 100.0, false);
@@ -342,7 +446,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_width_ignores_input() {
         let mut s = SliderState::new(Scale::Pan, 0.25);
         assert!(!s.begin_drag(10.0, 0.0, false));
@@ -352,7 +455,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_value_is_ignored_while_dragging() {
         let mut s = SliderState::new(Scale::Pan, 0.0);
         s.begin_drag(50.0, 100.0, false);

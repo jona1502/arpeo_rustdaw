@@ -3,8 +3,10 @@
 /// Füllhöhe eines Balkens der Gesamthöhe `height` bei Anteil `frac` (0 bis 1). Werte außerhalb
 /// werden geklemmt, nicht endliche Werte und negative Höhen ergeben 0.
 pub fn fill_height(frac: f32, height: f32) -> f32 {
-    let _ = (frac, height);
-    -1.0
+    if !(frac.is_finite() && height.is_finite() && height > 0.0) {
+        return 0.0;
+    }
+    frac.clamp(0.0, 1.0) * height
 }
 
 /// Farbstufe eines Balkens.
@@ -20,8 +22,13 @@ pub enum Level {
 
 /// Farbstufe zum Anteil: ab [`WARN_FRAC`] Warnung, ab 1,0 Übersteuerung, sonst normal.
 pub fn level_of(frac: f32) -> Level {
-    let _ = frac;
-    Level::Clip
+    if frac >= 1.0 {
+        Level::Clip
+    } else if frac >= WARN_FRAC {
+        Level::Warn
+    } else {
+        Level::Ok
+    }
 }
 
 /// Ab diesem Anteil färbt sich der Balken als Warnung.
@@ -32,7 +39,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fill_height_scales_and_clamps() {
         assert_eq!(fill_height(0.5, 70.0), 35.0);
         assert_eq!(fill_height(0.0, 70.0), 0.0);
@@ -42,7 +48,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fill_height_rejects_bad_input() {
         assert_eq!(fill_height(f32::NAN, 70.0), 0.0);
         assert_eq!(fill_height(0.5, -1.0), 0.0);
@@ -50,7 +55,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_stages() {
         assert_eq!(level_of(0.0), Level::Ok);
         assert_eq!(level_of(0.54), Level::Ok);
