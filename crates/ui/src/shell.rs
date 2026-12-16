@@ -464,6 +464,7 @@ impl Shell {
                 SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
                 SongEvent::OpenEffect { track, slot } => shell.effects.request((*track, *slot)),
+                SongEvent::Seek(tick) => shell.seek(*tick, cx),
             }
             cx.notify();
         });
@@ -554,6 +555,8 @@ impl Shell {
         let now = Instant::now();
         let dt = now.duration_since(self.last_poll).as_secs_f32();
         self.last_poll = now;
+        // Der Bereich ändert sich auch beim Ziehen im Lineal, ohne dass die Shell davon hört.
+        self.sync_loop_range(cx);
         let changed = self.state.poll(dt);
         self.forward_events(cx);
         self.publish_song(now, cx);
@@ -876,6 +879,10 @@ impl Shell {
         self.chrome.looping = on;
         self.song_page
             .update(cx, |page, cx| page.set_looping(on, cx));
+        // Erst den Bereich (beim Einschalten eventuell eben angelegt), dann der Schalter.
+        self.sync_loop_range(cx);
+        self.state.set_engine_loop(on);
+        self.forward_events(cx);
         cx.notify();
     }
 
@@ -1476,6 +1483,26 @@ impl Shell {
         self.state.stop();
         self.forward_events(cx);
         cx.notify();
+    }
+
+    /// Schickt einen Sprung an die Engine. Die Zeitleiste zeigt den Kopf schon dort.
+    pub(crate) fn seek(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        self.state.seek(tick);
+        self.forward_events(cx);
+        cx.notify();
+    }
+
+    /// Zum Anfang: der Kopf springt auf Tick 0, die Wiedergabe läuft weiter, wenn sie lief.
+    pub(crate) fn go_to_start(&mut self, cx: &mut Context<Self>) {
+        self.song_page
+            .update(cx, |page, cx| page.set_playhead(Tick::ZERO, cx));
+        self.seek(Tick::ZERO, cx);
+    }
+
+    /// Gibt den Schleifenbereich der Zeitleiste an die Engine, wenn er sich geändert hat.
+    fn sync_loop_range(&mut self, cx: &mut Context<Self>) {
+        let range = self.song_page.read(cx).loop_range(cx);
+        self.state.sync_loop_range(range);
     }
 
     pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {

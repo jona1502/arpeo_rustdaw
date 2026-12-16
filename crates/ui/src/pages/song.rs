@@ -133,6 +133,9 @@ pub enum SongEvent {
         /// Platz in der Spur, 0 bis 9.
         slot: usize,
     },
+    /// Der Nutzer hat den Abspielkopf versetzt (Klick ins Lineal, Marker, Sektion). Die
+    /// Zeitleiste zeigt ihn schon dort, die Shell schickt den Sprung an die Engine.
+    Seek(Tick),
 }
 
 /// Fokus und Rückgabe der offenen Farbauswahl. Dass sie offen ist und für welche Spur, steht
@@ -1180,6 +1183,13 @@ impl SongPage {
             .update(cx, |timeline, cx| timeline.seek_next_marker(cx));
     }
 
+    /// Setzt den Abspielkopf der Zeitleiste auf `tick`, etwa für Zum Anfang. Meldet nichts, den
+    /// Sprung an die Engine schickt der Aufrufer.
+    pub fn set_playhead(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
+    }
+
     /// Schaltet die Schleife der Zeitleiste ein oder aus (Spiegel von `chrome.looping`). Ohne
     /// Bereich legt sie beim Einschalten den Standardbereich an.
     pub fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1190,12 +1200,13 @@ impl SongPage {
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
     fn on_timeline(&mut self, event: &TimelineEvent, cx: &mut Context<Self>) {
         match event {
-            // Die Engine kennt noch kein Springen, der Kopf wandert nur in der Anzeige. Der
-            // nächste Ereignis der Engine setzt ihn wieder.
+            // Der Kopf springt sofort in der Anzeige, die Shell schickt den Sprung an die Engine
+            // (`Command::Seek`), deren Position ihn danach bestätigt.
             TimelineEvent::Seek(tick) => {
                 let tick = *tick;
                 self.timeline
                     .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
+                cx.emit(SongEvent::Seek(tick));
             }
             // Der Schalter liegt in der Transportleiste, die Shell schaltet ihn um.
             TimelineEvent::ToggleLoop => cx.emit(SongEvent::ToggleLoop),
