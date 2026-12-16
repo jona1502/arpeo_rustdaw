@@ -147,8 +147,7 @@ pub fn default_places(
 ///
 /// Ein leerer Filter trifft alles.
 pub fn name_matches(name: &str, filter: &str) -> bool {
-    let _ = (name, filter);
-    todo!("implemented in next commit")
+    filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
 }
 
 /// Zustand des Baums: die Orte und die aufgeklappten Ordner mit ihrem gelesenen Inhalt.
@@ -213,8 +212,33 @@ impl TreeState {
     /// ein bereits geladener Eintrag trifft. Zugeklappte Ordner werden nicht gelesen. Hinweiszeilen
     /// („nicht lesbar“, „… N weitere“) entfallen. Ein leerer Filter liefert [`TreeState::rows`].
     pub fn rows_filtered(&self, filter: &str) -> Vec<Row> {
-        let _ = filter;
-        todo!("implemented in next commit")
+        let rows = self.rows();
+        if filter.is_empty() {
+            return rows;
+        }
+        let hit = |r: &Row| {
+            matches!(r.kind, RowKind::File | RowKind::Dir | RowKind::Place)
+                && name_matches(&r.name, filter)
+        };
+        let keep: Vec<bool> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| match r.kind {
+                RowKind::File => hit(r),
+                RowKind::Place | RowKind::Dir => {
+                    hit(r)
+                        || rows[i + 1..]
+                            .iter()
+                            .take_while(|d| d.depth > r.depth)
+                            .any(|d| d.kind != RowKind::Place && hit(d))
+                }
+                RowKind::Unreadable | RowKind::More(_) => false,
+            })
+            .collect();
+        rows.into_iter()
+            .zip(keep)
+            .filter_map(|(r, k)| k.then_some(r))
+            .collect()
     }
 
     /// Hängt eine Zeile an und, wenn der Ordner offen ist, darunter seinen Inhalt.
@@ -510,7 +534,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn name_matches_ignores_case_and_empty_matches_all() {
         assert!(name_matches("Kick.WAV", "kick"));
         assert!(name_matches("kick.wav", "ICK.w"));
@@ -519,14 +542,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_filter_is_the_plain_tree() {
         let (_t, tree) = filter_tree();
         assert_eq!(tree.rows_filtered(""), tree.rows());
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn filter_keeps_matching_files_and_their_ancestors() {
         let (t, tree) = filter_tree();
         let rows = tree.rows_filtered("SNARE");
@@ -536,7 +557,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn filter_matching_a_folder_shows_that_folder_only() {
         let (t, tree) = filter_tree();
         let rows = tree.rows_filtered("vocal");
@@ -545,7 +565,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn filter_does_not_read_closed_folders() {
         let t = TempDir::new("rowslazy");
         t.file("Closed/hidden-match.wav");
@@ -556,7 +575,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn filter_without_hits_is_empty_and_hides_hints() {
         let (_t, tree) = filter_tree();
         assert!(tree.rows_filtered("zzz").is_empty());
