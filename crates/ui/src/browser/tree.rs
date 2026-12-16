@@ -189,6 +189,14 @@ impl TreeState {
         true
     }
 
+    /// Ersetzt die Orte. Aufgeklappte Ordner unter Orten, die bleiben, bleiben offen, der Rest
+    /// wird vergessen. Die Orte werden nicht auf Existenz geprüft (Favoriten dürfen fehlen).
+    pub fn set_places(&mut self, places: Vec<PathBuf>) {
+        self.open
+            .retain(|path, _| places.iter().any(|place| path.starts_with(place)));
+        self.places = places;
+    }
+
     /// Ob der Ordner aufgeklappt ist.
     pub fn is_expanded(&self, path: &Path) -> bool {
         self.open.contains_key(path)
@@ -359,6 +367,23 @@ mod tests {
             Listing::Entries { entries, .. } => entries.iter().map(|e| e.name.as_str()).collect(),
             Listing::Unreadable => vec![],
         }
+    }
+
+    #[test]
+    fn set_places_keeps_open_folders_of_kept_places_and_allows_missing_ones() {
+        let dir = TempDir::new("setplaces");
+        let keep = dir.path().join("keep");
+        let drop = dir.path().join("drop");
+        fs::create_dir_all(keep.join("sub")).unwrap();
+        fs::create_dir_all(drop.join("sub")).unwrap();
+        let mut tree = TreeState::new(vec![keep.clone(), drop.clone()]);
+        tree.toggle(&keep);
+        tree.toggle(&drop);
+        let gone = dir.path().join("fehlt");
+        tree.set_places(vec![keep.clone(), gone.clone()]);
+        assert_eq!(tree.places(), [keep.clone(), gone]);
+        assert!(tree.is_expanded(&keep));
+        assert!(!tree.is_expanded(&drop));
     }
 
     #[test]

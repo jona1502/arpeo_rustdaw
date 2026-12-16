@@ -4,21 +4,26 @@
 //! lässt sich als `DragPayload::Files` in die Zeitleiste ziehen, wie vom Desktop.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+pub mod favorites;
 pub mod nav;
 pub mod tree;
 
+use favorites::{AddResult, FavAction, action_for, place_label};
 use nav::{Item, Selection, Step};
 use tree::{RowKind, TreeState, default_places, name_matches};
 
 use gpui::{
     App, AppContext, ClickEvent, Context, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
+    div, px,
 };
 
 use crate::assets::{Icon, icon};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
+use crate::prefs::{MemoryPreferences, Preferences};
 use crate::theme::Theme;
 
 /// Ergebnis eines Hinzufügens von Dateien zum Browser.
@@ -175,6 +180,16 @@ fn file_row(
     row
 }
 
+/// Das offene Kontextmenü: wo es steht und was es für welchen Ordner anbietet.
+struct FavMenu {
+    at: Point<Pixels>,
+    path: PathBuf,
+    action: FavAction,
+}
+
+/// Breite des Kontextmenüs.
+const MENU_W: f32 = 190.0;
+
 /// Ansicht der linken Seitenleiste: Dateiliste, nimmt Audio Dateien per Drop an.
 pub struct Browser {
     theme: Theme,
@@ -189,6 +204,16 @@ pub struct Browser {
     scroll: ScrollHandle,
     /// Ob die markierte Zeile beim nächsten Zeichnen in den Blick gerollt wird.
     reveal: bool,
+    /// Speicher der Favoriten, ohne `set_preferences` nur im Arbeitsspeicher.
+    prefs: Rc<dyn Preferences>,
+    /// Home und Musikordner, nicht entfernbar.
+    defaults: Vec<PathBuf>,
+    /// Die Favoriten in ihrer Reihenfolge.
+    favorites: Vec<PathBuf>,
+    /// Favoriten, die auf der Platte fehlen (gedämpft mit „(fehlt)“).
+    missing: Vec<PathBuf>,
+    /// Das Kontextmenü, wenn offen.
+    menu: Option<FavMenu>,
 }
 
 impl Browser {
@@ -200,13 +225,127 @@ impl Browser {
         Self {
             theme: Theme::dark(),
             state: BrowserState::new(),
-            tree: TreeState::new(places),
+            tree: TreeState::new(places.clone()),
             focus: None,
             filter: String::new(),
             selected: None,
             scroll: ScrollHandle::new(),
             reveal: false,
+            prefs: Rc::new(MemoryPreferences::default()),
+            defaults: places,
+            favorites: Vec::new(),
+            missing: Vec::new(),
+            menu: None,
         }
+    }
+
+    /// Nimmt den Speicher für Einstellungen und stellt die gemerkten Favoriten wieder her.
+    pub fn set_preferences(&mut self, prefs: Rc<dyn Preferences>, cx: &mut Context<Self>) {
+        self.favorites = favorites::sanitize(prefs.favorites());
+        self.prefs = prefs;
+        self.refresh_places();
+        cx.notify();
+    }
+
+    /// Setzt Orte und fehlende Favoriten nach einer Änderung der Liste neu.
+    fn refresh_places(&mut self) {
+        self.tree
+            .set_places(favorites::places(&self.defaults, &self.favorites));
+        self.missing = favorites::missing(&self.favorites, |p| p.is_dir());
+        self.drop_stale_selection();
+    }
+
+    /// Merkt einen Ordner als Favoriten. `false`, wenn er kein Ordner ist, schon dasteht oder
+    /// sich nicht speichern lässt.
+    fn add_favorite(&mut self, path: &Path) -> bool {
+        if !path.is_dir()
+            || favorites::add(&mut self.favorites, &self.defaults, path) != AddResult::Added
+        {
+            return false;
+        }
+        self.prefs.set_favorites(&self.favorites);
+        self.refresh_places();
+        true
+    }
+
+    /// Entfernt einen Favoriten.
+    fn remove_favorite(&mut self, path: &Path) -> bool {
+        if !favorites::remove(&mut self.favorites, path) {
+            return false;
+        }
+        self.prefs.set_favorites(&self.favorites);
+        self.refresh_places();
+        true
+    }
+
+    /// Öffnet das Kontextmenü an `at`, wenn die Zeile eines anbietet.
+    fn open_menu(&mut self, kind: RowKind, path: PathBuf, at: Point<Pixels>) {
+        self.menu = action_for(kind, &path, &self.defaults, &self.favorites)
+            .map(|action| FavMenu { at, path, action });
+    }
+
+    /// Führt den Menüeintrag aus und schließt das Menü.
+    fn pick_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(FavMenu { path, action, .. }) = self.menu.take() else {
+            return;
+        };
+        let name = BrowserState::display_name(&path);
+        let message = match action {
+            FavAction::Add if self.add_favorite(&path) => {
+                Some(format!("„{name}“ zu Favoriten hinzugefügt"))
+            }
+            FavAction::Remove if self.remove_favorite(&path) => {
+                Some(format!("„{name}“ aus Favoriten entfernt"))
+            }
+            _ => None,
+        };
+        if let Some(message) = message {
+            cx.emit(StatusMessage(message));
+        }
+        cx.notify();
+    }
+
+    /// Das Kontextmenü als Overlay, `None` ohne offenes Menü.
+    fn menu_view(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let t = self.theme;
+        let item = div()
+            .id("browser-menu-item")
+            .flex()
+            .items_center()
+            .h(px(26.0))
+            .px_3()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(Hsla::from(t.text))
+            .hover(|s| s.bg(Hsla::from(t.control)))
+            .child(menu.action.label())
+            // Beim Drücken, nicht beim Loslassen: das Menü schließt sich schon beim Drücken.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.pick_menu(cx)),
+            );
+        Some(
+            deferred(
+                anchored().position(menu.at).snap_to_window().child(
+                    div()
+                        .id("browser-menu")
+                        .w(px(MENU_W))
+                        .py_1()
+                        .occlude()
+                        .border_1()
+                        .border_color(Hsla::from(t.border_strong))
+                        .bg(Hsla::from(t.panel))
+                        .child(item)
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 
     /// Setzt ein neues Theme, etwa nach dem Umschalten zwischen hell und dunkel.
@@ -253,6 +392,10 @@ impl Browser {
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = &k.modifiers;
+        if k.key == "escape" && self.menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         let items = self.items();
         let sel = self.selected.as_ref();
         match k.key.as_str() {
@@ -295,7 +438,7 @@ impl Browser {
         let mut files = Vec::new();
         for path in paths {
             if path.is_dir() {
-                folders += usize::from(self.tree.add_place(path));
+                folders += usize::from(self.add_favorite(path));
             } else {
                 files.push(path.clone());
             }
@@ -417,6 +560,15 @@ impl Render for Browser {
                         Icon::ChevronRight
                     };
                     let path = row.path.clone();
+                    let menu_path = row.path.clone();
+                    let kind = row.kind;
+                    let missing = kind == RowKind::Place && self.missing.contains(&row.path);
+                    let name = if kind == RowKind::Place {
+                        place_label(&row.name, missing)
+                    } else {
+                        row.name
+                    };
+                    let focus_menu = focus.clone();
                     let mut line = div()
                         .id(("browser-tree", ix))
                         .flex()
@@ -435,20 +587,34 @@ impl Render for Browser {
                                     placed: false,
                                     path: path.clone(),
                                 });
-                                this.tree.toggle(&path);
+                                // Ein fehlender Ordner lässt sich nicht aufklappen.
+                                if !missing {
+                                    this.tree.toggle(&path);
+                                }
                                 this.drop_stale_selection();
                                 cx.notify();
                             }
                         }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                window.focus(&focus_menu, cx);
+                                this.open_menu(kind, menu_path.clone(), event.position);
+                                cx.notify();
+                            }),
+                        )
                         .child(
                             icon(glyph)
                                 .size(px(12.0))
                                 .flex_none()
                                 .text_color(Hsla::from(t.text_muted)),
                         )
-                        .child(div().truncate().child(SharedString::from(row.name)));
-                    if row.kind == RowKind::Place {
+                        .child(div().truncate().child(SharedString::from(name)));
+                    if kind == RowKind::Place {
                         line = line.font_weight(gpui::FontWeight::SEMIBOLD);
+                    }
+                    if missing {
+                        line = line.text_color(Hsla::from(t.text_muted));
                     }
                     if selected {
                         line = line
@@ -507,6 +673,7 @@ impl Render for Browser {
             .child(div().flex_none().child("Browser"))
             .child(field)
             .child(list)
+            .children(self.menu_view(cx))
             .can_drop(|value, _window, _cx| {
                 value
                     .downcast_ref::<DragPayload>()

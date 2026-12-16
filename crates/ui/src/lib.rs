@@ -23,6 +23,7 @@ pub mod pages;
 pub mod palette;
 pub mod piano_roll;
 pub mod popup;
+pub mod prefs;
 pub mod shell;
 pub mod shortcuts;
 pub mod shortcuts_view;
@@ -109,12 +110,12 @@ pub fn run_with_devices(
         audio,
         probe,
         devices,
-        Rc::new(bpm_ask::MemoryPreferences::default()),
+        Rc::new(prefs::MemoryPreferences::default()),
     );
 }
 
 /// Wie [`run_with_devices`], mit einem Speicher für Einstellungen der Oberfläche: `prefs` merkt
-/// die Antwort auf "BPM automatisch erkennen?" (siehe [`bpm_ask::Preferences`]). Die app setzt
+/// die Antwort auf "BPM automatisch erkennen?" (siehe [`prefs::Preferences`]). Die app setzt
 /// ihn mit einer Datei um, `ui` greift nie selbst auf Dateien zu. Ohne ihn gilt ein Speicher im
 /// Arbeitsspeicher, nichts bleibt über den Neustart.
 pub fn run_with_preferences(
@@ -123,7 +124,7 @@ pub fn run_with_preferences(
     audio: AudioInfo,
     probe: Arc<dyn song::import::AudioProbe>,
     devices: Rc<dyn audio_settings::AudioDevices>,
-    prefs: Rc<dyn bpm_ask::Preferences>,
+    prefs: Rc<dyn prefs::Preferences>,
 ) {
     application()
         .with_assets(assets::Assets)
@@ -169,7 +170,7 @@ pub fn run_with_preferences(
                         shell.set_audio_info(audio, cx);
                         shell.set_audio_probe(probe, cx);
                         shell.set_audio_devices(devices);
-                        shell.set_preferences(prefs);
+                        shell.set_preferences(prefs, cx);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.
