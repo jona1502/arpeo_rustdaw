@@ -100,7 +100,7 @@ impl FxParam {
 
 impl FxKind {
     /// Die Art zum Effektnamen im Modell ("EQ", "Comp", "Sat", "Delay", "Reverb", "Limiter",
-    /// "Chorus", "Flanger", "Phaser", "Bitcrusher"), `None` für alle anderen Namen (DeEss, Gate).
+    /// "Chorus", "Flanger", "Phaser", "Bitcrusher", "Gate", "DeEss"), `None` für alle anderen Namen.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "EQ" => Some(Self::Eq),
@@ -113,6 +113,8 @@ impl FxKind {
             "Phaser" => Some(Self::Phaser),
             "Sat" => Some(Self::Saturation),
             "Bitcrusher" => Some(Self::Bitcrusher),
+            "Gate" => Some(Self::Gate),
+            "DeEss" => Some(Self::DeEsser),
             _ => None,
         }
     }
@@ -129,7 +131,8 @@ impl FxKind {
             Self::Phaser => PHASER.len(),
             Self::Saturation => SATURATION.len(),
             Self::Bitcrusher => BITCRUSHER.len(),
-            Self::Gate | Self::DeEsser => 0,
+            Self::Gate => GATE.len(),
+            Self::DeEsser => DEESSER.len(),
         }
     }
 
@@ -146,7 +149,8 @@ impl FxKind {
             Self::Phaser => PHASER.get(index).copied(),
             Self::Saturation => SATURATION.get(index).copied(),
             Self::Bitcrusher => BITCRUSHER.get(index).copied(),
-            Self::Gate | Self::DeEsser => None,
+            Self::Gate => GATE.get(index).copied(),
+            Self::DeEsser => DEESSER.get(index).copied(),
         }
     }
 }
@@ -404,6 +408,76 @@ const BITCRUSHER: [FxParam; 3] = [
         KnobSpec::new(100.0, 192_000.0, 12_000.0, Mapping::Log, Unit::Hz),
     ),
     knob("Mix", percent(1.0, 1.0)),
+];
+
+/// Gate: Schwelle, Tiefe, Verhältnis, Anstieg, Haltezeit, Rückstellung, Hysterese, Hochpass
+/// (0 aus) und Tiefpass (0 aus) im Detektor.
+const GATE: [FxParam; 9] = [
+    knob(
+        "Schwelle",
+        KnobSpec::new(-80.0, 0.0, -40.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Tiefe",
+        KnobSpec::new(0.0, 80.0, 80.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Ratio",
+        KnobSpec::new(1.0, 100.0, 100.0, Mapping::Log, Unit::None),
+    ),
+    knob(
+        "Attack",
+        KnobSpec::new(0.01, 500.0, 1.0, Mapping::Log, Unit::Ms),
+    ),
+    knob(
+        "Hold",
+        KnobSpec::new(0.0, 2000.0, 50.0, Mapping::Log, Unit::Ms),
+    ),
+    knob(
+        "Release",
+        KnobSpec::new(1.0, 5000.0, 100.0, Mapping::Log, Unit::Ms),
+    ),
+    knob(
+        "Hysterese",
+        KnobSpec::new(0.0, 24.0, 3.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Hochpass",
+        KnobSpec::new(0.0, 2000.0, 0.0, Mapping::Log, Unit::Hz),
+    ),
+    knob(
+        "Tiefpass",
+        KnobSpec::new(0.0, 20_000.0, 0.0, Mapping::Log, Unit::Hz),
+    ),
+];
+
+/// De Esser: Frequenz, Güte, Detektorfilter, Schwelle, Verhältnis, Anstieg, Rückstellung,
+/// Modus (Wideband oder Split) und Hörmodus.
+const DEESSER: [FxParam; 9] = [
+    knob(
+        "Freq",
+        KnobSpec::new(1000.0, 16_000.0, 6500.0, Mapping::Log, Unit::Hz),
+    ),
+    knob("Q", KnobSpec::new(0.3, 10.0, 2.0, Mapping::Log, Unit::None)),
+    choice("Detektor", &["Band", "Hoch"], &[0.0, 1.0], 0),
+    knob(
+        "Schwelle",
+        KnobSpec::new(-60.0, 0.0, -30.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Ratio",
+        KnobSpec::new(1.0, 100.0, 4.0, Mapping::Log, Unit::None),
+    ),
+    knob(
+        "Attack",
+        KnobSpec::new(0.01, 50.0, 0.5, Mapping::Log, Unit::Ms),
+    ),
+    knob(
+        "Release",
+        KnobSpec::new(1.0, 1000.0, 50.0, Mapping::Log, Unit::Ms),
+    ),
+    choice("Modus", &["Wide", "Split"], &[0.0, 1.0], 0),
+    toggle("Hörmodus", false),
 ];
 
 #[cfg(test)]
@@ -729,7 +803,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gate_and_deesser_names_and_counts() {
         assert_eq!(FxKind::from_name("Gate"), Some(FxKind::Gate));
         assert_eq!(FxKind::from_name("DeEss"), Some(FxKind::DeEsser));
@@ -741,7 +814,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gate_table_matches_the_engine() {
         let k = FxKind::Gate;
         check(k, 0, (-80.0, 0.0, -40.0, Linear, Db));
@@ -756,7 +828,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn deesser_table_matches_the_engine() {
         let k = FxKind::DeEsser;
         check(k, 0, (1000.0, 16_000.0, 6500.0, Log, Hz));

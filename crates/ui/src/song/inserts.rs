@@ -398,7 +398,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_builtin_has_a_parameter_table() {
         use crate::fx_params::FxKind;
         let without: Vec<&str> = EFFECTS
