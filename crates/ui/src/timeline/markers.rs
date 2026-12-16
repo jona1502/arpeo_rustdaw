@@ -8,9 +8,9 @@
 
 use rustdaw_model::{Project, Tick};
 
-use super::looprange::LoopRange;
-use super::viewport::{Snap, Viewport};
-use crate::design::MARKER_LANE_H;
+use super::looprange::{LoopRange, snap_tick};
+use super::viewport::{Snap, Viewport, drag_snap};
+use crate::design::{MARKER_LANE_H, MARKER_LANE_TOP};
 
 /// Höhe eines Fähnchens in Pixel, innerhalb der Markerspur.
 pub const FLAG_H: f32 = MARKER_LANE_H - 2.0;
@@ -52,8 +52,14 @@ pub struct Markers {
 }
 
 /// Name für einen neuen Marker: "Marker n" mit der kleinsten Zahl ab 1, die noch frei ist.
-pub fn next_name(_markers: &[Marker]) -> String {
-    todo!()
+pub fn next_name(markers: &[Marker]) -> String {
+    let n = (1u32..)
+        .find(|n| {
+            let name = format!("Marker {n}");
+            !markers.iter().any(|m| m.name == name)
+        })
+        .unwrap_or(1);
+    format!("Marker {n}")
 }
 
 impl Markers {
@@ -68,81 +74,126 @@ impl Markers {
     }
 
     /// Der Marker mit dieser Kennung.
-    pub fn get(&self, _id: MarkerId) -> Option<&Marker> {
-        todo!()
+    pub fn get(&self, id: MarkerId) -> Option<&Marker> {
+        self.items.iter().find(|m| m.id == id)
     }
 
     /// Legt einen Marker mit dem nächsten freien Namen bei `tick` an. Steht dort schon einer,
     /// geschieht nichts und das Ergebnis ist `None`.
-    pub fn add(&mut self, _tick: Tick) -> Option<MarkerId> {
-        todo!()
+    pub fn add(&mut self, tick: Tick) -> Option<MarkerId> {
+        if self.items.iter().any(|m| m.tick == tick) {
+            return None;
+        }
+        let id = MarkerId(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        let name = next_name(&self.items);
+        self.items.push(Marker { id, name, tick });
+        self.items.sort_by_key(|m| m.tick);
+        Some(id)
     }
 
     /// Entfernt einen Marker. `true`, wenn er existierte.
-    pub fn remove(&mut self, _id: MarkerId) -> bool {
-        todo!()
+    pub fn remove(&mut self, id: MarkerId) -> bool {
+        let before = self.items.len();
+        self.items.retain(|m| m.id != id);
+        self.items.len() != before
     }
 
     /// Benennt um. Leerer (nach dem Kürzen) oder unveränderter Name ändert nichts: `false`.
-    pub fn rename(&mut self, _id: MarkerId, _name: &str) -> bool {
-        todo!()
+    pub fn rename(&mut self, id: MarkerId, name: &str) -> bool {
+        let name = name.trim();
+        match self.items.iter_mut().find(|m| m.id == id) {
+            Some(m) if !name.is_empty() && m.name != name => {
+                m.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Verschiebt einen Marker und hält die Reihenfolge. Ein Tick, an dem schon ein anderer
     /// steht, wird abgelehnt: `false`, nichts ändert sich.
-    pub fn move_to(&mut self, _id: MarkerId, _tick: Tick) -> bool {
-        todo!()
+    pub fn move_to(&mut self, id: MarkerId, tick: Tick) -> bool {
+        if self.items.iter().any(|m| m.tick == tick) {
+            return false;
+        }
+        let Some(m) = self.items.iter_mut().find(|m| m.id == id) else {
+            return false;
+        };
+        m.tick = tick;
+        self.items.sort_by_key(|m| m.tick);
+        true
     }
 
     /// Tick des letzten Markers echt vor `tick`.
-    pub fn prev_before(&self, _tick: Tick) -> Option<Tick> {
-        todo!()
+    pub fn prev_before(&self, tick: Tick) -> Option<Tick> {
+        self.items
+            .iter()
+            .rev()
+            .find(|m| m.tick < tick)
+            .map(|m| m.tick)
     }
 
     /// Tick des ersten Markers echt nach `tick`.
-    pub fn next_after(&self, _tick: Tick) -> Option<Tick> {
-        todo!()
+    pub fn next_after(&self, tick: Tick) -> Option<Tick> {
+        self.items.iter().find(|m| m.tick > tick).map(|m| m.tick)
     }
 
     /// Schleifenbereich vom Marker bis zum nächsten. Beim letzten Marker endet er am Songende
     /// `song_end`, liegt das nicht dahinter, gibt es keinen Bereich.
-    pub fn loop_to_next(&self, _id: MarkerId, _song_end: Tick) -> Option<LoopRange> {
-        todo!()
+    pub fn loop_to_next(&self, id: MarkerId, song_end: Tick) -> Option<LoopRange> {
+        let start = self.get(id)?.tick;
+        let end = self.next_after(start).unwrap_or(song_end);
+        (end > start).then(|| LoopRange::new(start, end)).flatten()
     }
 }
 
 /// Ob `y` (lokal zur Zeitleiste) in der Markerspur liegt.
-pub fn in_lane(_y: f32) -> bool {
-    todo!()
+pub fn in_lane(y: f32) -> bool {
+    (MARKER_LANE_TOP..MARKER_LANE_TOP + MARKER_LANE_H).contains(&y)
 }
 
 /// Breite des Fähnchens für `name` in Pixel.
-pub fn flag_width(_name: &str) -> f32 {
-    todo!()
+pub fn flag_width(name: &str) -> f32 {
+    let chars = name.chars().count() as f32;
+    (2.0 * FLAG_PAD_X + chars * FLAG_CHAR_W).clamp(FLAG_MIN_W, FLAG_MAX_W)
 }
 
 /// Pixelspanne `(Stange, Ende)` jedes Fähnchens in Reihenfolge der Marker. Ein Fähnchen endet
 /// spätestens [`FLAG_GAP_PX`] vor der Stange des nächsten, damit sich nichts überdeckt.
 pub fn flag_spans<'a>(
-    _markers: &'a [Marker],
-    _viewport: &'a Viewport,
+    markers: &'a [Marker],
+    viewport: &'a Viewport,
 ) -> impl Iterator<Item = (&'a Marker, f32, f32)> + 'a {
-    std::iter::empty()
+    markers.iter().enumerate().map(move |(i, m)| {
+        let x = viewport.tick_to_x(m.tick) as f32;
+        let mut end = x + flag_width(&m.name);
+        if let Some(next) = markers.get(i + 1) {
+            end = end.min(viewport.tick_to_x(next.tick) as f32 - FLAG_GAP_PX);
+        }
+        (m, x, end.max(x))
+    })
 }
 
 /// Der Marker, dessen Fähnchen oder Stange bei `(x, y)` liegt.
-pub fn marker_hit(_markers: &[Marker], _viewport: &Viewport, _x: f32, _y: f32) -> Option<MarkerId> {
-    todo!()
+pub fn marker_hit(markers: &[Marker], viewport: &Viewport, x: f32, y: f32) -> Option<MarkerId> {
+    if !(x.is_finite() && in_lane(y)) {
+        return None;
+    }
+    flag_spans(markers, viewport)
+        .filter(|(_, start, end)| x >= start - POLE_SLOP_PX && x <= *end)
+        .last()
+        .map(|(m, _, _)| m.id)
 }
 
 /// Ziel eines Zugs bei Zeigerposition `raw`: gerastet auf `snap`, mit `alt` frei.
-pub fn drag_target(_project: &Project, _snap: Snap, _alt: bool, _raw: Tick) -> Tick {
-    todo!()
+pub fn drag_target(project: &Project, snap: Snap, alt: bool, raw: Tick) -> Tick {
+    snap_tick(project, drag_snap(snap, alt), raw)
 }
 
 /// Ob ein Weg von `dx` Pixeln noch als Klick gilt.
-pub fn is_click(_dx: f32) -> bool {
-    todo!()
+pub fn is_click(dx: f32) -> bool {
+    dx.abs() <= DRAG_SLOP_PX
 }
 
 #[cfg(test)]
@@ -176,14 +227,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_markers_are_named_in_counting_order() {
         let m = markers(&[0, BAR, 2 * BAR]);
         assert_eq!(names(&m), ["Marker 1", "Marker 2", "Marker 3"]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_name_fills_the_smallest_free_number() {
         let mut m = markers(&[0, BAR, 2 * BAR]);
         let second = m.all()[1].id;
@@ -197,7 +246,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn markers_stay_sorted_by_tick() {
         let mut m = Markers::new();
         m.add(Tick(2 * BAR));
@@ -209,7 +257,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_second_marker_on_the_same_tick_is_refused() {
         let mut m = markers(&[BAR]);
         assert_eq!(m.add(Tick(BAR)), None);
@@ -217,7 +264,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ids_are_not_reused_after_a_delete() {
         let mut m = Markers::new();
         let a = m.add(Tick(0)).expect("a");
@@ -230,7 +276,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_trims_and_refuses_empty_or_unchanged_names() {
         let mut m = markers(&[0]);
         let id = m.all()[0].id;
@@ -243,7 +288,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_resorts_and_refuses_an_occupied_tick() {
         let mut m = markers(&[0, BAR, 2 * BAR]);
         let first = m.all()[0].id;
@@ -258,7 +302,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn previous_and_next_are_strict_and_handle_the_edges() {
         let m = markers(&[BAR, 3 * BAR]);
         assert_eq!(m.prev_before(Tick(0)), None);
@@ -276,7 +319,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn loop_to_next_spans_two_markers_and_ends_at_the_song_end_for_the_last() {
         let m = markers(&[BAR, 3 * BAR]);
         let (a, b) = (m.all()[0].id, m.all()[1].id);
@@ -296,7 +338,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_lane_sits_between_ticks_and_sections() {
         assert!(in_lane(MARKER_LANE_TOP));
         assert!(in_lane(MARKER_LANE_TOP + MARKER_LANE_H - 0.5));
@@ -306,7 +347,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flag_width_follows_the_name_within_limits() {
         assert_eq!(flag_width(""), FLAG_MIN_W);
         assert!(flag_width("Marker 1") > flag_width("A"));
@@ -314,7 +354,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_flag_is_cut_off_before_the_next_pole() {
         // Zwei Marker 24 Pixel auseinander, der Name wäre breiter.
         let m = markers(&[BAR, BAR + 960]);
@@ -328,7 +367,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_finds_the_flag_and_the_pole_slop_in_the_lane_only() {
         let m = markers(&[BAR, 3 * BAR]);
         let vp = viewport();
@@ -353,7 +391,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_picks_the_second_marker_where_flags_touch() {
         let m = markers(&[BAR, BAR + 960]);
         let vp = viewport();
@@ -363,7 +400,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_snaps_to_the_grid_and_alt_is_free() {
         let p = Project::new("T");
         // 4/4: eine Viertel sind 960 Ticks.
@@ -378,7 +414,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_short_move_is_still_a_click() {
         assert!(is_click(0.0));
         assert!(is_click(DRAG_SLOP_PX));
