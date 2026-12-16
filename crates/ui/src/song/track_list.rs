@@ -240,10 +240,10 @@ pub fn header(
         .child(column(cols.track).child(label("TRACK".to_string(), HEADER_TRACK_PAD_L)))
         .child(
             column(cols.inserts)
-                .child(label(
-                    header_title("INSERTS", "INS", inserts, cols.inserts),
-                    INSERTS_PAD_L,
-                ))
+                .children(
+                    header_label("INSERTS", "INS", inserts, cols.inserts)
+                        .map(|text| label(text, INSERTS_PAD_L)),
+                )
                 .child(window_toggle(
                     "inserts-window",
                     inserts,
@@ -256,10 +256,10 @@ pub fn header(
         )
         .child(
             column(cols.sends)
-                .child(label(
-                    header_title("SENDS", "SND", sends, cols.sends),
-                    SENDS_PAD_L,
-                ))
+                .children(
+                    header_label("SENDS", "SND", sends, cols.sends)
+                        .map(|text| label(text, SENDS_PAD_L)),
+                )
                 .child(window_toggle(
                     "sends-window",
                     sends,
@@ -652,26 +652,21 @@ const CHEVRON_W: f32 = 16.0;
 /// Abstand zwischen Pfeil und Farbquadrat.
 const CHEVRON_GAP: f32 = 4.0;
 /// Ab dieser Spaltenbreite steht der Titel mit Fenster ("INSERTS A-E"), darunter gekürzt.
-const HEADER_FULL_TITLE_W: f32 = 170.0;
+const HEADER_FULL_TITLE_W: f32 = 200.0;
 
 /// Ab dieser Breite steht der kurze Titel ("INS") neben dem Umschalter, darunter kein Titel.
-#[cfg_attr(not(test), expect(dead_code, reason = "used in next commit"))]
 const HEADER_SHORT_TITLE_W: f32 = 150.0;
 
 /// Titel einer Spalte, `None` wenn neben dem Umschalter kein Platz mehr ist.
-#[cfg_attr(not(test), expect(dead_code, reason = "used in next commit"))]
+/// Lang mit Fenster ("INSERTS A-E"), kurz ("INS") oder gar nicht: der Umschalter zeigt das
+/// Fenster ohnehin, der Titel darf nie unter ihn laufen.
 fn header_label(long: &str, short: &str, window: SlotWindow, width: f32) -> Option<String> {
-    let _ = (long, short, window, width);
-    todo!()
-}
-
-/// Titel einer Spalte der Kopfzeile: lang mit Fenster, kurz ohne, wenn die Spalte schmal ist
-/// (der Umschalter zeigt das Fenster ohnehin).
-fn header_title(long: &str, short: &str, window: SlotWindow, width: f32) -> String {
     if width >= HEADER_FULL_TITLE_W {
-        format!("{long} {}", window.label())
+        Some(format!("{long} {}", window.label()))
+    } else if width >= HEADER_SHORT_TITLE_W {
+        Some(short.to_string())
     } else {
-        short.to_string()
+        None
     }
 }
 
@@ -1127,7 +1122,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn header_titles_shrink_and_vanish_in_narrow_columns() {
         let w = SlotWindow::ALL[0];
         assert_eq!(
