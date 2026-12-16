@@ -92,7 +92,8 @@ pub struct Theme {
     pub section_bg: Color,
     /// Fläche der Akkordspur.
     pub chord_bg: Color,
-    /// Farben der Spuren und ihrer Clips, in der Reihenfolge des Entwurfs.
+    /// Farben der Spuren und ihrer Clips. Die ersten acht sind die Spurfarben des Entwurfs in
+    /// dessen Reihenfolge, die weiteren acht sind dazu abgeleitet (siehe ADR 0012).
     pub track_palette: [Color; TRACK_PALETTE_LEN],
     /// Mute, aktiv.
     pub mute: Color,
@@ -118,7 +119,7 @@ pub struct Theme {
 pub const CLIP_TINT_PERCENT: u8 = 12;
 
 /// Anzahl der Farben in [`Theme::track_palette`].
-pub const TRACK_PALETTE_LEN: usize = 8;
+pub const TRACK_PALETTE_LEN: usize = 16;
 
 /// Darstellungsmodus der Oberfläche.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,6 +171,14 @@ impl Theme {
                 Color::hex(0xb4452f),
                 Color::hex(0x5e4aa3),
                 Color::hex(0x2d7f78),
+                Color::hex(0x4e7c4f),
+                Color::hex(0x915276),
+                Color::hex(0x7a823d),
+                Color::hex(0x2595b1),
+                Color::hex(0x875695),
+                Color::hex(0xa66537),
+                Color::hex(0x66707c),
+                Color::hex(0x1e8f44),
             ],
             mute: Color::hex(0x9a6a00),
             solo: Color::hex(0x1d6fb8),
@@ -220,6 +229,14 @@ impl Theme {
                 Color::hex(0xd57767),
                 Color::hex(0x917cc4),
                 Color::hex(0x569d98),
+                Color::hex(0x6aa86b),
+                Color::hex(0xc46f9f),
+                Color::hex(0xa5b052),
+                Color::hex(0x4fb0c8),
+                Color::hex(0xb774c9),
+                Color::hex(0xe0884a),
+                Color::hex(0x8a97a8),
+                Color::hex(0x7fcfa8),
             ],
             mute: Color::hex(0xe5b94e),
             solo: Color::hex(0x62b4e8),
@@ -405,24 +422,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn track_palette_has_eight_distinct_visible_colours() {
-        const { assert!(TRACK_PALETTE_LEN == 8) };
-        for mode in MODES {
-            let t = Theme::for_mode(mode);
-            assert_eq!(t.track_palette.len(), TRACK_PALETTE_LEN);
-            for (i, c) in t.track_palette.iter().enumerate() {
-                assert!(
-                    Theme::contrast_ratio(*c, t.background) >= 3.0,
-                    "{mode:?} {i}"
-                );
-                for d in &t.track_palette[i + 1..] {
-                    assert_ne!(c, d, "{mode:?}");
-                }
-            }
-        }
-    }
-
     /// Abstand zweier Farben im RGB Raum.
     fn rgb_distance(a: Color, b: Color) -> f32 {
         let d = |x: u8, y: u8| f32::from(x.abs_diff(y));
@@ -430,7 +429,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_palette_has_sixteen_distinct_visible_colours() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
@@ -448,7 +446,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_measured_colours_come_first_and_the_added_ones_stand_apart() {
         // Die gemessenen Quadratfarben des Entwurfs (ADR 0012) stehen vorn, in dieser Reihenfolge.
         let measured = [

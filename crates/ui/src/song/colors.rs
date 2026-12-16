@@ -6,17 +6,58 @@ use rustdaw_model::{Project, Rgb};
 
 use crate::theme::Color;
 
+/// Anzahl der Runden abgeleiteter Varianten je Palettenfarbe. Mehr wird nicht mehr sichtbar
+/// heller oder dunkler, danach streut [`spread_color`].
+const DERIVED_ROUNDS: usize = 6;
+
+/// Schritt in Prozent, um den jede Doppelrunde stärker Weiß oder Schwarz beimischt.
+const DERIVED_STEP_PERCENT: u8 = 12;
+
 /// Die Farbe für die nächste neue Spur: die erste Farbe der Palette, die noch keine Spur
 /// trägt. Sind alle belegt, eine abgeleitete Variante (heller oder dunkler gemischt), die
 /// ebenfalls keine Spur trägt. Das gilt für normale Spuren und Send Spuren gleich.
-pub fn next_free_color(_project: &Project, _palette: &[Color]) -> Rgb {
-    Rgb(0, 0, 0)
+pub fn next_free_color(project: &Project, palette: &[Color]) -> Rgb {
+    let free = |c: Rgb| project.tracks.iter().all(|t| t.color != c);
+    if let Some(c) = palette.iter().map(|&c| to_rgb(c)).find(|&c| free(c)) {
+        return c;
+    }
+    for round in 1..=DERIVED_ROUNDS {
+        let derived = palette.iter().map(|&c| to_rgb(derived_color(c, round)));
+        if let Some(c) = derived.into_iter().find(|&c| free(c)) {
+            return c;
+        }
+    }
+    // Sehr viele Spuren: irgendeine freie Farbe. Unter `len + 1` Kandidaten ist immer eine frei.
+    (0..=project.tracks.len())
+        .map(spread_color)
+        .find(|&c| free(c))
+        .unwrap_or(Rgb(0, 0, 0))
 }
 
 /// Die abgeleitete Variante `round` (ab 1) einer Palettenfarbe: ungerade Runden mischen Weiß
 /// bei, gerade Schwarz, jede Doppelrunde etwas stärker.
-pub fn derived_color(base: Color, _round: usize) -> Color {
-    base
+pub fn derived_color(base: Color, round: usize) -> Color {
+    let step = u8::try_from(round.div_ceil(2)).unwrap_or(u8::MAX);
+    let percent = step.saturating_mul(DERIVED_STEP_PERCENT);
+    if round % 2 == 1 {
+        base.mix(Color::hex(0xff_ffff), percent)
+    } else {
+        base.mix(Color::hex(0x00_0000), percent)
+    }
+}
+
+/// Der `n`te Wert einer über den ganzen Farbraum gestreuten Folge. Die Multiplikation mit
+/// einer ungeraden Zahl modulo 2^24 ist umkehrbar, zwei verschiedene `n` ergeben also nie
+/// dieselbe Farbe.
+fn spread_color(n: usize) -> Rgb {
+    let n = u32::try_from(n).unwrap_or(u32::MAX);
+    let v = n.wrapping_mul(0x9E_3779) & 0xFF_FFFF;
+    Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Eine Theme Farbe als Spurfarbe des Modells.
+fn to_rgb(c: Color) -> Rgb {
+    Rgb(c.r, c.g, c.b)
 }
 
 #[cfg(test)]
@@ -52,7 +93,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_project_gets_the_first_palette_colour() {
         let palette = Theme::dark().track_palette;
         assert_eq!(
@@ -62,7 +102,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn used_colours_are_skipped_in_palette_order() {
         let palette = Theme::dark().track_palette;
         let p = audio(&[palette[0], palette[1], palette[3]]);
@@ -70,7 +109,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_freed_early_colour_is_taken_before_later_ones() {
         let palette = Theme::dark().track_palette;
         // Spur 0 hat die Farbe gewechselt, Palettenplatz 0 ist wieder frei.
@@ -79,7 +117,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_and_normal_tracks_share_one_pool() {
         let palette = Theme::dark().track_palette;
         let p = project_with(&[
@@ -93,7 +130,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn when_all_are_used_a_derived_unused_colour_follows() {
         let palette = Theme::dark().track_palette;
         let p = audio(&palette);
@@ -104,7 +140,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn derived_colours_stay_unique_far_beyond_the_palette() {
         for theme in [Theme::dark(), Theme::light()] {
             let palette = theme.track_palette;
@@ -119,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_palette_still_yields_an_unused_colour() {
         let mut p = Project::new("t");
         let mut seen = HashSet::new();
@@ -131,7 +165,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn derived_colours_differ_from_the_base_and_from_each_other() {
         let base = Theme::dark().track_palette[1];
         let mut seen = HashSet::from([rgb(base)]);
