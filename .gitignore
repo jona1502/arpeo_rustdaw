@@ -1,0 +1,18 @@
+# Build output
+/target/
+
+# Rendered audio from local experiments
+*.wav
+!tests/**/*.wav
+!crates/**/tests/**/*.wav
+
+# Secrets and local settings
+.env
+.env.*
+.claude/settings.local.json
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
