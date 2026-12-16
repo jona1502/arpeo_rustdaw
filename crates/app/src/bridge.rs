@@ -331,12 +331,23 @@ impl StreamFault {
 const FAULT_DEVICE_GONE: u8 = 1;
 const FAULT_DRIVER: u8 = 2;
 
-/// Die Art eines cpal Fehlers. Audio Thread: nur ein Vergleich, keine Allokation.
+/// Was ein Fehler des cpal Streams bedeutet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamIssue {
+    /// Ein Unterlauf im Treiber. cpal 0.18 meldet ihn und behebt ihn selbst (unter ALSA mit
+    /// `prepare`), der Stream läuft weiter. Ein Aussetzer, aber kein Fehler.
+    Xrun,
+    /// Ein Fehler, nach dem der Stream womöglich nicht mehr rendert.
+    Fault(StreamFault),
+}
+
+/// Was ein cpal Fehler bedeutet. Audio Thread: nur ein Vergleich, keine Allokation.
 #[cfg(feature = "audio")]
-pub fn fault_of(err: &cpal::Error) -> StreamFault {
+pub fn issue_of(err: &cpal::Error) -> StreamIssue {
     match err.kind() {
-        cpal::ErrorKind::DeviceNotAvailable => StreamFault::DeviceGone,
-        _ => StreamFault::Driver,
+        cpal::ErrorKind::Xrun => StreamIssue::Xrun,
+        cpal::ErrorKind::DeviceNotAvailable => StreamIssue::Fault(StreamFault::DeviceGone),
+        _ => StreamIssue::Fault(StreamFault::Driver),
     }
 }
 
@@ -352,6 +363,8 @@ pub struct StreamHealth {
     fault: std::sync::atomic::AtomicU8,
     errors: AtomicU32,
     overruns: AtomicU32,
+    /// Unterläufe, die der Treiber gemeldet und cpal behoben hat.
+    xruns: AtomicU32,
     /// Frames des letzten Blocks, 0 heißt unbekannt.
     block_frames: AtomicU32,
     /// Ausgabe Latenz des letzten Blocks in Nanosekunden, 0 heißt unbekannt.
@@ -395,12 +408,22 @@ impl StreamHealth {
         bump(&self.overruns);
     }
 
-    /// Anzahl der Aussetzer: Stream Fehler plus zu spät fertige Blöcke seit dem Start oder
-    /// dem letzten [`StreamHealth::reset`].
+    /// Audio Thread: verbucht einen Fehler des Streams. Ein Unterlauf zählt nur als Aussetzer,
+    /// ein Fehler wie [`StreamHealth::mark_fault`].
+    pub fn mark_issue(&self, issue: StreamIssue) {
+        match issue {
+            StreamIssue::Xrun => bump(&self.xruns),
+            StreamIssue::Fault(fault) => self.mark_fault(fault),
+        }
+    }
+
+    /// Anzahl der Aussetzer: Stream Fehler, gemeldete Unterläufe und zu spät fertige Blöcke
+    /// seit dem Start oder dem letzten [`StreamHealth::reset`].
     pub fn dropouts(&self) -> u32 {
         self.errors
             .load(Ordering::Relaxed)
             .saturating_add(self.overruns.load(Ordering::Relaxed))
+            .saturating_add(self.xruns.load(Ordering::Relaxed))
     }
 
     /// Setzt die Zähler und die Messung des Blocks auf 0, etwa nach dem Neustart der Ausgabe.
@@ -408,6 +431,7 @@ impl StreamHealth {
     pub fn reset(&self) {
         self.errors.store(0, Ordering::Relaxed);
         self.overruns.store(0, Ordering::Relaxed);
+        self.xruns.store(0, Ordering::Relaxed);
         self.block_frames.store(0, Ordering::Relaxed);
         self.delay_nanos.store(0, Ordering::Relaxed);
     }
@@ -456,6 +480,10 @@ impl StreamHealth {
 /// Streams nur noch im Fehler Callback und ruft den Audio Callback nie wieder auf. Die Engine
 /// steht dann, ohne Ton und ohne Fortschritt der Songposition. Die Wache sieht das an einem
 /// gemeldeten Fehler und einem Blockzähler, der [`STALL_TIMEOUT`] lang still steht.
+///
+/// cpal 0.18 behebt `POLLERR` selbst und meldet Unterläufe als [`StreamIssue::Xrun`], die die
+/// Wache nicht scharf machen. Sie bleibt als Netz für Fehler, nach denen der Thread von cpal
+/// endet (Gerät weg) oder weiter nur Fehler meldet.
 #[derive(Debug, Default)]
 pub struct StallWatch {
     /// Zuletzt gesehener Blockzähler und seit wann er so steht.
@@ -959,7 +987,7 @@ pub fn start_output(
             (callback, handle)
         };
         // Läuft unter ALSA im Audio Thread: nur zählen, nicht ausgeben.
-        let on_error = move |err: cpal::Error| health_error.mark_fault(fault_of(&err));
+        let on_error = move |err: cpal::Error| health_error.mark_issue(issue_of(&err));
         let result = open_output(&plan, make, on_error).map(|(stream, opened, handle)| {
             slot.replace(stream);
             (opened, handle)
