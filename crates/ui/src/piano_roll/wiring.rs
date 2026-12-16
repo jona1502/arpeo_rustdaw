@@ -3,7 +3,7 @@
 //! Die Shell fragt hier, welchen Clip die Piano Roll zeigen soll (den gewählten Clip der
 //! Zeitleiste mit seiner Spurfarbe) und mit welcher Taktart sie rastet.
 
-use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, TimeSig, TrackId};
+use rustdaw_model::{Clip, ClipContent, ClipId, Note, Project, Rgb, TimeSig, TrackId, TrackKind};
 
 /// Der gewählte Clip mit Spur und Spurfarbe, `None` ohne Auswahl oder wenn es ihn nicht mehr
 /// gibt. Audio Clips kommen auch zurück, die Ansicht zeigt dann ihren Hinweis.
@@ -31,14 +31,42 @@ pub fn clip_meter(project: &Project, clip: &Clip) -> TimeSig {
 /// beschnitten. Wie die Piano Roll selbst ignoriert die Rechnung `Clip::offset`. Die Liste ist
 /// nach Anfang und Tonhöhe sortiert, leer ohne den Clip.
 pub fn ghost_notes(project: &Project, track: TrackId, clip: ClipId) -> Vec<Note> {
-    let _ = (project, track, clip);
-    Vec::new()
+    let Some(this) = project
+        .track(track)
+        .and_then(|t| t.clips.iter().find(|c| c.id == clip))
+    else {
+        return Vec::new();
+    };
+    let window_end = this.start.saturating_add(this.length);
+    let mut out = Vec::new();
+    for t in project.tracks.iter().filter(|t| t.kind == TrackKind::Midi) {
+        for other in t.clips.iter().filter(|c| !(t.id == track && c.id == clip)) {
+            let ClipContent::Midi { notes } = &other.content else {
+                continue;
+            };
+            let source_end = other.start.saturating_add(other.length);
+            let limit = source_end.min(window_end);
+            out.extend(notes.iter().filter_map(|n| {
+                let start = other.start.saturating_add(n.start);
+                let end = start.saturating_add(n.length).min(limit);
+                // Leere oder ganz außerhalb liegende Stücke fallen weg.
+                let from = start.max(this.start);
+                (from < end).then(|| Note {
+                    start: from.saturating_sub(this.start),
+                    length: end.saturating_sub(from),
+                    ..*n
+                })
+            }));
+        }
+    }
+    out.sort_by_key(|n| (n.start, n.pitch));
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{ClipContent, Tick, Track, TrackKind};
+    use rustdaw_model::{Tick, Track};
 
     fn project() -> Project {
         let mut p = Project::new("T");
@@ -128,7 +156,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ghosts_of_other_clips_are_relative_to_the_clip_start() {
         let mut p = ghost_project();
         p.tracks[0].clips.push(midi_clip(
@@ -148,14 +175,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_clip_itself_never_ghosts() {
         let p = ghost_project();
         assert!(ghost_notes(&p, TrackId(0), ClipId(7)).is_empty());
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ghosts_are_cut_to_the_clip_and_to_their_source_clip() {
         let mut p = ghost_project();
         // Beginnt vor dem Clip: Note ragt von 900 bis 1100, im Clip bleibt 0..100.
@@ -178,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clips_outside_the_range_and_audio_clips_give_nothing() {
         let mut p = ghost_project();
         p.tracks[1]
@@ -197,7 +221,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_clip_gives_no_ghosts() {
         let p = ghost_project();
         assert!(ghost_notes(&p, TrackId(0), ClipId(99)).is_empty());
