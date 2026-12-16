@@ -61,7 +61,7 @@ pub struct KnobSet {
 
 impl KnobSet {
     /// Baut die Regler der Art `kind` auf die Startwerte `values`. Jede Änderung eines Reglers
-    /// geht an [`crate::popup::effect::EffectLayer::set_param`].
+    /// geht an [`Shell::set_effect_param`] und von dort an die Engine.
     pub fn build(
         key: Key,
         kind: FxKind,
@@ -87,7 +87,7 @@ impl KnobSet {
                 &knob,
                 move |shell: &mut Shell, _, event: &KnobEvent, cx| {
                     let KnobEvent::Changed(value) = *event;
-                    shell.effects.set_param(key, kind, index, value, cx);
+                    shell.set_effect_param(key, kind, index, value, cx);
                 },
             ));
             knobs.push(Some(knob));
@@ -138,7 +138,7 @@ pub fn fx_body(
         let shell = shell.clone();
         move |value: f32, _: &mut Window, cx: &mut App| {
             shell.update(cx, |shell, cx| {
-                shell.effects.set_param(key, kind, index, value, cx);
+                shell.set_effect_param(key, kind, index, value, cx);
             });
         }
     };

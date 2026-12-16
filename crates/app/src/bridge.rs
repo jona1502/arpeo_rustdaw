@@ -2472,7 +2472,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_insert_on_a_song_track_is_heard_and_its_knob_goes_live() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let (out, inbox) = crate::plan_link::plan_channel();
@@ -2502,7 +2501,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_gets_the_inserts_and_knobs_again() {
         let (mut core, mut old) = BridgeCore::demo(SR);
         let (out, inbox) = crate::plan_link::plan_channel();

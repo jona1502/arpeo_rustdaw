@@ -181,12 +181,16 @@ impl ShellState {
     /// [`EngineLink::set_insert_param`]). Wird nicht aufgezeichnet, die Werte sind Zustand der
     /// Sitzung ([`crate::fx_values`]).
     pub fn set_insert_param(&mut self, key: Key, kind: FxKind, index: usize, value: f32) {
-        let _ = (key, kind, index, value);
+        self.link.set_insert_param(key.0, key.1, kind, index, value);
     }
 
     /// Gibt alle Standardwerte der Art `kind` an die Engine, nach dem Zurücksetzen eines Fensters.
     pub fn reset_insert_params(&mut self, key: Key, kind: FxKind) {
-        let _ = (key, kind);
+        for index in 0..kind.param_count() {
+            if let Some(param) = kind.param(index) {
+                self.set_insert_param(key, kind, index, param.default_value());
+            }
+        }
     }
 
     /// Die Historie der Änderungen des Nutzers, etwa für die Anzeige in der Statusleiste.
@@ -1382,6 +1386,28 @@ impl Shell {
         }
     }
 
+    /// Ein Regler eines Effektfensters hat einen neuen Wert: die Fenster merken ihn, die Engine
+    /// bekommt ihn, wenn er sich geändert hat.
+    pub(crate) fn set_effect_param(
+        &mut self,
+        key: Key,
+        kind: FxKind,
+        index: usize,
+        value: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(value) = self.effects.set_param(key, kind, index, value, cx) {
+            self.state.set_insert_param(key, kind, index, value);
+        }
+    }
+
+    /// Setzt die Regler eines Effektfensters zurück, auch in der Engine.
+    pub(crate) fn reset_effect_params(&mut self, key: Key, cx: &mut Context<Self>) {
+        if let Some(kind) = self.effects.reset_params(key, cx) {
+            self.state.reset_insert_params(key, kind);
+        }
+    }
+
     /// Wendet einen Platz Edit über die Song Seite an und zeichnet ihn auf.
     fn apply_slot_edit(&mut self, edit: SetSlotEdit, cx: &mut Context<Self>) {
         self.song_page.update(cx, |page, cx| {
@@ -2208,7 +2234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_knob_values_go_to_the_link() {
         let probe = RecordingLink::new();
         let mut state = ShellState::new(Box::new(probe.clone()));
@@ -2222,7 +2247,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resetting_an_effect_sends_every_default() {
         let probe = RecordingLink::new();
         let mut state = ShellState::new(Box::new(probe.clone()));

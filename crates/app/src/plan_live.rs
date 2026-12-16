@@ -35,6 +35,7 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         t.pan = o.pan;
         t.mute = o.mute;
         t.solo = o.solo;
+        t.inserts.clone_from(&o.inserts);
     }
     if rest != *old {
         return None;
@@ -119,7 +120,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_insert_change_needs_no_new_plan_and_gives_no_values() {
         let old = project();
         let mut new = old.clone();

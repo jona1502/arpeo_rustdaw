@@ -192,8 +192,12 @@ impl SongOwner {
     /// Art und Bypass der Insert Plätze aller Spuren des letzten Stands, wenn sie sich seit dem
     /// letzten Aufruf geändert haben (beim ersten Stand immer), sonst `None`.
     pub fn next_inserts(&mut self) -> Option<Vec<TrackInserts>> {
-        let _ = (&self.inserts, model_inserts);
-        None
+        let inserts = model_inserts(&self.latest.as_ref()?.project);
+        if self.inserts.as_ref() == Some(&inserts) {
+            return None;
+        }
+        self.inserts = Some(inserts.clone());
+        Some(inserts)
     }
 
     /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
@@ -598,7 +602,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn inserts_go_out_once_per_change_without_a_new_plan() {
         use rustdaw_engine::InsertKind;
         let dir = temp_dir("inserts");

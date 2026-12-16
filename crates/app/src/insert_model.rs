@@ -6,11 +6,11 @@
 //! Ein Name ohne eingebauten Effekt (etwa ein Plugin, das es noch nicht gibt) bleibt in der Engine
 //! ein leerer Platz.
 
-use rustdaw_engine::InsertKind;
-use rustdaw_model::Project;
+use rustdaw_engine::{INSERT_SLOTS, InsertKind};
+use rustdaw_model::{Project, Slot};
 use rustdaw_ui::fx_params::FxKind;
 
-use crate::insert_sync::TrackInserts;
+use crate::insert_sync::{SlotState, TrackInserts};
 
 /// Die Art der Engine zur Art der Oberfläche, die Parameter folgen derselben Tabelle.
 pub fn insert_kind(kind: FxKind) -> InsertKind {
@@ -30,17 +30,33 @@ pub fn insert_kind(kind: FxKind) -> InsertKind {
     }
 }
 
+/// Art und Bypass eines Platzes, `None` für leer oder einen Namen ohne eingebauten Effekt.
+fn slot_state(slot: &Slot) -> SlotState {
+    match slot {
+        Slot::Empty => None,
+        Slot::Plugin { name, bypass } => FxKind::from_name(name).map(|k| (insert_kind(k), *bypass)),
+    }
+}
+
 /// Art und Bypass der Insert Plätze jeder Spur, in der Reihenfolge des Projekts.
 pub fn model_inserts(project: &Project) -> Vec<TrackInserts> {
-    let _ = project;
-    Vec::new()
+    project
+        .tracks
+        .iter()
+        .map(|t| {
+            let mut slots = [None; INSERT_SLOTS];
+            for (state, slot) in slots.iter_mut().zip(&t.inserts) {
+                *state = slot_state(slot);
+            }
+            TrackInserts { track: t.id, slots }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_engine::INSERT_SLOTS;
-    use rustdaw_model::{Rgb, Slot, Track, TrackId, TrackKind};
+    use rustdaw_model::{Rgb, Track, TrackId, TrackKind};
     use rustdaw_ui::song::inserts::EFFECTS;
 
     #[test]
@@ -57,7 +73,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn model_slots_become_kinds_with_their_bypass() {
         let mut p = Project::new("t");
         let mut a = Track::new(TrackId(7), "a", Rgb(1, 2, 3), TrackKind::Audio);

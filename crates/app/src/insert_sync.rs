@@ -22,7 +22,11 @@
 //! nach. Eine neue Engine ([`InsertMirror::engine_reset`]) beginnt mit leeren Ketten, der
 //! nächste Abgleich baut alles aus dem Soll wieder auf.
 
-use rustdaw_engine::{CommandSender, INSERT_SLOTS, InsertKind, Plan};
+use std::collections::{HashMap, HashSet};
+
+use rustdaw_engine::{
+    Command, CommandSender, INSERT_SLOTS, InsertKind, InsertTarget, PLAN_MIX_TRACKS, Plan,
+};
 use rustdaw_model::TrackId;
 
 /// Soll eines Platzes: Art und Bypass, `None` für einen leeren Platz.
@@ -37,22 +41,76 @@ pub struct TrackInserts {
     pub slots: [SlotState; INSERT_SLOTS],
 }
 
+/// Reglerwerte eines Platzes mit der Art, zu der sie gehören, `None` für einen nie gesetzten
+/// Parameter.
+type Knobs = (InsertKind, Vec<Option<f32>>);
+
+/// Was die Engine in einem Platz hat, nach den gesendeten Befehlen.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Sent {
+    kind: Option<InsertKind>,
+    /// Der Bypass bleibt in der Engine über einen Wechsel der Art und das Leeren hinweg stehen.
+    bypass: bool,
+    /// Gesendete Werte je Parameter der Art, `None` für den Startwert der Instanz.
+    params: Vec<Option<f32>>,
+}
+
 /// Abgleich der Inserts zwischen Modell, Oberfläche und Engine, siehe Moduldoku.
-#[derive(Debug, Default)]
-pub struct InsertMirror;
+#[derive(Debug)]
+pub struct InsertMirror {
+    /// Soll aus dem Modell je Spur. Eine Spur ohne Eintrag hat nur leere Plätze.
+    model: HashMap<TrackId, [SlotState; INSERT_SLOTS]>,
+    /// Reglerwerte der Oberfläche je Spur und Platz, mit der Art, zu der sie gehören.
+    params: HashMap<(TrackId, usize), Knobs>,
+    /// Kette je Spur, vergeben in [`InsertMirror::assign`].
+    chains: HashMap<TrackId, usize>,
+    /// Spur je Kette im zuletzt an die Engine übergebenen Plan.
+    owners: Vec<Option<TrackId>>,
+    /// Ist Stand je Kette und Platz.
+    engine: Vec<[Sent; INSERT_SLOTS]>,
+    /// Ob es etwas abzugleichen geben kann.
+    dirty: bool,
+}
+
+impl Default for InsertMirror {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl InsertMirror {
     /// Leerer Abgleich: keine Spur, alle Ketten leer.
     pub fn new() -> Self {
-        Self
+        Self {
+            model: HashMap::new(),
+            params: HashMap::new(),
+            chains: HashMap::new(),
+            owners: vec![None; PLAN_MIX_TRACKS],
+            engine: (0..PLAN_MIX_TRACKS)
+                .map(|_| std::array::from_fn(|_| Sent::default()))
+                .collect(),
+            dirty: false,
+        }
     }
 
-    /// Übernimmt Art und Bypass aller Spuren aus dem Modell.
+    /// Übernimmt Art und Bypass aller Spuren aus dem Modell. Spuren, die fehlen, haben nur leere
+    /// Plätze. Reglerwerte eines Platzes, dessen Art sich geändert hat oder der leer ist, gelten
+    /// nicht mehr.
     pub fn set_model(&mut self, tracks: Vec<TrackInserts>) {
-        let _ = tracks;
+        self.model = tracks.into_iter().map(|t| (t.track, t.slots)).collect();
+        let model = &self.model;
+        self.params.retain(|(track, slot), (kind, _)| {
+            model
+                .get(track)
+                .and_then(|slots| slots.get(*slot).copied().flatten())
+                .is_some_and(|(k, _)| k == *kind)
+        });
+        self.dirty = true;
     }
 
-    /// Merkt einen Reglerwert der Oberfläche für Spur, Platz und Art.
+    /// Merkt einen Reglerwert der Oberfläche für Spur, Platz und Art. Werte einer anderen Art im
+    /// selben Platz fallen weg. Ein Parameter jenseits der Art, ein Platz außerhalb oder ein
+    /// nicht endlicher Wert wird ignoriert.
     pub fn set_param(
         &mut self,
         track: TrackId,
@@ -61,40 +119,181 @@ impl InsertMirror {
         param: u8,
         value: f32,
     ) {
-        let _ = (track, slot, kind, param, value);
+        if slot >= INSERT_SLOTS || param >= kind.param_count() || !value.is_finite() {
+            return;
+        }
+        let entry = self
+            .params
+            .entry((track, slot))
+            .or_insert_with(|| (kind, Vec::new()));
+        if entry.0 != kind {
+            *entry = (kind, Vec::new());
+        }
+        let values = &mut entry.1;
+        if values.len() < usize::from(kind.param_count()) {
+            values.resize(usize::from(kind.param_count()), None);
+        }
+        if let Some(v) = values.get_mut(usize::from(param)) {
+            *v = Some(value);
+        }
+        self.dirty = true;
     }
 
-    /// Trägt die Kette jeder Spur in den Plan ein.
+    /// Trägt die Kette jeder Spur in den Plan ein, `tracks` ist die `TrackId` je Plan Spur. Eine
+    /// Spur, die schon eine Kette hat, behält sie, eine neue bekommt eine freie (bevorzugt eine,
+    /// die im laufenden Plan der Engine niemandem gehört). Spuren, die im Plan fehlen, geben ihre
+    /// Kette frei. Spuren ab Index `PLAN_MIX_TRACKS` haben keinen Bus und keine Kette.
     pub fn assign(&mut self, plan: &mut Plan, tracks: &[TrackId]) {
-        let _ = (plan, tracks);
+        let live: HashSet<TrackId> = tracks.iter().take(PLAN_MIX_TRACKS).copied().collect();
+        self.chains.retain(|track, _| live.contains(track));
+        for (index, &track) in tracks.iter().enumerate().take(PLAN_MIX_TRACKS) {
+            let chain = match self.chains.get(&track) {
+                Some(&chain) => Some(chain),
+                None => self.free_chain(),
+            };
+            if let Some(chain) = chain {
+                self.chains.insert(track, chain);
+            }
+            if let Some(t) = plan.tracks.get_mut(index) {
+                t.inserts = chain;
+            }
+        }
     }
 
-    /// Der Plan mit den Spuren `tracks` ist bei der Engine angekommen.
+    /// Eine Kette ohne Spur, zuerst eine, die auch im laufenden Plan niemandem gehört.
+    fn free_chain(&self) -> Option<usize> {
+        let taken: HashSet<usize> = self.chains.values().copied().collect();
+        let free = |c: &usize| !taken.contains(c);
+        (0..PLAN_MIX_TRACKS)
+            .filter(free)
+            .find(|&c| self.owners.get(c).is_some_and(Option::is_none))
+            .or_else(|| (0..PLAN_MIX_TRACKS).find(free))
+    }
+
+    /// Der Plan mit den Spuren `tracks` ist bei der Engine angekommen (nach
+    /// [`InsertMirror::assign`] und erfolgreichem `set_plan`). Ab jetzt gehört jede Kette der
+    /// Spur, die sie in diesem Plan nimmt.
     pub fn delivered(&mut self, tracks: &[TrackId]) {
-        let _ = tracks;
+        self.owners.fill(None);
+        for &track in tracks.iter().take(PLAN_MIX_TRACKS) {
+            if let Some(owner) = self
+                .chains
+                .get(&track)
+                .and_then(|&c| self.owners.get_mut(c))
+            {
+                *owner = Some(track);
+            }
+        }
+        self.dirty = true;
     }
 
     /// Die Kette der Spur, `None` ohne Kette.
     pub fn chain_of(&self, track: TrackId) -> Option<usize> {
-        let _ = track;
-        None
+        self.chains.get(&track).copied()
     }
 
-    /// Eine neue Engine hängt ein, ihre Ketten sind leer.
-    pub fn engine_reset(&mut self) {}
+    /// Eine neue Engine hängt ein, ihre Ketten sind leer. Die Vergabe der Ketten bleibt, der
+    /// nächste Abgleich baut alles wieder auf.
+    pub fn engine_reset(&mut self) {
+        for chain in &mut self.engine {
+            for slot in chain.iter_mut() {
+                *slot = Sent::default();
+            }
+        }
+        self.dirty = true;
+    }
 
-    /// Schickt den Unterschied zwischen Soll und Ist an die Engine.
+    /// Schickt den Unterschied zwischen Soll und Ist an die Engine, siehe Moduldoku. Kehrt ohne
+    /// Arbeit sofort zurück, wenn sich seit dem letzten vollständigen Abgleich nichts geändert
+    /// hat.
     pub fn reconcile(&mut self, tx: &mut CommandSender) {
-        let _ = tx;
+        if !self.dirty {
+            return;
+        }
+        let mut complete = true;
+        for (chain, (owner, sent)) in self.owners.iter().zip(self.engine.iter_mut()).enumerate() {
+            let model = owner.and_then(|t| self.model.get(&t));
+            for (slot, sent) in sent.iter_mut().enumerate() {
+                let want = model.and_then(|slots| slots.get(slot).copied().flatten());
+                let params = owner.and_then(|t| self.params.get(&(t, slot)));
+                if !sync_slot(tx, InsertTarget::Plan(chain), slot, want, params, sent) {
+                    complete = false;
+                }
+            }
+        }
+        self.dirty = !complete;
     }
+}
+
+/// Gleicht einen Platz ab. `false`, wenn ein Befehl nicht in den Ring passte.
+fn sync_slot(
+    tx: &mut CommandSender,
+    target: InsertTarget,
+    slot: usize,
+    want: SlotState,
+    params: Option<&Knobs>,
+    sent: &mut Sent,
+) -> bool {
+    let kind = want.map(|(k, _)| k);
+    if sent.kind != kind {
+        if tx
+            .send(Command::SetInsertKind { target, slot, kind })
+            .is_err()
+        {
+            return false;
+        }
+        sent.kind = kind;
+        sent.params.clear();
+    }
+    let Some((kind, bypass)) = want else {
+        return true;
+    };
+    if sent.bypass != bypass {
+        if tx
+            .send(Command::SetInsertBypass {
+                target,
+                slot,
+                bypass,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        sent.bypass = bypass;
+    }
+    let Some((_, values)) = params.filter(|(k, _)| *k == kind) else {
+        return true;
+    };
+    if sent.params.len() < values.len() {
+        sent.params.resize(values.len(), None);
+    }
+    for (param, (&value, sent)) in values.iter().zip(sent.params.iter_mut()).enumerate() {
+        let Some(value) = value.filter(|&v| *sent != Some(v)) else {
+            continue;
+        };
+        let Ok(param) = u8::try_from(param) else {
+            continue;
+        };
+        if tx
+            .send(Command::SetInsertParam {
+                target,
+                slot,
+                param,
+                value,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        *sent = Some(value);
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rustdaw_engine::{COMMAND_CAPACITY, CommandReceiver, PlanTrack, command_queue};
-    use rustdaw_engine::{Command, InsertTarget, PLAN_MIX_TRACKS};
-    use std::collections::HashSet;
 
     fn slots(set: &[(usize, InsertKind, bool)]) -> [SlotState; INSERT_SLOTS] {
         let mut s = [None; INSERT_SLOTS];
@@ -174,7 +373,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn model_inserts_become_commands_for_the_chain_of_their_track() {
         let (mut tx, mut rx) = command_queue(48_000.0);
         let mut m = InsertMirror::new();
@@ -201,7 +399,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn knob_values_follow_their_kind_and_wait_for_it() {
         let (mut tx, mut rx) = command_queue(48_000.0);
         let mut m = InsertMirror::new();
@@ -236,7 +433,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_plan_swap_keeps_the_chains_of_unchanged_tracks() {
         let (mut tx, mut rx) = command_queue(48_000.0);
         let mut m = InsertMirror::new();
@@ -260,7 +456,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_deleted_track_clears_its_chain_and_a_new_track_starts_empty() {
         let (mut tx, mut rx) = command_queue(48_000.0);
         let mut m = InsertMirror::new();
@@ -292,7 +487,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_gets_every_insert_again() {
         let (mut tx, mut rx) = command_queue(48_000.0);
         let mut m = InsertMirror::new();
@@ -310,7 +504,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_full_queue_loses_nothing() {
         let (mut tx, mut rx) = command_queue(48_000.0);
         let mut m = InsertMirror::new();
@@ -330,7 +523,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tracks_beyond_the_mixer_get_no_chain() {
         let mut m = InsertMirror::new();
         let all: Vec<u32> = (0..PLAN_MIX_TRACKS as u32 + 3).collect();

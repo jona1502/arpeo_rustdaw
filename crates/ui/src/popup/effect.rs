@@ -7,9 +7,9 @@
 //!
 //! EQ, Delay, Reverb und Limiter zeigen echte Drehregler ([`crate::popup::effect_fx`]) nach der
 //! Parametertabelle der Engine. Die Werte sind Zustand der Oberfläche je Platz
-//! ([`crate::fx_values`], nicht im Modell, nicht rückgängig zu machen) und erreichen die
-//! Engine erst, wenn das Protokoll sie trägt (ADR 0019). Andere Effekte zeigen weiter
-//! Attrappen.
+//! ([`crate::fx_values`], nicht im Modell, nicht rückgängig zu machen). Jede Änderung geht über
+//! [`crate::link::EngineLink::set_insert_param`] an die Engine (ADR 0019, Nachtrag Inserts der
+//! Plan Spuren), Art und Bypass kommen mit dem Song Stand.
 
 use std::collections::HashMap;
 
@@ -91,7 +91,8 @@ impl EffectLayer {
     }
 
     /// Ein Regler oder Schalter hat einen neuen Wert. Die Werte merken ihn, der EQ zeichnet
-    /// seine Kurve beim nächsten Mal daraus.
+    /// seine Kurve beim nächsten Mal daraus. Liefert den gemerkten (geklemmten) Wert, wenn er
+    /// sich geändert hat, für die Engine ([`Shell::set_effect_param`]).
     pub fn set_param(
         &mut self,
         key: Key,
@@ -99,20 +100,22 @@ impl EffectLayer {
         index: usize,
         value: f32,
         cx: &mut Context<Shell>,
-    ) {
-        if self.values.set(key, kind, index, value) {
-            cx.notify();
+    ) -> Option<f32> {
+        if !self.values.set(key, kind, index, value) {
+            return None;
         }
+        cx.notify();
+        self.values.values(key, kind).get(index).copied()
     }
 
-    /// Setzt alle Regler des Fensters auf ihren Standard.
-    pub fn reset_params(&mut self, key: Key, cx: &mut Context<Shell>) {
-        let Some(set) = self.knobs.get(&key) else {
-            return;
-        };
+    /// Setzt alle Regler des Fensters auf ihren Standard. Liefert die Art, wenn das Fenster
+    /// Regler hat.
+    pub fn reset_params(&mut self, key: Key, cx: &mut Context<Shell>) -> Option<FxKind> {
+        let set = self.knobs.get(&key)?;
         self.values.reset(key, set.kind);
         set.reset(cx);
         cx.notify();
+        Some(set.kind)
     }
 
     /// Vergisst Werte und Regler von Plätzen, die leer sind oder einen anderen Effekt tragen.
@@ -334,7 +337,7 @@ fn effect_window(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
-                        shell.effects.reset_params(key, cx);
+                        shell.reset_effect_params(key, cx);
                     }),
                 )
                 .child("Zurücksetzen"),
