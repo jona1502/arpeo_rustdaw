@@ -25,6 +25,9 @@ pub const MAX_REGION_GAIN: f32 = 16.0;
 /// Groesster linearer Pegel einer Plan Spur (rund +12 dB).
 pub const MAX_TRACK_GAIN: f32 = 4.0;
 
+/// Spielraum der Gleitkomma Rechnung beim Runden zwischen Tick und Sample.
+const EPS: f64 = 1e-6;
+
 /// Eine Audio Quelle: Stereo, getrennte Kanaele, Rate der Engine, unveraenderlich.
 ///
 /// Die Engine haengt nicht von `io` ab, die app wandelt `io::AudioBuffer` mit [`ClipAudio::new`].
@@ -35,11 +38,13 @@ pub struct ClipAudio {
 
 impl ClipAudio {
     /// Stereo aus zwei Kanaelen. Ist einer laenger, wird er auf die Laenge des anderen gekuerzt.
-    pub fn new(left: Vec<f32>, right: Vec<f32>) -> Self {
-        let _ = (left, right);
+    pub fn new(mut left: Vec<f32>, mut right: Vec<f32>) -> Self {
+        let len = left.len().min(right.len());
+        left.truncate(len);
+        right.truncate(len);
         Self {
-            left: Box::new([]),
-            right: Box::new([]),
+            left: left.into_boxed_slice(),
+            right: right.into_boxed_slice(),
         }
     }
 
@@ -84,6 +89,12 @@ pub struct TempoSegment {
 }
 
 /// Tempo Tabelle des Plans, nach Tick sortiert, nie leer, erster Abschnitt bei Tick 0 und Sample 0.
+///
+/// Die Samples der Abschnitte steigen nie, so laesst sich in beide Richtungen per Binaersuche
+/// umrechnen, ohne Allokation. Ein Tick beginnt auf dem ersten Sample an oder nach seiner exakten
+/// Lage (aufgerundet), ein Sample gehoert zu dem Tick, in dem es liegt (abgerundet). Damit gilt
+/// `sample_to_tick(tick_to_sample(t)) == t`, solange ein Tick mindestens zwei Samples dauert
+/// (bei 960 PPQ und 44,1 kHz bis ueber 1000 BPM).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TempoTable {
     segments: Box<[TempoSegment]>,
@@ -91,13 +102,55 @@ pub struct TempoTable {
 
 impl TempoTable {
     /// Baut die Tabelle aus Abschnitten in beliebigem Zustand.
-    pub fn new(segments: Vec<TempoSegment>) -> Self {
-        let _ = segments;
-        Self::constant(DEFAULT_SAMPLES_PER_TICK)
+    ///
+    /// Abschnitte mit nicht endlichem oder nicht positivem Tempo fallen weg, bei gleichem Tick
+    /// gilt der letzte. Fehlt ein Abschnitt bei Tick 0, gilt das erste Tempo ab dort. Der erste
+    /// Abschnitt beginnt immer bei Sample 0, ein Sample kleiner als das des Vorgaengers wird auf
+    /// dieses angehoben. Ohne brauchbaren Abschnitt gilt [`DEFAULT_SAMPLES_PER_TICK`].
+    pub fn new(mut segments: Vec<TempoSegment>) -> Self {
+        segments.retain(|s| valid_spt(s.samples_per_tick));
+        // Stabil: bei gleichem Tick bleibt die Reihenfolge der Eingabe, der letzte gewinnt.
+        segments.sort_by_key(|s| s.tick);
+        let mut out: Vec<TempoSegment> = Vec::with_capacity(segments.len() + 1);
+        for seg in segments {
+            match out.last_mut() {
+                Some(last) if last.tick == seg.tick => *last = seg,
+                _ => out.push(seg),
+            }
+        }
+        match out.first_mut() {
+            None => return Self::default(),
+            Some(first) if first.tick > 0 => {
+                let spt = first.samples_per_tick;
+                out.insert(
+                    0,
+                    TempoSegment {
+                        tick: 0,
+                        sample: 0,
+                        samples_per_tick: spt,
+                    },
+                );
+            }
+            Some(first) => first.sample = 0,
+        }
+        let mut prev = 0;
+        for seg in &mut out {
+            seg.sample = seg.sample.max(prev);
+            prev = seg.sample;
+        }
+        Self {
+            segments: out.into_boxed_slice(),
+        }
     }
 
-    /// Ein einziges Tempo ueber den ganzen Song.
+    /// Ein einziges Tempo ueber den ganzen Song. Ein unbrauchbarer Wert ergibt
+    /// [`DEFAULT_SAMPLES_PER_TICK`].
     pub fn constant(samples_per_tick: f64) -> Self {
+        let samples_per_tick = if valid_spt(samples_per_tick) {
+            samples_per_tick
+        } else {
+            DEFAULT_SAMPLES_PER_TICK
+        };
         Self {
             segments: Box::new([TempoSegment {
                 tick: 0,
@@ -108,9 +161,36 @@ impl TempoTable {
     }
 
     /// Rechnet Tempo Wechsel `(tick, bpm)` in Abschnitte um.
+    ///
+    /// Die Samples der Abschnitte werden ueber die exakte Summe gerechnet und erst dann gerundet,
+    /// Rundungsfehler laufen also nicht ueber viele Wechsel auf. Wechsel mit unbrauchbarem Tempo
+    /// fallen weg, Rate oder PPQ 0 ergeben das Standardtempo.
     pub fn from_bpm(sample_rate: u32, ppq: u32, changes: &[(u64, f64)]) -> Self {
-        let _ = (sample_rate, ppq, changes);
-        Self::constant(DEFAULT_SAMPLES_PER_TICK)
+        if sample_rate == 0 || ppq == 0 {
+            return Self::default();
+        }
+        let scale = f64::from(sample_rate) * 60.0 / f64::from(ppq);
+        let mut changes: Vec<(u64, f64)> = changes
+            .iter()
+            .filter(|&&(_, bpm)| bpm.is_finite() && bpm > 0.0)
+            .map(|&(tick, bpm)| (tick, scale / bpm))
+            .filter(|&(_, spt)| valid_spt(spt))
+            .collect();
+        changes.sort_by_key(|&(tick, _)| tick);
+        let mut segments: Vec<TempoSegment> = Vec::with_capacity(changes.len());
+        let mut exact = 0.0f64;
+        for (tick, spt) in changes {
+            if let Some(prev) = segments.last() {
+                exact += tick.saturating_sub(prev.tick) as f64 * prev.samples_per_tick;
+            }
+            segments.push(TempoSegment {
+                tick,
+                // `as` saettigt, auch bei unendlich.
+                sample: exact.round() as u64,
+                samples_per_tick: spt,
+            });
+        }
+        Self::new(segments)
     }
 
     pub fn segments(&self) -> &[TempoSegment] {
@@ -118,16 +198,44 @@ impl TempoTable {
     }
 
     /// Erstes Sample, das zu `tick` gehoert.
+    ///
+    /// Ohne Allokation und ohne Panic, ein Ueberlauf saettigt.
     pub fn tick_to_sample(&self, tick: u64) -> u64 {
-        let _ = tick;
-        0
+        let i = self
+            .segments
+            .partition_point(|s| s.tick <= tick)
+            .saturating_sub(1);
+        let Some(seg) = self.segments.get(i) else {
+            return 0;
+        };
+        let exact = tick.saturating_sub(seg.tick) as f64 * seg.samples_per_tick;
+        seg.sample
+            .saturating_add((exact - EPS).ceil().max(0.0) as u64)
     }
 
     /// Tick, in dem `sample` liegt.
+    ///
+    /// Ohne Allokation und ohne Panic, ein Ueberlauf saettigt.
     pub fn sample_to_tick(&self, sample: u64) -> u64 {
-        let _ = sample;
-        0
+        let i = self
+            .segments
+            .partition_point(|s| s.sample <= sample)
+            .saturating_sub(1);
+        let Some(seg) = self.segments.get(i) else {
+            return 0;
+        };
+        let exact = sample.saturating_sub(seg.sample) as f64 / seg.samples_per_tick;
+        seg.tick.saturating_add((exact + EPS).floor() as u64)
     }
+}
+
+fn valid_spt(spt: f64) -> bool {
+    spt.is_finite() && spt > 0.0
+}
+
+/// Nicht endlich wird 0, sonst auf `lo..=hi` begrenzt.
+fn finite_clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x.is_finite() { x.clamp(lo, hi) } else { 0.0 }
 }
 
 impl Default for TempoTable {
@@ -213,11 +321,39 @@ impl Plan {
     }
 
     /// Macht den Plan stimmig, ohne zu paniken. Laeuft in `set_plan` vor dem Senden.
-    pub fn normalize(&mut self) {}
+    ///
+    /// * Pegel und Pan von Spuren und Bereichen: nicht endlich wird 0, sonst begrenzt auf
+    ///   `0..=MAX_TRACK_GAIN`, `0..=MAX_REGION_GAIN` und `-1..=1`.
+    /// * Bereiche ohne Laenge oder mit unbekannter Spur fallen weg, ein Ende hinter `u64::MAX`
+    ///   wird gekuerzt, danach stabil nach Beginn sortiert.
+    /// * Noten werden nach Sample sortiert, Anschlag auf `0..=1` begrenzt.
+    /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg.
+    ///
+    /// Die Tempo Tabelle ist schon durch ihren Bau stimmig.
+    pub fn normalize(&mut self) {
+        for t in &mut self.tracks {
+            t.gain = finite_clamp(t.gain, 0.0, MAX_TRACK_GAIN);
+            t.pan = finite_clamp(t.pan, -1.0, 1.0);
+        }
+        let tracks = self.tracks.len();
+        self.regions
+            .retain(|r| r.len_samples > 0 && r.track < tracks);
+        for r in &mut self.regions {
+            r.len_samples = r.len_samples.min(u64::MAX - r.start_sample);
+            r.gain = finite_clamp(r.gain, 0.0, MAX_REGION_GAIN);
+        }
+        self.regions.retain(|r| r.len_samples > 0);
+        self.regions.sort_by_key(|r| r.start_sample);
+        for n in &mut self.notes {
+            n.velocity = finite_clamp(n.velocity, 0.0, 1.0);
+        }
+        self.notes.sort_by_key(|n| n.sample);
+        self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
+    }
 
     /// Ob der Plan Bereiche oder Noten hat. Nur ohne Inhalt spielt das Testmuster.
     pub fn has_content(&self) -> bool {
-        false
+        !self.regions.is_empty() || !self.notes.is_empty()
     }
 }
 
@@ -234,7 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_audio_trims_to_the_shorter_channel_and_doubles_mono() {
         let a = ClipAudio::new(vec![1.0, 2.0, 3.0], vec![4.0, 5.0]);
         assert_eq!(a.len(), 2);
@@ -247,7 +382,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn constant_table_converts_both_ways() {
         let t = TempoTable::constant(25.0);
         assert_eq!(t.tick_to_sample(0), 0);
@@ -258,7 +392,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn from_bpm_builds_segments_with_tempo_changes() {
         // 120 BPM, ab Takt 2 (Tick 3840 bei 960 PPQ) 60 BPM, ab Tick 7680 240 BPM.
         let t = TempoTable::from_bpm(48_000, 960, &[(0, 120.0), (3840, 60.0), (7680, 240.0)]);
@@ -278,7 +411,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn conversion_round_trips_and_stays_monotonic() {
         let t = TempoTable::from_bpm(44_100, 960, &[(0, 133.0), (1000, 71.5), (5000, 187.25)]);
         let mut last = 0;
@@ -298,7 +430,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn table_repairs_bad_input_without_panic() {
         // Leer: Standardtempo.
         assert_eq!(
@@ -348,7 +479,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn normalize_sorts_saturates_and_drops_unusable_parts() {
         let mut p = Plan::new(7, 48_000);
         p.tracks = vec![

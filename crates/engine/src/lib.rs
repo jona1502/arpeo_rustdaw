@@ -3,6 +3,7 @@ pub mod graph;
 pub mod insert;
 pub mod meter;
 pub mod plan;
+mod playback;
 pub mod position;
 
 pub use engine::{

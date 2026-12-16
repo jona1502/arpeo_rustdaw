@@ -39,8 +39,21 @@ pub struct PositionReader {
 impl PositionReader {
     /// Liest Tick und Plan als zusammengehoeriges Paar.
     pub fn read(&self) -> SongPosition {
-        let _ = &self.cell;
-        SongPosition::default()
+        let c = &*self.cell;
+        loop {
+            let before = c.seq.load(Ordering::Acquire);
+            if before % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let tick = c.tick.load(Ordering::Relaxed);
+            let plan = c.plan.load(Ordering::Relaxed);
+            // Die beiden Werte muessen gelesen sein, bevor der Zaehler erneut gelesen wird.
+            fence(Ordering::Acquire);
+            if c.seq.load(Ordering::Relaxed) == before {
+                return SongPosition { tick, plan };
+            }
+        }
     }
 }
 
@@ -59,14 +72,17 @@ impl PositionWriter {
     }
 
     /// Schreibt ein neues Paar, ohne Allokation, Sperre oder Warten.
-    pub(crate) fn write(&self, _pos: SongPosition) {
-        let _ = (
-            &self.cell.seq,
-            &self.cell.tick,
-            &self.cell.plan,
-            Ordering::Relaxed,
-        );
-        fence(Ordering::SeqCst);
+    ///
+    /// Es gibt genau einen Schreiber (die Engine), deshalb reicht Laden und Speichern des Zaehlers.
+    pub(crate) fn write(&self, pos: SongPosition) {
+        let c = &*self.cell;
+        let seq = c.seq.load(Ordering::Relaxed);
+        c.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        // Der ungerade Zaehler muss sichtbar sein, bevor sich die Werte aendern.
+        fence(Ordering::Release);
+        c.tick.store(pos.tick, Ordering::Relaxed);
+        c.plan.store(pos.plan, Ordering::Relaxed);
+        c.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 }
 
@@ -75,7 +91,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reader_sees_the_last_written_pair() {
         let w = PositionWriter::default();
         let r = w.reader();
@@ -99,7 +114,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reader_never_mixes_two_writes() {
         // Der Schreiber legt immer Paare mit tick == plan ab, der Leser darf nie ein gemischtes
         // Paar sehen, auch wenn beide gleichzeitig laufen.

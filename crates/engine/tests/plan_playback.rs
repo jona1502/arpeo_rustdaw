@@ -105,7 +105,6 @@ fn max_step(out: &[[f32; 2]]) -> f32 {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn region_start_length_offset_and_gain_are_sample_exact() {
     let c = FRAC_PI_4.cos();
     for block in [1usize, 37, 256, 300, 4096] {
@@ -141,7 +140,6 @@ fn region_start_length_offset_and_gain_are_sample_exact() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn region_stops_at_the_end_of_its_source() {
     // Quelle mit 2000 Frames, Offset 1500: nur 500 Frames klingen, der Rest des Bereichs ist still.
     // Ein zweiter Bereich beginnt hinter dem Ende der Quelle und bleibt ganz still.
@@ -170,7 +168,6 @@ fn region_stops_at_the_end_of_its_source() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn overlapping_regions_sum() {
     let p = plan(
         1,
@@ -197,7 +194,6 @@ fn overlapping_regions_sum() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn mute_and_solo_from_the_plan() {
     // Spur 1 ist solo, Spur 2 solo und stumm, Spur 0 ohne Solo: nur Spur 1 klingt.
     let tracks = vec![
@@ -232,7 +228,6 @@ fn mute_and_solo_from_the_plan() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn seek_jumps_to_the_tick_after_a_short_crossfade() {
     for block in [37usize, 512] {
         let p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
@@ -273,7 +268,6 @@ fn seek_jumps_to_the_tick_after_a_short_crossfade() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn seek_does_not_click() {
     let p = plan(
         1,
@@ -293,7 +287,6 @@ fn seek_does_not_click() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn loop_wraps_exactly_at_its_end() {
     for block in [37usize, 512, 4096] {
         let mut p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
@@ -325,7 +318,6 @@ fn loop_wraps_exactly_at_its_end() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn loop_seam_does_not_click() {
     // 4321 Frames sind keine ganze Zahl Perioden von 220 Hz, die Naht trifft eine andere Phase.
     let mut p = plan(
@@ -343,7 +335,6 @@ fn loop_seam_does_not_click() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn loop_off_or_behind_the_end_plays_on() {
     let mut p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
     p.loop_range = Some((1000, 5000));
@@ -361,7 +352,6 @@ fn loop_off_or_behind_the_end_plays_on() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn plan_swap_mid_playback_crossfades_and_returns_the_old_plan() {
     let a = source(200_000);
     let b = source(200_000);
@@ -401,7 +391,6 @@ fn plan_swap_mid_playback_crossfades_and_returns_the_old_plan() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn plan_swap_with_a_new_tempo_keeps_the_tick() {
     let p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
     let (mut e, mut tx, pos) = setup(p);
@@ -423,7 +412,6 @@ fn plan_swap_with_a_new_tempo_keeps_the_tick() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn only_the_newest_plan_is_taken_and_a_full_ring_returns_the_plan() {
     let (mut e, mut tx) = demo_engine(SR as f32);
     let pos = e.position();
@@ -448,7 +436,6 @@ fn only_the_newest_plan_is_taken_and_a_full_ring_returns_the_plan() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn many_swaps_while_playing_free_every_old_source() {
     let (mut e, mut tx) = demo_engine(SR as f32);
     tx.send(Command::Play).unwrap();
@@ -473,7 +460,6 @@ fn many_swaps_while_playing_free_every_old_source() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn stop_keeps_the_position_and_play_continues() {
     let p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
     let (mut e, mut tx, pos) = setup(p);
@@ -494,7 +480,6 @@ fn stop_keeps_the_position_and_play_continues() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_plan_with_regions_mutes_the_test_pattern() {
     // Der Bereich liegt weit hinten, bis dahin muss es ganz still sein.
     let p = plan(
@@ -513,7 +498,6 @@ fn a_plan_with_regions_mutes_the_test_pattern() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn an_empty_plan_keeps_the_test_pattern_and_the_golden_hash() {
     // Gleicher Wert wie `render_matches_golden_hash` in engine.rs, dort ohne Plan.
     const GOLDEN: u64 = 0x5f10_0e1f_6393_caf9;
@@ -544,7 +528,6 @@ fn an_empty_plan_keeps_the_test_pattern_and_the_golden_hash() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_plan_for_another_rate_plays_silence_but_moves_on() {
     let mut p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
     p.sample_rate = 44_100;
@@ -556,7 +539,6 @@ fn a_plan_for_another_rate_plays_silence_but_moves_on() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn without_a_plan_seek_is_ignored_and_the_position_is_zero() {
     let (mut e, mut tx) = demo_engine(SR as f32);
     let pos = e.position();
