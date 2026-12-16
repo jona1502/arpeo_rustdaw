@@ -7,5 +7,7 @@
 //! [`crate::mixer::view::MixerEvent`] über dieselben Edits wie im unteren Mixer.
 
 pub mod filter;
+pub mod inspector;
 pub mod layout;
 pub mod rows;
+pub mod view;
