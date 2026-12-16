@@ -2,6 +2,7 @@
 
 pub mod demo;
 pub mod inserts;
+pub mod playhead;
 pub mod send_track;
 pub mod track_list;
 pub mod track_manage_view;
