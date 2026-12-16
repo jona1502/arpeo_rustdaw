@@ -1,90 +1,391 @@
 //! Stereo Kompressor (Feed Forward) mit weichem Knie, Sidechain und Parallelmix.
+//!
+//! Verfahren pro Sample: Das Schluesselsignal (bei [`Effect::process`] das
+//! Eingangssignal selbst, bei [`Compressor::process_sidechain`] ein externes
+//! Signal) laeuft optional durch einen Hochpass und in den Detektor (Spitze
+//! oder Effektivwert). Der Pegel beider Kanaele wird nach dem Link Faktor
+//! gemischt, in dB umgerechnet und durch die statische Kennlinie (Schwelle,
+//! Verhaeltnis, Knie) in eine Ziel Absenkung verwandelt. Diese wird in dB
+//! mit Anstiegs und Rueckstellzeit geglaettet, als Verstaerkung auf das
+//! Signal angewendet und mit dem Trockensignal gemischt.
+//!
+//! Alle Zustaende liegen im Konstruktor, danach gibt es keine Allokation.
 
+use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use std::f32::consts::{FRAC_1_SQRT_2, SQRT_2};
+
+/// Ab diesem Verhaeltnis gilt die Kennlinie als unendlich steil (Limiting).
+const RATIO_INF: f32 = 100.0;
+/// Fensterzeit des Effektivwert Detektors in Sekunden.
+const RMS_SECS: f32 = 0.010;
+/// Glaettung von Mix und Ausgleich in Sekunden.
+const SMOOTH_SECS: f32 = 0.005;
+/// Kleinster erkannter Pegel (-120 dB), schuetzt vor log10(0).
+const MIN_LEVEL: f32 = 1e-6;
+/// Faktor von dB auf den natuerlichen Logarithmus des Amplitudenfaktors.
+const DB_TO_NEPER: f32 = std::f32::consts::LN_10 / 20.0;
+/// Absenkung in dB, ab der die automatische Rueckstellung ganz langsam ist.
+const AUTO_FULL_DB: f32 = 12.0;
+/// Faktoren auf die Rueckstellzeit bei kurzem Stoss und bei dichtem Material.
+const AUTO_FAST: f32 = 0.3;
+const AUTO_SLOW: f32 = 2.0;
+/// Der gleitende Mittelwert der Absenkung ist so viel traeger als die Rueckstellzeit.
+const AUTO_AVG_FACTOR: f32 = 4.0;
+const MIN_SR: f32 = 8_000.0;
+const MAX_SR: f32 = 768_000.0;
 
 /// Art der Pegelerkennung im Detektor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetectorMode {
     /// Momentaner Spitzenpegel.
     Peak,
-    /// Effektivwert ueber ein kurzes Fenster.
+    /// Effektivwert ueber ein kurzes Fenster, ein Sinus zeigt seinen Scheitelwert.
     Rms,
 }
 
-/// Stereo Kompressor. Platzhalter, die Umsetzung folgt im naechsten Commit.
+/// Wertet nur endliche Werte aus und begrenzt sie auf den Bereich.
+fn set_clamped(slot: &mut f32, value: f32, lo: f32, hi: f32) {
+    if value.is_finite() {
+        *slot = value.clamp(lo, hi);
+    }
+}
+
+fn time_coef(ms: f32, sr: f32) -> f32 {
+    1.0 - (-1.0 / (ms * 0.001 * sr)).exp()
+}
+
+/// Stereo Kompressor mit Gain Reduction Anzeige und externem Sidechain.
 pub struct Compressor {
-    _sample_rate: f32,
+    sr: f32,
+    threshold_db: f32,
+    ratio: f32,
+    knee_db: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    auto_release: bool,
+    makeup_db: f32,
+    auto_makeup: bool,
+    mix_target: f32,
+    link: f32,
+    detector: DetectorMode,
+    hpf_hz: f32,
+    // Abgeleitete Koeffizienten
+    attack_coef: f32,
+    release_coef: f32,
+    avg_coef: f32,
+    rms_coef: f32,
+    smooth_coef: f32,
+    // Geglaettete Ausgangsparameter
+    mix: f32,
+    makeup_target: f32,
+    makeup: f32,
+    // Detektor Zustand
+    hpf_l: Biquad,
+    hpf_r: Biquad,
+    ms_l: f32,
+    ms_r: f32,
+    // Absenkung in dB (<= 0) und ihr gleitender Mittelwert (>= 0), je Kanal
+    gr_l: f32,
+    gr_r: f32,
+    avg_l: f32,
+    avg_r: f32,
 }
 
 impl Compressor {
-    /// Neuer Kompressor mit neutralen Voreinstellungen.
+    /// Neuer Kompressor: -18 dB, 2:1, 6 dB Knie, 10 ms, 100 ms, Spitzenpegel.
     pub fn new(sample_rate: f32) -> Self {
-        Self {
-            _sample_rate: sample_rate,
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(MIN_SR, MAX_SR)
+        } else {
+            48_000.0
+        };
+        let hpf = || Biquad::new(sr, FilterKind::HighPass, 100.0, FRAC_1_SQRT_2, 0.0);
+        let mut c = Self {
+            sr,
+            threshold_db: -18.0,
+            ratio: 2.0,
+            knee_db: 6.0,
+            attack_ms: 10.0,
+            release_ms: 100.0,
+            auto_release: false,
+            makeup_db: 0.0,
+            auto_makeup: false,
+            mix_target: 1.0,
+            link: 1.0,
+            detector: DetectorMode::Peak,
+            hpf_hz: 0.0,
+            attack_coef: 0.0,
+            release_coef: 0.0,
+            avg_coef: 0.0,
+            rms_coef: 0.0,
+            smooth_coef: 0.0,
+            mix: 1.0,
+            makeup_target: 1.0,
+            makeup: 1.0,
+            hpf_l: hpf(),
+            hpf_r: hpf(),
+            ms_l: 0.0,
+            ms_r: 0.0,
+            gr_l: 0.0,
+            gr_r: 0.0,
+            avg_l: 0.0,
+            avg_r: 0.0,
+        };
+        c.update_coefs();
+        c.update_makeup();
+        c.snap();
+        c
+    }
+
+    /// Schwelle in dB, begrenzt auf -80 bis 0.
+    pub fn set_threshold_db(&mut self, db: f32) {
+        set_clamped(&mut self.threshold_db, db, -80.0, 0.0);
+        self.update_makeup();
+    }
+
+    /// Verhaeltnis 1:1 bis 100:1, ab 100 gilt es als unendlich (Limiting).
+    pub fn set_ratio(&mut self, ratio: f32) {
+        set_clamped(&mut self.ratio, ratio, 1.0, RATIO_INF);
+        self.update_makeup();
+    }
+
+    /// Kniebreite in dB, 0 ist hartes Knie.
+    pub fn set_knee_db(&mut self, db: f32) {
+        set_clamped(&mut self.knee_db, db, 0.0, 48.0);
+        self.update_makeup();
+    }
+
+    /// Anstiegszeit in Millisekunden (0,01 bis 500).
+    pub fn set_attack_ms(&mut self, ms: f32) {
+        set_clamped(&mut self.attack_ms, ms, 0.01, 500.0);
+        self.update_coefs();
+    }
+
+    /// Rueckstellzeit in Millisekunden (1 bis 5000).
+    pub fn set_release_ms(&mut self, ms: f32) {
+        set_clamped(&mut self.release_ms, ms, 1.0, 5000.0);
+        self.update_coefs();
+    }
+
+    /// Programmabhaengige Rueckstellzeit ein oder aus. Eingeschaltet ist die
+    /// Rueckstellung bei kurzen Stoessen schneller und bei anhaltend starker
+    /// Absenkung langsamer als die eingestellte Zeit.
+    pub fn set_auto_release(&mut self, on: bool) {
+        self.auto_release = on;
+    }
+
+    /// Ausgleichsverstaerkung in dB (-24 bis 36), wirkt nur auf das bearbeitete Signal.
+    pub fn set_makeup_db(&mut self, db: f32) {
+        set_clamped(&mut self.makeup_db, db, -24.0, 36.0);
+        self.update_makeup();
+    }
+
+    /// Automatischen Ausgleich ein oder aus. Er hebt so an, wie ein Signal bei
+    /// 0 dBFS abgesenkt wuerde, und kommt zum manuellen Ausgleich hinzu.
+    pub fn set_auto_makeup(&mut self, on: bool) {
+        self.auto_makeup = on;
+        self.update_makeup();
+    }
+
+    /// Anteil des bearbeiteten Signals, 0 trocken bis 1 voll bearbeitet.
+    pub fn set_mix(&mut self, mix: f32) {
+        set_clamped(&mut self.mix_target, mix, 0.0, 1.0);
+    }
+
+    /// Kopplung der Kanaele, 0 getrennt bis 1 gemeinsame Absenkung.
+    pub fn set_stereo_link(&mut self, link: f32) {
+        set_clamped(&mut self.link, link, 0.0, 1.0);
+    }
+
+    /// Wahl zwischen Spitzen und Effektivwert Erkennung.
+    pub fn set_detector(&mut self, mode: DetectorMode) {
+        self.detector = mode;
+    }
+
+    /// Hochpass im Detektor in Hz (20 bis 2000), 0 oder weniger schaltet ihn aus.
+    pub fn set_sidechain_hpf_hz(&mut self, hz: f32) {
+        if !hz.is_finite() {
+            return;
+        }
+        if hz <= 0.0 {
+            self.hpf_hz = 0.0;
+            return;
+        }
+        self.hpf_hz = hz.clamp(20.0, 2000.0);
+        self.hpf_l.set_params(self.hpf_hz, FRAC_1_SQRT_2, 0.0);
+        self.hpf_r.set_params(self.hpf_hz, FRAC_1_SQRT_2, 0.0);
+        self.hpf_l.snap();
+        self.hpf_r.snap();
+    }
+
+    /// Uebernimmt die geglaetteten Parameter (Mix, Ausgleich) ohne Uebergang.
+    pub fn snap(&mut self) {
+        self.mix = self.mix_target;
+        self.makeup = self.makeup_target;
+    }
+
+    /// Aktuelle Pegelabsenkung in dB als positive Zahl (staerkerer Kanal), fuer die Anzeige.
+    pub fn gain_reduction_db(&self) -> f32 {
+        let gr = -self.gr_l.min(self.gr_r).min(0.0);
+        if gr < 1e-6 { 0.0 } else { gr }
+    }
+
+    /// Bearbeitet das Signal, der Detektor hoert auf das Schluesselsignal
+    /// `sc_left`/`sc_right`. Die kuerzeste der vier Laengen zaehlt, der Rest
+    /// bleibt unveraendert.
+    pub fn process_sidechain(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sc_left: &[f32],
+        sc_right: &[f32],
+    ) {
+        for (((l, r), kl), kr) in left
+            .iter_mut()
+            .zip(right.iter_mut())
+            .zip(sc_left)
+            .zip(sc_right)
+        {
+            let (out_l, out_r) = self.tick(*l, *r, *kl, *kr);
+            *l = out_l;
+            *r = out_r;
         }
     }
 
-    /// Schwelle in dB.
-    pub fn set_threshold_db(&mut self, _db: f32) {}
-
-    /// Verhaeltnis 1:1 bis 100:1, ab 100 gilt es als unendlich (Limiting).
-    pub fn set_ratio(&mut self, _ratio: f32) {}
-
-    /// Kniebreite in dB, 0 ist hartes Knie.
-    pub fn set_knee_db(&mut self, _db: f32) {}
-
-    /// Anstiegszeit in Millisekunden.
-    pub fn set_attack_ms(&mut self, _ms: f32) {}
-
-    /// Rueckstellzeit in Millisekunden.
-    pub fn set_release_ms(&mut self, _ms: f32) {}
-
-    /// Programmabhaengige Rueckstellzeit ein oder aus.
-    pub fn set_auto_release(&mut self, _on: bool) {}
-
-    /// Ausgleichsverstaerkung in dB.
-    pub fn set_makeup_db(&mut self, _db: f32) {}
-
-    /// Automatischen Ausgleich ein oder aus.
-    pub fn set_auto_makeup(&mut self, _on: bool) {}
-
-    /// Anteil des bearbeiteten Signals, 0 trocken bis 1 voll bearbeitet.
-    pub fn set_mix(&mut self, _mix: f32) {}
-
-    /// Kopplung der Kanaele, 0 getrennt bis 1 gemeinsame Absenkung.
-    pub fn set_stereo_link(&mut self, _link: f32) {}
-
-    /// Wahl zwischen Spitzen und Effektivwert Erkennung.
-    pub fn set_detector(&mut self, _mode: DetectorMode) {}
-
-    /// Hochpass im Detektor in Hz, 0 schaltet ihn aus.
-    pub fn set_sidechain_hpf_hz(&mut self, _hz: f32) {}
-
-    /// Uebernimmt geglaettete Parameter ohne Uebergang.
-    pub fn snap(&mut self) {}
-
-    /// Aktuelle Pegelabsenkung in dB als positive Zahl, fuer die Anzeige.
-    pub fn gain_reduction_db(&self) -> f32 {
-        0.0
+    fn update_coefs(&mut self) {
+        self.attack_coef = time_coef(self.attack_ms, self.sr);
+        self.release_coef = time_coef(self.release_ms, self.sr);
+        self.avg_coef = time_coef(self.release_ms * AUTO_AVG_FACTOR, self.sr);
+        self.rms_coef = time_coef(RMS_SECS * 1000.0, self.sr);
+        self.smooth_coef = time_coef(SMOOTH_SECS * 1000.0, self.sr);
     }
 
-    /// Bearbeitet das Signal, der Detektor hoert auf das Schluesselsignal.
-    pub fn process_sidechain(
-        &mut self,
-        _left: &mut [f32],
-        _right: &mut [f32],
-        _sc_left: &[f32],
-        _sc_right: &[f32],
-    ) {
+    fn update_makeup(&mut self) {
+        let auto = if self.auto_makeup {
+            -self.static_gr_db(0.0)
+        } else {
+            0.0
+        };
+        self.makeup_target = (((self.makeup_db + auto) * DB_TO_NEPER).exp()).min(1000.0);
+    }
+
+    /// Statische Kennlinie: Absenkung in dB (<= 0) fuer einen Pegel in dB.
+    fn static_gr_db(&self, level_db: f32) -> f32 {
+        let slope = if self.ratio >= RATIO_INF {
+            -1.0
+        } else {
+            1.0 / self.ratio - 1.0
+        };
+        let over = level_db - self.threshold_db;
+        let knee = self.knee_db;
+        if 2.0 * over < -knee {
+            0.0
+        } else if knee > 0.0 && 2.0 * over <= knee {
+            let x = over + knee * 0.5;
+            slope * x * x / (2.0 * knee)
+        } else {
+            slope * over
+        }
+    }
+
+    /// Erkannter Pegel (linear) eines Kanals.
+    fn detect(mode: DetectorMode, ms: &mut f32, rms_coef: f32, key: f32) -> f32 {
+        match mode {
+            DetectorMode::Peak => key.abs(),
+            DetectorMode::Rms => {
+                *ms = flush_denormal(*ms + rms_coef * (key * key - *ms));
+                ms.sqrt() * SQRT_2
+            }
+        }
+    }
+
+    /// Glaettet die Absenkung eines Kanals zum Ziel und fuehrt den Mittelwert nach.
+    fn smooth(&self, gr: f32, avg: f32, target: f32) -> (f32, f32) {
+        let coef = if target < gr {
+            self.attack_coef
+        } else if self.auto_release {
+            let depth = (avg / AUTO_FULL_DB).clamp(0.0, 1.0);
+            let factor = AUTO_FAST + (AUTO_SLOW - AUTO_FAST) * depth;
+            time_coef(self.release_ms * factor, self.sr)
+        } else {
+            self.release_coef
+        };
+        let gr = flush_denormal(gr + coef * (target - gr));
+        let avg = flush_denormal(avg + self.avg_coef * (-gr - avg));
+        (gr, avg)
+    }
+
+    fn target_for(&self, level: f32) -> f32 {
+        let db = 20.0 * level.max(MIN_LEVEL).log10();
+        self.static_gr_db(db)
+    }
+
+    /// Verarbeitet ein Stereo Sample mit dem Schluesselsignal `kl`/`kr`.
+    fn tick(&mut self, in_l: f32, in_r: f32, kl: f32, kr: f32) -> (f32, f32) {
+        let in_l = sanitize(in_l);
+        let in_r = sanitize(in_r);
+        let (kl, kr) = if self.hpf_hz > 0.0 {
+            (self.hpf_l.process_sample(kl), self.hpf_r.process_sample(kr))
+        } else {
+            (sanitize(kl), sanitize(kr))
+        };
+
+        let mode = self.detector;
+        let lvl_l = Self::detect(mode, &mut self.ms_l, self.rms_coef, kl);
+        let lvl_r = Self::detect(mode, &mut self.ms_r, self.rms_coef, kr);
+        let peak = lvl_l.max(lvl_r);
+        let lin_l = lvl_l + self.link * (peak - lvl_l);
+        let lin_r = lvl_r + self.link * (peak - lvl_r);
+
+        let target_l = self.target_for(lin_l);
+        let target_r = self.target_for(lin_r);
+        (self.gr_l, self.avg_l) = self.smooth(self.gr_l, self.avg_l, target_l);
+        (self.gr_r, self.avg_r) = self.smooth(self.gr_r, self.avg_r, target_r);
+
+        self.mix += self.smooth_coef * (self.mix_target - self.mix);
+        self.makeup += self.smooth_coef * (self.makeup_target - self.makeup);
+        let gain_l = (self.gr_l * DB_TO_NEPER).exp() * self.makeup;
+        let gain_r = (self.gr_r * DB_TO_NEPER).exp() * self.makeup;
+
+        let out_l = in_l * (1.0 - self.mix) + in_l * gain_l * self.mix;
+        let out_r = in_r * (1.0 - self.mix) + in_r * gain_r * self.mix;
+        (sanitize(out_l), sanitize(out_r))
     }
 }
 
 impl Effect for Compressor {
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.hpf_l.reset();
+        self.hpf_r.reset();
+        self.ms_l = 0.0;
+        self.ms_r = 0.0;
+        self.gr_l = 0.0;
+        self.gr_r = 0.0;
+        self.avg_l = 0.0;
+        self.avg_r = 0.0;
+    }
 
-    fn set_sample_rate(&mut self, _sr: f32) {}
+    fn set_sample_rate(&mut self, sr: f32) {
+        if !(sr.is_finite() && (MIN_SR..=MAX_SR).contains(&sr)) {
+            return;
+        }
+        self.sr = sr;
+        self.hpf_l.set_sample_rate(sr);
+        self.hpf_r.set_sample_rate(sr);
+        self.update_coefs();
+        self.reset();
+    }
 
-    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+    /// Bearbeitet beide Kanaele, das Eingangssignal dient als Schluessel.
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let (out_l, out_r) = self.tick(*l, *r, *l, *r);
+            *l = out_l;
+            *r = out_r;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -104,7 +405,7 @@ mod tests {
         let over = level_db - thr;
         if 2.0 * over < -knee {
             0.0
-        } else if 2.0 * over.abs() <= knee {
+        } else if knee > 0.0 && 2.0 * over.abs() <= knee {
             slope * (over + knee / 2.0).powi(2) / (2.0 * knee)
         } else {
             slope * over
@@ -140,7 +441,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn static_curve_rms_sine() {
         for knee in [0.0, 10.0] {
             for level in [-40.0, -30.0, -24.0, -20.0, -16.0, -10.0, -5.0, 0.0] {
@@ -157,7 +457,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn static_curve_peak_dc_is_exact() {
         for knee in [0.0, 6.0, 12.0] {
             for level in [-40.0, -26.0, -20.0, -14.0, -8.0, -2.0] {
@@ -177,7 +476,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn infinite_ratio_limits_to_threshold() {
         let mut c = fast(-20.0, 100.0, 0.0);
         let x = db_to_lin(-6.0);
@@ -186,7 +484,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn attack_reaches_63_percent_in_time_constant() {
         let mut c = Compressor::new(SR);
         c.set_threshold_db(-30.0);
@@ -206,7 +503,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_falls_to_37_percent_in_time_constant() {
         let mut c = Compressor::new(SR);
         c.set_threshold_db(-30.0);
@@ -226,7 +522,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn auto_release_depends_on_program() {
         let build = || {
             let mut c = Compressor::new(SR);
@@ -254,7 +549,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ratio_one_is_unity() {
         for knee in [0.0, 12.0] {
             let mut c = fast(-30.0, 1.0, knee);
@@ -270,7 +564,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_zero_is_dry() {
         let mut c = fast(-40.0, 10.0, 0.0);
         c.set_makeup_db(12.0);
@@ -286,7 +579,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_blends_dry_and_wet() {
         let mut c = fast(-30.0, 100.0, 0.0);
         c.set_mix(0.5);
@@ -297,7 +589,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn makeup_is_applied() {
         let mut c = fast(0.0, 4.0, 0.0);
         c.set_makeup_db(6.0);
@@ -307,7 +598,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn auto_makeup_restores_full_scale() {
         let mut c = fast(-20.0, 4.0, 0.0);
         c.set_auto_makeup(true);
@@ -317,7 +607,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stereo_link_one_gives_equal_gain() {
         let mut c = fast(-20.0, 8.0, 0.0);
         c.set_stereo_link(1.0);
@@ -329,7 +618,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stereo_link_zero_is_independent_and_half_is_between() {
         let mut c = fast(-20.0, 8.0, 0.0);
         c.set_stereo_link(0.0);
@@ -342,7 +630,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sidechain_key_ducks_main() {
         let mut c = fast(-10.0, 100.0, 0.0);
         let mut main_alone = vec![0.1; 9600];
@@ -369,7 +656,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sidechain_hpf_reduces_low_frequency_triggering() {
         let run = |hpf: f32| {
             let mut c = fast(-20.0, 4.0, 0.0);
@@ -389,7 +675,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_input_gives_finite_output() {
         let mut c = fast(-20.0, 4.0, 6.0);
         c.set_detector(DetectorMode::Rms);
@@ -405,7 +690,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_clears_state() {
         let mut c = fast(-30.0, 100.0, 0.0);
         c.set_detector(DetectorMode::Rms);
@@ -418,7 +702,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_parameters_are_ignored_or_clamped() {
         let reference = |f: &dyn Fn(&mut Compressor)| {
             let mut c = fast(-20.0, 4.0, 6.0);
@@ -466,7 +749,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unequal_lengths_and_empty_buffers_do_not_panic() {
         let mut c = fast(-20.0, 4.0, 0.0);
         c.process(&mut [], &mut []);
@@ -483,7 +765,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sample_rate_change_keeps_timing() {
         let mut c = Compressor::new(SR);
         c.set_sample_rate(96_000.0);
