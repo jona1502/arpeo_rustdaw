@@ -115,6 +115,10 @@ actions!(
         OpenSettings,
         /// Schaltet die Ghost Notes der Piano Roll ein oder aus (Strg+Umschalt+G).
         ToggleGhostNotes,
+        /// Zeigt den Mixer im unteren Bereich oder blendet ihn aus (F9).
+        ShowMixer,
+        /// Zeigt die Piano Roll im unteren Bereich oder blendet sie aus (F7).
+        ShowPianoRoll,
     ]
 );
 
@@ -317,7 +321,7 @@ pub struct Shell {
     /// Tastaturfokus des Verlaufs im unteren Dock.
     history_focus: FocusHandle,
     /// Der Fokus vor dem Öffnen des ersten offenen Fensters (Palette, Übersicht, Einstellungen,
-    /// BPM Frage) samt Ort, damit er beim Schließen zurückkehren kann.
+    /// Audio Einstellungen, BPM Frage) samt Ort, damit er beim Schließen zurückkehren kann.
     prev_focus: Option<(FocusHandle, FocusIn)>,
     /// Scrollstand der Verlaufsliste.
     history_scroll: ScrollHandle,
@@ -778,6 +782,10 @@ impl Shell {
     /// Zeigt die Seite im Hauptbereich.
     pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            if self.page == Page::Song {
+                self.song_page
+                    .update(cx, |song, cx| song.finish_timeline_input(cx));
+            }
             self.page = page;
             cx.notify();
         }
@@ -1453,6 +1461,7 @@ impl Shell {
             || self.shortcuts.is_some()
             || self.settings.is_some()
             || self.bpm_dialog.is_some()
+            || self.audio_settings.view().is_some()
     }
 
     /// Wo der Fokus gerade liegt, soweit das Element nur zeitweise gezeichnet wird.
@@ -1483,7 +1492,7 @@ impl Shell {
     /// Gibt den Fokus nach dem Schließen eines Fensters zurück: an das Element von vorher,
     /// wenn es noch gezeichnet wird, sonst an die Shell. Bleibt ein anderes Fenster offen,
     /// behält es den Fokus beim Schließen, der Merker bleibt dann stehen.
-    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open() {
             window.focus(&self.focus, cx);
             return;
@@ -1548,7 +1557,8 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         self.rescue_orphaned_focus(window, cx);
-        if self.audio_settings.take_open_request() {
+        if self.audio_settings.take_open_request() && self.audio_settings.view().is_none() {
+            self.remember_focus(window, cx);
             self.audio_settings.open(t, window, cx);
         }
         if std::mem::take(&mut self.shortcuts_requested) && self.shortcuts.is_none() {
@@ -1629,6 +1639,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &ToggleGhostNotes, _window, cx| {
                 shell.run_command(VIEW_TOGGLE_GHOSTS, cx)
+            }))
+            .on_action(
+                cx.listener(|shell, _: &ShowMixer, _window, cx| shell.run_command(VIEW_MIXER, cx)),
+            )
+            .on_action(cx.listener(|shell, _: &ShowPianoRoll, _window, cx| {
+                shell.run_command(VIEW_PIANO_ROLL, cx)
             }))
             .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
                 shell.toggle_dock(DockSide::Left, cx)

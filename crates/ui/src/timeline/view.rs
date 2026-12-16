@@ -1344,6 +1344,12 @@ impl TimelineView {
         }
     }
 
+    /// Übernimmt eine offene Eingabe (Namen, Position), etwa weil die Seite verschwindet. Ohne
+    /// Eingabe passiert nichts.
+    pub fn finish_editing(&mut self, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
+    }
+
     fn cancel_editing(&mut self, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
             cx.notify();
@@ -1745,8 +1751,13 @@ impl Render for TimelineView {
                         .border_color(Hsla::from(if editing.error { t.rec } else { t.accent }))
                         .text_size(px(FONT_LABEL))
                         .text_color(Hsla::from(t.text))
-                        // Ein Klick ins Feld übernimmt die Eingabe nicht.
+                        // Ein Klick ins Feld übernimmt die Eingabe nicht, ein Klick irgendwo
+                        // außerhalb der Zeitleiste schon. Sonst bliebe das Feld offen, ohne
+                        // Fokus und ohne Weg hinein.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down_out(
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| this.commit_editing(cx)),
+                        )
                         .child(format!("{}\u{258F}", editing.field.text())),
                 );
                 // Die Positionseingabe erklärt unter dem Feld, was sie versteht.

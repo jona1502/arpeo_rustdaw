@@ -1110,6 +1110,13 @@ impl SongPage {
             .update(cx, |timeline, cx| timeline.set_edit_mode(mode, cx));
     }
 
+    /// Übernimmt eine offene Eingabe der Zeitleiste, bevor die Seite verschwindet. Sonst stünde
+    /// sie beim Zurückkehren ohne Fokus da.
+    pub fn finish_timeline_input(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.finish_editing(cx));
+    }
+
     /// Öffnet die Positionseingabe für den gewählten Clip (Befehl "Clip an Position setzen").
     pub fn spot_selected(&mut self, cx: &mut Context<Self>) {
         self.timeline
