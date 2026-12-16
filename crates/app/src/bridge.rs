@@ -134,7 +134,9 @@ pub struct StreamHealth {
 
 impl StreamHealth {
     /// Audio Thread: markiert den Stream als fehlerhaft, ohne Allokation, Sperre oder Ausgabe.
-    pub fn mark_failed(&self) {}
+    pub fn mark_failed(&self) {
+        self.failed.store(true, Ordering::Relaxed);
+    }
 
     /// Ob seit dem Start ein Fehler gemeldet wurde.
     pub fn has_failed(&self) -> bool {
@@ -281,6 +283,11 @@ pub struct EngineBridge {
     // Nur die `EngineLink` Impl hinter `gui` liest den Kern.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     core: BridgeCore,
+    // Nur die `EngineLink` Impl hinter `gui` meldet Stream Fehler.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    health: Arc<StreamHealth>,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    error_reported: bool,
     _stream: Option<cpal::Stream>,
 }
 
@@ -305,6 +312,8 @@ impl EngineBridge {
         let (core, _engine) = BridgeCore::demo(48_000.0);
         Self {
             core,
+            health: Arc::default(),
+            error_reported: false,
             _stream: None,
         }
     }
@@ -330,12 +339,15 @@ impl EngineBridge {
         let (core, mut engine) = BridgeCore::demo(sample_rate);
         let meter = core.meter();
         let mut scratch = [0.0f32; SCRATCH_LEN];
+        let health = Arc::new(StreamHealth::default());
+        let health_cb = Arc::clone(&health);
         let stream = device.build_output_stream(
             &config,
             move |data: &mut [f32], _| {
                 render_block(&mut engine, &mut scratch, data, channels, &meter);
             },
-            |err| eprintln!("Audio Fehler {err}"),
+            // Läuft unter ALSA im Audio Thread: nur das Flag setzen, nicht ausgeben.
+            move |_err| health_cb.mark_failed(),
             None,
         )?;
         stream.play()?;
@@ -345,6 +357,8 @@ impl EngineBridge {
         );
         Ok(Self {
             core,
+            health,
+            error_reported: false,
             _stream: Some(stream),
         })
     }
@@ -357,6 +371,11 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     }
 
     fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        // UI Thread: einen Stream Fehler genau einmal melden, nicht bei jedem Poll.
+        if !self.error_reported && self.health.has_failed() {
+            self.error_reported = true;
+            eprintln!("rustdaw: der Audio Stream hat einen Fehler gemeldet, der Ton kann fehlen");
+        }
         self.core.poll(sink);
     }
 }
@@ -685,7 +704,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stream_health_remembers_a_failure() {
         let health = StreamHealth::default();
         assert!(!health.has_failed());
