@@ -67,8 +67,28 @@ pub struct DetailWindow {
 /// Sichtbarer Teil eines Clips, der bei `rect_x` mit Breite `rect_w` liegt, in einer Ansicht der
 /// Breite `view_w`. `None`, wenn nichts sichtbar ist oder die Maße ungültig sind.
 pub fn detail_window(rect_x: f32, rect_w: f32, view_w: f32) -> Option<DetailWindow> {
-    let _ = (rect_x, rect_w, view_w);
-    todo!("implemented in next commit")
+    if !(rect_x.is_finite() && rect_w.is_finite() && view_w.is_finite())
+        || rect_w <= 0.0
+        || view_w <= 0.0
+    {
+        return None;
+    }
+    // Sichtbarer Bereich in Pixeln vom Clip Anfang aus.
+    let left = (-rect_x).max(0.0);
+    let right = rect_w.min(view_w - rect_x);
+    if right <= left {
+        return None;
+    }
+    let first = (left / COLUMN_PX).floor();
+    let last = (right / COLUMN_PX).ceil();
+    // `as usize` sättigt, `clamp` hält die Spaltenzahl in den Grenzen.
+    let columns = ((last - first) as usize).clamp(1, MAX_COLUMNS);
+    Some(DetailWindow {
+        from: f64::from(first * COLUMN_PX) / f64::from(rect_w),
+        to: f64::from((first + columns as f32) * COLUMN_PX) / f64::from(rect_w),
+        columns,
+        x: rect_x + first * COLUMN_PX,
+    })
 }
 
 /// Platzhalter ohne Audio: Rauschen mit Hüllkurve, bestimmt nur von der Clip Kennung.
@@ -375,7 +395,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn window_of_a_fully_visible_clip_covers_the_clip() {
         let w = detail_window(100.0, 400.0, 1000.0).unwrap();
         assert_eq!((w.from, w.columns, w.x), (0.0, 200, 100.0));
@@ -383,7 +402,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn window_of_a_scrolled_clip_starts_on_the_clip_grid() {
         // Clip beginnt 101 px links der Ansicht, die Ansicht ist 300 px breit.
         let w = detail_window(-101.0, 1000.0, 300.0).unwrap();
@@ -396,7 +414,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn window_is_none_when_nothing_is_visible_or_input_is_bad() {
         assert!(detail_window(1000.0, 50.0, 800.0).is_none());
         assert!(detail_window(-60.0, 50.0, 800.0).is_none());
@@ -406,7 +423,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn window_columns_are_bounded() {
         let w = detail_window(0.0, 1.0e9, 1.0e9).unwrap();
         assert_eq!(w.columns, MAX_COLUMNS);

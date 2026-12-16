@@ -84,8 +84,27 @@ impl PeakSource for AssetPeaks {
         columns: usize,
         out: &mut Vec<(f32, f32)>,
     ) -> bool {
-        let _ = (clip, from, to, columns, out);
-        todo!("implemented in next commit")
+        let ClipContent::Audio { asset, .. } = clip.content else {
+            return false;
+        };
+        let assets = self.assets.borrow();
+        let Some(info) = assets.get(asset) else {
+            return false;
+        };
+        let Some(levels) = info.detail.as_ref().filter(|_| info.nominal_ticks.0 > 0) else {
+            return false;
+        };
+        // Anteile des Clips auf Anteile der Datei umrechnen: Beginn und Länge des Clips in
+        // Ticks, bezogen auf die Länge der Datei bei der Tempo Karte des Imports.
+        let total = info.nominal_ticks.0 as f64;
+        let (offset, length) = (clip.offset.0 as f64, clip.length.0 as f64);
+        levels.columns(
+            (offset + from * length) / total,
+            (offset + to * length) / total,
+            columns,
+            out,
+        );
+        !out.is_empty()
     }
 }
 
@@ -242,7 +261,6 @@ mod tests {
     const BLOCKS: [(f32, f32); 4] = [(-0.5, 0.5), (-1.0, 0.2), (-0.1, 0.9), (0.0, 0.3)];
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn detail_follows_clip_offset_and_length() {
         let (source, id) = table_with_detail(1024, BLOCKS.to_vec(), 1000);
         // Ganzer Clip, ganze Datei.
@@ -262,7 +280,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn detail_past_the_file_end_is_silent() {
         let (source, id) = table_with_detail(1024, BLOCKS.to_vec(), 1000);
         let clip = audio_clip(id, 500, 1000);
@@ -272,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn detail_is_absent_without_data() {
         let (table, id) = table_with_peaks_only();
         let source = AssetPeaks::new(table);
