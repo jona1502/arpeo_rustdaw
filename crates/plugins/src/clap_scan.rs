@@ -5,30 +5,59 @@
 //! der abstürzen oder hängen kann, deshalb darf diese Funktion nie im Prozess der DAW laufen
 //! (ADR 0023).
 
+use std::ffi::CStr;
 use std::path::Path;
 
 use clack_host::prelude::PluginEntry;
 
-use crate::info::PluginInfo;
+use crate::info::{PluginFormat, PluginInfo};
 
 /// Lädt `path` und liefert alle Plugins seiner Plugin Fabrik. Plugins ohne ID werden übergangen.
 /// Die Audio Ports bleiben leer (siehe ADR 0023, braucht eine Instanz und clack-extensions).
 pub fn scan_clap_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
-    let _ = (path, describe);
-    Err("noch nicht umgesetzt".to_owned())
+    // SAFETY: `PluginEntry::load` öffnet die Bibliothek und ruft ihren `clap_entry.init` auf,
+    // also fremden Code, der gegen die CLAP Regeln verstoßen kann. Das lässt sich vom Host aus
+    // nicht absichern. Deshalb läuft diese Funktion nur im eigenen Scanner Prozess, der nach dem
+    // Auslesen endet: ein Absturz oder undefiniertes Verhalten trifft nur ihn, und die DAW wertet
+    // das als fehlgeschlagenen Scan (siehe `scanner::run_scan`). Der Eintrag lebt bis zum Ende
+    // dieser Funktion, länger als alle Beschreibungen, die aus ihm gelesen werden.
+    let entry = unsafe { PluginEntry::load(path) }
+        .map_err(|e| format!("{} ist kein ladbares CLAP: {e}", path.display()))?;
+    describe(&entry, path)
 }
 
 /// Liest die Plugins aus der Plugin Fabrik eines geladenen Eintrags.
 fn describe(entry: &PluginEntry, path: &Path) -> Result<Vec<PluginInfo>, String> {
-    let _ = (entry, path);
-    Ok(Vec::new())
+    let factory = entry
+        .get_plugin_factory()
+        .ok_or_else(|| format!("{} hat keine Plugin Fabrik", path.display()))?;
+    let text = |s: Option<&CStr>| s.map(|s| s.to_string_lossy().into_owned());
+    let mut plugins = Vec::new();
+    for descriptor in factory.plugin_descriptors() {
+        let Some(id) = text(descriptor.id()).filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        plugins.push(PluginInfo {
+            format: PluginFormat::Clap,
+            path: path.to_path_buf(),
+            name: text(descriptor.name()).unwrap_or_else(|| id.clone()),
+            id,
+            vendor: text(descriptor.vendor()).unwrap_or_default(),
+            version: text(descriptor.version()).unwrap_or_default(),
+            features: descriptor
+                .features()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect(),
+            audio_ports: None,
+        });
+    }
+    Ok(plugins)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::discover::tests::temp_dir;
-    use crate::info::PluginFormat;
 
     #[test]
     fn a_file_that_is_no_library_is_an_error() {
@@ -101,7 +130,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn descriptors_of_a_loaded_entry_become_plugin_infos() {
         let entry = PluginEntry::load_from_clack::<stub::Entry>(c"/stub/stub.clap").unwrap();
         let got = describe(&entry, Path::new("/stub/stub.clap")).unwrap();
