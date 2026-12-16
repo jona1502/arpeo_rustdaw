@@ -77,6 +77,23 @@ pub enum InsertTarget {
     Master,
 }
 
+/// Eine fertig gebaute Effekt Instanz fuer einen Insert Platz (Stub, Umsetzung im naechsten Commit).
+pub struct InsertFx {
+    _private: (),
+}
+
+impl InsertFx {
+    /// Baut eine Instanz der Art, hier wird allokiert (nicht im Audio Thread).
+    pub fn new(_kind: InsertKind, _sample_rate: f32) -> Self {
+        todo!("implemented in next commit")
+    }
+
+    /// Art der Instanz.
+    pub fn kind(&self) -> InsertKind {
+        todo!("implemented in next commit")
+    }
+}
+
 /// Ein Platz: je eine Instanz jeder Art, `kind` waehlt die klingende.
 struct InsertSlot {
     kind: Option<InsertKind>,
@@ -132,6 +149,18 @@ impl InsertChain {
     /// Ob der Platz im Bypass steht.
     pub fn bypassed(&self, slot: usize) -> bool {
         self.slots.get(slot).is_some_and(|s| s.bypass)
+    }
+
+    /// Setzt eine fertig gebaute Instanz in den Platz (Stub). Gibt zurueck, was nicht mehr
+    /// gebraucht wird: die alte Instanz, oder die neue bei unbekanntem Platz und gleicher Art.
+    #[allow(clippy::boxed_local)] // Stub, wird im naechsten Commit umgesetzt
+    pub fn install(&mut self, _slot: usize, _fx: Box<InsertFx>) -> Option<Box<InsertFx>> {
+        todo!("implemented in next commit")
+    }
+
+    /// Leert den Platz (Stub) und gibt die alte Instanz zurueck.
+    pub fn clear(&mut self, _slot: usize) -> Option<Box<InsertFx>> {
+        todo!("implemented in next commit")
     }
 
     /// Waehlt die Art des Platzes, `None` leert ihn. Eine neue Art startet mit leerem
@@ -377,5 +406,52 @@ mod tests {
         chain.set_kind(0, None);
         assert!(chain.bypassed(0));
         assert_eq!(chain.kind(0), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn install_returns_the_replaced_instance() {
+        let mut chain = InsertChain::new(SR);
+        let delay = Box::new(InsertFx::new(InsertKind::Delay, SR));
+        assert!(chain.install(0, delay).is_none());
+        assert_eq!(chain.kind(0), Some(InsertKind::Delay));
+        let old = chain.install(0, Box::new(InsertFx::new(InsertKind::Eq, SR)));
+        assert_eq!(old.map(|b| b.kind()), Some(InsertKind::Delay));
+        assert_eq!(chain.kind(0), Some(InsertKind::Eq));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn install_of_same_kind_keeps_the_old_instance() {
+        let mut chain = InsertChain::new(SR);
+        chain.install(0, Box::new(InsertFx::new(InsertKind::Delay, SR)));
+        chain.set_param(0, 2, 1.0);
+        let spare = chain.install(0, Box::new(InsertFx::new(InsertKind::Delay, SR)));
+        assert_eq!(spare.map(|b| b.kind()), Some(InsertKind::Delay));
+        // Die alte Instanz klingt weiter, ihr Parameter (Mischung 1) ist noch da.
+        let mut burst = vec![0.0f32; 4800];
+        burst[0] = 1.0;
+        let out = run(&mut chain, &burst);
+        assert!(out[0].abs() < 1e-3, "Direktsignal bei Mischung 1");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn install_into_unknown_slot_hands_the_instance_back() {
+        let mut chain = InsertChain::new(SR);
+        let back = chain.install(INSERT_SLOTS, Box::new(InsertFx::new(InsertKind::Eq, SR)));
+        assert_eq!(back.map(|b| b.kind()), Some(InsertKind::Eq));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clear_empties_the_slot_and_returns_the_instance() {
+        let mut chain = InsertChain::new(SR);
+        assert!(chain.clear(0).is_none());
+        chain.install(0, Box::new(InsertFx::new(InsertKind::Reverb, SR)));
+        let old = chain.clear(0);
+        assert_eq!(old.map(|b| b.kind()), Some(InsertKind::Reverb));
+        assert_eq!(chain.kind(0), None);
+        assert!(chain.clear(INSERT_SLOTS).is_none());
     }
 }

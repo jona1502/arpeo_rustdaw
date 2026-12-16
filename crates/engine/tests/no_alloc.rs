@@ -9,16 +9,36 @@ struct Counting;
 
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    /// Solange gesetzt, zaehlt der Allokator nicht: die Sendeseite (Oberflaeche) darf allokieren,
+    /// sie baut die Effekt Instanzen. Gemessen wird nur, was `render` tut.
+    static UNMEASURED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fuehrt `f` aus, ohne dass die Allokationen zaehlen (Sendeseite).
+fn unmeasured<T>(f: impl FnOnce() -> T) -> T {
+    UNMEASURED.with(|u| u.set(true));
+    let out = f();
+    UNMEASURED.with(|u| u.set(false));
+    out
+}
+
+fn count() {
+    if !UNMEASURED.with(std::cell::Cell::get) {
+        ALLOCS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -133,23 +153,29 @@ fn render_with_inserts_and_kind_switches_does_not_allocate() {
             InsertTarget::Master,
         ] {
             let slot = i % 4;
-            tx.send(Command::SetInsertKind {
-                target,
-                slot,
-                kind: kinds[(i + slot) % kinds.len()],
+            unmeasured(|| {
+                tx.send(Command::SetInsertKind {
+                    target,
+                    slot,
+                    kind: kinds[(i + slot) % kinds.len()],
+                })
             })
             .unwrap();
-            tx.send(Command::SetInsertParam {
-                target,
-                slot,
-                param: (i % 7) as u8,
-                value: (i % 5) as f32 * 0.2,
+            unmeasured(|| {
+                tx.send(Command::SetInsertParam {
+                    target,
+                    slot,
+                    param: (i % 7) as u8,
+                    value: (i % 5) as f32 * 0.2,
+                })
             })
             .unwrap();
-            tx.send(Command::SetInsertBypass {
-                target,
-                slot: (i + 1) % 4,
-                bypass: i % 3 == 0,
+            unmeasured(|| {
+                tx.send(Command::SetInsertBypass {
+                    target,
+                    slot: (i + 1) % 4,
+                    bypass: i % 3 == 0,
+                })
             })
             .unwrap();
         }

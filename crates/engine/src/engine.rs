@@ -125,7 +125,7 @@ impl CommandReceiver {
 }
 
 /// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads (der Ring wird hier allokiert).
-pub fn command_queue() -> (CommandSender, CommandReceiver) {
+pub fn command_queue(_sample_rate: f32) -> (CommandSender, CommandReceiver) {
     let (tx, rx) = RingBuffer::new(COMMAND_CAPACITY);
     (CommandSender(tx), CommandReceiver(rx))
 }
@@ -287,6 +287,15 @@ impl Engine {
     /// Laenge eines 16tel Steps in Frames.
     fn step_frames(&self) -> f64 {
         60.0 / self.bpm as f64 / 4.0 * self.sample_rate as f64
+    }
+
+    /// Art des Insert Platzes, `None` bei leerem Platz oder unbekanntem Ziel.
+    pub fn insert_kind(&self, target: InsertTarget, slot: usize) -> Option<InsertKind> {
+        match target {
+            InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Master => Some(&self.master_inserts),
+        }
+        .and_then(|c| c.kind(slot))
     }
 
     /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
@@ -510,7 +519,7 @@ fn pattern(on: &[usize]) -> [bool; STEPS] {
 
 /// Ein kleiner Demo Beat mit Kick, Snare und Hi Hat.
 pub fn demo_engine(sample_rate: f32) -> (Engine, CommandSender) {
-    let (tx, rx) = command_queue();
+    let (tx, rx) = command_queue(sample_rate);
     let tracks = vec![
         Track::new("kick", samples::kick(sample_rate), pattern(&[0, 4, 8, 12])),
         Track::new("snare", samples::snare(sample_rate), pattern(&[4, 12])),
@@ -526,6 +535,7 @@ pub fn demo_engine(sample_rate: f32) -> (Engine, CommandSender) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::insert::INSERT_SLOTS;
 
     const SR: f32 = 44100.0;
 
@@ -613,7 +623,7 @@ mod tests {
     }
 
     fn one_track_engine(sample: Vec<f32>) -> (Engine, CommandSender) {
-        let (tx, rx) = command_queue();
+        let (tx, rx) = command_queue(SR);
         let track = Track::new("t", sample, pattern(&[0, 1, 2, 3]));
         (Engine::new(SR, rx, vec![track]), tx)
     }
@@ -656,7 +666,7 @@ mod tests {
     #[test]
     fn invalid_sample_rate_and_odd_buffers_do_not_panic() {
         for sr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            let (mut tx, rx) = command_queue();
+            let (mut tx, rx) = command_queue(SR);
             let track = Track::new("t", vec![0.5; 16], pattern(&[0]));
             let mut e = Engine::new(sr, rx, vec![track]);
             tx.send(Command::Play).unwrap();
@@ -756,7 +766,7 @@ mod tests {
 
     /// Eine Spur, nur links, Gain 1, Master 1: Ausgang entspricht dem Sample.
     fn plain_engine(sample: Vec<f32>, steps: &[usize]) -> (Engine, CommandSender) {
-        let (tx, rx) = command_queue();
+        let (tx, rx) = command_queue(SR);
         let track = Track::new("t", sample, pattern(steps));
         let mut e = Engine::new(SR, rx, vec![track]);
         let mut tx = tx;
@@ -824,7 +834,7 @@ mod tests {
 
     /// Eine Spur bei 48 kHz, nur Steps 0 bis 3, Sample kuerzer als ein Step.
     fn swing_engine(swing: f32) -> (Engine, CommandSender) {
-        let (mut tx, rx) = command_queue();
+        let (mut tx, rx) = command_queue(SR);
         let track = Track::new("t", vec![0.25; 1000], pattern(&[0, 1, 2, 3]));
         let mut e = Engine::new(48_000.0, rx, vec![track]);
         tx.send(Command::SetPan {
@@ -960,7 +970,7 @@ mod tests {
 
     #[test]
     fn queue_keeps_order() {
-        let (mut tx, mut rx) = command_queue();
+        let (mut tx, mut rx) = command_queue(SR);
         tx.send(Command::Play).unwrap();
         tx.send(Command::SetBpm(90.0)).unwrap();
         tx.send(Command::Stop).unwrap();
@@ -972,7 +982,7 @@ mod tests {
 
     #[test]
     fn full_queue_returns_error_instead_of_blocking() {
-        let (mut tx, mut rx) = command_queue();
+        let (mut tx, mut rx) = command_queue(SR);
         for _ in 0..COMMAND_CAPACITY {
             tx.send(Command::Play).unwrap();
         }
@@ -991,5 +1001,79 @@ mod tests {
         e.render(&mut [0.0; 16]);
         assert_eq!(e.bpm, 200.0);
         assert_eq!(e.master, 0.5);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn kind_commands_build_instances_on_the_sender_side() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let t = InsertTarget::Track(0);
+        for kind in [InsertKind::Delay, InsertKind::Eq, InsertKind::Reverb] {
+            tx.send(Command::SetInsertKind {
+                target: t,
+                slot: 1,
+                kind: Some(kind),
+            })
+            .unwrap();
+            e.render(&mut [0.0; 64]);
+            assert_eq!(e.insert_kind(t, 1), Some(kind));
+        }
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 1,
+            kind: None,
+        })
+        .unwrap();
+        e.render(&mut [0.0; 64]);
+        assert_eq!(e.insert_kind(t, 1), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn kind_commands_for_unknown_targets_do_not_desync_the_queues() {
+        let (mut e, mut tx) = demo_engine(SR);
+        for (target, slot) in [
+            (InsertTarget::Track(99), 0),
+            (InsertTarget::Track(0), 99),
+            (InsertTarget::Master, 99),
+        ] {
+            tx.send(Command::SetInsertKind {
+                target,
+                slot,
+                kind: Some(InsertKind::Reverb),
+            })
+            .unwrap();
+        }
+        // Danach muss ein gueltiger Befehl noch die passende Instanz bekommen.
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Master,
+            slot: 0,
+            kind: Some(InsertKind::Limiter),
+        })
+        .unwrap();
+        e.render(&mut [0.0; 64]);
+        assert_eq!(
+            e.insert_kind(InsertTarget::Master, 0),
+            Some(InsertKind::Limiter)
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn many_kind_switches_never_fill_the_queues() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let kinds = [InsertKind::Eq, InsertKind::Delay, InsertKind::Limiter];
+        for i in 0..5000usize {
+            tx.send(Command::SetInsertKind {
+                target: InsertTarget::Track(i % 3),
+                slot: i % INSERT_SLOTS,
+                kind: Some(kinds[i % 3]),
+            })
+            .expect("Ring voll");
+            if i % 700 == 699 {
+                e.render(&mut [0.0; 64]);
+            }
+        }
+        e.render(&mut [0.0; 64]);
     }
 }
