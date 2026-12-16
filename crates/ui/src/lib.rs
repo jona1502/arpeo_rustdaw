@@ -3,6 +3,7 @@
 
 pub mod layout;
 pub mod shell;
+pub mod step_grid;
 pub mod theme;
 
 use gpui::{

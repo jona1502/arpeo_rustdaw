@@ -9,3 +9,5 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+rustdaw-model = { path = "../model" }
+rustdaw-protocol = { path = "../protocol" }
