@@ -65,8 +65,23 @@ fn to_rgb(c: Color) -> Rgb {
 /// Der Edit, der die Farbe einer Spur auf `new` setzt. Trägt eine andere Spur `new` schon,
 /// tauschen beide, die andere bekommt die bisherige Farbe der geänderten Spur. `None`, wenn es
 /// die Spur nicht gibt oder sie `new` schon trägt.
-pub fn set_color_edit(_project: &Project, _track: TrackId, _new: Rgb) -> Option<SetTrackColorEdit> {
-    None
+pub fn set_color_edit(project: &Project, track: TrackId, new: Rgb) -> Option<SetTrackColorEdit> {
+    let t = project.track(track)?;
+    if t.color == new {
+        return None;
+    }
+    let swapped_with = project
+        .tracks
+        .iter()
+        .find(|other| other.id != track && other.color == new)
+        .map(|other| (other.id, other.color));
+    Some(SetTrackColorEdit {
+        track,
+        name: t.name.clone(),
+        old: t.color,
+        new,
+        swapped_with,
+    })
 }
 
 /// Eine Zelle der Farbauswahl: eine Palettenfarbe und ihr Zustand für die gewählte Spur.
@@ -81,8 +96,23 @@ pub struct Swatch {
 }
 
 /// Die Zellen der Farbauswahl für `track`, eine je Palettenfarbe in Palettenreihenfolge.
-pub fn swatches(_project: &Project, _palette: &[Color], _track: TrackId) -> Vec<Swatch> {
-    Vec::new()
+pub fn swatches(project: &Project, palette: &[Color], track: TrackId) -> Vec<Swatch> {
+    let own = project.track(track).map(|t| t.color);
+    palette
+        .iter()
+        .map(|&c| {
+            let color = to_rgb(c);
+            Swatch {
+                color,
+                used_by: project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id != track && t.color == color)
+                    .map(|t| t.id),
+                current: own == Some(color),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -208,7 +238,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_free_colour_is_set_without_a_swap() {
         let palette = Theme::dark().track_palette;
         let p = audio(&[palette[0], palette[1]]);
@@ -221,7 +250,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_used_colour_swaps_with_its_owner() {
         let palette = Theme::dark().track_palette;
         let p = audio(&[palette[0], palette[1], palette[2]]);
@@ -233,7 +261,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_swap_works_across_track_kinds() {
         let palette = Theme::dark().track_palette;
         let p = project_with(&[(TrackKind::Audio, palette[0]), (TrackKind::Bus, palette[1])]);
@@ -242,7 +269,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_edit_for_the_same_colour_or_a_missing_track() {
         let palette = Theme::dark().track_palette;
         let p = audio(&[palette[0]]);
@@ -251,7 +277,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn swatches_mark_current_and_used_colours() {
         let palette = Theme::dark().track_palette;
         let p = audio(&[palette[0], palette[2]]);
@@ -280,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_derived_colour_of_the_track_has_no_ring_in_the_grid() {
         let palette = Theme::dark().track_palette;
         let derived = sw(derived_color(palette[0], 1));
@@ -310,7 +334,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colours_stay_unique_after_any_fixed_sequence_of_edits() {
         use crate::history::History;
         use crate::song::new_track::new_track_edit;
@@ -363,7 +386,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_edit_and_its_undo_restore_both_colours_exactly() {
         let palette = Theme::dark().track_palette;
         let mut p = audio(&[palette[0], palette[1], palette[2]]);

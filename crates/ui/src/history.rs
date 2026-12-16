@@ -269,8 +269,42 @@ impl Edit for SetTrackColorEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
+    fn apply_project(&self, project: &mut Project) {
+        // Ohne die Spur ändert sich nichts, auch der Tausch Partner bleibt unberührt.
+        if project.track(self.track).is_none() {
+            return;
+        }
+        self.set(
+            project,
+            self.new,
+            self.swapped_with.map(|(id, _)| (id, self.old)),
+        );
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        if project.track(self.track).is_none() {
+            return;
+        }
+        self.set(project, self.old, self.swapped_with);
+    }
+
     fn label(&self) -> String {
-        String::new()
+        format!("Farbe von {} ändern", self.name)
+    }
+}
+
+impl SetTrackColorEdit {
+    /// Setzt die Farbe der Spur und, falls angegeben, die der anderen Spur. Eine fehlende
+    /// andere Spur bleibt unberührt.
+    fn set(&self, project: &mut Project, color: Rgb, other: Option<(TrackId, Rgb)>) {
+        if let Some(track) = project.track_mut(self.track) {
+            track.color = color;
+        }
+        if let Some((id, other_color)) = other
+            && let Some(track) = project.track_mut(id)
+        {
+            track.color = other_color;
+        }
     }
 }
 
@@ -1019,7 +1053,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colour_edit_without_a_swap_sets_and_restores_one_colour() {
         let mut project = two_coloured_tracks();
         let before = project.clone();
@@ -1031,7 +1064,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colour_edit_with_a_swap_gives_the_other_track_the_old_colour() {
         let mut project = two_coloured_tracks();
         let before = project.clone();
@@ -1051,7 +1083,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colour_edit_for_a_missing_track_changes_nothing() {
         let mut project = two_coloured_tracks();
         let before = project.clone();
@@ -1068,7 +1099,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colour_edit_survives_a_missing_swap_partner() {
         let mut project = two_coloured_tracks();
         let edit = recolor(0, Rgb(10, 10, 10), Rgb(5, 5, 5), Some((88, Rgb(5, 5, 5))));
@@ -1079,7 +1109,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colour_edit_label_names_the_track_and_makes_no_engine_commands() {
         let edit = recolor(0, Rgb(1, 1, 1), Rgb(2, 2, 2), None);
         assert_eq!(edit.label(), "Farbe von Drums ändern");
@@ -1088,7 +1117,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn colour_edit_undoes_and_redoes_through_the_history_and_never_merges() {
         let (mut h, now) = history();
         let mut project = two_coloured_tracks();
