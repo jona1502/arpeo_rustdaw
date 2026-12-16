@@ -1,0 +1,324 @@
+//! Auswahl, Rückfall auf Standardwerte und Latenz der Audio Einstellungen, ohne gpui.
+
+use super::devices::{AudioSelection, DeviceCaps, DeviceList};
+
+/// Die Puffergrößen, die das Fenster anbietet, soweit das Gerät sie kann.
+pub const COMMON_BUFFERS: [u32; 5] = [64, 128, 256, 512, 1024];
+
+/// Latenz eines Puffers in Millisekunden. `None` bei Rate 0 oder Puffer 0.
+pub fn latency_ms(buffer: u32, rate: u32) -> Option<f64> {
+    let _ = (buffer, rate);
+    None
+}
+
+/// Latenz als Text, etwa "128 samples · 2,7 ms". Ohne feste Größe steht "Standard des
+/// Treibers", ohne Rate fehlt der Wert in Millisekunden.
+pub fn latency_text(buffer: Option<u32>, rate: Option<u32>) -> String {
+    let _ = (buffer, rate);
+    String::new()
+}
+
+/// Zähler der Aussetzer als Text. `None` heißt: wird nicht gezählt.
+pub fn dropout_text(count: Option<u32>) -> String {
+    let _ = count;
+    String::new()
+}
+
+/// Name für die Liste: gekürzt auf `max` Zeichen mit "…", das Standardgerät mit Zusatz.
+pub fn display_name(name: &str, is_default: bool, max: usize) -> String {
+    let _ = (name, is_default, max);
+    String::new()
+}
+
+/// Die Puffergrößen aus [`COMMON_BUFFERS`], die das Gerät kann. Ohne bekannten Bereich keine.
+pub fn offered_buffers(caps: &DeviceCaps) -> Vec<u32> {
+    let _ = caps;
+    Vec::new()
+}
+
+/// Die Raten des Geräts, aufsteigend, ohne Doppelte und ohne 0.
+pub fn offered_rates(caps: &DeviceCaps) -> Vec<u32> {
+    let _ = caps;
+    Vec::new()
+}
+
+/// Die Rate, die gilt: `wanted`, wenn das Gerät sie kann, sonst die Rate des Geräts, 48000,
+/// 44100 oder die erste angebotene. `None`, wenn das Gerät keine nennt.
+pub fn fallback_rate(caps: &DeviceCaps, wanted: Option<u32>) -> Option<u32> {
+    let _ = (caps, wanted);
+    None
+}
+
+/// Der Puffer, der gilt: `wanted`, wenn das Gerät ihn kann, sonst `None` (Treiber Standard).
+pub fn fallback_buffer(caps: &DeviceCaps, wanted: Option<u32>) -> Option<u32> {
+    let _ = (caps, wanted);
+    None
+}
+
+/// Eine Auswahl, an die Liste angepasst, mit den Gründen für jede Änderung.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// Die angepasste Auswahl.
+    pub selection: AudioSelection,
+    /// Was geändert werden musste, jeweils ein Satz.
+    pub notes: Vec<String>,
+}
+
+/// Passt `wanted` an die Liste an: ein fehlendes Gerät wird zum Standardgerät, eine Rate oder
+/// ein Puffer, den das Gerät nicht kann, fällt auf den Standard zurück (siehe
+/// [`fallback_rate`] und [`fallback_buffer`]).
+pub fn resolve_selection(list: &DeviceList, wanted: &AudioSelection) -> Resolved {
+    let _ = (list, wanted);
+    Resolved {
+        selection: AudioSelection::default(),
+        notes: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caps(name: &str, is_default: bool, rates: &[u32], buffer: Option<(u32, u32)>) -> DeviceCaps {
+        DeviceCaps {
+            name: name.to_owned(),
+            is_default,
+            channels: vec![2],
+            sample_rates: rates.to_vec(),
+            default_rate: rates.first().copied(),
+            buffer,
+        }
+    }
+
+    fn list() -> DeviceList {
+        DeviceList {
+            host: "ALSA".into(),
+            outputs: vec![
+                caps("Intern", true, &[44_100, 48_000, 96_000], Some((64, 4096))),
+                caps("USB", false, &[48_000], Some((128, 512))),
+                caps("HDMI", false, &[44_100], None),
+            ],
+            inputs: vec![
+                caps("Mikro", true, &[48_000], None),
+                caps("Line", false, &[48_000], None),
+            ],
+        }
+    }
+
+    // Latenz
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn latency_is_buffer_over_rate_in_milliseconds() {
+        let ms = latency_ms(128, 48_000).expect("Wert");
+        assert!((ms - 2.666_666).abs() < 1e-3, "{ms}");
+        let ms = latency_ms(1024, 44_100).expect("Wert");
+        assert!((ms - 23.219_954).abs() < 1e-3, "{ms}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn latency_needs_a_rate_and_a_buffer() {
+        assert_eq!(latency_ms(128, 0), None);
+        assert_eq!(latency_ms(0, 48_000), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn latency_text_uses_a_decimal_comma_and_one_decimal() {
+        assert_eq!(
+            latency_text(Some(128), Some(48_000)),
+            "128 samples \u{b7} 2,7 ms"
+        );
+        assert_eq!(
+            latency_text(Some(64), Some(48_000)),
+            "64 samples \u{b7} 1,3 ms"
+        );
+        assert_eq!(
+            latency_text(Some(1024), Some(44_100)),
+            "1024 samples \u{b7} 23,2 ms"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn latency_text_without_buffer_or_rate_is_honest() {
+        assert_eq!(latency_text(None, Some(48_000)), "Standard des Treibers");
+        assert_eq!(latency_text(Some(128), None), "128 samples \u{b7} \u{2013}");
+        assert_eq!(
+            latency_text(Some(128), Some(0)),
+            "128 samples \u{b7} \u{2013}"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn dropouts_are_a_number_or_a_dash() {
+        assert_eq!(dropout_text(Some(0)), "0");
+        assert_eq!(dropout_text(Some(12)), "12");
+        assert_eq!(dropout_text(None), "\u{2013}");
+    }
+
+    // Namen
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn long_names_are_cut_with_an_ellipsis_and_short_ones_stay() {
+        assert_eq!(display_name("Intern", false, 20), "Intern");
+        let long = "sysdefault:CARD=PCH_mit_einem_sehr_langen_Namen";
+        let shown = display_name(long, false, 20);
+        assert_eq!(shown.chars().count(), 20);
+        assert!(shown.ends_with('\u{2026}'));
+        assert!(shown.starts_with("sysdefault:CARD=PCH"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_default_device_is_marked_and_umlauts_are_not_cut_in_half() {
+        assert_eq!(display_name("Intern", true, 30), "Intern (Standard)");
+        let shown = display_name("Kopfhörer Äußerst Lang", false, 8);
+        assert_eq!(shown.chars().count(), 8);
+    }
+
+    // Angebot
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn only_supported_buffers_are_offered() {
+        let l = list();
+        assert_eq!(offered_buffers(&l.outputs[0]), [64, 128, 256, 512, 1024]);
+        assert_eq!(offered_buffers(&l.outputs[1]), [128, 256, 512]);
+        // Ohne bekannten Bereich bleibt nur der Treiber Standard.
+        assert!(offered_buffers(&l.outputs[2]).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn buffer_range_edges_are_included() {
+        let c = caps("X", false, &[48_000], Some((256, 256)));
+        assert_eq!(offered_buffers(&c), [256]);
+        let c = caps("X", false, &[48_000], Some((2000, 1000)));
+        assert!(offered_buffers(&c).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rates_are_sorted_unique_and_never_zero() {
+        let c = caps("X", false, &[96_000, 0, 44_100, 96_000, 48_000], None);
+        assert_eq!(offered_rates(&c), [44_100, 48_000, 96_000]);
+    }
+
+    // Rückfall
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_supported_rate_is_kept() {
+        let l = list();
+        assert_eq!(fallback_rate(&l.outputs[0], Some(96_000)), Some(96_000));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_unsupported_rate_falls_back_to_the_device_default_then_48000_then_44100() {
+        let mut c = caps("X", false, &[44_100, 48_000, 96_000], None);
+        c.default_rate = Some(44_100);
+        assert_eq!(fallback_rate(&c, Some(192_000)), Some(44_100));
+        assert_eq!(fallback_rate(&c, None), Some(44_100));
+        c.default_rate = None;
+        assert_eq!(fallback_rate(&c, Some(192_000)), Some(48_000));
+        c.sample_rates = vec![44_100, 96_000];
+        assert_eq!(fallback_rate(&c, Some(192_000)), Some(44_100));
+        c.sample_rates = vec![88_200, 96_000];
+        assert_eq!(fallback_rate(&c, Some(192_000)), Some(88_200));
+        c.sample_rates.clear();
+        assert_eq!(fallback_rate(&c, Some(48_000)), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_unsupported_buffer_falls_back_to_the_driver_default() {
+        let l = list();
+        assert_eq!(fallback_buffer(&l.outputs[1], Some(256)), Some(256));
+        assert_eq!(fallback_buffer(&l.outputs[1], Some(64)), None);
+        assert_eq!(fallback_buffer(&l.outputs[2], Some(128)), None);
+        assert_eq!(fallback_buffer(&l.outputs[0], None), None);
+        // Nur die angebotenen Größen zählen, auch wenn der Bereich dazwischen liegt.
+        assert_eq!(fallback_buffer(&l.outputs[0], Some(100)), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_fitting_selection_is_unchanged_without_notes() {
+        let wanted = AudioSelection {
+            output: Some("USB".into()),
+            input: Some("Line".into()),
+            sample_rate: Some(48_000),
+            buffer: Some(256),
+        };
+        let r = resolve_selection(&list(), &wanted);
+        assert_eq!(r.selection, wanted);
+        assert!(r.notes.is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_missing_output_becomes_the_default_device_and_says_so() {
+        let wanted = AudioSelection {
+            output: Some("Weg".into()),
+            input: None,
+            sample_rate: Some(48_000),
+            buffer: None,
+        };
+        let r = resolve_selection(&list(), &wanted);
+        assert_eq!(r.selection.output.as_deref(), Some("Intern"));
+        assert_eq!(r.selection.input.as_deref(), Some("Mikro"));
+        assert!(r.notes.iter().any(|n| n.contains("Weg")), "{:?}", r.notes);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_missing_input_becomes_the_default_input() {
+        let wanted = AudioSelection {
+            output: Some("Intern".into()),
+            input: Some("Verschwunden".into()),
+            sample_rate: Some(44_100),
+            buffer: None,
+        };
+        let r = resolve_selection(&list(), &wanted);
+        assert_eq!(r.selection.input.as_deref(), Some("Mikro"));
+        assert!(r.notes.iter().any(|n| n.contains("Verschwunden")));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rate_and_buffer_the_device_cannot_do_fall_back_and_say_so() {
+        let wanted = AudioSelection {
+            output: Some("USB".into()),
+            input: None,
+            sample_rate: Some(96_000),
+            buffer: Some(1024),
+        };
+        let r = resolve_selection(&list(), &wanted);
+        assert_eq!(r.selection.sample_rate, Some(48_000));
+        assert_eq!(r.selection.buffer, None);
+        assert_eq!(r.notes.len(), 2, "{:?}", r.notes);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_empty_list_keeps_the_wish_as_it_is() {
+        let empty = DeviceList {
+            host: "ALSA".into(),
+            outputs: Vec::new(),
+            inputs: Vec::new(),
+        };
+        let wanted = AudioSelection {
+            output: Some("Intern".into()),
+            input: None,
+            sample_rate: Some(48_000),
+            buffer: Some(128),
+        };
+        let r = resolve_selection(&empty, &wanted);
+        assert_eq!(r.selection, wanted);
+    }
+}

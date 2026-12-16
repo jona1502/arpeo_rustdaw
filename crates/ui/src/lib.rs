@@ -2,6 +2,7 @@
 #![deny(missing_docs)]
 
 pub mod assets;
+pub mod audio_settings;
 pub mod browser;
 pub mod chrome;
 pub mod commands;

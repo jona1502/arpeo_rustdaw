@@ -1,0 +1,143 @@
+//! Geräteliste und die Schnittstelle zur app, ohne gpui.
+
+use crate::chrome::AudioInfo;
+
+/// Ein Audio Gerät mit dem, was es kann.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceCaps {
+    /// Name des Geräts, wie ihn der Host liefert. Er dient auch als Schlüssel der Auswahl.
+    pub name: String,
+    /// Ob es das Standardgerät des Hosts ist.
+    pub is_default: bool,
+    /// Unterstützte Kanalzahlen, aufsteigend.
+    pub channels: Vec<u16>,
+    /// Unterstützte Sample Raten in Hz, aufsteigend.
+    pub sample_rates: Vec<u32>,
+    /// Rate, die das Gerät von sich aus nimmt, falls bekannt.
+    pub default_rate: Option<u32>,
+    /// Bereich der festen Puffergrößen in Samples (kleinste, größte). `None`, wenn der Host
+    /// ihn nicht nennt: dann gibt es nur die Voreinstellung des Treibers.
+    pub buffer: Option<(u32, u32)>,
+}
+
+/// Die Geräte eines Hosts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceList {
+    /// Name des Hosts, etwa "ALSA".
+    pub host: String,
+    /// Ausgabegeräte.
+    pub outputs: Vec<DeviceCaps>,
+    /// Eingabegeräte.
+    pub inputs: Vec<DeviceCaps>,
+}
+
+impl DeviceList {
+    /// Das Ausgabegerät mit diesem Namen.
+    pub fn output(&self, name: &str) -> Option<&DeviceCaps> {
+        self.outputs.iter().find(|d| d.name == name)
+    }
+
+    /// Das Eingabegerät mit diesem Namen.
+    pub fn input(&self, name: &str) -> Option<&DeviceCaps> {
+        self.inputs.iter().find(|d| d.name == name)
+    }
+
+    /// Das Standard Ausgabegerät, sonst das erste.
+    pub fn default_output(&self) -> Option<&DeviceCaps> {
+        self.outputs
+            .iter()
+            .find(|d| d.is_default)
+            .or(self.outputs.first())
+    }
+
+    /// Das Standard Eingabegerät, sonst das erste.
+    pub fn default_input(&self) -> Option<&DeviceCaps> {
+        self.inputs
+            .iter()
+            .find(|d| d.is_default)
+            .or(self.inputs.first())
+    }
+}
+
+/// Was der Nutzer gewählt hat. `None` heißt "Standard": Standardgerät, Rate des Geräts,
+/// Puffer des Treibers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioSelection {
+    /// Ausgabegerät.
+    pub output: Option<String>,
+    /// Eingabegerät. Es wird nur gemerkt, aufgenommen wird noch nicht.
+    pub input: Option<String>,
+    /// Sample Rate in Hz.
+    pub sample_rate: Option<u32>,
+    /// Feste Puffergröße in Samples.
+    pub buffer: Option<u32>,
+}
+
+/// Antwort der app auf eine Anfrage, oder eine Meldung von sich aus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioEvent {
+    /// Die Geräteliste, oder der Grund, warum es keine gibt.
+    Devices(Result<DeviceList, String>),
+    /// Die Ausgabe läuft jetzt so: die Auswahl und die Angaben für die Titelleiste.
+    Applied {
+        /// Was tatsächlich läuft.
+        selection: AudioSelection,
+        /// Host, Rate und Puffer für die Titelleiste.
+        info: AudioInfo,
+    },
+    /// Anwenden ist gescheitert, der alte Zustand läuft weiter.
+    Failed(String),
+    /// Eine Meldung für die Statusleiste, etwa "Gerät fehlt, Standardgerät genommen".
+    Notice(String),
+}
+
+/// Die Verbindung der Oberfläche zum Audio System, von der app umgesetzt (cpal).
+///
+/// Alle Methoden laufen im Oberflächen Thread und dürfen nicht blockieren. Was dauert
+/// (Geräte abfragen, Stream öffnen), läuft in der app im Hintergrund, die Antwort kommt später
+/// über [`AudioDevices::poll`]. Die Methoden nehmen `&self`, damit die Shell das Objekt mit
+/// dem Fenster teilen kann, die Umsetzung hält ihren Zustand hinter `RefCell`.
+pub trait AudioDevices {
+    /// Fragt die Geräteliste an. Die Antwort ist ein [`AudioEvent::Devices`].
+    fn request_devices(&self);
+
+    /// Startet die Ausgabe mit dieser Auswahl neu. Die Antwort ist [`AudioEvent::Applied`] oder
+    /// [`AudioEvent::Failed`]. Bei einem Fehler läuft die alte Ausgabe unverändert weiter.
+    fn apply(&self, selection: &AudioSelection);
+
+    /// Übergibt alle Ereignisse seit dem letzten Aufruf der Reihe nach an `sink`.
+    fn poll(&self, sink: &mut dyn FnMut(AudioEvent));
+
+    /// Was gerade läuft, so wie [`AudioEvent::Applied`] es melden würde.
+    fn current(&self) -> AudioSelection;
+
+    /// Zähler der Aussetzer seit dem Start der Ausgabe. `None`, wenn nicht gezählt wird.
+    fn dropouts(&self) -> Option<u32>;
+}
+
+/// Ohne Audio System: keine Geräte, Anwenden scheitert. Vorgabe von [`crate::run`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoDevices;
+
+impl NoDevices {
+    /// Neues Objekt ohne Geräte.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl AudioDevices for NoDevices {
+    fn request_devices(&self) {}
+
+    fn apply(&self, _selection: &AudioSelection) {}
+
+    fn poll(&self, _sink: &mut dyn FnMut(AudioEvent)) {}
+
+    fn current(&self) -> AudioSelection {
+        AudioSelection::default()
+    }
+
+    fn dropouts(&self) -> Option<u32> {
+        None
+    }
+}
