@@ -9,6 +9,7 @@ use crate::timeline::group::{
     group_duplicate_edit, group_move_edit, group_previews, group_resize_edit, group_resize_previews,
 };
 use crate::timeline::selection::rect_hits;
+use crate::timeline::shuffle::{shuffle_edit, shuffle_move_previews, shuffle_resize_previews};
 
 impl TimelineView {
     /// Mausdruck auf einen Clip mit dem Auswahlwerkzeug: wählt ihn nach den Regeln von
@@ -100,8 +101,44 @@ impl TimelineView {
                 zone,
                 self.drag_snap,
             )
+        } else if self.edit_mode.ripples() {
+            self.shuffle_previews(pv)
         } else {
             vec![pv]
+        }
+    }
+
+    /// Die Vorschauen eines einzelnen Zugs im Modus Shuffle: der Clip und die nachrückenden.
+    fn shuffle_previews(&self, pv: Preview) -> Vec<Preview> {
+        match self.drag.zone() {
+            Some(GrabZone::Body) => shuffle_move_previews(&self.project, pv),
+            Some(zone) => shuffle_resize_previews(&self.project, pv, zone),
+            None => vec![pv],
+        }
+    }
+
+    /// Beendet einen einzelnen Zug im Modus Shuffle als einen Gruppen Edit. Bei einer Kopie ist
+    /// danach die Kopie gewählt.
+    fn finish_shuffle_drag(&mut self, copy: bool, cx: &mut Context<Self>) {
+        let Some(mut preview) = self.drag.preview() else {
+            self.drag.cancel();
+            return;
+        };
+        let copy = copy && self.drag.zone() == Some(GrabZone::Body);
+        preview.copy = copy;
+        let previews = self.shuffle_previews(preview);
+        self.drag.cancel();
+        // Die Kennung kommt von einer Kopie des Zählers, `emit_group_edit` zieht ihn nach.
+        let mut counter = (*self.project).clone();
+        let Some(edit) = shuffle_edit(&self.project, &previews, copy, || counter.next_clip_id())
+        else {
+            return;
+        };
+        let copies = edit.new_clip_ids();
+        let target = previews.first().map(|p| p.track);
+        self.emit_group_edit(edit, cx);
+        if let (Some(&clip), Some(track)) = (copies.first(), target) {
+            self.select_and_emit(track, clip, cx);
         }
     }
 
@@ -135,6 +172,8 @@ impl TimelineView {
                     self.emit_group_edit(edit, cx);
                 }
             }
+        } else if self.edit_mode.ripples() {
+            self.finish_shuffle_drag(copy, cx);
         } else {
             let project = &mut self.project;
             let edit = self

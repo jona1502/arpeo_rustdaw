@@ -70,6 +70,7 @@ use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::{Cut, scissors_cut};
 use super::selection::{Marquee, Selection};
+use super::shuffle::{shuffle_delete_edit, shuffle_duplicate_edit};
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
 use super::toolstrip::{FitKind, Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
@@ -836,7 +837,12 @@ impl TimelineView {
             [] => {}
             [one] => self.delete_clip(*one, cx),
             many => {
-                let Some(edit) = group_delete_edit(&self.project, many) else {
+                let edit = if self.edit_mode.ripples() {
+                    shuffle_delete_edit(&self.project, many)
+                } else {
+                    group_delete_edit(&self.project, many)
+                };
+                let Some(edit) = edit else {
                     return;
                 };
                 self.emit_group_edit(edit, cx);
@@ -852,10 +858,17 @@ impl TimelineView {
         if self.drag.is_dragging() {
             return;
         }
-        let Some(edit) = delete_edit(&self.project, clip) else {
-            return;
-        };
-        self.emit_edit(edit, cx);
+        if self.edit_mode.ripples() {
+            let Some(edit) = shuffle_delete_edit(&self.project, &[clip]) else {
+                return;
+            };
+            self.emit_group_edit(edit, cx);
+        } else {
+            let Some(edit) = delete_edit(&self.project, clip) else {
+                return;
+            };
+            self.emit_edit(edit, cx);
+        }
         if self.selection.contains(clip) {
             self.selection.click(clip, true);
             self.emit_primary(cx);
@@ -898,11 +911,21 @@ impl TimelineView {
             return;
         }
         let new_id = Arc::make_mut(&mut self.project).next_clip_id();
-        let Some(edit) = duplicate_edit(&self.project, id, new_id) else {
-            return;
+        let target = if self.edit_mode.ripples() {
+            let Some(edit) = shuffle_duplicate_edit(&self.project, id, new_id) else {
+                return;
+            };
+            let target = placement_of(&self.project, id).map(|p| p.track);
+            self.emit_group_edit(edit, cx);
+            target
+        } else {
+            let Some(edit) = duplicate_edit(&self.project, id, new_id) else {
+                return;
+            };
+            let target = edit.after.as_ref().map(|a| a.track);
+            self.emit_edit(edit, cx);
+            target
         };
-        let target = edit.after.as_ref().map(|a| a.track);
-        self.emit_edit(edit, cx);
         if let Some(track) = target {
             self.select_and_emit(track, new_id, cx);
         }
