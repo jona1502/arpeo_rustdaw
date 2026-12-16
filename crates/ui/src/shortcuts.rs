@@ -441,6 +441,39 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_track_list_group_lists_navigation_and_track_keys() {
+        let group = CONTEXT_GROUPS
+            .iter()
+            .find(|g| g.title == "Spurliste")
+            .expect("Spurliste");
+        let text = |keys: &str| group.rows.iter().find(|(k, _)| *k == keys).map(|(_, t)| *t);
+        assert_eq!(
+            text("Pfeil hoch / Pfeil runter"),
+            Some("Vorige oder nächste Spur wählen")
+        );
+        assert_eq!(text("Pos1 / Ende"), Some("Erste oder letzte Spur wählen"));
+        assert_eq!(
+            text("Strg+Umschalt+Pfeil hoch / Strg+Umschalt+Pfeil runter"),
+            Some("Gewählte Spur nach oben oder unten verschieben")
+        );
+        assert_eq!(
+            text("Pfeil links / Pfeil rechts"),
+            Some("Gewählte Spur einklappen oder ausklappen")
+        );
+        assert_eq!(text("Umschalt+M"), Some("Gewählte Spur stumm schalten"));
+        assert_eq!(
+            text("Umschalt+S"),
+            Some("Solo der gewählten Spur umschalten")
+        );
+        assert_eq!(
+            text("Umschalt+R"),
+            Some("Aufnahme der gewählten Spur scharf schalten")
+        );
+        assert_eq!(text("Strg+Umschalt+D"), Some("Gewählte Spur duplizieren"));
+    }
+
+    #[test]
     fn every_registry_key_appears_in_the_overview() {
         let registry = default_registry();
         let groups = all_groups(&registry);
