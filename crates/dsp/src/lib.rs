@@ -4,14 +4,26 @@
 pub mod biquad;
 /// Gemeinsame Schnittstelle `Effect` fuer Stereo Effekte.
 pub mod effect;
+/// ADSR Huellkurve, auch fuer andere Instrumente wiederverwendbar.
+pub mod envelope;
 /// Parametrischer Equalizer aus fuenf Biquad Baendern.
 pub mod eq;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
-/// Klangquellen, vorab in Puffer gerechnet.
+/// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
+pub mod lfo;
+/// Bandbegrenzte Oszillatoren (PolyBLEP), Sinus, Saege, Rechteck, Dreieck.
+pub mod osc;
+/// Vorgerechnete Klangquellen wie Drum Samples.
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
 pub mod sanitize;
+/// Zustandsvariabler Filter (TPT) mit Tiefpass, Hochpass, Bandpass.
+pub mod svf;
+/// Subtraktiver Synth mit Stimmen, Filter, Huellkurven und LFO.
+pub mod synth;
+/// Stimmen Verwaltung mit fester Groesse und Stimmen Klau.
+pub mod voices;
 
 #[cfg(test)]
 mod testutil;
