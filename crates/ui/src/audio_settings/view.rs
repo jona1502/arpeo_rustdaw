@@ -1,0 +1,428 @@
+//! Das Fenster "Audio Einstellungen" als gpui Ansicht.
+//!
+//! Stil wie das Send Fenster: Fläche `panel`, Rahmen `border_strong`, Radius und Schatten. Die
+//! Ansicht zeichnet nur und meldet Eingaben als [`AudioSettingsEvent`], den Zustand führt das
+//! [`SettingsModel`].
+
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled,
+    Window, div, px,
+};
+
+use super::devices::{AudioSelection, DeviceList};
+use super::model::{MessageKind, SettingsModel};
+use crate::assets::{Icon, icon};
+use crate::design::{
+    DROPDOWN_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_POPUP_TITLE, POPUP_HEADER_H, POPUP_PAD_X,
+    POPUP_RADIUS,
+};
+use crate::theme::Theme;
+use crate::widgets::dropdown::{Dropdown, DropdownEvent};
+
+/// Breite des Fensters in Pixeln.
+pub const WINDOW_W: f32 = 560.0;
+/// Breite der Beschriftungen links in Pixeln.
+const LABEL_W: f32 = 150.0;
+/// Breite der Auswahlfelder in Pixeln.
+const FIELD_W: f32 = 340.0;
+/// Höhe der Knöpfe in Pixeln.
+const BUTTON_H: f32 = 30.0;
+/// Breite der Knöpfe in Pixeln.
+const BUTTON_W: f32 = 108.0;
+
+/// Was das Fenster meldet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioSettingsEvent {
+    /// "Anwenden" mit der gewählten Auswahl. Das Fenster wartet auf [`AudioSettings::applied`]
+    /// oder [`AudioSettings::failed`].
+    Apply(AudioSelection),
+    /// "Schließen", Escape oder das Kreuz.
+    Close,
+}
+
+/// Das Fenster Audio Einstellungen.
+pub struct AudioSettings {
+    model: SettingsModel,
+    theme: Theme,
+    focus: FocusHandle,
+    output: Entity<Dropdown>,
+    input: Entity<Dropdown>,
+    rate: Entity<Dropdown>,
+    buffer: Entity<Dropdown>,
+}
+
+impl AudioSettings {
+    /// Neues Fenster. `current` ist, was läuft, `dropouts` der Zähler der Aussetzer. Die
+    /// Geräteliste kommt später über [`AudioSettings::set_devices`], bis dahin steht "Geräte
+    /// werden gesucht".
+    pub fn new(
+        current: AudioSelection,
+        dropouts: Option<u32>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut model = SettingsModel::new(current);
+        model.set_dropouts(dropouts);
+        let field = |cx: &mut Context<Self>| {
+            cx.new(|_| Dropdown::new(Vec::new(), None, theme).with_width(FIELD_W))
+        };
+        let (output, input, rate, buffer) = (field(cx), field(cx), field(cx), field(cx));
+        cx.subscribe(&output, |this, _, event: &DropdownEvent, cx| {
+            let DropdownEvent::Selected(ix) = *event;
+            if this.model.choose_output(ix) {
+                this.sync(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&input, |this, _, event: &DropdownEvent, cx| {
+            let DropdownEvent::Selected(ix) = *event;
+            if this.model.choose_input(ix) {
+                this.sync(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&rate, |this, _, event: &DropdownEvent, cx| {
+            let DropdownEvent::Selected(ix) = *event;
+            if this.model.choose_rate(ix) {
+                this.sync(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&buffer, |this, _, event: &DropdownEvent, cx| {
+            let DropdownEvent::Selected(ix) = *event;
+            if this.model.choose_buffer(ix) {
+                this.sync(cx);
+            }
+        })
+        .detach();
+        Self {
+            model,
+            theme,
+            focus: cx.focus_handle(),
+            output,
+            input,
+            rate,
+            buffer,
+        }
+    }
+
+    /// Die Antwort auf die Geräteabfrage.
+    pub fn set_devices(&mut self, result: Result<DeviceList, String>, cx: &mut Context<Self>) {
+        self.model.set_devices(result);
+        self.sync(cx);
+    }
+
+    /// Die Ausgabe läuft jetzt mit dieser Auswahl.
+    pub fn applied(&mut self, selection: AudioSelection, cx: &mut Context<Self>) {
+        self.model.applied_ok(selection);
+        self.sync(cx);
+    }
+
+    /// Anwenden ist gescheitert, die alte Ausgabe läuft weiter.
+    pub fn failed(&mut self, text: String, cx: &mut Context<Self>) {
+        self.model.apply_failed(text);
+        cx.notify();
+    }
+
+    /// Setzt den Zähler der Aussetzer und zeichnet nur bei einer Änderung neu.
+    pub fn set_dropouts(&mut self, dropouts: Option<u32>, cx: &mut Context<Self>) {
+        if self.model.set_dropouts(dropouts) {
+            cx.notify();
+        }
+    }
+
+    /// Wechselt das Theme, auch in den Auswahlfeldern.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        for dropdown in [&self.output, &self.input, &self.rate, &self.buffer] {
+            dropdown.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+        cx.notify();
+    }
+
+    /// Übernimmt die Listen des Modells in die Auswahlfelder.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let m = &self.model;
+        let fields = [
+            (&self.output, m.output_items(), m.output_selected()),
+            (&self.input, m.input_items(), m.input_selected()),
+            (&self.rate, m.rate_items(), m.rate_selected()),
+            (&self.buffer, m.buffer_items(), m.buffer_selected()),
+        ];
+        for (dropdown, items, selected) in fields {
+            dropdown.update(cx, |d, cx| {
+                d.set_items(items, cx);
+                d.set_selected(selected, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        if let Some(selection) = self.model.begin_apply() {
+            cx.emit(AudioSettingsEvent::Apply(selection));
+            cx.notify();
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => cx.emit(AudioSettingsEvent::Close),
+            "enter" => self.apply(cx),
+            _ => {}
+        }
+    }
+}
+
+impl EventEmitter<AudioSettingsEvent> for AudioSettings {}
+
+impl Focusable for AudioSettings {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Eine Zeile: Beschriftung links mit optionalem Hinweis darunter, Inhalt rechts.
+fn row(
+    label: &'static str,
+    hint: Option<&'static str>,
+    t: &Theme,
+    content: impl IntoElement,
+) -> gpui::Div {
+    let mut text = div().flex().flex_col().w(px(LABEL_W)).flex_none().child(
+        div()
+            .text_size(px(FONT_LABEL))
+            .text_color(Hsla::from(t.text))
+            .child(label),
+    );
+    if let Some(hint) = hint {
+        text = text.child(
+            div()
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text_dim))
+                .child(hint),
+        );
+    }
+    div()
+        .flex()
+        .items_center()
+        .min_h(px(DROPDOWN_H))
+        .child(text)
+        .child(content)
+}
+
+/// Ein Knopf, aktiv mit Akzent oder gedämpft.
+fn button(
+    id: &'static str,
+    label: &str,
+    primary: bool,
+    enabled: bool,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let base = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(BUTTON_W))
+        .h(px(BUTTON_H))
+        .rounded(px(FIELD_RADIUS))
+        .text_size(px(FONT_LABEL))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label.to_owned());
+    match (primary, enabled) {
+        (true, true) => base
+            .bg(Hsla::from(t.accent))
+            .text_color(Hsla::from(t.on_accent))
+            .cursor_pointer(),
+        (true, false) => base
+            .bg(Hsla::from(t.control))
+            .text_color(Hsla::from(t.text_dim)),
+        (false, _) => base
+            .bg(Hsla::from(t.control))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .text_color(Hsla::from(t.text))
+            .cursor_pointer(),
+    }
+}
+
+impl Render for AudioSettings {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let m = &self.model;
+        let text = Hsla::from(t.text);
+        let apply_label = if m.is_busy() {
+            "Wende an …"
+        } else {
+            "Anwenden"
+        };
+        let status = if m.is_loading() {
+            Some((MessageKind::Info, "Geräte werden gesucht …".to_owned()))
+        } else {
+            m.message().map(|msg| (msg.kind, msg.text.clone()))
+        };
+        let status = status.map(|(kind, text)| {
+            let color = match kind {
+                MessageKind::Info => t.text_muted,
+                MessageKind::Error => t.rec,
+            };
+            div()
+                .w_full()
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(color))
+                .child(text)
+        });
+        let value = |s: String| {
+            div()
+                .w(px(FIELD_W))
+                .text_size(px(FONT_LABEL))
+                .text_color(text)
+                .child(s)
+        };
+        let dropouts = div()
+            .flex()
+            .flex_col()
+            .w(px(FIELD_W))
+            .child(
+                div()
+                    .text_size(px(FONT_LABEL))
+                    .text_color(text)
+                    .child(m.dropout_text()),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_CHIP))
+                    .text_color(Hsla::from(t.text_dim))
+                    .child(
+                        "Zählt Stream Fehler und Blöcke, die länger dauerten als sie lang sind. \
+                         Xruns im Treiber meldet cpal 0.15 nicht.",
+                    ),
+            );
+
+        let panel = div()
+            .id("audio-settings")
+            .key_context("AudioSettings")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(px(WINDOW_W))
+            .rounded(px(POPUP_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(Hsla::from(t.panel))
+            .shadow_lg()
+            .text_color(text)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_none()
+                    .h(px(POPUP_HEADER_H))
+                    .pl(px(POPUP_PAD_X))
+                    .pr(px(10.0))
+                    .border_b_1()
+                    .border_color(Hsla::from(t.border))
+                    .child(
+                        div()
+                            .text_size(px(FONT_POPUP_TITLE))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Audio Einstellungen"),
+                    )
+                    .child(
+                        div()
+                            .id("audio-settings-close")
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| cx.emit(AudioSettingsEvent::Close)),
+                            )
+                            .child(icon(Icon::Close).w(px(20.0)).h(px(20.0)).text_color(text)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .p(px(POPUP_PAD_X))
+                    .child(row("Ausgabegerät", None, &t, self.output.clone()))
+                    .child(row(
+                        "Eingabegerät",
+                        Some("für Aufnahme (folgt)"),
+                        &t,
+                        self.input.clone(),
+                    ))
+                    .child(row("Sample Rate", None, &t, self.rate.clone()))
+                    .child(row("Puffergröße", None, &t, self.buffer.clone()))
+                    .child(row(
+                        "Latenz",
+                        Some("aus Puffer und Rate"),
+                        &t,
+                        value(m.latency_text()),
+                    ))
+                    .child(row("Aussetzer", None, &t, dropouts))
+                    .child(div().min_h(px(16.0)).children(status))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(10.0))
+                            .child(
+                                button(
+                                    "audio-settings-apply",
+                                    apply_label,
+                                    true,
+                                    m.can_apply(),
+                                    &t,
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| this.apply(cx)),
+                                ),
+                            )
+                            .child(
+                                button("audio-settings-close-button", "Schließen", false, true, &t)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _, _, cx| {
+                                            cx.emit(AudioSettingsEvent::Close)
+                                        }),
+                                    ),
+                            ),
+                    ),
+            );
+
+        // Der Hintergrund fängt Klicks ab und gibt dem Fenster den Fokus zurück: modal, ein Klick
+        // daneben schließt nichts.
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .bg(Hsla::from(t.background).opacity(0.55))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+                    ),
+            )
+            .child(panel)
+    }
+}
