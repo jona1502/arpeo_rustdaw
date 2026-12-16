@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
+use crate::bottom_panel::{BottomTab, show_tab};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::state::status_visible;
@@ -21,11 +22,14 @@ use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, TRACK_ADD_AUDIO,
     TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME, TRANSPORT_PLAY,
-    TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
-use crate::design::{COMPACT_BELOW, TITLEBAR_H, TRANSPORT_H};
+use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
+
+/// Höhe der Reiterleiste im unteren Dock.
+const BOTTOM_TAB_H: f32 = 28.0;
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::history::{Commands, Edit, History, SetTempoEdit, ToggleStepEdit};
@@ -231,6 +235,8 @@ pub struct Shell {
     focus: FocusHandle,
     last_poll: Instant,
     docks: DockLayout,
+    /// Der sichtbare Reiter im unteren Dock.
+    bottom_tab: BottomTab,
     /// Laufendes Ziehen an einem Dock Griff.
     drag: Option<DockDrag>,
     grid: Entity<StepGrid>,
@@ -313,6 +319,7 @@ impl Shell {
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
             docks: DockLayout::default(),
+            bottom_tab: BottomTab::default(),
             drag: None,
             grid,
             page: Page::default(),
@@ -560,6 +567,8 @@ impl Shell {
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
             VIEW_TOGGLE_RIGHT_DOCK => self.toggle_dock(DockSide::Right, cx),
             VIEW_TOGGLE_BOTTOM_DOCK => self.toggle_dock(DockSide::Bottom, cx),
+            VIEW_MIXER => self.show_bottom_tab(BottomTab::Mixer, cx),
+            VIEW_PIANO_ROLL => self.show_bottom_tab(BottomTab::PianoRoll, cx),
             _ => {}
         }
     }
@@ -568,6 +577,67 @@ impl Shell {
     pub(crate) fn toggle_dock(&mut self, side: DockSide, cx: &mut Context<Self>) {
         self.docks.toggle(side);
         cx.notify();
+    }
+
+    /// Zeigt den Reiter im unteren Dock, oder blendet das Dock aus, wenn er schon sichtbar ist.
+    fn show_bottom_tab(&mut self, tab: BottomTab, cx: &mut Context<Self>) {
+        show_tab(&mut self.docks, &mut self.bottom_tab, tab);
+        cx.notify();
+    }
+
+    /// Unteres Dock: Reiterleiste und darunter der Inhalt des gewählten Reiters. Mixer und Piano
+    /// Roll sind noch Platzhalter, ihre Ansichten kommen in eigenen Änderungen.
+    fn bottom_dock(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let mut tabs = div()
+            .flex()
+            .flex_none()
+            .gap_1()
+            .h(px(BOTTOM_TAB_H))
+            .px_2()
+            .items_center()
+            .border_b_1()
+            .border_color(Hsla::from(t.border));
+        for tab in BottomTab::ALL {
+            let active = tab == self.bottom_tab;
+            let label = div()
+                .id(("bottom-tab", tab as usize))
+                .px_2()
+                .py_0p5()
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .text_size(px(FONT_LABEL))
+                .text_color(Hsla::from(if active { t.text } else { t.text_muted }))
+                .when(active, |d| d.bg(Hsla::from(t.control)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |shell, _, _window, cx| {
+                        shell.bottom_tab = tab;
+                        cx.notify();
+                    }),
+                )
+                .child(tab.title());
+            tabs = tabs.child(label);
+        }
+        let body = match self.bottom_tab {
+            BottomTab::Mixer => "Mixer",
+            BottomTab::PianoRoll => "Piano Roll",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .h(px(height))
+            .w_full()
+            .flex_none()
+            .bg(Hsla::from(t.surface))
+            .child(tabs)
+            .child(
+                div()
+                    .flex_1()
+                    .p_3()
+                    .text_color(Hsla::from(t.text_muted))
+                    .child(body),
+            )
     }
 
     /// Fläche für Docks und Hauptbereich: das Fenster ohne obere Leiste und Statusleiste.
@@ -808,15 +878,8 @@ impl Render for Shell {
                                     .child(page_view),
                             )
                             .when(bottom_h > 0.0, |col| {
-                                col.child(handle(DockSide::Bottom, cx)).child(
-                                    div()
-                                        .h(px(bottom_h))
-                                        .w_full()
-                                        .flex_none()
-                                        .bg(Hsla::from(t.surface))
-                                        .p_3()
-                                        .child("Editor"),
-                                )
+                                col.child(handle(DockSide::Bottom, cx))
+                                    .child(self.bottom_dock(bottom_h, cx))
                             }),
                     )
                     .when(right_w > 0.0, |row| {

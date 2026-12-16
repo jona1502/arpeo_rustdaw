@@ -124,7 +124,7 @@ pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 21] = [
+    const DEFAULTS: [CommandInfo; 23] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -172,6 +172,18 @@ pub fn default_registry() -> CommandRegistry {
             title: "Unteren Bereich ein oder aus",
             category: "Ansicht",
             default_keys: &["ctrl-j"],
+        },
+        CommandInfo {
+            id: VIEW_MIXER,
+            title: "Mixer anzeigen",
+            category: "Ansicht",
+            default_keys: &["f9"],
+        },
+        CommandInfo {
+            id: VIEW_PIANO_ROLL,
+            title: "Piano Roll anzeigen",
+            category: "Ansicht",
+            default_keys: &["f7"],
         },
         CommandInfo {
             id: VIEW_PAGE_SONG,
@@ -354,7 +366,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_mixer_on_f9_and_piano_roll_on_f7() {
         let r = default_registry();
         let info = |id: CommandId| r.all().iter().find(|c| c.id == id).copied();

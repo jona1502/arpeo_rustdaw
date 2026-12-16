@@ -32,7 +32,12 @@ impl BottomTab {
 /// Zeigt `tab` im unteren Dock: Dock aus oder anderer Reiter, dann einblenden und wechseln.
 /// War genau dieser Reiter sichtbar, wird das Dock ausgeblendet.
 pub fn show_tab(docks: &mut DockLayout, current: &mut BottomTab, tab: BottomTab) {
-    let _ = (docks, current, tab);
+    if docks.bottom.visible && *current == tab {
+        docks.bottom.visible = false;
+    } else {
+        docks.bottom.visible = true;
+        *current = tab;
+    }
 }
 
 #[cfg(test)]
@@ -51,7 +56,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn showing_a_tab_opens_the_hidden_dock() {
         let mut docks = hidden();
         let mut tab = BottomTab::Mixer;
@@ -61,7 +65,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn showing_the_visible_tab_again_hides_the_dock() {
         let mut docks = hidden();
         let mut tab = BottomTab::Mixer;
@@ -72,7 +75,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn showing_another_tab_switches_and_keeps_the_dock_open() {
         let mut docks = hidden();
         let mut tab = BottomTab::Mixer;
