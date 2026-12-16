@@ -1,8 +1,11 @@
 //! Zustand der Titel- und Transportleiste ohne gpui.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use rustdaw_model::{TempoMap, TimeSig};
+use rustdaw_protocol::Command;
 
 use super::audio_info::AudioInfo;
 use super::menu::Menu;
@@ -65,6 +68,12 @@ pub struct ChromeState {
     pub looping: bool,
     /// Metronom an. Nur Anzeige, das Protokoll kennt noch kein Metronom.
     pub metronome: bool,
+    /// Master Lautstärke in dB, `f32::NEG_INFINITY` für stumm. Bedienung, kein Projekt Edit.
+    pub master_db: f32,
+    /// Ob der Regler gerade mit der Maus gezogen wird.
+    pub volume_dragging: bool,
+    /// Linke Kante und Breite der Reglerbahn in Fenster Pixeln, vom letzten Zeichnen.
+    pub volume_track: Rc<Cell<(f32, f32)>>,
 }
 
 impl ChromeState {
@@ -78,6 +87,9 @@ impl ChromeState {
             recording: false,
             looping: false,
             metronome: false,
+            master_db: 0.0,
+            volume_dragging: false,
+            volume_track: Rc::new(Cell::new((0.0, 0.0))),
         }
     }
 
@@ -102,6 +114,23 @@ impl ChromeState {
         }
     }
 
+    /// Setzt die Master Lautstärke. Gibt den Befehl für die Engine zurück, wenn sich der Pegel
+    /// geändert hat, sonst `None`. Kein Projekt Edit, also nichts für die Undo Historie.
+    pub fn set_master_db(&mut self, _db: f32) -> Option<Command> {
+        None
+    }
+
+    /// Setzt die Lautstärke aus der Mausposition `x` (Fenster Pixel) mit der zuletzt
+    /// gezeichneten Bahn, siehe [`ChromeState::set_master_db`].
+    pub fn set_master_db_at(&mut self, _x: f32) -> Option<Command> {
+        None
+    }
+
+    /// Ein Mausrad Schritt, siehe [`ChromeState::set_master_db`].
+    pub fn nudge_master_db(&mut self, _up: bool) -> Option<Command> {
+        None
+    }
+
     /// Schließt das offene Menü.
     pub fn close_menu(&mut self) {
         self.open_menu = None;
@@ -123,6 +152,78 @@ mod tests {
         assert_eq!(s.time_sig(), TimeSig::COMMON);
         assert_eq!(s.project_name, "Night Passage");
         assert!(!s.recording && !s.looping && !s.metronome);
+        assert_eq!(s.master_db, 0.0);
+        assert!(!s.volume_dragging);
+    }
+
+    fn gain_of(cmd: Option<Command>) -> Option<f32> {
+        match cmd {
+            Some(Command::SetParam { param, value }) if param == crate::link::MASTER_VOLUME => {
+                Some(value)
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn setting_the_volume_sends_the_linear_gain() {
+        let mut s = state();
+        let gain = gain_of(s.set_master_db(-6.0)).expect("Befehl");
+        assert!((gain - 0.501).abs() < 0.001);
+        assert_eq!(s.master_db, -6.0);
+        assert_eq!(gain_of(s.set_master_db(f32::NEG_INFINITY)), Some(0.0));
+        let loud = gain_of(s.set_master_db(6.0)).expect("Befehl");
+        assert!(loud > 1.9 && loud <= 2.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_unchanged_volume_sends_nothing() {
+        let mut s = state();
+        assert_eq!(s.set_master_db(0.0), None);
+        s.set_master_db(-3.0);
+        assert_eq!(s.set_master_db(-3.0), None);
+        s.set_master_db(f32::NEG_INFINITY);
+        assert_eq!(s.set_master_db(f32::NEG_INFINITY), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_volume_is_clamped_to_the_scale() {
+        let mut s = state();
+        s.set_master_db(40.0);
+        assert_eq!(s.master_db, 6.0);
+        s.set_master_db(f32::NAN);
+        assert_eq!(s.master_db, 0.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mouse_position_sets_the_volume_through_the_track() {
+        let mut s = state();
+        s.volume_track.set((100.0, 140.0));
+        // 0 dB sitzt bei 75 Prozent der Bahn und rastet ein.
+        s.set_master_db(-10.0);
+        let gain = gain_of(s.set_master_db_at(100.0 + 0.75 * 140.0)).expect("Befehl");
+        assert!((gain - 1.0).abs() < 1e-6);
+        assert_eq!(s.master_db, 0.0);
+        // Ganz links ist stumm, weit rechts außerhalb +6 dB.
+        assert_eq!(gain_of(s.set_master_db_at(10.0)), Some(0.0));
+        assert_eq!(s.master_db, f32::NEG_INFINITY);
+        s.set_master_db_at(900.0);
+        assert_eq!(s.master_db, 6.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_wheel_moves_in_half_db_steps() {
+        let mut s = state();
+        assert!(gain_of(s.nudge_master_db(true)).is_some());
+        assert_eq!(s.master_db, 0.5);
+        s.nudge_master_db(false);
+        s.nudge_master_db(false);
+        assert_eq!(s.master_db, -0.5);
     }
 
     #[test]
