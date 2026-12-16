@@ -1,4 +1,8 @@
 //! Parameter Glaettung und Eingabepruefung fuer die Modulationseffekte.
+//!
+//! [`Smoothed`] ist eine Einpol Glaettung, die sich dem Ziel nur annaehert. [`Ramp`] ist eine
+//! lineare Rampe mit fester Laenge in Samples: sie erreicht das Ziel genau und steht danach
+//! still, ihr groesster Schritt ist die Aenderung geteilt durch die Laenge.
 
 /// Einpol Glaettung eines Parameters mit direktem Sprung vor dem ersten Block.
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +46,66 @@ impl Smoothed {
         self.cur = if next == self.cur { self.target } else { next };
         self.cur
     }
+}
+
+/// Lineare Rampe zu einem Ziel ueber eine feste Anzahl Samples.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // Stub, die Rampe folgt im naechsten Commit.
+pub struct Ramp {
+    cur: f32,
+    target: f32,
+    step: f32,
+    left: u32,
+    len: u32,
+}
+
+impl Ramp {
+    /// Startet ruhend auf `value`, eine Aenderung dauert `len` Samples (mindestens 1).
+    pub fn new(value: f32, len: u32) -> Self {
+        Self {
+            cur: value,
+            target: value,
+            step: 0.0,
+            left: 0,
+            len: len.max(1),
+        }
+    }
+
+    /// Setzt ein neues Ziel.
+    pub fn set_target(&mut self, value: f32) {
+        self.target = value;
+        self.cur = value;
+    }
+
+    /// Springt auf das Ziel.
+    pub fn snap(&mut self) {
+        self.cur = self.target;
+    }
+
+    /// Aktueller Wert.
+    pub fn get(&self) -> f32 {
+        self.cur
+    }
+
+    /// Ziel der Rampe.
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Ob der Wert auf dem Ziel steht.
+    pub fn is_settled(&self) -> bool {
+        true
+    }
+
+    /// Ein Sample weiter.
+    pub fn tick(&mut self) -> f32 {
+        self.cur
+    }
+}
+
+/// Laenge einer Rampe von `seconds` bei der Abtastrate `sr` in Samples, mindestens 1.
+pub fn ramp_len(_seconds: f32, _sr: f32) -> u32 {
+    1
 }
 
 /// Koeffizient einer Einpol Glaettung mit Zeitkonstante `seconds`.
@@ -94,6 +158,100 @@ mod tests {
         s.set(0.9, 0.0, 1.0, false);
         s.snap();
         assert_eq!(s.get(), 0.9);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn ramp_reaches_the_target_after_its_length_and_stops() {
+        let mut r = Ramp::new(0.0, 100);
+        assert!(r.is_settled());
+        r.set_target(1.0);
+        assert!(!r.is_settled());
+        assert_eq!(r.get(), 0.0, "set_target springt nicht");
+        let mut prev = 0.0;
+        for i in 1..100 {
+            let v = r.tick();
+            assert!(v > prev && v < 1.0, "Sample {i}: {v}");
+            assert!(
+                v - prev <= 1.0 / 100.0 + 1e-6,
+                "Sample {i}: Schritt {}",
+                v - prev
+            );
+            prev = v;
+        }
+        assert_eq!(r.tick(), 1.0, "genau auf dem Ziel");
+        assert!(r.is_settled());
+        assert_eq!(r.tick(), 1.0, "steht danach still");
+        assert_eq!(r.target(), 1.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn retarget_mid_ramp_continues_from_the_current_value() {
+        let mut r = Ramp::new(0.0, 100);
+        r.set_target(1.0);
+        for _ in 0..50 {
+            r.tick();
+        }
+        let mid = r.get();
+        assert!((mid - 0.5).abs() < 1e-4, "{mid}");
+        r.set_target(0.0);
+        let first = r.tick();
+        assert!(
+            first < mid && mid - first <= mid / 100.0 + 1e-6,
+            "{mid} -> {first}"
+        );
+        for _ in 1..99 {
+            r.tick();
+        }
+        assert!(!r.is_settled());
+        assert_eq!(r.tick(), 0.0);
+        assert!(r.is_settled());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn same_target_keeps_the_ramp_and_non_finite_is_ignored() {
+        let mut r = Ramp::new(0.0, 10);
+        r.set_target(1.0);
+        for _ in 0..5 {
+            r.tick();
+        }
+        // Dasselbe Ziel noch einmal startet die Rampe nicht neu.
+        r.set_target(1.0);
+        for _ in 0..4 {
+            r.tick();
+        }
+        assert_eq!(r.tick(), 1.0);
+        r.set_target(f32::NAN);
+        r.set_target(f32::INFINITY);
+        assert!(r.is_settled());
+        assert_eq!((r.get(), r.target()), (1.0, 1.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn snap_jumps_and_a_zero_length_still_moves() {
+        let mut r = Ramp::new(0.2, 480);
+        r.set_target(0.8);
+        r.tick();
+        r.snap();
+        assert_eq!(r.get(), 0.8);
+        assert!(r.is_settled());
+        let mut r = Ramp::new(0.0, 0);
+        r.set_target(1.0);
+        assert_eq!(r.tick(), 1.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn ramp_len_counts_samples_and_stays_positive() {
+        assert_eq!(ramp_len(0.01, 48_000.0), 480);
+        assert_eq!(ramp_len(0.01, 44_100.0), 441);
+        assert_eq!(ramp_len(0.0, 48_000.0), 1);
+        assert_eq!(ramp_len(f32::NAN, 48_000.0), 1);
+        assert_eq!(ramp_len(0.01, f32::NAN), 1);
+        assert_eq!(ramp_len(1e9, 1e9), u32::MAX);
     }
 
     #[test]
