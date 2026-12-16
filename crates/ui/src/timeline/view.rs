@@ -456,7 +456,7 @@ impl TimelineView {
     }
 
     /// Zeigerstand für den Zug aus einer Fensterposition.
-    fn pointer(&self, position: gpui::Point<Pixels>, alt: bool) -> Pointer {
+    fn pointer(&self, position: gpui::Point<Pixels>, copy: bool) -> Pointer {
         let (x, y) = self.local(position);
         let header_h = self.header_h();
         let track = (y >= header_h)
@@ -475,7 +475,7 @@ impl TimelineView {
             tick: self.viewport.x_to_tick_f64(f64::from(x)),
             track,
             px: (x, y),
-            alt,
+            copy,
         }
     }
 

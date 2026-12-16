@@ -136,8 +136,8 @@ pub struct Pointer {
     pub track: Option<TrackId>,
     /// Position in Pixel, nur für die Zugschwelle.
     pub px: (f32, f32),
-    /// Alt ist gedrückt (Kopieren), nur für die Vorschau.
-    pub alt: bool,
+    /// Die Kopier Taste ist gedrückt, nur für die Vorschau.
+    pub copy: bool,
 }
 
 /// Was die Ansicht während des Ziehens statt des Clips zeichnet.
@@ -153,7 +153,7 @@ pub struct Preview {
     pub length: Tick,
     /// Neuer Offset ins Material.
     pub offset: Tick,
-    /// Alt ist gedrückt: das Original bleibt stehen, die Vorschau ist die Kopie.
+    /// Kopieren: das Original bleibt stehen, die Vorschau ist die Kopie.
     pub copy: bool,
 }
 
@@ -178,7 +178,7 @@ impl ClipDrag {
         if !pointer.tick.is_finite() {
             return;
         }
-        self.target.copy = pointer.alt && self.zone == GrabZone::Body;
+        self.target.copy = pointer.copy && self.zone == GrabZone::Body;
         if !self.active {
             let (dx, dy) = (pointer.px.0 - self.down_px.0, pointer.px.1 - self.down_px.1);
             // NaN vergleicht falsch und bleibt unter der Schwelle.
@@ -646,7 +646,7 @@ mod tests {
             tick,
             track: track.map(TrackId),
             px: (tick as f32, 0.0),
-            alt: false,
+            copy: false,
         }
     }
 
@@ -920,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_copy_keeps_the_original_and_takes_the_id_from_the_caller() {
+    fn copy_keeps_the_original_and_takes_the_id_from_the_caller() {
         let mut p = project();
         let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
         d.update(&p, Snap::Beat, ptr(4000.0 + 3840.0, Some(2)));
@@ -944,7 +944,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_copy_without_a_change_makes_no_id_and_no_edit() {
+    fn copy_without_a_change_makes_no_id_and_no_edit() {
         let p = project();
         let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
         d.update(&p, Snap::Off, ptr(4000.0 + 50.0, Some(1)));
@@ -959,11 +959,11 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_marks_a_copy_while_alt_is_held() {
+    fn the_preview_marks_a_copy_while_copy_is_held() {
         let p = project();
         let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
         let mut moved = ptr(9000.0, Some(1));
-        moved.alt = true;
+        moved.copy = true;
         d.update(&p, Snap::Off, moved);
         assert_eq!(d.preview().map(|v| v.copy), Some(true));
         d.update(&p, Snap::Off, ptr(9000.0, Some(1)));
