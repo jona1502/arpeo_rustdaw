@@ -1,5 +1,9 @@
 //! Filter, Huellkurven, Oszillatoren, Effekte und Instrumente.
 
 pub mod effect;
+pub mod gain;
 pub mod samples;
 pub mod sanitize;
+
+#[cfg(test)]
+mod testutil;
