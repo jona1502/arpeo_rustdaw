@@ -214,8 +214,26 @@ pub fn pulse_percent(elapsed: std::time::Duration) -> u8 {
 /// Füllfarbe einer Zelle: Steps in `accent`, leere Zellen wechseln je Taktschlag die Tönung,
 /// die Spalte des Playheads ist heller und ein eben ausgelöster Step leuchtet mit `pulse`
 /// Prozent auf.
-pub fn cell_fill(_t: &Theme, _on: bool, _step: usize, _playing: bool, _pulse: u8) -> Color {
-    todo!("implemented in next commit")
+pub fn cell_fill(t: &Theme, on: bool, step: usize, playing: bool, pulse: u8) -> Color {
+    if on {
+        if playing {
+            t.accent
+                .mix(Color::hex(0xFF_FF_FF), pulse.min(100) / 10 * 4)
+        } else {
+            t.accent
+        }
+    } else {
+        let beat = if (step / BEAT_STEPS) % 2 == 0 {
+            t.surface.mix(t.text, 7)
+        } else {
+            t.surface
+        };
+        if playing {
+            beat.mix(t.accent, 30)
+        } else {
+            beat
+        }
+    }
 }
 
 /// Eine Änderung des Grids, die als ein Undo Schritt gilt.
@@ -939,7 +957,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_idle_step_is_drawn_in_the_accent() {
         let t = Theme::dark();
         assert_eq!(cell_fill(&t, true, 3, false, 0), t.accent);
@@ -947,7 +964,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_firing_step_is_lighter_the_stronger_the_pulse() {
         let t = Theme::dark();
         let lum = |c: Color| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
@@ -959,7 +975,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_cells_alternate_the_tint_per_beat() {
         let t = Theme::dark();
         let first = cell_fill(&t, false, 0, false, 0);
@@ -971,7 +986,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_playing_column_stands_out_on_empty_cells_too() {
         let t = Theme::dark();
         for step in [0, 4] {
