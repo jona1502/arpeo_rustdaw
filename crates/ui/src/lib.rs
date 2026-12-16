@@ -15,6 +15,7 @@ pub mod mock;
 pub mod pages;
 pub mod palette;
 pub mod shell;
+pub mod song;
 pub mod step_grid;
 pub mod theme;
 pub mod transport;
