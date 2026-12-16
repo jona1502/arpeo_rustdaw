@@ -81,6 +81,9 @@ pub fn sort_entries(entries: &mut [Entry]) {
 }
 
 /// Liest einen Ordner: Audio Dateien und Ordner, ohne versteckte, sortiert, auf [`MAX_ENTRIES`] begrenzt.
+///
+/// Es liest alle Einträge, sortiert sie und kürzt erst dann. So bleiben Ordner auch in sehr
+/// großen Ordnern oben sichtbar (siehe ADR 0015).
 pub fn read_listing(dir: &Path) -> Listing {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Listing::Unreadable;
@@ -92,8 +95,14 @@ pub fn read_listing(dir: &Path) -> Listing {
             continue;
         }
         let path = item.path();
-        // `Path::is_dir` folgt Verknüpfungen, ein kaputter Link zählt als Datei und fällt am Audio Test durch.
-        let kind = if path.is_dir() {
+        // Der Dateityp kommt meist ohne Zugriff aus dem Verzeichniseintrag. Nur eine Verknüpfung
+        // wird verfolgt, ein kaputter Link zählt als Datei und fällt am Audio Test durch.
+        let is_dir = match item.file_type() {
+            Ok(t) if t.is_dir() => true,
+            Ok(t) if t.is_symlink() => path.is_dir(),
+            _ => false,
+        };
+        let kind = if is_dir {
             EntryKind::Dir
         } else if is_audio_path(&path) {
             EntryKind::Audio
@@ -141,6 +150,13 @@ pub fn default_places(
         places.push(music);
     }
     places
+}
+
+/// Ob `name` den Filter trifft: Teilzeichenfolge ohne Rücksicht auf Groß und Kleinschreibung.
+///
+/// Ein leerer Filter trifft alles.
+pub fn name_matches(name: &str, filter: &str) -> bool {
+    filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
 }
 
 /// Zustand des Baums: die Orte und die aufgeklappten Ordner mit ihrem gelesenen Inhalt.
@@ -199,6 +215,39 @@ impl TreeState {
             self.push_row(&mut rows, place, name, 0, RowKind::Place);
         }
         rows
+    }
+
+    /// Der Baum nach Filter: Dateien, die treffen, und Ordner, die treffen oder unter denen
+    /// ein bereits geladener Eintrag trifft. Zugeklappte Ordner werden nicht gelesen. Hinweiszeilen
+    /// („nicht lesbar“, „… N weitere“) entfallen. Ein leerer Filter liefert [`TreeState::rows`].
+    pub fn rows_filtered(&self, filter: &str) -> Vec<Row> {
+        let rows = self.rows();
+        if filter.is_empty() {
+            return rows;
+        }
+        let hit = |r: &Row| {
+            matches!(r.kind, RowKind::File | RowKind::Dir | RowKind::Place)
+                && name_matches(&r.name, filter)
+        };
+        let keep: Vec<bool> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| match r.kind {
+                RowKind::File => hit(r),
+                RowKind::Place | RowKind::Dir => {
+                    hit(r)
+                        || rows[i + 1..]
+                            .iter()
+                            .take_while(|d| d.depth > r.depth)
+                            .any(|d| d.kind != RowKind::Place && hit(d))
+                }
+                RowKind::Unreadable | RowKind::More(_) => false,
+            })
+            .collect();
+        rows.into_iter()
+            .zip(keep)
+            .filter_map(|(r, k)| k.then_some(r))
+            .collect()
     }
 
     /// Hängt eine Zeile an und, wenn der Ordner offen ist, darunter seinen Inhalt.
@@ -354,6 +403,48 @@ mod tests {
     }
 
     #[test]
+    fn folders_stay_visible_in_folders_over_the_cap() {
+        let t = TempDir::new("capdirs");
+        for i in 0..MAX_ENTRIES + 5 {
+            t.file(&format!("s{i:04}.wav"));
+        }
+        t.dir("zz Ordner");
+        match read_listing(t.path()) {
+            Listing::Entries { entries, more } => {
+                assert_eq!(entries.len(), MAX_ENTRIES);
+                assert_eq!(more, 6);
+                assert_eq!(entries[0].name, "zz Ordner");
+                assert_eq!(entries[1].name, "s0000.wav");
+                assert_eq!(
+                    entries[MAX_ENTRIES - 1].name,
+                    format!("s{:04}.wav", MAX_ENTRIES - 2)
+                );
+            }
+            Listing::Unreadable => panic!("lesbar erwartet"),
+        }
+    }
+
+    #[test]
+    fn rest_counts_only_folders_and_audio_that_are_not_hidden() {
+        let t = TempDir::new("capcount");
+        for i in 0..MAX_ENTRIES {
+            t.file(&format!("s{i:04}.wav"));
+        }
+        t.file("extra.wav");
+        t.dir("Ordner");
+        t.file("notes.txt");
+        t.file(".versteckt.wav");
+        t.dir(".git");
+        match read_listing(t.path()) {
+            Listing::Entries { entries, more } => {
+                assert_eq!(entries.len(), MAX_ENTRIES);
+                assert_eq!(more, 2);
+            }
+            Listing::Unreadable => panic!("lesbar erwartet"),
+        }
+    }
+
+    #[test]
     fn missing_folder_is_unreadable_not_a_panic() {
         let t = TempDir::new("missing");
         assert_eq!(
@@ -474,5 +565,69 @@ mod tests {
         assert_eq!(more.depth, 1);
         assert_eq!(rows.last().unwrap().kind, RowKind::Unreadable);
         assert_eq!(rows.last().unwrap().depth, 1);
+    }
+
+    /// Baum mit /r (offen: Drums offen mit kick.wav und snare.wav, Vocals zu, loop.wav).
+    fn filter_tree() -> (TempDir, TreeState) {
+        let t = TempDir::new("rowsfilter");
+        t.file("Drums/kick.wav");
+        t.file("Drums/Snare.wav");
+        t.dir("Vocals");
+        t.file("loop.wav");
+        let mut tree = TreeState::new(vec![t.path().to_path_buf()]);
+        tree.toggle(t.path());
+        tree.toggle(&t.path().join("Drums"));
+        (t, tree)
+    }
+
+    fn row_names(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn name_matches_ignores_case_and_empty_matches_all() {
+        assert!(name_matches("Kick.WAV", "kick"));
+        assert!(name_matches("kick.wav", "ICK.w"));
+        assert!(name_matches("kick.wav", ""));
+        assert!(!name_matches("kick.wav", "snare"));
+    }
+
+    #[test]
+    fn empty_filter_is_the_plain_tree() {
+        let (_t, tree) = filter_tree();
+        assert_eq!(tree.rows_filtered(""), tree.rows());
+    }
+
+    #[test]
+    fn filter_keeps_matching_files_and_their_ancestors() {
+        let (t, tree) = filter_tree();
+        let rows = tree.rows_filtered("SNARE");
+        let place = t.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(row_names(&rows), [place.as_str(), "Drums", "Snare.wav"]);
+        assert!(rows.iter().all(|r| r.kind != RowKind::More(0)));
+    }
+
+    #[test]
+    fn filter_matching_a_folder_shows_that_folder_only() {
+        let (t, tree) = filter_tree();
+        let rows = tree.rows_filtered("vocal");
+        let place = t.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(row_names(&rows), [place.as_str(), "Vocals"]);
+    }
+
+    #[test]
+    fn filter_does_not_read_closed_folders() {
+        let t = TempDir::new("rowslazy");
+        t.file("Closed/hidden-match.wav");
+        let mut tree = TreeState::new(vec![t.path().to_path_buf()]);
+        tree.toggle(t.path());
+        assert!(tree.rows_filtered("hidden-match").is_empty());
+        assert!(!tree.is_expanded(&t.path().join("Closed")));
+    }
+
+    #[test]
+    fn filter_without_hits_is_empty_and_hides_hints() {
+        let (_t, tree) = filter_tree();
+        assert!(tree.rows_filtered("zzz").is_empty());
     }
 }

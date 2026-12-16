@@ -5,13 +5,16 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod nav;
 pub mod tree;
 
-use tree::{RowKind, TreeState, default_places};
+use nav::{Item, Selection, Step};
+use tree::{RowKind, TreeState, default_places, name_matches};
 
 use gpui::{
-    AppContext, Context, ExternalPaths, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, AppContext, ClickEvent, Context, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::assets::{Icon, icon};
@@ -137,11 +140,20 @@ fn section_title(label: &'static str, t: Theme) -> impl IntoElement {
 }
 
 /// Eine ziehbare Audio Datei: gleiche Nutzlast, ob aus „Abgelegt“ oder aus dem Baum.
-fn file_row(id: (&'static str, usize), path: &Path, depth: usize, t: Theme) -> impl IntoElement {
+///
+/// `selected` zeichnet die Zeile markiert, ein Klick ruft `on_click`.
+fn file_row(
+    id: (&'static str, usize),
+    path: &Path,
+    depth: usize,
+    selected: bool,
+    t: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let name = SharedString::from(BrowserState::display_name(path));
     let payload = DragPayload::Files(vec![path.to_path_buf()]);
     let preview_label = name.clone();
-    div()
+    let mut row = div()
         .id(id)
         .px_1()
         .pl(px(INDENT * depth as f32 + INDENT))
@@ -149,11 +161,18 @@ fn file_row(id: (&'static str, usize), path: &Path, depth: usize, t: Theme) -> i
         .truncate()
         .cursor_grab()
         .hover(|s| s.bg(Hsla::from(t.background)))
+        .on_click(on_click)
         .on_drag(payload, move |_payload, _pos, _window, cx| {
             let label = preview_label.clone();
             cx.new(|_| DragPreview { label, theme: t })
         })
-        .child(name)
+        .child(name);
+    if selected {
+        row = row
+            .bg(Hsla::from(t.accent))
+            .text_color(Hsla::from(t.on_accent));
+    }
+    row
 }
 
 /// Ansicht der linken Seitenleiste: Dateiliste, nimmt Audio Dateien per Drop an.
@@ -161,6 +180,15 @@ pub struct Browser {
     theme: Theme,
     state: BrowserState,
     tree: TreeState,
+    /// Fokus für Filter und Tastatur, entsteht beim ersten Zeichnen.
+    focus: Option<FocusHandle>,
+    /// Filtertext, leer zeigt alles.
+    filter: String,
+    /// Markierte Zeile für die Tastatur.
+    selected: Option<Selection>,
+    scroll: ScrollHandle,
+    /// Ob die markierte Zeile beim nächsten Zeichnen in den Blick gerollt wird.
+    reveal: bool,
 }
 
 impl Browser {
@@ -173,12 +201,91 @@ impl Browser {
             theme: Theme::dark(),
             state: BrowserState::new(),
             tree: TreeState::new(places),
+            focus: None,
+            filter: String::new(),
+            selected: None,
+            scroll: ScrollHandle::new(),
+            reveal: false,
         }
     }
 
     /// Setzt ein neues Theme, etwa nach dem Umschalten zwischen hell und dunkel.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        cx.notify();
+    }
+
+    /// Die sichtbaren Zeilen nach Filter: erst „Abgelegt“, dann der Baum.
+    fn items(&self) -> Vec<Item> {
+        let placed: Vec<PathBuf> = self
+            .state
+            .files()
+            .iter()
+            .filter(|p| name_matches(&BrowserState::display_name(p), &self.filter))
+            .cloned()
+            .collect();
+        nav::items(&placed, self.tree.rows_filtered(&self.filter))
+    }
+
+    /// Lässt die Markierung los, wenn ihre Zeile nicht mehr sichtbar ist.
+    fn drop_stale_selection(&mut self) {
+        let items = self.items();
+        if nav::position(&items, self.selected.as_ref()).is_none() {
+            self.selected = None;
+        }
+    }
+
+    /// Führt einen Tastaturschritt aus.
+    fn apply(&mut self, step: Step) {
+        match step {
+            Step::Stay => {}
+            Step::Select(sel) => {
+                self.selected = Some(sel);
+                self.reveal = true;
+            }
+            Step::Toggle(path) => {
+                self.tree.toggle(&path);
+                self.drop_stale_selection();
+            }
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = &k.modifiers;
+        let items = self.items();
+        let sel = self.selected.as_ref();
+        match k.key.as_str() {
+            "escape" => {
+                self.filter.clear();
+                self.drop_stale_selection();
+            }
+            "backspace" => {
+                self.filter.pop();
+                self.drop_stale_selection();
+            }
+            "up" | "down" => {
+                let delta = if k.key == "up" { -1 } else { 1 };
+                if let Some(next) = nav::move_selection(&items, sel, delta) {
+                    self.apply(Step::Select(next));
+                }
+            }
+            "right" => self.apply(nav::key_right(&items, sel)),
+            "left" => self.apply(nav::key_left(&items, sel)),
+            "enter" => self.apply(nav::key_enter(&items, sel)),
+            _ => {
+                if !(m.control || m.alt || m.platform)
+                    && let Some(text) = &k.key_char
+                    && !text.chars().any(char::is_control)
+                {
+                    self.filter.push_str(text);
+                    self.drop_stale_selection();
+                    self.reveal = true;
+                } else {
+                    return;
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -212,9 +319,21 @@ impl Default for Browser {
 impl gpui::EventEmitter<StatusMessage> for Browser {}
 
 impl Render for Browser {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        let focused = focus.is_focused(window);
         let highlight = Hsla::from(t.accent);
+        let items = self.items();
+        let filtering = !self.filter.is_empty();
+        let is_selected = |placed: bool, path: &Path| {
+            self.selected
+                .as_ref()
+                .is_some_and(|s| s.placed == placed && s.path == path)
+        };
+        // Index des markierten Kindes in `list`, für das Einrollen.
+        let mut child = 0usize;
+        let mut selected_child = None;
         let mut list = div()
             .id("browser-list")
             .flex()
@@ -222,7 +341,13 @@ impl Render for Browser {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(section_title("Abgelegt", t));
+            .track_scroll(&self.scroll);
+        let any_placed = items.iter().any(|i| i.placed);
+        let any_tree = items.iter().any(|i| !i.placed);
+        if !filtering || any_placed {
+            list = list.child(section_title("Abgelegt", t));
+            child += 1;
+        }
         if self.state.is_empty() {
             list = list.child(
                 div()
@@ -230,16 +355,51 @@ impl Render for Browser {
                     .text_color(Hsla::from(t.text_muted))
                     .child("Audio Dateien oder Ordner hierher ziehen"),
             );
+            child += 1;
         }
-        for (ix, path) in self.state.files().iter().enumerate() {
-            list = list.child(file_row(("browser-file", ix), path, 0, t));
-        }
-        list = list.child(div().mt_2().child(section_title("Orte", t)));
-        for (ix, row) in self.tree.rows().into_iter().enumerate() {
+        let mut tree_title_done = false;
+        for (ix, item) in items.into_iter().enumerate() {
+            let Item { placed, row } = item;
+            if !placed && !tree_title_done {
+                tree_title_done = true;
+                if !filtering || any_tree {
+                    list = list.child(div().mt_2().child(section_title("Orte", t)));
+                    child += 1;
+                }
+            }
+            let selected = is_selected(placed, &row.path);
+            if selected {
+                selected_child = Some(child);
+            }
+            child += 1;
             let indent = px(INDENT * row.depth as f32);
+            let select_here = {
+                let sel = Selection {
+                    placed,
+                    path: row.path.clone(),
+                };
+                let focus = focus.clone();
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    window.focus(&focus, cx);
+                    this.selected = Some(sel.clone());
+                    cx.notify();
+                })
+            };
             match row.kind {
                 RowKind::File => {
-                    list = list.child(file_row(("browser-tree", ix), &row.path, row.depth, t));
+                    let id = if placed {
+                        "browser-file"
+                    } else {
+                        "browser-tree"
+                    };
+                    list = list.child(file_row(
+                        (id, ix),
+                        &row.path,
+                        row.depth,
+                        selected,
+                        t,
+                        move |e, w, cx| select_here(e, w, cx),
+                    ));
                 }
                 RowKind::Unreadable | RowKind::More(_) => {
                     list = list.child(
@@ -267,9 +427,18 @@ impl Render for Browser {
                         .text_sm()
                         .cursor_pointer()
                         .hover(|s| s.bg(Hsla::from(t.background)))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.tree.toggle(&path);
-                            cx.notify();
+                        .on_click(cx.listener({
+                            let focus = focus.clone();
+                            move |this, _, window, cx| {
+                                window.focus(&focus, cx);
+                                this.selected = Some(Selection {
+                                    placed: false,
+                                    path: path.clone(),
+                                });
+                                this.tree.toggle(&path);
+                                this.drop_stale_selection();
+                                cx.notify();
+                            }
                         }))
                         .child(
                             icon(glyph)
@@ -281,10 +450,44 @@ impl Render for Browser {
                     if row.kind == RowKind::Place {
                         line = line.font_weight(gpui::FontWeight::SEMIBOLD);
                     }
+                    if selected {
+                        line = line
+                            .bg(Hsla::from(t.accent))
+                            .text_color(Hsla::from(t.on_accent));
+                    }
                     list = list.child(line);
                 }
             }
         }
+        if filtering && !any_placed && !any_tree {
+            list = list.child(
+                div()
+                    .text_sm()
+                    .text_color(Hsla::from(t.text_muted))
+                    .child("Keine Treffer"),
+            );
+        }
+        if std::mem::take(&mut self.reveal)
+            && let Some(ix) = selected_child
+        {
+            self.scroll.scroll_to_item(ix);
+        }
+        let field = if filtering {
+            let caret = if focused { "\u{258F}" } else { "" };
+            div().child(format!("{}{caret}", self.filter))
+        } else {
+            div()
+                .text_color(Hsla::from(t.text_muted))
+                .child(if focused { "\u{258F}" } else { "Filter" })
+        };
+        let field = div()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .border_1()
+            .border_color(Hsla::from(if focused { t.accent } else { t.border }))
+            .child(field);
         div()
             .id("browser")
             .flex()
@@ -294,7 +497,15 @@ impl Render for Browser {
             .gap_2()
             .border_2()
             .border_color(Hsla::from(t.surface))
+            .key_context("BrowserFilter")
+            .track_focus(&focus)
+            .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
+            .on_mouse_down(MouseButton::Left, {
+                let focus = focus.clone();
+                move |_, window, cx| window.focus(&focus, cx)
+            })
             .child(div().flex_none().child("Browser"))
+            .child(field)
             .child(list)
             .can_drop(|value, _window, _cx| {
                 value

@@ -11,7 +11,7 @@ M2 Spur B verlangt einen Browser mit Dateien, Vorhören und Ziehen in den Channe
 * **Was erscheint.** Ordner und Audio Dateien (`dnd::is_audio_path`), Ordner zuerst, dann nach Name ohne Rücksicht auf Groß und Kleinschreibung. Versteckte Einträge (Punkt am Anfang) fehlen. Pro Ordner höchstens 500 Einträge, der Rest erscheint als Zeile „… N weitere“. Ein nicht lesbarer Ordner zeigt eine gedämpfte Zeile „nicht lesbar“, es gibt keinen Panic.
 * **Abgelegt bleibt.** Die Liste der abgelegten Dateien steht als Abschnitt „Abgelegt“ über den Orten.
 * **Ziehen in die Zeitleiste.** Eine Datei aus dem Baum trägt dieselbe `DragPayload::Files` wie eine abgelegte. Die Zeitleiste nimmt sie über den vorhandenen Drop Pfad an (`on_drop_files`), es entsteht derselbe Clip wie beim Ablegen vom Desktop.
-* **Kein Filterfeld.** Suche und Tags gehören zu Browser Version 2.
+* **Kein Filterfeld.** Suche und Tags gehören zu Browser Version 2. (Ein einfacher Namensfilter kam später, siehe Nachtrag.)
 * **Keine Änderung an `model` und `protocol`.**
 
 ## Abgrenzung zu Spur A
@@ -24,3 +24,9 @@ M2 Spur B verlangt einen Browser mit Dateien, Vorhören und Ziehen in den Channe
 * Ein sehr großer Ordner wird beim Aufklappen komplett gelesen, bevor auf 500 Einträge gekürzt wird. Das ist auf dem UI Thread spürbar, aber bis dahin unkritisch.
 * Orte aus Drops gelten nur für die laufende Sitzung.
 * Der Baum ist nicht per Screenshot geprüft.
+
+## Nachtrag: Filter, Tastatur und große Ordner
+
+* **Namensfilter.** Ein Feld oben im Browser filtert ohne Rücksicht auf Groß und Kleinschreibung nach Namen. „Abgelegt“ filtert nach Dateiname. Im Baum bleibt eine Datei, wenn ihr Name trifft, und ein Ordner, wenn er selbst trifft oder ein bereits geladener Eintrag darunter. Zugeklappte Ordner werden beim Filtern nicht gelesen, ihr Inhalt wird also nicht gefunden, bis man sie aufklappt. Hinweiszeilen entfallen beim Filtern. Escape leert den Filter. Tags und Suche über Ordner hinweg bleiben Browser Version 2.
+* **Tastatur.** Mit Fokus im Browser bewegen Pfeil hoch und runter die markierte Zeile, Pfeil rechts klappt einen Ordner auf oder geht hinein, Pfeil links klappt zu oder geht zum übergeordneten Ordner, Enter schaltet einen Ordner um. Tippen füllt den Filter, Leertaste und Tab bleiben dabei Text.
+* **Große Ordner.** `read_listing` liest den Dateityp aus dem Verzeichniseintrag statt mit einem eigenen Zugriff pro Datei und folgt nur Verknüpfungen. Es liest alle Einträge, sortiert sie und kürzt erst dann auf 500, die Zeile „… N weitere“ bleibt. Ordner stehen damit auch in sehr großen Ordnern immer oben. Ein früheres Abbrechen nach 500 Einträgen wurde verworfen, weil dann Ordner unter den weggelassenen liegen könnten.
