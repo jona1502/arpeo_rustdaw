@@ -4,8 +4,10 @@
 //! Wer die Engine tatsächlich betreibt (cpal Stream, Ringpuffer, Offline Render), steckt
 //! hinter [`EngineLink`] und wird von außen eingespeist, siehe [`crate::run`].
 
-use rustdaw_model::{ParamId, Tick};
+use rustdaw_model::{ParamId, Tick, TrackId};
 use rustdaw_protocol::{Command, Event};
+
+use crate::fx_params::FxKind;
 
 /// Reserviert für die Master Lautstärke: `Command::SetParam` mit diesem Parameter trägt als
 /// `value` die lineare Verstärkung von 0.0 (stumm) bis 2.0 (+6 dB). Das Protokoll hat noch
@@ -34,6 +36,26 @@ pub trait EngineLink: 'static {
     fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
         let _ = range;
     }
+
+    /// Teilt der Engine einen Reglerwert eines Insert Effekts mit: Spur `track`, Platz `slot`
+    /// (0 ist A), Art `kind` und Parameter `index` in der Reihenfolge der Engine
+    /// ([`crate::fx_params`]), `value` schon geklemmt.
+    ///
+    /// Das Protokoll trägt keine Insert Parameter und das Modell kennt keine (ADR 0017), Art und
+    /// Bypass kommen mit dem Song Stand ([`crate::song::publish`]). Bis das Protokoll sie trägt,
+    /// ist das der Weg der Werte. Die Oberfläche ruft es bei jeder Änderung eines Reglers auf,
+    /// beim Zurücksetzen für jeden Parameter. Wer keine Effekte hat, ignoriert es
+    /// (Voreinstellung).
+    fn set_insert_param(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        kind: FxKind,
+        index: usize,
+        value: f32,
+    ) {
+        let _ = (track, slot, kind, index, value);
+    }
 }
 
 #[cfg(test)]
@@ -53,7 +75,11 @@ mod recording {
         sent: Vec<Command>,
         queued: VecDeque<Event>,
         loop_ranges: Vec<Option<(Tick, Tick)>>,
+        insert_params: Vec<InsertParam>,
     }
+
+    /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
+    pub(crate) type InsertParam = (TrackId, usize, FxKind, usize, f32);
 
     /// Sammelt gesendete Befehle und liefert vorgegebene Ereignisse.
     ///
@@ -77,6 +103,11 @@ mod recording {
             self.0.borrow().loop_ranges.clone()
         }
 
+        /// Alle bisher mitgeteilten Reglerwerte der Inserts in Reihenfolge.
+        pub(crate) fn insert_params(&self) -> Vec<InsertParam> {
+            self.0.borrow().insert_params.clone()
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -90,6 +121,20 @@ mod recording {
 
         fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
             self.0.borrow_mut().loop_ranges.push(range);
+        }
+
+        fn set_insert_param(
+            &mut self,
+            track: TrackId,
+            slot: usize,
+            kind: FxKind,
+            index: usize,
+            value: f32,
+        ) {
+            self.0
+                .borrow_mut()
+                .insert_params
+                .push((track, slot, kind, index, value));
         }
 
         fn poll(&mut self, sink: &mut dyn FnMut(Event)) {

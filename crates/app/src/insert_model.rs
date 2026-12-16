@@ -1,0 +1,89 @@
+//! Die Insert Plätze des Modells für die Engine (ADR 0019, Nachtrag "Inserts der Plan Spuren").
+//!
+//! Das Modell trägt je Platz nur Name und Bypass (`Slot::Plugin`). Die Oberfläche kennt zu jedem
+//! eingebauten Effekt eine Art ([`FxKind::from_name`]), die Engine ihre `InsertKind`.
+//! [`model_inserts`] liest daraus Art und Bypass je Spur, wie [`crate::insert_sync`] sie braucht.
+//! Ein Name ohne eingebauten Effekt (etwa ein Plugin, das es noch nicht gibt) bleibt in der Engine
+//! ein leerer Platz.
+
+use rustdaw_engine::InsertKind;
+use rustdaw_model::Project;
+use rustdaw_ui::fx_params::FxKind;
+
+use crate::insert_sync::TrackInserts;
+
+/// Die Art der Engine zur Art der Oberfläche, die Parameter folgen derselben Tabelle.
+pub fn insert_kind(kind: FxKind) -> InsertKind {
+    match kind {
+        FxKind::Eq => InsertKind::Eq,
+        FxKind::Delay => InsertKind::Delay,
+        FxKind::Reverb => InsertKind::Reverb,
+        FxKind::Limiter => InsertKind::Limiter,
+        FxKind::Compressor => InsertKind::Compressor,
+        FxKind::Chorus => InsertKind::Chorus,
+        FxKind::Flanger => InsertKind::Flanger,
+        FxKind::Phaser => InsertKind::Phaser,
+        FxKind::Saturation => InsertKind::Saturation,
+        FxKind::Bitcrusher => InsertKind::Bitcrusher,
+        FxKind::Gate => InsertKind::Gate,
+        FxKind::DeEsser => InsertKind::DeEsser,
+    }
+}
+
+/// Art und Bypass der Insert Plätze jeder Spur, in der Reihenfolge des Projekts.
+pub fn model_inserts(project: &Project) -> Vec<TrackInserts> {
+    let _ = project;
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdaw_engine::INSERT_SLOTS;
+    use rustdaw_model::{Rgb, Slot, Track, TrackId, TrackKind};
+    use rustdaw_ui::song::inserts::EFFECTS;
+
+    #[test]
+    fn every_effect_of_the_ui_has_a_kind_with_the_same_parameters() {
+        for effect in EFFECTS {
+            let kind = FxKind::from_name(effect.short).expect(effect.short);
+            assert_eq!(
+                usize::from(insert_kind(kind).param_count()),
+                kind.param_count(),
+                "{}",
+                effect.short
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn model_slots_become_kinds_with_their_bypass() {
+        let mut p = Project::new("t");
+        let mut a = Track::new(TrackId(7), "a", Rgb(1, 2, 3), TrackKind::Audio);
+        a.inserts[0] = Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        a.inserts[9] = Slot::Plugin {
+            name: "Comp".into(),
+            bypass: true,
+        };
+        a.inserts[4] = Slot::Plugin {
+            name: "Fremdes Plugin".into(),
+            bypass: false,
+        };
+        p.tracks.push(a);
+        p.tracks
+            .push(Track::new(TrackId(2), "b", Rgb(1, 2, 3), TrackKind::Midi));
+        let got = model_inserts(&p);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].track, TrackId(7));
+        let mut want = [None; INSERT_SLOTS];
+        want[0] = Some((InsertKind::Eq, false));
+        want[9] = Some((InsertKind::Compressor, true));
+        assert_eq!(got[0].slots, want);
+        assert_eq!(got[1].track, TrackId(2));
+        assert!(got[1].slots.iter().all(Option::is_none));
+    }
+}

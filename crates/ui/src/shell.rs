@@ -177,6 +177,18 @@ impl ShellState {
         }
     }
 
+    /// Gibt einen Reglerwert eines Insert Effekts an die Engine (siehe
+    /// [`EngineLink::set_insert_param`]). Wird nicht aufgezeichnet, die Werte sind Zustand der
+    /// Sitzung ([`crate::fx_values`]).
+    pub fn set_insert_param(&mut self, key: Key, kind: FxKind, index: usize, value: f32) {
+        let _ = (key, kind, index, value);
+    }
+
+    /// Gibt alle Standardwerte der Art `kind` an die Engine, nach dem Zurücksetzen eines Fensters.
+    pub fn reset_insert_params(&mut self, key: Key, kind: FxKind) {
+        let _ = (key, kind);
+    }
+
     /// Die Historie der Änderungen des Nutzers, etwa für die Anzeige in der Statusleiste.
     pub fn history(&self) -> &History {
         &self.history
@@ -2193,6 +2205,38 @@ mod tests {
             g.apply(&e);
         }
         assert_eq!(g.playhead(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn insert_knob_values_go_to_the_link() {
+        let probe = RecordingLink::new();
+        let mut state = ShellState::new(Box::new(probe.clone()));
+        state.set_insert_param((TrackId(3), 2), FxKind::Delay, 1, 0.4);
+        assert_eq!(
+            probe.insert_params(),
+            vec![(TrackId(3), 2, FxKind::Delay, 1, 0.4)]
+        );
+        assert!(probe.sent().is_empty(), "kein Protokoll Befehl");
+        assert!(!state.history().can_undo(), "nicht im Verlauf");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn resetting_an_effect_sends_every_default() {
+        let probe = RecordingLink::new();
+        let mut state = ShellState::new(Box::new(probe.clone()));
+        state.reset_insert_params((TrackId(1), 9), FxKind::Reverb);
+        let sent = probe.insert_params();
+        assert_eq!(sent.len(), FxKind::Reverb.param_count());
+        for (index, &(track, slot, kind, i, value)) in sent.iter().enumerate() {
+            assert_eq!(
+                (track, slot, kind, i),
+                (TrackId(1), 9, FxKind::Reverb, index)
+            );
+            let default = FxKind::Reverb.param(index).map(|p| p.default_value());
+            assert_eq!(Some(value), default);
+        }
     }
 
     #[test]

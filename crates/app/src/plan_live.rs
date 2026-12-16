@@ -1,7 +1,8 @@
 //! Live Werte der Spuren für die Engine (ADR 0019, Nachtrag "Live Mixer der Plan Spuren").
 //!
 //! Der Mixer ändert Lautstärke, Pan, Mute und Solo einer Spur im Projekt, die Oberfläche meldet
-//! danach einen neuen Stand. Unterscheidet sich der nur in diesen Werten vom zuletzt gemeldeten,
+//! danach einen neuen Stand. Die Insert Plätze brauchen ebenfalls keinen neuen Plan, sie gehen
+//! eigene Wege an die Engine ([`crate::insert_sync`]) und zählen hier nicht als Änderung. Unterscheidet sich der nur in diesen Werten vom zuletzt gemeldeten,
 //! braucht die Engine keinen neuen Plan (ein Tausch beendet gehaltene Noten): [`mix_changes`]
 //! liefert stattdessen die geänderten Werte als `PlanTrackValue` je Plan Spur, die Brücke reicht
 //! sie als `SetPlanTrack` an die Engine.
@@ -19,7 +20,8 @@ pub fn plan_track_ids(project: &Project) -> Vec<TrackId> {
 }
 
 /// Die Live Werte, die von `old` zu `new` geändert sind, je Plan Spur, wenn sich die beiden
-/// Projekte nur in Lautstärke, Pan, Mute und Solo von Spuren unterscheiden. `None`, wenn sich
+/// Projekte nur in Lautstärke, Pan, Mute, Solo und Insert Plätzen von Spuren unterscheiden
+/// (Inserts ergeben keinen Wert). `None`, wenn sich
 /// noch etwas anderes geändert hat, dann braucht die Engine einen neuen Plan. Je Spur in der
 /// Reihenfolge Pegel, Pan, Mute, Solo, Pegel linear wie im Plan Bauer.
 pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrackValue)>> {
@@ -114,6 +116,23 @@ mod tests {
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_insert_change_needs_no_new_plan_and_gives_no_values() {
+        let old = project();
+        let mut new = old.clone();
+        new.tracks[1].inserts[3] = rustdaw_model::Slot::Plugin {
+            name: "EQ".into(),
+            bypass: true,
+        };
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+        new.tracks[0].pan = 0.5;
+        assert_eq!(
+            mix_changes(&old, &new),
+            Some(vec![(0, PlanTrackValue::Pan(0.5))])
+        );
     }
 
     #[test]

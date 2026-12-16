@@ -23,6 +23,8 @@ use rustdaw_ui::song::publish::{SongSink, SongSnapshot};
 
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
 use crate::clip_sync::ClipSync;
+use crate::insert_model::model_inserts;
+use crate::insert_sync::TrackInserts;
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
@@ -91,6 +93,8 @@ pub struct SongOwner {
     /// Der Stand des letzten Plans oder der letzten Live Werte, Grundlage für den Vergleich.
     baseline: Option<SongSnapshot>,
     ids: PlanIds,
+    /// Die zuletzt an die Brücke geschickten Inserts.
+    inserts: Option<Vec<TrackInserts>>,
 }
 
 impl SongOwner {
@@ -102,6 +106,7 @@ impl SongOwner {
             planned: None,
             baseline: None,
             ids: PlanIds::new(),
+            inserts: None,
         }
     }
 
@@ -184,6 +189,13 @@ impl SongOwner {
         Some(SongUpdate::Plan { plan, tracks })
     }
 
+    /// Art und Bypass der Insert Plätze aller Spuren des letzten Stands, wenn sie sich seit dem
+    /// letzten Aufruf geändert haben (beim ersten Stand immer), sonst `None`.
+    pub fn next_inserts(&mut self) -> Option<Vec<TrackInserts>> {
+        let _ = (&self.inserts, model_inserts);
+        None
+    }
+
     /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
     /// Laders und mit allen Quellen, die bereit sind. Kennungen zählen ab 1.
     pub fn next_plan(&mut self) -> Option<Box<Plan>> {
@@ -264,7 +276,11 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox) {
         for line in owner.poll() {
             eprintln!("rustdaw: Audio Datei nicht geladen: {line}");
         }
-        // Ist die Brücke weg, hört niemand mehr zu, der Thread endet mit dem Sender.
+        // Ist die Brücke weg, hört niemand mehr zu, der Thread endet mit dem Sender. Die Inserts
+        // vor dem Plan, damit eine neue Spur ihre Effekte mit ihrem Plan bekommt.
+        if let Some(inserts) = owner.next_inserts() {
+            let _ = plans.send_inserts(inserts);
+        }
         match owner.next_update() {
             Some(SongUpdate::Plan { plan, tracks }) => {
                 let _ = plans.send_plan(plan, tracks);
@@ -579,6 +595,33 @@ mod tests {
         assert_eq!(second.id, 2);
         assert!(second.tracks[0].mute);
         assert_eq!(second.regions[0].start_sample, 0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn inserts_go_out_once_per_change_without_a_new_plan() {
+        use rustdaw_engine::InsertKind;
+        let dir = temp_dir("inserts");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        assert!(o.next_inserts().is_none(), "vor dem ersten Stand");
+        o.receive(clip_snapshot(1, &a));
+        o.wait_idle(WAIT);
+        let first = o.next_inserts().expect("der erste Stand");
+        assert!(first.iter().all(|t| t.slots.iter().all(Option::is_none)));
+        let _ = planned(o.next_update());
+        assert!(o.next_inserts().is_none(), "unverändert");
+        // Ein EQ im Platz B: neue Inserts, aber kein neuer Plan (gehaltene Noten bleiben).
+        o.receive(edited(2, &a, |p| {
+            p.tracks[0].inserts[1] = rustdaw_model::Slot::Plugin {
+                name: "EQ".into(),
+                bypass: false,
+            };
+        }));
+        let second = o.next_inserts().expect("geändert");
+        assert_eq!(second[0].slots[1], Some((InsertKind::Eq, false)));
+        assert!(o.next_update().is_none(), "kein Plan Tausch");
+        assert!(o.next_inserts().is_none());
     }
 
     #[test]

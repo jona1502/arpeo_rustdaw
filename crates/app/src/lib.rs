@@ -12,6 +12,9 @@ pub mod clip_loader;
 pub mod clip_sync;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
+#[cfg(feature = "gui")]
+pub mod insert_model;
+pub mod insert_sync;
 pub mod json;
 pub mod loudness;
 #[cfg(feature = "gui")]

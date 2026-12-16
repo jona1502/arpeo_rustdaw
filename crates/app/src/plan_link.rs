@@ -12,6 +12,12 @@
 //! reicht sie nach dem Plan als `SetPlanTrack` weiter und trägt sie in einen Plan ein, der noch
 //! wartet. Zu jedem Plan kommt die `TrackId` jeder Plan Spur mit, für die Pegel der Clip Spuren.
 //!
+//! Die Inserts der Spuren (Art und Bypass aus dem Modell) laufen ebenfalls über diesen Kanal, die
+//! Reglerwerte kommen aus der Oberfläche direkt in die Brücke. Beides gleicht ein
+//! [`InsertMirror`] mit der Engine ab: `deliver` trägt die Kette jeder Spur in den Plan ein, bevor
+//! er an die Engine geht, und schickt danach den Unterschied als Insert Befehle (siehe
+//! [`crate::insert_sync`]).
+//!
 //! In die andere Richtung meldet die Brücke über [`PlanInbox::engine_changed`] die Rate einer neu
 //! eingehängten Engine. Der Thread des Songs lädt dann auf diese Rate und baut den Plan neu, denn
 //! die neue Engine hat noch keinen.
@@ -20,6 +26,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use rustdaw_engine::{Command, CommandSender, Plan, PlanTrack, PlanTrackValue};
 use rustdaw_model::TrackId;
+
+use crate::insert_sync::{InsertMirror, TrackInserts};
+use rustdaw_engine::InsertKind;
 
 /// Eine Nachricht vom Thread des Songs an die Brücke, in der Reihenfolge des Sendens.
 enum Message {
@@ -30,6 +39,8 @@ enum Message {
     },
     /// Live Werte je Plan Spur, gebaut nach allen Plänen davor.
     Live(Vec<(usize, PlanTrackValue)>),
+    /// Art und Bypass der Insert Plätze aller Spuren aus dem Modell.
+    Inserts(Vec<TrackInserts>),
 }
 
 /// Seite des Songs: schickt fertige Pläne und Live Werte an die Brücke. Kehrt sofort zurück.
@@ -55,6 +66,12 @@ impl PlanOutbox {
     pub fn send_live(&self, values: Vec<(usize, PlanTrackValue)>) -> bool {
         self.tx.send(Message::Live(values)).is_ok()
     }
+
+    /// Schickt Art und Bypass der Insert Plätze aller Spuren, wie das Modell sie gerade trägt.
+    /// Spuren, die fehlen, haben leere Plätze. `false`, wenn die Brücke weg ist.
+    pub fn send_inserts(&self, tracks: Vec<TrackInserts>) -> bool {
+        self.tx.send(Message::Inserts(tracks)).is_ok()
+    }
 }
 
 /// Seite der Brücke: nimmt Pläne und Live Werte an und reicht sie an die Engine.
@@ -68,6 +85,8 @@ pub struct PlanInbox {
     tracks: Vec<TrackId>,
     /// Bekommt die Rate jeder neu eingehängten Engine.
     rate_listener: Option<Box<dyn FnMut(u32)>>,
+    /// Abgleich der Inserts mit der Engine.
+    inserts: InsertMirror,
 }
 
 /// Ein neuer Kanal für Pläne.
@@ -81,6 +100,7 @@ pub fn plan_channel() -> (PlanOutbox, PlanInbox) {
             live: Vec::new(),
             tracks: Vec::new(),
             rate_listener: None,
+            inserts: InsertMirror::new(),
         },
     )
 }
@@ -111,6 +131,7 @@ impl PlanInbox {
                     }
                     self.live.extend(values);
                 }
+                Message::Inserts(tracks) => self.inserts.set_model(tracks),
             }
         }
     }
@@ -122,17 +143,20 @@ impl PlanInbox {
         self.pending.take().map(|(plan, _)| plan)
     }
 
-    /// Reicht den neuesten Plan an die Engine, danach die Live Werte als `SetPlanTrack`, und gibt
-    /// zurückgekommene Pläne frei. Ist der Ring der Engine voll, bleibt der Plan für den nächsten
+    /// Reicht den neuesten Plan an die Engine (mit der Insert Kette jeder Spur), danach die Live
+    /// Werte als `SetPlanTrack` und die Inserts als Insert Befehle, und gibt zurückgekommene Pläne
+    /// frei. Ist der Ring der Engine voll, bleibt der Plan für den nächsten
     /// Aufruf liegen, es sei denn, bis dahin kommt ein neuerer. Die Live Werte gehen trotzdem an
     /// den laufenden Plan. Gibt die Kennung des übergebenen Plans zurück.
     pub fn deliver(&mut self, tx: &mut CommandSender) -> Option<u32> {
         self.receive();
         let delivered = match self.pending.take() {
-            Some((plan, tracks)) => {
+            Some((mut plan, tracks)) => {
                 let id = plan.id;
+                self.inserts.assign(&mut plan, &tracks);
                 match tx.set_plan(plan) {
                     Ok(()) => {
+                        self.inserts.delivered(&tracks);
                         self.tracks = tracks;
                         Some(id)
                     }
@@ -148,8 +172,31 @@ impl PlanInbox {
             // Ein voller Ring verliert den Wert, der nächste Plan bringt ihn mit.
             let _ = tx.send(Command::SetPlanTrack { track, value });
         }
+        self.inserts.reconcile(tx);
         tx.reclaim();
         delivered
+    }
+
+    /// Ein Reglerwert der Oberfläche für den Insert Platz `slot` der Spur `track` mit der Art
+    /// `kind`. Geht sofort an die Engine, wenn die Spur im laufenden Plan diese Art im Platz hat,
+    /// sonst, sobald es so weit ist.
+    pub fn set_insert_param(
+        &mut self,
+        tx: &mut CommandSender,
+        track: TrackId,
+        slot: usize,
+        kind: InsertKind,
+        param: u8,
+        value: f32,
+    ) {
+        self.receive();
+        self.inserts.set_param(track, slot, kind, param, value);
+        self.inserts.reconcile(tx);
+    }
+
+    /// Die Insert Kette der Spur, `None` ohne Kette.
+    pub fn insert_chain(&self, track: TrackId) -> Option<usize> {
+        self.inserts.chain_of(track)
     }
 
     /// Die `TrackId` jeder Plan Spur des zuletzt an die Engine übergebenen Plans, leer vor dem
@@ -160,6 +207,8 @@ impl PlanInbox {
 
     /// Meldet eine neu eingehängte Engine mit ihrer Rate an den Thread des Songs.
     pub fn engine_changed(&mut self, sample_rate: u32) {
+        // Die neue Engine hat leere Ketten, der nächste Abgleich baut sie aus dem Soll neu auf.
+        self.inserts.engine_reset();
         if let Some(listener) = &mut self.rate_listener {
             listener(sample_rate);
         }

@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use rustdaw_engine::{
-    Command as EngineCommand, CommandSender, Engine, MasterTap, MeterReader, MeterReading,
-    PositionReader, SongPosition, demo_engine, enable_ftz_daz,
+    Command as EngineCommand, CommandSender, Engine, InsertKind, MasterTap, MeterReader,
+    MeterReading, PositionReader, SongPosition, demo_engine, enable_ftz_daz,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -893,6 +893,23 @@ impl BridgeCore {
         }
     }
 
+    /// Ein Reglerwert eines Insert Effekts der Song Spur `track` im Platz `slot` mit der Art
+    /// `kind` (Parameter Index wie in der Engine). Geht sofort an die Engine, wenn der Platz
+    /// diese Art trägt, sonst sobald das Modell sie bringt. Ohne Song (Mock, ohne Plan Kanal)
+    /// wirkungslos.
+    pub fn set_insert_param(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        kind: InsertKind,
+        param: u8,
+        value: f32,
+    ) {
+        if let Some(plans) = &mut self.plans {
+            plans.set_insert_param(&mut self.tx, track, slot, kind, param, value);
+        }
+    }
+
     /// Reicht einen neuen Plan an die Engine und gibt zurückgekommene Pläne frei (außerhalb des
     /// Audio Threads). Übergibt dann anstehende Ereignisse, die Songposition (siehe
     /// [`Self::position_event`]), Playhead bei Änderung und die Pegel jeder Spur und des Masters
@@ -1247,6 +1264,26 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             );
         }
         self.core.borrow_mut().poll(sink);
+    }
+
+    fn set_insert_param(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        kind: rustdaw_ui::fx_params::FxKind,
+        index: usize,
+        value: f32,
+    ) {
+        let Ok(param) = u8::try_from(index) else {
+            return;
+        };
+        self.core.borrow_mut().set_insert_param(
+            track,
+            slot,
+            crate::insert_model::insert_kind(kind),
+            param,
+            value,
+        );
     }
 }
 
@@ -2407,6 +2444,99 @@ mod tests {
         assert_eq!(handle.sample_rate(), 44_100);
         core.adopt(handle);
         assert_eq!(*rates.borrow(), vec![44_100]);
+    }
+
+    /// Plan mit einer Spur `track`, auf der eine Gleichspannung von 0.4 liegt.
+    fn dc_plan(id: u32) -> Box<rustdaw_engine::Plan> {
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.4; 96_000]));
+        let mut plan = clip_plan(id, SR as u32, &audio);
+        plan.tracks[0].pan = -1.0;
+        plan
+    }
+
+    fn limiter_on(track: u32, slot: usize) -> crate::insert_sync::TrackInserts {
+        let mut slots = [None; rustdaw_engine::INSERT_SLOTS];
+        slots[slot] = Some((InsertKind::Limiter, false));
+        crate::insert_sync::TrackInserts {
+            track: TrackId(track),
+            slots,
+        }
+    }
+
+    fn last_left(engine: &mut Engine, frames: usize) -> f32 {
+        let mut buf = vec![0.0f32; 2 * frames];
+        for block in buf.chunks_mut(512) {
+            engine.render(block);
+        }
+        buf[2 * frames - 2]
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_insert_on_a_song_track_is_heard_and_its_knob_goes_live() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![limiter_on(4, 6)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let chain = core
+            .plans
+            .as_ref()
+            .and_then(|p| p.insert_chain(TrackId(4)))
+            .expect("die Spur hat eine Kette");
+        // Die Engine mischt mit Master 0.8.
+        let dry = last_left(&mut engine, 4800);
+        assert_eq!(
+            engine.insert_kind(rustdaw_engine::InsertTarget::Plan(chain), 6),
+            Some(InsertKind::Limiter)
+        );
+        // Der Regler der Oberfläche: Obergrenze -12 dB, ohne neuen Plan.
+        core.set_insert_param(TrackId(4), 6, InsertKind::Limiter, 0, -12.0);
+        let limited = last_left(&mut engine, 4800);
+        let ceiling = 10f32.powf(-12.0 / 20.0);
+        assert!(dry > 0.3, "{dry}");
+        assert!((limited - 0.8 * ceiling).abs() < 0.01, "{limited}");
+        assert_eq!(engine.position().read().plan, 1, "kein neuer Plan");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_engine_gets_the_inserts_and_knobs_again() {
+        let (mut core, mut old) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![limiter_on(4, 0)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        let _ = events(&mut core);
+        core.set_insert_param(TrackId(4), 0, InsertKind::Limiter, 0, -12.0);
+        let _ = last_left(&mut old, 256);
+        let chain = core
+            .plans
+            .as_ref()
+            .and_then(|p| p.insert_chain(TrackId(4)))
+            .expect("Kette");
+        let (mut fresh, handle) = new_engine(44_100.0);
+        core.adopt(handle);
+        // Der Song baut für die neue Engine einen neuen Plan.
+        let mut plan = dc_plan(2);
+        plan.sample_rate = 44_100;
+        out.send_plan(plan, vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        assert_eq!(
+            core.plans.as_ref().and_then(|p| p.insert_chain(TrackId(4))),
+            Some(chain),
+            "dieselbe Kette"
+        );
+        let limited = last_left(&mut fresh, 4410);
+        assert_eq!(
+            fresh.insert_kind(rustdaw_engine::InsertTarget::Plan(chain), 0),
+            Some(InsertKind::Limiter)
+        );
+        let ceiling = 10f32.powf(-12.0 / 20.0);
+        assert!((limited - 0.8 * ceiling).abs() < 0.01, "{limited}");
     }
 
     /// Positionen in den Ereignissen.
