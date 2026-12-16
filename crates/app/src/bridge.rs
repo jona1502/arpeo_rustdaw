@@ -272,6 +272,32 @@ fn level_of(r: MeterReading) -> Level {
     }
 }
 
+/// Art eines Fehlers, den der cpal Stream gemeldet hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamFault {
+    /// Das Gerät ist nicht mehr da, etwa ausgesteckt.
+    DeviceGone,
+    /// Ein anderer Fehler des Treibers, etwa ein Fehler beim Schreiben oder Warten.
+    Driver,
+}
+
+impl StreamFault {
+    /// Kurzer Text für die Meldung auf stderr.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::DeviceGone => "Gerät nicht mehr verfügbar",
+            Self::Driver => "Fehler des Treibers",
+        }
+    }
+}
+
+/// Die Art eines cpal Fehlers. Audio Thread: nur ein Vergleich, keine Allokation.
+#[cfg(feature = "audio")]
+pub fn fault_of(err: &cpal::StreamError) -> StreamFault {
+    let _ = err;
+    StreamFault::Driver
+}
+
 /// Zählt Fehler des cpal Streams und Blöcke, die zu spät fertig wurden.
 ///
 /// Der Fehler Callback läuft unter ALSA im Audio Thread und darf dort weder ausgeben noch
@@ -293,6 +319,18 @@ impl StreamHealth {
     pub fn mark_failed(&self) {
         self.failed.store(true, Ordering::Relaxed);
         bump(&self.errors);
+    }
+
+    /// Audio Thread: wie [`StreamHealth::mark_failed`] und merkt die Art des Fehlers, der
+    /// letzte gilt.
+    pub fn mark_fault(&self, fault: StreamFault) {
+        let _ = fault;
+        self.mark_failed();
+    }
+
+    /// Die Art des letzten Fehlers seit dem Start, `None` ohne Fehler.
+    pub fn last_fault(&self) -> Option<StreamFault> {
+        None
     }
 
     /// Audio Thread: ein Block war später fertig als seine Dauer, es gab einen Aussetzer.
@@ -1774,6 +1812,40 @@ mod tests {
         health.note_block(0, Some(Duration::ZERO));
         assert_eq!(health.block_frames(), None);
         assert_eq!(health.output_delay(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_last_fault_is_kept_and_counts_as_a_dropout() {
+        let health = StreamHealth::default();
+        assert_eq!(health.last_fault(), None);
+        health.mark_fault(StreamFault::Driver);
+        health.mark_fault(StreamFault::DeviceGone);
+        assert_eq!(health.last_fault(), Some(StreamFault::DeviceGone));
+        assert_eq!(health.dropouts(), 2);
+        assert!(health.has_failed());
+        health.reset();
+        assert_eq!(
+            health.last_fault(),
+            Some(StreamFault::DeviceGone),
+            "wie das Flag bleibt die Art für die Meldung"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn cpal_errors_map_to_their_fault() {
+        assert_eq!(
+            fault_of(&cpal::StreamError::DeviceNotAvailable),
+            StreamFault::DeviceGone
+        );
+        let backend = cpal::StreamError::BackendSpecific {
+            err: cpal::BackendSpecificError {
+                description: "`alsa::poll()` returned POLLERR".into(),
+            },
+        };
+        assert_eq!(fault_of(&backend), StreamFault::Driver);
+        assert_ne!(StreamFault::DeviceGone.text(), StreamFault::Driver.text());
     }
 
     #[test]
