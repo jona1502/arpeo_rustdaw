@@ -111,6 +111,8 @@ pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_doc
 pub const VIEW_MIXER: CommandId = CommandId("view.mixer");
 /// Kennung: Piano Roll im unteren Bereich zeigen oder ausblenden.
 pub const VIEW_PIANO_ROLL: CommandId = CommandId("view.piano_roll");
+/// Kennung: Ghost Notes in der Piano Roll ein oder aus.
+pub const VIEW_TOGGLE_GHOSTS: CommandId = CommandId("view.toggle_ghosts");
 /// Kennung: Verlauf im unteren Bereich zeigen oder ausblenden.
 pub const VIEW_HISTORY: CommandId = CommandId("view.history");
 /// Kennung: zur Song Seite wechseln.
@@ -694,6 +696,25 @@ mod tests {
             assert!(info.default_keys.is_empty());
         }
         assert!(search(&r, "marker").contains(&MARKER_ADD));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_ghost_notes_toggle_on_ctrl_shift_g() {
+        let r = default_registry();
+        let info = r.get(VIEW_TOGGLE_GHOSTS).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "view.toggle_ghosts");
+        assert_eq!(info.title, "Ghost Notes ein oder aus");
+        assert_eq!(info.category, "Ansicht");
+        assert_eq!(info.default_keys, &["ctrl-shift-g"]);
+        // Kein anderer Befehl belegt dasselbe Kürzel.
+        let same = r
+            .all()
+            .iter()
+            .filter(|c| c.default_keys.contains(&"ctrl-shift-g"))
+            .count();
+        assert_eq!(same, 1);
+        assert!(search(&r, "ghost").contains(&VIEW_TOGGLE_GHOSTS));
     }
 
     #[test]
