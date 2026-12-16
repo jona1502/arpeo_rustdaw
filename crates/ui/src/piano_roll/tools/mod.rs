@@ -10,6 +10,7 @@ use rustdaw_model::Note;
 
 use super::notes::valid;
 
+pub mod dialog;
 pub mod humanize;
 pub mod legato;
 pub mod quantize;
