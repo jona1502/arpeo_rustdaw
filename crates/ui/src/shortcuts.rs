@@ -125,6 +125,15 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Sektion anlegen",
             ),
             ("Doppelklick auf eine Sektion", "Sektion umbenennen"),
+            ("Klick auf den Pfeil einer Spur", "Spur ein oder ausklappen"),
+            (
+                "Ziehen an einer Spaltengrenze der Spurliste",
+                "Breite von Spur, Inserts, Sends oder der ganzen Liste ändern",
+            ),
+            (
+                "Doppelklick auf eine Spaltengrenze",
+                "Breite der Spalte zurücksetzen",
+            ),
         ],
     },
 ];

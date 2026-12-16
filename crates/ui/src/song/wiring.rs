@@ -14,6 +14,7 @@ use rustdaw_protocol::Event;
 use super::track_list::{ListRow, list_rows};
 use crate::chrome::time_display::step_to_tick;
 use crate::design::{HEADER_H, RULER_H, TRACK_HEADER_H};
+use crate::timeline::rows::RowHeights;
 
 /// Obere Kante der ersten Spurzeile in der Spurliste, von der Oberkante der Spalte gemessen:
 /// leerer Platz neben dem Lineal, dann die Kopfzeile TRACK / INSERTS / SENDS.
@@ -40,8 +41,8 @@ pub const TRAILING_ROWS: usize = 1;
 pub const GAP_TRACK_ID: TrackId = TrackId(u32::MAX);
 
 /// Obere Kante der Zeile `index` in der Spurliste, von der Oberkante der Spalte gemessen.
-pub fn list_row_top(index: usize, row_h: f32, scroll_y: f32) -> f32 {
-    LIST_ROWS_TOP + index as f32 * row_h - scroll_y
+pub fn list_row_top(index: usize, row_h: impl RowHeights, scroll_y: f32) -> f32 {
+    LIST_ROWS_TOP + row_h.top(index) - scroll_y
 }
 
 /// Eine Kopie des Projekts, deren Spuren in der Reihenfolge der Spurliste liegen (normale
@@ -241,6 +242,46 @@ mod tests {
                         (row, o) => panic!("{} Zeile {i}: {row:?} gegen {o:?}", p.name),
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn collapsed_rows_stay_flush_between_list_and_timeline() {
+        use crate::song::track_layout::{COLLAPSED_ROW_H, Collapsed, row_layout};
+        use crate::timeline::rows::RowHeights;
+        for p in layouts() {
+            let mut collapsed = Collapsed::default();
+            // Jede zweite Spur einklappen.
+            for t in p.tracks.iter().step_by(2) {
+                collapsed.toggle(t.id);
+            }
+            let layout = row_layout(&p, &collapsed);
+            let rows = list_rows(&p);
+            assert_eq!(layout.len(), rows.len(), "{}", p.name);
+            for (i, row) in rows.iter().enumerate() {
+                let expected = match row {
+                    ListRow::Track(t) if collapsed.contains(t.id) => COLLAPSED_ROW_H,
+                    _ => TRACK_ROW_H,
+                };
+                assert_eq!((&layout).height(i), expected, "{} Zeile {i}", p.name);
+                for scroll in [0.0, 13.0, 90.0] {
+                    assert_eq!(
+                        list_row_top(i, &layout, scroll),
+                        HEADER_H + row_top(i, &layout, scroll),
+                        "{} Zeile {i}",
+                        p.name
+                    );
+                }
+            }
+            // Ganz unten enden beide Spalten auf derselben Höhe.
+            let total_h = 300.0;
+            let view_h = rows_view_h(total_h);
+            let max = max_scroll_y(rows.len(), &layout, view_h);
+            if max > 0.0 {
+                let last = rows.len() - 1;
+                let bottom = list_row_top(last, &layout, max) + (&layout).height(last);
+                assert_eq!(bottom, total_h, "{}", p.name);
             }
         }
     }

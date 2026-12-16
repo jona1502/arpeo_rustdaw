@@ -17,9 +17,9 @@ pub const COLLAPSED_ROW_H: f32 = 28.0;
 /// Kleinste Breite der Spalte TRACK: Pfeil, Farbe, ein Rest Name und die Knöpfe M, S, Rec.
 pub const MIN_TRACK_W: f32 = 170.0;
 /// Kleinste Breite der Spalte INSERTS.
-pub const MIN_INSERTS_W: f32 = 90.0;
+pub const MIN_INSERTS_W: f32 = 110.0;
 /// Kleinste Breite der Spalte SENDS.
-pub const MIN_SENDS_W: f32 = 90.0;
+pub const MIN_SENDS_W: f32 = 110.0;
 /// Mindestbreite, die der Zeitleiste neben der Spurliste bleibt.
 pub const MIN_TIMELINE_W: f32 = 200.0;
 /// Breite der Greifzone auf einer Spaltengrenze.
