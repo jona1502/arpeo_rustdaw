@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use link::EngineLink;
+use shell::ToggleTheme;
 use step_grid::TrackRow;
 use transport::TogglePlay;
 
@@ -35,7 +36,10 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
     application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
-            cx.bind_keys([KeyBinding::new("space", TogglePlay, Some("Shell"))]);
+            cx.bind_keys([
+                KeyBinding::new("space", TogglePlay, Some("Shell")),
+                KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
+            ]);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {
