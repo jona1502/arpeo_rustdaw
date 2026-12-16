@@ -318,6 +318,68 @@ mod tests {
         e.render(&mut buf);
     }
 
+    fn one_track_engine(sample: Vec<f32>) -> (Engine, Sender<Command>) {
+        let (tx, rx) = channel();
+        let track = Track::new("t", sample, pattern(&[0, 1, 2, 3]));
+        (Engine::new(SR, rx, vec![track]), tx)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_sample_does_not_panic() {
+        let (mut e, tx) = one_track_engine(Vec::new());
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 4096];
+        e.render(&mut buf);
+        assert!(buf.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn non_finite_commands_are_ignored() {
+        let (mut e, tx) = one_track_engine(vec![0.5; 64]);
+        tx.send(Command::SetBpm(f32::NAN)).unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: f32::NAN,
+        })
+        .unwrap();
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: f32::NAN,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(f32::NAN)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 4096];
+        e.render(&mut buf);
+        assert_eq!(e.bpm, 120.0);
+        assert_eq!(e.tracks[0].gain, 0.8);
+        assert_eq!(e.tracks[0].pan, 0.0);
+        assert_eq!(e.master, 0.8);
+        // Das Tempo bleibt benutzbar: der naechste Step kommt.
+        assert!(buf.iter().any(|&s| s.abs() > 0.1));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn invalid_sample_rate_and_odd_buffers_do_not_panic() {
+        for sr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let (tx, rx) = channel();
+            let track = Track::new("t", vec![0.5; 16], pattern(&[0]));
+            let mut e = Engine::new(sr, rx, vec![track]);
+            tx.send(Command::Play).unwrap();
+            let mut buf = vec![1.0f32; 2 * 64 + 1];
+            e.render(&mut buf);
+            assert!(buf.iter().all(|s| s.is_finite()));
+            // Ein loses letztes Sample ohne Frame bekommt Stille.
+            assert_eq!(buf[buf.len() - 1], 0.0);
+        }
+        let (mut e, _tx) = demo_engine(SR);
+        e.render(&mut []);
+        e.render(&mut [1.0]);
+    }
+
     #[test]
     fn render_matches_golden_hash() {
         const GOLDEN: u64 = 0xc445_7b97_d4fd_df35;
