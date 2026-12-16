@@ -458,6 +458,7 @@ impl Shell {
                 },
                 SongEvent::SetSend(edit) => shell.state.record(*edit),
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::Volume(edit) => shell.state.record(edit.clone()),
                 SongEvent::DetectTempo(Some(path)) => {
                     shell.detect_tempo(std::slice::from_ref(path), cx)
                 }

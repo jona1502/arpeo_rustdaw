@@ -29,6 +29,8 @@ use crate::song::send_overlay::SendUi;
 use crate::song::sends::{Rect, can_have_sends, nth_free_slot};
 use crate::song::track_layout::{COLLAPSED_ROW_H, ColumnWidths};
 use crate::song::track_manage_view::{self, RowUi};
+use crate::song::track_volume;
+use crate::song::track_volume_view;
 use crate::theme::Theme;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
@@ -529,6 +531,46 @@ fn row(
     let id = track.id;
     let cols = ui.cols;
     let collapsed = ui.is_collapsed(id);
+    let name = track_manage_view::name(track, ui, &t, cx);
+    // Eingeklappt oder zu schmal gibt es keinen Lautstärke Regler, dann bleibt der Name allein.
+    let volume_w = if collapsed {
+        None
+    } else {
+        track_volume::slider_width(cols.track)
+    };
+    let name = match volume_w {
+        None => name,
+        Some(width) => {
+            let dragging = ui.volume_drag == Some(id);
+            let bounds = ui.volume_bounds.cloned().unwrap_or_default();
+            div()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .gap(px(VOLUME_GAP))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .child(name)
+                        .when(dragging || ui.volume_hover == Some(id), |d| {
+                            d.child(track_volume_view::value(track, dragging, &t))
+                        }),
+                )
+                .child(
+                    div()
+                        .ml(px(TRACK_NAME_GAP))
+                        .child(track_volume_view::slider(
+                            track, width, dragging, &bounds, &t, cx,
+                        )),
+                )
+                .into_any_element()
+        }
+    };
     let name_cell = div()
         .flex()
         .flex_none()
@@ -539,7 +581,7 @@ fn row(
         .pr(px(TRACK_BUTTON_PAD_R))
         .child(chevron(id, collapsed, &t, cx))
         .child(swatch(project, track, &t, ui, cx))
-        .child(track_manage_view::name(track, ui, &t, cx))
+        .child(name)
         .child(
             div()
                 .flex()
@@ -646,11 +688,13 @@ fn row(
 }
 
 /// Abstand des Pfeils vom linken Rand der Zeile.
-const CHEVRON_PAD_L: f32 = 6.0;
+pub(crate) const CHEVRON_PAD_L: f32 = 6.0;
+/// Senkrechter Abstand zwischen Name und Lautstärke Regler.
+const VOLUME_GAP: f32 = 2.0;
 /// Breite und Höhe der Klickfläche des Pfeils.
-const CHEVRON_W: f32 = 16.0;
+pub(crate) const CHEVRON_W: f32 = 16.0;
 /// Abstand zwischen Pfeil und Farbquadrat.
-const CHEVRON_GAP: f32 = 4.0;
+pub(crate) const CHEVRON_GAP: f32 = 4.0;
 /// Ab dieser Spaltenbreite steht der Titel mit Fenster ("INSERTS A-E"), darunter gekürzt.
 const HEADER_FULL_TITLE_W: f32 = 200.0;
 

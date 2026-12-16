@@ -16,6 +16,7 @@ use crate::shell::{Redo, TogglePage, Undo};
 use crate::song::track_layout::{Collapsed, ColumnWidths};
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_ops::TrackMenuItem;
+use crate::song::track_volume_view::VolumeBounds;
 use crate::theme::Theme;
 use crate::timeline::rows::{RowHeights, RowLayout};
 use crate::transport::TogglePlay;
@@ -50,6 +51,12 @@ pub struct RowUi<'a> {
     pub cols: ColumnWidths,
     /// Die eingeklappten Spuren, `None` heißt: alle aufgeklappt.
     pub collapsed: Option<&'a Collapsed>,
+    /// Die Spur, an deren Lautstärke Regler gerade gezogen wird.
+    pub volume_drag: Option<TrackId>,
+    /// Die Spur, deren Lautstärke Regler unter der Maus liegt.
+    pub volume_hover: Option<TrackId>,
+    /// Hier melden die Lautstärke Regler ihre Lage, `None` heißt: eine frische Ablage.
+    pub volume_bounds: Option<&'a VolumeBounds>,
 }
 
 impl RowUi<'_> {
