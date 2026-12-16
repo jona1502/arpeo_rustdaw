@@ -200,6 +200,18 @@ impl BridgeCore {
     /// Kern samt Demo Engine, die der Aufrufer in den Audio Thread bringt.
     pub fn demo(sample_rate: f32) -> (Self, Engine) {
         let (engine, tx) = demo_engine(sample_rate);
+        // Jetzt lesen: danach gehört die Engine dem Audio Thread.
+        let initial = engine
+            .track_names()
+            .into_iter()
+            .zip(engine.pattern_snapshot())
+            .enumerate()
+            .map(|(i, (name, steps))| InitialTrack {
+                id: TrackId(u32::try_from(i).unwrap_or(u32::MAX)),
+                name,
+                steps: steps.to_vec(),
+            })
+            .collect();
         let core = Self {
             playhead: engine.playhead(),
             tx,
@@ -208,7 +220,7 @@ impl BridgeCore {
             bpm: ENGINE_DEFAULT_BPM,
             last_playhead: 0,
             pending: VecDeque::new(),
-            initial: Vec::new(),
+            initial,
         };
         (core, engine)
     }
@@ -289,6 +301,12 @@ impl EngineBridge {
                 Self::silent()
             }
         }
+    }
+
+    /// Die Spuren der Engine beim Start. Auch die stumme Brücke liefert die Demo Spuren, damit
+    /// das Raster ohne Soundkarte bedienbar bleibt, die Klicks verhallen dann nur.
+    pub fn initial_tracks(&self) -> Vec<InitialTrack> {
+        self.core.initial_tracks()
     }
 
     /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
@@ -387,7 +405,6 @@ mod tests {
     // initial tracks
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn demo_core_reports_kick_snare_hat_with_their_patterns() {
         let (core, _engine) = BridgeCore::demo(SR);
         let tracks = core.initial_tracks();
