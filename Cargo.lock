@@ -4488,6 +4488,7 @@ dependencies = [
  "cpal",
  "hound",
  "rustdaw-engine",
+ "rustdaw-protocol",
  "rustdaw-ui",
 ]
 

@@ -9,11 +9,17 @@ pub mod theme;
 pub mod transport;
 
 use gpui::{
-    App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext, Bounds, KeyBinding, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
 };
 use gpui_platform::application;
+use link::EngineLink;
+use transport::TogglePlay;
 
 /// Öffnet das Hauptfenster und läuft, bis es geschlossen wird.
+///
+/// `link` ist die Verbindung zur Engine, die der Aufrufer einspeist. Die Oberfläche kennt nur
+/// den Trait [`EngineLink`], nie die Engine selbst. Die Leertaste schaltet Play und Stop um.
 ///
 /// Die Wahl zwischen Wayland und X11 trifft gpui über die Umgebung: ist
 /// `WAYLAND_DISPLAY` gesetzt, gilt Wayland, sonst X11 über `DISPLAY`.
@@ -22,10 +28,11 @@ use gpui_platform::application;
 /// einzige Fenster schließt. Das ist auf Linux der Standard, wird aber
 /// ausdrücklich gesetzt, damit das Verhalten nicht an einer Voreinstellung
 /// hängt. Ein Fehler beim Öffnen des Fensters wird nur geloggt.
-pub fn run() {
+pub fn run(link: Box<dyn EngineLink>) {
     application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            cx.bind_keys([KeyBinding::new("space", TogglePlay, Some("Shell"))]);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {
@@ -38,7 +45,13 @@ pub fn run() {
                     window_min_size: Some(size(px(960.0), px(600.0))),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|_| shell::Shell::new()),
+                |window, cx| {
+                    let shell = cx.new(|cx| shell::Shell::new(link, cx));
+                    // Ohne Fokus erreicht die Leertaste die Shell nicht.
+                    let focus = shell.read(cx).focus_handle().clone();
+                    window.focus(&focus, cx);
+                    shell
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

@@ -1,6 +1,14 @@
 //! Pegelanzeige ohne gpui: Umrechnung nach Dezibel, Peak Hold mit Abfall, Balkenhöhe.
 
+use gpui::{Hsla, IntoElement, ParentElement, Styled, div, px};
 use rustdaw_protocol::{Event, MeterTarget};
+
+use crate::theme::Theme;
+
+/// Breite eines Balkens in logischen Pixeln.
+const BAR_WIDTH: f32 = 8.0;
+/// Höhe eines Balkens in logischen Pixeln, passt in die obere Leiste.
+const BAR_HEIGHT: f32 = 32.0;
 
 /// Untergrenze der Anzeige in Dezibel. Alles darunter gilt als Stille.
 pub const FLOOR_DB: f32 = -60.0;
@@ -102,6 +110,37 @@ impl MeterState {
     pub fn right_bar(&self) -> f32 {
         db_to_fraction(self.right_db)
     }
+}
+
+/// Ein schmaler Balken, der von unten mit dem Akzent gefüllt wird. `fraction` ist 0 bis 1.
+fn bar(fraction: f32, theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .flex_none()
+        .w(px(BAR_WIDTH))
+        .h(px(BAR_HEIGHT))
+        .rounded_sm()
+        .bg(Hsla::from(theme.border))
+        .child(
+            div()
+                .w_full()
+                .h(px(BAR_HEIGHT * fraction.clamp(0.0, 1.0)))
+                .rounded_sm()
+                .bg(Hsla::from(theme.accent)),
+        )
+}
+
+/// Zwei schmale Balken für links und rechts, gedacht für die obere Leiste rechts.
+pub fn view(state: &MeterState, theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .child(bar(state.left_bar(), theme))
+        .child(bar(state.right_bar(), theme))
 }
 
 #[cfg(test)]

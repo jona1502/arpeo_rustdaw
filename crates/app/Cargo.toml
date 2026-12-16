@@ -30,6 +30,7 @@ gui = ["dep:rustdaw-ui"]
 
 [dependencies]
 rustdaw-engine = { path = "../engine" }
+rustdaw-protocol = { path = "../protocol" }
 rustdaw-ui = { path = "../ui", optional = true }
 hound.workspace = true
 cpal = { workspace = true, optional = true }

@@ -1,6 +1,26 @@
 //! Zustand des Transports (Play, Stop, Tempo) ohne gpui.
 
+use gpui::{
+    ClickEvent, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, actions, div, px,
+};
 use rustdaw_protocol::{Command, Event};
+
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+actions!(
+    rustdaw,
+    [
+        /// Schaltet zwischen Play und Stop um (Leertaste).
+        TogglePlay
+    ]
+);
+
+/// Höhe der Knöpfe in logischen Pixeln.
+const BUTTON_HEIGHT: f32 = 28.0;
+/// Breite der Tempo Anzeige, damit die Leiste beim Wechsel von 99 auf 100 nicht springt.
+const BPM_DISPLAY_WIDTH: f32 = 44.0;
 
 /// Kleinstes Tempo, das die Oberfläche anfordert.
 pub const BPM_MIN: f32 = 20.0;
@@ -77,6 +97,116 @@ pub fn bpm_label(bpm: f32) -> String {
     } else {
         format!("{bpm:.1}")
     }
+}
+
+/// Ein Knopf der Leiste. `active` färbt ihn mit dem Akzent, sonst bleibt er auf Flächenfarbe.
+fn button(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    let (bg, fg) = if active {
+        (theme.accent, theme.background)
+    } else {
+        (theme.surface, theme.text)
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(BUTTON_HEIGHT))
+        .min_w(px(BUTTON_HEIGHT))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(Hsla::from(theme.border))
+        .bg(Hsla::from(bg))
+        .text_color(Hsla::from(fg))
+        .cursor_pointer()
+        .hover(|s| {
+            if active {
+                s
+            } else {
+                s.bg(Hsla::from(theme.border))
+            }
+        })
+        .child(label)
+}
+
+/// Die Transportgruppe der oberen Leiste: Play, Stop, Tempo mit Minus und Plus.
+///
+/// Play leuchtet im Akzent, solange der Transport läuft, Stop, solange er steht.
+/// Umschalt gedrückt verschiebt das Tempo in Zehnerschritten.
+pub fn view(
+    state: &TransportState,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
+    let step = |ev: &ClickEvent| {
+        if ev.modifiers().shift {
+            BPM_STEP_FAST
+        } else {
+            BPM_STEP
+        }
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .child(
+            button("transport-play", "Play", state.playing, theme).on_click(cx.listener(
+                |shell, _ev, _window, cx| {
+                    shell.play(cx);
+                },
+            )),
+        )
+        .child(
+            button("transport-stop", "Stop", !state.playing, theme).on_click(cx.listener(
+                |shell, _ev, _window, cx| {
+                    shell.stop(cx);
+                },
+            )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .child(
+                    button("transport-bpm-down", "-", false, theme).on_click(cx.listener(
+                        move |shell, ev, _window, cx| {
+                            shell.nudge_bpm(-step(ev), cx);
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(px(BPM_DISPLAY_WIDTH))
+                        .child(bpm_label(state.bpm)),
+                )
+                .child(
+                    button("transport-bpm-up", "+", false, theme).on_click(cx.listener(
+                        move |shell, ev, _window, cx| {
+                            shell.nudge_bpm(step(ev), cx);
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(Hsla::from(theme.text_muted))
+                        .child("BPM"),
+                ),
+        )
 }
 
 #[cfg(test)]

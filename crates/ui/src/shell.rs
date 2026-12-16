@@ -1,12 +1,17 @@
 //! Fensterrahmen mit Leiste, Seitenleiste, Hauptbereich und Statusleiste.
 
-use gpui::{Context, Hsla, IntoElement, ParentElement, Render, Styled, Window, div, px};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Context, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Task, Window, div, px,
+};
 
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
-use crate::meter::MeterState;
+use crate::meter::{self, MeterState};
 use crate::theme::Theme;
-use crate::transport::TransportState;
+use crate::transport::{self, TogglePlay, TransportState};
 use rustdaw_protocol::Command;
 
 /// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
@@ -80,43 +85,108 @@ impl ShellState {
     }
 }
 
-/// Wurzelansicht des Fensters. Leere Platzhalter, keine Interaktion.
+/// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
+pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Wurzelansicht des Fensters: obere Leiste mit Transport und Pegel, sonst Platzhalter.
 pub struct Shell {
     theme: Theme,
+    state: ShellState,
+    focus: FocusHandle,
+    last_poll: Instant,
+    /// Hält den Timer am Leben, mit der Shell endet auch er.
+    _poller: Task<()>,
 }
 
 impl Shell {
-    /// Erzeugt die Shell mit dem dunklen Theme.
-    pub fn new() -> Self {
+    /// Erzeugt die Shell mit dem dunklen Theme über der gegebenen Verbindung und startet den
+    /// Timer, der sie abfragt.
+    pub fn new(link: Box<dyn EngineLink>, cx: &mut Context<Self>) -> Self {
+        let poller = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                // Schlägt das fehl, ist die Shell weg und der Timer endet mit ihr.
+                if this.update(cx, |shell, cx| shell.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             theme: Theme::dark(),
+            state: ShellState::new(link),
+            focus: cx.focus_handle(),
+            last_poll: Instant::now(),
+            _poller: poller,
         }
     }
-}
 
-impl Default for Shell {
-    fn default() -> Self {
-        Self::new()
+    /// Der Fokus, an dem die Tastenkürzel (Leertaste) hängen.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Ein Timer Takt: Engine abfragen und nur bei sichtbarer Änderung neu zeichnen.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_poll).as_secs_f32();
+        self.last_poll = now;
+        if self.state.poll(dt) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
+        self.state.play();
+        cx.notify();
+    }
+
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        self.state.stop();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        self.state.toggle_play();
+        cx.notify();
+    }
+
+    pub(crate) fn nudge_bpm(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.state.nudge_bpm(delta);
+        cx.notify();
     }
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let transport = transport::view(&self.state.transport, &t, cx);
+        let meter = meter::view(&self.state.meter, &t);
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
         div()
+            .key_context("Shell")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
             .flex()
             .flex_col()
             .size_full()
             .bg(Hsla::from(t.background))
             .text_color(Hsla::from(t.text))
             .child(
-                bar("rustdaw")
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_4()
+                    .px_3()
                     .h(px(TOP_BAR_HEIGHT))
                     .w_full()
                     .bg(Hsla::from(t.surface))
                     .border_b_1()
-                    .border_color(Hsla::from(t.border)),
+                    .border_color(Hsla::from(t.border))
+                    .child("rustdaw")
+                    .child(transport)
+                    .child(div().flex_1())
+                    .child(meter),
             )
             .child(
                 div()
