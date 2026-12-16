@@ -151,6 +151,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_send_takes_the_first_colour_no_other_track_uses() {
+        let palette = Theme::dark().track_palette;
+        let c = |i: usize| Rgb(palette[i].r, palette[i].g, palette[i].b);
+        let mut p = Project::new("t");
+        for i in [0, 1] {
+            let id = p.next_track_id();
+            p.tracks
+                .push(Track::new(id, format!("N{i}"), c(i), TrackKind::Audio));
+        }
+        assert_eq!(add(&mut p).track.color, c(2));
+        assert_eq!(add(&mut p).track.color, c(3));
+    }
+
+    #[test]
     fn creating_the_edit_does_not_touch_the_track_list() {
         let mut p = Project::new("t");
         let _ = new_send_edit(&mut p, &Theme::dark());

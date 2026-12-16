@@ -423,6 +423,55 @@ mod tests {
         }
     }
 
+    /// Abstand zweier Farben im RGB Raum.
+    fn rgb_distance(a: Color, b: Color) -> f32 {
+        let d = |x: u8, y: u8| f32::from(x.abs_diff(y));
+        (d(a.r, b.r).powi(2) + d(a.g, b.g).powi(2) + d(a.b, b.b).powi(2)).sqrt()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn track_palette_has_sixteen_distinct_visible_colours() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            assert!(t.track_palette.len() >= 16, "{mode:?}");
+            for (i, c) in t.track_palette.iter().enumerate() {
+                assert!(
+                    Theme::contrast_ratio(*c, t.background) >= 3.0,
+                    "{mode:?} {i}"
+                );
+                for d in &t.track_palette[i + 1..] {
+                    assert_ne!(c, d, "{mode:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_measured_colours_come_first_and_the_added_ones_stand_apart() {
+        // Die gemessenen Quadratfarben des Entwurfs (ADR 0012) stehen vorn, in dieser Reihenfolge.
+        let measured = [
+            0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xcd9f5b, 0xd57767, 0x917cc4, 0x569d98,
+        ];
+        let dark = Theme::dark().track_palette;
+        for (c, hex) in dark.iter().zip(measured) {
+            assert_eq!(*c, Color::hex(hex));
+        }
+        // Die ergänzten Farben sind von allen anderen deutlich verschieden (die gemessenen
+        // haben im Bild drei fast gleiche Paare, die bleiben wie gemessen).
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            for (i, c) in t.track_palette.iter().enumerate().skip(8) {
+                for (j, d) in t.track_palette.iter().enumerate() {
+                    if i != j {
+                        assert!(rgb_distance(*c, *d) >= 30.0, "{mode:?} {i} {j}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn song_surfaces_are_distinct_from_the_background() {
         for mode in MODES {
