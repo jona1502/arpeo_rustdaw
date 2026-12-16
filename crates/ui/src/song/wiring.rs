@@ -11,7 +11,9 @@
 use rustdaw_model::{ClipId, Project, Tick, TrackId};
 use rustdaw_protocol::Event;
 
-use crate::design::{HEADER_H, RULER_H, TOOLSTRIP_H, TRACK_HEADER_H};
+use super::track_list::list_tracks;
+use crate::chrome::time_display::step_to_tick;
+use crate::design::{HEADER_H, RULER_H, TRACK_HEADER_H};
 
 /// Obere Kante der ersten Spurzeile in der Spurliste, von der Oberkante der Spalte gemessen:
 /// leerer Platz neben dem Lineal, dann die Kopfzeile TRACK / INSERTS / SENDS.
@@ -22,7 +24,6 @@ pub const LIST_ROWS_TOP: f32 = RULER_H + TRACK_HEADER_H;
 // der Spurliste.
 const _: () = {
     assert!(LIST_ROWS_TOP == HEADER_H);
-    assert!(TOOLSTRIP_H > 0.0);
 };
 
 /// Wie viele Zeilen die Spurliste hinter den Spuren zeigt (heute die Zeile "+ Send Spur"). Die
@@ -39,14 +40,18 @@ pub fn list_row_top(index: usize, row_h: f32, scroll_y: f32) -> f32 {
 /// Eine Kopie des Projekts, deren Spuren in der Reihenfolge der Spurliste liegen (normale
 /// Spuren, darunter die Bus Spuren), damit die Zeitleiste dieselben Zeilen zeigt.
 pub fn ordered_project(project: &Project) -> Project {
-    let _ = project;
-    Project::default()
+    // Die Kopie braucht die Zähler des Projekts, die privat sind, daher erst klonen und dann
+    // die Spuren in Listenreihenfolge neu legen.
+    let mut ordered = project.clone();
+    ordered.tracks = list_tracks(project).cloned().collect();
+    ordered
 }
 
 /// Ob es den Clip in der Spur noch gibt.
 pub fn clip_exists(project: &Project, track: TrackId, clip: ClipId) -> bool {
-    let _ = (project, track, clip);
-    false
+    project
+        .track(track)
+        .is_some_and(|t| t.clips.iter().any(|c| c.id == clip))
 }
 
 /// Die eine Quelle der senkrechten Scroll Position von Spurliste und Zeitleiste.
@@ -68,8 +73,11 @@ impl SharedScroll {
     /// Die Zeitleiste hat selbst gescrollt (oder sich neu geklemmt) und steht jetzt bei `y`.
     /// Gibt zurück, ob sich die Position geändert hat, dann muss die Spurliste neu zeichnen.
     pub fn from_timeline(&mut self, y: f32) -> bool {
-        let _ = y;
-        false
+        if !y.is_finite() || y == self.y {
+            return false;
+        }
+        self.y = y;
+        true
     }
 
     /// Mausrad über der Spurliste: `dy` ist der Radschritt in Pixeln (positiv schiebt den
@@ -77,8 +85,15 @@ impl SharedScroll {
     /// scrollbaren Bereich. Gibt die neue Position zurück, die an die Zeitleiste zu geben ist,
     /// oder `None`, wenn sich nichts ändert.
     pub fn from_list_wheel(&mut self, dy: f32, clamp: impl FnOnce(f32) -> f32) -> Option<f32> {
-        let _ = (dy, clamp);
-        None
+        if !dy.is_finite() {
+            return None;
+        }
+        let wanted = clamp(self.y - dy);
+        // Ein Klemmer, der Unsinn liefert, bewegt nichts.
+        (wanted.is_finite() && wanted != self.y).then(|| {
+            self.y = wanted;
+            wanted
+        })
     }
 }
 
@@ -86,8 +101,11 @@ impl SharedScroll {
 /// Ereignisse ohne Bezug. Ein Step der Engine ist ein Sechzehntel, ein gestoppter Transport
 /// setzt auf den Songanfang zurück.
 pub fn playhead_from_event(event: &Event) -> Option<Tick> {
-    let _ = event;
-    None
+    match *event {
+        Event::Playhead { step } => Some(step_to_tick(step)),
+        Event::Transport { playing: false, .. } => Some(Tick::ZERO),
+        Event::Transport { .. } | Event::Level { .. } => None,
+    }
 }
 
 #[cfg(test)]
@@ -160,7 +178,6 @@ mod tests {
     // ---- Zeilenreihenfolge ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timeline_rows_follow_the_track_list_order() {
         let p = mixed();
         let list: Vec<String> = list_tracks(&p).map(|t| t.name.clone()).collect();
@@ -171,7 +188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ordering_keeps_everything_but_the_track_order() {
         let p = mixed();
         let ordered = ordered_project(&p);
@@ -187,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ordering_a_project_without_buses_changes_nothing() {
         let p = demo_project();
         assert_eq!(ordered_project(&p), p);
@@ -196,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_exists_finds_only_clips_of_that_track() {
         let p = demo_project();
         let Some(drums) = p.tracks.first() else {
@@ -220,7 +234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn list_wheel_down_moves_both_columns_by_the_same_amount() {
         let mut s = SharedScroll::default();
         // Rad nach unten drehen schiebt den Inhalt nach oben, die Position wächst.
@@ -232,7 +245,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn list_wheel_is_clamped_and_reports_nothing_at_the_ends() {
         let mut s = SharedScroll::default();
         assert_eq!(s.from_list_wheel(28.0, clamp_to(100.0)), None);
@@ -243,7 +255,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timeline_scroll_is_adopted_without_pushing_back() {
         let mut s = SharedScroll::default();
         assert!(s.from_timeline(81.0));
@@ -255,7 +266,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timeline_scroll_with_garbage_values_is_ignored() {
         let mut s = SharedScroll::default();
         assert!(s.from_timeline(40.0));
@@ -265,7 +275,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn two_columns_never_trigger_each_other() {
         // Zwei Ansichten mit eigener Position, SharedScroll als Quelle. Jede Bewegung darf
         // höchstens die andere Spalte anstoßen, nie die eigene, und am Ende stehen beide gleich.
@@ -300,7 +309,6 @@ mod tests {
     // ---- Abspielkopf ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn engine_step_becomes_a_sixteenth_tick() {
         assert_eq!(
             playhead_from_event(&Event::Playhead { step: 0 }),
@@ -324,7 +332,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stopped_transport_rewinds_and_other_events_are_ignored() {
         assert_eq!(
             playhead_from_event(&Event::Transport {
@@ -343,7 +350,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_largest_step_does_not_overflow() {
         assert_eq!(
             playhead_from_event(&Event::Playhead { step: u16::MAX }),
