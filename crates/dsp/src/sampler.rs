@@ -413,7 +413,19 @@ impl<const N: usize> Sampler<N> {
     }
 
     /// Verwirft wartende Ereignisse und blendet alle klingenden Stimmen in 4 ms aus.
-    pub fn stop_all(&mut self) {}
+    ///
+    /// Anders als `all_notes_off` hoert man hier keine Release Phase der Huellkurve:
+    /// die Stimmen wandern in den Ausblend Pool, ihre Plaetze sind sofort frei. Das ist der
+    /// Transport Stop, nichts klickt und nichts klingt nach.
+    pub fn stop_all(&mut self) {
+        self.events.clear();
+        let Some(cfg) = self.cfg() else { return };
+        self.pool.all_notes_off();
+        for i in 0..N {
+            self.retire(i, cfg.fade_len);
+            self.pool.mark_free(i);
+        }
+    }
 
     /// Anzahl der klingenden Stimmen, ohne die ausblendenden.
     pub fn active_voices(&self) -> usize {
@@ -894,7 +906,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stop_all_drops_queued_notes() {
         let mut s = sampler(mono(vec![1.0; 48_000], SR), SamplerMode::OneShot);
         s.note_on(60, 1.0, 300);
@@ -906,7 +917,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stop_all_fades_sounding_voices_without_click() {
         let wave = mono(sine(200.0, SR, 48_000), SR);
         let mut s = sampler(wave, SamplerMode::OneShot);
