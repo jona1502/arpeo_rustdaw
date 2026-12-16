@@ -16,7 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use rustdaw_engine::{
-    Command as EngineCommand, CommandSender, Engine, MeterReader, demo_engine, enable_ftz_daz,
+    Command as EngineCommand, CommandSender, Engine, MeterReader, MeterReading, demo_engine,
+    enable_ftz_daz,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -245,7 +246,31 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
 /// `tracks[i]` ist die Id der Spur mit dem Index `i` in der Engine, also dieselbe Reihenfolge
 /// wie die Startzeilen. Eine Id ohne Platz in der Bank wird übergangen. Liest mit `take`, setzt
 /// also Spitzen und Clip zurück: Es darf nur einen Aufrufer geben, den Poll der Oberfläche.
-pub fn meter_events(_reader: &MeterReader, _tracks: &[TrackId], _sink: &mut dyn FnMut(Event)) {}
+pub fn meter_events(reader: &MeterReader, tracks: &[TrackId], sink: &mut dyn FnMut(Event)) {
+    for (i, &id) in tracks.iter().enumerate() {
+        if let Some(reading) = reader.take_track(i) {
+            sink(Event::Level {
+                target: MeterTarget::Track(id),
+                level: level_of(reading),
+            });
+        }
+    }
+    sink(Event::Level {
+        target: MeterTarget::Master,
+        level: level_of(reader.take_master()),
+    });
+}
+
+/// Ein Messwert der Engine als Protokoll Pegel. Das Clip Flag fällt weg, die Anzeige erkennt
+/// Übersteuern selbst an der Spitze.
+fn level_of(r: MeterReading) -> Level {
+    Level {
+        peak_l: r.peak_l,
+        peak_r: r.peak_r,
+        rms_l: r.rms_l,
+        rms_r: r.rms_r,
+    }
+}
 
 /// Peak und RMS je Kanal eines interleaved Stereo Blocks: `(peak_l, peak_r, rms_l, rms_r)`.
 ///
@@ -442,10 +467,11 @@ pub fn render_block(
     }
 }
 
-/// Der Zugang zu einer Engine: Befehlskanal und Abspielposition.
+/// Der Zugang zu einer Engine: Befehlskanal, Abspielposition und Pegelbank.
 pub struct EngineHandle {
     tx: CommandSender,
     playhead: Arc<AtomicUsize>,
+    meters: MeterReader,
 }
 
 /// Eine neue Demo Engine für `sample_rate`. Die Engine geht in den Audio Callback, der Zugang
@@ -453,7 +479,15 @@ pub struct EngineHandle {
 pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let (engine, tx) = demo_engine(sample_rate);
     let playhead = engine.playhead();
-    (engine, EngineHandle { tx, playhead })
+    let meters = engine.meters();
+    (
+        engine,
+        EngineHandle {
+            tx,
+            playhead,
+            meters,
+        },
+    )
 }
 
 /// Eine Spur, wie die Engine sie beim Start hat, als Startdaten für die Oberfläche.
@@ -474,6 +508,10 @@ pub struct InitialTrack {
 pub struct BridgeCore {
     tx: CommandSender,
     playhead: Arc<AtomicUsize>,
+    /// Pegelbank der Engine. Der Kern ist der einzige, der daraus mit `take` liest.
+    meters: MeterReader,
+    /// Ids der Spuren in der Reihenfolge der Engine, für die Pegel.
+    meter_tracks: Vec<TrackId>,
     meter: Arc<LevelMeter>,
     master: Arc<MasterGain>,
     playing: bool,
@@ -518,6 +556,8 @@ impl BridgeCore {
             .collect();
         let core = Self {
             playhead: engine.playhead(),
+            meters: engine.meters(),
+            meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
             meter: Arc::default(),
             master: Arc::default(),
@@ -536,6 +576,7 @@ impl BridgeCore {
     pub fn adopt(&mut self, handle: EngineHandle) {
         self.tx = handle.tx;
         self.playhead = handle.playhead;
+        self.meters = handle.meters;
         // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
         self.last_playhead = 0;
         let tx = &mut self.tx;
@@ -614,7 +655,8 @@ impl BridgeCore {
         }
     }
 
-    /// Übergibt anstehende Ereignisse, dann Playhead bei Änderung, dann den Pegel.
+    /// Übergibt anstehende Ereignisse, dann Playhead bei Änderung, dann die Pegel jeder Spur und
+    /// des Masters aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
         while let Some(event) = self.pending.pop_front() {
             sink(event);
@@ -626,10 +668,7 @@ impl BridgeCore {
                 step: u16::try_from(head).unwrap_or(u16::MAX),
             });
         }
-        sink(Event::Level {
-            target: MeterTarget::Master,
-            level: self.meter.take(),
-        });
+        meter_events(&self.meters, &self.meter_tracks, sink);
     }
 }
 
@@ -1706,24 +1745,33 @@ mod tests {
         (master_level(&events(&mut core)), block)
     }
 
+    /// Größter Betrag des linken Kanals eines Stereo Blocks.
+    fn left_peak(block: &[f32]) -> f32 {
+        block
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .fold(0.0f32, |m, f| m.max(f[0].abs()))
+    }
+
     #[test]
-    fn meter_measures_after_the_gain() {
-        let (unity, _) = first_block_with_gain(1.0, 2);
+    fn master_meter_reads_the_engine_before_the_bridge_gain() {
+        // Die Master Lautstärke der Brücke liegt hinter der Engine, bis sie in den Graph
+        // wandert. Der Ausgang folgt ihr, der Meter der Engine nicht.
+        let (unity, unity_block) = first_block_with_gain(1.0, 2);
         assert!(unity.peak_l > 0.1);
         for g in [0.0f32, 0.25, 0.5, 2.0] {
-            let (level, _) = first_block_with_gain(g, 2);
-            assert!(close(level.peak_l, unity.peak_l * g), "{g}: {level:?}");
-            assert!(close(level.peak_r, unity.peak_r * g), "{g}: {level:?}");
-            assert!(close(level.rms_l, unity.rms_l * g), "{g}: {level:?}");
+            let (level, block) = first_block_with_gain(g, 2);
+            assert_eq!(level, unity, "{g}");
+            assert!(close(left_peak(&block), left_peak(&unity_block) * g), "{g}");
         }
     }
 
     #[test]
     fn render_block_with_gain_zero_is_silent_on_every_channel_layout() {
         for channels in [1, 2, 6] {
-            let (level, block) = first_block_with_gain(0.0, channels);
+            let (_, block) = first_block_with_gain(0.0, channels);
             assert!(block.iter().all(|&x| x == 0.0), "{channels} channels");
-            assert_eq!(level.peak_l, 0.0);
         }
     }
 
@@ -1772,7 +1820,7 @@ mod tests {
         level_events(&got)
     }
 
-    fn as_level(r: rustdaw_engine::MeterReading) -> Level {
+    fn as_level(r: MeterReading) -> Level {
         Level {
             peak_l: r.peak_l,
             peak_r: r.peak_r,
@@ -1782,7 +1830,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_events_map_tracks_by_position_then_the_master() {
         let (mut core, mut engine) = audible_demo(SR);
         let reader = engine.meters();
@@ -1811,7 +1858,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_events_take_the_peaks_but_keep_the_rms() {
         let (mut core, mut engine) = audible_demo(SR);
         let reader = engine.meters();
@@ -1831,7 +1877,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_events_skip_ids_without_a_slot_and_always_report_the_master() {
         let (_engine_core, engine) = BridgeCore::demo(SR);
         let reader = engine.meters();
@@ -1858,7 +1903,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn poll_reports_every_track_and_the_master_from_the_engine() {
         let (mut core, mut engine) = audible_demo(SR);
         core.send(Command::Play);
@@ -1878,7 +1922,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn after_the_swap_poll_reads_the_meters_of_the_new_engine() {
         let (mut core, mut old) = audible_demo(SR);
         core.send(Command::Play);
