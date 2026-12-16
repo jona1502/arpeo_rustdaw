@@ -26,3 +26,12 @@ Checkpoint 3 von M1: Ein gpui Fenster schickt Play und Stop an die echte Engine 
 * Das Step Grid meldet Klicks als `Command` per gpui `EventEmitter`, die Shell abonniert es und schickt den Befehl über ihren einzigen `EngineLink`. Ereignisse aus dem Poll reicht die Shell an das Grid weiter.
 * Die Startdaten der Spuren liest app aus der Engine, bevor sie in den Audio Callback wandert, und übergibt sie `rustdaw_ui::run(link, rows)`. Die Oberfläche kennt die Engine weiterhin nicht.
 * Ändert die Engine ihr Muster später selbst, ist das Grid nicht synchron. Dafür fehlt noch ein Ereignis im Protokoll.
+
+## Nachtrag Mock Engine
+
+* `rustdaw_ui::mock::MockEngine` implementiert `EngineLink` ohne Audio Gerät und ohne Audio Thread. Sie läuft im Oberflächen Thread und schreibt ihre Zeit erst beim `poll` fort, Allokation ist dort erlaubt.
+* Verhalten: Play und Stop setzen den Transport, SetTempo klemmt auf 20 bis 400 (nicht endliche Werte werden ignoriert), jede Änderung kommt als `Event::Transport`. ToggleStep merkt sich die Steps je Spur, Werte außerhalb des Rasters werden ignoriert, SetParam ebenfalls. Bei Play beginnt der Playhead bei Step 0 und läuft nach Tempo in 16teln durch 16 Steps. `Event::Playhead` kommt nur bei Wechsel, ein langer Sprung der Uhr wird auf eine Sekunde begrenzt.
+* Pegel sind synthetisch und deterministisch: Ein aktiver Step hebt den Peak seiner Spur auf eine feste Spitze (kick 0,9, snare 0,65, hat 0,4), danach klingt er mit 0,1 s Zeitkonstante ab. Je Poll gibt es `Event::Level` für jede Spur und den Master, aber nur bei laufendem Transport. Nach Stop folgt genau ein Satz Stille, damit die Meter zurückfallen.
+* Die Zeitquelle ist der Trait `Clock` (`SystemClock` auf Basis von `Instant`). Tests speisen eine handgestellte Uhr ein und brauchen kein `sleep`.
+* Start: das gui Binary nimmt die Mock Engine bei `--mock` oder `RUSTDAW_MOCK=1` und fällt auf sie zurück, wenn das Audio Gerät oder der Stream nicht startet (`EngineBridge::try_start` meldet den Fehler, die Meldung steht auf stderr). Ein Stream Fehler nach dem Start löst keinen Wechsel aus.
+* Zeilen: `mock::demo_rows()` liefert dieselben Ids, Namen und Muster wie `demo_engine` (kick, snare, hat). `ui` kennt die Engine nicht, deshalb steht die Liste dort noch einmal und muss mitziehen, wenn die Demo der Engine sich ändert.
