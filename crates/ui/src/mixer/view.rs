@@ -281,6 +281,23 @@ impl MixerView {
         }
     }
 
+    /// Liegt der Fokus im Mixer, also in der Namenseingabe eines Kanalzugs.
+    pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.rename_focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
+    }
+
+    /// Übernimmt eine offene Namenseingabe, weil der Mixer verschwindet, wie ein Klick daneben.
+    /// Verborgen zeichnet der Mixer nicht und kann den Fokus nicht selbst zurückgeben, die Shell
+    /// holt ihn deshalb zu sich. Ohne Eingabe passiert nichts.
+    pub fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
+        self.focus_pending = false;
+        self.release_focus = false;
+        self.restore_focus = None;
+    }
+
     /// Lässt Balken, Peak Linien und Clip Anzeigen um `dt` Sekunden altern und zeichnet nur
     /// neu, wenn sich etwas geändert hat.
     pub fn tick_meters(&mut self, dt: f32, cx: &mut Context<Self>) {

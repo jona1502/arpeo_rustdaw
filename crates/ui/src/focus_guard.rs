@@ -31,6 +31,7 @@ pub fn orphaned(page: Page, bottom: Option<BottomTab>, held: FocusIn) -> bool {
         || (held.beat && page != Page::Beat)
         || (held.piano && bottom != Some(BottomTab::PianoRoll))
         || (held.history && bottom != Some(BottomTab::History))
+        || (held.mixer && bottom != Some(BottomTab::Mixer))
 }
 
 /// Wohin der Fokus nach dem Schließen eines Fensters (Palette, Übersicht, Einstellungen, Audio
@@ -110,7 +111,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mixer_focus_is_lost_when_the_dock_hides_or_the_tab_changes() {
         let held = FocusIn {
             mixer: true,
@@ -124,7 +124,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn restore_falls_back_to_the_shell_when_the_mixer_is_gone() {
         let held = FocusIn {
             mixer: true,

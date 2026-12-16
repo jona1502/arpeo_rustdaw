@@ -323,6 +323,9 @@ pub struct Shell {
     /// Der Fokus vor dem Öffnen des ersten offenen Fensters (Palette, Übersicht, Einstellungen,
     /// Audio Einstellungen, BPM Frage) samt Ort, damit er beim Schließen zurückkehren kann.
     prev_focus: Option<(FocusHandle, FocusIn)>,
+    /// Ob der Mixer im letzten Bild sichtbar war, damit sein Verschwinden eine offene
+    /// Namenseingabe übernimmt.
+    mixer_shown: bool,
     /// Scrollstand der Verlaufsliste.
     history_scroll: ScrollHandle,
     /// Die Zeile, auf die die Liste zuletzt gescrollt wurde.
@@ -478,6 +481,7 @@ impl Shell {
             focus: cx.focus_handle(),
             history_focus: cx.focus_handle(),
             prev_focus: None,
+            mixer_shown: false,
             history_scroll: ScrollHandle::new(),
             history_revealed: None,
             last_poll: Instant::now(),
@@ -1495,7 +1499,7 @@ impl Shell {
                 .contains_focused(window, cx),
             piano: self.piano.read(cx).has_focus(window, cx),
             history: self.history_focus.contains_focused(window, cx),
-            mixer: false,
+            mixer: self.mixer.read(cx).has_focus(window, cx),
         }
     }
 
@@ -1540,6 +1544,16 @@ impl Shell {
         }
     }
 
+    /// Übernimmt eine offene Namenseingabe im Mixer, sobald er verschwindet (Strg+J, F9, anderer
+    /// Reiter). Gleich danach holt [`Self::rescue_orphaned_focus`] den Fokus aus dem nicht mehr
+    /// gezeichneten Feld zur Shell.
+    fn finish_hidden_mixer_rename(&mut self, cx: &mut Context<Self>) {
+        let shown = self.docks.bottom.visible && self.bottom_tab == BottomTab::Mixer;
+        if std::mem::replace(&mut self.mixer_shown, shown) && !shown {
+            self.mixer.update(cx, |mixer, cx| mixer.finish_rename(cx));
+        }
+    }
+
     /// Der Fokus des Verlaufs, damit ein Klick darauf die Pfeiltasten bekommt.
     pub(crate) fn history_focus(&self) -> FocusHandle {
         self.history_focus.clone()
@@ -1577,6 +1591,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        self.finish_hidden_mixer_rename(cx);
         self.rescue_orphaned_focus(window, cx);
         if self.audio_settings.take_open_request() && self.audio_settings.view().is_none() {
             self.remember_focus(window, cx);
