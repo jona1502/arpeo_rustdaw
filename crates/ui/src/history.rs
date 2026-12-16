@@ -870,6 +870,55 @@ mod tests {
         assert_eq!(project, before);
     }
 
+    fn normal_edit(id: u32, name: &str, kind: TrackKind) -> AddTrackEdit {
+        AddTrackEdit {
+            track: Track::new(TrackId(id), name, Rgb(9, 9, 9), kind),
+        }
+    }
+
+    fn ids(project: &Project) -> Vec<u32> {
+        project.tracks.iter().map(|t| t.id.0).collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_normal_track_goes_behind_the_last_normal_track() {
+        let mut project = project_with_track();
+        bus_edit(5, "Send A").apply_project(&mut project);
+        bus_edit(6, "Send B").apply_project(&mut project);
+        let audio = normal_edit(7, "Spur 1", TrackKind::Audio);
+        audio.apply_project(&mut project);
+        assert_eq!(ids(&project), [0, 7, 5, 6]);
+        let midi = normal_edit(8, "MIDI 1", TrackKind::Midi);
+        midi.apply_project(&mut project);
+        assert_eq!(ids(&project), [0, 7, 8, 5, 6]);
+        // Zurücknehmen und Wiederholen stellen genau dieselbe Reihenfolge her.
+        midi.revert_project(&mut project);
+        assert_eq!(ids(&project), [0, 7, 5, 6]);
+        midi.apply_project(&mut project);
+        assert_eq!(ids(&project), [0, 7, 8, 5, 6]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_normal_track_in_a_project_with_only_buses_goes_first() {
+        let mut project = Project::new("t");
+        bus_edit(1, "Send A").apply_project(&mut project);
+        normal_edit(2, "Spur 1", TrackKind::Audio).apply_project(&mut project);
+        assert_eq!(ids(&project), [2, 1]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_bus_track_still_goes_to_the_end() {
+        let mut project = project_with_track();
+        normal_edit(7, "Spur 1", TrackKind::Audio).apply_project(&mut project);
+        bus_edit(5, "Send A").apply_project(&mut project);
+        normal_edit(8, "Spur 2", TrackKind::Audio).apply_project(&mut project);
+        bus_edit(6, "Send B").apply_project(&mut project);
+        assert_eq!(ids(&project), [0, 7, 8, 5, 6]);
+    }
+
     #[test]
     fn add_track_edit_does_not_duplicate_and_ignores_missing_tracks() {
         let mut project = project_with_track();

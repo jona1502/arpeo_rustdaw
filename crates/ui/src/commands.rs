@@ -103,6 +103,10 @@ pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
 pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
 /// Kennung: Send Spur (Bus) hinzufügen.
 pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
+/// Kennung: Audio Spur hinzufügen.
+pub const TRACK_ADD_AUDIO: CommandId = CommandId("track.add_audio");
+/// Kennung: MIDI Spur hinzufügen.
+pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
@@ -313,6 +317,22 @@ mod tests {
         assert_eq!(info.map(|c| c.title), Some("Send Spur hinzufügen"));
         assert_eq!(info.map(|c| c.category), Some("Spur"));
         assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_add_audio_and_midi_track() {
+        let r = default_registry();
+        let audio = r.get(TRACK_ADD_AUDIO);
+        assert_eq!(audio.map(|c| c.id.as_str()), Some("track.add_audio"));
+        assert_eq!(audio.map(|c| c.title), Some("Audio Spur hinzufügen"));
+        let midi = r.get(TRACK_ADD_MIDI);
+        assert_eq!(midi.map(|c| c.id.as_str()), Some("track.add_midi"));
+        assert_eq!(midi.map(|c| c.title), Some("MIDI Spur hinzufügen"));
+        for info in [audio, midi] {
+            assert_eq!(info.map(|c| c.category), Some("Spur"));
+            assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+        }
     }
 
     #[test]
