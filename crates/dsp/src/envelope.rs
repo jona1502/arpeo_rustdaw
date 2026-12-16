@@ -133,6 +133,10 @@ impl Adsr {
         self.start_segment(Stage::Release, 0.0, self.params.release);
     }
 
+    /// Wie [`Adsr::gate_off`], aber die Release Phase dauert `seconds` statt der eingestellten
+    /// Zeit. Fuer kurzes Ausklingen ohne Knacken, etwa wenn eine Wiedergabe springt.
+    pub fn release_in(&mut self, _seconds: f32) {}
+
     /// Setzt die Huellkurve sofort auf 0 zurueck.
     pub fn reset(&mut self) {
         self.stage = Stage::Idle;
@@ -343,6 +347,65 @@ mod tests {
         e.process(&mut out);
         assert_eq!(e.stage(), Stage::Idle);
         assert_eq!(out[7], 0.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn release_in_ends_in_the_given_time_from_the_current_level() {
+        for curve in [Curve::Linear, Curve::Exponential] {
+            let mut e = adsr(curve);
+            e.gate_on();
+            let mut last = 0.0;
+            for _ in 0..(SR as usize / 2) {
+                last = e.next_sample();
+            }
+            // 2 ms statt der eingestellten 100 ms Release.
+            e.release_in(0.002);
+            assert_eq!(e.stage(), Stage::Release);
+            let limit = (0.002 * SR) as usize + 2;
+            let mut n = 0;
+            let mut prev = last;
+            while e.is_active() && n <= limit {
+                let v = e.next_sample();
+                assert!(v <= prev && prev - v < 0.06, "{curve:?} {prev} -> {v}");
+                prev = v;
+                n += 1;
+            }
+            assert!(n <= limit, "{curve:?} dauert {n}");
+            assert!(n > limit / 2, "{curve:?} zu schnell: {n}");
+            assert_eq!(e.stage(), Stage::Idle);
+            // Eine spaetere Release nutzt wieder die eingestellte Zeit.
+            e.gate_on();
+            for _ in 0..(SR as usize / 2) {
+                e.next_sample();
+            }
+            e.gate_off();
+            let mut n = 0;
+            while e.is_active() && n < SR as usize {
+                e.next_sample();
+                n += 1;
+            }
+            assert!(n > (0.05 * SR) as usize, "{curve:?} {n}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn release_in_while_idle_or_with_bad_time_does_not_hang() {
+        let mut e = adsr(Curve::Exponential);
+        e.release_in(0.001);
+        assert_eq!(e.stage(), Stage::Idle);
+        for bad in [f32::NAN, -1.0, f32::INFINITY] {
+            e.gate_on();
+            for _ in 0..1000 {
+                e.next_sample();
+            }
+            e.release_in(bad);
+            let mut out = [0.0; 4];
+            e.process(&mut out);
+            assert!(out.iter().all(|v| v.is_finite()), "{bad}");
+            assert_eq!(e.stage(), Stage::Idle, "{bad}");
+        }
     }
 
     #[test]
