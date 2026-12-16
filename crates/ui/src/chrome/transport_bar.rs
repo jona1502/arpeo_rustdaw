@@ -9,10 +9,11 @@ use gpui::{
     Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, ScrollEvent,
     Stateful, StatefulInteractiveElement, Styled, div, px,
 };
+use rustdaw_model::Tick;
 
 use super::parts::{divider, gap, spacer, tabular_nums};
 use super::state::ChromeState;
-use super::time_display::{bpm_text, format_position, sig_text, step_to_tick};
+use super::time_display::{bpm_text, format_position, sig_text};
 use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
 use crate::design::{
@@ -33,8 +34,8 @@ pub struct TransportBarProps<'a> {
     pub theme: &'a Theme,
     /// Play und Tempo, wie die Engine sie bestätigt hat.
     pub transport: &'a TransportState,
-    /// Aktueller Step des Playheads, `None` im Stillstand.
-    pub playhead: Option<u16>,
+    /// Position des Abspielkopfs, derselbe Tick, den die Zeitleiste zeichnet.
+    pub playhead: Tick,
     /// Aktive Seite für den Umschalter.
     pub page: Page,
     /// Welche Docks sichtbar sind.
@@ -47,7 +48,7 @@ pub struct TransportBarProps<'a> {
 pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let t = *props.theme;
     let chrome = props.chrome;
-    let position = format_position(step_to_tick(props.playhead.unwrap_or(0)), &chrome.tempo_map);
+    let position = format_position(props.playhead, &chrome.tempo_map);
     let playing = props.transport.playing;
 
     let skip = icon_button("tr-start", Icon::SkipBack, t.text, false, &t).on_click(

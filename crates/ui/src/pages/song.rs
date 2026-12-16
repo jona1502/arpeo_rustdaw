@@ -17,24 +17,29 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
-    Styled, Subscription, Window, canvas, div, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, Styled, Subscription, Window, canvas, div, px,
 };
-use rustdaw_model::{ClipId, Project, TrackId};
+use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
 use crate::design::{INSERTS_W, RULER_H, TRACK_LIST_W, TRACK_NAME_W, TRACK_ROW_H};
-use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
+use crate::history::{
+    AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
+};
 use crate::song::asset_peaks::AssetPeaks;
-use crate::song::demo::demo_project;
+use crate::song::colors::{next_free_color, set_color_edit};
+use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
     AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, plan_import,
     probe_files, target_rejects_audio,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
+use crate::song::new_track::new_track_edit;
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
@@ -42,11 +47,9 @@ use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
     NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
-    duplicate_edit, first_unused_color, rename_edit, selection_after_delete, theme_palette,
+    duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
 };
-use crate::song::wiring::{
-    SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
-};
+use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_project};
 use crate::theme::Theme;
 use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
 use crate::timeline::edit::ReplaceClipEdit;
@@ -60,8 +63,13 @@ pub enum SongEvent {
     /// Die Seite hat ihr Projekt geändert. Der Edit ist schon angewendet, die Shell zeichnet
     /// ihn nur noch in der Historie auf.
     Edit(TrackFlagEdit),
-    /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
+    /// Die Seite hat eine Spur angelegt (Audio, MIDI oder Send). Der Edit ist schon angewendet.
     AddTrack(Box<AddTrackEdit>),
+    /// Die Seite hat die Farbe einer Spur geändert, eventuell mit Tausch. Der Edit ist schon
+    /// angewendet.
+    SetColor(Box<SetTrackColorEdit>),
+    /// Die Seite hat das ganze Projekt ersetzt (Demo laden). Der Edit ist schon angewendet.
+    ReplaceProject(Box<ReplaceProjectEdit>),
     /// Die Seite hat Audio Dateien als Clips (und neue Spuren) angelegt. Der Edit ist schon
     /// angewendet, es ist ein einziger Schritt für die ganze Ablage.
     ImportAudio(Box<ImportAudioEdit>),
@@ -83,6 +91,18 @@ pub enum SongEvent {
     SetSend(SetSendEdit),
     /// Die Seite hat eine Send Spur samt Send angelegt, ein Schritt. Schon angewendet.
     AddSendTrack(Box<AddSendTrackEdit>),
+}
+
+/// Fokus und Rückgabe der offenen Farbauswahl. Dass sie offen ist und für welche Spur, steht
+/// in `SongPage::menu` ([`OpenMenu::Color`]), hier nur, was daran hängt.
+struct ColorPicker {
+    /// Die Spur der Auswahl, damit ein Wechsel des Menüs auffällt.
+    track: TrackId,
+    /// Fokus der Auswahl, damit Escape sie schließen kann.
+    focus: FocusHandle,
+    /// Was vor dem Öffnen den Fokus hatte (die Shell). Beim Schließen bekommt es ihn zurück,
+    /// sonst wären die Kürzel der Shell tot, bis der Nutzer irgendwo klickt.
+    restore: Option<FocusHandle>,
 }
 
 /// Eine laufende Namenseingabe am Ort.
@@ -115,10 +135,15 @@ pub struct SongPage {
     timeline: Entity<TimelineView>,
     /// Die eine Quelle der senkrechten Scroll Position von Spurliste und Zeitleiste.
     scroll: SharedScroll,
-    /// Das offene Menü, höchstens eines: Spur Kontextmenü oder Menü eines Insert Platzes.
+    /// Das offene Menü, höchstens eines: Spur Kontextmenü, Menü eines Insert Platzes oder
+    /// Farbauswahl einer Spur.
     menu: OpenMenu<Point<Pixels>, InsertMenu>,
     /// Der gewählte Clip der Zeitleiste mit seiner Spur.
     selected: Option<(TrackId, ClipId)>,
+    /// Fokus der geöffneten Farbauswahl, solange `menu` sie offen hält.
+    picker: Option<ColorPicker>,
+    /// Fokus, den die nächste Zeichnung zurückgibt, nachdem die Farbauswahl geschlossen wurde.
+    pending_focus: Option<FocusHandle>,
     /// Die Audio Dateien des Projekts: Pfad, Dauer und grobe Spitzenwerte je [`AssetId`].
     ///
     /// [`AssetId`]: rustdaw_model::AssetId
@@ -150,9 +175,10 @@ pub struct SongPage {
 impl EventEmitter<SongEvent> for SongPage {}
 
 impl SongPage {
-    /// Song Seite im gegebenen Theme mit dem Demo Projekt.
+    /// Song Seite im gegebenen Theme mit dem leeren Projekt (siehe [`empty_project`]). Das Demo
+    /// Projekt lädt der Befehl "Demo Projekt laden".
     pub fn new(theme: Theme, cx: &mut Context<Self>) -> Self {
-        Self::with_project(demo_project(), theme, cx)
+        Self::with_project(empty_project(), theme, cx)
     }
 
     /// Song Seite über einem eigenen Projekt.
@@ -188,6 +214,8 @@ impl SongPage {
             timeline,
             scroll: SharedScroll::default(),
             selected: None,
+            picker: None,
+            pending_focus: None,
             track_sel: None,
             rename: None,
             rename_focus: None,
@@ -319,10 +347,14 @@ impl SongPage {
     /// zählt auch, wenn die Beat Seite zu sehen ist, so steht der Kopf beim Zurückwechseln
     /// richtig.
     pub fn apply_engine_events(&mut self, events: &[Event], cx: &mut Context<Self>) {
-        if let Some(tick) = events.iter().rev().find_map(playhead_from_event) {
-            self.timeline
-                .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
-        }
+        self.timeline
+            .update(cx, |timeline, cx| timeline.apply_engine_events(events, cx));
+    }
+
+    /// Position des Abspielkopfs zum Zeitpunkt `now`, dieselbe wie in der Zeitleiste. Die
+    /// Zeitanzeige der Transportleiste liest sie.
+    pub fn playhead_at(&self, now: Instant, cx: &App) -> Tick {
+        self.timeline.read(cx).playhead_at(now)
     }
 
     /// Fenster der Insert Spalte (A-E oder F-J).
@@ -377,6 +409,105 @@ impl SongPage {
         self.timeline
             .update(cx, |timeline, cx| timeline.set_theme(theme, cx));
         cx.notify();
+    }
+
+    /// Legt eine neue Spur der Art `kind` hinter der letzten normalen Spur an (Bus kommt wie
+    /// bei [`SongPage::add_send_track`] ans Ende): wendet den Edit an und meldet ihn.
+    pub fn add_track(&mut self, kind: TrackKind, cx: &mut Context<Self>) {
+        let edit = new_track_edit(&mut self.project, kind, &self.theme);
+        edit.apply_project(&mut self.project);
+        cx.emit(SongEvent::AddTrack(Box::new(edit)));
+        self.project_edited(cx);
+    }
+
+    /// Setzt die Farbe einer Spur und schließt die Farbauswahl. Trägt eine andere Spur die
+    /// Farbe schon, tauschen beide. Ändert sich nichts (gleiche Farbe, Spur fehlt), gibt es
+    /// keinen Edit.
+    pub fn set_track_color(&mut self, track: TrackId, color: Rgb, cx: &mut Context<Self>) {
+        self.menu.take_color();
+        self.drop_picker();
+        if let Some(edit) = set_color_edit(&self.project, track, color) {
+            edit.apply_project(&mut self.project);
+            cx.emit(SongEvent::SetColor(Box::new(edit)));
+        }
+        self.project_edited(cx);
+    }
+
+    /// Ersetzt das Projekt durch das Demo Projekt "Night Passage". Das ist ein Edit, Undo
+    /// bringt das bisherige Projekt zurück.
+    pub fn load_demo(&mut self, cx: &mut Context<Self>) {
+        self.menu.take_color();
+        self.drop_picker();
+        let edit = ReplaceProjectEdit {
+            label: "Demo Projekt laden".to_string(),
+            old: Box::new(self.project.clone()),
+            new: Box::new(demo_project()),
+        };
+        edit.apply_project(&mut self.project);
+        cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
+        self.project_edited(cx);
+    }
+
+    /// Die Spur, deren Farbauswahl offen ist.
+    pub fn color_picker(&self) -> Option<TrackId> {
+        self.menu.color()
+    }
+
+    /// Der Fokus der offenen Farbauswahl, an den die Ansicht ihr Popover bindet.
+    pub fn picker_focus(&self) -> Option<&FocusHandle> {
+        self.picker.as_ref().map(|p| &p.focus)
+    }
+
+    /// Öffnet die Farbauswahl der Spur mit Fokus darin, oder schließt sie, wenn sie dieser
+    /// Spur schon offen ist. Jedes andere offene Menü und das Send Overlay gehen zu.
+    pub fn toggle_color_picker(
+        &mut self,
+        track: TrackId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.color_picker() == Some(track) {
+            self.menu.close();
+            self.drop_picker();
+        } else {
+            // Erst das Send Overlay schließen: es gibt den Fokus zurück, den die Auswahl danach
+            // als ihren Rückgabefokus merkt.
+            self.close_send_overlay(window, cx);
+            // Eine Auswahl einer anderen Spur wird ersetzt, der ursprüngliche Fokus bleibt.
+            let restore = match self.picker.take() {
+                Some(old) => old.restore,
+                None => window.focused(cx),
+            };
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            self.menu.open_color(track);
+            self.picker = Some(ColorPicker {
+                track,
+                focus,
+                restore,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Schließt die Farbauswahl.
+    pub fn close_color_picker(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take_color().is_some() {
+            self.drop_picker();
+            cx.notify();
+        }
+    }
+
+    /// Schließt die Farbauswahl sofort und gibt den Fokus zurück, bevor ein anderes Overlay
+    /// ihn für sich nimmt.
+    pub(crate) fn dismiss_color_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.take_color();
+        if let Some(picker) = self.picker.take() {
+            if let Some(restore) = picker.restore {
+                window.focus(&restore, cx);
+            }
+            cx.notify();
+        }
     }
 
     /// Öffnet das Menü am Insert Platz `slot` der Spur an der Stelle `at`.
@@ -523,7 +654,7 @@ impl SongPage {
 
     /// Legt eine Kopie direkt unter der Spur an und wählt sie.
     pub fn duplicate_track(&mut self, track: TrackId, cx: &mut Context<Self>) {
-        let color = first_unused_color(&self.project, &theme_palette(&self.theme));
+        let color = next_free_color(&self.project, &self.theme.track_palette);
         let Some(edit) = duplicate_edit(&mut self.project, track, color) else {
             return;
         };
@@ -609,6 +740,26 @@ impl SongPage {
             self.apply_manage(TrackManageEdit::Move(edit), cx);
         } else {
             cx.notify();
+        }
+    }
+
+    /// Gibt den Fokus der Farbauswahl auf und merkt vor, ihn bei der nächsten Zeichnung
+    /// zurückzugeben. Das Menü selbst schließt der Aufrufer.
+    fn drop_picker(&mut self) {
+        if let Some(picker) = self.picker.take() {
+            self.pending_focus = picker.restore;
+        }
+    }
+
+    /// Gleicht den Fokus der Farbauswahl mit dem offenen Menü ab: hat ein anderes Menü sie
+    /// ersetzt oder geschlossen (Spur Menü, Insert Menü, Escape), geht der Fokus zurück.
+    fn sync_color_picker(&mut self) {
+        let stale = self
+            .picker
+            .as_ref()
+            .is_some_and(|p| self.menu.color() != Some(p.track));
+        if stale {
+            self.drop_picker();
         }
     }
 
@@ -711,7 +862,11 @@ impl SongPage {
 
 impl Render for SongPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_send_overlay(!matches!(self.menu, OpenMenu::None), window, cx);
+        self.sync_color_picker();
+        if let Some(focus) = self.pending_focus.take() {
+            window.focus(&focus, cx);
+        }
+        self.sync_send_overlay(self.menu.is_open(), window, cx);
         let send_ui = self.sends.ui();
         if self.focus_pending {
             self.focus_pending = false;
@@ -738,6 +893,7 @@ impl Render for SongPage {
                 .as_ref()
                 .zip(self.rename_focus.as_ref())
                 .map(|(r, focus)| (r.track, r.input.text(), focus)),
+            picker: self.picker.as_ref().map(|p| (p.track, &p.focus)),
         };
         let rows = track_list::rows_with_ui(
             &self.project,
@@ -748,10 +904,10 @@ impl Render for SongPage {
             &send_ui,
             cx,
         );
-        let marker = self
-            .drag
-            .filter(TrackDrag::is_active)
-            .map(|d| track_manage_view::drop_marker(d.gap(), &t));
+        let marker = self.drag.filter(TrackDrag::is_active).map(|d| {
+            let line = line_for_gap(&self.project, d.track, d.gap());
+            track_manage_view::drop_marker(line, &t)
+        });
         let track_menu = match self.menu {
             OpenMenu::Track(_, at) => Some(track_manage_view::context_menu(at, &t, cx)),
             _ => None,

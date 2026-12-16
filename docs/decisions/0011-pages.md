@@ -30,3 +30,25 @@ Der Platzhalter ist ersetzt, die Song Seite ist jetzt so aufgebaut wie in [`song
 * **Projekt.** Die Zeitleiste bekommt nach jeder Änderung (M, S, Rec, neue Spur, Undo, Redo) einen `Arc<Project>` als Kopie, deren Spuren in der Reihenfolge der Spurliste liegen (`list_tracks`: normale Spuren, darunter die Bus Spuren). Zeilen der Spurliste ohne Spur (heute "+ Send Spur", `song::wiring::TRAILING_ROWS`) haben rechts leere Zeilen gleicher Höhe (`TimelineView::set_extra_rows`), damit beide Spalten gleich weit scrollen. Die Kopie kostet einen Klon des Projekts pro Edit, für den UI Thread bei Songgrößen der v1 vertretbar.
 * **Abspielkopf.** Die Shell reicht die Engine Ereignisse an die Seite weiter. `Playhead { step }` wird mit `step_to_tick` (ein Step ist ein Sechzehntel) zum Tick, ein gestoppter Transport setzt auf den Songanfang. Das gilt auch, wenn die Beat Seite aktiv ist. Ein Klick ins Lineal (`TimelineEvent::Seek`) setzt nur die Anzeige der Zeitleiste, denn die Engine kennt kein Springen und die Zeitanzeige der Transportleiste liest den Step des Step Grids. Das nächste Engine Ereignis überschreibt den Kopf.
 * **Auswahl, Werkzeug, Theme.** `TimelineEvent::Select` merkt sich die Seite (`SongPage::selected`), weiter passiert nichts. Eine Auswahl, die ein Undo entfernt, wird verworfen. Snap und Zoom der Werkzeugleiste gehen an die Zeitleiste, das Werkzeug hat noch keine Wirkung. `set_theme` der Seite reicht das Theme an beide Ansichten weiter.
+
+## Nachtrag flüssiger Abspielkopf
+
+Die Engine meldet `Event::Playhead { step }` nur einmal je Sechzehntel (Step 0 bis 15). Setzte die Oberfläche den Kopf nur dann, spränge er alle 240 Ticks sichtbar. Die Oberfläche rechnet deshalb zwischen den Ereignissen selbst weiter. Das ist ein Übergang, `protocol` bleibt unverändert.
+
+* **`PlayheadClock`.** Reine Logik ohne gpui in `ui::song::playhead`. Sie hält den letzten bestätigten Tick samt Zeitpunkt, das Tempo und ob die Wiedergabe läuft. `now_tick(now)` rechnet linear mit Tempo und `PPQ` weiter. Die Zeit (`Instant`) kommt immer als Parameter, die Uhr liest nie die Systemzeit, die Tests brauchen kein `sleep`.
+* **Sanfte Korrektur.** Kommt ein Ereignis, wird die Abweichung zwischen Kopf und Ereignis nicht ausgeglichen, indem der Kopf springt, sondern über mindestens 50 ms abgebaut. Liegt der Kopf vor dem Ereignis, dehnt sich die Dauer so, dass er höchstens auf halbe Geschwindigkeit fällt. Solange die Wiedergabe läuft, geht er nie rückwärts.
+* **Harter Sprung.** Bei einer Abweichung ab einem Sechzehntel, bei jedem Rücksprung der Position (Wrap der Schleife von 15 auf 0, Seek) und bei Stop (Tick 0, Uhr steht). Dieselbe Position noch einmal ändert nichts.
+* **Obergrenze.** Ohne neues Ereignis läuft der Kopf höchstens bis kurz vor das nächste Sechzehntel und wartet dort, statt über das Ende der Schleife hinauszulaufen.
+* **Tempo.** Nur endliche Werte größer 0 zählen, sie werden auf 20 bis 400 geklemmt, alles andere behält das vorige Tempo. Ein Tempowechsel im Lauf ändert nur die Steigung, der Kopf springt nicht.
+* **Bildfrequenz.** Die Uhr gehört der `TimelineView`. Deren `render` liest den Kopf aus der Uhr und fordert bei laufender Wiedergabe mit `Window::request_animation_frame` das nächste Bild an. Das ruft nur die Zeitleiste neu auf, nicht die Shell, und folgt der Bildwiederholrate des Fensters statt einem eigenen Timer. Im Stillstand endet die Kette, es gibt keine Animation und kein Dauerneuzeichnen. Ist die Beat Seite aktiv, wird die Zeitleiste nicht gezeichnet, die Uhr läuft über die Ereignisse trotzdem mit, und beim Zurückwechseln steht der Kopf richtig. Pegel Ereignisse zeichnen die Zeitleiste nicht neu.
+* **Zeitanzeige.** Die Transportleiste zeigt den Tick der Zeitleiste (`SongPage::playhead_at`) im Raster des Sechzehntels statt den Step des Step Grids. Anzeige und Kopf stimmen so überein. Die Shell zeichnet bei Positions und Transport Ereignissen neu. Ein Seek per Klick ins Lineal bei gestopptem Transport erscheint erst beim nächsten Neuzeichnen der Shell in der Anzeige.
+* **Subpixel.** Linie und Dreieck des Kopfes werden mit der Kommazahl gezeichnet, nicht auf ganze Pixel gerundet. Bei größtem Zoom ist ein Tick ein halbes Pixel.
+
+### Grenzen
+
+* Die Uhr schätzt. Die Meldung der Engine hängt um den Poll (16 ms) und den Audio Puffer hinter der hörbaren Position, die Linie ist also nicht sample genau. Der Fehler bleibt bei einem Sechzehntel oder darunter, größere Abweichungen springen.
+* Die Länge der Schleife steht nicht in der Uhr. Der Wrap ist nur am Rücksprung der Position erkennbar.
+
+### Saubere Lösung (Spur A, Protokoll Version 2)
+
+Die Engine sollte die Position selbst liefern, mit Sample oder Tick Genauigkeit, also ein Ereignis wie `Event::Position { tick }` oder mit Sample Zähler, in kurzen Abständen, nicht je Sechzehntel. Das ist eine neue Variante und hebt `PROTOCOL_VERSION` auf 2 (siehe 0002), braucht die Zustimmung beider Personen und gehört zu Spur A. `PlayheadClock::on_position` nimmt solche Positionen schon heute an. Die Uhr bleibt dann als Glättung zwischen den Meldungen und gegen Jitter, die Extrapolation wird nur selten gebraucht.

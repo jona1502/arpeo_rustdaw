@@ -19,10 +19,11 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE,
-    TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT,
-    VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, TRACK_ADD_AUDIO,
+    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME, TRANSPORT_PLAY,
+    TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::design::{COMPACT_BELOW, TITLEBAR_H, TRANSPORT_H};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
@@ -40,7 +41,7 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::transport::{TogglePlay, TransportState};
-use rustdaw_model::{Project, Tick};
+use rustdaw_model::{Project, Tick, TrackKind};
 use rustdaw_protocol::{Command, Event};
 
 actions!(
@@ -272,6 +273,8 @@ impl Shell {
             match event {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ReplaceProject(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ImportAudio(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Status(text) => {
                     shell.status = Some((text.clone().into(), Instant::now()));
@@ -366,6 +369,10 @@ impl Shell {
         // Der Abspielkopf der Zeitleiste läuft auch bei verborgener Song Seite mit.
         self.song_page
             .update(cx, |page, cx| page.apply_engine_events(&events, cx));
+        // Die Zeitanzeige der Transportleiste liest denselben Kopf.
+        if events.iter().any(|e| !matches!(e, Event::Level { .. })) {
+            cx.notify();
+        }
     }
 
     /// Reicht die Leseschicht für Audio Dateien an die Song Seite weiter (siehe
@@ -530,6 +537,13 @@ impl Shell {
             TRACK_ADD_SEND => self
                 .song_page
                 .update(cx, |page, cx| page.add_send_track(cx)),
+            TRACK_ADD_AUDIO => self
+                .song_page
+                .update(cx, |page, cx| page.add_track(TrackKind::Audio, cx)),
+            TRACK_ADD_MIDI => self
+                .song_page
+                .update(cx, |page, cx| page.add_track(TrackKind::Midi, cx)),
+            FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
             TRACK_RENAME if self.page == Page::Song => self
                 .song_page
@@ -669,7 +683,7 @@ impl Render for Shell {
                 chrome: &self.chrome,
                 theme: &t,
                 transport: &self.state.transport,
-                playhead: self.grid.read(cx).state().playhead(),
+                playhead: self.song_page.read(cx).playhead_at(Instant::now(), cx),
                 page: self.page,
                 docks: self.docks,
                 compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,

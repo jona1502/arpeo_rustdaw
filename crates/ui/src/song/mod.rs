@@ -1,10 +1,13 @@
-//! Bausteine der Song Seite: Demo Projekt, Spurliste, Spurverwaltung, Zusammenspiel mit der
-//! Zeitleiste und Audio Import.
+//! Bausteine der Song Seite: Demo Projekt, Farben, Spurliste, Spurverwaltung, Zusammenspiel mit
+//! der Zeitleiste und Audio Import.
 
 pub mod asset_peaks;
+pub mod colors;
 pub mod demo;
 pub mod import;
 pub mod inserts;
+pub mod new_track;
+pub mod playhead;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;

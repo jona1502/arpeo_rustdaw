@@ -25,6 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -33,6 +34,7 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollEvent, Styled, Window, div, px,
 };
 use rustdaw_model::{ClipId, Project, SectionId, Tick, TrackId};
+use rustdaw_protocol::Event;
 
 use super::actions::{CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT};
 use super::arrange::{
@@ -54,6 +56,7 @@ use crate::design::{FONT_LABEL, SECTION_H, SECTION_TOP, TRACK_ROW_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::import::{DropTarget, drop_target_in};
+use crate::song::playhead::PlayheadClock;
 use crate::theme::Theme;
 
 /// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
@@ -152,6 +155,8 @@ pub struct TimelineView {
     viewport: Viewport,
     theme: Theme,
     playhead: Tick,
+    /// Rechnet den Abspielkopf zwischen den Engine Ereignissen weiter.
+    clock: PlayheadClock,
     selected: Option<ClipId>,
     scroll_y: f32,
     row_h: f32,
@@ -181,6 +186,7 @@ impl TimelineView {
             viewport: Viewport::new(0.0, DEFAULT_PX_PER_TICK),
             theme,
             playhead: Tick::ZERO,
+            clock: PlayheadClock::new(Instant::now()),
             selected: None,
             scroll_y: 0.0,
             row_h: TRACK_ROW_H,
@@ -214,9 +220,15 @@ impl TimelineView {
         self.selected
     }
 
-    /// Position des Abspielkopfs.
+    /// Position des Abspielkopfs, wie sie zuletzt gezeichnet wurde.
     pub fn playhead(&self) -> Tick {
         self.playhead
+    }
+
+    /// Position des Abspielkopfs zum Zeitpunkt `now`, auch zwischen zwei Engine Ereignissen.
+    /// Die Zeitanzeige der Transportleiste liest sie, damit sie mit dem Kopf übereinstimmt.
+    pub fn playhead_at(&self, now: Instant) -> Tick {
+        self.clock.now_tick(now)
     }
 
     /// Aktuelles Snap Raster.
@@ -281,12 +293,30 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Setzt den Abspielkopf, etwa aus der Engine oder nach [`TimelineEvent::Seek`].
+    /// Setzt den Abspielkopf, etwa nach [`TimelineEvent::Seek`]. Läuft die Wiedergabe, geht er
+    /// von dort aus weiter, bis die Engine ein Ereignis schickt.
     pub fn set_playhead(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        self.clock.seek(tick, Instant::now());
         if self.playhead != tick {
             self.playhead = tick;
             cx.notify();
         }
+    }
+
+    /// Führt den Abspielkopf mit Engine Ereignissen nach (Position, Play, Stop, Tempo). Solange
+    /// die Wiedergabe läuft, zeichnet sich die Ansicht danach in jedem Bild neu und rechnet den
+    /// Kopf zwischen den Ereignissen weiter, im Stillstand ruht sie.
+    pub fn apply_engine_events(&mut self, events: &[Event], cx: &mut Context<Self>) {
+        // Pegel gibt es mit jedem Poll, sie ändern am Kopf nichts und sollen nicht neu zeichnen.
+        if events.iter().all(|e| matches!(e, Event::Level { .. })) {
+            return;
+        }
+        let now = Instant::now();
+        for event in events {
+            self.clock.apply_event(event, now);
+        }
+        self.playhead = self.clock.now_tick(now);
+        cx.notify();
     }
 
     /// Setzt die Auswahl von außen. Meldet nichts.
@@ -915,7 +945,13 @@ impl EventEmitter<TimelineEvent> for TimelineView {}
 impl EventEmitter<FilesDropped> for TimelineView {}
 
 impl Render for TimelineView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Der Kopf wird pro Bild aus der Uhr gelesen. Läuft die Wiedergabe, ruft das nächste Bild
+        // diese Ansicht (nur sie, nicht die Shell) erneut auf, im Stillstand endet die Kette.
+        self.playhead = self.clock.now_tick(Instant::now());
+        if self.clock.is_running() {
+            window.request_animation_frame();
+        }
         let input = TimelineInput {
             project: self.project.clone(),
             viewport: self.viewport,

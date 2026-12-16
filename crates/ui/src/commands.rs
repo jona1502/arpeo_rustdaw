@@ -111,10 +111,16 @@ pub const TRACK_RENAME: CommandId = CommandId("track.rename");
 pub const TRACK_DUPLICATE: CommandId = CommandId("track.duplicate");
 /// Kennung: gewählte Spur löschen.
 pub const TRACK_DELETE: CommandId = CommandId("track.delete");
+/// Kennung: Audio Spur hinzufügen.
+pub const TRACK_ADD_AUDIO: CommandId = CommandId("track.add_audio");
+/// Kennung: MIDI Spur hinzufügen.
+pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
+/// Kennung: Demo Projekt laden.
+pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 18] = [
+    const DEFAULTS: [CommandInfo; 21] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -194,6 +200,18 @@ pub fn default_registry() -> CommandRegistry {
             default_keys: &["ctrl-shift-z", "ctrl-y"],
         },
         CommandInfo {
+            id: TRACK_ADD_AUDIO,
+            title: "Audio Spur hinzufügen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_ADD_MIDI,
+            title: "MIDI Spur hinzufügen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
             id: AUDIO_SETTINGS,
             title: "Audio Einstellungen",
             category: "Audio",
@@ -221,6 +239,12 @@ pub fn default_registry() -> CommandRegistry {
             id: TRACK_DELETE,
             title: "Spur löschen",
             category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: FILE_LOAD_DEMO,
+            title: "Demo Projekt laden",
+            category: "Datei",
             default_keys: &[],
         },
     ];
@@ -344,6 +368,31 @@ mod tests {
         let info = r.get(TRACK_ADD_SEND);
         assert_eq!(info.map(|c| c.title), Some("Send Spur hinzufügen"));
         assert_eq!(info.map(|c| c.category), Some("Spur"));
+        assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+    }
+
+    #[test]
+    fn default_registry_has_add_audio_and_midi_track() {
+        let r = default_registry();
+        let audio = r.get(TRACK_ADD_AUDIO);
+        assert_eq!(audio.map(|c| c.id.as_str()), Some("track.add_audio"));
+        assert_eq!(audio.map(|c| c.title), Some("Audio Spur hinzufügen"));
+        let midi = r.get(TRACK_ADD_MIDI);
+        assert_eq!(midi.map(|c| c.id.as_str()), Some("track.add_midi"));
+        assert_eq!(midi.map(|c| c.title), Some("MIDI Spur hinzufügen"));
+        for info in [audio, midi] {
+            assert_eq!(info.map(|c| c.category), Some("Spur"));
+            assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+        }
+    }
+
+    #[test]
+    fn default_registry_has_load_demo_project_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(FILE_LOAD_DEMO);
+        assert_eq!(info.map(|c| c.id.as_str()), Some("file.load_demo"));
+        assert_eq!(info.map(|c| c.title), Some("Demo Projekt laden"));
+        assert_eq!(info.map(|c| c.category), Some("Datei"));
         assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
     }
 

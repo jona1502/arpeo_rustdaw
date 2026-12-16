@@ -92,7 +92,8 @@ pub struct Theme {
     pub section_bg: Color,
     /// Fläche der Akkordspur.
     pub chord_bg: Color,
-    /// Farben der Spuren und ihrer Clips, in der Reihenfolge des Entwurfs.
+    /// Farben der Spuren und ihrer Clips, paarweise klar verschieden. Die ersten fünf sind
+    /// Spurfarben des Entwurfs, die weiteren dazu abgeleitet (siehe ADR 0012).
     pub track_palette: [Color; TRACK_PALETTE_LEN],
     /// Mute, aktiv.
     pub mute: Color,
@@ -122,7 +123,7 @@ pub const CLIP_TINT_PERCENT: u8 = 12;
 pub const CLIP_BORDER_PERCENT: u8 = 20;
 
 /// Anzahl der Farben in [`Theme::track_palette`].
-pub const TRACK_PALETTE_LEN: usize = 8;
+pub const TRACK_PALETTE_LEN: usize = 16;
 
 /// Darstellungsmodus der Oberfläche.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,10 +171,18 @@ impl Theme {
                 Color::hex(0x3b6ea8),
                 Color::hex(0x6f5bb0),
                 Color::hex(0x9c6f1c),
-                Color::hex(0x8f6618),
                 Color::hex(0xb4452f),
-                Color::hex(0x5e4aa3),
-                Color::hex(0x2d7f78),
+                Color::hex(0xa66537),
+                Color::hex(0x915276),
+                Color::hex(0x875695),
+                Color::hex(0x2595b1),
+                Color::hex(0x4e7c4f),
+                Color::hex(0x7a823d),
+                Color::hex(0x1e8f44),
+                Color::hex(0x66707c),
+                Color::hex(0x9c8b1c),
+                Color::hex(0xc0589a),
+                Color::hex(0x7d5238),
             ],
             mute: Color::hex(0x9a6a00),
             solo: Color::hex(0x1d6fb8),
@@ -220,10 +229,18 @@ impl Theme {
                 Color::hex(0x5e8bc1),
                 Color::hex(0x9381c6),
                 Color::hex(0xcea159),
-                Color::hex(0xcd9f5b),
                 Color::hex(0xd57767),
-                Color::hex(0x917cc4),
-                Color::hex(0x569d98),
+                Color::hex(0xe0884a),
+                Color::hex(0xc46f9f),
+                Color::hex(0xb774c9),
+                Color::hex(0x4fb0c8),
+                Color::hex(0x6aa86b),
+                Color::hex(0xa5b052),
+                Color::hex(0x7fcfa8),
+                Color::hex(0x8a97a8),
+                Color::hex(0xd8c060),
+                Color::hex(0xd9a0c8),
+                Color::hex(0xa8795a),
             ],
             mute: Color::hex(0xe5b94e),
             solo: Color::hex(0x62b4e8),
@@ -428,11 +445,10 @@ mod tests {
     }
 
     #[test]
-    fn track_palette_has_eight_distinct_visible_colours() {
-        const { assert!(TRACK_PALETTE_LEN == 8) };
+    fn track_palette_has_sixteen_distinct_visible_colours() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
-            assert_eq!(t.track_palette.len(), TRACK_PALETTE_LEN);
+            assert!(t.track_palette.len() >= 16, "{mode:?}");
             for (i, c) in t.track_palette.iter().enumerate() {
                 assert!(
                     Theme::contrast_ratio(*c, t.background) >= 3.0,
@@ -443,6 +459,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_first_colours_are_the_measured_ones() {
+        // Die gemessenen Quadratfarben des Entwurfs (ADR 0012): Teal, Blau, Violett und Amber
+        // stehen vorn, danach das Rot der Lead Vocal. Die fast gleichen Zweitfarben des Entwurfs
+        // (Amber 2, Violett 2, Teal 2) sind durch gut unterscheidbare ersetzt.
+        let measured = [0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xd57767];
+        let dark = Theme::dark().track_palette;
+        for (c, hex) in dark.iter().zip(measured) {
+            assert_eq!(*c, Color::hex(hex));
+        }
+    }
+
+    /// Farbabstand CIE76 (euklidisch im Lab Raum, D65). Etwa 2,3 ist gerade noch sichtbar, ab
+    /// etwa 10 sind zwei Flächen nebeneinander klar verschieden.
+    fn delta_e(a: Color, b: Color) -> f32 {
+        fn lab(c: Color) -> [f32; 3] {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (r, g, bl) = (lin(c.r), lin(c.g), lin(c.b));
+            let x = (0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * bl) / 0.950_47;
+            let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175 * bl;
+            let z = (0.019_333_9 * r + 0.119_192 * g + 0.950_304_1 * bl) / 1.088_83;
+            let f = |t: f32| {
+                if t > 0.008_856 {
+                    t.cbrt()
+                } else {
+                    7.787 * t + 16.0 / 116.0
+                }
+            };
+            [
+                116.0 * f(y) - 16.0,
+                500.0 * (f(x) - f(y)),
+                200.0 * (f(y) - f(z)),
+            ]
+        }
+        let (a, b) = (lab(a), lab(b));
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    }
+
+    /// Kleinster erlaubter Abstand zweier Palettenfarben. Die Quadrate sind nur 16 Pixel groß
+    /// und stehen in der Spurliste untereinander, dazu kommen die Clips: der Wert liegt mit
+    /// Reserve über der Schwelle "klar verschieden" (etwa 10).
+    const MIN_PALETTE_DELTA_E: f32 = 15.0;
+
+    #[test]
+    fn all_palette_colours_are_clearly_different_from_each_other() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            for (i, a) in t.track_palette.iter().enumerate() {
+                for (j, b) in t.track_palette.iter().enumerate().skip(i + 1) {
+                    let d = delta_e(*a, *b);
+                    assert!(d >= MIN_PALETTE_DELTA_E, "{mode:?} {i} {j}: {d:.1}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn delta_e_is_zero_for_equal_colours_and_large_for_black_and_white() {
+        let (black, white) = (Color::hex(0x000000), Color::hex(0xffffff));
+        assert_eq!(delta_e(black, black), 0.0);
+        assert!((delta_e(black, white) - 100.0).abs() < 0.5);
     }
 
     #[test]

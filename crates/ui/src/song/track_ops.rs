@@ -15,7 +15,6 @@ use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
 use crate::song::track_list::list_tracks;
-use crate::theme::Theme;
 
 /// Wie weit die Maus bei gedrückter Taste wandern muss, bis aus einem Klick ein Ziehen wird.
 pub const DRAG_THRESHOLD: f32 = 4.0;
@@ -285,30 +284,6 @@ pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit>
     Some(DeleteTrackEdit { index, track })
 }
 
-/// Die erste Farbe der Palette, die keine Spur trägt. Sind alle vergeben, geht es reihum nach
-/// der Zahl der Spuren weiter. Eine leere Palette liefert Grau.
-///
-/// VORLÄUFIG: die Aufgabe "track-colors" baut `next_free_color`. Beim Zusammenführen ersetzt
-/// deren Funktion diese hier.
-pub fn first_unused_color(project: &Project, palette: &[Rgb]) -> Rgb {
-    let taken = |c: &Rgb| project.tracks.iter().any(|t| t.color == *c);
-    palette
-        .iter()
-        .find(|c| !taken(c))
-        .or_else(|| palette.get(project.tracks.len().checked_rem(palette.len())?))
-        .copied()
-        .unwrap_or(Rgb(0x8e, 0x94, 0x9a))
-}
-
-/// Die Palette des Themes als Modellfarben.
-pub fn theme_palette(theme: &Theme) -> Vec<Rgb> {
-    theme
-        .track_palette
-        .iter()
-        .map(|c| Rgb(c.r, c.g, c.b))
-        .collect()
-}
-
 /// Der Edit zum Duplizieren: die Kopie steht direkt hinter dem Original, heißt
 /// "<Name> Kopie", trägt `color` und bekommt eine neue Spur Kennung und neue Clip Kennungen aus
 /// dem Projekt. Die Aufnahme Bereitschaft der Kopie ist aus. `None` ohne die Spur. Der Edit ist
@@ -369,6 +344,24 @@ pub fn nearest_gap(y: f32, row_h: f32, rows: usize) -> usize {
     }
     // Negative Werte werden beim Umwandeln zu 0, zu große sättigen.
     ((y / row_h).round() as usize).min(rows)
+}
+
+/// Die Lücke der Spuren (Reihenfolge von [`display_order`]), die zur Linie `line` der Spurliste
+/// gehört. Die Liste hat zwischen den normalen Spuren und den Send Spuren die Zeile "+ Spur",
+/// die keine Spur ist: `normal` ist die Zahl der normalen Spuren, die Linien hinter der
+/// Zeile "+ Spur" zählen eine Zeile mehr als die Lücken.
+pub fn gap_for_line(normal: usize, line: usize) -> usize {
+    if line <= normal { line } else { line - 1 }
+}
+
+/// Die Linie der Spurliste, an der die Einfügemarke für die Lücke `gap` der Spur `track`
+/// steht. Für normale Spuren ist es die Lücke selbst, für Send Spuren eine Linie mehr
+/// (unter der Zeile "+ Spur"). Eine unbekannte Spur ergibt die Lücke selbst.
+pub fn line_for_gap(project: &Project, track: TrackId, gap: usize) -> usize {
+    match project.track(track) {
+        Some(t) if t.kind == TrackKind::Bus => gap + 1,
+        _ => gap,
+    }
 }
 
 /// Klemmt eine Lücke auf die Gruppe der Spur, damit normale Spuren nie zwischen Send Spuren
@@ -442,7 +435,8 @@ impl TrackMenuItem {
 }
 
 /// Das offene Menü der Song Seite. Es ist immer höchstens eines offen: das Kontextmenü eines
-/// Spurkopfs oder das Menü eines Insert Platzes. Wer eines öffnet, schließt das andere.
+/// Spurkopfs, das Menü eines Insert Platzes oder die Farbauswahl einer Spur. Wer eines öffnet,
+/// schließt das andere.
 ///
 /// `P` ist die Stelle im Fenster, `I` das Insert Menü, beide gehören der Ansicht.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -454,6 +448,8 @@ pub enum OpenMenu<P, I> {
     Track(TrackId, P),
     /// Menü eines Insert Platzes.
     Insert(I),
+    /// Farbauswahl der Spur.
+    Color(TrackId),
 }
 
 impl<P, I> OpenMenu<P, I> {
@@ -487,6 +483,36 @@ impl<P, I> OpenMenu<P, I> {
                 None
             }
         }
+    }
+
+    /// Öffnet die Farbauswahl der Spur, jedes andere offene Menü geht zu.
+    pub fn open_color(&mut self, track: TrackId) {
+        *self = Self::Color(track);
+    }
+
+    /// Die Spur, deren Farbauswahl offen ist.
+    pub fn color(&self) -> Option<TrackId> {
+        match self {
+            Self::Color(track) => Some(*track),
+            _ => None,
+        }
+    }
+
+    /// Nimmt die Farbauswahl heraus und schließt sie. Ist ein anderes Menü offen, bleibt es.
+    pub fn take_color(&mut self) -> Option<TrackId> {
+        match std::mem::take(self) {
+            Self::Color(track) => Some(track),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    /// Ob irgendein Menü offen ist, auch die Farbauswahl. Das Send Overlay macht jedem offenen
+    /// Menü der Seite Platz und umgekehrt.
+    pub fn is_open(&self) -> bool {
+        !matches!(self, Self::None)
     }
 
     /// Schließt jedes Menü.
@@ -535,7 +561,14 @@ impl TrackDrag {
         if !self.active {
             return;
         }
-        let gap = nearest_gap(content_y, row_h, project.tracks.len());
+        // Die Liste hat zwei Zeilen mehr als Spuren: "+ Spur" und "+ Send Spur".
+        let line = nearest_gap(content_y, row_h, project.tracks.len() + 2);
+        let normal = project
+            .tracks
+            .iter()
+            .filter(|t| t.kind != TrackKind::Bus)
+            .count();
+        let gap = gap_for_line(normal, line);
         if let Some(gap) = clamp_gap(project, self.track, gap) {
             self.gap = gap;
         }
@@ -848,34 +881,6 @@ mod tests {
         assert_eq!(duplicate_edit(&mut p, TrackId(999), Rgb(0, 0, 0)), None);
     }
 
-    #[test]
-    fn first_unused_color_skips_taken_ones_and_cycles_when_full() {
-        let palette = [Rgb(1, 0, 0), Rgb(2, 0, 0), Rgb(3, 0, 0)];
-        let mut p = Project::new("t");
-        assert_eq!(first_unused_color(&p, &palette), Rgb(1, 0, 0));
-        for (i, c) in [Rgb(1, 0, 0), Rgb(3, 0, 0)].into_iter().enumerate() {
-            let tid = p.next_track_id();
-            p.tracks
-                .push(Track::new(tid, format!("T{i}"), c, TrackKind::Audio));
-        }
-        assert_eq!(first_unused_color(&p, &palette), Rgb(2, 0, 0));
-        let tid = p.next_track_id();
-        p.tracks
-            .push(Track::new(tid, "T2", Rgb(2, 0, 0), TrackKind::Audio));
-        // Alle vergeben: drei Spuren, also die vierte Farbe, reihum wieder die erste.
-        assert_eq!(first_unused_color(&p, &palette), Rgb(1, 0, 0));
-        assert_eq!(first_unused_color(&p, &[]), Rgb(0x8e, 0x94, 0x9a));
-    }
-
-    #[test]
-    fn theme_palette_has_one_entry_per_theme_color() {
-        let theme = Theme::dark();
-        let palette = theme_palette(&theme);
-        assert_eq!(palette.len(), theme.track_palette.len());
-        let first = theme.track_palette[0];
-        assert_eq!(palette[0], Rgb(first.r, first.g, first.b));
-    }
-
     // ---- Verschieben ----
 
     #[test]
@@ -1076,6 +1081,34 @@ mod tests {
     }
 
     #[test]
+    fn the_color_picker_is_part_of_the_one_open_menu() {
+        let mut menu: OpenMenu<(i32, i32), u8> = OpenMenu::default();
+        assert_eq!(menu.color(), None);
+        menu.open_track(TrackId(1), (5, 6));
+        menu.open_color(TrackId(2));
+        // Die Farbauswahl hat das Spur Menü geschlossen.
+        assert_eq!(menu.take_track(), None);
+        assert_eq!(menu.color(), Some(TrackId(2)));
+        menu.open_insert(7);
+        assert_eq!(menu.color(), None);
+        assert_eq!(menu.take_color(), None);
+        assert_eq!(menu, OpenMenu::Insert(7));
+        menu.open_color(TrackId(3));
+        assert_eq!(menu.take_insert(), None);
+        menu.open_track(TrackId(4), (0, 0));
+        assert_eq!(menu.color(), None, "ein Spur Menü ersetzt die Farbauswahl");
+        menu.open_color(TrackId(5));
+        menu.open_color(TrackId(6));
+        assert_eq!(menu.take_color(), Some(TrackId(6)));
+        assert_eq!(menu, OpenMenu::None);
+        menu.open_color(TrackId(1));
+        assert!(menu.is_open(), "die Farbauswahl zählt als offenes Menü");
+        menu.close();
+        assert_eq!(menu.color(), None);
+        assert!(!menu.is_open());
+    }
+
+    #[test]
     fn menu_items_in_order_with_labels() {
         let labels: Vec<&str> = TrackMenuItem::ALL.iter().map(|i| i.label()).collect();
         assert_eq!(labels, ["Umbenennen", "Duplizieren", "Löschen"]);
@@ -1108,6 +1141,52 @@ mod tests {
         drag.update(&p, 0.0, 0.0, 54.0);
         assert_eq!(drag.gap(), 0);
         assert_eq!(drag.finish(&p), None);
+    }
+
+    #[test]
+    fn gap_and_line_skip_the_plus_track_row() {
+        // Drei normale Spuren: Linien 0 bis 3 sind Lücken 0 bis 3, Linie 3 liegt über der
+        // Zeile "+ Spur", Linie 4 unter ihr (noch Lücke 3), danach eine Linie mehr als Lücken.
+        let lines: Vec<usize> = (0..=7).map(|l| gap_for_line(3, l)).collect();
+        assert_eq!(lines, [0, 1, 2, 3, 3, 4, 5, 6]);
+        // Ohne normale Spuren liegt die Zeile "+ Spur" ganz oben.
+        assert_eq!(gap_for_line(0, 0), 0);
+        assert_eq!(gap_for_line(0, 1), 0);
+        assert_eq!(gap_for_line(0, 2), 1);
+
+        let p = mixed();
+        // Normale Spur: die Marke steht an der Lücke, auch an ihrem Ende über "+ Spur".
+        assert_eq!(line_for_gap(&p, id(&p, "Bass"), 0), 0);
+        assert_eq!(line_for_gap(&p, id(&p, "Bass"), 3), 3);
+        // Send Spur: unter der Zeile "+ Spur", also eine Linie tiefer.
+        assert_eq!(line_for_gap(&p, id(&p, "Delay"), 3), 4);
+        assert_eq!(line_for_gap(&p, id(&p, "Delay"), 5), 6);
+        assert_eq!(line_for_gap(&p, TrackId(999), 2), 2);
+    }
+
+    #[test]
+    fn a_drag_counts_the_plus_track_row_as_no_track() {
+        let p = mixed();
+        // Zeilen: 0 Drums, 1 Bass, 2 Piano, 3 "+ Spur", 4 Room, 5 Delay, 6 "+ Send Spur".
+        let mut drag = TrackDrag::new(id(&p, "Delay"), 0.0);
+        // Knapp über der Zeile Room (Linie 4): die Send Spur rückt vor Room.
+        drag.update(&p, 300.0, 4.0 * 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 4, to: 3 }));
+        // Über der Zeile "+ Spur" oder darüber bleibt sie an der Grenze der Gruppe.
+        drag.update(&p, 100.0, 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        // Eine normale Spur kann nicht hinter "+ Spur" und nicht auf sie fallen: sie bleibt vor ihr.
+        let mut drag = TrackDrag::new(id(&p, "Drums"), 0.0);
+        drag.update(&p, 300.0, 4.0 * 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        drag.update(&p, 400.0, 6.0 * 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        // Ganz unten klemmt eine Send Spur ans Ende der Spuren, nicht dahinter.
+        let mut drag = TrackDrag::new(id(&p, "Room"), 0.0);
+        drag.update(&p, 900.0, 900.0, 54.0);
+        assert_eq!(drag.gap(), 5);
+        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 3, to: 4 }));
     }
 
     #[test]

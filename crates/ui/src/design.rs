@@ -294,6 +294,21 @@ pub const HEADER_INSERTS_TOGGLE_PAD_R: f32 = 21.0;
 /// Abstand des Umschalters A-E / F-J vom rechten Rand der Send Spalte.
 pub const HEADER_SENDS_TOGGLE_PAD_R: f32 = 14.0;
 
+/// Spalten im Raster der Farbauswahl einer Spur.
+pub const PICKER_COLUMNS: usize = 4;
+/// Kantenlänge einer Zelle der Farbauswahl samt Ring.
+pub const PICKER_CELL: f32 = 26.0;
+/// Abstand zwischen den Zellen der Farbauswahl.
+pub const PICKER_GAP: f32 = 4.0;
+/// Innenabstand des Popovers der Farbauswahl.
+pub const PICKER_PAD: f32 = 8.0;
+/// Breite des Rings um die aktuelle Farbe, auch Platz zwischen Ring und Farbfläche.
+pub const PICKER_RING: f32 = 2.0;
+/// Durchmesser des Punkts, der eine von einer anderen Spur genutzte Farbe markiert.
+pub const PICKER_DOT: f32 = 6.0;
+/// Abstand des Popovers unter dem Farbquadrat.
+pub const PICKER_OFFSET: f32 = 6.0;
+
 const _: () = {
     assert!(SEND_CHIP_H > CHIP_H && SEND_CHIP_H < TRACK_ROW_H);
     assert!(PLUS_MIN_W < PLUS_W);
@@ -320,5 +335,6 @@ const _: () = {
     assert!(VOLUME_HANDLE > VOLUME_TRACK_H && VOLUME_HANDLE < VOLUME_HIT_H);
     assert!(VOLUME_TRACK_W_COMPACT < VOLUME_TRACK_W);
     assert!(TRANSPORT_BUTTON <= TRANSPORT_H && FIELD_H < TRANSPORT_H);
+    assert!(PICKER_CELL > 4.0 * PICKER_RING && PICKER_DOT < PICKER_CELL - 4.0 * PICKER_RING);
     assert!(WINDOW_BUTTON_W > ICON_WINDOW && ICON_XL < TRANSPORT_BUTTON);
 };

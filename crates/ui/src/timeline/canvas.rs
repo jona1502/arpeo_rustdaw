@@ -551,13 +551,14 @@ fn paint_chevron(open: bool, cy: f32, frame: &Frame, color: Hsla, window: &mut W
     }
 }
 
-/// Abspielkopf: Linie über alle Zeilen, Dreieck im Lineal.
+/// Abspielkopf: Linie über alle Zeilen, Dreieck im Lineal. Die Position bleibt eine
+/// Kommazahl und wird nicht auf ganze Pixel gerundet, damit der Kopf bei langsamem Tempo und
+/// starkem Zoom gleichmäßig läuft statt von Pixel zu Pixel zu springen.
 fn paint_playhead(input: &TimelineInput, viewport: &Viewport, frame: &Frame, window: &mut Window) {
     let x = viewport.tick_to_x(input.playhead) as f32;
     if !(x.is_finite() && x >= -PLAYHEAD_TRI_W && x <= frame.width + PLAYHEAD_TRI_W) {
         return;
     }
-    let x = x.round();
     let color = hsla(input.theme.playhead);
     let tip = PLAYHEAD_TRI_TOP + PLAYHEAD_TRI_H;
     window.paint_quad(fill(

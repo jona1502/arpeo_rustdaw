@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use gpui::{
-    Anchor, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, anchored, deferred, div,
-    prelude::FluentBuilder, px,
+    Anchor, AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
@@ -17,12 +17,14 @@ use crate::design::{
     CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
     HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
     ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, INSERTS_W,
+    PICKER_CELL, PICKER_COLUMNS, PICKER_DOT, PICKER_GAP, PICKER_OFFSET, PICKER_PAD, PICKER_RING,
     PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H, SEND_CHIP_PAD_X, SENDS_PAD_L,
     SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_LIST_W, TRACK_NAME_GAP,
-    TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
+    TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H, TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::{InsertMenu, SongPage};
+use crate::song::colors::swatches;
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{Rect, can_have_sends, nth_free_slot};
@@ -95,6 +97,35 @@ pub fn list_tracks(project: &Project) -> impl Iterator<Item = &Track> {
     let normal = project.tracks.iter().filter(|t| t.kind != TrackKind::Bus);
     let buses = project.tracks.iter().filter(|t| t.kind == TrackKind::Bus);
     normal.chain(buses)
+}
+
+/// Eine Zeile der Spurliste von oben nach unten (siehe [`list_rows`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ListRow<'a> {
+    /// Eine Spur, normal oder Bus.
+    Track(&'a Track),
+    /// Die Zeile "+ Spur" hinter der letzten normalen Spur.
+    AddTrack,
+    /// Die Zeile "+ Send Spur" ganz unten.
+    AddSend,
+}
+
+/// Alle Zeilen der Spurliste von oben nach unten: die normalen Spuren, "+ Spur", die Bus
+/// Spuren und "+ Send Spur". Die Ansicht und die Zeitleiste (siehe `song::wiring`) legen ihre
+/// Zeilen nach dieser einen Liste.
+pub fn list_rows(project: &Project) -> Vec<ListRow<'_>> {
+    let mut rows: Vec<ListRow<'_>> = list_tracks(project)
+        .filter(|t| t.kind != TrackKind::Bus)
+        .map(ListRow::Track)
+        .collect();
+    rows.push(ListRow::AddTrack);
+    rows.extend(
+        list_tracks(project)
+            .filter(|t| t.kind == TrackKind::Bus)
+            .map(ListRow::Track),
+    );
+    rows.push(ListRow::AddSend);
+    rows
 }
 
 /// Die Insert Plätze im Fenster: der Name des Plugins oder `None` für einen freien Platz.
@@ -287,7 +318,9 @@ fn window_toggle(
     row
 }
 
-/// Die Zeilen der Spurliste, eine pro Spur außer Bussen, alle [`TRACK_ROW_H`] hoch.
+/// Die Zeilen der Spurliste von oben nach unten, alle [`TRACK_ROW_H`] hoch: die normalen
+/// Spuren, direkt darunter "+ Spur", dann die Send Spuren (Busse) und ganz unten "+ Send Spur".
+/// Bei leerem Projekt steht "+ Spur" ganz oben.
 ///
 /// Der Entwurf zeigt die Lead Vocal Zeile höher (darunter liegen Takes). Takes und Comping
 /// gehören nicht zu v1, deshalb haben alle Zeilen dieselbe Höhe.
@@ -309,7 +342,7 @@ pub fn rows(
     )
 }
 
-/// Wie [`rows`], dazu mit Auswahl und Namenseingabe der Spurverwaltung.
+/// Wie [`rows`], dazu mit Auswahl, Namenseingabe und Farbauswahl der Spurverwaltung.
 pub fn rows_with_ui(
     project: &Project,
     theme: &Theme,
@@ -319,18 +352,23 @@ pub fn rows_with_ui(
     send_ui: &SendUi,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
-    let mut rows: Vec<Stateful<Div>> = list_tracks(project)
-        .map(|track| row(project, track, theme, inserts, sends, ui, send_ui, cx))
-        .collect();
-    rows.push(add_send_row(theme, cx));
-    rows
+    list_rows(project)
+        .into_iter()
+        .map(|entry| match entry {
+            ListRow::Track(track) => row(project, track, theme, inserts, sends, ui, send_ui, cx),
+            ListRow::AddTrack => add_row("add-track", "Spur", theme)
+                .on_click(cx.listener(|page, _, _window, cx| page.add_track(TrackKind::Audio, cx))),
+            ListRow::AddSend => add_row("add-send-track", "Send Spur", theme)
+                .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx))),
+        })
+        .collect()
 }
 
-/// Die letzte Zeile: "+ Send Spur" legt eine neue Send Spur unter den vorhandenen an.
-fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
+/// Eine Zeile "+ <Text>" am Ende einer Gruppe, der Aufrufer hängt den Klick an.
+fn add_row(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
     let t = *theme;
     div()
-        .id("add-send-track")
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
@@ -350,8 +388,121 @@ fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted)),
         )
-        .child("Send Spur")
-        .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx)))
+        .child(label)
+}
+
+/// Das Farbquadrat der Spur. Gedrückt hält man darin die Spur zum Ziehen (siehe
+/// [`track_manage_view::swatch`]), ein Klick ohne Bewegung öffnet oder schließt die Farbauswahl,
+/// die als Popover unter dem Quadrat hängt.
+fn swatch(
+    project: &Project,
+    track: &Track,
+    theme: &Theme,
+    ui: &RowUi,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *theme;
+    let id = track.id;
+    let square = track_manage_view::swatch(track, cx)
+        .relative()
+        .on_click(cx.listener(move |page, _, window, cx| {
+            page.toggle_color_picker(id, window, cx);
+        }));
+    match ui.picker {
+        Some((open, focus)) if open == id => square.child(color_picker(project, id, &t, focus, cx)),
+        _ => square,
+    }
+}
+
+/// Das Popover der Farbauswahl: ein Raster der Palettenfarben. Die Farbe der Spur trägt einen
+/// Ring, Farben anderer Spuren einen kleinen Punkt (ein Klick darauf tauscht die Farben).
+/// Escape oder ein Klick daneben schließt. Das Popover wird zuletzt gezeichnet und nicht von der
+/// scrollenden Liste abgeschnitten.
+fn color_picker(
+    project: &Project,
+    track: TrackId,
+    t: &Theme,
+    focus: &FocusHandle,
+    cx: &mut Context<SongPage>,
+) -> AnyElement {
+    let t = *t;
+    let columns = PICKER_COLUMNS as f32;
+    let grid_w = columns * PICKER_CELL + (columns - 1.0) * PICKER_GAP;
+    let mut grid = div().flex().flex_wrap().gap(px(PICKER_GAP)).w(px(grid_w));
+    for (i, cell) in swatches(project, &t.track_palette, track)
+        .into_iter()
+        .enumerate()
+    {
+        let color = cell.color;
+        let mut face = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .rounded(px(CHIP_RADIUS - 1.0))
+            .bg(rgb_hsla(color));
+        if cell.used_by.is_some() {
+            face = face.child(
+                div()
+                    .size(px(PICKER_DOT))
+                    .rounded_full()
+                    .bg(Hsla::from(t.background)),
+            );
+        }
+        let ring = if cell.current {
+            Hsla::from(t.text)
+        } else {
+            gpui::transparent_black()
+        };
+        grid = grid.child(
+            div()
+                .id(format!("track-color-{}-{i}", track.0))
+                .flex_none()
+                .size(px(PICKER_CELL))
+                .p(px(PICKER_RING))
+                .rounded(px(CHIP_RADIUS + 1.0))
+                .border_2()
+                .border_color(ring)
+                .cursor_pointer()
+                .hover(|s| s.border_color(Hsla::from(t.text_muted)))
+                .child(face)
+                .on_click(cx.listener(move |page, _, _window, cx| {
+                    page.set_track_color(track, color, cx);
+                })),
+        );
+    }
+    let panel = div()
+        .id("color-picker")
+        .key_context("ColorPicker")
+        .track_focus(focus)
+        .on_key_down(cx.listener(|page, event: &KeyDownEvent, _window, cx| {
+            if event.keystroke.key == "escape" {
+                page.close_color_picker(cx);
+            }
+        }))
+        // Der erste Klick daneben schließt nur und erreicht nichts darunter, auch nicht das
+        // Farbquadrat selbst (sonst würde es die Auswahl sofort wieder öffnen).
+        .on_mouse_down_out(cx.listener(|page, _, _window, cx| {
+            page.close_color_picker(cx);
+            cx.stop_propagation();
+        }))
+        .occlude()
+        .p(px(PICKER_PAD))
+        .rounded(px(CHIP_RADIUS + 2.0))
+        .border_1()
+        .border_color(Hsla::from(t.border_strong))
+        .bg(Hsla::from(t.panel))
+        .shadow_lg()
+        .child(grid);
+    deferred(
+        anchored()
+            .anchor(Anchor::TopLeft)
+            .offset(point(px(-PICKER_PAD), px(TRACK_SWATCH + PICKER_OFFSET)))
+            .snap_to_window_with_margin(px(8.0))
+            .child(panel),
+    )
+    .with_priority(1)
+    .into_any_element()
 }
 
 // Eine Zeile braucht Projekt, Spur, Theme, beide Fenster und beide Ansicht Zustände: sie zu
@@ -377,7 +528,7 @@ fn row(
         .h_full()
         .pl(px(TRACK_PAD_L))
         .pr(px(TRACK_BUTTON_PAD_R))
-        .child(track_manage_view::swatch(track, cx))
+        .child(swatch(project, track, &t, ui, cx))
         .child(track_manage_view::name(track, ui, &t, cx))
         .child(
             div()
@@ -847,6 +998,41 @@ mod tests {
             }
         }
         p
+    }
+
+    fn row_names(p: &Project) -> Vec<String> {
+        list_rows(p)
+            .into_iter()
+            .map(|r| match r {
+                ListRow::Track(t) => t.name.clone(),
+                ListRow::AddTrack => "+Spur".to_string(),
+                ListRow::AddSend => "+Send".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_project_lists_the_two_add_rows() {
+        assert_eq!(row_names(&Project::new("t")), ["+Spur", "+Send"]);
+    }
+
+    #[test]
+    fn add_track_sits_between_the_normal_tracks_and_the_buses() {
+        let mut p = fixture();
+        assert_eq!(row_names(&p).iter().filter(|n| *n == "+Spur").count(), 1);
+        let names = row_names(&p);
+        let tail: Vec<&str> = names[names.len() - 7..names.len() - 1]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tail, ["Strings", "+Spur", "Room", "Para", "Plate", "Delay"]);
+        assert_eq!(names.last().map(String::as_str), Some("+Send"));
+        // Nur Busse: "+ Spur" steht ganz oben.
+        p.tracks.retain(|t| t.kind == TrackKind::Bus);
+        assert_eq!(
+            row_names(&p),
+            ["+Spur", "Room", "Para", "Plate", "Delay", "+Send"]
+        );
     }
 
     #[test]
