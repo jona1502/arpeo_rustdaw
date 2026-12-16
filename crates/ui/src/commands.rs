@@ -169,7 +169,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 43] = [
+    const DEFAULTS: [CommandInfo; 44] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -235,6 +235,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Piano Roll anzeigen",
             category: "Ansicht",
             default_keys: &["f7"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_GHOSTS,
+            title: "Ghost Notes ein oder aus",
+            category: "Ansicht",
+            default_keys: &["ctrl-shift-g"],
         },
         CommandInfo {
             id: VIEW_HISTORY,
@@ -699,7 +705,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_ghost_notes_toggle_on_ctrl_shift_g() {
         let r = default_registry();
         let info = r.get(VIEW_TOGGLE_GHOSTS).expect("Befehl fehlt");
