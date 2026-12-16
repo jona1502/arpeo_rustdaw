@@ -36,8 +36,8 @@ use crate::song::asset_peaks::AssetPeaks;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
-    AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, drop_log_line,
-    plan_import, probe_files, target_rejects_audio, tempo_source_path,
+    AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, clip_audio_path,
+    drop_log_line, plan_import, probe_files, target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::new_track::new_track_edit;
@@ -109,6 +109,9 @@ pub enum SongEvent {
     /// Doppelklick auf einen MIDI Clip: die Shell zeigt die Piano Roll. Der Clip ist schon
     /// gewählt ([`SongPage::selected`]).
     OpenPianoRoll,
+    /// Clip Menü "Tempo aus Clip erkennen": die Datei des Clips, `None` ohne Datei (etwa im Demo
+    /// Projekt). Die Shell erkennt oder meldet das.
+    DetectTempo(Option<PathBuf>),
     /// Linksklick auf einen belegten Insert Chip: die Shell zeigt das Effektfenster.
     OpenEffect {
         /// Spur des Platzes.
@@ -1000,6 +1003,10 @@ impl SongPage {
             }
             // Die Zeitleiste steht schon dort, nur die Spurliste muss folgen.
             TimelineEvent::OpenClip { .. } => cx.emit(SongEvent::OpenPianoRoll),
+            TimelineEvent::DetectTempo { clip } => {
+                let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
+                cx.emit(SongEvent::DetectTempo(path));
+            }
             TimelineEvent::ScrollYChanged(y) => {
                 if self.scroll.from_timeline(*y) {
                     cx.notify();

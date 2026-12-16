@@ -368,6 +368,10 @@ impl Shell {
                 },
                 SongEvent::SetSend(edit) => shell.state.record(*edit),
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::DetectTempo(Some(path)) => {
+                    shell.detect_tempo(std::slice::from_ref(path), cx)
+                }
+                SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
                 SongEvent::OpenEffect { track, slot } => shell.effects.request((*track, *slot)),
             }
@@ -547,11 +551,14 @@ impl Shell {
     fn detect_tempo_of_selection(&mut self, cx: &mut Context<Self>) {
         match self.song_page.read(cx).tempo_source() {
             Some(path) => self.detect_tempo(&[path], cx),
-            None => {
-                self.status = Some((NO_TEMPO_SOURCE.into(), Instant::now()));
-                cx.notify();
-            }
+            None => self.report_no_tempo_source(cx),
         }
+    }
+
+    /// Meldet in der Statusleiste, dass es keine Audio Datei zum Erkennen gibt.
+    fn report_no_tempo_source(&mut self, cx: &mut Context<Self>) {
+        self.status = Some((NO_TEMPO_SOURCE.into(), Instant::now()));
+        cx.notify();
     }
 
     /// Zweiter Teil von [`Shell::detect_tempo`] im UI Thread: setzt das Tempo (rückgängig

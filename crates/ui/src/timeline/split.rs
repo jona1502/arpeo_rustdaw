@@ -152,7 +152,7 @@ pub fn split_edit(
 
 /// Die Einträge des Kontextmenüs für `clip`, in Anzeigereihenfolge. Teilen am Abspielkopf nur,
 /// wenn der Kopf im Inneren liegt, Teilen an der Maus nur, wenn `mouse_split` (schon gerastet)
-/// im Inneren liegt, die Piano Roll nur bei MIDI Clips. Leer, wenn es den Clip nicht gibt.
+/// im Inneren liegt, die Piano Roll nur bei MIDI Clips, die Tempo Erkennung nur bei Audio Clips. Leer, wenn es den Clip nicht gibt.
 pub fn menu_items(
     project: &Project,
     clip: ClipId,
@@ -171,6 +171,8 @@ pub fn menu_items(
     }
     if matches!(c.content, ClipContent::Midi { .. }) {
         items.push(ClipMenuItem::OpenPianoRoll);
+    } else {
+        items.push(ClipMenuItem::DetectTempo);
     }
     items.push(ClipMenuItem::Delete);
     items
@@ -369,11 +371,18 @@ mod tests {
         use ClipMenuItem::*;
         assert_eq!(
             menu_items(&p, ClipId(10), Tick(2000), Tick(1500)),
-            [Rename, Duplicate, SplitAtPlayhead, SplitAtMouse, Delete]
+            [
+                Rename,
+                Duplicate,
+                SplitAtPlayhead,
+                SplitAtMouse,
+                DetectTempo,
+                Delete
+            ]
         );
         assert_eq!(
             menu_items(&p, ClipId(10), Tick(0), Tick(1000)),
-            [Rename, Duplicate, Delete]
+            [Rename, Duplicate, DetectTempo, Delete]
         );
         assert_eq!(
             menu_items(&p, ClipId(20), Tick(500), Tick(500)),
@@ -400,7 +409,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_audio_clips_offer_the_tempo_detection_before_delete() {
         let p = project();
         let audio = menu_items(&p, ClipId(10), Tick(0), Tick(1000));
