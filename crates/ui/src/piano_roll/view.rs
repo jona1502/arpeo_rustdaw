@@ -7,7 +7,9 @@
 //! [`PianoRollView::set_clip`] zurück, das die lokale Kopie überschreibt. Beim Ziehen (Verschieben,
 //! Länge, Velocity) ändert sich nur die lokale Vorschau, gemeldet wird einmal beim Loslassen.
 //!
-//! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note. Klick wählt (Umschalt fügt zur
+//! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
+//! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
+//! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten. Klick wählt (Umschalt fügt zur
 //! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge. Entf und
 //! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. In der
 //! Velocity Spur setzt senkrechtes Ziehen die Velocity. Das Mausrad scrollt senkrecht, Umschalt
@@ -31,15 +33,17 @@ use gpui::{
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, Tick, TimeSig, TrackId};
 
 use super::NotesEdit;
+use super::chords::Chord;
 use super::geometry::{
     KEYS_W, ROW_H, clamp_scroll_y, edge_zone_ticks, indices_of, initial_scroll_y, note_rect,
     pitch_top, split_heights, velocity_bar_h, velocity_hit, visible_pitches, y_to_pitch,
     y_to_pitch_clamped, y_to_velocity,
 };
 use super::notes::{
-    Grid, NotePart, delete_notes, hit_test, move_notes, place_note, quantize, resize_note,
-    set_velocity, sort_notes,
+    Grid, NotePart, delete_notes, hit_test, move_notes, place_chord, place_note, quantize,
+    resize_note, set_velocity, sort_notes,
 };
+use super::scale::ScaleSetting;
 use crate::assets::FONT_FAMILY;
 use crate::design::{FONT_LABEL, FONT_SMALL};
 use crate::theme::{Color, Theme};
@@ -58,6 +62,16 @@ const BAR_W: f32 = 3.0;
 const BLACK_KEY_FRAC: f32 = 0.62;
 /// Anfangsmaßstab, bis die Breite bekannt ist (Pixel pro Tick).
 const INITIAL_PX_PER_TICK: f64 = 0.05;
+/// Deckkraft der Füllung einer Ghost Note.
+const GHOST_FILL_ALPHA: f32 = 0.10;
+/// Deckkraft des Umrisses einer Ghost Note.
+const GHOST_BORDER_ALPHA: f32 = 0.45;
+/// Höhe der Kopfleiste mit den Auswahlknöpfen.
+const HEADER_H: f32 = 26.0;
+/// Anteil in Prozent, mit dem Zeilen außerhalb der Skala abgedunkelt werden.
+const OUT_OF_SCALE_PERCENT: u8 = 30;
+/// Anteil in Prozent, mit dem Grundton Zeilen zum Akzent hin gefärbt werden.
+const ROOT_ROW_PERCENT: u8 = 14;
 
 /// Ereignis der Piano Roll an ihren Besitzer.
 #[derive(Clone, Debug, PartialEq)]
@@ -193,6 +207,12 @@ pub struct PianoRollView {
     pending_fit: bool,
     theme: Theme,
     grid: Grid,
+    /// Grundton und Skala für die Zeilen Hervorhebung.
+    scale: ScaleSetting,
+    /// Noten anderer Clips, blass hinter den echten Noten, nicht anklickbar.
+    ghosts: Vec<Note>,
+    /// Akkord Stempel: ist er nicht aus, setzt der Doppelklick den Akkord.
+    chord: Chord,
     track_color: Option<Rgb>,
     /// Länge, mit der eine neue Note entsteht: die zuletzt eingestellte.
     last_length: Option<Tick>,
@@ -220,6 +240,9 @@ impl PianoRollView {
                 snap: Snap::Div(16),
                 meter: TimeSig::COMMON,
             },
+            scale: ScaleSetting::default(),
+            chord: Chord::Off,
+            ghosts: Vec::new(),
             track_color: None,
             last_length: None,
             drag: None,
@@ -257,6 +280,15 @@ impl PianoRollView {
             self.pending_fit = midi.is_some();
         }
         self.open = midi;
+        cx.notify();
+    }
+
+    /// Setzt die Ghost Notes: Noten anderer Clips mit Anfängen relativ zum Clipanfang, wie sie
+    /// [`super::wiring::ghost_notes`] liefert. Sie erscheinen als blasse Umrisse unter den echten
+    /// Noten und reagieren auf keine Maus. [`PianoRollView::set_clip`] lässt sie stehen, der
+    /// Besitzer setzt sie bei jedem Clipwechsel neu (leer löscht sie).
+    pub fn set_ghost_notes(&mut self, ghosts: Vec<Note>, cx: &mut Context<Self>) {
+        self.ghosts = ghosts;
         cx.notify();
     }
 
@@ -390,7 +422,7 @@ impl PianoRollView {
             return;
         };
         let (x, y) = self.local(event.position);
-        if x < KEYS_W || self.open.is_none() {
+        if x < KEYS_W || y < 0.0 || self.open.is_none() {
             return;
         }
         if y < layout.grid_h {
@@ -451,12 +483,22 @@ impl PianoRollView {
             return;
         }
         let before = open.notes.clone();
-        let after = place_note(&before, tick, pitch, self.grid, self.last_length);
+        let (after, label) = if self.chord == Chord::Off {
+            let after = place_note(&before, tick, pitch, self.grid, self.last_length);
+            (after, NotesEdit::PLACE)
+        } else {
+            let intervals = self.chord.intervals();
+            let after = place_chord(&before, tick, pitch, intervals, self.grid, self.last_length);
+            (after, NotesEdit::PLACE_CHORD)
+        };
+        // Die neuen Noten sind die Auswahl.
         let sel = after
             .iter()
-            .position(|n| !before.contains(n))
-            .map_or_else(Vec::new, |i| vec![i]);
-        self.commit(before, after, sel, NotesEdit::PLACE, cx);
+            .enumerate()
+            .filter(|(_, n)| !before.contains(n))
+            .map(|(i, _)| i)
+            .collect();
+        self.commit(before, after, sel, label, cx);
     }
 
     /// Klick in der Velocity Spur. `x` ab dem linken Rand des Rasters, `y` ab der Spur.
@@ -632,10 +674,12 @@ impl Render for PianoRollView {
         };
         let input = PaintInput {
             notes: open.notes.clone(),
+            ghosts: self.ghosts.clone(),
             selected: self.selected.clone(),
             viewport: self.viewport,
             theme: t,
             grid: self.grid,
+            scale: self.scale,
             scroll_y: self.scroll_y,
             color: open.color.or(self.track_color).map_or(t.accent, |c| Color {
                 r: c.0,
@@ -644,12 +688,15 @@ impl Render for PianoRollView {
             }),
             clip_len: open.length,
         };
+        let header = self.header(cx);
         let bounds = self.bounds.clone();
         let resizing = self
             .drag
             .as_ref()
             .is_some_and(|d| d.kind == DragKind::Resize);
-        root.when(self.hover_edge || resizing, |d| d.cursor_ew_resize())
+        root.flex()
+            .flex_col()
+            .when(self.hover_edge || resizing, |d| d.cursor_ew_resize())
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -668,12 +715,69 @@ impl Render for PianoRollView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_drag(cx)),
             )
+            .child(header)
             .child(
                 canvas(
                     move |b, _, _| bounds.set(b),
                     move |b, (), window, cx| paint_roll(&input, b, window, cx),
                 )
-                .size_full(),
+                .w_full()
+                .flex_1(),
+            )
+    }
+}
+
+impl PianoRollView {
+    /// Kopfleiste mit den Auswahlknöpfen. Jeder Klick schaltet den Wert weiter.
+    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let root = format!("Grundton {}", self.scale.root_name());
+        let scale = format!("Skala {}", self.scale.scale.label());
+        let chord = format!("Akkord {}", self.chord.label());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .h(px(HEADER_H))
+            .flex_none()
+            .bg(Hsla::from(t.panel))
+            .border_b_1()
+            .border_color(Hsla::from(t.border_strong))
+            .child(self.header_button(root, cx, |v| v.scale = v.scale.next_root()))
+            .child(self.header_button(scale, cx, |v| v.scale = v.scale.next_scale()))
+            .child(self.header_button(chord, cx, |v| v.chord = v.chord.next()))
+    }
+
+    /// Ein Knopf der Kopfleiste, `step` schaltet die Einstellung weiter.
+    fn header_button(
+        &self,
+        label: String,
+        cx: &Context<Self>,
+        step: fn(&mut Self),
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        div()
+            .flex()
+            .items_center()
+            .px(px(8.0))
+            .h(px(HEADER_H - 6.0))
+            .rounded(px(4.0))
+            .bg(Hsla::from(t.control))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(t.text))
+            .cursor_pointer()
+            .child(SharedString::from(label))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    step(this);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
             )
     }
 }
@@ -681,10 +785,12 @@ impl Render for PianoRollView {
 /// Alles, was zum Zeichnen nötig ist.
 struct PaintInput {
     notes: Vec<Note>,
+    ghosts: Vec<Note>,
     selected: Vec<usize>,
     viewport: Viewport,
     theme: Theme,
     grid: Grid,
+    scale: ScaleSetting,
     scroll_y: f32,
     color: Color,
     clip_len: Tick,
@@ -737,6 +843,20 @@ fn palette(t: &Theme) -> Palette {
         white_key: light.mix(dark, 6),
         black_key: dark.mix(light, 6),
         key_label: dark.mix(light, 25),
+    }
+}
+
+/// Farbe einer Zeile: außerhalb der Skala abgedunkelt, auf dem Grundton zum Akzent gefärbt.
+/// Bei chromatischer Skala bleibt `base`.
+fn row_color(base: Color, scale: ScaleSetting, pitch: u8, t: &Theme) -> Color {
+    if !scale.highlights() {
+        base
+    } else if !scale.in_scale(pitch) {
+        base.mix(Color { r: 0, g: 0, b: 0 }, OUT_OF_SCALE_PERCENT)
+    } else if scale.is_root(pitch) {
+        base.mix(t.accent, ROOT_ROW_PERCENT)
+    } else {
+        base
     }
 }
 
@@ -802,11 +922,12 @@ fn paint_grid(
     let pal = palette(t);
     for pitch in visible_pitches(ROW_H, input.scroll_y, grid_h) {
         let y = pitch_top(pitch, ROW_H, input.scroll_y);
-        let row = if super::notes::is_black_key(pitch) {
+        let base = if super::notes::is_black_key(pitch) {
             pal.black_row
         } else {
             pal.white_row
         };
+        let row = row_color(base, input.scale, pitch, t);
         window.paint_quad(fill(frame.rect(KEYS_W, y, grid_w, ROW_H), hsla(row)));
         // Unter jedem C (Oktavgrenze) eine kräftigere Linie, sonst eine feine unter jeder Zeile.
         let line = if pitch % 12 == 0 {
@@ -829,6 +950,27 @@ fn paint_grid(
         };
         let x = end.max(0.0);
         window.paint_quad(fill(frame.rect(KEYS_W + x, 0.0, grid_w - x, grid_h), shade));
+    }
+    for note in &input.ghosts {
+        let r = note_rect(note, viewport, ROW_H, input.scroll_y);
+        if r.right() < 0.0 || r.x > grid_w || r.bottom() < 0.0 || r.y > grid_h {
+            continue;
+        }
+        let base = hsla(input.color);
+        window.paint_quad(quad(
+            frame.rect(KEYS_W + r.x, r.y + 1.0, r.w.max(2.0), r.h - 2.0),
+            Corners::all(px(2.0)),
+            Hsla {
+                a: GHOST_FILL_ALPHA,
+                ..base
+            },
+            Edges::all(px(1.0)),
+            Hsla {
+                a: GHOST_BORDER_ALPHA,
+                ..base
+            },
+            BorderStyle::Solid,
+        ));
     }
     for (i, note) in input.notes.iter().enumerate() {
         let r = note_rect(note, viewport, ROW_H, input.scroll_y);
@@ -1044,6 +1186,25 @@ mod tests {
         assert_eq!(DragKind::Move.label(), NotesEdit::MOVE);
         assert_eq!(DragKind::Resize.label(), NotesEdit::RESIZE);
         assert_eq!(DragKind::Velocity.label(), NotesEdit::VELOCITY);
+    }
+
+    #[test]
+    fn rows_are_dimmed_outside_the_scale_and_tinted_on_the_root() {
+        use super::super::scale::Scale;
+        let t = Theme::dark();
+        let base = t.background.mix(t.text, 5);
+        let c_major = ScaleSetting {
+            root: 0,
+            scale: Scale::Major,
+        };
+        assert_eq!(row_color(base, c_major, 62, &t), base);
+        assert_eq!(row_color(base, c_major, 61, &t), {
+            base.mix(Color { r: 0, g: 0, b: 0 }, OUT_OF_SCALE_PERCENT)
+        });
+        assert_ne!(row_color(base, c_major, 60, &t), base);
+        // Chromatisch: nichts ändert sich, auch nicht auf dem Grundton.
+        let off = ScaleSetting::default();
+        assert!((0..=127).all(|p| row_color(base, off, p, &t) == base));
     }
 
     #[test]

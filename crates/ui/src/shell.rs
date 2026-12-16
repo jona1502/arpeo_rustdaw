@@ -46,7 +46,7 @@ use crate::pages::song::{SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
-use crate::piano_roll::wiring::{clip_meter, selected_clip};
+use crate::piano_roll::wiring::{clip_meter, ghost_notes, selected_clip};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::InsertEdit;
 use crate::song::track_manage_view::RenameTrack;
@@ -657,7 +657,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Gibt der Piano Roll den gewählten Clip, seine Spurfarbe und das Raster, aber nur, wenn
+    /// Gibt der Piano Roll den gewählten Clip, seine Spurfarbe, das Raster und die Ghost Notes,
+    /// aber nur, wenn
     /// sich Projekt, Auswahl oder Raster geändert haben.
     fn sync_piano(&mut self, cx: &mut Context<Self>) {
         let page = self.song_page.read(cx);
@@ -671,7 +672,12 @@ impl Shell {
         let meter = chosen
             .as_ref()
             .map(|(_, clip, _)| clip_meter(project, clip));
+        // Noten der anderen MIDI Clips im selben Zeitraum, blass unter den eigenen.
+        let ghosts = chosen.as_ref().map_or_else(Vec::new, |(track, clip, _)| {
+            ghost_notes(project, *track, clip.id)
+        });
         self.piano.update(cx, |piano, cx| {
+            piano.set_ghost_notes(ghosts, cx);
             if let Some(meter) = meter {
                 piano.set_grid(key.2, meter, cx);
             }

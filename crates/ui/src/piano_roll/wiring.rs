@@ -3,7 +3,7 @@
 //! Die Shell fragt hier, welchen Clip die Piano Roll zeigen soll (den gewählten Clip der
 //! Zeitleiste mit seiner Spurfarbe) und mit welcher Taktart sie rastet.
 
-use rustdaw_model::{Clip, ClipId, Project, Rgb, TimeSig, TrackId};
+use rustdaw_model::{Clip, ClipContent, ClipId, Note, Project, Rgb, TimeSig, TrackId, TrackKind};
 
 /// Der gewählte Clip mit Spur und Spurfarbe, `None` ohne Auswahl oder wenn es ihn nicht mehr
 /// gibt. Audio Clips kommen auch zurück, die Ansicht zeigt dann ihren Hinweis.
@@ -23,10 +23,50 @@ pub fn clip_meter(project: &Project, clip: &Clip) -> TimeSig {
     map.time_sig_at_bar(map.tick_to_barbeat(clip.start).bar)
 }
 
+/// Noten anderer MIDI Clips als Ghost Notes für den Clip `(track, clip)`.
+///
+/// Das sind die Noten aller anderen MIDI Clips derselben Spur und aller MIDI Spuren, soweit sie
+/// zeitlich mit dem Clip überlappen. Die Anfänge sind relativ zum Clipanfang, Noten vor dem
+/// Anfang beginnen bei 0, alles wird auf die Länge des Clips und die Länge des Quellclips
+/// beschnitten. Wie die Piano Roll selbst ignoriert die Rechnung `Clip::offset`. Die Liste ist
+/// nach Anfang und Tonhöhe sortiert, leer ohne den Clip.
+pub fn ghost_notes(project: &Project, track: TrackId, clip: ClipId) -> Vec<Note> {
+    let Some(this) = project
+        .track(track)
+        .and_then(|t| t.clips.iter().find(|c| c.id == clip))
+    else {
+        return Vec::new();
+    };
+    let window_end = this.start.saturating_add(this.length);
+    let mut out = Vec::new();
+    for t in project.tracks.iter().filter(|t| t.kind == TrackKind::Midi) {
+        for other in t.clips.iter().filter(|c| !(t.id == track && c.id == clip)) {
+            let ClipContent::Midi { notes } = &other.content else {
+                continue;
+            };
+            let source_end = other.start.saturating_add(other.length);
+            let limit = source_end.min(window_end);
+            out.extend(notes.iter().filter_map(|n| {
+                let start = other.start.saturating_add(n.start);
+                let end = start.saturating_add(n.length).min(limit);
+                // Leere oder ganz außerhalb liegende Stücke fallen weg.
+                let from = start.max(this.start);
+                (from < end).then(|| Note {
+                    start: from.saturating_sub(this.start),
+                    length: end.saturating_sub(from),
+                    ..*n
+                })
+            }));
+        }
+    }
+    out.sort_by_key(|n| (n.start, n.pitch));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{ClipContent, Note, Tick, Track, TrackKind};
+    use rustdaw_model::{Tick, Track};
 
     fn project() -> Project {
         let mut p = Project::new("T");
@@ -75,5 +115,115 @@ mod tests {
         let p = project();
         let clip = &p.tracks[0].clips[0];
         assert_eq!(clip_meter(&p, clip), p.tempo_map.time_sig_at_bar(1));
+    }
+
+    fn midi_clip(id: u32, start: u64, length: u64, notes: Vec<Note>) -> Clip {
+        Clip {
+            id: ClipId(id),
+            start: Tick(start),
+            length: Tick(length),
+            offset: Tick(0),
+            name: "C".into(),
+            color: None,
+            content: ClipContent::Midi { notes },
+        }
+    }
+
+    fn n(start: u64, length: u64, pitch: u8) -> Note {
+        Note {
+            start: Tick(start),
+            length: Tick(length),
+            pitch,
+            velocity: 90,
+        }
+    }
+
+    /// Spur 0 mit Clip 7 (1000..2000), Spur 1 (MIDI) und Spur 2 (Bus) leer.
+    fn ghost_project() -> Project {
+        let mut p = Project::new("G");
+        for (i, kind) in [TrackKind::Midi, TrackKind::Midi, TrackKind::Bus]
+            .into_iter()
+            .enumerate()
+        {
+            let id = p.next_track_id();
+            assert_eq!(id, TrackId(i as u32));
+            p.tracks.push(Track::new(id, "T", Rgb(1, 2, 3), kind));
+        }
+        p.tracks[0]
+            .clips
+            .push(midi_clip(7, 1000, 1000, vec![n(0, 10, 50)]));
+        p
+    }
+
+    #[test]
+    fn ghosts_of_other_clips_are_relative_to_the_clip_start() {
+        let mut p = ghost_project();
+        p.tracks[0].clips.push(midi_clip(
+            8,
+            1500,
+            1000,
+            vec![n(0, 100, 60), n(200, 50, 62)],
+        ));
+        p.tracks[1]
+            .clips
+            .push(midi_clip(9, 1000, 500, vec![n(100, 100, 64)]));
+        let ghosts = ghost_notes(&p, TrackId(0), ClipId(7));
+        assert_eq!(
+            ghosts,
+            vec![n(100, 100, 64), n(500, 100, 60), n(700, 50, 62)]
+        );
+    }
+
+    #[test]
+    fn the_clip_itself_never_ghosts() {
+        let p = ghost_project();
+        assert!(ghost_notes(&p, TrackId(0), ClipId(7)).is_empty());
+    }
+
+    #[test]
+    fn ghosts_are_cut_to_the_clip_and_to_their_source_clip() {
+        let mut p = ghost_project();
+        // Beginnt vor dem Clip: Note ragt von 900 bis 1100, im Clip bleibt 0..100.
+        p.tracks[1]
+            .clips
+            .push(midi_clip(9, 800, 600, vec![n(100, 200, 60)]));
+        // Reicht über das Clipende (2000): Note 1900..2100 wird auf 1900..2000 gekürzt.
+        p.tracks[1]
+            .clips
+            .push(midi_clip(10, 1800, 600, vec![n(100, 200, 62)]));
+        // Quellclip ist nur 150 lang: die Note ab 100 wird auf 50 gekürzt, die ab 150 fällt weg.
+        p.tracks[1].clips.push(midi_clip(
+            11,
+            1200,
+            150,
+            vec![n(100, 500, 64), n(150, 10, 65)],
+        ));
+        let ghosts = ghost_notes(&p, TrackId(0), ClipId(7));
+        assert_eq!(ghosts, vec![n(0, 100, 60), n(300, 50, 64), n(900, 100, 62)]);
+    }
+
+    #[test]
+    fn clips_outside_the_range_and_audio_clips_give_nothing() {
+        let mut p = ghost_project();
+        p.tracks[1]
+            .clips
+            .push(midi_clip(9, 0, 1000, vec![n(0, 500, 60)]));
+        p.tracks[1]
+            .clips
+            .push(midi_clip(10, 2000, 500, vec![n(0, 50, 60)]));
+        let mut audio = midi_clip(11, 1000, 500, vec![]);
+        audio.content = ClipContent::Audio {
+            asset: rustdaw_model::AssetId(1),
+            gain_db: 0.0,
+        };
+        p.tracks[1].clips.push(audio);
+        assert!(ghost_notes(&p, TrackId(0), ClipId(7)).is_empty());
+    }
+
+    #[test]
+    fn a_missing_clip_gives_no_ghosts() {
+        let p = ghost_project();
+        assert!(ghost_notes(&p, TrackId(0), ClipId(99)).is_empty());
+        assert!(ghost_notes(&p, TrackId(5), ClipId(7)).is_empty());
     }
 }
