@@ -56,6 +56,12 @@ pub enum InsertKind {
     Delay,
     Reverb,
     Limiter,
+    Compressor,
+    Chorus,
+    Flanger,
+    Phaser,
+    Saturation,
+    Bitcrusher,
 }
 
 impl InsertKind {
@@ -65,6 +71,13 @@ impl InsertKind {
             Self::Eq => (NUM_BANDS * 4) as u8,
             Self::Delay | Self::Reverb => 5,
             Self::Limiter => 2,
+            // Stub, Tabellen kommen im naechsten Commit.
+            Self::Compressor
+            | Self::Chorus
+            | Self::Flanger
+            | Self::Phaser
+            | Self::Saturation
+            | Self::Bitcrusher => 0,
         }
     }
 }
@@ -99,6 +112,7 @@ impl InsertFx {
             InsertKind::Limiter => {
                 Self::Limiter(Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS))
             }
+            _ => todo!("implemented in next commit"),
         }
     }
 
@@ -481,5 +495,196 @@ mod tests {
         assert_eq!(old.map(|b| b.kind()), Some(InsertKind::Reverb));
         assert_eq!(chain.kind(0), None);
         assert!(chain.clear(INSERT_SLOTS).is_none());
+    }
+
+    /// Dokumentierte Bereiche (kleinster, groesster Wert) je Parameter der neuen Arten.
+    const NEW_KINDS: [(InsertKind, &[(f32, f32)]); 6] = [
+        (
+            InsertKind::Compressor,
+            &[
+                (-80.0, 0.0),
+                (1.0, 100.0),
+                (0.0, 48.0),
+                (0.01, 500.0),
+                (1.0, 5000.0),
+                (-24.0, 36.0),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (0.0, 2000.0),
+                (0.0, 1.0),
+            ],
+        ),
+        (
+            InsertKind::Chorus,
+            &[
+                (0.05, 10.0),
+                (0.0, 1.0),
+                (5.0, 30.0),
+                (-0.8, 0.8),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (2.0, 3.0),
+            ],
+        ),
+        (
+            InsertKind::Flanger,
+            &[
+                (0.01, 20.0),
+                (0.0, 1.0),
+                (0.2, 8.0),
+                (-0.95, 0.95),
+                (0.0, 1.0),
+                (0.0, 1.0),
+            ],
+        ),
+        (
+            InsertKind::Phaser,
+            &[
+                (0.01, 20.0),
+                (0.0, 1.0),
+                (100.0, 8000.0),
+                (-0.95, 0.95),
+                (0.0, 1.0),
+                (0.0, 1.0),
+                (4.0, 12.0),
+            ],
+        ),
+        (
+            InsertKind::Saturation,
+            &[
+                (0.0, 3.0),
+                (0.0, 40.0),
+                (-24.0, 12.0),
+                (0.0, 1.0),
+                (200.0, 20_000.0),
+                (0.0, 1.0),
+            ],
+        ),
+        (
+            InsertKind::Bitcrusher,
+            &[(1.0, 24.0), (100.0, 192_000.0), (0.0, 1.0)],
+        ),
+    ];
+
+    fn noisy(n: usize) -> Vec<f32> {
+        let mut seed = 12345u32;
+        (0..n)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+                (std::f32::consts::TAU * 220.0 * i as f32 / SR).sin() * 0.8 + noise * 0.4
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_kinds_have_the_documented_table_sizes() {
+        for (kind, table) in NEW_KINDS {
+            assert_eq!(usize::from(kind.param_count()), table.len(), "{kind:?}");
+        }
+        assert_eq!(InsertKind::Compressor.param_count(), 12);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_kinds_process_and_stay_finite_at_every_bound() {
+        for (kind, table) in NEW_KINDS {
+            for extreme in 0..3 {
+                let mut chain = InsertChain::new(SR);
+                chain.set_kind(0, Some(kind));
+                for (param, &(lo, hi)) in table.iter().enumerate() {
+                    let value = match extreme {
+                        0 => lo,
+                        1 => hi,
+                        // Weit ausserhalb: dsp klemmt.
+                        _ => {
+                            if param % 2 == 0 {
+                                1e9
+                            } else {
+                                -1e9
+                            }
+                        }
+                    };
+                    assert!(chain.set_param(0, param as u8, value), "{kind:?} {param}");
+                }
+                let out = run(&mut chain, &noisy(9600));
+                assert!(
+                    out.iter().all(|v| v.is_finite() && v.abs() < 50.0),
+                    "{kind:?} Variante {extreme} nicht endlich oder zu laut"
+                );
+                assert!(!chain.set_param(0, table.len() as u8, 0.5), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn modulation_kinds_change_the_signal_at_full_mix() {
+        let input = noisy(9600);
+        for (kind, mix_param) in [
+            (InsertKind::Chorus, 4),
+            (InsertKind::Flanger, 4),
+            (InsertKind::Phaser, 4),
+        ] {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(kind));
+            assert!(chain.set_param(0, mix_param, 1.0));
+            let out = run(&mut chain, &input);
+            let diff: f32 = input.iter().zip(&out).map(|(a, b)| (a - b).abs()).sum();
+            assert!(diff > 10.0, "{kind:?} aendert nichts: {diff}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn compressor_slot_reduces_a_loud_signal() {
+        let input = sine(440.0, 9600);
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Compressor));
+        assert!(chain.set_param(0, 0, -30.0));
+        assert!(chain.set_param(0, 1, 10.0));
+        assert!(chain.set_param(0, 3, 1.0));
+        let out = run(&mut chain, &input);
+        assert!(rms(&out[4800..]) < rms(&input[4800..]) * 0.5);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn saturation_mode_param_picks_the_curve() {
+        let input = sine(200.0, 4800);
+        let peak = |mode: f32| {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(InsertKind::Saturation));
+            chain.set_param(0, 0, mode);
+            chain.set_param(0, 1, 30.0);
+            chain.set_param(0, 4, 20_000.0);
+            run(&mut chain, &input)
+        };
+        let hard = peak(1.0);
+        assert!(hard.iter().all(|v| v.abs() <= 1.05), "Hard ueber 1");
+        let fold = peak(3.0);
+        let diff: f32 = hard.iter().zip(&fold).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 10.0, "Fold klingt wie Hard");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bitcrusher_quantises_to_few_levels() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Bitcrusher));
+        chain.set_param(0, 0, 2.0);
+        chain.set_param(0, 1, 192_000.0);
+        chain.set_param(0, 2, 1.0);
+        let out = run(&mut chain, &sine(300.0, 4800));
+        let mut levels: Vec<i32> = out[2400..]
+            .iter()
+            .map(|v| (v * 1000.0).round() as i32)
+            .collect();
+        levels.sort_unstable();
+        levels.dedup();
+        assert!(levels.len() <= 4, "zu viele Stufen: {}", levels.len());
     }
 }
