@@ -133,7 +133,7 @@ pub const FILE_NEW_PROJECT: CommandId = CommandId("file.new_project");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 26] = [
+    const DEFAULTS: [CommandInfo; 27] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -283,6 +283,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Tastenkürzel anzeigen",
             category: "Hilfe",
             default_keys: &["f1"],
+        },
+        CommandInfo {
+            id: FILE_NEW_PROJECT,
+            title: "Neues Projekt",
+            category: "Datei",
+            default_keys: &[],
         },
         CommandInfo {
             id: FILE_LOAD_DEMO,
@@ -471,7 +477,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_new_project_without_a_shortcut() {
         let r = default_registry();
         let info = r.get(FILE_NEW_PROJECT);

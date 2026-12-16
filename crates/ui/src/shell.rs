@@ -19,14 +19,14 @@ use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::popup::TransportPopup;
-use crate::chrome::state::status_visible;
+use crate::chrome::state::{PLACEHOLDER_PROJECT_NAME, status_visible};
 use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, HELP_SHORTCUTS,
-    TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
-    TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
+    HELP_SHORTCUTS, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
     VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
     VIEW_TOGGLE_THEME, default_registry,
@@ -129,7 +129,9 @@ impl ShellState {
     }
 
     /// Verwirft die Historie, etwa weil ein neues Projekt Undo und Redo ungültig macht.
-    pub fn clear_history(&mut self) {}
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
 
     /// Schickt Play oder Stop, je nach bestätigtem Zustand, und holt die Antwort sofort ab.
     pub fn toggle_play(&mut self) {
@@ -331,6 +333,10 @@ impl Shell {
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ReplaceProject(edit) => shell.state.record((**edit).clone()),
+                SongEvent::NewProject => {
+                    shell.state.clear_history();
+                    shell.chrome.project_name = PLACEHOLDER_PROJECT_NAME.to_owned();
+                }
                 SongEvent::ImportAudio(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Status(text) => {
                     shell.status = Some((text.clone().into(), Instant::now()));
@@ -785,6 +791,7 @@ impl Shell {
                 .song_page
                 .update(cx, |page, cx| page.set_all_collapsed(false, cx)),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
+            FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
             TRACK_RENAME if self.page == Page::Song => self
                 .song_page
@@ -1679,7 +1686,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clearing_the_history_drops_undo_and_redo() {
         let (mut s, _probe) = state();
         s.record(ReplaceProjectEdit {

@@ -5,10 +5,11 @@
 //! über dieselbe Kennung aus wie die Befehlspalette.
 
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, HELP_SHORTCUTS, TRACK_ADD_AUDIO,
-    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
-    TRACK_EXPAND_ALL, TRACK_RENAME, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
+    HELP_SHORTCUTS, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -57,7 +58,9 @@ impl Menu {
         use MenuItem::{Command, Disabled, Separator};
         match self {
             Menu::File => &[
-                Disabled("Neues Projekt"),
+                Command(FILE_NEW_PROJECT),
+                Command(FILE_LOAD_DEMO),
+                Separator,
                 Disabled("Projekt öffnen …"),
                 Separator,
                 Disabled("Speichern"),
@@ -189,7 +192,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn file_starts_with_new_project_and_lists_the_demo() {
         use crate::commands::{FILE_LOAD_DEMO, FILE_NEW_PROJECT};
         let items = Menu::File.items();
