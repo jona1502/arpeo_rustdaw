@@ -409,6 +409,15 @@ mod tests {
                 "{mode:?}"
             );
             assert!(Theme::contrast_ratio(t.text, t.chord_bg) >= 7.0, "{mode:?}");
+            // Hinweise in der leeren Sektions und Akkordleiste.
+            assert!(
+                Theme::contrast_ratio(t.text_muted, t.background) >= 4.5,
+                "{mode:?}"
+            );
+            assert!(
+                Theme::contrast_ratio(t.text_muted, t.chord_bg) >= 4.5,
+                "{mode:?}"
+            );
             assert!(Theme::contrast_ratio(t.text, t.panel) >= 7.0, "{mode:?}");
             assert!(
                 Theme::contrast_ratio(t.text_muted, t.ruler) >= 4.5,

@@ -33,6 +33,21 @@ pub const CHORD_HIT_PAD: f32 = 6.0;
 /// Farbe neuer Sektionen. Die Leiste zeichnet mit der Themefarbe, das Feld ist nur Datum.
 pub const SECTION_COLOR: Rgb = Rgb(0x6b, 0x72, 0x80);
 
+/// Hinweis in der leeren Sektionsleiste, damit sie nicht wie ein toter Balken aussieht.
+pub const SECTION_HINT: &str = "Doppelklick legt einen Abschnitt an";
+/// Hinweis in der leeren, offenen Akkordleiste.
+pub const CHORD_HINT: &str = "Doppelklick legt einen Akkord an";
+
+/// Hinweis für die Sektionsleiste, solange sie leer ist.
+pub fn section_hint(_sections: &[Section]) -> Option<&'static str> {
+    None
+}
+
+/// Hinweis für die Akkordleiste, solange sie leer und offen ist.
+pub fn chord_hint(_chords: &[ChordMark], _open: bool) -> Option<&'static str> {
+    None
+}
+
 /// Höhe der Akkordleiste, offen [`CHORD_H`], eingeklappt [`CHORD_H_COLLAPSED`].
 pub fn chord_bar_h(open: bool) -> f32 {
     if open { CHORD_H } else { CHORD_H_COLLAPSED }
@@ -866,6 +881,27 @@ mod tests {
         assert_eq!(track_header_h(true), crate::design::TRACK_HEADER_H);
         assert_eq!(track_header_h(false), header_h(false) - RULER_H);
         const { assert!(CHORD_H_COLLAPSED > 0.0 && CHORD_H_COLLAPSED < CHORD_H) };
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_section_bar_shows_hint_until_first_section() {
+        assert_eq!(section_hint(&[]), Some(SECTION_HINT));
+        assert_eq!(section_hint(&[section(0, "Intro", 0, 4)]), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_chord_bar_shows_hint_only_when_open() {
+        assert_eq!(chord_hint(&[], true), Some(CHORD_HINT));
+        assert_eq!(chord_hint(&[], false), None);
+        assert_eq!(chord_hint(&[chord(0, "Am")], true), None);
+    }
+
+    #[test]
+    fn hints_name_the_double_click() {
+        assert!(SECTION_HINT.contains("Doppelklick"));
+        assert!(CHORD_HINT.contains("Doppelklick"));
     }
 
     #[test]
