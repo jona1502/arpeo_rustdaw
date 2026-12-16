@@ -52,6 +52,7 @@ mod recording {
     struct Inner {
         sent: Vec<Command>,
         queued: VecDeque<Event>,
+        loop_ranges: Vec<Option<(Tick, Tick)>>,
     }
 
     /// Sammelt gesendete Befehle und liefert vorgegebene Ereignisse.
@@ -71,6 +72,11 @@ mod recording {
             self.0.borrow().sent.clone()
         }
 
+        /// Alle bisher mitgeteilten Schleifenbereiche in Reihenfolge.
+        pub(crate) fn loop_ranges(&self) -> Vec<Option<(Tick, Tick)>> {
+            self.0.borrow().loop_ranges.clone()
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -80,6 +86,10 @@ mod recording {
     impl EngineLink for RecordingLink {
         fn send(&mut self, cmd: Command) {
             self.0.borrow_mut().sent.push(cmd);
+        }
+
+        fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
+            self.0.borrow_mut().loop_ranges.push(range);
         }
 
         fn poll(&mut self, sink: &mut dyn FnMut(Event)) {

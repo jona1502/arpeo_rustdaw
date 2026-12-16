@@ -151,6 +151,16 @@ impl ShellState {
         }
     }
 
+    /// Springt mit der Engine an `tick` (Klick ins Lineal, Zum Anfang) und holt die Antwort
+    /// sofort ab. Wird nicht aufgezeichnet.
+    pub fn seek(&mut self, _tick: Tick) {}
+
+    /// Schaltet die Schleife der Engine an oder aus und holt die Antwort sofort ab.
+    pub fn set_engine_loop(&mut self, _on: bool) {}
+
+    /// Gibt den Schleifenbereich der Zeitleiste an die Engine, nur wenn er sich geändert hat.
+    pub fn sync_loop_range(&mut self, _range: Option<(Tick, Tick)>) {}
+
     /// Die Historie der Änderungen des Nutzers, etwa für die Anzeige in der Statusleiste.
     pub fn history(&self) -> &History {
         &self.history
@@ -1860,7 +1870,7 @@ mod tests {
     use super::*;
     use crate::link::RecordingLink;
     use crate::step_grid::{StepGridState, TrackRow};
-    use rustdaw_model::TrackId;
+    use rustdaw_model::{Tick, TrackId};
     use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
     fn state() -> (ShellState, RecordingLink) {
@@ -1886,6 +1896,54 @@ mod tests {
             name: "kick".into(),
             steps: vec![false; 16],
         }])
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn seek_sends_the_tick_and_is_not_recorded() {
+        let (mut s, probe) = state();
+        s.seek(Tick(9600));
+        s.seek(Tick::ZERO);
+        assert_eq!(
+            probe.sent(),
+            [Command::Seek { tick: 9600 }, Command::Seek { tick: 0 }]
+        );
+        assert!(!s.history().can_undo());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn set_engine_loop_sends_set_loop() {
+        let (mut s, probe) = state();
+        s.set_engine_loop(true);
+        s.set_engine_loop(false);
+        assert_eq!(
+            probe.sent(),
+            [
+                Command::SetLoop { on: true },
+                Command::SetLoop { on: false }
+            ]
+        );
+        assert!(!s.history().can_undo());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_loop_range_goes_to_the_engine_only_when_it_changes() {
+        let (mut s, probe) = state();
+        let range = Some((Tick(3840), Tick(7680)));
+        s.sync_loop_range(None);
+        s.sync_loop_range(None);
+        s.sync_loop_range(range);
+        s.sync_loop_range(range);
+        s.sync_loop_range(Some((Tick(0), Tick(3840))));
+        s.sync_loop_range(None);
+        assert_eq!(
+            probe.loop_ranges(),
+            [None, range, Some((Tick(0), Tick(3840))), None]
+        );
+        // Der Bereich ist kein Befehl im Protokoll.
+        assert!(probe.sent().is_empty());
     }
 
     #[test]
