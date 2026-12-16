@@ -5,9 +5,24 @@
 
 use std::ops::Range;
 
-use rustdaw_model::{Project, Slot, Track, TrackId, TrackKind};
+use gpui::{
+    Context, Div, Hsla, InteractiveElement, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, div, px,
+};
+use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
+use crate::assets::{Icon, icon};
+use crate::design::{
+    CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
+    HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
+    ICON_S, INSERTS_PAD_L, INSERTS_W, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
+    SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
+    TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
+    TRACK_SWATCH,
+};
 use crate::history::{TrackFlag, TrackFlagEdit};
+use crate::pages::song::SongPage;
+use crate::theme::Theme;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
 pub const VISIBLE_SLOTS: usize = 5;
@@ -124,6 +139,375 @@ pub fn toggle_edit(project: &Project, track: TrackId, flag: TrackFlag) -> Option
         flag,
         value: !flag_value(t, flag),
     })
+}
+
+// ---- Ansicht ----------------------------------------------------------------------------
+
+/// Kopfzeile der Spurliste: TRACK, INSERTS und SENDS mit je einem Umschalter A-E / F-J.
+///
+/// Der Titel der Spalten folgt dem gewählten Fenster ("INSERTS F-J"). Ein Klick auf A-E oder
+/// F-J schaltet das Fenster der Spalte in der Seite um.
+pub fn header(
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    cx: &mut Context<SongPage>,
+) -> Div {
+    let t = *theme;
+    let column = |w: f32| {
+        div()
+            .relative()
+            .flex_none()
+            .w(px(w))
+            .h_full()
+            .overflow_hidden()
+            .text_size(px(FONT_LABEL))
+            .text_color(Hsla::from(t.text))
+    };
+    let label = |text: String, pad_l: f32| {
+        div()
+            .flex()
+            .items_center()
+            .h(px(HEADER_LABEL_H))
+            .pl(px(pad_l))
+            .whitespace_nowrap()
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .w(px(TRACK_LIST_W))
+        .h(px(TRACK_HEADER_H))
+        .bg(Hsla::from(t.surface))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .child(column(TRACK_NAME_W).child(label("TRACK".to_string(), HEADER_TRACK_PAD_L)))
+        .child(
+            column(INSERTS_W)
+                .child(label(format!("INSERTS {}", inserts.label()), INSERTS_PAD_L))
+                .child(window_toggle(
+                    "inserts-window",
+                    inserts,
+                    HEADER_INSERTS_TOGGLE_PAD_R,
+                    &t,
+                    cx,
+                    SongPage::set_insert_window,
+                )),
+        )
+        .child(
+            column(SENDS_W)
+                .child(label(format!("SENDS {}", sends.label()), SENDS_PAD_L))
+                .child(window_toggle(
+                    "sends-window",
+                    sends,
+                    HEADER_SENDS_TOGGLE_PAD_R,
+                    &t,
+                    cx,
+                    SongPage::set_send_window,
+                )),
+        )
+}
+
+/// Der Umschalter "A-E | F-J": das aktive Fenster in Akzentfarbe und unterstrichen, das
+/// andere gedämpft. `pick` setzt das Fenster in der Seite.
+fn window_toggle(
+    id: &'static str,
+    active: SlotWindow,
+    pad_r: f32,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+    pick: fn(&mut SongPage, SlotWindow, &mut Context<SongPage>),
+) -> Div {
+    let t = *t;
+    let mut row = div()
+        .absolute()
+        .top_0()
+        .right(px(pad_r))
+        .flex()
+        .items_center()
+        .h(px(HEADER_LABEL_H))
+        .gap(px(8.0));
+    for (i, window) in SlotWindow::ALL.into_iter().enumerate() {
+        if i > 0 {
+            row = row.child(
+                div()
+                    .w(px(1.0))
+                    .h(px(FONT_LABEL))
+                    .bg(Hsla::from(t.border_strong)),
+            );
+        }
+        let selected = window == active;
+        let item = div()
+            .id(format!("{id}-{}", window.label()))
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .pb(px(1.0))
+            .child(window.label());
+        let item = if selected {
+            item.text_color(Hsla::from(t.accent))
+                .border_b_2()
+                .border_color(Hsla::from(t.accent))
+        } else {
+            item.text_color(Hsla::from(t.text_dim))
+                .border_b_2()
+                .border_color(gpui::transparent_black())
+                .hover(|s| s.text_color(Hsla::from(t.text)))
+        };
+        row = row.child(item.on_click(cx.listener(move |page, _, _window, cx| {
+            pick(page, window, cx);
+        })));
+    }
+    row
+}
+
+/// Die Zeilen der Spurliste, eine pro Spur außer Bussen, alle [`TRACK_ROW_H`] hoch.
+///
+/// Der Entwurf zeigt die Lead Vocal Zeile höher (darunter liegen Takes). Takes und Comping
+/// gehören nicht zu v1, deshalb haben alle Zeilen dieselbe Höhe.
+pub fn rows(
+    project: &Project,
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    cx: &mut Context<SongPage>,
+) -> Vec<Stateful<Div>> {
+    list_tracks(project)
+        .map(|track| row(project, track, theme, inserts, sends, cx))
+        .collect()
+}
+
+fn row(
+    project: &Project,
+    track: &Track,
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *theme;
+    let id = track.id;
+    let name_cell = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(TRACK_NAME_W))
+        .h_full()
+        .pl(px(TRACK_PAD_L))
+        .pr(px(TRACK_BUTTON_PAD_R))
+        .child(
+            div()
+                .flex_none()
+                .size(px(TRACK_SWATCH))
+                .rounded(px(CHIP_RADIUS))
+                .bg(rgb_hsla(track.color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .ml(px(TRACK_NAME_GAP))
+                .truncate()
+                .text_size(px(FONT_TRACK))
+                .text_color(Hsla::from(t.text))
+                .child(track.name.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(TRACK_BUTTON_GAP))
+                .child(flag_button(track, TrackFlag::Mute, &t, cx))
+                .child(flag_button(track, TrackFlag::Solo, &t, cx))
+                .child(flag_button(track, TrackFlag::RecArm, &t, cx)),
+        );
+
+    let mut insert_cell = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .w(px(INSERTS_W))
+        .h_full()
+        .pl(px(INSERTS_PAD_L))
+        .overflow_hidden();
+    for cell in insert_cells(track, inserts) {
+        insert_cell = match cell {
+            Some(name) => insert_cell.child(chip(name, &t)),
+            None => insert_cell.child(plus(&t)),
+        };
+    }
+
+    let mut send_cell = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .w(px(SENDS_W))
+        .h_full()
+        .pl(px(SENDS_PAD_L))
+        .overflow_hidden();
+    let chips = send_chips(project, track, sends);
+    let has_free = sends
+        .range()
+        .any(|i| track.sends.get(i).is_some_and(|send| send.target.is_none()));
+    for send in chips {
+        send_cell = send_cell.child(send_chip(&send, &t));
+    }
+    if has_free {
+        send_cell = send_cell.child(plus(&t));
+    }
+
+    div()
+        .id(format!("track-row-{}", id.0))
+        .flex()
+        .flex_none()
+        .w(px(TRACK_LIST_W))
+        .h(px(TRACK_ROW_H))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .text_color(Hsla::from(t.text))
+        .child(name_cell)
+        .child(insert_cell)
+        .child(send_cell)
+}
+
+/// Ein Knopf M, S oder Rec. Gesetzt ist Mute gelb, Solo blau und Rec mit dunkelrotem Grund
+/// (so zeigt der Entwurf die scharfe Lead Vocal). Ein Klick legt den Schalter um.
+fn flag_button(
+    track: &Track,
+    flag: TrackFlag,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *t;
+    let on = flag_value(track, flag);
+    let id = track.id;
+    let tag = match flag {
+        TrackFlag::Mute => "mute",
+        TrackFlag::Solo => "solo",
+        TrackFlag::RecArm => "rec",
+    };
+    let button = div()
+        .id(format!("track-{tag}-{}", id.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TRACK_BUTTON))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .cursor_pointer()
+        .text_size(px(FONT_LABEL));
+    let button = match flag {
+        TrackFlag::Mute | TrackFlag::Solo => {
+            let (letter, active) = if flag == TrackFlag::Mute {
+                ("M", t.mute)
+            } else {
+                ("S", t.solo)
+            };
+            if on {
+                button
+                    .bg(Hsla::from(active))
+                    .border_color(Hsla::from(active))
+                    .text_color(Hsla::from(t.background))
+                    .child(letter)
+            } else {
+                button
+                    .bg(Hsla::from(t.control))
+                    .text_color(Hsla::from(t.text))
+                    .child(letter)
+            }
+        }
+        TrackFlag::RecArm => {
+            let ring = div()
+                .size(px(REC_RING))
+                .rounded_full()
+                .border_2()
+                .border_color(Hsla::from(if on { t.text } else { t.rec }));
+            if on {
+                button
+                    .bg(Hsla::from(t.rec_armed))
+                    .border_color(Hsla::from(t.rec_armed))
+                    .child(ring)
+            } else {
+                button.bg(Hsla::from(t.control)).child(ring)
+            }
+        }
+    };
+    button
+        .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+        .on_click(cx.listener(move |page, _, _window, cx| page.toggle_flag(id, flag, cx)))
+}
+
+/// Ein Insert Chip mit dem Namen des Plugins.
+fn chip(name: &str, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(CHIP_H))
+        .px(px(CHIP_PAD_X))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
+        .text_size(px(FONT_CHIP))
+        .text_color(Hsla::from(t.text))
+        .whitespace_nowrap()
+        .child(name.to_string())
+}
+
+/// Ein Send Chip: Name des Ziels und der Pegel in kleiner Schrift.
+fn send_chip(send: &SendChip, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(SEND_CHIP_GAP))
+        .h(px(SEND_CHIP_H))
+        .px(px(SEND_CHIP_PAD_X))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text))
+                .child(send.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_SMALL))
+                .text_color(Hsla::from(t.text_muted))
+                .child(send.level.clone()),
+        )
+}
+
+/// Das Plus Feld für einen freien Platz. Es schrumpft, wenn die Chips den Platz brauchen.
+fn plus(t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_shrink_1()
+        .items_center()
+        .justify_center()
+        .w(px(PLUS_W))
+        .min_w(px(PLUS_MIN_W))
+        .h(px(CHIP_H))
+        .overflow_hidden()
+        .child(
+            icon(Icon::Plus)
+                .size(px(ICON_S))
+                .flex_none()
+                .text_color(Hsla::from(t.text_muted)),
+        )
+}
+
+/// Eine Modellfarbe als gpui Farbe.
+fn rgb_hsla(c: Rgb) -> Hsla {
+    gpui::rgb(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2)).into()
 }
 
 #[cfg(test)]
