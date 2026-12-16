@@ -41,6 +41,9 @@ struct ColorPicker {
     track: TrackId,
     /// Fokus der Auswahl, damit Escape sie schließen kann.
     focus: FocusHandle,
+    /// Was vor dem Öffnen den Fokus hatte (die Shell). Beim Schließen bekommt es ihn zurück,
+    /// sonst wären die Kürzel der Shell tot, bis der Nutzer irgendwo klickt.
+    restore: Option<FocusHandle>,
 }
 
 /// Die Song Seite mit Spurliste.
@@ -54,6 +57,8 @@ pub struct SongPage {
     scroll: ScrollHandle,
     /// Die geöffnete Farbauswahl, höchstens eine.
     picker: Option<ColorPicker>,
+    /// Fokus, den die nächste Zeichnung zurückgibt, nachdem die Farbauswahl geschlossen wurde.
+    pending_focus: Option<FocusHandle>,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -74,6 +79,7 @@ impl SongPage {
             send_window: SlotWindow::default(),
             scroll: ScrollHandle::new(),
             picker: None,
+            pending_focus: None,
         }
     }
 
@@ -150,7 +156,7 @@ impl SongPage {
     /// Farbe schon, tauschen beide. Ändert sich nichts (gleiche Farbe, Spur fehlt), gibt es
     /// keinen Edit.
     pub fn set_track_color(&mut self, track: TrackId, color: Rgb, cx: &mut Context<Self>) {
-        self.picker = None;
+        self.drop_picker();
         if let Some(edit) = set_color_edit(&self.project, track, color) {
             edit.apply_project(&mut self.project);
             cx.emit(SongEvent::SetColor(Box::new(edit)));
@@ -161,7 +167,7 @@ impl SongPage {
     /// Ersetzt das Projekt durch das Demo Projekt "Night Passage". Das ist ein Edit, Undo
     /// bringt das bisherige Projekt zurück.
     pub fn load_demo(&mut self, cx: &mut Context<Self>) {
-        self.picker = None;
+        self.drop_picker();
         let edit = ReplaceProjectEdit {
             label: "Demo Projekt laden".to_string(),
             old: Box::new(self.project.clone()),
@@ -191,19 +197,32 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) {
         if self.color_picker() == Some(track) {
-            self.picker = None;
+            self.drop_picker();
         } else {
+            let restore = window.focused(cx);
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            self.picker = Some(ColorPicker { track, focus });
+            self.picker = Some(ColorPicker {
+                track,
+                focus,
+                restore,
+            });
         }
         cx.notify();
     }
 
     /// Schließt die Farbauswahl.
     pub fn close_color_picker(&mut self, cx: &mut Context<Self>) {
-        if self.picker.take().is_some() {
+        if self.picker.is_some() {
+            self.drop_picker();
             cx.notify();
+        }
+    }
+
+    /// Schließt die Farbauswahl und merkt vor, den Fokus zurückzugeben.
+    fn drop_picker(&mut self) {
+        if let Some(picker) = self.picker.take() {
+            self.pending_focus = picker.restore;
         }
     }
 
@@ -215,11 +234,22 @@ impl SongPage {
 }
 
 impl Render for SongPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(focus) = self.pending_focus.take() {
+            window.focus(&focus, cx);
+        }
         let t = self.theme;
         let border = Hsla::from(t.border);
         let header = track_list::header(&t, self.insert_window, self.send_window, cx);
-        let rows = track_list::rows(&self.project, &t, self.insert_window, self.send_window, cx);
+        let picker = self.picker.as_ref().map(|p| (p.track, &p.focus));
+        let rows = track_list::rows(
+            &self.project,
+            &t,
+            self.insert_window,
+            self.send_window,
+            picker,
+            cx,
+        );
         // Die Spaltentrenner laufen als Linien über die ganze Höhe, auch unter der letzten Zeile.
         let separator = |x: f32| {
             div()

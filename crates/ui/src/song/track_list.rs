@@ -6,8 +6,9 @@
 use std::ops::Range;
 
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, div, px,
+    Anchor, AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Stateful, StatefulInteractiveElement, Styled, anchored, deferred,
+    div, point, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
@@ -15,13 +16,15 @@ use crate::assets::{Icon, icon};
 use crate::design::{
     CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
     HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
-    ICON_S, INSERTS_PAD_L, INSERTS_W, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
-    SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
-    TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
-    TRACK_SWATCH,
+    ICON_S, INSERTS_PAD_L, INSERTS_W, PICKER_CELL, PICKER_COLUMNS, PICKER_DOT, PICKER_GAP,
+    PICKER_OFFSET, PICKER_PAD, PICKER_RING, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP,
+    SEND_CHIP_H, SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP,
+    TRACK_BUTTON_PAD_R, TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L,
+    TRACK_ROW_H, TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::SongPage;
+use crate::song::colors::swatches;
 use crate::theme::Theme;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
@@ -278,29 +281,45 @@ fn window_toggle(
     row
 }
 
-/// Die Zeilen der Spurliste, eine pro Spur außer Bussen, alle [`TRACK_ROW_H`] hoch.
+/// Die Zeilen der Spurliste von oben nach unten, alle [`TRACK_ROW_H`] hoch: die normalen
+/// Spuren, direkt darunter "+ Spur", dann die Send Spuren (Busse) und ganz unten "+ Send Spur".
+/// Bei leerem Projekt steht "+ Spur" ganz oben.
 ///
 /// Der Entwurf zeigt die Lead Vocal Zeile höher (darunter liegen Takes). Takes und Comping
 /// gehören nicht zu v1, deshalb haben alle Zeilen dieselbe Höhe.
+///
+/// `picker` ist die Spur mit offener Farbauswahl samt Fokus, falls es eine gibt.
 pub fn rows(
     project: &Project,
     theme: &Theme,
     inserts: SlotWindow,
     sends: SlotWindow,
+    picker: Option<(TrackId, &FocusHandle)>,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
-    let mut rows: Vec<Stateful<Div>> = list_tracks(project)
-        .map(|track| row(project, track, theme, inserts, sends, cx))
-        .collect();
-    rows.push(add_send_row(theme, cx));
+    let mut rows: Vec<Stateful<Div>> = Vec::new();
+    for track in list_tracks(project).filter(|t| t.kind != TrackKind::Bus) {
+        rows.push(row(project, track, theme, inserts, sends, picker, cx));
+    }
+    rows.push(
+        add_row("add-track", "Spur", theme)
+            .on_click(cx.listener(|page, _, _window, cx| page.add_track(TrackKind::Audio, cx))),
+    );
+    for track in list_tracks(project).filter(|t| t.kind == TrackKind::Bus) {
+        rows.push(row(project, track, theme, inserts, sends, picker, cx));
+    }
+    rows.push(
+        add_row("add-send-track", "Send Spur", theme)
+            .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx))),
+    );
     rows
 }
 
-/// Die letzte Zeile: "+ Send Spur" legt eine neue Send Spur unter den vorhandenen an.
-fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
+/// Eine Zeile "+ <Text>" am Ende einer Gruppe, der Aufrufer hängt den Klick an.
+fn add_row(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
     let t = *theme;
     div()
-        .id("add-send-track")
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
@@ -320,8 +339,126 @@ fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted)),
         )
-        .child("Send Spur")
-        .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx)))
+        .child(label)
+}
+
+/// Das Farbquadrat der Spur. Ein Klick öffnet oder schließt die Farbauswahl, die als Popover
+/// unter dem Quadrat hängt.
+fn swatch(
+    project: &Project,
+    track: &Track,
+    theme: &Theme,
+    picker: Option<(TrackId, &FocusHandle)>,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *theme;
+    let id = track.id;
+    let square = div()
+        .id(format!("track-color-{}", id.0))
+        .relative()
+        .flex_none()
+        .size(px(TRACK_SWATCH))
+        .rounded(px(CHIP_RADIUS))
+        .bg(rgb_hsla(track.color))
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, _, window, cx| {
+            page.toggle_color_picker(id, window, cx);
+        }));
+    match picker {
+        Some((open, focus)) if open == id => square.child(color_picker(project, id, &t, focus, cx)),
+        _ => square,
+    }
+}
+
+/// Das Popover der Farbauswahl: ein Raster der Palettenfarben. Die Farbe der Spur trägt einen
+/// Ring, Farben anderer Spuren einen kleinen Punkt (ein Klick darauf tauscht die Farben).
+/// Escape oder ein Klick daneben schließt. Das Popover wird zuletzt gezeichnet und nicht von der
+/// scrollenden Liste abgeschnitten.
+fn color_picker(
+    project: &Project,
+    track: TrackId,
+    t: &Theme,
+    focus: &FocusHandle,
+    cx: &mut Context<SongPage>,
+) -> AnyElement {
+    let t = *t;
+    let columns = PICKER_COLUMNS as f32;
+    let grid_w = columns * PICKER_CELL + (columns - 1.0) * PICKER_GAP;
+    let mut grid = div().flex().flex_wrap().gap(px(PICKER_GAP)).w(px(grid_w));
+    for (i, cell) in swatches(project, &t.track_palette, track)
+        .into_iter()
+        .enumerate()
+    {
+        let color = cell.color;
+        let mut face = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .rounded(px(CHIP_RADIUS - 1.0))
+            .bg(rgb_hsla(color));
+        if cell.used_by.is_some() {
+            face = face.child(
+                div()
+                    .size(px(PICKER_DOT))
+                    .rounded_full()
+                    .bg(Hsla::from(t.background)),
+            );
+        }
+        let ring = if cell.current {
+            Hsla::from(t.text)
+        } else {
+            gpui::transparent_black()
+        };
+        grid = grid.child(
+            div()
+                .id(format!("track-color-{}-{i}", track.0))
+                .flex_none()
+                .size(px(PICKER_CELL))
+                .p(px(PICKER_RING))
+                .rounded(px(CHIP_RADIUS + 1.0))
+                .border_2()
+                .border_color(ring)
+                .cursor_pointer()
+                .hover(|s| s.border_color(Hsla::from(t.text_muted)))
+                .child(face)
+                .on_click(cx.listener(move |page, _, _window, cx| {
+                    page.set_track_color(track, color, cx);
+                })),
+        );
+    }
+    let panel = div()
+        .id("color-picker")
+        .key_context("ColorPicker")
+        .track_focus(focus)
+        .on_key_down(cx.listener(|page, event: &KeyDownEvent, _window, cx| {
+            if event.keystroke.key == "escape" {
+                page.close_color_picker(cx);
+            }
+        }))
+        // Der erste Klick daneben schließt nur und erreicht nichts darunter, auch nicht das
+        // Farbquadrat selbst (sonst würde es die Auswahl sofort wieder öffnen).
+        .on_mouse_down_out(cx.listener(|page, _, _window, cx| {
+            page.close_color_picker(cx);
+            cx.stop_propagation();
+        }))
+        .occlude()
+        .p(px(PICKER_PAD))
+        .rounded(px(CHIP_RADIUS + 2.0))
+        .border_1()
+        .border_color(Hsla::from(t.border_strong))
+        .bg(Hsla::from(t.panel))
+        .shadow_lg()
+        .child(grid);
+    deferred(
+        anchored()
+            .anchor(Anchor::TopLeft)
+            .offset(point(px(-PICKER_PAD), px(TRACK_SWATCH + PICKER_OFFSET)))
+            .snap_to_window_with_margin(px(8.0))
+            .child(panel),
+    )
+    .with_priority(1)
+    .into_any_element()
 }
 
 fn row(
@@ -330,6 +467,7 @@ fn row(
     theme: &Theme,
     inserts: SlotWindow,
     sends: SlotWindow,
+    picker: Option<(TrackId, &FocusHandle)>,
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
     let t = *theme;
@@ -342,13 +480,7 @@ fn row(
         .h_full()
         .pl(px(TRACK_PAD_L))
         .pr(px(TRACK_BUTTON_PAD_R))
-        .child(
-            div()
-                .flex_none()
-                .size(px(TRACK_SWATCH))
-                .rounded(px(CHIP_RADIUS))
-                .bg(rgb_hsla(track.color)),
-        )
+        .child(swatch(project, track, &t, picker, cx))
         .child(
             div()
                 .flex_1()
