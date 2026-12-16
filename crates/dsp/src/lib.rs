@@ -9,6 +9,7 @@ pub mod eq;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
 /// Klangquellen, vorab in Puffer gerechnet.
+pub mod osc;
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
 pub mod sanitize;
