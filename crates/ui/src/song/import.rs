@@ -199,8 +199,8 @@ impl DropTarget {
 }
 
 /// Zielt eine Ablage auf `(x, y)` (lokal zur Zeitleiste) auf eine Spur und einen Tick. Wie
-/// beim Klick ins Lineal rastet der Tick auf `snap` ein. Im Kopfbereich (Lineal, Sektionen,
-/// Akkorde) und unterhalb der letzten Spur gibt es keine Spur.
+/// beim Klick ins Lineal rastet der Tick auf `snap` ein. Im Kopfbereich (Lineal, Sektionen)
+/// und unterhalb der letzten Spur gibt es keine Spur.
 pub fn drop_target(
     project: &Project,
     viewport: &Viewport,
@@ -213,8 +213,7 @@ pub fn drop_target(
     drop_target_in(project, viewport, snap, row_h, scroll_y, HEADER_H, x, y)
 }
 
-/// Wie [`drop_target`], mit der tatsächlichen Höhe des Kopfbereichs der Zeitleiste (die
-/// Akkordleiste lässt sich einklappen).
+/// Wie [`drop_target`], mit der tatsächlichen Höhe des Kopfbereichs der Zeitleiste.
 #[allow(clippy::too_many_arguments)]
 pub fn drop_target_in(
     project: &Project,

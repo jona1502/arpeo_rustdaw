@@ -13,11 +13,8 @@ pub const TOOLSTRIP_H: f32 = 50.0;
 pub const RULER_H: f32 = 50.0;
 /// Höhe der Sektionsleiste.
 pub const SECTION_H: f32 = 26.0;
-/// Höhe der Akkordspur. Im Entwurf füllt der Akkordstreifen von y=233 bis zum Beginn der
-/// Spurzeilen bei y=281, die Akkordnamen liegen mittig darin (y=250 bis 261).
-pub const CHORD_H: f32 = 46.0;
-/// Höhe der Kopfzeile der Spurliste (TRACK, INSERTS, SENDS).
-pub const TRACK_HEADER_H: f32 = 69.0;
+/// Höhe der Kopfzeile der Spurliste (TRACK, INSERTS, SENDS): [`HEADER_H`] ohne das Lineal.
+pub const TRACK_HEADER_H: f32 = HEADER_H - RULER_H;
 /// Höhe einer Spurzeile.
 pub const TRACK_ROW_H: f32 = 54.0;
 /// Höhe der aufgeklappten Spur (Lead Vocal mit Hüllkurven Zeile).
@@ -37,10 +34,10 @@ pub const BAR_W: f32 = 52.0;
 /// Abstand der Sektionsleiste vom oberen Rand der Zeitleiste. Im Entwurf beginnt sie bei y=207,
 /// das Lineal bei y=160, sie ragt also 3 Pixel in das Lineal hinein.
 pub const SECTION_TOP: f32 = 47.0;
-/// Höhe des Kopfbereichs der Zeitleiste über den Spurzeilen (Lineal, Sektionen, Akkorde).
-/// Gleich hoch wie der Kopf der Spurliste samt Lineal Platz, damit die Zeilen beider Seiten
-/// auf einer Höhe beginnen.
-pub const HEADER_H: f32 = RULER_H + TRACK_HEADER_H;
+/// Höhe des Kopfbereichs der Zeitleiste über den Spurzeilen (Lineal und Sektionen). Gleich
+/// hoch wie der Kopf der Spurliste samt Lineal Platz, damit die Zeilen beider Seiten auf einer
+/// Höhe beginnen.
+pub const HEADER_H: f32 = SECTION_TOP + SECTION_H;
 /// Lücke zwischen zwei Sektionsblöcken (Entwurf: Block endet bei x=864, nächster beginnt 866).
 pub const SECTION_GAP: f32 = 2.0;
 /// Eckenradius der Sektionsblöcke.
@@ -53,8 +50,6 @@ pub const SECTION_TRI_H: f32 = 10.0;
 pub const SECTION_TRI_X: f32 = 9.0;
 /// Abstand des Sektionsnamens vom linken Blockrand (Entwurf: Block bei x=659, Text bei x=686).
 pub const SECTION_TEXT_X: f32 = 27.0;
-/// Höhe der Trennstriche zwischen Akkorden (Entwurf y=247 bis 263).
-pub const CHORD_SEP_H: f32 = 16.0;
 
 /// Obere Kante der Taktstriche im Lineal (Entwurf y=195, Lineal ab y=160).
 pub const RULER_TICK_TOP: f32 = 35.0;
@@ -118,7 +113,7 @@ pub const FONT_TITLE: f32 = 18.0;
 pub const FONT_TIME: f32 = 28.0;
 /// Schriftgröße Sektionsname und Spaltenköpfe.
 pub const FONT_LABEL: f32 = 14.0;
-/// Schriftgröße Taktzahlen und Akkorde.
+/// Schriftgröße Taktzahlen.
 pub const FONT_RULER: f32 = 13.0;
 /// Schriftgröße Chips.
 pub const FONT_CHIP: f32 = 12.0;
@@ -312,7 +307,6 @@ pub const PICKER_OFFSET: f32 = 6.0;
 const _: () = {
     assert!(SEND_CHIP_H > CHIP_H && SEND_CHIP_H < TRACK_ROW_H);
     assert!(PLUS_MIN_W < PLUS_W);
-    assert!(HEADER_LABEL_H < TRACK_HEADER_H);
     assert!(TRACK_LIST_W == 656.0);
     assert!(TRACK_ROW_EXPANDED_H > TRACK_ROW_H);
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
@@ -326,7 +320,7 @@ const _: () = {
     assert!(POPUP_PAN_Y + VALUE_FIELD_H < POPUP_H);
     assert!(POPUP_METER_Y + MINI_METER_H < POPUP_H);
     assert!(SLIDER_TRACK_H < SLIDER_THUMB);
-    assert!(SECTION_TOP + SECTION_H + CHORD_H == HEADER_H);
+    assert!(RULER_H < HEADER_H);
     assert!(SECTION_TOP < RULER_H);
     assert!(RULER_TICK_TOP + RULER_TICK_H <= SECTION_TOP);
     assert!(PLAYHEAD_TRI_TOP + PLAYHEAD_TRI_H <= RULER_TICK_TOP + RULER_TICK_H);

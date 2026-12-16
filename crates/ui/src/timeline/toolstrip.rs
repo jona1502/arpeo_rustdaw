@@ -211,8 +211,7 @@ fn separator_color(t: &Theme) -> Hsla {
 impl Render for Toolstrip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        // Die Leiste hat im Entwurf dieselbe Farbe wie der Akkordstreifen (`1c2126`).
-        let bar_bg = t.chord_bg;
+        let bar_bg = t.toolstrip_bg;
         let state = self.state;
 
         let button = |id: &'static str, glyph: Icon, active: bool| {

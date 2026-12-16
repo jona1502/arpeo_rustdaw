@@ -20,7 +20,7 @@ use crate::design::{HEADER_H, RULER_H, TRACK_HEADER_H};
 pub const LIST_ROWS_TOP: f32 = RULER_H + TRACK_HEADER_H;
 
 // Beide Spalten stehen unter derselben Werkzeugleiste und beginnen ihre Zeilen nach derselben
-// Kopfhöhe: Lineal, Sektionen und Akkorde der Zeitleiste sind genauso hoch wie Platz und Kopf
+// Kopfhöhe: Lineal und Sektionen der Zeitleiste sind genauso hoch wie Platz und Kopf
 // der Spurliste.
 const _: () = {
     assert!(LIST_ROWS_TOP == HEADER_H);
@@ -332,7 +332,6 @@ mod tests {
         assert_eq!(ordered.name, p.name);
         assert_eq!(ordered.tempo_map, p.tempo_map);
         assert_eq!(ordered.sections, p.sections);
-        assert_eq!(ordered.chords, p.chords);
         assert_eq!(ordered.loop_range, p.loop_range);
         assert_eq!(ordered.tracks.len(), p.tracks.len() + 1);
         for t in &p.tracks {

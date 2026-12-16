@@ -5,7 +5,7 @@
 //! abonniert die Ereignisse, setzt den Abspielkopf aus der Engine und gleicht die senkrechte
 //! Scroll Position mit der Spurliste ab.
 //!
-//! Sektionen und Akkorde bearbeitet die Ansicht selbst (Doppelklick, Ziehen, Rechtsklick, Eingabe
+//! Sektionen bearbeitet die Ansicht selbst (Doppelklick, Ziehen, Rechtsklick, Eingabe
 //! an Ort und Stelle), ändert das Projekt aber nie. Sie meldet eine [`ArrangeRequest`], der
 //! Besitzer macht daraus mit [`ArrangeRequest::into_edit`] einen Edit, wendet ihn an, zeichnet
 //! ihn auf und gibt das neue Projekt mit [`TimelineView::set_project`] zurück. Die Logik steht in
@@ -39,21 +39,20 @@ use rustdaw_protocol::Event;
 use super::actions::{CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT};
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
-    chord_bar_h, commit_name, delete_chord_request, delete_section_request, drag_chord,
-    drag_section, finish_chord_drag, finish_section_drag, header_h, header_hit, initial_text,
-    next_section_name, plan_chord, plan_section, track_header_h,
+    commit_name, delete_section_request, drag_section, finish_section_drag, header_hit,
+    initial_text, next_section_name, plan_section,
 };
-use super::canvas::{TimelineInput, meter_at_left, timeline_canvas};
+use super::canvas::{TimelineInput, timeline_canvas};
 use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
 };
-use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect, visible_chords};
+use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
-use crate::design::{FONT_LABEL, SECTION_H, SECTION_TOP, TRACK_ROW_H};
+use crate::design::{FONT_LABEL, HEADER_H, TRACK_ROW_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::import::{DropTarget, drop_target_in};
@@ -88,14 +87,10 @@ pub enum TimelineEvent {
     ViewportChanged(Viewport),
     /// Senkrechte Scroll Position hat sich geändert (Pixel), für den Abgleich mit der Spurliste.
     ScrollYChanged(f32),
-    /// Der Nutzer hat eine Sektion oder einen Akkord angelegt, geändert oder gelöscht. Die Ansicht
+    /// Der Nutzer hat eine Sektion angelegt, geändert oder gelöscht. Die Ansicht
     /// hat das Projekt nicht angefasst: der Besitzer macht mit [`ArrangeRequest::into_edit`] einen
     /// Edit daraus, wendet ihn an, zeichnet ihn auf und ruft [`TimelineView::set_project`].
     Arrange(ArrangeRequest),
-    /// Der Nutzer hat die Akkordleiste ein (`true`) oder ausgeklappt. Die Zeilen sind schon
-    /// nachgerückt, die Spurliste muss ihre Kopfhöhe ([`TimelineView::track_header_h`]) neu
-    /// abfragen.
-    ChordsToggled(bool),
     /// Ein Clip wurde bearbeitet (verschoben, gekürzt, kopiert, gelöscht, dupliziert). Die
     /// Ansicht hat den Edit schon in ihrer Kopie des Projekts nachgezogen, der Besitzer wendet
     /// ihn mit `apply_project` auf das echte Projekt an (vorher `reserve_ids`) und legt ihn in
@@ -118,7 +113,6 @@ pub struct FilesDropped {
 #[derive(Clone, Copy, Debug)]
 enum DragTarget {
     Section(SectionId, SectionDrag),
-    Chord(Tick),
 }
 
 /// Ein laufendes Ziehen. Das Projekt bleibt unberührt, gezeichnet wird die Vorschau.
@@ -139,7 +133,6 @@ struct Editing {
 #[derive(Clone, Copy, Debug)]
 enum MenuTarget {
     Section(SectionId),
-    Chord(Tick),
 }
 
 /// Das offene Kontextmenü, Position lokal zur Zeitleiste.
@@ -153,10 +146,8 @@ struct Menu {
 const MENU_W: f32 = 132.0;
 /// Höhe einer Zeile im Kontextmenü.
 const MENU_ROW_H: f32 = 26.0;
-/// Breite des Eingabefelds für einen neuen Akkord.
-const NEW_CHORD_INPUT_W: f32 = 96.0;
-/// Kleinste Breite des Eingabefelds beim Umbenennen eines Akkords.
-const MIN_CHORD_INPUT_W: f32 = 72.0;
+/// Kleinste Breite des Eingabefelds beim Umbenennen einer Sektion.
+const MIN_INPUT_W: f32 = 72.0;
 
 /// Die Zeitleiste als gpui Ansicht.
 pub struct TimelineView {
@@ -171,7 +162,6 @@ pub struct TimelineView {
     row_h: f32,
     extra_rows: usize,
     snap: Snap,
-    chords_open: bool,
     arrange_drag: Option<Drag>,
     editing: Option<Editing>,
     menu: Option<Menu>,
@@ -201,7 +191,6 @@ impl TimelineView {
             row_h: TRACK_ROW_H,
             extra_rows: 0,
             snap: Snap::Div(4),
-            chords_open: true,
             arrange_drag: None,
             editing: None,
             menu: None,
@@ -245,32 +234,11 @@ impl TimelineView {
         self.snap
     }
 
-    /// Ob die Akkordleiste offen ist.
-    pub fn chords_open(&self) -> bool {
-        self.chords_open
-    }
-
-    /// Höhe des Kopfbereichs (Lineal, Sektionen, Akkorde) über den Zeilen: [`HEADER_H`] bei
-    /// offener Akkordleiste, sonst kleiner.
+    /// Höhe des Kopfbereichs (Lineal, Sektionen) über den Zeilen: [`HEADER_H`].
     ///
     /// [`HEADER_H`]: crate::design::HEADER_H
     pub fn header_h(&self) -> f32 {
-        header_h(self.chords_open)
-    }
-
-    /// Höhe der Kopfzeile der Spurliste (TRACK, INSERTS, SENDS), damit ihre Zeilen auf einer
-    /// Höhe mit denen der Zeitleiste beginnen: [`TimelineView::header_h`] ohne das Lineal.
-    pub fn track_header_h(&self) -> f32 {
-        track_header_h(self.chords_open)
-    }
-
-    /// Öffnet oder schließt die Akkordleiste von außen (etwa beim Laden). Meldet nichts.
-    pub fn set_chords_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.chords_open != open {
-            self.chords_open = open;
-            self.scroll_y = self.clamped_scroll(self.scroll_y);
-            cx.notify();
-        }
+        HEADER_H
     }
 
     /// Tauscht das Projekt, etwa nach einem Edit. Cache Einträge entfernter Clips verfallen,
@@ -518,7 +486,7 @@ impl TimelineView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        // Ein Zug an Sektion oder Akkord hat Vorrang, beide Züge laufen nie zugleich.
+        // Ein Zug an einer Sektion hat Vorrang vor dem Zug eines Clips, beide laufen nie zugleich.
         if self.arrange_drag.is_some() {
             self.on_arrange_move(event, cx);
             return;
@@ -696,7 +664,7 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Linksklick in Sektions oder Akkordleiste.
+    /// Linksklick in der Sektionsleiste.
     fn on_header_down(
         &mut self,
         x: f32,
@@ -709,15 +677,6 @@ impl TimelineView {
         let tick = self.viewport.x_to_tick(f64::from(x));
         let double = clicks >= 2;
         match hit {
-            HeaderHit::Chevron => {
-                self.chords_open = !self.chords_open;
-                let scroll_y = self.scroll_y;
-                self.scroll_y = self.clamped_scroll(scroll_y);
-                cx.emit(TimelineEvent::ChordsToggled(self.chords_open));
-                if self.scroll_y != scroll_y {
-                    cx.emit(TimelineEvent::ScrollYChanged(self.scroll_y));
-                }
-            }
             HeaderHit::Section {
                 id,
                 zone: SectionZone::Triangle,
@@ -758,41 +717,15 @@ impl TimelineView {
                     }));
                 }
             }
-            HeaderHit::Chord(index) => {
-                let Some(at) = self.project.chords.get(index).map(|c| c.at) else {
-                    return;
-                };
-                if double {
-                    self.begin_edit(EditTarget::Chord(at), window, cx);
-                } else {
-                    self.arrange_drag = Some(Drag {
-                        target: DragTarget::Chord(at),
-                        grab: tick.saturating_sub(at),
-                        preview: None,
-                    });
-                }
-            }
-            HeaderHit::ChordEmpty => {
-                if double && let Some(at) = plan_chord(&self.project, self.snap, tick) {
-                    self.begin_edit(EditTarget::NewChord(at), window, cx);
-                }
-            }
             HeaderHit::None => {}
         }
     }
 
     fn header_hit(&self, x: f32, y: f32) -> HeaderHit {
-        header_hit(
-            &self.project,
-            &self.viewport,
-            self.chords_open,
-            Tick(meter_at_left(&self.project, &self.viewport).ticks_per_bar()),
-            x,
-            y,
-        )
+        header_hit(&self.project, &self.viewport, x, y)
     }
 
-    /// Rechtsklick: Kontextmenü für Sektion oder Akkord unter dem Zeiger.
+    /// Rechtsklick: Kontextmenü für die Sektion unter dem Zeiger.
     fn on_right_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.sync_width();
         self.commit_editing(cx);
@@ -800,11 +733,6 @@ impl TimelineView {
         let (x, y) = self.local(event.position);
         self.menu = match self.header_hit(x, y) {
             HeaderHit::Section { id, .. } => Some(MenuTarget::Section(id)),
-            HeaderHit::Chord(index) => self
-                .project
-                .chords
-                .get(index)
-                .map(|c| MenuTarget::Chord(c.at)),
             _ => None,
         }
         .map(|target| Menu { x, y, target });
@@ -887,8 +815,6 @@ impl TimelineView {
                 drag_section(&self.project, id, kind, pointer, drag.grab)
                     .map(|to| ArrangePreview::section(&self.project, id, to))
             }
-            DragTarget::Chord(at) => drag_chord(&self.project, at, self.snap, pointer, drag.grab)
-                .map(|to| ArrangePreview::chord(&self.project, at, to)),
         };
         cx.notify();
     }
@@ -909,9 +835,6 @@ impl TimelineView {
             DragTarget::Section(id, kind) => {
                 finish_section_drag(&self.project, id, kind, pointer, drag.grab)
             }
-            DragTarget::Chord(at) => {
-                finish_chord_drag(&self.project, at, self.snap, pointer, drag.grab)
-            }
         };
         if let Some(request) = request {
             cx.emit(TimelineEvent::Arrange(request));
@@ -927,14 +850,12 @@ impl TimelineView {
         if rename {
             let target = match menu.target {
                 MenuTarget::Section(id) => EditTarget::Section(id),
-                MenuTarget::Chord(at) => EditTarget::Chord(at),
             };
             self.begin_edit(target, window, cx);
             return;
         }
         let request = match menu.target {
             MenuTarget::Section(id) => delete_section_request(&self.project, id),
-            MenuTarget::Chord(at) => delete_chord_request(&self.project, at),
         };
         if let Some(request) = request {
             cx.emit(TimelineEvent::Arrange(request));
@@ -944,28 +865,11 @@ impl TimelineView {
 
     /// Position und Größe der Eingabe in der Zeitleiste: `(x, y, Breite, Höhe)`.
     fn input_rect(&self, target: EditTarget) -> Option<(f32, f32, f32, f32)> {
-        let chord_top = SECTION_TOP + SECTION_H;
-        let bar_h = chord_bar_h(self.chords_open);
         match target {
             EditTarget::Section(id) => {
                 let s = self.project.sections.iter().find(|s| s.id == id)?;
                 let r = section_rect(s, &self.viewport);
-                Some((r.x, r.y, r.w.max(MIN_CHORD_INPUT_W), r.h))
-            }
-            EditTarget::Chord(at) => {
-                let last_len = Tick(meter_at_left(&self.project, &self.viewport).ticks_per_bar());
-                let cell = visible_chords(&self.project.chords, &self.viewport, last_len)
-                    .find(|c| self.project.chords.get(c.index).is_some_and(|m| m.at == at))?;
-                Some((
-                    cell.x0,
-                    chord_top,
-                    (cell.x1 - cell.x0).max(MIN_CHORD_INPUT_W),
-                    bar_h,
-                ))
-            }
-            EditTarget::NewChord(at) => {
-                let x = self.viewport.tick_to_x(at) as f32;
-                Some((x, chord_top, NEW_CHORD_INPUT_W, bar_h))
+                Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
             }
         }
     }
@@ -994,7 +898,6 @@ impl Render for TimelineView {
             row_h: self.row_h,
             snap: self.snap,
             header_h: self.header_h(),
-            chords_open: self.chords_open,
             arrange: self.arrange_drag.as_ref().and_then(|d| d.preview.clone()),
             preview: self.drag.preview(),
         };
