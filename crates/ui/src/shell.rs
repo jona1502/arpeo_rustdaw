@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, actions, deferred, div, px,
+    App, AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, actions, deferred, div, px,
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
@@ -35,7 +35,7 @@ use crate::commands::{
     VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
-use crate::focus_guard::{FocusIn, orphaned};
+use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
 
 /// Was die Piano Roll von der Song Seite braucht: Revision, gewählter Clip und Raster.
 type PianoKey = (u64, Option<(TrackId, ClipId)>, Snap);
@@ -311,6 +311,9 @@ pub struct Shell {
     focus: FocusHandle,
     /// Tastaturfokus des Verlaufs im unteren Dock.
     history_focus: FocusHandle,
+    /// Der Fokus vor dem Öffnen des ersten offenen Fensters (Palette, Übersicht, Einstellungen,
+    /// BPM Frage) samt Ort, damit er beim Schließen zurückkehren kann.
+    prev_focus: Option<(FocusHandle, FocusIn)>,
     last_poll: Instant,
     docks: DockLayout,
     /// Der sichtbare Reiter im unteren Dock.
@@ -461,6 +464,7 @@ impl Shell {
             state: ShellState::new(link),
             focus: cx.focus_handle(),
             history_focus: cx.focus_handle(),
+            prev_focus: None,
             last_poll: Instant::now(),
             docks: DockLayout::default(),
             bottom_tab: BottomTab::default(),
@@ -675,6 +679,7 @@ impl Shell {
                 shell.answer_bpm_dialog(answer, remember, &paths, window, cx);
             },
         );
+        self.remember_focus(window, cx);
         let focus = dialog.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.bpm_dialog = Some((dialog, sub));
@@ -695,7 +700,7 @@ impl Shell {
             self.prefs.set_bpm_answer(Some(store));
         }
         if self.bpm_dialog.take().is_some() {
-            window.focus(&self.focus, cx);
+            self.restore_focus(window, cx);
         }
         if answer == BpmAnswer::Detect {
             self.detect_tempo(paths, cx);
@@ -839,6 +844,7 @@ impl Shell {
                 }
             },
         );
+        self.remember_focus(window, cx);
         let focus = palette.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.palette = Some((palette, sub));
@@ -848,7 +854,7 @@ impl Shell {
     /// Schließt die Palette und gibt den Fokus an die Shell zurück.
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.take().is_some() {
-            window.focus(&self.focus, cx);
+            self.restore_focus(window, cx);
             cx.notify();
         }
     }
@@ -871,6 +877,7 @@ impl Shell {
                 shell.close_shortcuts(window, cx);
             },
         );
+        self.remember_focus(window, cx);
         let focus = overlay.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.shortcuts = Some((overlay, sub));
@@ -900,6 +907,7 @@ impl Shell {
                 }
             },
         );
+        self.remember_focus(window, cx);
         let focus = view.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.settings = Some((view, sub));
@@ -909,7 +917,7 @@ impl Shell {
     /// Schließt das Einstellungsfenster und gibt den Fokus an die Shell zurück.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
-            window.focus(&self.focus, cx);
+            self.restore_focus(window, cx);
             cx.notify();
         }
     }
@@ -943,7 +951,7 @@ impl Shell {
     /// Schließt die Übersicht und gibt den Fokus an die Shell zurück.
     fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcuts.take().is_some() {
-            window.focus(&self.focus, cx);
+            self.restore_focus(window, cx);
             cx.notify();
         }
     }
@@ -1398,11 +1406,17 @@ impl Shell {
         self.mirror(&cmds, cx);
     }
 
-    /// Holt den Fokus zur Shell zurück, wenn er auf einem Element liegt, das nach einem Wechsel
-    /// von Seite oder Reiter nicht mehr gezeichnet wird. Ohne das fände gpui den Kontext "Shell"
-    /// nicht mehr, und Leertaste, Tab und Strg+Z täten nichts, bis man wieder klickt.
-    fn rescue_orphaned_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let held = FocusIn {
+    /// Ob ein Fenster offen ist, das den Fokus an sich nimmt.
+    fn modal_open(&self) -> bool {
+        self.palette.is_some()
+            || self.shortcuts.is_some()
+            || self.settings.is_some()
+            || self.bpm_dialog.is_some()
+    }
+
+    /// Wo der Fokus gerade liegt, soweit das Element nur zeitweise gezeichnet wird.
+    fn focus_in(&self, window: &Window, cx: &App) -> FocusIn {
+        FocusIn {
             song: self.song_page.read(cx).has_focus(window, cx),
             beat: self
                 .grid
@@ -1411,7 +1425,44 @@ impl Shell {
                 .contains_focused(window, cx),
             piano: self.piano.read(cx).has_focus(window, cx),
             history: self.history_focus.contains_focused(window, cx),
-        };
+        }
+    }
+
+    /// Merkt sich den Fokus, bevor ein Fenster ihn nimmt. Ist schon eins offen, bleibt der
+    /// ältere Merker stehen, denn der Fokus liegt dann im Fenster.
+    fn remember_focus(&mut self, window: &Window, cx: &App) {
+        if self.modal_open() {
+            return;
+        }
+        self.prev_focus = window
+            .focused(cx)
+            .map(|handle| (handle, self.focus_in(window, cx)));
+    }
+
+    /// Gibt den Fokus nach dem Schließen eines Fensters zurück: an das Element von vorher,
+    /// wenn es noch gezeichnet wird, sonst an die Shell. Bleibt ein anderes Fenster offen,
+    /// behält es den Fokus beim Schließen, der Merker bleibt dann stehen.
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open() {
+            window.focus(&self.focus, cx);
+            return;
+        }
+        let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
+        match self.prev_focus.take() {
+            Some((handle, held))
+                if restore_target(self.page, bottom, held) == Restore::Previous =>
+            {
+                window.focus(&handle, cx);
+            }
+            _ => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// Holt den Fokus zur Shell zurück, wenn er auf einem Element liegt, das nach einem Wechsel
+    /// von Seite oder Reiter nicht mehr gezeichnet wird. Ohne das fände gpui den Kontext "Shell"
+    /// nicht mehr, und Leertaste, Tab und Strg+Z täten nichts, bis man wieder klickt.
+    fn rescue_orphaned_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.focus_in(window, cx);
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
         if orphaned(self.page, bottom, held) {
             window.focus(&self.focus, cx);

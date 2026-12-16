@@ -42,8 +42,12 @@ pub enum Restore {
 }
 
 /// Entscheidet die Rückgabe des Fokus. `held` beschreibt, wo der Fokus vor dem Öffnen lag.
-pub fn restore_target(_page: Page, _bottom: Option<BottomTab>, _held: FocusIn) -> Restore {
-    Restore::Shell
+pub fn restore_target(page: Page, bottom: Option<BottomTab>, held: FocusIn) -> Restore {
+    if orphaned(page, bottom, held) {
+        Restore::Shell
+    } else {
+        Restore::Previous
+    }
 }
 
 #[cfg(test)]
@@ -103,7 +107,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn restore_goes_back_to_an_element_that_is_still_drawn() {
         let held = FocusIn { song: true, ..NONE };
         assert_eq!(restore_target(Page::Song, None, held), Restore::Previous);
@@ -132,7 +135,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn restore_of_an_untracked_element_goes_back_to_it() {
         // Fokus lag auf der Shell oder einem Element, das immer gezeichnet wird.
         assert_eq!(restore_target(Page::Song, None, NONE), Restore::Previous);
