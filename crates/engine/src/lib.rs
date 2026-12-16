@@ -2,16 +2,19 @@ pub mod engine;
 pub mod graph;
 pub mod insert;
 pub mod meter;
+mod notes;
 pub mod plan;
 mod playback;
 pub mod position;
 
 pub use engine::{
     COMMAND_CAPACITY, Command, CommandQueueFull, CommandReceiver, CommandSender, Engine,
-    PARAM_RAMP_MS, PLAN_CAPACITY, PLAN_FADE_FRAMES, STEPS, Track, command_queue, demo_engine,
+    NOTE_RELEASE_SECONDS, PARAM_RAMP_MS, PLAN_CAPACITY, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS, STEPS,
+    Track, command_queue, demo_engine,
 };
 pub use insert::{INSERT_SLOTS, InsertChain, InsertFx, InsertKind, InsertTarget};
 pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
+pub use notes::NOTE_VOICES;
 pub use plan::{AudioRegion, ClipAudio, NoteEvent, Plan, PlanTrack, TempoSegment, TempoTable};
 pub use position::{PositionReader, SongPosition};
 pub use rustdaw_dsp::denormal::enable_ftz_daz;

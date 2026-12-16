@@ -50,6 +50,14 @@ pub const PARAM_RAMP_MS: f32 = 10.0;
 /// unmittelbar klingt, lang genug, dass er nicht knackt (ADR 0019, Wert nach Hoertest anpassen).
 pub const PLAN_FADE_FRAMES: u32 = 64;
 
+/// Plan Spuren mit eigenem Instrument fuer Noten (ADR 0019 Schritt 6). Noten auf Spuren ab
+/// diesem Index bleiben still.
+pub const PLAN_NOTE_TRACKS: usize = 64;
+
+/// Release des eingebauten Instruments der Plan Spuren in Sekunden: so lange klingt eine Note
+/// nach ihrem Aus Ereignis nach.
+pub const NOTE_RELEASE_SECONDS: f32 = 0.15;
+
 /// Plaetze im Ring der Plaene zur Engine. Die Engine nimmt je Block nur den neuesten.
 pub const PLAN_CAPACITY: usize = 4;
 

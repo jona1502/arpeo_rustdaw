@@ -11,11 +11,15 @@
 //! einer Ueberblendung das naechste Ereignis, bleibt von den beiden auslaufenden Stroemen nur der
 //! lautere, der andere bricht ab (hoechstens mit dem Pegel, auf den er schon gesunken war).
 //!
+//! **Noten** (Schritt 6) spielen die eingebauten Instrumente in [`NoteBank`], sample genau in
+//! dieselbe Summe. Seek, Schleifenende, Stop und Plan Tausch lassen alle Stimmen kurz ausklingen.
+//!
 //! **Speicher.** Hier wird nichts angelegt und nichts freigegeben. Ein ersetzter Plan (und mit
 //! ihm seine Quellen) geht ueber den Rueckgabe Ring an die Sendeseite, sobald der Schweif ihn nicht
 //! mehr braucht.
 
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
+use crate::notes::{NOTE_BLOCK, NoteBank};
 use crate::plan::Plan;
 use crate::position::SongPosition;
 use std::f32::consts::FRAC_PI_4;
@@ -39,6 +43,8 @@ pub(crate) struct Playback {
     tail: Option<Tail>,
     /// Rate der Engine in Hz, ein Plan fuer eine andere Rate spielt Stille.
     rate: u32,
+    /// Instrumente der Plan Spuren fuer die Noten.
+    notes: NoteBank,
 }
 
 impl Playback {
@@ -50,6 +56,7 @@ impl Playback {
             fade_left: 0,
             tail: None,
             rate: sample_rate.round() as u32,
+            notes: NoteBank::new(sample_rate),
         }
     }
 
@@ -91,6 +98,9 @@ impl Playback {
             self.pos = new.tempo.tick_to_sample(old.tempo.sample_to_tick(old_pos));
         }
         let gain = self.stream_gain(playing);
+        // Klingende Noten des alten Plans enden, die Fader folgen den Spuren des neuen.
+        self.notes.release_all();
+        self.notes.set_tracks(&new);
         let old = self.plan.replace(new);
         self.begin_fade(gain, old, old_pos, rx);
         !had_content && self.has_content()
@@ -108,6 +118,7 @@ impl Playback {
         if was_playing {
             let gain = self.stream_gain(true);
             self.begin_fade(gain, None, self.pos, rx);
+            self.notes.release_all();
         }
     }
 
@@ -118,6 +129,7 @@ impl Playback {
         };
         let gain = self.stream_gain(playing);
         self.begin_fade(gain, None, self.pos, rx);
+        self.notes.release_all();
         self.pos = target;
     }
 
@@ -212,11 +224,13 @@ impl Playback {
             if self.fade_left > 0 {
                 len = len.min(self.fade_left as usize);
             }
+            len = len.min(NOTE_BLOCK);
             let (Some(sl), Some(sr)) = (l.get_mut(off..off + len), r.get_mut(off..off + len))
             else {
                 break; // kann nicht vorkommen, off + len ist hoechstens n
             };
 
+            let start = self.pos;
             if playing {
                 let (g0, dg) = if self.fade_left > 0 {
                     (
@@ -247,6 +261,12 @@ impl Playback {
                     rx.give_back_plan(p);
                 }
             }
+            // Noten nach den Bereichen, ausserhalb der Ueberblendung: sie blenden ueber ihre
+            // Huellkurven. Bei fremder Rate schweigen sie wie die Bereiche.
+            if let Some(plan) = self.plan.as_deref() {
+                let play = playing && plan.sample_rate == self.rate;
+                self.notes.render(plan, play, start, sl, sr);
+            }
             off += len;
 
             if let Some((start, end)) = loop_range
@@ -254,6 +274,7 @@ impl Playback {
             {
                 let gain = self.stream_gain(playing);
                 self.begin_fade(gain, None, self.pos, rx);
+                self.notes.release_all();
                 self.pos = start;
             }
         }
@@ -261,7 +282,7 @@ impl Playback {
 }
 
 /// Faktor links und rechts einer Spur: Pan mit gleicher Leistung mal Pegel, wie beim Testmuster.
-fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
+pub(crate) fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
     let angle = (pan + 1.0) * FRAC_PI_4;
     (angle.cos() * gain, angle.sin() * gain)
 }

@@ -257,6 +257,19 @@ impl<const N: usize> Synth<N> {
         self.release_mask(mask);
     }
 
+    /// Laesst alle klingenden Stimmen in `seconds` ausklingen, auch die schon losgelassenen,
+    /// und verwirft wartende Ereignisse. Fuer Spruenge der Wiedergabe (Seek, Schleife, Stop):
+    /// kurz genug, dass nichts nachhaengt, lang genug, dass nichts knackt.
+    pub fn release_all_in(&mut self, seconds: f32) {
+        self.events.clear();
+        // Gehaltene Stimmen gelten jetzt als losgelassen, freigegeben werden sie wie sonst am
+        // Ende ihrer Huellkurve in `render_chunk`.
+        let _ = self.pool.all_notes_off();
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            v.amp.release_in(seconds);
+        }
+    }
+
     /// Anzahl der klingenden Stimmen.
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count()
@@ -525,6 +538,32 @@ mod tests {
         let (l, r) = block(&mut s, 1024);
         assert!(l.iter().chain(r.iter()).all(|v| *v == 0.0));
         assert_eq!(s.active_voices(), 0);
+    }
+
+    #[test]
+    fn release_all_in_silences_every_voice_quickly() {
+        let mut s = synth(quick());
+        s.note_on(60, 1.0, 0);
+        s.note_on(64, 1.0, 0);
+        s.note_on(67, 1.0, 0);
+        block(&mut s, 2400);
+        // 64 klingt schon aus (50 ms), 60 und 67 sind gehalten, 72 wartet noch.
+        s.note_off(64, 0);
+        block(&mut s, 10);
+        s.note_on(72, 1.0, 500);
+        s.release_all_in(0.002);
+        assert_eq!(s.active_voices(), 3);
+        // 2 ms sind 96 Samples, danach muss alles still sein, auch die wartende Note.
+        block(&mut s, 100);
+        assert_eq!(s.active_voices(), 0);
+        let (l, r) = block(&mut s, 1024);
+        assert!(l.iter().chain(r.iter()).all(|v| *v == 0.0));
+        // Danach spielt der Synth normal weiter, mit der eingestellten Release.
+        s.note_on(60, 1.0, 0);
+        block(&mut s, 2400);
+        s.note_off(60, 0);
+        block(&mut s, 1200);
+        assert_eq!(s.active_voices(), 1);
     }
 
     #[test]
