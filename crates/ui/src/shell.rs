@@ -137,6 +137,8 @@ pub struct ShellState {
     events: Vec<Event>,
     /// Was der Nutzer geändert hat und sich rückgängig machen lässt.
     history: History,
+    /// Zuletzt an die Engine gegebener Schleifenbereich, `None` vor dem ersten Abgleich.
+    loop_range: Option<Option<(Tick, Tick)>>,
 }
 
 impl ShellState {
@@ -148,18 +150,28 @@ impl ShellState {
             meter: MeterState::new(),
             events: Vec::new(),
             history: History::new(),
+            loop_range: None,
         }
     }
 
     /// Springt mit der Engine an `tick` (Klick ins Lineal, Zum Anfang) und holt die Antwort
     /// sofort ab. Wird nicht aufgezeichnet.
-    pub fn seek(&mut self, _tick: Tick) {}
+    pub fn seek(&mut self, tick: Tick) {
+        self.send(Command::Seek { tick: tick.0 });
+    }
 
     /// Schaltet die Schleife der Engine an oder aus und holt die Antwort sofort ab.
-    pub fn set_engine_loop(&mut self, _on: bool) {}
+    pub fn set_engine_loop(&mut self, on: bool) {
+        self.send(Command::SetLoop { on });
+    }
 
     /// Gibt den Schleifenbereich der Zeitleiste an die Engine, nur wenn er sich geändert hat.
-    pub fn sync_loop_range(&mut self, _range: Option<(Tick, Tick)>) {}
+    pub fn sync_loop_range(&mut self, range: Option<(Tick, Tick)>) {
+        if self.loop_range != Some(range) {
+            self.loop_range = Some(range);
+            self.link.set_loop_range(range);
+        }
+    }
 
     /// Die Historie der Änderungen des Nutzers, etwa für die Anzeige in der Statusleiste.
     pub fn history(&self) -> &History {
@@ -1899,7 +1911,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seek_sends_the_tick_and_is_not_recorded() {
         let (mut s, probe) = state();
         s.seek(Tick(9600));
@@ -1912,7 +1923,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_engine_loop_sends_set_loop() {
         let (mut s, probe) = state();
         s.set_engine_loop(true);
@@ -1928,7 +1938,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_loop_range_goes_to_the_engine_only_when_it_changes() {
         let (mut s, probe) = state();
         let range = Some((Tick(3840), Tick(7680)));
