@@ -32,6 +32,8 @@ use crate::design::{RULER_H, TRACK_HEADER_H};
 use crate::history::{
     AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
 };
+use crate::mixer::FADER_RESET_DB;
+use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
@@ -63,6 +65,8 @@ use crate::song::track_ops::{
     NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
     display_order, duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
 };
+use crate::song::track_volume::{volume_edit, wheel_db};
+use crate::song::track_volume_view::VolumeBounds;
 use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_project};
 use crate::theme::Theme;
 use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
@@ -73,6 +77,7 @@ use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
 use crate::timeline::viewport::Snap;
+use crate::widgets::slider::{Scale, SliderState};
 
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +125,9 @@ pub enum SongEvent {
     SetSend(SetSendEdit),
     /// Die Seite hat eine Send Spur samt Send angelegt, ein Schritt. Schon angewendet.
     AddSendTrack(Box<AddSendTrackEdit>),
+    /// Die Seite hat die Lautstärke einer Spur am Regler im Spurkopf geändert, derselbe Edit
+    /// wie am Fader des Mixers. Schon angewendet, Schritte eines Zugs fassen sich zusammen.
+    Volume(SetVolumeEdit),
     /// Doppelklick auf einen MIDI Clip: die Shell zeigt die Piano Roll. Der Clip ist schon
     /// gewählt ([`SongPage::selected`]).
     OpenPianoRoll,
@@ -228,6 +236,13 @@ pub struct SongPage {
     pub(crate) sends: SendsView,
     /// Zählt jede Projektänderung, damit andere Ansichten (Mixer) nur dann eine Kopie holen.
     revision: u64,
+    /// Laufender Zug am Lautstärke Regler eines Spurkopfs. Der Wert steht im Projekt, hier
+    /// nur der Bezugspunkt des Zugs.
+    volume_drag: Option<(TrackId, SliderState)>,
+    /// Der Lautstärke Regler unter der Maus.
+    volume_hover: Option<TrackId>,
+    /// Lage der Lautstärke Regler im Fenster, vom letzten Zeichnen gemessen.
+    volume_bounds: VolumeBounds,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -292,6 +307,9 @@ impl SongPage {
             _subscriptions: subscriptions,
             sends: SendsView::default(),
             revision: 0,
+            volume_drag: None,
+            volume_hover: None,
+            volume_bounds: VolumeBounds::default(),
         }
     }
 
@@ -537,6 +555,108 @@ impl SongPage {
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::Edit(edit));
         self.project_edited(cx);
+    }
+
+    /// Stellt die Lautstärke einer Spur (Regler im Spurkopf): wendet den Edit an und meldet ihn.
+    /// Ohne Änderung oder ohne Spur passiert nichts.
+    pub fn set_track_volume(&mut self, track: TrackId, to: f32, cx: &mut Context<Self>) {
+        let Some(edit) = volume_edit(&self.project, track, to) else {
+            return;
+        };
+        edit.apply_project(&mut self.project);
+        cx.emit(SongEvent::Volume(edit));
+        self.project_edited(cx);
+    }
+
+    /// Linke Kante und Länge der Bahn des Lautstärke Reglers der Spur im Fenster.
+    fn volume_track(&self, track: TrackId) -> (f32, f32) {
+        self.volume_bounds
+            .borrow()
+            .get(&track)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Maustaste auf dem Lautstärke Regler bei `x` im Fenster: ein Doppelklick setzt auf 0 dB,
+    /// sonst beginnt ein Zug (mit `fine` bleibt der Griff stehen und folgt der Maus langsam).
+    pub(crate) fn volume_down(
+        &mut self,
+        track: TrackId,
+        x: f32,
+        clicks: usize,
+        fine: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if clicks >= 2 {
+            self.volume_drag = None;
+            self.set_track_volume(track, FADER_RESET_DB, cx);
+            cx.notify();
+            return;
+        }
+        let Some(db) = self.project.track(track).map(|t| t.volume_db) else {
+            return;
+        };
+        let (left, width) = self.volume_track(track);
+        let mut state = SliderState::new(Scale::Level, db).with_default(FADER_RESET_DB);
+        let changed = state.begin_drag(x - left, width, fine);
+        self.volume_drag = Some((track, state));
+        if changed {
+            self.set_track_volume(track, state.value(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Die Maus bewegt sich während eines Zugs am Lautstärke Regler. Ist die Taste nicht mehr
+    /// gedrückt (außerhalb des Fensters losgelassen), endet der Zug.
+    pub(crate) fn volume_move(
+        &mut self,
+        x: f32,
+        fine: bool,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((track, mut state)) = self.volume_drag else {
+            return;
+        };
+        if !pressed {
+            self.volume_up(cx);
+            return;
+        }
+        let (left, width) = self.volume_track(track);
+        let changed = state.drag_to(x - left, width, fine);
+        self.volume_drag = Some((track, state));
+        if changed {
+            self.set_track_volume(track, state.value(), cx);
+        }
+    }
+
+    /// Beendet einen Zug am Lautstärke Regler.
+    pub(crate) fn volume_up(&mut self, cx: &mut Context<Self>) {
+        if self.volume_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Ein Schritt des Mausrads auf dem Lautstärke Regler der Spur.
+    pub(crate) fn nudge_track_volume(&mut self, track: TrackId, up: bool, cx: &mut Context<Self>) {
+        if let Some(db) = self.project.track(track).map(|t| t.volume_db) {
+            self.set_track_volume(track, wheel_db(db, up), cx);
+        }
+    }
+
+    /// Die Maus betritt oder verlässt den Lautstärke Regler der Spur.
+    pub(crate) fn hover_volume(&mut self, track: TrackId, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some(track)
+        } else if self.volume_hover == Some(track) {
+            None
+        } else {
+            self.volume_hover
+        };
+        if next != self.volume_hover {
+            self.volume_hover = next;
+            cx.notify();
+        }
     }
 
     /// Legt eine neue Send Spur (Bus) unter den vorhandenen an: wendet den Edit an und meldet ihn.
@@ -1319,6 +1439,9 @@ impl Render for SongPage {
             picker: self.picker.as_ref().map(|p| (p.track, &p.focus)),
             cols,
             collapsed: Some(&self.collapsed),
+            volume_drag: self.volume_drag.map(|(track, _)| track),
+            volume_hover: self.volume_hover,
+            volume_bounds: Some(&self.volume_bounds),
         };
         let rows = track_list::rows_with_ui(
             &self.project,
