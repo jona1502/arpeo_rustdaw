@@ -71,23 +71,32 @@ pub enum ThemeMode {
 impl ThemeMode {
     /// Der jeweils andere Modus.
     pub const fn toggled(self) -> Self {
-        // Stub, folgt im nächsten Commit.
-        self
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
     }
 }
 
 impl Theme {
     /// Das helle Theme.
     pub const fn light() -> Self {
-        // Stub, folgt im nächsten Commit.
-        Self::dark()
+        Self {
+            background: Color::hex(0xf4f5f8),
+            surface: Color::hex(0xffffff),
+            border: Color::hex(0xc3c8d3),
+            text: Color::hex(0x14171d),
+            text_muted: Color::hex(0x4a5161),
+            accent: Color::hex(0x2358d6),
+        }
     }
 
     /// Das Theme zum Modus.
     pub const fn for_mode(mode: ThemeMode) -> Self {
-        // Stub, folgt im nächsten Commit.
-        let _ = mode;
-        Self::dark()
+        match mode {
+            ThemeMode::Dark => Self::dark(),
+            ThemeMode::Light => Self::light(),
+        }
     }
 
     /// Das dunkle Theme.
@@ -140,7 +149,6 @@ mod tests {
     const MODES: [ThemeMode; 2] = [ThemeMode::Dark, ThemeMode::Light];
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn text_contrast_is_sufficient_in_both_themes() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
@@ -160,7 +168,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn surfaces_are_distinct_in_both_themes() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
@@ -176,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn light_theme_differs_from_dark_and_is_brighter() {
         let (d, l) = (Theme::dark(), Theme::light());
         assert_ne!(d, l);
@@ -191,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggled_flips_and_is_an_involution() {
         assert_eq!(ThemeMode::Dark.toggled(), ThemeMode::Light);
         assert_eq!(ThemeMode::Light.toggled(), ThemeMode::Dark);
