@@ -4,9 +4,14 @@
 //! und ist testbar, die Ansichten folgen in `titlebar` und `transport_bar`.
 
 pub mod audio_info;
+pub mod dropdown;
+pub mod frame;
 pub mod menu;
+pub mod parts;
 pub mod state;
 pub mod time_display;
+pub mod titlebar;
+pub mod transport_bar;
 
 pub use audio_info::AudioInfo;
 pub use state::ChromeState;

@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use crate::browser::{Browser, StatusMessage};
+use crate::chrome::{AudioInfo, ChromeState};
 use crate::commands::{
     CommandId, EDIT_REDO, EDIT_UNDO, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY,
     VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
@@ -208,6 +209,8 @@ pub struct Shell {
     browser: Entity<Browser>,
     /// Letzte Meldung in der Statusleiste, etwa nach einem Drop.
     status: Option<SharedString>,
+    /// Zustand von Titel- und Transportleiste: offenes Menü, Audio Gerät, Knöpfe.
+    pub(crate) chrome: ChromeState,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
@@ -259,6 +262,7 @@ impl Shell {
             beat_page,
             browser,
             status: None,
+            chrome: ChromeState::new(AudioInfo::mock()),
             _grid_commands: grid_commands,
             _browser_status: browser_status,
             palette: None,
@@ -367,8 +371,14 @@ impl Shell {
         }
     }
 
+    /// Setzt die Angaben zum Audio Gerät, die die Titelleiste zeigt.
+    pub fn set_audio_info(&mut self, audio: AudioInfo, cx: &mut Context<Self>) {
+        self.chrome.audio = audio;
+        cx.notify();
+    }
+
     /// Führt den Befehl zur Kennung aus. Unbekannte Kennungen tun nichts.
-    fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
+    pub(crate) fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
         match id {
             TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
             TRANSPORT_PLAY => self.play(cx),
