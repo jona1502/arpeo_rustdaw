@@ -244,8 +244,8 @@ impl Theme {
 
     /// Randfarbe eines Clips: die Spurfarbe stärker als in [`Theme::clip_fill`] über den
     /// Hintergrund gelegt.
-    pub const fn clip_border(&self, _track: Color) -> Color {
-        self.background
+    pub const fn clip_border(&self, track: Color) -> Color {
+        self.background.mix(track, CLIP_BORDER_PERCENT)
     }
 
     /// Kontrastverhältnis zweier Farben nach WCAG 2, Werte von 1 bis 21.
@@ -362,7 +362,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_border_sits_between_fill_and_track_colour() {
         // Randpixel des Piano Clips im Entwurf: 0x2c303c.
         let t = Theme::dark();
