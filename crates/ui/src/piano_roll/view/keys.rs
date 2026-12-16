@@ -1,5 +1,5 @@
-//! Tastatur der Piano Roll: Löschen, Quantisieren, Escape, Zwischenablage, Pfeile und die
-//! Schritteingabe.
+//! Tastatur der Piano Roll: Löschen, Quantisieren, Escape, Zwischenablage, Pfeile, die
+//! Schritteingabe und das Tastaturklavier (Strg+K, siehe `typing`).
 
 use gpui::{Context, KeyDownEvent, KeyUpEvent, Modifiers};
 use rustdaw_model::Note;
@@ -14,9 +14,13 @@ const QUANTIZE_PERCENT: u8 = 100;
 
 impl PianoRollView {
     /// Schaltet die Schritteingabe um. Aus: Tasten loslassen und den Cursor zurücksetzen.
-    pub(super) fn toggle_step_mode(&mut self) {
+    pub(super) fn toggle_step_mode(&mut self, cx: &mut Context<Self>) {
         self.step_mode = !self.step_mode;
         self.step.reset();
+        if self.step_mode {
+            // Beide Betriebsarten belegen dieselben Tasten.
+            self.set_typing_mode(false, cx);
+        }
     }
 
     /// Taste der Schritteingabe. `true`, wenn sie verbraucht wurde.
@@ -51,14 +55,18 @@ impl PianoRollView {
         true
     }
 
-    /// Strg+A, C, X, V und D. `true`, wenn die Taste verbraucht wurde, andere Strg Kombinationen
+    /// Strg+A, C, X, V, D und K. `true`, wenn die Taste verbraucht wurde, andere Strg Kombinationen
     /// (Undo, Redo) bleiben unberührt und laufen weiter zu den globalen Kürzeln.
     fn ctrl_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(open) = self.open.as_ref() else {
             return false;
         };
-        if !matches!(key, "a" | "c" | "x" | "v" | "d") {
+        if !matches!(key, "a" | "c" | "x" | "v" | "d" | "k") {
             return false;
+        }
+        if key == "k" {
+            self.toggle_typing_mode(cx);
+            return true;
         }
         let (before, len) = (open.notes.clone(), open.length);
         let selected = self.selected.clone();
@@ -140,6 +148,9 @@ impl PianoRollView {
     }
 
     pub(super) fn on_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if self.typing_mode && self.typing_key_up(event.keystroke.key.as_str(), cx) {
+            return;
+        }
         let Some(open) = self.open.as_ref().filter(|_| self.step_mode) else {
             return;
         };
@@ -167,6 +178,10 @@ impl PianoRollView {
             if !m.shift && self.ctrl_key(key, cx) {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.typing_mode && self.typing_key(key, cx) {
+            cx.stop_propagation();
             return;
         }
         if self.step_mode && self.step_key(key, cx) {

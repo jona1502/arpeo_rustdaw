@@ -40,6 +40,16 @@
 //! setzt ihn. `q` ist dann eine Note und quantisiert nicht. Es klingt nichts, die Noten landen
 //! nur im Clip.
 //!
+//! Der Knopf "Tastatur" (Strg+K) schaltet das Tastaturklavier ein: die Tasten der Schritteingabe
+//! (gleiche Belegung, QWERTZ) leuchten auf der Klaviatur links auf, solange sie gehalten werden.
+//! Pfeil hoch und runter wechseln die Oktave, Bild hoch und runter die Velocity. Es klingt
+//! nichts, der Ton folgt, sobald die Engine Noten spielt. Läuft die Wiedergabe und ist der
+//! Aufnahmeknopf der Transportleiste scharf, schreiben Tastendruck und Loslassen Noten an die
+//! Position des Abspielkopfs in den offenen Clip (optional mit gerastetem Beginn, Knopf
+//! "Quantisieren"). Noten außerhalb des Clips fallen weg, die Kopfleiste weist darauf hin. Ein
+//! Durchlauf bis Stop oder Ausschalten ist ein Undo Schritt (siehe [`super::typing`]). Das
+//! Tastaturklavier und die Schritteingabe schließen sich aus.
+//!
 //! # Aufbau
 //!
 //! Diese Datei hält den Zustand, die öffentliche Schnittstelle und `Render`. Die Untermodule
@@ -56,6 +66,7 @@ mod header;
 mod keys;
 mod mouse;
 mod paint;
+mod typing;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -80,7 +91,9 @@ use super::geometry::{
 use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
 use super::step_input::StepInput;
+use super::typing::RecordSession;
 use crate::design::FONT_LABEL;
+use crate::keys_piano::KeysPiano;
 use crate::theme::{Color, Theme};
 use crate::timeline::viewport::{Snap, Viewport};
 
@@ -125,6 +138,8 @@ pub enum PianoRollEvent {
 struct Open {
     track: TrackId,
     clip: ClipId,
+    /// Beginn des Clips im Song, daraus folgen die Ticks im Clip bei der Aufnahme.
+    start: Tick,
     length: Tick,
     color: Option<Rgb>,
     /// Aktuelle Noten, sortiert. Während eines Zugs die Vorschau.
@@ -137,6 +152,14 @@ struct Layout {
     grid_w: f32,
     grid_h: f32,
     lane_h: f32,
+}
+
+/// Stand des Transports, wie ihn der Besitzer meldet ([`PianoRollView::set_transport`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TransportInfo {
+    playing: bool,
+    armed: bool,
+    playhead: Tick,
 }
 
 /// Die Piano Roll als gpui Ansicht.
@@ -179,6 +202,19 @@ pub struct PianoRollView {
     step_mode: bool,
     /// Cursor und gehaltene Tasten der Schritteingabe.
     step: StepInput,
+    /// Ob das Tastaturklavier an ist: Tasten zeigen sich auf der Klaviatur und werden bei
+    /// laufender Aufnahme in den Clip geschrieben. Schließt die Schritteingabe aus.
+    typing_mode: bool,
+    /// Belegung, Oktave, Velocity und gehaltene Tasten des Tastaturklaviers.
+    typing: KeysPiano,
+    /// Ob beim Aufnehmen nur der Beginn der Noten aufs Raster gerastet wird.
+    typing_quantize: bool,
+    /// Der laufende Aufnahmedurchlauf, ein Undo Schritt.
+    record: Option<RecordSession>,
+    /// Letzte Position im Clip während des Durchlaufs, Ende für gehaltene Noten bei Stop.
+    record_at: Tick,
+    /// Transportstand vom Besitzer.
+    transport: TransportInfo,
     /// Interne Zwischenablage von Strg+C und Strg+X, bleibt über Clipwechsel erhalten.
     board: Option<Board>,
     /// Wo Strg+V ohne Schritteingabe einfügt: hinter dem zuletzt kopierten oder eingefügten Block.
@@ -219,6 +255,12 @@ impl PianoRollView {
             blur: None,
             step_mode: false,
             step: StepInput::new(),
+            typing_mode: false,
+            typing: KeysPiano::new(),
+            typing_quantize: false,
+            record: None,
+            record_at: Tick::ZERO,
+            transport: TransportInfo::default(),
             board: None,
             paste_at: Tick::ZERO,
             bounds: Rc::new(Cell::new(Bounds::default())),
@@ -233,12 +275,13 @@ impl PianoRollView {
         self.drag = None;
         self.clip_drag = None;
         self.hover_note = None;
-        let midi = clip.and_then(|(track, clip)| match clip.content {
+        let mut midi = clip.and_then(|(track, clip)| match clip.content {
             ClipContent::Midi { mut notes } => {
                 sort_notes(&mut notes);
                 Some(Open {
                     track,
                     clip: clip.id,
+                    start: clip.start,
                     length: clip.length,
                     color: clip.color,
                     notes,
@@ -247,7 +290,16 @@ impl PianoRollView {
             ClipContent::Audio { .. } => None,
         });
         let same = matches!((&self.open, &midi), (Some(a), Some(b)) if a.track == b.track && a.clip == b.clip);
+        if !same {
+            // Der Durchlauf gehört zum alten Clip und endet mit ihm.
+            self.finish_recording(cx);
+        }
         if same {
+            // Während der Aufnahme zeigt die Ansicht die Vorschau, nicht den Stand des Projekts.
+            if let (Some(old), Some(new), true) = (&self.open, midi.as_mut(), self.record.is_some())
+            {
+                new.notes = old.notes.clone();
+            }
             let len = midi.as_ref().map_or(0, |o| o.notes.len());
             self.selected.retain(|i| *i < len);
         } else {
@@ -255,6 +307,7 @@ impl PianoRollView {
             self.pending_fit = midi.is_some();
             // Anderer oder geschlossener Clip: Tasten loslassen, Cursor an den Clipanfang.
             self.step.reset();
+            self.typing.release_all();
         }
         self.open = midi;
         cx.notify();
@@ -300,8 +353,9 @@ impl PianoRollView {
         }
         let handle = cx.focus_handle();
         // Fokusverlust: gehaltene Tasten loslassen, sonst blieben sie hängen.
-        self.blur = Some(cx.on_blur(&handle, window, |this, _, _| {
+        self.blur = Some(cx.on_blur(&handle, window, |this, _, cx| {
             this.step.release_keys();
+            this.release_typing(cx);
         }));
         self.focus = Some(handle.clone());
         handle
@@ -443,6 +497,7 @@ impl Render for PianoRollView {
             clip_len: open.length,
             handle_active: self.hover_edge || self.clip_drag.is_some(),
             step_cursor: self.step_mode.then(|| self.step.cursor()),
+            pressed: self.typing.held_pitches(),
             show_names: self.show_names,
         };
         let header = self.header(cx);

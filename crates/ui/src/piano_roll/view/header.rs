@@ -32,17 +32,35 @@ impl PianoRollView {
             .bg(Hsla::from(t.panel))
             .border_b_1()
             .border_color(Hsla::from(t.border_strong))
-            .child(self.header_button(root, cx, |v| v.scale = v.scale.next_root()))
-            .child(self.header_button(scale, cx, |v| v.scale = v.scale.next_scale()))
-            .child(self.header_button(chord, cx, |v| v.chord = v.chord.next()))
+            .child(self.header_button(root, cx, |v, _| v.scale = v.scale.next_root()))
+            .child(self.header_button(scale, cx, |v, _| v.scale = v.scale.next_scale()))
+            .child(self.header_button(chord, cx, |v, _| v.chord = v.chord.next()))
             .child(self.step_button(cx))
+            .child(self.typing_button(cx))
+            .when(self.typing_mode, |d| {
+                d.child(self.styled_button(
+                    "Quantisieren".to_owned(),
+                    self.typing_quantize,
+                    cx,
+                    Self::toggle_typing_quantize,
+                ))
+            })
             .when(self.step_mode, |d| d.child(self.octave_label()))
+            .when(self.typing_mode, |d| d.child(self.typing_label()))
             .child(
-                self.styled_button("Namen".to_owned(), self.show_names, cx, |v| {
+                self.styled_button("Namen".to_owned(), self.show_names, cx, |v, _| {
                     v.show_names = !v.show_names
                 }),
             )
             .child(div().flex_1())
+            .when_some(self.typing_hint(), |d, text| {
+                d.child(
+                    div()
+                        .text_size(px(FONT_SMALL))
+                        .text_color(Hsla::from(t.text_muted))
+                        .child(SharedString::from(text)),
+                )
+            })
             .when_some(self.hover_text(), |d, text| {
                 d.child(
                     div()
@@ -69,6 +87,30 @@ impl PianoRollView {
         )
     }
 
+    /// Schalter des Tastaturklaviers (Strg+K), gefärbt solange es an ist.
+    fn typing_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        self.styled_button(
+            "Tastatur".to_owned(),
+            self.typing_mode,
+            cx,
+            Self::toggle_typing_mode,
+        )
+    }
+
+    /// Oktave und Velocity des Tastaturklaviers, zum Beispiel "C4 · Velocity 100".
+    fn typing_label(&self) -> impl IntoElement + use<> {
+        let midi = (i16::from(self.typing.octave()) + 1) * 12;
+        let text = format!(
+            "{} · Velocity {}",
+            pitch_name(u8::try_from(midi).unwrap_or(0)),
+            self.typing.velocity()
+        );
+        div()
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(self.theme.text_muted))
+            .child(SharedString::from(text))
+    }
+
     /// Aktuelle Oktave der Schritteingabe als Name des tiefsten C, zum Beispiel "C4".
     fn octave_label(&self) -> impl IntoElement + use<> {
         let midi = (i16::from(self.step.octave()) + 1) * 12;
@@ -84,7 +126,7 @@ impl PianoRollView {
         &self,
         label: String,
         cx: &Context<Self>,
-        step: fn(&mut Self),
+        step: fn(&mut Self, &mut Context<Self>),
     ) -> impl IntoElement + use<> {
         self.styled_button(label, false, cx, step)
     }
@@ -95,7 +137,7 @@ impl PianoRollView {
         label: String,
         active: bool,
         cx: &Context<Self>,
-        step: fn(&mut Self),
+        step: fn(&mut Self, &mut Context<Self>),
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let bg = if active {
@@ -119,7 +161,7 @@ impl PianoRollView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    step(this);
+                    step(this, cx);
                     // Die Tasten der Schritteingabe brauchen den Fokus der Ansicht.
                     if let Some(focus) = &this.focus {
                         window.focus(focus, cx);

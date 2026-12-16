@@ -57,6 +57,8 @@ pub(super) struct PaintInput {
     pub(super) step_cursor: Option<Tick>,
     /// Ob Notennamen in die Noten gezeichnet werden.
     pub(super) show_names: bool,
+    /// Tonhöhen der gehaltenen Tasten des Tastaturklaviers, auf der Klaviatur hervorgehoben.
+    pub(super) pressed: Vec<u8>,
 }
 
 fn hsla(c: Color) -> Hsla {
@@ -354,6 +356,14 @@ fn paint_keys(input: &PaintInput, frame: &Frame, grid_h: f32, window: &mut Windo
                 frame.rect(0.0, y + input.row_h - 1.0, KEYS_W, 1.0),
                 hsla(t.border),
             ));
+        }
+        if input.pressed.contains(&pitch) {
+            let w = if is_black_key(pitch) {
+                KEYS_W * BLACK_KEY_FRAC
+            } else {
+                KEYS_W
+            };
+            window.paint_quad(fill(frame.rect(0.0, y, w, input.row_h), hsla(t.accent)));
         }
         if pitch % 12 == 0 {
             let name = SharedString::from(pitch_name(pitch));

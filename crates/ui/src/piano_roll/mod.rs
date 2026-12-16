@@ -41,6 +41,8 @@ impl NotesEdit {
     pub const PLACE_CHORD: &'static str = "Akkord setzen";
     /// Label für eine Note der Schritteingabe ([`step_input::StepInput`]).
     pub const STEP_INPUT: &'static str = "Note eingeben";
+    /// Label für einen Aufnahmedurchlauf mit dem Tastaturklavier ([`typing::RecordSession`]).
+    pub const RECORD: &'static str = "Noten aufnehmen";
     /// Label für [`notes::move_notes`].
     pub const MOVE: &'static str = "Noten verschieben";
     /// Label für [`notes::resize_note`].
