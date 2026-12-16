@@ -137,28 +137,78 @@ pub enum PatternOp {
 }
 
 /// Die Einträge des Zeilenmenüs in Anzeigereihenfolge.
-pub const ROW_MENU: &[PatternOp] = &[];
+pub const ROW_MENU: &[PatternOp] = &[
+    PatternOp::Clear,
+    PatternOp::Every(2),
+    PatternOp::Every(4),
+    PatternOp::Invert,
+    PatternOp::Rotate(-1),
+    PatternOp::Rotate(1),
+];
+
+/// Dauer, in der ein ausgelöster Step aufleuchtet.
+pub const PULSE_MS: u128 = 150;
 
 impl PatternOp {
     /// Beschriftung im Menü und im Verlauf.
     pub fn label(self) -> String {
-        todo!("implemented in next commit")
+        match self {
+            PatternOp::Clear => "Leeren".to_owned(),
+            PatternOp::Every(n) => format!("Jeder {n}. Step"),
+            PatternOp::Invert => "Umkehren".to_owned(),
+            PatternOp::Rotate(n) if n < 0 => "Verschieben \u{2190}".to_owned(),
+            PatternOp::Rotate(_) => "Verschieben \u{2192}".to_owned(),
+        }
     }
 }
 
 /// Ergebnis von `op` auf `steps`, gleiche Länge wie die Eingabe.
-pub fn apply_op(_steps: &[bool], _op: PatternOp) -> Vec<bool> {
-    todo!("implemented in next commit")
+pub fn apply_op(steps: &[bool], op: PatternOp) -> Vec<bool> {
+    let len = steps.len();
+    match op {
+        PatternOp::Clear => vec![false; len],
+        // Ein Abstand von 0 ergibt kein Muster, dann bleibt alles wie es ist.
+        PatternOp::Every(0) => steps.to_vec(),
+        PatternOp::Every(n) => (0..len).map(|i| i % n == 0).collect(),
+        PatternOp::Invert => steps.iter().map(|on| !on).collect(),
+        PatternOp::Rotate(n) => {
+            let mut out = vec![false; len];
+            if len == 0 {
+                return out;
+            }
+            // Der Rest ist kleiner als len, passt also in isize und zurück.
+            let shift = n.rem_euclid(len as isize) as usize;
+            for (i, &on) in steps.iter().enumerate() {
+                out[(i + shift) % len] = on;
+            }
+            out
+        }
+    }
 }
 
 /// Die kleinste Liste an Umschaltbefehlen, die `old` in `new` überführt.
-pub fn diff_steps(_track: TrackId, _old: &[bool], _new: &[bool]) -> Vec<Command> {
-    todo!("implemented in next commit")
+pub fn diff_steps(track: TrackId, old: &[bool], new: &[bool]) -> Vec<Command> {
+    old.iter()
+        .zip(new)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .filter_map(|(i, _)| {
+            Some(Command::ToggleStep {
+                track,
+                step: u16::try_from(i).ok()?,
+            })
+        })
+        .collect()
 }
 
 /// Stärke des Aufleuchtens eines Steps in Prozent, `elapsed` nach dem Auslösen.
-pub fn pulse_percent(_elapsed: std::time::Duration) -> u8 {
-    todo!("implemented in next commit")
+pub fn pulse_percent(elapsed: std::time::Duration) -> u8 {
+    let ms = elapsed.as_millis();
+    if ms >= PULSE_MS {
+        return 0;
+    }
+    // ms < PULSE_MS, der Wert liegt zwischen 1 und 100.
+    (100 - ms * 100 / PULSE_MS) as u8
 }
 
 /// Eine Änderung des Grids, die als ein Undo Schritt gilt.
@@ -173,54 +223,110 @@ pub struct GridEdit {
 impl StepGridState {
     /// Beginnt einen Zeichenzug. Der Wert ist das Gegenteil der Zelle, die Zelle wird sofort
     /// geändert. Liefert den Befehl für die Engine, `None` außerhalb des Bereichs.
-    pub fn begin_paint(&mut self, _row: usize, _step: usize) -> Option<Command> {
-        todo!("implemented in next commit")
+    pub fn begin_paint(&mut self, row: usize, step: usize) -> Option<Command> {
+        let cmd = self.toggle(row, step)?;
+        self.cursor = (row, step);
+        self.paint = Some(Paint {
+            row,
+            value: self.rows[row].steps[step],
+            cmds: vec![cmd],
+        });
+        Some(cmd)
     }
 
     /// Zieht den Zeichenzug über eine Zelle. Nur die Zeile des Beginns zählt, Zellen mit dem
     /// Wert bleiben unberührt.
-    pub fn paint_over(&mut self, _row: usize, _step: usize) -> Option<Command> {
-        todo!("implemented in next commit")
+    pub fn paint_over(&mut self, row: usize, step: usize) -> Option<Command> {
+        let paint = self.paint.as_ref()?;
+        if paint.row != row || self.rows.get(row)?.steps.get(step) == Some(&paint.value) {
+            return None;
+        }
+        let cmd = self.toggle(row, step)?;
+        self.cursor = (row, step);
+        self.paint.as_mut()?.cmds.push(cmd);
+        Some(cmd)
     }
 
     /// Beendet den Zeichenzug und liefert ihn als einen Edit, `None` ohne Änderung.
     pub fn end_paint(&mut self) -> Option<GridEdit> {
-        todo!("implemented in next commit")
+        let paint = self.paint.take()?;
+        let name = &self.rows[paint.row].name;
+        let n = paint.cmds.len();
+        let label = match (paint.value, n) {
+            (true, 1) => format!("{name}: Step gesetzt"),
+            (false, 1) => format!("{name}: Step gelöscht"),
+            (true, n) => format!("{name}: {n} Steps gesetzt"),
+            (false, n) => format!("{name}: {n} Steps gelöscht"),
+        };
+        Some(GridEdit {
+            cmds: paint.cmds,
+            label,
+        })
     }
 
     /// Ob gerade ein Zeichenzug läuft.
     pub fn is_painting(&self) -> bool {
-        todo!("implemented in next commit")
+        self.paint.is_some()
     }
 
     /// Wendet `op` auf die Zeile an und liefert die Änderung als einen Edit.
-    pub fn run_op(&mut self, _row: usize, _op: PatternOp) -> Option<GridEdit> {
-        todo!("implemented in next commit")
+    pub fn run_op(&mut self, row: usize, op: PatternOp) -> Option<GridEdit> {
+        let r = self.rows.get_mut(row)?;
+        let new = apply_op(&r.steps, op);
+        let cmds = diff_steps(r.id, &r.steps, &new);
+        if cmds.is_empty() {
+            return None;
+        }
+        r.steps = new;
+        Some(GridEdit {
+            cmds,
+            label: format!("{}: {}", r.name, op.label()),
+        })
     }
 
     /// Die Zelle des Tastaturcursors als (Zeile, Step).
     pub fn cursor(&self) -> (usize, usize) {
-        todo!("implemented in next commit")
+        self.cursor
     }
 
     /// Bewegt den Cursor um Zeilen und Steps, geklemmt auf das Grid.
-    pub fn move_cursor(&mut self, _d_row: isize, _d_step: isize) {
-        todo!("implemented in next commit")
+    pub fn move_cursor(&mut self, d_row: isize, d_step: isize) {
+        let (row, step) = self.cursor;
+        let row = row.saturating_add_signed(d_row);
+        let row = row.min(self.rows.len().saturating_sub(1));
+        let len = self.rows.get(row).map_or(0, |r| r.steps.len());
+        let step = step
+            .saturating_add_signed(d_step)
+            .min(len.saturating_sub(1));
+        self.cursor = (row, step);
     }
 
-    /// Setzt die Cursor Zeile (ab 0), falls es sie gibt.
-    pub fn select_row(&mut self, _row: usize) {
-        todo!("implemented in next commit")
+    /// Setzt die Cursor Zeile (ab 0), falls es sie gibt. Die Spalte bleibt, soweit die
+    /// Zeile sie hat.
+    pub fn select_row(&mut self, row: usize) {
+        if row < self.rows.len() {
+            let len = self.rows[row].steps.len();
+            self.cursor = (row, self.cursor.1.min(len.saturating_sub(1)));
+        }
     }
 
     /// Setzt den Cursor auf eine Zelle, falls es sie gibt.
-    pub fn set_cursor(&mut self, _row: usize, _step: usize) {
-        todo!("implemented in next commit")
+    pub fn set_cursor(&mut self, row: usize, step: usize) {
+        if self.rows.get(row).is_some_and(|r| step < r.steps.len()) {
+            self.cursor = (row, step);
+        }
     }
 
     /// Schaltet den Step unter dem Cursor um.
     pub fn toggle_cursor(&mut self) -> Option<GridEdit> {
-        todo!("implemented in next commit")
+        let (row, step) = self.cursor;
+        let cmd = self.toggle(row, step)?;
+        let on = self.rows[row].steps[step];
+        let name = &self.rows[row].name;
+        Some(GridEdit {
+            cmds: vec![cmd],
+            label: format!("{name}: Step {}", if on { "gesetzt" } else { "gelöscht" }),
+        })
     }
 }
 
@@ -236,18 +342,34 @@ pub struct ToggleStepsEdit {
 
 impl ToggleStepsEdit {
     /// Der Edit zu den Befehlen, andere Befehle als `ToggleStep` zählen nicht.
-    pub fn from_commands(_cmds: &[Command], _label: String) -> Self {
-        todo!("implemented in next commit")
+    pub fn from_commands(cmds: &[Command], label: String) -> Self {
+        let toggles = cmds
+            .iter()
+            .filter_map(|c| match *c {
+                Command::ToggleStep { track, step } => Some((track, step)),
+                _ => None,
+            })
+            .collect();
+        Self { toggles, label }
     }
 }
 
 impl crate::history::Edit for ToggleStepsEdit {
-    fn apply(&self, _out: &mut crate::history::Commands) {
-        todo!("implemented in next commit")
+    fn apply(&self, out: &mut crate::history::Commands) {
+        out.extend(
+            self.toggles
+                .iter()
+                .map(|&(track, step)| Command::ToggleStep { track, step }),
+        );
     }
 
-    fn revert(&self, _out: &mut crate::history::Commands) {
-        todo!("implemented in next commit")
+    fn revert(&self, out: &mut crate::history::Commands) {
+        out.extend(
+            self.toggles
+                .iter()
+                .rev()
+                .map(|&(track, step)| Command::ToggleStep { track, step }),
+        );
     }
 
     fn label(&self) -> String {
@@ -538,7 +660,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paint_on_an_off_step_turns_on_every_step_dragged_over() {
         let mut s = state();
         assert_eq!(s.begin_paint(0, 2), Some(toggle(7, 2)));
@@ -549,7 +670,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paint_on_an_on_step_turns_off_and_leaves_off_steps_alone() {
         let mut s = state();
         s.toggle(0, 1);
@@ -562,7 +682,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paint_ignores_other_rows_and_out_of_range_cells() {
         let mut s = state();
         s.begin_paint(0, 0);
@@ -574,7 +693,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paint_over_without_a_drag_does_nothing() {
         let mut s = state();
         assert_eq!(s.paint_over(0, 0), None);
@@ -583,7 +701,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn end_paint_returns_one_edit_with_all_toggles() {
         let mut s = state();
         s.begin_paint(1, 4);
@@ -598,7 +715,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn begin_paint_out_of_range_starts_no_drag() {
         let mut s = state();
         assert_eq!(s.begin_paint(2, 0), None);
@@ -607,7 +723,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn undoing_a_paint_drag_restores_the_pattern_in_one_step() {
         use crate::history::History;
         let mut s = state();
@@ -630,7 +745,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_steps_edit_reverts_in_reverse_order() {
         use crate::history::Edit;
         let edit = ToggleStepsEdit::from_commands(&[toggle(1, 0), toggle(1, 3)], "x".into());
@@ -643,7 +757,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_steps_edit_skips_other_commands() {
         let edit = ToggleStepsEdit::from_commands(&[Command::Play, toggle(1, 2)], "x".into());
         assert_eq!(edit.toggles, [(TrackId(1), 2)]);
@@ -654,7 +767,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clear_turns_everything_off() {
         assert_eq!(
             apply_op(&bits("x.x.x..x"), PatternOp::Clear),
@@ -663,7 +775,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_n_sets_a_regular_pattern_and_replaces_the_rest() {
         let steps = bits("x.x.x..x........");
         assert_eq!(
@@ -678,7 +789,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invert_flips_every_step_and_twice_is_identity() {
         let steps = bits("x..x.x..");
         let once = apply_op(&steps, PatternOp::Invert);
@@ -687,7 +797,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rotate_wraps_in_both_directions() {
         let steps = bits("x..x....");
         assert_eq!(apply_op(&steps, PatternOp::Rotate(1)), bits(".x..x..."));
@@ -701,7 +810,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn diff_lists_only_the_changed_steps() {
         let old = bits("x.x.");
         let new = bits("xx..");
@@ -713,7 +821,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn run_op_changes_the_row_and_returns_the_minimal_edit() {
         let mut s = state();
         s.toggle(1, 0);
@@ -727,7 +834,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn run_op_without_change_or_row_returns_none() {
         let mut s = state();
         assert_eq!(s.run_op(0, PatternOp::Clear), None);
@@ -735,7 +841,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn run_op_edit_undoes_through_apply_command() {
         let mut s = state();
         s.toggle(0, 3);
@@ -749,7 +854,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pattern_op_labels_are_german() {
         assert_eq!(PatternOp::Clear.label(), "Leeren");
         assert_eq!(PatternOp::Every(2).label(), "Jeder 2. Step");
@@ -760,7 +864,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn row_menu_lists_the_operations_in_order() {
         assert_eq!(
             ROW_MENU,
@@ -776,7 +879,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cursor_starts_at_the_origin_and_is_clamped() {
         let mut s = state();
         assert_eq!(s.cursor(), (0, 0));
@@ -789,7 +891,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn select_row_and_set_cursor_ignore_missing_cells() {
         let mut s = state();
         s.select_row(1);
@@ -803,7 +904,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn select_row_keeps_the_step_column() {
         let mut s = state();
         s.set_cursor(0, 6);
@@ -812,7 +912,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_cursor_flips_the_cell_under_the_cursor() {
         let mut s = state();
         s.set_cursor(1, 5);
@@ -824,7 +923,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pulse_is_full_at_the_hit_and_fades_to_zero() {
         use std::time::Duration;
         assert_eq!(pulse_percent(Duration::ZERO), 100);
