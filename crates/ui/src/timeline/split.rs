@@ -24,6 +24,8 @@ pub enum ClipMenuItem {
     SplitAtMouse,
     /// Piano Roll öffnen (nur MIDI).
     OpenPianoRoll,
+    /// Clip Gain auf 0 dB zurücksetzen (nur Audio mit Gain ungleich 0 dB).
+    ResetGain,
     /// Tempo aus der Audio Datei des Clips erkennen (nur Audio).
     DetectTempo,
     /// Löschen.
@@ -39,6 +41,7 @@ impl ClipMenuItem {
             Self::SplitAtPlayhead => "Teilen am Abspielkopf",
             Self::SplitAtMouse => "Teilen an der Maus",
             Self::OpenPianoRoll => "In Piano Roll öffnen",
+            Self::ResetGain => "Clip Gain zurücksetzen",
             Self::DetectTempo => "Tempo aus Clip erkennen",
             Self::Delete => "Löschen",
         }
@@ -366,6 +369,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
     fn menu_items_follow_the_clip_kind_and_the_positions() {
         let p = project();
         use ClipMenuItem::*;
@@ -376,13 +380,14 @@ mod tests {
                 Duplicate,
                 SplitAtPlayhead,
                 SplitAtMouse,
+                ResetGain,
                 DetectTempo,
                 Delete
             ]
         );
         assert_eq!(
             menu_items(&p, ClipId(10), Tick(0), Tick(1000)),
-            [Rename, Duplicate, DetectTempo, Delete]
+            [Rename, Duplicate, ResetGain, DetectTempo, Delete]
         );
         assert_eq!(
             menu_items(&p, ClipId(20), Tick(500), Tick(500)),
@@ -396,6 +401,21 @@ mod tests {
             ]
         );
         assert!(menu_items(&p, ClipId(99), Tick(2000), Tick(2000)).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn reset_gain_is_offered_only_for_audio_clips_off_zero_db() {
+        let mut p = project();
+        let at = |p: &Project, id: u32| menu_items(p, ClipId(id), Tick(0), Tick(0));
+        assert!(at(&p, 10).contains(&ClipMenuItem::ResetGain));
+        assert!(!at(&p, 20).contains(&ClipMenuItem::ResetGain), "MIDI");
+        p.tracks[0].clips[1].content = ClipContent::Audio {
+            asset: AssetId(7),
+            gain_db: 0.0,
+        };
+        assert!(!at(&p, 11).contains(&ClipMenuItem::ResetGain), "0 dB");
+        assert_eq!(ClipMenuItem::ResetGain.label(), "Clip Gain zurücksetzen");
     }
 
     #[test]

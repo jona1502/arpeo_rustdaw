@@ -1110,6 +1110,7 @@ impl TimelineView {
                 self.select_and_emit(track, clip, cx);
                 cx.emit(TimelineEvent::DetectTempo { clip });
             }
+            ClipMenuItem::ResetGain => {}
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
         }
         cx.notify();
