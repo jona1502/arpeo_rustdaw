@@ -644,6 +644,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn piano_roll_lists_the_note_tools() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Piano Roll");
+        for keys in [
+            "Strg+Q",
+            "Umschalt+Q",
+            "Strg+L",
+            "Alt+Ziehen in der Velocity Spur",
+            "Rechtsklick in der Velocity Spur",
+        ] {
+            assert!(has_row(rows, keys), "{keys} fehlt: {rows:?}");
+        }
+    }
+
+    #[test]
     fn timeline_and_browser_list_their_keys() {
         let groups = all_groups(&default_registry());
         let timeline = rows_of(&groups, "Zeitleiste");
