@@ -8,7 +8,9 @@
 //!
 //! Sobald sich der Song (Revision) oder die bereiten Puffer (Generation des Laders) ändern, baut
 //! der Thread mit [`crate::plan_build::build_plan`] einen neuen Plan und schickt ihn über
-//! [`PlanOutbox`] an die Brücke, die ihn an die Engine reicht. Meldet die Brücke eine neue Engine
+//! [`PlanOutbox`] an die Brücke, die ihn an die Engine reicht. Hat sich nur Lautstärke, Pan, Mute
+//! oder Solo von Spuren geändert (der Mixer), schickt er stattdessen Live Werte
+//! ([`crate::plan_live`]), ohne Plan Tausch. Meldet die Brücke eine neue Engine
 //! ([`ChannelSink::rate_notifier`]), lädt der Lader auf deren Rate und der Plan wird neu gebaut.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -23,6 +25,7 @@ use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
 use crate::clip_sync::ClipSync;
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
+use crate::plan_live::{mix_changes, plan_track_ids};
 
 /// Wie oft der Thread nach fertigen Ladevorgängen schaut, solange etwas lädt.
 pub const LOAD_POLL: Duration = Duration::from_millis(20);
@@ -85,6 +88,8 @@ pub struct SongOwner {
     latest: Option<SongSnapshot>,
     /// Revision des Stands und Generation des Laders beim letzten [`SongOwner::plan_due`].
     planned: Option<(u64, u64)>,
+    /// Der Stand des letzten Plans oder der letzten Live Werte, Grundlage für den Vergleich.
+    baseline: Option<SongSnapshot>,
     ids: PlanIds,
 }
 
@@ -95,6 +100,7 @@ impl SongOwner {
             sync: ClipSync::new(loader),
             latest: None,
             planned: None,
+            baseline: None,
             ids: PlanIds::new(),
         }
     }
@@ -152,18 +158,41 @@ impl SongOwner {
         Some(latest)
     }
 
-    /// Was die Brücke als Nächstes braucht, wenn sich etwas geändert hat. Stub, folgt im
-    /// nächsten Commit.
+    /// Was die Brücke als Nächstes braucht, wenn sich etwas geändert hat (siehe
+    /// [`SongOwner::plan_due`]). Hat sich gegenüber dem letzten Plan oder den letzten Live Werten
+    /// nur Lautstärke, Pan, Mute oder Solo von Spuren geändert, bei denselben Quellen und
+    /// derselben Engine, sind das Live Werte ([`mix_changes`]): kein Tausch, gehaltene Noten
+    /// klingen weiter. Sonst ein neuer Plan. Eine neue Revision ohne Änderung ergibt nichts.
     pub fn next_update(&mut self) -> Option<SongUpdate> {
-        self.next_plan().map(|plan| SongUpdate::Plan {
-            plan,
-            tracks: Vec::new(),
-        })
+        let latest = self.latest.as_ref()?;
+        let generation = self.sync.loader().generation();
+        let inputs = (latest.revision, generation);
+        if self.planned == Some(inputs) {
+            return None;
+        }
+        let same_buffers = matches!(self.planned, Some((_, g)) if g == generation);
+        if same_buffers
+            && let Some(base) = &self.baseline
+            && base.assets == latest.assets
+            && let Some(values) = mix_changes(&base.project, &latest.project)
+        {
+            self.planned = Some(inputs);
+            self.baseline = Some(latest.clone());
+            return (!values.is_empty()).then_some(SongUpdate::Live(values));
+        }
+        let (plan, tracks) = self.build()?;
+        Some(SongUpdate::Plan { plan, tracks })
     }
 
     /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
     /// Laders und mit allen Quellen, die bereit sind. Kennungen zählen ab 1.
     pub fn next_plan(&mut self) -> Option<Box<Plan>> {
+        self.build().map(|(plan, _)| plan)
+    }
+
+    /// Wie [`SongOwner::next_plan`], dazu die `TrackId` jeder Plan Spur. Der Stand wird
+    /// Grundlage für den nächsten Vergleich in [`SongOwner::next_update`].
+    fn build(&mut self) -> Option<(Box<Plan>, Vec<TrackId>)> {
         let snapshot = self.plan_due()?.clone();
         let timings: Vec<AssetTiming> = snapshot
             .assets
@@ -182,7 +211,9 @@ impl SongOwner {
             &timings,
             |asset| loader.buffer(asset),
         );
-        Some(Box::new(plan))
+        let tracks = plan_track_ids(&snapshot.project);
+        self.baseline = Some(snapshot);
+        Some((Box::new(plan), tracks))
     }
 }
 
@@ -233,9 +264,15 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox) {
         for line in owner.poll() {
             eprintln!("rustdaw: Audio Datei nicht geladen: {line}");
         }
-        if let Some(plan) = owner.next_plan() {
-            // Ist die Brücke weg, hört niemand mehr zu, der Thread endet mit dem Sender.
-            let _ = plans.send(plan);
+        // Ist die Brücke weg, hört niemand mehr zu, der Thread endet mit dem Sender.
+        match owner.next_update() {
+            Some(SongUpdate::Plan { plan, tracks }) => {
+                let _ = plans.send_plan(plan, tracks);
+            }
+            Some(SongUpdate::Live(values)) => {
+                let _ = plans.send_live(values);
+            }
+            None => {}
         }
     }
 }
@@ -498,7 +535,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_mixer_change_goes_live_and_every_other_edit_builds_a_plan() {
         let dir = temp_dir("live");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -546,7 +582,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_or_new_buffers_always_get_a_plan() {
         let dir = temp_dir("liveplan");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -568,7 +603,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_thread_sends_mixer_changes_as_live_values() {
         let dir = temp_dir("livethread");
         let a = write_fixture(&dir, "a.wav", 480);

@@ -13,17 +13,51 @@
 use rustdaw_engine::PlanTrackValue;
 use rustdaw_model::{Project, TrackId};
 
-/// Die `TrackId` jeder Plan Spur, Index wie `Plan::tracks`. Stub, folgt im nächsten Commit.
-pub fn plan_track_ids(_project: &Project) -> Vec<TrackId> {
-    Vec::new()
+/// Die `TrackId` jeder Plan Spur, Index wie `Plan::tracks`.
+pub fn plan_track_ids(project: &Project) -> Vec<TrackId> {
+    project.tracks.iter().map(|t| t.id).collect()
 }
 
 /// Die Live Werte, die von `old` zu `new` geändert sind, je Plan Spur, wenn sich die beiden
 /// Projekte nur in Lautstärke, Pan, Mute und Solo von Spuren unterscheiden. `None`, wenn sich
-/// noch etwas anderes geändert hat, dann braucht die Engine einen neuen Plan. Stub, folgt im
-/// nächsten Commit.
-pub fn mix_changes(_old: &Project, _new: &Project) -> Option<Vec<(usize, PlanTrackValue)>> {
-    None
+/// noch etwas anderes geändert hat, dann braucht die Engine einen neuen Plan. Je Spur in der
+/// Reihenfolge Pegel, Pan, Mute, Solo, Pegel linear wie im Plan Bauer.
+pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrackValue)>> {
+    if old.tracks.len() != new.tracks.len() {
+        return None;
+    }
+    // Alles außer den Mixer Werten muss gleich sein, auch Felder, die später dazukommen.
+    let mut rest = new.clone();
+    for (t, o) in rest.tracks.iter_mut().zip(&old.tracks) {
+        t.volume_db = o.volume_db;
+        t.pan = o.pan;
+        t.mute = o.mute;
+        t.solo = o.solo;
+    }
+    if rest != *old {
+        return None;
+    }
+    let mut values = Vec::new();
+    for (i, (o, n)) in old.tracks.iter().zip(&new.tracks).enumerate() {
+        if o.volume_db != n.volume_db {
+            values.push((i, PlanTrackValue::Gain(db_to_gain(n.volume_db))));
+        }
+        if o.pan != n.pan {
+            values.push((i, PlanTrackValue::Pan(n.pan)));
+        }
+        if o.mute != n.mute {
+            values.push((i, PlanTrackValue::Mute(n.mute)));
+        }
+        if o.solo != n.solo {
+            values.push((i, PlanTrackValue::Solo(n.solo)));
+        }
+    }
+    Some(values)
+}
+
+/// Dezibel in lineare Verstärkung, dieselbe Rechnung wie im Plan Bauer (ein Test vergleicht).
+fn db_to_gain(db: f32) -> f32 {
+    10.0f32.powf(db / 20.0)
 }
 
 #[cfg(test)]
@@ -46,7 +80,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ids_follow_the_order_of_the_plan_tracks() {
         let mut p = project();
         p.tracks[1].volume_db = -6.0;
@@ -57,7 +90,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_mixer_change_gives_the_values_of_the_plan_builder() {
         let old = project();
         let mut new = old.clone();
@@ -79,14 +111,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn any_other_change_needs_a_new_plan() {
         let old = project();
         let mut clip = old.clone();

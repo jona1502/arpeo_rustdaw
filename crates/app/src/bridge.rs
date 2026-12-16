@@ -2463,7 +2463,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn live_values_from_the_song_are_heard_without_a_new_plan() {
         let (mut core, mut engine, out) = clip_tracks(vec![TrackId(4)], 0);
         render_past_latency(&mut engine);
