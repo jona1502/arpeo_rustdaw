@@ -19,7 +19,7 @@ Der Index mit allen Entscheidungen steht in [decisions/README.md](decisions/READ
 
 ## Stand
 
-Zusammenfassungen des Projektstands in [docs/status](status). Aktuell [2026-12-16-nachmittag.md](status/2026-12-16-nachmittag.md), der Nachmittag des 16.12.2026 mit Mixer und Piano Roll. Davor [2026-12-16.md](status/2026-12-16.md), die Nacht bis 4 Uhr.
+Zusammenfassungen des Projektstands in [docs/status](status). Aktuell [2026-12-16-abend.md](status/2026-12-16-abend.md), der Abend des 16.12.2026 mit PR 57 bis 78. Davor [2026-12-16-nachmittag.md](status/2026-12-16-nachmittag.md), der Nachmittag mit Mixer und Piano Roll, und [2026-12-16.md](status/2026-12-16.md), die Nacht bis 4 Uhr.
 
 ## Design
 
