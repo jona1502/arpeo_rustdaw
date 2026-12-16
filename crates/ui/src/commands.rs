@@ -101,10 +101,12 @@ pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
 pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
 /// Kennung: zwischen Song und Beat Seite wechseln.
 pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
+/// Kennung: Send Spur (Bus) hinzufügen.
+pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 13] = [
+    const DEFAULTS: [CommandInfo; 14] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -182,6 +184,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Wiederholen",
             category: "Bearbeiten",
             default_keys: &["ctrl-shift-z", "ctrl-y"],
+        },
+        CommandInfo {
+            id: TRACK_ADD_SEND,
+            title: "Send Spur hinzufügen",
+            category: "Spur",
+            default_keys: &[],
         },
     ];
     let mut registry = CommandRegistry::new();
@@ -296,6 +304,15 @@ mod tests {
         };
         assert_eq!(keys("edit.undo"), Some(&["ctrl-z"][..]));
         assert_eq!(keys("edit.redo"), Some(&["ctrl-shift-z", "ctrl-y"][..]));
+    }
+
+    #[test]
+    fn default_registry_has_add_send_track_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(TRACK_ADD_SEND);
+        assert_eq!(info.map(|c| c.title), Some("Send Spur hinzufügen"));
+        assert_eq!(info.map(|c| c.category), Some("Spur"));
+        assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
     }
 
     #[test]

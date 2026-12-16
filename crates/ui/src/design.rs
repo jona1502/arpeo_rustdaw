@@ -59,7 +59,54 @@ pub const FONT_CHIP: f32 = 12.0;
 /// Schriftgröße der dB Werte an den Sends.
 pub const FONT_SMALL: f32 = 11.0;
 
+// Feinmaße der Spurliste, im Entwurf gemessen (Zeile Drums, y 281 bis 338, und Kopfzeile).
+
+/// Höhe eines Send Chips (Entwurf: y 295 bis 324). Er ist höher als ein Insert Chip, weil er
+/// den Pegel in kleiner Schrift neben dem Namen trägt.
+pub const SEND_CHIP_H: f32 = 28.0;
+/// Abstand des Farbquadrats vom linken Rand der Spurliste.
+pub const TRACK_PAD_L: f32 = 18.0;
+/// Abstand zwischen Farbquadrat und Spurname.
+pub const TRACK_NAME_GAP: f32 = 12.0;
+/// Abstand zwischen den Knöpfen M, S und Rec.
+pub const TRACK_BUTTON_GAP: f32 = 6.0;
+/// Abstand des Rec Knopfs zum rechten Rand der Namensspalte.
+pub const TRACK_BUTTON_PAD_R: f32 = 6.0;
+/// Durchmesser des Rec Rings im Knopf.
+pub const REC_RING: f32 = 13.0;
+/// Abstand des ersten Inserts zum linken Rand der Insert Spalte.
+pub const INSERTS_PAD_L: f32 = 12.0;
+/// Abstand des ersten Sends zum linken Rand der Send Spalte.
+pub const SENDS_PAD_L: f32 = 11.0;
+/// Abstand zwischen Chips und Plus Feldern.
+pub const CHIP_GAP: f32 = 6.0;
+/// Seitlicher Innenabstand eines Insert Chips.
+pub const CHIP_PAD_X: f32 = 8.0;
+/// Seitlicher Innenabstand eines Send Chips.
+pub const SEND_CHIP_PAD_X: f32 = 6.0;
+/// Abstand zwischen Name und Pegel im Send Chip.
+pub const SEND_CHIP_GAP: f32 = 4.0;
+/// Breite eines Plus Felds für einen freien Platz. Es darf bis `PLUS_MIN_W` schrumpfen,
+/// wenn die Chips den Platz brauchen (Lead Vocal hat vier Inserts).
+pub const PLUS_W: f32 = 34.0;
+/// Kleinste Breite eines Plus Felds.
+pub const PLUS_MIN_W: f32 = 12.0;
+/// Eckenradius von Chips, Knöpfen und Farbquadrat.
+pub const CHIP_RADIUS: f32 = 4.0;
+/// Höhe des Bereichs der Spaltenköpfe, in dem die Beschriftung mittig sitzt. Die Beschriftung
+/// liegt im Entwurf 23 Pixel unter der Oberkante der Kopfzeile.
+pub const HEADER_LABEL_H: f32 = 46.0;
+/// Abstand der Beschriftung TRACK vom linken Rand.
+pub const HEADER_TRACK_PAD_L: f32 = 23.0;
+/// Abstand des Umschalters A-E / F-J vom rechten Rand der Insert Spalte.
+pub const HEADER_INSERTS_TOGGLE_PAD_R: f32 = 21.0;
+/// Abstand des Umschalters A-E / F-J vom rechten Rand der Send Spalte.
+pub const HEADER_SENDS_TOGGLE_PAD_R: f32 = 14.0;
+
 const _: () = {
+    assert!(SEND_CHIP_H > CHIP_H && SEND_CHIP_H < TRACK_ROW_H);
+    assert!(PLUS_MIN_W < PLUS_W);
+    assert!(HEADER_LABEL_H < TRACK_HEADER_H);
     assert!(TRACK_LIST_W == 656.0);
     assert!(TRACK_ROW_EXPANDED_H > TRACK_ROW_H);
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
