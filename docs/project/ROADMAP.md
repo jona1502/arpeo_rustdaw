@@ -115,7 +115,7 @@ Zuständig für alles, was man sieht und bedient.
 ### Spur A
 * [ ] Lock freier Ringpuffer für Befehle statt std Kanal
 * [ ] Parameter Glättung gegen Zipper Geräusche
-* [ ] Wahl von Gerät, Puffergröße und Sample Rate, Anzeige von Latenz und Aussetzern
+* [x] Wahl von Gerät, Puffergröße und Sample Rate, Anzeige von Latenz und Aussetzern
 * [ ] Echtzeit Priorität über rtkit
 * [ ] Audio Graph Grundgerüst mit Knoten, Kanten und Reihenfolge Berechnung
 * [ ] Pegel Daten (Peak und RMS) für die Oberfläche über Atomics
