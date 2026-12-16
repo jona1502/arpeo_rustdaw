@@ -1,10 +1,10 @@
 //! Brücke zwischen den Protokolltypen der Oberfläche und der heutigen Engine.
 //!
-//! Die Engine spricht ihr eigenes `engine::Command` über eine rtrb Warteschlange und liefert
-//! keine Pegel. Bis Spur A sie auf `rustdaw-protocol` umstellt, übersetzt dieses
-//! Modul in beide Richtungen und misst die Pegel selbst im Audio Callback.
+//! Die Engine spricht ihr eigenes `engine::Command` über eine rtrb Warteschlange. Bis Spur A
+//! sie auf `rustdaw-protocol` umstellt, übersetzt dieses Modul in beide Richtungen: Befehle
+//! gehen an die Engine, ihre Pegelbank kommt als [`Event::Level`] zurück ([`meter_events`]).
 //!
-//! Der Kern (`translate`, `block_levels`, `render_block`, [`BridgeCore`]) braucht weder cpal
+//! Der Kern (`translate`, `meter_events`, `render_block`, [`BridgeCore`]) braucht weder cpal
 //! noch die Oberfläche und ist deshalb ohne Soundkarte testbar.
 
 #[cfg(feature = "audio")]
@@ -272,77 +272,6 @@ fn level_of(r: MeterReading) -> Level {
     }
 }
 
-/// Peak und RMS je Kanal eines interleaved Stereo Blocks: `(peak_l, peak_r, rms_l, rms_r)`.
-///
-/// Linear, nie negativ. Ein leerer Block und nicht endliche Samples ergeben 0.
-///
-/// Läuft im Audio Thread: nur Arithmetik über den Puffer, keine Allokation, kein Index, eine
-/// Division nur durch eine geprüfte Frame Zahl größer 0. Ein unvollständiges letztes Frame
-/// wird ignoriert.
-pub fn block_levels(buf: &[f32]) -> (f32, f32, f32, f32) {
-    let (frames, _rest) = buf.as_chunks::<2>();
-    if frames.is_empty() {
-        return (0.0, 0.0, 0.0, 0.0);
-    }
-    let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
-    // f64, damit die Summe der Quadrate auch bei großen Blöcken und Samples nicht überläuft.
-    let (mut sum_l, mut sum_r) = (0.0f64, 0.0f64);
-    for &[l, r] in frames {
-        // Ein NaN oder Inf würde als Peak oder RMS in der Anzeige hängen bleiben.
-        let l = if l.is_finite() { l } else { 0.0 };
-        let r = if r.is_finite() { r } else { 0.0 };
-        peak_l = peak_l.max(l.abs());
-        peak_r = peak_r.max(r.abs());
-        sum_l += f64::from(l) * f64::from(l);
-        sum_r += f64::from(r) * f64::from(r);
-    }
-    let n = frames.len() as f64; // größer 0, oben geprüft
-    (
-        peak_l,
-        peak_r,
-        (sum_l / n).sqrt() as f32,
-        (sum_r / n).sqrt() as f32,
-    )
-}
-
-/// Pegel vom Audio Thread zur Oberfläche, nur über Atomics.
-///
-/// Alle Werte sind `f32::to_bits` mit `Ordering::Relaxed`. Es gibt keine Reihenfolge zwischen
-/// den vier Werten zu wahren, jeder steht für sich, deshalb reicht Relaxed.
-#[derive(Debug, Default)]
-pub struct LevelMeter {
-    peak_l: AtomicU32,
-    peak_r: AtomicU32,
-    rms_l: AtomicU32,
-    rms_r: AtomicU32,
-}
-
-impl LevelMeter {
-    /// Misst einen Block und hält Peaks bis zum nächsten [`LevelMeter::take`].
-    ///
-    /// Audio Thread: keine Allokation, keine Sperre, keine Ausgabe, kein Panic.
-    pub fn publish(&self, buf: &[f32]) {
-        let (peak_l, peak_r, rms_l, rms_r) = block_levels(buf);
-        // `block_levels` liefert nur endliche Werte größer oder gleich 0 (kein -0.0, weil
-        // `abs` und `sqrt` es nicht erzeugen). Für solche f32 ordnen die Bitmuster als u32
-        // genauso wie die Werte, deshalb ist `fetch_max` auf den Bits der Maximalwert.
-        self.peak_l.fetch_max(peak_l.to_bits(), Ordering::Relaxed);
-        self.peak_r.fetch_max(peak_r.to_bits(), Ordering::Relaxed);
-        self.rms_l.store(rms_l.to_bits(), Ordering::Relaxed);
-        self.rms_r.store(rms_r.to_bits(), Ordering::Relaxed);
-    }
-
-    /// Liest die Pegel und setzt die Peaks zurück. Der RMS bleibt der des letzten Blocks.
-    pub fn take(&self) -> Level {
-        Level {
-            peak_l: f32::from_bits(self.peak_l.swap(0, Ordering::Relaxed)),
-            peak_r: f32::from_bits(self.peak_r.swap(0, Ordering::Relaxed)),
-            rms_l: f32::from_bits(self.rms_l.load(Ordering::Relaxed)),
-            rms_r: f32::from_bits(self.rms_r.load(Ordering::Relaxed)),
-        }
-    }
-}
-
 /// Zählt Fehler des cpal Streams und Blöcke, die zu spät fertig wurden.
 ///
 /// Der Fehler Callback läuft unter ALSA im Audio Thread und darf dort weder ausgeben noch
@@ -408,17 +337,14 @@ fn bump(counter: &AtomicU32) {
     let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
 }
 
-/// Der Inhalt des Audio Callbacks: rendert `data`, wendet die Master Verstärkung an und misst
-/// den Pegel.
+/// Der Inhalt des Audio Callbacks: rendert `data` und wendet die Master Verstärkung an.
 ///
-/// Die Verstärkung wirkt auf den Stereo Mix direkt nach `engine.render`. Der Pegel wird danach
-/// gemessen: Die Anzeige soll zeigen, was am Ausgang ankommt, wie bei einem Post Fader Meter.
-/// Bei Verstärkung 0 steht sie auf Null, über 1.0 zeigt sie auch ein Übersteuern.
+/// Die Verstärkung wirkt auf den Stereo Mix direkt nach `engine.render`. Die Pegel misst die
+/// Engine selbst, vor dieser Verstärkung (siehe [`meter_events`]).
 ///
 /// Die Engine rendert immer Stereo. Hat das Gerät mehr oder weniger Kanäle, geht das Ergebnis
-/// über `scratch` und wird verteilt: Kanal 0 links, Kanal 1 rechts, alle weiteren still. Der
-/// Pegel ist der des Stereo Mixes, nicht der der Gerätekanäle. Bei mehr als 2 Kanälen und
-/// mehr Frames als `scratch` fasst, wird in Stücken gerendert und jedes Stück veröffentlicht.
+/// über `scratch` und wird verteilt: Kanal 0 links, Kanal 1 rechts, alle weiteren still. Bei
+/// mehr als 2 Kanälen und mehr Frames als `scratch` fasst, wird in Stücken gerendert.
 ///
 /// Audio Thread: keine Allokation, keine Sperre, keine Ausgabe, kein Panic, auch nicht bei
 /// leerem `data` oder `channels == 0`.
@@ -427,13 +353,11 @@ pub fn render_block(
     scratch: &mut [f32; SCRATCH_LEN],
     data: &mut [f32],
     channels: usize,
-    meter: &LevelMeter,
     master: &mut MasterStage,
 ) {
     if channels == 2 {
         engine.render(data);
         master.apply(data);
-        meter.publish(data);
         // Ein Rest ohne vollen Frame wird nicht gerendert, cpal hielte sonst alte Werte.
         data.as_chunks_mut::<2>().1.fill(0.0);
         return;
@@ -450,7 +374,6 @@ pub fn render_block(
         };
         engine.render(stereo);
         master.apply(stereo);
-        meter.publish(stereo);
         let (frames_in, _) = stereo.as_chunks::<2>();
         let mut frames_out = chunk.chunks_exact_mut(channels);
         for (&[left, right], dst) in frames_in.iter().zip(&mut frames_out) {
@@ -512,7 +435,6 @@ pub struct BridgeCore {
     meters: MeterReader,
     /// Ids der Spuren in der Reihenfolge der Engine, für die Pegel.
     meter_tracks: Vec<TrackId>,
-    meter: Arc<LevelMeter>,
     master: Arc<MasterGain>,
     playing: bool,
     bpm: f32,
@@ -559,7 +481,6 @@ impl BridgeCore {
             meters: engine.meters(),
             meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
-            meter: Arc::default(),
             master: Arc::default(),
             playing: false,
             bpm: ENGINE_DEFAULT_BPM,
@@ -606,11 +527,6 @@ impl BridgeCore {
     /// Master Stufe für den Audio Callback, liest die Verstärkung dieses Kerns.
     pub fn master_stage(&self, sample_rate: f32) -> MasterStage {
         MasterStage::new(self.master_gain(), sample_rate)
-    }
-
-    /// Der Pegelspeicher, den der Audio Callback füllt.
-    pub fn meter(&self) -> Arc<LevelMeter> {
-        Arc::clone(&self.meter)
     }
 
     /// Nimmt einen Befehl der Oberfläche entgegen.
@@ -717,7 +633,8 @@ pub type Started = Result<(Opened, EngineHandle), String>;
 /// Rate. Kehrt sofort zurück, das Ergebnis kommt aus dem Kanal. Der laufende Stream bleibt, bis
 /// der neue spielt, und bleibt für immer, wenn der neue scheitert.
 ///
-/// Die Engine bekommt Meter und Master Verstärkung des Kerns. Der Audio Callback misst die
+/// Die Engine bekommt die Master Verstärkung des Kerns, ihre Pegelbank kommt mit dem
+/// [`EngineHandle`] zurück. Der Audio Callback misst die
 /// Zeit je Block und zählt Blöcke, die länger dauerten als sie lang sind, als Aussetzer.
 #[cfg(feature = "audio")]
 pub fn start_output(
@@ -727,7 +644,6 @@ pub fn start_output(
     health: &Arc<StreamHealth>,
 ) -> std::sync::mpsc::Receiver<Started> {
     let (reply, started) = std::sync::mpsc::channel();
-    let meter = core.meter();
     let gain = core.master_gain();
     let health = Arc::clone(health);
     host.run(move |slot| {
@@ -745,14 +661,7 @@ pub fn start_output(
                     denormals_off = true;
                 }
                 let begin = std::time::Instant::now();
-                render_block(
-                    &mut engine,
-                    &mut scratch,
-                    data,
-                    channels,
-                    &meter,
-                    &mut master,
-                );
+                render_block(&mut engine, &mut scratch, data, channels, &mut master);
                 let frames = data.len().checked_div(channels).unwrap_or(0);
                 if deadline_missed(begin.elapsed(), frames, rate) {
                     health.mark_overrun();
@@ -1062,80 +971,6 @@ mod tests {
         assert!(translate(cmd).is_none());
     }
 
-    // block_levels
-
-    #[test]
-    fn block_levels_of_silence_are_zero() {
-        assert_eq!(block_levels(&[0.0; 64]), (0.0, 0.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn block_levels_of_a_square_wave_of_0_5() {
-        let buf: Vec<f32> = (0..64)
-            .flat_map(|i| {
-                let v = if i % 2 == 0 { 0.5 } else { -0.5 };
-                [v, v]
-            })
-            .collect();
-        let (pl, pr, rl, rr) = block_levels(&buf);
-        for v in [pl, pr, rl, rr] {
-            assert!(close(v, 0.5), "{v}");
-        }
-    }
-
-    #[test]
-    fn block_levels_keep_unequal_channels_apart() {
-        // links Gleichspannung 1.0, rechts abwechselnd 0.25 und 0
-        let buf = [1.0, 0.25, 1.0, 0.0, 1.0, 0.25, 1.0, 0.0];
-        let (pl, pr, rl, rr) = block_levels(&buf);
-        assert!(close(pl, 1.0));
-        assert!(close(pr, 0.25));
-        assert!(close(rl, 1.0));
-        // sqrt((0.0625 + 0 + 0.0625 + 0) / 4)
-        assert!(close(rr, 0.176_776_7), "{rr}");
-    }
-
-    #[test]
-    fn block_levels_of_an_empty_buffer_are_zero_and_do_not_panic() {
-        assert_eq!(block_levels(&[]), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(block_levels(&[0.9]), (0.0, 0.0, 0.0, 0.0), "no full frame");
-    }
-
-    #[test]
-    fn block_levels_ignore_non_finite_samples() {
-        let (pl, pr, rl, rr) = block_levels(&[f32::NAN, f32::INFINITY, 0.5, -0.5]);
-        for v in [pl, pr, rl, rr] {
-            assert!(v.is_finite() && v >= 0.0, "{v}");
-        }
-        assert!(close(pl, 0.5));
-        assert!(close(pr, 0.5));
-    }
-
-    // LevelMeter
-
-    #[test]
-    fn level_meter_keeps_the_maximum_peak_until_taken() {
-        let m = LevelMeter::default();
-        m.publish(&[0.2, 0.1, 0.2, 0.1]);
-        m.publish(&[0.8, 0.4, 0.8, 0.4]);
-        m.publish(&[0.1, 0.1, 0.1, 0.1]);
-        let level = m.take();
-        assert!(close(level.peak_l, 0.8));
-        assert!(close(level.peak_r, 0.4));
-        assert!(close(level.rms_l, 0.1), "rms is the latest block");
-    }
-
-    #[test]
-    fn level_meter_take_resets_peaks_but_keeps_the_last_rms() {
-        let m = LevelMeter::default();
-        m.publish(&[0.5, 0.5, 0.5, 0.5]);
-        let _ = m.take();
-        let again = m.take();
-        assert_eq!(again.peak_l, 0.0);
-        assert_eq!(again.peak_r, 0.0);
-        assert!(close(again.rms_l, 0.5));
-    }
-
     // BridgeCore
 
     #[test]
@@ -1225,20 +1060,12 @@ mod tests {
     #[test]
     fn play_makes_the_first_block_audible_on_the_master_meter() {
         let (mut core, mut engine) = audible_demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let mut block = vec![0.0f32; 2 * 512];
 
         core.send(Command::Play);
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut block,
-            2,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut block, 2, &mut master);
 
         let got = events(&mut core);
         let level = master_level(&got);
@@ -1254,18 +1081,10 @@ mod tests {
     #[test]
     fn a_stopped_engine_stays_silent() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let mut block = vec![0.0f32; 2 * 512];
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut block,
-            2,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut block, 2, &mut master);
         let level = master_level(&events(&mut core));
         assert_eq!(level.peak_l, 0.0);
         assert_eq!(level.rms_l, 0.0);
@@ -1274,7 +1093,6 @@ mod tests {
     #[test]
     fn toggle_step_reaches_the_engine() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let mut block = vec![0.0f32; 2 * 64];
@@ -1283,21 +1101,13 @@ mod tests {
             track: TrackId(0),
             step: 1,
         });
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut block,
-            2,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut block, 2, &mut master);
         assert!(engine.pattern_snapshot()[0][1]);
     }
 
     #[test]
     fn more_channels_get_left_and_right_and_silence_and_are_measured_on_the_stereo_mix() {
         let (mut core, mut engine) = audible_demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let channels = 6;
@@ -1306,14 +1116,7 @@ mod tests {
         let mut block = vec![9.0f32; channels * frames];
 
         core.send(Command::Play);
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut block,
-            channels,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut block, channels, &mut master);
 
         let mut loudest = 0.0f32;
         for f in block.chunks_exact(channels) {
@@ -1327,35 +1130,13 @@ mod tests {
     #[test]
     fn degenerate_channel_counts_and_empty_blocks_do_not_panic() {
         let (core, mut engine) = BridgeCore::demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
-        render_block(&mut engine, &mut scratch, &mut [], 2, &meter, &mut master);
-        render_block(&mut engine, &mut scratch, &mut [], 8, &meter, &mut master);
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut [0.0; 16],
-            0,
-            &meter,
-            &mut master,
-        );
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut [0.0; 16],
-            1,
-            &meter,
-            &mut master,
-        );
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut [0.0; 7],
-            2,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut [], 2, &mut master);
+        render_block(&mut engine, &mut scratch, &mut [], 8, &mut master);
+        render_block(&mut engine, &mut scratch, &mut [0.0; 16], 0, &mut master);
+        render_block(&mut engine, &mut scratch, &mut [0.0; 16], 1, &mut master);
+        render_block(&mut engine, &mut scratch, &mut [0.0; 7], 2, &mut master);
     }
 
     #[test]
@@ -1371,30 +1152,15 @@ mod tests {
     #[test]
     fn samples_past_the_last_full_frame_are_silenced() {
         let (core, mut engine) = BridgeCore::demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         // Stereo mit ungerader Länge: das letzte Sample gehört zu keinem Frame.
         let mut stereo = [1.0f32; 7];
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut stereo,
-            2,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut stereo, 2, &mut master);
         assert_eq!(stereo[6], 0.0);
         // Sechs Kanäle, 2 volle Frames plus 3 lose Samples.
         let mut surround = [1.0f32; 15];
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut surround,
-            6,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut surround, 6, &mut master);
         assert!(surround[12..].iter().all(|&s| s == 0.0));
     }
 
@@ -1714,7 +1480,6 @@ mod tests {
     /// Master Pegel und den Block.
     fn first_block_with_gain(gain: f32, channels: usize) -> (Level, Vec<f32>) {
         let (mut core, mut engine) = audible_demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         core.send(Command::SetParam {
@@ -1728,20 +1493,12 @@ mod tests {
             &mut scratch,
             &mut settle,
             channels,
-            &meter,
             &mut master,
         );
-        let _ = meter.take();
+        let _ = events(&mut core);
         core.send(Command::Play);
         let mut block = vec![0.0f32; channels * 512];
-        render_block(
-            &mut engine,
-            &mut scratch,
-            &mut block,
-            channels,
-            &meter,
-            &mut master,
-        );
+        render_block(&mut engine, &mut scratch, &mut block, channels, &mut master);
         (master_level(&events(&mut core)), block)
     }
 
@@ -1783,12 +1540,11 @@ mod tests {
         bare.render(&mut expected);
 
         let (mut core, mut engine) = BridgeCore::demo(SR);
-        let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         core.send(Command::Play);
         let mut got = vec![0.0f32; 2 * 4096];
-        render_block(&mut engine, &mut scratch, &mut got, 2, &meter, &mut master);
+        render_block(&mut engine, &mut scratch, &mut got, 2, &mut master);
         assert!(
             got.iter()
                 .zip(&expected)
