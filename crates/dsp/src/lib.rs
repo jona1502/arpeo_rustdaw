@@ -16,6 +16,8 @@ pub mod envelope;
 pub mod eq;
 /// Ereigniswarteschlange fester Groesse mit Sample Versatz.
 pub mod events;
+/// Flanger mit Rueckkopplung (auch negativ) und Tempo Sync der LFO Rate.
+pub mod flanger;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
