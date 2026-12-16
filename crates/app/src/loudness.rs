@@ -482,6 +482,31 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_late_attach_discards_the_stale_backlog() {
+        // Der Messthread startet erst, nachdem der Ring voll gelaufen ist: was davor lag, ist
+        // alt und zaehlt weder als Messung noch als verworfen.
+        let (mut e, tap) = busy_engine(SR);
+        render(&mut e, SR, (TAP_FRAMES as f32 / SR) + 0.5);
+        assert!(tap.dropped_frames() > 0);
+        let reader = LoudnessReader::new();
+        let mut core = LoudnessCore::new(&reader);
+        core.attach(tap);
+        assert_eq!(reader.read(), LoudnessReading::NONE);
+        assert_eq!(core.step(), 0);
+        assert_eq!(reader.read(), LoudnessReading::NONE);
+        // Danach zaehlt nur das Neue, ohne die alten Verluste.
+        let out = render_measured(&mut e, &mut core, SR, 3.0);
+        let got = reader.read();
+        let want = offline(&out, 48_000);
+        assert!(
+            (got.integrated_lufs - want.integrated_lufs).abs() <= 0.1,
+            "{got:?} {want:?}"
+        );
+        assert_eq!(got.dropped_frames, 0);
+    }
+
+    #[test]
     fn an_overflowing_ring_is_reported() {
         let (mut e, tap) = busy_engine(SR);
         let reader = LoudnessReader::new();
