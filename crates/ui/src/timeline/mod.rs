@@ -20,6 +20,7 @@ pub mod input;
 pub mod new_clip;
 pub mod peaks;
 pub mod rows;
+pub mod scissors;
 pub mod selection;
 pub mod split;
 pub mod toolstrip;
