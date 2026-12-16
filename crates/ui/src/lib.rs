@@ -18,6 +18,7 @@ pub mod shell;
 pub mod song;
 pub mod step_grid;
 pub mod theme;
+pub mod timeline;
 pub mod transport;
 
 use gpui::{
