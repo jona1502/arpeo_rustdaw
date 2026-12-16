@@ -24,8 +24,15 @@ impl Color {
     /// Mischt `self` mit `other`, `percent` Anteile von `other` (0 bis 100, größere Werte
     /// gelten als 100).
     pub const fn mix(self, other: Self, percent: u8) -> Self {
-        let _ = (other, percent);
-        self
+        let p = if percent > 100 { 100 } else { percent } as u32;
+        const fn channel(a: u8, b: u8, p: u32) -> u8 {
+            ((a as u32 * (100 - p) + b as u32 * p + 50) / 100) as u8
+        }
+        Self {
+            r: channel(self.r, other.r, p),
+            g: channel(self.g, other.g, p),
+            b: channel(self.b, other.b, p),
+        }
     }
 
     /// Relative Luminanz nach WCAG 2 (0 schwarz, 1 weiß).
@@ -107,6 +114,9 @@ pub struct Theme {
     pub status_ok: Color,
 }
 
+/// Anteil der Spurfarbe an der Clip Füllung in Prozent, am Entwurf gemessen.
+pub const CLIP_TINT_PERCENT: u8 = 12;
+
 /// Anzahl der Farben in [`Theme::track_palette`].
 pub const TRACK_PALETTE_LEN: usize = 8;
 
@@ -139,28 +149,37 @@ impl Theme {
             border: Color::hex(0xc3c8d3),
             text: Color::hex(0x14171d),
             text_muted: Color::hex(0x4a5161),
-            accent: Color::hex(0x2358d6),
-            text_dim: Color::hex(0),
-            on_accent: Color::hex(0),
-            control: Color::hex(0),
-            panel: Color::hex(0),
-            border_strong: Color::hex(0),
-            ruler: Color::hex(0),
-            grid_bar: Color::hex(0),
-            grid_beat: Color::hex(0),
-            playhead: Color::hex(0),
-            section_bg: Color::hex(0),
-            chord_bg: Color::hex(0),
-            track_palette: [Color::hex(0); TRACK_PALETTE_LEN],
-            mute: Color::hex(0),
-            solo: Color::hex(0),
-            rec: Color::hex(0),
-            rec_armed: Color::hex(0),
-            meter_ok: Color::hex(0),
-            meter_warn: Color::hex(0),
-            meter_clip: Color::hex(0),
-            meter_bg: Color::hex(0),
-            status_ok: Color::hex(0),
+            accent: Color::hex(0xc2570a),
+            text_dim: Color::hex(0x6b7280),
+            on_accent: Color::hex(0xffffff),
+            control: Color::hex(0xe6e9ef),
+            panel: Color::hex(0xffffff),
+            border_strong: Color::hex(0xa9b0bd),
+            ruler: Color::hex(0xeceef3),
+            grid_bar: Color::hex(0xd5d9e1),
+            grid_beat: Color::hex(0xe4e7ec),
+            playhead: Color::hex(0xc2570a),
+            section_bg: Color::hex(0xd9dee6),
+            chord_bg: Color::hex(0xe9ecf1),
+            track_palette: [
+                Color::hex(0x2f7a74),
+                Color::hex(0x3b6ea8),
+                Color::hex(0x6f5bb0),
+                Color::hex(0x9c6f1c),
+                Color::hex(0x8f6618),
+                Color::hex(0xb4452f),
+                Color::hex(0x5e4aa3),
+                Color::hex(0x2d7f78),
+            ],
+            mute: Color::hex(0x9a6a00),
+            solo: Color::hex(0x1d6fb8),
+            rec: Color::hex(0xc23a22),
+            rec_armed: Color::hex(0xd4503c),
+            meter_ok: Color::hex(0x2a8a4a),
+            meter_warn: Color::hex(0xa87a00),
+            meter_clip: Color::hex(0xc23a22),
+            meter_bg: Color::hex(0xd0d5dd),
+            status_ok: Color::hex(0x2a8a4a),
         }
     }
 
@@ -175,40 +194,48 @@ impl Theme {
     /// Das dunkle Theme.
     pub const fn dark() -> Self {
         Self {
-            background: Color::hex(0x16181d),
-            surface: Color::hex(0x1f2229),
-            border: Color::hex(0x343842),
-            text: Color::hex(0xe6e8ee),
-            text_muted: Color::hex(0xa0a6b4),
-            accent: Color::hex(0x4f8cff),
-            text_dim: Color::hex(0),
-            on_accent: Color::hex(0),
-            control: Color::hex(0),
-            panel: Color::hex(0),
-            border_strong: Color::hex(0),
-            ruler: Color::hex(0),
-            grid_bar: Color::hex(0),
-            grid_beat: Color::hex(0),
-            playhead: Color::hex(0),
-            section_bg: Color::hex(0),
-            chord_bg: Color::hex(0),
-            track_palette: [Color::hex(0); TRACK_PALETTE_LEN],
-            mute: Color::hex(0),
-            solo: Color::hex(0),
-            rec: Color::hex(0),
-            rec_armed: Color::hex(0),
-            meter_ok: Color::hex(0),
-            meter_warn: Color::hex(0),
-            meter_clip: Color::hex(0),
-            meter_bg: Color::hex(0),
-            status_ok: Color::hex(0),
+            background: Color::hex(0x161a1e),
+            surface: Color::hex(0x181c21),
+            border: Color::hex(0x282d32),
+            text: Color::hex(0xf2f4f7),
+            text_muted: Color::hex(0xb4b8bd),
+            accent: Color::hex(0xfa9b4b),
+            text_dim: Color::hex(0x8e949a),
+            on_accent: Color::hex(0xffffff),
+            control: Color::hex(0x23292d),
+            panel: Color::hex(0x191e22),
+            border_strong: Color::hex(0x3d444d),
+            ruler: Color::hex(0x191e22),
+            grid_bar: Color::hex(0x1f242a),
+            grid_beat: Color::hex(0x1a1e23),
+            playhead: Color::hex(0xfa9b4b),
+            section_bg: Color::hex(0x333d44),
+            chord_bg: Color::hex(0x1c2126),
+            track_palette: [
+                Color::hex(0x549893),
+                Color::hex(0x5e8bc1),
+                Color::hex(0x9381c6),
+                Color::hex(0xcea159),
+                Color::hex(0xcd9f5b),
+                Color::hex(0xd57767),
+                Color::hex(0x917cc4),
+                Color::hex(0x569d98),
+            ],
+            mute: Color::hex(0xe5b94e),
+            solo: Color::hex(0x62b4e8),
+            rec: Color::hex(0xfa6b4c),
+            rec_armed: Color::hex(0xb04c41),
+            meter_ok: Color::hex(0x6bc082),
+            meter_warn: Color::hex(0xe5c24e),
+            meter_clip: Color::hex(0xfa6b4c),
+            meter_bg: Color::hex(0x353c42),
+            status_ok: Color::hex(0x6cc181),
         }
     }
 
     /// Füllfarbe eines Clips: die Spurfarbe leicht über den Hintergrund gelegt.
     pub const fn clip_fill(&self, track: Color) -> Color {
-        let _ = track;
-        self.background
+        self.background.mix(track, CLIP_TINT_PERCENT)
     }
 
     /// Kontrastverhältnis zweier Farben nach WCAG 2, Werte von 1 bis 21.
@@ -306,7 +333,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_blends_by_percent() {
         let (a, b) = (Color::hex(0x000000), Color::hex(0xffffff));
         assert_eq!(a.mix(b, 0), a);
@@ -316,7 +342,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_fill_is_a_faint_tint_of_the_track_colour() {
         // Piano Clip im Entwurf: 0x232631 über Hintergrund 0x161a1e, Spurfarbe 0x9381c6.
         let t = Theme::dark();
@@ -327,7 +352,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn song_text_colours_are_readable_in_both_themes() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
@@ -359,7 +383,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn signal_colours_are_visible_against_the_background() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
@@ -383,7 +406,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_palette_has_eight_distinct_visible_colours() {
         const { assert!(TRACK_PALETTE_LEN == 8) };
         for mode in MODES {
@@ -402,7 +424,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn song_surfaces_are_distinct_from_the_background() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
