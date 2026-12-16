@@ -335,7 +335,6 @@ fn plan_track_meters_do_not_depend_on_block_size() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_note_off_while_muted_still_ends_the_note() {
     let mut p = plan(1, vec![left()], vec![]);
     p.notes = vec![

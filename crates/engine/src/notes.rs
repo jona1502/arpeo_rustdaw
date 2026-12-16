@@ -162,8 +162,10 @@ impl NoteBank {
         }
     }
 
-    /// Reicht die Ereignisse in `[pos, pos + n)` mit Versatz an die Instrumente. Noten stummer
-    /// Spuren, unbekannter Spuren und Spuren ohne Instrument fallen weg.
+    /// Reicht die Ereignisse in `[pos, pos + n)` mit Versatz an die Instrumente. Ein auf stummen
+    /// Spuren (Mute oder Solo einer anderen Spur, auch live) fallen weg, ein Aus geht immer
+    /// durch, sonst hinge eine Note, die vor dem Stummschalten begann, und klaenge nach dem
+    /// Einschalten wieder. Ereignisse unbekannter Spuren und Spuren ohne Instrument fallen weg.
     ///
     /// Passt ein Ein nicht mehr in die Warteschlange des Synths, faellt auch sein Aus weg, auch in
     /// einem spaeteren Stueck. Das stimmt, weil `Plan::normalize` Ein und Aus je Spur und
@@ -181,7 +183,7 @@ impl NoteBank {
             let audible = plan
                 .tracks
                 .get(e.track)
-                .is_some_and(|t| !t.mute && (!solo || t.solo));
+                .is_some_and(|t| !e.on || (!t.mute && (!solo || t.solo)));
             let (true, Some(s), Some(pending), Some(dropped)) = (
                 audible,
                 self.instruments.get_mut(e.track),
