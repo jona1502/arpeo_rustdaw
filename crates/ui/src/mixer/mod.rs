@@ -2,6 +2,7 @@
 //!
 //! Die Ansicht kommt später. Hier liegt nur die Logik, die sich ohne Fenster testen lässt.
 
+pub mod full;
 pub mod layout;
 pub mod menu;
 pub mod meters;
