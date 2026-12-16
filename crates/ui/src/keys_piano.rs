@@ -69,44 +69,64 @@ impl KeysPiano {
 
     /// Eine Oktave tiefer, unten geklemmt.
     pub fn octave_down(&mut self) {
-        let _ = OCTAVE_MIN;
+        self.octave = (self.octave - 1).max(OCTAVE_MIN);
     }
 
     /// Eine Oktave höher, oben geklemmt.
     pub fn octave_up(&mut self) {
-        let _ = OCTAVE_MAX;
+        self.octave = (self.octave + 1).min(OCTAVE_MAX);
     }
 
     /// Velocity um 10 senken, mindestens 1.
     pub fn velocity_down(&mut self) {
-        let _ = self.velocity;
+        self.velocity = self.velocity.saturating_sub(10).max(1);
     }
 
     /// Velocity um 10 erhöhen, höchstens 127.
     pub fn velocity_up(&mut self) {
-        let _ = self.velocity;
+        self.velocity = self.velocity.saturating_add(10).min(127);
     }
 
     /// Setzt die Velocity, geklemmt auf 1..=127.
     pub fn set_velocity(&mut self, velocity: u8) {
-        let _ = velocity;
+        self.velocity = velocity.clamp(1, 127);
     }
 
     /// Taste gedrückt. `None` bei Wiederholung, unbekannter Taste oder Ton außerhalb 0..=127.
     pub fn key_down(&mut self, key: &str) -> Option<NoteOn> {
-        let _ = (key, &self.held, LOWER, UPPER);
-        None
+        if self.held.iter().any(|(k, _)| k == key) {
+            return None;
+        }
+        let pitch = self.pitch_of(key)?;
+        self.held.push((key.to_string(), pitch));
+        Some(NoteOn {
+            pitch,
+            velocity: self.velocity,
+        })
     }
 
     /// Taste losgelassen. Liefert die Tonhöhe vom Drücken, auch nach Oktavwechsel.
     pub fn key_up(&mut self, key: &str) -> Option<NoteOff> {
-        let _ = key;
-        None
+        let i = self.held.iter().position(|(k, _)| k == key)?;
+        let (_, pitch) = self.held.remove(i);
+        Some(NoteOff { pitch })
     }
 
     /// Lässt alle gehaltenen Tasten los (Fokusverlust) und liefert ihre Tonhöhen.
     pub fn release_all(&mut self) -> Vec<NoteOff> {
-        Vec::new()
+        self.held
+            .drain(..)
+            .map(|(_, pitch)| NoteOff { pitch })
+            .collect()
+    }
+
+    fn pitch_of(&self, key: &str) -> Option<u8> {
+        let offset = match LOWER.iter().position(|k| *k == key) {
+            Some(i) => i,
+            None => UPPER.iter().position(|k| *k == key)? + 12,
+        };
+        let pitch = i32::from(self.octave + 1) * 12 + i32::try_from(offset).ok()?;
+        u8::try_from(pitch).ok().filter(|p| *p <= 127)
     }
 }
 
@@ -119,7 +139,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_starts_at_c4() {
         let mut p = KeysPiano::new();
         assert_eq!(p.velocity(), 100);
@@ -131,7 +150,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_key_and_repeat_give_none() {
         let mut p = KeysPiano::new();
         assert_eq!(down(&mut p, "a"), None);
@@ -141,7 +159,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn key_up_returns_pitch_from_press() {
         let mut p = KeysPiano::new();
         p.key_down("y");
@@ -152,7 +169,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn octave_is_clamped_and_out_of_range_keys_ignored() {
         let mut p = KeysPiano::new();
         for _ in 0..20 {
@@ -168,7 +184,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_steps_are_clamped() {
         let mut p = KeysPiano::new();
         for _ in 0..20 {
@@ -187,7 +202,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_all_returns_held_pitches() {
         let mut p = KeysPiano::new();
         p.key_down("y");
