@@ -203,6 +203,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn volume_edit_never_writes_nan_or_above_max() {
+        let mut p = drums();
+        volume(0.0, f32::NAN).apply_project(&mut p);
+        assert_eq!(
+            p.track(TrackId(0)).map(|t| t.volume_db),
+            Some(f32::NEG_INFINITY)
+        );
+        volume(0.0, 40.0).apply_project(&mut p);
+        assert_eq!(p.track(TrackId(0)).map(|t| t.volume_db), Some(6.0));
+        volume(f32::NAN, 0.0).revert_project(&mut p);
+        assert_eq!(
+            p.track(TrackId(0)).map(|t| t.volume_db),
+            Some(f32::NEG_INFINITY)
+        );
+    }
+
+    #[test]
     fn pan_edit_applies_and_reverts() {
         let mut p = drums();
         let e = pan(0.0, -0.5);
