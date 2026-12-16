@@ -336,6 +336,14 @@ impl EngineBridge {
         }
     }
 
+    /// Öffnet das Standard Ausgabegerät und meldet den Fehler, statt still weiterzulaufen.
+    ///
+    /// Für Aufrufer, die bei fehlendem Gerät etwas anderes tun wollen als [`Self::start`],
+    /// etwa auf die Mock Engine der Oberfläche zurückfallen.
+    pub fn try_start() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open()
+    }
+
     /// Die Spuren der Engine beim Start. Auch die stumme Brücke liefert die Demo Spuren, damit
     /// das Raster ohne Soundkarte bedienbar bleibt, die Klicks verhallen dann nur.
     pub fn initial_tracks(&self) -> Vec<InitialTrack> {
