@@ -41,9 +41,16 @@ pub fn detect_tempo(samples: &[f32], sample_rate: u32) -> Option<f64> {
     Some(fold(bpm))
 }
 
-/// Spektralfluss: je Fenster die Summe der Zunahmen der (log gestauchten) Beträge gegenüber dem
-/// Fenster davor. `None` bei Stille.
+/// Hüllkurve der Einsätze für die Tempo Erkennung: Spektralfluss, `None` bei Stille.
 fn onset_envelope(samples: &[f32]) -> Option<Vec<f64>> {
+    let flux = spectral_flux(samples)?;
+    let peak = flux.iter().cloned().fold(0.0, f64::max);
+    (peak > 1e-3).then_some(flux)
+}
+
+/// Spektralfluss: je Fenster die Summe der Zunahmen der (log gestauchten) Beträge gegenüber dem
+/// Fenster davor. Fenster `i` beginnt bei `i * HOP`. `None`, wenn die FFT scheitert.
+fn spectral_flux(samples: &[f32]) -> Option<Vec<f64>> {
     let window: Vec<f32> = (0..WINDOW)
         .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WINDOW as f32).cos())
         .collect();
@@ -73,8 +80,7 @@ fn onset_envelope(samples: &[f32]) -> Option<Vec<f64>> {
     if !flux.is_empty() {
         flux[0] = 0.0;
     }
-    let peak = flux.iter().cloned().fold(0.0, f64::max);
-    (peak > 1e-3).then_some(flux)
+    Some(flux)
 }
 
 /// Autokorrelation der um den Mittelwert bereinigten Hüllkurve für die Verschiebungen
