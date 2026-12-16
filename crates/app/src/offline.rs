@@ -45,7 +45,7 @@ mod tests {
     const FRAMES: usize = 8_192;
 
     fn playing_engine() -> Engine {
-        let (engine, tx) = demo_engine(SR as f32);
+        let (engine, mut tx) = demo_engine(SR as f32);
         tx.send(Command::Play).unwrap();
         // Sender lebt nur kurz, Befehle liegen schon im Kanal
         engine
