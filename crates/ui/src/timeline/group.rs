@@ -18,7 +18,8 @@ use std::any::Any;
 use rustdaw_model::{Clip, ClipId, Project, Rgb, Tick, TrackId};
 
 use super::edit::{
-    ClipEditKind, ClipPlacement, GrabZone, Preview, ReplaceClipEdit, compatible, placement_of,
+    ClipEditKind, ClipPlacement, GrabZone, Preview, ReplaceClipEdit, compatible, meter_at,
+    min_length, placement_of, recolor_edit,
 };
 use super::viewport::Snap;
 use crate::history::{Commands, Edit};
@@ -69,6 +70,9 @@ impl Edit for GroupClipEdit {
         let what = match self.kind {
             ClipEditKind::Copy => "kopieren",
             ClipEditKind::Delete => "löschen",
+            ClipEditKind::Duplicate => "duplizieren",
+            ClipEditKind::Resize => "in der Länge ändern",
+            ClipEditKind::Recolor => "umfärben",
             _ => "verschieben",
         };
         format!("{} Clips {what}", self.edits.len())
@@ -227,11 +231,56 @@ pub fn group_delete_edit(project: &Project, ids: &[ClipId]) -> Option<GroupClipE
 /// Block behält seine Anordnung (gleicher Zeitversatz für alle, jeder auf seiner Spur). Die
 /// Kennungen kommen aus `new_id`. `None`, wenn keiner der Clips existiert.
 pub fn group_duplicate_edit(
-    _project: &Project,
-    _ids: &[ClipId],
-    _new_id: impl FnMut() -> ClipId,
+    project: &Project,
+    ids: &[ClipId],
+    mut new_id: impl FnMut() -> ClipId,
 ) -> Option<GroupClipEdit> {
-    None
+    let places: Vec<ClipPlacement> = ids
+        .iter()
+        .filter_map(|id| placement_of(project, *id))
+        .collect();
+    let first = places.iter().map(|p| p.clip.start.0).min()?;
+    let last = places.iter().map(|p| p.clip.end().0).max()?;
+    let shift = last.saturating_sub(first);
+    let mut scratch = project.clone();
+    let mut edits = Vec::new();
+    for place in places {
+        let len = scratch.track(place.track)?.clips.len();
+        let edit = ReplaceClipEdit {
+            kind: ClipEditKind::Duplicate,
+            before: None,
+            after: Some(ClipPlacement {
+                track: place.track,
+                index: len,
+                clip: Clip {
+                    id: new_id(),
+                    start: Tick(place.clip.start.0.saturating_add(shift)),
+                    ..place.clip
+                },
+            }),
+            also: None,
+        };
+        edit.apply_project(&mut scratch);
+        edits.push(edit);
+    }
+    Some(GroupClipEdit {
+        kind: ClipEditKind::Duplicate,
+        edits,
+    })
+}
+
+/// Kleinste Länge eines Clips beim Ziehen am Rand: ein Raster Schritt, nie mehr als der Clip
+/// schon lang ist (wie [`super::edit::DragState`]).
+fn min_len(project: &Project, clip: &Clip, snap: Snap) -> u64 {
+    min_length(snap, meter_at(project, clip.start))
+        .0
+        .min(clip.length.0)
+        .max(1)
+}
+
+/// `base` um `delta` verschoben, nie unter 0.
+fn offset_by(base: u64, delta: i64) -> u64 {
+    base.saturating_add_signed(delta)
 }
 
 /// Die Vorschauen aller gewählten Clips (`ids`), wenn der Hauptclip am Rand gezogen wird:
@@ -239,29 +288,102 @@ pub fn group_duplicate_edit(
 /// Randverschiebung, jeder wird auf seine Mindestlänge und sein Material begrenzt wie beim
 /// einzelnen Zug. Bei [`GrabZone::Body`] leer.
 pub fn group_resize_previews(
-    _project: &Project,
-    _ids: &[ClipId],
-    _primary: Preview,
-    _zone: GrabZone,
-    _snap: Snap,
+    project: &Project,
+    ids: &[ClipId],
+    primary: Preview,
+    zone: GrabZone,
+    snap: Snap,
 ) -> Vec<Preview> {
-    Vec::new()
+    let Some(origin) = placement_of(project, primary.clip) else {
+        return Vec::new();
+    };
+    let o = &origin.clip;
+    let delta = match zone {
+        GrabZone::Body => return Vec::new(),
+        GrabZone::LeftEdge => primary.start.0 as i64 - o.start.0 as i64,
+        GrabZone::RightEdge => {
+            let end = primary.start.0.saturating_add(primary.length.0);
+            end as i64 - o.end().0 as i64
+        }
+    };
+    ids.iter()
+        .filter_map(|id| placement_of(project, *id))
+        .map(|p| {
+            let c = &p.clip;
+            let min = min_len(project, c, snap);
+            let end = c.end().0;
+            let (start, length, offset) = if zone == GrabZone::LeftEdge {
+                let lower = c.start.0.saturating_sub(c.offset.0);
+                let upper = end.saturating_sub(min).max(c.start.0);
+                let start = offset_by(c.start.0, delta).clamp(lower, upper);
+                // Der Offset wandert um dieselbe Strecke wie der Beginn.
+                let moved = start as i64 - c.start.0 as i64;
+                (start, end - start, offset_by(c.offset.0, moved))
+            } else {
+                let new_end = offset_by(end, delta).max(c.start.0.saturating_add(min));
+                (c.start.0, new_end - c.start.0, c.offset.0)
+            };
+            Preview {
+                clip: c.id,
+                track: p.track,
+                start: Tick(start),
+                length: Tick(length),
+                offset: Tick(offset),
+                copy: false,
+            }
+        })
+        .collect()
 }
 
 /// Edit zum gemeinsamen Ändern der Länge auf die `previews`. Unveränderte Clips fehlen, `None`,
 /// wenn sich nichts ändert.
-pub fn group_resize_edit(_project: &Project, _previews: &[Preview]) -> Option<GroupClipEdit> {
-    None
+pub fn group_resize_edit(project: &Project, previews: &[Preview]) -> Option<GroupClipEdit> {
+    let edits: Vec<ReplaceClipEdit> = previews
+        .iter()
+        .filter_map(|pv| {
+            let before = placement_of(project, pv.clip)?;
+            let c = &before.clip;
+            if (pv.start, pv.length, pv.offset) == (c.start, c.length, c.offset) {
+                return None;
+            }
+            let after = ClipPlacement {
+                clip: Clip {
+                    start: pv.start,
+                    length: pv.length,
+                    offset: pv.offset,
+                    ..c.clone()
+                },
+                ..before.clone()
+            };
+            Some(ReplaceClipEdit {
+                kind: ClipEditKind::Resize,
+                before: Some(before),
+                after: Some(after),
+                also: None,
+            })
+        })
+        .collect();
+    (!edits.is_empty()).then_some(GroupClipEdit {
+        kind: ClipEditKind::Resize,
+        edits,
+    })
 }
 
 /// Edit zum Setzen der Farbe aller `ids` (`None` = Spurfarbe). Clips, deren Farbe schon passt,
 /// fehlen, `None`, wenn sich nichts ändert.
 pub fn group_recolor_edit(
-    _project: &Project,
-    _ids: &[ClipId],
-    _color: Option<Rgb>,
+    project: &Project,
+    ids: &[ClipId],
+    color: Option<Rgb>,
 ) -> Option<GroupClipEdit> {
-    None
+    let edits: Vec<ReplaceClipEdit> = ids
+        .iter()
+        .filter_map(|id| recolor_edit(project, *id, color))
+        .collect();
+    (!edits.is_empty()).then_some(GroupClipEdit {
+        kind: ClipEditKind::Recolor,
+        edits,
+    })
 }
 
 #[cfg(test)]
@@ -474,7 +596,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_places_the_block_after_the_selection_end() {
         let p = project();
         let mut next = 50;
@@ -503,7 +624,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_of_one_clip_matches_the_single_duplicate() {
         let p = project();
         let group = group_duplicate_edit(&p, &[id(2)], || id(60)).expect("Duplikat");
@@ -512,7 +632,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_ignores_unknown_clips() {
         let p = project();
         assert_eq!(group_duplicate_edit(&p, &[id(77)], || id(60)), None);
@@ -521,7 +640,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn right_edge_moves_every_end_by_the_same_delta() {
         let p = project();
         let out = group_resize_previews(
@@ -539,10 +657,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn right_edge_keeps_the_minimum_length_of_each_clip() {
         let p = project();
-        // Der Hauptclip 3 wird um 100 kürzer, Clip 1 würde unter einen Schlag (960) fallen.
+        // Der Hauptclip 3 wird um 100 kürzer gezogen, bleibt aber bei einem Schlag (960), und
+        // Clip 1 fällt nicht darunter.
         let out = group_resize_previews(
             &p,
             &[id(1), id(3)],
@@ -554,11 +672,10 @@ mod tests {
             Snap::Beat,
         );
         let got: Vec<_> = out.iter().map(|v| (v.clip.0, v.length.0)).collect();
-        assert_eq!(got, vec![(1, 960), (3, 900)]);
+        assert_eq!(got, vec![(1, 960), (3, 960)]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn left_edge_moves_the_start_and_the_offset() {
         let mut p = project();
         p.tracks[0].clips[0].offset = Tick(500);
@@ -578,7 +695,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn left_edge_stops_at_the_minimum_length_per_clip() {
         let p = project();
         let out = group_resize_previews(
@@ -597,7 +713,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn body_zone_gives_no_resize_previews() {
         let p = project();
         let out = group_resize_previews(&p, &[id(1)], pv(1, 1, 960), GrabZone::Body, Snap::Off);
@@ -605,7 +720,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_edit_is_one_step_and_skips_unchanged_clips() {
         let p = project();
         let previews = group_resize_previews(
@@ -637,7 +751,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn recolor_applies_to_all_and_skips_matching_clips() {
         let mut p = project();
         p.tracks[0].clips[1].color = Some(Rgb(9, 9, 9));

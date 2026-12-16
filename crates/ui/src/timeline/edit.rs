@@ -111,7 +111,7 @@ pub fn min_length(snap: Snap, meter: TimeSig) -> Tick {
 }
 
 /// Taktart an `tick`.
-fn meter_at(project: &Project, tick: Tick) -> TimeSig {
+pub(super) fn meter_at(project: &Project, tick: Tick) -> TimeSig {
     let map = &project.tempo_map;
     map.time_sig_at_bar(map.tick_to_barbeat(tick).bar)
 }
