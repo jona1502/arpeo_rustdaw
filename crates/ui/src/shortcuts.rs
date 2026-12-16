@@ -483,6 +483,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn timeline_lists_the_loop_key_and_the_ruler_gestures() {
+        let groups = all_groups(&default_registry());
+        assert!(has_row(rows_of(&groups, "Zeitleiste"), "L"));
+        let mouse = rows_of(&groups, "Maus");
+        assert!(has_row(mouse, "Ziehen im oberen Streifen des Lineals"));
+        assert!(has_row(mouse, "Doppelklick auf den Schleifenbereich"));
+    }
+
+    #[test]
     fn empty_filter_shows_everything() {
         let registry = default_registry();
         let state = ShortcutsState::new(&registry);
