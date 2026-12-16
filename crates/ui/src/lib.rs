@@ -9,6 +9,7 @@ pub mod bpm_dialog;
 pub mod browser;
 pub mod chrome;
 pub mod commands;
+pub mod comp_curve;
 pub mod design;
 pub mod dnd;
 pub mod dock;
