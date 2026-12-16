@@ -170,6 +170,20 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Verlauf",
+        rows: &[
+            (
+                "Klick auf einen Schritt",
+                "Zu diesem Zustand zurück oder vor springen",
+            ),
+            (
+                "Pfeil hoch / Pfeil runter",
+                "Einen Schritt rückgängig machen / wiederholen",
+            ),
+            ("Pos1 / Ende", "Zum Ausgangszustand / zum letzten Schritt"),
+        ],
+    },
+    ContextGroup {
         title: "Mixer",
         rows: &[
             ("Klick auf einen Kanalzug", "Spur auf der Song Seite wählen"),
@@ -699,7 +713,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn history_panel_lists_its_keys() {
         let groups = all_groups(&default_registry());
         let rows = rows_of(&groups, "Verlauf");
