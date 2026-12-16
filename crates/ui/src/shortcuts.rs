@@ -412,6 +412,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn timeline_lists_selection_marquee_and_scissors() {
+        let groups = all_groups(&default_registry());
+        let timeline = rows_of(&groups, "Zeitleiste");
+        assert!(has_row(timeline, "Strg+A"));
+        let mouse = rows_of(&groups, "Maus");
+        assert!(has_row(
+            mouse,
+            "Umschalt oder Strg und Klick auf einen Clip"
+        ));
+        assert!(has_row(mouse, "Ziehen mit dem Rahmenwerkzeug"));
+        assert!(has_row(mouse, "Klick mit der Schere"));
+    }
+
+    #[test]
     fn timeline_lists_the_split_key_and_the_clip_menu() {
         let groups = all_groups(&default_registry());
         assert!(has_row(rows_of(&groups, "Zeitleiste"), "S"));
