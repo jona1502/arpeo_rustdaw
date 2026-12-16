@@ -11,7 +11,7 @@ cargo run --release -p rustdaw-app --bin render beat.wav 4 128
 # Live Wiedergabe mit Terminal Steuerung
 cargo run --release -p rustdaw-app --bin daw
 
-# Oberfläche (leeres Fenster, Feature gui, Wayland oder X11)
+# Oberfläche mit Transport und Pegel über der Engine (Feature gui, Leertaste ist Play und Stop)
 cargo run -p rustdaw-app --features gui --bin gui
 
 # Tests

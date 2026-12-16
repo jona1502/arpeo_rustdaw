@@ -1,5 +1,8 @@
-//! GUI Binary, startet nur die Oberfläche (Feature `gui`).
+//! GUI Binary, startet die Oberfläche über der echten Engine (Feature `gui`).
+
+use rustdaw_app::bridge::EngineBridge;
 
 fn main() {
-    rustdaw_ui::run();
+    // Ohne Audio Gerät läuft die Brücke stumm weiter, `start` meldet das auf stderr.
+    rustdaw_ui::run(Box::new(EngineBridge::start()));
 }
