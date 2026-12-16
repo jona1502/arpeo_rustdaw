@@ -4,9 +4,22 @@
 
 use rustdaw_model::{Note, Tick, TimeSig};
 
-use super::Edited;
-use super::quantize::QuantizeTarget;
+use super::humanize::{HumanizeOptions, humanize};
+use super::legato::{legato, set_lengths};
+use super::quantize::{QuantizeOptions, QuantizeTarget, quantize_with};
+use super::velocity::{fix_velocity, ramp_over, scale_velocity};
+use super::{Edited, targets};
+use crate::chrome::popup::grid_choices;
+use crate::piano_roll::NotesEdit;
+use crate::piano_roll::notes::Grid;
 use crate::timeline::viewport::Snap;
+
+/// Größter Zeitversatz beim Humanisieren in Ticks (eine halbe Viertel).
+const MAX_TIMING: i64 = 480;
+/// Größter Velocity Versatz beim Humanisieren.
+const MAX_VELOCITY_RANGE: i64 = 63;
+/// Größter Faktor beim Skalieren in Prozent.
+const MAX_SCALE: i64 = 400;
 
 /// Welcher Dialog offen ist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,29 +115,150 @@ impl Default for ToolSettings {
 impl ToolKind {
     /// Titel des Dialogs.
     pub fn title(self) -> &'static str {
-        let _ = self;
-        todo!("implemented in next commit")
+        match self {
+            ToolKind::Quantize => "Quantisieren",
+            ToolKind::Humanize => "Humanisieren",
+            ToolKind::VelocityScale => "Velocity skalieren",
+            ToolKind::VelocitySet => "Velocity fest setzen",
+            ToolKind::Crescendo => "Crescendo",
+            ToolKind::Decrescendo => "Decrescendo",
+            ToolKind::Legato => "Legato und Längen",
+        }
     }
 }
 
 impl ToolSettings {
     /// Übernimmt das Raster der Piano Roll als Quantisier Raster, außer es ist aus.
     pub fn adopt_grid(&mut self, snap: Snap) {
-        let _ = snap;
-        todo!("implemented in next commit")
+        if snap != Snap::Off {
+            self.snap = snap;
+        }
     }
 
     /// Die Zeilen des Dialogs. "Nur ausgewählte Noten" steht nur bei `has_selection`.
     pub fn rows(&self, kind: ToolKind, has_selection: bool) -> Vec<Row> {
-        let _ = (kind, has_selection);
-        todo!("implemented in next commit")
+        let row = |label, value: String| Row { label, value };
+        let percent = |v: u16| format!("{v} %");
+        let only = row(
+            "Nur ausgewählte Noten",
+            if self.only_selected { "Ja" } else { "Nein" }.to_owned(),
+        );
+        let mut rows = match kind {
+            ToolKind::Quantize => vec![
+                row("Raster", self.snap.label()),
+                row("Stärke", percent(u16::from(self.strength))),
+                row("Swing", percent(u16::from(self.swing))),
+                row(
+                    "Quantisieren",
+                    match self.target {
+                        QuantizeTarget::Starts => "Anfänge",
+                        QuantizeTarget::Ends => "Enden",
+                        QuantizeTarget::Both => "Anfänge und Enden",
+                    }
+                    .to_owned(),
+                ),
+            ],
+            ToolKind::Humanize => vec![
+                row("Zeit ± (Ticks)", self.timing.to_string()),
+                row("Velocity ±", self.velocity_range.to_string()),
+            ],
+            ToolKind::VelocityScale => vec![row("Faktor", percent(self.scale_percent))],
+            ToolKind::VelocitySet => vec![row("Velocity", self.fixed_velocity.to_string())],
+            ToolKind::Crescendo | ToolKind::Decrescendo => vec![
+                row("Leise", self.ramp_low.to_string()),
+                row("Laut", self.ramp_high.to_string()),
+            ],
+            ToolKind::Legato => {
+                let mut rows = vec![row(
+                    "Aktion",
+                    match self.legato_action {
+                        LegatoAction::Legato => "Legato",
+                        LegatoAction::GridLength => "Länge = Raster",
+                    }
+                    .to_owned(),
+                )];
+                if self.legato_action == LegatoAction::Legato {
+                    let pitch = if self.same_pitch {
+                        "Gleiche"
+                    } else {
+                        "Beliebige"
+                    };
+                    rows.push(row("Tonhöhe", pitch.to_owned()));
+                }
+                rows
+            }
+        };
+        if has_selection && matches!(kind, ToolKind::Quantize | ToolKind::Humanize) {
+            rows.push(only);
+        }
+        rows
     }
 
     /// Stellt Zeile `row` einen Schritt weiter (`dir` positiv) oder zurück (negativ),
     /// `coarse` macht größere Schritte. Werte bleiben in ihren Grenzen, Auswahlen laufen im Kreis.
     pub fn adjust(&mut self, kind: ToolKind, row: usize, dir: i32, coarse: bool) {
-        let _ = (kind, row, dir, coarse);
-        todo!("implemented in next commit")
+        let up = dir > 0;
+        let by = |fine: i64, big: i64| if coarse { big } else { fine };
+        let sign = if up { 1 } else { -1 };
+        let nudge = |v: i64, fine: i64, big: i64, lo: i64, hi: i64| {
+            (v + sign * by(fine, big)).clamp(lo, hi)
+        };
+        let small = |v: u8, fine, big, lo, hi| {
+            u8::try_from(nudge(i64::from(v), fine, big, lo, hi)).unwrap_or(v)
+        };
+        match (kind, row) {
+            (ToolKind::Quantize, 0) => {
+                let choices = grid_choices();
+                let at = choices.iter().position(|s| *s == self.snap).unwrap_or(0);
+                let next = (at as i64 + sign).rem_euclid(choices.len().max(1) as i64);
+                if let Some(snap) = usize::try_from(next).ok().and_then(|i| choices.get(i)) {
+                    self.snap = *snap;
+                }
+            }
+            (ToolKind::Quantize, 1) => self.strength = small(self.strength, 5, 25, 0, 100),
+            (ToolKind::Quantize, 2) => self.swing = small(self.swing, 5, 25, 0, 100),
+            (ToolKind::Quantize, 3) => {
+                const ALL: [QuantizeTarget; 3] = [
+                    QuantizeTarget::Starts,
+                    QuantizeTarget::Ends,
+                    QuantizeTarget::Both,
+                ];
+                let at = ALL.iter().position(|t| *t == self.target).unwrap_or(0) as i64;
+                let next = usize::try_from((at + sign).rem_euclid(3)).unwrap_or(0);
+                self.target = ALL.get(next).copied().unwrap_or(self.target);
+            }
+            (ToolKind::Quantize, 4) | (ToolKind::Humanize, 2) => {
+                self.only_selected = !self.only_selected;
+            }
+            (ToolKind::Humanize, 0) => {
+                let v = nudge(i64::from(self.timing), 1, 10, 0, MAX_TIMING);
+                self.timing = u32::try_from(v).unwrap_or(self.timing);
+            }
+            (ToolKind::Humanize, 1) => {
+                self.velocity_range = small(self.velocity_range, 1, 5, 0, MAX_VELOCITY_RANGE);
+            }
+            (ToolKind::VelocityScale, 0) => {
+                let v = nudge(i64::from(self.scale_percent), 5, 25, 1, MAX_SCALE);
+                self.scale_percent = u16::try_from(v).unwrap_or(self.scale_percent);
+            }
+            (ToolKind::VelocitySet, 0) => {
+                self.fixed_velocity = small(self.fixed_velocity, 1, 10, 1, 127);
+            }
+            (ToolKind::Crescendo | ToolKind::Decrescendo, 0) => {
+                self.ramp_low = small(self.ramp_low, 1, 10, 1, 127);
+            }
+            (ToolKind::Crescendo | ToolKind::Decrescendo, 1) => {
+                self.ramp_high = small(self.ramp_high, 1, 10, 1, 127);
+            }
+            (ToolKind::Legato, 0) => {
+                self.legato_action = match self.legato_action {
+                    LegatoAction::Legato => LegatoAction::GridLength,
+                    LegatoAction::GridLength => LegatoAction::Legato,
+                };
+            }
+            (ToolKind::Legato, 1) => self.same_pitch = !self.same_pitch,
+            _ => {}
+        }
     }
 
     /// Wendet den Dialog auf die Noten an und liefert das Ergebnis mit dem Label des
@@ -138,8 +272,77 @@ impl ToolSettings {
         meter: TimeSig,
         clip_len: Tick,
     ) -> Option<(Edited, &'static str)> {
-        let _ = (kind, notes, selected, meter, clip_len);
-        todo!("implemented in next commit")
+        let grid = Grid {
+            snap: self.snap,
+            meter,
+        };
+        let some = targets(notes, selected, self.only_selected);
+        let on_selection = targets(notes, selected, true);
+        let (edited, label) = match kind {
+            ToolKind::Quantize => {
+                let opts = QuantizeOptions {
+                    grid,
+                    strength: self.strength,
+                    swing: self.swing,
+                    target: self.target,
+                };
+                (
+                    quantize_with(notes, &some, selected, opts),
+                    NotesEdit::QUANTIZE,
+                )
+            }
+            ToolKind::Humanize => {
+                let opts = HumanizeOptions {
+                    timing: self.timing,
+                    velocity: self.velocity_range,
+                    seed: self.seed,
+                };
+                self.seed = self.seed.wrapping_add(1);
+                (
+                    humanize(notes, &some, selected, opts, clip_len),
+                    NotesEdit::HUMANIZE,
+                )
+            }
+            ToolKind::VelocityScale => (
+                scale_velocity(notes, &on_selection, selected, self.scale_percent),
+                NotesEdit::VELOCITY_SCALE,
+            ),
+            ToolKind::VelocitySet => (
+                fix_velocity(notes, &on_selection, selected, self.fixed_velocity),
+                NotesEdit::VELOCITY_SET,
+            ),
+            ToolKind::Crescendo => (
+                ramp_over(
+                    notes,
+                    &on_selection,
+                    selected,
+                    self.ramp_low,
+                    self.ramp_high,
+                ),
+                NotesEdit::CRESCENDO,
+            ),
+            ToolKind::Decrescendo => (
+                ramp_over(
+                    notes,
+                    &on_selection,
+                    selected,
+                    self.ramp_high,
+                    self.ramp_low,
+                ),
+                NotesEdit::DECRESCENDO,
+            ),
+            ToolKind::Legato => match self.legato_action {
+                LegatoAction::Legato => (
+                    legato(notes, &on_selection, selected, self.same_pitch),
+                    NotesEdit::LEGATO,
+                ),
+                LegatoAction::GridLength => (
+                    set_lengths(notes, &on_selection, selected, grid),
+                    NotesEdit::LENGTHS,
+                ),
+            },
+        };
+        (edited.notes != notes).then_some((edited, label))
     }
 }
 
@@ -164,7 +367,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn titles_are_german_and_distinct() {
         let kinds = [
             ToolKind::Quantize,
@@ -183,7 +385,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_quantize_rows_follow_the_settings_and_the_selection() {
         let s = ToolSettings::default();
         let with = s.rows(ToolKind::Quantize, true);
@@ -206,7 +407,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_other_dialogs_have_their_rows() {
         let s = ToolSettings::default();
         assert_eq!(
@@ -238,7 +438,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn adjust_steps_and_stays_within_the_limits() {
         let mut s = ToolSettings::default();
         s.adjust(ToolKind::Quantize, 1, 1, false);
@@ -272,7 +471,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn choices_cycle_and_toggles_flip() {
         let mut s = ToolSettings::default();
         s.adjust(ToolKind::Quantize, 3, 1, false);
@@ -295,7 +493,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn adopting_the_grid_ignores_off() {
         let mut s = ToolSettings::default();
         s.adopt_grid(Snap::Div(8));
@@ -305,7 +502,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn applying_quantize_uses_the_settings_and_the_selection() {
         let mut s = ToolSettings::default();
         let notes = vec![n(250, 100, 80), n(500, 100, 80)];
@@ -322,7 +518,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nothing_to_change_gives_none() {
         let mut s = ToolSettings::default();
         let notes = vec![n(240, 100, 80)];
@@ -337,7 +532,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn humanize_counts_the_seed_up_so_a_second_run_differs() {
         let mut s = ToolSettings {
             timing: 40,
@@ -351,7 +545,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_dialogs_apply_their_tool_with_their_label() {
         let mut s = ToolSettings::default();
         let notes = vec![n(0, 100, 50), n(480, 100, 50), n(960, 100, 50)];
@@ -380,7 +573,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_legato_dialog_runs_legato_or_grid_lengths() {
         let mut s = ToolSettings::default();
         let notes = vec![n(0, 100, 80), n(480, 100, 80)];
