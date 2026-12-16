@@ -7,7 +7,11 @@
 //! Der Kern (`translate`, `block_levels`, `render_block`, [`BridgeCore`]) braucht weder cpal
 //! noch die Oberfläche und ist deshalb ohne Soundkarte testbar.
 
+#[cfg(feature = "audio")]
+use std::cell::RefCell;
 use std::collections::VecDeque;
+#[cfg(feature = "audio")]
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -15,6 +19,11 @@ use std::sync::mpsc::Sender;
 use rustdaw_engine::{Command as EngineCommand, Engine, demo_engine};
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
+
+#[cfg(feature = "audio")]
+use crate::audio_conf::AudioConf;
+#[cfg(feature = "audio")]
+use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
 
 /// Kleinstes Tempo, das die Engine annimmt.
 pub const BPM_MIN: f32 = 20.0;
@@ -301,25 +310,69 @@ impl LevelMeter {
     }
 }
 
-/// Merkt sich, ob der cpal Stream einen Fehler gemeldet hat.
+/// Zählt Fehler des cpal Streams und Blöcke, die zu spät fertig wurden.
 ///
 /// Der Fehler Callback läuft unter ALSA im Audio Thread und darf dort weder ausgeben noch
-/// sperren. Er setzt nur das Flag, gemeldet wird außerhalb des Audio Threads.
+/// sperren. Er und der Audio Callback zählen nur mit Atomics, gemeldet wird außerhalb des
+/// Audio Threads.
 #[derive(Debug, Default)]
 pub struct StreamHealth {
     failed: std::sync::atomic::AtomicBool,
+    errors: AtomicU32,
+    overruns: AtomicU32,
 }
 
 impl StreamHealth {
     /// Audio Thread: markiert den Stream als fehlerhaft, ohne Allokation, Sperre oder Ausgabe.
     pub fn mark_failed(&self) {
         self.failed.store(true, Ordering::Relaxed);
+        bump(&self.errors);
+    }
+
+    /// Audio Thread: ein Block war später fertig als seine Dauer, es gab einen Aussetzer.
+    pub fn mark_overrun(&self) {
+        bump(&self.overruns);
+    }
+
+    /// Anzahl der Aussetzer: Stream Fehler plus zu spät fertige Blöcke seit dem Start oder
+    /// dem letzten [`StreamHealth::reset`].
+    pub fn dropouts(&self) -> u32 {
+        self.errors
+            .load(Ordering::Relaxed)
+            .saturating_add(self.overruns.load(Ordering::Relaxed))
+    }
+
+    /// Setzt die Zähler auf 0, etwa nach dem Neustart der Ausgabe. Das Flag bleibt.
+    pub fn reset(&self) {
+        self.errors.store(0, Ordering::Relaxed);
+        self.overruns.store(0, Ordering::Relaxed);
     }
 
     /// Ob seit dem Start ein Fehler gemeldet wurde.
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
+}
+
+/// Ob ein Block mit `frames` Frames bei `rate` Hz länger gerechnet wurde, als er dauert.
+///
+/// Audio Thread: nur Ganzzahl Arithmetik, keine Division durch 0.
+pub fn deadline_missed(elapsed: std::time::Duration, frames: usize, rate: u32) -> bool {
+    const NANOS: u64 = 1_000_000_000;
+    if rate == 0 || frames == 0 {
+        return false;
+    }
+    let frames = u64::try_from(frames).unwrap_or(u64::MAX);
+    let budget = frames.saturating_mul(NANOS) / u64::from(rate);
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX) > budget
+}
+
+/// Zählt einen Zähler um 1 hoch und hält bei `u32::MAX` an, statt überzulaufen.
+///
+/// Audio Thread: eine Schleife aus Vergleich und Tausch ohne Sperre. Sie dreht sich nur, wenn
+/// die Oberfläche gleichzeitig `reset` aufruft, und endet dann nach einer Runde.
+fn bump(counter: &AtomicU32) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
 }
 
 /// Der Inhalt des Audio Callbacks: rendert `data`, wendet die Master Verstärkung an und misst
@@ -381,6 +434,20 @@ pub fn render_block(
     }
 }
 
+/// Der Zugang zu einer Engine: Befehlskanal und Abspielposition.
+pub struct EngineHandle {
+    tx: Sender<EngineCommand>,
+    playhead: Arc<AtomicUsize>,
+}
+
+/// Eine neue Demo Engine für `sample_rate`. Die Engine geht in den Audio Callback, der Zugang
+/// zu ihr in [`BridgeCore::adopt`].
+pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
+    let (engine, tx) = demo_engine(sample_rate);
+    let playhead = engine.playhead();
+    (engine, EngineHandle { tx, playhead })
+}
+
 /// Eine Spur, wie die Engine sie beim Start hat, als Startdaten für die Oberfläche.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InitialTrack {
@@ -406,6 +473,8 @@ pub struct BridgeCore {
     last_playhead: usize,
     pending: VecDeque<Event>,
     initial: Vec<InitialTrack>,
+    /// Der Zustand der Steps, wie die Oberfläche ihn kennt, für eine neue Engine.
+    steps: Vec<Vec<bool>>,
 }
 
 impl BridgeCore {
@@ -413,7 +482,7 @@ impl BridgeCore {
     pub fn demo(sample_rate: f32) -> (Self, Engine) {
         let (engine, tx) = demo_engine(sample_rate);
         // Jetzt lesen: danach gehört die Engine dem Audio Thread.
-        let initial = engine
+        let initial: Vec<InitialTrack> = engine
             .track_names()
             .into_iter()
             .zip(engine.pattern_snapshot())
@@ -433,9 +502,31 @@ impl BridgeCore {
             bpm: ENGINE_DEFAULT_BPM,
             last_playhead: 0,
             pending: VecDeque::new(),
+            steps: initial.iter().map(|t| t.steps.clone()).collect(),
             initial,
         };
         (core, engine)
+    }
+
+    /// Wechselt auf eine neue Engine, etwa nach einer anderen Sample Rate. Sie bekommt den Stand
+    /// der Oberfläche (Steps, Tempo, Wiedergabe), die alte Engine bekommt nichts mehr.
+    pub fn adopt(&mut self, handle: EngineHandle) {
+        self.tx = handle.tx;
+        self.playhead = handle.playhead;
+        // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
+        self.last_playhead = 0;
+        let tx = &self.tx;
+        // Fehlschläge sind hier ohne Folge: ist die neue Engine schon weg, geht auch der
+        // nächste Befehl ins Leere, wie bei jedem anderen Befehl.
+        let _ = tx.send(EngineCommand::SetBpm(self.bpm));
+        for (track, steps) in self.steps.iter().enumerate() {
+            for (step, &on) in steps.iter().enumerate() {
+                let _ = tx.send(EngineCommand::SetStep { track, step, on });
+            }
+        }
+        if self.playing {
+            let _ = tx.send(EngineCommand::Play);
+        }
     }
 
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
@@ -470,6 +561,14 @@ impl BridgeCore {
         {
             // Der Oberflächen Thread ist der einzige Schreiber, der Callback liest nur.
             self.master.set(value);
+        }
+        if let Command::ToggleStep { track, step } = cmd
+            && let Some(on) = self
+                .steps
+                .get_mut(track.0 as usize)
+                .and_then(|t| t.get_mut(usize::from(step)))
+        {
+            *on = !*on;
         }
         if let Some(engine_cmd) = translate(cmd) {
             let _ = self.tx.send(engine_cmd);
@@ -535,22 +634,115 @@ pub fn device_info(host: &str, config: &cpal::StreamConfig) -> DeviceInfo {
     }
 }
 
+/// Die Bausteine, die sich der [`EngineBridge`] und die Steuerung der Ausgabe teilen.
+#[cfg(feature = "audio")]
+#[derive(Clone)]
+pub struct BridgeParts {
+    /// Der Kern, in den eine neue Engine eingehängt wird.
+    pub core: Rc<RefCell<BridgeCore>>,
+    /// Zähler für Fehler und Aussetzer.
+    pub health: Arc<StreamHealth>,
+    /// Der Thread, dem die Streams gehören.
+    pub host: Rc<StreamHost>,
+}
+
+/// Was ein gestarteter Stream zurückmeldet: was läuft und der Zugang zur neuen Engine.
+#[cfg(feature = "audio")]
+pub type Started = Result<(Opened, EngineHandle), String>;
+
+/// Öffnet einen Stream für `plan` im Thread des Hosts, mit einer neuen Engine für die gewählte
+/// Rate. Kehrt sofort zurück, das Ergebnis kommt aus dem Kanal. Der laufende Stream bleibt, bis
+/// der neue spielt, und bleibt für immer, wenn der neue scheitert.
+///
+/// Die Engine bekommt Meter und Master Verstärkung des Kerns. Der Audio Callback misst die
+/// Zeit je Block und zählt Blöcke, die länger dauerten als sie lang sind, als Aussetzer.
+#[cfg(feature = "audio")]
+pub fn start_output(
+    host: &StreamHost,
+    plan: StreamPlan,
+    core: &BridgeCore,
+    health: &Arc<StreamHealth>,
+) -> std::sync::mpsc::Receiver<Started> {
+    let (reply, started) = std::sync::mpsc::channel();
+    let meter = core.meter();
+    let gain = core.master_gain();
+    let health = Arc::clone(health);
+    host.run(move |slot| {
+        let health_error = Arc::clone(&health);
+        let make = move |rate: u32, channels: u16| {
+            let (mut engine, handle) = new_engine(rate as f32);
+            let mut master = MasterStage::new(gain, rate as f32);
+            let mut scratch = [0.0f32; SCRATCH_LEN];
+            let channels = usize::from(channels);
+            let callback: Callback = Box::new(move |data: &mut [f32]| {
+                let begin = std::time::Instant::now();
+                render_block(
+                    &mut engine,
+                    &mut scratch,
+                    data,
+                    channels,
+                    &meter,
+                    &mut master,
+                );
+                let frames = data.len().checked_div(channels).unwrap_or(0);
+                if deadline_missed(begin.elapsed(), frames, rate) {
+                    health.mark_overrun();
+                }
+            });
+            (callback, handle)
+        };
+        // Läuft unter ALSA im Audio Thread: nur zählen, nicht ausgeben.
+        let on_error = move |_err: cpal::StreamError| health_error.mark_failed();
+        let result = open_output(&plan, make, on_error).map(|(stream, opened, handle)| {
+            slot.replace(stream);
+            (opened, handle)
+        });
+        // Ist die Oberfläche weg, hört niemand mehr zu.
+        let _ = reply.send(result);
+    });
+    started
+}
+
+/// Die Folge von Versuchen, die gemerkte Auswahl zu öffnen: erst alles, dann nur das Gerät, dann
+/// der Standard. Gleiche Versuche stehen nur einmal da.
+#[cfg(feature = "audio")]
+pub fn fallback_plans(conf: &AudioConf) -> Vec<StreamPlan> {
+    let full = StreamPlan {
+        output: conf.output.clone(),
+        sample_rate: conf.sample_rate,
+        buffer: conf.buffer,
+    };
+    let device_only = StreamPlan {
+        output: conf.output.clone(),
+        ..StreamPlan::default()
+    };
+    let mut plans = Vec::new();
+    for plan in [full, device_only, StreamPlan::default()] {
+        if !plans.contains(&plan) {
+            plans.push(plan);
+        }
+    }
+    plans
+}
+
 /// Brücke zum echten Audio Gerät: Engine im cpal Callback, Befehle und Ereignisse über
 /// [`BridgeCore`].
 ///
-/// Hält den cpal Stream am Leben, mit dem Drop endet der Ton.
+/// Der Stream gehört dem Thread des [`StreamHost`], mit dem Drop der letzten Referenz endet
+/// der Ton.
 #[cfg(feature = "audio")]
 pub struct EngineBridge {
     // Nur die `EngineLink` Impl hinter `gui` liest den Kern.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-    core: BridgeCore,
+    core: Rc<RefCell<BridgeCore>>,
     // Nur die `EngineLink` Impl hinter `gui` meldet Stream Fehler.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     health: Arc<StreamHealth>,
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     error_reported: bool,
-    _stream: Option<cpal::Stream>,
+    host: Option<Rc<StreamHost>>,
     device: Option<DeviceInfo>,
+    opened: Option<Opened>,
 }
 
 #[cfg(feature = "audio")]
@@ -558,7 +750,7 @@ impl EngineBridge {
     /// Öffnet das Standard Ausgabegerät. Gelingt das nicht, etwa ohne Soundkarte in der CI,
     /// steht eine Zeile auf stderr und die Brücke läuft ohne Ton weiter, statt zu paniken.
     pub fn start() -> Self {
-        match Self::open() {
+        match Self::open(&StreamPlan::default()) {
             Ok(bridge) => bridge,
             Err(err) => {
                 eprintln!("rustdaw: kein Audio ({err}), die Oberflaeche laeuft ohne Ton");
@@ -572,18 +764,55 @@ impl EngineBridge {
     /// Für Aufrufer, die bei fehlendem Gerät etwas anderes tun wollen als [`Self::start`],
     /// etwa auf die Mock Engine der Oberfläche zurückfallen.
     pub fn try_start() -> Result<Self, Box<dyn std::error::Error>> {
-        Self::open()
+        Self::open(&StreamPlan::default()).map_err(Into::into)
+    }
+
+    /// Öffnet die gemerkte Auswahl. Geht etwas nicht, folgt der nächste Versuch aus
+    /// [`fallback_plans`], zuletzt der Standard. Die Meldungen sagen, was nicht ging.
+    /// Ein Fehler kommt nur, wenn auch der Standard scheitert.
+    pub fn try_start_with(
+        conf: &AudioConf,
+    ) -> Result<(Self, Vec<String>), Box<dyn std::error::Error>> {
+        let mut notices = Vec::new();
+        let mut last = String::from("keine Versuche");
+        for plan in fallback_plans(conf) {
+            match Self::open(&plan) {
+                Ok(bridge) => return Ok((bridge, notices)),
+                Err(err) => {
+                    let what = plan.output.as_deref().unwrap_or("Standardgerät");
+                    notices.push(format!("Ausgabe \"{what}\" nicht möglich ({err})"));
+                    last = err;
+                }
+            }
+        }
+        Err(last.into())
     }
 
     /// Die Spuren der Engine beim Start. Auch die stumme Brücke liefert die Demo Spuren, damit
     /// das Raster ohne Soundkarte bedienbar bleibt, die Klicks verhallen dann nur.
     pub fn initial_tracks(&self) -> Vec<InitialTrack> {
-        self.core.initial_tracks()
+        self.core.borrow().initial_tracks()
     }
 
-    /// Angaben zum geöffneten Ausgabegerät, `None` bei der stummen Brücke.
+    /// Angaben zum geöffneten Ausgabegerät beim Start, `None` bei der stummen Brücke.
     pub fn device_info(&self) -> Option<&DeviceInfo> {
         self.device.as_ref()
+    }
+
+    /// Was beim Start geöffnet wurde (Gerät, Rate, Kanäle, Puffer), `None` bei der stummen
+    /// Brücke.
+    pub fn opened(&self) -> Option<&Opened> {
+        self.opened.as_ref()
+    }
+
+    /// Die geteilten Bausteine für die Steuerung der Ausgabe. `None` bei der stummen Brücke,
+    /// die keinen Stream hat.
+    pub fn parts(&self) -> Option<BridgeParts> {
+        Some(BridgeParts {
+            core: Rc::clone(&self.core),
+            health: Arc::clone(&self.health),
+            host: Rc::clone(self.host.as_ref()?),
+        })
     }
 
     /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
@@ -592,67 +821,43 @@ impl EngineBridge {
         // Die Engine wird nie gerendert und gleich verworfen, `send` ignoriert den Fehler.
         let (core, _engine) = BridgeCore::demo(48_000.0);
         Self {
-            core,
+            core: Rc::new(RefCell::new(core)),
             health: Arc::default(),
             error_reported: false,
-            _stream: None,
+            host: None,
             device: None,
+            opened: None,
         }
     }
 
-    /// Öffnet den Ausgabestream wie `daw` (f32 Format, Mehrkanal über `render_block`).
-    fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-
-        let host = cpal::default_host();
-        let host_name = host.id().name();
-        let device = host
-            .default_output_device()
-            .ok_or("kein Ausgabegeraet gefunden")?;
-        let supported = device.default_output_config()?;
-        if supported.sample_format() != cpal::SampleFormat::F32 {
-            return Err(
-                "das Geraet nutzt kein f32 Format, bitte PipeWire oder PulseAudio ALSA Plugin nutzen"
-                    .into(),
-            );
-        }
-        let config: cpal::StreamConfig = supported.config();
-        let sample_rate = config.sample_rate.0 as f32;
-        let channels = usize::from(config.channels);
-
-        let (core, mut engine) = BridgeCore::demo(sample_rate);
-        let meter = core.meter();
-        let mut master = core.master_stage(sample_rate);
-        let mut scratch = [0.0f32; SCRATCH_LEN];
+    /// Öffnet den Ausgabestream wie `daw` (f32 Format, Mehrkanal über `render_block`) und wartet
+    /// darauf. Das blockiert, aber nur beim Start, bevor es ein Fenster gibt.
+    fn open(plan: &StreamPlan) -> Result<Self, String> {
+        // Die Demo Engine hier ist ein Platzhalter für die Spuren: die echte entsteht mit der
+        // Rate des Geräts im Stream Thread und wird gleich danach eingehängt.
+        let (mut core, _placeholder) = BridgeCore::demo(48_000.0);
         let health = Arc::new(StreamHealth::default());
-        let health_cb = Arc::clone(&health);
-        let stream = device.build_output_stream(
-            &config,
-            move |data: &mut [f32], _| {
-                render_block(
-                    &mut engine,
-                    &mut scratch,
-                    data,
-                    channels,
-                    &meter,
-                    &mut master,
-                );
-            },
-            // Läuft unter ALSA im Audio Thread: nur das Flag setzen, nicht ausgeben.
-            move |_err| health_cb.mark_failed(),
-            None,
-        )?;
-        stream.play()?;
+        let host = Rc::new(StreamHost::spawn());
+        let started = start_output(&host, plan.clone(), &core, &health);
+        let (opened, handle) = started
+            .recv()
+            .map_err(|_| "der Audio Thread ist nicht erreichbar".to_owned())??;
+        core.adopt(handle);
         eprintln!(
-            "rustdaw: Ausgabe {} mit {sample_rate} Hz, {channels} Kanaele",
-            device.name().unwrap_or_default()
+            "rustdaw: Ausgabe {} mit {} Hz, {} Kanaele",
+            opened.device, opened.sample_rate, opened.channels
         );
         Ok(Self {
-            core,
+            core: Rc::new(RefCell::new(core)),
             health,
             error_reported: false,
-            _stream: Some(stream),
-            device: Some(device_info(host_name, &config)),
+            host: Some(host),
+            device: Some(DeviceInfo {
+                host: opened.host.clone(),
+                sample_rate: opened.sample_rate,
+                buffer: opened.buffer,
+            }),
+            opened: Some(opened),
         })
     }
 }
@@ -660,7 +865,7 @@ impl EngineBridge {
 #[cfg(all(feature = "audio", feature = "gui"))]
 impl rustdaw_ui::link::EngineLink for EngineBridge {
     fn send(&mut self, cmd: Command) {
-        self.core.send(cmd);
+        self.core.borrow_mut().send(cmd);
     }
 
     fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
@@ -669,7 +874,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             self.error_reported = true;
             eprintln!("rustdaw: der Audio Stream hat einen Fehler gemeldet, der Ton kann fehlen");
         }
-        self.core.poll(sink);
+        self.core.borrow_mut().poll(sink);
     }
 }
 
@@ -1144,15 +1349,65 @@ mod tests {
     #[cfg(feature = "audio")]
     #[test]
     fn silent_bridge_still_confirms_the_transport_and_reports_silence() {
-        let mut bridge = EngineBridge::silent();
-        bridge.core.send(Command::Play);
-        let got = events(&mut bridge.core);
+        let bridge = EngineBridge::silent();
+        bridge.core.borrow_mut().send(Command::Play);
+        let got = events(&mut bridge.core.borrow_mut());
         assert!(got.contains(&Event::Transport {
             playing: true,
             bpm: 120.0
         }));
         assert_eq!(master_level(&got).peak_l, 0.0);
     }
+
+    #[cfg(feature = "audio")]
+    #[test]
+    fn startup_tries_everything_then_only_the_device_then_the_default() {
+        let conf = AudioConf {
+            output: Some("USB".into()),
+            sample_rate: Some(44_100),
+            buffer: Some(128),
+            ..AudioConf::default()
+        };
+        let plans = fallback_plans(&conf);
+        assert_eq!(plans.len(), 3);
+        assert_eq!(plans[0].sample_rate, Some(44_100));
+        assert_eq!(plans[0].buffer, Some(128));
+        assert_eq!(plans[1].output.as_deref(), Some("USB"));
+        assert_eq!(plans[1].sample_rate, None);
+        assert_eq!(plans[2], StreamPlan::default());
+    }
+
+    #[cfg(feature = "audio")]
+    #[test]
+    fn startup_plans_have_no_duplicates() {
+        assert_eq!(
+            fallback_plans(&AudioConf::default()),
+            [StreamPlan::default()]
+        );
+        let device = AudioConf {
+            output: Some("USB".into()),
+            ..AudioConf::default()
+        };
+        assert_eq!(fallback_plans(&device).len(), 2);
+    }
+
+    #[cfg(feature = "audio")]
+    #[test]
+    fn a_stream_for_a_device_that_does_not_exist_fails_and_touches_nothing() {
+        // Das Gerät gibt es nirgends, mit oder ohne Soundkarte: Fehler, kein Panic.
+        let (core, _engine) = BridgeCore::demo(SR);
+        let health = Arc::new(StreamHealth::default());
+        let host = StreamHost::spawn();
+        let plan = StreamPlan {
+            output: Some("gibt-es-bestimmt-nicht-\u{1F50A}".into()),
+            ..StreamPlan::default()
+        };
+        let started = start_output(&host, plan, &core, &health);
+        let err = started.recv().unwrap().err().expect("Fehler");
+        assert!(!err.is_empty());
+        assert_eq!(health.dropouts(), 0);
+    }
+
     // Master Lautstärke
 
     /// Eine Rampe in Frames bei `SR`.
@@ -1446,5 +1701,121 @@ mod tests {
                 .zip(&expected)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
+    }
+
+    // Aussetzer zählen
+
+    #[test]
+    fn dropouts_count_errors_and_overruns_and_reset_clears_them() {
+        let health = StreamHealth::default();
+        assert_eq!(health.dropouts(), 0);
+        health.mark_failed();
+        health.mark_overrun();
+        health.mark_overrun();
+        assert_eq!(health.dropouts(), 3);
+        assert!(health.has_failed());
+        health.reset();
+        assert_eq!(health.dropouts(), 0);
+        assert!(health.has_failed(), "das Flag meldet nur den ersten Fehler");
+    }
+
+    #[test]
+    fn the_counters_saturate_instead_of_wrapping() {
+        let health = StreamHealth::default();
+        health.errors.store(u32::MAX, Ordering::Relaxed);
+        health.mark_failed();
+        health.mark_overrun();
+        assert_eq!(health.dropouts(), u32::MAX);
+    }
+
+    #[test]
+    fn a_block_is_late_when_rendering_takes_longer_than_it_lasts() {
+        use std::time::Duration;
+        // 128 Frames bei 48 kHz dauern 2,666 ms.
+        assert!(!deadline_missed(Duration::from_micros(2_000), 128, 48_000));
+        assert!(deadline_missed(Duration::from_micros(2_700), 128, 48_000));
+        assert!(deadline_missed(Duration::from_millis(50), 128, 48_000));
+    }
+
+    #[test]
+    fn the_deadline_check_never_divides_by_zero_or_overflows() {
+        use std::time::Duration;
+        assert!(!deadline_missed(Duration::from_secs(9), 128, 0));
+        assert!(!deadline_missed(Duration::from_secs(9), 0, 48_000));
+        assert!(!deadline_missed(Duration::ZERO, usize::MAX, 1));
+        assert!(!deadline_missed(
+            Duration::from_secs(1),
+            usize::MAX,
+            u32::MAX
+        ));
+    }
+
+    // Engine tauschen, ohne dass die Oberfläche etwas merkt
+
+    #[test]
+    fn a_new_engine_gets_the_steps_tempo_and_transport_of_the_old_one() {
+        let (mut core, _old) = BridgeCore::demo(SR);
+        core.send(Command::ToggleStep {
+            track: TrackId(1),
+            step: 0,
+        });
+        core.send(Command::ToggleStep {
+            track: TrackId(0),
+            step: 4,
+        });
+        core.send(Command::SetTempo { bpm: 90.0 });
+        core.send(Command::Play);
+
+        let (mut fresh, handle) = new_engine(96_000.0);
+        core.adopt(handle);
+        let mut out = vec![0.0f32; 2];
+        fresh.render(&mut out);
+        let pattern = fresh.pattern_snapshot();
+        assert!(pattern[1][0], "Snare auf Step 0 wurde eingeschaltet");
+        assert!(!pattern[0][4], "Kick auf Step 4 wurde ausgeschaltet");
+        assert!(pattern[0][0], "unberührt bleibt, was die Demo hat");
+        assert!(
+            out[0].abs() > 0.0,
+            "die Wiedergabe lief weiter, Step 0 klingt"
+        );
+    }
+
+    #[test]
+    fn after_the_swap_commands_reach_the_new_engine_only() {
+        let (mut core, mut old) = BridgeCore::demo(SR);
+        let (mut fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        core.send(Command::ToggleStep {
+            track: TrackId(2),
+            step: 1,
+        });
+        let mut out = vec![0.0f32; 2];
+        old.render(&mut out);
+        fresh.render(&mut out);
+        assert!(!old.pattern_snapshot()[2][1]);
+        assert!(fresh.pattern_snapshot()[2][1]);
+    }
+
+    #[test]
+    fn swapping_does_not_report_a_playhead_jump_or_a_transport_change() {
+        let (mut core, _old) = BridgeCore::demo(SR);
+        let _ = events(&mut core);
+        let (_fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        let got = events(&mut core);
+        assert!(
+            got.iter().all(|e| matches!(e, Event::Level { .. })),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn without_a_swap_the_old_engine_keeps_getting_its_commands() {
+        // Ein gescheitertes Anwenden ruft `adopt` nie auf: alles bleibt beim alten.
+        let (mut core, mut old) = BridgeCore::demo(SR);
+        core.send(Command::Play);
+        let mut out = vec![0.0f32; 2];
+        old.render(&mut out);
+        assert!(out[0].abs() > 0.1);
     }
 }

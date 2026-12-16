@@ -1,5 +1,6 @@
 //! Fensterrahmen mit Leiste, Seitenleiste, Hauptbereich und Statusleiste.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,7 @@ use gpui::{
     SharedString, Styled, Subscription, Task, Window, actions, div, px,
 };
 
+use crate::audio_settings::{AudioDevices, AudioHost};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::state::status_visible;
@@ -17,9 +19,9 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
-    TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, TRACK_ADD_AUDIO,
+    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME, TRANSPORT_PLAY,
+    TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
     default_registry,
 };
@@ -241,6 +243,8 @@ pub struct Shell {
     status: Option<(SharedString, Instant)>,
     /// Zustand von Titel- und Transportleiste: offenes Menü, Audio Gerät, Knöpfe.
     pub(crate) chrome: ChromeState,
+    /// Verbindung zum Audio System und das Fenster Audio Einstellungen.
+    pub(crate) audio_settings: AudioHost,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
     /// Hält die Verbindung zur Song Seite am Leben: deren Projekt Edits landen in der Historie.
@@ -317,6 +321,7 @@ impl Shell {
             browser,
             status: None,
             chrome: ChromeState::new(AudioInfo::mock()),
+            audio_settings: AudioHost::default(),
             _grid_commands: grid_commands,
             _song_edits: song_edits,
             _browser_status: browser_status,
@@ -337,6 +342,7 @@ impl Shell {
         self.last_poll = now;
         let changed = self.state.poll(dt);
         self.forward_events(cx);
+        self.poll_audio_settings(cx);
         let expired = self
             .status
             .as_ref()
@@ -407,6 +413,7 @@ impl Shell {
             .update(cx, |page, cx| page.set_theme(theme, cx));
         self.beat_page
             .update(cx, |page, cx| page.set_theme(theme, cx));
+        self.audio_settings.set_theme(theme, cx);
         cx.notify();
     }
 
@@ -492,6 +499,26 @@ impl Shell {
         cx.notify();
     }
 
+    /// Reicht die Verbindung zum Audio System an das Fenster Audio Einstellungen weiter. Ohne
+    /// sie meldet das Fenster, dass kein Audio System angebunden ist.
+    pub fn set_audio_devices(&mut self, devices: Rc<dyn AudioDevices>) {
+        self.audio_settings.set_devices(devices);
+    }
+
+    /// Fragt das Audio System ab: neue Angaben gehen in die Titelleiste, Meldungen in die
+    /// Statusleiste.
+    fn poll_audio_settings(&mut self, cx: &mut Context<Self>) {
+        let update = self.audio_settings.poll(cx);
+        if let Some(info) = update.info {
+            self.chrome.audio = info;
+            cx.notify();
+        }
+        if let Some(text) = update.notices.into_iter().last() {
+            self.status = Some((text.into(), Instant::now()));
+            cx.notify();
+        }
+    }
+
     /// Führt den Befehl zur Kennung aus. Unbekannte Kennungen tun nichts.
     pub(crate) fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
         match id {
@@ -502,6 +529,11 @@ impl Shell {
             VIEW_PAGE_SONG => self.set_page(Page::Song, cx),
             VIEW_PAGE_BEAT => self.set_page(Page::Beat, cx),
             VIEW_TOGGLE_PAGE => self.toggle_page(cx),
+            // Geöffnet wird beim nächsten Zeichnen, dort gibt es das Fenster für den Fokus.
+            AUDIO_SETTINGS => {
+                self.audio_settings.request_open();
+                cx.notify();
+            }
             TRACK_ADD_SEND => self
                 .song_page
                 .update(cx, |page, cx| page.add_send_track(cx)),
@@ -614,6 +646,9 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        if self.audio_settings.take_open_request() {
+            self.audio_settings.open(t, window, cx);
+        }
         let area = Self::dock_area(window);
         let left_w = self.docks.visible_size(DockSide::Left, area);
         let right_w = self.docks.visible_size(DockSide::Right, area);
@@ -661,6 +696,7 @@ impl Render for Shell {
             Page::Beat => self.beat_page.clone().into_any_element(),
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone());
+        let audio_window = self.audio_settings.view();
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
             .key_context("Shell")
@@ -798,6 +834,7 @@ impl Render for Shell {
             .size_full()
             .child(root)
             .children(palette)
+            .children(audio_window)
             .children(frame_overlay)
     }
 }
