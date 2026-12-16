@@ -15,6 +15,7 @@ use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
 use crate::song::track_list::list_tracks;
+use crate::timeline::rows::RowHeights;
 
 /// Wie weit die Maus bei gedrückter Taste wandern muss, bis aus einem Klick ein Ziehen wird.
 pub const DRAG_THRESHOLD: f32 = 4.0;
@@ -338,12 +339,20 @@ pub fn content_y(window_y: f32, rows_top: f32, scroll_y: f32) -> f32 {
 
 /// Die Lücke der Spurliste (0 vor der ersten Zeile bis `rows` hinter der letzten), die der
 /// Höhe `y` über dem Listenanfang am nächsten liegt. `y` und `row_h` dürfen beliebig sein.
-pub fn nearest_gap(y: f32, row_h: f32, rows: usize) -> usize {
-    if !y.is_finite() || !row_h.is_finite() || row_h <= 0.0 {
+pub fn nearest_gap(y: f32, row_h: impl RowHeights, rows: usize) -> usize {
+    if !y.is_finite() || row_h.height(0) <= 0.0 {
         return 0;
     }
-    // Negative Werte werden beim Umwandeln zu 0, zu große sättigen.
-    ((y / row_h).round() as usize).min(rows)
+    // Die Zeile unter `y` und ihre untere Kante: liegt `y` in der unteren Hälfte, ist die
+    // Lücke darunter näher. Negative Werte landen vor der ersten Zeile.
+    let index = row_h.index_at(y).min(rows);
+    let (above, below) = (row_h.top(index), row_h.top(index + 1));
+    let gap = if y - above >= below - y {
+        index + 1
+    } else {
+        index
+    };
+    gap.min(rows)
 }
 
 /// Die Lücke der Spuren (Reihenfolge von [`display_order`]), die zur Linie `line` der Spurliste
@@ -554,7 +563,13 @@ impl TrackDrag {
 
     /// Die Maus hat sich nach `window_y` bewegt, `content_y` ist die Höhe über dem Anfang der
     /// Zeilen. Aktiviert das Ziehen ab [`DRAG_THRESHOLD`] und führt die Lücke nach.
-    pub fn update(&mut self, project: &Project, window_y: f32, content_y: f32, row_h: f32) {
+    pub fn update(
+        &mut self,
+        project: &Project,
+        window_y: f32,
+        content_y: f32,
+        row_h: impl RowHeights,
+    ) {
         if !self.active && (window_y - self.start_y).abs() >= DRAG_THRESHOLD {
             self.active = true;
         }
@@ -892,6 +907,22 @@ mod tests {
         assert_eq!(group_range(&p, TrackId(999)), None);
         let only_normal = project(&[("A", TrackKind::Audio)]);
         assert_eq!(group_range(&only_normal, id(&only_normal, "A")), Some(0..1));
+    }
+
+    #[test]
+    fn nearest_gap_follows_rows_of_unequal_height() {
+        use crate::timeline::rows::RowLayout;
+        // Zeile 1 ist eingeklappt: Linien bei 0, 54, 82, 136.
+        let l = RowLayout::new(vec![54.0, 28.0, 54.0], 54.0);
+        assert_eq!(nearest_gap(0.0, &l, 3), 0);
+        assert_eq!(nearest_gap(26.0, &l, 3), 0);
+        assert_eq!(nearest_gap(30.0, &l, 3), 1);
+        assert_eq!(nearest_gap(60.0, &l, 3), 1);
+        assert_eq!(nearest_gap(70.0, &l, 3), 2);
+        assert_eq!(nearest_gap(120.0, &l, 3), 3);
+        assert_eq!(nearest_gap(-9.0, &l, 3), 0);
+        assert_eq!(nearest_gap(9999.0, &l, 3), 3);
+        assert_eq!(nearest_gap(f32::NAN, &l, 3), 0);
     }
 
     #[test]

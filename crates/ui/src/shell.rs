@@ -22,10 +22,11 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, HELP_SHORTCUTS,
-    TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT,
-    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
+    TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
@@ -649,6 +650,12 @@ impl Shell {
             TRACK_ADD_MIDI => self
                 .song_page
                 .update(cx, |page, cx| page.add_track(TrackKind::Midi, cx)),
+            TRACK_COLLAPSE_ALL => self
+                .song_page
+                .update(cx, |page, cx| page.set_all_collapsed(true, cx)),
+            TRACK_EXPAND_ALL => self
+                .song_page
+                .update(cx, |page, cx| page.set_all_collapsed(false, cx)),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
             TRACK_RENAME if self.page == Page::Song => self

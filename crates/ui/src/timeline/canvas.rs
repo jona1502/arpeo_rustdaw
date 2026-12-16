@@ -40,6 +40,7 @@ use super::geometry::{
     visible_sections,
 };
 use super::peaks::PeakCache;
+use super::rows::{RowHeights, RowLayout};
 use super::viewport::{GridKind, Snap, Viewport};
 use crate::assets::FONT_FAMILY;
 use crate::design::{
@@ -73,8 +74,8 @@ pub struct TimelineInput {
     /// Leere Zeilen hinter der letzten Spur, nur mit Trennlinie (Gegenstück zu Zeilen der
     /// Spurliste ohne Spur).
     pub extra_rows: usize,
-    /// Höhe einer Spurzeile.
-    pub row_h: f32,
+    /// Höhen der Spurzeilen (eingeklappte Spuren sind niedriger).
+    pub rows: Arc<RowLayout>,
     /// Snap Raster, bestimmt die feinen Rasterlinien.
     pub snap: Snap,
     /// Höhe des Kopfbereichs über den Zeilen, siehe [`super::arrange::header_h`].
@@ -207,12 +208,14 @@ fn paint_rows(
 
     let ghost = input.preview.and_then(|pv| preview_clip(project, pv));
     let count = project.tracks.len() + input.extra_rows;
-    let range = visible_rows(count, input.row_h, input.scroll_y, rows_h);
+    let rows = &*input.rows;
+    let range = visible_rows(count, rows, input.scroll_y, rows_h);
     for index in range {
-        let top = header_h + row_top(index, input.row_h, input.scroll_y);
+        let top = header_h + row_top(index, rows, input.scroll_y);
+        let row_h = rows.height(index);
         // Trennlinie am unteren Rand der Zeile, auch bei leeren Zeilen hinter den Spuren.
         window.paint_quad(fill(
-            frame.bounds(Rect::new(0.0, top + input.row_h - 1.0, frame.width, 1.0)),
+            frame.bounds(Rect::new(0.0, top + row_h - 1.0, frame.width, 1.0)),
             hsla(t.grid_bar),
         ));
         let Some(track) = project.tracks.get(index) else {
@@ -224,7 +227,7 @@ fn paint_rows(
             if hidden == Some(clip.id) {
                 continue;
             }
-            let rect = clip_rect(clip, viewport, top, input.row_h);
+            let rect = clip_rect(clip, viewport, top, row_h);
             if rect.w < 1.0 {
                 continue;
             }
@@ -235,7 +238,7 @@ fn paint_rows(
         }
         // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
         if let Some((_, clip)) = ghost.as_ref().filter(|(pv, _)| pv.track == track.id) {
-            let rect = clip_rect(clip, viewport, top, input.row_h);
+            let rect = clip_rect(clip, viewport, top, row_h);
             if rect.w >= 1.0 {
                 paint_clip(
                     clip, track, rect, true, viewport, peaks, t, frame, window, cx,

@@ -6,6 +6,7 @@
 use rustdaw_model::{ClipId, Project, Tick, TrackId};
 
 use super::geometry::{clamp_scroll_y, clip_rect, row_at, row_top};
+use super::rows::RowHeights;
 use super::viewport::{Snap, Viewport};
 use crate::design::{HEADER_H, SECTION_TOP};
 
@@ -40,7 +41,7 @@ pub enum Hit {
 pub fn hit_test(
     project: &Project,
     viewport: &Viewport,
-    row_h: f32,
+    row_h: impl RowHeights,
     scroll_y: f32,
     x: f32,
     y: f32,
@@ -53,7 +54,7 @@ pub fn hit_test_in(
     project: &Project,
     viewport: &Viewport,
     header_h: f32,
-    row_h: f32,
+    row_h: impl RowHeights,
     scroll_y: f32,
     x: f32,
     y: f32,
@@ -78,7 +79,7 @@ pub fn hit_test_in(
         .clips
         .iter()
         .rev()
-        .find(|c| clip_rect(c, viewport, top, row_h).contains(x, y))
+        .find(|c| clip_rect(c, viewport, top, row_h.height(index)).contains(x, y))
     {
         Some(clip) => Hit::Clip {
             track: track.id,
@@ -150,7 +151,7 @@ pub fn apply_wheel(
     scroll_y: f32,
     action: WheelAction,
     count: usize,
-    row_h: f32,
+    row_h: impl RowHeights,
     view_h: f32,
 ) -> f32 {
     if let Some((factor, anchor)) = action.zoom {

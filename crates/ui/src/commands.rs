@@ -121,12 +121,17 @@ pub const TRACK_ADD_AUDIO: CommandId = CommandId("track.add_audio");
 pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
 /// Kennung: Übersicht der Tastenkürzel öffnen.
 pub const HELP_SHORTCUTS: CommandId = CommandId("help.shortcuts");
+
+/// Kennung: alle Spuren der Spurliste einklappen.
+pub const TRACK_COLLAPSE_ALL: CommandId = CommandId("track.collapse_all");
+/// Kennung: alle Spuren der Spurliste ausklappen.
+pub const TRACK_EXPAND_ALL: CommandId = CommandId("track.expand_all");
 /// Kennung: Demo Projekt laden.
 pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 24] = [
+    const DEFAULTS: [CommandInfo; 26] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -256,6 +261,18 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TRACK_DELETE,
             title: "Spur löschen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_COLLAPSE_ALL,
+            title: "Alle Spuren einklappen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_EXPAND_ALL,
+            title: "Alle Spuren ausklappen",
             category: "Spur",
             default_keys: &[],
         },
@@ -423,6 +440,29 @@ mod tests {
         assert_eq!(midi.map(|c| c.id.as_str()), Some("track.add_midi"));
         assert_eq!(midi.map(|c| c.title), Some("MIDI Spur hinzufügen"));
         for info in [audio, midi] {
+            assert_eq!(info.map(|c| c.category), Some("Spur"));
+            assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+        }
+    }
+
+    #[test]
+    fn default_registry_has_collapse_and_expand_all_tracks_without_shortcuts() {
+        let r = default_registry();
+        for (id, text, title) in [
+            (
+                TRACK_COLLAPSE_ALL,
+                "track.collapse_all",
+                "Alle Spuren einklappen",
+            ),
+            (
+                TRACK_EXPAND_ALL,
+                "track.expand_all",
+                "Alle Spuren ausklappen",
+            ),
+        ] {
+            let info = r.get(id);
+            assert_eq!(info.map(|c| c.id.as_str()), Some(text));
+            assert_eq!(info.map(|c| c.title), Some(title));
             assert_eq!(info.map(|c| c.category), Some("Spur"));
             assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
         }

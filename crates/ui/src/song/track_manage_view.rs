@@ -9,15 +9,15 @@ use gpui::{
 };
 use rustdaw_model::{Track, TrackId};
 
-use crate::design::{
-    CHIP_RADIUS, FONT_CHIP, FONT_TRACK, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_ROW_H, TRACK_SWATCH,
-};
+use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_TRACK, TRACK_NAME_GAP, TRACK_SWATCH};
 use crate::pages::song::SongPage;
 use crate::palette::OpenCommandPalette;
 use crate::shell::{Redo, TogglePage, Undo};
+use crate::song::track_layout::{Collapsed, ColumnWidths};
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_ops::TrackMenuItem;
 use crate::theme::Theme;
+use crate::timeline::rows::{RowHeights, RowLayout};
 use crate::transport::TogglePlay;
 
 gpui::actions!(
@@ -46,6 +46,17 @@ pub struct RowUi<'a> {
     pub rename: Option<(TrackId, &'a str, &'a FocusHandle)>,
     /// Die Spur mit offener Farbauswahl samt Fokus der Auswahl.
     pub picker: Option<(TrackId, &'a FocusHandle)>,
+    /// Breiten der drei Spalten.
+    pub cols: ColumnWidths,
+    /// Die eingeklappten Spuren, `None` heißt: alle aufgeklappt.
+    pub collapsed: Option<&'a Collapsed>,
+}
+
+impl RowUi<'_> {
+    /// Ob die Spur eingeklappt ist.
+    pub fn is_collapsed(&self, track: TrackId) -> bool {
+        self.collapsed.is_some_and(|c| c.contains(track))
+    }
 }
 
 /// Hinterlegung der gewählten Spur, `None` für die anderen.
@@ -139,13 +150,14 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
 }
 
 /// Die Einfügemarke beim Ziehen: eine Linie in Akzentfarbe an der Linie `line` der Zeilen
-/// (0 über der ersten Zeile, siehe [`line_for_gap`](crate::song::track_ops::line_for_gap)).
-pub fn drop_marker(line: usize, t: &Theme) -> Div {
+/// (0 über der ersten Zeile, siehe [`line_for_gap`](crate::song::track_ops::line_for_gap)),
+/// `width` breit.
+pub fn drop_marker(line: usize, rows: &RowLayout, width: f32, t: &Theme) -> Div {
     div()
         .absolute()
         .left_0()
-        .top(px(line as f32 * TRACK_ROW_H - DROP_LINE_H / 2.0))
-        .w(px(TRACK_LIST_W))
+        .top(px(rows.top(line) - DROP_LINE_H / 2.0))
+        .w(px(width))
         .h(px(DROP_LINE_H))
         .bg(Hsla::from(t.accent))
 }
