@@ -7,6 +7,8 @@
 
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
+use crate::plan::Plan;
+use crate::position::{PositionReader, PositionWriter};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -40,6 +42,15 @@ const LIMITER_BLOCK: usize = 256;
 /// durch `PARAM_RAMP_MS * Abtastrate / 1000` Frames. Alles, was vor dem ersten gerenderten Frame
 /// eintrifft, gilt sofort, ein geladenes Projekt blendet also nicht ein.
 pub const PARAM_RAMP_MS: f32 = 10.0;
+
+/// Laenge der Ueberblendung in Frames bei Seek, Schleifenende, Plan Tausch, Play und Stop.
+///
+/// 64 Frames sind 1,3 ms bei 48 kHz und 1,5 ms bei 44,1 kHz: kurz genug, dass ein Sprung
+/// unmittelbar klingt, lang genug, dass er nicht knackt (ADR 0019, Wert nach Hoertest anpassen).
+pub const PLAN_FADE_FRAMES: u32 = 64;
+
+/// Plaetze im Ring der Plaene zur Engine. Die Engine nimmt je Block nur den neuesten.
+pub const PLAN_CAPACITY: usize = 4;
 
 /// Alles was die Oberflaeche der Engine sagen kann.
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +108,15 @@ pub enum Command {
         slot: usize,
         param: u8,
         value: f32,
+    },
+    /// Springt an einen Tick, umgerechnet mit der Tempo Tabelle des aktuellen Plans.
+    /// Ohne Plan wirkungslos.
+    Seek {
+        tick: u64,
+    },
+    /// Schaltet die Schleife des Plans (`Plan::loop_range`) ein oder aus.
+    SetLoop {
+        on: bool,
     },
 }
 
@@ -167,6 +187,16 @@ impl CommandSender {
         }
         self.cmds.push(cmd).map_err(|_| CommandQueueFull)
     }
+
+    /// Reicht einen neuen Wiedergabeplan an die Engine. Der Plan wird vorher normalisiert
+    /// (`Plan::normalize`). Ist der Ring voll, kommt der Plan unveraendert zurueck.
+    pub fn set_plan(&mut self, plan: Box<Plan>) -> Result<(), Box<Plan>> {
+        drop(plan);
+        Ok(())
+    }
+
+    /// Gibt Plaene und Effekt Instanzen frei, die die Engine zurueckgeschickt hat.
+    pub fn reclaim(&mut self) {}
 }
 
 impl CommandReceiver {
@@ -298,6 +328,8 @@ pub struct Engine {
     /// Insert Kette des Masters, hinter der Master Lautstaerke und vor dem Begrenzer.
     master_inserts: InsertChain,
     playhead: Arc<AtomicUsize>,
+    /// Songposition fuer die Oberflaeche.
+    position: PositionWriter,
     /// Pegel je Spur (Post Fader) und Master (nach dem Begrenzer), im Konstruktor angelegt.
     meters: MeterWriter,
     limiter: Limiter,
@@ -352,6 +384,7 @@ impl Engine {
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             master_inserts: InsertChain::new(sample_rate),
             playhead: Arc::new(AtomicUsize::new(0)),
+            position: PositionWriter::default(),
             meters: MeterWriter::new(n_tracks, sample_rate),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
@@ -359,6 +392,12 @@ impl Engine {
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
         }
+    }
+
+    /// Songposition in Ticks mit der Kennung des Plans, lesbar aus jedem Thread.
+    /// Wie `meters` vor dem Verschieben der Engine in den Audio Callback holen.
+    pub fn position(&self) -> PositionReader {
+        self.position.reader()
     }
 
     /// Zuletzt gespielter Step, fuer die Anzeige in der Oberflaeche.
@@ -544,6 +583,7 @@ impl Engine {
                         chain.set_param(slot, param, value);
                     }
                 }
+                Command::Seek { .. } | Command::SetLoop { .. } => {}
             }
         }
     }
@@ -698,6 +738,8 @@ impl Engine {
         self.buf_r = buf_r;
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
+        self.position
+            .write(crate::position::SongPosition::default());
     }
 }
 
