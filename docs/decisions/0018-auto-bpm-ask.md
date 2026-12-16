@@ -18,3 +18,10 @@ Auto BPM ist in der Transportleiste ein Schalter (ADR 0011 Nachtrag, PR 72), ein
 * `model` und `protocol` sind unverändert. `ImportReport` hat das neue Feld `file_names`.
 * Weitere Einstellungen der Oberfläche kommen als weitere Methoden in `Preferences` und weitere Schlüssel in `ui.conf`.
 * Mehrere Dateien bekommen eine gemeinsame Frage. Wie die Erkennung bei mehreren Dateien ein Tempo wählt, klärt der Detektor.
+
+## Nachtrag: Preferences und Favoriten
+
+* **Eigenes Modul.** Das Trait `Preferences` und `MemoryPreferences` stehen jetzt in `ui::prefs` statt in `bpm_ask`, weil der Speicher nicht mehr nur die BPM Antwort hält. Das Verhalten ist gleich geblieben.
+* **Favoriten.** `Preferences` hat zusätzlich `favorites` und `set_favorites` für die Favoriten des Browsers (ADR 0015, Nachtrag). `ui.conf` bekommt dafür je Favorit eine Zeile `favorite=<Pfad>` nach `bpm_answer`. Beim Lesen gilt: leere Werte entfallen, relative Pfade ergeben eine Warnung, Doppelte fallen weg. Beim Schreiben entfallen Pfade, die eine Zeile nicht hält (Zeilenumbruch, relativ, nicht UTF-8, Leerraum am Rand).
+* **Lesen, ändern, schreiben.** `FilePreferences` ändert bei jedem Schreiben eine Kopie der ganzen `UiConf` und schreibt sie, die BPM Antwort und die Favoriten überschreiben sich also nie. Unbekannte Schlüssel gehen weiter beim Schreiben verloren.
+
