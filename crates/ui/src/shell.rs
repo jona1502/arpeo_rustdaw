@@ -3,13 +3,17 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, div, px,
+    AppContext, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
 
+use crate::commands::{
+    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, default_registry,
+};
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
+use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::Theme;
 use crate::transport::{self, TogglePlay, TransportState};
@@ -114,6 +118,8 @@ pub struct Shell {
     grid: Entity<StepGrid>,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
+    /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
+    palette: Option<(Entity<Palette>, Subscription)>,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
     _poller: Task<()>,
 }
@@ -144,6 +150,7 @@ impl Shell {
             last_poll: Instant::now(),
             grid,
             _grid_commands: grid_commands,
+            palette: None,
             _poller: poller,
         }
     }
@@ -178,6 +185,47 @@ impl Shell {
         });
     }
 
+    /// Öffnet die Befehlspalette mit Fokus darin, oder schließt sie, wenn sie offen ist.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let palette = cx.new(|cx| Palette::new(default_registry(), cx));
+        let sub = cx.subscribe_in(
+            &palette,
+            window,
+            |shell, _palette, event: &PaletteEvent, window, cx| {
+                shell.close_palette(window, cx);
+                if let PaletteEvent::Run(id) = event {
+                    shell.run_command(*id, cx);
+                }
+            },
+        );
+        let focus = palette.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.palette = Some((palette, sub));
+        cx.notify();
+    }
+
+    /// Schließt die Palette und gibt den Fokus an die Shell zurück.
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Führt den Befehl zur Kennung aus. Unbekannte Kennungen tun nichts.
+    fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
+        match id {
+            TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
+            TRANSPORT_PLAY => self.play(cx),
+            TRANSPORT_STOP => self.stop(cx),
+            _ => {}
+        }
+    }
+
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.state.play();
         self.forward_events(cx);
@@ -209,68 +257,80 @@ impl Render for Shell {
         let transport = transport::view(&self.state.transport, &t, cx);
         let meter = meter::view(&self.state.meter, &t);
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
+        let palette = self.palette.as_ref().map(|(p, _)| p.clone());
+        // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         div()
-            .key_context("Shell")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
-            .flex()
-            .flex_col()
             .size_full()
-            .bg(Hsla::from(t.background))
-            .text_color(Hsla::from(t.text))
             .child(
                 div()
+                    .key_context("Shell")
+                    .track_focus(&self.focus)
+                    .on_action(
+                        cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)),
+                    )
+                    .on_action(cx.listener(|shell, _: &OpenCommandPalette, window, cx| {
+                        shell.toggle_palette(window, cx)
+                    }))
                     .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_4()
-                    .px_3()
-                    .h(px(TOP_BAR_HEIGHT))
-                    .w_full()
-                    .bg(Hsla::from(t.surface))
-                    .border_b_1()
-                    .border_color(Hsla::from(t.border))
-                    .child("rustdaw")
-                    .child(transport)
-                    .child(div().flex_1())
-                    .child(meter),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
+                    .flex_col()
+                    .size_full()
+                    .bg(Hsla::from(t.background))
+                    .text_color(Hsla::from(t.text))
                     .child(
                         div()
-                            .w(px(SIDEBAR_WIDTH))
-                            .h_full()
+                            .flex()
                             .flex_none()
+                            .items_center()
+                            .gap_4()
+                            .px_3()
+                            .h(px(TOP_BAR_HEIGHT))
+                            .w_full()
                             .bg(Hsla::from(t.surface))
-                            .border_r_1()
+                            .border_b_1()
                             .border_color(Hsla::from(t.border))
-                            .p_3()
-                            .child("Browser"),
+                            .child("rustdaw")
+                            .child(transport)
+                            .child(div().flex_1())
+                            .child(meter),
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
                             .flex_1()
-                            .h_full()
-                            .bg(Hsla::from(t.background))
-                            .p_3()
-                            .child(self.grid.clone()),
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .w(px(SIDEBAR_WIDTH))
+                                    .h_full()
+                                    .flex_none()
+                                    .bg(Hsla::from(t.surface))
+                                    .border_r_1()
+                                    .border_color(Hsla::from(t.border))
+                                    .p_3()
+                                    .child("Browser"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .bg(Hsla::from(t.background))
+                                    .p_3()
+                                    .child(self.grid.clone()),
+                            ),
+                    )
+                    .child(
+                        bar(concat!("rustdaw ", env!("CARGO_PKG_VERSION")))
+                            .h(px(STATUS_BAR_HEIGHT))
+                            .w_full()
+                            .bg(Hsla::from(t.surface))
+                            .border_t_1()
+                            .border_color(Hsla::from(t.border))
+                            .text_xs()
+                            .text_color(Hsla::from(t.text_muted)),
                     ),
             )
-            .child(
-                bar(concat!("rustdaw ", env!("CARGO_PKG_VERSION")))
-                    .h(px(STATUS_BAR_HEIGHT))
-                    .w_full()
-                    .bg(Hsla::from(t.surface))
-                    .border_t_1()
-                    .border_color(Hsla::from(t.border))
-                    .text_xs()
-                    .text_color(Hsla::from(t.text_muted)),
-            )
+            .children(palette)
     }
 }
 
