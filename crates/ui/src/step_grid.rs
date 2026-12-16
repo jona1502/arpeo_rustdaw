@@ -1,8 +1,12 @@
 //! Step Grid: Zeilen pro Spur, ein Schalter pro Step und ein laufender Playhead.
 
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, Styled, Window, div, px,
+    AnyElement, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    Render, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event};
@@ -15,6 +19,8 @@ pub const NAME_WIDTH: f32 = 72.0;
 pub const CELL_SIZE: f32 = 28.0;
 /// Abstand zwischen Zellen und zwischen Zeilen in Pixeln.
 pub const CELL_GAP: f32 = 4.0;
+/// Breite des Zeilenmenüs in Pixeln.
+pub const MENU_WIDTH: f32 = 180.0;
 /// Jede wievielte Zelle einen Taktschlag beginnt.
 pub const BEAT_STEPS: usize = 4;
 
@@ -223,7 +229,7 @@ pub fn cell_fill(t: &Theme, on: bool, step: usize, playing: bool, pulse: u8) -> 
             t.accent
         }
     } else {
-        let beat = if (step / BEAT_STEPS) % 2 == 0 {
+        let beat = if (step / BEAT_STEPS).is_multiple_of(2) {
             t.surface.mix(t.text, 7)
         } else {
             t.surface
@@ -402,22 +408,42 @@ impl crate::history::Edit for ToggleStepsEdit {
     }
 }
 
+/// Was das Grid nach außen meldet. Wer das Grid besitzt, abonniert es mit `cx.subscribe`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GridEvent {
+    /// Ein Befehl für die Engine, der sofort klingen soll und nicht aufgezeichnet wird (ein
+    /// Schritt eines Zeichenzugs).
+    Live(Command),
+    /// Eine Änderung, deren Befehle schon gesendet sind und die nur noch in den Verlauf kommt.
+    Record(GridEdit),
+    /// Eine Änderung, die gesendet und aufgezeichnet werden muss.
+    Apply(GridEdit),
+}
+
 /// Gpui Ansicht des Step Grids.
 ///
-/// Ein Klick mit der linken Maustaste auf eine Zelle schaltet den Step um und sendet den
-/// Befehl als [`EventEmitter`] Ereignis. Wer das Grid besitzt, abonniert es mit
-/// `cx.subscribe` und leitet den Befehl weiter.
+/// Drücken auf eine Zelle beginnt einen Zeichenzug: Ziehen über die Zeile setzt oder löscht
+/// Steps, Loslassen schließt ihn als ein Undo Schritt ab. Rechtsklick auf den Spurnamen öffnet
+/// das Zeilenmenü, mit Fokus bewegen die Pfeiltasten den Cursor.
 pub struct StepGrid {
     state: StepGridState,
     theme: Theme,
+    focus: FocusHandle,
+    /// Offenes Zeilenmenü: Zeile und Ort des Klicks.
+    menu: Option<(usize, Point<Pixels>)>,
+    /// Zeitpunkt, an dem der Playhead zuletzt einen Step erreicht hat.
+    fired: Option<Instant>,
 }
 
 impl StepGrid {
     /// Erzeugt die Ansicht mit dem dunklen Theme.
-    pub fn new(rows: Vec<TrackRow>) -> Self {
+    pub fn new(rows: Vec<TrackRow>, cx: &mut Context<Self>) -> Self {
         Self {
             state: StepGridState::new(rows),
             theme: Theme::dark(),
+            focus: cx.focus_handle(),
+            menu: None,
+            fired: None,
         }
     }
 
@@ -432,6 +458,9 @@ impl StepGrid {
         let before = self.state.playhead();
         self.state.apply(event);
         if self.state.playhead() != before {
+            if self.state.playhead().is_some() {
+                self.fired = Some(Instant::now());
+            }
             cx.notify();
         }
     }
@@ -449,42 +478,166 @@ impl StepGrid {
     pub fn state(&self) -> &StepGridState {
         &self.state
     }
+
+    /// Der Fokus des Grids, damit die Shell ihn setzen kann.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Schließt einen laufenden Zeichenzug ab und meldet ihn als einen Schritt.
+    fn finish_paint(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.state.end_paint() {
+            cx.emit(GridEvent::Record(edit));
+        }
+        cx.notify();
+    }
+
+    /// Wendet eine Mustereinwirkung auf eine Zeile an und meldet sie.
+    fn run_op(&mut self, row: usize, op: PatternOp, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(edit) = self.state.run_op(row, op) {
+            cx.emit(GridEvent::Apply(edit));
+        }
+        cx.notify();
+    }
+
+    /// Tasten bei Fokus: Pfeile bewegen den Cursor, Eingabe und X schalten um, 1 bis 9 wählen
+    /// die Zeile. Die Leertaste bleibt beim Abspielen.
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = &k.modifiers;
+        if m.control || m.alt || m.platform {
+            return;
+        }
+        match k.key.as_str() {
+            "escape" if self.menu.take().is_some() => {}
+            "left" => self.state.move_cursor(0, -1),
+            "right" => self.state.move_cursor(0, 1),
+            "up" => self.state.move_cursor(-1, 0),
+            "down" => self.state.move_cursor(1, 0),
+            "enter" | "x" => {
+                if let Some(edit) = self.state.toggle_cursor() {
+                    cx.emit(GridEvent::Apply(edit));
+                }
+            }
+            key => {
+                let Some(digit) = key.parse::<usize>().ok().filter(|d| (1..=9).contains(d)) else {
+                    return;
+                };
+                self.state.select_row(digit - 1);
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Das Zeilenmenü als Overlay, `None` ohne offenes Menü.
+    fn menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (row, at) = self.menu?;
+        let t = self.theme;
+        let mut list = div()
+            .id("grid-menu")
+            .w(px(MENU_WIDTH))
+            .py_1()
+            .occlude()
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(Hsla::from(t.panel))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }));
+        for (ix, &op) in ROW_MENU.iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(("grid-menu-item", ix))
+                    .flex()
+                    .items_center()
+                    .h(px(26.0))
+                    .px_3()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(Hsla::from(t.text))
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+                    .child(op.label())
+                    // Beim Drücken, nicht beim Loslassen: das Menü schließt sich schon beim Drücken.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.run_op(row, op, cx)),
+                    ),
+            );
+        }
+        Some(
+            deferred(anchored().position(at).snap_to_window().child(list))
+                .with_priority(2)
+                .into_any_element(),
+        )
+    }
 }
 
-impl EventEmitter<Command> for StepGrid {}
+impl EventEmitter<GridEvent> for StepGrid {}
 
 impl Render for StepGrid {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let playhead = self.state.playhead().map(usize::from);
+        let pulse = self.fired.map_or(0, |at| pulse_percent(at.elapsed()));
+        if pulse > 0 && playhead.is_some() {
+            window.request_animation_frame();
+        }
+        let focused = self.focus.is_focused(window);
+        let cursor = self.state.cursor();
         let mut grid = div().flex().flex_col().gap(px(CELL_GAP));
         for (row_ix, row) in self.state.rows().iter().enumerate() {
             let mut cells = div().flex().flex_row().gap(px(CELL_GAP));
             for (step_ix, &on) in row.steps.iter().enumerate() {
-                let border = if playhead == Some(step_ix) {
+                let playing = playhead == Some(step_ix);
+                let is_cursor = focused && cursor == (row_ix, step_ix);
+                let border = if is_cursor {
                     t.text
+                } else if playing {
+                    t.playhead
                 } else if step_ix % BEAT_STEPS == 0 {
                     t.text_muted
                 } else {
                     t.border
                 };
+                let fill = cell_fill(&t, on, step_ix, playing, pulse);
                 cells = cells.child(
                     div()
                         .w(px(CELL_SIZE))
                         .h(px(CELL_SIZE))
                         .flex_none()
+                        .when(step_ix > 0 && step_ix % BEAT_STEPS == 0, |c| {
+                            c.ml(px(CELL_GAP))
+                        })
                         .border_1()
+                        .when(is_cursor, |c| c.border_2())
                         .border_color(Hsla::from(border))
-                        .bg(Hsla::from(if on { t.accent } else { t.surface }))
+                        .bg(Hsla::from(fill))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(cmd) = this.state.toggle(row_ix, step_ix) {
-                                    cx.emit(cmd);
+                            cx.listener(move |this, _, window, cx| {
+                                window.focus(&this.focus, cx);
+                                this.menu = None;
+                                if let Some(cmd) = this.state.begin_paint(row_ix, step_ix) {
+                                    cx.emit(GridEvent::Live(cmd));
                                     cx.notify();
                                 }
                             }),
-                        ),
+                        )
+                        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                            if !this.state.is_painting() {
+                                return;
+                            }
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                // Die Taste wurde außerhalb losgelassen.
+                                this.finish_paint(cx);
+                            } else if let Some(cmd) = this.state.paint_over(row_ix, step_ix) {
+                                cx.emit(GridEvent::Live(cmd));
+                                cx.notify();
+                            }
+                        })),
                 );
             }
             grid = grid.child(
@@ -498,13 +651,40 @@ impl Render for StepGrid {
                             .w(px(NAME_WIDTH))
                             .flex_none()
                             .text_sm()
-                            .text_color(Hsla::from(t.text_muted))
-                            .child(row.name.clone()),
+                            .text_color(Hsla::from(if cursor.0 == row_ix {
+                                t.text
+                            } else {
+                                t.text_muted
+                            }))
+                            .child(row.name.clone())
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    window.focus(&this.focus, cx);
+                                    this.state.select_row(row_ix);
+                                    this.menu = Some((row_ix, event.position));
+                                    cx.notify();
+                                }),
+                            ),
                     )
                     .child(cells),
             );
         }
-        grid.p_3().bg(Hsla::from(t.background))
+        div()
+            .id("step-grid")
+            .key_context("StepGrid")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| this.on_key(event, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_paint(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_paint(cx)),
+            )
+            .child(grid.p_3().bg(Hsla::from(t.background)))
+            .children(self.menu_view(cx))
     }
 }
 

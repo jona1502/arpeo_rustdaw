@@ -71,7 +71,7 @@ use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
-use crate::step_grid::{StepGrid, ToggleStepsEdit, TrackRow};
+use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
 use crate::tempo_detect::{
     NoDetector, TempoDetector, detect_first, detected_message, file_names, missing_message,
 };
@@ -373,9 +373,15 @@ impl Shell {
     /// Erzeugt die Shell mit dem dunklen Theme (Start Modus) über der gegebenen Verbindung und startet den
     /// Timer, der sie abfragt. `rows` sind die Spuren, die das Step Grid zeigt.
     pub fn new(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, cx: &mut Context<Self>) -> Self {
-        let grid = cx.new(|_| StepGrid::new(rows));
-        let grid_commands = cx.subscribe(&grid, |shell, _grid, cmd: &Command, cx| {
-            shell.state.send_command(*cmd);
+        let grid = cx.new(|cx| StepGrid::new(rows, cx));
+        let grid_commands = cx.subscribe(&grid, |shell, _grid, event: &GridEvent, cx| {
+            match event {
+                GridEvent::Live(cmd) => shell.state.send(*cmd),
+                GridEvent::Record(edit) => {
+                    shell.state.record_group(&edit.cmds, edit.label.clone());
+                }
+                GridEvent::Apply(edit) => shell.state.send_group(&edit.cmds, edit.label.clone()),
+            }
             shell.forward_events(cx);
             cx.notify();
         });
