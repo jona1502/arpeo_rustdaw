@@ -182,7 +182,7 @@ impl Engine {
             *g = (angle.cos() * amp, angle.sin() * amp);
         }
 
-        for frame in out.chunks_exact_mut(2) {
+        for frame in out.as_chunks_mut::<2>().0 {
             if self.playing {
                 if self.countdown <= 0.0 {
                     self.fire_step();
