@@ -41,7 +41,7 @@ const FADER_THUMB_H: f32 = 12.0;
 const PAN_W: f32 = STRIP_W - 24.0;
 
 /// Änderung, die der Nutzer im Mixer gemacht hat. Die Ansicht hat sie schon angewendet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MixerEvent {
     /// Lautstärke einer Spur in dB, `from` ist der Wert vor diesem Schritt.
     Volume {
@@ -85,6 +85,25 @@ pub enum MixerEvent {
         track: TrackId,
         /// Platz in der Spur, 0 bis 9.
         slot: usize,
+    },
+    /// Der Name wurde am Kanalzug eingegeben, `name` ist der rohe Text.
+    Rename {
+        /// Die Spur.
+        track: TrackId,
+        /// Eingegebener Text, vor dem Kürzen.
+        name: String,
+    },
+    /// Eine Palettenfarbe wurde für die Spur gewählt.
+    Color {
+        /// Die Spur.
+        track: TrackId,
+        /// Neue Farbe.
+        color: rustdaw_model::Rgb,
+    },
+    /// Klick auf einen Kanalzug: die Song Seite wählt diese Spur. Kein Edit.
+    Select {
+        /// Die Spur.
+        track: TrackId,
     },
 }
 

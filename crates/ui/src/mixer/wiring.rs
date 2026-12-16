@@ -7,9 +7,10 @@ use rustdaw_model::Project;
 
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
-use crate::history::{Edit, TrackFlagEdit};
+use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::InsertChoice;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
+use crate::song::track_ops::RenameTrackEdit;
 
 /// Ein Edit aus dem Mixer.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +23,10 @@ pub enum MixerEdit {
     Flag(TrackFlagEdit),
     /// Einsetzen oder Entfernen eines Inserts, derselbe Edit wie auf der Song Seite.
     Insert(SetSlotEdit),
+    /// Umbenennen, derselbe Edit wie auf der Song Seite.
+    Rename(RenameTrackEdit),
+    /// Farbe ändern (mit Tausch), derselbe Edit wie auf der Song Seite.
+    Color(SetTrackColorEdit),
 }
 
 impl MixerEdit {
@@ -57,7 +62,9 @@ impl MixerEdit {
                 InsertChoice::Remove => inserts::remove_edit(project, track, slot)?,
             }),
             // Das Effektfenster ist Oberfläche, kein Projekt Edit.
-            MixerEvent::OpenEffect { .. } => return None,
+            // Rename, Color und Select kommen mit dem Code Commit.
+            MixerEvent::Rename { .. } | MixerEvent::Color { .. } => return None,
+            MixerEvent::OpenEffect { .. } | MixerEvent::Select { .. } => return None,
         };
         Some(edit)
     }
@@ -73,6 +80,8 @@ impl MixerEdit {
             MixerEdit::Pan(e) => e,
             MixerEdit::Flag(e) => e,
             MixerEdit::Insert(e) => e,
+            MixerEdit::Rename(e) => e,
+            MixerEdit::Color(e) => e,
         }
     }
 }
@@ -208,5 +217,78 @@ mod tests {
             };
             assert_eq!(MixerEdit::from_event(&p, &event), None);
         }
+    }
+
+    fn two_tracks() -> Project {
+        let mut p = drums();
+        let id = p.next_track_id();
+        p.tracks
+            .push(Track::new(id, "Bass", Rgb(9, 9, 9), TrackKind::Audio));
+        p
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rename_event_becomes_the_song_page_rename_and_undoes() {
+        let mut p = drums();
+        let event = MixerEvent::Rename {
+            track: TrackId(0),
+            name: "  Kick ".into(),
+        };
+        let edit = MixerEdit::from_event(&p, &event).expect("edit");
+        let MixerEdit::Rename(inner) = &edit else {
+            panic!("kein Rename Edit");
+        };
+        assert_eq!((inner.from.as_str(), inner.to.as_str()), ("Drums", "Kick"));
+        edit.apply_project(&mut p);
+        assert_eq!(p.track(TrackId(0)).map(|t| t.name.as_str()), Some("Kick"));
+        inner.revert_project(&mut p);
+        assert_eq!(p.track(TrackId(0)).map(|t| t.name.as_str()), Some("Drums"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_or_unchanged_rename_gives_no_edit() {
+        let p = drums();
+        for name in ["", "   ", "Drums", " Drums "] {
+            let event = MixerEvent::Rename {
+                track: TrackId(0),
+                name: name.into(),
+            };
+            assert_eq!(MixerEdit::from_event(&p, &event), None, "{name:?}");
+        }
+        let event = MixerEvent::Rename {
+            track: TrackId(9),
+            name: "X".into(),
+        };
+        assert_eq!(MixerEdit::from_event(&p, &event), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn taken_color_swaps_and_undoes() {
+        let mut p = two_tracks();
+        let event = MixerEvent::Color {
+            track: TrackId(0),
+            color: Rgb(9, 9, 9),
+        };
+        let edit = MixerEdit::from_event(&p, &event).expect("edit");
+        let MixerEdit::Color(inner) = &edit else {
+            panic!("kein Color Edit");
+        };
+        assert_eq!(inner.swapped_with, Some((TrackId(1), Rgb(9, 9, 9))));
+        edit.apply_project(&mut p);
+        assert_eq!(p.tracks[0].color, Rgb(9, 9, 9));
+        assert_eq!(p.tracks[1].color, Rgb(1, 2, 3));
+        inner.revert_project(&mut p);
+        assert_eq!(p.tracks[0].color, Rgb(1, 2, 3));
+        assert_eq!(p.tracks[1].color, Rgb(9, 9, 9));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn selecting_is_no_edit() {
+        let event = MixerEvent::Select { track: TrackId(0) };
+        assert_eq!(MixerEdit::from_event(&drums(), &event), None);
     }
 }
