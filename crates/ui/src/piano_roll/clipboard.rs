@@ -70,8 +70,13 @@ pub fn round_up_to_grid(span: Tick, grid: Grid) -> Tick {
 /// Ende des Blocks der gewählten Noten: frühester Anfang plus aufgerundete Länge. Dort liegt
 /// die erste Einfügeposition nach dem Kopieren. `None` ohne gültige Auswahl.
 pub fn block_end(notes: &[Note], selected: &[usize], grid: Grid) -> Option<Tick> {
-    let _ = (notes, selected, grid);
-    None
+    let board = copy_selection(notes, selected)?;
+    let first = valid(notes, selected)
+        .iter()
+        .filter_map(|i| notes.get(*i))
+        .map(|n| n.start)
+        .min()?;
+    Some(first.saturating_add(round_up_to_grid(board.span, grid)))
 }
 
 /// Fügt `board` bei `at` (gerastet) ein.
@@ -88,12 +93,7 @@ pub fn paste(notes: &[Note], board: &Board, at: Tick, len: Tick, grid: Grid) -> 
 /// den Clip passt.
 pub fn duplicate(notes: &[Note], selected: &[usize], len: Tick, grid: Grid) -> Option<Placed> {
     let board = copy_selection(notes, selected)?;
-    let first = valid(notes, selected)
-        .iter()
-        .filter_map(|i| notes.get(*i))
-        .map(|n| n.start)
-        .min()?;
-    let at = first.saturating_add(round_up_to_grid(board.span, grid));
+    let at = block_end(notes, selected, grid)?;
     place(notes, &board, at, len, grid)
 }
 
@@ -211,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_end_is_earliest_start_plus_rounded_span() {
         let notes = [n(STEP, STEP, 60), n(STEP * 2, STEP + 1, 64)];
         assert_eq!(block_end(&notes, &[0, 1], grid()), Some(Tick(STEP * 4)));
