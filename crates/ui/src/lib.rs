@@ -14,6 +14,7 @@ pub mod keys_piano;
 pub mod layout;
 pub mod link;
 pub mod meter;
+pub mod mixer;
 pub mod mock;
 pub mod pages;
 pub mod palette;
