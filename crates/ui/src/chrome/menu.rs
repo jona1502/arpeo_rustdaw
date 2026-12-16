@@ -161,15 +161,47 @@ mod tests {
     }
 
     #[test]
-    fn file_and_track_are_disabled_placeholders_for_now() {
-        for menu in [Menu::File, Menu::Track] {
-            assert!(!menu.items().is_empty(), "{menu:?} ist leer");
-            assert!(
-                menu.items()
-                    .iter()
-                    .all(|i| !matches!(i, MenuItem::Command(_))),
-                "{menu:?} hat einen aktiven Eintrag"
-            );
+    #[ignore = "implemented in next commit"]
+    fn track_menu_offers_the_track_commands_in_groups() {
+        use crate::commands::{
+            TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
+            TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+        };
+        use MenuItem::{Command, Separator};
+        assert_eq!(
+            Menu::Track.items(),
+            [
+                Command(TRACK_ADD_AUDIO),
+                Command(TRACK_ADD_MIDI),
+                Command(TRACK_DUPLICATE),
+                Command(TRACK_DELETE),
+                Command(TRACK_RENAME),
+                Separator,
+                Command(TRACK_ADD_SEND),
+                Separator,
+                Command(TRACK_COLLAPSE_ALL),
+                Command(TRACK_EXPAND_ALL),
+            ]
+        );
+    }
+
+    #[test]
+    fn file_keeps_the_saving_entries_disabled() {
+        let disabled: Vec<&str> = Menu::File
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                MenuItem::Disabled(t) => Some(*t),
+                _ => None,
+            })
+            .collect();
+        for title in [
+            "Projekt öffnen …",
+            "Speichern",
+            "Speichern unter …",
+            "Exportieren …",
+        ] {
+            assert!(disabled.contains(&title), "{title} ist nicht grau");
         }
     }
 
