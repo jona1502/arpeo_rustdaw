@@ -52,7 +52,23 @@ pub(super) struct Drag {
     pub(super) anchor: Pointer,
 }
 
+/// Die Vorschaulinie eines Alt Zugs in der Velocity Spur: Anfang und Ende als Tick und Velocity.
+// Platzhalter bis zum nächsten Commit, dort wird die Linie gezeichnet.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct VelocityLine {
+    pub(super) from: (f64, u8),
+    pub(super) to: (f64, u8),
+}
+
 impl Drag {
+    /// Die Linie vom Anfasspunkt bis zum Zeiger `p`, nur für [`DragKind::VelocityLine`].
+    #[allow(dead_code)]
+    pub(super) fn line(&self, p: Pointer) -> Option<VelocityLine> {
+        let _ = p;
+        None
+    }
+
     pub(super) fn begin(
         kind: DragKind,
         base: &[Note],
@@ -250,5 +266,24 @@ mod tests {
         assert_eq!(after[0].length, Tick(1900));
         let (after, _) = drag.preview(at(-50.0, 60, 0), free);
         assert_eq!(after[0].length, Tick(1));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn velocity_line_runs_from_the_anchor_to_the_pointer() {
+        let base = vec![n(0, 480, 60)];
+        let drag = Drag::begin(DragKind::VelocityLine, &base, vec![], at(100.0, 0, 20));
+        let line = drag.line(at(900.0, 5, 120)).expect("Linie");
+        assert_eq!(line.from, (100.0, 20));
+        assert_eq!(line.to, (900.0, 120));
+    }
+
+    #[test]
+    fn only_the_velocity_line_drag_has_a_line() {
+        let base = vec![n(0, 480, 60)];
+        for kind in [DragKind::Move, DragKind::Resize, DragKind::Velocity] {
+            let drag = Drag::begin(kind, &base, vec![0], at(0.0, 0, 20));
+            assert_eq!(drag.line(at(10.0, 0, 30)), None, "{kind:?}");
+        }
     }
 }
