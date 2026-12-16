@@ -9,8 +9,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, actions, deferred, div, px,
+    MouseUpEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, actions, deferred, div, px,
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
@@ -51,7 +51,7 @@ use crate::fx_params::FxKind;
 use crate::history::{
     Commands, Edit, History, HistoryJump, HistoryNav, SetTempoEdit, ToggleStepEdit,
 };
-use crate::history_panel::history_panel;
+use crate::history_panel::{history_panel, reveal_current};
 use crate::link::EngineLink;
 use crate::meter::MeterState;
 use crate::mixer::view::{MixerEvent, MixerView};
@@ -314,6 +314,10 @@ pub struct Shell {
     /// Der Fokus vor dem Öffnen des ersten offenen Fensters (Palette, Übersicht, Einstellungen,
     /// BPM Frage) samt Ort, damit er beim Schließen zurückkehren kann.
     prev_focus: Option<(FocusHandle, FocusIn)>,
+    /// Scrollstand der Verlaufsliste.
+    history_scroll: ScrollHandle,
+    /// Die Zeile, auf die die Liste zuletzt gescrollt wurde.
+    history_revealed: Option<usize>,
     last_poll: Instant,
     docks: DockLayout,
     /// Der sichtbare Reiter im unteren Dock.
@@ -465,6 +469,8 @@ impl Shell {
             focus: cx.focus_handle(),
             history_focus: cx.focus_handle(),
             prev_focus: None,
+            history_scroll: ScrollHandle::new(),
+            history_revealed: None,
             last_poll: Instant::now(),
             docks: DockLayout::default(),
             bottom_tab: BottomTab::default(),
@@ -1277,7 +1283,7 @@ impl Shell {
     /// Unteres Dock: Reiterleiste und darunter der Inhalt des gewählten Reiters. Der Mixer
     /// scrollt senkrecht, wenn das Dock niedriger als ein Kanalzug ist. Die Piano Roll zeigt den
     /// gewählten Clip der Zeitleiste.
-    fn bottom_dock(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn bottom_dock(&mut self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let mut tabs = div()
             .flex()
@@ -1322,14 +1328,24 @@ impl Shell {
                 .min_h_0()
                 .child(self.piano.clone()),
             BottomTab::History => {
+                let list = self.state.history().list();
+                // Nur beim Wechsel der aktuellen Zeile, damit Scrollen mit dem Rad möglich bleibt.
+                if self.history_revealed != Some(list.current) {
+                    if reveal_current(&list, &self.history_scroll) {
+                        self.history_revealed = Some(list.current);
+                    }
+                    // Sonst ist das Fenster noch unvermessen: das nächste Bild versucht es erneut.
+                    cx.notify();
+                }
                 div()
                     .id("bottom-history-body")
                     .flex_1()
                     .min_h_0()
                     .child(history_panel(
-                        &self.state.history().list(),
+                        &list,
                         t,
                         &self.history_focus,
+                        &self.history_scroll,
                         cx,
                     ))
             }
