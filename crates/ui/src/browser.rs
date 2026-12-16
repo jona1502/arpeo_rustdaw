@@ -115,6 +115,12 @@ impl Browser {
         }
     }
 
+    /// Setzt ein neues Theme, etwa nach dem Umschalten zwischen hell und dunkel.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// Nimmt abgelegte Pfade auf und meldet das Ergebnis an die Shell.
     fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let out = self.state.add(paths);

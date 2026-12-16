@@ -211,12 +211,14 @@ impl Shell {
         cx.notify();
     }
 
-    /// Schaltet das Theme um und gibt es an das Step Grid weiter.
+    /// Schaltet das Theme um und gibt es an Step Grid und Browser weiter.
     pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.mode = self.mode.toggled();
         self.theme = Theme::for_mode(self.mode);
         let theme = self.theme;
         self.grid.update(cx, |grid, cx| grid.set_theme(theme, cx));
+        self.browser
+            .update(cx, |browser, cx| browser.set_theme(theme, cx));
         cx.notify();
     }
 
