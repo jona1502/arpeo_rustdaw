@@ -202,6 +202,8 @@ fn render_with_sidechain_and_all_kinds_does_not_allocate() {
         Some(InsertKind::Phaser),
         Some(InsertKind::Saturation),
         Some(InsertKind::Bitcrusher),
+        Some(InsertKind::Gate),
+        Some(InsertKind::DeEsser),
         Some(InsertKind::Eq),
         Some(InsertKind::Delay),
         Some(InsertKind::Reverb),
