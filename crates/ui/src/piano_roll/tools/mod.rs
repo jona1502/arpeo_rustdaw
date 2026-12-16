@@ -11,6 +11,7 @@ use rustdaw_model::Note;
 use super::notes::valid;
 
 pub mod humanize;
+pub mod legato;
 pub mod quantize;
 pub mod velocity;
 
