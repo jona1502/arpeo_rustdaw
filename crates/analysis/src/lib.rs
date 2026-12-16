@@ -236,6 +236,54 @@ fn measure_loudness(left: &[f32], right: &[f32], sample_rate: u32) -> Option<Lou
     })
 }
 
+/// Minimum und Maximum je Block von `bucket` Samples (der letzte Block darf kürzer sein).
+/// `NaN` und unendliche Werte zählen als 0, `bucket` 0 gilt als 1.
+pub fn peaks(samples: &[f32], bucket: usize) -> Vec<(f32, f32)> {
+    let _ = (samples, bucket);
+    Vec::new()
+}
+
+/// Peak Zwischenspeicher mit mehreren Auflösungen für die Wellenform: Ebene 0 hat Blöcke von
+/// `base_bucket` Samples, jede weitere Ebene fasst je zwei Blöcke der vorigen zusammen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeakPyramid {
+    base_bucket: usize,
+    levels: Vec<Vec<(f32, f32)>>,
+}
+
+impl PeakPyramid {
+    /// Baut alle Ebenen bis hinauf zu einem einzigen Block. Leere Eingabe ergibt keine Ebene.
+    pub fn new(samples: &[f32], base_bucket: usize) -> Self {
+        let _ = (samples, base_bucket);
+        Self {
+            base_bucket: 1,
+            levels: Vec::new(),
+        }
+    }
+
+    /// Anzahl der Ebenen.
+    pub fn level_count(&self) -> usize {
+        self.levels.len()
+    }
+
+    /// Blöcke der Ebene `level`, `None` hinter der letzten Ebene.
+    pub fn level(&self, level: usize) -> Option<&[(f32, f32)]> {
+        self.levels.get(level).map(Vec::as_slice)
+    }
+
+    /// Samples je Block auf Ebene `level`.
+    pub fn bucket_size(&self, level: usize) -> usize {
+        self.base_bucket.saturating_mul(1 << level.min(63))
+    }
+
+    /// Gröbste Ebene, deren Blöcke höchstens `samples_per_pixel` Samples umfassen, sonst
+    /// Ebene 0. `None` ohne Ebenen.
+    pub fn level_for(&self, samples_per_pixel: usize) -> Option<usize> {
+        let _ = samples_per_pixel;
+        None
+    }
+}
+
 /// Hüllkurve der Einsätze für die Tempo Erkennung: Spektralfluss, `None` bei Stille.
 fn onset_envelope(samples: &[f32]) -> Option<Vec<f64>> {
     let flux = spectral_flux(samples)?;
@@ -626,5 +674,83 @@ mod tests {
         let b = loudness(short, short, 48_000);
         assert_eq!(a, b);
         assert!(a.integrated_lufs.is_finite());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn peaks_are_exact_min_and_max_per_bucket() {
+        let samples = [0.1, -0.5, 0.3, 0.9, -0.2, 0.0, 0.4, 0.4, -1.0, 0.25];
+        assert_eq!(
+            peaks(&samples, 4),
+            vec![(-0.5, 0.9), (-0.2, 0.4), (-1.0, 0.25)]
+        );
+        assert_eq!(peaks(&samples, 1).len(), samples.len());
+        assert_eq!(peaks(&samples, 1)[1], (-0.5, -0.5));
+        assert_eq!(peaks(&samples, 100), vec![(-1.0, 0.9)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn peaks_treat_nan_as_zero_and_bucket_zero_as_one() {
+        let samples = [f32::NAN, 0.5, f32::INFINITY, -0.5];
+        assert_eq!(peaks(&samples, 2), vec![(0.0, 0.5), (-0.5, 0.0)]);
+        assert_eq!(peaks(&samples, 0).len(), 4);
+    }
+
+    #[test]
+    fn peaks_of_empty_input_are_empty() {
+        assert!(peaks(&[], 8).is_empty());
+        assert_eq!(PeakPyramid::new(&[], 8).level_count(), 0);
+        assert_eq!(PeakPyramid::new(&[], 8).level_for(100), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pyramid_levels_halve_in_size() {
+        let samples: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.01).sin()).collect();
+        let pyramid = PeakPyramid::new(&samples, 10);
+        assert_eq!(pyramid.level(0).unwrap().len(), 100);
+        assert_eq!(pyramid.level(1).unwrap().len(), 50);
+        assert_eq!(pyramid.level(2).unwrap().len(), 25);
+        assert_eq!(pyramid.level(3).unwrap().len(), 13);
+        assert_eq!(pyramid.level(4).unwrap().len(), 7);
+        assert_eq!(pyramid.level(7).unwrap().len(), 1);
+        assert_eq!(pyramid.level_count(), 8);
+        assert!(pyramid.level(8).is_none());
+        assert_eq!(pyramid.bucket_size(0), 10);
+        assert_eq!(pyramid.bucket_size(3), 80);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pyramid_levels_match_direct_peaks() {
+        let samples: Vec<f32> = (0..777)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0)
+            .collect();
+        let pyramid = PeakPyramid::new(&samples, 5);
+        for level in 0..pyramid.level_count() {
+            assert_eq!(
+                pyramid.level(level).unwrap(),
+                peaks(&samples, pyramid.bucket_size(level)).as_slice(),
+                "Ebene {level}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pyramid_picks_level_by_zoom() {
+        let samples = vec![0.5f32; 4096];
+        let pyramid = PeakPyramid::new(&samples, 16);
+        assert_eq!(pyramid.level_for(1), Some(0));
+        assert_eq!(pyramid.level_for(16), Some(0));
+        assert_eq!(pyramid.level_for(31), Some(0));
+        assert_eq!(pyramid.level_for(32), Some(1));
+        assert_eq!(pyramid.level_for(500), Some(4));
+        assert_eq!(
+            pyramid.level_for(usize::MAX),
+            Some(pyramid.level_count() - 1)
+        );
+        assert_eq!(pyramid.level_for(0), Some(0));
     }
 }
