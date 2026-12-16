@@ -1214,7 +1214,6 @@ mod tests {
     // --- Alt: freier Zug --------------------------------------------------------------------
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_moves_the_start_by_single_ticks_with_every_snap() {
         let p = project();
         for snap in Snap::ALL {
@@ -1235,7 +1234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_move_never_goes_before_tick_zero() {
         let p = project();
         let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
@@ -1244,7 +1242,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_right_resize_ends_on_the_exact_tick() {
         let p = project();
         let free = drag_snap(Snap::Div(4), true);
@@ -1257,7 +1254,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_left_resize_starts_on_the_exact_tick_and_keeps_the_content() {
         let p = project();
         // Clip 12: 30720..38400, Offset 1920.

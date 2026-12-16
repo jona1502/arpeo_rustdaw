@@ -187,15 +187,15 @@ impl PianoRollView {
             anchor,
         );
         self.drag = Some(drag);
-        self.drag_to(anchor, cx);
+        self.drag_to(anchor, false, cx);
     }
 
-    /// Führt die Vorschau des laufenden Zugs auf `pointer` nach.
-    fn drag_to(&mut self, pointer: Pointer, cx: &mut Context<Self>) {
+    /// Führt die Vorschau des laufenden Zugs auf `pointer` nach. Mit `alt` ist das Raster aus.
+    fn drag_to(&mut self, pointer: Pointer, alt: bool, cx: &mut Context<Self>) {
         let (Some(drag), Some(open)) = (self.drag.as_ref(), self.open.as_mut()) else {
             return;
         };
-        let (after, sel) = drag.preview(pointer, self.grid);
+        let (after, sel) = drag.preview(pointer, self.grid.for_drag(alt));
         open.notes = after;
         self.selected = sel;
         cx.notify();
@@ -209,10 +209,12 @@ impl PianoRollView {
         if self.drag.is_some() || self.clip_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let pointer = self.pointer(event.position, layout);
+                // Alt wird bei jeder Bewegung neu gelesen: mit Alt ist der Zug frei.
+                let alt = event.modifiers.alt;
                 if self.clip_drag.is_some() {
-                    self.clip_length_to(pointer.tick, cx);
+                    self.clip_length_to(pointer.tick, alt, cx);
                 } else {
-                    self.drag_to(pointer, cx);
+                    self.drag_to(pointer, alt, cx);
                 }
             } else {
                 // Die Taste wurde außerhalb losgelassen, ohne dass wir es erfuhren.
@@ -242,11 +244,12 @@ impl PianoRollView {
     }
 
     /// Setzt die Vorschau der Clip Länge auf den Zeigerstand `tick` (relativ zum Clipanfang).
-    fn clip_length_to(&mut self, tick: f64, cx: &mut Context<Self>) {
+    /// Mit `alt` ist das Raster aus.
+    fn clip_length_to(&mut self, tick: f64, alt: bool, cx: &mut Context<Self>) {
         let (Some(start), Some(open)) = (self.clip_drag, self.open.as_mut()) else {
             return;
         };
-        open.length = snap_clip_length(tick, start, self.grid);
+        open.length = snap_clip_length(tick, start, self.grid.for_drag(alt));
         cx.notify();
     }
 

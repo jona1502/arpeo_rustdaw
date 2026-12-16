@@ -10,7 +10,8 @@
 //! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
 //! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
 //! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten. Klick wählt (Umschalt fügt zur
-//! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge. Der Griff oben am Clipende (Streifen im Raster) ändert
+//! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge, beides
+//! gerastet. Alt beim Ziehen schaltet das Raster aus (Tick genau, [`super::notes::Grid::for_drag`]). Der Griff oben am Clipende (Streifen im Raster) ändert
 //! die Länge des Clips, gerastet, mindestens ein Rasterschritt ([`super::cliplen`], Meldung
 //! [`PianoRollEvent::ClipLength`]). Entf und
 //! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. Mit Fokus

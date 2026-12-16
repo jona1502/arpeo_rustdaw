@@ -59,6 +59,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Auswahl um einen Rasterschritt verschieben",
             ),
             ("Esc", "Ziehen abbrechen"),
+            (
+                "Alt beim Ziehen",
+                "Noten und Clip Länge frei verschieben, ohne Raster",
+            ),
             ("F", "Ansicht an die Noten anpassen"),
             (
                 "Alt+Mausrad / Strg+Umschalt+Mausrad",
@@ -88,6 +92,11 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Entf / Rücktaste", "Gewählten Clip löschen"),
             ("Strg+D", "Gewählten Clip direkt dahinter duplizieren"),
             ("Esc", "Laufenden Zug abbrechen"),
+            (
+                "Alt beim Ziehen",
+                "Clip oder Sektion frei verschieben oder kürzen, ohne Raster",
+            ),
+            ("Strg beim Loslassen eines Clip Zugs", "Clip kopieren"),
             ("Eingabe", "Sektionsnamen übernehmen"),
         ],
     },

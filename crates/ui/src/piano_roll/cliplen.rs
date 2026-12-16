@@ -112,7 +112,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_sets_the_clip_length_to_the_exact_tick() {
         let g = grid(Snap::Div(4));
         let step = g.step().expect("Raster an");

@@ -180,19 +180,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_moves_by_single_ticks() {
         let base = vec![n(0, 480, 60), n(960, 480, 64)];
         let drag = Drag::begin(DragKind::Move, &base, vec![0], at(100.0, 60, 0));
         let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(true));
-        assert_eq!(after[0].start, Tick(967));
+        // Die gezogene Note sortiert sich hinter die Note bei 960.
+        assert_eq!(after[1], n(967, 480, 60));
         // Ohne Alt rastet derselbe Zug auf 960.
         let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(false));
-        assert_eq!(after[0].start, Tick(960));
+        assert_eq!(after[0], n(960, 480, 60));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_resizes_to_the_exact_tick_with_a_one_tick_minimum() {
         let base = vec![n(0, 480, 60)];
         let drag = Drag::begin(DragKind::Resize, &base, vec![0], at(480.0, 60, 0));

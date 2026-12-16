@@ -72,9 +72,7 @@ pub enum Snap {
 /// Ohne Alt bleibt `snap`. Der Aufrufer liest Alt bei jeder Mausbewegung neu, damit das Loslassen
 /// oder Drücken mitten im Zug sofort wirkt.
 pub fn drag_snap(snap: Snap, alt: bool) -> Snap {
-    // Rumpf folgt im nächsten Commit.
-    let _ = alt;
-    snap
+    if alt { Snap::Off } else { snap }
 }
 
 impl Snap {
@@ -762,7 +760,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_switches_the_drag_snap_off() {
         for snap in Snap::ALL {
             assert_eq!(drag_snap(snap, true), Snap::Off, "{snap:?}");

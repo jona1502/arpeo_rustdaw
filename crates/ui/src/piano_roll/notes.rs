@@ -8,7 +8,7 @@
 
 use rustdaw_model::{Note, PPQ, Tick, TimeSig};
 
-use crate::timeline::viewport::Snap;
+use crate::timeline::viewport::{Snap, drag_snap};
 
 /// Anschlagstärke einer neu gesetzten Note.
 pub const DEFAULT_VELOCITY: u8 = 100;
@@ -38,9 +38,10 @@ impl Grid {
 
     /// Das Raster beim Ziehen: mit Alt aus (frei, Tick genau), sonst unverändert.
     pub fn for_drag(self, alt: bool) -> Grid {
-        // Rumpf folgt im nächsten Commit.
-        let _ = alt;
-        self
+        Grid {
+            snap: drag_snap(self.snap, alt),
+            ..self
+        }
     }
 
     /// Kürzeste erlaubte Notenlänge: ein Rasterschritt, ohne Raster ein Tick.
@@ -539,7 +540,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_grid_is_off_and_keeps_the_meter() {
         let g = grid(Snap::Div(4));
         let free = g.for_drag(true);
@@ -551,7 +551,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_move_keeps_the_distance_between_notes_off_the_grid() {
         let notes = [n(100, 50, 60), n(700, 50, 62)];
         let out = move_notes(&notes, &[0, 1], 123, 0, grid(Snap::Div(4)).for_drag(true));

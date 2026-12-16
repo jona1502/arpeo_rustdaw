@@ -199,3 +199,10 @@ Auf Wunsch des Nutzers ist die Akkordleiste aus der Zeitleiste der Song Seite en
 * **Der Klavier Akkord Stempel ist ein anderes Feature** (Kopfleiste der Piano Roll) und bleibt.
 * **Kopfhöhe.** `HEADER_H` ist jetzt `SECTION_TOP + SECTION_H`, `TRACK_HEADER_H` folgt als `HEADER_H - RULER_H`. Die Spurzeilen rücken entsprechend nach oben.
 * **Themefarbe.** `Theme::chord_bg` hieß nur noch für die Werkzeugleiste so, sie heißt jetzt `toolstrip_bg` (gleiche Werte).
+
+## Nachtrag: Alt zieht frei, Strg kopiert (16.12.2026)
+
+* **Alt beim Ziehen schaltet das Raster aus.** Gilt für Verschieben und beide Ränder eines Clips und für Verschieben und beide Ränder einer Sektion. Die Position ist dann Tick genau, die Mindestlänge ein Tick (Clip) und nie vor Tick 0. Die Nachbarn halten eine Sektion weiter auf. Die Ansicht liest Alt bei jeder Mausbewegung neu (`viewport::drag_snap(snap, alt)` liefert `Snap::Off`), Drücken und Loslassen mitten im Zug wirkt also sofort. Die reinen Zugfunktionen (`ClipDrag::update`, `drag_section`, `finish_section_drag`) bekommen das wirksame Raster, sie kennen Alt nicht. Eine Sektion übernimmt beim Loslassen das Raster der letzten Bewegung, damit das Ergebnis der Vorschau entspricht.
+* **Alt war schon belegt: Kopieren.** Bisher kopierte Alt beim Loslassen. Das Kopieren wandert auf **Strg** (`Pointer::copy`, sonst unverändert: nur beim Verschieben des Körpers, das Original bleibt, die Vorschau zeigt die Kopie solange Strg gehalten wird). Alt beim Ablegen von Dateien (ADR 0008) ist ein Ablegen und bleibt.
+* **Fenstermanager.** Manche Linux Fenstermanager nehmen Alt+Ziehen für das Verschieben des Fensters und reichen den Klick nicht an die Anwendung weiter. Dann hilft die Einstellung des Fenstermanagers (anderer Modifikator für Fensterzüge) oder das Snap Raster auf "Aus". Eine zweite Taste gibt es bewusst nicht. Nicht von Hand geprüft: Alt+Ziehen unter dem eigenen Fenstermanager.
+* Damit ist der Punkt "Alt als Snap Umgehung" aus der Offen Liste oben erledigt. Keine Änderung an `model` und `protocol`.

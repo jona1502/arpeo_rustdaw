@@ -13,7 +13,8 @@
 //!
 //! # Clips bearbeiten
 //!
-//! Mit dem Werkzeug Auswahl lassen sich Clips ziehen (verschieben, Strg beim Loslassen kopiert),
+//! Mit dem Werkzeug Auswahl lassen sich Clips ziehen (verschieben auf das Raster, mit Alt frei,
+//! Strg beim Loslassen kopiert),
 //! an den Rändern kürzen, mit Entf oder Rücktaste löschen und mit Strg+D duplizieren (siehe
 //! [`super::edit`]). Während des Ziehens ändert sich das Projekt nicht, die Ansicht zeichnet nur
 //! eine Vorschau. Beim Loslassen meldet sie genau ein [`TimelineEvent::Edit`]. Sie spiegelt den
@@ -52,7 +53,7 @@ use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::RowLayout;
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
-use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
+use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
 use crate::design::{FONT_LABEL, HEADER_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
@@ -121,6 +122,9 @@ struct Drag {
     target: DragTarget,
     /// Abstand des Zeigers zum Anfang beim Anfassen.
     grab: Tick,
+    /// Raster der letzten Bewegung (mit Alt aus), das Loslassen übernimmt es, damit das Ergebnis
+    /// der Vorschau entspricht.
+    snap: Snap,
     preview: Option<ArrangePreview>,
 }
 
@@ -501,7 +505,9 @@ impl TimelineView {
         if self.drag.is_dragging() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let pointer = self.pointer(event.position, event.modifiers.control);
-                self.drag.update(&self.project, self.snap, pointer);
+                // Alt wird bei jeder Bewegung neu gelesen: mit Alt ist der Zug frei.
+                let snap = drag_snap(self.snap, event.modifiers.alt);
+                self.drag.update(&self.project, snap, pointer);
             } else {
                 // Die Taste wurde ausserhalb losgelassen, ohne dass wir es erfuhren.
                 self.drag.cancel();
@@ -710,6 +716,7 @@ impl TimelineView {
                 self.arrange_drag = Some(Drag {
                     target: DragTarget::Section(id, kind),
                     grab: tick.saturating_sub(start),
+                    snap: Snap::Bar,
                     preview: None,
                 });
             }
@@ -816,9 +823,11 @@ impl TimelineView {
         let Some(drag) = self.arrange_drag.as_mut() else {
             return;
         };
+        // Alt wird bei jeder Bewegung neu gelesen: mit Alt ist der Zug frei.
+        drag.snap = drag_snap(Snap::Bar, event.modifiers.alt);
         drag.preview = match drag.target {
             DragTarget::Section(id, kind) => {
-                drag_section(&self.project, id, kind, pointer, drag.grab, Snap::Bar)
+                drag_section(&self.project, id, kind, pointer, drag.grab, drag.snap)
                     .map(|to| ArrangePreview::section(&self.project, id, to))
             }
         };
@@ -839,7 +848,7 @@ impl TimelineView {
         let pointer = self.pointer_tick(position);
         let request = match drag.target {
             DragTarget::Section(id, kind) => {
-                finish_section_drag(&self.project, id, kind, pointer, drag.grab, Snap::Bar)
+                finish_section_drag(&self.project, id, kind, pointer, drag.grab, drag.snap)
             }
         };
         if let Some(request) = request {

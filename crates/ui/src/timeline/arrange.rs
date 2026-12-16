@@ -106,8 +106,8 @@ pub enum SectionDrag {
 
 /// Neuer Beginn und neue Länge der Sektion `id`, wenn der Zeiger bei `pointer` steht. `grab` ist
 /// der Abstand des Zeigers zum Sektionsanfang beim Anfassen (nur für [`SectionDrag::Move`]).
-/// Alles rastet auf Taktgrenzen, die Sektion schlägt an den Nachbarn an und ist mindestens
-/// einen Takt lang. `None` bei unbekannter Kennung.
+/// Alles rastet auf Taktgrenzen (ohne Alt), die Sektion schlägt an den Nachbarn an und ist mindestens
+/// einen Takt (frei: einen Tick) lang. `None` bei unbekannter Kennung.
 ///
 /// `snap` ist das Raster des Zugs: [`Snap::Bar`] rastet auf Takte, [`Snap::Off`] (Alt gedrückt,
 /// siehe [`drag_snap`]) macht den Zug Tick genau mit einem Tick als Mindestlänge.
@@ -119,8 +119,15 @@ pub fn drag_section(
     grab: Tick,
     snap: Snap,
 ) -> Option<(Tick, Tick)> {
-    // Rumpf folgt im nächsten Commit.
-    let _ = snap;
+    // Frei (Alt): der Zeigerstand gilt Tick genau, sonst der nächste Taktanfang.
+    let free = snap == Snap::Off;
+    let round = |tick: Tick| {
+        if free {
+            tick
+        } else {
+            nearest_bar(project, tick)
+        }
+    };
     let orig = project.sections.iter().find(|s| s.id == id)?;
     let others = || project.sections.iter().filter(move |s| s.id != id);
     // Ende des Vorgängers und Anfang des Nachfolgers, die Grenzen der Bewegung.
@@ -136,23 +143,28 @@ pub fn drag_section(
     let clamp = |v: Tick, lo: Tick, hi: Tick| Tick(v.0.max(lo.0).min(hi.0.max(lo.0)));
     match kind {
         SectionDrag::Move => {
-            let want = nearest_bar(project, pointer.saturating_sub(grab));
+            let want = round(pointer.saturating_sub(grab));
             let hi = upper.map_or(Tick(u64::MAX), |u| u.saturating_sub(orig.length));
             Some((clamp(want, lower, hi), orig.length))
         }
         SectionDrag::ResizeRight => {
-            let want = nearest_bar(project, pointer);
-            let end = clamp(
-                want,
-                next_bar(project, orig.start),
-                upper.unwrap_or(Tick(u64::MAX)),
-            );
+            let want = round(pointer);
+            let shortest = if free {
+                orig.start.saturating_add(Tick(1))
+            } else {
+                next_bar(project, orig.start)
+            };
+            let end = clamp(want, shortest, upper.unwrap_or(Tick(u64::MAX)));
             Some((orig.start, end.saturating_sub(orig.start)))
         }
         SectionDrag::ResizeLeft => {
-            let want = nearest_bar(project, pointer);
-            let last_bar = bar_floor(project, orig.end().saturating_sub(Tick(1)));
-            let start = clamp(want, lower, last_bar);
+            let want = round(pointer);
+            let latest = if free {
+                orig.end().saturating_sub(Tick(1))
+            } else {
+                bar_floor(project, orig.end().saturating_sub(Tick(1)))
+            };
+            let start = clamp(want, lower, latest);
             Some((start, orig.end().saturating_sub(start)))
         }
     }
@@ -963,7 +975,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_moves_a_section_by_single_ticks() {
         let p = three();
         let free = drag_snap(Snap::Bar, true);
@@ -989,7 +1000,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_resizes_a_section_by_single_ticks_and_keeps_one_tick() {
         let p = three();
         let free = drag_snap(Snap::Bar, true);
@@ -1023,7 +1033,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alt_drag_finishes_with_the_free_position() {
         let p = three();
         let free = drag_snap(Snap::Bar, true);
