@@ -21,6 +21,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0015 | Browser Version 1 | [0015-browser-v1.md](0015-browser-v1.md) |
 | 0016 | Patterns, Channel Rack und Playlist (Vorschlag) | [0016-patterns-channel-rack-playlist.md](0016-patterns-channel-rack-playlist.md) |
 | 0017 | Effektfenster | [0017-effect-window.md](0017-effect-window.md) |
+| 0018 | Auto BPM Abfrage und UI Einstellungen | [0018-auto-bpm-ask.md](0018-auto-bpm-ask.md) |
 
 ## Vorlage
 
