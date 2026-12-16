@@ -11,6 +11,7 @@ use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::InsertChoice;
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
+use crate::song::sends::SetSendEdit;
 use crate::song::track_ops::{RenameTrackEdit, rename_edit};
 
 /// Ein Edit aus dem Mixer.
@@ -28,6 +29,8 @@ pub enum MixerEdit {
     Rename(RenameTrackEdit),
     /// Farbe ändern (mit Tausch), derselbe Edit wie auf der Song Seite.
     Color(SetTrackColorEdit),
+    /// Send anlegen, ändern oder entfernen, derselbe Edit wie auf der Song Seite.
+    Send(SetSendEdit),
 }
 
 impl MixerEdit {
@@ -70,6 +73,10 @@ impl MixerEdit {
             }
             // Das Effektfenster und die Auswahl sind Oberfläche, kein Projekt Edit.
             MixerEvent::OpenEffect { .. } | MixerEvent::Select { .. } => return None,
+            MixerEvent::Bypass { .. }
+            | MixerEvent::AddSend { .. }
+            | MixerEvent::SendLevel { .. }
+            | MixerEvent::RemoveSend { .. } => return None,
         };
         Some(edit)
     }
@@ -87,6 +94,7 @@ impl MixerEdit {
             MixerEdit::Insert(e) => e,
             MixerEdit::Rename(e) => e,
             MixerEdit::Color(e) => e,
+            MixerEdit::Send(e) => e,
         }
     }
 }
@@ -285,6 +293,150 @@ mod tests {
         inner.revert_project(&mut p);
         assert_eq!(p.tracks[0].color, Rgb(1, 2, 3));
         assert_eq!(p.tracks[1].color, Rgb(9, 9, 9));
+    }
+
+    /// Drums (Audio) und Room (Bus), Drums mit EQ auf Platz 0.
+    fn drums_and_room() -> Project {
+        let mut p = drums();
+        let id = p.next_track_id();
+        p.tracks
+            .push(Track::new(id, "Room", Rgb(9, 9, 9), TrackKind::Bus));
+        p.tracks[0].inserts[0] = rustdaw_model::Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        p
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bypass_event_toggles_the_slot_like_the_song_page() {
+        use rustdaw_model::Slot;
+        let mut p = drums_and_room();
+        let event = MixerEvent::Bypass {
+            track: TrackId(0),
+            slot: 0,
+        };
+        let edit = MixerEdit::from_event(&p, &event).expect("edit");
+        assert!(matches!(edit, MixerEdit::Insert(_)));
+        edit.apply_project(&mut p);
+        assert_eq!(
+            p.tracks[0].inserts[0],
+            Slot::Plugin {
+                name: "EQ".into(),
+                bypass: true
+            }
+        );
+        // Ein leerer Platz hat keinen Bypass.
+        let empty = MixerEvent::Bypass {
+            track: TrackId(0),
+            slot: 1,
+        };
+        assert_eq!(MixerEdit::from_event(&p, &empty), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn add_send_takes_the_first_free_slot_and_undoes() {
+        let mut p = drums_and_room();
+        p.tracks[0].sends[0].target = Some(TrackId(1));
+        let event = MixerEvent::AddSend {
+            track: TrackId(0),
+            target: TrackId(1),
+        };
+        let edit = MixerEdit::from_event(&p, &event).expect("edit");
+        let MixerEdit::Send(inner) = &edit else {
+            panic!("kein Send Edit");
+        };
+        assert_eq!(inner.slot, 1);
+        edit.apply_project(&mut p);
+        assert_eq!(p.tracks[0].sends[1].target, Some(TrackId(1)));
+        assert_eq!(
+            p.tracks[0].sends[1].level_db,
+            crate::song::sends::NEW_SEND_LEVEL_DB
+        );
+        inner.revert_project(&mut p);
+        assert_eq!(p.tracks[0].sends[1].target, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn add_send_refuses_buses_non_bus_targets_and_full_tracks() {
+        let mut p = drums_and_room();
+        let bus_to_bus = MixerEvent::AddSend {
+            track: TrackId(1),
+            target: TrackId(1),
+        };
+        assert_eq!(MixerEdit::from_event(&p, &bus_to_bus), None);
+        let to_audio = MixerEvent::AddSend {
+            track: TrackId(0),
+            target: TrackId(0),
+        };
+        assert_eq!(MixerEdit::from_event(&p, &to_audio), None);
+        for s in &mut p.tracks[0].sends {
+            s.target = Some(TrackId(1));
+        }
+        let full = MixerEvent::AddSend {
+            track: TrackId(0),
+            target: TrackId(1),
+        };
+        assert_eq!(MixerEdit::from_event(&p, &full), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn send_level_steps_merge_and_remove_clears_the_slot() {
+        let mut p = drums_and_room();
+        p.tracks[0].sends[2].target = Some(TrackId(1));
+        p.tracks[0].sends[2].level_db = -12.0;
+        let step = |p: &Project, to: f32| {
+            let event = MixerEvent::SendLevel {
+                track: TrackId(0),
+                slot: 2,
+                to,
+            };
+            match MixerEdit::from_event(p, &event) {
+                Some(MixerEdit::Send(e)) => e,
+                other => panic!("kein Send Edit: {other:?}"),
+            }
+        };
+        let mut first = step(&p, -11.5);
+        first.apply_project(&mut p);
+        let second = step(&p, -11.0);
+        second.apply_project(&mut p);
+        assert!(first.merge(&second), "ein Undo Schritt je Geste");
+        assert_eq!(p.tracks[0].sends[2].level_db, -11.0);
+        // Über +6 dB wird geklemmt, unverändert ergibt keinen Edit.
+        assert_eq!(step(&p, 40.0).new.level_db, 6.0);
+        let same = MixerEvent::SendLevel {
+            track: TrackId(0),
+            slot: 2,
+            to: -11.0,
+        };
+        assert_eq!(MixerEdit::from_event(&p, &same), None);
+        let remove = MixerEvent::RemoveSend {
+            track: TrackId(0),
+            slot: 2,
+        };
+        MixerEdit::from_event(&p, &remove)
+            .expect("edit")
+            .apply_project(&mut p);
+        assert_eq!(p.tracks[0].sends[2].target, None);
+        assert_eq!(MixerEdit::from_event(&p, &remove), None);
+    }
+
+    #[test]
+    fn rec_arm_flag_becomes_a_flag_edit() {
+        let mut p = drums();
+        let event = MixerEvent::Flag {
+            track: TrackId(0),
+            flag: TrackFlag::RecArm,
+            value: true,
+        };
+        MixerEdit::from_event(&p, &event)
+            .expect("edit")
+            .apply_project(&mut p);
+        assert!(p.tracks[0].rec_arm);
     }
 
     #[test]

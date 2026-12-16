@@ -157,6 +157,36 @@ pub enum MixerEvent {
         /// Die Spur.
         track: TrackId,
     },
+    /// Der Ring eines belegten Insert Platzes wurde geklickt: Bypass umlegen.
+    Bypass {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz in der Spur, 0 bis 9.
+        slot: usize,
+    },
+    /// "+" der Send Liste: einen Send auf `target` im ersten freien Platz anlegen.
+    AddSend {
+        /// Die Spur.
+        track: TrackId,
+        /// Die Send Spur (Bus).
+        target: TrackId,
+    },
+    /// Pegel eines Sends in dB (Mausrad), `to` ist der neue Wert.
+    SendLevel {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz des Sends, 0 bis 9.
+        slot: usize,
+        /// Neuer Pegel.
+        to: f32,
+    },
+    /// Einen Send entfernen.
+    RemoveSend {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz des Sends, 0 bis 9.
+        slot: usize,
+    },
 }
 
 /// Das offene Menü an einem Insert Platz.
