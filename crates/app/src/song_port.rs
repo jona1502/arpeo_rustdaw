@@ -406,4 +406,50 @@ mod tests {
         drop(sink);
         thread.join().expect("Thread endet ohne Panic");
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_midi_clip_in_a_snapshot_sounds_in_the_engine() {
+        use rustdaw_engine::{Command, demo_engine};
+        // MIDI Clip ab Tick 960 (0,5 s bei 120 BPM), eine Note am Clipanfang, 0,25 s lang. Ohne
+        // Audio Datei ist schon der erste Plan vollständig.
+        let mut project = crate::plan_build::tests::project(120.0);
+        crate::plan_build::tests::add_midi_clip(
+            &mut project,
+            0,
+            (960, 1_920, 0),
+            &[(0, 480, 60, 100)],
+        );
+        let (plans, mut inbox) = crate::plan_link::plan_channel();
+        let (sink, thread) = spawn(48_000, plans).unwrap();
+        sink.publish(SongSnapshot {
+            revision: 1,
+            project: Arc::new(project),
+            assets: Vec::new(),
+        });
+        let deadline = std::time::Instant::now() + WAIT;
+        let plan = loop {
+            if let Some(plan) = inbox.take() {
+                break plan;
+            }
+            assert!(std::time::Instant::now() < deadline, "kein Plan");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(plan.notes.len(), 2, "Ein und Aus");
+        let (mut engine, mut tx) = demo_engine(48_000.0);
+        tx.set_plan(plan).unwrap();
+        tx.send(Command::Play).unwrap();
+        let out = crate::offline::render_aligned(&mut engine, 48_000, 48_000);
+        let onset = out.left.iter().position(|&s| s != 0.0);
+        assert!(
+            onset.is_some_and(|i| (24_000..24_003).contains(&i)),
+            "Beginn bei {onset:?}, erwartet 24000"
+        );
+        let energy: f32 = out.left[24_000..36_000].iter().map(|s| s * s).sum();
+        assert!(energy > 1.0, "Energie {energy}");
+        // Aus bei 36000, Release 0,15 s: ab 44000 still.
+        assert!(out.left[44_000..].iter().all(|&s| s == 0.0));
+        drop(sink);
+        thread.join().expect("Thread endet ohne Panic");
+    }
 }

@@ -159,8 +159,8 @@ fn db_to_gain(db: f32) -> f32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use rustdaw_engine::AudioRegion;
-    use rustdaw_model::{Clip, ClipContent, Rgb, Track, TrackKind};
+    use rustdaw_engine::{AudioRegion, NoteEvent};
+    use rustdaw_model::{Clip, ClipContent, Note, Rgb, Track, TrackKind};
 
     const SR: u32 = 48_000;
 
@@ -203,6 +203,47 @@ pub(crate) mod tests {
                 gain_db,
             },
         });
+    }
+
+    /// Legt einen MIDI Clip auf Spur `track`, Noten als `(start, länge, tonhöhe, anschlag)` in
+    /// Ticks relativ zum Clip.
+    pub(crate) fn add_midi_clip(
+        p: &mut Project,
+        track: usize,
+        (start, length, offset): (u64, u64, u64),
+        notes: &[(u64, u64, u8, u8)],
+    ) {
+        let id = p.next_clip_id();
+        p.tracks[track].clips.push(Clip {
+            id,
+            start: Tick(start),
+            length: Tick(length),
+            offset: Tick(offset),
+            name: "m".into(),
+            color: None,
+            content: ClipContent::Midi {
+                notes: notes
+                    .iter()
+                    .map(|&(start, length, pitch, velocity)| Note {
+                        start: Tick(start),
+                        length: Tick(length),
+                        pitch,
+                        velocity,
+                    })
+                    .collect(),
+            },
+        });
+    }
+
+    /// Noten des Plans als `(sample, ein, tonhöhe, spur)`, nach Sample und Tonhöhe sortiert.
+    fn events(plan: &Plan) -> Vec<(u64, bool, u8, usize)> {
+        let mut v: Vec<_> = plan
+            .notes
+            .iter()
+            .map(|n| (n.sample, n.on, n.pitch, n.track))
+            .collect();
+        v.sort_by_key(|&(s, on, pitch, _)| (s, on, pitch));
+        v
     }
 
     /// Plan mit einer Quelle `frames` lang für jede Kennung.
@@ -365,6 +406,155 @@ pub(crate) mod tests {
         let mut ids = PlanIds { last: u32::MAX - 1 };
         assert_eq!(ids.next_id(), u32::MAX);
         assert_eq!(ids.next_id(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn midi_notes_become_note_events_on_the_tempo_table() {
+        let mut p = project(120.0);
+        // Clip ab Tick 960 (24000 Samples), Note bei Tick 480 im Clip, 960 Ticks lang.
+        add_midi_clip(&mut p, 0, (960, 3_840, 0), &[(480, 960, 60, 127)]);
+        let plan = plan_with(&p, &[], 0);
+        assert!(plan.regions.is_empty());
+        assert_eq!(
+            events(&plan),
+            [(36_000, true, 60, 0), (60_000, false, 60, 0)]
+        );
+        let on = plan.notes.iter().find(|n| n.on).unwrap();
+        assert!((on.velocity - 1.0).abs() < 1e-6);
+        let off = plan.notes.iter().find(|n| !n.on).unwrap();
+        assert_eq!(off.velocity, 0.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn velocity_becomes_a_share_of_127() {
+        let mut p = project(120.0);
+        add_midi_clip(&mut p, 0, (0, 3_840, 0), &[(0, 10, 60, 64), (0, 10, 62, 0)]);
+        let plan = plan_with(&p, &[], 0);
+        let vel = |pitch| {
+            plan.notes
+                .iter()
+                .find(|n| n.on && n.pitch == pitch)
+                .map(|n| n.velocity)
+                .unwrap()
+        };
+        assert!((vel(60) - 64.0 / 127.0).abs() < 1e-6);
+        assert_eq!(vel(62), 0.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn notes_are_cut_at_the_clip_end() {
+        let mut p = project(120.0);
+        // Clip 1920 Ticks lang ab 0: eine Note läuft über das Ende, eine beginnt genau am Ende,
+        // eine dahinter, eine hat keine Länge.
+        add_midi_clip(
+            &mut p,
+            0,
+            (0, 1_920, 0),
+            &[
+                (960, 1_920, 60, 100),
+                (1_920, 100, 62, 100),
+                (3_000, 100, 64, 100),
+                (100, 0, 65, 100),
+            ],
+        );
+        let plan = plan_with(&p, &[], 0);
+        assert_eq!(
+            events(&plan),
+            [(24_000, true, 60, 0), (48_000, false, 60, 0)]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_offset_is_ignored_like_in_the_piano_roll() {
+        // Die Piano Roll und die Ghost Notes zeigen Noten ab dem Clipanfang, `offset` wirkt bei
+        // MIDI nicht. Gehört wird, was gezeigt wird.
+        let mut p = project(120.0);
+        add_midi_clip(&mut p, 0, (960, 1_920, 480), &[(0, 480, 60, 100)]);
+        let plan = plan_with(&p, &[], 0);
+        assert_eq!(
+            events(&plan),
+            [(24_000, true, 60, 0), (36_000, false, 60, 0)]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn note_times_follow_a_tempo_change() {
+        let mut p = project(120.0);
+        p.tempo_map.set_tempo(Tick(1_920), 60.0);
+        // Clip ab Tick 960: die Note beginnt bei Tick 1440 (36000) und endet bei Tick 2880, also
+        // 1920 Ticks bei 120 BPM (48000) plus 960 Ticks bei 60 BPM (48000).
+        add_midi_clip(&mut p, 0, (960, 3_840, 0), &[(480, 1_440, 67, 100)]);
+        let plan = plan_with(&p, &[], 0);
+        assert_eq!(
+            events(&plan),
+            [(36_000, true, 67, 0), (96_000, false, 67, 0)]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn midi_clips_land_on_their_track_next_to_audio() {
+        let mut p = project(120.0);
+        let id = p.next_track_id();
+        p.tracks
+            .push(Track::new(id, "m", Rgb(0, 0, 0), TrackKind::Midi));
+        add_clip(&mut p, 0, 1, (0, 960, 0), 0.0);
+        add_midi_clip(&mut p, 1, (0, 960, 0), &[(0, 480, 48, 100)]);
+        add_midi_clip(&mut p, 1, (1_920, 960, 0), &[(0, 480, 50, 100)]);
+        let plan = plan_with(&p, &[], 96_000);
+        assert_eq!(one_region(&plan).track, 0);
+        assert_eq!(
+            events(&plan),
+            [
+                (0, true, 48, 1),
+                (12_000, false, 48, 1),
+                (48_000, true, 50, 1),
+                (60_000, false, 50, 1),
+            ]
+        );
+        assert!(plan.notes.iter().all(|n: &NoteEvent| n.track == 1));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_midi_clip_sounds_at_the_right_sample_in_the_engine() {
+        use crate::offline::render_aligned;
+        use rustdaw_engine::{Command, NOTE_RELEASE_SECONDS, demo_engine};
+
+        // Note ab 0,5 s, eine halbe Sekunde lang, auf dem eingebauten Instrument der Spur.
+        let mut p = project(120.0);
+        add_midi_clip(&mut p, 0, (960, 3_840, 0), &[(0, 960, 57, 100)]);
+        let plan = plan_with(&p, &[], 0);
+        let (mut engine, mut tx) = demo_engine(SR as f32);
+        tx.set_plan(Box::new(plan)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let release = (NOTE_RELEASE_SECONDS * SR as f32) as usize + 8;
+        let out = render_aligned(&mut engine, SR, 48_000 + release + 4_800);
+        let onset = out
+            .left
+            .iter()
+            .zip(&out.right)
+            .position(|(l, r)| *l != 0.0 || *r != 0.0)
+            .expect("die Note klingt");
+        assert!(
+            (24_000..24_003).contains(&onset),
+            "Beginn bei {onset}, erwartet 24000"
+        );
+        let energy: f32 = out.left[24_000..48_000].iter().map(|s| s * s).sum();
+        assert!(energy > 1.0, "Energie {energy}");
+        assert!(
+            out.left[48_000 + release..]
+                .iter()
+                .chain(&out.right[48_000 + release..])
+                .all(|&s| s == 0.0),
+            "die Note endet mit ihrer Release"
+        );
+        tx.reclaim();
     }
 
     #[test]
