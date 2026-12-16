@@ -1,15 +1,18 @@
 //! `render` darf im Audio Thread nicht allokieren. Ein zaehlender Allokator prueft das.
+//!
+//! Gezaehlt wird je Thread: der Testrahmen allokiert in seinen eigenen Threads (Threads starten,
+//! Ergebnisse ausgeben), waehrend ein Test misst. Ein globaler Zaehler sah das als Allokation
+//! des Tests.
 
 use rustdaw_engine::{Command, demo_engine};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Counting;
 
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
+    /// Allokationen dieses Threads.
+    static ALLOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Solange gesetzt, zaehlt der Allokator nicht: die Sendeseite (Oberflaeche) darf allokieren,
     /// sie baut die Effekt Instanzen. Gemessen wird nur, was `render` tut.
     static UNMEASURED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -25,8 +28,13 @@ fn unmeasured<T>(f: impl FnOnce() -> T) -> T {
 
 fn count() {
     if !UNMEASURED.with(std::cell::Cell::get) {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        ALLOCS.with(|a| a.set(a.get() + 1));
     }
+}
+
+/// Bisherige Allokationen des aufrufenden Threads.
+fn allocs() -> usize {
+    ALLOCS.with(std::cell::Cell::get)
 }
 
 unsafe impl GlobalAlloc for Counting {
@@ -46,7 +54,7 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
-/// Die Tests teilen den Zaehler, sie laufen deshalb nacheinander.
+/// Die Tests laufen nacheinander, damit ein Lauf nicht von der Last der anderen abhaengt.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -60,11 +68,11 @@ fn render_with_commands_does_not_allocate() {
     tx.send(Command::Play).unwrap();
     tx.send(Command::SetBpm(140.0)).unwrap();
     tx.send(Command::ToggleStep { track: 0, step: 1 }).unwrap();
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = allocs();
     for _ in 0..200 {
         engine.render(&mut buf);
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    assert_eq!(allocs(), before);
 }
 
 #[test]
@@ -87,12 +95,12 @@ fn render_with_firing_steps_does_not_allocate() {
     let mut small = vec![0.0f32; 2 * 37];
     let mut large = vec![0.0f32; 2 * 1500];
     engine.render(&mut small);
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = allocs();
     for _ in 0..400 {
         engine.render(&mut small);
         engine.render(&mut large);
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    assert_eq!(allocs(), before);
 }
 
 #[test]
@@ -115,7 +123,7 @@ fn render_with_swing_does_not_allocate() {
     let mut small = vec![0.0f32; 2 * 37];
     let mut large = vec![0.0f32; 2 * 1500];
     engine.render(&mut small);
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = allocs();
     for i in 0..400 {
         if i == 200 {
             tx.send(Command::SetBpm(30.0)).unwrap();
@@ -123,7 +131,7 @@ fn render_with_swing_does_not_allocate() {
         engine.render(&mut small);
         engine.render(&mut large);
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    assert_eq!(allocs(), before);
 }
 
 #[test]
@@ -143,7 +151,7 @@ fn render_with_inserts_and_kind_switches_does_not_allocate() {
         Some(InsertKind::Limiter),
         None,
     ];
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = allocs();
     for i in 0..200usize {
         // Alle Ketten und alle Arten durchschalten, mit Parametern, Bypass und Master.
         for target in [
@@ -182,7 +190,7 @@ fn render_with_inserts_and_kind_switches_does_not_allocate() {
         engine.render(&mut small);
         engine.render(&mut large);
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    assert_eq!(allocs(), before);
 }
 
 #[test]
@@ -241,10 +249,10 @@ fn render_with_sidechain_and_all_kinds_does_not_allocate() {
                 .unwrap();
             });
         }
-        let before = ALLOCS.load(Ordering::Relaxed);
+        let before = allocs();
         engine.render(&mut small);
         engine.render(&mut large);
-        measured += ALLOCS.load(Ordering::Relaxed) - before;
+        measured += allocs() - before;
     }
     assert_eq!(measured, 0);
 }
@@ -306,13 +314,13 @@ fn graph_process_does_not_allocate() {
     let mut large = (vec![0.0f32; 1500], vec![0.0f32; 1500]);
     let mut uneven = (vec![0.0f32; 64], vec![0.0f32; 100]);
     p.process(&mut small.0, &mut small.1);
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = allocs();
     for _ in 0..400 {
         p.process(&mut small.0, &mut small.1);
         p.process(&mut large.0, &mut large.1);
         p.process(&mut uneven.0, &mut uneven.1);
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    assert_eq!(allocs(), before);
     assert!(large.0.iter().all(|x| x.is_finite()));
     assert!(large.0.iter().any(|&x| x != 0.0));
 }
@@ -341,7 +349,7 @@ fn render_with_metering_does_not_allocate() {
     let mut small = vec![0.0f32; 2 * 37];
     let mut large = vec![0.0f32; 2 * 1500];
     engine.render(&mut small);
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = allocs();
     let mut seen = 0.0f32;
     for i in 0..400 {
         engine.render(&mut small);
@@ -353,6 +361,6 @@ fn render_with_metering_does_not_allocate() {
             seen = seen.max(meters.take_master().rms_l);
         }
     }
-    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    assert_eq!(allocs(), before);
     std::hint::black_box(seen);
 }
