@@ -1,0 +1,314 @@
+//! Port für die Liste der fremden Plugins: [`PluginCatalog`], umgesetzt von [`ScannedCatalog`]
+//! über `rustdaw-plugins` (Stufe 1 aus ADR 0023).
+//!
+//! Gescannt wird jede CLAP Datei in einem eigenen Prozess (`rustdaw-plugin-scan`) mit Frist.
+//! Ergebnisse und Sperrliste liegen in `$XDG_CONFIG_HOME/rustdaw/plugins.cache`, sonst
+//! `~/.config/rustdaw/plugins.cache`. Nichts davon läuft im Audio Thread, und
+//! [`PluginCatalog::rescan`] blockiert bis alle neuen Dateien gescannt sind, gehört also in einen
+//! Hintergrund Task.
+//!
+//! TODO(M6 Spur B): Die Insert Auswahl der Oberfläche (Effektfenster, `rustdaw_ui::popup::effect`) soll
+//! hier die Effekt Plugins auflisten. Dafür zieht der Port wie `AudioDevices` mit eigenen Typen
+//! nach `ui` um, weil `ui` die Crate `plugins` nicht kennen darf.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use rustdaw_plugins::cache::ScanCache;
+use rustdaw_plugins::catalog::RefreshReport;
+use rustdaw_plugins::discover::default_clap_search_paths;
+use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, SCANNER_BIN, ScanCommand};
+
+pub use rustdaw_plugins::{PluginFormat, PluginInfo, PluginKind};
+
+/// Liste der fremden Plugins für die Oberfläche. Die Methoden nehmen `&self`, damit Oberfläche
+/// und Hintergrund Task dasselbe Objekt teilen können.
+pub trait PluginCatalog: Send + Sync {
+    /// Alle bekannten Plugins aus dem letzten Scan, nach Name sortiert. Scannt nicht.
+    fn plugins(&self) -> Vec<PluginInfo>;
+
+    /// Gesperrte Plugin Dateien mit Grund, nach Pfad sortiert.
+    fn blocked(&self) -> Vec<(PathBuf, String)>;
+
+    /// Sucht alle Plugin Dateien und scannt neue und geänderte. Blockiert, bis alles fertig ist.
+    fn rescan(&self) -> RefreshReport;
+
+    /// Gibt eine gesperrte Datei frei, die nächste Suche scannt sie neu. `false`, wenn sie nicht
+    /// gesperrt war.
+    fn unblock(&self, path: &Path) -> bool;
+
+    /// Plugins für einen Audio Insert (siehe [`PluginInfo::is_effect`]), nach Name sortiert.
+    fn effects(&self) -> Vec<PluginInfo> {
+        self.plugins()
+            .into_iter()
+            .filter(PluginInfo::is_effect)
+            .collect()
+    }
+
+    /// Instrumente, nach Name sortiert.
+    fn instruments(&self) -> Vec<PluginInfo> {
+        self.plugins()
+            .into_iter()
+            .filter(PluginInfo::is_instrument)
+            .collect()
+    }
+}
+
+/// Ein Katalog ohne Plugins, etwa wenn es kein `HOME` gibt.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPlugins;
+
+impl PluginCatalog for NoPlugins {
+    fn plugins(&self) -> Vec<PluginInfo> {
+        Vec::new()
+    }
+
+    fn blocked(&self) -> Vec<(PathBuf, String)> {
+        Vec::new()
+    }
+
+    fn rescan(&self) -> RefreshReport {
+        RefreshReport::default()
+    }
+
+    fn unblock(&self, _path: &Path) -> bool {
+        false
+    }
+}
+
+/// Pfad des Caches: `$XDG_CONFIG_HOME/rustdaw/plugins.cache`, sonst
+/// `~/.config/rustdaw/plugins.cache`. Ein relativer oder leerer `xdg` Wert gilt nicht. `None`,
+/// wenn beides fehlt.
+pub fn cache_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let _ = (xdg, home);
+    None
+}
+
+/// [`cache_path`] aus der Umgebung des Prozesses.
+pub fn default_cache_path() -> Option<PathBuf> {
+    cache_path(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// [`PluginCatalog`] über Suchordner, Scanner Prozess und Cache Datei.
+pub struct ScannedCatalog {
+    search_dirs: Vec<PathBuf>,
+    command: ScanCommand,
+    timeout: Duration,
+    cache_path: Option<PathBuf>,
+    cache: Mutex<ScanCache>,
+}
+
+impl ScannedCatalog {
+    /// Über `search_dirs` mit dem Scanner `command` und der Frist `timeout` je Datei. Der Cache
+    /// wird aus `cache_path` gelesen und nach jeder Änderung dorthin geschrieben, ohne Pfad
+    /// bleibt er im Arbeitsspeicher. Eine kaputte Cache Datei ergibt eine Warnung auf stderr und
+    /// einen leeren Cache.
+    pub fn open(
+        search_dirs: Vec<PathBuf>,
+        command: ScanCommand,
+        timeout: Duration,
+        cache_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            search_dirs,
+            command,
+            timeout,
+            cache_path,
+            cache: Mutex::new(ScanCache::new()),
+        }
+    }
+
+    /// Der Katalog des Nutzers: CLAP Suchordner aus der Umgebung, der Scanner neben dem
+    /// laufenden Programm (sonst über `PATH`), [`DEFAULT_TIMEOUT`] und [`default_cache_path`].
+    pub fn for_user() -> Self {
+        let command =
+            ScanCommand::next_to_current_exe().unwrap_or_else(|_| ScanCommand::new(SCANNER_BIN));
+        Self::open(
+            default_clap_search_paths(),
+            command,
+            DEFAULT_TIMEOUT,
+            default_cache_path(),
+        )
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ScanCache> {
+        // Ein Panik in einem anderen Thread lässt den Cache gültig zurück, er wird nur ersetzt.
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl PluginCatalog for ScannedCatalog {
+    fn plugins(&self) -> Vec<PluginInfo> {
+        let _ = (
+            self.lock(),
+            &self.search_dirs,
+            &self.command,
+            self.timeout,
+            &self.cache_path,
+        );
+        Vec::new()
+    }
+
+    fn blocked(&self) -> Vec<(PathBuf, String)> {
+        Vec::new()
+    }
+
+    fn rescan(&self) -> RefreshReport {
+        RefreshReport::default()
+    }
+
+    fn unblock(&self, path: &Path) -> bool {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdaw_plugins::record::encode_scan;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rustdaw-catalog-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn info(id: &str, name: &str, features: &[&str]) -> PluginInfo {
+        PluginInfo {
+            format: PluginFormat::Clap,
+            path: PathBuf::new(),
+            id: id.into(),
+            name: name.into(),
+            vendor: String::new(),
+            version: String::new(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            audio_ports: None,
+        }
+    }
+
+    /// Ein Plugin Ordner mit `good.clap` (ein Effekt, ein Instrument) und `bad.clap`, dazu ein
+    /// falscher Scanner, der bei `bad` abstürzt und sonst die vorbereitete Ausgabe schreibt.
+    fn setup(name: &str) -> (PathBuf, ScanCommand) {
+        let root = temp_dir(name);
+        let plugins = root.join("clap");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("good.clap"), b"x").unwrap();
+        std::fs::write(plugins.join("bad.clap"), b"x").unwrap();
+        let out = root.join("scan.txt");
+        std::fs::write(
+            &out,
+            encode_scan(&[
+                info("org.z", "zeta Hall", &["audio-effect", "reverb"]),
+                info("org.s", "Synth", &["instrument"]),
+                info("org.a", "Alpha EQ", &["audio-effect"]),
+            ]),
+        )
+        .unwrap();
+        let script = format!(
+            "case \"$1\" in *bad*) kill -SEGV $$ ;; *) cat '{}' ;; esac",
+            out.display()
+        );
+        let command = ScanCommand {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script.into(), "fake-scan".into()],
+        };
+        (root, command)
+    }
+
+    fn catalog(root: &Path, command: ScanCommand) -> ScannedCatalog {
+        ScannedCatalog::open(
+            vec![root.join("clap")],
+            command,
+            Duration::from_secs(10),
+            Some(root.join("config/plugins.cache")),
+        )
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn cache_path_follows_xdg_config_home() {
+        assert_eq!(
+            cache_path(Some(OsStr::new("/x")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/x/rustdaw/plugins.cache"))
+        );
+        assert_eq!(
+            cache_path(Some(OsStr::new("rel")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/home/u/.config/rustdaw/plugins.cache"))
+        );
+        assert_eq!(cache_path(None, Some(OsStr::new(""))), None);
+        assert_eq!(cache_path(None, None), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rescan_lists_effects_sorted_and_blocks_the_crash() {
+        let (root, command) = setup("rescan");
+        let catalog = catalog(&root, command);
+        assert!(catalog.plugins().is_empty());
+        let report = catalog.rescan();
+        assert_eq!(report.scanned, 2);
+        let names: Vec<String> = catalog.effects().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Alpha EQ", "zeta Hall"]);
+        let instruments: Vec<String> = catalog.instruments().into_iter().map(|p| p.id).collect();
+        assert_eq!(instruments, ["org.s"]);
+        let blocked = catalog.blocked();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].0, root.join("clap/bad.clap"));
+        assert!(blocked[0].1.contains("Signal 11"), "{}", blocked[0].1);
+        assert!(
+            catalog
+                .plugins()
+                .iter()
+                .all(|p| p.path == root.join("clap/good.clap"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_reopened_catalog_lists_from_the_cache_file_without_scanning() {
+        let (root, command) = setup("reopen");
+        catalog(&root, command).rescan();
+        // Ein Scanner, den es nicht gibt: jeder Scan schlüge fehl und sperrte die Datei.
+        let missing = ScanCommand::new("/nirgends/rustdaw-plugin-scan");
+        let reopened = catalog(&root, missing);
+        assert_eq!(reopened.plugins().len(), 3);
+        let report = reopened.rescan();
+        assert_eq!((report.scanned, report.from_cache), (0, 2));
+        assert_eq!(reopened.blocked().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn unblock_is_saved_and_the_file_is_scanned_again() {
+        let (root, command) = setup("unblock");
+        let first = catalog(&root, command.clone());
+        first.rescan();
+        let bad = root.join("clap/bad.clap");
+        assert!(first.unblock(&bad));
+        assert!(!first.unblock(&bad));
+        let reopened = catalog(&root, command);
+        assert!(reopened.blocked().is_empty());
+        let report = reopened.rescan();
+        assert_eq!(report.scanned, 1);
+        assert_eq!(reopened.blocked().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_plugins_is_empty() {
+        let none = NoPlugins;
+        assert!(none.plugins().is_empty() && none.effects().is_empty());
+        assert_eq!(none.rescan(), RefreshReport::default());
+        assert!(!none.unblock(Path::new("/x")));
+    }
+}

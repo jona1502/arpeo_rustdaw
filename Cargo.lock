@@ -4571,6 +4571,7 @@ dependencies = [
  "rustdaw-engine",
  "rustdaw-io",
  "rustdaw-model",
+ "rustdaw-plugins",
  "rustdaw-protocol",
  "rustdaw-ui",
  "symphonia",

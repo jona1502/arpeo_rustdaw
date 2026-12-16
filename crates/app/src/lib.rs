@@ -20,6 +20,7 @@ pub mod peak_detail;
 pub mod plan_build;
 pub mod plan_link;
 pub mod plan_live;
+pub mod plugin_catalog;
 #[cfg(feature = "gui")]
 pub mod song_port;
 #[cfg(feature = "audio")]
