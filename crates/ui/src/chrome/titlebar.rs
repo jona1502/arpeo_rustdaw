@@ -120,6 +120,10 @@ pub fn view(
                 .mr(px(19.0))
                 .text_size(px(FONT_TITLE))
                 .font_weight(FontWeight::MEDIUM)
+                // Ein nie gespeichertes Projekt heißt "Unbenannt" und steht gedämpft da.
+                .when(props.chrome.is_untitled(), |d| {
+                    d.text_color(Hsla::from(t.text_muted))
+                })
                 .child(SharedString::from(props.chrome.project_name.clone())),
         )
         .children(menus)
