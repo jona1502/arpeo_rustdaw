@@ -64,9 +64,10 @@ pub fn ordered_project(project: &Project) -> Project {
 }
 
 /// Die leere Platzhalter Spur für die Zeile "+ Spur": ohne Clips, die Zeitleiste zeichnet nur
-/// eine leere Zeile.
+/// eine leere Zeile. Die Art ist Bus, denn Bus Spuren nehmen keine Clips: ein gezogener Clip
+/// kann dort nicht landen (`timeline::edit::compatible`).
 fn gap_track() -> Track {
-    Track::new(GAP_TRACK_ID, "", Rgb(0, 0, 0), TrackKind::Audio)
+    Track::new(GAP_TRACK_ID, "", Rgb(0, 0, 0), TrackKind::Bus)
 }
 
 /// Ob es den Clip in der Spur noch gibt.
@@ -262,7 +263,6 @@ mod tests {
     // ---- Platzhalter Zeile ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_clip_may_land_on_the_gap_row() {
         use crate::timeline::edit::compatible;
         for p in layouts() {
