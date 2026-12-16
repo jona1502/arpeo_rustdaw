@@ -16,18 +16,21 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px,
 };
 use rustdaw_model::{Project, Track, TrackId};
+use rustdaw_protocol::{Event, MeterTarget};
 
+use crate::chrome::state::{LevelZone, level_zone};
 use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X,
     INSERT_MENU_W, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
 };
 use crate::history::TrackFlag;
 use crate::mixer::layout::{
-    FADER_H, SLOT_H, STRIP_W, fader_pixel, meter_frac, slot_rows, strip_opacity, thumb_top,
+    FADER_H, SLOT_H, STRIP_W, fader_pixel, slot_rows, strip_opacity, thumb_top,
 };
 use crate::mixer::menu::{
     StripAction, StripKind, action_event, action_label, color_event, strip_menu, strip_title,
 };
+use crate::mixer::meters::{ChannelMeter, MixerMeters, StripMeter, format_tick_label, scale_ticks};
 use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu};
@@ -39,9 +42,21 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::NameInput;
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
-use crate::widgets::mini_meter::{Level, fill_height, level_of};
+use crate::widgets::mini_meter::fill_height;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 
+/// Deckkraft des Spitzenbalkens hinter dem RMS Balken.
+const PEAK_BODY_ALPHA: f32 = 0.45;
+/// Dicke der Peak Linie.
+const HOLD_LINE_H: f32 = 2.0;
+/// Breite der Zeile mit Clip Anzeige und Zahl, so breit wie Fader und Meter zusammen.
+const READOUT_W: f32 = FADER_THUMB_W + 8.0 + 2.0 * MINI_METER_BAR_W + MINI_METER_GAP;
+/// Größe der Clip Anzeige.
+const CLIP_LED_W: f32 = 12.0;
+const CLIP_LED_H: f32 = 6.0;
+/// Schriftgröße und Breite der dB Skala.
+const TICK_FONT: f32 = 9.0;
+const SCALE_W: f32 = 26.0;
 /// Breite der Fader Bahn.
 const FADER_TRACK_W: f32 = 6.0;
 /// Breite und Höhe des Fader Griffs.
@@ -165,8 +180,8 @@ struct OpenStripMenu {
 pub struct MixerView {
     project: Arc<Project>,
     theme: Theme,
-    levels: HashMap<TrackId, (f32, f32)>,
-    master: (f32, f32),
+    /// Pegel, Peak Hold und Clip Anzeigen aller Kanalzüge und des Masters.
+    meters: MixerMeters,
     faders: HashMap<TrackId, SliderState>,
     fader_bounds: HashMap<TrackId, Rc<Cell<Bounds<Pixels>>>>,
     pans: HashMap<TrackId, Entity<Slider>>,
@@ -194,8 +209,7 @@ impl MixerView {
         Self {
             project: Arc::new(Project::new("")),
             theme,
-            levels: HashMap::new(),
-            master: (0.0, 0.0),
+            meters: MixerMeters::new(),
             faders: HashMap::new(),
             fader_bounds: HashMap::new(),
             pans: HashMap::new(),
@@ -254,16 +268,30 @@ impl MixerView {
         cx.notify();
     }
 
-    /// Setzt die Pegel (links, rechts) je Spur als lineare Spitzenwerte, 1,0 gleich 0 dB.
-    /// Spuren ohne Eintrag zeigen einen leeren Meter.
-    pub fn set_levels(&mut self, levels: &HashMap<TrackId, (f32, f32)>, cx: &mut Context<Self>) {
-        self.levels.clone_from(levels);
-        cx.notify();
+    /// Übernimmt die Pegel aus [`Event::Level`], andere Ereignisse werden übergangen. Spuren
+    /// ohne Pegel zeigen einen leeren Meter.
+    pub fn apply_levels(&mut self, events: &[Event], cx: &mut Context<Self>) {
+        let mut any = false;
+        for event in events.iter().filter(|e| matches!(e, Event::Level { .. })) {
+            self.meters.apply(event);
+            any = true;
+        }
+        if any {
+            cx.notify();
+        }
     }
 
-    /// Setzt den Pegel des Masters (links, rechts) als linearen Spitzenwert.
-    pub fn set_master_level(&mut self, left: f32, right: f32, cx: &mut Context<Self>) {
-        self.master = (left, right);
+    /// Lässt Balken, Peak Linien und Clip Anzeigen um `dt` Sekunden altern und zeichnet nur
+    /// neu, wenn sich etwas geändert hat.
+    pub fn tick_meters(&mut self, dt: f32, cx: &mut Context<Self>) {
+        if self.meters.tick(dt) {
+            cx.notify();
+        }
+    }
+
+    /// Löscht alle Clip Anzeigen, auch die des Masters.
+    pub fn reset_all_clips(&mut self, cx: &mut Context<Self>) {
+        self.meters.reset_all_clips();
         cx.notify();
     }
 
@@ -859,39 +887,142 @@ impl MixerView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(id, flag, cx)))
     }
 
-    /// Zwei Balken (links, rechts) über die ganze Fader Höhe.
-    fn meter(&self, (left, right): (f32, f32)) -> impl IntoElement {
+    /// Farbe zum Pegel in dB, dieselben Schwellen wie die Pegelanzeige der Titelleiste.
+    fn zone_color(&self, db: f32) -> Hsla {
         let t = self.theme;
-        let bar = |peak: f32| {
-            let frac = meter_frac(peak);
-            let color = match level_of(frac) {
-                Level::Ok => t.meter_ok,
-                Level::Warn => t.meter_warn,
-                Level::Clip => t.meter_clip,
+        Hsla::from(match level_zone(db) {
+            LevelZone::Ok => t.meter_ok,
+            LevelZone::Warn => t.meter_warn,
+            LevelZone::Clip => t.meter_clip,
+        })
+    }
+
+    /// Ein Balken über die ganze Fader Höhe: Spitzenpegel blass dahinter, RMS kräftig davor
+    /// und die Peak Linie darüber.
+    fn meter_bar(&self, channel: Option<&ChannelMeter>) -> impl IntoElement {
+        let t = self.theme;
+        let radius = px(MINI_METER_BAR_W / 2.0);
+        let mut bar = div()
+            .relative()
+            .flex_none()
+            .w(px(MINI_METER_BAR_W))
+            .h(px(FADER_H))
+            .rounded(radius)
+            .bg(Hsla::from(t.meter_bg));
+        if let Some(c) = channel {
+            let fill = |frac: f32, color: Hsla| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(fill_height(frac, FADER_H)))
+                    .rounded(radius)
+                    .bg(color)
             };
-            div()
-                .flex()
-                .flex_col()
-                .justify_end()
-                .flex_none()
-                .w(px(MINI_METER_BAR_W))
-                .h(px(FADER_H))
-                .rounded(px(MINI_METER_BAR_W / 2.0))
-                .bg(Hsla::from(t.meter_bg))
-                .child(
+            let mut peak = self.zone_color(c.peak_db());
+            peak.a = PEAK_BODY_ALPHA;
+            bar = bar
+                .child(fill(c.peak_frac(), peak))
+                .child(fill(c.rms_frac(), self.zone_color(c.rms_db())));
+            if let Some(frac) = c.hold_frac() {
+                bar = bar.child(
                     div()
+                        .absolute()
+                        .left_0()
                         .w_full()
-                        .h(px(fill_height(frac, FADER_H)))
-                        .rounded(px(MINI_METER_BAR_W / 2.0))
-                        .bg(Hsla::from(color)),
-                )
-        };
+                        .h(px(HOLD_LINE_H))
+                        .bottom(px((fill_height(frac, FADER_H) - HOLD_LINE_H / 2.0).max(0.0)))
+                        .bg(self.zone_color(c.hold_db())),
+                );
+            }
+        }
+        bar
+    }
+
+    /// Zwei Balken (links, rechts) über die ganze Fader Höhe.
+    fn meter(&self, strip: Option<&StripMeter>) -> impl IntoElement {
         div()
             .flex()
             .flex_none()
             .gap(px(MINI_METER_GAP))
-            .child(bar(left))
-            .child(bar(right))
+            .child(self.meter_bar(strip.map(|s| &s.left)))
+            .child(self.meter_bar(strip.map(|s| &s.right)))
+    }
+
+    /// Zeile über dem Meter: Clip Anzeige links und Zahlenanzeige des größten Pegels rechts.
+    /// Ein Klick auf die Anzeige löscht den Clip, ein Klick auf die Zahl den Peak.
+    fn meter_readout(
+        &self,
+        target: MeterTarget,
+        strip: Option<&StripMeter>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.theme;
+        let key = match target {
+            MeterTarget::Master => "master".to_string(),
+            MeterTarget::Track(id) => id.0.to_string(),
+        };
+        let clipped = strip.is_some_and(StripMeter::clipped);
+        let hot = strip.is_some_and(|s| level_zone(s.max_db()) == LevelZone::Clip);
+        let text = strip.map_or_else(|| StripMeter::new().readout(), StripMeter::readout);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .w(px(READOUT_W))
+            .child(
+                div()
+                    .id(format!("mixer-clip-{key}"))
+                    .flex_none()
+                    .w(px(CLIP_LED_W))
+                    .h(px(CLIP_LED_H))
+                    .rounded(px(CHIP_RADIUS))
+                    .cursor_pointer()
+                    .bg(Hsla::from(if clipped { t.meter_clip } else { t.meter_bg }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.meters.reset_clip(target);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id(format!("mixer-peak-{key}"))
+                    .text_size(px(FONT_SMALL))
+                    .cursor_pointer()
+                    .text_color(Hsla::from(if hot { t.meter_clip } else { t.text_muted }))
+                    .hover(|s| s.text_color(Hsla::from(t.text)))
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.meters.reset_peak(target);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// Die dB Skala neben dem Meter: kurze Striche und Zahlen auf der Kennlinie des Faders.
+    fn meter_scale(&self) -> impl IntoElement {
+        let t = self.theme;
+        let marks = scale_ticks(FADER_H).into_iter().map(|(db, y)| {
+            div()
+                .absolute()
+                .left_0()
+                .top(px(y - TICK_FONT / 2.0 - 1.0))
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .text_size(px(TICK_FONT))
+                .text_color(Hsla::from(t.text_dim))
+                .child(div().w(px(3.0)).h(px(1.0)).bg(Hsla::from(t.text_dim)))
+                .child(format_tick_label(db))
+        });
+        div()
+            .relative()
+            .flex_none()
+            .w(px(SCALE_W))
+            .h(px(FADER_H))
+            .children(marks)
     }
 
     fn strip_frame(&self, opacity: f32) -> gpui::Div {
@@ -977,7 +1108,7 @@ impl MixerView {
             .child(format!("INSERTS {}", self.slot_window.label()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_slot_window(cx)));
         let pan = self.pans.get(&id).cloned();
-        let levels = self.levels.get(&id).copied().unwrap_or((0.0, 0.0));
+        let strip_meter = self.meters.track(id);
         self.strip_frame(opacity)
             .id(format!("mixer-strip-{}", id.0))
             .pt_0()
@@ -1015,12 +1146,13 @@ impl MixerView {
                     .child(self.flag_button(track, TrackFlag::Mute, cx))
                     .child(self.flag_button(track, TrackFlag::Solo, cx)),
             )
+            .child(self.meter_readout(MeterTarget::Track(id), strip_meter, cx))
             .child(
                 div()
                     .flex()
                     .gap(px(8.0))
                     .child(self.fader(track, cx))
-                    .child(self.meter(levels)),
+                    .child(self.meter(strip_meter)),
             )
             .child(
                 div()
@@ -1030,7 +1162,7 @@ impl MixerView {
             )
     }
 
-    fn master_strip(&self) -> impl IntoElement {
+    fn master_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         self.strip_frame(1.0)
             .border_l_1()
@@ -1040,7 +1172,14 @@ impl MixerView {
                     .text_color(Hsla::from(t.text))
                     .child(strip_title(StripKind::Master, None)),
             )
-            .child(self.meter(self.master))
+            .child(self.meter_readout(MeterTarget::Master, Some(self.meters.master()), cx))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.0))
+                    .child(self.meter(Some(self.meters.master())))
+                    .child(self.meter_scale()),
+            )
     }
 }
 
@@ -1085,6 +1224,6 @@ impl Render for MixerView {
                     .overflow_x_scroll()
                     .children(strips),
             )
-            .child(self.master_strip())
+            .child(self.master_strip(cx))
     }
 }

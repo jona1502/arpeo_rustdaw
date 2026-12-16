@@ -470,6 +470,7 @@ impl Shell {
         self.last_poll = now;
         let changed = self.state.poll(dt);
         self.forward_events(cx);
+        self.mixer.update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
         self.sync_typing(cx);
         self.poll_audio_settings(cx);
         let expired = self
@@ -500,6 +501,8 @@ impl Shell {
         if events.is_empty() {
             return;
         }
+        self.mixer
+            .update(cx, |mixer, cx| mixer.apply_levels(&events, cx));
         self.grid.update(cx, |grid, cx| {
             for event in &events {
                 grid.apply_event(event, cx);

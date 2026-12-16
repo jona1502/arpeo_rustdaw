@@ -152,6 +152,16 @@ impl ChannelMeter {
         self.peak_db
     }
 
+    /// RMS Pegel des Balkens in dB.
+    pub fn rms_db(&self) -> f32 {
+        self.rms_db
+    }
+
+    /// Gehaltener Pegel der Peak Linie in dB, minus unendlich ohne Wert.
+    pub fn hold_db(&self) -> f32 {
+        self.hold_db
+    }
+
     /// Höhe des Spitzenbalkens, 0 bis 1.
     pub fn peak_frac(&self) -> f32 {
         db_to_position(self.peak_db)
