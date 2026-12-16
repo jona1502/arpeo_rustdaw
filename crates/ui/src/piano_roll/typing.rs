@@ -53,8 +53,16 @@ pub fn is_recording(typing: bool, playing: bool, armed: bool, clip_open: bool) -
 
 /// Hinweistext der Kopfleiste bei eingeschaltetem Tastaturklavier.
 pub fn hint_text(playing: bool, armed: bool, recording: bool, ignored: bool) -> String {
-    let _ = (playing, armed, recording, ignored);
-    String::new()
+    let mut parts = vec!["Ton folgt, sobald die Engine Noten spielt"];
+    if recording {
+        parts.push("Aufnahme läuft");
+    } else if playing && !armed {
+        parts.push("Aufnahmeknopf scharf schalten, um aufzunehmen");
+    }
+    if ignored {
+        parts.push("Note außerhalb des Clips ignoriert");
+    }
+    parts.join(" · ")
 }
 
 /// Position im Clip in Ticks, `None` vor dem Clipanfang oder ab dem Clipende.
@@ -275,7 +283,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hint_says_no_sound_and_names_the_recording_state() {
         let idle = hint_text(false, false, false, false);
         assert!(idle.contains("Ton folgt, sobald die Engine Noten spielt"));
