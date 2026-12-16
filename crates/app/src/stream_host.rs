@@ -9,6 +9,9 @@
 //! Dieser Thread ist kein Audio Thread: er darf allokieren und sperren. Die Audio Callbacks
 //! laufen in Threads von cpal und unterliegen den Regeln aus dem Audio Thread.
 
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
+
 /// Ein Bereich unterstützter Stream Konfigurationen eines Geräts, ohne cpal Typen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfigRange {
@@ -99,28 +102,185 @@ pub fn pick_format(
     })
 }
 
+/// Ein Auftrag für den Thread.
+type Job = Box<dyn FnOnce(&mut Slot) + Send>;
+
 /// Der Thread und sein Auftragskanal.
-#[derive(Debug)]
-pub struct StreamHost;
+pub struct StreamHost {
+    jobs: Option<Sender<Job>>,
+    thread: Option<JoinHandle<()>>,
+}
 
 impl StreamHost {
-    /// Startet den Thread.
+    /// Startet den Thread. Gelingt das nicht, tut [`StreamHost::run`] nichts: die Aufträge
+    /// werden verworfen und ihre Antwortkanäle schließen sich, der Aufrufer sieht das als Fehler.
     pub fn spawn() -> Self {
-        Self
+        let (tx, rx) = channel::<Job>();
+        let thread = std::thread::Builder::new()
+            .name("rustdaw-streams".to_owned())
+            .spawn(move || {
+                let mut slot = Slot::default();
+                // Endet, wenn der Host fällt und alle Aufträge abgearbeitet sind.
+                for job in rx {
+                    job(&mut slot);
+                }
+            })
+            .ok();
+        Self {
+            jobs: thread.is_some().then_some(tx),
+            thread,
+        }
     }
 
     /// Schickt einen Auftrag an den Thread. Er läuft dort in der Reihenfolge des Eingangs und
     /// bekommt den Platz für den aktuellen Stream.
     pub fn run(&self, job: impl FnOnce(&mut Slot) + Send + 'static) {
-        let _ = job;
+        if let Some(jobs) = &self.jobs {
+            // Ein Fehler hieße: der Thread ist weg, der Auftrag fällt mit dem Fehler weg.
+            let _ = jobs.send(Box::new(job));
+        }
+    }
+}
+
+impl Drop for StreamHost {
+    fn drop(&mut self) {
+        // Den Kanal schließen, damit der Thread nach den letzten Aufträgen endet.
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 /// Der Platz für den laufenden Stream im Thread des Hosts.
 #[derive(Default)]
-#[allow(dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
 pub struct Slot {
     stream: Option<cpal::Stream>,
+}
+
+impl Slot {
+    /// Ersetzt den Stream. Der alte endet erst jetzt, nachdem der neue schon spielt, damit ein
+    /// gescheiterter Wechsel nie im Stillstand endet.
+    pub fn replace(&mut self, stream: cpal::Stream) {
+        self.stream = Some(stream);
+    }
+
+    /// Ob ein Stream läuft.
+    pub fn has_stream(&self) -> bool {
+        self.stream.is_some()
+    }
+}
+
+/// Der Audio Callback: füllt einen Block interleaved f32.
+pub type Callback = Box<dyn FnMut(&mut [f32]) + Send>;
+
+/// Was tatsächlich geöffnet wurde.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    /// Name des Hosts, etwa "ALSA".
+    pub host: String,
+    /// Name des Geräts.
+    pub device: String,
+    /// Sample Rate in Hz.
+    pub sample_rate: u32,
+    /// Kanalzahl.
+    pub channels: u16,
+    /// Feste Puffergröße, `None` beim Treiber Standard.
+    pub buffer: Option<u32>,
+}
+
+/// Die Bereiche eines Geräts aus den cpal Typen.
+pub fn ranges_of(
+    configs: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+) -> Vec<ConfigRange> {
+    configs
+        .map(|c| ConfigRange {
+            channels: c.channels(),
+            min_rate: c.min_sample_rate().0,
+            max_rate: c.max_sample_rate().0,
+            f32: c.sample_format() == cpal::SampleFormat::F32,
+            buffer: match c.buffer_size() {
+                cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+                cpal::SupportedBufferSize::Unknown => None,
+            },
+        })
+        .collect()
+}
+
+/// Das Ausgabegerät mit diesem Namen, oder ohne Namen das Standardgerät.
+fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let Some(name) = name else {
+        return host
+            .default_output_device()
+            .ok_or_else(|| "kein Ausgabegerät gefunden".to_owned());
+    };
+    host.output_devices()
+        .map_err(|e| format!("Geräte nicht abrufbar: {e}"))?
+        .find(|d| d.name().is_ok_and(|n| n == name))
+        .ok_or_else(|| format!("Gerät \"{name}\" nicht gefunden"))
+}
+
+/// Öffnet und startet einen Ausgabestream für `plan`.
+///
+/// `make` bekommt Rate und Kanalzahl, die gewählt wurden, und liefert den Callback und einen
+/// beliebigen Wert, der mit dem Ergebnis zurückkommt (die Bridge reicht darüber den Zugang zur
+/// neuen Engine heraus). Bei einem Fehler an irgendeiner Stelle ist nichts geöffnet.
+///
+/// Nur im Thread des Hosts aufrufen: der Stream ist nicht `Send`.
+pub fn open_output<T>(
+    plan: &StreamPlan,
+    make: impl FnOnce(u32, u16) -> (Callback, T),
+    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<(cpal::Stream, Opened, T), String> {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+
+    let host = cpal::default_host();
+    let device = find_output(&host, plan.output.as_deref())?;
+    let ranges = ranges_of(
+        device
+            .supported_output_configs()
+            .map_err(|e| format!("Konfigurationen nicht abrufbar: {e}"))?,
+    );
+    let default = device
+        .default_output_config()
+        .ok()
+        .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+        .map(|c| (c.channels(), c.sample_rate().0));
+    let format = pick_format(&ranges, default, plan)?;
+    let config = cpal::StreamConfig {
+        channels: format.channels,
+        sample_rate: cpal::SampleRate(format.sample_rate),
+        buffer_size: plan
+            .buffer
+            .map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed),
+    };
+    let (mut callback, extra) = make(format.sample_rate, format.channels);
+    let stream = device
+        .build_output_stream(
+            &config,
+            move |data: &mut [f32], _| callback(data),
+            on_error,
+            None,
+        )
+        .map_err(|e| match e {
+            cpal::BuildStreamError::DeviceNotAvailable => "Gerät nicht verfügbar".to_owned(),
+            cpal::BuildStreamError::StreamConfigNotSupported => {
+                "das Gerät unterstützt diese Konfiguration nicht".to_owned()
+            }
+            other => other.to_string(),
+        })?;
+    stream
+        .play()
+        .map_err(|e| format!("Stream startet nicht: {e}"))?;
+    let opened = Opened {
+        host: host.id().name().to_owned(),
+        device: device.name().unwrap_or_default(),
+        sample_rate: format.sample_rate,
+        channels: format.channels,
+        buffer: plan.buffer,
+    };
+    Ok((stream, opened, extra))
 }
 
 #[cfg(test)]
@@ -130,7 +290,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn jobs_run_in_order_on_another_thread() {
         let host = StreamHost::spawn();
         let (tx, rx) = channel();
@@ -145,7 +304,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_caller_does_not_wait_for_a_slow_job() {
         let host = StreamHost::spawn();
         let (done_tx, done_rx) = channel();
@@ -159,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dropping_the_host_finishes_pending_jobs_and_ends_the_thread() {
         let log = Arc::new(Mutex::new(Vec::new()));
         {
