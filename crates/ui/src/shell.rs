@@ -1495,6 +1495,7 @@ impl Shell {
                 .contains_focused(window, cx),
             piano: self.piano.read(cx).has_focus(window, cx),
             history: self.history_focus.contains_focused(window, cx),
+            mixer: false,
         }
     }
 
