@@ -3,6 +3,10 @@
 use std::fmt;
 use std::path::Path;
 
+mod write;
+
+pub use write::{WavFormat, WriteError, WriteOptions, write_wav, write_wav_with};
+
 /// Laedt eine WAV Datei und mischt sie auf Mono herunter.
 pub fn load_wav(path: impl AsRef<Path>) -> Result<Vec<f32>, hound::Error> {
     let mut reader = hound::WavReader::open(path)?;
