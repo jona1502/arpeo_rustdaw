@@ -333,3 +333,67 @@ fn plan_track_meters_do_not_depend_on_block_size() {
         assert!((a.rms_l - b.rms_l).abs() < 1e-3, "{block}: {a:?} {b:?}");
     }
 }
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_note_off_while_muted_still_ends_the_note() {
+    let mut p = plan(1, vec![left()], vec![]);
+    p.notes = vec![
+        NoteEvent {
+            sample: 0,
+            on: true,
+            pitch: 69,
+            velocity: 1.0,
+            track: 0,
+        },
+        NoteEvent {
+            sample: 20_000,
+            on: false,
+            pitch: 69,
+            velocity: 0.0,
+            track: 0,
+        },
+    ];
+    let (mut e, mut tx, _) = playing(p);
+    let peak = |o: &[[f32; 2]]| o.iter().map(|f| f[0].abs()).fold(0.0, f32::max);
+    assert!(peak(&render(&mut e, 4800, 128)) > 0.01, "die Note klingt");
+    set(&mut tx, 0, PlanTrackValue::Mute(true));
+    // Das Aus bei 20000 faellt in die stumme Zeit, danach klingt die Note aus.
+    render(&mut e, 30_000, 128);
+    set(&mut tx, 0, PlanTrackValue::Mute(false));
+    let lat = e.latency_samples();
+    render(&mut e, RAMP + lat, 128);
+    assert!(
+        peak(&render(&mut e, 4800, 128)) < 1e-6,
+        "die Note ist zu Ende, auch nach dem Einschalten"
+    );
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn unmuting_a_playing_region_ramps_without_a_click() {
+    let (mut e, mut tx, _) = playing(plan(1, vec![left(), right()], vec![dc(0, 0.4)]));
+    let lat = e.latency_samples();
+    let bound = 0.4 / (RAMP as f32 - 4.0) * 1.5;
+    // Stumm, dann Solo einer anderen Spur, jeweils lange genug, dass der Fader auf 0 steht.
+    let silence: [&[PlanTrackValue]; 2] = [&[PlanTrackValue::Mute(true)], &[]];
+    for (round, quiet) in silence.iter().enumerate() {
+        for &v in *quiet {
+            set(&mut tx, 0, v);
+        }
+        if round == 1 {
+            set(&mut tx, 1, PlanTrackValue::Solo(true));
+        }
+        let still = render(&mut e, 3 * RAMP + lat, 128);
+        assert!(close(last(&still)[0], 0.0), "{round}: {:?}", last(&still));
+        set(&mut tx, 0, PlanTrackValue::Mute(false));
+        set(&mut tx, 1, PlanTrackValue::Solo(false));
+        let out = render(&mut e, RAMP + lat, 128);
+        assert!(close(last(&out)[0], 0.4), "{round}: {:?}", last(&out));
+        assert!(
+            max_step(&out, 0) <= bound,
+            "{round}: Sprung {}",
+            max_step(&out, 0)
+        );
+    }
+}
