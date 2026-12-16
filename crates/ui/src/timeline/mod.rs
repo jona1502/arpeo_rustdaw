@@ -30,6 +30,7 @@ pub mod scissors;
 pub mod selection;
 pub mod shuffle;
 pub mod split;
+pub mod spot;
 pub mod toolstrip;
 pub mod view;
 pub mod viewport;
