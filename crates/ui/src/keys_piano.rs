@@ -122,6 +122,11 @@ impl KeysPiano {
         self.held.iter().any(|(k, _)| k == key)
     }
 
+    /// Tonhöhen der gehaltenen Tasten, so wie sie beim Drücken galten (für die Anzeige).
+    pub fn held_pitches(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
     /// Lässt alle gehaltenen Tasten los (Fokusverlust) und liefert ihre Tonhöhen.
     pub fn release_all(&mut self) -> Vec<NoteOff> {
         self.held
@@ -220,5 +225,18 @@ mod tests {
         assert_eq!(off, vec![NoteOff { pitch: 60 }, NoteOff { pitch: 64 }]);
         assert!(p.release_all().is_empty());
         assert!(p.key_down("y").is_some());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn held_pitches_keep_the_pitch_from_the_press() {
+        let mut p = KeysPiano::new();
+        assert!(p.held_pitches().is_empty());
+        p.key_down("y");
+        p.key_down("c");
+        p.octave_up();
+        assert_eq!(p.held_pitches(), vec![60, 64]);
+        p.key_up("y");
+        assert_eq!(p.held_pitches(), vec![64]);
     }
 }
