@@ -10,3 +10,4 @@ pub mod bridge;
 pub mod decode_probe;
 #[cfg(feature = "audio")]
 pub mod stream_host;
+pub mod ui_conf;
