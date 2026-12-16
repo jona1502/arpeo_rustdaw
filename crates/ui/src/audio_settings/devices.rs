@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use crate::chrome::AudioInfo;
 
@@ -76,6 +77,18 @@ pub struct AudioSelection {
     pub buffer: Option<u32>,
 }
 
+/// Was der laufende Stream misst. Beides kann fehlen, solange noch kein Block lief oder der
+/// Treiber nichts meldet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamTiming {
+    /// Frames je Aufruf des Audio Callbacks, wie der Treiber sie liefert. Sie können von der
+    /// angeforderten Puffergröße abweichen, etwa wenn PipeWire mit einer anderen Rate läuft.
+    pub block: Option<u32>,
+    /// Zeit vom Aufruf des Callbacks bis zur Wiedergabe seines ersten Samples, wie der Treiber
+    /// sie meldet: die Ausgabe Latenz ohne Wandler und Gerät.
+    pub output_delay: Option<Duration>,
+}
+
 /// Antwort der app auf eine Anfrage, oder eine Meldung von sich aus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AudioEvent {
@@ -116,6 +129,11 @@ pub trait AudioDevices {
 
     /// Zähler der Aussetzer seit dem Start der Ausgabe. `None`, wenn nicht gezählt wird.
     fn dropouts(&self) -> Option<u32>;
+
+    /// Was der laufende Stream misst. `None`, wenn nicht gemessen wird.
+    fn timing(&self) -> Option<StreamTiming> {
+        None
+    }
 }
 
 /// Ohne Audio System: keine Geräte, Anwenden scheitert. Vorgabe von [`crate::run`].

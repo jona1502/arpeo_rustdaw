@@ -1,10 +1,10 @@
 //! Zustand des Fensters Audio Einstellungen ohne gpui: Entwurf der Auswahl, was gerade läuft,
 //! Listen für die Auswahlfelder und Meldungen.
 
-use super::devices::{AudioSelection, DeviceCaps, DeviceList};
+use super::devices::{AudioSelection, DeviceCaps, DeviceList, StreamTiming};
 use super::logic::{
     display_name, dropout_text, latency_text, offered_buffers, offered_rates, rate_text,
-    resolve_selection,
+    resolve_selection, timing_text,
 };
 
 /// Art einer Meldung im Fenster.
@@ -38,6 +38,7 @@ pub struct SettingsModel {
     busy: bool,
     message: Option<Message>,
     dropouts: Option<u32>,
+    timing: Option<StreamTiming>,
 }
 
 impl SettingsModel {
@@ -51,6 +52,7 @@ impl SettingsModel {
             busy: false,
             message: None,
             dropouts: None,
+            timing: None,
         }
     }
 
@@ -276,6 +278,17 @@ impl SettingsModel {
     /// Setzt den Zähler der Aussetzer. Liefert `true`, wenn er sich geändert hat.
     pub fn set_dropouts(&mut self, dropouts: Option<u32>) -> bool {
         std::mem::replace(&mut self.dropouts, dropouts) != dropouts
+    }
+
+    /// Messung des laufenden Streams als Text.
+    pub fn timing_text(&self) -> String {
+        timing_text(self.timing)
+    }
+
+    /// Setzt die Messung des laufenden Streams. Liefert `true`, wenn sie sich geändert hat.
+    pub fn set_timing(&mut self, timing: Option<StreamTiming>) -> bool {
+        let _ = timing;
+        false
     }
 
     /// Ob "Anwenden" etwas tun würde.
@@ -569,5 +582,20 @@ mod tests {
         assert!(!m.set_dropouts(Some(0)));
         assert!(m.set_dropouts(Some(3)));
         assert_eq!(m.dropout_text(), "3");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn timing_reports_a_change_only_once() {
+        let mut m = loaded();
+        assert_eq!(m.timing_text(), "\u{2013}");
+        let t = StreamTiming {
+            block: Some(128),
+            output_delay: None,
+        };
+        assert!(m.set_timing(Some(t)));
+        assert!(!m.set_timing(Some(t)));
+        assert_eq!(m.timing_text(), "Block 128");
+        assert!(m.set_timing(None));
     }
 }

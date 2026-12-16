@@ -207,6 +207,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_mock_measures_its_buffer_and_twice_its_length_as_delay() {
+        let devices = MockDevices::new();
+        let t = devices.timing().expect("Messung");
+        assert_eq!(t.block, Some(128));
+        let delay = t.output_delay.expect("Latenz");
+        // 2 * 128 / 48000 s
+        assert_eq!(delay.as_micros(), 5_333);
+        devices.apply(&AudioSelection {
+            buffer: None,
+            ..devices.current()
+        });
+        assert_eq!(devices.timing().and_then(|t| t.block), Some(1024));
+        assert!(crate::audio_settings::NoDevices::new().timing().is_none());
+    }
+
+    #[test]
     fn no_devices_answers_with_an_error_instead_of_waiting() {
         let none = crate::audio_settings::devices::NoDevices::new();
         none.request_devices();
