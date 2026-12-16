@@ -9,7 +9,7 @@
 //!
 //! Alle Puffer entstehen im Konstruktor fuer die maximale Abtastrate.
 
-use crate::effect::Effect;
+use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
 
 fn clean(x: f32, default: f32, lo: f32, hi: f32) -> f32 {
@@ -53,11 +53,11 @@ impl Limiter {
         let lookahead_ms = clean(lookahead_ms, 5.0, 0.0, 50.0);
         let max_delay = (lookahead_ms * max_sample_rate / 1000.0).ceil() as usize;
         let mut l = Self {
-            audio_l: vec![0.0; max_delay + 1],
-            audio_r: vec![0.0; max_delay + 1],
+            audio_l: prefaulted_line(max_delay + 1),
+            audio_r: prefaulted_line(max_delay + 1),
             write: 0,
             dq_val: vec![1.0; max_delay + 2],
-            dq_pos: vec![0; max_delay + 2],
+            dq_pos: prefaulted_line(max_delay + 2),
             dq_head: 0,
             dq_len: 0,
             counter: 0,

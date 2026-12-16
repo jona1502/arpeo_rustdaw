@@ -323,6 +323,9 @@ pub struct Shell {
     /// Der Fokus vor dem Öffnen des ersten offenen Fensters (Palette, Übersicht, Einstellungen,
     /// Audio Einstellungen, BPM Frage) samt Ort, damit er beim Schließen zurückkehren kann.
     prev_focus: Option<(FocusHandle, FocusIn)>,
+    /// Ob der Mixer im letzten Bild sichtbar war, damit sein Verschwinden eine offene
+    /// Namenseingabe übernimmt.
+    mixer_shown: bool,
     /// Scrollstand der Verlaufsliste.
     history_scroll: ScrollHandle,
     /// Die Zeile, auf die die Liste zuletzt gescrollt wurde.
@@ -478,6 +481,7 @@ impl Shell {
             focus: cx.focus_handle(),
             history_focus: cx.focus_handle(),
             prev_focus: None,
+            mixer_shown: false,
             history_scroll: ScrollHandle::new(),
             history_revealed: None,
             last_poll: Instant::now(),
@@ -1464,6 +1468,26 @@ impl Shell {
             || self.audio_settings.view().is_some()
     }
 
+    /// Der Fokus des obersten offenen Fensters. Alle Fenster liegen auf derselben Ebene, das
+    /// zuletzt gezeichnete liegt oben, daher die umgekehrte Reihenfolge von `render`.
+    fn top_modal_focus(&self, cx: &App) -> Option<FocusHandle> {
+        if let Some((dialog, _)) = &self.bpm_dialog {
+            return Some(dialog.read(cx).focus_handle(cx));
+        }
+        if let Some(view) = self.audio_settings.view() {
+            return Some(view.read(cx).focus_handle(cx));
+        }
+        if let Some((view, _)) = &self.settings {
+            return Some(view.read(cx).focus_handle(cx));
+        }
+        if let Some((overlay, _)) = &self.shortcuts {
+            return Some(overlay.read(cx).focus_handle(cx));
+        }
+        self.palette
+            .as_ref()
+            .map(|(palette, _)| palette.read(cx).focus_handle(cx))
+    }
+
     /// Wo der Fokus gerade liegt, soweit das Element nur zeitweise gezeichnet wird.
     fn focus_in(&self, window: &Window, cx: &App) -> FocusIn {
         FocusIn {
@@ -1475,6 +1499,7 @@ impl Shell {
                 .contains_focused(window, cx),
             piano: self.piano.read(cx).has_focus(window, cx),
             history: self.history_focus.contains_focused(window, cx),
+            mixer: self.mixer.read(cx).has_focus(window, cx),
         }
     }
 
@@ -1491,10 +1516,10 @@ impl Shell {
 
     /// Gibt den Fokus nach dem Schließen eines Fensters zurück: an das Element von vorher,
     /// wenn es noch gezeichnet wird, sonst an die Shell. Bleibt ein anderes Fenster offen,
-    /// behält es den Fokus beim Schließen, der Merker bleibt dann stehen.
+    /// bekommt das oberste davon den Fokus, der Merker bleibt dann für dessen Schließen stehen.
     pub(crate) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_open() {
-            window.focus(&self.focus, cx);
+        if let Some(modal) = self.top_modal_focus(cx) {
+            window.focus(&modal, cx);
             return;
         }
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
@@ -1516,6 +1541,16 @@ impl Shell {
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
         if orphaned(self.page, bottom, held) {
             window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Übernimmt eine offene Namenseingabe im Mixer, sobald er verschwindet (Strg+J, F9, anderer
+    /// Reiter). Gleich danach holt [`Self::rescue_orphaned_focus`] den Fokus aus dem nicht mehr
+    /// gezeichneten Feld zur Shell.
+    fn finish_hidden_mixer_rename(&mut self, cx: &mut Context<Self>) {
+        let shown = self.docks.bottom.visible && self.bottom_tab == BottomTab::Mixer;
+        if std::mem::replace(&mut self.mixer_shown, shown) && !shown {
+            self.mixer.update(cx, |mixer, cx| mixer.finish_rename(cx));
         }
     }
 
@@ -1556,6 +1591,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        self.finish_hidden_mixer_rename(cx);
         self.rescue_orphaned_focus(window, cx);
         if self.audio_settings.take_open_request() && self.audio_settings.view().is_none() {
             self.remember_focus(window, cx);

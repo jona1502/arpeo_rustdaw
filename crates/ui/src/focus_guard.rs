@@ -20,6 +20,8 @@ pub struct FocusIn {
     pub piano: bool,
     /// Im Verlauf.
     pub history: bool,
+    /// Im Mixer (Umbenennen eines Kanalzugs).
+    pub mixer: bool,
 }
 
 /// Ob der Fokus auf einem Element liegt, das in diesem Bild nicht gezeichnet wird. `bottom` ist
@@ -29,6 +31,7 @@ pub fn orphaned(page: Page, bottom: Option<BottomTab>, held: FocusIn) -> bool {
         || (held.beat && page != Page::Beat)
         || (held.piano && bottom != Some(BottomTab::PianoRoll))
         || (held.history && bottom != Some(BottomTab::History))
+        || (held.mixer && bottom != Some(BottomTab::Mixer))
 }
 
 /// Wohin der Fokus nach dem Schließen eines Fensters (Palette, Übersicht, Einstellungen, Audio
@@ -59,6 +62,7 @@ mod tests {
         beat: false,
         piano: false,
         history: false,
+        mixer: false,
     };
 
     #[test]
@@ -104,6 +108,32 @@ mod tests {
         assert!(!orphaned(Page::Beat, Some(BottomTab::History), held));
         assert!(orphaned(Page::Beat, None, held));
         assert!(orphaned(Page::Beat, Some(BottomTab::PianoRoll), held));
+    }
+
+    #[test]
+    fn mixer_focus_is_lost_when_the_dock_hides_or_the_tab_changes() {
+        let held = FocusIn {
+            mixer: true,
+            ..NONE
+        };
+        assert!(!orphaned(Page::Song, Some(BottomTab::Mixer), held));
+        assert!(!orphaned(Page::Beat, Some(BottomTab::Mixer), held));
+        assert!(orphaned(Page::Song, None, held));
+        assert!(orphaned(Page::Song, Some(BottomTab::PianoRoll), held));
+        assert!(orphaned(Page::Song, Some(BottomTab::History), held));
+    }
+
+    #[test]
+    fn restore_falls_back_to_the_shell_when_the_mixer_is_gone() {
+        let held = FocusIn {
+            mixer: true,
+            ..NONE
+        };
+        assert_eq!(
+            restore_target(Page::Song, Some(BottomTab::Mixer), held),
+            Restore::Previous
+        );
+        assert_eq!(restore_target(Page::Song, None, held), Restore::Shell);
     }
 
     #[test]
