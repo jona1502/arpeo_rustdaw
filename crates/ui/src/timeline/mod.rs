@@ -15,6 +15,7 @@ pub mod canvas;
 pub mod edit;
 pub mod fixture;
 pub mod geometry;
+pub mod group;
 pub mod input;
 pub mod new_clip;
 pub mod peaks;
