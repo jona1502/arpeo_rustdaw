@@ -13,6 +13,7 @@ use crate::design::{
     POPUP_ROW1_Y, POPUP_SEGMENTED_X, POPUP_SLIDER_X, POPUP_VALUE_X, POPUP_W, SLIDER_THUMB,
     VALUE_FIELD_H,
 };
+use crate::layer;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
@@ -100,7 +101,9 @@ impl SendPopup {
         cx: &mut Context<Self>,
     ) -> Self {
         let names = targets.iter().map(|t| t.name.clone()).collect();
-        let dropdown = cx.new(|_| Dropdown::new(names, target_index(&targets, send.target), theme));
+        let dropdown = cx.new(|_| {
+            Dropdown::new(names, target_index(&targets, send.target), theme).on_layer(layer::POPUP)
+        });
         let level = cx.new(|_| Slider::new(Scale::Level, send.level_db, theme));
         let pan = cx.new(|_| Slider::new(Scale::Pan, send.pan, theme));
         cx.subscribe(&dropdown, |this, _, event: &DropdownEvent, cx| {

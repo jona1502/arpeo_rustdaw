@@ -8,6 +8,7 @@ use gpui::{
 use super::field_bg;
 use crate::assets::{Icon, icon};
 use crate::design::{DROPDOWN_H, DROPDOWN_W, FIELD_RADIUS, FONT_LABEL};
+use crate::layer::{self, ROOT};
 use crate::theme::Theme;
 
 /// Zustand eines Auswahlfelds ohne gpui.
@@ -106,6 +107,8 @@ pub struct Dropdown {
     state: DropdownState,
     theme: Theme,
     width: f32,
+    /// Ebene, auf der das Feld liegt, siehe [`layer::dropdown_layer`].
+    host: usize,
 }
 
 impl Dropdown {
@@ -115,7 +118,15 @@ impl Dropdown {
             state: DropdownState::new(items, selected),
             theme,
             width: DROPDOWN_W,
+            host: ROOT,
         }
+    }
+
+    /// Setzt die Ebene, auf der das Feld liegt, etwa [`layer::MODAL`] in einem modalen Fenster.
+    /// Die Liste malt sonst unter ihrem Fenster.
+    pub fn on_layer(mut self, host: usize) -> Self {
+        self.host = host;
+        self
     }
 
     /// Setzt die Breite in Pixeln.
@@ -227,7 +238,7 @@ impl Render for Dropdown {
                         .child(item.clone()),
                 );
             }
-            deferred(list).with_priority(1)
+            deferred(list).with_priority(layer::dropdown_layer(self.host))
         });
         div()
             .relative()

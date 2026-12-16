@@ -17,6 +17,7 @@ use crate::design::{
     FONT_CHIP, FONT_TRACK, ICON_L, SNAP_FIELD_H, SNAP_FIELD_W, TOOL_BUTTON_H, TOOL_BUTTON_W,
     TOOL_GAP, TOOL_RADIUS, TOOLSTRIP_H, TOOLSTRIP_PAD_X, TOOLSTRIP_SEP_H,
 };
+use crate::layer::{ROOT, dropdown_layer};
 use crate::theme::{CLIP_TINT_PERCENT, Theme};
 
 /// Zoomfaktor eines Klicks auf Zoom ein, Zoom aus teilt durch denselben Wert.
@@ -470,7 +471,7 @@ impl Render for Toolstrip {
                     .bg(Hsla::from(t.panel))
                     .children(items),
             )
-            .with_priority(1)
+            .with_priority(dropdown_layer(ROOT))
         });
 
         // Feld und Liste liegen in einem Rahmen: ein Klick auf das Feld zählt nicht als

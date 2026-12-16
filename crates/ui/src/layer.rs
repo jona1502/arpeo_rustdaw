@@ -20,8 +20,8 @@ pub const MENU: usize = 4;
 pub const MODAL: usize = 5;
 
 /// Priorität einer aufklappenden Liste, deren Feld auf der Ebene `host` liegt.
-pub fn dropdown_layer(_host: usize) -> usize {
-    EFFECT_WINDOW
+pub fn dropdown_layer(host: usize) -> usize {
+    host.max(MENU)
 }
 
 #[cfg(test)]
@@ -29,7 +29,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dropdown_paints_above_effect_windows() {
         for host in [ROOT, EFFECT_WINDOW, POPUP] {
             assert!(dropdown_layer(host) > EFFECT_WINDOW, "{host}");
@@ -38,7 +37,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dropdown_paints_at_least_on_its_host() {
         for host in [ROOT, EFFECT_WINDOW, POPUP, MENU, MODAL] {
             assert!(dropdown_layer(host) >= host, "{host}");
@@ -46,7 +44,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dropdown_outside_a_modal_stays_below_modals() {
         for host in [ROOT, EFFECT_WINDOW, POPUP, MENU] {
             assert!(dropdown_layer(host) < MODAL, "{host}");

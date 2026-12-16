@@ -17,6 +17,7 @@ use crate::design::{
     DROPDOWN_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_POPUP_TITLE, POPUP_HEADER_H, POPUP_PAD_X,
     POPUP_RADIUS,
 };
+use crate::layer;
 use crate::theme::Theme;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 
@@ -65,7 +66,11 @@ impl AudioSettings {
         let mut model = SettingsModel::new(current);
         model.set_dropouts(dropouts);
         let field = |cx: &mut Context<Self>| {
-            cx.new(|_| Dropdown::new(Vec::new(), None, theme).with_width(FIELD_W))
+            cx.new(|_| {
+                Dropdown::new(Vec::new(), None, theme)
+                    .with_width(FIELD_W)
+                    .on_layer(layer::MODAL)
+            })
         };
         let (output, input, rate, buffer) = (field(cx), field(cx), field(cx), field(cx));
         cx.subscribe(&output, |this, _, event: &DropdownEvent, cx| {
