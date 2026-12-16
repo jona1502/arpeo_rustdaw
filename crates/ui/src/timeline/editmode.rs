@@ -39,17 +39,27 @@ impl EditMode {
 
     /// Name in der Werkzeugleiste.
     pub fn label(self) -> &'static str {
-        ""
+        match self {
+            EditMode::Grid => "Grid",
+            EditMode::Slip => "Slip",
+            EditMode::Shuffle => "Shuffle",
+            EditMode::Spot => "Spot",
+        }
     }
 
     /// Kurze Erklärung für den Hinweis der Werkzeugleiste.
     pub fn hint(self) -> &'static str {
-        ""
+        match self {
+            EditMode::Grid => "Grid: Clips rasten auf das Snap Raster, Alt zieht frei",
+            EditMode::Slip => "Slip: Clips frei ablegen, ohne Raster",
+            EditMode::Shuffle => "Shuffle: spätere Clips der Spur rücken nach",
+            EditMode::Spot => "Spot: Klick auf einen Clip fragt nach der genauen Position",
+        }
     }
 
     /// Ob Clips in diesem Modus frei (ohne Raster) gezogen werden, `alt` ist die Alt Taste.
-    pub fn free(self, _alt: bool) -> bool {
-        false
+    pub fn free(self, alt: bool) -> bool {
+        alt || self == EditMode::Slip
     }
 
     /// Das Raster, das beim Ziehen, Kürzen und Schneiden von Clips gilt.
@@ -59,19 +69,19 @@ impl EditMode {
 
     /// Ob spätere Clips der Spur nachrücken.
     pub fn ripples(self) -> bool {
-        false
+        self == EditMode::Shuffle
     }
 
     /// Ob ein Klick ohne Zug auf einen Clip die Positionseingabe öffnet.
     pub fn spots_on_click(self) -> bool {
-        false
+        self == EditMode::Spot
     }
 }
 
 /// Ob ein Zug am Inneren eines Clips den Inhalt verschiebt (`offset`) statt des Clips: Strg und
 /// Alt zusammen, ohne Umschalt.
-pub fn is_content_slip(_ctrl: bool, _alt: bool, _shift: bool) -> bool {
-    false
+pub fn is_content_slip(ctrl: bool, alt: bool, shift: bool) -> bool {
+    ctrl && alt && !shift
 }
 
 #[cfg(test)]
@@ -86,7 +96,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn modes_have_distinct_labels_and_hints() {
         let labels: Vec<&str> = EditMode::ALL.iter().map(|m| m.label()).collect();
         assert_eq!(labels, vec!["Grid", "Slip", "Shuffle", "Spot"]);
@@ -96,7 +105,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_snaps_and_alt_frees() {
         let snap = Snap::Div(16);
         assert_eq!(EditMode::Grid.clip_snap(snap, false), snap);
@@ -105,7 +113,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn slip_is_always_free() {
         assert_eq!(EditMode::Slip.clip_snap(Snap::Bar, false), Snap::Off);
         assert_eq!(EditMode::Slip.clip_snap(Snap::Bar, true), Snap::Off);
@@ -121,7 +128,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn shuffle_and_spot_snap_like_grid() {
         for m in [EditMode::Shuffle, EditMode::Spot] {
             assert_eq!(m.clip_snap(Snap::Beat, false), Snap::Beat, "{m:?}");
@@ -130,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_shuffle_ripples_and_only_spot_asks_on_click() {
         for m in EditMode::ALL {
             assert_eq!(m.ripples(), m == EditMode::Shuffle, "{m:?}");
@@ -139,7 +144,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn content_slip_needs_ctrl_and_alt_without_shift() {
         assert!(is_content_slip(true, true, false));
         assert!(!is_content_slip(true, false, false));
