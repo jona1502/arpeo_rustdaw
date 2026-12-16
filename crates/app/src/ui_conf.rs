@@ -36,21 +36,55 @@ pub struct Loaded {
 /// Liest den Inhalt einer Datei. Unbekannte Schlüssel und Kommentare (`#`) werden übergangen,
 /// unbrauchbare Zeilen ergeben eine Warnung. Der letzte von mehreren gleichen Schlüsseln gilt.
 pub fn parse(text: &str) -> Loaded {
-    let _ = text;
-    todo!("implemented in next commit")
+    let mut loaded = Loaded::default();
+    for (number, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            loaded.warnings.push(format!(
+                "ui.conf Zeile {}: kein Schlüssel=Wert, übergangen",
+                number + 1
+            ));
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        // Schlüssel späterer Versionen sind kein Fehler.
+        if key != "bpm_answer" {
+            continue;
+        }
+        match value {
+            "" => loaded.conf.bpm_answer = None,
+            "detect" => loaded.conf.bpm_answer = Some(Answer::Detect),
+            "skip" => loaded.conf.bpm_answer = Some(Answer::Skip),
+            _ => loaded.warnings.push(format!(
+                "ui.conf Zeile {}: \"bpm_answer\" ist detect, skip oder leer, übergangen",
+                number + 1
+            )),
+        }
+    }
+    loaded
 }
 
 /// Der Inhalt der Datei für `conf`.
 pub fn render(conf: &UiConf) -> String {
-    let _ = conf;
-    todo!("implemented in next commit")
+    let value = match conf.bpm_answer {
+        None => "",
+        Some(Answer::Detect) => "detect",
+        Some(Answer::Skip) => "skip",
+    };
+    format!("# rustdaw Oberfläche, leer heißt Standard\nbpm_answer={value}\n")
 }
 
 /// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/ui.conf`, sonst `~/.config/rustdaw/ui.conf`.
 /// Ein relativer oder leerer `xdg` Wert gilt nicht. `None`, wenn beides fehlt.
 pub fn conf_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let _ = (xdg, home);
-    todo!("implemented in next commit")
+    let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
+        Some(dir) => dir.to_path_buf(),
+        None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
+    };
+    Some(base.join("rustdaw").join("ui.conf"))
 }
 
 /// [`conf_path`] aus der Umgebung des Prozesses.
@@ -63,14 +97,28 @@ pub fn default_path() -> Option<PathBuf> {
 
 /// Liest die Datei. Fehlt sie, ist das die Voreinstellung ohne Warnung.
 pub fn load(path: &Path) -> Loaded {
-    let _ = path;
-    todo!("implemented in next commit")
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Loaded::default(),
+        Err(err) => Loaded {
+            conf: UiConf::default(),
+            warnings: vec![format!("ui.conf ({}) nicht lesbar: {err}", path.display())],
+        },
+    }
 }
 
 /// Schreibt die Datei über eine Nebendatei und `rename` und legt den Ordner an.
 pub fn save(path: &Path, conf: &UiConf) -> std::io::Result<()> {
-    let _ = (path, conf);
-    todo!("implemented in next commit")
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, render(conf))?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// [`Preferences`] über einer Datei, nur mit Feature `gui`.
@@ -92,8 +140,14 @@ mod file_prefs {
     impl FilePreferences {
         /// Liest `path` (falls vorhanden) und meldet Warnungen auf stderr.
         pub fn open(path: Option<PathBuf>) -> Self {
-            let _ = (&path, load);
-            todo!("implemented in next commit")
+            let loaded = path.as_deref().map(load).unwrap_or_default();
+            for warning in &loaded.warnings {
+                eprintln!("rustdaw: {warning}");
+            }
+            Self {
+                path,
+                conf: RefCell::new(loaded.conf),
+            }
         }
     }
 
@@ -106,8 +160,23 @@ mod file_prefs {
         }
 
         fn set_bpm_answer(&self, answer: Option<BpmAnswer>) {
-            let _ = (answer, &self.path, save);
-            todo!("implemented in next commit")
+            let conf = UiConf {
+                bpm_answer: answer.map(|a| match a {
+                    BpmAnswer::Detect => Answer::Detect,
+                    BpmAnswer::Skip => Answer::Skip,
+                }),
+            };
+            // Ein Schreibfehler ist kein Grund, die Arbeit zu stören: die Antwort gilt bis zum
+            // Ende der Sitzung, die Meldung steht auf stderr.
+            if let Some(path) = &self.path
+                && let Err(err) = save(path, &conf)
+            {
+                eprintln!(
+                    "rustdaw: ui.conf ({}) nicht schreibbar: {err}",
+                    path.display()
+                );
+            }
+            *self.conf.borrow_mut() = conf;
         }
     }
 
@@ -117,7 +186,6 @@ mod file_prefs {
         use crate::ui_conf::tests::TempDir;
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn file_preferences_persist_across_a_restart() {
             let dir = TempDir::new("prefs");
             let path = dir.0.join("ui.conf");
@@ -131,7 +199,6 @@ mod file_prefs {
         }
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn file_preferences_without_a_path_stay_in_memory() {
             let prefs = FilePreferences::open(None);
             prefs.set_bpm_answer(Some(BpmAnswer::Skip));
@@ -171,7 +238,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn render_then_parse_gives_every_answer_back() {
         for answer in [None, Some(Answer::Detect), Some(Answer::Skip)] {
             let loaded = parse(&render(&conf(answer)));
@@ -181,7 +247,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn comments_blank_lines_unknown_keys_and_crlf_are_fine() {
         let loaded = parse("# Kommentar\n\nfarbe=rot\r\nbpm_answer = detect \r\n");
         assert_eq!(loaded.conf.bpm_answer, Some(Answer::Detect));
@@ -189,7 +254,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_lines_and_values_warn_and_ask_again() {
         let loaded = parse("kaputt ohne gleichheitszeichen\nbpm_answer=vielleicht\n");
         assert_eq!(loaded.conf.bpm_answer, None);
@@ -197,7 +261,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_last_of_equal_keys_wins_and_empty_means_ask() {
         let loaded = parse("bpm_answer=skip\nbpm_answer=detect\n");
         assert_eq!(loaded.conf.bpm_answer, Some(Answer::Detect));
@@ -207,7 +270,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn path_prefers_an_absolute_xdg_dir_then_home() {
         let p = conf_path(Some(OsStr::new("/x/cfg")), Some(OsStr::new("/home/u")));
         assert_eq!(p, Some(PathBuf::from("/x/cfg/rustdaw/ui.conf")));
@@ -220,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_file_is_the_default_without_warning() {
         let dir = TempDir::new("missing");
         let loaded = load(&dir.0.join("nope").join("ui.conf"));
@@ -228,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn save_creates_the_folder_and_load_reads_it_back() {
         let dir = TempDir::new("save");
         let path = dir.0.join("rustdaw").join("ui.conf");
@@ -241,7 +301,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unreadable_file_gives_the_default_with_a_warning() {
         let dir = TempDir::new("unreadable");
         // Ein Ordner statt einer Datei lässt sich nicht lesen.
