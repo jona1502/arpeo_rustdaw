@@ -12,7 +12,7 @@ use rustdaw_model::{Track, TrackId};
 use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_TRACK, TRACK_NAME_GAP, TRACK_SWATCH};
 use crate::pages::song::SongPage;
 use crate::palette::OpenCommandPalette;
-use crate::shell::{Redo, ShowMixer, TogglePage, Undo};
+use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::track_layout::{Collapsed, ColumnWidths};
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_ops::TrackMenuItem;
@@ -136,6 +136,7 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             .on_action(cx.listener(|page, _: &TogglePlay, _, cx| page.type_text(" ", cx)))
             .on_action(cx.listener(|_, _: &TogglePage, _, _| {}))
             .on_action(cx.listener(|_, _: &ShowMixer, _, _| {}))
+            .on_action(cx.listener(|_, _: &ToggleMixerFull, _, _| {}))
             .on_action(cx.listener(|_, _: &Undo, _, _| {}))
             .on_action(cx.listener(|_, _: &Redo, _, _| {}))
             .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))

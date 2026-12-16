@@ -31,9 +31,9 @@ use crate::commands::{
     TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
     TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
-    VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -56,6 +56,7 @@ use crate::history::{
 use crate::history_panel::{history_panel, reveal_current};
 use crate::link::EngineLink;
 use crate::meter::MeterState;
+use crate::mixer::full::view::{FullMixerEvent, FullMixerView};
 use crate::mixer::view::{MixerEvent, MixerView};
 use crate::mixer::wiring::MixerEdit;
 use crate::pages::Page;
@@ -116,8 +117,10 @@ actions!(
         OpenSettings,
         /// Schaltet die Ghost Notes der Piano Roll ein oder aus (Strg+Umschalt+G).
         ToggleGhostNotes,
-        /// Zeigt den Mixer im unteren Bereich oder blendet ihn aus (Tab oder F9).
+        /// Zeigt den Mixer im unteren Bereich oder blendet ihn aus (F9).
         ShowMixer,
+        /// Zeigt den Mixer im Vollbild statt des Hauptbereichs oder schließt ihn (Tab).
+        ToggleMixerFull,
         /// Zeigt die Piano Roll im unteren Bereich oder blendet sie aus (F7).
         ShowPianoRoll,
     ]
@@ -379,6 +382,13 @@ pub struct Shell {
     mixer: Entity<MixerView>,
     /// Stand der Song Seite, den der Mixer zuletzt bekommen hat.
     mixer_revision: Option<u64>,
+    /// Mixer im Vollbild, ersetzt den Hauptbereich samt unterem Dock, solange er offen ist.
+    full_mixer: Entity<FullMixerView>,
+    /// Ob der Vollbild Mixer offen ist. Die Seite darunter bleibt gewählt, Schließen kehrt zu
+    /// ihr zurück.
+    full_mixer_open: bool,
+    /// Hält das Abo auf die Ereignisse des Vollbild Mixers am Leben.
+    _full_mixer_events: Subscription,
     /// Piano Roll im unteren Dock.
     piano: Entity<PianoRollView>,
     /// Stand der Song Seite (Revision, Auswahl, Raster), den die Piano Roll zuletzt bekam.
@@ -483,9 +493,18 @@ impl Shell {
                 let snap = page.read(cx).snap(cx);
                 shell.chrome.remember_grid(snap);
                 shell.sync_mixer(cx);
+                shell.sync_full_mixer_selection(cx);
                 shell.sync_piano(cx);
             }),
         ];
+        let full_mixer = cx.new(|_| FullMixerView::new(theme));
+        let full_mixer_events = cx.subscribe(
+            &full_mixer,
+            |shell, _mixer, event: &FullMixerEvent, cx| match event {
+                FullMixerEvent::Mixer(event) => shell.apply_mixer(event, cx),
+                FullMixerEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
+            },
+        );
         let beat_page = cx.new(|cx| BeatPage::new(grid.clone(), piano.clone(), theme, cx));
         let browser = cx.new(|_| Browser::new());
         let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
@@ -527,6 +546,9 @@ impl Shell {
             _song_edits: song_edits,
             mixer,
             mixer_revision: None,
+            full_mixer,
+            full_mixer_open: false,
+            _full_mixer_events: full_mixer_events,
             piano,
             piano_key: None,
             _bottom_subscriptions: bottom_subscriptions,
@@ -562,6 +584,10 @@ impl Shell {
         self.forward_events(cx);
         self.publish_song(now, cx);
         self.mixer.update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
+        if self.full_mixer_open {
+            self.full_mixer
+                .update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
+        }
         self.sync_typing(cx);
         self.poll_audio_settings(cx);
         let expired = self
@@ -594,6 +620,10 @@ impl Shell {
         }
         self.mixer
             .update(cx, |mixer, cx| mixer.apply_levels(&events, cx));
+        if self.full_mixer_open {
+            self.full_mixer
+                .update(cx, |mixer, cx| mixer.apply_levels(&events, cx));
+        }
         self.grid.update(cx, |grid, cx| {
             for event in &events {
                 grid.apply_event(event, cx);
@@ -829,13 +859,17 @@ impl Shell {
         }
         self.mixer
             .update(cx, |mixer, cx| mixer.set_theme(theme, cx));
+        self.full_mixer
+            .update(cx, |mixer, cx| mixer.set_theme(theme, cx));
         self.piano
             .update(cx, |piano, cx| piano.set_theme(theme, cx));
         cx.notify();
     }
 
     /// Zeigt die Seite im Hauptbereich.
+    /// Schließt auch den Vollbild Mixer, damit die gewählte Seite zu sehen ist.
     pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.close_full_mixer(cx);
         if self.page != page {
             if self.page == Page::Song {
                 self.song_page
@@ -894,6 +928,37 @@ impl Shell {
         self.song_page
             .update(cx, |page, cx| page.set_snap(snap, cx));
         cx.notify();
+    }
+
+    /// Öffnet den Vollbild Mixer oder schließt ihn und kehrt zur Seite darunter zurück.
+    pub(crate) fn toggle_full_mixer(&mut self, cx: &mut Context<Self>) {
+        if self.full_mixer_open {
+            self.close_full_mixer(cx);
+            return;
+        }
+        if self.page == Page::Song {
+            self.song_page
+                .update(cx, |song, cx| song.finish_timeline_input(cx));
+        }
+        self.full_mixer_open = true;
+        // Der Mixer hat das Projekt schon (`sync_mixer`), Auswahl und Master folgen hier.
+        let selected = self.song_page.read(cx).selected_track();
+        let master = self.chrome.master_db;
+        self.full_mixer.update(cx, |mixer, cx| {
+            mixer.set_selected(selected, cx);
+            mixer.set_master_db(master, cx);
+        });
+        cx.notify();
+    }
+
+    /// Schließt den Vollbild Mixer, falls er offen ist.
+    pub(crate) fn close_full_mixer(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.full_mixer_open) {
+            self.full_mixer.update(cx, |mixer, cx| {
+                mixer.close_menu(cx);
+            });
+            cx.notify();
+        }
     }
 
     pub(crate) fn toggle_page(&mut self, cx: &mut Context<Self>) {
@@ -1054,6 +1119,9 @@ impl Shell {
     }
 
     fn send_volume(&mut self, cmd: Option<Command>, cx: &mut Context<Self>) {
+        let master = self.chrome.master_db;
+        self.full_mixer
+            .update(cx, |mixer, cx| mixer.set_master_db(master, cx));
         if let Some(cmd) = cmd {
             self.state.send_command(cmd);
             self.forward_events(cx);
@@ -1172,6 +1240,7 @@ impl Shell {
             VIEW_TOGGLE_BOTTOM_DOCK => self.toggle_dock(DockSide::Bottom, cx),
             MIXER_RESET_CLIPS => self.mixer.update(cx, |mixer, cx| mixer.reset_all_clips(cx)),
             VIEW_MIXER => self.show_bottom_tab(BottomTab::Mixer, cx),
+            VIEW_MIXER_FULL => self.toggle_full_mixer(cx),
             VIEW_PIANO_ROLL => self.show_bottom_tab(BottomTab::PianoRoll, cx),
             VIEW_HISTORY => self.show_bottom_tab(BottomTab::History, cx),
             VIEW_TOGGLE_GHOSTS => self.piano.update(cx, |piano, cx| piano.toggle_ghosts(cx)),
@@ -1207,7 +1276,16 @@ impl Shell {
         self.mixer_revision = Some(revision);
         let project = Arc::new(self.song_page.read(cx).project().clone());
         self.mixer
+            .update(cx, |mixer, cx| mixer.set_project(project.clone(), cx));
+        self.full_mixer
             .update(cx, |mixer, cx| mixer.set_project(project, cx));
+    }
+
+    /// Gibt dem Vollbild Mixer die gewählte Spur der Spurliste. Zeichnet nur bei Änderung neu.
+    fn sync_full_mixer_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self.song_page.read(cx).selected_track();
+        self.full_mixer
+            .update(cx, |mixer, cx| mixer.set_selected(selected, cx));
     }
 
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
@@ -1614,11 +1692,13 @@ impl Shell {
             window.focus(&modal, cx);
             return;
         }
-        let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
+        let bottom = self.visible_bottom_tab();
+        let full = self.full_mixer_open;
         match self.prev_focus.take() {
             Some((handle, held))
                 if restore_target(self.page, bottom, self.beat_page.read(cx).tab(), held)
-                    == Restore::Previous =>
+                    == Restore::Previous
+                    && !(full && hidden_by_full_mixer(held)) =>
             {
                 window.focus(&handle, cx);
             }
@@ -1631,8 +1711,11 @@ impl Shell {
     /// nicht mehr, und Leertaste, Tab und Strg+Z täten nichts, bis man wieder klickt.
     fn rescue_orphaned_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.focus_in(window, cx);
-        let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
-        if orphaned(self.page, bottom, self.beat_page.read(cx).tab(), held) {
+        let bottom = self.visible_bottom_tab();
+        let beat = self.beat_page.read(cx).tab();
+        if orphaned(self.page, bottom, beat, held)
+            || (self.full_mixer_open && hidden_by_full_mixer(held))
+        {
             window.focus(&self.focus, cx);
         }
     }
@@ -1641,10 +1724,16 @@ impl Shell {
     /// Reiter). Gleich danach holt [`Self::rescue_orphaned_focus`] den Fokus aus dem nicht mehr
     /// gezeichneten Feld zur Shell.
     fn finish_hidden_mixer_rename(&mut self, cx: &mut Context<Self>) {
-        let shown = self.docks.bottom.visible && self.bottom_tab == BottomTab::Mixer;
+        let shown = self.visible_bottom_tab() == Some(BottomTab::Mixer);
         if std::mem::replace(&mut self.mixer_shown, shown) && !shown {
             self.mixer.update(cx, |mixer, cx| mixer.finish_rename(cx));
         }
+    }
+
+    /// Der sichtbare Reiter des unteren Docks, `None` bei verborgenem Dock. Der Vollbild Mixer
+    /// verdeckt das Dock samt Hauptbereich.
+    fn visible_bottom_tab(&self) -> Option<BottomTab> {
+        (self.docks.bottom.visible && !self.full_mixer_open).then_some(self.bottom_tab)
     }
 
     /// Der Fokus des Verlaufs, damit ein Klick darauf die Pfeiltasten bekommt.
@@ -1772,6 +1861,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &ShowMixer, _window, cx| shell.run_command(VIEW_MIXER, cx)),
             )
+            .on_action(cx.listener(|shell, _: &ToggleMixerFull, _window, cx| {
+                shell.run_command(VIEW_MIXER_FULL, cx)
+            }))
             .on_action(cx.listener(|shell, _: &ShowPianoRoll, _window, cx| {
                 shell.run_command(VIEW_PIANO_ROLL, cx)
             }))
@@ -1782,10 +1874,22 @@ impl Render for Shell {
                 shell.toggle_dock(DockSide::Bottom, cx)
             }))
             .on_key_down(cx.listener(|shell, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "escape" && shell.chrome.popup.is_some() {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                if shell.chrome.popup.is_some() {
                     shell.chrome.close_popup();
                     cx.stop_propagation();
                     cx.notify();
+                } else if shell.full_mixer_open {
+                    // Erst ein offenes Menü im Mixer, dann der Mixer selbst.
+                    let menu = shell
+                        .full_mixer
+                        .update(cx, |mixer, cx| mixer.close_menu(cx));
+                    if !menu {
+                        shell.close_full_mixer(cx);
+                    }
+                    cx.stop_propagation();
                 }
             }))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
@@ -1840,7 +1944,15 @@ impl Render for Shell {
                         )
                         .child(handle(DockSide::Left, cx))
                     })
-                    .child(
+                    .child(if self.full_mixer_open {
+                        // Der Vollbild Mixer ersetzt Hauptbereich und unteres Dock.
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.full_mixer.clone())
+                            .into_any_element()
+                    } else {
                         div()
                             .flex()
                             .flex_col()
@@ -1889,8 +2001,9 @@ impl Render for Shell {
                             .when(bottom_h > 0.0, |col| {
                                 col.child(handle(DockSide::Bottom, cx))
                                     .child(self.bottom_dock(bottom_h, cx))
-                            }),
-                    )
+                            })
+                            .into_any_element()
+                    })
                     .when(right_w > 0.0, |row| {
                         row.child(handle(DockSide::Right, cx)).child(
                             div()
@@ -1921,6 +2034,12 @@ impl Render for Shell {
             .children(bpm_dialog.map(|d| deferred(d).with_priority(5)))
             .children(frame_overlay)
     }
+}
+
+/// Ob der Fokus auf einem Element liegt, das der Vollbild Mixer verdeckt: Seiten und unteres
+/// Dock werden dann nicht gezeichnet.
+fn hidden_by_full_mixer(held: FocusIn) -> bool {
+    held.song || held.beat || held.piano || held.history || held.mixer
 }
 
 #[cfg(test)]
