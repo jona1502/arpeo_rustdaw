@@ -85,6 +85,10 @@ pub const TRANSPORT_STOP: CommandId = CommandId("transport.stop");
 pub const VIEW_COMMAND_PALETTE: CommandId = CommandId("view.command_palette");
 /// Wechselt zwischen hellem und dunklem Theme.
 pub const VIEW_TOGGLE_THEME: CommandId = CommandId("view.toggle_theme");
+/// Kennung: letzte Änderung zurücknehmen.
+pub const EDIT_UNDO: CommandId = CommandId("edit.undo");
+/// Kennung: zurückgenommene Änderung wiederholen.
+pub const EDIT_REDO: CommandId = CommandId("edit.redo");
 /// Kennung: linke Seitenleiste ein oder aus.
 pub const VIEW_TOGGLE_LEFT_DOCK: CommandId = CommandId("view.toggle_left_dock");
 /// Kennung: rechte Seitenleiste ein oder aus.
@@ -94,7 +98,7 @@ pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_doc
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 8] = [
+    const DEFAULTS: [CommandInfo; 10] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -142,6 +146,18 @@ pub fn default_registry() -> CommandRegistry {
             title: "Unteren Bereich ein oder aus",
             category: "Ansicht",
             default_keys: &["ctrl-j"],
+        },
+        CommandInfo {
+            id: EDIT_UNDO,
+            title: "Rückgängig",
+            category: "Bearbeiten",
+            default_keys: &["ctrl-z"],
+        },
+        CommandInfo {
+            id: EDIT_REDO,
+            title: "Wiederholen",
+            category: "Bearbeiten",
+            default_keys: &["ctrl-shift-z", "ctrl-y"],
         },
     ];
     let mut registry = CommandRegistry::new();
@@ -246,7 +262,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_undo_and_redo() {
         let r = default_registry();
         let keys = |id: &str| {

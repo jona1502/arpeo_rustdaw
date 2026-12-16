@@ -12,8 +12,9 @@ use gpui::{
 
 use crate::browser::{Browser, StatusMessage};
 use crate::commands::{
-    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    CommandId, EDIT_REDO, EDIT_UNDO, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
@@ -341,6 +342,8 @@ impl Shell {
             TRANSPORT_PLAY => self.play(cx),
             TRANSPORT_STOP => self.stop(cx),
             VIEW_TOGGLE_THEME => self.toggle_theme(cx),
+            EDIT_UNDO => self.undo(cx),
+            EDIT_REDO => self.redo(cx),
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
             VIEW_TOGGLE_RIGHT_DOCK => self.toggle_dock(DockSide::Right, cx),
             VIEW_TOGGLE_BOTTOM_DOCK => self.toggle_dock(DockSide::Bottom, cx),
