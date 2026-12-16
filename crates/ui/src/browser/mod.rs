@@ -1,16 +1,20 @@
-//! Browser in der linken Seitenleiste: Liste der abgelegten Audio Dateien.
+//! Browser in der linken Seitenleiste: abgelegte Audio Dateien und ein Ordnerbaum.
 //!
-//! Die Dateien werden nur gelistet, nicht geladen, analysiert oder abgespielt.
+//! Die Dateien werden nur gelistet, nicht geladen, analysiert oder abgespielt. Eine Audio Datei
+//! lässt sich als `DragPayload::Files` in die Zeitleiste ziehen, wie vom Desktop.
 
 use std::path::{Path, PathBuf};
 
 pub mod tree;
 
+use tree::{RowKind, TreeState, default_places};
+
 use gpui::{
     AppContext, Context, ExternalPaths, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::assets::{Icon, icon};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::theme::Theme;
 
@@ -79,6 +83,28 @@ impl BrowserState {
     }
 }
 
+/// Einrückung pro Ebene im Baum in Pixeln.
+const INDENT: f32 = 14.0;
+
+/// Meldung nach einem Drop, der Ordner enthielt: Ordner werden zu Orten, Dateien wie bisher gezählt.
+///
+/// `folders` sind die neu angelegten Orte, `dropped` und `ignored` zählen wie bei [`drop_message`].
+pub fn folder_message(folders: usize, dropped: usize, ignored: usize) -> String {
+    if folders == 0 {
+        return drop_message(dropped, ignored);
+    }
+    let places = if folders == 1 {
+        "1 Ordner als Ort hinzugefügt".to_string()
+    } else {
+        format!("{folders} Ordner als Orte hinzugefügt")
+    };
+    if dropped == 0 && ignored == 0 {
+        places
+    } else {
+        format!("{places}, {}", drop_message(dropped, ignored))
+    }
+}
+
 /// Meldung für die Statusleiste, die der Browser nach einem Drop ausgibt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusMessage(pub String);
@@ -102,18 +128,51 @@ impl Render for DragPreview {
     }
 }
 
+/// Überschrift eines Abschnitts im Browser.
+fn section_title(label: &'static str, t: Theme) -> impl IntoElement {
+    div()
+        .text_xs()
+        .text_color(Hsla::from(t.text_muted))
+        .child(label)
+}
+
+/// Eine ziehbare Audio Datei: gleiche Nutzlast, ob aus „Abgelegt“ oder aus dem Baum.
+fn file_row(id: (&'static str, usize), path: &Path, depth: usize, t: Theme) -> impl IntoElement {
+    let name = SharedString::from(BrowserState::display_name(path));
+    let payload = DragPayload::Files(vec![path.to_path_buf()]);
+    let preview_label = name.clone();
+    div()
+        .id(id)
+        .px_1()
+        .pl(px(INDENT * depth as f32 + INDENT))
+        .text_sm()
+        .truncate()
+        .cursor_grab()
+        .hover(|s| s.bg(Hsla::from(t.background)))
+        .on_drag(payload, move |_payload, _pos, _window, cx| {
+            let label = preview_label.clone();
+            cx.new(|_| DragPreview { label, theme: t })
+        })
+        .child(name)
+}
+
 /// Ansicht der linken Seitenleiste: Dateiliste, nimmt Audio Dateien per Drop an.
 pub struct Browser {
     theme: Theme,
     state: BrowserState,
+    tree: TreeState,
 }
 
 impl Browser {
-    /// Leerer Browser mit dem dunklen Theme.
+    /// Browser mit dem dunklen Theme, mit Home und Musikordner als Orten.
     pub fn new() -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let xdg = std::env::var("XDG_MUSIC_DIR").ok();
+        let places = default_places(home.as_deref(), xdg.as_deref(), |p| p.is_dir());
         Self {
             theme: Theme::dark(),
             state: BrowserState::new(),
+            tree: TreeState::new(places),
         }
     }
 
@@ -125,8 +184,21 @@ impl Browser {
 
     /// Nimmt abgelegte Pfade auf und meldet das Ergebnis an die Shell.
     fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let out = self.state.add(paths);
-        cx.emit(StatusMessage(drop_message(out.dropped(), out.ignored)));
+        let mut folders = 0;
+        let mut files = Vec::new();
+        for path in paths {
+            if path.is_dir() {
+                folders += usize::from(self.tree.add_place(path));
+            } else {
+                files.push(path.clone());
+            }
+        }
+        let out = self.state.add(&files);
+        cx.emit(StatusMessage(folder_message(
+            folders,
+            out.dropped(),
+            out.ignored,
+        )));
         cx.notify();
     }
 }
@@ -149,33 +221,69 @@ impl Render for Browser {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .child(section_title("Abgelegt", t));
         if self.state.is_empty() {
             list = list.child(
                 div()
                     .text_sm()
                     .text_color(Hsla::from(t.text_muted))
-                    .child("Audio Dateien hierher ziehen"),
+                    .child("Audio Dateien oder Ordner hierher ziehen"),
             );
         }
         for (ix, path) in self.state.files().iter().enumerate() {
-            let name = SharedString::from(BrowserState::display_name(path));
-            let payload = DragPayload::Files(vec![path.clone()]);
-            let preview_label = name.clone();
-            list = list.child(
-                div()
-                    .id(("browser-file", ix))
-                    .px_1()
-                    .text_sm()
-                    .truncate()
-                    .cursor_grab()
-                    .hover(|s| s.bg(Hsla::from(t.background)))
-                    .on_drag(payload, move |_payload, _pos, _window, cx| {
-                        let label = preview_label.clone();
-                        cx.new(|_| DragPreview { label, theme: t })
-                    })
-                    .child(name),
-            );
+            list = list.child(file_row(("browser-file", ix), path, 0, t));
+        }
+        list = list.child(div().mt_2().child(section_title("Orte", t)));
+        for (ix, row) in self.tree.rows().into_iter().enumerate() {
+            let indent = px(INDENT * row.depth as f32);
+            match row.kind {
+                RowKind::File => {
+                    list = list.child(file_row(("browser-tree", ix), &row.path, row.depth, t));
+                }
+                RowKind::Unreadable | RowKind::More(_) => {
+                    list = list.child(
+                        div()
+                            .pl(indent + px(INDENT))
+                            .text_sm()
+                            .text_color(Hsla::from(t.text_muted))
+                            .child(SharedString::from(row.name)),
+                    );
+                }
+                RowKind::Place | RowKind::Dir => {
+                    let glyph = if row.expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    let path = row.path.clone();
+                    let mut line = div()
+                        .id(("browser-tree", ix))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .pl(indent)
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Hsla::from(t.background)))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.tree.toggle(&path);
+                            cx.notify();
+                        }))
+                        .child(
+                            icon(glyph)
+                                .size(px(12.0))
+                                .flex_none()
+                                .text_color(Hsla::from(t.text_muted)),
+                        )
+                        .child(div().truncate().child(SharedString::from(row.name)));
+                    if row.kind == RowKind::Place {
+                        line = line.font_weight(gpui::FontWeight::SEMIBOLD);
+                    }
+                    list = list.child(line);
+                }
+            }
         }
         div()
             .id("browser")
@@ -284,6 +392,17 @@ mod tests {
             ignored: 4,
         };
         assert_eq!(out.dropped(), 3);
+    }
+
+    #[test]
+    fn folder_message_names_places_and_files() {
+        assert_eq!(folder_message(0, 2, 1), "2 Dateien abgelegt, 1 ignoriert");
+        assert_eq!(folder_message(1, 0, 0), "1 Ordner als Ort hinzugefügt");
+        assert_eq!(folder_message(3, 0, 0), "3 Ordner als Orte hinzugefügt");
+        assert_eq!(
+            folder_message(1, 1, 0),
+            "1 Ordner als Ort hinzugefügt, 1 Datei abgelegt"
+        );
     }
 
     #[test]
