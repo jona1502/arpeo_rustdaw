@@ -49,8 +49,11 @@ impl Smoothed {
 }
 
 /// Lineare Rampe zu einem Ziel ueber eine feste Anzahl Samples.
+///
+/// Ein neues Ziel startet die Rampe vom aktuellen Wert aus neu, auch mitten in einer laufenden.
+/// Nach `len` Schritten steht der Wert genau auf dem Ziel und bleibt dort, [`Ramp::is_settled`]
+/// meldet das, damit der Aufrufer den Weg je Sample ganz ueberspringen kann.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // Stub, die Rampe folgt im naechsten Commit.
 pub struct Ramp {
     cur: f32,
     target: f32,
@@ -71,15 +74,21 @@ impl Ramp {
         }
     }
 
-    /// Setzt ein neues Ziel.
+    /// Setzt ein neues Ziel. Nicht endliche Werte werden ignoriert, dasselbe Ziel noch einmal
+    /// aendert nichts. Der Wert selbst springt nicht, erst [`Ramp::tick`] bewegt ihn.
     pub fn set_target(&mut self, value: f32) {
+        if !value.is_finite() || value == self.target {
+            return;
+        }
         self.target = value;
-        self.cur = value;
+        self.left = self.len;
+        self.step = (value - self.cur) / self.len as f32;
     }
 
     /// Springt auf das Ziel.
     pub fn snap(&mut self) {
         self.cur = self.target;
+        self.left = 0;
     }
 
     /// Aktueller Wert.
@@ -94,18 +103,35 @@ impl Ramp {
 
     /// Ob der Wert auf dem Ziel steht.
     pub fn is_settled(&self) -> bool {
-        true
+        self.left == 0
     }
 
-    /// Ein Sample weiter.
+    /// Ein Sample weiter, liefert den neuen Wert. Der letzte Schritt landet genau auf dem Ziel.
     pub fn tick(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.cur = if self.left == 0 {
+                self.target
+            } else {
+                self.cur + self.step
+            };
+        }
         self.cur
     }
 }
 
 /// Laenge einer Rampe von `seconds` bei der Abtastrate `sr` in Samples, mindestens 1.
-pub fn ramp_len(_seconds: f32, _sr: f32) -> u32 {
-    1
+/// Nicht endliche Eingaben ergeben 1.
+pub fn ramp_len(seconds: f32, sr: f32) -> u32 {
+    let n = (seconds * sr).round();
+    if n.is_finite() && n >= 1.0 {
+        // `as` saettigt bei u32::MAX.
+        n as u32
+    } else if n.is_infinite() && n > 0.0 {
+        u32::MAX
+    } else {
+        1
+    }
 }
 
 /// Koeffizient einer Einpol Glaettung mit Zeitkonstante `seconds`.
@@ -161,7 +187,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ramp_reaches_the_target_after_its_length_and_stops() {
         let mut r = Ramp::new(0.0, 100);
         assert!(r.is_settled());
@@ -186,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn retarget_mid_ramp_continues_from_the_current_value() {
         let mut r = Ramp::new(0.0, 100);
         r.set_target(1.0);
@@ -210,7 +234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn same_target_keeps_the_ramp_and_non_finite_is_ignored() {
         let mut r = Ramp::new(0.0, 10);
         r.set_target(1.0);
@@ -230,7 +253,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snap_jumps_and_a_zero_length_still_moves() {
         let mut r = Ramp::new(0.2, 480);
         r.set_target(0.8);
@@ -244,7 +266,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ramp_len_counts_samples_and_stays_positive() {
         assert_eq!(ramp_len(0.01, 48_000.0), 480);
         assert_eq!(ramp_len(0.01, 44_100.0), 441);
