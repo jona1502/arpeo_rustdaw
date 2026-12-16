@@ -91,6 +91,7 @@ mod tests {
             duration_seconds: 1.0,
             nominal_ticks: Tick(nominal),
             peaks: peaks.to_vec(),
+            detail: None,
         });
         (Rc::new(RefCell::new(table)), id)
     }
@@ -215,6 +216,7 @@ mod tests {
                 Ok(AudioInfo {
                     duration_seconds: 2.0,
                     peaks: vec![0.1, 0.2, 0.3, 0.4],
+                    detail: None,
                 })
             }
         }
