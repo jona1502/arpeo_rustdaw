@@ -1,0 +1,852 @@
+//! Clips in der Zeitleiste bearbeiten, ohne gpui: Ziehzustand, Zielberechnung, Rasten, Grenzen
+//! und die Edits, die das Ergebnis ins Projekt schreiben.
+//!
+//! Die Ansicht übersetzt Mausereignisse in [`Pointer`] und füttert damit den [`DragState`]. Beim
+//! Ziehen ändert sich das Projekt nicht, die Ansicht zeichnet nur die [`Preview`]. Beim
+//! Loslassen liefert [`DragState::finish`] genau einen [`ReplaceClipEdit`].
+//!
+//! # Regeln (v1)
+//!
+//! * Verschieben rastet den Clip Beginn auf das Snap Raster, bei [`Snap::Off`] ist es frei. Der
+//!   Spurwechsel gilt nur zwischen Spuren gleicher Art (Audio auf Audio, MIDI auf MIDI), Bus
+//!   Spuren nehmen keine Clips. Liegt der Zeiger über einer unpassenden Spur, bleibt das Ziel
+//!   auf der letzten passenden.
+//! * Der linke Rand ändert Beginn und Länge und verschiebt `offset` mit, damit der Inhalt stehen
+//!   bleibt. Der Clip reicht nie vor den Anfang seines Materials (`offset` bleibt 0 oder
+//!   größer). Der rechte Rand ändert nur die Länge. Das Ende des Materials kennt das Modell
+//!   nicht, nach rechts ist die Länge nicht begrenzt.
+//! * Die Mindestlänge ist ein Snap Schritt, bei [`Snap::Off`] ein Tick.
+//! * Überlappung auf derselben Spur ist erlaubt. Der bewegte (oder neu angelegte) Clip steht am
+//!   Ende der Clip Liste und liegt damit oben, andere Clips werden nicht gekürzt.
+//! * Eine Bewegung unter [`DRAG_THRESHOLD_PX`] zählt als Klick und ändert nichts.
+
+use rustdaw_model::{Clip, ClipId, Project, Tick, TimeSig, TrackId, TrackKind};
+
+use super::geometry::Rect;
+use super::viewport::{Snap, Viewport};
+use crate::history::{Commands, Edit};
+
+/// Breite der Greifzone am linken und rechten Clip Rand in Pixel.
+pub const EDGE_GRAB_PX: f32 = 6.0;
+
+/// Wie weit der Zeiger sich bewegen muss, bevor ein Zug beginnt, in Pixel.
+pub const DRAG_THRESHOLD_PX: f32 = 3.0;
+
+/// Wo am Clip gegriffen wurde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrabZone {
+    /// Im Inneren: der Clip wird verschoben.
+    Body,
+    /// Am linken Rand: Beginn und Länge ändern sich.
+    LeftEdge,
+    /// Am rechten Rand: die Länge ändert sich.
+    RightEdge,
+}
+
+/// Greifzone an der Stelle `x` (lokal wie `rect`). Die Ränder sind [`EDGE_GRAB_PX`] breit, bei
+/// sehr schmalen Clips höchstens ein Drittel der Breite, damit die Mitte greifbar bleibt.
+pub fn grab_zone(_rect: Rect, _x: f32) -> GrabZone {
+    todo!("grab_zone")
+}
+
+/// Clip und Greifzone unter `(x, y)` (lokal zur Zeitleiste), `None` wenn dort kein Clip liegt.
+pub fn clip_zone_at(
+    _project: &Project,
+    _viewport: &Viewport,
+    _row_h: f32,
+    _scroll_y: f32,
+    _x: f32,
+    _y: f32,
+) -> Option<(TrackId, ClipId, GrabZone)> {
+    todo!("clip_zone_at")
+}
+
+/// Ob ein Clip von einer Spur dieser Art auf eine Spur der anderen Art wechseln darf: nur
+/// gleiche Art, und Bus Spuren nehmen keine Clips.
+pub fn compatible(_from: TrackKind, _to: TrackKind) -> bool {
+    todo!("compatible")
+}
+
+/// Kleinste Clip Länge bei diesem Raster: ein Schritt, bei [`Snap::Off`] ein Tick.
+pub fn min_length(_snap: Snap, _meter: TimeSig) -> Tick {
+    todo!("min_length")
+}
+
+/// Zeigerstand für den Zug.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointer {
+    /// Position auf der Zeitachse in Ticks, ungerundet und ungeklemmt.
+    pub tick: f64,
+    /// Spur unter dem Zeiger, `None` außerhalb der Spurzeilen.
+    pub track: Option<TrackId>,
+    /// Position in Pixel, nur für die Zugschwelle.
+    pub px: (f32, f32),
+    /// Alt ist gedrückt (Kopieren), nur für die Vorschau.
+    pub alt: bool,
+}
+
+/// Was die Ansicht während des Ziehens statt des Clips zeichnet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// Der gezogene Clip.
+    pub clip: ClipId,
+    /// Zielspur.
+    pub track: TrackId,
+    /// Neuer Beginn.
+    pub start: Tick,
+    /// Neue Länge.
+    pub length: Tick,
+    /// Neuer Offset ins Material.
+    pub offset: Tick,
+    /// Alt ist gedrückt: das Original bleibt stehen, die Vorschau ist die Kopie.
+    pub copy: bool,
+}
+
+/// Ein laufender Zug an einem Clip.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct ClipDrag {
+    zone: GrabZone,
+    origin_track: TrackId,
+    origin_index: usize,
+    origin: Clip,
+    grab_tick: f64,
+    down_px: (f32, f32),
+    active: bool,
+    copy: bool,
+    target: Preview,
+    target_index: usize,
+}
+
+/// Zugzustand der Ansicht: kein Zug oder genau einer.
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+pub struct DragState {
+    drag: Option<ClipDrag>,
+}
+
+impl DragState {
+    /// Beginnt einen Zug am Clip `clip` auf `track`. `false`, wenn es den Clip dort nicht gibt.
+    pub fn begin(
+        &mut self,
+        _project: &Project,
+        _track: TrackId,
+        _clip: ClipId,
+        _zone: GrabZone,
+        _pointer: Pointer,
+    ) -> bool {
+        todo!("begin")
+    }
+
+    /// Führt den Zug zum Zeigerstand nach. Ohne Zug und unterhalb der Schwelle passiert nichts.
+    pub fn update(&mut self, _project: &Project, _snap: Snap, _pointer: Pointer) {
+        todo!("update")
+    }
+
+    /// Ob ein Zug läuft (auch noch unterhalb der Schwelle).
+    pub fn is_dragging(&self) -> bool {
+        todo!("is_dragging")
+    }
+
+    /// Die Vorschau, erst wenn die Schwelle überschritten ist.
+    pub fn preview(&self) -> Option<Preview> {
+        todo!("preview")
+    }
+
+    /// Welche Greifzone der laufende Zug hat.
+    pub fn zone(&self) -> Option<GrabZone> {
+        todo!("zone")
+    }
+
+    /// Bricht den Zug ab (Escape). `true`, wenn einer lief.
+    pub fn cancel(&mut self) -> bool {
+        todo!("cancel")
+    }
+
+    /// Beendet den Zug. Liefert den Edit, wenn sich etwas geändert hat. Mit `copy` (Alt beim
+    /// Loslassen) entsteht beim Verschieben eine Kopie mit der Kennung aus `new_id`, das
+    /// Original bleibt. `new_id` wird nur aufgerufen, wenn wirklich eine Kopie entsteht.
+    pub fn finish(
+        &mut self,
+        _copy: bool,
+        _new_id: impl FnOnce() -> ClipId,
+    ) -> Option<ReplaceClipEdit> {
+        todo!("finish")
+    }
+}
+
+/// Ein Clip an seinem Platz: Spur, Position in der Clip Liste (höher liegt weiter oben) und der
+/// Clip selbst.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPlacement {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Index in der Clip Liste der Spur.
+    pub index: usize,
+    /// Der Clip.
+    pub clip: Clip,
+}
+
+/// Was ein [`ReplaceClipEdit`] tut, für das Label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipEditKind {
+    /// Verschoben, auch auf eine andere Spur.
+    Move,
+    /// Länge geändert (linker oder rechter Rand).
+    Resize,
+    /// Gelöscht.
+    Delete,
+    /// Direkt hinter dem Original dupliziert.
+    Duplicate,
+    /// Mit Alt gezogen: Kopie an anderer Stelle.
+    Copy,
+}
+
+/// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
+/// `before` ist es ein Löschen, mit nur `after` ein Anlegen. Zurücknehmen tut das Umgekehrte
+/// und stellt auch die Reihenfolge in der Clip Liste wieder her.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplaceClipEdit {
+    /// Art der Änderung, für das Label.
+    pub kind: ClipEditKind,
+    /// Der Clip vor der Änderung.
+    pub before: Option<ClipPlacement>,
+    /// Der Clip nach der Änderung.
+    pub after: Option<ClipPlacement>,
+}
+
+impl ReplaceClipEdit {
+    /// Kennung des neu angelegten Clips bei Duplizieren und Kopieren.
+    pub fn new_clip_id(&self) -> Option<ClipId> {
+        todo!("new_clip_id")
+    }
+
+    /// Sorgt dafür, dass `project.next_clip_id()` nie die Kennung des angelegten Clips
+    /// vergibt. Wer den Edit von außen bekommt (die Ansicht vergibt die Kennung aus ihrer
+    /// Kopie des Projekts), ruft das einmal vor dem ersten `apply_project` auf.
+    pub fn reserve_ids(&self, _project: &mut Project) {
+        todo!("reserve_ids")
+    }
+}
+
+impl Edit for ReplaceClipEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, _project: &mut Project) {
+        todo!("apply_project")
+    }
+
+    fn revert_project(&self, _project: &mut Project) {
+        todo!("revert_project")
+    }
+
+    fn label(&self) -> String {
+        todo!("label")
+    }
+}
+
+/// Edit zum Löschen von `clip`, `None` wenn es den Clip nicht gibt.
+pub fn delete_edit(_project: &Project, _clip: ClipId) -> Option<ReplaceClipEdit> {
+    todo!("delete_edit")
+}
+
+/// Edit zum Duplizieren von `clip` direkt hinter dem Original (Beginn = Ende des Originals,
+/// gleiche Spur) mit der Kennung `new_id`. `None` wenn es den Clip nicht gibt.
+pub fn duplicate_edit(
+    _project: &Project,
+    _clip: ClipId,
+    _new_id: ClipId,
+) -> Option<ReplaceClipEdit> {
+    todo!("duplicate_edit")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::design::{HEADER_H, TRACK_ROW_H};
+    use crate::timeline::geometry::{clip_rect, row_top};
+    use rustdaw_model::{ClipContent, Rgb, Track};
+
+    const ROW_H: f32 = TRACK_ROW_H;
+    const M44: TimeSig = TimeSig::COMMON;
+
+    fn audio_clip(id: u32, start: u64, length: u64, offset: u64) -> Clip {
+        Clip {
+            id: ClipId(id),
+            start: Tick(start),
+            length: Tick(length),
+            offset: Tick(offset),
+            name: format!("Clip {id}"),
+            color: None,
+            content: ClipContent::Audio {
+                asset: rustdaw_model::AssetId(1),
+                gain_db: 0.0,
+            },
+        }
+    }
+
+    fn midi_clip(id: u32, start: u64, length: u64) -> Clip {
+        Clip {
+            content: ClipContent::Midi { notes: Vec::new() },
+            ..audio_clip(id, start, length, 0)
+        }
+    }
+
+    /// Spur 1 Audio mit Clips 10 (3840..11520), 11 (15360..19200) und 12 (30720..38400, Offset
+    /// 1920), Spur 2 Audio mit 20, Spur 3 MIDI mit 30, Spur 4 Bus.
+    fn project() -> Project {
+        let mut p = Project::new("T");
+        let mut a = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
+        a.clips = vec![
+            audio_clip(10, 3840, 7680, 0),
+            audio_clip(11, 15_360, 3840, 0),
+            audio_clip(12, 30_720, 7680, 1920),
+        ];
+        let mut b = Track::new(TrackId(2), "B", Rgb(1, 2, 3), TrackKind::Audio);
+        b.clips = vec![audio_clip(20, 0, 3840, 0)];
+        let mut c = Track::new(TrackId(3), "C", Rgb(1, 2, 3), TrackKind::Midi);
+        c.clips = vec![midi_clip(30, 0, 3840)];
+        let d = Track::new(TrackId(4), "D", Rgb(1, 2, 3), TrackKind::Bus);
+        p.tracks = vec![a, b, c, d];
+        p
+    }
+
+    fn ptr(tick: f64, track: Option<u32>) -> Pointer {
+        Pointer {
+            tick,
+            track: track.map(TrackId),
+            px: (tick as f32, 0.0),
+            alt: false,
+        }
+    }
+
+    /// Zug am Clip `clip` auf Spur `track`, gegriffen bei `grab` Ticks.
+    fn start_drag(p: &Project, track: u32, clip: u32, zone: GrabZone, grab: f64) -> DragState {
+        let mut d = DragState::default();
+        assert!(d.begin(
+            p,
+            TrackId(track),
+            ClipId(clip),
+            zone,
+            ptr(grab, Some(track))
+        ));
+        d
+    }
+
+    fn ids(p: &Project, track: u32) -> Vec<u32> {
+        p.track(TrackId(track))
+            .map(|t| t.clips.iter().map(|c| c.id.0).collect())
+            .unwrap_or_default()
+    }
+
+    fn find(p: &Project, id: u32) -> Option<&Clip> {
+        p.tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == ClipId(id))
+    }
+
+    // --- Greifzonen -----------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn grab_zones_are_six_pixels_at_the_edges() {
+        let r = Rect::new(100.0, 0.0, 200.0, 40.0);
+        assert_eq!(grab_zone(r, 100.0), GrabZone::LeftEdge);
+        assert_eq!(grab_zone(r, 105.9), GrabZone::LeftEdge);
+        assert_eq!(grab_zone(r, 106.0), GrabZone::Body);
+        assert_eq!(grab_zone(r, 200.0), GrabZone::Body);
+        assert_eq!(grab_zone(r, 293.9), GrabZone::Body);
+        assert_eq!(grab_zone(r, 294.0), GrabZone::RightEdge);
+        assert_eq!(grab_zone(r, 299.9), GrabZone::RightEdge);
+        const { assert!(EDGE_GRAB_PX == 6.0) };
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn narrow_clips_keep_a_body_to_grab() {
+        let r = Rect::new(0.0, 0.0, 12.0, 40.0);
+        assert_eq!(grab_zone(r, 1.0), GrabZone::LeftEdge);
+        assert_eq!(grab_zone(r, 6.0), GrabZone::Body);
+        assert_eq!(grab_zone(r, 11.0), GrabZone::RightEdge);
+        // Winzig und entartet: kein Panic.
+        let _ = grab_zone(Rect::new(0.0, 0.0, 0.0, 0.0), 0.0);
+        let _ = grab_zone(Rect::new(0.0, 0.0, 3.0, 40.0), f32::NAN);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clip_zone_at_finds_clip_track_and_zone() {
+        let p = project();
+        let vp = Viewport::new(960.0, 0.025);
+        let top = HEADER_H + row_top(0, ROW_H, 0.0);
+        let rect = clip_rect(&p.tracks[0].clips[0], &vp, top, ROW_H);
+        let y = rect.y + rect.h / 2.0;
+        assert_eq!(
+            clip_zone_at(&p, &vp, ROW_H, 0.0, rect.x + 1.0, y),
+            Some((TrackId(1), ClipId(10), GrabZone::LeftEdge))
+        );
+        assert_eq!(
+            clip_zone_at(&p, &vp, ROW_H, 0.0, rect.x + rect.w / 2.0, y),
+            Some((TrackId(1), ClipId(10), GrabZone::Body))
+        );
+        assert_eq!(
+            clip_zone_at(&p, &vp, ROW_H, 0.0, rect.right() - 1.0, y),
+            Some((TrackId(1), ClipId(10), GrabZone::RightEdge))
+        );
+        assert_eq!(clip_zone_at(&p, &vp, ROW_H, 0.0, rect.x - 20.0, y), None);
+        assert_eq!(clip_zone_at(&p, &vp, ROW_H, 0.0, 100.0, 3.0), None);
+    }
+
+    // --- Regeln ---------------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn only_equal_kinds_are_compatible_and_bus_takes_nothing() {
+        use TrackKind::{Audio, Bus, Midi};
+        assert!(compatible(Audio, Audio));
+        assert!(compatible(Midi, Midi));
+        assert!(!compatible(Audio, Midi));
+        assert!(!compatible(Midi, Audio));
+        assert!(!compatible(Audio, Bus));
+        assert!(!compatible(Bus, Bus));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn min_length_is_one_snap_step_or_one_tick() {
+        assert_eq!(min_length(Snap::Off, M44), Tick(1));
+        assert_eq!(min_length(Snap::Bar, M44), Tick(3840));
+        assert_eq!(min_length(Snap::Beat, M44), Tick(960));
+        assert_eq!(min_length(Snap::Div(16), M44), Tick(240));
+        assert_eq!(min_length(Snap::Triplet(8), M44), Tick(320));
+        assert_eq!(min_length(Snap::Div(7), M44), Tick(1));
+    }
+
+    // --- Verschieben ----------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_snaps_the_start_with_every_snap() {
+        let p = project();
+        for snap in Snap::ALL {
+            let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+            d.update(&p, snap, ptr(4000.0 + 1234.0, Some(1)));
+            let pv = d
+                .preview()
+                .unwrap_or_else(|| panic!("keine Vorschau bei {snap:?}"));
+            // Roher Beginn 3840 + 1234 = 5074.
+            assert_eq!(pv.start, snap.snap(Tick(5074), M44), "{snap:?}");
+            if let Some(step) = snap.step_ticks(M44) {
+                assert_eq!(pv.start.0 % step, 0, "{snap:?}");
+            } else {
+                assert_eq!(pv.start, Tick(5074));
+            }
+            assert_eq!(pv.length, Tick(7680), "{snap:?}");
+            assert_eq!(pv.offset, Tick::ZERO);
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_never_goes_before_tick_zero() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(-50_000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick::ZERO));
+        d.update(&p, Snap::Off, ptr(f64::NAN, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick::ZERO));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn track_change_only_to_the_same_kind() {
+        let p = project();
+        // Audio Clip auf Spur 1: Spur 2 (Audio) ja, Spur 3 (MIDI) und 4 (Bus) nein.
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(9000.0, Some(2)));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(2)));
+        d.update(&p, Snap::Off, ptr(9000.0, Some(3)));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(2)), "bleibt");
+        d.update(&p, Snap::Off, ptr(9000.0, Some(4)));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(2)));
+        d.update(&p, Snap::Off, ptr(9000.0, None));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(2)));
+        d.update(&p, Snap::Off, ptr(9000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(1)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn midi_clips_stay_on_midi_tracks() {
+        let p = project();
+        let mut d = start_drag(&p, 3, 30, GrabZone::Body, 100.0);
+        d.update(&p, Snap::Off, ptr(5000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(3)));
+        d.update(&p, Snap::Off, ptr(5000.0, Some(4)));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(3)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_click_below_the_threshold_changes_nothing() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        assert!(d.is_dragging());
+        let mut near = ptr(4005.0, Some(1));
+        near.px = (4000.0 + DRAG_THRESHOLD_PX - 1.0, 0.0);
+        d.update(&p, Snap::Off, near);
+        assert_eq!(d.preview(), None);
+        assert_eq!(d.finish(false, || ClipId(99)), None);
+        assert!(!d.is_dragging());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_drag_starts_after_the_threshold_and_stays_active() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(4000.0 + 50.0, Some(1)));
+        assert!(d.preview().is_some());
+        // Zurück an den Start: weiter aktiv, aber ohne Änderung kein Edit.
+        d.update(&p, Snap::Off, ptr(4000.0, Some(1)));
+        assert!(d.preview().is_some());
+        assert_eq!(d.finish(false, || ClipId(99)), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn escape_cancels_without_an_edit() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(9000.0, Some(2)));
+        assert!(d.cancel());
+        assert_eq!(d.preview(), None);
+        assert!(!d.is_dragging());
+        assert_eq!(d.finish(false, || ClipId(99)), None);
+        assert!(!d.cancel(), "nichts mehr zu brechen");
+        // Das Projekt wurde nie angefasst.
+        assert_eq!(p, project());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn begin_fails_for_a_missing_clip() {
+        let p = project();
+        let mut d = DragState::default();
+        assert!(!d.begin(
+            &p,
+            TrackId(1),
+            ClipId(999),
+            GrabZone::Body,
+            ptr(0.0, Some(1))
+        ));
+        // Falsche Spur zum Clip.
+        assert!(!d.begin(
+            &p,
+            TrackId(2),
+            ClipId(10),
+            GrabZone::Body,
+            ptr(0.0, Some(2))
+        ));
+        assert!(!d.is_dragging());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_edit_goes_to_the_top_of_the_target_track() {
+        let mut p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        // Auf Spur 2, dort liegt Clip 20 (0..3840): 10 überlappt ihn nach dem Verschieben.
+        d.update(&p, Snap::Div(4), ptr(4000.0 - 3840.0 + 100.0, Some(2)));
+        let edit = d.finish(false, || ClipId(99)).expect("Edit");
+        assert_eq!(edit.kind, ClipEditKind::Move);
+        edit.apply_project(&mut p);
+        assert_eq!(ids(&p, 1), vec![11, 12]);
+        assert_eq!(ids(&p, 2), vec![20, 10], "der bewegte Clip liegt oben");
+        assert_eq!(find(&p, 10).map(|c| c.start), Some(Tick::ZERO));
+        edit.revert_project(&mut p);
+        assert_eq!(p, project());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_within_a_track_goes_on_top_and_undo_restores_the_order() {
+        let mut p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Beat, ptr(4000.0 + 960.0, Some(1)));
+        let edit = d.finish(false, || ClipId(99)).expect("Edit");
+        edit.apply_project(&mut p);
+        assert_eq!(ids(&p, 1), vec![11, 12, 10]);
+        assert_eq!(find(&p, 10).map(|c| c.start), Some(Tick(4800)));
+        // Ein zweites Mal anwenden ändert nichts.
+        edit.apply_project(&mut p);
+        assert_eq!(ids(&p, 1), vec![11, 12, 10]);
+        edit.revert_project(&mut p);
+        assert_eq!(p, project());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_copy_keeps_the_original_and_takes_the_id_from_the_caller() {
+        let mut p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Beat, ptr(4000.0 + 3840.0, Some(2)));
+        let mut calls = 0;
+        let edit = d
+            .finish(true, || {
+                calls += 1;
+                ClipId(77)
+            })
+            .expect("Edit");
+        assert_eq!(calls, 1);
+        assert_eq!(edit.kind, ClipEditKind::Copy);
+        assert_eq!(edit.new_clip_id(), Some(ClipId(77)));
+        edit.apply_project(&mut p);
+        assert_eq!(ids(&p, 1), vec![10, 11, 12], "Original bleibt");
+        assert_eq!(ids(&p, 2), vec![20, 77]);
+        assert_eq!(find(&p, 77).map(|c| c.start), Some(Tick(7680)));
+        assert_eq!(find(&p, 77).map(|c| c.length), Some(Tick(7680)));
+        edit.revert_project(&mut p);
+        assert_eq!(p, project());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_copy_without_a_change_makes_no_id_and_no_edit() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(4000.0 + 50.0, Some(1)));
+        d.update(&p, Snap::Off, ptr(4000.0, Some(1)));
+        let mut called = false;
+        let edit = d.finish(true, || {
+            called = true;
+            ClipId(77)
+        });
+        assert_eq!(edit, None);
+        assert!(!called);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_preview_marks_a_copy_while_alt_is_held() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        let mut moved = ptr(9000.0, Some(1));
+        moved.alt = true;
+        d.update(&p, Snap::Off, moved);
+        assert_eq!(d.preview().map(|v| v.copy), Some(true));
+        d.update(&p, Snap::Off, ptr(9000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.copy), Some(false));
+    }
+
+    // --- Ränder ---------------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn left_resize_moves_the_start_and_the_offset_so_the_content_stays() {
+        let p = project();
+        // Clip 12: 30720..38400, Offset 1920.
+        let mut d = start_drag(&p, 1, 12, GrabZone::LeftEdge, 30_720.0);
+        d.update(&p, Snap::Div(4), ptr(30_720.0 + 960.0, Some(1)));
+        let pv = d.preview().expect("Vorschau");
+        assert_eq!(pv.start, Tick(31_680));
+        assert_eq!(pv.length, Tick(6720));
+        assert_eq!(pv.offset, Tick(2880));
+        // Ende und Inhalt stehen: start - offset und end bleiben.
+        assert_eq!(pv.start.0 + pv.length.0, 38_400);
+        assert_eq!(pv.start.0 - pv.offset.0, 30_720 - 1920);
+        // Nach links verlängern holt Material zurück.
+        d.update(&p, Snap::Div(4), ptr(30_720.0 - 960.0, Some(1)));
+        let pv = d.preview().expect("Vorschau");
+        assert_eq!(
+            (pv.start, pv.length, pv.offset),
+            (Tick(29_760), Tick(8640), Tick(960))
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn left_resize_cannot_reach_before_the_start_of_the_material() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 12, GrabZone::LeftEdge, 30_720.0);
+        d.update(&p, Snap::Off, ptr(-9999.0, Some(1)));
+        let pv = d.preview().expect("Vorschau");
+        assert_eq!(pv.offset, Tick::ZERO);
+        assert_eq!(pv.start, Tick(30_720 - 1920));
+        assert_eq!(pv.start.0 + pv.length.0, 38_400);
+        // Clip ohne Offset: der Beginn kann nicht nach links.
+        let mut d = start_drag(&p, 1, 10, GrabZone::LeftEdge, 3840.0);
+        d.update(&p, Snap::Off, ptr(1000.0, Some(1)));
+        let pv = d.preview().expect("Vorschau");
+        assert_eq!((pv.start, pv.offset), (Tick(3840), Tick::ZERO));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn left_resize_keeps_the_minimum_length() {
+        let p = project();
+        for snap in Snap::ALL {
+            let min = min_length(snap, M44);
+            let mut d = start_drag(&p, 1, 12, GrabZone::LeftEdge, 30_720.0);
+            d.update(&p, snap, ptr(1_000_000.0, Some(1)));
+            let pv = d.preview().expect("Vorschau");
+            assert_eq!(pv.length, min, "{snap:?}");
+            assert_eq!(pv.start.0 + pv.length.0, 38_400, "{snap:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn right_resize_changes_only_the_length_and_snaps_the_end() {
+        let p = project();
+        // Clip 10: 3840..11520.
+        let mut d = start_drag(&p, 1, 10, GrabZone::RightEdge, 11_520.0);
+        d.update(&p, Snap::Div(4), ptr(11_520.0 + 1000.0, Some(1)));
+        let pv = d.preview().expect("Vorschau");
+        // Rohes Ende 12520, eingerastet 12480.
+        assert_eq!(
+            (pv.start, pv.length, pv.offset),
+            (Tick(3840), Tick(8640), Tick::ZERO)
+        );
+        // Der Spurwechsel gilt nur beim Verschieben.
+        d.update(&p, Snap::Div(4), ptr(11_520.0 + 1000.0, Some(2)));
+        assert_eq!(d.preview().map(|v| v.track), Some(TrackId(1)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn right_resize_keeps_the_minimum_length_with_every_snap() {
+        let p = project();
+        for snap in Snap::ALL {
+            let min = min_length(snap, M44);
+            let mut d = start_drag(&p, 1, 10, GrabZone::RightEdge, 11_520.0);
+            d.update(&p, snap, ptr(-5000.0, Some(1)));
+            let pv = d.preview().expect("Vorschau");
+            assert_eq!(pv.length, min, "{snap:?}");
+            assert_eq!(pv.start, Tick(3840));
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn resize_edit_replaces_in_place_and_undo_restores() {
+        let mut p = project();
+        let mut d = start_drag(&p, 1, 11, GrabZone::RightEdge, 19_200.0);
+        d.update(&p, Snap::Beat, ptr(19_200.0 + 1920.0, Some(1)));
+        let edit = d.finish(false, || ClipId(99)).expect("Edit");
+        assert_eq!(edit.kind, ClipEditKind::Resize);
+        edit.apply_project(&mut p);
+        assert_eq!(ids(&p, 1), vec![10, 11, 12], "bleibt an seinem Platz");
+        assert_eq!(find(&p, 11).map(|c| c.length), Some(Tick(5760)));
+        edit.revert_project(&mut p);
+        assert_eq!(p, project());
+    }
+
+    // --- Löschen und Duplizieren ----------------------------------------------------------
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn delete_removes_the_clip_and_undo_puts_it_back_in_place() {
+        let mut p = project();
+        let edit = delete_edit(&p, ClipId(11)).expect("Edit");
+        assert_eq!(edit.kind, ClipEditKind::Delete);
+        edit.apply_project(&mut p);
+        assert_eq!(ids(&p, 1), vec![10, 12]);
+        edit.revert_project(&mut p);
+        assert_eq!(p, project());
+        assert_eq!(delete_edit(&p, ClipId(999)), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn duplicate_lands_directly_behind_the_original_with_a_new_id() {
+        let mut p = project();
+        let new_id = p.next_clip_id();
+        let edit = duplicate_edit(&p, ClipId(10), new_id).expect("Edit");
+        assert_eq!(edit.kind, ClipEditKind::Duplicate);
+        assert_eq!(edit.new_clip_id(), Some(new_id));
+        edit.apply_project(&mut p);
+        let copy = find(&p, new_id.0).expect("Kopie");
+        assert_eq!(copy.start, Tick(11_520), "direkt hinter dem Original");
+        assert_eq!((copy.length, copy.offset), (Tick(7680), Tick::ZERO));
+        assert_eq!(ids(&p, 1).last(), Some(&new_id.0), "oben");
+        assert_eq!(find(&p, 10).map(|c| c.start), Some(Tick(3840)));
+        assert_ne!(new_id, ClipId(10));
+        edit.revert_project(&mut p);
+        assert_eq!(ids(&p, 1), vec![10, 11, 12]);
+        assert_eq!(duplicate_edit(&p, ClipId(999), ClipId(5)), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn reserve_ids_keeps_the_counter_ahead_of_a_foreign_id() {
+        let mut p = project();
+        // Die Ansicht hat aus ihrer Kopie ClipId(0) vergeben, das Projekt der Seite zählt noch
+        // bei 0.
+        let edit = duplicate_edit(&p, ClipId(10), ClipId(0)).expect("Edit");
+        edit.reserve_ids(&mut p);
+        assert!(p.next_clip_id() > ClipId(0));
+        // Ohne neue Kennung (Verschieben) passiert nichts.
+        let mv = delete_edit(&p, ClipId(10)).expect("Edit");
+        let mut q = project();
+        mv.reserve_ids(&mut q);
+        assert_eq!(q.next_clip_id(), ClipId(0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn edits_leave_the_project_alone_when_the_target_track_is_gone() {
+        let mut p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(9000.0, Some(2)));
+        let edit = d.finish(false, || ClipId(99)).expect("Edit");
+        p.tracks.retain(|t| t.id != TrackId(2));
+        let before = p.clone();
+        edit.apply_project(&mut p);
+        assert_eq!(p, before, "der Clip geht nicht verloren");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn labels_are_german_and_name_the_clip() {
+        let p = project();
+        assert_eq!(
+            delete_edit(&p, ClipId(10)).map(|e| e.label()),
+            Some("Clip 10 löschen".to_owned())
+        );
+        assert_eq!(
+            duplicate_edit(&p, ClipId(10), ClipId(5)).map(|e| e.label()),
+            Some("Clip 10 duplizieren".to_owned())
+        );
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(9000.0, Some(1)));
+        assert_eq!(
+            d.finish(false, || ClipId(9)).map(|e| e.label()),
+            Some("Clip 10 verschieben".to_owned())
+        );
+        let mut d = start_drag(&p, 1, 10, GrabZone::RightEdge, 11_520.0);
+        d.update(&p, Snap::Off, ptr(12_000.0, Some(1)));
+        assert_eq!(
+            d.finish(false, || ClipId(9)).map(|e| e.label()),
+            Some("Clip 10 in der Länge ändern".to_owned())
+        );
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, Snap::Off, ptr(9000.0, Some(1)));
+        assert_eq!(
+            d.finish(true, || ClipId(9)).map(|e| e.label()),
+            Some("Clip 10 kopieren".to_owned())
+        );
+        // Ohne Namen: nur "Clip".
+        let mut q = project();
+        if let Some(c) = q.tracks[0].clips.first_mut() {
+            c.name.clear();
+        }
+        assert_eq!(
+            delete_edit(&q, ClipId(10)).map(|e| e.label()),
+            Some("Clip löschen".to_owned())
+        );
+    }
+}
