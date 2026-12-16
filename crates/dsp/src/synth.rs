@@ -260,7 +260,15 @@ impl<const N: usize> Synth<N> {
     /// Laesst alle klingenden Stimmen in `seconds` ausklingen, auch die schon losgelassenen,
     /// und verwirft wartende Ereignisse. Fuer Spruenge der Wiedergabe (Seek, Schleife, Stop):
     /// kurz genug, dass nichts nachhaengt, lang genug, dass nichts knackt.
-    pub fn release_all_in(&mut self, _seconds: f32) {}
+    pub fn release_all_in(&mut self, seconds: f32) {
+        self.events.clear();
+        // Gehaltene Stimmen gelten jetzt als losgelassen, freigegeben werden sie wie sonst am
+        // Ende ihrer Huellkurve in `render_chunk`.
+        let _ = self.pool.all_notes_off();
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            v.amp.release_in(seconds);
+        }
+    }
 
     /// Anzahl der klingenden Stimmen.
     pub fn active_voices(&self) -> usize {
@@ -533,7 +541,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_all_in_silences_every_voice_quickly() {
         let mut s = synth(quick());
         s.note_on(60, 1.0, 0);

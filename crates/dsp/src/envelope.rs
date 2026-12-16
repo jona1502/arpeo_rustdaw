@@ -135,7 +135,23 @@ impl Adsr {
 
     /// Wie [`Adsr::gate_off`], aber die Release Phase dauert `seconds` statt der eingestellten
     /// Zeit. Fuer kurzes Ausklingen ohne Knacken, etwa wenn eine Wiedergabe springt.
-    pub fn release_in(&mut self, _seconds: f32) {}
+    ///
+    /// Eine nicht endliche oder negative Zeit endet im naechsten Sample.
+    pub fn release_in(&mut self, seconds: f32) {
+        if self.stage == Stage::Idle {
+            return;
+        }
+        if self.level <= 0.0 {
+            self.reset();
+            return;
+        }
+        let seconds = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        self.start_segment(Stage::Release, 0.0, seconds);
+    }
 
     /// Setzt die Huellkurve sofort auf 0 zurueck.
     pub fn reset(&mut self) {
@@ -350,7 +366,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_in_ends_in_the_given_time_from_the_current_level() {
         for curve in [Curve::Linear, Curve::Exponential] {
             let mut e = adsr(curve);
@@ -390,7 +405,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_in_while_idle_or_with_bad_time_does_not_hang() {
         let mut e = adsr(Curve::Exponential);
         e.release_in(0.001);
