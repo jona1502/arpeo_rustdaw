@@ -3,7 +3,7 @@
 //! Die Shell fragt hier, welchen Clip die Piano Roll zeigen soll (den gewählten Clip der
 //! Zeitleiste mit seiner Spurfarbe) und mit welcher Taktart sie rastet.
 
-use rustdaw_model::{Clip, ClipContent, ClipId, Note, Project, Rgb, TimeSig, TrackId, TrackKind};
+use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, TimeSig, TrackId};
 
 /// Der gewählte Clip mit Spur und Spurfarbe, `None` ohne Auswahl oder wenn es ihn nicht mehr
 /// gibt. Audio Clips kommen auch zurück, die Ansicht zeigt dann ihren Hinweis.
@@ -23,50 +23,19 @@ pub fn clip_meter(project: &Project, clip: &Clip) -> TimeSig {
     map.time_sig_at_bar(map.tick_to_barbeat(clip.start).bar)
 }
 
-/// Noten anderer MIDI Clips als Ghost Notes für den Clip `(track, clip)`.
-///
-/// Das sind die Noten aller anderen MIDI Clips derselben Spur und aller MIDI Spuren, soweit sie
-/// zeitlich mit dem Clip überlappen. Die Anfänge sind relativ zum Clipanfang, Noten vor dem
-/// Anfang beginnen bei 0, alles wird auf die Länge des Clips und die Länge des Quellclips
-/// beschnitten. Wie die Piano Roll selbst ignoriert die Rechnung `Clip::offset`. Die Liste ist
-/// nach Anfang und Tonhöhe sortiert, leer ohne den Clip.
+/// Noten anderer MIDI Clips als Ghost Notes für den Clip `(track, clip)`, ohne ihren
+/// Herkunftsclip. Regeln wie [`super::ghosts::collect`].
 pub fn ghost_notes(project: &Project, track: TrackId, clip: ClipId) -> Vec<Note> {
-    let Some(this) = project
-        .track(track)
-        .and_then(|t| t.clips.iter().find(|c| c.id == clip))
-    else {
-        return Vec::new();
-    };
-    let window_end = this.start.saturating_add(this.length);
-    let mut out = Vec::new();
-    for t in project.tracks.iter().filter(|t| t.kind == TrackKind::Midi) {
-        for other in t.clips.iter().filter(|c| !(t.id == track && c.id == clip)) {
-            let ClipContent::Midi { notes } = &other.content else {
-                continue;
-            };
-            let source_end = other.start.saturating_add(other.length);
-            let limit = source_end.min(window_end);
-            out.extend(notes.iter().filter_map(|n| {
-                let start = other.start.saturating_add(n.start);
-                let end = start.saturating_add(n.length).min(limit);
-                // Leere oder ganz außerhalb liegende Stücke fallen weg.
-                let from = start.max(this.start);
-                (from < end).then(|| Note {
-                    start: from.saturating_sub(this.start),
-                    length: end.saturating_sub(from),
-                    ..*n
-                })
-            }));
-        }
-    }
-    out.sort_by_key(|n| (n.start, n.pitch));
-    out
+    super::ghosts::collect(project, track, clip)
+        .into_iter()
+        .map(|g| g.note)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Tick, Track};
+    use rustdaw_model::{ClipContent, Tick, Track, TrackKind};
 
     fn project() -> Project {
         let mut p = Project::new("T");

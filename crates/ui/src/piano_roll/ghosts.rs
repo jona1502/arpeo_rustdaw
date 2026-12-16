@@ -6,7 +6,7 @@
 //! ([`to_local`], [`to_song`]), der Filter nach Schalter und Quelle ([`visible`]) und der
 //! Treffertest für Strg+Klick ([`ghost_at`]).
 
-use rustdaw_model::{ClipId, Note, Project, Tick, TrackId};
+use rustdaw_model::{ClipContent, ClipId, Note, Project, Tick, TrackId, TrackKind};
 
 /// Woher die Ghost Notes kommen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,13 +24,18 @@ impl GhostSource {
 
     /// Deutscher Name für den Knopf.
     pub fn label(self) -> &'static str {
-        let _ = self;
-        ""
+        match self {
+            GhostSource::AllTracks => "Alle Spuren",
+            GhostSource::ThisTrack => "Diese Spur",
+        }
     }
 
     /// Die nächste Quelle, nach der letzten wieder die erste.
     pub fn next(self) -> GhostSource {
-        self
+        match self {
+            GhostSource::AllTracks => GhostSource::ThisTrack,
+            GhostSource::ThisTrack => GhostSource::AllTracks,
+        }
     }
 }
 
@@ -55,12 +60,18 @@ impl Default for GhostSettings {
 impl GhostSettings {
     /// Schaltet die Ghost Notes ein oder aus, die Quelle bleibt.
     pub fn toggled(self) -> Self {
-        self
+        Self {
+            visible: !self.visible,
+            ..self
+        }
     }
 
     /// Schaltet zur nächsten Quelle weiter, der Schalter bleibt.
     pub fn next_source(self) -> Self {
-        self
+        Self {
+            source: self.source.next(),
+            ..self
+        }
     }
 }
 
@@ -77,14 +88,12 @@ pub struct Ghost {
 
 /// Song Tick als Tick im Clip, der bei `clip_start` beginnt. `None` vor dem Clipanfang.
 pub fn to_local(clip_start: Tick, song: Tick) -> Option<Tick> {
-    let _ = (clip_start, song);
-    None
+    song.0.checked_sub(clip_start.0).map(Tick)
 }
 
 /// Tick im Clip, der bei `clip_start` beginnt, als Song Tick. Sättigt am Ende des Wertebereichs.
 pub fn to_song(clip_start: Tick, local: Tick) -> Tick {
-    let _ = (clip_start, local);
-    Tick::ZERO
+    clip_start.saturating_add(local)
 }
 
 /// Ghost Notes für den Clip `(track, clip)`.
@@ -95,28 +104,71 @@ pub fn to_song(clip_start: Tick, local: Tick) -> Tick {
 /// beschnitten. Wie die Piano Roll selbst ignoriert die Rechnung `Clip::offset`. Die Liste ist
 /// nach Anfang und Tonhöhe sortiert, leer ohne den Clip.
 pub fn collect(project: &Project, track: TrackId, clip: ClipId) -> Vec<Ghost> {
-    let _ = (project, track, clip);
-    Vec::new()
+    let Some(this) = project
+        .track(track)
+        .and_then(|t| t.clips.iter().find(|c| c.id == clip))
+    else {
+        return Vec::new();
+    };
+    let window_end = this.start.saturating_add(this.length);
+    let mut out = Vec::new();
+    for t in project.tracks.iter().filter(|t| t.kind == TrackKind::Midi) {
+        for other in t.clips.iter().filter(|c| !(t.id == track && c.id == clip)) {
+            let ClipContent::Midi { notes } = &other.content else {
+                continue;
+            };
+            let limit = other.start.saturating_add(other.length).min(window_end);
+            out.extend(notes.iter().filter_map(|n| {
+                let start = to_song(other.start, n.start);
+                let end = start.saturating_add(n.length).min(limit);
+                // Leere oder ganz außerhalb liegende Stücke fallen weg.
+                let from = to_local(this.start, start.max(this.start))?;
+                let to = to_local(this.start, end)?;
+                (from < to).then(|| Ghost {
+                    track: t.id,
+                    clip: other.id,
+                    note: Note {
+                        start: from,
+                        length: Tick(to.0 - from.0),
+                        ..*n
+                    },
+                })
+            }));
+        }
+    }
+    out.sort_by_key(|g| (g.note.start, g.note.pitch));
+    out
 }
 
 /// Die Ghost Notes, die nach `settings` zu sehen sind. `own_track` ist die Spur des offenen
 /// Clips, für [`GhostSource::ThisTrack`]. Ausgeschaltet bleibt nichts.
 pub fn visible(ghosts: &[Ghost], settings: GhostSettings, own_track: TrackId) -> Vec<Ghost> {
-    let _ = (ghosts, settings, own_track);
-    Vec::new()
+    if !settings.visible {
+        return Vec::new();
+    }
+    ghosts
+        .iter()
+        .filter(|g| match settings.source {
+            GhostSource::AllTracks => true,
+            GhostSource::ThisTrack => g.track == own_track,
+        })
+        .copied()
+        .collect()
 }
 
 /// Die Ghost Note an `tick` (im Clip) und `pitch`, die zuletzt gezeichnete gewinnt. `None`
 /// ohne Treffer. Eine Note deckt `start..start + length` ab, mindestens einen Tick.
 pub fn ghost_at(ghosts: &[Ghost], tick: Tick, pitch: u8) -> Option<&Ghost> {
-    let _ = (ghosts, tick, pitch);
-    None
+    ghosts.iter().rev().find(|g| {
+        let end = g.note.start.0.saturating_add(g.note.length.0.max(1));
+        g.note.pitch == pitch && (g.note.start.0..end).contains(&tick.0)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Clip, ClipContent, Rgb, Track, TrackKind};
+    use rustdaw_model::{Clip, Rgb, Track};
 
     fn n(start: u64, length: u64, pitch: u8) -> Note {
         Note {
@@ -168,7 +220,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn song_and_clip_ticks_map_both_ways() {
         assert_eq!(to_local(Tick(1000), Tick(1250)), Some(Tick(250)));
         assert_eq!(to_local(Tick(1000), Tick(1000)), Some(Tick::ZERO));
@@ -182,7 +233,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn collected_ghosts_know_their_clip_and_are_relative_to_the_open_clip() {
         let ghosts = collect(&project(), TrackId(0), ClipId(7));
         assert_eq!(
@@ -199,7 +249,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn this_track_keeps_only_ghosts_of_the_own_track() {
         let ghosts = collect(&project(), TrackId(0), ClipId(7));
         let all = GhostSettings::default();
@@ -227,7 +276,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggling_and_cycling_keep_the_other_field() {
         let s = GhostSettings::default();
         assert!(s.visible);
@@ -241,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sources_have_distinct_german_labels() {
         assert_eq!(GhostSource::AllTracks.label(), "Alle Spuren");
         assert_eq!(GhostSource::ThisTrack.label(), "Diese Spur");
@@ -249,7 +296,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_test_finds_the_ghost_under_the_pointer_and_the_last_wins() {
         let ghosts = vec![
             ghost(0, 8, n(100, 100, 60)),
