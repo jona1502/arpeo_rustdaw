@@ -1,0 +1,34 @@
+# Entscheidungen
+
+Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-titel.md`. Sie beschreibt den Kontext, die Entscheidung und die Folgen. Nummern werden fortlaufend vergeben und nie wiederverwendet. Jede neue Entscheidung bekommt eine Zeile in dieser Tabelle.
+
+| Nr | Titel | Datei |
+| --- | --- | --- |
+| 0001 | Workspace Layout | [0001-workspace-layout.md](0001-workspace-layout.md) |
+| 0002 | Protokoll Version 1 | [0002-protocol-v1.md](0002-protocol-v1.md) |
+| 0003 | gpui Shell | [0003-gpui-shell.md](0003-gpui-shell.md) |
+| 0004 | Engine Link | [0004-engine-link.md](0004-engine-link.md) |
+| 0005 | Undo Verlauf | [0005-undo-history.md](0005-undo-history.md) |
+| 0006 | Befehlspalette | [0006-command-palette.md](0006-command-palette.md) |
+| 0007 | Dock Layout | [0007-dock-layout.md](0007-dock-layout.md) |
+| 0008 | Drag and Drop | [0008-drag-and-drop.md](0008-drag-and-drop.md) |
+| 0009 | Theme Modi | [0009-theme-modes.md](0009-theme-modes.md) |
+| 0010 | Datenmodell der Song Seite | [0010-song-data-model.md](0010-song-data-model.md) |
+| 0011 | Seiten Song und Beat | [0011-pages.md](0011-pages.md) |
+| 0012 | Design Tokens, Icons und Schrift | [0012-design-tokens.md](0012-design-tokens.md) |
+
+## Vorlage
+
+```
+# NNNN Titel
+
+Kurzer Satz zum Kontext, also was entschieden werden muss und warum.
+
+## Entscheidung
+
+Was gilt ab jetzt.
+
+## Folgen
+
+Was dadurch einfacher oder schwerer wird.
+```
