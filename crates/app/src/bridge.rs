@@ -257,8 +257,35 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
 /// wie die Startzeilen. Eine Id ohne Platz in der Bank wird übergangen. Liest mit `take`, setzt
 /// also Spitzen und Clip zurück: Es darf nur einen Aufrufer geben, den Poll der Oberfläche.
 pub fn meter_events(reader: &MeterReader, tracks: &[TrackId], sink: &mut dyn FnMut(Event)) {
+    meter_events_with_plan(reader, tracks, &[], sink);
+}
+
+/// Wie [`meter_events`], dazu nach den Spuren des Testmusters die Pegel der Clip Spuren:
+/// `plan_tracks[i]` ist die Id der Plan Spur `i` (Projekt Spur in der Reihenfolge des Plan
+/// Bauers), gemessen nach ihrem Fader. Plan Spuren ohne Meter (ab `PLAN_MIX_TRACKS`) fehlen.
+///
+/// Projekt Spuren zählen ab 0 wie die Spuren des Testmusters. Hat eine Spur des Testmusters
+/// dieselbe Id wie eine Clip Spur, gilt nur der Pegel der Clip Spur, je Id kommt also höchstens
+/// ein Pegel.
+pub fn meter_events_with_plan(
+    reader: &MeterReader,
+    tracks: &[TrackId],
+    plan_tracks: &[TrackId],
+    sink: &mut dyn FnMut(Event),
+) {
     for (i, &id) in tracks.iter().enumerate() {
+        if plan_tracks.contains(&id) {
+            continue;
+        }
         if let Some(reading) = reader.take_track(i) {
+            sink(Event::Level {
+                target: MeterTarget::Track(id),
+                level: level_of(reading),
+            });
+        }
+    }
+    for (i, &id) in plan_tracks.iter().enumerate() {
+        if let Some(reading) = reader.take_plan_track(i) {
             sink(Event::Level {
                 target: MeterTarget::Track(id),
                 level: level_of(reading),
@@ -269,16 +296,6 @@ pub fn meter_events(reader: &MeterReader, tracks: &[TrackId], sink: &mut dyn FnM
         target: MeterTarget::Master,
         level: level_of(reader.take_master()),
     });
-}
-
-/// Wie [`meter_events`], dazu die Pegel der Clip Spuren. Stub, folgt im nächsten Commit.
-pub fn meter_events_with_plan(
-    reader: &MeterReader,
-    tracks: &[TrackId],
-    _plan_tracks: &[TrackId],
-    sink: &mut dyn FnMut(Event),
-) {
-    meter_events(reader, tracks, sink);
 }
 
 /// Ein Messwert der Engine als Protokoll Pegel. Das Clip Flag fällt weg, die Anzeige erkennt
@@ -2432,7 +2449,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_track_levels_are_reported_with_their_track_ids() {
         let (mut core, mut engine, _out) = clip_tracks(vec![TrackId(10), TrackId(11)], 1);
         render_past_latency(&mut engine);
@@ -2449,7 +2465,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_clip_track_shadows_a_pattern_track_with_the_same_id() {
         // Projekt Spuren zählen ab 0 wie die Spuren des Testmusters. Die Clip Spur gewinnt, sonst
         // käme für eine Id zweimal ein Pegel.
