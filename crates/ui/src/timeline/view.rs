@@ -1138,6 +1138,13 @@ impl TimelineView {
         cx.notify();
     }
 
+    /// Ob der Fokus in der Zeitleiste liegt.
+    pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
+    }
+
     fn focus_handle(&mut self, cx: &mut Context<Self>) -> FocusHandle {
         self.focus.get_or_insert_with(|| cx.focus_handle()).clone()
     }

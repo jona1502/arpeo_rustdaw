@@ -670,6 +670,16 @@ impl SongPage {
         }
     }
 
+    /// Ob der Fokus irgendwo auf der Seite liegt (Zeitleiste, Spurliste, Umbenennen).
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.list_focus.contains_focused(window, cx)
+            || self
+                .rename_focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+            || self.timeline.read(cx).has_focus(window, cx)
+    }
+
     /// Gibt der Spurliste den Tastaturfokus (nach einem Klick auf eine Zeile).
     pub(crate) fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.list_focus, cx);
