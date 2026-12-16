@@ -405,6 +405,41 @@ mod file_prefs {
         }
 
         #[test]
+        #[ignore = "implemented in next commit"]
+        fn settings_persist_across_a_restart_next_to_the_rest() {
+            use rustdaw_ui::theme::ThemeMode;
+            use rustdaw_ui::timeline::viewport::Snap;
+            let dir = TempDir::new("prefs-settings");
+            let path = dir.0.join("ui.conf");
+            std::fs::write(&path, "farbe=rot\nbpm_answer=skip\n").unwrap();
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert_eq!(prefs.theme_mode(), ThemeMode::Dark);
+            assert!(prefs.auto_bpm() && prefs.default_snap_on());
+            assert_eq!(prefs.default_grid(), Snap::DEFAULT);
+            prefs.set_theme_mode(ThemeMode::Light);
+            prefs.set_auto_bpm(false);
+            prefs.set_default_grid(Snap::Triplet(8));
+            prefs.set_default_snap_on(false);
+            prefs.set_default_grid(Snap::Off);
+            let again = FilePreferences::open(Some(path.clone()));
+            assert_eq!(again.theme_mode(), ThemeMode::Light);
+            assert!(!again.auto_bpm() && !again.default_snap_on());
+            assert_eq!(again.default_grid(), Snap::Triplet(8));
+            assert_eq!(again.bpm_answer(), Some(BpmAnswer::Skip));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("farbe=rot"), "{text}");
+        }
+
+        #[test]
+        #[ignore = "implemented in next commit"]
+        fn grid_settings_without_a_path_stay_in_memory() {
+            use rustdaw_ui::timeline::viewport::Snap;
+            let prefs = FilePreferences::open(None);
+            prefs.set_default_grid(Snap::Bar);
+            assert_eq!(prefs.default_grid(), Snap::Bar);
+        }
+
+        #[test]
         fn favorites_without_a_path_stay_in_memory() {
             let prefs = FilePreferences::open(None);
             prefs.set_favorites(&[PathBuf::from("/x")]);

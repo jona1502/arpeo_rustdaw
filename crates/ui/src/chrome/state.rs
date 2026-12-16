@@ -13,6 +13,7 @@ use super::popup::{TransportPopup, toggle_snap};
 use super::time_display::TimeFormat;
 use super::volume::{MAX_DB, MIN_DB, db_to_gain, pos_to_db, snap_db, wheel_db, x_to_pos};
 use crate::link::MASTER_VOLUME;
+use crate::settings::Settings;
 use crate::timeline::viewport::Snap;
 
 /// Wie lange eine Meldung (etwa nach einem Drop) in der Titelleiste stehen bleibt.
@@ -114,6 +115,13 @@ impl ChromeState {
     /// Schaltet Auto BPM an oder aus (Rechtsklick auf die BPM Zahl oder Klick auf das Feld).
     pub fn toggle_auto_bpm(&mut self) {
         self.auto_bpm = !self.auto_bpm;
+    }
+
+    /// Übernimmt die Vorgaben aus den Einstellungen: Auto BPM und das gemerkte Raster. Das
+    /// Raster der Zeitleiste setzt die Shell selbst (siehe [`Settings::startup_snap`]).
+    pub fn apply_settings(&mut self, settings: &Settings) {
+        let _ = settings;
+        todo!("implemented in next commit")
     }
 
     /// Öffnet ein Popup der Transportleiste (ein offenes anderes wird ersetzt).
@@ -230,6 +238,25 @@ mod tests {
         assert!(!s.auto_bpm);
         s.toggle_auto_bpm();
         assert!(s.auto_bpm);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn settings_set_auto_bpm_and_the_remembered_grid() {
+        use crate::prefs::MemoryPreferences;
+        use crate::settings::Change;
+        let prefs = MemoryPreferences::default();
+        let mut settings = Settings::load(&prefs);
+        settings.apply(&Change::AutoBpm(false), &prefs);
+        settings.apply(&Change::Grid(Snap::Div(8)), &prefs);
+        let mut s = state();
+        s.apply_settings(&settings);
+        assert!(!s.auto_bpm);
+        assert_eq!(s.last_grid, Snap::Div(8));
+        // Ein ausgeschaltetes Einrasten ändert das gemerkte Raster nicht.
+        settings.apply(&Change::SnapOn(false), &prefs);
+        s.apply_settings(&settings);
+        assert_eq!(s.last_grid, Snap::Div(8));
     }
 
     #[test]

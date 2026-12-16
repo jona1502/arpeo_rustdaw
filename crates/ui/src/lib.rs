@@ -24,6 +24,7 @@ pub mod palette;
 pub mod piano_roll;
 pub mod popup;
 pub mod prefs;
+pub mod settings;
 pub mod shell;
 pub mod shortcuts;
 pub mod shortcuts_view;
