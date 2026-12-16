@@ -5,7 +5,7 @@
 //! (das DSP gehört zu Spur A). Jede Änderung ist ein Projekt Edit mit `apply_project` und
 //! `revert_project`, den die Seite anwendet und als Ereignis meldet.
 
-use rustdaw_model::{Project, Slot, Track, TrackId};
+use rustdaw_model::{INSERT_SLOTS, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
 use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
@@ -143,17 +143,60 @@ pub enum InsertEdit {
     Move(MoveSlotEdit),
 }
 
+impl SetSlotEdit {
+    /// Schreibt `value` in den Platz, eine fehlende Spur oder ein Platz außerhalb bleibt unberührt.
+    fn set(&self, project: &mut Project, value: &Slot) {
+        if let Some(slot) = project
+            .track_mut(self.track)
+            .and_then(|t| t.inserts.get_mut(self.slot))
+        {
+            *slot = value.clone();
+        }
+    }
+}
+
 impl Edit for SetSlotEdit {
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn apply_project(&self, _project: &mut Project) {}
+    fn apply_project(&self, project: &mut Project) {
+        self.set(project, &self.new);
+    }
 
-    fn revert_project(&self, _project: &mut Project) {}
+    fn revert_project(&self, project: &mut Project) {
+        self.set(project, &self.old);
+    }
 
     fn label(&self) -> String {
-        String::new()
+        let name = &self.name;
+        match (&self.old, &self.new) {
+            (Slot::Empty, Slot::Plugin { name: plugin, .. }) => {
+                format!("{plugin} in {name} einsetzen")
+            }
+            (Slot::Plugin { name: plugin, .. }, Slot::Empty) => {
+                format!("{plugin} aus {name} entfernen")
+            }
+            (Slot::Plugin { name: plugin, .. }, Slot::Plugin { bypass: false, .. }) => {
+                format!("{plugin} in {name} nicht mehr umgehen")
+            }
+            (Slot::Plugin { name: plugin, .. }, Slot::Plugin { .. }) => {
+                format!("{plugin} in {name} umgehen")
+            }
+            (Slot::Empty, Slot::Empty) => format!("Insert in {name}"),
+        }
+    }
+}
+
+impl MoveSlotEdit {
+    /// Tauscht die beiden Plätze, fehlende Spur oder Platz außerhalb lassen alles unberührt.
+    fn swap(&self, project: &mut Project) {
+        let Some(track) = project.track_mut(self.track) else {
+            return;
+        };
+        if self.from < INSERT_SLOTS && self.to < INSERT_SLOTS {
+            track.inserts.swap(self.from, self.to);
+        }
     }
 }
 
@@ -162,76 +205,158 @@ impl Edit for MoveSlotEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn apply_project(&self, _project: &mut Project) {}
+    fn apply_project(&self, project: &mut Project) {
+        self.swap(project);
+    }
 
-    fn revert_project(&self, _project: &mut Project) {}
+    fn revert_project(&self, project: &mut Project) {
+        self.swap(project);
+    }
 
     fn label(&self) -> String {
-        String::new()
+        format!("{} in {} verschieben", self.plugin, self.name)
     }
 }
 
 /// Der Edit, der `effect` in den freien Platz `slot` setzt. `None`, wenn es die Spur nicht
 /// gibt, der Platz außerhalb von 0 bis 9 liegt oder schon belegt ist.
 pub fn insert_edit(
-    _project: &Project,
-    _track: TrackId,
-    _slot: usize,
-    _effect: &Effect,
+    project: &Project,
+    track: TrackId,
+    slot: usize,
+    effect: &Effect,
 ) -> Option<SetSlotEdit> {
-    None
+    let t = project.track(track)?;
+    if !matches!(t.inserts.get(slot)?, Slot::Empty) {
+        return None;
+    }
+    Some(SetSlotEdit {
+        track,
+        name: t.name.clone(),
+        slot,
+        old: Slot::Empty,
+        new: Slot::Plugin {
+            name: effect.short.to_string(),
+            bypass: false,
+        },
+    })
 }
 
 /// Der Edit, der das Plugin im Platz `slot` entfernt. `None` bei leerem Platz oder fehlender Spur.
-pub fn remove_edit(_project: &Project, _track: TrackId, _slot: usize) -> Option<SetSlotEdit> {
-    None
+pub fn remove_edit(project: &Project, track: TrackId, slot: usize) -> Option<SetSlotEdit> {
+    let t = project.track(track)?;
+    let old = t.inserts.get(slot)?;
+    if matches!(old, Slot::Empty) {
+        return None;
+    }
+    Some(SetSlotEdit {
+        track,
+        name: t.name.clone(),
+        slot,
+        old: old.clone(),
+        new: Slot::Empty,
+    })
 }
 
 /// Der Edit, der den Bypass des Plugins im Platz `slot` umlegt. `None` bei leerem Platz.
-pub fn bypass_edit(_project: &Project, _track: TrackId, _slot: usize) -> Option<SetSlotEdit> {
-    None
+pub fn bypass_edit(project: &Project, track: TrackId, slot: usize) -> Option<SetSlotEdit> {
+    let t = project.track(track)?;
+    let old = t.inserts.get(slot)?;
+    let Slot::Plugin { name, bypass } = old else {
+        return None;
+    };
+    Some(SetSlotEdit {
+        track,
+        name: t.name.clone(),
+        slot,
+        old: old.clone(),
+        new: Slot::Plugin {
+            name: name.clone(),
+            bypass: !bypass,
+        },
+    })
 }
 
 /// Der Edit, der das Plugin im Platz `slot` einen Platz verschiebt. `None` bei leerem Platz,
 /// an den Grenzen (A nach links, J nach rechts) und bei fehlender Spur.
 pub fn move_edit(
-    _project: &Project,
-    _track: TrackId,
-    _slot: usize,
-    _shift: Shift,
+    project: &Project,
+    track: TrackId,
+    slot: usize,
+    shift: Shift,
 ) -> Option<MoveSlotEdit> {
-    None
+    let t = project.track(track)?;
+    let Slot::Plugin { name, .. } = t.inserts.get(slot)? else {
+        return None;
+    };
+    let to = match shift {
+        Shift::Left => slot.checked_sub(1)?,
+        Shift::Right => slot.checked_add(1).filter(|&n| n < INSERT_SLOTS)?,
+    };
+    Some(MoveSlotEdit {
+        track,
+        name: t.name.clone(),
+        plugin: name.clone(),
+        from: slot,
+        to,
+    })
 }
 
 /// Die Einträge des Menüs für das Plugin im Platz `slot`, leer bei freiem Platz.
-pub fn chip_menu(_track: &Track, _slot: usize) -> Vec<MenuEntry> {
-    Vec::new()
+pub fn chip_menu(track: &Track, slot: usize) -> Vec<MenuEntry> {
+    let Some(Slot::Plugin { bypass, .. }) = track.inserts.get(slot) else {
+        return Vec::new();
+    };
+    let entry = |action, label: &str, enabled| MenuEntry {
+        action,
+        label: label.to_string(),
+        enabled,
+    };
+    vec![
+        entry(
+            ChipAction::ToggleBypass,
+            if *bypass { "Bypass aus" } else { "Bypass an" },
+            true,
+        ),
+        entry(ChipAction::MoveLeft, "Nach links", slot > 0),
+        entry(
+            ChipAction::MoveRight,
+            "Nach rechts",
+            slot + 1 < INSERT_SLOTS,
+        ),
+        entry(ChipAction::Remove, "Entfernen", true),
+    ]
 }
 
 /// Der Edit zur Aktion des Chip Menüs, `None` wenn sie nicht möglich ist.
 pub fn action_edit(
-    _project: &Project,
-    _track: TrackId,
-    _slot: usize,
-    _action: ChipAction,
+    project: &Project,
+    track: TrackId,
+    slot: usize,
+    action: ChipAction,
 ) -> Option<InsertEdit> {
-    None
-}
-
-/// Die Namen der Effekte für die Auswahl, `Kurzname` und langer Name.
-pub fn effect_label(_effect: &Effect) -> String {
-    String::new()
+    match action {
+        ChipAction::ToggleBypass => bypass_edit(project, track, slot).map(InsertEdit::Set),
+        ChipAction::Remove => remove_edit(project, track, slot).map(InsertEdit::Set),
+        ChipAction::MoveLeft => move_edit(project, track, slot, Shift::Left).map(InsertEdit::Move),
+        ChipAction::MoveRight => {
+            move_edit(project, track, slot, Shift::Right).map(InsertEdit::Move)
+        }
+    }
 }
 
 /// Ob ein Plugin im Platz `slot` umgangen ist, `false` bei leerem Platz.
-pub fn is_bypassed(_track: &Track, _slot: usize) -> bool {
-    false
+pub fn is_bypassed(track: &Track, slot: usize) -> bool {
+    matches!(
+        track.inserts.get(slot),
+        Some(Slot::Plugin { bypass: true, .. })
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{INSERT_SLOTS, Rgb, TrackKind};
+    use rustdaw_model::{Rgb, TrackKind};
 
     const T: TrackId = TrackId(1);
 
@@ -272,13 +397,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
-    fn effect_label_joins_short_and_long_name() {
-        assert_eq!(effect_label(&EFFECTS[0]), "EQ  Equalizer");
-    }
-
-    #[test]
-    #[ignore = "implemented in next commit"]
     fn cell_and_slot_convert_for_both_windows() {
         assert_eq!(slot_of_cell(SlotWindow::AE, 0), Some(0));
         assert_eq!(slot_of_cell(SlotWindow::AE, 4), Some(4));
@@ -299,7 +417,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_sets_a_free_slot_without_bypass() {
         let mut p = project_with(TrackKind::Audio, &[]);
         let Some(e) = insert_edit(&p, T, 2, &EFFECTS[1]) else {
@@ -313,7 +430,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_works_in_the_f_to_j_window_and_on_send_tracks() {
         let mut p = project_with(TrackKind::Bus, &[]);
         let slot = slot_of_cell(SlotWindow::FJ, 1);
@@ -325,7 +441,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_rejects_occupied_slots_bad_index_and_missing_track() {
         let p = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
         assert_eq!(insert_edit(&p, T, 0, &EFFECTS[1]), None);
@@ -334,7 +449,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn remove_empties_the_slot_and_reverts_with_the_old_state() {
         let mut p = project_with(TrackKind::Audio, &[(1, plugin("Sat", true))]);
         let Some(e) = remove_edit(&p, T, 1) else {
@@ -349,7 +463,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn remove_and_bypass_of_a_free_slot_are_none() {
         let p = project_with(TrackKind::Audio, &[]);
         assert_eq!(remove_edit(&p, T, 0), None);
@@ -359,7 +472,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bypass_toggles_and_keeps_the_name() {
         let mut p = project_with(TrackKind::Audio, &[(3, plugin("EQ", false))]);
         let Some(on) = bypass_edit(&p, T, 3) else {
@@ -378,7 +490,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_edit_apply_and_revert_round_trip_and_ignore_a_missing_track() {
         let original = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
         let mut p = original.clone();
@@ -397,7 +508,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_swaps_with_a_free_or_occupied_neighbour() {
         let mut p = project_with(
             TrackKind::Audio,
@@ -423,7 +533,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_stops_at_the_borders_and_on_free_slots() {
         let p = project_with(
             TrackKind::Audio,
@@ -438,7 +547,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_across_the_window_border_works() {
         let mut p = project_with(TrackKind::Audio, &[(4, plugin("Sat", false))]);
         let Some(e) = move_edit(&p, T, 4, Shift::Right) else {
@@ -450,7 +558,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chip_menu_lists_four_actions_and_disables_moves_at_the_borders() {
         let p = project_with(
             TrackKind::Audio,
@@ -478,7 +585,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn action_edit_maps_each_action_and_refuses_impossible_ones() {
         let p = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
         assert!(matches!(
@@ -498,7 +604,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn labels_name_plugin_and_track() {
         let p = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
         let Some(ins) = insert_edit(&p, T, 1, &EFFECTS[1]) else {
@@ -513,6 +618,12 @@ mod tests {
             panic!("kein Edit")
         };
         assert_eq!(by.label(), "EQ in Drums umgehen");
+        let off = SetSlotEdit {
+            old: by.new.clone(),
+            new: by.old.clone(),
+            ..by.clone()
+        };
+        assert_eq!(off.label(), "EQ in Drums nicht mehr umgehen");
         let Some(mv) = move_edit(&p, T, 0, Shift::Right) else {
             panic!("kein Edit")
         };
