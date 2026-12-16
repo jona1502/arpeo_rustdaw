@@ -417,7 +417,8 @@ impl TrackMenuItem {
 }
 
 /// Das offene Menü der Song Seite. Es ist immer höchstens eines offen: das Kontextmenü eines
-/// Spurkopfs oder das Menü eines Insert Platzes. Wer eines öffnet, schließt das andere.
+/// Spurkopfs, das Menü eines Insert Platzes oder die Farbauswahl einer Spur. Wer eines öffnet,
+/// schließt das andere.
 ///
 /// `P` ist die Stelle im Fenster, `I` das Insert Menü, beide gehören der Ansicht.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -429,6 +430,8 @@ pub enum OpenMenu<P, I> {
     Track(TrackId, P),
     /// Menü eines Insert Platzes.
     Insert(I),
+    /// Farbauswahl der Spur.
+    Color(TrackId),
 }
 
 impl<P, I> OpenMenu<P, I> {
@@ -462,6 +465,21 @@ impl<P, I> OpenMenu<P, I> {
                 None
             }
         }
+    }
+
+    /// Öffnet die Farbauswahl der Spur, jedes andere offene Menü geht zu.
+    pub fn open_color(&mut self, track: TrackId) {
+        let _ = track;
+    }
+
+    /// Die Spur, deren Farbauswahl offen ist.
+    pub fn color(&self) -> Option<TrackId> {
+        None
+    }
+
+    /// Nimmt die Farbauswahl heraus und schließt sie. Ist ein anderes Menü offen, bleibt es.
+    pub fn take_color(&mut self) -> Option<TrackId> {
+        None
     }
 
     /// Schließt jedes Menü.
@@ -1020,6 +1038,33 @@ mod tests {
         menu.open_insert(3);
         menu.close();
         assert_eq!(menu, OpenMenu::None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_color_picker_is_part_of_the_one_open_menu() {
+        let mut menu: OpenMenu<(i32, i32), u8> = OpenMenu::default();
+        assert_eq!(menu.color(), None);
+        menu.open_track(TrackId(1), (5, 6));
+        menu.open_color(TrackId(2));
+        // Die Farbauswahl hat das Spur Menü geschlossen.
+        assert_eq!(menu.take_track(), None);
+        assert_eq!(menu.color(), Some(TrackId(2)));
+        menu.open_insert(7);
+        assert_eq!(menu.color(), None);
+        assert_eq!(menu.take_color(), None);
+        assert_eq!(menu, OpenMenu::Insert(7));
+        menu.open_color(TrackId(3));
+        assert_eq!(menu.take_insert(), None);
+        menu.open_track(TrackId(4), (0, 0));
+        assert_eq!(menu.color(), None, "ein Spur Menü ersetzt die Farbauswahl");
+        menu.open_color(TrackId(5));
+        menu.open_color(TrackId(6));
+        assert_eq!(menu.take_color(), Some(TrackId(6)));
+        assert_eq!(menu, OpenMenu::None);
+        menu.open_color(TrackId(1));
+        menu.close();
+        assert_eq!(menu.color(), None);
     }
 
     #[test]
