@@ -127,6 +127,7 @@ impl SharedScroll {
 pub fn playhead_from_event(event: &Event) -> Option<Tick> {
     match *event {
         Event::Playhead { step } => Some(step_to_tick(step)),
+        Event::Position { tick, .. } => Some(Tick(tick)),
         Event::Transport { playing: false, .. } => Some(Tick::ZERO),
         Event::Transport { .. } | Event::Level { .. } => None,
     }
@@ -510,6 +511,20 @@ mod tests {
         assert_eq!(
             tick.map(|t| format_position(t, &map)).as_deref(),
             Some("003.2.01")
+        );
+    }
+
+    #[test]
+    fn a_song_position_sets_the_playhead_to_its_tick() {
+        let map = demo_project().tempo_map;
+        let tick = playhead_from_event(&Event::Position {
+            tick: 4 * 3840 + 960 + 240,
+            plan: 1,
+        });
+        assert_eq!(tick, Some(Tick(4 * 3840 + 960 + 240)));
+        assert_eq!(
+            tick.map(|t| format_position(t, &map)).as_deref(),
+            Some("005.2.02")
         );
     }
 

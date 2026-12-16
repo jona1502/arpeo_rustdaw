@@ -238,6 +238,10 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
         // Die Engine hat noch keine Parameter nach ParamId. Sobald Spur A auf das Protokoll
         // umstellt, entfällt diese Brücke ohnehin.
         Command::SetParam { .. } => None,
+        // TODO(ADR 0019 Schritt 5): auf `EngineCommand::Seek` und `EngineCommand::SetLoop`
+        // übersetzen, sobald die Brücke Pläne schickt. Bis dahin wirken Springen und Schleife
+        // nur in der Anzeige.
+        Command::Seek { .. } | Command::SetLoop { .. } => None,
     }
 }
 
@@ -646,6 +650,9 @@ impl BridgeCore {
             Command::Stop => self.playing = false,
             Command::SetTempo { bpm } if bpm.is_finite() => self.bpm = clamp_bpm(bpm),
             Command::SetTempo { .. } | Command::ToggleStep { .. } | Command::SetParam { .. } => {}
+            // TODO(ADR 0019 Schritt 5): Seek und SetLoop an die Engine geben und deren
+            // `Event::Position` weiterreichen, bis dahin ändern sie den Zustand der Brücke nicht.
+            Command::Seek { .. } | Command::SetLoop { .. } => {}
         }
         if matches!(
             cmd,

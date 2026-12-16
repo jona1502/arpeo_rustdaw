@@ -27,3 +27,13 @@ Die Engine nutzt heute noch ihr eigenes `Command` Enum mit mpsc. Sie wird mit di
 * Die Engine muss später `Command` und `Event` statt ihres eigenen Enums nutzen und den Wertebereich von `SetTempo` (heute 20 bis 400) weiter selbst begrenzen.
 * Wer eine Variante hinzufügt, muss alle Matches im Workspace nachziehen.
 * Offen: Vergabe der IDs, Quantisierung gestufter Werte beim Klemmen in der Engine (`ParamDescriptor::clamp` quantisiert nicht), weitere Befehle und Ereignisse für spätere Meilensteine.
+
+## Nachtrag: Version 2 (16.12.2026)
+
+Mit der Annahme von [0019](0019-clip-playback.md) durch beide Personen geht `PROTOCOL_VERSION` auf 2. Neue Varianten:
+
+* `Command::Seek { tick: u64 }`: Sprung an eine Position im Song in Ticks. Die Engine rechnet mit der Tempo Karte ihres Wiedergabeplans in Samples um.
+* `Command::SetLoop { on: bool }`: Schleife an oder aus. Der Bereich kommt aus dem Wiedergabeplan, nicht aus dem Befehl.
+* `Event::Position { tick: u64, plan: u32 }`: Position der Wiedergabe in Ticks, etwa 60 mal pro Sekunde während der Wiedergabe und nach `Stop` und `Seek`. `plan` nennt den Plan, zu dessen Tempo Karte der Wert gehört, 0 heißt ohne Plan.
+
+`Event::Playhead { step }` bleibt für den Übergang, solange die Beat Seite das Testmuster nutzt, und entfällt mit 0016 (Abweichung im Nachtrag von 0019). Bestehende Varianten ändern sich nicht. `Command` wächst durch `Seek` von 12 auf 16 Bytes und erreicht damit die Grenze, `Event` bleibt bei 24 Bytes, beide `Copy` ohne Heap, die Tests decken die neuen Varianten ab.

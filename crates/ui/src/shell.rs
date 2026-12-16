@@ -137,6 +137,8 @@ pub struct ShellState {
     events: Vec<Event>,
     /// Was der Nutzer geändert hat und sich rückgängig machen lässt.
     history: History,
+    /// Zuletzt an die Engine gegebener Schleifenbereich, `None` vor dem ersten Abgleich.
+    loop_range: Option<Option<(Tick, Tick)>>,
 }
 
 impl ShellState {
@@ -148,6 +150,26 @@ impl ShellState {
             meter: MeterState::new(),
             events: Vec::new(),
             history: History::new(),
+            loop_range: None,
+        }
+    }
+
+    /// Springt mit der Engine an `tick` (Klick ins Lineal, Zum Anfang) und holt die Antwort
+    /// sofort ab. Wird nicht aufgezeichnet.
+    pub fn seek(&mut self, tick: Tick) {
+        self.send(Command::Seek { tick: tick.0 });
+    }
+
+    /// Schaltet die Schleife der Engine an oder aus und holt die Antwort sofort ab.
+    pub fn set_engine_loop(&mut self, on: bool) {
+        self.send(Command::SetLoop { on });
+    }
+
+    /// Gibt den Schleifenbereich der Zeitleiste an die Engine, nur wenn er sich geändert hat.
+    pub fn sync_loop_range(&mut self, range: Option<(Tick, Tick)>) {
+        if self.loop_range != Some(range) {
+            self.loop_range = Some(range);
+            self.link.set_loop_range(range);
         }
     }
 
@@ -442,6 +464,7 @@ impl Shell {
                 SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
                 SongEvent::OpenEffect { track, slot } => shell.effects.request((*track, *slot)),
+                SongEvent::Seek(tick) => shell.seek(*tick, cx),
             }
             cx.notify();
         });
@@ -532,6 +555,8 @@ impl Shell {
         let now = Instant::now();
         let dt = now.duration_since(self.last_poll).as_secs_f32();
         self.last_poll = now;
+        // Der Bereich ändert sich auch beim Ziehen im Lineal, ohne dass die Shell davon hört.
+        self.sync_loop_range(cx);
         let changed = self.state.poll(dt);
         self.forward_events(cx);
         self.publish_song(now, cx);
@@ -854,6 +879,10 @@ impl Shell {
         self.chrome.looping = on;
         self.song_page
             .update(cx, |page, cx| page.set_looping(on, cx));
+        // Erst den Bereich (beim Einschalten eventuell eben angelegt), dann der Schalter.
+        self.sync_loop_range(cx);
+        self.state.set_engine_loop(on);
+        self.forward_events(cx);
         cx.notify();
     }
 
@@ -1456,6 +1485,26 @@ impl Shell {
         cx.notify();
     }
 
+    /// Schickt einen Sprung an die Engine. Die Zeitleiste zeigt den Kopf schon dort.
+    pub(crate) fn seek(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        self.state.seek(tick);
+        self.forward_events(cx);
+        cx.notify();
+    }
+
+    /// Zum Anfang: der Kopf springt auf Tick 0, die Wiedergabe läuft weiter, wenn sie lief.
+    pub(crate) fn go_to_start(&mut self, cx: &mut Context<Self>) {
+        self.song_page
+            .update(cx, |page, cx| page.set_playhead(Tick::ZERO, cx));
+        self.seek(Tick::ZERO, cx);
+    }
+
+    /// Gibt den Schleifenbereich der Zeitleiste an die Engine, wenn er sich geändert hat.
+    fn sync_loop_range(&mut self, cx: &mut Context<Self>) {
+        let range = self.song_page.read(cx).loop_range(cx);
+        self.state.sync_loop_range(range);
+    }
+
     pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
         self.state.toggle_play();
         self.forward_events(cx);
@@ -1860,7 +1909,7 @@ mod tests {
     use super::*;
     use crate::link::RecordingLink;
     use crate::step_grid::{StepGridState, TrackRow};
-    use rustdaw_model::TrackId;
+    use rustdaw_model::{Tick, TrackId};
     use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
     fn state() -> (ShellState, RecordingLink) {
@@ -1886,6 +1935,51 @@ mod tests {
             name: "kick".into(),
             steps: vec![false; 16],
         }])
+    }
+
+    #[test]
+    fn seek_sends_the_tick_and_is_not_recorded() {
+        let (mut s, probe) = state();
+        s.seek(Tick(9600));
+        s.seek(Tick::ZERO);
+        assert_eq!(
+            probe.sent(),
+            [Command::Seek { tick: 9600 }, Command::Seek { tick: 0 }]
+        );
+        assert!(!s.history().can_undo());
+    }
+
+    #[test]
+    fn set_engine_loop_sends_set_loop() {
+        let (mut s, probe) = state();
+        s.set_engine_loop(true);
+        s.set_engine_loop(false);
+        assert_eq!(
+            probe.sent(),
+            [
+                Command::SetLoop { on: true },
+                Command::SetLoop { on: false }
+            ]
+        );
+        assert!(!s.history().can_undo());
+    }
+
+    #[test]
+    fn the_loop_range_goes_to_the_engine_only_when_it_changes() {
+        let (mut s, probe) = state();
+        let range = Some((Tick(3840), Tick(7680)));
+        s.sync_loop_range(None);
+        s.sync_loop_range(None);
+        s.sync_loop_range(range);
+        s.sync_loop_range(range);
+        s.sync_loop_range(Some((Tick(0), Tick(3840))));
+        s.sync_loop_range(None);
+        assert_eq!(
+            probe.loop_ranges(),
+            [None, range, Some((Tick(0), Tick(3840))), None]
+        );
+        // Der Bereich ist kein Befehl im Protokoll.
+        assert!(probe.sent().is_empty());
     }
 
     #[test]

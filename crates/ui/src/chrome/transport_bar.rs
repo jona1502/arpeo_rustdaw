@@ -59,8 +59,8 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
     let playing = props.transport.playing;
 
     let skip = icon_button("tr-start", Icon::SkipBack, t.text, false, &t).on_click(
-        // Zum Anfang: Stop setzt die Engine an den Anfang, einen eigenen Befehl gibt es noch nicht.
-        cx.listener(|shell, _, _window, cx| shell.stop(cx)),
+        // Zum Anfang: ein Sprung auf Tick 0 (`Command::Seek`), die Wiedergabe läuft weiter.
+        cx.listener(|shell, _, _window, cx| shell.go_to_start(cx)),
     );
     let play = icon_button("tr-play", Icon::PlayFilled, t.accent, playing, &t)
         .on_click(cx.listener(|shell, _, _window, cx| shell.play(cx)));

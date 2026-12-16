@@ -4,7 +4,7 @@
 //! Wer die Engine tatsächlich betreibt (cpal Stream, Ringpuffer, Offline Render), steckt
 //! hinter [`EngineLink`] und wird von außen eingespeist, siehe [`crate::run`].
 
-use rustdaw_model::ParamId;
+use rustdaw_model::{ParamId, Tick};
 use rustdaw_protocol::{Command, Event};
 
 /// Reserviert für die Master Lautstärke: `Command::SetParam` mit diesem Parameter trägt als
@@ -24,6 +24,16 @@ pub trait EngineLink: 'static {
     /// Übergibt alle seit dem letzten Aufruf angefallenen Ereignisse der Reihe nach an
     /// `sink`. Ohne neue Ereignisse wird `sink` nicht aufgerufen.
     fn poll(&mut self, sink: &mut dyn FnMut(Event));
+
+    /// Teilt der Engine den Schleifenbereich `[start, end)` in Ticks mit, `None` ohne Bereich.
+    ///
+    /// Das Protokoll trägt den Bereich bewusst nicht, [`Command::SetLoop`] schaltet nur. In der
+    /// echten Engine kommt er mit dem Wiedergabeplan (ADR 0019), bis dahin ist das der Weg
+    /// dorthin. Die Oberfläche ruft es nur bei einer Änderung auf. Wer keinen Bereich braucht,
+    /// ignoriert es (Voreinstellung).
+    fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
+        let _ = range;
+    }
 }
 
 #[cfg(test)]
@@ -42,6 +52,7 @@ mod recording {
     struct Inner {
         sent: Vec<Command>,
         queued: VecDeque<Event>,
+        loop_ranges: Vec<Option<(Tick, Tick)>>,
     }
 
     /// Sammelt gesendete Befehle und liefert vorgegebene Ereignisse.
@@ -61,6 +72,11 @@ mod recording {
             self.0.borrow().sent.clone()
         }
 
+        /// Alle bisher mitgeteilten Schleifenbereiche in Reihenfolge.
+        pub(crate) fn loop_ranges(&self) -> Vec<Option<(Tick, Tick)>> {
+            self.0.borrow().loop_ranges.clone()
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -70,6 +86,10 @@ mod recording {
     impl EngineLink for RecordingLink {
         fn send(&mut self, cmd: Command) {
             self.0.borrow_mut().sent.push(cmd);
+        }
+
+        fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
+            self.0.borrow_mut().loop_ranges.push(range);
         }
 
         fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
