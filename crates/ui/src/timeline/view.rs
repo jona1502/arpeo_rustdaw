@@ -22,6 +22,11 @@
 //! [`ReplaceClipEdit::reserve_ids`]) und zeichnet ihn in der Historie auf. Rechtsklick auf einen Clip öffnet
 //! sein Menü (Umbenennen, Duplizieren, Teilen, Löschen, Farbe). Die Kürzel gelten nur
 //! im Tastaturkontext der Zeitleiste ([`super::actions::KEY_CONTEXT`]).
+//!
+//! Der Edit Modus ([`EditMode`], Tasten 1 bis 4) bestimmt das Raster der Clip Züge (Slip ist
+//! frei), lässt im Modus Shuffle spätere Clips nachrücken ([`super::shuffle`]) und öffnet im
+//! Modus Spot nach einem Klick die Positionseingabe ([`super::spot`], auch Taste P). Strg+Alt
+//! und Ziehen im Inneren eines Audio Clips verschiebt dessen Inhalt ([`super::slip`]).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -41,8 +46,9 @@ use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
 use super::actions::{
-    AddMarker, CancelClipDrag, DeleteClip, DuplicateClip, FitAll, FitSelection, KEY_CONTEXT,
-    NextMarker, PrevMarker, SelectAllClips, SplitClip, ToggleFollow, ToggleLoop,
+    AddMarker, CancelClipDrag, DeleteClip, DuplicateClip, EditModeGrid, EditModeShuffle,
+    EditModeSlip, EditModeSpot, FitAll, FitSelection, KEY_CONTEXT, NextMarker, PrevMarker,
+    SelectAllClips, SplitClip, SpotClip, ToggleFollow, ToggleLoop,
 };
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
@@ -54,6 +60,7 @@ use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
     placement_of, recolor_edit, rename_edit,
 };
+use super::editmode::{EditMode, is_content_slip};
 use super::fit::{fit_all, fit_selection};
 use super::follow::Follow;
 use super::geometry::{
@@ -68,10 +75,15 @@ use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::{Cut, scissors_cut};
 use super::selection::{Marquee, Selection};
+use super::shuffle::{
+    shuffle_delete_edit, shuffle_duplicate_edit, shuffle_edit, shuffle_move_previews,
+};
+use super::slip::ContentSlip;
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
+use super::spot::{SPOT_HINT, parse_position, spot_edit, spot_preview, spot_text};
 use super::toolstrip::{FitKind, Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
-use crate::design::{FONT_LABEL, HEADER_H};
+use crate::design::{FONT_LABEL, FONT_SMALL, HEADER_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::import::{DropTarget, drop_target_in};
@@ -137,6 +149,9 @@ pub enum TimelineEvent {
     /// Mitlaufen wurde ein oder aus geschaltet (Kürzel oder Aufruf von außen). Die Werkzeugleiste
     /// zeigt den Zustand, der Besitzer gibt ihn dorthin weiter.
     FollowChanged(bool),
+    /// Der Edit Modus wurde per Kürzel oder Befehl gewechselt. Die Werkzeugleiste zeigt ihn,
+    /// der Besitzer gibt ihn dorthin weiter.
+    EditModeChanged(EditMode),
 }
 
 /// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
@@ -175,12 +190,17 @@ enum EditSubject {
     Marker(MarkerId),
     /// Der Name eines Clips.
     Clip(ClipId),
+    /// Die Startposition eines Clips (Edit Modus Spot).
+    Spot(ClipId),
 }
 
 /// Die Eingabe an Ort und Stelle.
 struct Editing {
     target: EditSubject,
     field: TextField,
+    /// Enter mit ungültigem Text (nur bei [`EditSubject::Spot`]): das Feld bleibt offen und
+    /// zeigt einen roten Rahmen, bis weiter getippt wird.
+    error: bool,
 }
 
 /// Wofür das Kontextmenü gilt.
@@ -217,6 +237,8 @@ const CLIP_COLORS: usize = 8;
 const MENU_ROW_H: f32 = 26.0;
 /// Kleinste Breite des Eingabefelds beim Umbenennen einer Sektion.
 const MIN_INPUT_W: f32 = 72.0;
+/// Kleinste Breite des Felds für die Startposition (Spot), es fasst `999.4.4.239`.
+const SPOT_INPUT_W: f32 = 120.0;
 
 /// Die Zeitleiste als gpui Ansicht.
 pub struct TimelineView {
@@ -231,11 +253,19 @@ pub struct TimelineView {
     rows: Arc<RowLayout>,
     extra_rows: usize,
     snap: Snap,
+    /// Edit Modus für Clips, siehe [`EditMode`].
+    edit_mode: EditMode,
     arrange_drag: Option<Drag>,
     editing: Option<Editing>,
     menu: Option<Menu>,
     tool: Tool,
     drag: DragState,
+    /// Laufender Zug am Inhalt eines Clips (Strg+Alt), siehe [`ContentSlip`].
+    content_slip: Option<ContentSlip>,
+    /// Clip, dessen Positionseingabe ein Loslassen ohne Zug öffnet (Edit Modus Spot).
+    spot_on_up: Option<ClipId>,
+    /// Das nächste Zeichnen holt den Fokus in die Zeitleiste (Positionseingabe per Befehl).
+    focus_pending: bool,
     /// Der Zeiger steht auf einem Clip Rand (Mauszeiger Größe ändern).
     hover_edge: bool,
     /// Clip unter dem Zeiger, zeigt seinen Gain Griff.
@@ -291,11 +321,15 @@ impl TimelineView {
             rows: Arc::new(RowLayout::default()),
             extra_rows: 0,
             snap: Snap::DEFAULT,
+            edit_mode: EditMode::Grid,
             arrange_drag: None,
             editing: None,
             menu: None,
             tool: Tool::Select,
             drag: DragState::default(),
+            content_slip: None,
+            spot_on_up: None,
+            focus_pending: false,
             hover_edge: false,
             hover_clip: None,
             hover_handle: false,
@@ -429,6 +463,32 @@ impl TimelineView {
         cx.notify();
     }
 
+    /// Der Edit Modus für Clips.
+    pub fn edit_mode(&self) -> EditMode {
+        self.edit_mode
+    }
+
+    /// Wechselt den Edit Modus (Kürzel 1 bis 4, Befehl) und meldet den Wechsel mit
+    /// [`TimelineEvent::EditModeChanged`]. Ein laufender Zug bricht ab, weil er mit den Regeln
+    /// des alten Modus begann.
+    pub fn set_edit_mode(&mut self, mode: EditMode, cx: &mut Context<Self>) {
+        if self.apply_edit_mode(mode) {
+            cx.emit(TimelineEvent::EditModeChanged(mode));
+            cx.notify();
+        }
+    }
+
+    /// Übernimmt den Modus ohne Meldung. `true`, wenn er sich geändert hat.
+    fn apply_edit_mode(&mut self, mode: EditMode) -> bool {
+        if self.edit_mode == mode {
+            return false;
+        }
+        self.edit_mode = mode;
+        self.drag.cancel();
+        self.click_on_up = None;
+        true
+    }
+
     /// Setzt die Zeilenhöhen, etwa weil die Spurliste Spuren eingeklappt hat. Zeilen hinter den
     /// bekannten Höhen sind `TRACK_ROW_H` hoch.
     pub fn set_rows(&mut self, rows: RowLayout, cx: &mut Context<Self>) {
@@ -542,6 +602,11 @@ impl TimelineView {
             ToolstripEvent::Follow(on) => self.set_follow(on, cx),
             ToolstripEvent::Fit(FitKind::All) => self.zoom_fit_all(cx),
             ToolstripEvent::Fit(FitKind::Selection) => self.zoom_fit_selection(cx),
+            ToolstripEvent::EditMode(mode) => {
+                if self.apply_edit_mode(mode) {
+                    cx.notify();
+                }
+            }
             ToolstripEvent::Tool(tool) => {
                 self.tool = tool;
                 self.drag.cancel();
@@ -726,11 +791,25 @@ impl TimelineView {
             self.on_marquee_move(event, cx);
             return;
         }
+        if self.content_slip.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let pointer = self.pointer(event.position, false);
+                if let Some(slip) = self.content_slip.as_mut() {
+                    slip.update(pointer);
+                }
+            } else {
+                // Die Taste wurde ausserhalb losgelassen, ohne dass wir es erfuhren.
+                self.content_slip = None;
+            }
+            cx.notify();
+            return;
+        }
         if self.drag.is_dragging() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let pointer = self.pointer(event.position, event.modifiers.control);
-                // Alt wird bei jeder Bewegung neu gelesen: mit Alt ist der Zug frei.
-                let snap = drag_snap(self.snap, event.modifiers.alt);
+                // Alt wird bei jeder Bewegung neu gelesen: mit Alt ist der Zug frei, im Modus
+                // Slip immer.
+                let snap = self.edit_mode.clip_snap(self.snap, event.modifiers.alt);
                 self.drag_snap = snap;
                 self.drag.update(&self.project, snap, pointer);
             } else {
@@ -741,7 +820,7 @@ impl TimelineView {
             return;
         }
         let (x, y) = self.local(event.position);
-        self.update_cut(x, y, event.modifiers.alt, cx);
+        self.update_cut(x, y, self.edit_mode.free(event.modifiers.alt), cx);
         let edge = self.tool == Tool::Select
             && clip_zone_in(
                 &self.project,
@@ -784,6 +863,13 @@ impl TimelineView {
             self.finish_marquee(cx);
             return;
         }
+        if let Some(slip) = self.content_slip.take() {
+            if let Some(edit) = slip.finish() {
+                self.emit_edit(edit, cx);
+            }
+            cx.notify();
+            return;
+        }
         self.finish_drag(event.modifiers.control, cx);
     }
 
@@ -796,7 +882,12 @@ impl TimelineView {
             [] => {}
             [one] => self.delete_clip(*one, cx),
             many => {
-                let Some(edit) = group_delete_edit(&self.project, many) else {
+                let edit = if self.edit_mode.ripples() {
+                    shuffle_delete_edit(&self.project, many)
+                } else {
+                    group_delete_edit(&self.project, many)
+                };
+                let Some(edit) = edit else {
                     return;
                 };
                 self.emit_group_edit(edit, cx);
@@ -812,10 +903,17 @@ impl TimelineView {
         if self.drag.is_dragging() {
             return;
         }
-        let Some(edit) = delete_edit(&self.project, clip) else {
-            return;
-        };
-        self.emit_edit(edit, cx);
+        if self.edit_mode.ripples() {
+            let Some(edit) = shuffle_delete_edit(&self.project, &[clip]) else {
+                return;
+            };
+            self.emit_group_edit(edit, cx);
+        } else {
+            let Some(edit) = delete_edit(&self.project, clip) else {
+                return;
+            };
+            self.emit_edit(edit, cx);
+        }
         if self.selection.contains(clip) {
             self.selection.click(clip, true);
             self.emit_primary(cx);
@@ -858,11 +956,21 @@ impl TimelineView {
             return;
         }
         let new_id = Arc::make_mut(&mut self.project).next_clip_id();
-        let Some(edit) = duplicate_edit(&self.project, id, new_id) else {
-            return;
+        let target = if self.edit_mode.ripples() {
+            let Some(edit) = shuffle_duplicate_edit(&self.project, id, new_id) else {
+                return;
+            };
+            let target = placement_of(&self.project, id).map(|p| p.track);
+            self.emit_group_edit(edit, cx);
+            target
+        } else {
+            let Some(edit) = duplicate_edit(&self.project, id, new_id) else {
+                return;
+            };
+            let target = edit.after.as_ref().map(|a| a.track);
+            self.emit_edit(edit, cx);
+            target
         };
-        let target = edit.after.as_ref().map(|a| a.track);
-        self.emit_edit(edit, cx);
         if let Some(track) = target {
             self.select_and_emit(track, new_id, cx);
         }
@@ -901,6 +1009,7 @@ impl TimelineView {
         }
         self.sync_width();
         self.menu = None;
+        self.spot_on_up = None;
         // Ein Klick außerhalb der Eingabe übernimmt sie.
         self.commit_editing(cx);
         let (x, y) = self.local(event.position);
@@ -936,7 +1045,7 @@ impl TimelineView {
                 )));
             }
             Hit::Clip { .. } if self.tool == Tool::Scissors => {
-                self.scissors_down(x, y, event.modifiers.alt, cx);
+                self.scissors_down(x, y, self.edit_mode.free(event.modifiers.alt), cx);
             }
             Hit::Clip { clip, .. } if self.tool == Tool::Marquee => {
                 self.begin_marquee((x, y), event.modifiers, Some(clip));
@@ -946,6 +1055,14 @@ impl TimelineView {
             {
                 self.gain_down(track, clip, event.click_count, y, cx);
             }
+            Hit::Clip { track, clip }
+                if self.tool == Tool::Select
+                    && is_content_slip(
+                        event.modifiers.control,
+                        event.modifiers.alt,
+                        event.modifiers.shift,
+                    )
+                    && self.begin_content_slip(track, clip, event.position, cx) => {}
             Hit::Clip { track, clip } => {
                 let extend = event.modifiers.shift || event.modifiers.control;
                 self.select_down(clip, extend, cx);
@@ -965,6 +1082,11 @@ impl TimelineView {
                         y,
                     )
                     .map_or(GrabZone::Body, |(_, _, zone)| zone);
+                    // Im Modus Spot fragt ein Klick ohne Zug nach der Position.
+                    self.spot_on_up = (self.edit_mode.spots_on_click()
+                        && zone == GrabZone::Body
+                        && event.click_count == 1)
+                        .then_some(clip);
                     let pointer = self.pointer(event.position, event.modifiers.control);
                     self.drag.begin(&self.project, track, clip, zone, pointer);
                 }
@@ -988,6 +1110,42 @@ impl TimelineView {
             Hit::Header => self.on_header_down(x, y, event.click_count, window, cx),
         }
         cx.notify();
+    }
+
+    /// Beginnt mit Strg+Alt einen Zug am Inhalt von `clip`, wenn der Zeiger im Inneren eines
+    /// Audio Clips steht. Wählt den Clip allein. `false`, wenn kein Zug beginnt (Rand, MIDI),
+    /// dann gilt der normale Zug.
+    fn begin_content_slip(
+        &mut self,
+        track: TrackId,
+        clip: ClipId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (x, y) = self.local(position);
+        let body = clip_zone_in(
+            &self.project,
+            &self.viewport,
+            self.header_h(),
+            &*self.rows,
+            self.scroll_y,
+            x,
+            y,
+        )
+        .is_some_and(|(_, _, zone)| zone == GrabZone::Body);
+        let pointer = self.pointer(position, false);
+        let Some(slip) = body
+            .then(|| ContentSlip::begin(&self.project, track, clip, pointer))
+            .flatten()
+        else {
+            return false;
+        };
+        self.drag.cancel();
+        self.select_down(clip, false, cx);
+        // Der Zug endet nicht über `finish_drag`, ein vorgemerkter Klick bliebe sonst liegen.
+        self.click_on_up = None;
+        self.content_slip = Some(slip);
+        true
     }
 
     /// Linksklick in der Sektionsleiste.
@@ -1098,7 +1256,12 @@ impl TimelineView {
                     track,
                     clip,
                     playhead: self.playhead,
-                    split: split_tick(&self.project, self.snap, event.modifiers.alt, tick),
+                    split: split_tick(
+                        &self.project,
+                        self.snap,
+                        self.edit_mode.free(event.modifiers.alt),
+                        tick,
+                    ),
                 })
             }
             Hit::Header => match self.header_hit(x, y) {
@@ -1128,10 +1291,14 @@ impl TimelineView {
                 .get(id)
                 .map(|m| m.name.clone())
                 .unwrap_or_default(),
+            EditSubject::Spot(id) => placement_of(&self.project, id)
+                .map(|p| spot_text(p.clip.start, &self.project.tempo_map))
+                .unwrap_or_default(),
         };
         self.editing = Some(Editing {
             target,
             field: TextField::new(text),
+            error: false,
         });
         let focus = self.focus_handle(cx);
         window.focus(&focus, cx);
@@ -1165,6 +1332,13 @@ impl TimelineView {
                         self.emit_edit(edit, cx);
                     }
                 }
+                EditSubject::Spot(id) => {
+                    if let Some(start) =
+                        parse_position(editing.field.text(), &self.project.tempo_map)
+                    {
+                        self.apply_spot(id, start, cx);
+                    }
+                }
             }
             cx.notify();
         }
@@ -1176,6 +1350,49 @@ impl TimelineView {
         }
     }
 
+    /// Öffnet die Positionseingabe (Edit Modus Spot) für `clip`. Das nächste Zeichnen holt den
+    /// Fokus, damit das auch aus der Befehlspalette und dem Menü heraus klappt.
+    pub(super) fn begin_spot(&mut self, clip: ClipId, cx: &mut Context<Self>) {
+        let Some(place) = placement_of(&self.project, clip) else {
+            return;
+        };
+        self.arrange_drag = None;
+        self.menu = None;
+        self.editing = Some(Editing {
+            target: EditSubject::Spot(clip),
+            field: TextField::new(spot_text(place.clip.start, &self.project.tempo_map)),
+            error: false,
+        });
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Öffnet die Positionseingabe für den gewählten Clip (Taste P, Befehl "Clip an Position
+    /// setzen"). Ohne Auswahl oder während eines Zugs passiert nichts.
+    pub fn spot_selected(&mut self, cx: &mut Context<Self>) {
+        if self.drag.is_dragging() || self.content_slip.is_some() {
+            return;
+        }
+        if let Some(clip) = self.selection.primary() {
+            self.begin_spot(clip, cx);
+        }
+    }
+
+    /// Setzt `clip` auf den Beginn `start`, im Modus Shuffle mit nachrückenden Clips.
+    fn apply_spot(&mut self, clip: ClipId, start: Tick, cx: &mut Context<Self>) {
+        if self.edit_mode.ripples() {
+            let Some(primary) = spot_preview(&self.project, clip, start) else {
+                return;
+            };
+            let previews = shuffle_move_previews(&self.project, primary);
+            if let Some(edit) = shuffle_edit(&self.project, &previews, false, || clip) {
+                self.emit_group_edit(edit, cx);
+            }
+        } else if let Some(edit) = spot_edit(&self.project, clip, start) {
+            self.emit_edit(edit, cx);
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.as_mut() else {
             return;
@@ -1184,13 +1401,24 @@ impl TimelineView {
         let m = &k.modifiers;
         match k.key.as_str() {
             "escape" => self.cancel_editing(cx),
+            // Eine ungültige Position schließt das Feld nicht, es zeigt den Fehler.
+            "enter"
+                if matches!(editing.target, EditSubject::Spot(_))
+                    && parse_position(editing.field.text(), &self.project.tempo_map).is_none() =>
+            {
+                editing.error = true;
+            }
             "enter" => self.commit_editing(cx),
-            "backspace" => editing.field.backspace(),
+            "backspace" => {
+                editing.field.backspace();
+                editing.error = false;
+            }
             _ => {
                 if !(m.control || m.alt || m.platform)
                     && let Some(text) = &k.key_char
                 {
                     editing.field.push_text(text);
+                    editing.error = false;
                 }
             }
         }
@@ -1332,7 +1560,12 @@ impl TimelineView {
                 Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
             }
             EditSubject::Marker(id) => self.marker_input_rect(id),
-            EditSubject::Clip(id) => {
+            EditSubject::Clip(id) | EditSubject::Spot(id) => {
+                let min_w = if matches!(target, EditSubject::Spot(_)) {
+                    SPOT_INPUT_W
+                } else {
+                    MIN_INPUT_W
+                };
                 let place = placement_of(&self.project, id)?;
                 let index = self
                     .project
@@ -1346,7 +1579,7 @@ impl TimelineView {
                     top,
                     (&*self.rows).height(index),
                 );
-                Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
+                Some((r.x, r.y, r.w.max(min_w), r.h))
             }
         }
     }
@@ -1389,6 +1622,9 @@ impl Render for TimelineView {
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
+        if std::mem::take(&mut self.focus_pending) {
+            window.focus(&focus, cx);
+        }
         let resizing = matches!(
             self.drag.zone(),
             Some(GrabZone::LeftEdge | GrabZone::RightEdge)
@@ -1419,11 +1655,25 @@ impl Render for TimelineView {
             .on_action(cx.listener(|this, _: &AddMarker, _, cx| this.add_marker_at_playhead(cx)))
             .on_action(cx.listener(|this, _: &PrevMarker, _, cx| this.seek_prev_marker(cx)))
             .on_action(cx.listener(|this, _: &NextMarker, _, cx| this.seek_next_marker(cx)))
+            .on_action(cx.listener(|this, _: &SpotClip, _, cx| this.spot_selected(cx)))
+            .on_action(cx.listener(|this, _: &EditModeGrid, _, cx| {
+                this.set_edit_mode(EditMode::Grid, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditModeSlip, _, cx| {
+                this.set_edit_mode(EditMode::Slip, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditModeShuffle, _, cx| {
+                this.set_edit_mode(EditMode::Shuffle, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditModeSpot, _, cx| {
+                this.set_edit_mode(EditMode::Spot, cx);
+            }))
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, window, cx| {
                     // Alt allein bewegt die Maus nicht: die Schnittlinie folgt hier.
                     let (x, y) = this.local(window.mouse_position());
-                    this.update_cut(x, y, event.modifiers.alt, cx);
+                    let free = this.edit_mode.free(event.modifiers.alt);
+                    this.update_cut(x, y, free, cx);
                 },
             ))
             // Verlässt der Zeiger die Zeitleiste, verschwindet der Gain Griff des Clips darunter.
@@ -1492,13 +1742,35 @@ impl Render for TimelineView {
                         .whitespace_nowrap()
                         .bg(Hsla::from(t.surface))
                         .border_1()
-                        .border_color(Hsla::from(t.accent))
+                        .border_color(Hsla::from(if editing.error { t.rec } else { t.accent }))
                         .text_size(px(FONT_LABEL))
                         .text_color(Hsla::from(t.text))
                         // Ein Klick ins Feld übernimmt die Eingabe nicht.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(format!("{}\u{258F}", editing.field.text())),
                 );
+                // Die Positionseingabe erklärt unter dem Feld, was sie versteht.
+                if matches!(editing.target, EditSubject::Spot(_)) {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y + h + 2.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .whitespace_nowrap()
+                            .bg(Hsla::from(t.panel))
+                            .border_1()
+                            .border_color(Hsla::from(t.border_strong))
+                            .text_size(px(FONT_SMALL))
+                            .text_color(Hsla::from(if editing.error {
+                                t.rec
+                            } else {
+                                t.text_muted
+                            }))
+                            .child(SPOT_HINT),
+                    );
+                }
             }
         }
         if let Some(menu) = &self.menu {

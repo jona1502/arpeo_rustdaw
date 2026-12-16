@@ -7,12 +7,14 @@
 //! * [`toolstrip::Toolstrip`] ist die Werkzeugleiste, sie meldet [`toolstrip::ToolstripEvent`]s,
 //!   die die Seite mit [`view::TimelineView::handle_toolstrip`] weitergibt.
 //! * Der Rest ist Logik ohne gpui: [`viewport`], [`geometry`], [`input`], [`peaks`], [`edit`]
-//!   (Clips ziehen, kürzen, löschen, duplizieren).
+//!   (Clips ziehen, kürzen, löschen, duplizieren), [`editmode`] mit [`shuffle`], [`spot`] und
+//!   [`slip`] (Edit Modi und Inhalt verschieben).
 
 pub mod actions;
 pub mod arrange;
 pub mod canvas;
 pub mod edit;
+pub mod editmode;
 pub mod fit;
 pub mod fixture;
 pub mod follow;
@@ -27,7 +29,10 @@ pub mod peaks;
 pub mod rows;
 pub mod scissors;
 pub mod selection;
+pub mod shuffle;
+pub mod slip;
 pub mod split;
+pub mod spot;
 pub mod toolstrip;
 pub mod view;
 pub mod viewport;

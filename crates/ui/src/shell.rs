@@ -25,10 +25,11 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN,
-    TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
+    AUDIO_SETTINGS, CommandId, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT,
+    EDIT_REDO, EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
+    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
+    TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
+    TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
     VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
@@ -36,6 +37,7 @@ use crate::commands::{
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
+use crate::timeline::editmode::EditMode;
 
 /// Was die Piano Roll von der Song Seite braucht: Revision, gewählter Clip und Raster.
 type PianoKey = (u64, Option<(TrackId, ClipId)>, Snap);
@@ -1055,6 +1057,19 @@ impl Shell {
             TRACK_EXPAND_ALL => self
                 .song_page
                 .update(cx, |page, cx| page.set_all_collapsed(false, cx)),
+            EDIT_MODE_GRID | EDIT_MODE_SLIP | EDIT_MODE_SHUFFLE | EDIT_MODE_SPOT => {
+                let mode = match id {
+                    EDIT_MODE_SLIP => EditMode::Slip,
+                    EDIT_MODE_SHUFFLE => EditMode::Shuffle,
+                    EDIT_MODE_SPOT => EditMode::Spot,
+                    _ => EditMode::Grid,
+                };
+                self.song_page
+                    .update(cx, |page, cx| page.set_edit_mode(mode, cx));
+            }
+            EDIT_SPOT_CLIP if self.page == Page::Song => {
+                self.song_page.update(cx, |page, cx| page.spot_selected(cx))
+            }
             VIEW_TOGGLE_FOLLOW => self.song_page.update(cx, |page, cx| page.toggle_follow(cx)),
             VIEW_FIT_ALL => self.song_page.update(cx, |page, cx| page.zoom_fit_all(cx)),
             VIEW_FIT_SELECTION => self

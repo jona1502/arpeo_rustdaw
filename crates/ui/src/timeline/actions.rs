@@ -1,6 +1,6 @@
 //! Tastenkürzel der Zeitleiste (Clips löschen, duplizieren, teilen, alle wählen, Zug oder Auswahl
 //! abbrechen, Schleife umschalten, Mitlaufen umschalten, Ansicht anpassen, Marker setzen und
-//! anspringen).
+//! anspringen, Edit Modus wählen).
 //!
 //! Die Kürzel gelten nur im Tastaturkontext [`KEY_CONTEXT`]. Den setzt die Zeitleiste auf ihr
 //! eigenes Element, und er ist nur aktiv, solange sie den Fokus hat (nach einem Klick hinein).
@@ -38,7 +38,17 @@ actions!(
         /// Springt zum vorigen Marker (Komma).
         PrevMarker,
         /// Springt zum nächsten Marker (Punkt).
-        NextMarker
+        NextMarker,
+        /// Edit Modus Grid (1).
+        EditModeGrid,
+        /// Edit Modus Slip (2).
+        EditModeSlip,
+        /// Edit Modus Shuffle (3).
+        EditModeShuffle,
+        /// Edit Modus Spot (4).
+        EditModeSpot,
+        /// Fragt nach der Startposition des gewählten Clips (P).
+        SpotClip
     ]
 );
 
@@ -58,5 +68,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("m", AddMarker, Some(KEY_CONTEXT)),
         KeyBinding::new(",", PrevMarker, Some(KEY_CONTEXT)),
         KeyBinding::new(".", NextMarker, Some(KEY_CONTEXT)),
+        KeyBinding::new("1", EditModeGrid, Some(KEY_CONTEXT)),
+        KeyBinding::new("2", EditModeSlip, Some(KEY_CONTEXT)),
+        KeyBinding::new("3", EditModeShuffle, Some(KEY_CONTEXT)),
+        KeyBinding::new("4", EditModeSpot, Some(KEY_CONTEXT)),
+        KeyBinding::new("p", SpotClip, Some(KEY_CONTEXT)),
     ]);
 }

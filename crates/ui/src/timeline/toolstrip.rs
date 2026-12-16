@@ -1,14 +1,16 @@
-//! Werkzeugleiste der Song Seite: Werkzeug, Snap und Zoom.
+//! Werkzeugleiste der Song Seite: Werkzeug, Snap, Edit Modus und Zoom.
 //!
 //! Dieser Teil ist der Zustand ohne gpui. Die Ansicht [`Toolstrip`] zeichnet ihn und meldet
 //! Änderungen als [`ToolstripEvent`]. Werkzeuglogik (was Schere oder Rahmenauswahl tun) gibt es
 //! hier nicht, nur die Wahl.
 
 use gpui::{
-    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, deferred, div, px,
+    AppContext as _, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div,
+    px,
 };
 
+use super::editmode::EditMode;
 use super::viewport::{Snap, Viewport};
 use crate::assets::{Icon, icon};
 use crate::design::{
@@ -95,6 +97,8 @@ pub enum ToolstripEvent {
     Snap(Snap),
     /// Zoom ein oder aus wurde geklickt.
     Zoom(ZoomDir),
+    /// Ein anderer Edit Modus ist gewählt.
+    EditMode(EditMode),
 }
 
 /// Zustand der Werkzeugleiste.
@@ -104,6 +108,7 @@ pub struct ToolstripState {
     snap: Snap,
     menu_open: bool,
     follow: bool,
+    edit_mode: EditMode,
 }
 
 impl Default for ToolstripState {
@@ -113,6 +118,7 @@ impl Default for ToolstripState {
             snap: Snap::DEFAULT,
             menu_open: false,
             follow: true,
+            edit_mode: EditMode::Grid,
         }
     }
 }
@@ -126,6 +132,21 @@ impl ToolstripState {
     /// Aktives Snap Raster.
     pub fn snap(&self) -> Snap {
         self.snap
+    }
+
+    /// Aktiver Edit Modus.
+    pub fn edit_mode(&self) -> EditMode {
+        self.edit_mode
+    }
+
+    /// Wählt einen Edit Modus und schließt die Liste. Das Ereignis kommt nur bei einer Änderung.
+    pub fn select_edit_mode(&mut self, mode: EditMode) -> Option<ToolstripEvent> {
+        self.menu_open = false;
+        if self.edit_mode == mode {
+            return None;
+        }
+        self.edit_mode = mode;
+        Some(ToolstripEvent::EditMode(mode))
     }
 
     /// Ob die Snap Auswahlliste offen ist.
@@ -188,6 +209,25 @@ impl ToolstripState {
     }
 }
 
+/// Hinweis über einem Edit Modus Knopf: Erklärung und Taste.
+struct ModeTip(SharedString, Theme);
+
+impl Render for ModeTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.1;
+        div()
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(TOOL_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .bg(Hsla::from(t.surface))
+            .text_size(px(FONT_CHIP))
+            .text_color(Hsla::from(t.text))
+            .child(self.0.clone())
+    }
+}
+
 /// Höhe eines Eintrags der Snap Liste.
 const MENU_ITEM_H: f32 = 28.0;
 
@@ -229,6 +269,12 @@ impl Toolstrip {
     /// Setzt Mitlaufen von außen (Kürzel, Palette). Meldet nichts.
     pub fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
         self.state.follow = on;
+        cx.notify();
+    }
+
+    /// Setzt den Edit Modus von außen (Kürzel, Befehl). Meldet nichts.
+    pub fn set_edit_mode(&mut self, mode: EditMode, cx: &mut Context<Self>) {
+        self.state.edit_mode = mode;
         cx.notify();
     }
 
@@ -290,6 +336,40 @@ impl Render for Toolstrip {
                     cx.notify();
                 },
             ))
+        });
+
+        // Edit Modi als Textknöpfe, aktiv wie ein gewähltes Werkzeug.
+        let modes = EditMode::ALL.into_iter().enumerate().map(|(i, mode)| {
+            let active = state.edit_mode() == mode;
+            let base = div()
+                .id(("edit-mode", i))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(px(TOOL_BUTTON_H))
+                .px(px(8.0))
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(FONT_CHIP + 1.0))
+                .text_color(Hsla::from(if active { t.accent } else { t.text }))
+                .child(mode.label());
+            let base = if active {
+                base.border_color(Hsla::from(t.accent))
+                    .bg(Hsla::from(bar_bg.mix(t.accent, CLIP_TINT_PERCENT)))
+            } else {
+                base.border_color(gpui::transparent_black())
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+            };
+            let tip: SharedString = format!("{} (Taste {})", mode.hint(), i + 1).into();
+            base.tooltip(move |_, cx| cx.new(|_| ModeTip(tip.clone(), t)).into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(event) = this.state.select_edit_mode(mode) {
+                        cx.emit(event);
+                    }
+                    cx.notify();
+                }))
         });
 
         let zoom = |id: &'static str, glyph: Icon, dir: ZoomDir, cx: &mut Context<Self>| {
@@ -439,6 +519,16 @@ impl Render for Toolstrip {
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.0))
+                    .ml(px(20.0))
+                    .children(modes),
+            )
+            .child(div().flex_none().ml(px(21.0)).child(separator()))
+            .child(
+                div()
+                    .flex()
                     .items_center()
                     .gap(px(7.0))
                     .ml(px(20.0))
@@ -466,6 +556,27 @@ mod tests {
         assert_eq!(s.snap().label(), "1/16");
         assert!(!s.menu_open());
         assert!(Snap::ALL.contains(&s.snap()));
+    }
+
+    #[test]
+    fn grid_is_the_default_edit_mode() {
+        assert_eq!(ToolstripState::default().edit_mode(), EditMode::Grid);
+    }
+
+    #[test]
+    fn selecting_an_edit_mode_closes_the_menu_and_reports_changes() {
+        let mut s = ToolstripState::default();
+        s.toggle_menu();
+        assert_eq!(
+            s.select_edit_mode(EditMode::Shuffle),
+            Some(ToolstripEvent::EditMode(EditMode::Shuffle))
+        );
+        assert_eq!(s.edit_mode(), EditMode::Shuffle);
+        assert!(!s.menu_open());
+        assert_eq!(s.select_edit_mode(EditMode::Shuffle), None);
+        // Werkzeug und Raster bleiben.
+        assert_eq!(s.tool(), Tool::Select);
+        assert_eq!(s.snap(), Snap::DEFAULT);
     }
 
     #[test]

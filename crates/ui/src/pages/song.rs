@@ -66,6 +66,7 @@ use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_proj
 use crate::theme::Theme;
 use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
 use crate::timeline::edit::ReplaceClipEdit;
+use crate::timeline::editmode::EditMode;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
@@ -1090,6 +1091,19 @@ impl SongPage {
             .update(cx, |timeline, cx| timeline.toggle_follow(cx));
     }
 
+    /// Wechselt den Edit Modus der Zeitleiste (Befehle "Edit Modus ..."). Die Werkzeugleiste
+    /// folgt über [`TimelineEvent::EditModeChanged`].
+    pub fn set_edit_mode(&mut self, mode: EditMode, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_edit_mode(mode, cx));
+    }
+
+    /// Öffnet die Positionseingabe für den gewählten Clip (Befehl "Clip an Position setzen").
+    pub fn spot_selected(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.spot_selected(cx));
+    }
+
     /// Zoomt die Zeitleiste auf den ganzen Song (Befehl "Alles zeigen").
     pub fn zoom_fit_all(&mut self, cx: &mut Context<Self>) {
         self.timeline
@@ -1144,6 +1158,11 @@ impl SongPage {
                 let on = *on;
                 self.toolstrip
                     .update(cx, |strip, cx| strip.set_follow(on, cx));
+            }
+            TimelineEvent::EditModeChanged(mode) => {
+                let mode = *mode;
+                self.toolstrip
+                    .update(cx, |strip, cx| strip.set_edit_mode(mode, cx));
             }
             TimelineEvent::Select(selection) => {
                 self.selected = *selection;

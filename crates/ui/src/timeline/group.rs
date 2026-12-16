@@ -76,7 +76,22 @@ impl Edit for GroupClipEdit {
             ClipEditKind::Gain => "Gain ändern",
             _ => "verschieben",
         };
-        format!("{} Clips {what}", self.edits.len())
+        // Im Modus Shuffle zählen nur die bearbeiteten Clips, nicht die nachrückenden.
+        let main: Vec<&ReplaceClipEdit> = self
+            .edits
+            .iter()
+            .filter(|e| e.kind != ClipEditKind::Shift)
+            .collect();
+        // Ein einzelner Clip heißt wie sein eigener Edit, mit Namen.
+        let base = match main.as_slice() {
+            [one] => one.label(),
+            _ => format!("{} Clips {what}", main.len()),
+        };
+        if main.len() == self.edits.len() {
+            base
+        } else {
+            format!("{base} (Shuffle)")
+        }
     }
 
     fn as_any(&self) -> Option<&dyn Any> {

@@ -91,6 +91,16 @@ pub const VIEW_TOGGLE_THEME: CommandId = CommandId("view.toggle_theme");
 pub const EDIT_UNDO: CommandId = CommandId("edit.undo");
 /// Kennung: zurückgenommene Änderung wiederholen.
 pub const EDIT_REDO: CommandId = CommandId("edit.redo");
+/// Kennung: Edit Modus Grid (Clips rasten auf das Snap Raster).
+pub const EDIT_MODE_GRID: CommandId = CommandId("edit.mode_grid");
+/// Kennung: Edit Modus Slip (Clips frei ablegen).
+pub const EDIT_MODE_SLIP: CommandId = CommandId("edit.mode_slip");
+/// Kennung: Edit Modus Shuffle (spätere Clips rücken nach).
+pub const EDIT_MODE_SHUFFLE: CommandId = CommandId("edit.mode_shuffle");
+/// Kennung: Edit Modus Spot (Klick auf einen Clip fragt nach der Position).
+pub const EDIT_MODE_SPOT: CommandId = CommandId("edit.mode_spot");
+/// Kennung: gewählten Clip an eine eingetippte Position setzen.
+pub const EDIT_SPOT_CLIP: CommandId = CommandId("edit.spot_clip");
 /// Kennung: linke Seitenleiste ein oder aus.
 pub const VIEW_TOGGLE_LEFT_DOCK: CommandId = CommandId("view.toggle_left_dock");
 /// Kennung: rechte Seitenleiste ein oder aus.
@@ -157,7 +167,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 38] = [
+    const DEFAULTS: [CommandInfo; 43] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -295,6 +305,36 @@ pub fn default_registry() -> CommandRegistry {
             title: "Wiederholen",
             category: "Bearbeiten",
             default_keys: &["ctrl-shift-z", "ctrl-y"],
+        },
+        CommandInfo {
+            id: EDIT_MODE_GRID,
+            title: "Edit Modus Grid",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_MODE_SLIP,
+            title: "Edit Modus Slip",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_MODE_SHUFFLE,
+            title: "Edit Modus Shuffle",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_MODE_SPOT,
+            title: "Edit Modus Spot",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_SPOT_CLIP,
+            title: "Clip an Position setzen",
+            category: "Bearbeiten",
+            default_keys: &[],
         },
         CommandInfo {
             id: TRACK_ADD_AUDIO,
@@ -654,6 +694,26 @@ mod tests {
             assert!(info.default_keys.is_empty());
         }
         assert!(search(&r, "marker").contains(&MARKER_ADD));
+    }
+
+    #[test]
+    fn default_registry_has_the_edit_modes_without_global_keys() {
+        let r = default_registry();
+        for (id, text, title) in [
+            (EDIT_MODE_GRID, "edit.mode_grid", "Edit Modus Grid"),
+            (EDIT_MODE_SLIP, "edit.mode_slip", "Edit Modus Slip"),
+            (EDIT_MODE_SHUFFLE, "edit.mode_shuffle", "Edit Modus Shuffle"),
+            (EDIT_MODE_SPOT, "edit.mode_spot", "Edit Modus Spot"),
+            (EDIT_SPOT_CLIP, "edit.spot_clip", "Clip an Position setzen"),
+        ] {
+            let info = r.get(id).expect("Befehl fehlt");
+            assert_eq!(info.id.as_str(), text);
+            assert_eq!(info.title, title);
+            assert_eq!(info.category, "Bearbeiten");
+            // 1 bis 4 und P gelten nur im Kontext der Zeitleiste.
+            assert!(info.default_keys.is_empty());
+        }
+        assert!(search(&r, "shuffle").contains(&EDIT_MODE_SHUFFLE));
     }
 
     #[test]
