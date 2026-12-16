@@ -2124,13 +2124,45 @@ mod tests {
     }
 
     #[test]
-    fn xruns_alone_never_trigger_the_stall_watch() {
+    fn xruns_with_moving_blocks_never_trigger_the_stall_watch() {
         let health = StreamHealth::default();
         let mut watch = StallWatch::default();
         let t0 = std::time::Instant::now();
         health.mark_issue(StreamIssue::Xrun);
-        assert!(!watch.check(health.has_failed(), health.blocks(), t0));
-        assert!(!watch.check(health.has_failed(), health.blocks(), t0 + STALL_TIMEOUT * 4));
+        assert!(health.watch_armed(), "ein Unterlauf macht die Wache scharf");
+        assert!(!health.has_failed());
+        for n in 1..=4 {
+            health.note_block(64, None);
+            assert!(!watch.check(
+                health.watch_armed(),
+                health.blocks(),
+                t0 + STALL_TIMEOUT * n
+            ));
+        }
+    }
+
+    #[test]
+    fn xruns_with_a_stuck_block_counter_trigger_the_stall_watch() {
+        // cpal dreht in "Xrun, prepare, Xrun" und ruft den Audio Callback nie wieder auf.
+        let health = StreamHealth::default();
+        let mut watch = StallWatch::default();
+        let t0 = std::time::Instant::now();
+        health.note_block(64, None);
+        health.mark_issue(StreamIssue::Xrun);
+        assert!(!watch.check(health.watch_armed(), health.blocks(), t0));
+        assert!(watch.check(health.watch_armed(), health.blocks(), t0 + STALL_TIMEOUT));
+    }
+
+    #[test]
+    fn a_fresh_stream_does_not_arm_the_watch_and_reset_disarms_xruns() {
+        let health = StreamHealth::default();
+        assert!(!health.watch_armed());
+        health.mark_issue(StreamIssue::Xrun);
+        health.reset();
+        assert!(!health.watch_armed());
+        health.mark_fault(StreamFault::Driver);
+        health.reset();
+        assert!(health.watch_armed(), "das Fehler Flag bleibt über reset");
     }
 
     #[test]

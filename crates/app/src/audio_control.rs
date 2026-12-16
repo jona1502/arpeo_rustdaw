@@ -1172,6 +1172,44 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_stuck_in_xruns_is_restarted() {
+        let (c, _core, _old) = controller(None);
+        c.parts.health.mark_issue(crate::bridge::StreamIssue::Xrun);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        c.poll_at(t0, &mut |e| got.push(e));
+        assert!(got.is_empty(), "noch keine Frist um");
+        c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
+        assert!(c.state.borrow().apply.is_some(), "Neustart unterwegs");
+        let events = wait(&c);
+        assert!(
+            matches!(events.as_slice(), [AudioEvent::Notice(m)] if m.contains("Intern")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn the_alsa_null_device_is_not_listed() {
+        let mut outputs = alsa_outputs();
+        outputs.push(caps_named("null", &[48_000]));
+        let list = build_list(
+            "ALSA".into(),
+            Some(caps_named("default", &[48_000])),
+            None,
+            Ok(nodes()),
+            outputs,
+            vec![caps_named("null", &[48_000])],
+        );
+        assert!(list.outputs.iter().all(|d| d.name != "null"));
+        assert!(list.inputs.iter().all(|d| d.name != "null"));
+        assert!(
+            list.outputs
+                .iter()
+                .any(|d| d.name == "sysdefault:CARD=Generic")
+        );
+    }
+
+    #[test]
     fn a_stream_that_still_renders_is_not_restarted() {
         let (c, _core, _old) = controller(None);
         c.parts

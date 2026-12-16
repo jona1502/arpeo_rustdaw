@@ -663,6 +663,26 @@ mod tests {
     }
 
     #[test]
+    fn a_buffer_below_the_floor_is_raised_to_64() {
+        assert_eq!(MIN_BUFFER, 64);
+        assert_eq!(floor_buffer(None), None);
+        assert_eq!(floor_buffer(Some(0)), Some(64));
+        assert_eq!(floor_buffer(Some(32)), Some(64));
+        assert_eq!(floor_buffer(Some(64)), Some(64));
+        assert_eq!(floor_buffer(Some(77)), Some(77));
+        assert_eq!(cpal_buffer(Some(32)), cpal::BufferSize::Fixed(64));
+    }
+
+    #[test]
+    fn a_floored_buffer_is_checked_against_the_range() {
+        // Ein Gerät, das 64 nicht kann, lehnt auch eine gemerkte 32 ab, statt still zu öffnen.
+        let mut r = range(2, 48_000, 48_000);
+        r.buffer = Some((128, 512));
+        let err = pick_format(&[r], Some((2, 48_000)), &plan(None, Some(32))).unwrap_err();
+        assert!(err.contains("Puffer 64"), "{err}");
+    }
+
+    #[test]
     fn ranges_take_the_period_range_cpal_reports() {
         let configs = [
             cpal::SupportedStreamConfigRange::new(
