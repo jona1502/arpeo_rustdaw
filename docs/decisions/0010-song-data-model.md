@@ -68,3 +68,23 @@ Mit dem ersten Projekt Edit (Mute, Solo und Aufnahme einer Spur, ausgelöst in d
 * Weitere Projekt Edits (Clip verschieben, Abschnitt umbenennen) brauchen nur ein `Edit` mit `apply_project` und `revert_project` und die Stelle, die ihn aufzeichnet.
 * Wer das Projekt später in die app verlegt (Engine Schnappschüsse), ändert `Shell::undo` und `redo`, nicht die Edits.
 * Solange `undo` und `redo` ohne Projekt existieren, kann ein Aufrufer versehentlich Projekt Edits aufzeichnen und ohne Projekt zurücknehmen. Dann ändert sich nur der Stapel, nicht das Projekt. Die Shell nutzt ausschließlich die `_in` Formen.
+
+## Nachtrag Sektionen und Akkorde
+
+Das Projekt startet leer, Sektionen und Akkorde entstehen in der Zeitleiste. Die Logik steht in `ui::timeline::arrange` (ohne gpui), die Bedienung in `TimelineView`.
+
+### Entscheidung
+
+* **Ansicht ändert nie, sie meldet.** `TimelineEvent::Arrange(ArrangeRequest)` trägt die Absicht (anlegen, ändern, löschen). Die Song Seite macht mit `ArrangeRequest::into_edit` einen `ArrangeEdit` daraus, wendet ihn auf ihr Projekt an, meldet ihn als `SongEvent::Arrange` und die Shell zeichnet ihn auf. Die Kennung einer neuen Sektion vergibt `into_edit` aus dem Projekt, so wird sie nach Undo nicht wiederverwendet. `ArrangeEdit` bündelt die sechs Edits (`AddSectionEdit`, `SetSectionEdit` mit altem und neuem Zustand, `DeleteSectionEdit`, `AddChordEdit`, `SetChordEdit`, `DeleteChordEdit`), damit `SongEvent` klonbar bleibt. Alle halten die Listen sortiert, Anwenden ist idempotent.
+* **Sektionen liegen auf ganzen Takten.** Doppelklick in einen freien Bereich legt ab dem Takt des Klicks eine Sektion an, vier Takte lang oder bis zur nächsten Sektion. Der Name folgt der Zahl vorhandener Sektionen: Intro, Verse, Chorus, Bridge, Outro, danach von vorn. Gewählt wurde die Zahl und nicht die Position im Song, weil die ersten fünf Namen so immer verschieden sind, und umbenennen ist ein Doppelklick. Ziehen der Mitte verschiebt, Ziehen der Ränder (6 px) ändert die Länge, jeweils auf Taktgrenzen (Taktart Wechsel eingerechnet), mindestens ein Takt, ohne Überlappung: die Sektion schlägt an den Nachbarn an.
+* **Akkorde rasten auf das Snap Raster.** Doppelklick auf eine freie Stelle öffnet die Eingabe für einen neuen Akkord, angelegt wird er erst mit einem nicht leeren Namen. Ein Akkord ist ein Treffer an seinem Namen und am Anfang seines Feldes, der Rest seines Feldes ist frei, sonst könnte man in ein langes Feld keinen weiteren Akkord setzen. Zwei Akkorde auf demselben Tick gibt es nicht, Ziehen auf einen belegten Platz ändert nichts. Leerer Name löscht einen vorhandenen Akkord, bricht bei einem neuen ab. Eine leere Sektionsbezeichnung bricht ab, sie löscht nie.
+* **Dreieck.** Das Dreieck vor dem Sektionsnamen klappt nichts auf. Ein Klick darauf springt zum Sektionsanfang (`TimelineEvent::Seek`, wie im Lineal).
+* **Akkordleiste einklappen.** Der Pfeil links schaltet die Leiste. Eingeklappt ist sie nicht 0, sondern ein 12 px hoher Streifen (`CHORD_H_COLLAPSED`) mit dem Pfeil, weil sich die Leiste sonst nicht mehr öffnen ließe. Der Kopfbereich der Zeitleiste (`TimelineView::header_h`) und die Kopfzeile der Spurliste (`TimelineView::track_header_h`) folgen, die Song Seite liest die Höhe beim Zeichnen und `ChordsToggled` stößt das Neuzeichnen an.
+* **Eingabe.** Die Eingabe sitzt an Ort und Stelle über dem Block oder Feld. Sie nimmt Zeichen wie die Befehlspalette (Steuerzeichen fallen weg, Rücktaste, Enter übernimmt, Escape bricht ab, ein Klick daneben übernimmt). Damit Leertaste und Tab Text bleiben, bindet `run` sie im Kontext `ArrangeInput` auf `NoAction`.
+* **Rechtsklick** öffnet ein kleines Menü mit Umbenennen und Löschen.
+
+### Folgen
+
+* Die Ansicht hält den Zustand der Leiste (offen oder zu) selbst, er wird nicht gespeichert und nicht zurückgenommen.
+* Das Ziehen zeigt eine Vorschau aus kopierten Listen (`ArrangePreview`), das Projekt ändert sich erst beim Loslassen mit einem Edit.
+* Ein Ziehen, das den Zeitleisten Bereich verlässt, endet beim Loslassen außerhalb (`on_mouse_up_out`) oder bei der nächsten Bewegung ohne gedrückte Taste.
