@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod browser;
+pub mod chrome;
 pub mod commands;
 pub mod design;
 pub mod dnd;
@@ -21,9 +22,10 @@ pub mod theme;
 pub mod timeline;
 pub mod transport;
 
+use chrome::AudioInfo;
 use gpui::{
-    App, AppContext, Bounds, KeyBinding, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, KeyBinding, TaskExt, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions, px, size,
 };
 use gpui_platform::application;
 use link::EngineLink;
@@ -40,6 +42,13 @@ use transport::TogglePlay;
 /// beim Start zeigt, der Aufrufer liest sie aus der Engine. Die Leertaste schaltet Play und
 /// Stop um, Strg+Z nimmt die letzte Änderung zurück, Strg+Umschalt+Z und Strg+Y wiederholen sie.
 ///
+/// `audio` sind die Angaben zum Audio Gerät für die Titelleiste (Host, Rate, Puffer), die
+/// Mock Engine übergibt [`AudioInfo::mock`].
+///
+/// Das Fenster fordert eigene Dekoration an (die Titelleiste zeichnet Fensterknöpfe und lässt
+/// sich zum Verschieben ziehen). Gewährt der Compositor das nicht, bleibt die Systemdekoration
+/// und die Oberfläche zeichnet keine eigenen Fensterknöpfe.
+///
 /// Die Wahl zwischen Wayland und X11 trifft gpui über die Umgebung: ist
 /// `WAYLAND_DISPLAY` gesetzt, gilt Wayland, sonst X11 über `DISPLAY`.
 ///
@@ -47,7 +56,7 @@ use transport::TogglePlay;
 /// einzige Fenster schließt. Das ist auf Linux der Standard, wird aber
 /// ausdrücklich gesetzt, damit das Verhalten nicht an einer Voreinstellung
 /// hängt. Ein Fehler beim Öffnen des Fensters wird nur geloggt.
-pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
+pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
     application()
         .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -72,12 +81,17 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
                         title: Some("rustdaw".into()),
                         ..Default::default()
                     }),
+                    window_decorations: Some(WindowDecorations::Client),
                     is_resizable: true,
-                    window_min_size: Some(size(px(960.0), px(600.0))),
+                    window_min_size: Some(size(px(1240.0), px(600.0))),
                     ..Default::default()
                 },
                 |window, cx| {
-                    let shell = cx.new(|cx| shell::Shell::new(link, rows, cx));
+                    let shell = cx.new(|cx| {
+                        let mut shell = shell::Shell::new(link, rows, cx);
+                        shell.set_audio_info(audio, cx);
+                        shell
+                    });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.
                     let focus = shell.read(cx).focus_handle().clone();
                     window.focus(&focus, cx);

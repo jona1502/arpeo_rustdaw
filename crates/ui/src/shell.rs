@@ -6,30 +6,34 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    actions, div, px,
+    SharedString, Styled, Subscription, Task, Window, actions, div, px,
 };
 
 use crate::browser::{Browser, StatusMessage};
+use crate::chrome::dropdown::HistoryLabels;
+use crate::chrome::state::status_visible;
+use crate::chrome::titlebar::{self, TitleBarProps};
+use crate::chrome::transport_bar::{self, TransportBarProps};
+use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
     default_registry,
 };
+use crate::design::{COMPACT_BELOW, TITLEBAR_H, TRANSPORT_H};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::history::{Commands, Edit, History, SetTempoEdit, ToggleStepEdit};
-use crate::layout::{STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
-use crate::meter::{self, MeterState};
+use crate::meter::MeterState;
+use crate::pages::Page;
 use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
-use crate::pages::{Page, switcher};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
-use crate::transport::{self, TogglePlay, TransportState};
+use crate::transport::{TogglePlay, TransportState};
 use rustdaw_model::Project;
 use rustdaw_protocol::{Command, Event};
 
@@ -228,8 +232,10 @@ pub struct Shell {
     song_page: Entity<SongPage>,
     beat_page: Entity<BeatPage>,
     browser: Entity<Browser>,
-    /// Letzte Meldung in der Statusleiste, etwa nach einem Drop.
-    status: Option<SharedString>,
+    /// Letzte Meldung (etwa nach einem Drop) mit Zeitpunkt, die Titelleiste zeigt sie kurz.
+    status: Option<(SharedString, Instant)>,
+    /// Zustand von Titel- und Transportleiste: offenes Menü, Audio Gerät, Knöpfe.
+    pub(crate) chrome: ChromeState,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
     /// Hält die Verbindung zur Song Seite am Leben: deren Projekt Edits landen in der Historie.
@@ -264,7 +270,7 @@ impl Shell {
         let beat_page = cx.new(|_| BeatPage::new(grid.clone(), theme));
         let browser = cx.new(|_| Browser::new());
         let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
-            shell.status = Some(msg.0.clone().into());
+            shell.status = Some((msg.0.clone().into(), Instant::now()));
             cx.notify();
         });
         let poller = cx.spawn(async move |this, cx| {
@@ -290,6 +296,7 @@ impl Shell {
             beat_page,
             browser,
             status: None,
+            chrome: ChromeState::new(AudioInfo::mock()),
             _grid_commands: grid_commands,
             _song_edits: song_edits,
             _browser_status: browser_status,
@@ -310,7 +317,14 @@ impl Shell {
         self.last_poll = now;
         let changed = self.state.poll(dt);
         self.forward_events(cx);
-        if changed {
+        let expired = self
+            .status
+            .as_ref()
+            .is_some_and(|(_, since)| !status_visible(now.duration_since(*since)));
+        if expired {
+            self.status = None;
+        }
+        if changed || expired {
             cx.notify();
         }
     }
@@ -331,7 +345,10 @@ impl Shell {
     /// Ablage im Arrangement: noch ohne Wirkung, nur die Meldung in der Statusleiste.
     fn drop_on_arrangement(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
         let dropped = paths.iter().filter(|p| is_audio_path(p)).count();
-        self.status = Some(drop_message(dropped, paths.len().saturating_sub(dropped)).into());
+        self.status = Some((
+            drop_message(dropped, paths.len().saturating_sub(dropped)).into(),
+            Instant::now(),
+        ));
         cx.notify();
     }
 
@@ -399,8 +416,41 @@ impl Shell {
         }
     }
 
+    /// Setzt die Master Lautstärke auf `db` und meldet sie der Engine. Bedienung, kein Edit:
+    /// nichts davon kommt in die Undo Historie.
+    pub(crate) fn set_master_db(&mut self, db: f32, cx: &mut Context<Self>) {
+        let cmd = self.chrome.set_master_db(db);
+        self.send_volume(cmd, cx);
+    }
+
+    /// Setzt die Master Lautstärke aus der Mausposition `x` auf der Reglerbahn.
+    pub(crate) fn set_master_db_at(&mut self, x: f32, cx: &mut Context<Self>) {
+        let cmd = self.chrome.set_master_db_at(x);
+        self.send_volume(cmd, cx);
+    }
+
+    /// Ein Mausrad Schritt auf dem Lautstärkeregler.
+    pub(crate) fn nudge_master_db(&mut self, up: bool, cx: &mut Context<Self>) {
+        let cmd = self.chrome.nudge_master_db(up);
+        self.send_volume(cmd, cx);
+    }
+
+    fn send_volume(&mut self, cmd: Option<Command>, cx: &mut Context<Self>) {
+        if let Some(cmd) = cmd {
+            self.state.send_command(cmd);
+            self.forward_events(cx);
+        }
+        cx.notify();
+    }
+
+    /// Setzt die Angaben zum Audio Gerät, die die Titelleiste zeigt.
+    pub fn set_audio_info(&mut self, audio: AudioInfo, cx: &mut Context<Self>) {
+        self.chrome.audio = audio;
+        cx.notify();
+    }
+
     /// Führt den Befehl zur Kennung aus. Unbekannte Kennungen tun nichts.
-    fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
+    pub(crate) fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
         match id {
             TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
             TRANSPORT_PLAY => self.play(cx),
@@ -432,7 +482,7 @@ impl Shell {
         let size = window.viewport_size();
         (
             f32::from(size.width),
-            f32::from(size.height) - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT,
+            f32::from(size.height) - TITLEBAR_H - TRANSPORT_H,
         )
     }
 
@@ -520,36 +570,38 @@ impl Render for Shell {
             )
         };
         let accent = Hsla::from(t.accent);
-        let status = self.status.clone().unwrap_or_default();
-        let transport = transport::view(&self.state.transport, &t, cx);
-        let meter = meter::view(&self.state.meter, &t);
-        let undo_hint = self
-            .state
-            .history()
-            .undo_label()
-            .map(|label| format!("Rückgängig: {label}"));
-        let theme_label = match self.mode {
-            ThemeMode::Dark => "Hell",
-            ThemeMode::Light => "Dunkel",
+        let history = HistoryLabels {
+            undo: self.state.history().undo_label(),
+            redo: self.state.history().redo_label(),
         };
-        let theme_button: Stateful<gpui::Div> = div()
-            .id("theme-toggle")
-            .flex()
-            .flex_none()
-            .items_center()
-            .px_2()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_color(Hsla::from(t.text))
-            .hover(|s| s.bg(Hsla::from(t.border)))
-            .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_theme(cx)))
-            .child(theme_label);
-        let page_switcher = switcher::view(self.page, &t, cx);
+        let titlebar = titlebar::view(
+            TitleBarProps {
+                chrome: &self.chrome,
+                theme: &t,
+                status: self.status.as_ref().map(|(text, _)| text.clone()),
+                meter: &self.state.meter,
+                history,
+            },
+            window,
+            cx,
+        );
+        let transport_bar = transport_bar::view(
+            TransportBarProps {
+                chrome: &self.chrome,
+                theme: &t,
+                transport: &self.state.transport,
+                playhead: self.grid.read(cx).state().playhead(),
+                page: self.page,
+                docks: self.docks,
+                compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,
+            },
+            cx,
+        );
+        let frame_overlay = frame::overlay(window, &t, cx);
         let page_view = match self.page {
             Page::Song => self.song_page.clone().into_any_element(),
             Page::Beat => self.beat_page.clone().into_any_element(),
         };
-        let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
         let palette = self.palette.as_ref().map(|(p, _)| p.clone());
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
@@ -592,24 +644,8 @@ impl Render for Shell {
             .size_full()
             .bg(Hsla::from(t.background))
             .text_color(Hsla::from(t.text))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_4()
-                    .px_3()
-                    .h(px(TOP_BAR_HEIGHT))
-                    .w_full()
-                    .bg(Hsla::from(t.surface))
-                    .border_b_1()
-                    .border_color(Hsla::from(t.border))
-                    .child("rustdaw")
-                    .child(page_switcher)
-                    .child(transport)
-                    .child(div().flex_1())
-                    .child(meter),
-            )
+            .child(titlebar)
+            .child(transport_bar)
             .child(
                 div()
                     .flex()
@@ -696,23 +732,12 @@ impl Render for Shell {
                                 .child("Inspektor"),
                         )
                     }),
-            )
-            .child(
-                bar(concat!("rustdaw ", env!("CARGO_PKG_VERSION")))
-                    .h(px(STATUS_BAR_HEIGHT))
-                    .w_full()
-                    .bg(Hsla::from(t.surface))
-                    .border_t_1()
-                    .border_color(Hsla::from(t.border))
-                    .text_xs()
-                    .text_color(Hsla::from(t.text_muted))
-                    .gap_4()
-                    .children(undo_hint)
-                    .child(status)
-                    .child(div().flex_1())
-                    .child(theme_button),
             );
-        div().size_full().child(root).children(palette)
+        div()
+            .size_full()
+            .child(root)
+            .children(palette)
+            .children(frame_overlay)
     }
 }
 
@@ -1034,6 +1059,24 @@ mod tests {
         s.poll(0.0);
         s.nudge_bpm(1.0);
         assert!(!s.history().can_undo());
+    }
+
+    #[test]
+    fn master_volume_goes_to_the_engine_but_is_not_an_edit() {
+        let (mut st, probe) = state();
+        st.send_command(Command::SetParam {
+            param: crate::link::MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(
+            probe.sent(),
+            [Command::SetParam {
+                param: crate::link::MASTER_VOLUME,
+                value: 0.5
+            }]
+        );
+        assert!(st.undo().is_empty());
+        assert_eq!(st.history().undo_label(), None);
     }
 
     #[test]

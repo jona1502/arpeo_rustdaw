@@ -10,6 +10,7 @@
 //! siehe [`rustdaw_ui::mock::demo_rows`].
 
 use rustdaw_app::bridge::EngineBridge;
+use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::step_grid::TrackRow;
@@ -21,13 +22,30 @@ fn mock_requested() -> bool {
     flag || env
 }
 
-fn mock() -> (Box<dyn EngineLink>, Vec<TrackRow>) {
+type Started = (Box<dyn EngineLink>, Vec<TrackRow>, AudioInfo);
+
+fn mock() -> Started {
     let rows = demo_rows();
-    (Box::new(MockEngine::new(rows.clone())), rows)
+    (
+        Box::new(MockEngine::new(rows.clone())),
+        rows,
+        AudioInfo::mock(),
+    )
+}
+
+/// Angaben der Titelleiste aus dem geöffneten Gerät.
+fn audio_info(bridge: &EngineBridge) -> AudioInfo {
+    bridge
+        .device_info()
+        .map_or_else(AudioInfo::mock, |d| AudioInfo {
+            host: d.host.clone(),
+            sample_rate: d.sample_rate,
+            buffer: d.buffer,
+        })
 }
 
 fn main() {
-    let (link, rows): (Box<dyn EngineLink>, Vec<TrackRow>) = if mock_requested() {
+    let (link, rows, audio): Started = if mock_requested() {
         eprintln!("rustdaw: Mock Engine (kein Audio), angefordert");
         mock()
     } else {
@@ -42,7 +60,8 @@ fn main() {
                         steps: t.steps,
                     })
                     .collect();
-                (Box::new(bridge), rows)
+                let audio = audio_info(&bridge);
+                (Box::new(bridge), rows, audio)
             }
             Err(err) => {
                 eprintln!("rustdaw: kein Audio ({err}), die Oberflaeche nutzt die Mock Engine");
@@ -50,5 +69,5 @@ fn main() {
             }
         }
     };
-    rustdaw_ui::run(link, rows);
+    rustdaw_ui::run(link, rows, audio);
 }
