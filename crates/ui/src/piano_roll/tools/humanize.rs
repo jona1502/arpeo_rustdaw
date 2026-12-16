@@ -6,7 +6,8 @@
 
 use rustdaw_model::{Note, Tick};
 
-use super::Edited;
+use super::{Edited, rebuild};
+use crate::piano_roll::notes::valid;
 
 /// Einstellungen des Humanisierens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,14 +32,20 @@ impl Rng {
 
     /// Nächste 64 Bit.
     pub fn next_u64(&mut self) -> u64 {
-        let _ = self.0;
-        todo!("implemented in next commit")
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
 
     /// Ganze Zahl in `-max..=max`, bei `max == 0` immer 0.
     pub fn offset(&mut self, max: u32) -> i64 {
-        let _ = max;
-        todo!("implemented in next commit")
+        if max == 0 {
+            return 0;
+        }
+        let span = u64::from(max) * 2 + 1;
+        i64::try_from(self.next_u64() % span).unwrap_or(0) - i64::from(max)
     }
 }
 
@@ -54,8 +61,28 @@ pub fn humanize(
     opts: HumanizeOptions,
     clip_len: Tick,
 ) -> Edited {
-    let _ = (notes, targets, selected, opts, clip_len);
-    todo!("implemented in next commit")
+    if opts.timing == 0 && opts.velocity == 0 {
+        return rebuild(notes, &[], selected);
+    }
+    let last_start = i128::from(clip_len.0.saturating_sub(1));
+    let mut rng = Rng::new(opts.seed);
+    let replace: Vec<(usize, Note)> = valid(notes, targets)
+        .into_iter()
+        .filter_map(|i| {
+            let note = *notes.get(i)?;
+            let dt = rng.offset(opts.timing);
+            let dv = rng.offset(u32::from(opts.velocity));
+            let start = (i128::from(note.start.0) + i128::from(dt)).clamp(0, last_start);
+            let velocity = (i64::from(note.velocity) + dv).clamp(1, 127);
+            let out = Note {
+                start: Tick(u64::try_from(start).unwrap_or(0)),
+                velocity: u8::try_from(velocity).unwrap_or(note.velocity),
+                ..note
+            };
+            Some((i, out))
+        })
+        .collect();
+    rebuild(notes, &replace, selected)
 }
 
 #[cfg(test)]
@@ -90,7 +117,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_generator_is_deterministic_per_seed() {
         let mut a = Rng::new(7);
         let mut b = Rng::new(7);
@@ -103,7 +129,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn offsets_stay_within_the_bound_and_use_both_signs() {
         let mut rng = Rng::new(1);
         let values: Vec<i64> = (0..500).map(|_| rng.offset(10)).collect();
@@ -114,7 +139,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_same_seed_gives_the_same_result_and_another_seed_another() {
         let notes = many();
         let a = humanize(&notes, &all(&notes), &[], opts(20, 15, 42), LEN);
@@ -125,7 +149,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn offsets_respect_the_bounds_and_the_length_stays() {
         let notes = many();
         let out = humanize(&notes, &all(&notes), &[], opts(20, 15, 5), LEN);
@@ -146,7 +169,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn start_and_velocity_are_clamped_to_the_clip_and_midi_range() {
         let notes = vec![n(0, 1), n(1, 127), n(3999, 1), n(3999, 127)];
         for seed in 0..50 {
@@ -162,7 +184,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_amounts_change_nothing() {
         let notes = many();
         let out = humanize(&notes, &all(&notes), &[], opts(0, 0, 9), LEN);
@@ -170,7 +191,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_the_targets_change_and_the_selection_is_kept() {
         let notes = vec![n(1000, 64), n(2000, 64), n(3000, 64)];
         let out = humanize(&notes, &[1], &[0, 1], opts(30, 20, 11), LEN);
