@@ -15,7 +15,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rustdaw_engine::Plan;
+use rustdaw_engine::{Plan, PlanTrackValue};
+use rustdaw_model::TrackId;
 use rustdaw_ui::song::publish::{SongSink, SongSnapshot};
 
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
@@ -62,6 +63,20 @@ impl SongSink for ChannelSink {
         // Ist der Thread weg, gibt es niemanden mehr, der den Stand braucht.
         let _ = self.tx.send(SongMessage::Snapshot(snapshot));
     }
+}
+
+/// Was der Thread des Songs an die Brücke schickt.
+#[derive(Debug)]
+pub enum SongUpdate {
+    /// Ein neuer Plan mit der `TrackId` jeder Plan Spur (Index wie `Plan::tracks`).
+    Plan {
+        /// Der Plan, noch nicht normalisiert.
+        plan: Box<Plan>,
+        /// Die Id jeder Plan Spur.
+        tracks: Vec<TrackId>,
+    },
+    /// Nur Lautstärke, Pan, Mute oder Solo haben sich geändert: Live Werte je Plan Spur.
+    Live(Vec<(usize, PlanTrackValue)>),
 }
 
 /// Besitzer des letzten Stands und des Laders, außerhalb des UI Threads.
@@ -135,6 +150,15 @@ impl SongOwner {
         }
         self.planned = Some(inputs);
         Some(latest)
+    }
+
+    /// Was die Brücke als Nächstes braucht, wenn sich etwas geändert hat. Stub, folgt im
+    /// nächsten Commit.
+    pub fn next_update(&mut self) -> Option<SongUpdate> {
+        self.next_plan().map(|plan| SongUpdate::Plan {
+            plan,
+            tracks: Vec::new(),
+        })
     }
 
     /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
@@ -448,6 +472,140 @@ mod tests {
         assert!(energy > 1.0, "Energie {energy}");
         // Aus bei 36000, Release 0,15 s: ab 44000 still.
         assert!(out.left[44_000..].iter().all(|&s| s == 0.0));
+        drop(sink);
+        thread.join().expect("Thread endet ohne Panic");
+    }
+
+    /// Wie `clip_snapshot`, mit `edit` auf dem Projekt.
+    fn edited(revision: u64, path: &Path, edit: impl FnOnce(&mut Project)) -> SongSnapshot {
+        let mut s = clip_snapshot(revision, path);
+        edit(Arc::make_mut(&mut s.project));
+        s
+    }
+
+    fn live(update: Option<SongUpdate>) -> Vec<(usize, PlanTrackValue)> {
+        match update {
+            Some(SongUpdate::Live(values)) => values,
+            other => panic!("Live Werte erwartet: {other:?}"),
+        }
+    }
+
+    fn planned(update: Option<SongUpdate>) -> (Box<Plan>, Vec<TrackId>) {
+        match update {
+            Some(SongUpdate::Plan { plan, tracks }) => (plan, tracks),
+            other => panic!("Plan erwartet: {other:?}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_mixer_change_goes_live_and_every_other_edit_builds_a_plan() {
+        let dir = temp_dir("live");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        o.receive(clip_snapshot(1, &a));
+        o.wait_idle(WAIT);
+        let (first, tracks) = planned(o.next_update());
+        assert_eq!(first.id, 1);
+        let ids: Vec<TrackId> = o
+            .latest()
+            .unwrap()
+            .project
+            .tracks
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(tracks, ids);
+
+        o.receive(edited(2, &a, |p| {
+            p.tracks[0].volume_db = -6.0;
+            p.tracks[0].mute = true;
+        }));
+        let values = live(o.next_update());
+        assert_eq!(values.len(), 2, "{values:?}");
+        assert!(values.contains(&(0, PlanTrackValue::Mute(true))));
+        assert!(o.next_update().is_none());
+
+        // Neue Revision ohne Änderung: nichts zu tun.
+        o.receive(edited(3, &a, |p| {
+            p.tracks[0].volume_db = -6.0;
+            p.tracks[0].mute = true;
+        }));
+        assert!(o.next_update().is_none());
+
+        // Ein Clip bewegt sich: ein neuer Plan, er trägt auch die Mixer Werte.
+        o.receive(edited(4, &a, |p| {
+            p.tracks[0].volume_db = -6.0;
+            p.tracks[0].mute = true;
+            p.tracks[0].clips[0].start = rustdaw_model::Tick(0);
+        }));
+        let (second, _) = planned(o.next_update());
+        assert_eq!(second.id, 2);
+        assert!(second.tracks[0].mute);
+        assert_eq!(second.regions[0].start_sample, 0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_engine_or_new_buffers_always_get_a_plan() {
+        let dir = temp_dir("liveplan");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        o.receive(clip_snapshot(1, &a));
+        let (silent, _) = planned(o.next_update());
+        assert!(silent.regions.is_empty(), "die Quelle lädt noch");
+        // Mixer Änderung und fertiger Puffer zugleich: der Plan braucht den Puffer.
+        o.receive(edited(2, &a, |p| p.tracks[0].pan = 0.5));
+        o.wait_idle(WAIT);
+        let (loaded, _) = planned(o.next_update());
+        assert_eq!(loaded.regions.len(), 1);
+        assert_eq!(loaded.tracks[0].pan, 0.5);
+        // Eine neue Engine hat keinen Plan, auch eine reine Mixer Änderung baut ihn.
+        o.set_engine_rate(48_000);
+        o.receive(edited(3, &a, |p| p.tracks[0].pan = -0.5));
+        let (fresh, _) = planned(o.next_update());
+        assert_eq!(fresh.tracks[0].pan, -0.5);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_thread_sends_mixer_changes_as_live_values() {
+        let dir = temp_dir("livethread");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let (plans, mut inbox) = crate::plan_link::plan_channel();
+        let (sink, thread) = spawn(48_000, plans).unwrap();
+        let (mut tx, mut rx) = rustdaw_engine::command_queue(48_000.0);
+        sink.publish(clip_snapshot(1, &a));
+        let deadline = std::time::Instant::now() + WAIT;
+        // Warten, bis der Plan mit dem geladenen Clip da ist. Ob es davor einen Plan ohne Clip
+        // gab, hängt davon ab, wie schnell der Lader ist.
+        loop {
+            if inbox.take().is_some_and(|p| !p.regions.is_empty()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "kein Plan mit Clip");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sink.publish(edited(2, &a, |p| p.tracks[0].solo = true));
+        let got = loop {
+            assert_eq!(inbox.deliver(&mut tx), None, "kein neuer Plan");
+            let got: Vec<_> = std::iter::from_fn(|| rx.try_recv()).collect();
+            if !got.is_empty() {
+                break got;
+            }
+            assert!(std::time::Instant::now() < deadline, "kein Live Wert");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            matches!(
+                got.as_slice(),
+                [rustdaw_engine::Command::SetPlanTrack {
+                    track: 0,
+                    value: PlanTrackValue::Solo(true)
+                }]
+            ),
+            "{got:?}"
+        );
         drop(sink);
         thread.join().expect("Thread endet ohne Panic");
     }

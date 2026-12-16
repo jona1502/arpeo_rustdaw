@@ -13,7 +13,8 @@
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use rustdaw_engine::{CommandSender, Plan};
+use rustdaw_engine::{CommandSender, Plan, PlanTrackValue};
+use rustdaw_model::TrackId;
 
 /// Seite des Songs: schickt fertige Pläne an die Brücke. Kehrt sofort zurück.
 pub struct PlanOutbox {
@@ -24,6 +25,17 @@ impl PlanOutbox {
     /// Schickt einen Plan. `false`, wenn die Brücke weg ist.
     pub fn send(&self, plan: Box<Plan>) -> bool {
         self.tx.send(plan).is_ok()
+    }
+
+    /// Schickt einen Plan mit der `TrackId` jeder Plan Spur (Index wie `Plan::tracks`), für die
+    /// Pegel der Clip Spuren. Stub, folgt im nächsten Commit.
+    pub fn send_plan(&self, plan: Box<Plan>, _tracks: Vec<TrackId>) -> bool {
+        self.send(plan)
+    }
+
+    /// Schickt Live Werte je Plan Spur, ohne neuen Plan. Stub, folgt im nächsten Commit.
+    pub fn send_live(&self, _values: Vec<(usize, PlanTrackValue)>) -> bool {
+        true
     }
 }
 
@@ -85,6 +97,12 @@ impl PlanInbox {
         delivered
     }
 
+    /// Die `TrackId` jeder Plan Spur des zuletzt an die Engine übergebenen Plans. Stub, folgt im
+    /// nächsten Commit.
+    pub fn tracks(&self) -> &[TrackId] {
+        &[]
+    }
+
     /// Meldet eine neu eingehängte Engine mit ihrer Rate an den Thread des Songs.
     pub fn engine_changed(&mut self, sample_rate: u32) {
         if let Some(listener) = &mut self.rate_listener {
@@ -140,6 +158,95 @@ mod tests {
         inbox.on_engine_rate(move |rate| log.borrow_mut().push(rate));
         inbox.engine_changed(96_000);
         assert_eq!(*seen.borrow(), vec![96_000]);
+    }
+
+    /// Plan mit `n` Spuren auf Pegel 1.
+    fn plan_with_tracks(id: u32, n: usize) -> Box<Plan> {
+        let mut p = plan(id);
+        p.tracks = vec![rustdaw_engine::PlanTrack::default(); n];
+        p
+    }
+
+    /// Alle Befehle, die bei der Engine angekommen sind.
+    fn received(rx: &mut rustdaw_engine::CommandReceiver) -> Vec<(usize, PlanTrackValue)> {
+        std::iter::from_fn(|| rx.try_recv())
+            .filter_map(|c| match c {
+                rustdaw_engine::Command::SetPlanTrack { track, value } => Some((track, value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn live_values_reach_the_engine_as_commands() {
+        let (out, mut inbox) = plan_channel();
+        let (mut tx, mut rx) = command_queue(48_000.0);
+        let values = vec![
+            (1, PlanTrackValue::Gain(0.5)),
+            (0, PlanTrackValue::Mute(true)),
+        ];
+        assert!(out.send_live(values.clone()));
+        assert_eq!(inbox.deliver(&mut tx), None, "kein Plan");
+        assert_eq!(received(&mut rx), values);
+        assert_eq!(inbox.deliver(&mut tx), None);
+        assert!(received(&mut rx).is_empty(), "jeder Wert geht einmal");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn live_values_after_a_plan_go_into_the_plan_that_still_waits() {
+        // Der Plan wartet (Ring voll), danach kommt ein Live Wert: der Plan bekommt ihn, damit er
+        // beim Tausch nicht den alten Wert zurückbringt.
+        let (out, mut inbox) = plan_channel();
+        let (mut tx, mut rx) = command_queue(48_000.0);
+        for id in 1..=PLAN_CAPACITY as u32 {
+            tx.set_plan(plan(id)).unwrap();
+        }
+        out.send_plan(plan_with_tracks(10, 2), vec![TrackId(3), TrackId(8)]);
+        out.send_live(vec![(1, PlanTrackValue::Gain(0.25))]);
+        out.send_live(vec![
+            (0, PlanTrackValue::Solo(true)),
+            (5, PlanTrackValue::Pan(1.0)),
+        ]);
+        assert_eq!(inbox.deliver(&mut tx), None, "Ring voll");
+        assert_eq!(
+            received(&mut rx).len(),
+            3,
+            "der laufende Plan bekommt die Werte auch"
+        );
+        let waiting = inbox.take().expect("der Plan wartet");
+        assert_eq!(waiting.tracks[1].gain, 0.25);
+        assert!(waiting.tracks[0].solo);
+        assert_eq!(waiting.tracks.len(), 2, "unbekannte Spuren bleiben weg");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn live_values_before_a_plan_do_not_touch_it() {
+        let (out, mut inbox) = plan_channel();
+        let (mut tx, _rx) = command_queue(48_000.0);
+        out.send_live(vec![(0, PlanTrackValue::Gain(0.25))]);
+        out.send_plan(plan_with_tracks(2, 1), vec![TrackId(0)]);
+        inbox.deliver(&mut tx);
+        out.send_plan(plan_with_tracks(3, 1), vec![TrackId(0)]);
+        assert_eq!(inbox.take().map(|p| p.tracks[0].gain), Some(1.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_track_ids_change_with_the_delivered_plan() {
+        let (out, mut inbox) = plan_channel();
+        let (mut tx, _rx) = command_queue(48_000.0);
+        assert!(inbox.tracks().is_empty());
+        out.send_plan(plan_with_tracks(1, 2), vec![TrackId(4), TrackId(2)]);
+        assert!(inbox.tracks().is_empty(), "erst mit der Übergabe");
+        assert_eq!(inbox.deliver(&mut tx), Some(1));
+        assert_eq!(inbox.tracks(), &[TrackId(4), TrackId(2)]);
+        out.send_plan(plan_with_tracks(2, 1), vec![TrackId(9)]);
+        out.send_plan(plan_with_tracks(3, 1), vec![TrackId(6)]);
+        assert_eq!(inbox.deliver(&mut tx), Some(3));
+        assert_eq!(inbox.tracks(), &[TrackId(6)], "die Ids des neuesten Plans");
     }
 
     #[test]
