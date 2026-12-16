@@ -581,6 +581,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustdaw-analysis"
+version = "0.1.0"
+
+[[package]]
+name = "rustdaw-model"
+version = "0.1.0"
+
+[[package]]
+name = "rustdaw-plugins"
+version = "0.1.0"
+
+[[package]]
+name = "rustdaw-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "rustdaw-ui"
+version = "0.1.0"
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
