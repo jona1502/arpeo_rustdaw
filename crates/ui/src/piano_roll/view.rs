@@ -29,6 +29,11 @@
 //! die Taste unter dem Zeiger fest. Die Taste `f` zoomt auf die Noten des Clips (ohne Noten
 //! auf den ganzen Clip um C4), nur außerhalb der Schritteingabe, `f` ist keine Klaviertaste.
 //!
+//! Lesbarkeit: In jeder Note, die breit und hoch genug ist, steht ihr Name (Knopf "Namen" in
+//! der Kopfleiste, Anfang an, nur Sitzungszustand). Lautere Noten sind kräftiger gefärbt, leise
+//! blasser ([`super::look::velocity_strength`]). Über einer Note zeigt die rechte Seite der
+//! Kopfleiste Name und Velocity, zum Beispiel "C4 · Velocity 100". Die Logik steht in [`super::look`].
+//!
 //! Der Knopf "Eingabe" schaltet die Schritteingabe ein: die Tasten des Tastaturklaviers setzen
 //! Noten an den Schrittcursor (siehe [`super::step_input`]), Pfeil hoch und runter wechseln die
 //! Oktave, Pfeil links, rechts und Rücktaste bewegen den Cursor, ein Klick auf eine leere Stelle
@@ -160,6 +165,10 @@ pub struct PianoRollView {
     /// Zug am Griff am Clipende: die Länge beim Anfassen. Die Vorschau steht in `open.length`.
     clip_drag: Option<Tick>,
     hover_edge: bool,
+    /// Index der Note unter dem Zeiger, für den Hover Text der Kopfleiste.
+    hover_note: Option<usize>,
+    /// Ob die Notennamen auf den Noten stehen. Nur Sitzungszustand, Anfang: an.
+    show_names: bool,
     /// Fokus der Ansicht, legt die erste Darstellung an (`new` hat kein `cx`).
     focus: Option<FocusHandle>,
     /// Die Ansicht soll beim nächsten Zeichnen den Fokus nehmen.
@@ -203,6 +212,8 @@ impl PianoRollView {
             drag: None,
             clip_drag: None,
             hover_edge: false,
+            hover_note: None,
+            show_names: true,
             focus: None,
             focus_pending: false,
             blur: None,
@@ -221,6 +232,7 @@ impl PianoRollView {
     pub fn set_clip(&mut self, clip: Option<(TrackId, Clip)>, cx: &mut Context<Self>) {
         self.drag = None;
         self.clip_drag = None;
+        self.hover_note = None;
         let midi = clip.and_then(|(track, clip)| match clip.content {
             ClipContent::Midi { mut notes } => {
                 sort_notes(&mut notes);
@@ -431,6 +443,7 @@ impl Render for PianoRollView {
             clip_len: open.length,
             handle_active: self.hover_edge || self.clip_drag.is_some(),
             step_cursor: self.step_mode.then(|| self.step.cursor()),
+            show_names: self.show_names,
         };
         let header = self.header(cx);
         let bounds = self.bounds.clone();

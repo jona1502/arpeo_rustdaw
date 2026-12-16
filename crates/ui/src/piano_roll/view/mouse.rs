@@ -226,17 +226,20 @@ impl PianoRollView {
         let on_handle = self.open.as_ref().is_some_and(|open| {
             x >= KEYS_W && handle_hit(&self.viewport, open.length, x - KEYS_W, y)
         });
-        let edge = on_handle
-            || self.open.as_ref().is_some_and(|open| {
-                let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)).max(0.0) as u64);
-                x >= KEYS_W
-                    && y < layout.grid_h
-                    && y_to_pitch(y, self.row_h, self.scroll_y)
-                        .and_then(|p| {
-                            hit_test(&open.notes, tick, p, edge_zone_ticks(&self.viewport))
-                        })
-                        .is_some_and(|h| h.part == NotePart::RightEdge)
-            });
+        let hit = self.open.as_ref().and_then(|open| {
+            let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)).max(0.0) as u64);
+            if x < KEYS_W || y >= layout.grid_h {
+                return None;
+            }
+            y_to_pitch(y, self.row_h, self.scroll_y)
+                .and_then(|p| hit_test(&open.notes, tick, p, edge_zone_ticks(&self.viewport)))
+        });
+        let edge = on_handle || hit.is_some_and(|h| h.part == NotePart::RightEdge);
+        let hovered = hit.map(|h| h.index);
+        if hovered != self.hover_note {
+            self.hover_note = hovered;
+            cx.notify();
+        }
         if edge != self.hover_edge {
             self.hover_edge = edge;
             cx.notify();

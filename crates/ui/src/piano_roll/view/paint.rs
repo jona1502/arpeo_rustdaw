@@ -10,11 +10,13 @@ use super::super::cliplen::HANDLE_H;
 use super::super::geometry::{
     KEYS_W, note_rect, pitch_top, split_heights, velocity_bar_h, visible_pitches,
 };
+use super::super::look::{label_fits, text_on, velocity_strength};
 use super::super::notes::{Grid, is_black_key, pitch_name};
 use super::super::scale::ScaleSetting;
 use crate::assets::FONT_FAMILY;
 use crate::design::FONT_SMALL;
 use crate::theme::{Color, Theme};
+use crate::timeline::geometry::Rect;
 use crate::timeline::viewport::{GridKind, Viewport};
 
 /// Breite des Anfassers am Clipende in Pixel, er liegt links vom Ende im Clip.
@@ -31,6 +33,9 @@ const GHOST_BORDER_ALPHA: f32 = 0.45;
 const OUT_OF_SCALE_PERCENT: u8 = 30;
 /// Anteil in Prozent, mit dem Grundton Zeilen zum Akzent hin gefärbt werden.
 const ROOT_ROW_PERCENT: u8 = 14;
+
+/// Abstand des Notennamens vom linken Rand der Note in Pixel.
+const NAME_PAD: f32 = 4.0;
 
 /// Alles, was zum Zeichnen nötig ist.
 pub(super) struct PaintInput {
@@ -50,6 +55,8 @@ pub(super) struct PaintInput {
     pub(super) handle_active: bool,
     /// Schrittcursor der Schritteingabe, `None` bei ausgeschalteter Eingabe.
     pub(super) step_cursor: Option<Tick>,
+    /// Ob Notennamen in die Noten gezeichnet werden.
+    pub(super) show_names: bool,
 }
 
 fn hsla(c: Color) -> Hsla {
@@ -134,7 +141,7 @@ pub(super) fn paint_roll(
     window.paint_quad(fill(bounds, hsla(t.background)));
     let mask = |r: Bounds<Pixels>| Some(ContentMask { bounds: r });
     window.with_content_mask(mask(frame.rect(KEYS_W, 0.0, grid_w, grid_h)), |window| {
-        paint_grid(input, &viewport, &frame, grid_w, grid_h, window);
+        paint_grid(input, &viewport, &frame, (grid_w, grid_h), window, cx);
     });
     window.with_content_mask(mask(frame.rect(0.0, 0.0, KEYS_W, grid_h)), |window| {
         paint_keys(input, &frame, grid_h, window, cx);
@@ -203,9 +210,9 @@ fn paint_grid(
     input: &PaintInput,
     viewport: &Viewport,
     frame: &Frame,
-    grid_w: f32,
-    grid_h: f32,
+    (grid_w, grid_h): (f32, f32),
     window: &mut Window,
+    cx: &mut App,
 ) {
     let t = &input.theme;
     let pal = palette(t);
@@ -268,9 +275,10 @@ fn paint_grid(
             continue;
         }
         let selected = input.selected.binary_search(&i).is_ok();
-        // Lautere Noten sind kräftiger gefärbt.
-        let strength = 55 + (u32::from(note.velocity.min(127)) * 45 / 127) as u8;
-        let mut fill_c = t.background.mix(input.color, strength);
+        // Lautere Noten sind kräftiger gefärbt, leise gehen zum Hintergrund hin.
+        let mut fill_c = t
+            .background
+            .mix(input.color, velocity_strength(note.velocity));
         let mut border = t.background.mix(input.color, 100);
         if selected {
             fill_c = fill_c.mix(t.text, 40);
@@ -284,6 +292,9 @@ fn paint_grid(
             hsla(border),
             BorderStyle::Solid,
         ));
+        if input.show_names && label_fits(r.w, input.row_h) {
+            paint_note_name(note, &r, fill_c, input, frame, window, cx);
+        }
     }
     if let Some(tick) = input.step_cursor {
         let x = viewport.tick_to_x(tick) as f32;
@@ -294,6 +305,33 @@ fn paint_grid(
             ));
         }
     }
+}
+
+/// Name der Note links in ihrem Rechteck, auf die Note beschnitten, Farbe nach Kontrast.
+fn paint_note_name(
+    note: &Note,
+    r: &Rect,
+    fill: Color,
+    input: &PaintInput,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = &input.theme;
+    let color = text_on(fill, Color::hex(0x101216), t.on_accent);
+    let area = frame.rect(KEYS_W + r.x, r.y + 1.0, r.w.max(2.0), r.h - 2.0);
+    let name = SharedString::from(pitch_name(note.pitch));
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        paint_text(
+            &name,
+            FONT_SMALL,
+            hsla(color),
+            frame.origin,
+            (KEYS_W + r.x + NAME_PAD, r.y + input.row_h / 2.0),
+            window,
+            cx,
+        );
+    });
 }
 
 fn paint_keys(input: &PaintInput, frame: &Frame, grid_h: f32, window: &mut Window, cx: &mut App) {

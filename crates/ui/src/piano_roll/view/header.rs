@@ -6,6 +6,7 @@ use gpui::{
     SharedString, Styled, div, px,
 };
 
+use super::super::look::hover_text;
 use super::super::notes::pitch_name;
 use super::PianoRollView;
 use crate::design::FONT_SMALL;
@@ -36,6 +37,26 @@ impl PianoRollView {
             .child(self.header_button(chord, cx, |v| v.chord = v.chord.next()))
             .child(self.step_button(cx))
             .when(self.step_mode, |d| d.child(self.octave_label()))
+            .child(
+                self.styled_button("Namen".to_owned(), self.show_names, cx, |v| {
+                    v.show_names = !v.show_names
+                }),
+            )
+            .child(div().flex_1())
+            .when_some(self.hover_text(), |d, text| {
+                d.child(
+                    div()
+                        .text_size(px(FONT_SMALL))
+                        .text_color(Hsla::from(t.text_muted))
+                        .child(SharedString::from(text)),
+                )
+            })
+    }
+
+    /// Name und Velocity der Note unter dem Zeiger, `None` ohne Note.
+    fn hover_text(&self) -> Option<String> {
+        let note = self.open.as_ref()?.notes.get(self.hover_note?)?;
+        Some(hover_text(note))
     }
 
     /// Schalter der Schritteingabe, gefärbt solange sie an ist.
