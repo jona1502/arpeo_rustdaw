@@ -9,6 +9,8 @@ use rustdaw_protocol::Command;
 
 use super::audio_info::AudioInfo;
 use super::menu::Menu;
+use super::volume::{MAX_DB, MIN_DB, db_to_gain, pos_to_db, snap_db, wheel_db, x_to_pos};
+use crate::link::MASTER_VOLUME;
 
 /// Wie lange eine Meldung (etwa nach einem Drop) in der Titelleiste stehen bleibt.
 pub const STATUS_TTL: Duration = Duration::from_secs(6);
@@ -116,19 +118,29 @@ impl ChromeState {
 
     /// Setzt die Master Lautstärke. Gibt den Befehl für die Engine zurück, wenn sich der Pegel
     /// geändert hat, sonst `None`. Kein Projekt Edit, also nichts für die Undo Historie.
-    pub fn set_master_db(&mut self, _db: f32) -> Option<Command> {
-        None
+    pub fn set_master_db(&mut self, db: f32) -> Option<Command> {
+        let db = if db.is_nan() { 0.0 } else { db.min(MAX_DB) };
+        let db = if db <= MIN_DB { f32::NEG_INFINITY } else { db };
+        if db == self.master_db {
+            return None;
+        }
+        self.master_db = db;
+        Some(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: db_to_gain(db),
+        })
     }
 
     /// Setzt die Lautstärke aus der Mausposition `x` (Fenster Pixel) mit der zuletzt
     /// gezeichneten Bahn, siehe [`ChromeState::set_master_db`].
-    pub fn set_master_db_at(&mut self, _x: f32) -> Option<Command> {
-        None
+    pub fn set_master_db_at(&mut self, x: f32) -> Option<Command> {
+        let (left, width) = self.volume_track.get();
+        self.set_master_db(snap_db(pos_to_db(x_to_pos(x, left, width))))
     }
 
     /// Ein Mausrad Schritt, siehe [`ChromeState::set_master_db`].
-    pub fn nudge_master_db(&mut self, _up: bool) -> Option<Command> {
-        None
+    pub fn nudge_master_db(&mut self, up: bool) -> Option<Command> {
+        self.set_master_db(wheel_db(self.master_db, up))
     }
 
     /// Schließt das offene Menü.
@@ -166,7 +178,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn setting_the_volume_sends_the_linear_gain() {
         let mut s = state();
         let gain = gain_of(s.set_master_db(-6.0)).expect("Befehl");
@@ -178,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unchanged_volume_sends_nothing() {
         let mut s = state();
         assert_eq!(s.set_master_db(0.0), None);
@@ -189,7 +199,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_volume_is_clamped_to_the_scale() {
         let mut s = state();
         s.set_master_db(40.0);
@@ -199,7 +208,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mouse_position_sets_the_volume_through_the_track() {
         let mut s = state();
         s.volume_track.set((100.0, 140.0));
@@ -216,7 +224,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_wheel_moves_in_half_db_steps() {
         let mut s = state();
         assert!(gain_of(s.nudge_master_db(true)).is_some());
