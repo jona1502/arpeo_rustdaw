@@ -101,6 +101,9 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
 }
 
 fn main() {
+    // Vor jedem weiteren Thread: das Ziel für PipeWire anlegen, das der Stream Thread später
+    // beim Wechsel des Geräts setzt.
+    rustdaw_app::stream_host::prepare_target();
     let (link, rows, audio, devices): Started = if mock_requested() {
         eprintln!("rustdaw: Mock Engine (kein Audio), angefordert");
         mock()

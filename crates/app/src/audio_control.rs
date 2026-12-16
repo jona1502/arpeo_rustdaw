@@ -16,10 +16,11 @@ use rustdaw_ui::audio_settings::{
 };
 use rustdaw_ui::chrome::AudioInfo;
 
+use crate::audio_conf::SYSTEM_DEFAULT;
 use crate::audio_conf::{self, AudioConf};
 use crate::bridge::{BridgeParts, EngineHandle, Started, start_output};
 use crate::stream_host::{ConfigRange, Opened, StreamPlan};
-use crate::system_audio::SystemNodes;
+use crate::system_audio::{self, Node, SystemNodes};
 
 /// Die Raten, die das Fenster anbietet, wenn das Gerät sie kann.
 pub const STANDARD_RATES: [u32; 8] = [
@@ -91,67 +92,142 @@ pub fn input_check_needed(saved: Option<&str>, default_input: Option<&str>) -> b
 /// PipeWire bleiben Systemstandard und ALSA Geräte, mit einem Hinweis.
 pub fn build_list(
     host: String,
-    _default_output: Option<DeviceCaps>,
-    _default_input: Option<DeviceCaps>,
-    _system: Result<SystemNodes, String>,
-    _alsa_outputs: Vec<DeviceCaps>,
-    _alsa_inputs: Vec<DeviceCaps>,
+    default_output: Option<DeviceCaps>,
+    default_input: Option<DeviceCaps>,
+    system: Result<SystemNodes, String>,
+    alsa_outputs: Vec<DeviceCaps>,
+    alsa_inputs: Vec<DeviceCaps>,
 ) -> DeviceList {
+    let (nodes, notice) = match system {
+        Ok(nodes) => (nodes, None),
+        Err(reason) => (
+            SystemNodes::default(),
+            Some(format!(
+                "PipeWire nicht abfragbar ({reason}), nur Systemstandard und ALSA Geräte"
+            )),
+        ),
+    };
+    let outputs = side(
+        default_output,
+        &nodes.sinks,
+        nodes.default_sink.as_deref(),
+        alsa_outputs,
+    );
+    let inputs = side(
+        default_input,
+        &nodes.sources,
+        nodes.default_source.as_deref(),
+        alsa_inputs,
+    );
     DeviceList {
         host,
-        outputs: Vec::new(),
-        inputs: Vec::new(),
-        notice: None,
+        outputs,
+        inputs,
+        notice,
     }
+}
+
+/// Eine Seite der Liste (Ausgaben oder Eingänge), siehe [`build_list`].
+fn side(
+    default: Option<DeviceCaps>,
+    nodes: &[Node],
+    default_node: Option<&str>,
+    alsa: Vec<DeviceCaps>,
+) -> Vec<DeviceCaps> {
+    let mut out = Vec::new();
+    if let Some(base) = default {
+        let hardware = default_node
+            .and_then(|name| nodes.iter().find(|n| n.name == name))
+            .map(|n| n.label.clone());
+        let label = hardware.as_ref().map_or_else(
+            || "Systemstandard".to_owned(),
+            |h| format!("Systemstandard ({h})"),
+        );
+        out.push(DeviceCaps {
+            name: SYSTEM_DEFAULT.to_owned(),
+            label,
+            hardware,
+            is_default: true,
+            advanced: false,
+            ..base.clone()
+        });
+        out.extend(nodes.iter().map(|node| DeviceCaps {
+            name: system_audio::node_key(&node.name),
+            label: node.label.clone(),
+            hardware: None,
+            is_default: false,
+            advanced: false,
+            ..base.clone()
+        }));
+    }
+    out.extend(
+        alsa.into_iter()
+            .filter(|d| !matches!(d.name.as_str(), "default" | "pipewire" | "pulse"))
+            .map(|d| DeviceCaps {
+                is_default: false,
+                advanced: true,
+                ..d
+            }),
+    );
+    out
 }
 
 /// Ob die Prüfung der gemerkten Eingabe `saved` alle ALSA Geräte abfragen muss. Ein PipeWire
 /// Gerät findet sich ohne sie, und die Abfrage schreibt "unable to open slave" auf stderr.
-pub fn input_check_scans_alsa(_saved: &str) -> bool {
-    true
+pub fn input_check_scans_alsa(saved: &str) -> bool {
+    system_audio::node_of(saved).is_none()
 }
 
-/// Fragt Ausgabe- und Eingabegeräte des Standard Hosts ab. Läuft im Thread des Hosts, die
-/// Abfrage über ALSA kann lange dauern.
-fn enumerate() -> Result<DeviceList, String> {
+/// Fragt die Geräte ab: PipeWire über `pw-dump`, dazu die Fähigkeiten des ALSA Geräts
+/// `default` und mit `scan_alsa` alle ALSA Geräte (siehe [`build_list`]). Läuft im Thread des
+/// Hosts, beides kann dauern. Die Suche über alle ALSA Geräte öffnet jedes einmal, alsa-lib
+/// schreibt dabei für belegte Geräte "unable to open slave" auf stderr.
+fn enumerate(scan_alsa: bool) -> Result<DeviceList, String> {
     use crate::stream_host::ranges_of;
     use cpal::traits::{DeviceTrait, HostTrait};
 
     let host = cpal::default_host();
-    let default_out = host.default_output_device().and_then(|d| d.name().ok());
-    let default_in = host.default_input_device().and_then(|d| d.name().ok());
-    let outputs = host
-        .output_devices()
-        .map_err(|e| e.to_string())?
-        .filter_map(|d| {
-            let name = d.name().ok()?;
-            let ranges = ranges_of(d.supported_output_configs().ok()?);
-            let default_rate = d.default_output_config().ok().map(|c| c.sample_rate().0);
-            let is_default = default_out.as_deref() == Some(name.as_str());
-            caps_from_ranges(name, is_default, default_rate, &ranges, true)
-        })
-        .collect();
-    let inputs = host
-        .input_devices()
-        .map(|devices| {
-            devices
-                .filter_map(|d| {
-                    let name = d.name().ok()?;
-                    let ranges = ranges_of(d.supported_input_configs().ok()?);
-                    let default_rate = d.default_input_config().ok().map(|c| c.sample_rate().0);
-                    let is_default = default_in.as_deref() == Some(name.as_str());
-                    caps_from_ranges(name, is_default, default_rate, &ranges, false)
-                })
-                .collect()
-        })
+    let output_caps = |d: &cpal::Device, is_default: bool| {
+        let name = d.name().ok()?;
+        let ranges = ranges_of(d.supported_output_configs().ok()?);
+        let default_rate = d.default_output_config().ok().map(|c| c.sample_rate().0);
+        caps_from_ranges(name, is_default, default_rate, &ranges, true)
+    };
+    let input_caps = |d: &cpal::Device, is_default: bool| {
+        let name = d.name().ok()?;
+        let ranges = ranges_of(d.supported_input_configs().ok()?);
+        let default_rate = d.default_input_config().ok().map(|c| c.sample_rate().0);
+        caps_from_ranges(name, is_default, default_rate, &ranges, false)
+    };
+    let default_output = host
+        .default_output_device()
+        .and_then(|d| output_caps(&d, true));
+    let default_input = host
+        .default_input_device()
+        .and_then(|d| input_caps(&d, true));
+    let (alsa_outputs, alsa_inputs) = if scan_alsa {
+        let outputs = host
+            .output_devices()
+            .map_err(|e| e.to_string())?
+            .filter_map(|d| output_caps(&d, false))
+            .collect();
         // Ohne Eingabegeräte ist die Liste leer, das ist kein Grund, die Ausgabe zu verweigern.
-        .unwrap_or_default();
-    Ok(DeviceList {
-        host: host.id().name().to_owned(),
-        outputs,
-        inputs,
-        notice: None,
-    })
+        let inputs = host
+            .input_devices()
+            .map(|devices| devices.filter_map(|d| input_caps(&d, false)).collect())
+            .unwrap_or_default();
+        (outputs, inputs)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    Ok(build_list(
+        host.id().name().to_owned(),
+        default_output,
+        default_input,
+        system_audio::query().map_err(|e| e.to_string()),
+        alsa_outputs,
+        alsa_inputs,
+    ))
 }
 
 /// Eine laufende Geräteabfrage. Eine stille meldet nur, was sie zur Prüfung der gemerkten
@@ -234,7 +310,7 @@ impl AudioController {
                 .default_input_device()
                 .and_then(|d| d.name().ok());
             if input_check_needed(Some(&saved), default_in.as_deref()) {
-                let _ = tx.send(enumerate());
+                let _ = tx.send(enumerate(input_check_scans_alsa(&saved)));
             }
         });
         state.devices = Some(PendingDevices {
@@ -254,7 +330,7 @@ impl AudioController {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.parts.host.run(move |_| {
-            let _ = tx.send(enumerate());
+            let _ = tx.send(enumerate(true));
         });
         state.devices = Some(PendingDevices {
             reply: rx,
@@ -801,7 +877,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_list_starts_with_the_system_default_named_after_its_device() {
         let list = build_list(
             "ALSA".into(),
@@ -828,7 +903,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pipewire_devices_follow_with_their_names_and_the_caps_of_the_default() {
         let default = caps_named("default", &[44_100, 48_000, 96_000]);
         let list = build_list(
@@ -859,7 +933,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn alsa_devices_come_last_as_advanced_without_the_aliases_of_the_default() {
         let list = build_list(
             "ALSA".into(),
@@ -889,7 +962,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_pipewire_the_default_and_alsa_remain_with_a_notice() {
         let list = build_list(
             "ALSA".into(),
@@ -908,7 +980,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_default_sink_pipewire_does_not_list_leaves_the_plain_label() {
         let mut system = nodes();
         system.default_sink = Some("weg".into());
@@ -926,7 +997,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_an_alsa_input_needs_the_alsa_scan() {
         assert!(!input_check_scans_alsa("pw-node:alsa_input.usb-Volt"));
         assert!(input_check_scans_alsa("front:CARD=C960,DEV=0"));
