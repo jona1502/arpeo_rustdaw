@@ -49,9 +49,11 @@
 //! (nach Änderungszeit, ein Treffer frischt sie auf) gelöscht, bis die Summe passt. Der gerade
 //! geschriebene Eintrag bleibt immer.
 
-use std::io;
+use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::PeakPyramid;
 
@@ -90,18 +92,37 @@ pub struct SourceKey {
 }
 
 impl SourceKey {
-    /// Schlüssel der Datei `source`, so wie sie jetzt auf der Platte liegt.
-    pub fn of(_source: &Path) -> io::Result<Self> {
-        Err(io::Error::other("noch nicht umgesetzt"))
+    /// Schlüssel der Datei `source`, so wie sie jetzt auf der Platte liegt. Der Pfad wird
+    /// kanonisch gemacht (absolut, ohne `..` und symbolische Verweise). Fehler, wenn die Datei
+    /// fehlt oder das Dateisystem keine Änderungszeit kennt.
+    pub fn of(source: &Path) -> io::Result<Self> {
+        let path = fs::canonicalize(source)?;
+        let meta = fs::metadata(&path)?;
+        Ok(Self::new(path, meta.len(), meta.modified()?))
     }
 
     /// Schlüssel aus fertigen Angaben. `path` sollte kanonisch sein.
-    pub fn new(path: PathBuf, size: u64, _modified: SystemTime) -> Self {
+    pub fn new(path: PathBuf, size: u64, modified: SystemTime) -> Self {
+        let (mtime_secs, mtime_nanos) = match modified.duration_since(UNIX_EPOCH) {
+            Ok(after) => (
+                i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+                after.subsec_nanos(),
+            ),
+            Err(err) => {
+                // Vor 1970: Sekunden abrunden, Nanosekunden bleiben positiv.
+                let before = err.duration();
+                let secs = i64::try_from(before.as_secs()).unwrap_or(i64::MAX);
+                match before.subsec_nanos() {
+                    0 => (-secs, 0),
+                    nanos => ((-secs).saturating_sub(1), 1_000_000_000 - nanos),
+                }
+            }
+        };
         Self {
             path,
             size,
-            mtime_secs: 0,
-            mtime_nanos: 0,
+            mtime_secs,
+            mtime_nanos,
         }
     }
 
@@ -113,6 +134,10 @@ impl SourceKey {
     /// Größe der Quelle in Bytes.
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    fn path_bytes(&self) -> &[u8] {
+        self.path.as_os_str().as_encoded_bytes()
     }
 }
 
@@ -133,15 +158,157 @@ pub enum DecodeError {
     KeyMismatch,
 }
 
-/// Schreibt die Cache Datei für `key` und `peaks`.
-pub fn encode(_key: &SourceKey, _peaks: &CachedPeaks) -> Vec<u8> {
-    Vec::new()
+/// FNV-1a mit 64 Bit. Über Rust Versionen stabil, anders als `DefaultHasher`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
-/// Liest eine Cache Datei und prüft, dass sie zu `key` gehört.
-pub fn decode(_bytes: &[u8], _key: &SourceKey) -> Result<CachedPeaks, DecodeError> {
-    Err(DecodeError::Magic)
+/// Längen über `u32::MAX` passen nicht ins Format. So lange Listen entstehen nicht (die app
+/// begrenzt auf 2^20 Blöcke), werden aber zur Sicherheit abgeschnitten statt falsch gezählt.
+fn len_u32(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
 }
+
+/// Schreibt die Cache Datei für `key` und `peaks`.
+pub fn encode(key: &SourceKey, peaks: &CachedPeaks) -> Vec<u8> {
+    let path = key.path_bytes();
+    let path = &path[..len_u32(path.len()) as usize];
+    let overview = &peaks.overview[..len_u32(peaks.overview.len()) as usize];
+    let base = peaks.pyramid.level(0).unwrap_or(&[]);
+    let base = &base[..len_u32(base.len()) as usize];
+
+    let mut out = Vec::with_capacity(68 + path.len() + overview.len() * 4 + base.len() * 8 + 8);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&len_u32(path.len()).to_le_bytes());
+    out.extend_from_slice(path);
+    out.extend_from_slice(&key.size.to_le_bytes());
+    out.extend_from_slice(&key.mtime_secs.to_le_bytes());
+    out.extend_from_slice(&key.mtime_nanos.to_le_bytes());
+    out.extend_from_slice(&peaks.duration_seconds.to_le_bytes());
+    out.extend_from_slice(&peaks.frames.to_le_bytes());
+    out.extend_from_slice(&(peaks.pyramid.bucket_size(0) as u64).to_le_bytes());
+    out.extend_from_slice(&len_u32(overview.len()).to_le_bytes());
+    out.extend_from_slice(&len_u32(base.len()).to_le_bytes());
+    for value in overview {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    for (lo, hi) in base {
+        out.extend_from_slice(&lo.to_le_bytes());
+        out.extend_from_slice(&hi.to_le_bytes());
+    }
+    let checksum = fnv1a(&out);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    out
+}
+
+/// Liest Felder fester Breite nacheinander aus einem Byte Bereich.
+struct Reader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+        if len > self.bytes.len() {
+            return Err(DecodeError::Length);
+        }
+        let (head, rest) = self.bytes.split_at(len);
+        self.bytes = rest;
+        Ok(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+        self.take(N)?.try_into().map_err(|_| DecodeError::Length)
+    }
+
+    fn u32(&mut self) -> Result<u32, DecodeError> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    fn u64(&mut self) -> Result<u64, DecodeError> {
+        self.array().map(u64::from_le_bytes)
+    }
+
+    fn i64(&mut self) -> Result<i64, DecodeError> {
+        self.array().map(i64::from_le_bytes)
+    }
+
+    fn f32(&mut self) -> Result<f32, DecodeError> {
+        self.array().map(f32::from_le_bytes)
+    }
+
+    fn f64(&mut self) -> Result<f64, DecodeError> {
+        self.array().map(f64::from_le_bytes)
+    }
+}
+
+/// Liest eine Cache Datei und prüft, dass sie zu `key` gehört. Kennung und Version werden vor
+/// der Prüfsumme geprüft, damit eine andere Version als solche erkannt wird.
+pub fn decode(bytes: &[u8], key: &SourceKey) -> Result<CachedPeaks, DecodeError> {
+    let mut head = Reader { bytes };
+    if head.array::<8>().map_err(|_| DecodeError::Magic)? != MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    let version = head.u32()?;
+    if version != FORMAT_VERSION {
+        return Err(DecodeError::Version(version));
+    }
+    let body_len = bytes.len().checked_sub(8).ok_or(DecodeError::Length)?;
+    let (body, checksum) = bytes.split_at(body_len);
+    let checksum: [u8; 8] = checksum.try_into().map_err(|_| DecodeError::Length)?;
+    if body.len() < 12 {
+        return Err(DecodeError::Length);
+    }
+    if fnv1a(body) != u64::from_le_bytes(checksum) {
+        return Err(DecodeError::Checksum);
+    }
+
+    let mut r = Reader { bytes: &body[12..] };
+    let path_len = r.u32()? as usize;
+    let path = r.take(path_len)?;
+    let size = r.u64()?;
+    let mtime_secs = r.i64()?;
+    let mtime_nanos = r.u32()?;
+    let duration_seconds = r.f64()?;
+    let frames = r.u64()?;
+    let base_bucket = usize::try_from(r.u64()?).map_err(|_| DecodeError::Invalid)?;
+    let overview_len = r.u32()? as usize;
+    let base_len = r.u32()? as usize;
+    // Die Längen müssen den Rest genau füllen, bevor etwas angelegt wird.
+    let expected = overview_len
+        .checked_mul(4)
+        .and_then(|o| base_len.checked_mul(8).and_then(|b| o.checked_add(b)));
+    if expected != Some(r.bytes.len()) {
+        return Err(DecodeError::Length);
+    }
+    if base_bucket == 0 || mtime_nanos >= 1_000_000_000 {
+        return Err(DecodeError::Invalid);
+    }
+    if path != key.path_bytes()
+        || size != key.size
+        || mtime_secs != key.mtime_secs
+        || mtime_nanos != key.mtime_nanos
+    {
+        return Err(DecodeError::KeyMismatch);
+    }
+    let overview = (0..overview_len)
+        .map(|_| r.f32())
+        .collect::<Result<Vec<_>, _>>()?;
+    let base = (0..base_len)
+        .map(|_| Ok((r.f32()?, r.f32()?)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CachedPeaks {
+        duration_seconds,
+        frames,
+        overview,
+        pyramid: PeakPyramid::from_base(base_bucket, base),
+    })
+}
+
+/// Zähler für eindeutige Namen der Temporärdateien innerhalb eines Prozesses.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Ordner mit Cache Dateien, optional mit Obergrenze für ihre Summe.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,19 +337,89 @@ impl PeakCache {
         &self.dir
     }
 
-    /// Pfad des Eintrags für `key`.
-    pub fn entry_path(&self, _key: &SourceKey) -> PathBuf {
-        self.dir.clone()
+    /// Pfad des Eintrags für `key`: Hash des kanonischen Pfads, 16 Hexziffern.
+    pub fn entry_path(&self, key: &SourceKey) -> PathBuf {
+        self.dir
+            .join(format!("{:016x}.{EXTENSION}", fnv1a(key.path_bytes())))
     }
 
     /// Eintrag für `key`, `None` wenn keiner da ist oder er kaputt, veraltet oder fremd ist.
-    pub fn load(&self, _key: &SourceKey) -> Option<CachedPeaks> {
-        None
+    /// Ein Treffer setzt die Änderungszeit des Eintrags auf jetzt, damit er beim Aufräumen als
+    /// jung gilt.
+    pub fn load(&self, key: &SourceKey) -> Option<CachedPeaks> {
+        let path = self.entry_path(key);
+        let file = fs::File::open(&path).ok()?;
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return None;
+        }
+        let peaks = decode(&bytes, key).ok()?;
+        let _ = fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(SystemTime::now()));
+        Some(peaks)
     }
 
-    /// Schreibt den Eintrag für `key` atomar und räumt danach bis zur Obergrenze auf.
-    pub fn store(&self, _key: &SourceKey, _peaks: &CachedPeaks) -> io::Result<()> {
+    /// Schreibt den Eintrag für `key` atomar (Temporärdatei, dann Umbenennen) und räumt danach
+    /// bis zur Obergrenze auf. Bei einem Fehler bleibt keine Temporärdatei liegen und ein alter
+    /// Eintrag unverändert.
+    pub fn store(&self, key: &SourceKey, peaks: &CachedPeaks) -> io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let target = self.entry_path(key);
+        let stem = target
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let temp = self.dir.join(format!(
+            ".{stem}.{}.{}.tmp",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let bytes = encode(key, peaks);
+        let written = fs::File::create_new(&temp)
+            .and_then(|mut file| file.write_all(&bytes))
+            .and_then(|()| fs::rename(&temp, &target));
+        if written.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        written?;
+        if let Some(max) = self.max_bytes {
+            self.evict(max, &target);
+        }
         Ok(())
+    }
+
+    /// Löscht die ältesten Einträge, bis ihre Summe höchstens `max` Bytes ist. `keep` bleibt
+    /// immer, andere Dateien als `*.peaks` werden nicht angefasst. Fehler werden übergangen.
+    fn evict(&self, max: u64, keep: &Path) {
+        let Ok(dir) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        let mut entries: Vec<(SystemTime, u64, PathBuf)> = dir
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != EXTENSION) {
+                    return None;
+                }
+                let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+                Some((meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), path))
+            })
+            .collect();
+        let mut total = entries
+            .iter()
+            .fold(0u64, |sum, (_, len, _)| sum.saturating_add(*len));
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        for (_, len, path) in entries {
+            if total <= max {
+                break;
+            }
+            if path != keep && fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+            }
+        }
     }
 }
 
@@ -261,7 +498,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn encode_and_decode_round_trip() {
         let peaks = sample_peaks();
         let bytes = encode(&key(), &peaks);
@@ -271,7 +507,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_the_base_level_is_stored() {
         let peaks = sample_peaks();
         let base = peaks.pyramid.level(0).unwrap().len();
@@ -281,7 +516,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_pyramid_round_trips() {
         let peaks = CachedPeaks {
             duration_seconds: 0.0,
@@ -295,7 +529,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn decode_rejects_other_sources_and_states() {
         let bytes = encode(&key(), &sample_peaks());
         let time = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
@@ -312,7 +545,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn decode_rejects_wrong_magic_version_and_checksum() {
         let bytes = encode(&key(), &sample_peaks());
 
@@ -335,7 +567,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_truncation_is_rejected_without_panic() {
         let peaks = CachedPeaks {
             duration_seconds: 1.0,
@@ -351,7 +582,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn key_follows_the_file_on_disk() {
         let tmp = TempDir::new("key");
         let source = tmp.source("a.wav", b"1234567");
@@ -366,7 +596,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn store_then_load_round_trip() {
         let tmp = TempDir::new("roundtrip");
         let cache = tmp.cache();
@@ -381,7 +610,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn different_sources_get_different_entries() {
         let tmp = TempDir::new("sources");
         let cache = tmp.cache();
@@ -393,7 +621,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn size_change_invalidates_the_entry() {
         let tmp = TempDir::new("size");
         let cache = tmp.cache();
@@ -409,7 +636,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mtime_change_invalidates_the_entry() {
         let tmp = TempDir::new("mtime");
         let cache = tmp.cache();
@@ -426,7 +652,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn corrupt_entry_is_ignored_and_rebuilt() {
         let tmp = TempDir::new("corrupt");
         let cache = tmp.cache();
@@ -452,7 +677,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn version_mismatch_is_ignored_and_rebuilt() {
         let tmp = TempDir::new("version");
         let cache = tmp.cache();
@@ -468,7 +692,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn store_leaves_only_the_finished_entry() {
         let tmp = TempDir::new("atomic");
         let cache = tmp.cache();
@@ -481,7 +704,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn failed_store_leaves_no_partial_file() {
         let tmp = TempDir::new("failed");
         let cache = tmp.cache();
@@ -496,7 +718,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn size_cap_evicts_oldest_first() {
         let tmp = TempDir::new("evict");
         let keys: Vec<SourceKey> = ["a.wav", "b.wav", "c.wav"]
@@ -519,7 +740,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_hit_refreshes_the_eviction_order() {
         let tmp = TempDir::new("refresh");
         let keys: Vec<SourceKey> = ["a.wav", "b.wav", "c.wav"]
@@ -542,7 +762,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_newest_entry_survives_a_tiny_cap() {
         let tmp = TempDir::new("tiny");
         let cache = tmp.cache().with_max_bytes(1);
@@ -555,7 +774,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn other_files_in_the_folder_are_left_alone() {
         let tmp = TempDir::new("foreign");
         let cache = tmp.cache().with_max_bytes(1);
