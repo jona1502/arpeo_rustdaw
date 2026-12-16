@@ -121,6 +121,11 @@ pub const TRACK_ADD_AUDIO: CommandId = CommandId("track.add_audio");
 pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
 /// Kennung: Übersicht der Tastenkürzel öffnen.
 pub const HELP_SHORTCUTS: CommandId = CommandId("help.shortcuts");
+
+/// Kennung: alle Spuren der Spurliste einklappen.
+pub const TRACK_COLLAPSE_ALL: CommandId = CommandId("track.collapse_all");
+/// Kennung: alle Spuren der Spurliste ausklappen.
+pub const TRACK_EXPAND_ALL: CommandId = CommandId("track.expand_all");
 /// Kennung: Demo Projekt laden.
 pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
@@ -423,6 +428,30 @@ mod tests {
         assert_eq!(midi.map(|c| c.id.as_str()), Some("track.add_midi"));
         assert_eq!(midi.map(|c| c.title), Some("MIDI Spur hinzufügen"));
         for info in [audio, midi] {
+            assert_eq!(info.map(|c| c.category), Some("Spur"));
+            assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_collapse_and_expand_all_tracks_without_shortcuts() {
+        let r = default_registry();
+        for (id, text, title) in [
+            (
+                TRACK_COLLAPSE_ALL,
+                "track.collapse_all",
+                "Alle Spuren einklappen",
+            ),
+            (
+                TRACK_EXPAND_ALL,
+                "track.expand_all",
+                "Alle Spuren ausklappen",
+            ),
+        ] {
+            let info = r.get(id);
+            assert_eq!(info.map(|c| c.id.as_str()), Some(text));
+            assert_eq!(info.map(|c| c.title), Some(title));
             assert_eq!(info.map(|c| c.category), Some("Spur"));
             assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
         }
