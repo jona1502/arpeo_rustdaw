@@ -2,8 +2,11 @@
 #![deny(missing_docs)]
 
 pub mod layout;
+pub mod link;
+pub mod meter;
 pub mod shell;
 pub mod theme;
+pub mod transport;
 
 use gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,

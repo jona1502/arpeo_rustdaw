@@ -3,7 +3,61 @@
 use gpui::{Context, Hsla, IntoElement, ParentElement, Render, Styled, Window, div, px};
 
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::link::EngineLink;
+use crate::meter::MeterState;
 use crate::theme::Theme;
+use crate::transport::TransportState;
+
+/// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
+///
+/// Hier laufen Befehle hinaus und Ereignisse herein. Die Ansicht liest nur die öffentlichen
+/// Zustände und ruft die Methoden auf, dadurch ist alles ohne Fenster testbar.
+pub struct ShellState {
+    link: Box<dyn EngineLink>,
+    /// Transport, wie ihn die Engine zuletzt bestätigt hat.
+    pub transport: TransportState,
+    /// Master Pegel mit Peak Hold.
+    pub meter: MeterState,
+}
+
+impl ShellState {
+    /// Zustand mit Stille und gestopptem Transport über der gegebenen Verbindung.
+    pub fn new(link: Box<dyn EngineLink>) -> Self {
+        let _ = Self {
+            link,
+            transport: TransportState::default(),
+            meter: MeterState::new(),
+        };
+        todo!()
+    }
+
+    /// Schickt Play oder Stop, je nach bestätigtem Zustand, und holt die Antwort sofort ab.
+    pub fn toggle_play(&mut self) {
+        todo!()
+    }
+
+    /// Schickt Play und holt die Antwort sofort ab.
+    pub fn play(&mut self) {
+        let _ = &self.link;
+        todo!()
+    }
+
+    /// Schickt Stop und holt die Antwort sofort ab.
+    pub fn stop(&mut self) {
+        todo!()
+    }
+
+    /// Verschiebt das Tempo um `delta` BPM und holt die Antwort sofort ab.
+    pub fn nudge_bpm(&mut self, _delta: f32) {
+        todo!()
+    }
+
+    /// Lässt den Pegel um `dt` Sekunden fallen und liest alle neuen Ereignisse der Engine.
+    /// Gibt `true` zurück, wenn sich etwas Sichtbares geändert hat.
+    pub fn poll(&mut self, _dt: f32) -> bool {
+        todo!()
+    }
+}
 
 /// Wurzelansicht des Fensters. Leere Platzhalter, keine Interaktion.
 pub struct Shell {
@@ -79,5 +133,118 @@ impl Render for Shell {
                     .text_xs()
                     .text_color(Hsla::from(t.text_muted)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::RecordingLink;
+    use rustdaw_protocol::{Command, Event, Level, MeterTarget};
+
+    fn state() -> (ShellState, RecordingLink) {
+        let probe = RecordingLink::new();
+        (ShellState::new(Box::new(probe.clone())), probe)
+    }
+
+    fn master(peak: f32) -> Event {
+        Event::Level {
+            target: MeterTarget::Master,
+            level: Level {
+                peak_l: peak,
+                peak_r: peak,
+                rms_l: 0.0,
+                rms_r: 0.0,
+            },
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn starts_stopped_and_silent() {
+        let (s, probe) = state();
+        assert!(!s.transport.playing);
+        assert_eq!(s.meter, MeterState::new());
+        assert!(probe.sent().is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn play_and_stop_send_their_commands() {
+        let (mut s, probe) = state();
+        s.play();
+        s.stop();
+        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggle_follows_the_confirmed_state() {
+        let (mut s, probe) = state();
+        s.toggle_play();
+        probe.push_event(Event::Transport {
+            playing: true,
+            bpm: 120.0,
+        });
+        assert!(s.poll(0.0));
+        s.toggle_play();
+        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn answer_to_a_command_is_picked_up_without_waiting_for_the_timer() {
+        let (mut s, probe) = state();
+        probe.push_event(Event::Transport {
+            playing: true,
+            bpm: 90.0,
+        });
+        s.nudge_bpm(1.0);
+        assert!(s.transport.playing);
+        assert_eq!(s.transport.bpm, 90.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn nudge_sends_a_clamped_tempo() {
+        let (mut s, probe) = state();
+        s.nudge_bpm(10.0);
+        s.nudge_bpm(-1000.0);
+        assert_eq!(
+            probe.sent(),
+            vec![
+                Command::SetTempo { bpm: 130.0 },
+                Command::SetTempo { bpm: 20.0 }
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn poll_without_news_reports_no_change() {
+        let (mut s, _probe) = state();
+        assert!(!s.poll(0.016));
+        assert!(!s.poll(0.016));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn level_event_is_a_change_and_the_decay_is_one_too() {
+        let (mut s, probe) = state();
+        probe.push_event(master(1.0));
+        assert!(s.poll(0.016));
+        assert_eq!(s.meter.left_bar(), 1.0);
+        assert!(s.poll(0.5), "falling meter must redraw");
+        assert!(s.meter.left_bar() < 1.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn repeated_identical_level_with_decayed_meter_settles() {
+        let (mut s, probe) = state();
+        probe.push_event(master(1.0));
+        s.poll(0.0);
+        s.poll(1000.0); // fällt bis zum Boden
+        assert!(!s.poll(0.016), "silent meter at the floor is no change");
     }
 }
