@@ -46,6 +46,7 @@ impl TimelineView {
             || self.cancel_marker_drag()
             || self.cancel_loop_drag()
             || self.drag.cancel()
+            || self.content_slip.take().is_some()
             || self.marquee.take().is_some()
             || self.gain_drag.take().is_some();
         if cancelled {
@@ -88,6 +89,9 @@ impl TimelineView {
 
     /// Die Vorschauen aller gezogenen Clips für das Zeichnen.
     pub(super) fn drag_previews(&self) -> Vec<Preview> {
+        if let Some(slip) = &self.content_slip {
+            return slip.preview().into_iter().collect();
+        }
         let Some(pv) = self.drag.preview() else {
             return Vec::new();
         };

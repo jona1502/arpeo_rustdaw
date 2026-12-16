@@ -55,7 +55,7 @@ use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
     placement_of, recolor_edit, rename_edit,
 };
-use super::editmode::EditMode;
+use super::editmode::{EditMode, is_content_slip};
 use super::fit::{fit_all, fit_selection};
 use super::follow::Follow;
 use super::geometry::{
@@ -71,6 +71,7 @@ use super::rows::{RowHeights, RowLayout};
 use super::scissors::{Cut, scissors_cut};
 use super::selection::{Marquee, Selection};
 use super::shuffle::{shuffle_delete_edit, shuffle_duplicate_edit};
+use super::slip::ContentSlip;
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
 use super::toolstrip::{FitKind, Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
@@ -244,6 +245,8 @@ pub struct TimelineView {
     menu: Option<Menu>,
     tool: Tool,
     drag: DragState,
+    /// Laufender Zug am Inhalt eines Clips (Strg+Alt), siehe [`ContentSlip`].
+    content_slip: Option<ContentSlip>,
     /// Der Zeiger steht auf einem Clip Rand (Mauszeiger Größe ändern).
     hover_edge: bool,
     /// Clip unter dem Zeiger, zeigt seinen Gain Griff.
@@ -305,6 +308,7 @@ impl TimelineView {
             menu: None,
             tool: Tool::Select,
             drag: DragState::default(),
+            content_slip: None,
             hover_edge: false,
             hover_clip: None,
             hover_handle: false,
@@ -766,6 +770,19 @@ impl TimelineView {
             self.on_marquee_move(event, cx);
             return;
         }
+        if self.content_slip.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let pointer = self.pointer(event.position, false);
+                if let Some(slip) = self.content_slip.as_mut() {
+                    slip.update(pointer);
+                }
+            } else {
+                // Die Taste wurde ausserhalb losgelassen, ohne dass wir es erfuhren.
+                self.content_slip = None;
+            }
+            cx.notify();
+            return;
+        }
         if self.drag.is_dragging() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let pointer = self.pointer(event.position, event.modifiers.control);
@@ -823,6 +840,13 @@ impl TimelineView {
         }
         if self.marquee.is_some() {
             self.finish_marquee(cx);
+            return;
+        }
+        if let Some(slip) = self.content_slip.take() {
+            if let Some(edit) = slip.finish() {
+                self.emit_edit(edit, cx);
+            }
+            cx.notify();
             return;
         }
         self.finish_drag(event.modifiers.control, cx);
@@ -1009,6 +1033,14 @@ impl TimelineView {
             {
                 self.gain_down(track, clip, event.click_count, y, cx);
             }
+            Hit::Clip { track, clip }
+                if self.tool == Tool::Select
+                    && is_content_slip(
+                        event.modifiers.control,
+                        event.modifiers.alt,
+                        event.modifiers.shift,
+                    )
+                    && self.begin_content_slip(track, clip, event.position, cx) => {}
             Hit::Clip { track, clip } => {
                 let extend = event.modifiers.shift || event.modifiers.control;
                 self.select_down(clip, extend, cx);
@@ -1051,6 +1083,42 @@ impl TimelineView {
             Hit::Header => self.on_header_down(x, y, event.click_count, window, cx),
         }
         cx.notify();
+    }
+
+    /// Beginnt mit Strg+Alt einen Zug am Inhalt von `clip`, wenn der Zeiger im Inneren eines
+    /// Audio Clips steht. Wählt den Clip allein. `false`, wenn kein Zug beginnt (Rand, MIDI),
+    /// dann gilt der normale Zug.
+    fn begin_content_slip(
+        &mut self,
+        track: TrackId,
+        clip: ClipId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (x, y) = self.local(position);
+        let body = clip_zone_in(
+            &self.project,
+            &self.viewport,
+            self.header_h(),
+            &*self.rows,
+            self.scroll_y,
+            x,
+            y,
+        )
+        .is_some_and(|(_, _, zone)| zone == GrabZone::Body);
+        let pointer = self.pointer(position, false);
+        let Some(slip) = body
+            .then(|| ContentSlip::begin(&self.project, track, clip, pointer))
+            .flatten()
+        else {
+            return false;
+        };
+        self.drag.cancel();
+        self.select_down(clip, false, cx);
+        // Der Zug endet nicht über `finish_drag`, ein vorgemerkter Klick bliebe sonst liegen.
+        self.click_on_up = None;
+        self.content_slip = Some(slip);
+        true
     }
 
     /// Linksklick in der Sektionsleiste.
