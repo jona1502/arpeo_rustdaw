@@ -81,30 +81,43 @@ pub fn sort_entries(entries: &mut [Entry]) {
 }
 
 /// Liest einen Ordner: Audio Dateien und Ordner, ohne versteckte, sortiert, auf [`MAX_ENTRIES`] begrenzt.
+///
+/// Das Lesen hört nach [`MAX_ENTRIES`] Einträgen auf zu sammeln. Den Rest zählt es nur, ohne ihn
+/// zu speichern. Sortiert wird deshalb nur, was in Lesereihenfolge unter die ersten
+/// [`MAX_ENTRIES`] fiel (siehe ADR 0015).
 pub fn read_listing(dir: &Path) -> Listing {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Listing::Unreadable;
     };
     let mut entries = Vec::new();
+    let mut more = 0;
     for item in read.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
         let path = item.path();
-        // `Path::is_dir` folgt Verknüpfungen, ein kaputter Link zählt als Datei und fällt am Audio Test durch.
-        let kind = if path.is_dir() {
+        // Der Dateityp kommt meist ohne Zugriff aus dem Verzeichniseintrag. Nur eine Verknüpfung
+        // wird verfolgt, ein kaputter Link zählt als Datei und fällt am Audio Test durch.
+        let is_dir = match item.file_type() {
+            Ok(t) if t.is_dir() => true,
+            Ok(t) if t.is_symlink() => path.is_dir(),
+            _ => false,
+        };
+        let kind = if is_dir {
             EntryKind::Dir
         } else if is_audio_path(&path) {
             EntryKind::Audio
         } else {
             continue;
         };
-        entries.push(Entry { path, name, kind });
+        if entries.len() >= MAX_ENTRIES {
+            more += 1;
+        } else {
+            entries.push(Entry { path, name, kind });
+        }
     }
     sort_entries(&mut entries);
-    let more = entries.len().saturating_sub(MAX_ENTRIES);
-    entries.truncate(MAX_ENTRIES);
     Listing::Entries { entries, more }
 }
 
