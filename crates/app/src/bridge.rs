@@ -24,6 +24,7 @@ use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 #[cfg(feature = "audio")]
 use crate::audio_conf::AudioConf;
+use crate::plan_link::PlanInbox;
 #[cfg(feature = "audio")]
 use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
 
@@ -481,11 +482,19 @@ pub fn render_block(
     }
 }
 
-/// Der Zugang zu einer Engine: Befehlskanal, Abspielposition und Pegelbank.
+/// Der Zugang zu einer Engine: Befehlskanal, Abspielposition, Pegelbank und Rate.
 pub struct EngineHandle {
     tx: CommandSender,
     playhead: Arc<AtomicUsize>,
     meters: MeterReader,
+    sample_rate: u32,
+}
+
+impl EngineHandle {
+    /// Rate der Engine in Hz, für die der Plan gebaut werden muss.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
 }
 
 /// Eine neue Demo Engine für `sample_rate`. Die Engine geht in den Audio Callback, der Zugang
@@ -500,6 +509,8 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
             tx,
             playhead,
             meters,
+            // `as` sättigt, eine Rate ist nie negativ oder größer als `u32`.
+            sample_rate: sample_rate.round() as u32,
         },
     )
 }
@@ -534,6 +545,8 @@ pub struct BridgeCore {
     initial: Vec<InitialTrack>,
     /// Der Zustand der Steps, wie die Oberfläche ihn kennt, für eine neue Engine.
     steps: Vec<Vec<bool>>,
+    /// Pläne aus dem Thread des Songs (ADR 0019), `None` ohne Song (Mock, ohne Gerät).
+    plans: Option<PlanInbox>,
 }
 
 impl BridgeCore {
@@ -579,6 +592,7 @@ impl BridgeCore {
             pending: VecDeque::new(),
             steps: initial.iter().map(|t| t.steps.clone()).collect(),
             initial,
+            plans: None,
         };
         (core, engine)
     }
@@ -603,6 +617,13 @@ impl BridgeCore {
         if self.playing {
             let _ = tx.send(EngineCommand::Play);
         }
+    }
+
+    /// Schließt den Weg der Pläne aus dem Thread des Songs an. Ab jetzt reicht [`Self::poll`]
+    /// jeden neuen Plan an die Engine und gibt zurückgekommene frei, und [`Self::adopt`] meldet
+    /// die Rate einer neuen Engine.
+    pub fn connect_plans(&mut self, plans: PlanInbox) {
+        self.plans = Some(plans);
     }
 
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
@@ -665,9 +686,12 @@ impl BridgeCore {
         }
     }
 
-    /// Übergibt anstehende Ereignisse, dann Playhead bei Änderung, dann die Pegel jeder Spur und
-    /// des Masters aus der Engine (siehe [`meter_events`]).
+    /// Reicht einen neuen Plan an die Engine und gibt zurückgekommene Pläne frei (außerhalb des
+    /// Audio Threads). Übergibt dann anstehende Ereignisse, Playhead bei Änderung und die Pegel
+    /// jeder Spur und des Masters aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        // Stub bis zum nächsten Commit.
+        let _ = &self.plans;
         while let Some(event) = self.pending.pop_front() {
             sink(event);
         }
@@ -887,6 +911,12 @@ impl EngineBridge {
             health: Arc::clone(&self.health),
             host: Rc::clone(self.host.as_ref()?),
         })
+    }
+
+    /// Schließt den Weg der Pläne aus dem Thread des Songs an (siehe
+    /// [`BridgeCore::connect_plans`]).
+    pub fn connect_plans(&self, plans: PlanInbox) {
+        self.core.borrow_mut().connect_plans(plans);
     }
 
     /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
@@ -1974,5 +2004,82 @@ mod tests {
         let mut out = vec![0.0f32; 2 * (old.latency_samples() + 64)];
         old.render(&mut out);
         assert!(out.iter().any(|s| s.abs() > 0.1));
+    }
+
+    /// Plan mit einem Bereich ab Sample 0 auf einer Spur, Quelle `audio`.
+    fn clip_plan(
+        id: u32,
+        rate: u32,
+        audio: &Arc<rustdaw_engine::ClipAudio>,
+    ) -> Box<rustdaw_engine::Plan> {
+        let mut plan = rustdaw_engine::Plan::new(id, rate);
+        plan.tracks = vec![rustdaw_engine::PlanTrack::default()];
+        plan.regions = vec![rustdaw_engine::AudioRegion {
+            start_sample: 0,
+            len_samples: audio.len() as u64,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::clone(audio),
+        }];
+        Box::new(plan)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_plan_from_the_song_reaches_the_engine_in_poll_and_sounds() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.3; 48_000]));
+        out.send(clip_plan(1, SR as u32, &audio));
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let mut buf = vec![0.0f32; 2 * (engine.latency_samples() + 512)];
+        engine.render(&mut buf);
+        assert!(buf.iter().any(|s| s.abs() > 0.1), "der Clip klingt");
+        assert_eq!(engine.position().read().plan, 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn poll_frees_replaced_plans_outside_the_audio_thread() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.3; 4_800]));
+        let mut buf = vec![0.0f32; 2 * 256];
+        out.send(clip_plan(1, SR as u32, &audio));
+        let _ = events(&mut core);
+        engine.render(&mut buf);
+        assert_eq!(
+            Arc::strong_count(&audio),
+            2,
+            "der Plan der Engine haelt die Quelle"
+        );
+        out.send(Box::new(rustdaw_engine::Plan::new(2, SR as u32)));
+        let _ = events(&mut core);
+        engine.render(&mut buf);
+        let _ = events(&mut core);
+        assert_eq!(
+            Arc::strong_count(&audio),
+            1,
+            "der alte Plan ist im Poll freigegeben"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_engine_reports_its_rate_to_the_song() {
+        let (mut core, _old) = BridgeCore::demo(SR);
+        let (_out, mut inbox) = crate::plan_link::plan_channel();
+        let rates = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = std::rc::Rc::clone(&rates);
+        inbox.on_engine_rate(move |rate| log.borrow_mut().push(rate));
+        core.connect_plans(inbox);
+        let (_fresh, handle) = new_engine(44_100.0);
+        assert_eq!(handle.sample_rate(), 44_100);
+        core.adopt(handle);
+        assert_eq!(*rates.borrow(), vec![44_100]);
     }
 }
