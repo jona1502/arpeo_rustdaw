@@ -212,6 +212,12 @@ impl ShellState {
         self.send(cmd);
     }
 
+    /// Setzt das Tempo auf `bpm` (etwa nach der Tempo Erkennung) und zeichnet es als Edit auf,
+    /// wenn es sich ändert. Das `from` ist das zuletzt bestätigte Tempo.
+    pub fn set_bpm(&mut self, bpm: f32) {
+        let _ = bpm;
+    }
+
     /// Lässt den Pegel um `dt` Sekunden fallen und liest alle neuen Ereignisse der Engine.
     /// Gibt `true` zurück, wenn sich etwas Sichtbares geändert hat.
     pub fn poll(&mut self, dt: f32) -> bool {
@@ -1649,6 +1655,31 @@ mod tests {
                 Command::SetTempo { bpm: 120.0 }
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn setting_the_tempo_is_one_undoable_edit() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 120.0);
+        s.poll(0.0);
+        s.set_bpm(128.0);
+        assert_eq!(
+            s.history().undo_label().as_deref(),
+            Some("Tempo auf 128 BPM")
+        );
+        assert_eq!(s.undo(), vec![Command::SetTempo { bpm: 120.0 }]);
+        assert_eq!(probe.sent()[0], Command::SetTempo { bpm: 128.0 });
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn setting_the_same_tempo_records_nothing() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 128.0);
+        s.poll(0.0);
+        s.set_bpm(128.0);
+        assert!(!s.history().can_undo());
     }
 
     #[test]

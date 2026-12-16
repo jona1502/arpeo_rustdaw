@@ -29,6 +29,7 @@ pub mod shortcuts;
 pub mod shortcuts_view;
 pub mod song;
 pub mod step_grid;
+pub mod tempo_detect;
 pub mod theme;
 pub mod timeline;
 pub mod transport;
