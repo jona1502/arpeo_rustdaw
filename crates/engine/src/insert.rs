@@ -31,16 +31,63 @@
 //! | Reverb  | 4       | Vorverzoegerung in ms (0 bis 200)                      |
 //! | Limiter | 0       | Obergrenze in dBFS (-60 bis 0)                         |
 //! | Limiter | 1       | Rueckstellzeit in ms (1 bis 2000)                      |
+//! | Compressor | 0    | Schwelle in dB (-80 bis 0, Start -18)                  |
+//! | Compressor | 1    | Verhaeltnis (1 bis 100, Start 2)                       |
+//! | Compressor | 2    | Kniebreite in dB (0 bis 48, Start 6)                   |
+//! | Compressor | 3    | Anstiegszeit in ms (0.01 bis 500, Start 10)            |
+//! | Compressor | 4    | Rueckstellzeit in ms (1 bis 5000, Start 100)           |
+//! | Compressor | 5    | Ausgleich in dB (-24 bis 36, Start 0)                  |
+//! | Compressor | 6    | Mischung (0 trocken bis 1 voll, Start 1)               |
+//! | Compressor | 7    | Auto Rueckstellung ein (Wert ab 0.5) oder aus (Start)  |
+//! | Compressor | 8    | Auto Ausgleich ein (Wert ab 0.5) oder aus (Start)      |
+//! | Compressor | 9    | Detektor: Effektivwert (ab 0.5) oder Spitze (Start)    |
+//! | Compressor | 10   | Hochpass im Detektor in Hz (20 bis 2000, 0 aus, Start) |
+//! | Compressor | 11   | Kanalkopplung (0 bis 1, Start 1)                       |
+//! | Chorus  | 0       | Rate in Hz (0.05 bis 10, Start 0.8)                    |
+//! | Chorus  | 1       | Tiefe (0 bis 1, Start 0.5)                             |
+//! | Chorus  | 2       | Verzoegerung in ms (5 bis 30, Start 12)                |
+//! | Chorus  | 3       | Rueckkopplung (-0.8 bis 0.8, Start 0)                  |
+//! | Chorus  | 4       | Mischung (0 bis 1, Start 0.5)                          |
+//! | Chorus  | 5       | Breite (0 mono bis 1, Start 1)                         |
+//! | Chorus  | 6       | Stimmen je Seite (2 oder 3, gerundet, Start 3)         |
+//! | Flanger | 0       | Rate in Hz (0.01 bis 20, Start 0.3)                    |
+//! | Flanger | 1       | Tiefe (0 bis 1, Start 0.7)                             |
+//! | Flanger | 2       | Verzoegerung in ms (0.2 bis 8, Start 2)                |
+//! | Flanger | 3       | Rueckkopplung (-0.95 bis 0.95, Start 0.5)              |
+//! | Flanger | 4       | Mischung (0 bis 1, Start 0.5)                          |
+//! | Flanger | 5       | Stereo Versatz (0 bis 1, Start 0.5)                    |
+//! | Phaser  | 0       | Rate in Hz (0.01 bis 20, Start 0.4)                    |
+//! | Phaser  | 1       | Tiefe (0 bis 1, Start 0.7)                             |
+//! | Phaser  | 2       | Mittenfrequenz in Hz (100 bis 8000, Start 1000)        |
+//! | Phaser  | 3       | Rueckkopplung (-0.95 bis 0.95, Start 0.3)              |
+//! | Phaser  | 4       | Mischung (0 bis 1, Start 0.5)                          |
+//! | Phaser  | 5       | Stereo Versatz (0 bis 1, Start 0.5)                    |
+//! | Phaser  | 6       | Stufen (4, 6, 8 oder 12, sonst abgerundet, Start 4)    |
+//! | Saturation | 0    | Kennlinie, gerundet: 0 weich, 1 hart, 2 Roehre, 3 Faltung |
+//! | Saturation | 1    | Drive in dB (0 bis 40, Start 6)                        |
+//! | Saturation | 2    | Ausgangspegel in dB (-24 bis 12, Start 0)              |
+//! | Saturation | 3    | Mischung (0 bis 1, Start 1)                            |
+//! | Saturation | 4    | Klang (Tiefpass) in Hz (200 bis 20000, Start 20000)    |
+//! | Saturation | 5    | 2x Oversampling ein (ab 0.5, Start) oder aus           |
+//! | Bitcrusher | 0    | Bittiefe (1 bis 24, Start 8)                           |
+//! | Bitcrusher | 1    | Ziel Abtastrate in Hz (100 bis 192000, Start 12000)    |
+//! | Bitcrusher | 2    | Mischung (0 bis 1, Start 1)                            |
 //!
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
 //! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //! Der Limiter als Insert hat seine Vorausschau Latenz (1 ms), sie wird nicht ausgeglichen.
 
+use rustdaw_dsp::bitcrusher::Bitcrusher;
+use rustdaw_dsp::chorus::Chorus;
+use rustdaw_dsp::compressor::{Compressor, DetectorMode};
 use rustdaw_dsp::delay::Delay;
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::eq::{NUM_BANDS, ParametricEq};
+use rustdaw_dsp::flanger::Flanger;
 use rustdaw_dsp::limiter::Limiter;
+use rustdaw_dsp::phaser::Phaser;
 use rustdaw_dsp::reverb::Reverb;
+use rustdaw_dsp::saturation::{Saturation, SaturationMode};
 
 /// Plaetze je Kette.
 pub const INSERT_SLOTS: usize = 4;
@@ -71,13 +118,10 @@ impl InsertKind {
             Self::Eq => (NUM_BANDS * 4) as u8,
             Self::Delay | Self::Reverb => 5,
             Self::Limiter => 2,
-            // Stub, Tabellen kommen im naechsten Commit.
-            Self::Compressor
-            | Self::Chorus
-            | Self::Flanger
-            | Self::Phaser
-            | Self::Saturation
-            | Self::Bitcrusher => 0,
+            Self::Compressor => 12,
+            Self::Chorus | Self::Phaser => 7,
+            Self::Flanger | Self::Saturation => 6,
+            Self::Bitcrusher => 3,
         }
     }
 }
@@ -100,6 +144,12 @@ pub enum InsertFx {
     Delay(Delay),
     Reverb(Reverb),
     Limiter(Limiter),
+    Compressor(Compressor),
+    Chorus(Chorus),
+    Flanger(Flanger),
+    Phaser(Phaser),
+    Saturation(Saturation),
+    Bitcrusher(Bitcrusher),
 }
 
 impl InsertFx {
@@ -112,7 +162,12 @@ impl InsertFx {
             InsertKind::Limiter => {
                 Self::Limiter(Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS))
             }
-            _ => todo!("implemented in next commit"),
+            InsertKind::Compressor => Self::Compressor(Compressor::new(sample_rate)),
+            InsertKind::Chorus => Self::Chorus(Chorus::new(sample_rate, sample_rate)),
+            InsertKind::Flanger => Self::Flanger(Flanger::new(sample_rate, sample_rate)),
+            InsertKind::Phaser => Self::Phaser(Phaser::new(sample_rate, sample_rate)),
+            InsertKind::Saturation => Self::Saturation(Saturation::new(sample_rate, sample_rate)),
+            InsertKind::Bitcrusher => Self::Bitcrusher(Bitcrusher::new(sample_rate)),
         }
     }
 
@@ -123,6 +178,12 @@ impl InsertFx {
             Self::Delay(_) => InsertKind::Delay,
             Self::Reverb(_) => InsertKind::Reverb,
             Self::Limiter(_) => InsertKind::Limiter,
+            Self::Compressor(_) => InsertKind::Compressor,
+            Self::Chorus(_) => InsertKind::Chorus,
+            Self::Flanger(_) => InsertKind::Flanger,
+            Self::Phaser(_) => InsertKind::Phaser,
+            Self::Saturation(_) => InsertKind::Saturation,
+            Self::Bitcrusher(_) => InsertKind::Bitcrusher,
         }
     }
 
@@ -133,6 +194,12 @@ impl InsertFx {
             Self::Delay(fx) => fx.reset(),
             Self::Reverb(fx) => fx.reset(),
             Self::Limiter(fx) => fx.reset(),
+            Self::Compressor(fx) => fx.reset(),
+            Self::Chorus(fx) => fx.reset(),
+            Self::Flanger(fx) => fx.reset(),
+            Self::Phaser(fx) => fx.reset(),
+            Self::Saturation(fx) => fx.reset(),
+            Self::Bitcrusher(fx) => fx.reset(),
         }
     }
 
@@ -173,6 +240,68 @@ impl InsertFx {
                 0 => l.set_ceiling_db(value),
                 _ => l.set_release_ms(value),
             },
+            Self::Compressor(c) => match param {
+                0 => c.set_threshold_db(value),
+                1 => c.set_ratio(value),
+                2 => c.set_knee_db(value),
+                3 => c.set_attack_ms(value),
+                4 => c.set_release_ms(value),
+                5 => c.set_makeup_db(value),
+                6 => c.set_mix(value),
+                7 => c.set_auto_release(value >= 0.5),
+                8 => c.set_auto_makeup(value >= 0.5),
+                9 => c.set_detector(if value >= 0.5 {
+                    DetectorMode::Rms
+                } else {
+                    DetectorMode::Peak
+                }),
+                10 => c.set_sidechain_hpf_hz(value),
+                _ => c.set_stereo_link(value),
+            },
+            Self::Chorus(c) => match param {
+                0 => c.set_rate_hz(value),
+                1 => c.set_depth(value),
+                2 => c.set_delay_ms(value),
+                3 => c.set_feedback(value),
+                4 => c.set_mix(value),
+                5 => c.set_spread(value),
+                _ => c.set_voices(value.round() as usize),
+            },
+            Self::Flanger(f) => match param {
+                0 => f.set_rate_hz(value),
+                1 => f.set_depth(value),
+                2 => f.set_delay_ms(value),
+                3 => f.set_feedback(value),
+                4 => f.set_mix(value),
+                _ => f.set_stereo_offset(value),
+            },
+            Self::Phaser(p) => match param {
+                0 => p.set_rate_hz(value),
+                1 => p.set_depth(value),
+                2 => p.set_center_hz(value),
+                3 => p.set_feedback(value),
+                4 => p.set_mix(value),
+                5 => p.set_stereo_offset(value),
+                _ => p.set_stages(value.max(0.0) as usize),
+            },
+            Self::Saturation(s) => match param {
+                0 => s.set_mode(match value.round() as i32 {
+                    ..=0 => SaturationMode::Soft,
+                    1 => SaturationMode::Hard,
+                    2 => SaturationMode::Tube,
+                    _ => SaturationMode::Fold,
+                }),
+                1 => s.set_drive_db(value),
+                2 => s.set_output_db(value),
+                3 => s.set_mix(value),
+                4 => s.set_tone_hz(value),
+                _ => s.set_oversampling(value >= 0.5),
+            },
+            Self::Bitcrusher(b) => match param {
+                0 => b.set_bits(value),
+                1 => b.set_rate_hz(value),
+                _ => b.set_mix(value),
+            },
         }
         true
     }
@@ -183,6 +312,12 @@ impl InsertFx {
             Self::Delay(fx) => fx.process(left, right),
             Self::Reverb(fx) => fx.process(left, right),
             Self::Limiter(fx) => fx.process(left, right),
+            Self::Compressor(fx) => fx.process(left, right),
+            Self::Chorus(fx) => fx.process(left, right),
+            Self::Flanger(fx) => fx.process(left, right),
+            Self::Phaser(fx) => fx.process(left, right),
+            Self::Saturation(fx) => fx.process(left, right),
+            Self::Bitcrusher(fx) => fx.process(left, right),
         }
     }
 }
@@ -580,7 +715,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_kinds_have_the_documented_table_sizes() {
         for (kind, table) in NEW_KINDS {
             assert_eq!(usize::from(kind.param_count()), table.len(), "{kind:?}");
@@ -589,7 +723,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_kinds_process_and_stay_finite_at_every_bound() {
         for (kind, table) in NEW_KINDS {
             for extreme in 0..3 {
@@ -612,8 +745,8 @@ mod tests {
                 }
                 let out = run(&mut chain, &noisy(9600));
                 assert!(
-                    out.iter().all(|v| v.is_finite() && v.abs() < 50.0),
-                    "{kind:?} Variante {extreme} nicht endlich oder zu laut"
+                    out.iter().all(|v| v.is_finite() && v.abs() < 500.0),
+                    "{kind:?} Variante {extreme} nicht endlich oder ueber +36 dB Ausgleich"
                 );
                 assert!(!chain.set_param(0, table.len() as u8, 0.5), "{kind:?}");
             }
@@ -621,7 +754,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn modulation_kinds_change_the_signal_at_full_mix() {
         let input = noisy(9600);
         for (kind, mix_param) in [
@@ -639,7 +771,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn compressor_slot_reduces_a_loud_signal() {
         let input = sine(440.0, 9600);
         let mut chain = InsertChain::new(SR);
@@ -652,7 +783,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn saturation_mode_param_picks_the_curve() {
         let input = sine(200.0, 4800);
         let peak = |mode: f32| {
@@ -671,7 +801,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bitcrusher_quantises_to_few_levels() {
         let mut chain = InsertChain::new(SR);
         chain.set_kind(0, Some(InsertKind::Bitcrusher));
