@@ -1464,6 +1464,26 @@ impl Shell {
             || self.audio_settings.view().is_some()
     }
 
+    /// Der Fokus des obersten offenen Fensters. Alle Fenster liegen auf derselben Ebene, das
+    /// zuletzt gezeichnete liegt oben, daher die umgekehrte Reihenfolge von `render`.
+    fn top_modal_focus(&self, cx: &App) -> Option<FocusHandle> {
+        if let Some((dialog, _)) = &self.bpm_dialog {
+            return Some(dialog.read(cx).focus_handle(cx));
+        }
+        if let Some(view) = self.audio_settings.view() {
+            return Some(view.read(cx).focus_handle(cx));
+        }
+        if let Some((view, _)) = &self.settings {
+            return Some(view.read(cx).focus_handle(cx));
+        }
+        if let Some((overlay, _)) = &self.shortcuts {
+            return Some(overlay.read(cx).focus_handle(cx));
+        }
+        self.palette
+            .as_ref()
+            .map(|(palette, _)| palette.read(cx).focus_handle(cx))
+    }
+
     /// Wo der Fokus gerade liegt, soweit das Element nur zeitweise gezeichnet wird.
     fn focus_in(&self, window: &Window, cx: &App) -> FocusIn {
         FocusIn {
@@ -1491,10 +1511,10 @@ impl Shell {
 
     /// Gibt den Fokus nach dem Schließen eines Fensters zurück: an das Element von vorher,
     /// wenn es noch gezeichnet wird, sonst an die Shell. Bleibt ein anderes Fenster offen,
-    /// behält es den Fokus beim Schließen, der Merker bleibt dann stehen.
+    /// bekommt das oberste davon den Fokus, der Merker bleibt dann für dessen Schließen stehen.
     pub(crate) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_open() {
-            window.focus(&self.focus, cx);
+        if let Some(modal) = self.top_modal_focus(cx) {
+            window.focus(&modal, cx);
             return;
         }
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
