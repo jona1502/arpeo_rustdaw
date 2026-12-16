@@ -4,9 +4,14 @@
 //!
 //! Alle Puffer entstehen im Konstruktor fuer die maximale Abtastrate. Die
 //! genutzte Laenge skaliert mit der aktuellen Abtastrate.
+//!
+//! Mischung und Breite gleiten (Einpol, 5 ms), vor dem ersten Block springen sie direkt.
+//! Raumgroesse und Daempfung wirken nur in der Rueckkopplung der Kammfilter, ein Sprung dort
+//! erscheint nicht am Ausgang, sie gelten sofort. Die Vorverzoegerung springt.
 
 use crate::effect::Effect;
 use crate::sanitize::sanitize;
+use crate::smooth::{Smoothed, coef};
 
 /// Laengen der Kammfilter in Samples bei 44,1 kHz.
 const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
@@ -22,6 +27,8 @@ const WET_SCALE: f32 = 3.0;
 const ALLPASS_FEEDBACK: f32 = 0.5;
 /// Groesste Vorverzoegerung in Millisekunden.
 const MAX_PREDELAY_MS: f32 = 200.0;
+/// Zeitkonstante der Glaettung von Mischung und Breite in Sekunden.
+const SMOOTH_SECONDS: f32 = 0.005;
 /// Bezugsabtastrate der Tabellen.
 const BASE_RATE: f32 = 44_100.0;
 
@@ -131,8 +138,11 @@ pub struct Reverb {
     max_sample_rate: f32,
     room: f32,
     damping: f32,
-    width: f32,
-    mix: f32,
+    width: Smoothed,
+    mix: Smoothed,
+    smooth_coef: f32,
+    /// Vor dem ersten Block springen Mischung und Breite direkt.
+    primed: bool,
     predelay_ms: f32,
 }
 
@@ -162,8 +172,10 @@ impl Reverb {
             max_sample_rate: max,
             room: 0.5,
             damping: 0.5,
-            width: 1.0,
-            mix: 0.3,
+            width: Smoothed::new(1.0),
+            mix: Smoothed::new(0.3),
+            smooth_coef: 1.0,
+            primed: false,
             predelay_ms: 0.0,
         };
         r.set_sample_rate(sample_rate);
@@ -182,12 +194,12 @@ impl Reverb {
 
     /// Stereobreite, 0 mono bis 1 voll.
     pub fn set_width(&mut self, width: f32) {
-        self.width = clean(width, self.width, 0.0, 1.0);
+        self.width.set(width, 0.0, 1.0, !self.primed);
     }
 
     /// Mischung, 0 trocken bis 1 nur Hall.
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = clean(mix, self.mix, 0.0, 1.0);
+        self.mix.set(mix, 0.0, 1.0, !self.primed);
     }
 
     /// Vorverzoegerung in Millisekunden, bis 200.
@@ -213,6 +225,9 @@ impl Effect for Reverb {
         }
         self.predelay.fill(0.0);
         self.predelay_write = 0;
+        self.primed = false;
+        self.width.snap();
+        self.mix.snap();
     }
 
     /// Stellt die Laengen um und loescht dabei die Fahne.
@@ -232,15 +247,15 @@ impl Effect for Reverb {
             a.resize(t + STEREO_SPREAD, rate);
         }
         self.update_predelay();
+        self.smooth_coef = coef(SMOOTH_SECONDS, rate);
         self.reset();
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let feedback = 0.7 + 0.28 * self.room;
         let damp = self.damping * 0.4;
-        let wet1 = WET_SCALE * (self.width * 0.5 + 0.5);
-        let wet2 = WET_SCALE * (1.0 - self.width) * 0.5;
-        let dry = 1.0 - self.mix;
+        let k = self.smooth_coef;
+        self.primed = true;
         let cap = self.predelay.len();
 
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
@@ -271,10 +286,14 @@ impl Effect for Reverb {
                 sum_r = a.tick(sum_r);
             }
 
+            let width = self.width.next(k);
+            let mix = self.mix.next(k);
+            let wet1 = WET_SCALE * (width * 0.5 + 0.5);
+            let wet2 = WET_SCALE * (1.0 - width) * 0.5;
             let wet_l = sum_l * wet1 + sum_r * wet2;
             let wet_r = sum_r * wet1 + sum_l * wet2;
-            *l = sanitize(in_l * dry + wet_l * self.mix);
-            *r = sanitize(in_r * dry + wet_r * self.mix);
+            *l = sanitize(in_l * (1.0 - mix) + wet_l * mix);
+            *r = sanitize(in_r * (1.0 - mix) + wet_r * mix);
         }
     }
 }
@@ -282,8 +301,9 @@ impl Effect for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{max_step, run_with_change, sine};
 
-    const SR: f32 = 48_000.0;
+    use crate::testutil::SR;
 
     fn wet_reverb() -> Reverb {
         let mut r = Reverb::new(SR, SR);
@@ -405,5 +425,64 @@ mod tests {
         r.set_sample_rate(f32::NAN);
         let (l, _) = run_impulse(&mut r, 5000);
         assert!(l.iter().all(|x| x.is_finite()));
+    }
+
+    /// Groesster Sprung im Fenster um `at`, einmal mit Wechsel, einmal je fuer beide festen
+    /// Einstellungen. Ein Wechsel darf nicht staerker springen als das Signal selbst.
+    fn switch_steps(set: impl Fn(&mut Reverb, f32), from: f32, to: f32) -> (f32, f32) {
+        let input: Vec<f32> = sine(100.0, 24_000).iter().map(|x| x * 0.5).collect();
+        let at = 12_120;
+        let fresh = |v: f32| {
+            let mut r = Reverb::new(SR, SR);
+            r.set_mix(0.5);
+            set(&mut r, v);
+            r
+        };
+        let window = at - 200..at + 2400;
+        let out = run_with_change(&mut fresh(from), &input, at, |r| set(r, to));
+        let switched = max_step(&out[window.clone()]);
+        let steady = [from, to]
+            .map(|v| max_step(&run_with_change(&mut fresh(v), &input, 0, |_| {})[window.clone()]))
+            .into_iter()
+            .fold(0.0, f32::max);
+        (switched, steady)
+    }
+
+    #[test]
+    fn mix_change_glides() {
+        let (switched, steady) = switch_steps(Reverb::set_mix, 0.0, 1.0);
+        assert!(switched < steady * 1.2 + 1e-3, "{switched} gegen {steady}");
+    }
+
+    #[test]
+    fn width_change_glides() {
+        let (switched, steady) = switch_steps(Reverb::set_width, 0.0, 1.0);
+        assert!(switched < steady * 1.2 + 1e-3, "{switched} gegen {steady}");
+    }
+
+    #[test]
+    fn room_and_damping_changes_do_not_jump() {
+        // Beide wirken nur in der Rueckkopplung der Kammfilter, ein Sprung verteilt sich dort
+        // und erscheint nicht am Ausgang. Sie brauchen keine Glaettung.
+        let (switched, steady) = switch_steps(Reverb::set_room_size, 0.0, 1.0);
+        assert!(
+            switched < steady * 1.2 + 1e-3,
+            "Raum: {switched} gegen {steady}"
+        );
+        let (switched, steady) = switch_steps(Reverb::set_damping, 1.0, 0.0);
+        assert!(
+            switched < steady * 1.2 + 1e-3,
+            "Daempfung: {switched} gegen {steady}"
+        );
+    }
+
+    #[test]
+    fn mix_settles_exactly_on_the_target() {
+        let input: Vec<f32> = sine(100.0, 24_000).iter().map(|x| x * 0.5).collect();
+        let mut r = wet_reverb();
+        r.set_mix(0.0);
+        let out = run_with_change(&mut r, &input, 4000, |r| r.set_mix(1.0));
+        let wet = run_with_change(&mut wet_reverb(), &input, 0, |_| {});
+        assert_eq!(out[20_000..], wet[20_000..]);
     }
 }

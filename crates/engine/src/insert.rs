@@ -12,6 +12,15 @@
 //! Die Reihenfolge der Plaetze ist die Reihenfolge der Bearbeitung, leere Plaetze und
 //! uebersprungene (Bypass) Plaetze kosten nichts und lassen das Signal bitgleich.
 //!
+//! Bypass blendet linear ueber `PARAM_RAMP_MS` (10 ms) zwischen Effekt und Trockensignal ueber,
+//! statt hart zu schneiden. Waehrend der Ueberblendung laeuft der Effekt weiter, das
+//! Trockensignal liegt in einem festen Puffer der Kette (`FADE_BLOCK` Frames, laengere Bloecke
+//! laufen in Stuecken). Erst wenn die Ueberblendung zum Bypass fertig ist, steht der Effekt still
+//! und das Signal ist bitgleich trocken. Wer vor dem Ende zurueckschaltet, blendet vom aktuellen
+//! Stand zurueck, der Effekt behaelt dabei seinen Zustand. Vor dem ersten verarbeiteten Frame
+//! schaltet der Bypass sofort. Wahlwerte der Effekte (Kennlinie, Detektor, Stufen, Schalter)
+//! gelten sofort, stetige Werte glaetten die Effekte in `rustdaw_dsp` selbst.
+//!
 //! Parametertabelle (`param` in `set_param`, Werte wie in `rustdaw_dsp`, dort geklemmt):
 //!
 //! | Art     | param   | Bedeutung                                              |
@@ -120,6 +129,7 @@ use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::phaser::Phaser;
 use rustdaw_dsp::reverb::Reverb;
 use rustdaw_dsp::saturation::{Saturation, SaturationMode};
+use rustdaw_dsp::smooth::{Ramp, ramp_len};
 
 /// Plaetze je Kette.
 pub const INSERT_SLOTS: usize = 4;
@@ -127,6 +137,9 @@ pub const INSERT_SLOTS: usize = 4;
 const DELAY_MAX_MS: f32 = 2000.0;
 /// Vorausschau des Insert Limiters in Millisekunden.
 const LIMITER_LOOKAHEAD_MS: f32 = 1.0;
+/// Groesstes Stueck einer Bypass Ueberblendung in Frames, so lang ist der Puffer fuer das
+/// Trockensignal.
+const FADE_BLOCK: usize = 256;
 
 /// Art eines Effekts in einem Insert Platz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,6 +416,8 @@ struct InsertSlot {
     bypass: bool,
     /// Spurindex der Schluesselquelle, nur fuer Kompressor und Gate.
     sidechain: Option<usize>,
+    /// Anteil des Effekts, 1 aktiv, 0 im Bypass, dazwischen laeuft die Ueberblendung.
+    wet: Ramp,
 }
 
 /// Feste Kette von `INSERT_SLOTS` Plaetzen. Die Plaetze sind leer angelegt, Instanzen kommen
@@ -410,18 +425,28 @@ struct InsertSlot {
 pub struct InsertChain {
     slots: [InsertSlot; INSERT_SLOTS],
     sample_rate: f32,
+    /// Trockensignal waehrend einer Ueberblendung.
+    dry_l: [f32; FADE_BLOCK],
+    dry_r: [f32; FADE_BLOCK],
+    /// Ob schon ein Frame verarbeitet wurde. Bis dahin schaltet der Bypass ohne Ueberblendung.
+    primed: bool,
 }
 
 impl InsertChain {
     /// Baut eine leere Kette, hier wird nichts Grosses allokiert.
     pub fn new(sample_rate: f32) -> Self {
+        let fade = ramp_len(crate::engine::PARAM_RAMP_MS / 1000.0, sample_rate);
         Self {
             slots: std::array::from_fn(|_| InsertSlot {
                 fx: None,
                 bypass: false,
                 sidechain: None,
+                wet: Ramp::new(1.0, fade),
             }),
             sample_rate,
+            dry_l: [0.0; FADE_BLOCK],
+            dry_r: [0.0; FADE_BLOCK],
+            primed: false,
         }
     }
 
@@ -496,17 +521,24 @@ impl InsertChain {
         drop(old);
     }
 
-    /// Schaltet den Bypass. Beim Zurueckschalten startet der Effekt mit leerem Zustand,
-    /// damit keine alte Fahne wieder auftaucht.
+    /// Schaltet den Bypass mit Ueberblendung (siehe Moduldoku). Stand der Effekt schon still,
+    /// startet er beim Zurueckschalten mit leerem Zustand, damit keine alte Fahne wieder
+    /// auftaucht. Lief die Ueberblendung noch, blendet er mit seinem Zustand zurueck.
     pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
+        let primed = self.primed;
         if let Some(s) = self.slots.get_mut(slot) {
             if s.bypass
                 && !bypass
+                && s.wet.is_settled()
                 && let Some(fx) = s.fx.as_deref_mut()
             {
                 fx.reset();
             }
             s.bypass = bypass;
+            s.wet.set_target(if bypass { 0.0 } else { 1.0 });
+            if !primed || s.fx.is_none() {
+                s.wet.snap();
+            }
         }
     }
 
@@ -523,7 +555,7 @@ impl InsertChain {
             .is_some_and(|fx| fx.set_param(param, value))
     }
 
-    /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht im Bypass
+    /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht (fertig) im Bypass
     /// sind. Eine leere Kette fasst die Puffer nicht an. Kompressor und Gate hoeren auf sein eigenes
     /// Eingangssignal.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
@@ -541,24 +573,90 @@ impl InsertChain {
         key_r: &[Vec<f32>],
     ) {
         let n = left.len().min(right.len());
-        for s in self.slots.iter_mut().filter(|s| !s.bypass) {
+        let (Some(left), Some(right)) = (left.get_mut(..n), right.get_mut(..n)) else {
+            return;
+        };
+        if n > 0 {
+            self.primed = true;
+        }
+        let Self {
+            slots,
+            dry_l,
+            dry_r,
+            ..
+        } = self;
+        for s in slots.iter_mut() {
             let Some(fx) = s.fx.as_deref_mut() else {
                 continue;
             };
-            let key = s.sidechain.and_then(|src| {
-                Some((
-                    key_l.get(src).and_then(|k| k.get(..n))?,
-                    key_r.get(src).and_then(|k| k.get(..n))?,
-                ))
-            });
-            match (&mut *fx, key) {
-                (InsertFx::Compressor(c), Some((kl, kr))) => {
-                    c.process_sidechain(left, right, kl, kr)
+            let mut done = 0;
+            // Ueberblendung in Stuecken, so lang wie der Puffer fuer das Trockensignal.
+            while done < n && !s.wet.is_settled() {
+                let end = (done + FADE_BLOCK).min(n);
+                let (Some(l), Some(r)) = (left.get_mut(done..end), right.get_mut(done..end)) else {
+                    break; // kann nicht vorkommen, end ist hoechstens n
+                };
+                let (Some(dl), Some(dr)) = (dry_l.get_mut(..l.len()), dry_r.get_mut(..r.len()))
+                else {
+                    break; // wie oben, ein Stueck ist hoechstens FADE_BLOCK lang
+                };
+                dl.copy_from_slice(l);
+                dr.copy_from_slice(r);
+                run_fx(fx, s.sidechain, l, r, key_l, key_r, done);
+                for ((l, r), (&dl, &dr)) in
+                    l.iter_mut().zip(r.iter_mut()).zip(dl.iter().zip(dr.iter()))
+                {
+                    let g = s.wet.tick();
+                    *l = crossfade(dl, *l, g);
+                    *r = crossfade(dr, *r, g);
                 }
-                (InsertFx::Gate(g), Some((kl, kr))) => g.process_sidechain(left, right, kl, kr),
-                _ => fx.process(left, right),
+                done = end;
+            }
+            // Nach der Ueberblendung: im Bypass bleibt das Signal unberuehrt.
+            if done < n
+                && !s.bypass
+                && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
+            {
+                run_fx(fx, s.sidechain, l, r, key_l, key_r, done);
             }
         }
+    }
+}
+
+/// Fuehrt einen Effekt ueber `left` und `right` aus. Ein Kompressor oder Gate mit Quelle hoert
+/// auf deren Schluessel ab Frame `offset` des Blocks, fehlt die Spur oder ist ihr Puffer zu kurz,
+/// hoert er auf sich selbst.
+fn run_fx(
+    fx: &mut InsertFx,
+    sidechain: Option<usize>,
+    left: &mut [f32],
+    right: &mut [f32],
+    key_l: &[Vec<f32>],
+    key_r: &[Vec<f32>],
+    offset: usize,
+) {
+    let range = offset..offset + left.len().min(right.len());
+    let key = sidechain.and_then(|src| {
+        Some((
+            key_l.get(src).and_then(|k| k.get(range.clone()))?,
+            key_r.get(src).and_then(|k| k.get(range.clone()))?,
+        ))
+    });
+    match (&mut *fx, key) {
+        (InsertFx::Compressor(c), Some((kl, kr))) => c.process_sidechain(left, right, kl, kr),
+        (InsertFx::Gate(g), Some((kl, kr))) => g.process_sidechain(left, right, kl, kr),
+        _ => fx.process(left, right),
+    }
+}
+
+/// Lineare Ueberblendung, `g` ist der Anteil des Effekts. Die Enden liefern genau eine Seite.
+fn crossfade(dry: f32, wet: f32, g: f32) -> f32 {
+    if g <= 0.0 {
+        dry
+    } else if g >= 1.0 {
+        wet
+    } else {
+        dry + (wet - dry) * g
     }
 }
 
@@ -1048,5 +1146,133 @@ mod tests {
         assert!(gain(7000.0, 0.0) < 0.5, "7 kHz wird abgesenkt");
         assert!(gain(300.0, 0.0) > 0.95, "300 Hz bleibt");
         assert!(gain(300.0, 1.0) < 0.05, "Hoermodus gibt nur das Band aus");
+    }
+
+    fn max_step(x: &[f32]) -> f32 {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Verarbeitet `input` (beide Kanaele gleich) in Bloecken von hoechstens `block` Frames,
+    /// schaltet vor Frame `f` den Bypass von Platz 0 auf `bypass` und liefert links. Der
+    /// Schluessel `key` liegt als Spur 1 an.
+    fn run_switching(
+        chain: &mut InsertChain,
+        input: &[f32],
+        key: &[f32],
+        switches: &[(usize, bool)],
+        block: usize,
+    ) -> Vec<f32> {
+        let (mut l, mut r) = (input.to_vec(), input.to_vec());
+        let mut pos = 0;
+        let mut next = switches.iter().peekable();
+        while pos < input.len() {
+            while let Some(&(_, bypass)) = next.next_if(|(f, _)| *f <= pos) {
+                chain.set_bypass(0, bypass);
+            }
+            let until = next.peek().map_or(input.len(), |(f, _)| *f);
+            let end = until.min(pos + block).min(input.len());
+            let keys = [vec![0.0; end - pos], key[pos..end].to_vec()];
+            chain.process_keyed(&mut l[pos..end], &mut r[pos..end], &keys, &keys);
+            pos = end;
+        }
+        l
+    }
+
+    /// Saettigung mit +12 dB Ausgang: das Effektsignal ist rund viermal so laut wie das
+    /// trockene, beide sind glatt. Ein harter Bypass springt um bis zu 0.15.
+    fn loud_saturation() -> InsertChain {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Saturation));
+        for (param, value) in [(0, 0.0), (1, 0.0), (2, 12.0), (3, 1.0), (5, 0.0)] {
+            assert!(chain.set_param(0, param, value));
+        }
+        chain
+    }
+
+    /// Frames der Bypass Ueberblendung bei `SR`.
+    const FADE: usize = (crate::engine::PARAM_RAMP_MS * SR / 1000.0) as usize;
+
+    #[test]
+    fn bypass_crossfades_without_a_jump_at_any_block_size() {
+        // 50 Hz: Spitzen bei 240 + k * 960, dort ist der Unterschied am groessten.
+        let input = scaled_sine(50.0, 0.05, 14_400);
+        let silent = vec![0.0; input.len()];
+        for block in [64usize, 256, 1000, 4096] {
+            let mut chain = loud_saturation();
+            let out = run_switching(
+                &mut chain,
+                &input,
+                &silent,
+                &[(5040, true), (9840, false)],
+                block,
+            );
+            let step = max_step(&out);
+            assert!(step < 0.003, "Block {block}: Sprung {step}");
+            // Nach der Ueberblendung ist der Bypass bitgleich trocken.
+            let dry = 5040 + FADE..9840;
+            assert!(
+                out[dry.clone()]
+                    .iter()
+                    .zip(&input[dry])
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "Block {block}: nicht trocken"
+            );
+            // Und danach wieder voll im Effekt.
+            let wet = rms(&out[9840 + FADE + 960..]) / rms(&input[9840 + FADE + 960..]);
+            assert!(wet > 3.5, "Block {block}: Effekt fehlt ({wet})");
+        }
+    }
+
+    #[test]
+    fn bypass_toggled_back_mid_fade_does_not_jump() {
+        let input = scaled_sine(50.0, 0.05, 9600);
+        let silent = vec![0.0; input.len()];
+        let mut chain = loud_saturation();
+        let out = run_switching(
+            &mut chain,
+            &input,
+            &silent,
+            &[(5040, true), (5040 + FADE / 3, false)],
+            256,
+        );
+        let step = max_step(&out);
+        assert!(step < 0.003, "Sprung {step}");
+    }
+
+    #[test]
+    fn keyed_bypass_fade_does_not_depend_on_block_size() {
+        // Ein Kompressor mit Schluessel aus Spur 1: die Ueberblendung muss den Schluessel an
+        // derselben Stelle lesen wie das Signal, auch wenn ein Block laenger ist als ihr Puffer.
+        let input = scaled_sine(220.0, 0.3, 14_400);
+        let key: Vec<f32> = (0..input.len())
+            .map(|i| if (i / 2000) % 2 == 1 { 0.9 } else { 0.0 })
+            .collect();
+        let run = |block| {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(InsertKind::Compressor));
+            for (param, value) in [(0, -30.0), (1, 20.0), (3, 0.5), (4, 30.0)] {
+                assert!(chain.set_param(0, param, value));
+            }
+            assert!(chain.set_sidechain(0, Some(1)));
+            run_switching(
+                &mut chain,
+                &input,
+                &key,
+                &[(1000, true), (3000, false), (5900, true), (6100, false)],
+                block,
+            )
+        };
+        let base = run(16);
+        for block in [256usize, 4096] {
+            let out = run(block);
+            for (i, (a, b)) in out.iter().zip(&base).enumerate() {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "Block {block}, Frame {i}: {a} statt {b}"
+                );
+            }
+        }
     }
 }

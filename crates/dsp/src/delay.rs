@@ -3,9 +3,12 @@
 //! Der Puffer wird im Konstruktor fuer die maximale Zeit bei der maximalen
 //! Abtastrate angelegt. Danach allokiert nichts mehr. Zeitaenderungen laufen
 //! ueber eine Glaettung mit interpolierter Lesestelle, damit es nicht knackt.
+//! Mischung, Rueckkopplung und Daempfung gleiten ebenfalls (Einpol, 5 ms), vor dem
+//! ersten Block springen alle Werte direkt.
 
 use crate::effect::Effect;
 use crate::sanitize::sanitize;
+use crate::smooth::{Smoothed, coef};
 use std::f32::consts::TAU;
 
 /// Notenwert fuer die Tempo Synchronisation.
@@ -44,6 +47,8 @@ impl NoteDivision {
 
 /// Zeitkonstante der Zeitglaettung in Sekunden.
 const SMOOTH_SECONDS: f32 = 0.03;
+/// Zeitkonstante der Glaettung von Mischung, Rueckkopplung und Daempfung in Sekunden.
+const PARAM_SMOOTH_SECONDS: f32 = 0.005;
 /// Obergrenze der Rueckkopplung, bleibt unter 1 damit die Fahne abklingt.
 const MAX_FEEDBACK: f32 = 0.95;
 
@@ -67,12 +72,13 @@ pub struct Delay {
     target: f32,
     /// Vor dem ersten Block springen Zeitaenderungen direkt.
     primed: bool,
-    feedback: f32,
-    mix: f32,
+    feedback: Smoothed,
+    mix: Smoothed,
     ping_pong: bool,
     damping_hz: f32,
-    damp_coef: f32,
+    damp_coef: Smoothed,
     smooth_coef: f32,
+    param_coef: f32,
     lp_l: f32,
     lp_r: f32,
 }
@@ -94,12 +100,13 @@ impl Delay {
             current: 1.0,
             target: 1.0,
             primed: false,
-            feedback: 0.35,
-            mix: 0.3,
+            feedback: Smoothed::new(0.35),
+            mix: Smoothed::new(0.3),
             ping_pong: false,
             damping_hz: 8_000.0,
-            damp_coef: 1.0,
+            damp_coef: Smoothed::new(1.0),
             smooth_coef: 0.0,
+            param_coef: 1.0,
             lp_l: 0.0,
             lp_r: 0.0,
         };
@@ -121,12 +128,12 @@ impl Delay {
 
     /// Rueckkopplung, 0 bis 0.95.
     pub fn set_feedback(&mut self, feedback: f32) {
-        self.feedback = clean(feedback, self.feedback, 0.0, MAX_FEEDBACK);
+        self.feedback.set(feedback, 0.0, MAX_FEEDBACK, !self.primed);
     }
 
     /// Mischung, 0 trocken bis 1 nur Effekt.
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = clean(mix, self.mix, 0.0, 1.0);
+        self.mix.set(mix, 0.0, 1.0, !self.primed);
     }
 
     /// Schaltet Ping Pong ein oder aus.
@@ -151,8 +158,10 @@ impl Delay {
     fn update_coefs(&mut self) {
         let nyquist_ish = self.sample_rate * 0.45;
         let hz = self.damping_hz.min(nyquist_ish);
-        self.damp_coef = 1.0 - (-TAU * hz / self.sample_rate).exp();
+        let damp = 1.0 - (-TAU * hz / self.sample_rate).exp();
+        self.damp_coef.set(damp, 0.0, 1.0, !self.primed);
         self.smooth_coef = 1.0 - (-1.0 / (SMOOTH_SECONDS * self.sample_rate)).exp();
+        self.param_coef = coef(PARAM_SMOOTH_SECONDS, self.sample_rate);
     }
 
     /// Liest `delay` Samples zurueck mit linearer Interpolation.
@@ -181,6 +190,9 @@ impl Effect for Delay {
         self.lp_r = 0.0;
         self.primed = false;
         self.current = self.target;
+        self.feedback.snap();
+        self.mix.snap();
+        self.damp_coef.snap();
     }
 
     fn set_sample_rate(&mut self, sr: f32) {
@@ -188,6 +200,7 @@ impl Effect for Delay {
         self.update_coefs();
         self.update_target();
         self.current = self.target;
+        self.damp_coef.snap();
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
@@ -207,17 +220,19 @@ impl Effect for Delay {
             let wet_l = Self::read(&self.buf_l, self.write, self.current);
             let wet_r = Self::read(&self.buf_r, self.write, self.current);
 
-            self.lp_l = sanitize(self.lp_l + (wet_l - self.lp_l) * self.damp_coef);
-            self.lp_r = sanitize(self.lp_r + (wet_r - self.lp_r) * self.damp_coef);
+            let k = self.param_coef;
+            let damp = self.damp_coef.next(k);
+            let feedback = self.feedback.next(k);
+            let mix = self.mix.next(k);
+
+            self.lp_l = sanitize(self.lp_l + (wet_l - self.lp_l) * damp);
+            self.lp_r = sanitize(self.lp_r + (wet_r - self.lp_r) * damp);
 
             let (feed_l, feed_r) = if self.ping_pong {
                 let mono = (in_l + in_r) * 0.5;
-                (mono + self.lp_r * self.feedback, self.lp_l * self.feedback)
+                (mono + self.lp_r * feedback, self.lp_l * feedback)
             } else {
-                (
-                    in_l + self.lp_l * self.feedback,
-                    in_r + self.lp_r * self.feedback,
-                )
+                (in_l + self.lp_l * feedback, in_r + self.lp_r * feedback)
             };
             if let Some(slot) = self.buf_l.get_mut(self.write) {
                 *slot = sanitize(feed_l);
@@ -227,9 +242,9 @@ impl Effect for Delay {
             }
             self.write = (self.write + 1) % len;
 
-            let dry = 1.0 - self.mix;
-            *l = sanitize(in_l * dry + wet_l * self.mix);
-            *r = sanitize(in_r * dry + wet_r * self.mix);
+            let dry = 1.0 - mix;
+            *l = sanitize(in_l * dry + wet_l * mix);
+            *r = sanitize(in_r * dry + wet_r * mix);
         }
     }
 }
@@ -237,8 +252,9 @@ impl Effect for Delay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{max_step, run_with_change, sine};
 
-    const SR: f32 = 48_000.0;
+    use crate::testutil::SR;
 
     fn delay() -> Delay {
         Delay::new(SR, SR, 4000.0)
@@ -409,5 +425,51 @@ mod tests {
         let (mut l, mut r) = (vec![0.0; 2000], vec![0.0; 2000]);
         d.process(&mut l, &mut r);
         assert!(l.iter().chain(&r).all(|x| *x == 0.0));
+    }
+
+    /// 100 Hz Sinus mit 0.5, durch 5 ms Verzoegerung genau gegenphasig. Bei Frame 4920 liegt die
+    /// Differenz zwischen Trocken und Effekt auf ihrem Maximum.
+    fn glide_input() -> Vec<f32> {
+        sine(100.0, 14_400).iter().map(|x| x * 0.5).collect()
+    }
+
+    fn glide_delay(feedback: f32, mix: f32) -> Delay {
+        let mut d = delay();
+        d.set_time_ms(5.0);
+        d.set_damping_hz(20_000.0);
+        d.set_feedback(feedback);
+        d.set_mix(mix);
+        d
+    }
+
+    #[test]
+    fn mix_change_glides_and_settles_on_the_target() {
+        let input = glide_input();
+        let out = run_with_change(&mut glide_delay(0.0, 0.0), &input, 4920, |d| d.set_mix(1.0));
+        // Ohne Glaettung springt der Ausgang hier um fast 1.0.
+        let step = max_step(&out);
+        assert!(step < 0.02, "Sprung bei der Mischung: {step}");
+        let wet = run_with_change(&mut glide_delay(0.0, 1.0), &input, 0, |_| {});
+        assert_eq!(out[12_000..], wet[12_000..], "Mischung steht am Ende auf 1");
+    }
+
+    #[test]
+    fn feedback_change_glides() {
+        let input = glide_input();
+        let out = run_with_change(&mut glide_delay(0.0, 1.0), &input, 4920, |d| {
+            d.set_feedback(0.9)
+        });
+        let step = max_step(&out[4000..]);
+        assert!(step < 0.02, "Sprung bei der Rueckkopplung: {step}");
+    }
+
+    #[test]
+    fn damping_change_glides() {
+        let input = glide_input();
+        let mut d = glide_delay(0.9, 1.0);
+        d.set_damping_hz(100.0);
+        let out = run_with_change(&mut d, &input, 4920, |d| d.set_damping_hz(20_000.0));
+        let step = max_step(&out[4000..]);
+        assert!(step < 0.02, "Sprung bei der Daempfung: {step}");
     }
 }

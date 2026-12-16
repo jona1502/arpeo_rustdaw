@@ -1,4 +1,8 @@
 //! Parameter Glaettung und Eingabepruefung fuer die Modulationseffekte.
+//!
+//! [`Smoothed`] ist eine Einpol Glaettung, die sich dem Ziel nur annaehert. [`Ramp`] ist eine
+//! lineare Rampe mit fester Laenge in Samples: sie erreicht das Ziel genau und steht danach
+//! still, ihr groesster Schritt ist die Aenderung geteilt durch die Laenge.
 
 /// Einpol Glaettung eines Parameters mit direktem Sprung vor dem ersten Block.
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +45,92 @@ impl Smoothed {
         // Bewegt sich der Wert nicht mehr (Rundung), direkt einrasten.
         self.cur = if next == self.cur { self.target } else { next };
         self.cur
+    }
+}
+
+/// Lineare Rampe zu einem Ziel ueber eine feste Anzahl Samples.
+///
+/// Ein neues Ziel startet die Rampe vom aktuellen Wert aus neu, auch mitten in einer laufenden.
+/// Nach `len` Schritten steht der Wert genau auf dem Ziel und bleibt dort, [`Ramp::is_settled`]
+/// meldet das, damit der Aufrufer den Weg je Sample ganz ueberspringen kann.
+#[derive(Clone, Copy, Debug)]
+pub struct Ramp {
+    cur: f32,
+    target: f32,
+    step: f32,
+    left: u32,
+    len: u32,
+}
+
+impl Ramp {
+    /// Startet ruhend auf `value`, eine Aenderung dauert `len` Samples (mindestens 1).
+    pub fn new(value: f32, len: u32) -> Self {
+        Self {
+            cur: value,
+            target: value,
+            step: 0.0,
+            left: 0,
+            len: len.max(1),
+        }
+    }
+
+    /// Setzt ein neues Ziel. Nicht endliche Werte werden ignoriert, dasselbe Ziel noch einmal
+    /// aendert nichts. Der Wert selbst springt nicht, erst [`Ramp::tick`] bewegt ihn.
+    pub fn set_target(&mut self, value: f32) {
+        if !value.is_finite() || value == self.target {
+            return;
+        }
+        self.target = value;
+        self.left = self.len;
+        self.step = (value - self.cur) / self.len as f32;
+    }
+
+    /// Springt auf das Ziel.
+    pub fn snap(&mut self) {
+        self.cur = self.target;
+        self.left = 0;
+    }
+
+    /// Aktueller Wert.
+    pub fn get(&self) -> f32 {
+        self.cur
+    }
+
+    /// Ziel der Rampe.
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Ob der Wert auf dem Ziel steht.
+    pub fn is_settled(&self) -> bool {
+        self.left == 0
+    }
+
+    /// Ein Sample weiter, liefert den neuen Wert. Der letzte Schritt landet genau auf dem Ziel.
+    pub fn tick(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.cur = if self.left == 0 {
+                self.target
+            } else {
+                self.cur + self.step
+            };
+        }
+        self.cur
+    }
+}
+
+/// Laenge einer Rampe von `seconds` bei der Abtastrate `sr` in Samples, mindestens 1.
+/// Nicht endliche Eingaben ergeben 1.
+pub fn ramp_len(seconds: f32, sr: f32) -> u32 {
+    let n = (seconds * sr).round();
+    if n.is_finite() && n >= 1.0 {
+        // `as` saettigt bei u32::MAX.
+        n as u32
+    } else if n.is_infinite() && n > 0.0 {
+        u32::MAX
+    } else {
+        1
     }
 }
 
@@ -94,6 +184,95 @@ mod tests {
         s.set(0.9, 0.0, 1.0, false);
         s.snap();
         assert_eq!(s.get(), 0.9);
+    }
+
+    #[test]
+    fn ramp_reaches_the_target_after_its_length_and_stops() {
+        let mut r = Ramp::new(0.0, 100);
+        assert!(r.is_settled());
+        r.set_target(1.0);
+        assert!(!r.is_settled());
+        assert_eq!(r.get(), 0.0, "set_target springt nicht");
+        let mut prev = 0.0;
+        for i in 1..100 {
+            let v = r.tick();
+            assert!(v > prev && v < 1.0, "Sample {i}: {v}");
+            assert!(
+                v - prev <= 1.0 / 100.0 + 1e-6,
+                "Sample {i}: Schritt {}",
+                v - prev
+            );
+            prev = v;
+        }
+        assert_eq!(r.tick(), 1.0, "genau auf dem Ziel");
+        assert!(r.is_settled());
+        assert_eq!(r.tick(), 1.0, "steht danach still");
+        assert_eq!(r.target(), 1.0);
+    }
+
+    #[test]
+    fn retarget_mid_ramp_continues_from_the_current_value() {
+        let mut r = Ramp::new(0.0, 100);
+        r.set_target(1.0);
+        for _ in 0..50 {
+            r.tick();
+        }
+        let mid = r.get();
+        assert!((mid - 0.5).abs() < 1e-4, "{mid}");
+        r.set_target(0.0);
+        let first = r.tick();
+        assert!(
+            first < mid && mid - first <= mid / 100.0 + 1e-6,
+            "{mid} -> {first}"
+        );
+        for _ in 1..99 {
+            r.tick();
+        }
+        assert!(!r.is_settled());
+        assert_eq!(r.tick(), 0.0);
+        assert!(r.is_settled());
+    }
+
+    #[test]
+    fn same_target_keeps_the_ramp_and_non_finite_is_ignored() {
+        let mut r = Ramp::new(0.0, 10);
+        r.set_target(1.0);
+        for _ in 0..5 {
+            r.tick();
+        }
+        // Dasselbe Ziel noch einmal startet die Rampe nicht neu.
+        r.set_target(1.0);
+        for _ in 0..4 {
+            r.tick();
+        }
+        assert_eq!(r.tick(), 1.0);
+        r.set_target(f32::NAN);
+        r.set_target(f32::INFINITY);
+        assert!(r.is_settled());
+        assert_eq!((r.get(), r.target()), (1.0, 1.0));
+    }
+
+    #[test]
+    fn snap_jumps_and_a_zero_length_still_moves() {
+        let mut r = Ramp::new(0.2, 480);
+        r.set_target(0.8);
+        r.tick();
+        r.snap();
+        assert_eq!(r.get(), 0.8);
+        assert!(r.is_settled());
+        let mut r = Ramp::new(0.0, 0);
+        r.set_target(1.0);
+        assert_eq!(r.tick(), 1.0);
+    }
+
+    #[test]
+    fn ramp_len_counts_samples_and_stays_positive() {
+        assert_eq!(ramp_len(0.01, 48_000.0), 480);
+        assert_eq!(ramp_len(0.01, 44_100.0), 441);
+        assert_eq!(ramp_len(0.0, 48_000.0), 1);
+        assert_eq!(ramp_len(f32::NAN, 48_000.0), 1);
+        assert_eq!(ramp_len(0.01, f32::NAN), 1);
+        assert_eq!(ramp_len(1e9, 1e9), u32::MAX);
     }
 
     #[test]
