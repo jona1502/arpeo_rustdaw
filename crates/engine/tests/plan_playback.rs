@@ -553,7 +553,6 @@ fn without_a_plan_seek_is_ignored_and_the_position_is_zero() {
 // --- Songende: ohne Schleife zurueck an den Anfang (ADR 0019, Nachtrag Songende) ---
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_song_end_wraps_to_the_start_with_a_crossfade() {
     let f = FADE as f32;
     for block in [1usize, 37, 512, 4096] {
@@ -587,7 +586,6 @@ fn the_song_end_wraps_to_the_start_with_a_crossfade() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_song_starts_again_at_tick_zero_not_at_the_first_clip() {
     // Erster Clip ab 1000, letzter endet bei 4000: nach dem Ende 1000 Samples Stille, dann
     // wieder der erste Clip, und das immer wieder.
@@ -614,7 +612,6 @@ fn the_song_starts_again_at_tick_zero_not_at_the_first_clip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_song_end_seam_does_not_click() {
     let mut p = plan(
         1,
@@ -631,7 +628,6 @@ fn the_song_end_seam_does_not_click() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn with_the_loop_on_the_loop_wins_over_the_song_end() {
     let mut p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
     p.loop_range = Some((1000, 8000));
@@ -656,7 +652,6 @@ fn with_the_loop_on_the_loop_wins_over_the_song_end() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_seek_behind_the_song_end_wraps_at_once_while_playing() {
     let mut p = plan(1, vec![hard_left()], vec![region(0, 5000, 0, 1.0, 0)]);
     p.song_end = Some(5000);

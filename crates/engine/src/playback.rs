@@ -6,14 +6,22 @@
 //! Master Inserts und Begrenzer). Jede Plan Spur wirkt mit Pegel, Pan, Mute und Solo aus dem Plan,
 //! live aenderbar ueber `Command::SetPlanTrack` (siehe [`crate::plan_mix`]).
 //!
-//! **Ueberblendung.** Seek, Schleifenende, Plan Tausch, Play und Stop springen nicht hart: der
-//! bisherige Strom (Plan und Position) laeuft als "Schweif" weiter und blendet in
+//! **Songende.** Ohne Schleife springt die Wiedergabe am Songende (`Plan::song_end`, Ende des
+//! letzten Clips) an Sample 0 und spielt weiter, mit derselben Ueberblendung wie am
+//! Schleifenende. Ist die Schleife eingeschaltet und hat der Plan einen Bereich, gilt nur sie.
+//! Eine laufende Wiedergabe am oder hinter dem Songende (Seek dorthin, kuerzerer Plan, Schleife
+//! aus) springt sofort an den Anfang. Im Stillstand bleibt die Position stehen, Play beginnt
+//! dann am Anfang. Ohne Songende (leerer Song) laeuft die Position weiter wie bisher.
+//!
+//! **Ueberblendung.** Seek, Schleifen und Songende, Plan Tausch, Play und Stop springen nicht
+//! hart: der bisherige Strom (Plan und Position) laeuft als "Schweif" weiter und blendet in
 //! [`PLAN_FADE_FRAMES`] Frames linear aus, waehrend der neue linear einblendet. Kommt waehrend
 //! einer Ueberblendung das naechste Ereignis, bleibt von den beiden auslaufenden Stroemen nur der
 //! lautere, der andere bricht ab (hoechstens mit dem Pegel, auf den er schon gesunken war).
 //!
 //! **Noten** (Schritt 6) spielen die eingebauten Instrumente in [`NoteBank`], sample genau in
-//! dieselbe Summe. Seek, Schleifenende, Stop und Plan Tausch lassen alle Stimmen kurz ausklingen.
+//! dieselbe Summe. Seek, Schleifenende, Songende, Stop und Plan Tausch lassen alle Stimmen kurz
+//! ausklingen.
 //!
 //! **Speicher.** Hier wird nichts angelegt und nichts freigegeben. Ein ersetzter Plan (und mit
 //! ihm seine Quellen) geht ueber den Rueckgabe Ring an die Sendeseite, sobald der Schweif ihn nicht
@@ -160,6 +168,22 @@ impl Playback {
         }
     }
 
+    /// Songende des aktuellen Plans, an dem die Wiedergabe an den Anfang springt: nur waehrend
+    /// sie laeuft und solange keine Schleife gilt (eingeschaltet mit Bereich im Plan).
+    fn song_end(&self, playing: bool) -> Option<u64> {
+        let plan = self.plan.as_deref()?;
+        let looping = self.loop_on && plan.loop_range.is_some();
+        plan.song_end.filter(|&end| playing && !looping && end > 0)
+    }
+
+    /// Springt mit Ueberblendung an `start` (Schleifenende und Songende), klingende Noten enden.
+    fn wrap_to(&mut self, start: u64, playing: bool, rx: &mut CommandReceiver) {
+        let gain = self.stream_gain(playing);
+        self.begin_fade(gain, None, self.pos, rx);
+        self.notes.release_all();
+        self.pos = start;
+    }
+
     /// Pegel des aktuellen Stroms im zuletzt gerenderten Frame.
     fn stream_gain(&self, playing: bool) -> f32 {
         if !playing || self.plan.is_none() {
@@ -235,13 +259,20 @@ impl Playback {
         let mut off = 0;
         while off < n {
             let mut len = n - off;
+            // Ohne Schleife springt eine Position am oder hinter dem Songende sofort an den
+            // Anfang (Seek dorthin, kuerzerer Plan, Schleife ausgeschaltet).
+            let song_end = self.song_end(playing);
+            if song_end.is_some_and(|end| self.pos >= end) {
+                self.wrap_to(0, playing, rx);
+            }
             // Die Schleife greift nur beim Ueberqueren ihres Endes, nicht dahinter.
             let loop_range = self
                 .plan
                 .as_ref()
                 .and_then(|p| p.loop_range)
                 .filter(|&(start, end)| playing && self.loop_on && start < end && self.pos < end);
-            if let Some((_, end)) = loop_range {
+            let seam = loop_range.or(song_end.map(|end| (0, end)));
+            if let Some((_, end)) = seam {
                 len = len.min(usize::try_from(end - self.pos).unwrap_or(usize::MAX));
             }
             if self.fade_left > 0 {
@@ -297,13 +328,10 @@ impl Playback {
             self.mixer.finish(sl, sr);
             off += len;
 
-            if let Some((start, end)) = loop_range
+            if let Some((start, end)) = seam
                 && self.pos >= end
             {
-                let gain = self.stream_gain(playing);
-                self.begin_fade(gain, None, self.pos, rx);
-                self.notes.release_all();
-                self.pos = start;
+                self.wrap_to(start, playing, rx);
             }
         }
     }

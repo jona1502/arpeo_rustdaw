@@ -349,7 +349,7 @@ impl Plan {
     ///   vor Ein. Ein Ein auf eine klingende Note derselben Spur und Tonhoehe beendet sie dort,
     ///   ein Aus ohne Ein faellt weg, ein Ein ohne Aus endet mit dem Inhalt des Plans (letztes
     ///   Ende eines Bereichs oder letzte Note), mindestens ein Sample nach seinem Beginn.
-    /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg.
+    /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg, ebenso ein Songende bei 0.
     ///
     /// Die Tempo Tabelle ist schon durch ihren Bau stimmig.
     pub fn normalize(&mut self) {
@@ -368,6 +368,7 @@ impl Plan {
         self.regions.sort_by_key(|r| r.start_sample);
         self.normalize_notes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
+        self.song_end = self.song_end.filter(|&end| end > 0);
     }
 
     /// Noten stimmig machen, damit die Engine nie eine haengende Note bekommt.
@@ -632,7 +633,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn normalize_drops_a_song_end_at_zero() {
         let mut p = Plan::new(1, 48_000);
         assert_eq!(p.song_end, None);

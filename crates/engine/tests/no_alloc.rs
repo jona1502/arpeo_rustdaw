@@ -511,7 +511,6 @@ fn render_with_plan_seek_loop_and_swaps_neither_allocates_nor_frees() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn render_with_song_end_wraps_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (mut engine, mut tx) = demo_engine(48_000.0);

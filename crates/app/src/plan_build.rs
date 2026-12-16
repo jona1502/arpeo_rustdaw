@@ -23,6 +23,9 @@
 //!   Ein und Aus über dieselbe Tempo Tabelle. Noten werden am Clip Ende abgeschnitten, eine Note
 //!   ab dem Ende oder ohne Länge fällt weg. `offset` wirkt wie in Piano Roll und Ghost Notes
 //!   nicht, gehört wird, was gezeigt wird. Der Anschlag wird `velocity / 127`.
+//! * Das Songende ist das Ende des letzten Clips über alle Spuren (Audio und MIDI), über
+//!   dieselbe Tempo Tabelle in Samples. Clips, deren Quelle noch lädt, zählen mit, das Ende
+//!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
 use std::sync::Arc;
 
@@ -122,6 +125,13 @@ pub fn build_plan(
             plan.tempo.tick_to_sample(b.0),
         )
     });
+    plan.song_end = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .map(|c| c.end())
+        .max()
+        .map(|end| plan.tempo.tick_to_sample(end.0));
     plan
 }
 
@@ -400,7 +410,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_song_end_is_the_end_of_the_last_clip_in_samples() {
         let mut p = project(120.0);
         let id = p.next_track_id();
@@ -422,7 +431,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clips_still_loading_count_for_the_song_end() {
         let mut p = project(120.0);
         add_clip(&mut p, 0, 1, (0, 960, 0), 0.0);
