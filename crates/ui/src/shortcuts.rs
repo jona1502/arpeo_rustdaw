@@ -84,6 +84,18 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Pfeil links / Pfeil rechts / Rücktaste",
                 "Schritteingabe: Cursor bewegen",
             ),
+            (
+                "Strg+K",
+                "Tastaturklavier ein oder aus (leuchtet auf der Klaviatur, nimmt bei Wiedergabe und scharfer Aufnahme auf)",
+            ),
+            (
+                "Pfeil hoch / Pfeil runter (Tastaturklavier)",
+                "Tastaturklavier: Oktave wechseln",
+            ),
+            (
+                "Bild hoch / Bild runter (Tastaturklavier)",
+                "Tastaturklavier: Velocity erhöhen oder senken",
+            ),
         ],
     },
     ContextGroup {
@@ -436,6 +448,8 @@ mod tests {
             "Strg+X",
             "Strg+V",
             "Strg+D",
+            "Strg+K",
+            "Bild hoch",
             "Umschalt+Pfeil hoch",
             "Pfeil hoch",
             "Esc",
