@@ -259,6 +259,50 @@ mod tests {
         }
     }
 
+    // ---- Platzhalter Zeile ----
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn no_clip_may_land_on_the_gap_row() {
+        use crate::timeline::edit::compatible;
+        for p in layouts() {
+            let ordered = ordered_project(&p);
+            let Some(gap) = ordered.track(GAP_TRACK_ID) else {
+                panic!("{}: keine Platzhalter Zeile", p.name)
+            };
+            for from in [TrackKind::Audio, TrackKind::Midi, TrackKind::Bus] {
+                assert!(!compatible(from, gap.kind), "{} von {from:?}", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_never_shows_the_gap_track_as_a_track_row() {
+        for p in layouts() {
+            for row in list_rows(&p) {
+                if let ListRow::Track(t) = row {
+                    assert_ne!(t.id, GAP_TRACK_ID, "{}", p.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inserts_never_target_the_gap_track() {
+        use crate::song::inserts::{ChipAction, EFFECTS, action_edit, insert_edit};
+        for p in layouts() {
+            assert!(insert_edit(&p, GAP_TRACK_ID, 0, &EFFECTS[0]).is_none());
+            for action in [
+                ChipAction::ToggleBypass,
+                ChipAction::MoveLeft,
+                ChipAction::MoveRight,
+                ChipAction::Remove,
+            ] {
+                assert!(action_edit(&p, GAP_TRACK_ID, 0, action).is_none());
+            }
+        }
+    }
+
     // ---- Zeilenreihenfolge ----
 
     #[test]
