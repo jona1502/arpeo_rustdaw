@@ -1581,9 +1581,6 @@ impl Render for Shell {
             .key_context("Shell")
             .font_family(crate::assets::FONT_FAMILY)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
-            .on_action(cx.listener(|shell, _: &Undo, _window, cx| shell.undo(cx)))
-            .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
             .on_action(cx.listener(|shell, _: &TogglePage, _window, cx| shell.toggle_page(cx)))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
             .on_action(cx.listener(|shell, _: &RenameTrack, _window, cx| {
@@ -1717,8 +1714,13 @@ impl Render for Shell {
                         )
                     }),
             );
+        // Leertaste und Strg+Z/Y hängen an der äußeren Hülle: Wurzel und Effektfenster sind
+        // Geschwister, nur dieser gemeinsame Vorfahr liegt im Pfad beider Fokusse.
         div()
             .size_full()
+            .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
+            .on_action(cx.listener(|shell, _: &Undo, _window, cx| shell.undo(cx)))
+            .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
             .child(root)
             .children(effect_windows)
             // Effektfenster sind verzögert gezeichnet (Priorität 3). Palette, Tastenkürzel und

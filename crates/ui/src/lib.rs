@@ -182,6 +182,11 @@ pub fn run_with_detector(
                 // Dasselbe im Filterfeld des Browsers.
                 KeyBinding::new("space", gpui::NoAction, Some("BrowserFilter")),
                 KeyBinding::new("tab", gpui::NoAction, Some("BrowserFilter")),
+                // Effektfenster liegen neben dem Shell Kontext, brauchen aber Transport und Undo.
+                KeyBinding::new("space", TogglePlay, Some("EffectWindow")),
+                KeyBinding::new("ctrl-z", Undo, Some("EffectWindow")),
+                KeyBinding::new("ctrl-shift-z", Redo, Some("EffectWindow")),
+                KeyBinding::new("ctrl-y", Redo, Some("EffectWindow")),
                 KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
             ]);
             timeline::actions::bind_keys(cx);
