@@ -138,7 +138,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 28] = [
+    const DEFAULTS: [CommandInfo; 29] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -154,6 +154,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TRANSPORT_STOP,
             title: "Wiedergabe stoppen",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRANSPORT_TOGGLE_LOOP,
+            title: "Schleife ein oder aus",
             category: "Transport",
             default_keys: &[],
         },
@@ -549,7 +555,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_loop_command_without_a_global_key() {
         let r = default_registry();
         let info = r.get(TRANSPORT_TOGGLE_LOOP).expect("Befehl fehlt");
