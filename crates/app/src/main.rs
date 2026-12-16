@@ -2,7 +2,7 @@
 //! Gesteuert wird ueber das Terminal, siehe `help`.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rustdaw::{Command, STEPS, demo_engine};
+use rustdaw_engine::{Command, STEPS, demo_engine};
 use std::io::{self, BufRead, Write};
 use std::sync::atomic::Ordering;
 

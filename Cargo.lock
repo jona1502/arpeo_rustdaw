@@ -573,16 +573,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
-name = "rustdaw"
+name = "rustdaw-analysis"
+version = "0.1.0"
+
+[[package]]
+name = "rustdaw-app"
 version = "0.1.0"
 dependencies = [
  "cpal",
  "hound",
+ "rustdaw-engine",
 ]
 
 [[package]]
-name = "rustdaw-analysis"
+name = "rustdaw-dsp"
 version = "0.1.0"
+
+[[package]]
+name = "rustdaw-engine"
+version = "0.1.0"
+dependencies = [
+ "rustdaw-dsp",
+]
+
+[[package]]
+name = "rustdaw-io"
+version = "0.1.0"
+dependencies = [
+ "hound",
+]
 
 [[package]]
 name = "rustdaw-model"

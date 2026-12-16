@@ -1,0 +1,10 @@
+[package]
+name = "rustdaw-engine"
+description = "Audio engine with step sequencer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustdaw-dsp = { path = "../dsp" }

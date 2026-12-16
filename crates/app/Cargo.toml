@@ -1,0 +1,27 @@
+[package]
+name = "rustdaw-app"
+description = "Live and offline render binaries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+default-run = "daw"
+
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+# Live Wiedergabe braucht cpal und damit ALSA Header (Arch, pacman alsa-lib)
+[[bin]]
+name = "daw"
+path = "src/main.rs"
+required-features = ["audio"]
+
+[features]
+default = ["audio"]
+audio = ["dep:cpal"]
+
+[dependencies]
+rustdaw-engine = { path = "../engine" }
+hound.workspace = true
+cpal = { workspace = true, optional = true }
