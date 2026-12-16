@@ -2,6 +2,7 @@
 
 pub mod beat;
 pub mod song;
+pub mod switcher;
 
 /// Eine Seite des Hauptbereichs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
