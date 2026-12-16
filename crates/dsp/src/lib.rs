@@ -32,6 +32,8 @@ pub mod sampler;
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
 pub mod sanitize;
+/// Parameter Glaettung und Eingabepruefung fuer Modulationseffekte.
+pub mod smooth;
 /// Zustandsvariabler Filter (TPT) mit Tiefpass, Hochpass, Bandpass.
 pub mod svf;
 /// Subtraktiver Synth mit Stimmen, Filter, Huellkurven und LFO.
