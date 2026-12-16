@@ -1,4 +1,5 @@
-//! Kopfleiste der Piano Roll: Knöpfe für Grundton, Skala, Akkord und Schritteingabe.
+//! Kopfleiste der Piano Roll: Knöpfe für Grundton, Skala, Akkord, Ghost Notes und
+//! Schritteingabe.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -36,6 +37,19 @@ impl PianoRollView {
             .child(self.header_button(root, cx, |v, _| v.scale = v.scale.next_root()))
             .child(self.header_button(scale, cx, |v, _| v.scale = v.scale.next_scale()))
             .child(self.header_button(chord, cx, |v, _| v.chord = v.chord.next()))
+            .child(self.styled_button(
+                "Ghost".to_owned(),
+                self.ghost.visible,
+                cx,
+                Self::toggle_ghosts,
+            ))
+            .when(self.ghost.visible, |d| {
+                d.child(
+                    self.header_button(self.ghost.source.label().to_owned(), cx, |v, _| {
+                        v.ghost = v.ghost.next_source()
+                    }),
+                )
+            })
             .child(self.step_button(cx))
             .child(self.typing_button(cx))
             .child(self.tool_button("Quantisieren…", ToolKind::Quantize, cx))

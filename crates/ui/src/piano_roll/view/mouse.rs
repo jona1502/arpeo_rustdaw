@@ -9,6 +9,7 @@ use super::super::geometry::{
     KEYS_W, clamp_scroll_y, edge_zone_ticks, indices_of, velocity_hit, y_to_pitch, y_to_velocity,
     zoom_rows,
 };
+use super::super::ghosts::ghost_at;
 use super::super::notes::{NotePart, hit_test, place_chord, place_note};
 use super::drag::{Drag, DragKind, Pointer};
 use super::{Layout, NotesEdit, PianoRollEvent, PianoRollView};
@@ -93,6 +94,16 @@ impl PianoRollView {
         let hit = pitch.and_then(|p| hit_test(&open.notes, tick, p, edge));
         let shift = event.modifiers.shift;
         let Some((hit, pitch)) = hit.zip(pitch) else {
+            // Strg+Klick auf eine Ghost Note öffnet ihren Clip, die eigenen Noten liegen davor.
+            let ghosts = self.visible_ghosts();
+            let ghost = pitch.and_then(|p| ghost_at(&ghosts, tick, p));
+            if let Some(ghost) = ghost.filter(|_| event.modifiers.control) {
+                cx.emit(PianoRollEvent::OpenClip {
+                    track: ghost.track,
+                    clip: ghost.clip,
+                });
+                return;
+            }
             if self.step_mode {
                 self.step.set_cursor(tick, self.grid, open.length);
             }

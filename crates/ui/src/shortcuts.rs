@@ -85,6 +85,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ),
             ("F", "Ansicht an die Noten anpassen"),
             (
+                "Strg+Klick auf eine Ghost Note",
+                "Clip der Ghost Note in der Piano Roll öffnen",
+            ),
+            (
                 "Alt+Mausrad / Strg+Umschalt+Mausrad",
                 "Zeilenhöhe ändern (senkrecht zoomen)",
             ),

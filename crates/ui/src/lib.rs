@@ -176,6 +176,7 @@ pub fn run_with_detector(
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
                 KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
+                KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
                 // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text.
                 KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
                 KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),

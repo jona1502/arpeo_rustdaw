@@ -32,8 +32,8 @@ use crate::commands::{
     TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
     VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_THEME, default_registry,
+    VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -63,8 +63,9 @@ use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
+use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
-use crate::piano_roll::wiring::{clip_meter, ghost_notes, selected_clip};
+use crate::piano_roll::wiring::{clip_meter, selected_clip};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, Key};
 use crate::prefs::{MemoryPreferences, Preferences};
@@ -112,6 +113,8 @@ actions!(
         ShowShortcuts,
         /// Öffnet das Einstellungsfenster oder schließt es (Strg+,).
         OpenSettings,
+        /// Schaltet die Ghost Notes der Piano Roll ein oder aus (Strg+Umschalt+G).
+        ToggleGhostNotes,
     ]
 );
 
@@ -1104,6 +1107,7 @@ impl Shell {
             VIEW_MIXER => self.show_bottom_tab(BottomTab::Mixer, cx),
             VIEW_PIANO_ROLL => self.show_bottom_tab(BottomTab::PianoRoll, cx),
             VIEW_HISTORY => self.show_bottom_tab(BottomTab::History, cx),
+            VIEW_TOGGLE_GHOSTS => self.piano.update(cx, |piano, cx| piano.toggle_ghosts(cx)),
             _ => {}
         }
     }
@@ -1241,7 +1245,7 @@ impl Shell {
             .map(|(_, clip, _)| clip_meter(project, clip));
         // Noten der anderen MIDI Clips im selben Zeitraum, blass unter den eigenen.
         let ghosts = chosen.as_ref().map_or_else(Vec::new, |(track, clip, _)| {
-            ghost_notes(project, *track, clip.id)
+            ghosts::collect(project, *track, clip.id)
         });
         self.piano.update(cx, |piano, cx| {
             piano.set_ghost_notes(ghosts, cx);
@@ -1255,6 +1259,12 @@ impl Shell {
 
     /// Wendet eine Notenänderung der Piano Roll über die Song Seite an und zeichnet sie auf.
     fn apply_piano(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) {
+        if let PianoRollEvent::OpenClip { track, clip } = *event {
+            // Wie ein Klick in der Zeitleiste, die Piano Roll folgt über `sync_piano`.
+            return self
+                .song_page
+                .update(cx, |page, cx| page.select_clip(track, clip, cx));
+        }
         let PianoRollEvent::Notes {
             track,
             clip,
@@ -1616,6 +1626,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
             .on_action(cx.listener(|shell, _: &RenameTrack, _window, cx| {
                 shell.run_command(TRACK_RENAME, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleGhostNotes, _window, cx| {
+                shell.run_command(VIEW_TOGGLE_GHOSTS, cx)
             }))
             .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
                 shell.toggle_dock(DockSide::Left, cx)

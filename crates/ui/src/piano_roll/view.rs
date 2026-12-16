@@ -9,7 +9,11 @@
 //!
 //! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
 //! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
-//! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten. Klick wählt (Umschalt fügt zur
+//! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten und
+//! lassen sich nicht bearbeiten. Der Knopf "Ghost" (und der Befehl Strg+Umschalt+G) schaltet
+//! sie ein oder aus, der Knopf daneben wählt die Quelle, alle Spuren oder nur die eigene (Logik
+//! in [`super::ghosts`]). Strg+Klick auf eine Ghost Note meldet [`PianoRollEvent::OpenClip`],
+//! der Besitzer öffnet dann ihren Clip. Klick wählt (Umschalt fügt zur
 //! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge, beides
 //! gerastet. Alt beim Ziehen schaltet das Raster aus (Tick genau, [`super::notes::Grid::for_drag`]). Der Griff oben am Clipende (Streifen im Raster) ändert
 //! die Länge des Clips, gerastet, mindestens ein Rasterschritt ([`super::cliplen`], Meldung
@@ -97,6 +101,7 @@ use super::geometry::{
     KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_heights,
     y_to_pitch_clamped, y_to_velocity,
 };
+use super::ghosts::{Ghost, GhostSettings, visible};
 use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
 use super::step_input::StepInput;
@@ -141,6 +146,14 @@ pub enum PianoRollEvent {
         clip: ClipId,
         /// Neue Länge, aufs Raster gerastet.
         length: Tick,
+    },
+    /// Strg+Klick auf eine Ghost Note: die Piano Roll soll ihren Clip zeigen. Der Besitzer
+    /// wählt ihn wie die Zeitleiste und gibt ihn mit [`PianoRollView::set_clip`] zurück.
+    OpenClip {
+        /// Spur des Clips der Ghost Note.
+        track: TrackId,
+        /// Der Clip der Ghost Note.
+        clip: ClipId,
     },
 }
 
@@ -187,8 +200,10 @@ pub struct PianoRollView {
     grid: Grid,
     /// Grundton und Skala für die Zeilen Hervorhebung.
     scale: ScaleSetting,
-    /// Noten anderer Clips, blass hinter den echten Noten, nicht anklickbar.
-    ghosts: Vec<Note>,
+    /// Noten anderer Clips mit Herkunft, blass hinter den echten Noten, nicht bearbeitbar.
+    ghosts: Vec<Ghost>,
+    /// Schalter und Quelle der Ghost Notes. Nur Sitzungszustand, Anfang: an, alle Spuren.
+    ghost: GhostSettings,
     /// Akkord Stempel: ist er nicht aus, setzt der Doppelklick den Akkord.
     chord: Chord,
     track_color: Option<Rgb>,
@@ -261,6 +276,7 @@ impl PianoRollView {
             scale: ScaleSetting::default(),
             chord: Chord::Off,
             ghosts: Vec::new(),
+            ghost: GhostSettings::default(),
             track_color: None,
             last_length: None,
             drag: None,
@@ -335,13 +351,27 @@ impl PianoRollView {
         cx.notify();
     }
 
-    /// Setzt die Ghost Notes: Noten anderer Clips mit Anfängen relativ zum Clipanfang, wie sie
-    /// [`super::wiring::ghost_notes`] liefert. Sie erscheinen als blasse Umrisse unter den echten
-    /// Noten und reagieren auf keine Maus. [`PianoRollView::set_clip`] lässt sie stehen, der
-    /// Besitzer setzt sie bei jedem Clipwechsel neu (leer löscht sie).
-    pub fn set_ghost_notes(&mut self, ghosts: Vec<Note>, cx: &mut Context<Self>) {
+    /// Setzt die Ghost Notes: Noten anderer Clips mit Anfängen relativ zum Clipanfang und ihrer
+    /// Herkunft, wie sie [`super::ghosts::collect`] liefert. Sie erscheinen als blasse Umrisse
+    /// unter den echten Noten, gefiltert nach Schalter und Quelle der Kopfleiste, und lassen
+    /// sich nicht bearbeiten. [`PianoRollView::set_clip`] lässt sie stehen, der Besitzer setzt
+    /// sie bei jedem Clipwechsel neu (leer löscht sie).
+    pub fn set_ghost_notes(&mut self, ghosts: Vec<Ghost>, cx: &mut Context<Self>) {
         self.ghosts = ghosts;
         cx.notify();
+    }
+
+    /// Schaltet die Ghost Notes ein oder aus (Knopf "Ghost", Befehl Strg+Umschalt+G).
+    pub fn toggle_ghosts(&mut self, cx: &mut Context<Self>) {
+        self.ghost = self.ghost.toggled();
+        cx.notify();
+    }
+
+    /// Die Ghost Notes, die nach Schalter und Quelle zu sehen sind.
+    fn visible_ghosts(&self) -> Vec<Ghost> {
+        self.open.as_ref().map_or_else(Vec::new, |open| {
+            visible(&self.ghosts, self.ghost, open.track)
+        })
     }
 
     /// Farbe der Spur für die Noten. Hat der Clip eine eigene Farbe, gilt diese, ohne beide der
@@ -510,7 +540,7 @@ impl Render for PianoRollView {
         };
         let input = paint::PaintInput {
             notes: open.notes.clone(),
-            ghosts: self.ghosts.clone(),
+            ghosts: self.visible_ghosts().into_iter().map(|g| g.note).collect(),
             selected: self.selected.clone(),
             viewport: self.viewport,
             theme: t,
