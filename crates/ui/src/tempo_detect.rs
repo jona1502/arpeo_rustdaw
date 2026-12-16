@@ -32,7 +32,7 @@ pub struct FixedDetector(pub f64);
 
 impl TempoDetector for FixedDetector {
     fn detect(&self, _path: &Path) -> Result<f64, String> {
-        Err("noch nicht umgesetzt".to_string())
+        Ok(self.0)
     }
 }
 
@@ -121,7 +121,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_fixed_detector_gives_its_tempo_for_every_file() {
         let found = detect_first(&FixedDetector(128.0), &paths(&["a.wav", "b.wav"]));
         assert_eq!(found, Some((128.0, "a.wav".to_string())));
