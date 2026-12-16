@@ -426,7 +426,6 @@ pub fn render_block(
 }
 
 /// Der Zugang zu einer Engine: Befehlskanal und Abspielposition.
-#[allow(dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
 pub struct EngineHandle {
     tx: Sender<EngineCommand>,
     playhead: Arc<AtomicUsize>,
@@ -465,6 +464,8 @@ pub struct BridgeCore {
     last_playhead: usize,
     pending: VecDeque<Event>,
     initial: Vec<InitialTrack>,
+    /// Der Zustand der Steps, wie die Oberfläche ihn kennt, für eine neue Engine.
+    steps: Vec<Vec<bool>>,
 }
 
 impl BridgeCore {
@@ -472,7 +473,7 @@ impl BridgeCore {
     pub fn demo(sample_rate: f32) -> (Self, Engine) {
         let (engine, tx) = demo_engine(sample_rate);
         // Jetzt lesen: danach gehört die Engine dem Audio Thread.
-        let initial = engine
+        let initial: Vec<InitialTrack> = engine
             .track_names()
             .into_iter()
             .zip(engine.pattern_snapshot())
@@ -492,6 +493,7 @@ impl BridgeCore {
             bpm: ENGINE_DEFAULT_BPM,
             last_playhead: 0,
             pending: VecDeque::new(),
+            steps: initial.iter().map(|t| t.steps.clone()).collect(),
             initial,
         };
         (core, engine)
@@ -500,7 +502,22 @@ impl BridgeCore {
     /// Wechselt auf eine neue Engine, etwa nach einer anderen Sample Rate. Sie bekommt den Stand
     /// der Oberfläche (Steps, Tempo, Wiedergabe), die alte Engine bekommt nichts mehr.
     pub fn adopt(&mut self, handle: EngineHandle) {
-        let _ = handle;
+        self.tx = handle.tx;
+        self.playhead = handle.playhead;
+        // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
+        self.last_playhead = 0;
+        let tx = &self.tx;
+        // Fehlschläge sind hier ohne Folge: ist die neue Engine schon weg, geht auch der
+        // nächste Befehl ins Leere, wie bei jedem anderen Befehl.
+        let _ = tx.send(EngineCommand::SetBpm(self.bpm));
+        for (track, steps) in self.steps.iter().enumerate() {
+            for (step, &on) in steps.iter().enumerate() {
+                let _ = tx.send(EngineCommand::SetStep { track, step, on });
+            }
+        }
+        if self.playing {
+            let _ = tx.send(EngineCommand::Play);
+        }
     }
 
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
@@ -535,6 +552,14 @@ impl BridgeCore {
         {
             // Der Oberflächen Thread ist der einzige Schreiber, der Callback liest nur.
             self.master.set(value);
+        }
+        if let Command::ToggleStep { track, step } = cmd
+            && let Some(on) = self
+                .steps
+                .get_mut(track.0 as usize)
+                .and_then(|t| t.get_mut(usize::from(step)))
+        {
+            *on = !*on;
         }
         if let Some(engine_cmd) = translate(cmd) {
             let _ = self.tx.send(engine_cmd);
@@ -1563,7 +1588,6 @@ mod tests {
     // Engine tauschen, ohne dass die Oberfläche etwas merkt
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_gets_the_steps_tempo_and_transport_of_the_old_one() {
         let (mut core, _old) = BridgeCore::demo(SR);
         core.send(Command::ToggleStep {
@@ -1592,7 +1616,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn after_the_swap_commands_reach_the_new_engine_only() {
         let (mut core, mut old) = BridgeCore::demo(SR);
         let (mut fresh, handle) = new_engine(SR);
@@ -1609,7 +1632,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn swapping_does_not_report_a_playhead_jump_or_a_transport_change() {
         let (mut core, _old) = BridgeCore::demo(SR);
         let _ = events(&mut core);
@@ -1623,7 +1645,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_a_swap_the_old_engine_keeps_getting_its_commands() {
         // Ein gescheitertes Anwenden ruft `adopt` nie auf: alles bleibt beim alten.
         let (mut core, mut old) = BridgeCore::demo(SR);
