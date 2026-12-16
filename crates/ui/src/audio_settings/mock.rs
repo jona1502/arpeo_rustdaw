@@ -2,8 +2,11 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::time::Duration;
 
-use super::devices::{AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList};
+use super::devices::{
+    AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, StreamTiming,
+};
 use crate::chrome::AudioInfo;
 
 /// Geräte für die Oberfläche ohne Audio System. Die Liste ist fest, Anwenden gelingt immer,
@@ -126,6 +129,21 @@ impl AudioDevices for MockDevices {
     fn dropouts(&self) -> Option<u32> {
         None
     }
+
+    /// Eine vorgeführte Messung: der gewählte Puffer, beim Treiber Standard 1024, und als
+    /// Latenz zwei Blöcke bei der gewählten Rate.
+    fn timing(&self) -> Option<StreamTiming> {
+        let current = &self.state.borrow().current;
+        let block = current.buffer.unwrap_or(1024);
+        let output_delay = current
+            .sample_rate
+            .filter(|&rate| rate > 0)
+            .map(|rate| Duration::from_secs_f64(2.0 * f64::from(block) / f64::from(rate)));
+        Some(StreamTiming {
+            block: Some(block),
+            output_delay,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -207,7 +225,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_mock_measures_its_buffer_and_twice_its_length_as_delay() {
         let devices = MockDevices::new();
         let t = devices.timing().expect("Messung");

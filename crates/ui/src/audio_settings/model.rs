@@ -287,8 +287,7 @@ impl SettingsModel {
 
     /// Setzt die Messung des laufenden Streams. Liefert `true`, wenn sie sich geändert hat.
     pub fn set_timing(&mut self, timing: Option<StreamTiming>) -> bool {
-        let _ = timing;
-        false
+        std::mem::replace(&mut self.timing, timing) != timing
     }
 
     /// Ob "Anwenden" etwas tun würde.
@@ -585,7 +584,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timing_reports_a_change_only_once() {
         let mut m = loaded();
         assert_eq!(m.timing_text(), "\u{2013}");

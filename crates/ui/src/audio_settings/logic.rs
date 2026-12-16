@@ -30,8 +30,17 @@ pub fn latency_text(buffer: Option<u32>, rate: Option<u32>) -> String {
 /// Messung des laufenden Streams als Text, etwa "Block 64 · Ausgabe 3,3 ms". Fehlt ein Teil,
 /// steht nur der andere da, fehlt beides, ein Strich.
 pub fn timing_text(timing: Option<StreamTiming>) -> String {
-    let _ = timing;
-    String::new()
+    let timing = timing.unwrap_or_default();
+    let block = timing.block.map(|frames| format!("Block {frames}"));
+    let delay = timing.output_delay.map(|d| {
+        let ms = d.as_secs_f64() * 1000.0;
+        format!("Ausgabe {ms:.1} ms").replace('.', ",")
+    });
+    match (block, delay) {
+        (Some(block), Some(delay)) => format!("{block} \u{b7} {delay}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "\u{2013}".to_owned(),
+    }
 }
 
 /// Zähler der Aussetzer als Text. `None` heißt: wird nicht gezählt.
@@ -263,7 +272,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timing_names_block_and_output_delay_with_a_decimal_comma() {
         let t = StreamTiming {
             block: Some(64),
@@ -280,7 +288,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_timing_is_a_dash() {
         assert_eq!(timing_text(None), "\u{2013}");
         assert_eq!(timing_text(Some(StreamTiming::default())), "\u{2013}");
