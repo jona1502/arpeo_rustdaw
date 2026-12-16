@@ -112,6 +112,10 @@ fn picked<'a>(notes: &'a mut [Note], idx: &'a [usize]) -> impl Iterator<Item = &
 
 /// Höchste MIDI Tonhöhe.
 const MAX_PITCH: u8 = 127;
+/// Kleinste Velocity einer Note, 0 wäre Note Off.
+const MIN_VELOCITY: u8 = 1;
+/// Größte Velocity einer Note.
+const MAX_VELOCITY: u8 = 127;
 
 /// Die gültigen, nicht doppelten Indizes aus `selected` als Notenliste Positionen.
 fn valid(notes: &[Note], selected: &[usize]) -> Vec<usize> {
@@ -182,13 +186,12 @@ pub fn delete_notes(notes: &[Note], selected: &[usize]) -> Vec<Note> {
     sorted(out)
 }
 
-/// Setzt die Velocity der gewählten Noten, geklemmt auf höchstens 127.
-///
-/// 0 ist erlaubt, bedeutet in MIDI aber Note Off. Die Ansicht sollte nur 1..=127 anbieten.
+/// Setzt die Velocity der gewählten Noten, geklemmt auf 1 bis 127. 0 bedeutet in MIDI Note
+/// Off und wäre eine stumme Note, deshalb ist 1 das Minimum.
 pub fn set_velocity(notes: &[Note], selected: &[usize], velocity: u8) -> Vec<Note> {
     let mut out = notes.to_vec();
     for note in picked(&mut out, &valid(notes, selected)) {
-        note.velocity = velocity.min(MAX_PITCH);
+        note.velocity = velocity.clamp(MIN_VELOCITY, MAX_VELOCITY);
     }
     out
 }
@@ -378,7 +381,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_is_clamped_to_1_through_127() {
         let notes = vec![n(0, 1, 60), n(1, 1, 61)];
         let out = set_velocity(&notes, &[1], 255);
