@@ -5,7 +5,9 @@
 
 use rustdaw_model::{ClipId, Project, Tick, TrackId};
 
+use super::geometry::{clamp_scroll_y, clip_rect, row_at, row_top};
 use super::viewport::{Snap, Viewport};
+use crate::design::{HEADER_H, SECTION_TOP};
 
 /// Pixel, die eine Rastung des Mausrads (eine Zeile) bewegt.
 pub const WHEEL_LINE_PX: f32 = 28.0;
@@ -43,8 +45,34 @@ pub fn hit_test(
     x: f32,
     y: f32,
 ) -> Hit {
-    let _ = (project, viewport, row_h, scroll_y, x, y);
-    Hit::Row(TrackId(u32::MAX))
+    if !(x.is_finite() && y.is_finite()) || y < 0.0 {
+        return Hit::Empty;
+    }
+    if y < SECTION_TOP {
+        return Hit::Ruler;
+    }
+    if y < HEADER_H {
+        return Hit::Header;
+    }
+    let Some(index) = row_at(y - HEADER_H, project.tracks.len(), row_h, scroll_y) else {
+        return Hit::Empty;
+    };
+    let Some(track) = project.tracks.get(index) else {
+        return Hit::Empty;
+    };
+    let top = HEADER_H + row_top(index, row_h, scroll_y);
+    match track
+        .clips
+        .iter()
+        .rev()
+        .find(|c| clip_rect(c, viewport, top, row_h).contains(x, y))
+    {
+        Some(clip) => Hit::Clip {
+            track: track.id,
+            clip: clip.id,
+        },
+        None => Hit::Row(track.id),
+    }
 }
 
 /// Ein Schritt des Mausrads in Pixeln, `dy` positiv beim Drehen vom Nutzer weg (nach oben).
@@ -76,10 +104,28 @@ pub struct WheelAction {
 /// Rad vertikal: senkrecht scrollen. Umschalt mit Rad: waagrecht scrollen. Strg mit Rad: am
 /// Mauszeiger zoomen. Ein waagrechtes Rad oder Touchpad scrollt immer waagrecht.
 pub fn wheel_action(wheel: Wheel) -> WheelAction {
-    let _ = wheel;
+    let primary = if wheel.dy != 0.0 { wheel.dy } else { wheel.dx };
+    if wheel.ctrl {
+        let zoom = (primary.is_finite() && primary != 0.0).then(|| {
+            (
+                ZOOM_PER_NOTCH.powf(f64::from(primary / WHEEL_LINE_PX)),
+                wheel.x,
+            )
+        });
+        return WheelAction {
+            zoom,
+            ..WheelAction::default()
+        };
+    }
+    if wheel.shift {
+        return WheelAction {
+            scroll_x: -primary,
+            ..WheelAction::default()
+        };
+    }
     WheelAction {
-        scroll_x: -1.0,
-        scroll_y: -1.0,
+        scroll_x: -wheel.dx,
+        scroll_y: -wheel.dy,
         zoom: None,
     }
 }
@@ -94,15 +140,21 @@ pub fn apply_wheel(
     row_h: f32,
     view_h: f32,
 ) -> f32 {
-    let _ = (viewport, action, count, row_h, view_h);
-    scroll_y
+    if let Some((factor, anchor)) = action.zoom {
+        viewport.zoom_at(factor, f64::from(anchor));
+    }
+    viewport.scroll_by_px(f64::from(action.scroll_x));
+    let wanted = scroll_y + action.scroll_y;
+    clamp_scroll_y(wanted, count, row_h, view_h)
 }
 
 /// Tick, auf den ein Klick bei `x` im Lineal den Abspielkopf setzt: gerundet, nie negativ und
 /// auf das gewählte Raster eingerastet (mit der Taktart an dieser Stelle).
 pub fn seek_tick(project: &Project, viewport: &Viewport, snap: Snap, x: f32) -> Tick {
-    let _ = (project, viewport, snap, x);
-    Tick(u64::MAX)
+    let raw = viewport.x_to_tick(f64::from(x));
+    let map = &project.tempo_map;
+    let meter = map.time_sig_at_bar(map.tick_to_barbeat(raw).bar);
+    snap.snap(raw, meter)
 }
 
 #[cfg(test)]
@@ -147,7 +199,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn click_in_the_ruler_and_header_bands() {
         let (p, vp) = (project(), viewport());
         assert_eq!(hit_test(&p, &vp, ROW_H, 0.0, 100.0, 5.0), Hit::Ruler);
@@ -167,7 +218,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn click_on_a_clip_returns_track_and_clip() {
         let (p, vp) = (project(), viewport());
         // Clip 11 auf Spur 1 beginnt bei Tick 7680, also x = 192.
@@ -187,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn click_on_the_inset_above_a_clip_is_the_row() {
         let (p, vp) = (project(), viewport());
         let r = clip_rect(&p.tracks[0].clips[0], &vp, HEADER_H, ROW_H);
@@ -202,7 +251,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn overlapping_clips_pick_the_one_painted_on_top() {
         let (p, vp) = (project(), viewport());
         // Tick 4000 liegt in Clip 20 (1000..5000) und 21 (3000..8000), x = 100.
@@ -216,7 +264,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_test_respects_vertical_scroll() {
         let (p, vp) = (project(), viewport());
         // Um eine Zeile gescrollt liegt Spur 2 direkt unter dem Kopf.
@@ -231,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn below_the_last_track_is_empty() {
         let (p, vp) = (project(), viewport());
         assert_eq!(
@@ -242,7 +288,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn wheel_scrolls_vertically_by_default() {
         let a = wheel_action(Wheel {
             dy: -28.0,
@@ -254,7 +299,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn shift_wheel_scrolls_horizontally() {
         let a = wheel_action(Wheel {
             dy: -28.0,
@@ -267,7 +311,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn horizontal_wheel_scrolls_horizontally_without_shift() {
         let a = wheel_action(Wheel {
             dx: 10.0,
@@ -278,7 +321,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ctrl_wheel_zooms_and_does_not_scroll() {
         let up = wheel_action(Wheel {
             dy: WHEEL_LINE_PX,
@@ -300,7 +342,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_wheel_movement_does_nothing() {
         assert_eq!(wheel_action(Wheel::default()), WheelAction::default());
         let ctrl = wheel_action(Wheel {
@@ -311,7 +352,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ctrl_wheel_keeps_the_tick_under_the_pointer() {
         let mut vp = viewport();
         vp.set_scroll_ticks(5000.0);
@@ -331,7 +371,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn apply_wheel_scrolls_and_clamps() {
         let mut vp = viewport();
         let down = WheelAction {
@@ -359,7 +398,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seek_rounds_and_snaps() {
         let (p, vp) = (project(), viewport());
         // x = 25 px sind 1000 Ticks.
@@ -371,7 +409,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seek_uses_the_time_signature_at_the_click() {
         let mut p = project();
         let waltz = TimeSig::new(3, 4).expect("3/4 ist gültig");
