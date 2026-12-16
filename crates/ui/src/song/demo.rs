@@ -5,30 +5,18 @@
 //! Aufgabe, die Daten sind aber vollständig.
 
 use rustdaw_model::{
-    AssetId, ChordMark, Clip, ClipContent, Note, PPQ, Project, Rgb, Section, Send, Slot, TempoMap,
-    Tick, TimeSig, Track, TrackKind,
+    AssetId, ChordMark, Clip, ClipContent, Note, PPQ, Project, Rgb, Section, TempoMap, Tick,
+    TimeSig, Track, TrackKind,
 };
 
 use crate::theme::{Color, Theme};
 
-/// Die Bus Spuren, Ziele der Sends. Sie haben im Entwurf keine Zeile in der Spurliste.
-const BUSES: [&str; 4] = ["Room", "Para", "Plate", "Delay"];
-
-/// Eine Spur des Entwurfs: Name, Art, Inserts, Sends (Bus Index und Pegel), Clips in
-/// Viertelnoten von Taktanfang 1 an (Beginn, Ende, MIDI Muster).
+/// Eine Spur des Entwurfs: Name, Art und Clips in Viertelnoten ab Songanfang (Beginn, Ende).
 struct TrackSpec {
     name: &'static str,
     kind: TrackKind,
-    inserts: &'static [&'static str],
-    sends: [(usize, f32); 2],
     clips: &'static [(u64, u64)],
 }
-
-// Bus Indizes in BUSES.
-const ROOM: usize = 0;
-const PARA: usize = 1;
-const PLATE: usize = 2;
-const DELAY: usize = 3;
 
 /// Die acht Spuren von oben nach unten. Die Spurfarbe ist der Eintrag gleichen Index in
 /// `Theme::track_palette`.
@@ -36,57 +24,41 @@ const TRACKS: [TrackSpec; 8] = [
     TrackSpec {
         name: "Drums",
         kind: TrackKind::Audio,
-        inserts: &["EQ", "Comp", "Sat"],
-        sends: [(ROOM, -14.0), (PARA, -18.0)],
         clips: &[(0, 32), (36, 63), (64, 80)],
     },
     TrackSpec {
         name: "Bass",
         kind: TrackKind::Audio,
-        inserts: &["EQ", "Comp"],
-        sends: [(ROOM, -16.0), (PLATE, -20.0)],
         clips: &[(0, 36), (36, 64), (65, 80)],
     },
     TrackSpec {
         name: "Piano",
         kind: TrackKind::Midi,
-        inserts: &["EQ", "Reverb"],
-        sends: [(ROOM, -18.0), (DELAY, -22.0)],
         clips: &[(0, 36), (40, 64), (65, 80)],
     },
     TrackSpec {
         name: "Guitar L",
         kind: TrackKind::Audio,
-        inserts: &["EQ", "Comp", "Sat"],
-        sends: [(ROOM, -15.0), (PLATE, -19.0)],
         clips: &[(0, 16), (20, 41), (50, 80)],
     },
     TrackSpec {
         name: "Guitar R",
         kind: TrackKind::Audio,
-        inserts: &["EQ", "Comp"],
-        sends: [(ROOM, -15.0), (PLATE, -19.0)],
         clips: &[(0, 16), (20, 41), (50, 80)],
     },
     TrackSpec {
         name: "Lead Vocal",
         kind: TrackKind::Audio,
-        inserts: &["EQ", "Comp", "DeEss", "Reverb"],
-        sends: [(ROOM, -12.0), (DELAY, -18.0)],
         clips: &[(8, 48), (56, 80)],
     },
     TrackSpec {
         name: "Harmony",
         kind: TrackKind::Audio,
-        inserts: &["EQ", "Comp", "Reverb"],
-        sends: [(ROOM, -17.0), (PLATE, -20.0)],
         clips: &[(22, 44), (55, 80)],
     },
     TrackSpec {
         name: "Strings",
         kind: TrackKind::Midi,
-        inserts: &["Reverb"],
-        sends: [(ROOM, -20.0), (DELAY, -24.0)],
         clips: &[(32, 80)],
     },
 ];
@@ -125,42 +97,22 @@ const CHORDS: [(&str, u64); 16] = [
     ("G", 72),
 ];
 
-/// Das Demo Projekt der Song Seite: 124 bpm in 4/4, acht Spuren, vier Bus Spuren als
-/// Send Ziele, fünf Sektionen und 16 Akkorde.
+/// Das Demo Projekt der Song Seite: 124 bpm in 4/4, acht Spuren mit Clips, fünf Sektionen
+/// und 16 Akkorde.
+///
+/// Die Effekte im Entwurf (Inserts, Sends, Bus Spuren) zeigen nur, wie eine Spurliste mit
+/// mehreren Effekten aussieht. Das Demo startet bewusst ohne Effekte: alle Plätze sind frei,
+/// es gibt keine Sends und keine Bus Spuren.
 pub fn demo_project() -> Project {
     let theme = Theme::dark();
     let mut project = Project::new("Night Passage");
     project.tempo_map = TempoMap::new(124.0, TimeSig::COMMON);
-
-    // Busse zuerst anlegen, damit die Sends ihre Kennungen kennen. In die Liste kommen sie
-    // erst hinter die Spuren.
-    let bus_color = rgb(theme.text_dim);
-    let buses: Vec<Track> = BUSES
-        .iter()
-        .map(|name| {
-            let id = project.next_track_id();
-            Track::new(id, *name, bus_color, TrackKind::Bus)
-        })
-        .collect();
 
     let mut asset = 0;
     for (spec, color) in TRACKS.iter().zip(theme.track_palette) {
         let id = project.next_track_id();
         let mut track = Track::new(id, spec.name, rgb(color), spec.kind);
         track.rec_arm = spec.name == "Lead Vocal";
-        for (slot, plugin) in track.inserts.iter_mut().zip(spec.inserts) {
-            *slot = Slot::Plugin {
-                name: (*plugin).to_string(),
-                bypass: false,
-            };
-        }
-        for (send, (bus, level_db)) in track.sends.iter_mut().zip(spec.sends) {
-            *send = Send {
-                target: buses.get(bus).map(|b| b.id),
-                level_db,
-                ..Send::default()
-            };
-        }
         for (n, &(start, end)) in spec.clips.iter().enumerate() {
             let clip_id = project.next_clip_id();
             let length = Tick(end.saturating_sub(start) * PPQ);
@@ -188,7 +140,6 @@ pub fn demo_project() -> Project {
         }
         project.tracks.push(track);
     }
-    project.tracks.extend(buses);
 
     let section_color = rgb(theme.section_bg);
     for (name, bar) in SECTIONS {
@@ -289,7 +240,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn demo_has_no_bus_tracks() {
         let p = demo_project();
         assert_eq!(p.tracks.len(), 8);
@@ -328,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn demo_starts_without_effects() {
         let p = demo_project();
         for t in &p.tracks {

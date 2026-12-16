@@ -104,8 +104,13 @@ pub fn insert_cells(track: &Track, window: SlotWindow) -> Vec<Option<&str>> {
 
 /// Wie viele "+" Felder die Send Spalte zeigt. Ohne Chips ein Feld pro freiem Platz (fünf
 /// leere Felder wie bei den Inserts), mit Chips nur ein "+" am Ende, solange ein Platz frei ist.
-pub fn send_plus_count(_track: &Track, _window: SlotWindow) -> usize {
-    0
+pub fn send_plus_count(track: &Track, window: SlotWindow) -> usize {
+    let free = window
+        .range()
+        .filter(|&i| track.sends.get(i).is_some_and(|s| s.target.is_none()))
+        .count();
+    let chips = window.range().count() - free.min(window.range().count());
+    if chips == 0 { free } else { free.min(1) }
 }
 
 /// Die belegten Sends im Fenster in Platz Reihenfolge. Freie Plätze zeigt die Liste nicht,
@@ -353,13 +358,10 @@ fn row(
         .pl(px(SENDS_PAD_L))
         .overflow_hidden();
     let chips = send_chips(project, track, sends);
-    let has_free = sends
-        .range()
-        .any(|i| track.sends.get(i).is_some_and(|send| send.target.is_none()));
     for send in chips {
         send_cell = send_cell.child(send_chip(&send, &t));
     }
-    if has_free {
+    for _ in 0..send_plus_count(track, sends) {
         send_cell = send_cell.child(plus(&t));
     }
 
@@ -753,7 +755,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_sends_show_five_plus_fields() {
         let p = demo_project();
         assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 5);
@@ -761,7 +762,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sends_with_chips_end_in_a_single_plus_while_a_slot_is_free() {
         let p = fixture();
         assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 1);
@@ -770,7 +770,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_full_send_window_has_no_plus() {
         let mut p = fixture();
         let Some(t) = p.tracks.iter_mut().find(|t| t.name == "Drums") else {
