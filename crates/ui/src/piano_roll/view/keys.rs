@@ -1,8 +1,10 @@
-//! Tastatur der Piano Roll: Löschen, Quantisieren, Escape und die Schritteingabe.
+//! Tastatur der Piano Roll: Löschen, Quantisieren, Escape, Zwischenablage, Pfeile und die
+//! Schritteingabe.
 
-use gpui::{Context, KeyDownEvent, KeyUpEvent};
+use gpui::{Context, KeyDownEvent, KeyUpEvent, Modifiers};
 use rustdaw_model::Note;
 
+use super::super::clipboard::{block_end, copy_selection, duplicate, nudge, paste, select_all};
 use super::super::geometry::indices_of;
 use super::super::notes::{delete_notes, quantize};
 use super::{NotesEdit, PianoRollView};
@@ -49,6 +51,94 @@ impl PianoRollView {
         true
     }
 
+    /// Strg+A, C, X, V und D. `true`, wenn die Taste verbraucht wurde, andere Strg Kombinationen
+    /// (Undo, Redo) bleiben unberührt und laufen weiter zu den globalen Kürzeln.
+    fn ctrl_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.open.as_ref() else {
+            return false;
+        };
+        if !matches!(key, "a" | "c" | "x" | "v" | "d") {
+            return false;
+        }
+        let (before, len) = (open.notes.clone(), open.length);
+        let selected = self.selected.clone();
+        match key {
+            "a" => {
+                self.selected = select_all(before.len());
+                cx.notify();
+            }
+            "c" | "x" => {
+                let Some(board) = copy_selection(&before, &selected) else {
+                    return true;
+                };
+                self.board = Some(board);
+                self.paste_at = block_end(&before, &selected, self.grid).unwrap_or(self.paste_at);
+                if key == "x" {
+                    let after = delete_notes(&before, &selected);
+                    self.commit(before, after, Vec::new(), NotesEdit::CUT, cx);
+                }
+            }
+            "v" => {
+                let Some(board) = self.board.clone() else {
+                    return true;
+                };
+                let at = if self.step_mode {
+                    self.step.cursor()
+                } else {
+                    self.paste_at
+                };
+                if let Some(placed) = paste(&before, &board, at, len, self.grid) {
+                    self.paste_at = placed.next;
+                    if self.step_mode {
+                        self.step.set_cursor(placed.next, self.grid, len);
+                    }
+                    self.commit(before, placed.after, placed.selected, NotesEdit::PASTE, cx);
+                }
+            }
+            _ => {
+                if let Some(placed) = duplicate(&before, &selected, len, self.grid) {
+                    self.paste_at = placed.next;
+                    self.commit(
+                        before,
+                        placed.after,
+                        placed.selected,
+                        NotesEdit::DUPLICATE,
+                        cx,
+                    );
+                }
+            }
+        }
+        true
+    }
+
+    /// Pfeiltasten ohne Schritteingabe: verschiebt die Auswahl. `true`, wenn verbraucht.
+    fn arrow_key(&mut self, key: &str, m: &Modifiers, cx: &mut Context<Self>) -> bool {
+        let (steps, semitones) = match (key, m.shift) {
+            ("up", false) => (0, 1),
+            ("down", false) => (0, -1),
+            ("up", true) => (0, 12),
+            ("down", true) => (0, -12),
+            ("left", false) => (-1, 0),
+            ("right", false) => (1, 0),
+            _ => return false,
+        };
+        let Some(open) = self.open.as_ref().filter(|_| !self.selected.is_empty()) else {
+            return false;
+        };
+        let before = open.notes.clone();
+        if let Some(placed) = nudge(
+            &before,
+            &self.selected,
+            steps,
+            semitones,
+            open.length,
+            self.grid,
+        ) {
+            self.commit(before, placed.after, placed.selected, NotesEdit::MOVE, cx);
+        }
+        true
+    }
+
     pub(super) fn on_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref().filter(|_| self.step_mode) else {
             return;
@@ -70,10 +160,20 @@ impl PianoRollView {
             }
             return;
         }
-        if m.control || m.alt || m.platform || self.drag.is_some() {
+        if m.alt || m.platform || self.drag.is_some() {
+            return;
+        }
+        if m.control {
+            if !m.shift && self.ctrl_key(key, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.step_mode && self.step_key(key, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.step_mode && self.arrow_key(key, m, cx) {
             cx.stop_propagation();
             return;
         }
