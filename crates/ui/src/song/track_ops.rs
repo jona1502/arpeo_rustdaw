@@ -354,6 +354,13 @@ pub fn group_range(project: &Project, track: TrackId) -> Option<Range<usize>> {
     })
 }
 
+/// Die Höhe der Maus über dem Anfang der Zeilen: Mausposition im Fenster, abzüglich der oberen
+/// Kante des Zeilenbereichs, plus die senkrechte Scroll Position (die Zeilen sind um sie nach
+/// oben geschoben).
+pub fn content_y(window_y: f32, rows_top: f32, scroll_y: f32) -> f32 {
+    window_y - rows_top + scroll_y
+}
+
 /// Die Lücke der Spurliste (0 vor der ersten Zeile bis `rows` hinter der letzten), die der
 /// Höhe `y` über dem Listenanfang am nächsten liegt. `y` und `row_h` dürfen beliebig sein.
 pub fn nearest_gap(y: f32, row_h: f32, rows: usize) -> usize {
@@ -949,6 +956,21 @@ mod tests {
         MoveTrackEdit { from: 0, to: 9 }.apply_project(&mut p);
         assert_eq!(p, before);
         assert_eq!(edit.label(), "Spur verschieben");
+    }
+
+    #[test]
+    fn content_y_adds_the_scroll_to_the_distance_from_the_top() {
+        assert_eq!(content_y(300.0, 200.0, 0.0), 100.0);
+        assert_eq!(content_y(300.0, 200.0, 54.0), 154.0);
+        // Drei Zeilen gescrollt, Maus an der Oberkante: Lücke 3 der Liste.
+        let y = content_y(200.0, 200.0, 3.0 * 54.0);
+        assert_eq!(nearest_gap(y, 54.0, 5), 3);
+        // Mit Scroll landet ein Zug auf dem Weg nach unten weiter hinten als ohne.
+        let p = mixed();
+        let drums = id(&p, "Drums");
+        let mut drag = TrackDrag::new(drums, 220.0);
+        drag.update(&p, 260.0, content_y(260.0, 200.0, 54.0), 54.0);
+        assert_eq!(drag.gap(), 2);
     }
 
     // ---- Auswahl ----

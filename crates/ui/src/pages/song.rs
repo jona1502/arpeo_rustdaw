@@ -1,26 +1,47 @@
-//! Song Seite: links die Spurliste, rechts die Fläche der Zeitleiste (kommt später).
+//! Song Seite: oben die Werkzeugleiste, darunter links die Spurliste und rechts die Zeitleiste.
 //!
 //! Die Seite besitzt das Projekt (ADR 0010). Änderungen der Spurliste (M, S, Rec) wendet sie
 //! sofort an und meldet sie als [`SongEvent`], die Shell legt sie in ihre Historie.
+//!
+//! Die Seite hält auch die Verdrahtung der beiden Ansichten (Logik ohne gpui in
+//! [`crate::song::wiring`]):
+//!
+//! * Die Zeitleiste bekommt nach jeder Projektänderung eine Kopie in Spurlisten Reihenfolge
+//!   ([`SongPage::project_edited`]).
+//! * Die senkrechte Scroll Position liegt nur hier ([`SharedScroll`]), Spurliste und
+//!   Zeitleiste lesen sie.
+//! * Die Werkzeugleiste steuert Snap und Zoom der Zeitleiste, deren Auswahl merkt sich die Seite.
+//! * Der Abspielkopf folgt der Engine ([`SongPage::apply_engine_events`]).
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
+    Styled, Subscription, Window, canvas, div, px,
 };
-use rustdaw_model::{Project, TrackId};
+use rustdaw_model::{ClipId, Project, TrackId};
+use rustdaw_protocol::Event;
 
-use crate::design::{INSERTS_W, RULER_H, TOOLSTRIP_H, TRACK_LIST_W, TRACK_NAME_W, TRACK_ROW_H};
+use crate::design::{INSERTS_W, RULER_H, TRACK_LIST_W, TRACK_NAME_W, TRACK_ROW_H};
 use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
 use crate::song::demo::demo_project;
 use crate::song::send_track::new_send_edit;
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
-    NameInput, TrackDrag, TrackManageEdit, TrackMenuItem, delete_edit, duplicate_edit,
+    NameInput, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit, duplicate_edit,
     first_unused_color, rename_edit, selection_after_delete, theme_palette,
 };
+use crate::song::wiring::{
+    SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
+};
 use crate::theme::Theme;
+use crate::timeline::input::WHEEL_LINE_PX;
+use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
+use crate::timeline::view::{TimelineEvent, TimelineView};
 
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,11 +68,16 @@ pub struct SongPage {
     project: Project,
     insert_window: SlotWindow,
     send_window: SlotWindow,
-    /// Vertikaler Scroll Zustand der Spurliste. Die Zeitleiste teilt ihn später, damit beide
-    /// Spalten zusammen laufen.
-    scroll: ScrollHandle,
+    /// Werkzeugleiste über der ganzen Seite.
+    toolstrip: Entity<Toolstrip>,
+    /// Zeitleiste rechts neben der Spurliste.
+    timeline: Entity<TimelineView>,
+    /// Die eine Quelle der senkrechten Scroll Position von Spurliste und Zeitleiste.
+    scroll: SharedScroll,
+    /// Der gewählte Clip der Zeitleiste mit seiner Spur.
+    selected: Option<(TrackId, ClipId)>,
     /// Die gewählte Spur (Klick auf den Spurkopf).
-    selected: Option<TrackId>,
+    track_sel: Option<TrackId>,
     /// Die Spur, deren Name gerade geändert wird.
     rename: Option<Renaming>,
     /// Fokus des Eingabefelds, entsteht beim ersten Umbenennen.
@@ -66,25 +92,46 @@ pub struct SongPage {
     menu: Option<(TrackId, Point<Pixels>)>,
     /// Laufendes Ziehen eines Spurkopfs.
     drag: Option<TrackDrag>,
+    /// Obere Kante des Zeilenbereichs im Fenster, vom letzten Zeichnen gemessen.
+    rows_top: Rc<Cell<f32>>,
+    /// Halten die Abos auf Werkzeugleiste und Zeitleiste am Leben.
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
 
 impl SongPage {
     /// Song Seite im gegebenen Theme mit dem Demo Projekt.
-    pub fn new(theme: Theme) -> Self {
-        Self::with_project(demo_project(), theme)
+    pub fn new(theme: Theme, cx: &mut Context<Self>) -> Self {
+        Self::with_project(demo_project(), theme, cx)
     }
 
     /// Song Seite über einem eigenen Projekt.
-    pub fn with_project(project: Project, theme: Theme) -> Self {
+    pub fn with_project(project: Project, theme: Theme, cx: &mut Context<Self>) -> Self {
+        let toolstrip = cx.new(|_| Toolstrip::new(theme));
+        let timeline = cx.new(|cx| {
+            let mut view = TimelineView::new(Arc::new(ordered_project(&project)), theme);
+            view.set_extra_rows(TRAILING_ROWS, cx);
+            view
+        });
+        let subscriptions = [
+            cx.subscribe(&toolstrip, |page, _strip, event: &ToolstripEvent, cx| {
+                page.on_toolstrip(event, cx)
+            }),
+            cx.subscribe(&timeline, |page, _timeline, event: &TimelineEvent, cx| {
+                page.on_timeline(event, cx)
+            }),
+        ];
         Self {
             theme,
             project,
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
-            scroll: ScrollHandle::new(),
+            toolstrip,
+            timeline,
+            scroll: SharedScroll::default(),
             selected: None,
+            track_sel: None,
             rename: None,
             rename_focus: None,
             focus_pending: false,
@@ -92,6 +139,8 @@ impl SongPage {
             release_focus: false,
             menu: None,
             drag: None,
+            rows_top: Rc::new(Cell::new(0.0)),
+            _subscriptions: subscriptions,
         }
     }
 
@@ -100,15 +149,63 @@ impl SongPage {
         &self.project
     }
 
-    /// Das Projekt zum Ändern, etwa für Undo und Redo der Shell. Wer es ändert, ruft danach
-    /// `cx.notify()` auf.
+    /// Das Projekt zum Ändern. Wer es ändert, ruft danach [`SongPage::project_edited`] auf,
+    /// sonst bleibt die Zeitleiste auf dem alten Stand. Für Undo und Redo der Shell gibt es
+    /// [`SongPage::edit_project`].
     pub fn project_mut(&mut self) -> &mut Project {
         &mut self.project
     }
 
-    /// Der Scroll Zustand der Spurliste, damit die Zeitleiste ihn teilen kann.
-    pub fn scroll_handle(&self) -> &ScrollHandle {
-        &self.scroll
+    /// Ändert das Projekt mit `change` (etwa Undo oder Redo der Shell) und führt danach die
+    /// Zeitleiste und die Spurliste nach.
+    pub fn edit_project<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Project) -> R,
+    ) -> R {
+        let result = change(&mut self.project);
+        self.project_edited(cx);
+        result
+    }
+
+    /// Das Projekt hat sich geändert: gibt der Zeitleiste den neuen Stand, übernimmt deren
+    /// neu geklemmte Scroll Position, verwirft eine Auswahl, die es nicht mehr gibt, und
+    /// zeichnet die Seite neu.
+    pub fn project_edited(&mut self, cx: &mut Context<Self>) {
+        let snapshot = Arc::new(ordered_project(&self.project));
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_project(snapshot, cx));
+        // Weniger Spuren können die Scroll Position der Zeitleiste verkleinert haben.
+        let y = self.timeline.read(cx).scroll_y();
+        self.scroll.from_timeline(y);
+        if let Some((track, clip)) = self.selected
+            && !clip_exists(&self.project, track, clip)
+        {
+            self.selected = None;
+            self.timeline
+                .update(cx, |timeline, cx| timeline.set_selected(None, cx));
+        }
+        cx.notify();
+    }
+
+    /// Der gewählte Clip mit seiner Spur, `None` ohne Auswahl.
+    pub fn selected(&self) -> Option<(TrackId, ClipId)> {
+        self.selected
+    }
+
+    /// Senkrechte Scroll Position von Spurliste und Zeitleiste in Pixeln.
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll.y()
+    }
+
+    /// Führt den Abspielkopf der Zeitleiste mit den Ereignissen der Engine nach. Das Ereignis
+    /// zählt auch, wenn die Beat Seite zu sehen ist, so steht der Kopf beim Zurückwechseln
+    /// richtig.
+    pub fn apply_engine_events(&mut self, events: &[Event], cx: &mut Context<Self>) {
+        if let Some(tick) = events.iter().rev().find_map(playhead_from_event) {
+            self.timeline
+                .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
+        }
     }
 
     /// Fenster der Insert Spalte (A-E oder F-J).
@@ -144,7 +241,7 @@ impl SongPage {
         };
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::Edit(edit));
-        cx.notify();
+        self.project_edited(cx);
     }
 
     /// Legt eine neue Send Spur (Bus) unter den vorhandenen an: wendet den Edit an und meldet ihn.
@@ -152,18 +249,29 @@ impl SongPage {
         let edit = new_send_edit(&mut self.project, &self.theme);
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::AddTrack(Box::new(edit)));
+        self.project_edited(cx);
+    }
+
+    /// Wechselt das Theme und zeichnet neu, auch Werkzeugleiste und Zeitleiste.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.toolstrip
+            .update(cx, |strip, cx| strip.set_theme(theme, cx));
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_theme(theme, cx));
         cx.notify();
     }
 
     /// Die gewählte Spur. Eine Spur, die es nicht mehr gibt (etwa nach Undo), gilt nicht.
     pub fn selected_track(&self) -> Option<TrackId> {
-        self.selected.filter(|id| self.project.track(*id).is_some())
+        self.track_sel
+            .filter(|id| self.project.track(*id).is_some())
     }
 
     /// Wählt eine Spur oder hebt die Auswahl auf.
     pub fn select_track(&mut self, track: Option<TrackId>, cx: &mut Context<Self>) {
-        if self.selected != track {
-            self.selected = track;
+        if self.track_sel != track {
+            self.track_sel = track;
             cx.notify();
         }
     }
@@ -172,7 +280,7 @@ impl SongPage {
     fn apply_manage(&mut self, edit: TrackManageEdit, cx: &mut Context<Self>) {
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::Manage(Box::new(edit)));
-        cx.notify();
+        self.project_edited(cx);
     }
 
     /// Beginnt die Namenseingabe am Ort. Das Feld nimmt beim nächsten Zeichnen den Fokus.
@@ -184,7 +292,7 @@ impl SongPage {
             track,
             input: NameInput::new(&t.name),
         });
-        self.selected = Some(track);
+        self.track_sel = Some(track);
         self.menu = None;
         self.drag = None;
         if self.rename_focus.is_none() {
@@ -264,8 +372,8 @@ impl SongPage {
             self.rename = None;
             self.release_focus = true;
         }
-        if self.selected == Some(track) {
-            self.selected = next;
+        if self.track_sel == Some(track) {
+            self.track_sel = next;
         }
         self.apply_manage(TrackManageEdit::Delete(edit), cx);
     }
@@ -283,7 +391,7 @@ impl SongPage {
         let Some(edit) = duplicate_edit(&mut self.project, track, color) else {
             return;
         };
-        self.selected = Some(edit.track.id);
+        self.track_sel = Some(edit.track.id);
         self.apply_manage(TrackManageEdit::Duplicate(edit), cx);
     }
 
@@ -296,7 +404,7 @@ impl SongPage {
 
     /// Öffnet das Kontextmenü der Spur an der Mausstelle und wählt die Spur.
     pub(crate) fn open_menu(&mut self, track: TrackId, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.selected = Some(track);
+        self.track_sel = Some(track);
         self.menu = Some((track, at));
         self.drag = None;
         cx.notify();
@@ -325,7 +433,7 @@ impl SongPage {
     /// Greift den Spurkopf bei Höhe `y` (Fenster): wählt die Spur, ob gezogen wird, zeigt sich
     /// erst bei der Bewegung.
     pub(crate) fn begin_drag(&mut self, track: TrackId, y: f32, cx: &mut Context<Self>) {
-        self.selected = Some(track);
+        self.track_sel = Some(track);
         self.drag = Some(TrackDrag::new(track, y));
         cx.notify();
     }
@@ -341,8 +449,11 @@ impl SongPage {
             cx.notify();
             return;
         }
-        let content_y = f32::from(event.position.y - self.scroll.bounds().origin.y)
-            - f32::from(self.scroll.offset().y);
+        let content_y = content_y(
+            f32::from(event.position.y),
+            self.rows_top.get(),
+            self.scroll.y(),
+        );
         drag.update(
             &self.project,
             f32::from(event.position.y),
@@ -365,10 +476,44 @@ impl SongPage {
         }
     }
 
-    /// Wechselt das Theme und zeichnet neu.
-    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
+    /// Snap und Zoom der Werkzeugleiste gehören der Zeitleiste.
+    fn on_toolstrip(&mut self, event: &ToolstripEvent, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.handle_toolstrip(event, cx));
+    }
+
+    /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
+    fn on_timeline(&mut self, event: &TimelineEvent, cx: &mut Context<Self>) {
+        match *event {
+            // Die Engine kennt noch kein Springen, der Kopf wandert nur in der Anzeige. Der
+            // nächste Ereignis der Engine setzt ihn wieder.
+            TimelineEvent::Seek(tick) => self
+                .timeline
+                .update(cx, |timeline, cx| timeline.set_playhead(tick, cx)),
+            TimelineEvent::Select(selection) => self.selected = selection,
+            // Die Zeitleiste steht schon dort, nur die Spurliste muss folgen.
+            TimelineEvent::ScrollYChanged(y) => {
+                if self.scroll.from_timeline(y) {
+                    cx.notify();
+                }
+            }
+            TimelineEvent::ViewportChanged(_) => {}
+        }
+    }
+
+    /// Mausrad über der Spurliste: scrollt beide Spalten. Die Zeitleiste klemmt, sie kennt die
+    /// Höhe des Zeilenbereichs.
+    fn on_list_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let dy = event.delta.pixel_delta(px(WHEEL_LINE_PX)).y.as_f32();
+        let timeline = &self.timeline;
+        let moved = self
+            .scroll
+            .from_list_wheel(dy, |y| timeline.read(cx).clamp_scroll(y));
+        if let Some(y) = moved {
+            self.timeline
+                .update(cx, |timeline, cx| timeline.set_scroll_y(y, cx));
+            cx.notify();
+        }
     }
 }
 
@@ -434,6 +579,9 @@ impl Render for SongPage {
             .bg(Hsla::from(t.surface))
             .border_r_1()
             .border_color(Hsla::from(t.border_strong))
+            .on_scroll(
+                cx.listener(|page, event: &ScrollEvent, _window, cx| page.on_list_wheel(event, cx)),
+            )
             // Neben dem Lineal der Zeitleiste bleibt die Spurliste leer.
             .child(
                 div()
@@ -444,18 +592,33 @@ impl Render for SongPage {
                     .border_color(border),
             )
             .child(header)
+            // Die Zeilen liegen in einem Rahmen, der sie abschneidet. Die Scroll Position kommt
+            // aus der Seite und nicht aus gpui, damit die Zeitleiste dieselbe nutzt.
             .child(
                 div()
-                    .id("track-rows")
-                    .relative()
-                    .flex()
-                    .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(rows)
-                    .children(marker),
+                    .overflow_hidden()
+                    .child({
+                        let rows_top = self.rows_top.clone();
+                        // Misst die obere Kante des Zeilenbereichs für die Rechnung beim Ziehen.
+                        canvas(
+                            move |bounds, _, _| rows_top.set(bounds.origin.y.as_f32()),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .top(px(-self.scroll.y()))
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .children(rows)
+                            .children(marker),
+                    ),
             )
             .child(
                 div()
@@ -477,24 +640,24 @@ impl Render for SongPage {
                 MouseButton::Left,
                 cx.listener(|page, _, _, cx| page.drag_end(cx)),
             )
-            // Platz der Werkzeugleiste über die ganze Breite, sie kommt mit einer späteren Aufgabe.
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .h(px(TOOLSTRIP_H))
-                    .bg(Hsla::from(t.surface))
-                    .border_b_1()
-                    .border_color(border),
-            )
+            // Werkzeugleiste über die ganze Breite.
+            .child(self.toolstrip.clone())
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .child(left)
-                    // Fläche der Zeitleiste.
-                    .child(div().flex_1().h_full().bg(Hsla::from(t.background))),
+                    // Die Zeitleiste füllt den Rest. Ihre Zeilen beginnen auf derselben Höhe wie
+                    // die der Spurliste, siehe `song::wiring::LIST_ROWS_TOP`.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .bg(Hsla::from(t.background))
+                            .child(self.timeline.clone()),
+                    ),
             )
             .children(menu)
     }
