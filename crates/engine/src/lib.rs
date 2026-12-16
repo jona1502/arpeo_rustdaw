@@ -7,6 +7,7 @@ pub mod plan;
 mod plan_mix;
 mod playback;
 pub mod position;
+pub mod tap;
 
 pub use engine::{
     COMMAND_CAPACITY, Command, CommandQueueFull, CommandReceiver, CommandSender, Engine,
@@ -20,3 +21,4 @@ pub use plan::{AudioRegion, ClipAudio, NoteEvent, Plan, PlanTrack, TempoSegment,
 pub use plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 pub use position::{PositionReader, SongPosition};
 pub use rustdaw_dsp::denormal::enable_ftz_daz;
+pub use tap::{MasterTap, TAP_FRAMES};

@@ -26,10 +26,10 @@ required-features = ["gui"]
 [features]
 default = ["audio"]
 audio = ["dep:cpal"]
-gui = ["dep:rustdaw-ui", "dep:rustdaw-analysis", "dep:symphonia", "audio"]
+gui = ["dep:rustdaw-ui", "dep:symphonia", "audio"]
 
 [dependencies]
-rustdaw-analysis = { path = "../analysis", optional = true }
+rustdaw-analysis = { path = "../analysis" }
 rustdaw-engine = { path = "../engine" }
 rustdaw-io = { path = "../io" }
 rustdaw-model = { path = "../model" }

@@ -16,14 +16,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use rustdaw_engine::{
-    Command as EngineCommand, CommandSender, Engine, MeterReader, MeterReading, PositionReader,
-    SongPosition, demo_engine, enable_ftz_daz,
+    Command as EngineCommand, CommandSender, Engine, MasterTap, MeterReader, MeterReading,
+    PositionReader, SongPosition, demo_engine, enable_ftz_daz,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 #[cfg(feature = "audio")]
 use crate::audio_conf::AudioConf;
+use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::plan_link::PlanInbox;
 #[cfg(feature = "audio")]
 use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
@@ -595,12 +596,14 @@ pub fn render_block(
     }
 }
 
-/// Der Zugang zu einer Engine: Befehlskanal, Abspielposition, Pegelbank und Rate.
+/// Der Zugang zu einer Engine: Befehlskanal, Abspielposition, Pegelbank, Abgriff des Masters
+/// und Rate.
 pub struct EngineHandle {
     tx: CommandSender,
     playhead: Arc<AtomicUsize>,
     meters: MeterReader,
     position: PositionReader,
+    tap: Option<MasterTap>,
     sample_rate: u32,
 }
 
@@ -614,10 +617,11 @@ impl EngineHandle {
 /// Eine neue Demo Engine für `sample_rate`. Die Engine geht in den Audio Callback, der Zugang
 /// zu ihr in [`BridgeCore::adopt`].
 pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
-    let (engine, tx) = demo_engine(sample_rate);
+    let (mut engine, tx) = demo_engine(sample_rate);
     let playhead = engine.playhead();
     let meters = engine.meters();
     let position = engine.position();
+    let tap = engine.take_master_tap();
     (
         engine,
         EngineHandle {
@@ -625,6 +629,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
             playhead,
             meters,
             position,
+            tap,
             // `as` sättigt, eine Rate ist nie negativ oder größer als `u32`.
             sample_rate: sample_rate.round() as u32,
         },
@@ -674,6 +679,12 @@ pub struct BridgeCore {
     resume: Option<u64>,
     /// Schleife an oder aus, wie die Oberfläche sie geschaltet hat, für eine neue Engine.
     looping: bool,
+    /// Lautheit des Masters (LUFS, True Peak), gemessen im Messthread (siehe `loudness`).
+    loudness: LoudnessReader,
+    /// Der Messthread, erst ab dem ersten [`Self::loudness`].
+    loudness_worker: Option<LoudnessWorker>,
+    /// Abgriff der aktuellen Engine, solange kein Messthread ihn hat.
+    loudness_tap: Option<MasterTap>,
 }
 
 impl BridgeCore {
@@ -682,7 +693,7 @@ impl BridgeCore {
     /// Die Demo Engine bringt ein Beispiel Muster mit. Der Kern löscht es, damit ein leeres
     /// Projekt beim Abspielen still bleibt: die Spuren bleiben, alle Steps sind aus.
     pub fn demo(sample_rate: f32) -> (Self, Engine) {
-        let (engine, mut tx) = demo_engine(sample_rate);
+        let (mut engine, mut tx) = demo_engine(sample_rate);
         // Jetzt lesen: danach gehört die Engine dem Audio Thread.
         let initial: Vec<InitialTrack> = engine
             .track_names()
@@ -715,6 +726,9 @@ impl BridgeCore {
             position_forced: false,
             resume: None,
             looping: false,
+            loudness: LoudnessReader::new(),
+            loudness_worker: None,
+            loudness_tap: engine.take_master_tap(),
             meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
             master: Arc::default(),
@@ -736,6 +750,12 @@ impl BridgeCore {
         self.playhead = handle.playhead;
         self.meters = handle.meters;
         self.position = handle.position;
+        // Neue Engine, neue Rate: die Lautheit beginnt von vorn.
+        self.loudness.request_reset();
+        match (&self.loudness_worker, handle.tap) {
+            (Some(worker), Some(tap)) => worker.attach(tap),
+            (_, tap) => self.loudness_tap = tap,
+        }
         self.last_position = None;
         self.resume = None;
         // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
@@ -788,6 +808,20 @@ impl BridgeCore {
         self.initial.clone()
     }
 
+    /// Leser der Master Lautheit. Der erste Aufruf startet den Messthread auf dem Abgriff der
+    /// aktuellen Engine, ohne Aufruf läuft keiner.
+    ///
+    /// Startet der Thread nicht, bleibt der Leser ohne Messung. Der Abgriff ist dann verloren
+    /// (die Engine schreibt nicht mehr hinein), ein späterer Aufruf versucht es mit dem Abgriff
+    /// der nächsten Engine (nach [`Self::adopt`]) erneut.
+    pub fn loudness(&mut self) -> LoudnessReader {
+        if self.loudness_worker.is_none() {
+            let tap = self.loudness_tap.take();
+            self.loudness_worker = LoudnessWorker::spawn(&self.loudness, tap).ok();
+        }
+        self.loudness.clone()
+    }
+
     /// Die geteilte Master Verstärkung, die der Audio Callback liest.
     pub fn master_gain(&self) -> Arc<MasterGain> {
         Arc::clone(&self.master)
@@ -822,6 +856,10 @@ impl BridgeCore {
         }
         if let Some(engine_cmd) = translate(cmd) {
             let _ = self.tx.send(engine_cmd);
+        }
+        // Integrierte Lautheit und True Peak gelten ab Play aus dem Stop oder ab einem Sprung.
+        if matches!(cmd, Command::Seek { .. }) || (matches!(cmd, Command::Play) && !self.playing) {
+            self.loudness.request_reset();
         }
         match cmd {
             Command::Play => self.playing = true,
@@ -1118,6 +1156,16 @@ impl EngineBridge {
             health: Arc::clone(&self.health),
             host: Rc::clone(self.host.as_ref()?),
         })
+    }
+
+    /// Leser der Master Lautheit (LUFS, True Peak), startet beim ersten Aufruf den Messthread
+    /// (siehe [`BridgeCore::loudness`]).
+    ///
+    /// TODO(ui): Der Master Kanal des Vollbild Mixers liest das noch nicht. Der Leser setzt
+    /// [`crate::loudness::MasterLoudnessPort`] um, die Anbindung braucht einen Port in `ui`
+    /// oder ein Protokoll Ereignis (ADR 0004, Nachtrag Master Lautheit).
+    pub fn loudness(&self) -> LoudnessReader {
+        self.core.borrow_mut().loudness()
     }
 
     /// Schließt den Weg der Pläne aus dem Thread des Songs an (siehe
@@ -2591,5 +2639,63 @@ mod tests {
         let tail = &buf[buf.len() - 64..];
         assert!(tail.iter().all(|s| s.abs() < 1e-6), "{tail:?}");
         assert_eq!(engine.position().read().plan, 1, "kein neuer Plan");
+    }
+
+    // Lautheit des Masters
+
+    #[test]
+    fn play_from_stop_and_seek_reset_the_loudness_but_play_while_playing_does_not() {
+        let (mut core, _engine) = BridgeCore::demo(SR);
+        let reader = core.loudness();
+        let start = reader.resets();
+        core.send(Command::Play);
+        assert_eq!(reader.resets(), start + 1, "Play aus dem Stop");
+        core.send(Command::Play);
+        assert_eq!(reader.resets(), start + 1, "Play beim Spielen");
+        core.send(Command::Seek { tick: 960 });
+        assert_eq!(reader.resets(), start + 2, "Seek");
+        core.send(Command::SetTempo { bpm: 90.0 });
+        core.send(Command::Stop);
+        assert_eq!(reader.resets(), start + 2, "Stop und Tempo");
+        core.send(Command::Seek { tick: 0 });
+        assert_eq!(reader.resets(), start + 3, "Seek im Stop");
+        core.send(Command::Play);
+        assert_eq!(reader.resets(), start + 4);
+    }
+
+    #[test]
+    fn the_loudness_follows_the_engine_and_starts_over_after_adopt() {
+        let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ok() {
+                assert!(std::time::Instant::now() < until, "Zeit abgelaufen: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let (mut core, mut engine) = audible_demo(SR);
+        let reader = core.loudness();
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * 512];
+        for _ in 0..200 {
+            engine.render(&mut buf);
+        }
+        wait_for("Messung der ersten Engine", &|| {
+            reader.read().integrated_lufs.is_finite()
+        });
+
+        let before = reader.resets();
+        let (mut fresh, handle) = new_engine(96_000.0);
+        core.adopt(handle);
+        assert_eq!(reader.resets(), before + 1, "adopt setzt zurück");
+        wait_for("Zurücksetzen", &|| reader.read().is_unmeasured());
+        // Die neue Engine spielt das Muster des Kerns weiter (Step 0 an, Play).
+        for _ in 0..400 {
+            fresh.render(&mut buf);
+        }
+        wait_for("Messung der neuen Engine", &|| {
+            reader.read().integrated_lufs.is_finite()
+        });
+        // Ein zweiter Leser sieht dasselbe, es gibt nur einen Messthread.
+        assert_eq!(core.loudness().resets(), reader.resets());
     }
 }

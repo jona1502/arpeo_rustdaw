@@ -13,6 +13,7 @@ pub mod clip_sync;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
 pub mod json;
+pub mod loudness;
 pub mod offline;
 #[cfg(feature = "gui")]
 pub mod peak_detail;
