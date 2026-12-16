@@ -6,13 +6,13 @@ use rustdaw_model::Tick;
 use super::super::chords::Chord;
 use super::super::cliplen::{handle_hit, snap_clip_length};
 use super::super::geometry::{
-    KEYS_W, ROW_H, clamp_scroll_y, edge_zone_ticks, indices_of, velocity_hit, y_to_pitch,
-    y_to_velocity,
+    KEYS_W, clamp_scroll_y, edge_zone_ticks, indices_of, velocity_hit, y_to_pitch, y_to_velocity,
+    zoom_rows,
 };
 use super::super::notes::{NotePart, hit_test, place_chord, place_note};
 use super::drag::{Drag, DragKind, Pointer};
 use super::{Layout, NotesEdit, PianoRollEvent, PianoRollView};
-use crate::timeline::input::{WHEEL_LINE_PX, Wheel, wheel_action};
+use crate::timeline::input::{WHEEL_LINE_PX, Wheel, ZOOM_PER_NOTCH, wheel_action};
 
 impl PianoRollView {
     pub(super) fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -21,7 +21,21 @@ impl PianoRollView {
             return;
         };
         let delta = event.delta.pixel_delta(px(WHEEL_LINE_PX));
-        let (x, _) = self.local(event.position);
+        let (x, y) = self.local(event.position);
+        let m = &event.modifiers;
+        // Senkrechter Zoom: Alt oder Strg+Umschalt, am Zeiger verankert.
+        if m.alt || (m.control && m.shift) {
+            let primary = if delta.y.as_f32() != 0.0 {
+                delta.y.as_f32()
+            } else {
+                delta.x.as_f32()
+            };
+            let factor = ZOOM_PER_NOTCH.powf(f64::from(primary / WHEEL_LINE_PX)) as f32;
+            (self.row_h, self.scroll_y) =
+                zoom_rows(self.row_h, factor, y, self.scroll_y, layout.grid_h);
+            cx.notify();
+            return;
+        }
         let action = wheel_action(Wheel {
             dx: delta.x.as_f32(),
             dy: delta.y.as_f32(),
@@ -33,7 +47,7 @@ impl PianoRollView {
             self.viewport.zoom_at(factor, f64::from(anchor));
         }
         self.viewport.scroll_by_px(f64::from(action.scroll_x));
-        self.scroll_y = clamp_scroll_y(self.scroll_y + action.scroll_y, ROW_H, layout.grid_h);
+        self.scroll_y = clamp_scroll_y(self.scroll_y + action.scroll_y, self.row_h, layout.grid_h);
         cx.notify();
     }
 
@@ -73,7 +87,7 @@ impl PianoRollView {
             return;
         };
         let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x)).max(0.0) as u64);
-        let pitch = y_to_pitch(y, ROW_H, self.scroll_y);
+        let pitch = y_to_pitch(y, self.row_h, self.scroll_y);
         let edge = edge_zone_ticks(&self.viewport);
         let hit = pitch.and_then(|p| hit_test(&open.notes, tick, p, edge));
         let shift = event.modifiers.shift;
@@ -215,7 +229,7 @@ impl PianoRollView {
                 let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)).max(0.0) as u64);
                 x >= KEYS_W
                     && y < layout.grid_h
-                    && y_to_pitch(y, ROW_H, self.scroll_y)
+                    && y_to_pitch(y, self.row_h, self.scroll_y)
                         .and_then(|p| {
                             hit_test(&open.notes, tick, p, edge_zone_ticks(&self.viewport))
                         })

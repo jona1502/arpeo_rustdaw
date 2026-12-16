@@ -177,6 +177,12 @@ impl PianoRollView {
             cx.stop_propagation();
             return;
         }
+        if !self.step_mode && !m.shift && key == "f" && self.open.is_some() {
+            self.fit_to_notes();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if m.shift {
             return;
         }

@@ -145,30 +145,73 @@ pub struct NoteFit {
 }
 
 /// Klemmt eine Zeilenhöhe auf [`ROW_H_MIN`] bis [`ROW_H_MAX`], ungültige Werte werden [`ROW_H`].
-#[allow(dead_code)]
 pub fn clamp_row_h(row_h: f32) -> f32 {
-    row_h
+    if row_h.is_finite() {
+        row_h.clamp(ROW_H_MIN, ROW_H_MAX)
+    } else {
+        ROW_H
+    }
 }
 
 /// Zoomt die Zeilenhöhe um `factor` (größer 1 vergrößert) und hält die Tonhöhe unter `anchor_y`
 /// (ab Rasteroberkante) fest. Liefert `(neue Zeilenhöhe, neue Scroll Position)`. Ungültige
-/// Faktoren ändern nichts.
-#[allow(dead_code)]
+/// Werte ändern nichts.
 pub fn zoom_rows(row_h: f32, factor: f32, anchor_y: f32, scroll_y: f32, view_h: f32) -> (f32, f32) {
-    let _ = (factor, anchor_y, view_h);
-    (row_h, scroll_y)
+    let valid = factor.is_finite()
+        && factor > 0.0
+        && anchor_y.is_finite()
+        && scroll_y.is_finite()
+        && row_h.is_finite()
+        && row_h > 0.0;
+    if !valid {
+        return (row_h, scroll_y);
+    }
+    let new_h = clamp_row_h(row_h * factor);
+    // Zeilen (gebrochen) zwischen Oberkante des Inhalts und Anker bleiben gleich.
+    let rows_above = (anchor_y + scroll_y) / row_h;
+    (
+        new_h,
+        clamp_scroll_y(rows_above * new_h - anchor_y, new_h, view_h),
+    )
 }
 
 /// Berechnet, wie die Ansicht die Noten füllt: waagerecht von der ersten bis zur letzten Note mit
 /// kleinem Rand, senkrecht vom tiefsten bis zum höchsten Ton mit [`FIT_MARGIN_ROWS`]. Ohne Noten
 /// der ganze Clip `0..length` und C4 ± [`EMPTY_FIT_SEMITONES`].
-#[allow(dead_code)]
 pub fn fit_to_notes(notes: &[Note], length: Tick, view_h: f32) -> NoteFit {
-    let _ = (notes, view_h);
+    let start = notes.iter().map(|n| n.start.0).min();
+    let end = notes
+        .iter()
+        .map(|n| n.start.0.saturating_add(n.length.0))
+        .max();
+    let range = match (start, end) {
+        (Some(start), Some(end)) => {
+            let margin = end.saturating_sub(start) / FIT_MARGIN_DIV;
+            Tick(start.saturating_sub(margin))..Tick(end.saturating_add(margin))
+        }
+        _ => Tick::ZERO..length,
+    };
+    let low = notes.iter().map(|n| n.pitch).min();
+    let high = notes.iter().map(|n| n.pitch).max();
+    let (low, high) = match (low, high) {
+        (Some(low), Some(high)) => (low.min(MAX_PITCH), high.min(MAX_PITCH)),
+        _ => (
+            DEFAULT_CENTER_PITCH - EMPTY_FIT_SEMITONES,
+            DEFAULT_CENTER_PITCH + EMPTY_FIT_SEMITONES,
+        ),
+    };
+    let rows = f32::from(high - low) + 1.0 + 2.0 * f32::from(FIT_MARGIN_ROWS);
+    let row_h = if view_h.is_finite() && view_h > 0.0 {
+        clamp_row_h(view_h / rows)
+    } else {
+        ROW_H
+    };
+    // Mitte zwischen Oberkante der höchsten und Unterkante der tiefsten Zeile.
+    let middle = (pitch_top(high, row_h, 0.0) + pitch_top(low, row_h, 0.0) + row_h) / 2.0;
     NoteFit {
-        range: Tick::ZERO..length,
-        row_h: ROW_H,
-        scroll_y: 0.0,
+        range,
+        row_h,
+        scroll_y: clamp_scroll_y(middle - positive(view_h) / 2.0, row_h, view_h),
     }
 }
 
@@ -439,7 +482,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamp_row_h_limits_and_repairs() {
         assert_eq!(clamp_row_h(1.0), ROW_H_MIN);
         assert_eq!(clamp_row_h(99.0), ROW_H_MAX);
@@ -450,7 +492,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_rows_keeps_the_pitch_under_the_pointer() {
         let (row_h, scroll_y) = (16.0, 100.0);
         let (new_h, new_scroll) = zoom_rows(row_h, 1.5, 50.0, scroll_y, 400.0);
@@ -465,7 +506,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_rows_clamps_height_and_scroll() {
         let (h, _) = zoom_rows(26.0, 2.0, 10.0, 0.0, 400.0);
         assert_eq!(h, ROW_H_MAX);
@@ -480,7 +520,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_rows_ignores_invalid_input() {
         for factor in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(zoom_rows(16.0, factor, 10.0, 40.0, 400.0), (16.0, 40.0));
@@ -489,7 +528,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_to_notes_shows_all_notes_with_margin() {
         let notes = [n(960, 480, 36, 80), n(1920, 960, 84, 80)];
         let fit = fit_to_notes(&notes, Tick(7680), 510.0);
@@ -506,7 +544,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_to_notes_clamps_row_height_for_few_notes() {
         let fit = fit_to_notes(&[n(0, 480, 60, 80)], Tick(3840), 600.0);
         assert_eq!(fit.row_h, ROW_H_MAX);
@@ -517,7 +554,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_to_notes_without_notes_shows_clip_and_c4() {
         let fit = fit_to_notes(&[], Tick(7680), 400.0);
         assert_eq!(fit.range, Tick::ZERO..Tick(7680));
@@ -532,7 +568,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_to_notes_survives_degenerate_input() {
         let fit = fit_to_notes(&[n(0, 0, 0, 1), n(0, 0, 127, 1)], Tick::ZERO, 0.0);
         assert!((ROW_H_MIN..=ROW_H_MAX).contains(&fit.row_h));
