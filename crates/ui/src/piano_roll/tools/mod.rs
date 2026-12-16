@@ -12,6 +12,7 @@ use super::notes::valid;
 
 pub mod humanize;
 pub mod quantize;
+pub mod velocity;
 
 /// Ergebnis eines Werkzeugs: neue sortierte Notenliste und die Auswahl darin.
 #[derive(Clone, Debug, PartialEq, Eq)]
