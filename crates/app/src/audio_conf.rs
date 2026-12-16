@@ -103,6 +103,13 @@ pub fn render(conf: &AudioConf) -> String {
     out
 }
 
+/// Der Inhalt der Datei für `conf` auf der Grundlage von `existing`, dem bisherigen Inhalt:
+/// Kommentare, Leerzeilen und unbekannte Schlüssel bleiben stehen, die bekannten Schlüssel
+/// werden an ihrer Stelle ersetzt, fehlende hinten angehängt.
+pub fn render_onto(_existing: &str, conf: &AudioConf) -> String {
+    render(conf)
+}
+
 /// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/audio.conf`, sonst `~/.config/rustdaw/audio.conf`.
 /// Ein relativer oder leerer `xdg` Wert gilt nicht (XDG Spezifikation). `None`, wenn beides fehlt.
 pub fn conf_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
@@ -310,5 +317,60 @@ mod tests {
         assert_eq!(loaded.conf.output.as_deref(), Some("Intern"));
         assert_eq!(loaded.conf.buffer, Some(128));
         assert_eq!(loaded.warnings.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pipewire_and_pulse_are_read_as_the_system_default() {
+        let loaded = parse("output=pipewire\ninput=pulse\n");
+        assert_eq!(loaded.conf.output.as_deref(), Some("default"));
+        assert_eq!(loaded.conf.input.as_deref(), Some("default"));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn node_keys_and_other_alsa_names_are_kept() {
+        let loaded = parse("output=pw-node:alsa_output.usb-Volt\ninput=sysdefault:CARD=C960\n");
+        assert_eq!(
+            loaded.conf.output.as_deref(),
+            Some("pw-node:alsa_output.usb-Volt")
+        );
+        assert_eq!(loaded.conf.input.as_deref(), Some("sysdefault:CARD=C960"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn render_onto_keeps_comments_and_unknown_keys_and_replaces_known_ones_in_place() {
+        let existing = "# von Hand\noutput=default\nfarbe=rot\n\n# Puffer\nbuffer=64\nbuffer=32\nzukunft = 1\n";
+        let conf = AudioConf {
+            output: Some("pw-node:alsa_output.usb-Volt".into()),
+            input: None,
+            sample_rate: Some(48_000),
+            buffer: Some(128),
+        };
+        assert_eq!(
+            render_onto(existing, &conf),
+            "# von Hand\noutput=pw-node:alsa_output.usb-Volt\nfarbe=rot\n\n# Puffer\nbuffer=128\nzukunft = 1\ninput=\nsample_rate=48000\n"
+        );
+        assert_eq!(parse(&render_onto(existing, &conf)).conf, conf);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn render_onto_nothing_is_the_plain_file() {
+        assert_eq!(render_onto("", &full()), render(&full()));
+        assert_eq!(render_onto("  \n", &full()), render(&full()));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn save_keeps_the_unknown_lines_of_the_file() {
+        let dir = TempDir::new("keep");
+        let path = dir.0.join("audio.conf");
+        std::fs::write(&path, "# meins\nfarbe=rot\noutput=pipewire\n").unwrap();
+        save(&path, &full()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# meins\nfarbe=rot\noutput="), "{text}");
+        assert_eq!(load(&path).conf, full());
     }
 }
