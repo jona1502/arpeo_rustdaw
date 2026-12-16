@@ -65,25 +65,94 @@ impl KnobSpec {
     }
 
     /// Klemmt in den Bereich. NaN ergibt den Standard.
-    pub fn clamp(&self, _value: f32) -> f32 {
-        todo!()
+    pub fn clamp(&self, value: f32) -> f32 {
+        if value.is_nan() {
+            self.default
+        } else {
+            value.clamp(self.min, self.max)
+        }
+    }
+
+    /// Verschiebung für die logarithmische Kennlinie, damit das Minimum bei 1 oder darüber liegt.
+    fn log_shift(&self) -> f32 {
+        if self.min > 0.0 { 0.0 } else { 1.0 - self.min }
     }
 
     /// Anteil 0 bis 1 des Werts auf dem Weg. Außerhalb wird geklemmt, NaN ergibt den Anteil
     /// des Standards.
-    pub fn to_frac(&self, _value: f32) -> f32 {
-        todo!()
+    pub fn to_frac(&self, value: f32) -> f32 {
+        let value = self.clamp(value);
+        let span = self.max - self.min;
+        if span.is_nan() || span <= 0.0 {
+            return 0.0;
+        }
+        let frac = match self.mapping {
+            Mapping::Linear => (value - self.min) / span,
+            Mapping::Log => {
+                let s = self.log_shift();
+                let lo = (self.min + s).ln();
+                let hi = (self.max + s).ln();
+                ((value + s).ln() - lo) / (hi - lo)
+            }
+        };
+        frac.clamp(0.0, 1.0)
     }
 
     /// Wert zum Anteil 0 bis 1. Anteile außerhalb werden geklemmt, NaN ergibt den Standard.
-    pub fn from_frac(&self, _frac: f32) -> f32 {
-        todo!()
+    pub fn from_frac(&self, frac: f32) -> f32 {
+        if frac.is_nan() {
+            return self.default;
+        }
+        let frac = frac.clamp(0.0, 1.0);
+        let value = match self.mapping {
+            Mapping::Linear => self.min + frac * (self.max - self.min),
+            Mapping::Log => {
+                let s = self.log_shift();
+                let lo = (self.min + s).ln();
+                let hi = (self.max + s).ln();
+                (lo + frac * (hi - lo)).exp() - s
+            }
+        };
+        self.clamp(value)
     }
 
     /// Text zum Wert mit Einheit, etwa "1,5 kHz", "-3,0 dB", "250 ms", "35 %".
-    pub fn format(&self, _value: f32) -> String {
-        todo!()
+    pub fn format(&self, value: f32) -> String {
+        let v = self.clamp(value);
+        match self.unit {
+            Unit::Hz if v >= 1000.0 => format!("{} kHz", decimal(v / 1000.0, 1, true)),
+            Unit::Hz => format!("{} Hz", decimal(v, 0, false)),
+            Unit::Db => {
+                let r = (v * 10.0).round() / 10.0;
+                if r == 0.0 {
+                    "0,0 dB".to_string()
+                } else {
+                    format!("{} dB", comma(&format!("{r:+.1}")))
+                }
+            }
+            Unit::Ms if v >= 1000.0 => format!("{} s", decimal(v / 1000.0, 1, false)),
+            Unit::Ms if v >= 100.0 => format!("{} ms", decimal(v, 0, false)),
+            Unit::Ms => format!("{} ms", decimal(v, 1, true)),
+            Unit::Percent => format!("{} %", decimal(v * 100.0, 0, false)),
+            Unit::None if v.abs() >= 10.0 => decimal(v, 1, false),
+            Unit::None => decimal(v, 2, false),
+        }
     }
+}
+
+/// Zahl mit deutschem Komma. Mit `trim` entfällt eine Nachkommastelle 0 ("20,0" wird "20").
+fn decimal(v: f32, places: usize, trim: bool) -> String {
+    let text = comma(&format!("{v:.places$}"));
+    if trim {
+        text.strip_suffix(",0").map_or(text.clone(), str::to_string)
+    } else {
+        text
+    }
+}
+
+/// Ersetzt den Dezimalpunkt durch ein Komma.
+fn comma(text: &str) -> String {
+    text.replace('.', ",")
 }
 
 /// Wert eines Reglers und laufende Ziehbewegung.
@@ -108,7 +177,7 @@ impl KnobState {
     pub fn new(spec: KnobSpec) -> Self {
         Self {
             spec,
-            value: spec.default,
+            value: spec.clamp(spec.default),
             drag: None,
         }
     }
@@ -130,24 +199,59 @@ impl KnobState {
 
     /// Setzt den Wert von außen (geklemmt). Während des Ziehens bleibt er unverändert.
     /// Liefert `true` bei Änderung.
-    pub fn set_value(&mut self, _value: f32) -> bool {
-        todo!()
+    pub fn set_value(&mut self, value: f32) -> bool {
+        if self.drag.is_some() {
+            return false;
+        }
+        self.store(value)
+    }
+
+    /// Übernimmt `value` (geklemmt) und meldet, ob sich etwas geändert hat.
+    fn store(&mut self, value: f32) -> bool {
+        let value = self.spec.clamp(value);
+        let changed = value != self.value;
+        self.value = value;
+        changed
     }
 
     /// Setzt auf den Standard zurück und beendet ein Ziehen. Liefert `true` bei Änderung.
     pub fn reset(&mut self) -> bool {
-        todo!()
+        self.drag = None;
+        self.store(self.spec.default)
     }
 
     /// Beginnt ein Ziehen bei `y` (Pixel, nach unten wachsend). Der Wert springt nicht.
-    pub fn begin_drag(&mut self, _y: f32, _fine: bool) {
-        todo!()
+    pub fn begin_drag(&mut self, y: f32, fine: bool) {
+        if !y.is_finite() {
+            return;
+        }
+        self.drag = Some(Drag {
+            anchor_y: y,
+            anchor_frac: self.frac(),
+            last_y: y,
+            fine,
+        });
     }
 
     /// Setzt das Ziehen bei `y` fort. Wechselt `fine` mitten im Ziehen, wird neu angesetzt,
     /// damit der Wert nicht springt. Liefert `true` bei Änderung.
-    pub fn drag_to(&mut self, _y: f32, _fine: bool) -> bool {
-        todo!()
+    pub fn drag_to(&mut self, y: f32, fine: bool) -> bool {
+        let Some(mut drag) = self.drag else {
+            return false;
+        };
+        if !y.is_finite() {
+            return false;
+        }
+        if drag.fine != fine {
+            drag.anchor_y = drag.last_y;
+            drag.anchor_frac = self.frac();
+            drag.fine = fine;
+        }
+        drag.last_y = y;
+        let factor = if fine { FINE_FACTOR } else { 1.0 };
+        let frac = (drag.anchor_frac + (drag.anchor_y - y) / DRAG_PIXELS * factor).clamp(0.0, 1.0);
+        self.drag = Some(drag);
+        self.store(self.spec.from_frac(frac))
     }
 
     /// Beendet das Ziehen.
@@ -162,8 +266,13 @@ impl KnobState {
 
     /// Mausrad: `notches` Rastschritte, positiv erhöht den Wert. Mit `fine` ein Zehntel.
     /// Liefert `true` bei Änderung.
-    pub fn wheel(&mut self, _notches: f32, _fine: bool) -> bool {
-        todo!()
+    pub fn wheel(&mut self, notches: f32, fine: bool) -> bool {
+        if !notches.is_finite() || self.drag.is_some() {
+            return false;
+        }
+        let factor = if fine { FINE_FACTOR } else { 1.0 };
+        let frac = (self.frac() + notches * WHEEL_STEP * factor).clamp(0.0, 1.0);
+        self.store(self.spec.from_frac(frac))
     }
 }
 
@@ -181,7 +290,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn linear_maps_ends_and_middle() {
         assert!(close(DB.to_frac(-36.0), 0.0));
         assert!(close(DB.to_frac(36.0), 1.0));
@@ -190,7 +298,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn log_gives_equal_frac_per_octave() {
         assert!(close(HZ.to_frac(20.0), 0.0));
         assert!(close(HZ.to_frac(20_000.0), 1.0));
@@ -201,7 +308,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn log_with_zero_minimum_is_shifted() {
         assert!(close(MS.to_frac(0.0), 0.0));
         assert!(close(MS.to_frac(2000.0), 1.0));
@@ -213,7 +319,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn round_trip_and_monotonic() {
         for spec in [HZ, DB, MS, PCT] {
             let mut last = spec.from_frac(0.0);
@@ -228,7 +333,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn out_of_range_and_nan_are_safe() {
         assert!(close(DB.clamp(99.0), 36.0));
         assert!(close(DB.clamp(-99.0), -36.0));
@@ -242,7 +346,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn format_uses_units() {
         assert_eq!(HZ.format(440.0), "440 Hz");
         assert_eq!(HZ.format(1500.0), "1,5 kHz");
@@ -260,7 +363,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drag_up_raises_without_jumping() {
         let mut k = KnobState::new(DB);
         k.begin_drag(300.0, false);
@@ -277,7 +379,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fine_drag_is_a_tenth_and_switching_does_not_jump() {
         let mut k = KnobState::new(PCT);
         k.begin_drag(100.0, true);
@@ -292,7 +393,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_and_set_value() {
         let mut k = KnobState::new(HZ);
         assert!(close(k.value(), 1000.0));
@@ -310,7 +410,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn wheel_steps_and_fine() {
         let mut k = KnobState::new(DB);
         assert!(k.wheel(1.0, false));
