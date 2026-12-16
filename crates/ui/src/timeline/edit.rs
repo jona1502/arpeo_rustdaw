@@ -541,8 +541,22 @@ fn placement_of(project: &Project, clip: ClipId) -> Option<ClipPlacement> {
 /// erzeugt: Beginn, Offset und Inhalt (auch die Noten eines MIDI Clips) bleiben, nur die Länge
 /// ändert sich. `None` wenn es den Clip nicht gibt, `length` 0 ist oder sich nichts ändert.
 pub fn resize_edit(project: &Project, clip: ClipId, length: Tick) -> Option<ReplaceClipEdit> {
-    let _ = (project, clip, length);
-    None
+    let before = placement_of(project, clip)?;
+    if length.0 == 0 || length == before.clip.length {
+        return None;
+    }
+    let after = ClipPlacement {
+        clip: Clip {
+            length,
+            ..before.clip.clone()
+        },
+        ..before.clone()
+    };
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Resize,
+        before: Some(before),
+        after: Some(after),
+    })
 }
 
 /// Edit zum Löschen von `clip`, `None` wenn es den Clip nicht gibt.
@@ -1153,7 +1167,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_edit_changes_only_the_length_and_keeps_the_notes() {
         let mut p = project();
         let note = rustdaw_model::Note {
@@ -1186,7 +1199,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_edit_refuses_noops() {
         let p = project();
         assert!(
