@@ -189,12 +189,25 @@ pub struct DropTarget {
     pub track: Option<TrackId>,
     /// Beginn des Clips, auf das Raster eingerastet.
     pub tick: Tick,
+    /// Alt war gedrückt: der Clip kommt auf die Spur unter der Maus, ohne neue Spur und ohne
+    /// Umbenennen (das alte Verhalten). Sonst bekommt jede Datei eine eigene neue Spur.
+    pub keep_track: bool,
 }
 
 impl DropTarget {
     /// Ablage auf leerer Fläche: neue Spur ab `tick`.
     pub fn new_track(tick: Tick) -> Self {
-        Self { track: None, tick }
+        Self {
+            track: None,
+            tick,
+            keep_track: false,
+        }
+    }
+
+    /// Dasselbe Ziel mit gesetztem oder gelöschtem `keep_track` (Alt beim Ablegen).
+    pub fn with_keep_track(mut self, keep_track: bool) -> Self {
+        self.keep_track = keep_track;
+        self
     }
 }
 
@@ -231,16 +244,22 @@ pub fn drop_target_in(
         .and_then(|index| project.tracks.get(index))
         .map(|t| t.id)
         .filter(|&id| id != GAP_TRACK_ID);
-    DropTarget { track, tick }
+    DropTarget {
+        track,
+        tick,
+        keep_track: false,
+    }
 }
 
-/// Ob die Zielspur keine Audio Clips annimmt (MIDI und Send Spuren). Eine fehlende Spur ist
-/// kein Hindernis, dann entsteht eine neue.
+/// Ob die Zielspur keine Audio Clips annimmt (MIDI und Send Spuren). Das gilt nur mit Alt
+/// (`keep_track`): sonst bekommt jede Datei eine neue Audio Spur und kein Ziel lehnt ab. Eine
+/// fehlende Spur ist kein Hindernis, dann entsteht eine neue.
 pub fn target_rejects_audio(project: &Project, target: DropTarget) -> bool {
-    target
-        .track
-        .and_then(|id| project.track(id))
-        .is_some_and(|t| t.kind != TrackKind::Audio)
+    target.keep_track
+        && target
+            .track
+            .and_then(|id| project.track(id))
+            .is_some_and(|t| t.kind != TrackKind::Audio)
 }
 
 /// Der Name für Spur und Clip aus dem Dateinamen: ohne Endung, bei leerem Namen "Audio".
@@ -297,6 +316,8 @@ pub struct ImportReport {
     pub empty: usize,
     /// Die Zielspur ist MIDI oder Send und nimmt kein Audio an.
     pub wrong_track: bool,
+    /// Namen der neu angelegten Spuren, in der Reihenfolge der Dateien.
+    pub track_names: Vec<String>,
 }
 
 impl ImportReport {
@@ -307,9 +328,20 @@ impl ImportReport {
         }
         let files = |n: usize| if n == 1 { "Datei" } else { "Dateien" };
         let mut parts = Vec::new();
-        if self.imported > 0 {
-            let noun = if self.imported == 1 { "Clip" } else { "Clips" };
-            parts.push(format!("{} {noun} angelegt", self.imported));
+        if self.new_tracks > 0 {
+            let noun = if self.new_tracks == 1 {
+                "Spur"
+            } else {
+                "Spuren"
+            };
+            let names = self.track_names.join(", ");
+            parts.push(format!("{} {noun} angelegt: {names}", self.new_tracks));
+        }
+        // Clips auf neuen Spuren stecken schon in der Spurmeldung.
+        let on_existing = self.imported.saturating_sub(self.new_tracks);
+        if on_existing > 0 {
+            let noun = if on_existing == 1 { "Clip" } else { "Clips" };
+            parts.push(format!("{on_existing} {noun} angelegt"));
         }
         if self.unsupported > 0 {
             let n = self.unsupported;
@@ -337,11 +369,25 @@ impl ImportReport {
     }
 }
 
+/// Umbenennen einer bestehenden Spur, mit altem Namen für Undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackRename {
+    /// Name vor dem Import.
+    pub from: String,
+    /// Name aus dem Dateinamen.
+    pub to: String,
+}
+
 /// Ein Clip samt Ziel: bei einer neuen Spur gehört die Spur (ohne Clips) mit dazu.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportEntry {
     /// Die neue Spur, wenn für diesen Clip eine angelegt wird.
     pub new_track: Option<Track>,
+    /// Hinter welcher Spur die neue Spur eingefügt wird. `None`: ans Ende der normalen Spuren,
+    /// vor die Send Spuren.
+    pub insert_after: Option<TrackId>,
+    /// Neuer Name für die (bestehende, leere) Spur, die den Clip trägt.
+    pub rename: Option<TrackRename>,
     /// Die Spur, die den Clip trägt.
     pub track: TrackId,
     /// Der Clip.
@@ -366,7 +412,18 @@ impl Edit for ImportAudioEdit {
             if let Some(track) = &entry.new_track
                 && project.track(track.id).is_none()
             {
-                insert_track_in_order(project, track.clone());
+                let after = entry
+                    .insert_after
+                    .and_then(|id| project.tracks.iter().position(|t| t.id == id));
+                match after {
+                    Some(index) => project.tracks.insert(index + 1, track.clone()),
+                    None => insert_track_in_order(project, track.clone()),
+                }
+            }
+            if let Some(rename) = &entry.rename
+                && let Some(track) = project.track_mut(entry.track)
+            {
+                track.name.clone_from(&rename.to);
             }
             if let Some(track) = project.track_mut(entry.track)
                 && !track.clips.iter().any(|c| c.id == entry.clip.id)
@@ -380,6 +437,11 @@ impl Edit for ImportAudioEdit {
         for entry in self.entries.iter().rev() {
             if let Some(track) = project.track_mut(entry.track) {
                 track.clips.retain(|c| c.id != entry.clip.id);
+            }
+            if let Some(rename) = &entry.rename
+                && let Some(track) = project.track_mut(entry.track)
+            {
+                track.name.clone_from(&rename.from);
             }
             if let Some(new) = &entry.new_track {
                 project.tracks.retain(|t| t.id != new.id);
@@ -409,9 +471,18 @@ pub struct ImportPlan {
 /// baut den Edit. Das Projekt wird nur für die Kennungen verändert, der Edit ist nicht
 /// angewendet.
 ///
-/// Alle Clips beginnen bei `target.tick`. Die erste Datei kommt auf die Zielspur, jede weitere
-/// auf die nächste Audio Spur darunter (MIDI und Send Spuren werden übersprungen), hinter der
-/// letzten Spur entstehen neue Audio Spuren. Fehlt die Zielspur, entstehen nur neue Spuren.
+/// Alle Clips beginnen bei `target.tick`.
+///
+/// Normal (ohne Alt) bekommt jede Datei eine neue Audio Spur mit dem Dateinamen, direkt unter
+/// der Spur unter der Maus (mehrere Dateien untereinander in Ablagereihenfolge). Fehlt die Spur
+/// oder ist es eine Send Spur, kommen die neuen Spuren hinter die normalen Spuren. Ausnahme: ist
+/// die Spur unter der Maus eine Audio Spur ohne Clips, nimmt sie die erste Datei auf und wird
+/// nach ihr benannt.
+///
+/// Mit Alt (`keep_track`) gilt das alte Verhalten: die erste Datei kommt auf die Zielspur, jede
+/// weitere auf die nächste Audio Spur darunter (MIDI und Send Spuren werden übersprungen),
+/// hinter der letzten Spur entstehen neue Audio Spuren. Fehlt die Zielspur, entstehen nur neue
+/// Spuren.
 pub fn plan_import(
     project: &mut Project,
     assets: &mut AssetTable,
@@ -430,6 +501,14 @@ pub fn plan_import(
         .track
         .and_then(|id| project.tracks.iter().position(|t| t.id == id))
         .unwrap_or(project.tracks.len());
+    // Ohne Alt: die Spur, hinter die die nächste neue Spur kommt, und die leere Zielspur, die
+    // die erste Datei aufnimmt.
+    let hovered = target.track.and_then(|id| project.track(id));
+    let mut anchor = hovered.filter(|t| t.kind != TrackKind::Bus).map(|t| t.id);
+    let mut reusable = hovered
+        .filter(|t| t.kind == TrackKind::Audio && t.clips.is_empty())
+        .map(|t| (t.id, t.name.clone()));
+    let mut reusable_name: Option<String> = None;
     let mut entries = Vec::new();
     for item in probed {
         let info = match item.result {
@@ -444,25 +523,51 @@ pub fn plan_import(
                 continue;
             }
         };
-        let existing = loop {
-            match project.tracks.get(cursor) {
-                Some(t) => {
-                    cursor += 1;
-                    if t.kind == TrackKind::Audio {
-                        break Some(t.id);
-                    }
-                }
-                None => break None,
-            }
-        };
         let name = name_from_path(&item.path);
+        let existing = if target.keep_track {
+            loop {
+                match project.tracks.get(cursor) {
+                    Some(t) => {
+                        cursor += 1;
+                        if t.kind == TrackKind::Audio {
+                            break Some(t.id);
+                        }
+                    }
+                    None => break None,
+                }
+            }
+        } else {
+            reusable.take().map(|(id, old)| {
+                reusable_name = Some(old);
+                id
+            })
+        };
+        let mut insert_after = None;
+        let mut rename = None;
         let (track, new_track) = match existing {
-            Some(id) => (id, None),
+            Some(id) => {
+                if !target.keep_track {
+                    let old = reusable_name.take().unwrap_or_default();
+                    if old != name {
+                        rename = Some(TrackRename {
+                            from: old,
+                            to: name.clone(),
+                        });
+                    }
+                    anchor = Some(id);
+                }
+                (id, None)
+            }
             None => {
                 let color = free_color_among(&used, &theme.track_palette);
                 used.push(color);
                 let id = project.next_track_id();
                 report.new_tracks += 1;
+                report.track_names.push(name.clone());
+                if !target.keep_track {
+                    insert_after = anchor;
+                    anchor = Some(id);
+                }
                 (
                     id,
                     Some(Track::new(id, name.clone(), color, TrackKind::Audio)),
@@ -490,6 +595,8 @@ pub fn plan_import(
         report.imported += 1;
         entries.push(ImportEntry {
             new_track,
+            insert_after,
+            rename,
             track,
             clip,
         });
@@ -572,7 +679,13 @@ mod tests {
         DropTarget {
             track,
             tick: Tick(tick),
+            keep_track: false,
         }
+    }
+
+    /// Ablage mit Alt: Clip auf die Spur unter der Maus.
+    fn alt(track: Option<TrackId>, tick: u64) -> DropTarget {
+        at(track, tick).with_keep_track(true)
     }
 
     // --- Dauer in Ticks ---
@@ -686,7 +799,7 @@ mod tests {
             &mut project,
             &mut assets,
             &["/a/kick.wav"],
-            at(Some(id), 1920),
+            alt(Some(id), 1920),
         );
         let edit = out.edit.expect("edit");
         assert_eq!(edit.entries.len(), 1);
@@ -749,14 +862,14 @@ mod tests {
             project.tracks[1].id,
             project.tracks[2].id,
         );
-        assert!(!target_rejects_audio(&project, at(Some(audio), 0)));
-        assert!(target_rejects_audio(&project, at(Some(midi), 0)));
-        assert!(target_rejects_audio(&project, at(Some(bus), 0)));
+        assert!(!target_rejects_audio(&project, alt(Some(audio), 0)));
+        assert!(target_rejects_audio(&project, alt(Some(midi), 0)));
+        assert!(target_rejects_audio(&project, alt(Some(bus), 0)));
         assert!(!target_rejects_audio(&project, at(None, 0)));
-        assert!(!target_rejects_audio(&project, at(Some(TrackId(77)), 0)));
+        assert!(!target_rejects_audio(&project, alt(Some(TrackId(77)), 0)));
 
         let mut assets = AssetTable::new();
-        let out = plan(&mut project, &mut assets, &["/a/x.wav"], at(Some(midi), 0));
+        let out = plan(&mut project, &mut assets, &["/a/x.wav"], alt(Some(midi), 0));
         assert!(out.edit.is_none());
         assert!(out.report.wrong_track);
         assert_eq!(out.report.imported, 0);
@@ -780,7 +893,7 @@ mod tests {
             &mut project,
             &mut assets,
             &["/a/a.wav", "/a/b.wav", "/a/c.wav", "/a/d.wav"],
-            at(Some(ids[1]), 480),
+            alt(Some(ids[1]), 480),
         );
         let edit = out.edit.expect("edit");
         let tracks: Vec<TrackId> = edit.entries.iter().map(|e| e.track).collect();
@@ -821,6 +934,202 @@ mod tests {
         assert_ne!(colors[0], colors[1]);
         assert_ne!(colors[1], colors[2]);
         assert_ne!(colors[0], colors[2]);
+    }
+
+    // --- Neue Spur je Datei (ADR 0008, Nachtrag Drop legt neue Spuren an) ---
+
+    /// Hängt einen Clip an die Spur `index`, damit sie nicht mehr leer ist.
+    fn with_clip(project: &mut Project, index: usize) {
+        let clip = Clip {
+            id: project.next_clip_id(),
+            start: Tick::ZERO,
+            length: Tick(960),
+            offset: Tick::ZERO,
+            name: "alt".into(),
+            color: None,
+            content: ClipContent::Audio {
+                asset: AssetId(500),
+                gain_db: 0.0,
+            },
+        };
+        project.tracks[index].clips.push(clip);
+    }
+
+    fn names(project: &Project) -> Vec<&str> {
+        project.tracks.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn every_file_gets_its_own_track_directly_below_the_hovered_one() {
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Audio, TrackKind::Audio]);
+        with_clip(&mut project, 1);
+        let hovered = project.tracks[1].id;
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.mp3", "/a/b.mp3"],
+            at(Some(hovered), 960),
+        );
+        let edit = out.edit.expect("edit");
+        edit.apply_project(&mut project);
+        assert_eq!(names(&project), ["Spur 0", "Spur 1", "a", "b", "Spur 2"]);
+        assert_eq!(
+            project.tracks[1].clips.len(),
+            1,
+            "die Spur bleibt, wie sie ist"
+        );
+        assert_eq!(project.tracks[2].clips[0].start, Tick(960));
+        assert_eq!(project.tracks[3].clips.len(), 1);
+        assert_eq!(out.report.new_tracks, 2);
+        assert_eq!(out.report.track_names, ["a", "b"]);
+    }
+
+    #[test]
+    fn an_empty_audio_track_takes_the_first_file_and_its_name() {
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Audio]);
+        let hovered = project.tracks[0].id;
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/kick.mp3", "/a/snare.mp3"],
+            at(Some(hovered), 0),
+        );
+        let edit = out.edit.expect("edit");
+        let before = project.clone();
+        edit.apply_project(&mut project);
+        assert_eq!(names(&project), ["kick", "snare", "Spur 1"]);
+        assert_eq!(project.tracks[0].id, hovered);
+        assert_eq!(project.tracks[0].clips.len(), 1);
+        assert_eq!(out.report.new_tracks, 1);
+        assert_eq!(out.report.track_names, ["snare"]);
+        edit.revert_project(&mut project);
+        assert_eq!(project, before, "Undo bringt auch den alten Namen zurück");
+    }
+
+    #[test]
+    fn a_track_with_clips_is_not_renamed_or_reused() {
+        let mut project = project_with(&[TrackKind::Audio]);
+        with_clip(&mut project, 0);
+        let hovered = project.tracks[0].id;
+        let mut assets = AssetTable::new();
+        let edit = plan(
+            &mut project,
+            &mut assets,
+            &["/a/x.wav"],
+            at(Some(hovered), 0),
+        )
+        .edit
+        .expect("edit");
+        edit.apply_project(&mut project);
+        assert_eq!(names(&project), ["Spur 0", "x"]);
+        assert_eq!(project.tracks[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn alt_puts_the_clip_on_the_empty_track_without_renaming() {
+        let mut project = project_with(&[TrackKind::Audio]);
+        let hovered = project.tracks[0].id;
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/x.wav"],
+            alt(Some(hovered), 0),
+        );
+        let edit = out.edit.expect("edit");
+        assert!(edit.entries[0].new_track.is_none());
+        assert!(edit.entries[0].rename.is_none());
+        edit.apply_project(&mut project);
+        assert_eq!(names(&project), ["Spur 0"]);
+        assert_eq!(project.tracks[0].clips.len(), 1);
+        assert_eq!(out.report.new_tracks, 0);
+    }
+
+    #[test]
+    fn a_midi_track_gets_a_new_audio_track_below() {
+        let mut project = project_with(&[TrackKind::Midi, TrackKind::Audio]);
+        let hovered = project.tracks[0].id;
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/x.wav"],
+            at(Some(hovered), 0),
+        );
+        assert!(!out.report.wrong_track);
+        let edit = out.edit.expect("edit");
+        assert!(!target_rejects_audio(&project, at(Some(hovered), 0)));
+        edit.apply_project(&mut project);
+        assert_eq!(names(&project), ["Spur 0", "x", "Spur 1"]);
+        assert_eq!(project.tracks[0].kind, TrackKind::Midi);
+        assert_eq!(project.tracks[1].kind, TrackKind::Audio);
+    }
+
+    #[test]
+    fn a_send_track_gets_new_tracks_in_front_of_the_sends() {
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Bus]);
+        let hovered = project.tracks[1].id;
+        let mut assets = AssetTable::new();
+        let edit = plan(
+            &mut project,
+            &mut assets,
+            &["/a/x.wav"],
+            at(Some(hovered), 0),
+        )
+        .edit
+        .expect("edit");
+        edit.apply_project(&mut project);
+        assert_eq!(names(&project), ["Spur 0", "x", "Spur 1"]);
+        assert_eq!(project.tracks[2].kind, TrackKind::Bus);
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_drop_with_rename_are_one_step() {
+        use crate::history::History;
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Audio]);
+        let hovered = project.tracks[0].id;
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav", "/a/b.wav"],
+            at(Some(hovered), 0),
+        );
+        let before = project.clone();
+        let edit = out.edit.expect("edit");
+        edit.apply_project(&mut project);
+        let after = project.clone();
+        let mut history = History::new();
+        history.push(edit);
+        history.undo_in(&mut project);
+        assert_eq!(project, before);
+        assert_eq!(history.undo_in(&mut project), None, "nur ein Schritt");
+        history.redo_in(&mut project);
+        assert_eq!(project, after);
+    }
+
+    #[test]
+    fn the_message_names_the_new_tracks() {
+        let one = ImportReport {
+            imported: 1,
+            new_tracks: 1,
+            track_names: vec!["kick".into()],
+            ..ImportReport::default()
+        };
+        assert_eq!(one.message(), "1 Spur angelegt: kick");
+        let two = ImportReport {
+            imported: 2,
+            new_tracks: 2,
+            track_names: vec!["a".into(), "b".into()],
+            unreadable: 1,
+            ..ImportReport::default()
+        };
+        assert_eq!(
+            two.message(),
+            "2 Spuren angelegt: a, b, 1 Datei nicht lesbar"
+        );
     }
 
     // --- Ablehnungen und Meldungen ---
@@ -919,7 +1228,7 @@ mod tests {
             &mut project,
             &mut assets,
             &["/a/a.wav", "/a/b.wav"],
-            at(Some(track), 0),
+            alt(Some(track), 0),
         );
         // Planen ändert die Spuren nicht.
         assert_eq!(project.tracks, before.tracks);
@@ -954,15 +1263,20 @@ mod tests {
         let mut project = project_with(&[TrackKind::Audio]);
         let track = project.tracks[0].id;
         let mut assets = AssetTable::new();
-        let first = plan(&mut project, &mut assets, &["/a/a.wav"], at(Some(track), 0))
-            .edit
-            .expect("edit");
+        let first = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav"],
+            alt(Some(track), 0),
+        )
+        .edit
+        .expect("edit");
         first.apply_project(&mut project);
         let second = plan(
             &mut project,
             &mut assets,
             &["/a/b.wav"],
-            at(Some(track), 960),
+            alt(Some(track), 960),
         )
         .edit
         .expect("edit");

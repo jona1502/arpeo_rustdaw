@@ -57,3 +57,22 @@ Der Nutzer zog eine MP3 auf die Song Seite und sah nichts. Die Datei wurde nach 
 * Importierte Clips werden angezeigt, aber noch nicht abgespielt. Die Wiedergabe gehört zu Spur A.
 * Gelesen wird weiter in einem Hintergrund Task der Oberfläche. Ein langer MP3 Import dekodiert die ganze Datei einmal, der Speicherbedarf bleibt klein, weil nur die Spitzenwerte gehalten werden.
 * AIFF bleibt "nicht unterstützt", bis jemand das symphonia Feature `aiff` zuschaltet.
+
+## Nachtrag Drop legt eine neue Spur je Datei an
+
+Der Nutzer legte mit "+ Spur" eine Spur an, zog eine MP3 darauf und bekam einen Clip auf einer Spur mit dem Standardnamen. Erwartet war: Name der Datei übernehmen und eine neue Spur anlegen. Dieser Nachtrag ersetzt die Regeln "Ziel" und "Mehrere Dateien" im ersten Nachtrag.
+
+### Entscheidung
+
+* **Normalfall.** Jede abgelegte Audio Datei bekommt eine eigene neue Audio Spur mit dem Dateinamen ohne Endung. Die Spur steht direkt unter der Spur unter der Maus, mehrere Dateien untereinander in Ablagereihenfolge. Der Clip beginnt wie bisher am gerasteten Tick. Liegt keine Spur unter der Maus (leere Fläche, Zeile "+ Spur") oder ist es eine Send Spur, kommen die neuen Spuren hinter die normalen Spuren, vor die Send Spuren.
+* **Ausnahme leere Audio Spur.** Ist die Spur unter der Maus eine Audio Spur ohne Clips, nimmt sie die erste Datei auf und wird nach ihr benannt. Weitere Dateien bekommen neue Spuren darunter. So bleibt aus "+ Spur" und Ablegen keine leere Spur mit Standardnamen übrig.
+* **MIDI und Send Spuren.** Eine Ablage darauf lehnt nicht mehr ab, sondern legt wie im Normalfall neue Audio Spuren an. Die Ablehnung gilt nur noch mit Alt.
+* **Alt behält das alte Verhalten.** Mit Alt beim Ablegen kommt der Clip auf die Spur unter der Maus, ohne Umbenennen, weitere Dateien auf die nächsten Audio Spuren darunter (siehe oben). `DropTarget::keep_track` trägt das. Gpui reicht Modifikatoren nicht im Drop Ereignis mit, die Zeitleiste liest sie beim Ablegen mit `Window::modifiers()` (Stand der letzten Eingabe). Das gilt für Dateien aus dem Dateimanager (`ExternalPaths`) und aus dem Browser Dock (`DragPayload::Files`) gleich.
+* **Ein Undo Schritt.** `ImportAudioEdit` bleibt ein Edit. Ein Eintrag trägt jetzt `insert_after` (hinter welcher Spur die neue Spur steht) und `rename` (alter und neuer Name einer bestehenden Spur). Undo stellt den alten Namen her und entfernt die neuen Spuren und Clips, Redo wendet alles wieder an.
+* **Meldung.** Neue Spuren stehen in der Titelleiste mit Namen, etwa "1 Spur angelegt: kick" oder "2 Spuren angelegt: a, b". "Clip angelegt" erscheint nur für Clips auf bestehenden Spuren, auch für die umbenannte leere Spur.
+
+### Folgen
+
+* `model` und `protocol` bleiben unberührt, die Änderung liegt in `ui`.
+* Wer mehrere Dateien auf bestehende Spuren verteilen will, hält Alt.
+* Ob Alt beim Ablegen in jeder Plattform Umgebung ankommt (etwa Fenstermanager, die Alt Klicks für sich nehmen), ist von Hand zu prüfen.

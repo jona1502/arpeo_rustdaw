@@ -261,10 +261,12 @@ impl SongPage {
         self.probe = probe;
     }
 
-    /// Legt aus abgelegten Dateien Clips an: je Datei einer, ab `target.tick`, auf der Zielspur
-    /// und darunter, sonst auf neuen Audio Spuren. Die Dateien werden im Hintergrund gelesen,
-    /// danach folgt ein einziger Edit ([`SongEvent::ImportAudio`]) und eine Meldung
-    /// ([`SongEvent::Status`]). MIDI und Send Spuren lehnen die Ablage ab.
+    /// Legt aus abgelegten Dateien Spuren und Clips an: je Datei eine neue Audio Spur mit dem
+    /// Dateinamen, direkt unter der Spur unter der Maus, Clip ab `target.tick`. Eine leere
+    /// Audio Spur unter der Maus nimmt die erste Datei auf und wird umbenannt. Mit Alt
+    /// (`target.keep_track`) kommen die Clips wie früher auf die Zielspur und darunter, MIDI
+    /// und Send Spuren lehnen dann ab. Die Dateien werden im Hintergrund gelesen, danach folgt
+    /// ein einziger Edit ([`SongEvent::ImportAudio`]) und eine Meldung ([`SongEvent::Status`]).
     pub fn import_files(
         &mut self,
         paths: Vec<PathBuf>,
