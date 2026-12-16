@@ -259,7 +259,7 @@ impl Shell {
             cx.notify();
         });
         let theme = Theme::for_mode(ThemeMode::default());
-        let song_page = cx.new(|_| SongPage::new(theme));
+        let song_page = cx.new(|cx| SongPage::new(theme, cx));
         let song_edits = cx.subscribe(&song_page, |shell, _page, event: &SongEvent, cx| {
             match event {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
