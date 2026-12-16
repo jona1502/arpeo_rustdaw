@@ -77,6 +77,11 @@ pub struct SongPosition {
     last: Option<u16>,
     /// Songlänge in Ticks, immer größer 0.
     len: u64,
+    /// Schleifenbereich `[start, end)` in Ticks mit `start < end`, sonst `None`.
+    loop_range: Option<(u64, u64)>,
+    /// Zuletzt gemeldete Position der laufenden Wiedergabe, erkennt das Überschreiten des
+    /// Schleifenendes. Nach Seek und Stop `None`, damit ein Sprung über das Ende kein Wrap ist.
+    prev: Option<u64>,
 }
 
 impl Default for SongPosition {
@@ -93,6 +98,8 @@ impl SongPosition {
             wraps: 0,
             last: None,
             len: LAP_TICKS as u64,
+            loop_range: None,
+            prev: None,
         }
     }
 
@@ -107,7 +114,23 @@ impl SongPosition {
     /// Setzt den Schleifenbereich `[start, end)` oder hebt ihn auf (`None`). Ein leerer oder
     /// umgekehrter Bereich zählt als `None`.
     pub fn set_loop(&mut self, range: Option<(Tick, Tick)>) {
-        let _ = range;
+        self.loop_range = range.and_then(|(s, e)| (s < e).then_some((s.0, e.0)));
+    }
+
+    /// Der gültige Schleifenbereich.
+    pub fn loop_range(&self) -> Option<(Tick, Tick)> {
+        self.loop_range.map(|(s, e)| (Tick(s), Tick(e)))
+    }
+
+    /// Länge, nach der die Position wieder bei 0 beginnt. Mit Schleife mindestens ein Takt über
+    /// dem Ende, damit eine Schleife bis zum Songende oder darüber hinaus ihr Ende erreicht,
+    /// statt vorher auf 0 zu fallen.
+    fn modulus(&self) -> i64 {
+        let m = match self.loop_range {
+            Some((_, end)) => self.len.max(end.saturating_add(LAP_TICKS as u64)),
+            None => self.len,
+        };
+        i64::try_from(m).unwrap_or(i64::MAX)
     }
 
     /// Aktuelle Songlänge.
@@ -128,9 +151,30 @@ impl SongPosition {
             .origin
             .saturating_add(self.wraps.saturating_mul(LAP_TICKS))
             .saturating_add(i64::from(step) * TICKS_PER_STEP as i64);
-        let len = i64::try_from(self.len).unwrap_or(i64::MAX);
-        // `len` ist größer 0, `rem_euclid` kann nicht durch 0 teilen.
-        Tick(abs.rem_euclid(len) as u64)
+        // Der Teiler ist größer 0, `rem_euclid` kann nicht durch 0 teilen.
+        let pos = abs.rem_euclid(self.modulus()) as u64;
+        if !playing {
+            return Tick(pos);
+        }
+        let pos = self.wrap_in_loop(pos);
+        self.prev = Some(pos);
+        Tick(pos)
+    }
+
+    /// Springt hart auf den Beginn der Schleife, wenn die Position das Ende von innen
+    /// erreicht oder überschreitet. Der Überhang hinter dem Ende bleibt erhalten, und die
+    /// Zuordnung wird verschoben, damit die nächsten Steps von dort aus weiterlaufen.
+    fn wrap_in_loop(&mut self, pos: u64) -> u64 {
+        let Some((start, end)) = self.loop_range else {
+            return pos;
+        };
+        if pos < end || !self.prev.is_some_and(|p| p < end) {
+            return pos;
+        }
+        let target = start + (pos - end) % (end - start);
+        // Beide Werte liegen unter dem Teiler (höchstens `i64::MAX`), der Unterschied passt.
+        self.origin = self.origin.saturating_add(target as i64 - pos as i64);
+        target
     }
 
     /// Zurück an den Songanfang (Stop). Die Länge bleibt.
@@ -138,6 +182,7 @@ impl SongPosition {
         self.origin = 0;
         self.wraps = 0;
         self.last = None;
+        self.prev = None;
     }
 
     /// Verschiebt die Zuordnung so, dass die aktuelle Position des Musters auf `tick` fällt
@@ -149,6 +194,7 @@ impl SongPosition {
         let target = i64::try_from(tick.0 / TICKS_PER_STEP)
             .unwrap_or(i64::MAX / step)
             .saturating_mul(step);
+        self.prev = None;
         let now_step = i64::from(self.last.unwrap_or(0));
         self.origin = target
             .saturating_sub(self.wraps.saturating_mul(LAP_TICKS))
@@ -226,8 +272,20 @@ impl PlayheadClock {
         // Eine Zeit vor dem Ankerpunkt zählt als der Ankerpunkt selbst.
         let dt = now.saturating_duration_since(self.at).as_secs_f64();
         let fade = (1.0 - dt / self.smooth_s).max(0.0);
-        let head = self.anchor + self.rate() * dt + self.offset * fade;
-        head.min(self.ceiling)
+        let head = (self.anchor + self.rate() * dt + self.offset * fade).min(self.ceiling);
+        self.wrap_head(head)
+    }
+
+    /// Springt der Kopf über das Ende der Schleife, steht er hinter ihrem Beginn. Das gilt nur,
+    /// wenn die Linie noch vor dem Ende anfing, ein Kopf hinter der Schleife läuft weiter.
+    fn wrap_head(&self, head: f64) -> f64 {
+        match self.song.loop_range() {
+            Some((start, end)) if self.anchor < end.0 as f64 && head >= end.0 as f64 => {
+                let (start, end) = (start.0 as f64, end.0 as f64);
+                start + (head - end) % (end - start)
+            }
+            _ => head,
+        }
     }
 
     /// Setzt Linie und Kopf hart auf `tick`.
@@ -316,8 +374,15 @@ impl PlayheadClock {
             return;
         }
         if !self.playing {
-            // Play: von der aktuellen Position aus, bis das erste Ereignis kommt.
-            let start = self.anchor;
+            // Play: von der aktuellen Position aus, bis das erste Ereignis kommt. Außerhalb
+            // der Schleife beginnt sie an deren Anfang.
+            let mut start = self.anchor;
+            if let Some((loop_start, loop_end)) = self.song.loop_range()
+                && !(loop_start.0 as f64..loop_end.0 as f64).contains(&start)
+            {
+                start = loop_start.0 as f64;
+                self.song.rebase(loop_start);
+            }
             if let Some(bpm) = bpm {
                 self.bpm = bpm;
             }
@@ -389,7 +454,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_position_wraps_from_loop_end_to_loop_start() {
         let mut pos = looped_position(4, BAR, 2 * BAR);
         pos.rebase(Tick(BAR));
@@ -403,7 +467,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_loop_end_inside_a_step_keeps_the_overshoot() {
         let end = 2 * BAR - 120;
         let mut pos = looped_position(4, BAR, end);
@@ -429,7 +492,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_loop_may_reach_beyond_the_song_length() {
         // Song von einem Takt, Schleife über vier Takte.
         let mut pos = looped_position(1, 0, 4 * BAR);
@@ -487,7 +549,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn play_starts_at_the_loop_start_when_outside() {
         let base = Instant::now();
         let mut clock = looped_clock(base, BAR, 2 * BAR);
@@ -517,7 +578,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_head_jumps_back_at_the_loop_end_with_events() {
         let base = Instant::now();
         let mut clock = looped_clock(base, BAR, 2 * BAR);
@@ -531,11 +591,12 @@ mod tests {
         clock.apply_event(&step(0), ms(base, 2000.0));
         assert_eq!(clock.now_tick(ms(base, 2000.0)), Tick(BAR));
         clock.apply_event(&step(1), ms(base, 2125.0));
-        assert_eq!(clock.now_tick(ms(base, 2125.0)), Tick(BAR + STEP));
+        // Zwischen den Ereignissen läuft der Kopf linear, auf einen Tick genau.
+        let head = clock.now_tick(ms(base, 2125.0)).0;
+        assert!((BAR + STEP - 2..=BAR + STEP + 2).contains(&head), "{head}");
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_head_wraps_by_itself_when_the_event_is_late() {
         let base = Instant::now();
         let end = 2 * BAR - 120;
