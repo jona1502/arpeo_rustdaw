@@ -7,7 +7,13 @@
 
 use rustdaw_model::{Project, TrackId};
 
+use crate::design::{
+    TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP, TRACK_SWATCH,
+};
+use crate::mixer::clamp_db;
 use crate::mixer::strip::SetVolumeEdit;
+use crate::song::track_list::{CHEVRON_GAP, CHEVRON_PAD_L, CHEVRON_W};
+use crate::widgets::slider::{MAX_DB, Scale};
 
 /// Schritt des Mausrads in dB.
 pub const WHEEL_STEP_DB: f32 = 0.5;
@@ -15,29 +21,64 @@ pub const WHEEL_STEP_DB: f32 = 0.5;
 pub const WHEEL_FLOOR_DB: f32 = -60.0;
 /// Unter dieser Breite der Bahn verschwindet der Regler, er wäre nicht mehr zu treffen.
 pub const MIN_SLIDER_W: f32 = 40.0;
+/// Abstand zwischen dem rechten Ende der Bahn und dem Knopf M.
+pub const SLIDER_PAD_R: f32 = 8.0;
+
+/// Was in der Spalte TRACK neben der Bahn fest belegt ist: Pfeil, Farbquadrat, Abstand zum
+/// Namen, die drei Knöpfe M, S, Rec mit ihren Abständen und der Abstand vor den Knöpfen.
+const FIXED_W: f32 = CHEVRON_PAD_L
+    + CHEVRON_W
+    + CHEVRON_GAP
+    + TRACK_SWATCH
+    + TRACK_NAME_GAP
+    + 3.0 * TRACK_BUTTON
+    + 2.0 * TRACK_BUTTON_GAP
+    + TRACK_BUTTON_PAD_R
+    + SLIDER_PAD_R;
 
 /// Der Edit, der die Spur auf `to` dB stellt (geklemmt und auf 0,1 dB gerastet wie der Fader).
 /// `None`, wenn die Spur fehlt oder sich nichts ändert.
-pub fn volume_edit(_project: &Project, _track: TrackId, _to: f32) -> Option<SetVolumeEdit> {
-    None
+pub fn volume_edit(project: &Project, track: TrackId, to: f32) -> Option<SetVolumeEdit> {
+    let t = project.track(track)?;
+    let to = Scale::Level.snap(clamp_db(to));
+    (to != t.volume_db).then(|| SetVolumeEdit {
+        track,
+        name: t.name.clone(),
+        from: t.volume_db,
+        to,
+    })
 }
 
 /// Anteil 0 bis 1 der Bahn für den Pegel der Spur, wie ihn der Fader zeigt. 0 bei fehlender
 /// Spur.
-pub fn slider_frac(_project: &Project, _track: TrackId) -> f32 {
-    0.0
+pub fn slider_frac(project: &Project, track: TrackId) -> f32 {
+    project
+        .track(track)
+        .map_or(0.0, |t| Scale::Level.to_frac(t.volume_db))
 }
 
 /// Ein Schritt des Mausrads: `up` hebt um [`WHEEL_STEP_DB`], sonst senkt es. Von stumm geht es
 /// auf [`WHEEL_FLOOR_DB`], unterhalb davon auf stumm, oben hört es bei +6 dB auf.
-pub fn wheel_db(db: f32, _up: bool) -> f32 {
-    db
+pub fn wheel_db(db: f32, up: bool) -> f32 {
+    let db = if db.is_nan() { 0.0 } else { db };
+    if up {
+        if db < WHEEL_FLOOR_DB {
+            WHEEL_FLOOR_DB
+        } else {
+            (db + WHEEL_STEP_DB).min(MAX_DB)
+        }
+    } else if db < WHEEL_FLOOR_DB + WHEEL_STEP_DB {
+        f32::NEG_INFINITY
+    } else {
+        (db - WHEEL_STEP_DB).min(MAX_DB)
+    }
 }
 
 /// Breite der Bahn in einer Spalte TRACK der Breite `track_w`, `None` wenn kein Platz bleibt
 /// (unter [`MIN_SLIDER_W`]) oder die Breite ungültig ist.
-pub fn slider_width(_track_w: f32) -> Option<f32> {
-    None
+pub fn slider_width(track_w: f32) -> Option<f32> {
+    let w = track_w - FIXED_W;
+    (w.is_finite() && w >= MIN_SLIDER_W).then_some(w)
 }
 
 #[cfg(test)]
@@ -49,7 +90,7 @@ mod tests {
     use crate::mixer::wiring::MixerEdit;
     use crate::mixer::{db_to_position, format_db};
     use crate::song::track_layout::MIN_TRACK_W;
-    use crate::widgets::slider::{MAX_DB, Scale, SliderState};
+    use crate::widgets::slider::SliderState;
     use rustdaw_model::{Rgb, Track, TrackKind};
 
     fn close(a: f32, b: f32) -> bool {
@@ -69,7 +110,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn header_edit_is_the_mixer_edit() {
         let p = drums();
         let header = volume_edit(&p, TrackId(0), -6.0);
@@ -89,7 +129,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_snaps_clamps_and_skips_no_change() {
         let p = drums();
         let e = volume_edit(&p, TrackId(0), -6.04).expect("edit");
@@ -104,7 +143,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn header_edit_shows_in_the_mixer_fader() {
         let mut p = drums();
         volume_edit(&p, TrackId(0), -12.0)
@@ -118,7 +156,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mixer_edit_shows_in_the_header() {
         let mut p = drums();
         let event = MixerEvent::Volume {
@@ -136,7 +173,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_is_one_undo_step_even_across_both_controls() {
         let mut p = drums();
         let mut history = History::new();
@@ -165,7 +201,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn wheel_steps_half_a_db_and_reaches_silence() {
         assert!(close(wheel_db(0.0, true), 0.5));
         assert!(close(wheel_db(0.0, false), -0.5));
@@ -180,7 +215,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn slider_fits_the_default_column_and_hides_when_narrow() {
         let w = slider_width(TRACK_NAME_W).expect("Platz in der Standardbreite");
         assert!(w >= MIN_SLIDER_W);

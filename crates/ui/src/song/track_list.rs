@@ -646,11 +646,11 @@ fn row(
 }
 
 /// Abstand des Pfeils vom linken Rand der Zeile.
-const CHEVRON_PAD_L: f32 = 6.0;
+pub(crate) const CHEVRON_PAD_L: f32 = 6.0;
 /// Breite und Höhe der Klickfläche des Pfeils.
-const CHEVRON_W: f32 = 16.0;
+pub(crate) const CHEVRON_W: f32 = 16.0;
 /// Abstand zwischen Pfeil und Farbquadrat.
-const CHEVRON_GAP: f32 = 4.0;
+pub(crate) const CHEVRON_GAP: f32 = 4.0;
 /// Ab dieser Spaltenbreite steht der Titel mit Fenster ("INSERTS A-E"), darunter gekürzt.
 const HEADER_FULL_TITLE_W: f32 = 200.0;
 
