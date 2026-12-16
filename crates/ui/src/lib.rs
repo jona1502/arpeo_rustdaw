@@ -194,6 +194,65 @@ pub fn run_with_detector(
     prefs: Rc<dyn prefs::Preferences>,
     detector: Arc<dyn tempo_detect::TempoDetector>,
 ) {
+    run_with_ports(
+        link,
+        rows,
+        audio,
+        Ports {
+            probe,
+            devices,
+            prefs,
+            detector,
+            song: Rc::new(song::publish::NoSink),
+        },
+    );
+}
+
+/// Alle Schnittstellen, die die app in die Oberfläche einspeist. `ui` kennt nur die Traits.
+pub struct Ports {
+    /// Liest abgelegte Audio Dateien (siehe [`song::import::AudioProbe`]).
+    pub probe: Arc<dyn song::import::AudioProbe>,
+    /// Audio System für das Fenster Audio Einstellungen (siehe [`audio_settings::AudioDevices`]).
+    pub devices: Rc<dyn audio_settings::AudioDevices>,
+    /// Speicher für Einstellungen der Oberfläche (siehe [`prefs::Preferences`]).
+    pub prefs: Rc<dyn prefs::Preferences>,
+    /// Tempo Erkennung importierter Dateien (siehe [`tempo_detect::TempoDetector`]).
+    pub detector: Arc<dyn tempo_detect::TempoDetector>,
+    /// Empfänger für den Stand des Songs, aus dem die app den Wiedergabeplan baut (siehe
+    /// [`song::publish::SongSink`]).
+    pub song: Rc<dyn song::publish::SongSink>,
+}
+
+impl Default for Ports {
+    /// Nichts angebunden: liest keine Dateien, kein Audio System, Einstellungen nur im
+    /// Arbeitsspeicher, keine Tempo Erkennung, kein Empfänger für den Song.
+    fn default() -> Self {
+        Self {
+            probe: Arc::new(song::import::NoProbe),
+            devices: Rc::new(audio_settings::NoDevices::new()),
+            prefs: Rc::new(prefs::MemoryPreferences::default()),
+            detector: Arc::new(tempo_detect::NoDetector),
+            song: Rc::new(song::publish::NoSink),
+        }
+    }
+}
+
+/// Wie [`run`], mit allen Schnittstellen der app in [`Ports`]. Der Empfänger `ports.song`
+/// bekommt nach jeder übernommenen Änderung des Songs gedrosselt einen neuen Stand (ADR 0019,
+/// Schritt 3).
+pub fn run_with_ports(
+    link: Box<dyn EngineLink>,
+    rows: Vec<TrackRow>,
+    audio: AudioInfo,
+    ports: Ports,
+) {
+    let Ports {
+        probe,
+        devices,
+        prefs,
+        detector,
+        song,
+    } = ports;
     application()
         .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -223,6 +282,7 @@ pub fn run_with_detector(
                         shell.set_audio_devices(devices);
                         shell.set_preferences(prefs, cx);
                         shell.set_tempo_detector(detector);
+                        shell.set_song_sink(song);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

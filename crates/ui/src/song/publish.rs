@@ -11,12 +11,13 @@
 //! keine. Was sich in der Zwischenzeit ändert, fällt zu einer Meldung zusammen, und der letzte
 //! Stand kommt immer an, sobald das Fenster um ist und nichts mehr gezogen wird.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustdaw_model::{AssetId, Project, Tick};
+use rustdaw_model::{AssetId, ClipContent, Project, Tick};
 
 use crate::song::import::AssetTable;
 
@@ -52,8 +53,11 @@ pub struct SongSnapshot {
 
 impl SongSnapshot {
     /// Der Pfad zu einer Kennung, `None` ohne Datei.
-    pub fn asset_path(&self, _id: AssetId) -> Option<&std::path::Path> {
-        None
+    pub fn asset_path(&self, id: AssetId) -> Option<&std::path::Path> {
+        self.assets
+            .binary_search_by_key(&id, |a| a.id)
+            .ok()
+            .map(|i| self.assets[i].path.as_path())
     }
 }
 
@@ -150,9 +154,20 @@ impl SongFeed {
         now: Instant,
         build: impl FnOnce(u64) -> SongSnapshot,
     ) -> Option<u64> {
-        let _ = (key, busy, now, build, &self.sink, self.interval);
-        let _ = (self.sent, self.last);
-        None
+        if busy || self.sent == Some(key) {
+            return None;
+        }
+        if self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < self.interval)
+        {
+            return None;
+        }
+        self.revision += 1;
+        self.sent = Some(key);
+        self.last = Some(now);
+        self.sink.publish(build(self.revision));
+        Some(self.revision)
     }
 }
 
@@ -161,14 +176,40 @@ impl SongFeed {
 pub fn build_snapshot(
     revision: u64,
     project: &Project,
-    _assets: &AssetTable,
-    _bpm: f32,
-    _loop_range: Option<(Tick, Tick)>,
+    assets: &AssetTable,
+    bpm: f32,
+    loop_range: Option<(Tick, Tick)>,
 ) -> SongSnapshot {
+    let mut project = project.clone();
+    // Das Tempo der Transportleiste ist das, was der Nutzer einstellt und hört. Die Tempo Karte
+    // des Projekts pflegt die Oberfläche noch nicht (ADR 0019, Antwort 7).
+    project.tempo_map.set_tempo(Tick::ZERO, f64::from(bpm));
+    project.loop_range = loop_range;
+    let used: BTreeSet<AssetId> = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter_map(|c| match c.content {
+            ClipContent::Audio { asset, .. } => Some(asset),
+            ClipContent::Midi { .. } => None,
+        })
+        .collect();
+    let assets = used
+        .into_iter()
+        .filter_map(|id| {
+            let info = assets.get(id)?;
+            Some(AssetSource {
+                id,
+                path: info.path.clone(),
+                duration_seconds: info.duration_seconds,
+                nominal_ticks: info.nominal_ticks,
+            })
+        })
+        .collect();
     SongSnapshot {
         revision,
-        project: Arc::new(project.clone()),
-        assets: Vec::new(),
+        project: Arc::new(project),
+        assets,
     }
 }
 
@@ -265,7 +306,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_used_assets_are_listed_once_and_sorted() {
         let mut assets = AssetTable::new();
         let a = assets.register(info("/m/a.wav"));
@@ -295,7 +335,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tempo_and_loop_range_go_into_the_project() {
         let project = Project::new("t");
         let range = Some((Tick(960), Tick(4 * 960)));
@@ -306,7 +345,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn import_undo_and_redo_change_the_listed_files() {
         let mut project = Project::new("t");
         let mut assets = AssetTable::new();
@@ -338,7 +376,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_first_poll_publishes_and_an_unchanged_key_does_not() {
         let rec = Rc::new(Recording::default());
         let mut feed = feed(&rec);
@@ -353,7 +390,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_trigger_publishes_a_new_revision() {
         let rec = Rc::new(Recording::default());
         let mut feed = feed(&rec);
@@ -384,7 +420,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn changes_within_the_interval_coalesce_into_the_final_state() {
         let rec = Rc::new(Recording::default());
         let mut feed = feed(&rec);
@@ -413,7 +448,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nothing_is_published_while_dragging() {
         let rec = Rc::new(Recording::default());
         let mut feed = feed(&rec);
@@ -438,7 +472,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_broken_tempo_is_not_published_on_every_tick() {
         let rec = Rc::new(Recording::default());
         let mut feed = feed(&rec);
@@ -450,7 +483,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_sink_gets_the_current_state() {
         let first = Rc::new(Recording::default());
         let second = Rc::new(Recording::default());

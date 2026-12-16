@@ -74,6 +74,7 @@ use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
+use crate::song::publish::{SongFeed, SongKey, SongSink};
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
@@ -383,6 +384,8 @@ pub struct Shell {
     bpm_request: Option<Vec<PathBuf>>,
     /// Erkennt das Tempo der importierten Dateien (die app setzt es um, siehe [`TempoDetector`]).
     detector: Arc<dyn TempoDetector>,
+    /// Meldet den Stand des Songs gedrosselt an die app (ADR 0019, Schritt 3).
+    song_feed: SongFeed,
     /// Ein Befehl will die Übersicht öffnen, das geschieht beim nächsten Zeichnen (dort gibt es
     /// das Fenster für den Fokus).
     shortcuts_requested: bool,
@@ -514,6 +517,7 @@ impl Shell {
             bpm_dialog: None,
             bpm_request: None,
             detector: Arc::new(NoDetector),
+            song_feed: SongFeed::default(),
             _poller: poller,
         }
     }
@@ -530,6 +534,7 @@ impl Shell {
         self.last_poll = now;
         let changed = self.state.poll(dt);
         self.forward_events(cx);
+        self.publish_song(now, cx);
         self.mixer.update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
         self.sync_typing(cx);
         self.poll_audio_settings(cx);
@@ -609,6 +614,26 @@ impl Shell {
     /// "Erkennen" nie ein Tempo.
     pub fn set_tempo_detector(&mut self, detector: Arc<dyn TempoDetector>) {
         self.detector = detector;
+    }
+
+    /// Setzt den Empfänger für den Stand des Songs (siehe [`SongSink`]). Die app baut daraus
+    /// den Wiedergabeplan. Der Empfänger bekommt beim nächsten Takt den aktuellen Stand.
+    pub fn set_song_sink(&mut self, sink: Rc<dyn SongSink>) {
+        self.song_feed.set_sink(sink);
+    }
+
+    /// Meldet den Stand des Songs, wenn sich Projekt, Tempo oder Schleifenbereich geändert
+    /// haben, gedrosselt und nie während eines Zugs. Jede übernommene Änderung (Edit, Undo, Redo,
+    /// Import, neues Projekt) läuft über [`SongPage::project_edited`] und zählt dort die
+    /// Revision hoch, daran hängt der Schlüssel.
+    fn publish_song(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let bpm = self.state.transport.bpm;
+        let page = self.song_page.read(cx);
+        let key = SongKey::new(page.revision(), bpm, page.loop_range(cx));
+        let busy = page.is_dragging(cx);
+        self.song_feed.poll(key, busy, now, |revision| {
+            page.song_snapshot(revision, bpm, cx)
+        });
     }
 
     /// Audio Dateien sind importiert (ein Undo Schritt ist schon aufgezeichnet). Fragt je nach
