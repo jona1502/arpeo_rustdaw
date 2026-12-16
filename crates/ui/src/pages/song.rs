@@ -36,9 +36,7 @@ use crate::song::track_ops::{
     NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
     duplicate_edit, first_unused_color, rename_edit, selection_after_delete, theme_palette,
 };
-use crate::song::wiring::{
-    SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
-};
+use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_project};
 use crate::theme::Theme;
 use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
 use crate::timeline::edit::ReplaceClipEdit;
@@ -226,10 +224,8 @@ impl SongPage {
     /// zählt auch, wenn die Beat Seite zu sehen ist, so steht der Kopf beim Zurückwechseln
     /// richtig.
     pub fn apply_engine_events(&mut self, events: &[Event], cx: &mut Context<Self>) {
-        if let Some(tick) = events.iter().rev().find_map(playhead_from_event) {
-            self.timeline
-                .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
-        }
+        self.timeline
+            .update(cx, |timeline, cx| timeline.apply_engine_events(events, cx));
     }
 
     /// Fenster der Insert Spalte (A-E oder F-J).
