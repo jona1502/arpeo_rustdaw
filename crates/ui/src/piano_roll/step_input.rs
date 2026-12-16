@@ -67,6 +67,17 @@ impl StepInput {
         self.placed = false;
     }
 
+    /// Ob diese Taste gerade gehalten wird (nach [`StepInput::key_down`] auch am Clipende).
+    pub fn is_held(&self, key: &str) -> bool {
+        let _ = key;
+        false
+    }
+
+    /// Lässt alle Tasten los (Fokusverlust), der Cursor bleibt stehen.
+    pub fn release_keys(&mut self) -> Vec<NoteOff> {
+        Vec::new()
+    }
+
     /// Lässt alle Tasten los und setzt den Cursor an den Clipanfang. Oktave und Velocity bleiben.
     pub fn reset(&mut self) -> Vec<NoteOff> {
         self.cursor = Tick::ZERO;
@@ -279,5 +290,33 @@ mod tests {
         assert_eq!(s.octave(), 5);
         // Taste ist nicht mehr gehalten: erneutes Drücken zählt wieder.
         assert!(s.key_down("y", &[], LEN, grid()).is_some());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn is_held_follows_the_key_even_at_the_clip_end() {
+        let mut s = StepInput::new();
+        assert!(!s.is_held("y"));
+        press(&mut s, "y", &[]);
+        assert!(s.is_held("y"));
+        s.key_up("y", grid(), LEN);
+        assert!(!s.is_held("y"));
+        let len = Tick(step());
+        s.set_cursor(len, grid(), len);
+        assert_eq!(s.key_down("c", &[], len, grid()), None);
+        assert!(s.is_held("c"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn release_keys_keeps_the_cursor() {
+        let mut s = StepInput::new();
+        s.step_forward(grid(), LEN);
+        press(&mut s, "y", &[]);
+        assert_eq!(s.release_keys(), vec![NoteOff { pitch: 60 }]);
+        assert_eq!(s.cursor(), Tick(step()));
+        assert!(!s.is_held("y"));
+        // Kein Vorrücken mehr durch die losgelassene Taste.
+        assert!(!s.key_up("y", grid(), LEN));
     }
 }
