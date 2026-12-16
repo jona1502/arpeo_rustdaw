@@ -4,9 +4,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, div, px,
+    Render, Styled, Subscription, Task, Window, actions, div, px,
 };
 
+use crate::history::{Commands, History, SetTempoEdit, ToggleStepEdit};
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
@@ -14,6 +15,16 @@ use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::Theme;
 use crate::transport::{self, TogglePlay, TransportState};
 use rustdaw_protocol::{Command, Event};
+
+actions!(
+    rustdaw,
+    [
+        /// Nimmt die letzte Änderung zurück (Strg+Z).
+        Undo,
+        /// Wiederholt die zuletzt zurückgenommene Änderung (Strg+Umschalt+Z, Strg+Y).
+        Redo
+    ]
+);
 
 /// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
 ///
@@ -27,6 +38,8 @@ pub struct ShellState {
     pub meter: MeterState,
     /// Gelesene Ereignisse, die die Shell noch an andere Ansichten weitergeben muss.
     events: Vec<Event>,
+    /// Was der Nutzer geändert hat und sich rückgängig machen lässt.
+    history: History,
 }
 
 impl ShellState {
@@ -37,7 +50,13 @@ impl ShellState {
             transport: TransportState::default(),
             meter: MeterState::new(),
             events: Vec::new(),
+            history: History::new(),
         }
+    }
+
+    /// Die Historie der Änderungen des Nutzers, etwa für die Anzeige in der Statusleiste.
+    pub fn history(&self) -> &History {
+        &self.history
     }
 
     /// Schickt Play oder Stop, je nach bestätigtem Zustand, und holt die Antwort sofort ab.
@@ -46,9 +65,29 @@ impl ShellState {
         self.send(cmd);
     }
 
-    /// Schickt einen fertigen Befehl, etwa vom Step Grid, und holt die Antwort sofort ab.
+    /// Schickt einen fertigen Befehl des Nutzers, etwa vom Step Grid, und holt die Antwort
+    /// sofort ab. Ein [`Command::ToggleStep`] wird dabei als Edit aufgezeichnet.
     pub fn send_command(&mut self, cmd: Command) {
+        if let Command::ToggleStep { track, step } = cmd {
+            self.history.push(ToggleStepEdit { track, step });
+        }
         self.send(cmd);
+    }
+
+    /// Nimmt die letzte Änderung zurück. Die Befehle gehen an die Engine und kommen zurück,
+    /// damit die Shell lokale Spiegel (Step Grid) mit denselben Befehlen nachziehen kann.
+    /// Das Zurücknehmen selbst wird nicht aufgezeichnet. Leer, wenn es nichts zurückzunehmen gibt.
+    pub fn undo(&mut self) -> Commands {
+        let cmds = self.history.undo().unwrap_or_default();
+        self.send_all(&cmds);
+        cmds
+    }
+
+    /// Wiederholt die zuletzt zurückgenommene Änderung, sonst wie [`ShellState::undo`].
+    pub fn redo(&mut self) -> Commands {
+        let cmds = self.history.redo().unwrap_or_default();
+        self.send_all(&cmds);
+        cmds
     }
 
     /// Übergibt die seit dem letzten Aufruf gelesenen Ereignisse, damit die Shell sie an
@@ -70,8 +109,17 @@ impl ShellState {
     }
 
     /// Verschiebt das Tempo um `delta` BPM und holt die Antwort sofort ab.
+    ///
+    /// Ändert sich das Tempo (am Rand der Spanne bleibt es gleich), wird das als Edit
+    /// aufgezeichnet. Das `from` ist das zuletzt bestätigte Tempo.
     pub fn nudge_bpm(&mut self, delta: f32) {
+        let from = self.transport.bpm;
         let cmd = self.transport.nudge_bpm(delta);
+        if let Command::SetTempo { bpm: to } = cmd
+            && to != from
+        {
+            self.history.push(SetTempoEdit { from, to });
+        }
         self.send(cmd);
     }
 
@@ -85,6 +133,7 @@ impl ShellState {
             transport,
             meter,
             events,
+            ..
         } = self;
         link.poll(&mut |event| {
             transport.apply(event);
@@ -92,6 +141,13 @@ impl ShellState {
             events.push(event);
         });
         before != (self.transport, self.meter)
+    }
+
+    /// Schickt Befehle der Reihe nach, ohne etwas aufzuzeichnen.
+    fn send_all(&mut self, cmds: &[Command]) {
+        for cmd in cmds {
+            self.send(*cmd);
+        }
     }
 
     /// Schickt den Befehl und liest sofort, damit die Anzeige nicht bis zum nächsten Timer
@@ -201,6 +257,28 @@ impl Shell {
         self.forward_events(cx);
         cx.notify();
     }
+
+    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        let cmds = self.state.undo();
+        self.mirror(&cmds, cx);
+    }
+
+    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+        let cmds = self.state.redo();
+        self.mirror(&cmds, cx);
+    }
+
+    /// Zieht die lokalen Spiegel mit den Befehlen nach, die Undo oder Redo an die Engine
+    /// geschickt haben. Das Tempo kommt als Ereignis zurück, nur das Step Grid braucht das.
+    fn mirror(&mut self, cmds: &[Command], cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            for cmd in cmds {
+                grid.apply_command(cmd, cx);
+            }
+        });
+        self.forward_events(cx);
+        cx.notify();
+    }
 }
 
 impl Render for Shell {
@@ -208,11 +286,18 @@ impl Render for Shell {
         let t = self.theme;
         let transport = transport::view(&self.state.transport, &t, cx);
         let meter = meter::view(&self.state.meter, &t);
+        let undo_hint = self
+            .state
+            .history()
+            .undo_label()
+            .map(|label| format!("Rückgängig: {label}"));
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
         div()
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
+            .on_action(cx.listener(|shell, _: &Undo, _window, cx| shell.undo(cx)))
+            .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
             .flex()
             .flex_col()
             .size_full()
@@ -263,6 +348,8 @@ impl Render for Shell {
             )
             .child(
                 bar(concat!("rustdaw ", env!("CARGO_PKG_VERSION")))
+                    .justify_between()
+                    .children(undo_hint)
                     .h(px(STATUS_BAR_HEIGHT))
                     .w_full()
                     .bg(Hsla::from(t.surface))
@@ -437,5 +524,120 @@ mod tests {
         s.poll(0.0);
         s.poll(1000.0); // fällt bis zum Boden
         assert!(!s.poll(0.016), "silent meter at the floor is no change");
+    }
+
+    fn toggle_cmd(track: u32, step: u16) -> Command {
+        Command::ToggleStep {
+            track: TrackId(track),
+            step,
+        }
+    }
+
+    fn confirm_tempo(probe: &RecordingLink, bpm: f32) {
+        probe.push_event(Event::Transport {
+            playing: false,
+            bpm,
+        });
+    }
+
+    #[test]
+    fn nothing_to_undo_sends_nothing() {
+        let (mut s, probe) = state();
+        assert!(s.undo().is_empty());
+        assert!(s.redo().is_empty());
+        assert!(probe.sent().is_empty());
+    }
+
+    #[test]
+    fn undoing_a_step_click_sends_the_toggle_again_and_returns_it() {
+        let (mut s, probe) = state();
+        s.send_command(toggle_cmd(1, 4));
+        assert_eq!(s.undo(), vec![toggle_cmd(1, 4)]);
+        assert_eq!(probe.sent(), vec![toggle_cmd(1, 4), toggle_cmd(1, 4)]);
+    }
+
+    #[test]
+    fn undo_and_redo_are_not_recorded_themselves() {
+        let (mut s, probe) = state();
+        s.send_command(toggle_cmd(1, 4));
+        s.undo();
+        assert!(!s.history().can_undo());
+        assert!(s.history().can_redo());
+        assert_eq!(s.redo(), vec![toggle_cmd(1, 4)]);
+        assert_eq!(s.history().undo_len(), 1);
+        assert!(!s.history().can_redo());
+        assert_eq!(probe.sent().len(), 3);
+    }
+
+    #[test]
+    fn a_new_click_after_undo_drops_the_redo() {
+        let (mut s, _probe) = state();
+        s.send_command(toggle_cmd(1, 4));
+        s.undo();
+        s.send_command(toggle_cmd(1, 5));
+        assert!(!s.history().can_redo());
+        assert!(s.redo().is_empty());
+    }
+
+    #[test]
+    fn undo_commands_bring_the_local_grid_back() {
+        let (mut s, _probe) = state();
+        let mut g = grid();
+        let start = g.clone();
+        for step in [2, 7, 2] {
+            let cmd = g.toggle(0, step).expect("valid step");
+            s.send_command(cmd);
+        }
+        let after = g.clone();
+        assert_ne!(after, start);
+        while s.history().can_undo() {
+            for cmd in s.undo() {
+                g.apply_command(&cmd);
+            }
+        }
+        assert_eq!(g, start);
+        while s.history().can_redo() {
+            for cmd in s.redo() {
+                g.apply_command(&cmd);
+            }
+        }
+        assert_eq!(g, after);
+    }
+
+    #[test]
+    fn a_tempo_click_is_recorded_and_undo_restores_the_confirmed_tempo() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 130.0);
+        s.nudge_bpm(10.0);
+        assert_eq!(
+            s.history().undo_label().as_deref(),
+            Some("Tempo auf 130 BPM")
+        );
+        assert_eq!(s.undo(), vec![Command::SetTempo { bpm: 120.0 }]);
+        assert_eq!(
+            probe.sent(),
+            vec![
+                Command::SetTempo { bpm: 130.0 },
+                Command::SetTempo { bpm: 120.0 }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tempo_click_that_changes_nothing_is_not_recorded() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 400.0);
+        s.poll(0.0);
+        s.nudge_bpm(1.0);
+        assert!(!s.history().can_undo());
+    }
+
+    #[test]
+    fn transport_buttons_are_not_edits() {
+        let (mut s, _probe) = state();
+        s.play();
+        s.stop();
+        s.toggle_play();
+        assert!(!s.history().can_undo());
     }
 }
