@@ -23,6 +23,8 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
+    # Public domain dedication, no copyleft (tiny-keccak via gpui).
+    "CC0-1.0",
     # symphonia, file level copyleft, allowed by TECHSTACK.
     "MPL-2.0",
 ]
