@@ -128,10 +128,12 @@ pub const TRACK_COLLAPSE_ALL: CommandId = CommandId("track.collapse_all");
 pub const TRACK_EXPAND_ALL: CommandId = CommandId("track.expand_all");
 /// Kennung: Demo Projekt laden.
 pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
+/// Kennung: neues, leeres Projekt anlegen.
+pub const FILE_NEW_PROJECT: CommandId = CommandId("file.new_project");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 26] = [
+    const DEFAULTS: [CommandInfo; 27] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -281,6 +283,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Tastenkürzel anzeigen",
             category: "Hilfe",
             default_keys: &["f1"],
+        },
+        CommandInfo {
+            id: FILE_NEW_PROJECT,
+            title: "Neues Projekt",
+            category: "Datei",
+            default_keys: &[],
         },
         CommandInfo {
             id: FILE_LOAD_DEMO,
@@ -466,6 +474,16 @@ mod tests {
             assert_eq!(info.map(|c| c.category), Some("Spur"));
             assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
         }
+    }
+
+    #[test]
+    fn default_registry_has_new_project_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(FILE_NEW_PROJECT);
+        assert_eq!(info.map(|c| c.id.as_str()), Some("file.new_project"));
+        assert_eq!(info.map(|c| c.title), Some("Neues Projekt"));
+        assert_eq!(info.map(|c| c.category), Some("Datei"));
+        assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
     }
 
     #[test]

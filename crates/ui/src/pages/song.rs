@@ -75,6 +75,9 @@ pub enum SongEvent {
     SetColor(Box<SetTrackColorEdit>),
     /// Die Seite hat das ganze Projekt ersetzt (Demo laden). Der Edit ist schon angewendet.
     ReplaceProject(Box<ReplaceProjectEdit>),
+    /// Die Seite hat ein neues, leeres Projekt angelegt (der Edit kam schon als
+    /// [`SongEvent::ReplaceProject`]). Die Shell setzt den Projektnamen zurück.
+    NewProject,
     /// Die Seite hat Audio Dateien als Clips (und neue Spuren) angelegt. Der Edit ist schon
     /// angewendet, es ist ein einziger Schritt für die ganze Ablage.
     ImportAudio(Box<ImportAudioEdit>),
@@ -512,6 +515,24 @@ impl SongPage {
         };
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
+        self.project_edited(cx);
+    }
+
+    /// Ersetzt das Projekt durch ein leeres (Befehl `file.new_project`). Wie
+    /// [`SongPage::load_demo`] ein Edit, damit ein Fehlklick rückgängig zu machen ist, solange
+    /// es kein Speichern gibt. [`SongEvent::NewProject`] setzt danach den Titel zurück.
+    pub fn new_project(&mut self, cx: &mut Context<Self>) {
+        self.menu.take_color();
+        self.drop_picker();
+        let edit = ReplaceProjectEdit {
+            label: "Neues Projekt".to_string(),
+            old: Box::new(self.project.clone()),
+            new: Box::new(empty_project()),
+        };
+        edit.apply_project(&mut self.project);
+        self.track_sel = None;
+        cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
+        cx.emit(SongEvent::NewProject);
         self.project_edited(cx);
     }
 

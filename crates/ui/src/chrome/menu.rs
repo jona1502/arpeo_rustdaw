@@ -5,9 +5,11 @@
 //! über dieselbe Kennung aus wie die Befehlspalette.
 
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, HELP_SHORTCUTS, VIEW_PAGE_BEAT,
-    VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
+    HELP_SHORTCUTS, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -56,7 +58,9 @@ impl Menu {
         use MenuItem::{Command, Disabled, Separator};
         match self {
             Menu::File => &[
-                Disabled("Neues Projekt"),
+                Command(FILE_NEW_PROJECT),
+                Command(FILE_LOAD_DEMO),
+                Separator,
                 Disabled("Projekt öffnen …"),
                 Separator,
                 Disabled("Speichern"),
@@ -77,9 +81,16 @@ impl Menu {
                 Command(VIEW_TOGGLE_PAGE),
             ],
             Menu::Track => &[
-                Disabled("Spur hinzufügen"),
-                Disabled("Spur duplizieren"),
-                Disabled("Spur löschen"),
+                Command(TRACK_ADD_AUDIO),
+                Command(TRACK_ADD_MIDI),
+                Command(TRACK_DUPLICATE),
+                Command(TRACK_DELETE),
+                Command(TRACK_RENAME),
+                Separator,
+                Command(TRACK_ADD_SEND),
+                Separator,
+                Command(TRACK_COLLAPSE_ALL),
+                Command(TRACK_EXPAND_ALL),
             ],
             Menu::Tools => &[
                 Disabled("Tempo erkennen"),
@@ -161,15 +172,55 @@ mod tests {
     }
 
     #[test]
-    fn file_and_track_are_disabled_placeholders_for_now() {
-        for menu in [Menu::File, Menu::Track] {
-            assert!(!menu.items().is_empty(), "{menu:?} ist leer");
-            assert!(
-                menu.items()
-                    .iter()
-                    .all(|i| !matches!(i, MenuItem::Command(_))),
-                "{menu:?} hat einen aktiven Eintrag"
-            );
+    fn track_menu_offers_the_track_commands_in_groups() {
+        use MenuItem::{Command, Separator};
+        assert_eq!(
+            Menu::Track.items(),
+            [
+                Command(TRACK_ADD_AUDIO),
+                Command(TRACK_ADD_MIDI),
+                Command(TRACK_DUPLICATE),
+                Command(TRACK_DELETE),
+                Command(TRACK_RENAME),
+                Separator,
+                Command(TRACK_ADD_SEND),
+                Separator,
+                Command(TRACK_COLLAPSE_ALL),
+                Command(TRACK_EXPAND_ALL),
+            ]
+        );
+    }
+
+    #[test]
+    fn file_starts_with_new_project_and_lists_the_demo() {
+        use crate::commands::{FILE_LOAD_DEMO, FILE_NEW_PROJECT};
+        let items = Menu::File.items();
+        assert_eq!(items.first(), Some(&MenuItem::Command(FILE_NEW_PROJECT)));
+        assert!(items.contains(&MenuItem::Command(FILE_LOAD_DEMO)));
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i, MenuItem::Disabled("Neues Projekt")))
+        );
+    }
+
+    #[test]
+    fn file_keeps_the_saving_entries_disabled() {
+        let disabled: Vec<&str> = Menu::File
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                MenuItem::Disabled(t) => Some(*t),
+                _ => None,
+            })
+            .collect();
+        for title in [
+            "Projekt öffnen …",
+            "Speichern",
+            "Speichern unter …",
+            "Exportieren …",
+        ] {
+            assert!(disabled.contains(&title), "{title} ist nicht grau");
         }
     }
 
