@@ -405,6 +405,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn timeline_lists_the_split_key_and_the_clip_menu() {
+        let groups = all_groups(&default_registry());
+        assert!(has_row(rows_of(&groups, "Zeitleiste"), "S"));
+        assert!(has_row(
+            rows_of(&groups, "Maus"),
+            "Rechtsklick auf einen Clip"
+        ));
+    }
+
+    #[test]
     fn empty_filter_shows_everything() {
         let registry = default_registry();
         let state = ShortcutsState::new(&registry);
