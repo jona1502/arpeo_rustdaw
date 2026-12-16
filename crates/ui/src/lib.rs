@@ -170,7 +170,7 @@ pub fn run_with_preferences(
                         shell.set_audio_info(audio, cx);
                         shell.set_audio_probe(probe, cx);
                         shell.set_audio_devices(devices);
-                        shell.set_preferences(prefs);
+                        shell.set_preferences(prefs, cx);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

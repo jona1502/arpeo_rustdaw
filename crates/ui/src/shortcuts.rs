@@ -109,6 +109,8 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Eingabe", "Auswahl öffnen"),
             ("Esc", "Filter leeren"),
             ("Text eingeben", "Liste filtern"),
+            ("Rechtsklick auf einen Ordner", "Zu Favoriten hinzufügen"),
+            ("Rechtsklick auf einen Favoriten", "Aus Favoriten entfernen"),
         ],
     },
     ContextGroup {

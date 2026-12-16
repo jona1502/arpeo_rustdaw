@@ -470,7 +470,9 @@ impl Shell {
     /// Reicht den Speicher für Einstellungen der Oberfläche an die Shell weiter (siehe
     /// [`Preferences`]). Ohne ihn gilt ein Speicher im Arbeitsspeicher, nichts bleibt über den
     /// Neustart.
-    pub fn set_preferences(&mut self, prefs: Rc<dyn Preferences>) {
+    pub fn set_preferences(&mut self, prefs: Rc<dyn Preferences>, cx: &mut Context<Self>) {
+        self.browser
+            .update(cx, |browser, cx| browser.set_preferences(prefs.clone(), cx));
         self.prefs = prefs;
     }
 
