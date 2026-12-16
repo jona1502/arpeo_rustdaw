@@ -1,4 +1,4 @@
 pub mod engine;
 pub mod samples;
 
-pub use engine::{demo_engine, Command, Engine, Track, STEPS};
+pub use engine::{Command, Engine, STEPS, Track, demo_engine};

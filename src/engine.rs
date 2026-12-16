@@ -7,9 +7,9 @@
 
 use crate::samples;
 use std::f32::consts::FRAC_PI_4;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub const STEPS: usize = 16;
 pub const MAX_VOICES: usize = 8;

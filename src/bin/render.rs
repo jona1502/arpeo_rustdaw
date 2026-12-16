@@ -2,7 +2,7 @@
 //! Aufruf  cargo run --release --bin render out.wav 4 128
 //! Argumente sind Dateiname, Anzahl Takte und BPM, alle optional.
 
-use rustdaw::{demo_engine, Command, STEPS};
+use rustdaw::{Command, STEPS, demo_engine};
 
 fn main() {
     let mut args = std::env::args().skip(1);
