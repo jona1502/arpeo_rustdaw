@@ -326,7 +326,8 @@ impl PlayheadClock {
                 self.on_position(tick, now);
             }
             Event::Transport { playing, bpm } => self.on_transport(playing, bpm, now),
-            Event::Level { .. } => {}
+            // Die Uhr übernimmt die Songposition im nächsten Commit (ADR 0019).
+            Event::Level { .. } | Event::Position { .. } => {}
         }
     }
 

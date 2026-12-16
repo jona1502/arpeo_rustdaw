@@ -106,7 +106,8 @@ impl StepGridState {
                 }
             }
             Event::Transport { playing: false, .. } => self.playhead = None,
-            Event::Transport { .. } | Event::Level { .. } => {}
+            // Das Raster zeigt das Testmuster der Engine, die Songposition betrifft es nicht.
+            Event::Transport { .. } | Event::Level { .. } | Event::Position { .. } => {}
         }
     }
 

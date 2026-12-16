@@ -68,6 +68,20 @@ pub enum Command {
         /// Index des Steps, von 0 an.
         step: u16,
     },
+    /// Springt an eine Position im Song (ADR 0019). Läuft die Wiedergabe, geht sie von dort
+    /// weiter, sonst beginnt das nächste [`Command::Play`] dort. Ein Sprung an den Anfang ist
+    /// `Seek { tick: 0 }`.
+    Seek {
+        /// Ziel in Ticks ab Songanfang (960 pro Viertelnote). Die Engine rechnet mit der Tempo
+        /// Karte ihres Wiedergabeplans in Samples um.
+        tick: u64,
+    },
+    /// Schaltet die Schleife an oder aus (ADR 0019). Den Bereich kennt die Engine aus ihrem
+    /// Wiedergabeplan, nicht aus diesem Befehl.
+    SetLoop {
+        /// `true` schaltet die Schleife ein.
+        on: bool,
+    },
 }
 
 /// Ziel einer Pegelmessung.
@@ -106,10 +120,22 @@ pub enum Event {
         /// Tempo in Schlägen pro Minute, so wie die Engine es nach dem Begrenzen nutzt.
         bpm: f32,
     },
-    /// Aktuelle Position des Playheads.
+    /// Aktueller Step des Testmusters der Engine (16 Steps, ein Takt in Endlosschleife).
+    ///
+    /// Bleibt für den Übergang, solange die Beat Seite das Testmuster nutzt, und entfällt mit
+    /// ADR 0016. Die Position im Song meldet [`Event::Position`].
     Playhead {
         /// Index des Steps, von 0 an.
         step: u16,
+    },
+    /// Position der Wiedergabe im Song (ADR 0019). Die Engine meldet sie etwa 60 mal pro
+    /// Sekunde, solange sie spielt, und nach [`Command::Stop`] und [`Command::Seek`].
+    Position {
+        /// Position in Ticks ab Songanfang (960 pro Viertelnote).
+        tick: u64,
+        /// Kennung des Wiedergabeplans, zu dessen Tempo Karte der Wert gehört. 0 heißt: kein
+        /// Plan.
+        plan: u32,
     },
     /// Neuer Pegel für ein Ziel.
     Level {
@@ -212,5 +238,71 @@ mod tests {
             }
         );
         assert_ne!(MeterTarget::Master, MeterTarget::Track(TrackId(0)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn protocol_version_is_2() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+    }
+
+    #[test]
+    fn seek_and_set_loop_compare_by_value() {
+        assert_eq!(Command::Seek { tick: 3840 }, Command::Seek { tick: 3840 });
+        assert_ne!(Command::Seek { tick: 0 }, Command::Seek { tick: 1 });
+        // Die volle Breite passt, auch weit hinter jedem realistischen Song.
+        assert_eq!(
+            Command::Seek { tick: u64::MAX },
+            Command::Seek { tick: u64::MAX }
+        );
+        assert_eq!(Command::SetLoop { on: true }, Command::SetLoop { on: true });
+        assert_ne!(
+            Command::SetLoop { on: true },
+            Command::SetLoop { on: false }
+        );
+        assert_ne!(Command::Seek { tick: 0 }, Command::Stop);
+    }
+
+    #[test]
+    fn position_carries_tick_and_plan() {
+        let event = Event::Position {
+            tick: 7 * 3840 + 960,
+            plan: 3,
+        };
+        match event {
+            Event::Position { tick, plan } => {
+                assert_eq!(tick, 7 * 3840 + 960);
+                assert_eq!(plan, 3);
+            }
+            other => panic!("unerwartetes Ereignis: {other:?}"),
+        }
+        assert_ne!(
+            Event::Position { tick: 1, plan: 0 },
+            Event::Position { tick: 1, plan: 1 }
+        );
+        assert_ne!(
+            Event::Position { tick: 0, plan: 0 },
+            Event::Playhead { step: 0 }
+        );
+    }
+
+    #[test]
+    fn new_variants_stay_copy_and_small() {
+        // Größe und `!needs_drop` gelten für das ganze Enum, hier zur Sicherheit noch einmal
+        // ausdrücklich mit den neuen Varianten als Werte.
+        let commands = [
+            Command::Seek { tick: u64::MAX },
+            Command::SetLoop { on: true },
+        ];
+        let copied = commands;
+        assert_eq!(commands, copied);
+        let position = Event::Position {
+            tick: u64::MAX,
+            plan: u32::MAX,
+        };
+        let copied = position;
+        assert_eq!(position, copied);
+        assert!(std::mem::size_of::<Command>() <= 16);
+        assert!(std::mem::size_of::<Event>() <= 24);
     }
 }

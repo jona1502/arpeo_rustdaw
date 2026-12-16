@@ -328,6 +328,8 @@ impl<C: Clock> EngineLink for MockEngine<C> {
             }
             // Wie in der Bridge: andere Parameter kennt die Mock Engine nicht.
             Command::SetParam { .. } => {}
+            // Songposition und Schleife folgen im nächsten Commit (ADR 0019).
+            Command::Seek { .. } | Command::SetLoop { .. } => {}
         }
     }
 
