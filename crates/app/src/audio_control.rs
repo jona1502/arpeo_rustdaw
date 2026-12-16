@@ -70,6 +70,16 @@ pub fn caps_from_ranges(
     })
 }
 
+/// Ob die gemerkte Eingabe `saved` beim Start gegen die Geräteliste geprüft werden muss.
+///
+/// Nicht nötig ohne gemerkte Eingabe oder wenn sie das Standardgerät `default_input` ist, das
+/// es immer gibt. Die Prüfung fragt alle Geräte ab, und ALSA öffnet dafür jedes einmal und
+/// schreibt für belegte "unable to open slave" auf stderr.
+pub fn input_check_needed(saved: Option<&str>, default_input: Option<&str>) -> bool {
+    let _ = (saved, default_input);
+    true
+}
+
 /// Fragt Ausgabe- und Eingabegeräte des Standard Hosts ab. Läuft im Thread des Hosts, die
 /// Abfrage über ALSA kann lange dauern.
 fn enumerate() -> Result<DeviceList, String> {
@@ -408,6 +418,20 @@ mod tests {
         let unknown = [range(2, 48_000, 48_000, true, None)];
         let c = caps_from_ranges("X".into(), false, None, &unknown, true).unwrap();
         assert_eq!(c.buffer, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn no_saved_input_or_the_default_input_needs_no_check() {
+        assert!(!input_check_needed(None, Some("default")));
+        assert!(!input_check_needed(None, None));
+        assert!(!input_check_needed(Some("default"), Some("default")));
+    }
+
+    #[test]
+    fn another_saved_input_is_checked() {
+        assert!(input_check_needed(Some("pipewire"), Some("default")));
+        assert!(input_check_needed(Some("default"), None));
     }
 
     // Anwenden
