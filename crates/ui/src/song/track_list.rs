@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use rustdaw_model::{Project, Track};
+use rustdaw_model::{Project, Slot, Track, TrackKind};
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
 pub const VISIBLE_SLOTS: usize = 5;
@@ -26,12 +26,18 @@ impl SlotWindow {
 
     /// Indizes der gezeigten Plätze.
     pub const fn range(self) -> Range<usize> {
-        unimplemented!()
+        match self {
+            Self::AE => 0..VISIBLE_SLOTS,
+            Self::FJ => VISIBLE_SLOTS..2 * VISIBLE_SLOTS,
+        }
     }
 
     /// Beschriftung im Umschalter, "A-E" oder "F-J".
     pub const fn label(self) -> &'static str {
-        unimplemented!()
+        match self {
+            Self::AE => "A-E",
+            Self::FJ => "F-J",
+        }
     }
 }
 
@@ -48,26 +54,54 @@ pub struct SendChip {
 
 /// Formatiert einen Pegel für die Chips: eine Nachkommastelle und " dB", also `-14.0 dB`.
 /// Minus unendlich wird `-∞ dB`, kein Wert (NaN) `- dB`, ein Wert, der auf null rundet, `0.0 dB`.
-pub fn db_label(_db: f32) -> String {
-    unimplemented!()
+pub fn db_label(db: f32) -> String {
+    if db == f32::NEG_INFINITY {
+        return "-∞ dB".to_string();
+    }
+    if db.is_nan() {
+        return "- dB".to_string();
+    }
+    let text = format!("{db:.1}");
+    // Kleine negative Werte runden auf "-0.0", das ist kein sinnvoller Anblick.
+    let text = if text == "-0.0" { "0.0" } else { &text };
+    format!("{text} dB")
 }
 
 /// Die Spuren, die die Spurliste zeigt: alles außer Bus Spuren. Busse sind Send Ziele ohne
 /// eigene Zeile im Entwurf.
-pub fn list_tracks(_project: &Project) -> impl Iterator<Item = &Track> {
-    std::iter::empty()
+pub fn list_tracks(project: &Project) -> impl Iterator<Item = &Track> {
+    project.tracks.iter().filter(|t| t.kind != TrackKind::Bus)
 }
 
 /// Die Insert Plätze im Fenster: der Name des Plugins oder `None` für einen freien Platz.
 /// Immer [`VISIBLE_SLOTS`] Einträge.
-pub fn insert_cells(_track: &Track, _window: SlotWindow) -> Vec<Option<&str>> {
-    unimplemented!()
+pub fn insert_cells(track: &Track, window: SlotWindow) -> Vec<Option<&str>> {
+    window
+        .range()
+        .map(|i| match track.inserts.get(i) {
+            Some(Slot::Plugin { name, .. }) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Die belegten Sends im Fenster in Platz Reihenfolge. Freie Plätze zeigt die Liste nicht,
 /// am Ende steht ein einziges "+".
-pub fn send_chips(_project: &Project, _track: &Track, _window: SlotWindow) -> Vec<SendChip> {
-    unimplemented!()
+pub fn send_chips(project: &Project, track: &Track, window: SlotWindow) -> Vec<SendChip> {
+    window
+        .range()
+        .filter_map(|slot| {
+            let send = track.sends.get(slot)?;
+            let target = send.target?;
+            Some(SendChip {
+                slot,
+                name: project
+                    .track(target)
+                    .map_or_else(|| "?".to_string(), |t| t.name.clone()),
+                level: db_label(send.level_db),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -77,7 +111,6 @@ mod tests {
     use rustdaw_model::{Rgb, Send, Slot, TrackId, TrackKind};
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn windows_cover_slots_zero_to_five_and_five_to_ten() {
         assert_eq!(SlotWindow::AE.range(), 0..5);
         assert_eq!(SlotWindow::FJ.range(), 5..10);
@@ -86,7 +119,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn window_labels_and_default() {
         assert_eq!(SlotWindow::AE.label(), "A-E");
         assert_eq!(SlotWindow::FJ.label(), "F-J");
@@ -95,7 +127,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn db_label_has_one_decimal_and_unit() {
         assert_eq!(db_label(-14.0), "-14.0 dB");
         assert_eq!(db_label(-18.0), "-18.0 dB");
@@ -106,7 +137,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn db_label_never_shows_negative_zero_and_handles_non_finite_values() {
         assert_eq!(db_label(-0.0), "0.0 dB");
         assert_eq!(db_label(-0.04), "0.0 dB");
@@ -115,7 +145,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn list_tracks_hides_buses() {
         let p = demo_project();
         assert_eq!(list_tracks(&p).count(), 8);
@@ -131,7 +160,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_cells_show_plugins_then_free_slots() {
         let p = demo_project();
         assert_eq!(
@@ -142,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_cells_follow_the_window_for_plugins_in_f_to_j() {
         let mut t = Track::new(TrackId(0), "T", Rgb(0, 0, 0), TrackKind::Audio);
         t.inserts[5] = Slot::Plugin {
@@ -164,7 +191,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_chips_name_the_bus_and_format_the_level() {
         let p = demo_project();
         let chips = send_chips(&p, drums(&p), SlotWindow::AE);
@@ -187,7 +213,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_chips_skip_free_slots_and_survive_a_missing_target() {
         let p = demo_project();
         let mut t = drums(&p).clone();
