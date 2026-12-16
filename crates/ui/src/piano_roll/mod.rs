@@ -3,6 +3,7 @@
 pub mod geometry;
 pub mod notes;
 pub mod view;
+pub mod wiring;
 
 use rustdaw_model::{ClipContent, ClipId, Note, Project, TrackId};
 
