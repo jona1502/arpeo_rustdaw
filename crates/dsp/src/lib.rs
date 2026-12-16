@@ -16,6 +16,9 @@ pub mod lfo;
 /// Bandbegrenzte Oszillatoren (PolyBLEP), Sinus, Saege, Rechteck, Dreieck.
 pub mod osc;
 /// Vorgerechnete Klangquellen wie Drum Samples.
+/// Algorithmischer Stereo Hall.
+pub mod reverb;
+/// Klangquellen, vorab in Puffer gerechnet.
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
 pub mod sanitize;
