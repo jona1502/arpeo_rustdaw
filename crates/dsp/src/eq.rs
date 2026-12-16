@@ -1,5 +1,6 @@
 //! Parametrischer Equalizer aus fuenf Biquad Baendern.
 
+use crate::biquad::{FilterKind, StereoBiquad};
 use crate::effect::Effect;
 
 /// Anzahl der Baender.
@@ -12,6 +13,16 @@ pub const PEAK_2: usize = 2;
 pub const PEAK_3: usize = 3;
 /// Index des High Shelf.
 pub const HIGH_SHELF: usize = 4;
+
+const KINDS: [FilterKind; NUM_BANDS] = [
+    FilterKind::LowShelf,
+    FilterKind::Peak,
+    FilterKind::Peak,
+    FilterKind::Peak,
+    FilterKind::HighShelf,
+];
+
+const DEFAULT_FREQS: [f32; NUM_BANDS] = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
 
 /// Parameter eines Bandes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,53 +38,99 @@ impl BandParams {
     }
 }
 
+struct Band {
+    params: BandParams,
+    enabled: bool,
+    filter: StereoBiquad,
+}
+
 /// Low Shelf, drei Peaks und High Shelf, jedes Band einzeln abschaltbar.
+///
+/// Standardmaessig sind alle Baender aktiv und stehen auf 0 dB, der EQ
+/// klingt dann neutral.
 pub struct ParametricEq {
-    _sr: f32,
+    bands: [Band; NUM_BANDS],
 }
 
 impl ParametricEq {
     pub fn new(sr: f32) -> Self {
-        Self { _sr: sr }
+        let bands = std::array::from_fn(|i| {
+            let params = BandParams::new(
+                DEFAULT_FREQS.get(i).copied().unwrap_or(1000.0),
+                if i == LOW_SHELF || i == HIGH_SHELF {
+                    std::f32::consts::FRAC_1_SQRT_2
+                } else {
+                    1.0
+                },
+                0.0,
+            );
+            let kind = KINDS.get(i).copied().unwrap_or(FilterKind::Peak);
+            Band {
+                params,
+                enabled: true,
+                filter: StereoBiquad::new(sr, kind, params.freq, params.q, params.gain_db),
+            }
+        });
+        Self { bands }
     }
 
-    /// Setzt ein Band. Ein ungueltiger Index wird ignoriert.
-    pub fn set_band(&mut self, _index: usize, _params: BandParams) {
-        todo!("implemented in next commit")
+    /// Setzt ein Band. Ein ungueltiger Index wird ignoriert, ungueltige
+    /// Werte begrenzt der Filter.
+    pub fn set_band(&mut self, index: usize, params: BandParams) {
+        if let Some(b) = self.bands.get_mut(index) {
+            b.params = params;
+            b.filter.set_params(params.freq, params.q, params.gain_db);
+        }
     }
 
     /// Parameter eines Bandes, `None` bei ungueltigem Index.
-    pub fn band(&self, _index: usize) -> Option<BandParams> {
-        todo!("implemented in next commit")
+    pub fn band(&self, index: usize) -> Option<BandParams> {
+        self.bands.get(index).map(|b| b.params)
     }
 
-    /// Schaltet ein Band ein oder aus (Bypass).
-    pub fn set_enabled(&mut self, _index: usize, _on: bool) {
-        todo!("implemented in next commit")
+    /// Schaltet ein Band ein oder aus (Bypass). Beim Einschalten startet
+    /// der Filter mit leerem Speicher.
+    pub fn set_enabled(&mut self, index: usize, on: bool) {
+        if let Some(b) = self.bands.get_mut(index) {
+            if on && !b.enabled {
+                b.filter.reset();
+            }
+            b.enabled = on;
+        }
     }
 
     /// Ob das Band aktiv ist. Ungueltiger Index ergibt false.
-    pub fn enabled(&self, _index: usize) -> bool {
-        todo!("implemented in next commit")
+    pub fn enabled(&self, index: usize) -> bool {
+        self.bands.get(index).is_some_and(|b| b.enabled)
     }
 
     /// Springt ohne Glaettung auf alle Zielparameter.
     pub fn snap(&mut self) {
-        todo!("implemented in next commit")
+        for b in &mut self.bands {
+            b.filter.snap();
+        }
     }
 }
 
 impl Effect for ParametricEq {
     fn reset(&mut self) {
-        todo!("implemented in next commit")
+        for b in &mut self.bands {
+            b.filter.reset();
+        }
     }
 
-    fn set_sample_rate(&mut self, _sr: f32) {
-        todo!("implemented in next commit")
+    fn set_sample_rate(&mut self, sr: f32) {
+        for b in &mut self.bands {
+            b.filter.set_sample_rate(sr);
+        }
     }
 
-    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {
-        todo!("implemented in next commit")
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for b in &mut self.bands {
+            if b.enabled {
+                b.filter.process(left, right);
+            }
+        }
     }
 }
 
@@ -83,7 +140,6 @@ mod tests {
     use crate::testutil::{SR, gain_db_at, rms, sine};
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flat_by_default() {
         let mut eq = ParametricEq::new(SR);
         for freq in [50.0, 300.0, 1500.0, 5000.0, 15_000.0] {
@@ -92,7 +148,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn peak_band_boosts_at_center() {
         let mut eq = ParametricEq::new(SR);
         eq.set_band(PEAK_2, BandParams::new(1500.0, 4.0, 6.0));
@@ -103,7 +158,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn shelves_and_peak_combine() {
         let mut eq = ParametricEq::new(SR);
         eq.set_band(LOW_SHELF, BandParams::new(150.0, 0.707, 6.0));
@@ -116,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bypassed_band_does_nothing() {
         let mut eq = ParametricEq::new(SR);
         eq.set_band(PEAK_2, BandParams::new(1500.0, 4.0, 6.0));
@@ -130,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_band_index_is_ignored() {
         let mut eq = ParametricEq::new(SR);
         eq.set_band(99, BandParams::new(1000.0, 1.0, 6.0));
@@ -141,7 +193,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extreme_params_stay_finite() {
         let bad = [0.0, -1.0, 1e9, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
         let noise = sine(997.0, 2400);
@@ -163,7 +214,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_input_gives_finite_output() {
         let mut eq = ParametricEq::new(SR);
         eq.set_band(PEAK_1, BandParams::new(1000.0, 1.0, 6.0));
@@ -174,7 +224,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_clears_state() {
         let mut eq = ParametricEq::new(SR);
         eq.set_band(PEAK_2, BandParams::new(200.0, 10.0, 12.0));
@@ -191,7 +240,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sample_rate_change_keeps_response() {
         let mut eq = ParametricEq::new(44_100.0);
         eq.set_band(PEAK_2, BandParams::new(1500.0, 4.0, 6.0));
@@ -201,7 +249,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unequal_lengths_do_not_panic() {
         let mut eq = ParametricEq::new(SR);
         let mut l = [0.1; 8];
