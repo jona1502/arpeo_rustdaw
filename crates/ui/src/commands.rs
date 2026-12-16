@@ -101,6 +101,8 @@ pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
 pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
 /// Kennung: zwischen Song und Beat Seite wechseln.
 pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
+/// Kennung: Fenster Audio Einstellungen öffnen.
+pub const AUDIO_SETTINGS: CommandId = CommandId("audio.settings");
 /// Kennung: Send Spur (Bus) hinzufügen.
 pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
 /// Kennung: gewählte Spur umbenennen.
@@ -454,5 +456,18 @@ mod tests {
         assert!(r.register(info("a", "Alpha")).is_ok());
         let ids: Vec<_> = search(&r, "").iter().map(|c| c.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_audio_settings_without_a_shortcut() {
+        let registry = default_registry();
+        let info = registry.get(AUDIO_SETTINGS).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "audio.settings");
+        assert_eq!(info.title, "Audio Einstellungen");
+        assert_eq!(info.category, "Audio");
+        assert!(info.default_keys.is_empty());
+        // Die Palette findet ihn über den Titel.
+        assert!(search(&registry, "audio ein").contains(&AUDIO_SETTINGS));
     }
 }

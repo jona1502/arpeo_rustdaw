@@ -158,8 +158,8 @@ mod tests {
     }
 
     #[test]
-    fn file_track_and_tools_are_disabled_placeholders_for_now() {
-        for menu in [Menu::File, Menu::Track, Menu::Tools] {
+    fn file_and_track_are_disabled_placeholders_for_now() {
+        for menu in [Menu::File, Menu::Track] {
             assert!(!menu.items().is_empty(), "{menu:?} ist leer");
             assert!(
                 menu.items()
@@ -214,5 +214,22 @@ mod tests {
         assert_eq!(shortcut_text("tab"), "Tab");
         assert_eq!(shortcut_text("ctrl-b"), "Strg+B");
         assert_eq!(shortcut_text(""), "");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tools_opens_the_audio_settings_and_keeps_the_other_placeholder() {
+        use crate::commands::AUDIO_SETTINGS;
+        assert!(
+            Menu::Tools
+                .items()
+                .contains(&MenuItem::Command(AUDIO_SETTINGS))
+        );
+        assert!(
+            Menu::Tools
+                .items()
+                .iter()
+                .any(|i| matches!(i, MenuItem::Disabled(t) if t.contains("Tempo")))
+        );
     }
 }
