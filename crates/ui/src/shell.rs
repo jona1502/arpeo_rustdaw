@@ -63,8 +63,9 @@ use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
+use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
-use crate::piano_roll::wiring::{clip_meter, ghost_notes, selected_clip};
+use crate::piano_roll::wiring::{clip_meter, selected_clip};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, Key};
 use crate::prefs::{MemoryPreferences, Preferences};
@@ -1241,7 +1242,7 @@ impl Shell {
             .map(|(_, clip, _)| clip_meter(project, clip));
         // Noten der anderen MIDI Clips im selben Zeitraum, blass unter den eigenen.
         let ghosts = chosen.as_ref().map_or_else(Vec::new, |(track, clip, _)| {
-            ghost_notes(project, *track, clip.id)
+            ghosts::collect(project, *track, clip.id)
         });
         self.piano.update(cx, |piano, cx| {
             piano.set_ghost_notes(ghosts, cx);
