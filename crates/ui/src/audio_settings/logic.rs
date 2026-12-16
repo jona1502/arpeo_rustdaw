@@ -147,10 +147,10 @@ pub fn resolve_selection(list: &DeviceList, wanted: &AudioSelection) -> Resolved
                 Some(r) => format!(
                     "{} wird von \"{}\" nicht unterstützt, {} gewählt",
                     rate_text(wanted.sample_rate.unwrap_or(0)),
-                    out.name,
+                    out.shown_name(),
                     rate_text(r)
                 ),
-                None => format!("\"{}\" nennt keine Sample Rate", out.name),
+                None => format!("\"{}\" nennt keine Sample Rate", out.shown_name()),
             });
         }
         selection.sample_rate = rate;
@@ -159,7 +159,7 @@ pub fn resolve_selection(list: &DeviceList, wanted: &AudioSelection) -> Resolved
             notes.push(format!(
                 "Puffer {} wird von \"{}\" nicht unterstützt, Treiber Standard gewählt",
                 wanted.buffer.unwrap_or(0),
-                out.name
+                out.shown_name()
             ));
         }
         selection.buffer = buffer;
@@ -193,7 +193,7 @@ fn pick<'a>(
     if let Some(name) = wanted {
         notes.push(format!(
             "{what} \"{name}\" nicht gefunden, Standard \"{}\" gewählt",
-            fallback.name
+            fallback.shown_name()
         ));
     }
     Some(fallback)
@@ -454,7 +454,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn notes_name_the_device_by_its_label() {
         let mut l = list();
         l.outputs[1].label = "Volt 1 Analoges Stereo".into();

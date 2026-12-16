@@ -26,7 +26,7 @@ pub struct Message {
 }
 
 /// Längste Anzeige eines Gerätenamens in den Auswahlfeldern, in Zeichen.
-const NAME_MAX: usize = 36;
+const NAME_MAX: usize = 44;
 
 /// Was das Fenster weiß und anzeigt.
 #[derive(Clone, Debug)]
@@ -77,10 +77,12 @@ impl SettingsModel {
             Ok(list) => {
                 let resolved = resolve_selection(&list, &self.draft);
                 self.draft = resolved.selection;
+                let mut notes = resolved.notes;
+                notes.extend(list.notice.clone());
                 self.list = Some(list);
-                self.message = (!resolved.notes.is_empty()).then(|| Message {
+                self.message = (!notes.is_empty()).then(|| Message {
                     kind: MessageKind::Info,
-                    text: resolved.notes.join(". "),
+                    text: notes.join(". "),
                 });
             }
             Err(reason) => {
@@ -99,38 +101,40 @@ impl SettingsModel {
         self.loading
     }
 
+    /// Die Ausgabegeräte, die das Feld zeigt (siehe [`visible`]).
+    fn visible_outputs(&self) -> Vec<&DeviceCaps> {
+        self.list.as_ref().map_or_else(Vec::new, |l| {
+            visible(&l.outputs, self.draft.output.as_deref(), self.show_advanced)
+        })
+    }
+
+    /// Die Eingabegeräte, die das Feld zeigt (siehe [`visible`]).
+    fn visible_inputs(&self) -> Vec<&DeviceCaps> {
+        self.list.as_ref().map_or_else(Vec::new, |l| {
+            visible(&l.inputs, self.draft.input.as_deref(), self.show_advanced)
+        })
+    }
+
     /// Einträge des Feldes Ausgabegerät.
     pub fn output_items(&self) -> Vec<String> {
-        self.list
-            .as_ref()
-            .map_or_else(Vec::new, |l| names(&l.outputs))
+        names(&self.visible_outputs())
     }
 
     /// Gewählter Eintrag des Feldes Ausgabegerät.
     pub fn output_selected(&self) -> Option<usize> {
         let name = self.draft.output.as_deref()?;
-        self.list
-            .as_ref()?
-            .outputs
-            .iter()
-            .position(|d| d.name == name)
+        self.visible_outputs().iter().position(|d| d.name == name)
     }
 
     /// Einträge des Feldes Eingabegerät.
     pub fn input_items(&self) -> Vec<String> {
-        self.list
-            .as_ref()
-            .map_or_else(Vec::new, |l| names(&l.inputs))
+        names(&self.visible_inputs())
     }
 
     /// Gewählter Eintrag des Feldes Eingabegerät.
     pub fn input_selected(&self) -> Option<usize> {
         let name = self.draft.input.as_deref()?;
-        self.list
-            .as_ref()?
-            .inputs
-            .iter()
-            .position(|d| d.name == name)
+        self.visible_inputs().iter().position(|d| d.name == name)
     }
 
     /// Einträge des Feldes Sample Rate, nur die des gewählten Ausgabegeräts.
@@ -175,10 +179,10 @@ impl SettingsModel {
     /// Wählt das Ausgabegerät `index`. Rate und Puffer fallen auf den Standard zurück, wenn das
     /// neue Gerät sie nicht kann. Liefert, ob sich etwas geändert hat.
     pub fn choose_output(&mut self, index: usize) -> bool {
-        let Some(list) = &self.list else {
+        let Some(name) = self.visible_outputs().get(index).map(|d| d.name.clone()) else {
             return false;
         };
-        let Some(name) = list.outputs.get(index).map(|d| d.name.clone()) else {
+        let Some(list) = &self.list else {
             return false;
         };
         if self.draft.output.as_deref() == Some(name.as_str()) {
@@ -204,12 +208,7 @@ impl SettingsModel {
 
     /// Wählt das Eingabegerät `index`.
     pub fn choose_input(&mut self, index: usize) -> bool {
-        let Some(name) = self
-            .list
-            .as_ref()
-            .and_then(|l| l.inputs.get(index))
-            .map(|d| d.name.clone())
-        else {
+        let Some(name) = self.visible_inputs().get(index).map(|d| d.name.clone()) else {
             return false;
         };
         if self.draft.input.as_deref() == Some(name.as_str()) {
@@ -340,7 +339,9 @@ impl SettingsModel {
 
     /// Ob die Liste technische Geräte für "Erweitert" enthält.
     pub fn has_advanced(&self) -> bool {
-        false
+        self.list
+            .as_ref()
+            .is_some_and(|l| l.outputs.iter().chain(&l.inputs).any(|d| d.advanced))
     }
 
     /// Ob die technischen Geräte gerade eingeblendet sind.
@@ -349,31 +350,67 @@ impl SettingsModel {
     }
 
     /// Blendet die technischen Geräte ein oder aus. Liefert, ob sich etwas geändert hat.
-    pub fn set_show_advanced(&mut self, _on: bool) -> bool {
-        false
+    pub fn set_show_advanced(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.show_advanced, on) != on
     }
 
     /// Die Zeile unter dem Ausgabegerät: auf welchem Gerät die laufende Ausgabe spielt.
     pub fn playing_text(&self) -> Option<String> {
-        None
+        let list = self.list.as_ref()?;
+        let device = match self.applied.output.as_deref() {
+            Some(name) => list
+                .output(name)
+                .map_or_else(|| name.to_owned(), |d| d.hardware_name().to_owned()),
+            None => list.default_output()?.hardware_name().to_owned(),
+        };
+        Some(format!("Spielt auf: {device}"))
     }
 
     /// Die Zeile unter dem Eingabegerät: welches Gerät die Auswahl meint.
     pub fn input_device_text(&self) -> Option<String> {
-        None
+        let list = self.list.as_ref()?;
+        let device = match self.draft.input.as_deref() {
+            Some(name) => list.input(name)?,
+            None => list.default_input()?,
+        };
+        Some(format!("Gerät: {}", device.hardware_name()))
     }
 
     /// Beginnt eine neue Geräteabfrage. Liefert `false`, wenn schon eine läuft.
     pub fn begin_refresh(&mut self) -> bool {
-        false
+        !std::mem::replace(&mut self.loading, true)
     }
 }
 
-/// Anzeigenamen einer Geräteliste, das Standardgerät mit Zusatz.
-fn names(devices: &[DeviceCaps]) -> Vec<String> {
+/// Die Geräte, die ein Feld zeigt: alle für Menschen, die technischen (ALSA) nur mit
+/// "Erweitert", oder wenn eines gewählt ist, oder wenn es keine anderen gibt.
+fn visible<'a>(
+    devices: &'a [DeviceCaps],
+    chosen: Option<&str>,
+    show_advanced: bool,
+) -> Vec<&'a DeviceCaps> {
+    let only_advanced = devices.iter().all(|d| d.advanced);
     devices
         .iter()
-        .map(|d| display_name(&d.name, d.is_default, NAME_MAX))
+        .filter(|d| {
+            !d.advanced || show_advanced || only_advanced || chosen == Some(d.name.as_str())
+        })
+        .collect()
+}
+
+/// Anzeigenamen einer Geräteliste: das Label, technische Geräte mit "ALSA: " davor. Ein
+/// Gerät ohne Label zeigt seinen Namen, als Standardgerät mit Zusatz.
+fn names(devices: &[&DeviceCaps]) -> Vec<String> {
+    devices
+        .iter()
+        .map(|d| {
+            let shown = if d.advanced {
+                format!("ALSA: {}", d.shown_name())
+            } else {
+                d.shown_name().to_owned()
+            };
+            display_name(&shown, d.is_default && d.label.is_empty(), NAME_MAX)
+        })
         .collect()
 }
 
@@ -690,7 +727,6 @@ mod tests {
     // Namen für Menschen und "Erweitert"
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_lists_show_friendly_names_and_hide_alsa_devices() {
         let m = friendly("default");
         assert_eq!(
@@ -714,7 +750,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn advanced_shows_alsa_devices_marked_and_indices_follow_the_visible_list() {
         let mut m = friendly("default");
         assert!(m.set_show_advanced(true));
@@ -735,7 +770,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_running_alsa_device_stays_visible_while_advanced_is_hidden() {
         let m = friendly("sysdefault:CARD=Generic");
         assert_eq!(m.output_items().len(), 4);
@@ -744,7 +778,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_list_with_only_alsa_devices_shows_them_all() {
         let mut list = friendly_list();
         list.outputs.retain(|d| d.advanced);
@@ -759,7 +792,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_playing_line_names_the_device_behind_the_running_output() {
         let mut m = friendly("default");
         assert_eq!(
@@ -785,7 +817,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_a_list_there_is_no_playing_line() {
         let m = SettingsModel::new(running());
         assert_eq!(m.playing_text(), None);
@@ -793,7 +824,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_notice_of_the_list_is_shown() {
         let mut list = friendly_list();
         list.notice = Some("PipeWire nicht erreichbar".into());
@@ -809,7 +839,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn refresh_loads_again_and_keeps_a_draft_that_still_exists() {
         let mut m = friendly("default");
         assert!(m.choose_output(1));
