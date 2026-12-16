@@ -24,6 +24,9 @@ const RMS_SECS: f32 = 0.010;
 const SMOOTH_SECS: f32 = 0.005;
 /// Kleinster erkannter Pegel (-120 dB), schuetzt vor log10(0).
 const MIN_LEVEL: f32 = 1e-6;
+/// Groesster erkannter Schluesselpegel (+100 dB). Haelt den Effektivwert endlich und
+/// laesst den Detektor nach einer riesigen Spitze schnell wieder arbeiten.
+const MAX_KEY: f32 = 1e5;
 /// Faktor von dB auf den natuerlichen Logarithmus des Amplitudenfaktors.
 const DB_TO_NEPER: f32 = std::f32::consts::LN_10 / 20.0;
 /// Absenkung in dB, ab der die automatische Rueckstellung ganz langsam ist.
@@ -292,8 +295,11 @@ impl Compressor {
 
     /// Erkannter Pegel (linear) eines Kanals.
     fn detect(mode: DetectorMode, ms: &mut f32, rms_coef: f32, key: f32) -> f32 {
+        // Ohne Grenze liesse ein riesiger, endlicher Schluessel key * key ueberlaufen, der
+        // Mittelwert wuerde unendlich und im naechsten Sample NaN.
+        let key = key.abs().min(MAX_KEY);
         match mode {
-            DetectorMode::Peak => key.abs(),
+            DetectorMode::Peak => key,
             DetectorMode::Rms => {
                 *ms = flush_denormal(*ms + rms_coef * (key * key - *ms));
                 ms.sqrt() * SQRT_2
@@ -690,7 +696,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rms_detector_recovers_from_a_huge_key_sample() {
         // Ein endlicher, aber riesiger Schluessel laesst key * key ueberlaufen.
         let rms_comp = || {
