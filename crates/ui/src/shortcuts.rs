@@ -111,6 +111,14 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Tempo ändern (mit Umschalt schneller)",
             ),
             ("Doppelklick auf einen MIDI Clip", "Piano Roll öffnen"),
+            (
+                "Audiodatei ablegen",
+                "Neue Spur mit dem Dateinamen (leere Audiospur wird übernommen)",
+            ),
+            (
+                "Alt beim Ablegen",
+                "Clip auf die Spur unter der Maus legen, ohne neue Spur",
+            ),
             ("Doppelklick auf eine leere Spur", "Clip anlegen"),
             (
                 "Doppelklick auf die leere Sektionsleiste",
