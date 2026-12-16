@@ -248,3 +248,72 @@ fn render_with_sidechain_and_all_kinds_does_not_allocate() {
     }
     assert_eq!(measured, 0);
 }
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn graph_process_does_not_allocate() {
+    use rustdaw_engine::graph::{Edge, Graph, GraphProcessor, Node, Ports, Sidechain};
+
+    /// Saegezahn als Quelle.
+    struct Saw(f32);
+    impl Node for Saw {
+        fn process(&mut self, l: &mut [f32], r: &mut [f32], _: Option<Sidechain<'_>>) {
+            for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+                self.0 = (self.0 + 0.01) % 1.0;
+                *a = self.0;
+                *b = -self.0;
+            }
+        }
+    }
+    /// Halbiert, mit Schluessel zusaetzlich mal Schluessel.
+    struct Duck;
+    impl Node for Duck {
+        fn process(&mut self, l: &mut [f32], r: &mut [f32], sc: Option<Sidechain<'_>>) {
+            l.iter_mut().chain(r.iter_mut()).for_each(|x| *x *= 0.5);
+            if let Some(sc) = sc {
+                l.iter_mut().zip(sc.left).for_each(|(x, k)| *x *= k);
+                r.iter_mut().zip(sc.right).for_each(|(x, k)| *x *= k);
+            }
+        }
+    }
+
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Bauen und Uebersetzen gehoert auf die Seite ausserhalb des Audio Threads.
+    let mut p = unmeasured(|| {
+        let mut g = Graph::new();
+        let kick = g.add_node(Ports::SOURCE).unwrap();
+        let pad = g.add_node(Ports::SOURCE).unwrap();
+        let mix = g.add_node(Ports::EFFECT).unwrap();
+        let mut prev = pad;
+        for _ in 0..6 {
+            let fx = g.add_node(Ports::KEYED).unwrap();
+            g.add_edge(Edge::main(prev, fx)).unwrap();
+            g.add_edge(Edge::sidechain(kick, fx)).unwrap();
+            prev = fx;
+        }
+        g.add_edge(Edge::main(prev, mix)).unwrap();
+        g.add_edge(Edge::main(kick, mix)).unwrap();
+        g.set_output(mix).unwrap();
+        let schedule = g.compile(128).unwrap();
+        GraphProcessor::new(schedule, |id| -> Box<dyn Node> {
+            if id == kick || id == pad {
+                Box::new(Saw(0.0))
+            } else {
+                Box::new(Duck)
+            }
+        })
+    });
+    let mut small = (vec![0.0f32; 37], vec![0.0f32; 37]);
+    let mut large = (vec![0.0f32; 1500], vec![0.0f32; 1500]);
+    let mut uneven = (vec![0.0f32; 64], vec![0.0f32; 100]);
+    p.process(&mut small.0, &mut small.1);
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for _ in 0..400 {
+        p.process(&mut small.0, &mut small.1);
+        p.process(&mut large.0, &mut large.1);
+        p.process(&mut uneven.0, &mut uneven.1);
+    }
+    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    assert!(large.0.iter().all(|x| x.is_finite()));
+    assert!(large.0.iter().any(|&x| x != 0.0));
+}
