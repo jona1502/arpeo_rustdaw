@@ -1,32 +1,282 @@
 //! Algorithmischer Stereo Hall nach Freeverb: parallele Kammfilter mit
-//! Daempfung, dahinter Allpaesse in Reihe.
+//! Daempfung, dahinter Allpaesse in Reihe, rechts leicht verstimmt fuer die
+//! Stereobreite.
+//!
+//! Alle Puffer entstehen im Konstruktor fuer die maximale Abtastrate. Die
+//! genutzte Laenge skaliert mit der aktuellen Abtastrate.
 
 use crate::effect::Effect;
+use crate::sanitize::sanitize;
+
+/// Laengen der Kammfilter in Samples bei 44,1 kHz.
+const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+/// Laengen der Allpaesse in Samples bei 44,1 kHz.
+const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
+/// Versatz des rechten Kanals in Samples bei 44,1 kHz.
+const STEREO_SPREAD: usize = 23;
+/// Eingangspegel, haelt die Summe der Kammfilter im Rahmen.
+const INPUT_GAIN: f32 = 0.015;
+/// Ausgleich fuer den kleinen Eingangspegel.
+const WET_SCALE: f32 = 3.0;
+/// Rueckkopplung der Allpaesse.
+const ALLPASS_FEEDBACK: f32 = 0.5;
+/// Groesste Vorverzoegerung in Millisekunden.
+const MAX_PREDELAY_MS: f32 = 200.0;
+/// Bezugsabtastrate der Tabellen.
+const BASE_RATE: f32 = 44_100.0;
+
+fn clean(x: f32, default: f32, lo: f32, hi: f32) -> f32 {
+    if x.is_nan() { default } else { x.clamp(lo, hi) }
+}
+
+/// Laenge bei Bezugsrate auf `rate` umrechnen und in den Puffer begrenzen.
+fn scaled(tuning: usize, rate: f32, cap: usize) -> usize {
+    ((tuning as f32 * rate / BASE_RATE).round() as usize).clamp(1, cap.max(1))
+}
+
+/// Kammfilter mit Tiefpass in der Rueckkopplung.
+struct Comb {
+    buf: Vec<f32>,
+    len: usize,
+    idx: usize,
+    store: f32,
+}
+
+impl Comb {
+    fn new(tuning: usize, max_rate: f32) -> Self {
+        let cap = (tuning as f32 * max_rate / BASE_RATE).ceil() as usize + 1;
+        Self {
+            buf: vec![0.0; cap],
+            len: cap,
+            idx: 0,
+            store: 0.0,
+        }
+    }
+
+    fn resize(&mut self, tuning: usize, rate: f32) {
+        self.len = scaled(tuning, rate, self.buf.len());
+        self.clear();
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+        self.store = 0.0;
+    }
+
+    fn tick(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
+        let out = self.buf.get(self.idx).copied().unwrap_or(0.0);
+        self.store = sanitize(out * (1.0 - damp) + self.store * damp);
+        if let Some(slot) = self.buf.get_mut(self.idx) {
+            *slot = sanitize(input + self.store * feedback);
+        }
+        self.idx += 1;
+        if self.idx >= self.len {
+            self.idx = 0;
+        }
+        out
+    }
+}
+
+/// Allpass zur Verdichtung der Echos.
+struct Allpass {
+    buf: Vec<f32>,
+    len: usize,
+    idx: usize,
+}
+
+impl Allpass {
+    fn new(tuning: usize, max_rate: f32) -> Self {
+        let cap = (tuning as f32 * max_rate / BASE_RATE).ceil() as usize + 1;
+        Self {
+            buf: vec![0.0; cap],
+            len: cap,
+            idx: 0,
+        }
+    }
+
+    fn resize(&mut self, tuning: usize, rate: f32) {
+        self.len = scaled(tuning, rate, self.buf.len());
+        self.clear();
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+    }
+
+    fn tick(&mut self, input: f32) -> f32 {
+        let held = self.buf.get(self.idx).copied().unwrap_or(0.0);
+        if let Some(slot) = self.buf.get_mut(self.idx) {
+            *slot = sanitize(input + held * ALLPASS_FEEDBACK);
+        }
+        self.idx += 1;
+        if self.idx >= self.len {
+            self.idx = 0;
+        }
+        sanitize(held - input)
+    }
+}
 
 /// Stereo Hall.
-pub struct Reverb {}
+pub struct Reverb {
+    combs_l: Vec<Comb>,
+    combs_r: Vec<Comb>,
+    allpass_l: Vec<Allpass>,
+    allpass_r: Vec<Allpass>,
+    predelay: Vec<f32>,
+    predelay_write: usize,
+    predelay_samples: usize,
+    sample_rate: f32,
+    max_sample_rate: f32,
+    room: f32,
+    damping: f32,
+    width: f32,
+    mix: f32,
+    predelay_ms: f32,
+}
 
 impl Reverb {
     /// Legt alle Puffer fuer Abtastraten bis `max_sample_rate` an.
-    pub fn new(_sample_rate: f32, _max_sample_rate: f32) -> Self {
-        Self {}
+    pub fn new(sample_rate: f32, max_sample_rate: f32) -> Self {
+        let max = clean(max_sample_rate, 48_000.0, 8_000.0, 768_000.0);
+        let predelay_cap = (MAX_PREDELAY_MS * max / 1000.0).ceil() as usize + 1;
+        let mut r = Self {
+            combs_l: COMB_TUNING.iter().map(|&t| Comb::new(t, max)).collect(),
+            combs_r: COMB_TUNING
+                .iter()
+                .map(|&t| Comb::new(t + STEREO_SPREAD, max))
+                .collect(),
+            allpass_l: ALLPASS_TUNING
+                .iter()
+                .map(|&t| Allpass::new(t, max))
+                .collect(),
+            allpass_r: ALLPASS_TUNING
+                .iter()
+                .map(|&t| Allpass::new(t + STEREO_SPREAD, max))
+                .collect(),
+            predelay: vec![0.0; predelay_cap],
+            predelay_write: 0,
+            predelay_samples: 0,
+            sample_rate: 48_000.0,
+            max_sample_rate: max,
+            room: 0.5,
+            damping: 0.5,
+            width: 1.0,
+            mix: 0.3,
+            predelay_ms: 0.0,
+        };
+        r.set_sample_rate(sample_rate);
+        r
     }
+
     /// Raumgroesse, 0 bis 1.
-    pub fn set_room_size(&mut self, _room: f32) {}
+    pub fn set_room_size(&mut self, room: f32) {
+        self.room = clean(room, self.room, 0.0, 1.0);
+    }
+
     /// Daempfung hoher Frequenzen in der Fahne, 0 bis 1.
-    pub fn set_damping(&mut self, _damping: f32) {}
+    pub fn set_damping(&mut self, damping: f32) {
+        self.damping = clean(damping, self.damping, 0.0, 1.0);
+    }
+
     /// Stereobreite, 0 mono bis 1 voll.
-    pub fn set_width(&mut self, _width: f32) {}
+    pub fn set_width(&mut self, width: f32) {
+        self.width = clean(width, self.width, 0.0, 1.0);
+    }
+
     /// Mischung, 0 trocken bis 1 nur Hall.
-    pub fn set_mix(&mut self, _mix: f32) {}
+    pub fn set_mix(&mut self, mix: f32) {
+        self.mix = clean(mix, self.mix, 0.0, 1.0);
+    }
+
     /// Vorverzoegerung in Millisekunden, bis 200.
-    pub fn set_predelay_ms(&mut self, _ms: f32) {}
+    pub fn set_predelay_ms(&mut self, ms: f32) {
+        self.predelay_ms = clean(ms, self.predelay_ms, 0.0, MAX_PREDELAY_MS);
+        self.update_predelay();
+    }
+
+    fn update_predelay(&mut self) {
+        let max = self.predelay.len().saturating_sub(1);
+        self.predelay_samples =
+            ((self.predelay_ms * self.sample_rate / 1000.0).round() as usize).min(max);
+    }
 }
 
 impl Effect for Reverb {
-    fn reset(&mut self) {}
-    fn set_sample_rate(&mut self, _sr: f32) {}
-    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+    fn reset(&mut self) {
+        for c in self.combs_l.iter_mut().chain(self.combs_r.iter_mut()) {
+            c.clear();
+        }
+        for a in self.allpass_l.iter_mut().chain(self.allpass_r.iter_mut()) {
+            a.clear();
+        }
+        self.predelay.fill(0.0);
+        self.predelay_write = 0;
+    }
+
+    /// Stellt die Laengen um und loescht dabei die Fahne.
+    fn set_sample_rate(&mut self, sr: f32) {
+        self.sample_rate = clean(sr, 48_000.0, 8_000.0, self.max_sample_rate);
+        let rate = self.sample_rate;
+        for (c, &t) in self.combs_l.iter_mut().zip(&COMB_TUNING) {
+            c.resize(t, rate);
+        }
+        for (c, &t) in self.combs_r.iter_mut().zip(&COMB_TUNING) {
+            c.resize(t + STEREO_SPREAD, rate);
+        }
+        for (a, &t) in self.allpass_l.iter_mut().zip(&ALLPASS_TUNING) {
+            a.resize(t, rate);
+        }
+        for (a, &t) in self.allpass_r.iter_mut().zip(&ALLPASS_TUNING) {
+            a.resize(t + STEREO_SPREAD, rate);
+        }
+        self.update_predelay();
+        self.reset();
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let feedback = 0.7 + 0.28 * self.room;
+        let damp = self.damping * 0.4;
+        let wet1 = WET_SCALE * (self.width * 0.5 + 0.5);
+        let wet2 = WET_SCALE * (1.0 - self.width) * 0.5;
+        let dry = 1.0 - self.mix;
+        let cap = self.predelay.len();
+
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let in_l = sanitize(*l);
+            let in_r = sanitize(*r);
+
+            // Vorverzoegerung auf dem Mono Eingang
+            let mono = (in_l + in_r) * INPUT_GAIN;
+            if let Some(slot) = self.predelay.get_mut(self.predelay_write) {
+                *slot = mono;
+            }
+            let read = (self.predelay_write + cap - self.predelay_samples) % cap.max(1);
+            let input = self.predelay.get(read).copied().unwrap_or(0.0);
+            self.predelay_write = (self.predelay_write + 1) % cap.max(1);
+
+            let mut sum_l = 0.0;
+            for c in self.combs_l.iter_mut() {
+                sum_l += c.tick(input, feedback, damp);
+            }
+            let mut sum_r = 0.0;
+            for c in self.combs_r.iter_mut() {
+                sum_r += c.tick(input, feedback, damp);
+            }
+            for a in self.allpass_l.iter_mut() {
+                sum_l = a.tick(sum_l);
+            }
+            for a in self.allpass_r.iter_mut() {
+                sum_r = a.tick(sum_r);
+            }
+
+            let wet_l = sum_l * wet1 + sum_r * wet2;
+            let wet_r = sum_r * wet1 + sum_l * wet2;
+            *l = sanitize(in_l * dry + wet_l * self.mix);
+            *r = sanitize(in_r * dry + wet_r * self.mix);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -55,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tail_exists_decays_and_is_finite() {
         let mut r = wet_reverb();
         r.set_room_size(0.5);
@@ -68,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bigger_room_rings_longer() {
         let late = |room: f32| {
             let mut r = wet_reverb();
@@ -80,7 +328,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_zero_is_dry() {
         let mut r = Reverb::new(SR, SR);
         r.set_mix(0.0);
@@ -92,7 +339,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn width_controls_stereo_difference() {
         let diff = |width: f32| {
             let mut r = wet_reverb();
@@ -105,7 +351,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn predelay_shifts_the_onset() {
         let mut r = wet_reverb();
         r.set_predelay_ms(10.0);
@@ -115,7 +360,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn damping_reduces_high_frequency_tail() {
         let energy = |damp: f32| {
             let mut r = wet_reverb();
@@ -128,7 +372,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_clears_tail() {
         let mut r = wet_reverb();
         let _ = run_impulse(&mut r, 1000);
@@ -139,7 +382,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn loud_and_invalid_input_stays_finite() {
         let mut r = wet_reverb();
         r.set_room_size(5.0);
@@ -155,7 +397,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sample_rate_change_is_safe() {
         let mut r = Reverb::new(44_100.0, 96_000.0);
         r.set_sample_rate(96_000.0);
