@@ -132,7 +132,8 @@ use rustdaw_dsp::saturation::{Saturation, SaturationMode};
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
 
 /// Plaetze je Kette.
-pub const INSERT_SLOTS: usize = 4;
+/// So viele wie das Modell (A bis J), damit jeder Platz der Oberflaeche eine Kette trifft.
+pub const INSERT_SLOTS: usize = 10;
 /// Laengster Delay Puffer in Millisekunden.
 const DELAY_MAX_MS: f32 = 2000.0;
 /// Vorausschau des Insert Limiters in Millisekunden.
@@ -460,6 +461,14 @@ impl InsertChain {
             .get(slot)
             .and_then(|s| s.fx.as_deref())
             .map(InsertFx::kind)
+    }
+
+    /// Ob die Kette das Signal gerade nicht anfasst: kein Platz belegt oder alle belegten fertig
+    /// im Bypass. Dann ist `process` bitgleich und muss fuer Stille nicht laufen.
+    pub fn is_idle(&self) -> bool {
+        self.slots
+            .iter()
+            .all(|s| s.fx.is_none() || (s.bypass && s.wet.is_settled()))
     }
 
     /// Ob der Platz im Bypass steht.

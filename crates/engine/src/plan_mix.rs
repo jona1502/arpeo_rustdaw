@@ -14,8 +14,18 @@
 //! Fader der Spur (Pegel, Pan mit gleicher Leistung, Mute, Solo) in die Summe vor dem Master. Nach
 //! dem Fader misst das Meter der Spur. Spuren dahinter mischen wie vorher mit den festen Werten
 //! ihres Plans direkt in die Summe, ohne Meter.
+//!
+//! **Inserts.** Es gibt [`PLAN_MIX_TRACKS`] Insert Ketten. Welche eine Spur nimmt, steht in
+//! `PlanTrack::inserts`, die Nummer vergibt die app je Spur und nicht je Index: zieht ein neuer
+//! Plan eine Spur an einen anderen Index, nimmt sie dieselbe Kette mit, Fahnen und Parameter
+//! bleiben. Der Bus laeuft vor dem Fader durch die Kette (Pre Fader, wie beim Testmuster). Eine
+//! Kette mit Effekt laeuft auch, wenn der Bus im Stueck kein Signal bekommt (mit Stille), so
+//! klingen Hall und Delay nach dem Clip aus. Eine leere oder ganz umgangene Kette laeuft nicht,
+//! der Bus bleibt bitgleich. Instanzen kommen wie bei allen Ketten ueber `InsertTarget::Plan`
+//! und den Instanzring.
 
 use crate::engine::PARAM_RAMP_MS;
+use crate::insert::InsertChain;
 use crate::meter::{ChunkStats, MeterWriter};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{MAX_TRACK_GAIN, Plan, PlanTrack};
@@ -59,6 +69,10 @@ pub(crate) struct PlanMixer {
     faders: Box<[(Ramp, Ramp)]>,
     /// Werte nach dem Fader fuer die Meter seit dem letzten [`PlanMixer::commit_meters`].
     stats: Box<[ChunkStats]>,
+    /// Insert Ketten, Nummer aus `PlanTrack::inserts`.
+    chains: Box<[InsertChain]>,
+    /// Kette je Spur (Index im Plan) im laufenden Stueck, aus [`PlanMixer::begin`].
+    route: Box<[Option<usize>]>,
 }
 
 impl PlanMixer {
@@ -73,7 +87,21 @@ impl PlanMixer {
             faders: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
                 .into_boxed_slice(),
             stats: vec![ChunkStats::default(); PLAN_MIX_TRACKS].into_boxed_slice(),
+            chains: (0..PLAN_MIX_TRACKS)
+                .map(|_| InsertChain::new(sample_rate))
+                .collect(),
+            route: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
         }
+    }
+
+    /// Insert Kette mit der Nummer `chain`, `None` ab `PLAN_MIX_TRACKS`.
+    pub(crate) fn chain(&self, chain: usize) -> Option<&InsertChain> {
+        self.chains.get(chain)
+    }
+
+    /// Wie [`PlanMixer::chain`], veraenderlich.
+    pub(crate) fn chain_mut(&mut self, chain: usize) -> Option<&mut InsertChain> {
+        self.chains.get_mut(chain)
     }
 
     /// Beginnt ein Stueck: die Fader zielen auf die Werte der Spuren von `plan` (Startwerte des
@@ -84,6 +112,9 @@ impl PlanMixer {
     /// als leer.
     pub(crate) fn begin(&mut self, plan: &Plan) {
         let solo = plan.tracks.iter().any(|t| t.solo);
+        for (i, route) in self.route.iter_mut().enumerate() {
+            *route = plan.tracks.get(i).and_then(|t| t.inserts);
+        }
         for (i, ((fl, fr), &had_content)) in
             self.faders.iter_mut().zip(self.content.iter()).enumerate()
         {
@@ -137,28 +168,50 @@ impl PlanMixer {
         Some((l, r))
     }
 
-    /// Fuehrt jeden benutzten Bus ueber seinen Fader additiv in `out_l` und `out_r` und sammelt
-    /// die Werte nach dem Fader fuer die Meter. Ein Bus ohne Signal laesst seinen Fader auf das
-    /// Ziel springen, hoerbar ist das nicht.
+    /// Fuehrt jeden benutzten Bus durch seine Insert Kette und ueber seinen Fader additiv in
+    /// `out_l` und `out_r` und sammelt die Werte nach dem Fader fuer die Meter. Ein Bus ohne
+    /// Signal laesst seinen Fader auf das Ziel springen, hoerbar ist das nicht. Hat seine Spur
+    /// eine arbeitende Kette, laeuft der Bus trotzdem mit Stille durch, damit Fahnen ausklingen.
     pub(crate) fn finish(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let n = out_l.len().min(out_r.len()).min(NOTE_BLOCK);
-        for (i, ((&used, (fl, fr)), stats)) in self
-            .used
+        let Self {
+            bus_l,
+            bus_r,
+            used,
+            faders,
+            stats,
+            chains,
+            route,
+            ..
+        } = self;
+        for (i, (((&used, (fl, fr)), stats), &route)) in used
             .iter()
-            .zip(self.faders.iter_mut())
-            .zip(self.stats.iter_mut())
+            .zip(faders.iter_mut())
+            .zip(stats.iter_mut())
+            .zip(route.iter())
             .enumerate()
         {
-            if !used {
+            let chain = route
+                .and_then(|c| chains.get_mut(c))
+                .filter(|c| !c.is_idle());
+            if !used && chain.is_none() {
                 fl.snap();
                 fr.snap();
                 continue;
             }
             let at = i * NOTE_BLOCK;
-            let (Some(bl), Some(br)) = (self.bus_l.get(at..at + n), self.bus_r.get(at..at + n))
+            let (Some(bl), Some(br)) = (bus_l.get_mut(at..at + n), bus_r.get_mut(at..at + n))
             else {
                 continue; // kann nicht vorkommen, die Busse fassen `NOTE_BLOCK` Frames
             };
+            if !used {
+                bl.fill(0.0);
+                br.fill(0.0);
+            }
+            // Pre Fader: die Kette sieht den Bus vor Pegel, Pan, Mute und Solo.
+            if let Some(chain) = chain {
+                chain.process(bl, br);
+            }
             for (((dl, dr), &l), &r) in out_l
                 .iter_mut()
                 .zip(out_r.iter_mut())

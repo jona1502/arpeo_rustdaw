@@ -188,6 +188,16 @@ impl Playback {
         self.pos = start;
     }
 
+    /// Insert Kette der Plan Spuren mit der Nummer `chain` (siehe `plan_mix`).
+    pub(crate) fn chain(&self, chain: usize) -> Option<&crate::insert::InsertChain> {
+        self.mixer.chain(chain)
+    }
+
+    /// Wie [`Playback::chain`], veraenderlich.
+    pub(crate) fn chain_mut(&mut self, chain: usize) -> Option<&mut crate::insert::InsertChain> {
+        self.mixer.chain_mut(chain)
+    }
+
     /// Pegel des aktuellen Stroms im zuletzt gerenderten Frame.
     fn stream_gain(&self, playing: bool) -> f32 {
         if !playing || self.plan.is_none() {

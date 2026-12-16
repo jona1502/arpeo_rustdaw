@@ -102,7 +102,6 @@ fn max_step(out: &[[f32; 2]], ch: usize) -> f32 {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn an_empty_chain_is_bit_identical_to_no_chain() {
     for block in [1usize, 37, 256, 1000] {
         let mut outs = Vec::new();
@@ -128,7 +127,6 @@ fn an_empty_chain_is_bit_identical_to_no_chain() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_limiter_insert_on_a_plan_track_changes_its_output() {
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(7))], vec![dc(0, 0.4)]));
     kind(&mut tx, 7, 0, Some(InsertKind::Limiter));
@@ -151,7 +149,6 @@ fn a_limiter_insert_on_a_plan_track_changes_its_output() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn inserts_run_in_slot_order_before_the_fader() {
     // Saettigung vor einem Limiter auf -20 dB: der Limiter begrenzt, was die Saettigung liefert.
     // Umgekehrt hebt die Saettigung (Ausgang +12 dB) den begrenzten Pegel wieder an.
@@ -181,7 +178,6 @@ fn inserts_run_in_slot_order_before_the_fader() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_parameter_change_is_heard_live_and_glides() {
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(1))], vec![dc(0, 0.3)]));
     kind(&mut tx, 1, 4, Some(InsertKind::Saturation));
@@ -208,7 +204,6 @@ fn echo(tx: &mut CommandSender, chain: usize) {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_delay_tail_rings_on_after_the_clip() {
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(4))], vec![burst(0, 0.5, 480)]));
     echo(&mut tx, 4);
@@ -225,18 +220,20 @@ fn a_delay_tail_rings_on_after_the_clip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_plan_swap_keeps_the_effect_state_of_a_moved_track() {
     let tail_after_swap = |chain_after: usize| {
         let (mut e, mut tx) = engine(plan(1, vec![track(Some(4))], vec![burst(0, 0.5, 480)]));
         echo(&mut tx, 4);
         tx.send(Command::Play).unwrap();
         render(&mut e, 3000, 256);
-        // Neuer Plan: eine neue Spur davor, die alte Spur rueckt auf Index 1, ohne Bereiche.
+        // Neuer Plan: eine neue Spur davor, die alte Spur rueckt auf Index 1, ihr Stoss ist
+        // vorbei. Ein spaeter Bereich haelt das Testmuster still.
+        let mut later = burst(0, 0.5, 480);
+        later.start_sample = LONG;
         tx.set_plan(plan(
             2,
             vec![track(None), track(Some(chain_after))],
-            Vec::new(),
+            vec![later],
         ))
         .unwrap();
         let out = render(&mut e, 12_000, 256);
@@ -251,7 +248,6 @@ fn a_plan_swap_keeps_the_effect_state_of_a_moved_track() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn plan_chains_take_every_slot_and_ignore_unknown_targets() {
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(0))], Vec::new()));
     for slot in 0..INSERT_SLOTS {
@@ -288,7 +284,6 @@ fn plan_chains_take_every_slot_and_ignore_unknown_targets() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn insert_slots_cover_the_ten_slots_of_the_song() {
     assert_eq!(INSERT_SLOTS, 10);
 }

@@ -531,7 +531,7 @@ impl Engine {
     pub fn insert_kind(&self, target: InsertTarget, slot: usize) -> Option<InsertKind> {
         match target {
             InsertTarget::Track(i) => self.inserts.get(i),
-            InsertTarget::Plan(_) => None,
+            InsertTarget::Plan(c) => self.playback.chain(c),
             InsertTarget::Master => Some(&self.master_inserts),
         }
         .and_then(|c| c.kind(slot))
@@ -541,7 +541,7 @@ impl Engine {
     pub fn insert_sidechain(&self, target: InsertTarget, slot: usize) -> Option<usize> {
         match target {
             InsertTarget::Track(i) => self.inserts.get(i),
-            InsertTarget::Plan(_) => None,
+            InsertTarget::Plan(c) => self.playback.chain(c),
             InsertTarget::Master => Some(&self.master_inserts),
         }
         .and_then(|c| c.sidechain(slot))
@@ -551,7 +551,7 @@ impl Engine {
     fn chain_mut(&mut self, target: InsertTarget) -> Option<&mut InsertChain> {
         match target {
             InsertTarget::Track(i) => self.inserts.get_mut(i),
-            InsertTarget::Plan(_) => None,
+            InsertTarget::Plan(c) => self.playback.chain_mut(c),
             InsertTarget::Master => Some(&mut self.master_inserts),
         }
     }
@@ -651,8 +651,11 @@ impl Engine {
                     slot,
                     source,
                 } => {
-                    // Eine unbekannte Quellspur wird ignoriert, `None` loest die Quelle immer.
-                    let known = source.is_none_or(|src| src < self.tracks.len());
+                    // Eine unbekannte Quellspur wird ignoriert, `None` loest die Quelle immer. Plan
+                    // Ketten haben keine Schluessel, sie nehmen nur `None`.
+                    let known = source.is_none_or(|src| {
+                        src < self.tracks.len() && !matches!(target, InsertTarget::Plan(_))
+                    });
                     if let Some(chain) = self.chain_mut(target).filter(|_| known) {
                         chain.set_sidechain(slot, source);
                     }

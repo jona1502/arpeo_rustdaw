@@ -834,7 +834,6 @@ fn render_into_the_master_tap_neither_allocates_nor_frees() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn inserts_on_plan_tracks_neither_allocate_nor_free() {
     use rustdaw_engine::{INSERT_SLOTS, InsertKind, InsertTarget, PLAN_MIX_TRACKS, PlanTrack};
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
