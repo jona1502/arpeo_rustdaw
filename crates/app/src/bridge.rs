@@ -123,6 +123,25 @@ impl LevelMeter {
     }
 }
 
+/// Merkt sich, ob der cpal Stream einen Fehler gemeldet hat.
+///
+/// Der Fehler Callback läuft unter ALSA im Audio Thread und darf dort weder ausgeben noch
+/// sperren. Er setzt nur das Flag, gemeldet wird außerhalb des Audio Threads.
+#[derive(Debug, Default)]
+pub struct StreamHealth {
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl StreamHealth {
+    /// Audio Thread: markiert den Stream als fehlerhaft, ohne Allokation, Sperre oder Ausgabe.
+    pub fn mark_failed(&self) {}
+
+    /// Ob seit dem Start ein Fehler gemeldet wurde.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+}
+
 /// Der Inhalt des Audio Callbacks: rendert `data` und misst den Pegel.
 ///
 /// Die Engine rendert immer Stereo. Hat das Gerät mehr oder weniger Kanäle, geht das Ergebnis
@@ -663,6 +682,17 @@ mod tests {
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 0, &meter);
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 1, &meter);
         render_block(&mut engine, &mut scratch, &mut [0.0; 7], 2, &meter);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stream_health_remembers_a_failure() {
+        let health = StreamHealth::default();
+        assert!(!health.has_failed());
+        health.mark_failed();
+        assert!(health.has_failed());
+        health.mark_failed();
+        assert!(health.has_failed());
     }
 
     #[test]
