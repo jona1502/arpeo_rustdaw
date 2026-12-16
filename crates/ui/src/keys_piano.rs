@@ -124,7 +124,7 @@ impl KeysPiano {
 
     /// Tonhöhen der gehaltenen Tasten, so wie sie beim Drücken galten (für die Anzeige).
     pub fn held_pitches(&self) -> Vec<u8> {
-        Vec::new()
+        self.held.iter().map(|(_, pitch)| *pitch).collect()
     }
 
     /// Lässt alle gehaltenen Tasten los (Fokusverlust) und liefert ihre Tonhöhen.
@@ -228,7 +228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn held_pitches_keep_the_pitch_from_the_press() {
         let mut p = KeysPiano::new();
         assert!(p.held_pitches().is_empty());
