@@ -598,6 +598,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn format_shows_low_hertz_with_decimals() {
+        let rate = KnobSpec::new(0.05, 10.0, 0.8, Mapping::Log, Unit::Hz);
+        assert_eq!(rate.format(0.8), "0,80 Hz");
+        assert_eq!(rate.format(0.05), "0,05 Hz");
+        assert_eq!(rate.format(9.5), "9,50 Hz");
+        assert_eq!(rate.format(10.0), "10 Hz");
+        let hpf = KnobSpec::new(0.0, 2000.0, 0.0, Mapping::Log, Unit::Hz);
+        assert_eq!(hpf.format(0.0), "0 Hz");
+    }
+
+    #[test]
     fn drag_up_raises_without_jumping() {
         let mut k = KnobState::new(DB);
         k.begin_drag(300.0, false);
