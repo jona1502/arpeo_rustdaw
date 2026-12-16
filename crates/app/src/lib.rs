@@ -4,3 +4,5 @@ pub mod audio_conf;
 #[cfg(feature = "gui")]
 pub mod audio_probe;
 pub mod bridge;
+#[cfg(feature = "audio")]
+pub mod stream_host;

@@ -301,13 +301,16 @@ impl LevelMeter {
     }
 }
 
-/// Merkt sich, ob der cpal Stream einen Fehler gemeldet hat.
+/// Zählt Fehler des cpal Streams und Blöcke, die zu spät fertig wurden.
 ///
 /// Der Fehler Callback läuft unter ALSA im Audio Thread und darf dort weder ausgeben noch
-/// sperren. Er setzt nur das Flag, gemeldet wird außerhalb des Audio Threads.
+/// sperren. Er und der Audio Callback zählen nur mit Atomics, gemeldet wird außerhalb des
+/// Audio Threads.
 #[derive(Debug, Default)]
 pub struct StreamHealth {
     failed: std::sync::atomic::AtomicBool,
+    errors: AtomicU32,
+    overruns: AtomicU32,
 }
 
 impl StreamHealth {
@@ -316,10 +319,31 @@ impl StreamHealth {
         self.failed.store(true, Ordering::Relaxed);
     }
 
+    /// Audio Thread: ein Block war später fertig als seine Dauer, es gab einen Aussetzer.
+    pub fn mark_overrun(&self) {}
+
+    /// Anzahl der Aussetzer: Stream Fehler plus zu spät fertige Blöcke seit dem Start oder
+    /// dem letzten [`StreamHealth::reset`].
+    pub fn dropouts(&self) -> u32 {
+        let _ = (&self.errors, &self.overruns);
+        0
+    }
+
+    /// Setzt die Zähler auf 0, etwa nach dem Neustart der Ausgabe. Das Flag bleibt.
+    pub fn reset(&self) {}
+
     /// Ob seit dem Start ein Fehler gemeldet wurde.
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
+}
+
+/// Ob ein Block mit `frames` Frames bei `rate` Hz länger gerechnet wurde, als er dauert.
+///
+/// Audio Thread: nur Ganzzahl Arithmetik, keine Division durch 0.
+pub fn deadline_missed(elapsed: std::time::Duration, frames: usize, rate: u32) -> bool {
+    let _ = (elapsed, frames, rate);
+    false
 }
 
 /// Der Inhalt des Audio Callbacks: rendert `data`, wendet die Master Verstärkung an und misst
@@ -381,6 +405,21 @@ pub fn render_block(
     }
 }
 
+/// Der Zugang zu einer Engine: Befehlskanal und Abspielposition.
+#[allow(dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
+pub struct EngineHandle {
+    tx: Sender<EngineCommand>,
+    playhead: Arc<AtomicUsize>,
+}
+
+/// Eine neue Demo Engine für `sample_rate`. Die Engine geht in den Audio Callback, der Zugang
+/// zu ihr in [`BridgeCore::adopt`].
+pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
+    let (engine, tx) = demo_engine(sample_rate);
+    let playhead = engine.playhead();
+    (engine, EngineHandle { tx, playhead })
+}
+
 /// Eine Spur, wie die Engine sie beim Start hat, als Startdaten für die Oberfläche.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InitialTrack {
@@ -436,6 +475,12 @@ impl BridgeCore {
             initial,
         };
         (core, engine)
+    }
+
+    /// Wechselt auf eine neue Engine, etwa nach einer anderen Sample Rate. Sie bekommt den Stand
+    /// der Oberfläche (Steps, Tempo, Wiedergabe), die alte Engine bekommt nichts mehr.
+    pub fn adopt(&mut self, handle: EngineHandle) {
+        let _ = handle;
     }
 
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
@@ -1446,5 +1491,129 @@ mod tests {
                 .zip(&expected)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
+    }
+
+    // Aussetzer zählen
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn dropouts_count_errors_and_overruns_and_reset_clears_them() {
+        let health = StreamHealth::default();
+        assert_eq!(health.dropouts(), 0);
+        health.mark_failed();
+        health.mark_overrun();
+        health.mark_overrun();
+        assert_eq!(health.dropouts(), 3);
+        assert!(health.has_failed());
+        health.reset();
+        assert_eq!(health.dropouts(), 0);
+        assert!(health.has_failed(), "das Flag meldet nur den ersten Fehler");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_counters_saturate_instead_of_wrapping() {
+        let health = StreamHealth::default();
+        health.errors.store(u32::MAX, Ordering::Relaxed);
+        health.mark_failed();
+        health.mark_overrun();
+        assert_eq!(health.dropouts(), u32::MAX);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_block_is_late_when_rendering_takes_longer_than_it_lasts() {
+        use std::time::Duration;
+        // 128 Frames bei 48 kHz dauern 2,666 ms.
+        assert!(!deadline_missed(Duration::from_micros(2_000), 128, 48_000));
+        assert!(deadline_missed(Duration::from_micros(2_700), 128, 48_000));
+        assert!(deadline_missed(Duration::from_millis(50), 128, 48_000));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_deadline_check_never_divides_by_zero_or_overflows() {
+        use std::time::Duration;
+        assert!(!deadline_missed(Duration::from_secs(9), 128, 0));
+        assert!(!deadline_missed(Duration::from_secs(9), 0, 48_000));
+        assert!(!deadline_missed(Duration::ZERO, usize::MAX, 1));
+        assert!(!deadline_missed(
+            Duration::from_secs(1),
+            usize::MAX,
+            u32::MAX
+        ));
+    }
+
+    // Engine tauschen, ohne dass die Oberfläche etwas merkt
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_engine_gets_the_steps_tempo_and_transport_of_the_old_one() {
+        let (mut core, _old) = BridgeCore::demo(SR);
+        core.send(Command::ToggleStep {
+            track: TrackId(1),
+            step: 0,
+        });
+        core.send(Command::ToggleStep {
+            track: TrackId(0),
+            step: 4,
+        });
+        core.send(Command::SetTempo { bpm: 90.0 });
+        core.send(Command::Play);
+
+        let (mut fresh, handle) = new_engine(96_000.0);
+        core.adopt(handle);
+        let mut out = vec![0.0f32; 2];
+        fresh.render(&mut out);
+        let pattern = fresh.pattern_snapshot();
+        assert!(pattern[1][0], "Snare auf Step 0 wurde eingeschaltet");
+        assert!(!pattern[0][4], "Kick auf Step 4 wurde ausgeschaltet");
+        assert!(pattern[0][0], "unberührt bleibt, was die Demo hat");
+        assert!(
+            out[0].abs() > 0.0,
+            "die Wiedergabe lief weiter, Step 0 klingt"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn after_the_swap_commands_reach_the_new_engine_only() {
+        let (mut core, mut old) = BridgeCore::demo(SR);
+        let (mut fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        core.send(Command::ToggleStep {
+            track: TrackId(2),
+            step: 1,
+        });
+        let mut out = vec![0.0f32; 2];
+        old.render(&mut out);
+        fresh.render(&mut out);
+        assert!(!old.pattern_snapshot()[2][1]);
+        assert!(fresh.pattern_snapshot()[2][1]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn swapping_does_not_report_a_playhead_jump_or_a_transport_change() {
+        let (mut core, _old) = BridgeCore::demo(SR);
+        let _ = events(&mut core);
+        let (_fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        let got = events(&mut core);
+        assert!(
+            got.iter().all(|e| matches!(e, Event::Level { .. })),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn without_a_swap_the_old_engine_keeps_getting_its_commands() {
+        // Ein gescheitertes Anwenden ruft `adopt` nie auf: alles bleibt beim alten.
+        let (mut core, mut old) = BridgeCore::demo(SR);
+        core.send(Command::Play);
+        let mut out = vec![0.0f32; 2];
+        old.render(&mut out);
+        assert!(out[0].abs() > 0.1);
     }
 }
