@@ -282,8 +282,9 @@ impl Effect for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{max_step, run_with_change, sine};
 
-    const SR: f32 = 48_000.0;
+    use crate::testutil::SR;
 
     fn wet_reverb() -> Reverb {
         let mut r = Reverb::new(SR, SR);
@@ -405,5 +406,67 @@ mod tests {
         r.set_sample_rate(f32::NAN);
         let (l, _) = run_impulse(&mut r, 5000);
         assert!(l.iter().all(|x| x.is_finite()));
+    }
+
+    /// Groesster Sprung im Fenster um `at`, einmal mit Wechsel, einmal je fuer beide festen
+    /// Einstellungen. Ein Wechsel darf nicht staerker springen als das Signal selbst.
+    fn switch_steps(set: impl Fn(&mut Reverb, f32), from: f32, to: f32) -> (f32, f32) {
+        let input: Vec<f32> = sine(100.0, 24_000).iter().map(|x| x * 0.5).collect();
+        let at = 12_120;
+        let fresh = |v: f32| {
+            let mut r = Reverb::new(SR, SR);
+            r.set_mix(0.5);
+            set(&mut r, v);
+            r
+        };
+        let window = at - 200..at + 2400;
+        let out = run_with_change(&mut fresh(from), &input, at, |r| set(r, to));
+        let switched = max_step(&out[window.clone()]);
+        let steady = [from, to]
+            .map(|v| max_step(&run_with_change(&mut fresh(v), &input, 0, |_| {})[window.clone()]))
+            .into_iter()
+            .fold(0.0, f32::max);
+        (switched, steady)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mix_change_glides() {
+        let (switched, steady) = switch_steps(Reverb::set_mix, 0.0, 1.0);
+        assert!(switched < steady * 1.2 + 1e-3, "{switched} gegen {steady}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn width_change_glides() {
+        let (switched, steady) = switch_steps(Reverb::set_width, 0.0, 1.0);
+        assert!(switched < steady * 1.2 + 1e-3, "{switched} gegen {steady}");
+    }
+
+    #[test]
+    fn room_and_damping_changes_do_not_jump() {
+        // Beide wirken nur in der Rueckkopplung der Kammfilter, ein Sprung verteilt sich dort
+        // und erscheint nicht am Ausgang. Sie brauchen keine Glaettung.
+        let (switched, steady) = switch_steps(Reverb::set_room_size, 0.0, 1.0);
+        assert!(
+            switched < steady * 1.2 + 1e-3,
+            "Raum: {switched} gegen {steady}"
+        );
+        let (switched, steady) = switch_steps(Reverb::set_damping, 1.0, 0.0);
+        assert!(
+            switched < steady * 1.2 + 1e-3,
+            "Daempfung: {switched} gegen {steady}"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mix_settles_exactly_on_the_target() {
+        let input: Vec<f32> = sine(100.0, 24_000).iter().map(|x| x * 0.5).collect();
+        let mut r = wet_reverb();
+        r.set_mix(0.0);
+        let out = run_with_change(&mut r, &input, 4000, |r| r.set_mix(1.0));
+        let wet = run_with_change(&mut wet_reverb(), &input, 0, |_| {});
+        assert_eq!(out[20_000..], wet[20_000..]);
     }
 }

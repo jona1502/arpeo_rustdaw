@@ -70,3 +70,28 @@ pub fn notch_freq(input: &[f32], output: &[f32], lo: f32, hi: f32, step: f32) ->
     }
     best.1
 }
+
+/// Groesster Betrag zwischen zwei aufeinander folgenden Samples.
+pub fn max_step(x: &[f32]) -> f32 {
+    x.windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Verarbeitet `input` auf beiden Kanaelen, ruft nach `at` Samples `change` auf und liefert den
+/// linken Kanal. So laesst sich pruefen, ob eine Parameteraenderung mitten im Lauf springt.
+pub fn run_with_change<E: Effect>(
+    fx: &mut E,
+    input: &[f32],
+    at: usize,
+    change: impl FnOnce(&mut E),
+) -> Vec<f32> {
+    let (mut l, mut r) = (input.to_vec(), input.to_vec());
+    let at = at.min(l.len());
+    let (l1, l2) = l.split_at_mut(at);
+    let (r1, r2) = r.split_at_mut(at);
+    fx.process(l1, r1);
+    change(fx);
+    fx.process(l2, r2);
+    l
+}

@@ -237,8 +237,9 @@ impl Effect for Delay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{max_step, run_with_change, sine};
 
-    const SR: f32 = 48_000.0;
+    use crate::testutil::SR;
 
     fn delay() -> Delay {
         Delay::new(SR, SR, 4000.0)
@@ -409,5 +410,54 @@ mod tests {
         let (mut l, mut r) = (vec![0.0; 2000], vec![0.0; 2000]);
         d.process(&mut l, &mut r);
         assert!(l.iter().chain(&r).all(|x| *x == 0.0));
+    }
+
+    /// 100 Hz Sinus mit 0.5, durch 5 ms Verzoegerung genau gegenphasig. Bei Frame 4920 liegt die
+    /// Differenz zwischen Trocken und Effekt auf ihrem Maximum.
+    fn glide_input() -> Vec<f32> {
+        sine(100.0, 14_400).iter().map(|x| x * 0.5).collect()
+    }
+
+    fn glide_delay(feedback: f32, mix: f32) -> Delay {
+        let mut d = delay();
+        d.set_time_ms(5.0);
+        d.set_damping_hz(20_000.0);
+        d.set_feedback(feedback);
+        d.set_mix(mix);
+        d
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mix_change_glides_and_settles_on_the_target() {
+        let input = glide_input();
+        let out = run_with_change(&mut glide_delay(0.0, 0.0), &input, 4920, |d| d.set_mix(1.0));
+        // Ohne Glaettung springt der Ausgang hier um fast 1.0.
+        let step = max_step(&out);
+        assert!(step < 0.02, "Sprung bei der Mischung: {step}");
+        let wet = run_with_change(&mut glide_delay(0.0, 1.0), &input, 0, |_| {});
+        assert_eq!(out[12_000..], wet[12_000..], "Mischung steht am Ende auf 1");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn feedback_change_glides() {
+        let input = glide_input();
+        let out = run_with_change(&mut glide_delay(0.0, 1.0), &input, 4920, |d| {
+            d.set_feedback(0.9)
+        });
+        let step = max_step(&out[4000..]);
+        assert!(step < 0.02, "Sprung bei der Rueckkopplung: {step}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn damping_change_glides() {
+        let input = glide_input();
+        let mut d = glide_delay(0.9, 1.0);
+        d.set_damping_hz(100.0);
+        let out = run_with_change(&mut d, &input, 4920, |d| d.set_damping_hz(20_000.0));
+        let step = max_step(&out[4000..]);
+        assert!(step < 0.02, "Sprung bei der Daempfung: {step}");
     }
 }
