@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
-use rustdaw_engine::{Command as EngineCommand, Engine, demo_engine};
+use rustdaw_engine::{Command as EngineCommand, Engine, demo_engine, enable_ftz_daz};
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
@@ -689,7 +689,13 @@ pub fn start_output(
             let mut master = MasterStage::new(gain, rate as f32);
             let mut scratch = [0.0f32; SCRATCH_LEN];
             let channels = usize::from(channels);
+            let mut denormals_off = false;
             let callback: Callback = Box::new(move |data: &mut [f32]| {
+                // Der Schalter gilt je Thread, also im Callback und nur beim ersten Aufruf.
+                if !denormals_off {
+                    enable_ftz_daz();
+                    denormals_off = true;
+                }
                 let begin = std::time::Instant::now();
                 render_block(
                     &mut engine,
