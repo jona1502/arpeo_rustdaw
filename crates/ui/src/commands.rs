@@ -149,7 +149,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 33] = [
+    const DEFAULTS: [CommandInfo; 34] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -328,6 +328,12 @@ pub fn default_registry() -> CommandRegistry {
             id: TRACK_EXPAND_ALL,
             title: "Alle Spuren ausklappen",
             category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: MIXER_RESET_CLIPS,
+            title: "Clip-Anzeigen zurücksetzen",
+            category: "Mixer",
             default_keys: &[],
         },
         CommandInfo {
@@ -753,7 +759,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_reset_clips_in_the_palette() {
         let r = default_registry();
         let info = r.get(MIXER_RESET_CLIPS).expect("Befehl fehlt");

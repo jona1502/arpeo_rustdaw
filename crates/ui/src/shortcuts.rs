@@ -162,6 +162,18 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Effekt wählen oder entfernen",
             ),
             ("Doppelklick auf Fader", "Fader auf 0 dB zurücksetzen"),
+            (
+                "Klick auf die Peak Zahl",
+                "Peak Anzeige und Haltelinien des Kanalzugs zurücksetzen",
+            ),
+            (
+                "Klick auf die Clip Lampe",
+                "Clip-Anzeige des Kanalzugs löschen",
+            ),
+            (
+                "Befehlspalette: Clip-Anzeigen zurücksetzen",
+                "Alle Clip-Anzeigen im Mixer löschen",
+            ),
         ],
     },
     ContextGroup {
@@ -589,7 +601,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mixer_group_explains_the_meter_clicks_and_the_reset_command() {
         let groups = all_groups(&default_registry());
         let mixer = rows_of(&groups, "Mixer");
