@@ -15,9 +15,9 @@
 //! * Bei einer Auswahl bekommen alle gewählten Audio Clips dieselbe Änderung in dB, jeder
 //!   bleibt in seinem Bereich.
 
-use rustdaw_model::{Clip, ClipId, Project};
+use rustdaw_model::{Clip, ClipContent, ClipId, Project};
 
-use super::edit::ReplaceClipEdit;
+use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of};
 use super::geometry::Rect;
 use super::group::GroupClipEdit;
 
@@ -41,54 +41,102 @@ pub const HANDLE_PAD: f32 = 6.0;
 pub const MIN_CLIP_W: f32 = 56.0;
 
 /// `db` im erlaubten Bereich. NaN wird 0 dB, minus unendlich der kleinste Wert.
-pub fn clamp_gain_db(_db: f32) -> f32 {
-    1000.0
+pub fn clamp_gain_db(db: f32) -> f32 {
+    if db.is_nan() {
+        0.0
+    } else {
+        db.clamp(GAIN_MIN_DB, GAIN_MAX_DB)
+    }
 }
 
 /// Ob der Wert als minus unendlich gilt.
-pub fn is_silent(_db: f32) -> bool {
-    false
+pub fn is_silent(db: f32) -> bool {
+    db <= GAIN_MIN_DB
 }
 
 /// Linearer Faktor zu `db`, 0 bei minus unendlich.
-pub fn db_to_linear(_db: f32) -> f32 {
-    -1.0
+pub fn db_to_linear(db: f32) -> f32 {
+    let db = clamp_gain_db(db);
+    if is_silent(db) {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
 }
 
 /// Der Wert für die Anzeige, deutsch mit Komma und Vorzeichen: "+3,0 dB", "-6,5 dB", "0,0 dB".
-pub fn format_gain(_db: f32) -> String {
-    String::new()
+pub fn format_gain(db: f32) -> String {
+    let db = clamp_gain_db(db);
+    if is_silent(db) {
+        return "-\u{221e} dB".to_owned();
+    }
+    // Auf eine Stelle gerundet, damit aus -0,04 kein "-0,0" wird.
+    let tenths = (db * 10.0).round() as i32;
+    let sign = match tenths {
+        0 => "",
+        t if t > 0 => "+",
+        _ => "-",
+    };
+    let abs = tenths.abs();
+    format!("{sign}{},{} dB", abs / 10, abs % 10)
 }
 
 /// Der Verstärkungswert eines Audio Clips, `None` bei MIDI.
-pub fn clip_gain_db(_clip: &Clip) -> Option<f32> {
-    None
+pub fn clip_gain_db(clip: &Clip) -> Option<f32> {
+    match clip.content {
+        ClipContent::Audio { gain_db, .. } => Some(gain_db),
+        ClipContent::Midi { .. } => None,
+    }
 }
 
 /// Weg des Griffs in Pixel zwischen Maximum und Minimum für einen Clip der Höhe `rect.h`.
-pub fn gain_travel(_rect: Rect) -> f32 {
-    0.0
+pub fn gain_travel(rect: Rect) -> f32 {
+    (rect.h - 2.0 * HANDLE_PAD).max(1.0)
 }
 
 /// Mitte des Griffs (senkrecht, lokal wie `rect`) für `db`.
-pub fn handle_y(_rect: Rect, _db: f32) -> f32 {
-    -1.0
+pub fn handle_y(rect: Rect, db: f32) -> f32 {
+    let db = clamp_gain_db(db);
+    let frac = (GAIN_MAX_DB - db) / (GAIN_MAX_DB - GAIN_MIN_DB);
+    rect.y + HANDLE_PAD + frac * gain_travel(rect)
 }
 
 /// Die Greifzone des Griffs, `None` bei zu schmalem Clip.
-pub fn handle_rect(_rect: Rect, _db: f32) -> Option<Rect> {
-    None
+pub fn handle_rect(rect: Rect, db: f32) -> Option<Rect> {
+    if rect.w < MIN_CLIP_W {
+        return None;
+    }
+    let cy = handle_y(rect, db);
+    Some(Rect::new(
+        rect.x + (rect.w - HANDLE_W) / 2.0,
+        cy - HANDLE_H / 2.0,
+        HANDLE_W,
+        HANDLE_H,
+    ))
 }
 
 /// Ob `(x, y)` auf dem Griff liegt.
-pub fn hit_handle(_rect: Rect, _db: f32, _x: f32, _y: f32) -> bool {
-    true
+pub fn hit_handle(rect: Rect, db: f32, x: f32, y: f32) -> bool {
+    handle_rect(rect, db).is_some_and(|h| x >= h.x && x < h.right() && y >= h.y && y < h.bottom())
 }
 
 /// Der Wert nach einem Zug um `dy` Pixel (nach unten positiv) ab `start_db`, bei einem Weg
 /// von `travel` Pixeln für den ganzen Bereich. Ohne Bewegung bleibt `start_db`.
-pub fn gain_from_drag(_start_db: f32, _dy: f32, _travel: f32, _fine: bool) -> f32 {
-    1000.0
+pub fn gain_from_drag(start_db: f32, dy: f32, travel: f32, fine: bool) -> f32 {
+    let start = clamp_gain_db(start_db);
+    if dy == 0.0 || !dy.is_finite() || !travel.is_finite() || travel <= 0.0 {
+        return start;
+    }
+    let (per_px, step) = if fine {
+        (
+            (GAIN_MAX_DB - GAIN_MIN_DB) / travel / FINE_FACTOR,
+            GAIN_FINE_STEP_DB,
+        )
+    } else {
+        ((GAIN_MAX_DB - GAIN_MIN_DB) / travel, GAIN_STEP_DB)
+    };
+    let raw = start - dy * per_px;
+    clamp_gain_db((raw / step).round() * step)
 }
 
 /// Ein laufender Zug am Griff.
@@ -121,7 +169,14 @@ impl GainDrag {
 
     /// Neuer Zeigerstand. Wechselt `fine`, setzt der Zug am aktuellen Wert neu an, damit der
     /// Wert nicht springt.
-    pub fn update(&mut self, _y: f32, _fine: bool) {}
+    pub fn update(&mut self, y: f32, fine: bool) {
+        if fine != self.fine {
+            self.base_db = self.current_db;
+            self.origin_y = y;
+            self.fine = fine;
+        }
+        self.current_db = gain_from_drag(self.base_db, y - self.origin_y, self.travel, fine);
+    }
 
     /// Der aktuelle Wert.
     pub fn db(&self) -> f32 {
@@ -130,36 +185,82 @@ impl GainDrag {
 
     /// Ob der Wert sich gegenüber dem Start geändert hat.
     pub fn moved(&self) -> bool {
-        true
+        self.current_db != self.start_db
     }
 }
 
 /// Höhe der Wellenform für einen Spitzenwert `peak` (0 bis 1) bei Faktor `linear`, auf 1
 /// begrenzt, und ob sie dabei übersteuert (über 1 gewesen wäre).
-pub fn scale_peak(_peak: f32, _linear: f32) -> (f32, bool) {
-    (-1.0, true)
+pub fn scale_peak(peak: f32, linear: f32) -> (f32, bool) {
+    if peak.is_nan() {
+        return (0.0, false);
+    }
+    let linear = if linear.is_nan() {
+        1.0
+    } else {
+        linear.max(0.0)
+    };
+    let scaled = peak.max(0.0) * linear;
+    (scaled.min(1.0), scaled > 1.0)
 }
 
 /// Edit, der `clip` auf `db` setzt. `None` bei MIDI, unbekanntem Clip oder gleichem Wert.
-pub fn gain_edit(_project: &Project, _clip: ClipId, _db: f32) -> Option<ReplaceClipEdit> {
-    None
+pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClipEdit> {
+    let before = placement_of(project, clip)?;
+    let ClipContent::Audio { asset, gain_db } = before.clip.content else {
+        return None;
+    };
+    let db = clamp_gain_db(db);
+    if db == gain_db {
+        return None;
+    }
+    let after = ClipPlacement {
+        clip: Clip {
+            content: ClipContent::Audio { asset, gain_db: db },
+            ..before.clip.clone()
+        },
+        ..before.clone()
+    };
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Gain,
+        before: Some(before),
+        after: Some(after),
+        also: None,
+    })
 }
 
 /// Die Zielwerte für eine Gruppe: jeder Audio Clip aus `ids` bekommt dieselbe Änderung in dB
 /// wie `anchor`, der auf `new_db` geht, im Bereich begrenzt. Gibt es `anchor` nicht in der
 /// Gruppe, gilt er allein.
 pub fn group_gain_targets(
-    _project: &Project,
-    _ids: &[ClipId],
-    _anchor: ClipId,
-    _new_db: f32,
+    project: &Project,
+    ids: &[ClipId],
+    anchor: ClipId,
+    new_db: f32,
 ) -> Vec<(ClipId, f32)> {
-    Vec::new()
+    let gain = |id: ClipId| placement_of(project, id).and_then(|p| clip_gain_db(&p.clip));
+    let Some(anchor_db) = gain(anchor) else {
+        return Vec::new();
+    };
+    if !ids.contains(&anchor) {
+        return vec![(anchor, clamp_gain_db(new_db))];
+    }
+    let delta = clamp_gain_db(new_db) - clamp_gain_db(anchor_db);
+    ids.iter()
+        .filter_map(|id| Some((*id, clamp_gain_db(clamp_gain_db(gain(*id)?) + delta))))
+        .collect()
 }
 
 /// Die Zielwerte für das Zurücksetzen: jeder Audio Clip aus `ids` mit Wert ungleich 0 dB.
-pub fn reset_targets(_project: &Project, _ids: &[ClipId]) -> Vec<(ClipId, f32)> {
-    Vec::new()
+pub fn reset_targets(project: &Project, ids: &[ClipId]) -> Vec<(ClipId, f32)> {
+    ids.iter()
+        .filter(|id| {
+            placement_of(project, **id)
+                .and_then(|p| clip_gain_db(&p.clip))
+                .is_some_and(|db| db != 0.0)
+        })
+        .map(|id| (*id, 0.0))
+        .collect()
 }
 
 /// Was ein Gain Zug oder Zurücksetzen ins Projekt schreibt.
@@ -173,8 +274,19 @@ pub enum GainEdit {
 
 /// Der Edit für die Zielwerte, `None` wenn sich nichts ändert. Ein Ziel ergibt einen
 /// einzelnen Edit, mehrere einen Gruppen Edit.
-pub fn gain_edits(_project: &Project, _targets: &[(ClipId, f32)]) -> Option<GainEdit> {
-    None
+pub fn gain_edits(project: &Project, targets: &[(ClipId, f32)]) -> Option<GainEdit> {
+    let mut edits: Vec<ReplaceClipEdit> = targets
+        .iter()
+        .filter_map(|(id, db)| gain_edit(project, *id, *db))
+        .collect();
+    match edits.len() {
+        0 => None,
+        1 => edits.pop().map(|e| GainEdit::Single(Box::new(e))),
+        _ => Some(GainEdit::Group(GroupClipEdit {
+            kind: ClipEditKind::Gain,
+            edits,
+        })),
+    }
 }
 
 #[cfg(test)]
@@ -241,7 +353,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamp_keeps_the_range_and_cleans_odd_values() {
         assert_eq!(clamp_gain_db(5.0), 5.0);
         assert_eq!(clamp_gain_db(99.0), GAIN_MAX_DB);
@@ -252,7 +363,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_lowest_value_is_silence() {
         assert!(is_silent(GAIN_MIN_DB));
         assert!(is_silent(-100.0));
@@ -265,7 +375,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_is_shown_with_comma_and_sign() {
         assert_eq!(format_gain(3.0), "+3,0 dB");
         assert_eq!(format_gain(-6.5), "-6,5 dB");
@@ -277,14 +386,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_audio_clips_have_a_gain() {
         assert_eq!(clip_gain_db(&audio(1, -3.0)), Some(-3.0));
         assert_eq!(clip_gain_db(&midi(2)), None);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn handle_height_maps_the_range_top_to_bottom() {
         let r = rect();
         assert!(close(handle_y(r, GAIN_MAX_DB), r.y + HANDLE_PAD));
@@ -298,7 +405,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn handle_sits_in_the_middle_and_vanishes_on_narrow_clips() {
         let r = rect();
         let h = handle_rect(r, 0.0).expect("Griff");
@@ -311,7 +417,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_handle_only_inside_the_grab_zone() {
         let r = rect();
         let cx = r.x + r.w / 2.0;
@@ -324,7 +429,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drag_moves_the_value_with_the_pointer() {
         let travel = 40.0;
         // Der ganze Weg nach oben bringt vom Minimum zum Maximum.
@@ -339,7 +443,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drag_snaps_to_steps_and_fine_is_ten_times_finer() {
         let travel = 72.0; // genau 1 dB pro Pixel
         assert!(close(gain_from_drag(0.0, -3.0, travel, false), 3.0));
@@ -351,7 +454,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drag_without_movement_keeps_an_off_grid_value() {
         assert_eq!(gain_from_drag(-3.37, 0.0, 40.0, false), -3.37);
         assert_eq!(gain_from_drag(-3.37, 0.0, 40.0, true), -3.37);
@@ -360,7 +462,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_drag_tracks_value_and_movement() {
         let mut d = GainDrag::new(ClipId(1), -3.0, 100.0, 72.0);
         assert!(!d.moved());
@@ -375,7 +476,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn switching_to_fine_does_not_jump() {
         let mut d = GainDrag::new(ClipId(1), 0.0, 100.0, 72.0);
         d.update(90.0, false);
@@ -393,7 +493,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn peaks_scale_with_the_gain_and_flag_clipping() {
         assert_eq!(scale_peak(0.5, 1.0), (0.5, false));
         let (h, clipped) = scale_peak(0.5, 1.5);
@@ -409,7 +508,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_edit_sets_and_undoes() {
         let mut p = project();
         let edit = gain_edit(&p, ClipId(1), 4.5).expect("Edit");
@@ -422,7 +520,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_edit_clamps_and_skips_no_ops() {
         let p = project();
         let edit = gain_edit(&p, ClipId(1), 99.0).expect("Edit");
@@ -435,7 +532,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_edit_keeps_everything_else_of_the_clip() {
         let mut p = project();
         let before = p.tracks[0].clips[0].clone();
@@ -450,7 +546,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn group_applies_the_same_delta_to_every_audio_clip() {
         let p = project();
         let ids = [ClipId(1), ClipId(2), ClipId(3), ClipId(4)];
@@ -463,7 +558,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn group_delta_clamps_each_clip_on_its_own() {
         let p = project();
         let ids = [ClipId(1), ClipId(3), ClipId(5)];
@@ -483,7 +577,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn group_without_the_anchor_or_audio_is_alone_or_empty() {
         let p = project();
         let alone = group_gain_targets(&p, &[ClipId(2)], ClipId(1), 5.0);
@@ -493,7 +586,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_targets_pick_audio_clips_off_zero() {
         let p = project();
         let t = reset_targets(&p, &[ClipId(1), ClipId(2), ClipId(3), ClipId(4)]);
@@ -502,7 +594,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn one_target_is_a_single_edit_and_several_one_group_step() {
         let mut p = project();
         let single = gain_edits(&p, &[(ClipId(1), 0.0)]).expect("Edit");
@@ -525,7 +616,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unchanged_targets_make_no_edit() {
         let p = project();
         assert_eq!(gain_edits(&p, &[]), None);
@@ -534,7 +624,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_to_zero_goes_through_the_same_edit() {
         let mut p = project();
         let targets = reset_targets(&p, &[ClipId(1)]);
