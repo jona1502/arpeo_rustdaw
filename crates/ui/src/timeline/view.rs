@@ -10,11 +10,22 @@
 //! Besitzer macht daraus mit [`ArrangeRequest::into_edit`] einen Edit, wendet ihn an, zeichnet
 //! ihn auf und gibt das neue Projekt mit [`TimelineView::set_project`] zurück. Die Logik steht in
 //! [`super::arrange`].
+//!
+//! # Clips bearbeiten
+//!
+//! Mit dem Werkzeug Auswahl lassen sich Clips ziehen (verschieben, Alt beim Loslassen kopiert),
+//! an den Rändern kürzen, mit Entf oder Rücktaste löschen und mit Strg+D duplizieren (siehe
+//! [`super::edit`]). Während des Ziehens ändert sich das Projekt nicht, die Ansicht zeichnet nur
+//! eine Vorschau. Beim Loslassen meldet sie genau ein [`TimelineEvent::Edit`]. Sie spiegelt den
+//! Edit in ihrer Kopie des Projekts. Der Besitzer wendet ihn auf das echte Projekt an (vorher
+//! [`ReplaceClipEdit::reserve_ids`]) und zeichnet ihn in der Historie auf. Die Kürzel gelten nur
+//! im Tastaturkontext der Zeitleiste ([`super::actions::KEY_CONTEXT`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
@@ -22,6 +33,7 @@ use gpui::{
 };
 use rustdaw_model::{ClipId, Project, SectionId, Tick, TrackId};
 
+use super::actions::{CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT};
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
     chord_bar_h, commit_name, delete_chord_request, delete_section_request, drag_chord,
@@ -29,13 +41,24 @@ use super::arrange::{
     next_section_name, plan_chord, plan_section, track_header_h,
 };
 use super::canvas::{TimelineInput, meter_at_left, timeline_canvas};
-use super::geometry::{clamp_scroll_y, rows_view_h_in, section_rect, visible_chords};
+use super::edit::{
+    DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
+};
+use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect, visible_chords};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::peaks::{PeakCache, PlaceholderPeaks};
-use super::toolstrip::{ToolstripEvent, zoom_step};
+use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
 use crate::design::{FONT_LABEL, SECTION_H, SECTION_TOP, TRACK_ROW_H};
+use crate::history::Edit;
 use crate::theme::Theme;
+
+/// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
+/// [`KEY_CONTEXT`] mit den Clip Kürzeln. So greifen Entf, Rücktaste, Strg+D und Escape der Clip
+/// Bearbeitung nie, während ein Name getippt wird.
+pub fn key_context_for(editing: bool) -> &'static str {
+    if editing { "ArrangeInput" } else { KEY_CONTEXT }
+}
 
 /// Ereignis der Zeitleiste an ihren Besitzer.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +81,12 @@ pub enum TimelineEvent {
     /// nachgerückt, die Spurliste muss ihre Kopfhöhe ([`TimelineView::track_header_h`]) neu
     /// abfragen.
     ChordsToggled(bool),
+    /// Ein Clip wurde bearbeitet (verschoben, gekürzt, kopiert, gelöscht, dupliziert). Die
+    /// Ansicht hat den Edit schon in ihrer Kopie des Projekts nachgezogen, der Besitzer wendet
+    /// ihn mit `apply_project` auf das echte Projekt an (vorher `reserve_ids`) und legt ihn in
+    /// die Historie. Bei Kopie und Duplikat folgt danach ein [`TimelineEvent::Select`] auf den
+    /// neuen Clip, bei Löschen eines auf `None`.
+    Edit(Box<ReplaceClipEdit>),
 }
 
 /// Was gerade gezogen wird.
@@ -116,10 +145,15 @@ pub struct TimelineView {
     extra_rows: usize,
     snap: Snap,
     chords_open: bool,
-    drag: Option<Drag>,
+    arrange_drag: Option<Drag>,
     editing: Option<Editing>,
     menu: Option<Menu>,
-    /// Fokus für die Texteingabe, entsteht beim ersten Zeichnen.
+    tool: Tool,
+    drag: DragState,
+    /// Der Zeiger steht auf einem Clip Rand (Mauszeiger Größe ändern).
+    hover_edge: bool,
+    /// Fokus der Zeitleiste, legt die erste Darstellung an (die Ansicht braucht dafür ein
+    /// `cx`, `new` hat keins).
     focus: Option<FocusHandle>,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -140,9 +174,12 @@ impl TimelineView {
             extra_rows: 0,
             snap: Snap::Div(4),
             chords_open: true,
-            drag: None,
+            arrange_drag: None,
             editing: None,
             menu: None,
+            tool: Tool::Select,
+            drag: DragState::default(),
+            hover_edge: false,
             focus: None,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
@@ -203,8 +240,10 @@ impl TimelineView {
     }
 
     /// Tauscht das Projekt, etwa nach einem Edit. Cache Einträge entfernter Clips verfallen,
-    /// die Scroll Position wird neu geklemmt. Meldet kein Ereignis.
+    /// die Scroll Position wird neu geklemmt, ein laufender Zug bricht ab. Meldet kein
+    /// Ereignis.
     pub fn set_project(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
+        self.drag.cancel();
         self.peaks.borrow_mut().retain_clips(|id| {
             project
                 .tracks
@@ -283,13 +322,16 @@ impl TimelineView {
         }
     }
 
-    /// Wendet ein Ereignis der Werkzeugleiste an: Snap und Zoom gehören der Zeitleiste,
-    /// das Werkzeug nicht (noch keine Werkzeuglogik).
+    /// Wendet ein Ereignis der Werkzeugleiste an: Snap und Zoom gehören der Zeitleiste. Das
+    /// Werkzeug merkt sie sich, Clips bearbeitet nur [`Tool::Select`].
     pub fn handle_toolstrip(&mut self, event: &ToolstripEvent, cx: &mut Context<Self>) {
         match *event {
             ToolstripEvent::Snap(snap) => self.set_snap(snap, cx),
             ToolstripEvent::Zoom(dir) => self.zoom(dir, cx),
-            ToolstripEvent::Tool(_) => {}
+            ToolstripEvent::Tool(tool) => {
+                self.tool = tool;
+                self.drag.cancel();
+            }
         }
     }
 
@@ -353,12 +395,148 @@ impl TimelineView {
         cx.notify();
     }
 
+    /// Zeigerstand für den Zug aus einer Fensterposition.
+    fn pointer(&self, position: gpui::Point<Pixels>, alt: bool) -> Pointer {
+        let (x, y) = self.local(position);
+        let header_h = self.header_h();
+        let track = (y >= header_h)
+            .then(|| {
+                row_at(
+                    y - header_h,
+                    self.project.tracks.len(),
+                    self.row_h,
+                    self.scroll_y,
+                )
+            })
+            .flatten()
+            .and_then(|index| self.project.tracks.get(index))
+            .map(|t| t.id);
+        Pointer {
+            tick: self.viewport.x_to_tick_f64(f64::from(x)),
+            track,
+            px: (x, y),
+            alt,
+        }
+    }
+
+    /// Spiegelt einen Edit in der eigenen Kopie des Projekts und meldet ihn.
+    fn emit_edit(&mut self, edit: ReplaceClipEdit, cx: &mut Context<Self>) {
+        edit.apply_project(Arc::make_mut(&mut self.project));
+        cx.emit(TimelineEvent::Edit(Box::new(edit)));
+    }
+
+    /// Wählt `clip` auf `track` und meldet es.
+    fn select_and_emit(&mut self, track: TrackId, clip: ClipId, cx: &mut Context<Self>) {
+        self.selected = Some(clip);
+        cx.emit(TimelineEvent::Select(Some((track, clip))));
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // Ein Zug an Sektion oder Akkord hat Vorrang, beide Züge laufen nie zugleich.
+        if self.arrange_drag.is_some() {
+            self.on_arrange_move(event, cx);
+            return;
+        }
+        self.sync_width();
+        if self.drag.is_dragging() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let pointer = self.pointer(event.position, event.modifiers.alt);
+                self.drag.update(&self.project, self.snap, pointer);
+            } else {
+                // Die Taste wurde ausserhalb losgelassen, ohne dass wir es erfuhren.
+                self.drag.cancel();
+            }
+            cx.notify();
+            return;
+        }
+        let (x, y) = self.local(event.position);
+        let edge = self.tool == Tool::Select
+            && clip_zone_in(
+                &self.project,
+                &self.viewport,
+                self.header_h(),
+                self.row_h,
+                self.scroll_y,
+                x,
+                y,
+            )
+            .is_some_and(|(_, _, zone)| zone != GrabZone::Body);
+        if edge != self.hover_edge {
+            self.hover_edge = edge;
+            cx.notify();
+        }
+    }
+
+    /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Alt beim Loslassen
+    /// macht aus dem Verschieben eine Kopie.
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.arrange_drag.is_some() {
+            self.finish_arrange_drag(event.position, cx);
+            return;
+        }
+        if !self.drag.is_dragging() {
+            return;
+        }
+        let project = &mut self.project;
+        let edit = self.drag.finish(event.modifiers.alt, || {
+            Arc::make_mut(project).next_clip_id()
+        });
+        if let Some(edit) = edit {
+            let target = edit.after.as_ref().map(|a| (a.track, a.clip.id));
+            let is_new = edit.new_clip_id().is_some();
+            self.emit_edit(edit, cx);
+            if let Some((track, clip)) = target.filter(|_| is_new) {
+                self.select_and_emit(track, clip, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Löscht den gewählten Clip.
+    fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self
+            .selected
+            .filter(|_| !self.drag.is_dragging())
+            .and_then(|id| delete_edit(&self.project, id))
+        else {
+            return;
+        };
+        self.emit_edit(edit, cx);
+        self.selected = None;
+        cx.emit(TimelineEvent::Select(None));
+        cx.notify();
+    }
+
+    /// Dupliziert den gewählten Clip direkt hinter dem Original und wählt die Kopie.
+    fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.filter(|_| !self.drag.is_dragging()) else {
+            return;
+        };
+        // Die Kennung erst vergeben, wenn es den Clip gibt.
+        if delete_edit(&self.project, id).is_none() {
+            return;
+        }
+        let new_id = Arc::make_mut(&mut self.project).next_clip_id();
+        let Some(edit) = duplicate_edit(&self.project, id, new_id) else {
+            return;
+        };
+        let target = edit.after.as_ref().map(|a| a.track);
+        self.emit_edit(edit, cx);
+        if let Some(track) = target {
+            self.select_and_emit(track, new_id, cx);
+        }
+        cx.notify();
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(focus) = &self.focus {
+            window.focus(focus, cx);
+        }
         self.sync_width();
         self.menu = None;
         // Ein Klick außerhalb der Eingabe übernimmt sie.
@@ -384,6 +562,21 @@ impl TimelineView {
             Hit::Clip { track, clip } => {
                 self.selected = Some(clip);
                 cx.emit(TimelineEvent::Select(Some((track, clip))));
+                if self.tool == Tool::Select {
+                    let zone = clip_zone_in(
+                        &self.project,
+                        &self.viewport,
+                        self.header_h(),
+                        self.row_h,
+                        self.scroll_y,
+                        x,
+                        y,
+                    )
+                    .map_or(GrabZone::Body, |(_, _, zone)| zone);
+                    let pointer = self.pointer(event.position, event.modifiers.alt);
+                    self.drag.begin(&self.project, track, clip, zone, pointer);
+                }
+                cx.notify();
             }
             Hit::Row(_) | Hit::Empty => {
                 if self.selected.take().is_some() {
@@ -441,7 +634,7 @@ impl TimelineView {
                     .iter()
                     .find(|s| s.id == id)
                     .map_or(Tick::ZERO, |s| s.start);
-                self.drag = Some(Drag {
+                self.arrange_drag = Some(Drag {
                     target: DragTarget::Section(id, kind),
                     grab: tick.saturating_sub(start),
                     preview: None,
@@ -464,7 +657,7 @@ impl TimelineView {
                 if double {
                     self.begin_edit(EditTarget::Chord(at), window, cx);
                 } else {
-                    self.drag = Some(Drag {
+                    self.arrange_drag = Some(Drag {
                         target: DragTarget::Chord(at),
                         grab: tick.saturating_sub(at),
                         preview: None,
@@ -495,7 +688,7 @@ impl TimelineView {
     fn on_right_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.sync_width();
         self.commit_editing(cx);
-        self.drag = None;
+        self.arrange_drag = None;
         let (x, y) = self.local(event.position);
         self.menu = match self.header_hit(x, y) {
             HeaderHit::Section { id, .. } => Some(MenuTarget::Section(id)),
@@ -512,7 +705,7 @@ impl TimelineView {
 
     /// Öffnet die Eingabe für `target` mit dem bisherigen Namen.
     fn begin_edit(&mut self, target: EditTarget, window: &mut Window, cx: &mut Context<Self>) {
-        self.drag = None;
+        self.arrange_drag = None;
         self.menu = None;
         self.editing = Some(Editing {
             target,
@@ -568,17 +761,17 @@ impl TimelineView {
 
     /// Mausbewegung: während des Ziehens die Vorschau nachführen. Ist die Taste schon
     /// losgelassen (Loslassen außerhalb verpasst), endet das Ziehen hier.
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.drag.is_none() {
+    fn on_arrange_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.arrange_drag.is_none() {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_drag(event.position, cx);
+            self.finish_arrange_drag(event.position, cx);
             return;
         }
         self.sync_width();
         let pointer = self.pointer_tick(event.position);
-        let Some(drag) = self.drag.as_mut() else {
+        let Some(drag) = self.arrange_drag.as_mut() else {
             return;
         };
         drag.preview = match drag.target {
@@ -598,8 +791,8 @@ impl TimelineView {
     }
 
     /// Beendet ein Ziehen und meldet die Änderung, wenn es eine gibt.
-    fn finish_drag(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag.take() else {
+    fn finish_arrange_drag(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.arrange_drag.take() else {
             return;
         };
         self.sync_width();
@@ -686,15 +879,33 @@ impl Render for TimelineView {
             snap: self.snap,
             header_h: self.header_h(),
             chords_open: self.chords_open,
-            arrange: self.drag.as_ref().and_then(|d| d.preview.clone()),
+            arrange: self.arrange_drag.as_ref().and_then(|d| d.preview.clone()),
+            preview: self.drag.preview(),
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
+        let resizing = matches!(
+            self.drag.zone(),
+            Some(GrabZone::LeftEdge | GrabZone::RightEdge)
+        );
         let mut root = div()
             .relative()
             .size_full()
             .overflow_hidden()
+            // Beim Tippen gilt nur der Eingabekontext: Entf, Rücktaste, Strg+D und Escape der
+            // Clip Kürzel greifen dann nicht, die Eingabe bekommt sie als Tasten.
+            .key_context(key_context_for(self.editing.is_some()))
             .track_focus(&focus)
+            .when(self.hover_edge || resizing, |d| d.cursor_ew_resize())
+            .on_action(cx.listener(|this, _: &DeleteClip, _, cx| this.delete_selected(cx)))
+            .on_action(cx.listener(|this, _: &DuplicateClip, _, cx| this.duplicate_selected(cx)))
+            .on_action(cx.listener(|this, _: &CancelClipDrag, _, cx| {
+                if this.drag.cancel() {
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -711,15 +922,11 @@ impl Render for TimelineView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                    this.finish_drag(event.position, cx)
-                }),
+                cx.listener(|this, event: &MouseUpEvent, _, cx| this.on_mouse_up(event, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                    this.finish_drag(event.position, cx)
-                }),
+                cx.listener(|this, event: &MouseUpEvent, _, cx| this.on_mouse_up(event, cx)),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
             .child(timeline_canvas(
@@ -730,7 +937,6 @@ impl Render for TimelineView {
         if let Some(editing) = &self.editing {
             // Die Leertaste ist in der Shell ein Kürzel, im Eingabefeld muss sie Text bleiben:
             // der Kontext "ArrangeInput" hebt es auf (siehe `run` in lib.rs).
-            root = root.key_context("ArrangeInput");
             if let Some((x, y, w, h)) = self.input_rect(editing.target) {
                 root = root.child(
                     div()
@@ -797,5 +1003,19 @@ impl TimelineView {
             .rounded(px(6.0))
             .child(row(0, "Umbenennen", true, cx))
             .child(row(1, "Löschen", false, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_replaces_the_clip_shortcut_context() {
+        // Die Clip Kürzel (Entf, Rücktaste, Strg+D, Escape) hängen an KEY_CONTEXT. Beim Tippen
+        // ist ein anderer Kontext aktiv, sie finden keine Bindung und kommen als Tasten an.
+        assert_eq!(key_context_for(false), KEY_CONTEXT);
+        assert_eq!(key_context_for(true), "ArrangeInput");
+        assert_ne!(key_context_for(true), KEY_CONTEXT);
     }
 }
