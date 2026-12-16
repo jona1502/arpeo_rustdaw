@@ -1,6 +1,9 @@
 //! Maße und Umrechnungen der Mixer Ansicht ohne gpui.
 
+use rustdaw_model::Track;
+
 use crate::mixer::db_to_position;
+use crate::song::track_list::SlotWindow;
 
 /// Breite eines Kanalzugs in Pixeln.
 pub const STRIP_W: f32 = 92.0;
@@ -61,6 +64,24 @@ pub fn slot_letter(index: usize) -> char {
     }
 }
 
+/// Eine Zeile der Insert Spalte eines Kanalzugs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotRow {
+    /// Platz in der Spur, 0 bis 9.
+    pub slot: usize,
+    /// Buchstabe des Platzes, A bis J.
+    pub letter: char,
+    /// Name des Plugins, `None` bei freiem Platz.
+    pub plugin: Option<String>,
+    /// Ob das Plugin umgangen wird, bei freiem Platz `false`.
+    pub bypass: bool,
+}
+
+/// Die Zeilen der Insert Spalte für das Fenster `window`, immer fünf, von oben nach unten.
+pub fn slot_rows(_track: &Track, _window: SlotWindow) -> Vec<SlotRow> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +133,40 @@ mod tests {
         assert_eq!(slot_letter(9), 'J');
         assert_eq!(slot_letter(10), '?');
         assert_eq!(slot_letter(usize::MAX), '?');
+    }
+
+    fn track_with(plugins: &[(usize, &str, bool)]) -> Track {
+        let mut t = Track::new(
+            rustdaw_model::TrackId(0),
+            "Drums",
+            rustdaw_model::Rgb(1, 2, 3),
+            rustdaw_model::TrackKind::Audio,
+        );
+        for &(i, name, bypass) in plugins {
+            t.inserts[i] = rustdaw_model::Slot::Plugin {
+                name: name.to_string(),
+                bypass,
+            };
+        }
+        t
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn slot_rows_cover_the_window_with_letters() {
+        let t = track_with(&[(1, "EQ", false), (6, "Comp", true)]);
+        let ae = slot_rows(&t, SlotWindow::AE);
+        assert_eq!(ae.len(), 5);
+        assert_eq!(ae[0].letter, 'A');
+        assert_eq!(ae[0].plugin, None);
+        assert_eq!(ae[1].slot, 1);
+        assert_eq!(ae[1].plugin.as_deref(), Some("EQ"));
+        assert!(!ae[1].bypass);
+        let fj = slot_rows(&t, SlotWindow::FJ);
+        assert_eq!(fj.len(), 5);
+        assert_eq!((fj[0].slot, fj[0].letter), (5, 'F'));
+        assert_eq!(fj[1].plugin.as_deref(), Some("Comp"));
+        assert!(fj[1].bypass);
+        assert_eq!(fj[4].letter, 'J');
     }
 }

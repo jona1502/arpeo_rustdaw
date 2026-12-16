@@ -653,6 +653,7 @@ impl Shell {
             MixerEdit::Volume(e) => self.state.record(e),
             MixerEdit::Pan(e) => self.state.record(e),
             MixerEdit::Flag(e) => self.state.record(e),
+            MixerEdit::Insert(e) => self.state.record(e),
         }
         cx.notify();
     }

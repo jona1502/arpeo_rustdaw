@@ -15,6 +15,27 @@ pub const FADER_RESET_DB: f32 = 0.0;
 /// Wert, auf den ein Doppelklick den Pan Regler zurücksetzt: Mitte.
 pub const PAN_RESET: f32 = 0.0;
 
+/// Was der Nutzer im Menü eines Insert Platzes gewählt hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertChoice {
+    /// Der Effekt mit diesem Index in [`crate::song::inserts::EFFECTS`] in den freien Platz.
+    Effect(usize),
+    /// Das Plugin aus dem Platz nehmen.
+    Remove,
+}
+
+/// Die Einträge des Menüs für den Platz `slot` der Spur: bei freiem Platz alle eingebauten
+/// Effekte, bei belegtem nur "Entfernen" (wie das Chip Menü der Spurliste, ohne Bypass und
+/// Verschieben). Leer, wenn der Platz nicht existiert.
+pub fn slot_menu(_track: &rustdaw_model::Track, _slot: usize) -> Vec<InsertChoice> {
+    Vec::new()
+}
+
+/// Beschriftung eines Menü Eintrags: Kurzname des Effekts oder "Entfernen".
+pub fn choice_label(_choice: InsertChoice) -> String {
+    String::new()
+}
+
 /// Fader Position 0 bis 1 für einen Pegel in dB.
 ///
 /// Nutzt die Kennlinie des Reglers ([`Scale::Level`]): abschnittsweise linear, 0 dB bei 0,75,
@@ -156,5 +177,29 @@ mod tests {
         assert_eq!(clamp_pan(0.3), 0.3);
         assert_eq!(clamp_pan(f32::NAN), 0.0);
         assert_eq!(PAN_RESET, 0.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn menu_offers_effects_for_free_and_remove_for_filled_slots() {
+        use rustdaw_model::{Rgb, Slot, Track, TrackId, TrackKind};
+        let mut t = Track::new(TrackId(0), "T", Rgb(1, 2, 3), TrackKind::Audio);
+        let free = slot_menu(&t, 0);
+        assert_eq!(free.len(), crate::song::inserts::EFFECTS.len());
+        assert_eq!(free[0], InsertChoice::Effect(0));
+        t.inserts[3] = Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        assert_eq!(slot_menu(&t, 3), [InsertChoice::Remove]);
+        assert!(slot_menu(&t, 10).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn choice_labels_use_short_names_and_german_remove() {
+        assert_eq!(choice_label(InsertChoice::Effect(0)), "EQ");
+        assert_eq!(choice_label(InsertChoice::Remove), "Entfernen");
+        assert_eq!(choice_label(InsertChoice::Effect(99)), "");
     }
 }

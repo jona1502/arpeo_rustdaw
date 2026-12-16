@@ -8,6 +8,7 @@ use rustdaw_model::Project;
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
 use crate::history::{Edit, TrackFlagEdit};
+use crate::song::inserts::SetSlotEdit;
 
 /// Ein Edit aus dem Mixer.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +19,8 @@ pub enum MixerEdit {
     Pan(SetPanEdit),
     /// Mute oder Solo einer Spur.
     Flag(TrackFlagEdit),
+    /// Einsetzen oder Entfernen eines Inserts, derselbe Edit wie auf der Song Seite.
+    Insert(SetSlotEdit),
 }
 
 impl MixerEdit {
@@ -42,6 +45,7 @@ impl MixerEdit {
                 flag,
                 value,
             }),
+            MixerEvent::Insert { .. } => return None,
         };
         Some(edit)
     }
@@ -56,6 +60,7 @@ impl MixerEdit {
             MixerEdit::Volume(e) => e,
             MixerEdit::Pan(e) => e,
             MixerEdit::Flag(e) => e,
+            MixerEdit::Insert(e) => e,
         }
     }
 }
@@ -125,5 +130,61 @@ mod tests {
             to: -6.0,
         };
         assert_eq!(MixerEdit::from_event(&p, &event), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn insert_events_become_the_song_page_edit_and_undo() {
+        use crate::mixer::InsertChoice;
+        use crate::song::inserts::EFFECTS;
+        use rustdaw_model::Slot;
+        let mut p = drums();
+        let set = MixerEvent::Insert {
+            track: TrackId(0),
+            slot: 2,
+            choice: InsertChoice::Effect(1),
+        };
+        let edit = MixerEdit::from_event(&p, &set).expect("edit");
+        let MixerEdit::Insert(inner) = &edit else {
+            panic!("kein Insert Edit");
+        };
+        assert_eq!(inner.name, "Drums");
+        edit.apply_project(&mut p);
+        assert_eq!(
+            p.track(TrackId(0)).expect("track").inserts[2],
+            Slot::Plugin {
+                name: EFFECTS[1].short.to_string(),
+                bypass: false
+            }
+        );
+        let remove = MixerEvent::Insert {
+            track: TrackId(0),
+            slot: 2,
+            choice: InsertChoice::Remove,
+        };
+        let edit = MixerEdit::from_event(&p, &remove).expect("edit");
+        edit.apply_project(&mut p);
+        assert_eq!(p.track(TrackId(0)).expect("track").inserts[2], Slot::Empty);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn impossible_insert_events_give_no_edit() {
+        use crate::mixer::InsertChoice;
+        let p = drums();
+        let cases = [
+            (TrackId(9), 0, InsertChoice::Effect(0)),
+            (TrackId(0), 10, InsertChoice::Effect(0)),
+            (TrackId(0), 0, InsertChoice::Effect(99)),
+            (TrackId(0), 0, InsertChoice::Remove),
+        ];
+        for (track, slot, choice) in cases {
+            let event = MixerEvent::Insert {
+                track,
+                slot,
+                choice,
+            };
+            assert_eq!(MixerEdit::from_event(&p, &event), None);
+        }
     }
 }

@@ -20,6 +20,7 @@ use crate::design::{
     CHIP_RADIUS, FONT_CHIP, FONT_SMALL, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
 };
 use crate::history::TrackFlag;
+use crate::mixer::InsertChoice;
 use crate::mixer::layout::{
     FADER_H, SLOT_H, STRIP_W, fader_pixel, meter_frac, slot_letter, strip_opacity, thumb_top,
 };
@@ -67,6 +68,15 @@ pub enum MixerEvent {
         flag: TrackFlag,
         /// Neuer Wert.
         value: bool,
+    },
+    /// Im Menü eines Insert Platzes wurde etwas gewählt.
+    Insert {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz in der Spur, 0 bis 9.
+        slot: usize,
+        /// Die Wahl.
+        choice: InsertChoice,
     },
 }
 
