@@ -45,6 +45,13 @@ pub fn apply_control(keys: &mut KeysPiano, control: TypingControl) {
     }
 }
 
+/// Ob Tastendrücke aufgenommen werden: Tastaturklavier an, Wiedergabe läuft, Aufnahme scharf
+/// und ein MIDI Clip offen.
+pub fn is_recording(typing: bool, playing: bool, armed: bool, clip_open: bool) -> bool {
+    let _ = (typing, playing, armed, clip_open);
+    false
+}
+
 /// Position im Clip in Ticks, `None` vor dem Clipanfang oder ab dem Clipende.
 pub fn clip_local(playhead: Tick, clip_start: Tick, clip_len: Tick) -> Option<Tick> {
     let local = playhead.0.checked_sub(clip_start.0)?;
@@ -251,6 +258,16 @@ mod tests {
         s.finish(Tick(at), LEN, grid())
             .map(|(_, a)| a)
             .unwrap_or_default()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn recording_needs_all_four_conditions() {
+        assert!(is_recording(true, true, true, true));
+        assert!(!is_recording(false, true, true, true));
+        assert!(!is_recording(true, false, true, true));
+        assert!(!is_recording(true, true, false, true));
+        assert!(!is_recording(true, true, true, false));
     }
 
     #[test]
