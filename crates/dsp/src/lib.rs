@@ -38,6 +38,8 @@ pub mod sampler;
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
 pub mod sanitize;
+/// Saettigung mit Soft, Hard, Tube und Foldback, Tone Filter und 2x Oversampling.
+pub mod saturation;
 /// Parameter Glaettung und Eingabepruefung fuer Modulationseffekte.
 pub mod smooth;
 /// Zustandsvariabler Filter (TPT) mit Tiefpass, Hochpass, Bandpass.
