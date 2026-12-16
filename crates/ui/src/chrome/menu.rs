@@ -4,7 +4,10 @@
 //! deaktivierter Platzhalter für Funktionen, die es noch nicht gibt. Die Shell führt Befehle
 //! über dieselbe Kennung aus wie die Befehlspalette.
 
-use crate::commands::CommandId;
+use crate::commands::{
+    CommandId, EDIT_REDO, EDIT_UNDO, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+};
 
 /// Ein Menü der Titelleiste.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,38 +41,89 @@ impl Menu {
 
     /// Name in der Titelleiste, wie im Entwurf englisch.
     pub const fn label(self) -> &'static str {
-        ""
+        match self {
+            Menu::File => "File",
+            Menu::Edit => "Edit",
+            Menu::View => "View",
+            Menu::Track => "Track",
+            Menu::Tools => "Tools",
+        }
     }
 
     /// Die Einträge des Menüs von oben nach unten.
     pub fn items(self) -> &'static [MenuItem] {
-        &[]
+        use MenuItem::{Command, Disabled, Separator};
+        match self {
+            Menu::File => &[
+                Disabled("Neues Projekt"),
+                Disabled("Projekt öffnen …"),
+                Separator,
+                Disabled("Speichern"),
+                Disabled("Speichern unter …"),
+                Separator,
+                Disabled("Exportieren …"),
+            ],
+            Menu::Edit => &[Command(EDIT_UNDO), Command(EDIT_REDO)],
+            Menu::View => &[
+                Command(VIEW_TOGGLE_THEME),
+                Separator,
+                Command(VIEW_TOGGLE_LEFT_DOCK),
+                Command(VIEW_TOGGLE_RIGHT_DOCK),
+                Command(VIEW_TOGGLE_BOTTOM_DOCK),
+                Separator,
+                Command(VIEW_PAGE_SONG),
+                Command(VIEW_PAGE_BEAT),
+                Command(VIEW_TOGGLE_PAGE),
+            ],
+            Menu::Track => &[
+                Disabled("Spur hinzufügen"),
+                Disabled("Spur duplizieren"),
+                Disabled("Spur löschen"),
+            ],
+            Menu::Tools => &[
+                Disabled("Tempo erkennen"),
+                Disabled("Audio Einstellungen …"),
+            ],
+        }
     }
 }
 
 /// Kürzel im gpui Format als Text für das Menü, etwa `ctrl-shift-z` als "Strg+Umschalt+Z".
-pub fn shortcut_text(_keys: &str) -> String {
-    String::new()
+pub fn shortcut_text(keys: &str) -> String {
+    keys.split('-')
+        .filter(|k| !k.is_empty())
+        .map(|key| match key {
+            "ctrl" => "Strg".to_owned(),
+            "shift" => "Umschalt".to_owned(),
+            "alt" => "Alt".to_owned(),
+            "space" => "Leertaste".to_owned(),
+            "tab" => "Tab".to_owned(),
+            "enter" => "Eingabe".to_owned(),
+            "escape" => "Esc".to_owned(),
+            other => {
+                let mut chars = other.chars();
+                chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join("+")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::{
-        EDIT_REDO, EDIT_UNDO, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
-        VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-        default_registry,
-    };
+    use crate::commands::default_registry;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn menus_are_named_like_the_design() {
         let labels: Vec<&str> = Menu::ALL.iter().map(|m| m.label()).collect();
         assert_eq!(labels, ["File", "Edit", "View", "Track", "Tools"]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_command_entry_exists_in_the_registry() {
         let registry = default_registry();
         for menu in Menu::ALL {
@@ -86,7 +140,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_has_undo_and_redo_and_view_has_theme_docks_and_pages() {
         let has = |menu: Menu, id: CommandId| menu.items().contains(&MenuItem::Command(id));
         assert!(has(Menu::Edit, EDIT_UNDO));
@@ -105,7 +158,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn file_track_and_tools_are_disabled_placeholders_for_now() {
         for menu in [Menu::File, Menu::Track, Menu::Tools] {
             assert!(!menu.items().is_empty(), "{menu:?} ist leer");
@@ -119,7 +171,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_menu_starts_or_ends_with_a_separator_or_repeats_one() {
         for menu in Menu::ALL {
             let items = menu.items();
@@ -135,7 +186,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_command_appears_at_most_once_per_menu() {
         for menu in Menu::ALL {
             let ids: Vec<CommandId> = menu
@@ -157,7 +207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn shortcuts_are_shown_in_german_with_plus() {
         assert_eq!(shortcut_text("ctrl-z"), "Strg+Z");
         assert_eq!(shortcut_text("ctrl-shift-z"), "Strg+Umschalt+Z");

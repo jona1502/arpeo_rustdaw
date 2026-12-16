@@ -29,18 +29,33 @@ impl AudioInfo {
 
     /// Abtastrate als Text, etwa "48 kHz" oder "44.1 kHz". `None` bei Rate 0.
     pub fn sample_rate_text(&self) -> Option<String> {
-        None
+        if self.sample_rate == 0 {
+            return None;
+        }
+        // Auf Zehntel kHz gerundet in Ganzzahlen, damit 44100 sauber "44.1" ergibt.
+        let tenths = (u64::from(self.sample_rate) + 50) / 100;
+        let (whole, frac) = (tenths / 10, tenths % 10);
+        Some(if frac == 0 {
+            format!("{whole} kHz")
+        } else {
+            format!("{whole}.{frac} kHz")
+        })
     }
 
     /// Puffergröße als Text, etwa "128 samples". `None`, wenn sie nicht feststeht oder 0 ist.
     pub fn buffer_text(&self) -> Option<String> {
-        None
+        self.buffer
+            .filter(|&n| n > 0)
+            .map(|n| format!("{n} samples"))
     }
 
     /// Die Texte der Statuszeile in Anzeigereihenfolge: Host, Rate, Puffer. Fehlende Angaben
     /// entfallen.
     pub fn parts(&self) -> Vec<String> {
-        Vec::new()
+        std::iter::once(self.host.clone())
+            .chain(self.sample_rate_text())
+            .chain(self.buffer_text())
+            .collect()
     }
 }
 
@@ -57,7 +72,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sample_rate_is_shown_in_khz() {
         assert_eq!(
             info("ALSA", 48_000, None).sample_rate_text().as_deref(),
@@ -70,7 +84,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fractional_khz_keep_one_decimal() {
         assert_eq!(
             info("ALSA", 44_100, None).sample_rate_text().as_deref(),
@@ -83,13 +96,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rate_zero_has_no_text() {
         assert_eq!(info("Mock", 0, None).sample_rate_text(), None);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn buffer_is_shown_in_samples() {
         assert_eq!(
             info("ALSA", 48_000, Some(128)).buffer_text().as_deref(),
@@ -98,14 +109,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_or_zero_buffer_has_no_text() {
         assert_eq!(info("ALSA", 48_000, None).buffer_text(), None);
         assert_eq!(info("ALSA", 48_000, Some(0)).buffer_text(), None);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn parts_follow_the_design_order() {
         assert_eq!(
             info("PipeWire", 48_000, Some(128)).parts(),
@@ -114,7 +123,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mock_shows_only_its_name_and_is_not_running() {
         let mock = AudioInfo::mock();
         assert_eq!(mock.parts(), ["Mock"]);
