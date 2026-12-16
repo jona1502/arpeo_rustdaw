@@ -200,6 +200,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_theme_toggle() {
+        let r = default_registry();
+        let theme = r
+            .all()
+            .iter()
+            .find(|c| c.id.as_str() == "view.toggle_theme");
+        assert_eq!(theme.map(|c| c.default_keys), Some(&["ctrl-shift-t"][..]));
+    }
+
+    #[test]
     fn default_registry_has_the_transport_and_palette_commands() {
         let r = default_registry();
         for id in [
