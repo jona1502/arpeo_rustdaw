@@ -2,7 +2,7 @@
 
 ## Kontext
 
-Die Song Seite soll dem Eigenentwurf `docs/design/songidee1.png` in Anordnung, Farben, Abständen, Schriftgrößen und Icons genau entsprechen (abpausen ist gewollt). Dafür braucht die Oberfläche gemessene Farben und Maße, Icons und eine Schrift. TECHSTACK.md nennt Inter (OFL) und Lucide (ISC) und verlangt Lizenzhinweise im Repository.
+Die Song Seite soll dem Eigenentwurf [`songidee1.png`](../design/songidee1.png) in Anordnung, Farben, Abständen, Schriftgrößen und Icons genau entsprechen (abpausen ist gewollt). Dafür braucht die Oberfläche gemessene Farben und Maße, Icons und eine Schrift. [TECHSTACK.md](../project/TECHSTACK.md) nennt Inter (OFL) und Lucide (ISC) und verlangt Lizenzhinweise im Repository.
 
 ## Entscheidung
 
