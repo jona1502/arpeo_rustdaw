@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, actions, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div, px,
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
@@ -35,6 +35,8 @@ use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::history::{Commands, Edit, History, SetTempoEdit, ToggleStepEdit};
 use crate::link::EngineLink;
 use crate::meter::MeterState;
+use crate::mixer::view::{MixerEvent, MixerView};
+use crate::mixer::wiring::MixerEdit;
 use crate::pages::Page;
 use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
@@ -255,6 +257,12 @@ pub struct Shell {
     _grid_commands: Subscription,
     /// Hält die Verbindung zur Song Seite am Leben: deren Projekt Edits landen in der Historie.
     _song_edits: Subscription,
+    /// Mixer im unteren Dock.
+    mixer: Entity<MixerView>,
+    /// Stand der Song Seite, den der Mixer zuletzt bekommen hat.
+    mixer_revision: Option<u64>,
+    /// Hält die Abos auf Mixer Ereignisse und Änderungen der Song Seite am Leben.
+    _mixer_subscriptions: [Subscription; 2],
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
     /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
@@ -297,6 +305,13 @@ impl Shell {
             }
             cx.notify();
         });
+        let mixer = cx.new(|_| MixerView::new(theme));
+        let mixer_subscriptions = [
+            cx.subscribe(&mixer, |shell, _mixer, event: &MixerEvent, cx| {
+                shell.apply_mixer(event, cx);
+            }),
+            cx.observe(&song_page, |shell, _page, cx| shell.sync_mixer(cx)),
+        ];
         let beat_page = cx.new(|_| BeatPage::new(grid.clone(), theme));
         let browser = cx.new(|_| Browser::new());
         let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
@@ -331,6 +346,9 @@ impl Shell {
             audio_settings: AudioHost::default(),
             _grid_commands: grid_commands,
             _song_edits: song_edits,
+            mixer,
+            mixer_revision: None,
+            _mixer_subscriptions: mixer_subscriptions,
             _browser_status: browser_status,
             palette: None,
             _poller: poller,
@@ -422,6 +440,8 @@ impl Shell {
         self.beat_page
             .update(cx, |page, cx| page.set_theme(theme, cx));
         self.audio_settings.set_theme(theme, cx);
+        self.mixer
+            .update(cx, |mixer, cx| mixer.set_theme(theme, cx));
         cx.notify();
     }
 
@@ -585,8 +605,38 @@ impl Shell {
         cx.notify();
     }
 
-    /// Unteres Dock: Reiterleiste und darunter der Inhalt des gewählten Reiters. Mixer und Piano
-    /// Roll sind noch Platzhalter, ihre Ansichten kommen in eigenen Änderungen.
+    /// Gibt dem Mixer den Stand der Song Seite, aber nur, wenn sich das Projekt geändert hat.
+    /// Die Seite zeichnet oft neu (Abspielkopf), eine Kopie des Projekts kostet mehr.
+    fn sync_mixer(&mut self, cx: &mut Context<Self>) {
+        let revision = self.song_page.read(cx).revision();
+        if self.mixer_revision == Some(revision) {
+            return;
+        }
+        self.mixer_revision = Some(revision);
+        let project = Arc::new(self.song_page.read(cx).project().clone());
+        self.mixer
+            .update(cx, |mixer, cx| mixer.set_project(project, cx));
+    }
+
+    /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
+    fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
+        let Some(edit) = MixerEdit::from_event(self.song_page.read(cx).project(), event) else {
+            return;
+        };
+        self.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| edit.apply_project(p))
+        });
+        match edit {
+            MixerEdit::Volume(e) => self.state.record(e),
+            MixerEdit::Pan(e) => self.state.record(e),
+            MixerEdit::Flag(e) => self.state.record(e),
+        }
+        cx.notify();
+    }
+
+    /// Unteres Dock: Reiterleiste und darunter der Inhalt des gewählten Reiters. Der Mixer
+    /// scrollt senkrecht, wenn das Dock niedriger als ein Kanalzug ist. Die Piano Roll ist noch
+    /// ein Platzhalter.
     fn bottom_dock(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let mut tabs = div()
@@ -620,8 +670,18 @@ impl Shell {
             tabs = tabs.child(label);
         }
         let body = match self.bottom_tab {
-            BottomTab::Mixer => "Mixer",
-            BottomTab::PianoRoll => "Piano Roll",
+            BottomTab::Mixer => div()
+                .id("bottom-mixer")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(self.mixer.clone()),
+            BottomTab::PianoRoll => div()
+                .id("bottom-piano-roll")
+                .flex_1()
+                .p_3()
+                .text_color(Hsla::from(t.text_muted))
+                .child("Piano Roll"),
         };
         div()
             .flex()
@@ -631,13 +691,7 @@ impl Shell {
             .flex_none()
             .bg(Hsla::from(t.surface))
             .child(tabs)
-            .child(
-                div()
-                    .flex_1()
-                    .p_3()
-                    .text_color(Hsla::from(t.text_muted))
-                    .child(body),
-            )
+            .child(body)
     }
 
     /// Fläche für Docks und Hauptbereich: das Fenster ohne obere Leiste und Statusleiste.

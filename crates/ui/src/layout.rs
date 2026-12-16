@@ -27,8 +27,9 @@ pub const MAIN_MIN_HEIGHT: f32 = 200.0;
 /// Standardbreite des rechten Docks.
 pub const RIGHT_DOCK_WIDTH: f32 = 280.0;
 
-/// Standardhöhe des unteren Docks.
-pub const BOTTOM_DOCK_HEIGHT: f32 = 200.0;
+/// Standardhöhe des unteren Docks. Reicht für Fader und Meter eines Mixer Kanalzugs, die
+/// Insert Zeilen darüber erreicht man per Scrollen.
+pub const BOTTOM_DOCK_HEIGHT: f32 = 320.0;
 
 #[cfg(test)]
 mod tests {

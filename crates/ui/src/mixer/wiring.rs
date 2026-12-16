@@ -23,8 +23,27 @@ pub enum MixerEdit {
 impl MixerEdit {
     /// Der Edit zu `event`, `None` wenn die Spur nicht (mehr) im Projekt ist.
     pub fn from_event(project: &Project, event: &MixerEvent) -> Option<Self> {
-        let _ = (project, event);
-        None
+        let edit = match *event {
+            MixerEvent::Volume { track, from, to } => MixerEdit::Volume(SetVolumeEdit {
+                track,
+                name: project.track(track)?.name.clone(),
+                from,
+                to,
+            }),
+            MixerEvent::Pan { track, from, to } => MixerEdit::Pan(SetPanEdit {
+                track,
+                name: project.track(track)?.name.clone(),
+                from,
+                to,
+            }),
+            MixerEvent::Flag { track, flag, value } => MixerEdit::Flag(TrackFlagEdit {
+                track,
+                name: project.track(track)?.name.clone(),
+                flag,
+                value,
+            }),
+        };
+        Some(edit)
     }
 
     /// Wendet den Edit auf das Projekt an.
@@ -56,7 +75,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn volume_event_becomes_a_named_volume_edit() {
         let p = drums();
         let event = MixerEvent::Volume {
@@ -77,7 +95,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_and_flag_events_become_their_edits_and_apply() {
         let mut p = drums();
         let pan = MixerEvent::Pan {

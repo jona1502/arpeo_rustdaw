@@ -170,6 +170,8 @@ pub struct SongPage {
     _subscriptions: [Subscription; 3],
     /// Menüs und Send Fenster an den Send Feldern der Spurliste.
     pub(crate) sends: SendsView,
+    /// Zählt jede Projektänderung, damit andere Ansichten (Mixer) nur dann eine Kopie holen.
+    revision: u64,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -227,6 +229,7 @@ impl SongPage {
             rows_top: Rc::new(Cell::new(0.0)),
             _subscriptions: subscriptions,
             sends: SendsView::default(),
+            revision: 0,
         }
     }
 
@@ -322,6 +325,7 @@ impl SongPage {
     /// neu geklemmte Scroll Position, verwirft eine Auswahl, die es nicht mehr gibt, und
     /// zeichnet die Seite neu.
     pub fn project_edited(&mut self, cx: &mut Context<Self>) {
+        self.revision = self.revision.wrapping_add(1);
         let snapshot = Arc::new(ordered_project(&self.project));
         self.timeline
             .update(cx, |timeline, cx| timeline.set_project(snapshot, cx));
@@ -336,6 +340,11 @@ impl SongPage {
                 .update(cx, |timeline, cx| timeline.set_selected(None, cx));
         }
         cx.notify();
+    }
+
+    /// Zähler der Projektänderungen. Ändert er sich, hat sich das Projekt geändert.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Der gewählte Clip mit seiner Spur, `None` ohne Auswahl.
