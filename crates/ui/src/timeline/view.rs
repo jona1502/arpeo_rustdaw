@@ -1201,6 +1201,13 @@ impl Render for TimelineView {
             .on_action(cx.listener(|this, _: &SplitClip, _, cx| this.split_selected(cx)))
             .on_action(cx.listener(|this, _: &SelectAllClips, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &CancelClipDrag, _, cx| this.cancel_or_deselect(cx)))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    // Alt allein bewegt die Maus nicht: die Schnittlinie folgt hier.
+                    let (x, y) = this.local(window.mouse_position());
+                    this.update_cut(x, y, event.modifiers.alt, cx);
+                },
+            ))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let alt = window.modifiers().alt;
