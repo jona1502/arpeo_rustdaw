@@ -41,7 +41,8 @@ use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
 use super::actions::{
-    CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT, SelectAllClips, SplitClip, ToggleLoop,
+    CancelClipDrag, DeleteClip, DuplicateClip, FitAll, FitSelection, KEY_CONTEXT, SelectAllClips,
+    SplitClip, ToggleFollow, ToggleLoop,
 };
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
@@ -53,6 +54,8 @@ use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
     placement_of, recolor_edit, rename_edit,
 };
+use super::fit::{fit_all, fit_selection};
+use super::follow::Follow;
 use super::geometry::{
     Rect, clamp_scroll_y, clip_rect, row_at, row_top, rows_view_h_in, section_rect,
 };
@@ -65,7 +68,7 @@ use super::rows::{RowHeights, RowLayout};
 use super::scissors::{Cut, scissors_cut};
 use super::selection::{Marquee, Selection};
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
-use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
+use super::toolstrip::{FitKind, Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
 use crate::design::{FONT_LABEL, HEADER_H};
 use crate::dnd::DragPayload;
@@ -129,6 +132,9 @@ pub enum TimelineEvent {
     /// Das Kürzel für die Schleife wurde gedrückt. Der Schalter liegt in der Transportleiste,
     /// der Besitzer schaltet ihn um und ruft [`TimelineView::set_looping`].
     ToggleLoop,
+    /// Mitlaufen wurde ein oder aus geschaltet (Kürzel oder Aufruf von außen). Die Werkzeugleiste
+    /// zeigt den Zustand, der Besitzer gibt ihn dorthin weiter.
+    FollowChanged(bool),
 }
 
 /// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
@@ -252,6 +258,8 @@ pub struct TimelineView {
     looping: bool,
     /// Laufender Zug im Streifen des Lineals.
     loop_drag: Option<looping::LoopDragState>,
+    /// Mitlaufen mit dem Abspielkopf, siehe [`Follow`].
+    follow: Follow,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -290,6 +298,7 @@ impl TimelineView {
             loop_range: None,
             looping: false,
             loop_drag: None,
+            follow: Follow::new(),
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -450,14 +459,71 @@ impl TimelineView {
         }
     }
 
+    /// Ob Mitlaufen eingeschaltet ist.
+    pub fn follow_enabled(&self) -> bool {
+        self.follow.enabled()
+    }
+
+    /// Schaltet Mitlaufen ein oder aus und meldet den Wechsel mit
+    /// [`TimelineEvent::FollowChanged`]. Ein Wechsel hebt eine Pause auf.
+    pub fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.follow.enabled() != on {
+            self.follow.set_enabled(on);
+            cx.emit(TimelineEvent::FollowChanged(on));
+            cx.notify();
+        }
+    }
+
+    /// Schaltet Mitlaufen um.
+    pub fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.set_follow(!self.follow.enabled(), cx);
+    }
+
+    /// Lässt den Ausschnitt dem Abspielkopf folgen, ein Bild lang. Regeln in [`Follow`].
+    fn follow_playhead(&mut self, cx: &mut Context<Self>) {
+        self.sync_width();
+        let playing = self.clock.is_running();
+        if let Some(scroll) = self.follow.step(&self.viewport, self.playhead, playing) {
+            self.viewport.set_scroll_ticks(scroll);
+            cx.emit(TimelineEvent::ViewportChanged(self.viewport));
+        }
+    }
+
+    /// Zoomt auf den ganzen Song, siehe [`fit_all`].
+    pub fn zoom_fit_all(&mut self, cx: &mut Context<Self>) {
+        self.sync_width();
+        let before = self.viewport;
+        fit_all(&mut self.viewport, &self.project);
+        self.viewport_changed(before, cx);
+    }
+
+    /// Zoomt auf die gewählten Clips. Ohne Auswahl zeigt es den ganzen Song.
+    pub fn zoom_fit_selection(&mut self, cx: &mut Context<Self>) {
+        self.sync_width();
+        let before = self.viewport;
+        let ids = self.selection.ids().to_vec();
+        if !fit_selection(&mut self.viewport, &self.project, &ids) {
+            fit_all(&mut self.viewport, &self.project);
+        }
+        self.viewport_changed(before, cx);
+    }
+
+    fn viewport_changed(&mut self, before: Viewport, cx: &mut Context<Self>) {
+        if self.viewport != before {
+            cx.emit(TimelineEvent::ViewportChanged(self.viewport));
+            cx.notify();
+        }
+    }
+
     /// Wendet ein Ereignis der Werkzeugleiste an: Snap und Zoom gehören der Zeitleiste. Das
     /// Werkzeug merkt sie sich, Clips bearbeitet nur [`Tool::Select`].
     pub fn handle_toolstrip(&mut self, event: &ToolstripEvent, cx: &mut Context<Self>) {
         match *event {
             ToolstripEvent::Snap(snap) => self.set_snap(snap, cx),
             ToolstripEvent::Zoom(dir) => self.zoom(dir, cx),
-            // Folgt in der Umsetzung, siehe nächster Commit.
-            ToolstripEvent::Follow(_) | ToolstripEvent::Fit(_) => {}
+            ToolstripEvent::Follow(on) => self.set_follow(on, cx),
+            ToolstripEvent::Fit(FitKind::All) => self.zoom_fit_all(cx),
+            ToolstripEvent::Fit(FitKind::Selection) => self.zoom_fit_selection(cx),
             ToolstripEvent::Tool(tool) => {
                 self.tool = tool;
                 self.drag.cancel();
@@ -551,6 +617,11 @@ impl TimelineView {
             view_h,
         );
         if self.viewport != viewport {
+            // Waagrechtes Scrollen von Hand (nicht Zoom) pausiert das Mitlaufen.
+            if action.zoom.is_none() && self.viewport.scroll_ticks() != viewport.scroll_ticks() {
+                self.follow
+                    .manual_scroll(&self.viewport, self.playhead, self.clock.is_running());
+            }
             cx.emit(TimelineEvent::ViewportChanged(self.viewport));
         }
         if self.scroll_y != scroll_y {
@@ -1236,6 +1307,7 @@ impl Render for TimelineView {
         if self.clock.is_running() {
             window.request_animation_frame();
         }
+        self.follow_playhead(cx);
         let input = TimelineInput {
             project: self.project.clone(),
             viewport: self.viewport,
@@ -1283,6 +1355,9 @@ impl Render for TimelineView {
             .on_action(cx.listener(|this, _: &SelectAllClips, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &CancelClipDrag, _, cx| this.cancel_or_deselect(cx)))
             .on_action(cx.listener(|_, _: &ToggleLoop, _, cx| cx.emit(TimelineEvent::ToggleLoop)))
+            .on_action(cx.listener(|this, _: &ToggleFollow, _, cx| this.toggle_follow(cx)))
+            .on_action(cx.listener(|this, _: &FitSelection, _, cx| this.zoom_fit_selection(cx)))
+            .on_action(cx.listener(|this, _: &FitAll, _, cx| this.zoom_fit_all(cx)))
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, window, cx| {
                     // Alt allein bewegt die Maus nicht: die Schnittlinie folgt hier.

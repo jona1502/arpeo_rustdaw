@@ -146,7 +146,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 30] = [
+    const DEFAULTS: [CommandInfo; 33] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -230,6 +230,24 @@ pub fn default_registry() -> CommandRegistry {
             title: "Seite Song oder Beat wechseln",
             category: "Ansicht",
             default_keys: &["tab"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_FOLLOW,
+            title: "Mitlaufen ein oder aus",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_FIT_ALL,
+            title: "Alles zeigen",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_FIT_SELECTION,
+            title: "Auswahl zeigen",
+            category: "Ansicht",
+            default_keys: &[],
         },
         CommandInfo {
             id: EDIT_UNDO,
@@ -559,7 +577,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_follow_and_fit_commands_without_global_keys() {
         let r = default_registry();
         for (id, text, title) in [

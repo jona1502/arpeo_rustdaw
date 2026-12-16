@@ -112,7 +112,7 @@ impl Default for ToolstripState {
             tool: Tool::Select,
             snap: Snap::DEFAULT,
             menu_open: false,
-            follow: false,
+            follow: true,
         }
     }
 }
@@ -171,14 +171,14 @@ impl ToolstripState {
     /// Schaltet Mitlaufen um und meldet den neuen Zustand. Schließt die Liste.
     pub fn toggle_follow(&mut self) -> ToolstripEvent {
         self.menu_open = false;
+        self.follow = !self.follow;
         ToolstripEvent::Follow(self.follow)
     }
 
     /// Ereignis für einen Klick auf "Alles zeigen" oder "Auswahl zeigen". Schließt die Liste.
     pub fn fit(&mut self, kind: FitKind) -> ToolstripEvent {
         self.menu_open = false;
-        let _ = kind;
-        ToolstripEvent::Follow(self.follow)
+        ToolstripEvent::Fit(kind)
     }
 
     /// Ereignis für einen Klick auf Zoom ein oder aus. Schließt die Liste.
@@ -223,6 +223,12 @@ impl Toolstrip {
     /// Setzt das Snap Raster von außen, etwa aus einem gespeicherten Zustand. Meldet nichts.
     pub fn set_snap(&mut self, snap: Snap, cx: &mut Context<Self>) {
         self.state.snap = snap;
+        cx.notify();
+    }
+
+    /// Setzt Mitlaufen von außen (Kürzel, Palette). Meldet nichts.
+    pub fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.state.follow = on;
         cx.notify();
     }
 
@@ -289,6 +295,19 @@ impl Render for Toolstrip {
         let zoom = |id: &'static str, glyph: Icon, dir: ZoomDir, cx: &mut Context<Self>| {
             button(id, glyph, false).on_click(cx.listener(move |this, _, _, cx| {
                 cx.emit(this.state.zoom(dir));
+                cx.notify();
+            }))
+        };
+
+        let follow = button("Mitlaufen", Icon::LocateFixed, state.follow()).on_click(cx.listener(
+            |this, _, _, cx| {
+                cx.emit(this.state.toggle_follow());
+                cx.notify();
+            },
+        ));
+        let fit = |id: &'static str, glyph: Icon, kind: FitKind, cx: &mut Context<Self>| {
+            button(id, glyph, false).on_click(cx.listener(move |this, _, _, cx| {
+                cx.emit(this.state.fit(kind));
                 cx.notify();
             }))
         };
@@ -424,8 +443,12 @@ impl Render for Toolstrip {
                     .gap(px(7.0))
                     .ml(px(20.0))
                     .child(zoom("zoom-out", Icon::ZoomOut, ZoomDir::Out, cx))
-                    .child(zoom("zoom-in", Icon::ZoomIn, ZoomDir::In, cx)),
+                    .child(zoom("zoom-in", Icon::ZoomIn, ZoomDir::In, cx))
+                    .child(fit("Alles zeigen", Icon::Maximize, FitKind::All, cx))
+                    .child(fit("Auswahl zeigen", Icon::Focus, FitKind::Selection, cx)),
             )
+            .child(div().flex_none().ml(px(21.0)).child(separator()))
+            .child(div().flex_none().ml(px(20.0)).child(follow))
     }
 }
 
@@ -446,7 +469,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn follow_is_on_by_default_and_toggles_with_an_event() {
         let mut s = ToolstripState::default();
         assert!(s.follow());
@@ -457,7 +479,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fit_buttons_emit_their_kind_and_close_the_menu() {
         let mut s = ToolstripState::default();
         s.toggle_menu();

@@ -109,6 +109,13 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ),
             ("S", "Gewählten Clip am Abspielkopf teilen"),
             ("L", "Schleife ein oder aus"),
+            ("F", "Mitlaufen mit dem Abspielkopf ein oder aus"),
+            ("Z", "Gewählte Clips zeigen"),
+            ("Umschalt+Z", "Ganzen Song zeigen"),
+            (
+                "Mausrad waagrecht bei laufender Wiedergabe",
+                "Scrollen von Hand pausiert das Mitlaufen, bis der Abspielkopf wieder im Bild ist",
+            ),
             (
                 "Esc",
                 "Laufenden Zug oder offenes Clip Menü abbrechen, sonst Auswahl aufheben",
@@ -391,7 +398,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_timeline_group_lists_follow_and_fit() {
         let group = CONTEXT_GROUPS
             .iter()
