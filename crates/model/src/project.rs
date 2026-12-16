@@ -1,0 +1,188 @@
+//! Das Projekt: Tempo Karte, Spuren, Abschnitte und Akkorde.
+
+use crate::id::{ClipId, SectionId, TrackId};
+use crate::time::{TempoMap, Tick};
+use crate::track::{Rgb, Track};
+
+/// Ein benannter Abschnitt des Songs (Strophe, Refrain, Bridge).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    /// Kennung, im Projekt eindeutig.
+    pub id: SectionId,
+    /// Anzeigename.
+    pub name: String,
+    /// Beginn.
+    pub start: Tick,
+    /// Länge.
+    pub length: Tick,
+    /// Farbe in der Abschnittsleiste.
+    pub color: Rgb,
+}
+
+impl Section {
+    /// Das Ende (exklusiv), sättigt bei `u64::MAX`.
+    #[must_use]
+    pub fn end(&self) -> Tick {
+        todo!()
+    }
+}
+
+/// Ein Akkord Name ab einer Position, gültig bis zum nächsten Akkord.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChordMark {
+    /// Ab wann der Akkord gilt.
+    pub at: Tick,
+    /// Anzeigename, zum Beispiel `Cmaj` oder `Fmaj7`.
+    pub name: String,
+}
+
+/// Alle Daten eines Songs, wie die Song Seite sie zeigt.
+///
+/// Die Oberfläche und die app besitzen das Projekt, die Engine bekommt später Schnappschüsse
+/// (siehe ADR 0010). Die Listen sind öffentlich, damit Edit Befehle sie direkt ändern können.
+/// Kennungen vergeben die `next_*_id` Methoden, damit sie im Projekt eindeutig bleiben.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Project {
+    /// Name des Songs.
+    pub name: String,
+    /// Tempo und Taktart über den Song.
+    pub tempo_map: TempoMap,
+    /// Spuren von oben nach unten.
+    pub tracks: Vec<Track>,
+    /// Abschnitte, nicht notwendig sortiert.
+    pub sections: Vec<Section>,
+    /// Akkorde, nicht notwendig sortiert.
+    pub chords: Vec<ChordMark>,
+    /// Schleife als `[start, ende)`, `None` ohne Schleife.
+    pub loop_range: Option<(Tick, Tick)>,
+    next_track: u32,
+    next_clip: u32,
+    next_section: u32,
+}
+
+impl Project {
+    /// Legt ein leeres Projekt an: 120 bpm in 4/4, ohne Spuren, Abschnitte und Akkorde.
+    #[must_use]
+    pub fn new(_name: impl Into<String>) -> Self {
+        todo!()
+    }
+
+    /// Vergibt die nächste freie [`TrackId`]. Sie zählt ab 0 und sättigt bei `u32::MAX`.
+    pub fn next_track_id(&mut self) -> TrackId {
+        todo!()
+    }
+
+    /// Vergibt die nächste freie [`ClipId`], ab 0, sättigend.
+    pub fn next_clip_id(&mut self) -> ClipId {
+        todo!()
+    }
+
+    /// Vergibt die nächste freie [`SectionId`], ab 0, sättigend.
+    pub fn next_section_id(&mut self) -> SectionId {
+        todo!()
+    }
+
+    /// Findet eine Spur über ihre Kennung.
+    #[must_use]
+    pub fn track(&self, _id: TrackId) -> Option<&Track> {
+        todo!()
+    }
+
+    /// Findet eine Spur über ihre Kennung zum Ändern.
+    pub fn track_mut(&mut self, _id: TrackId) -> Option<&mut Track> {
+        todo!()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::track::TrackKind;
+
+    fn project_with_tracks(ids: &[u32]) -> Project {
+        let mut project = Project::new("Night Passage");
+        for id in ids {
+            project.tracks.push(Track::new(
+                TrackId(*id),
+                format!("Track {id}"),
+                Rgb(9, 9, 9),
+                TrackKind::Audio,
+            ));
+        }
+        project
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn section_end_is_start_plus_length_and_saturates() {
+        let section = |start, length| Section {
+            id: SectionId(0),
+            name: "Verse".to_string(),
+            start: Tick(start),
+            length: Tick(length),
+            color: Rgb(0, 0, 0),
+        };
+        assert_eq!(section(7680, 30_720).end(), Tick(38_400));
+        assert_eq!(section(u64::MAX, 5).end(), Tick(u64::MAX));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_project_is_empty_with_default_tempo_map() {
+        let project = Project::new("Night Passage");
+        assert_eq!(project.name, "Night Passage");
+        assert_eq!(project.tempo_map, TempoMap::default());
+        assert!(project.tracks.is_empty());
+        assert!(project.sections.is_empty());
+        assert!(project.chords.is_empty());
+        assert_eq!(project.loop_range, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn ids_are_handed_out_in_order_and_independently() {
+        let mut project = Project::new("x");
+        assert_eq!(project.next_track_id(), TrackId(0));
+        assert_eq!(project.next_track_id(), TrackId(1));
+        assert_eq!(project.next_clip_id(), ClipId(0));
+        assert_eq!(project.next_section_id(), SectionId(0));
+        assert_eq!(project.next_track_id(), TrackId(2));
+        assert_eq!(project.next_clip_id(), ClipId(1));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn ids_saturate_instead_of_panicking() {
+        let mut project = Project::new("x");
+        project.next_track = u32::MAX;
+        project.next_clip = u32::MAX;
+        project.next_section = u32::MAX;
+        assert_eq!(project.next_track_id(), TrackId(u32::MAX));
+        assert_eq!(project.next_track_id(), TrackId(u32::MAX));
+        assert_eq!(project.next_clip_id(), ClipId(u32::MAX));
+        assert_eq!(project.next_section_id(), SectionId(u32::MAX));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn track_finds_by_id() {
+        let project = project_with_tracks(&[4, 2, 9]);
+        assert_eq!(
+            project.track(TrackId(2)).map(|t| t.name.as_str()),
+            Some("Track 2")
+        );
+        assert_eq!(project.track(TrackId(9)).map(|t| t.id), Some(TrackId(9)));
+        assert!(project.track(TrackId(3)).is_none());
+        assert!(Project::new("x").track(TrackId(0)).is_none());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn track_mut_changes_the_stored_track() {
+        let mut project = project_with_tracks(&[1, 2]);
+        project.track_mut(TrackId(2)).expect("track 2 exists").mute = true;
+        assert!(project.track(TrackId(2)).is_some_and(|t| t.mute));
+        assert!(project.track(TrackId(1)).is_some_and(|t| !t.mute));
+        assert!(project.track_mut(TrackId(5)).is_none());
+    }
+}

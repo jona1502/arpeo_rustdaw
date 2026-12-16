@@ -1,0 +1,208 @@
+//! Spuren des Songs mit Mixer Zustand, Inserts und Sends.
+
+use crate::clip::Clip;
+use crate::id::TrackId;
+use crate::time::Tick;
+
+/// Anzahl der Insert Plätze pro Spur (A bis J).
+pub const INSERT_SLOTS: usize = 10;
+
+/// Anzahl der Send Plätze pro Spur (A bis J).
+pub const SEND_SLOTS: usize = 10;
+
+/// Eine Farbe in 8 Bit je Kanal (rot, grün, blau).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+/// Art einer Spur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackKind {
+    /// Spur mit Audio Clips.
+    Audio,
+    /// Spur mit MIDI Clips, nur zur Anzeige.
+    Midi,
+    /// Sammelspur, Ziel von Sends (zum Beispiel ein Hall).
+    Bus,
+}
+
+/// Ein Insert Platz: leer oder mit einem Plugin belegt.
+///
+/// Nur ein Platzhalter für die Anzeige, die Plugin Logik gehört nicht ins Modell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Slot {
+    /// Nichts eingesteckt.
+    #[default]
+    Empty,
+    /// Ein Plugin.
+    Plugin {
+        /// Anzeigename.
+        name: String,
+        /// Plugin ist umgangen.
+        bypass: bool,
+    },
+}
+
+/// Ein Send Platz: ein Pegel an eine andere Spur, meist einen Bus.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Send {
+    /// Zielspur, `None` für einen freien Platz.
+    pub target: Option<TrackId>,
+    /// Sendepegel in Dezibel.
+    pub level_db: f32,
+    /// Panorama des Sends, -1 links bis 1 rechts, 0 Mitte.
+    pub pan: f32,
+    /// Der Send ist stumm.
+    pub mute: bool,
+    /// Abgriff vor dem Spur Regler, sonst dahinter.
+    pub pre_fader: bool,
+}
+
+impl Default for Send {
+    /// Ein freier Platz: kein Ziel, 0 dB, Mitte, nicht stumm, hinter dem Regler.
+    fn default() -> Self {
+        Self {
+            target: None,
+            level_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            pre_fader: false,
+        }
+    }
+}
+
+/// Eine Spur mit ihren Clips.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    /// Kennung, im Projekt eindeutig.
+    pub id: TrackId,
+    /// Anzeigename.
+    pub name: String,
+    /// Spurfarbe.
+    pub color: Rgb,
+    /// Audio, MIDI oder Bus.
+    pub kind: TrackKind,
+    /// Spur ist stumm.
+    pub mute: bool,
+    /// Spur ist solo.
+    pub solo: bool,
+    /// Aufnahme ist scharf.
+    pub rec_arm: bool,
+    /// Spurpegel in Dezibel.
+    pub volume_db: f32,
+    /// Panorama, -1 links bis 1 rechts, 0 Mitte.
+    pub pan: f32,
+    /// Insert Plätze A bis J.
+    pub inserts: [Slot; INSERT_SLOTS],
+    /// Send Plätze A bis J.
+    pub sends: [Send; SEND_SLOTS],
+    /// Clips in der Reihenfolge, in der sie angelegt wurden, nicht nach Zeit sortiert.
+    pub clips: Vec<Clip>,
+}
+
+impl Track {
+    /// Legt eine Spur an: nicht stumm, nicht solo, nicht scharf, 0 dB, Mitte, alle Plätze
+    /// frei, ohne Clips.
+    #[must_use]
+    pub fn new(_id: TrackId, _name: impl Into<String>, _color: Rgb, _kind: TrackKind) -> Self {
+        todo!()
+    }
+
+    /// Die Clips, die den Bereich `[start, end)` berühren. Clips ohne Länge werden nie
+    /// geliefert, ebenso keine Clips bei einem leeren Bereich (`start >= end`). Ein Clip, der
+    /// genau am Rand endet oder beginnt, liegt außerhalb.
+    pub fn clips_in_range(&self, _start: Tick, _end: Tick) -> impl Iterator<Item = &Clip> + '_ {
+        std::iter::empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip::ClipContent;
+    use crate::id::{AssetId, ClipId};
+
+    fn clip(id: u32, start: u64, length: u64) -> Clip {
+        Clip {
+            id: ClipId(id),
+            start: Tick(start),
+            length: Tick(length),
+            offset: Tick::ZERO,
+            name: format!("clip {id}"),
+            color: None,
+            content: ClipContent::Audio {
+                asset: AssetId(1),
+                gain_db: 0.0,
+            },
+        }
+    }
+
+    fn track_with(clips: Vec<Clip>) -> Track {
+        let mut track = Track::new(TrackId(1), "Drums", Rgb(0, 200, 150), TrackKind::Audio);
+        track.clips = clips;
+        track
+    }
+
+    fn ids(track: &Track, start: u64, end: u64) -> Vec<u32> {
+        track
+            .clips_in_range(Tick(start), Tick(end))
+            .map(|c| c.id.0)
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_track_has_neutral_mixer_state_and_free_slots() {
+        let track = Track::new(TrackId(7), "Bass", Rgb(1, 2, 3), TrackKind::Midi);
+        assert_eq!(track.id, TrackId(7));
+        assert_eq!(track.name, "Bass");
+        assert_eq!(track.color, Rgb(1, 2, 3));
+        assert_eq!(track.kind, TrackKind::Midi);
+        assert!(!track.mute && !track.solo && !track.rec_arm);
+        assert_eq!((track.volume_db, track.pan), (0.0, 0.0));
+        assert_eq!(track.inserts.len(), 10);
+        assert!(track.inserts.iter().all(|s| *s == Slot::Empty));
+        assert_eq!(track.sends.len(), 10);
+        assert!(track.sends.iter().all(|s| *s == Send::default()));
+        assert!(track.sends.iter().all(|s| s.target.is_none()));
+        assert!(track.clips.is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clips_in_range_returns_overlapping_clips_in_stored_order() {
+        let track = track_with(vec![
+            clip(1, 0, 3840),
+            clip(2, 3840, 3840),
+            clip(3, 7680, 3840),
+            clip(4, 1000, 100),
+        ]);
+        assert_eq!(ids(&track, 1000, 4000), [1, 2, 4]);
+        assert_eq!(ids(&track, 0, u64::MAX), [1, 2, 3, 4]);
+        assert_eq!(ids(&track, 3000, 3001), [1]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clips_in_range_excludes_clips_that_only_touch_the_edges() {
+        let track = track_with(vec![clip(1, 0, 3840), clip(2, 7680, 3840)]);
+        // Clip 1 endet genau bei 3840, Clip 2 beginnt genau bei 7680.
+        assert_eq!(ids(&track, 3840, 7680), Vec::<u32>::new());
+        assert_eq!(ids(&track, 3839, 7681), [1, 2]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clips_in_range_ignores_empty_ranges_and_empty_clips() {
+        let track = track_with(vec![clip(1, 0, 3840), clip(2, 100, 0)]);
+        assert_eq!(ids(&track, 50, 200), [1]);
+        assert_eq!(ids(&track, 100, 100), Vec::<u32>::new());
+        assert_eq!(ids(&track, 200, 100), Vec::<u32>::new());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clips_in_range_handles_clips_at_the_end_of_time() {
+        let track = track_with(vec![clip(1, u64::MAX - 10, 100)]);
+        assert_eq!(ids(&track, u64::MAX - 5, u64::MAX), [1]);
+    }
+}
