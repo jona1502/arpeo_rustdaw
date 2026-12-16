@@ -132,6 +132,7 @@ pub fn fx_body(
                 .get(index)?
                 .as_ref()
                 .map(|k| k.clone().into_any_element()),
+            Control::Choice { .. } => None,
             Control::Toggle { .. } => {
                 let on = current.get(index).copied().unwrap_or(0.0) >= 0.5;
                 Some(
