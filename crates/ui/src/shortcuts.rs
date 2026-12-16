@@ -91,7 +91,8 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         rows: &[
             ("Entf / Rücktaste", "Gewählten Clip löschen"),
             ("Strg+D", "Gewählten Clip direkt dahinter duplizieren"),
-            ("Esc", "Laufenden Zug abbrechen"),
+            ("S", "Gewählten Clip am Abspielkopf teilen"),
+            ("Esc", "Laufenden Zug oder offenes Clip Menü abbrechen"),
             (
                 "Alt beim Ziehen",
                 "Clip oder Sektion frei verschieben oder kürzen, ohne Raster",
@@ -144,6 +145,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Tempo ändern (mit Umschalt schneller)",
             ),
             ("Doppelklick auf einen MIDI Clip", "Piano Roll öffnen"),
+            (
+                "Rechtsklick auf einen Clip",
+                "Menü: Umbenennen, Duplizieren, Teilen, Löschen, Farbe",
+            ),
             (
                 "Audiodatei ablegen",
                 "Neue Spur mit dem Dateinamen (leere Audiospur wird übernommen)",
@@ -405,7 +410,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timeline_lists_the_split_key_and_the_clip_menu() {
         let groups = all_groups(&default_registry());
         assert!(has_row(rows_of(&groups, "Zeitleiste"), "S"));
