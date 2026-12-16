@@ -1,0 +1,145 @@
+# 0019 Wiedergabe von Clips über den ganzen Song
+
+Status: Vorschlag. Braucht die Zustimmung beider Personen, weil `protocol` sich ändert und Spur A und Spur B an derselben Schnittstelle arbeiten. Baut auf dem Vorschlag 0016 auf, ist aber auch ohne ihn umsetzbar.
+
+## Kontext
+
+Die Oberfläche hat ein vollständiges Modell eines Songs, die Engine spielt davon nichts. Gebraucht wird die Wiedergabe der Clips auf der Zeitleiste (Audio und MIDI) über den ganzen Song, mit Position, Schleife und Springen. Das ist die offene Entscheidung aus `docs/status/2026-12-16.md` ("Abspielen der Clips") und deckt sich mit Spur A in M2 (Sample genaue Note Ereignisse, Resampling beim Laden) und M3 (Disk Streaming, Dekodierung), siehe [ROADMAP.md](../project/ROADMAP.md).
+
+Was heute da ist, geprüft im Code:
+
+* **Engine** (`crates/engine/src/engine.rs`) spielt nur ein Testmuster. `STEPS = 16`, der Step Zähler läuft mit `% STEPS` im Kreis (`fire_step`), jede Spur hat ein eingebautes Sample, Steps, Gain, Pan und Mute. Es gibt keine Songposition, keine Tempo Karte und kein Laden von Dateien. Die Engine hat ihr eigenes `Command` Enum mit mpsc (`ToggleStep { track: usize, .. }`, `SetBpm`, `SetGain` und weitere) und meldet die Position über ein `AtomicUsize` mit dem Step Index. Sie nutzt die Typen aus `protocol` noch nicht (ADR 0002, "Folgen").
+* **Protokoll** (`crates/protocol/src/lib.rs`): `Command` hat `Play`, `Stop`, `SetTempo`, `SetParam`, `ToggleStep`. `Event` hat `Transport`, `Playhead { step: u16 }`, `Level`. Alle Typen sind `Copy` ohne Heap, ein Test erzwingt das, weitere Tests begrenzen die Größe auf 16 und 24 Bytes. `PROTOCOL_VERSION` ist 1.
+* **Modell** (`crates/model`): `Project` mit `Track`s, `Clip { start, length, offset, content }` in `Tick` (960 pro Viertelnote), `ClipContent::Audio { asset, gain_db }` und `Midi { notes }`, `TempoMap` mit Umrechnung Tick und Sekunden, `loop_range`. `AssetId` ist nur eine Kennung. Die Zuordnung zu Dateien (`AssetTable` mit Pfad und Dauer) liegt bewusst in der Oberfläche (`crates/ui/src/song/import.rs`).
+* **Dekodieren** gibt es nur für die Anzeige: `crates/app/src/decode_probe.rs` liest mit `symphonia` Dauer und Spitzenwerte, nie Audio für die Wiedergabe. Nichts davon erreicht die Engine.
+* **Oberfläche, Übergang.** Weil die Engine nur Steps meldet, rechnet die `PlayheadClock` (`crates/ui/src/song/playhead.rs`) aus `Playhead { step }` und dem Tempo einen Abspielkopf und wickelt die 16 Steps (einen Takt) auf. Das ist ein Behelf und bleibt als Glättung, sobald die Engine eine echte Position liefert (ADR 0011, Nachtrag).
+* In den Abhängigkeiten des Workspace stehen `rtrb`, `arc-swap`, `basedrop` und `rubato` noch nicht, obwohl [TECHSTACK.md](../project/TECHSTACK.md) sie wählt. `symphonia` und `hound` sind da. Der `io` Crate ist laut TECHSTACK der Ort für Dateien, Streaming und Resampling.
+
+Regeln, die jede Lösung einhalten muss (CLAUDE.md, TECHSTACK.md): im Audio Thread keine Allokation, keine Sperren, keine Dateizugriffe, keine Ausgabe, keine Panics. Freigeben von Speicher passiert nicht im Audio Thread. Audio aus Dateien kommt nie direkt von der Platte. Große Strukturen werden außerhalb gebaut und als fertiger Schnappschuss getauscht. `Command` und `Event` bleiben `Copy`.
+
+## Alternativen
+
+### A. Schnappschuss des Arrangements (empfohlen)
+
+Die app baut aus `Project` und den geladenen Audio Daten außerhalb des Audio Threads einen unveränderlichen Wiedergabeplan (Name hier `Plan`) und veröffentlicht ihn. Die Engine liest ihn und spielt. Der Plan enthält schon Samples statt Ticks, die Engine rechnet im Audio Thread keine Tempo Karte.
+
+* Pro: Entspricht dem Datenfluss in TECHSTACK.md und dem Schnappschuss aus 0016. Ein Mechanismus für Clips, Patterns, Tempo Karte und Schleife. Der Audio Thread sieht nie einen halb geänderten Zustand. `Command` und `Event` bleiben unberührt, die Spur B Mock Engine braucht keinen Plan.
+* Contra: Jede Änderung baut den ganzen Plan neu (Kopie). Für Ziehen von Clips ist das zu teuer, deshalb ein Tausch pro Loslassen oder gedrosselt. Das Hören einer Änderung beim Ziehen gibt es nicht, das ist für M2 und M3 in Ordnung.
+
+### B. Feine Befehle (`AddClip`, `MoveClip`, `RemoveClip`, `SetClipGain` ...)
+
+* Pro: Änderungen sind sofort hörbar, kein Neubau.
+* Contra: Die Engine hält ein zweites Abbild des Projekts, das mit `Project` und Undo auseinanderlaufen kann (jeder Undo Schritt wäre eine Folge von Befehlen). Jeder neue Clip Typ, jede Operation (Schneiden, Löschen, Pattern Wiederholung) braucht Befehle in `protocol`, also Zustimmung beider. Ein Clip trägt Länge, Offset, Quelle und Verstärkung, das passt nicht in 16 Bytes, also mehrere Befehle pro Clip mit Zwischenzuständen. Der Ring Puffer läuft bei großen Projekten voll. Wird abgelehnt als Hauptweg. Für Vorhören und Bedienelemente mit direkter Rückmeldung bleiben kleine Befehle sinnvoll (`SetParam`, `NoteOn`, `SetStep` aus 0016).
+
+### C. Beides: Schnappschuss als Grundlage, kleine Befehle als Überholspur
+
+Das ist A, ergänzt um die schon geplanten kleinen Befehle. Beim nächsten Plan Tausch gewinnt das Modell. Das ist die Richtung dieses Vorschlags und die gleiche wie in 0016.
+
+### Wie der Plan zur Engine kommt
+
+Der Plan enthält Zeiger (geteilte Audio Puffer) und ist nicht `Copy`. Drei Wege:
+
+1. **`arc_swap` Zelle, in der ein `basedrop::Shared` Plan liegt (empfohlen).** Die app tauscht, die Engine liest am Anfang jedes Blocks. Hat der Plan eine neue `id`, klont die Engine den `Shared` (atomarer Zähler, keine Allokation) und legt ihn in ihr Feld. Der alte Plan und alle Puffer, die nur er hielt, werden durch `basedrop` an den Aufräum Thread gegeben und nie im Audio Thread freigegeben. Gleicher Mechanismus wie 0016.
+2. **Eigener `rtrb` Ring mit `Shared<Plan>` als Nachricht.** Gleiche Wirkung, die Engine holt den neuesten Eintrag am Blockanfang. Vorteil: Der Tausch ist ein Ereignis und lässt sich quittieren. Nachteil: Ein zweiter Ring neben dem Protokoll Ring, und bei vollem Ring muss die app warten oder verwerfen. Rückfall, falls `arc_swap` im Audio Thread nicht sauber messbar bleibt (`rtsan`).
+3. **Zeiger im `Command`.** Abgelehnt. Bricht `Copy`, `!needs_drop` und die Größenregel aus ADR 0002, der Besitz des Zeigers wäre unklar.
+
+**Protokoll bleibt `Copy`.** Der Plan geht nicht durch `protocol`. Ins Protokoll kommen nur kleine Befehle und Ereignisse (siehe unten). Die Engine nennt dem Rest der Welt die Plan Kennung (`u32`, zählt hoch), damit Oberfläche und Engine wissen, welcher Stand gerade spielt.
+
+## Entscheidung
+
+### Wiedergabeplan
+
+Der Plan lebt in `engine` als reine Daten (kein `model`, kein gpui), gebaut von einer Funktion in der app, die `Project`, `AssetTable` und den Lader kennt. Ein Plan besteht aus:
+
+* `id: u32`, `sample_rate: u32` (Rate, für die er gebaut ist).
+* **Tempo Tabelle:** Abschnitte `(tick, sample, samples_pro_tick)`, abgeleitet aus der `TempoMap`. Sie erlaubt der Engine, ohne Allokation zwischen Tick und Sample zu rechnen (Binärsuche). Eine Tempoänderung ist ein neuer Plan.
+* **Spuren:** Index, Lautstärke, Pan, Mute, Solo als Startwerte. Live Änderungen laufen später über `SetParam`. Bis zum Eintreffen der `ParamId` Vergabe (offen seit ADR 0002) wirken sie über den nächsten Plan.
+* **Audio Bereiche**, sortiert nach Beginn: `start_sample`, `len_samples`, `source_offset_samples`, `gain` (linear, aus `gain_db`), Spurindex und ein `Shared<AudioBuffer>` der Quelle.
+* **Noten Ereignisse**, sortiert nach Sample: `sample`, Ein oder Aus, Tonhöhe, Anschlagstärke, Zielspur oder Channel. Die Wiederholung von Pattern Clips (0016) und das Abschneiden an der Clip Länge sind beim Bauen schon aufgelöst, die Engine sieht nur eine sortierte Liste und einen Zeiger.
+* **Schleife:** `Option<(start_sample, end_sample)>` aus `Project::loop_range`.
+
+Umrechnung beim Bauen, damit Gehörtes und Gesehenes übereinstimmen. Beginn und Länge eines Audio Clips laufen über die Tempo Karte (Zeitleisten Dauer). Der `offset` ins Material wird wie bei der Wellenform (`AssetInfo::nominal_ticks`, ADR 0008 Nachtrag) in Sekunden ab Tick 0 gerechnet. Audio wird nicht gedehnt, bei Tempoänderung bleibt der Beginn auf der Zeitleiste, das Material läuft in Originalgeschwindigkeit (Frage 2).
+
+**Grenzen.** Größe des Plans und Anzahl der Ereignisse sind beim Bauen begrenzt und bekannt, die Engine legt nichts an. Wer den Plan baut, prüft Längen und Überläufe (Sättigung statt Panic). Die Engine begrenzt jeden Index selbst und spielt bei einem unstimmigen Plan Stille.
+
+### Audio Daten
+
+* **Laden außerhalb des Audio Threads**, in einem Lader Thread der app (Aufgabe auf `io`). Er dekodiert mit `symphonia` (WAV, FLAC, MP3, OGG, gleiche Features wie heute) und wandelt mit `rubato` auf die Sample Rate der Engine. Ergebnis ist ein `AudioBuffer`: Stereo, 32 Bit Gleitkomma, Rate der Engine, unveränderlich, in einem `basedrop::Shared`. Mono wird zu Stereo gedoppelt, mehr als zwei Kanäle werden vorerst auf Stereo gemischt. Eine Quelle (`AssetId`) wird einmal geladen und von allen Bereichen geteilt.
+* **Schritt 1: ganz im RAM.** Einfach, deterministisch, genug für M2 mit Drum Samples und kurzen Loops. Rechenbeispiel: 10 Minuten Stereo bei 48 kHz sind rund 230 MB als `f32`, das sind die Obergrenze der Annahme. Der Lader meldet Größe und Fortschritt, die Oberfläche zeigt "wird geladen". Bis eine Quelle bereit ist, spielt ihr Bereich Stille, der Plan wird nach dem Laden neu veröffentlicht.
+* **Schritt 2 (M3): Streaming.** Der Disk Thread füllt pro aktivem Bereich einen `rtrb` Ring vor, die Engine liest nur daraus. Der Plan trägt dafür statt `Shared<AudioBuffer>` eine Quelle `Preloaded | Streamed`, die Engine liest Bereiche über eine Funktion `fill(bereich, position, aus)`. Dann ändert sich für die Engine nur der Lesepfad, nicht der Plan, der Tausch oder das Protokoll. Springen (Seek) braucht beim Streaming einen Vorlauf, das ist Aufgabe von M3 (siehe Frage 5).
+* **Sample Rate Wechsel** (ADR 0013): Puffer gelten nur für eine Rate. Bei Wechsel lädt der Lader neu und veröffentlicht einen neuen Plan, die Wiedergabe pausiert so lange (Frage 4).
+* Das Dekodieren aus `decode_probe.rs` (Peaks) bleibt wie es ist. Ein späterer Schritt kann beide aus einem Durchlauf speisen.
+
+### Songposition, Schleife, Springen
+
+* **Die Engine zählt Samples.** Ihr Zähler ist `u64` Samples ab Songanfang und die einzige Wahrheit für die Zeit. Pro Block spielt sie die Bereiche und Ereignisse, die in `[pos, pos + frames)` fallen, Ereignisse mit Versatz im Block (sample genau).
+* **Das Protokoll spricht Ticks**, die Oberfläche kennt die Tempo Karte, nicht die Sample Rate. Neue Varianten, alle `Copy` und klein:
+  * `Command::Seek { tick: u64 }`: Engine rechnet mit der Tempo Tabelle des aktuellen Plans in Samples um.
+  * `Command::SetLoop { on: bool }`: Schleife an oder aus. Der Bereich kommt aus dem Plan (`Project::loop_range`).
+  * `Event::Position { tick: u64, plan: u32 }`: löst `Playhead { step }` ab. Die Engine rechnet Sample in Tick zurück. Gemeldet wird etwa 60 mal pro Sekunde, nicht in jedem Block, damit der Ring nicht belastet wird. `plan` sagt, zu welcher Tempo Karte der Wert gehört.
+  * Optional `Event::PlanApplied { plan: u32 }`, wenn die Oberfläche den Tausch bestätigt haben will (Frage 6).
+* `Play` setzt fort, `Stop` hält an und lässt die Position stehen (Stop und erneutes Play ändert die Position nicht). Ein Sprung an den Anfang ist ein `Seek { tick: 0 }`. Die Wiedergabe beim Seek und am Schleifenende ist klickfrei: alle Stimmen und Bereiche bekommen eine kurze Ein und Ausblendung (Größenordnung 64 Samples, Wert klärt Spur A nach Hörtest). Sample genaue Fades pro Clip sind M3.
+* **`PROTOCOL_VERSION` wird 2**, gemeinsam mit den Änderungen aus 0016 (`Position`, `SetStep`, `NoteOn`, `NoteOff`, `SetPlayMode`). Es gibt einen Versionssprung, nicht zwei. `Playhead { step }` entfällt dabei, das ist ein Breaking Change nach ADR 0002. Der Test, dass alle Typen `Copy` sind und keinen Heap besitzen, bleibt und gilt auch für die neuen Varianten.
+* **`SetTempo`.** Mit Plan bestimmt die Tempo Karte des Plans das Tempo. `SetTempo` bleibt, bis die Oberfläche die Karte statt des Befehls pflegt, und wirkt nur ohne Plan (Frage 7).
+* **Oberfläche.** `PlayheadClock` bleibt als Glättung zwischen zwei `Position` Ereignissen. Der Aufwickel Code für die 16 Steps entfällt, wenn `Position` da ist. Die Zeitanzeige liest Takt, Zählzeit und Tick direkt aus der Position (`TempoMap::tick_to_barbeat`).
+
+### Was aus dem 16 Step Muster wird
+
+* Schritt 1 (diese Entscheidung): Das Testmuster bleibt unverändert, solange der Plan keine Bereiche und Noten Ereignisse enthält ("leerer Plan", das ist der Zustand heute und im Beat Modus). Sobald Clips im Plan stehen, ist das Muster stumm. So bricht die Beat Seite nicht, und es spielt nie beides zugleich. `ToggleStep` und `Playhead { step }` laufen bis zur Umstellung wie bisher (Frage 8).
+* Mit 0016 wird das Muster zum Pattern: Die Steps sind Noten in `PatternLane`, Channels ersetzen die eingebauten Spuren, Pattern Clips auf der Zeitleiste liegen im Plan als sortierte Noten Ereignisse. Das feste `STEPS = 16` und der Kreis `% STEPS` verschwinden dann aus der Engine, die Position kommt aus dem Plan. Bis dahin ist 0019 von 0016 unabhängig.
+
+### MIDI Clips (Skizze)
+
+* `ClipContent::Midi { notes }` und Pattern Noten erscheinen im Plan als Ereignisse (Ein und Aus) in Samples, mit Versatz im Block. `Tick` zu Sample läuft über die Tempo Tabelle beim Bauen. Überlappende Noten gleicher Tonhöhe und Noten, die über das Clip Ende laufen, werden beim Bauen abgeschnitten, damit es keine hängenden Noten gibt. Beim Seek und beim Schleifenende schickt die Engine allen Stimmen ein Aus.
+* Ziel der Ereignisse ist ein Instrument (Sampler und Synth aus M2, "Stimmen Verwaltung ohne Allokation"). Bis es sie gibt, taugt ein einfacher eingebauter Sampler für Tests. Die Zuordnung Spur oder Channel zu Instrument kommt mit 0016 (`ChannelSource`). Ohne Instrument sind MIDI Clips stumm, das ist beabsichtigt.
+* Live Eingabe (`NoteOn` und `NoteOff` aus 0016) geht am Plan vorbei, direkt in dieselben Stimmen.
+
+## Schritte und Aufteilung
+
+Jeder Schritt ist ein eigener Pull Request mit Test Commit vor Code Commit. Die Angaben zu Aufwand sind grobe Schätzungen.
+
+0. **Beide stimmen zu**, die Fragen unten sind beantwortet.
+1. **Gemeinsamer PR (klein), `protocol`:** `Seek`, `SetLoop`, `Event::Position`, `PROTOCOL_VERSION` 2, Tests. Zusammen mit den Punkten aus 0016, falls 0016 angenommen ist, sonst allein. Von beiden geprüft.
+2. **Spur A, Engine ohne Datei:** Abhängigkeiten `rtrb`, `arc-swap`, `basedrop` mit `cargo info` prüfen (Version, Lizenz, Pflege), Engine auf `protocol` Typen und `rtrb` umstellen (TECHSTACK "Aufgaben aus dem Grundgerüst"). Danach Plan Typ, Tausch, Songposition in Samples, Seek, Schleife, `Position` Ereignis. Ereignisse nur mit synthetischen Puffern. Offline Render Test: Beginn, Länge, Offset und Pegel eines Bereichs sample genau, Seek, Schleifennaht, kein Allokieren (`assert_no_alloc`, `rtsan`).
+3. **Spur B, parallel zu 2:** Plan Bauer als reine Funktion (`Project` plus `AssetTable` plus `AudioBuffer` zu `Plan`) ohne gpui, mit Tests der Umrechnung (Tick zu Sample, Offset, Schleife, Abschneiden). Die Mock Engine beantwortet `Seek` mit `Position`. `PlayheadClock` an `Position` anschließen, Zeitanzeige über Takt 1 hinaus. Veröffentlichen des Plans bei Änderungen, gedrosselt. Lade Anzeige.
+4. **Spur A, Lader (Crate `io`):** Dekodieren mit `symphonia`, Resampling mit `rubato`, `AudioBuffer`, Lader Thread, Test mit WAV, FLAC, MP3 und OGG und Raten 44,1 und 48 kHz.
+5. **Integration (beide):** Plan mit echten Quellen, Clips hörbar, Mock Engine nur noch für Tests der Oberfläche. Von Hand: Drag einer WAV, Play, Seek, Schleife.
+6. **MIDI Ereignisse (Spur A, M2):** Noten im Plan, Instrument (erst einfacher Sampler), Aus Ereignisse bei Seek. Mit 0016 Pattern Clips.
+7. **Streaming (Spur A, M3):** Disk Thread, Ringe pro Bereich, `Preloaded | Streamed`. Plan und Protokoll bleiben.
+
+Aufteilung nach Crate: `engine` und `io` gehören Spur A, `ui` Spur B, `app` (Plan Bauer, Lader Verdrahtung) ist Grenzgebiet und wird im Pull Request benannt. Der Plan Bauer wird bewusst in Spur B gelegt, weil er das Modell kennt. Der Plan Typ gehört Spur A, und seine Felder sind die Schnittstelle: Änderungen daran stimmen beide ab, auch wenn `protocol` nicht betroffen ist.
+
+## Worauf beide sich einigen müssen
+
+1. Der Weg: Schnappschuss mit `arc_swap` und `basedrop` (A/C) statt feiner Befehle (B), mit Rückfall auf den Ring.
+2. Der neue Protokoll Umfang: `Seek { tick }`, `SetLoop { on }`, `Position { tick, plan }`, ob `PlanApplied` dazukommt, Wegfall von `Playhead`, `PROTOCOL_VERSION` 2 (gemeinsam mit 0016).
+3. Ticks im Protokoll, Samples nur in Plan und Engine.
+4. Der Plan als Schnittstelle: Felder, Besitz (`Shared`), wer ihn baut (Spur B) und wer ihn liest (Spur A).
+5. Umrechnung von Audio Clips in Samples (Offset, Länge, kein Dehnen).
+6. Verhalten des Testmusters bei leerem oder gefülltem Plan.
+7. Neue Abhängigkeiten (`rtrb`, `arc-swap`, `basedrop`, `rubato`), jede mit `cargo info` geprüft.
+8. Keine Änderung an `model` in diesem Vorschlag. Wird sie nötig (zum Beispiel ein Schleifen Schalter im Projekt oder Asset Pfade im Modell), braucht sie eine eigene Zustimmung.
+
+## Offene Fragen
+
+1. Plan Tausch per `arc_swap` (empfohlen) oder per Ring mit quittiertem Tausch? Eine Messung mit `rtsan` entscheidet.
+2. Tempoänderung und Audio Clips: bleibt der Clip Beginn auf der Zeitleiste stehen und das Material läuft unverändert (Vorschlag, ohne Zeitdehnung), oder soll das Material mit dem Tempo mitgehen (braucht Zeit Dehnung, TECHSTACK "offen")?
+3. `Position` in Ticks (Vorschlag, passt zur Oberfläche) oder zusätzlich in Samples (für Aufnahme und Latenz Kompensation in M3)? Tick Genauigkeit sind bei 120 BPM etwa 25 Samples bei 48 kHz.
+4. Rate Wechsel zur Laufzeit (ADR 0013): Puffer neu laden und Pause (Vorschlag) oder Originalrate behalten und im Audio Thread resamplen?
+5. Seek beim Streaming: Stille bis der Vorlauf da ist, oder kurzer Halt? Betrifft nur Schritt 7.
+6. Braucht die Oberfläche `PlanApplied`, oder reicht `plan` in `Position`?
+7. Wann entfällt `SetTempo`? Mit dem ersten Plan oder erst, wenn die Oberfläche die Tempo Karte vollständig steuert?
+8. Wann wird das Testmuster abgelöst: mit 0016, oder schon vorher durch einen Schalter?
+9. Obergrenze für vorgeladene Quellen (Speicher), und was passiert bei Überschreitung: Warnung, oder Stille für den Rest, bis M3?
+10. Mehr als zwei Kanäle und Mono: Mischung wie oben vorgeschlagen, oder getrennte Behandlung?
+11. Solo und Mute: im Plan als Startwert (Vorschlag) oder gleich über `SetParam`?
+
+## Folgen
+
+* Die Oberfläche kann den ganzen Song hören, ohne dass `model` sich ändert und ohne neue Befehle pro Clip Operation. Undo und Wiedergabe bleiben konsistent, weil immer das Modell die Quelle ist.
+* Änderungen werden nach dem Loslassen oder gedrosselt hörbar, nicht während des Ziehens. Beim Pegel Regler und bei Vorhören gilt weiter die direkte Überholspur (`SetParam`, `NoteOn`).
+* `protocol` geht auf Version 2, `Playhead { step }` fällt weg. Jeder Match auf `Event` im Workspace braucht einen neuen Arm (der Compiler zeigt sie, ADR 0002).
+* Die Engine wird in Schritt 2 auf `protocol` und `rtrb` umgestellt, das war ohnehin offen. Das ist der größte Posten und gehört Spur A.
+* Die Zeitanzeige über Takt 1 hinaus und der Abspielkopf über die ganze Zeitleiste kommen mit der `Position` Meldung, die Übergangslösung in der Oberfläche schrumpft zur Glättung.
+* RAM Verbrauch wächst mit der Menge geladenen Audios, bis Streaming kommt. Das ist eine bewusste Grenze für M2.
+* Jede neue Abhängigkeit ist ein eigener, geprüfter Schritt. `rubato` und `symphonia` bringen die Lizenzen MIT/Apache und MPL 2.0 aus TECHSTACK.md, keine GPL.
