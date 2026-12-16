@@ -162,6 +162,12 @@ pub fn demo_project() -> Project {
     project
 }
 
+/// Das leere Projekt, mit dem die Song Seite startet: "Neues Projekt", 120 bpm in 4/4, ohne
+/// Spuren, Clips, Abschnitte und Akkorde.
+pub fn empty_project() -> Project {
+    Project::default()
+}
+
 /// Eine Theme Farbe als Spurfarbe des Modells.
 fn rgb(c: Color) -> Rgb {
     Rgb(c.r, c.g, c.b)
@@ -230,6 +236,28 @@ mod tests {
         assert_eq!(p.tempo_map.tempo_at(Tick::ZERO), 124.0);
         assert_eq!(p.tempo_map.time_sig_at_bar(1), TimeSig::COMMON);
         assert_eq!(p.loop_range, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_project_has_name_tempo_and_time_signature_but_no_content() {
+        let p = empty_project();
+        assert_eq!(p.name, "Neues Projekt");
+        assert_eq!(p.tempo_map.tempo_at(Tick::ZERO), 120.0);
+        assert_eq!(p.tempo_map.time_sig_at_bar(1), TimeSig::COMMON);
+        assert!(p.tracks.is_empty());
+        assert!(p.sections.is_empty());
+        assert!(p.chords.is_empty());
+        assert_eq!(p.loop_range, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_project_hands_out_ids_from_zero() {
+        let mut p = empty_project();
+        assert_eq!(p.next_track_id().0, 0);
+        assert_eq!(p.next_clip_id().0, 0);
+        assert_eq!(p.next_section_id().0, 0);
     }
 
     #[test]

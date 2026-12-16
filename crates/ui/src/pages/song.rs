@@ -206,3 +206,16 @@ impl Render for SongPage {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_page_starts_with_the_empty_project() {
+        let page = SongPage::new(Theme::dark());
+        assert_eq!(page.project().name, "Neues Projekt");
+        assert!(page.project().tracks.is_empty());
+    }
+}
