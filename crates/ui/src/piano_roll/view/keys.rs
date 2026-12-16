@@ -160,7 +160,7 @@ impl PianoRollView {
             }
             return;
         }
-        if m.alt || m.platform || self.drag.is_some() {
+        if m.alt || m.platform || self.drag.is_some() || self.clip_drag.is_some() {
             return;
         }
         if m.control {

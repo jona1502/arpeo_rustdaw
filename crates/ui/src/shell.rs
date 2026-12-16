@@ -52,6 +52,7 @@ use crate::song::inserts::InsertEdit;
 use crate::song::track_manage_view::RenameTrack;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
+use crate::timeline::edit::resize_edit;
 use crate::timeline::viewport::Snap;
 use crate::transport::{TogglePlay, TransportState};
 use rustdaw_model::{ClipId, TrackId};
@@ -702,13 +703,32 @@ impl Shell {
             before,
             after,
             label,
-        } = event;
+        } = event
+        else {
+            return self.apply_clip_length(event, cx);
+        };
         let edit = NotesEdit {
             track: *track,
             clip: *clip,
             before: before.clone(),
             after: after.clone(),
             label,
+        };
+        self.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| edit.apply_project(p))
+        });
+        self.state.record(edit);
+        cx.notify();
+    }
+
+    /// Wendet eine neue Clip Länge der Piano Roll an: derselbe Edit wie beim Ziehen des rechten
+    /// Clip Rands in der Zeitleiste.
+    fn apply_clip_length(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) {
+        let PianoRollEvent::ClipLength { clip, length, .. } = event else {
+            return;
+        };
+        let Some(edit) = resize_edit(self.song_page.read(cx).project(), *clip, *length) else {
+            return;
         };
         self.song_page.update(cx, |page, cx| {
             page.edit_project(cx, |p| edit.apply_project(p))

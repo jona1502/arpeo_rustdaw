@@ -10,7 +10,9 @@
 //! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
 //! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
 //! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten. Klick wählt (Umschalt fügt zur
-//! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge. Entf und
+//! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge. Der Griff oben am Clipende (Streifen im Raster) ändert
+//! die Länge des Clips, gerastet, mindestens ein Rasterschritt ([`super::cliplen`], Meldung
+//! [`PianoRollEvent::ClipLength`]). Entf und
 //! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. Mit Fokus
 //! gilt außerdem (Logik in [`super::clipboard`]): Strg+A wählt alle Noten, Strg+C kopiert die
 //! Auswahl in eine interne Zwischenablage, Strg+X schneidet sie aus, Strg+V fügt sie ein
@@ -97,6 +99,17 @@ pub enum PianoRollEvent {
         /// Deutsches Label, eine der Konstanten von [`NotesEdit`].
         label: &'static str,
     },
+    /// Der Clip soll eine andere Länge haben (Zug am Griff am Clipende). Die Ansicht zeigt die
+    /// neue Länge schon. Der Besitzer macht daraus denselben Edit wie die Zeitleiste beim Ziehen
+    /// des rechten Clip Rands. Die Noten bleiben unverändert.
+    ClipLength {
+        /// Spur des Clips.
+        track: TrackId,
+        /// Der Clip.
+        clip: ClipId,
+        /// Neue Länge, aufs Raster gerastet.
+        length: Tick,
+    },
 }
 
 /// Der geöffnete MIDI Clip.
@@ -138,6 +151,8 @@ pub struct PianoRollView {
     /// Länge, mit der eine neue Note entsteht: die zuletzt eingestellte.
     last_length: Option<Tick>,
     drag: Option<Drag>,
+    /// Zug am Griff am Clipende: die Länge beim Anfassen. Die Vorschau steht in `open.length`.
+    clip_drag: Option<Tick>,
     hover_edge: bool,
     /// Fokus der Ansicht, legt die erste Darstellung an (`new` hat kein `cx`).
     focus: Option<FocusHandle>,
@@ -179,6 +194,7 @@ impl PianoRollView {
             track_color: None,
             last_length: None,
             drag: None,
+            clip_drag: None,
             hover_edge: false,
             focus: None,
             focus_pending: false,
@@ -197,6 +213,7 @@ impl PianoRollView {
     /// scrollt auf die Noten (ohne Noten auf C4). Meldet kein Ereignis.
     pub fn set_clip(&mut self, clip: Option<(TrackId, Clip)>, cx: &mut Context<Self>) {
         self.drag = None;
+        self.clip_drag = None;
         let midi = clip.and_then(|(track, clip)| match clip.content {
             ClipContent::Midi { mut notes } => {
                 sort_notes(&mut notes);
@@ -389,14 +406,16 @@ impl Render for PianoRollView {
                 b: c.2,
             }),
             clip_len: open.length,
+            handle_active: self.hover_edge || self.clip_drag.is_some(),
             step_cursor: self.step_mode.then(|| self.step.cursor()),
         };
         let header = self.header(cx);
         let bounds = self.bounds.clone();
-        let resizing = self
-            .drag
-            .as_ref()
-            .is_some_and(|d| d.kind == DragKind::Resize);
+        let resizing = self.clip_drag.is_some()
+            || self
+                .drag
+                .as_ref()
+                .is_some_and(|d| d.kind == DragKind::Resize);
         root.flex()
             .flex_col()
             .when(self.hover_edge || resizing, |d| d.cursor_ew_resize())

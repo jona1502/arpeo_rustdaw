@@ -39,3 +39,11 @@ M2 Spur B verlangt Mixer v1 und Piano Roll v1. Die Song Seite besitzt das Projek
 * Ein Doppelklick auf einen MIDI Clip in der Zeitleiste wählt ihn und zeigt die Piano Roll im unteren Dock (`TimelineEvent::OpenClip`, dann `SongEvent::OpenPianoRoll`). `bottom_panel::ensure_tab` blendet das Dock ein und wechselt den Reiter, blendet aber nie aus, anders als `show_tab` bei F7. Die Piano Roll bekommt dabei den Tastaturfokus (`PianoRollView::request_focus`, beim nächsten Zeichnen).
 * Ein Doppelklick auf einen Audio Clip bleibt ohne Wirkung. Ein Doppelklick auf freie Fläche einer MIDI Spur legt wie bisher einen Clip an und wählt ihn, öffnet das Dock aber nicht.
 * Ist der gewählte Clip gelöscht oder nach Undo verschwunden, liefert `selected_clip` `None` und die Piano Roll zeigt ihren Hinweis für „kein Clip“.
+
+## Nachtrag: Clip Länge in der Piano Roll
+
+* Am Clipende sitzt ein Griff: eine Linie über das ganze Raster und oben ein Streifen (`cliplen::HANDLE_H`) als Anfasser. Ziehen ändert die Länge des offenen Clips, die Vorschau zeigt die neue Länge sofort (das Abdunkeln hinter dem Ende wandert mit). Escape bricht ab und stellt die alte Länge her.
+* Die neue Länge rastet relativ zum Clipanfang auf das Raster, wie die Noten. Mindestlänge ist ein Rasterschritt, ohne Raster eine Viertel, nie mehr als die Länge beim Anfassen (`cliplen::min_clip_length`). Die Zeitleiste rastet dagegen absolut und erlaubt ohne Raster einen Tick.
+* Beim Loslassen meldet die Ansicht `PianoRollEvent::ClipLength { track, clip, length }`. Die Shell macht daraus mit `timeline::edit::resize_edit` denselben `ReplaceClipEdit` mit `ClipEditKind::Resize` wie beim Ziehen des rechten Clip Rands ("Clip X in der Länge ändern"), ein Undo Schritt.
+* Noten hinter dem neuen Ende bleiben erhalten, wie bei der Zeitleiste (Beginn, Offset und Inhalt ändern sich nicht). Sie liegen im abgedunkelten Bereich und zählen nicht, bis der Clip wieder länger wird. "Clip an Noten anpassen" gibt es noch nicht.
+* Keine Änderung an `model` und `protocol`. Nicht von Hand geprüft: Zug mit der Maus, Griff bei starkem Zoom.

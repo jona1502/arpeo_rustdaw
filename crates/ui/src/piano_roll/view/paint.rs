@@ -6,6 +6,7 @@ use gpui::{
 };
 use rustdaw_model::{Note, Tick};
 
+use super::super::cliplen::HANDLE_H;
 use super::super::geometry::{
     KEYS_W, ROW_H, note_rect, pitch_top, split_heights, velocity_bar_h, visible_pitches,
 };
@@ -16,6 +17,8 @@ use crate::design::FONT_SMALL;
 use crate::theme::{Color, Theme};
 use crate::timeline::viewport::{GridKind, Viewport};
 
+/// Breite des Anfassers am Clipende in Pixel, er liegt links vom Ende im Clip.
+const HANDLE_W: f32 = 8.0;
 /// Breite eines Velocity Balkens in Pixel.
 const BAR_W: f32 = 3.0;
 /// Anteil der Klaviaturbreite, den eine schwarze Taste einnimmt.
@@ -41,6 +44,8 @@ pub(super) struct PaintInput {
     pub(super) scroll_y: f32,
     pub(super) color: Color,
     pub(super) clip_len: Tick,
+    /// Ob der Griff am Clipende hervorgehoben ist (Hover oder Zug).
+    pub(super) handle_active: bool,
     /// Schrittcursor der Schritteingabe, `None` bei ausgeschalteter Eingabe.
     pub(super) step_cursor: Option<Tick>,
 }
@@ -164,6 +169,34 @@ fn paint_vlines(
     }
 }
 
+/// Griff am Clipende: eine Linie über das ganze Raster und oben ein Streifen als Anfasser.
+fn paint_clip_handle(
+    input: &PaintInput,
+    end: f32,
+    frame: &Frame,
+    (grid_w, grid_h): (f32, f32),
+    window: &mut Window,
+) {
+    if !(0.0..=grid_w).contains(&end) {
+        return;
+    }
+    let t = &input.theme;
+    let color = if input.handle_active {
+        t.accent
+    } else {
+        t.accent.mix(t.background, 50)
+    };
+    window.paint_quad(fill(
+        frame.rect(KEYS_W + end - 1.0, 0.0, 2.0, grid_h),
+        hsla(color),
+    ));
+    let w = HANDLE_W.min(end + HANDLE_W);
+    window.paint_quad(fill(
+        frame.rect(KEYS_W + end - w, 0.0, w, HANDLE_H),
+        hsla(color),
+    ));
+}
+
 fn paint_grid(
     input: &PaintInput,
     viewport: &Viewport,
@@ -205,6 +238,7 @@ fn paint_grid(
         let x = end.max(0.0);
         window.paint_quad(fill(frame.rect(KEYS_W + x, 0.0, grid_w - x, grid_h), shade));
     }
+    paint_clip_handle(input, end, frame, (grid_w, grid_h), window);
     for note in &input.ghosts {
         let r = note_rect(note, viewport, ROW_H, input.scroll_y);
         if r.right() < 0.0 || r.x > grid_w || r.bottom() < 0.0 || r.y > grid_h {
