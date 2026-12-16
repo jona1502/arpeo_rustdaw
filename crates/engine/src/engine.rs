@@ -811,6 +811,41 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn stop_drops_swing_delayed_notes() {
+        // 48 kHz, 120 BPM, Swing 1: Step 1 feuert auf Frame 6000, klingt aber erst auf 8000.
+        let (mut e, mut tx) = swing_engine(1.0);
+        let mut out = vec![0.0f32; 2 * 6500];
+        e.render(&mut out);
+        tx.send(Command::Stop).unwrap();
+        let mut after = vec![0.0f32; 2 * 10_000];
+        for b in after.chunks_mut(2 * 333) {
+            e.render(b);
+        }
+        // Das Sample (1000 Frames) ist laengst vorbei, die verzoegerte Note darf nie klingen.
+        assert!(after.iter().all(|s| s.abs() < 1e-6), "Note klang nach Stop");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stop_fades_sounding_voices_without_click() {
+        let (mut e, mut tx) = plain_engine(vec![0.25; 20_000], &[0]);
+        let mut out = vec![0.0f32; 2 * 4000];
+        e.render(&mut out);
+        tx.send(Command::Stop).unwrap();
+        // Die Latenz des Begrenzers liegt hinter dem Stop, das Ausblenden ist dann schon im Gange.
+        let mut after = vec![0.0f32; 2 * 4000];
+        e.render(&mut after);
+        let left: Vec<f32> = after.chunks(2).map(|f| f[0]).collect();
+        let step = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(step < 0.01, "Sprung beim Stop: {step}");
+        assert!(left[500..].iter().all(|v| v.abs() < 1e-6), "klingt nach");
+    }
+
+    #[test]
     fn swing_command_clamps_and_ignores_non_finite() {
         let (mut e, mut tx) = demo_engine(SR);
         assert_eq!(e.swing(), 0.0);
