@@ -6,8 +6,7 @@
 
 use rustdaw_model::{Note, Tick};
 
-use super::{Edited, rebuild};
-use crate::piano_roll::notes::valid;
+use super::Edited;
 
 /// Einstellungen des Humanisierens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
