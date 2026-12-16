@@ -1,46 +1,209 @@
 //! Phaser aus 4, 6, 8 oder 12 Allpass Stufen mit Rueckkopplung.
 //!
-//! Platzhalter, die Umsetzung folgt im naechsten Commit.
+//! Jede Stufe ist ein Allpass erster Ordnung `(a + z^-1) / (1 + a z^-1)` mit
+//! `a = (tan(pi f / sr) - 1) / (tan(pi f / sr) + 1)`. Dessen Phase faellt von
+//! 0 auf -180 Grad, bei `f` sind es -90 Grad. Mischt man das Signal der
+//! Kette zum Original, loeschen sich beide dort aus, wo die Gesamtphase ein
+//! ungerades Vielfaches von 180 Grad ist: pro zwei Stufen entsteht eine
+//! Kerbe. Ein Sinus LFO verschiebt `f` um bis zu zwei Oktaven um die
+//! Mittenfrequenz. Die Rueckkopplung fuehrt den Ausgang der Kette (um ein
+//! Sample verzoegert) auf den Eingang zurueck und betont die Kerben als
+//! Resonanzen. Der rechte LFO ist um bis zu einen halben Zyklus versetzt.
+//!
+//! Alle Zustaende liegen im Konstruktor, danach gibt es keine Allokation.
 
 use crate::effect::Effect;
+use crate::sanitize::sanitize;
+use crate::smooth::{Smoothed, clamp_finite, coef};
+use std::f32::consts::{PI, TAU};
+
+/// Groesste Stufenzahl.
+const MAX_STAGES: usize = 12;
+/// Erlaubte Stufenzahlen.
+const STAGE_CHOICES: [usize; 4] = [4, 6, 8, 12];
+/// Ausschlag des LFO in Oktaven bei Tiefe 1.
+const SWING_OCTAVES: f32 = 2.0;
+/// Obergrenze der Rueckkopplung (Betrag).
+const MAX_FEEDBACK: f32 = 0.95;
+/// Zeitkonstante der Parameterglaettung in Sekunden.
+const SMOOTH_SECS: f32 = 0.02;
+const MIN_SR: f32 = 8_000.0;
+
+/// Zustand eines Kanals: Speicher jeder Stufe und letzte Rueckkopplung.
+#[derive(Clone, Copy)]
+struct Channel {
+    z: [f32; MAX_STAGES],
+    last: f32,
+}
+
+impl Channel {
+    const CLEAR: Self = Self {
+        z: [0.0; MAX_STAGES],
+        last: 0.0,
+    };
+
+    /// Ein Sample durch die Kette. `a` ist der Allpass Koeffizient.
+    fn tick(&mut self, x: f32, a: f32, stages: usize, fb: f32) -> f32 {
+        let mut v = sanitize(x + self.last * fb);
+        for z in self.z.iter_mut().take(stages) {
+            // Transponierte Form: y = a v + z, z' = v - a y.
+            let y = a * v + *z;
+            *z = sanitize(v - a * y);
+            v = sanitize(y);
+        }
+        self.last = v;
+        v
+    }
+}
 
 /// Stereo Phaser mit LFO und Rueckkopplung.
-#[allow(dead_code)]
 pub struct Phaser {
     sample_rate: f32,
+    max_sample_rate: f32,
+    smooth_k: f32,
+    primed: bool,
+    phase: f32,
+    stages: usize,
+    left: Channel,
+    right: Channel,
+    rate: Smoothed,
+    depth: Smoothed,
+    center: Smoothed,
+    feedback: Smoothed,
+    mix: Smoothed,
+    offset: Smoothed,
 }
 
-#[allow(unused_variables)]
 impl Phaser {
-    /// Legt den Phaser fuer `max_sample_rate` an.
+    /// Legt den Phaser an. `max_sample_rate` begrenzt spaetere Aenderungen.
     pub fn new(sample_rate: f32, max_sample_rate: f32) -> Self {
-        Self { sample_rate }
+        let max_sample_rate = clamp_finite(48_000.0, max_sample_rate, MIN_SR, 768_000.0);
+        let mut fx = Self {
+            sample_rate: 48_000.0,
+            max_sample_rate,
+            smooth_k: 0.0,
+            primed: false,
+            phase: 0.0,
+            stages: 4,
+            left: Channel::CLEAR,
+            right: Channel::CLEAR,
+            rate: Smoothed::new(0.4),
+            depth: Smoothed::new(0.7),
+            center: Smoothed::new(1000.0),
+            feedback: Smoothed::new(0.3),
+            mix: Smoothed::new(0.5),
+            offset: Smoothed::new(0.5),
+        };
+        fx.set_sample_rate(sample_rate);
+        fx
     }
-    /// LFO Rate in Hz.
-    pub fn set_rate_hz(&mut self, hz: f32) {}
-    /// Modulationstiefe, 0 bis 1.
-    pub fn set_depth(&mut self, depth: f32) {}
-    /// Mittenfrequenz der Kerben in Hz.
-    pub fn set_center_hz(&mut self, hz: f32) {}
+
+    /// LFO Rate in Hz, 0.01 bis 20.
+    pub fn set_rate_hz(&mut self, hz: f32) {
+        self.rate.set(hz, 0.01, 20.0, !self.primed);
+    }
+
+    /// Modulationstiefe, 0 bis 1 (bis zu zwei Oktaven Ausschlag).
+    pub fn set_depth(&mut self, depth: f32) {
+        self.depth.set(depth, 0.0, 1.0, !self.primed);
+    }
+
+    /// Mittenfrequenz der Kerben in Hz, 100 bis 8000.
+    pub fn set_center_hz(&mut self, hz: f32) {
+        self.center.set(hz, 100.0, 8_000.0, !self.primed);
+    }
+
     /// Rueckkopplung, -0.95 bis 0.95.
-    pub fn set_feedback(&mut self, feedback: f32) {}
+    pub fn set_feedback(&mut self, feedback: f32) {
+        self.feedback
+            .set(feedback, -MAX_FEEDBACK, MAX_FEEDBACK, !self.primed);
+    }
+
     /// Mischung, 0 trocken bis 1 nur Effekt.
-    pub fn set_mix(&mut self, mix: f32) {}
-    /// Phasenversatz des rechten LFO, 0 bis 1 (1 = halber Zyklus).
-    pub fn set_stereo_offset(&mut self, offset: f32) {}
-    /// Zahl der Stufen, 4, 6, 8 oder 12.
-    pub fn set_stages(&mut self, stages: usize) {}
+    pub fn set_mix(&mut self, mix: f32) {
+        self.mix.set(mix, 0.0, 1.0, !self.primed);
+    }
+
+    /// Phasenversatz des rechten LFO, 0 bis 1 (1 entspricht einem halben Zyklus).
+    pub fn set_stereo_offset(&mut self, offset: f32) {
+        self.offset.set(offset, 0.0, 1.0, !self.primed);
+    }
+
+    /// Zahl der Stufen. Es gelten 4, 6, 8 und 12, andere Werte werden auf die
+    /// naechste kleinere Auswahl gerundet (mindestens 4).
+    pub fn set_stages(&mut self, stages: usize) {
+        self.stages = STAGE_CHOICES
+            .iter()
+            .rev()
+            .copied()
+            .find(|&s| s <= stages)
+            .unwrap_or(STAGE_CHOICES[0]);
+    }
+
     /// Aktuelle Zahl der Stufen.
     pub fn stages(&self) -> usize {
-        0
+        self.stages
+    }
+
+    fn snap_all(&mut self) {
+        self.rate.snap();
+        self.depth.snap();
+        self.center.snap();
+        self.feedback.snap();
+        self.mix.snap();
+        self.offset.snap();
     }
 }
 
-#[allow(unused_variables)]
+/// Allpass Koeffizient fuer die Frequenz `hz`.
+fn allpass_coef(hz: f32, sr: f32) -> f32 {
+    let t = (PI * hz.clamp(10.0, sr * 0.45) / sr).tan();
+    (t - 1.0) / (t + 1.0)
+}
+
 impl Effect for Phaser {
-    fn reset(&mut self) {}
-    fn set_sample_rate(&mut self, sr: f32) {}
-    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {}
+    fn reset(&mut self) {
+        self.left = Channel::CLEAR;
+        self.right = Channel::CLEAR;
+        self.phase = 0.0;
+        self.primed = false;
+        self.snap_all();
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        self.sample_rate = clamp_finite(self.sample_rate, sr, MIN_SR, self.max_sample_rate);
+        self.smooth_k = coef(SMOOTH_SECS, self.sample_rate);
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        let stages = self.stages;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let in_l = sanitize(*l);
+            let in_r = sanitize(*r);
+            let k = self.smooth_k;
+            let rate = self.rate.next(k);
+            let depth = self.depth.next(k);
+            let center = self.center.next(k);
+            let fb = self.feedback.next(k);
+            let mix = self.mix.next(k);
+            let offset = self.offset.next(k) * 0.5;
+
+            let lfo_l = (self.phase * TAU).sin();
+            let lfo_r = ((self.phase + offset).fract() * TAU).sin();
+            self.phase = (self.phase + rate / self.sample_rate).fract();
+
+            let f_l = center * (SWING_OCTAVES * depth * lfo_l).exp2();
+            let f_r = center * (SWING_OCTAVES * depth * lfo_r).exp2();
+            let a_l = allpass_coef(f_l, self.sample_rate);
+            let a_r = allpass_coef(f_r, self.sample_rate);
+
+            let wet_l = self.left.tick(in_l, a_l, stages, fb);
+            let wet_r = self.right.tick(in_r, a_r, stages, fb);
+            *l = sanitize(in_l * (1.0 - mix) + wet_l * mix);
+            *r = sanitize(in_r * (1.0 - mix) + wet_r * mix);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -66,7 +229,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_zero_is_dry() {
         let mut fx = Phaser::new(SR, SR);
         fx.set_mix(0.0);
@@ -77,7 +239,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stage_count_is_limited_to_allowed_values() {
         let mut fx = Phaser::new(SR, SR);
         for (asked, got) in [
@@ -96,7 +257,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn notches_appear_in_the_frequency_response() {
         for (stages, notches) in [(4, 2), (8, 4), (12, 6)] {
             let mut fx = static_phaser(stages);
@@ -118,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn centre_frequency_moves_the_notches() {
         let probe = |center: f32| {
             let mut fx = static_phaser(4);
@@ -133,7 +292,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn notches_move_with_the_lfo() {
         let mut fx = Phaser::new(SR, SR);
         fx.set_stages(4);
@@ -152,7 +310,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stereo_offset_decorrelates_the_channels() {
         let input = noise(24_000, 13);
         let diff = |offset: f32| {
@@ -168,7 +325,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn feedback_deepens_the_resonance() {
         let peak = |fb: f32| {
             let mut fx = static_phaser(4);
@@ -185,7 +341,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn output_is_finite_and_bounded() {
         for stages in [4, 12] {
             for fb in [-0.95, 0.95] {
@@ -203,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_input_gives_finite_output() {
         let mut fx = Phaser::new(SR, SR);
         fx.set_feedback(0.9);
@@ -221,7 +375,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_params_are_ignored() {
         let input = noise(4800, 3);
         let mut a = Phaser::new(SR, SR);
@@ -237,7 +390,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_clears_state() {
         let mut fx = Phaser::new(SR, SR);
         fx.set_feedback(0.9);
