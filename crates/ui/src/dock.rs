@@ -1,6 +1,9 @@
 //! Andockbereiche um den Hauptbereich: Zustand, Größengrenzen und Ziehen, ohne gpui.
 
-use crate::layout::{BOTTOM_DOCK_HEIGHT, RIGHT_DOCK_WIDTH, SIDEBAR_WIDTH};
+use crate::layout::{
+    BOTTOM_DOCK_HEIGHT, DOCK_MAX_FRACTION, DOCK_MIN_SIZE, MAIN_MIN_HEIGHT, MAIN_MIN_WIDTH,
+    RIGHT_DOCK_WIDTH, SIDEBAR_WIDTH,
+};
 
 /// Seite, an der ein Dock sitzt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,14 +66,27 @@ impl DockLayout {
         }
     }
 
+    fn state_mut(&mut self, side: DockSide) -> &mut DockState {
+        match side {
+            DockSide::Left => &mut self.left,
+            DockSide::Right => &mut self.right,
+            DockSide::Bottom => &mut self.bottom,
+        }
+    }
+
     /// Blendet das Dock ein oder aus. Die gespeicherte Größe bleibt erhalten.
     pub fn toggle(&mut self, side: DockSide) {
-        let _ = side;
+        let state = self.state_mut(side);
+        state.visible = !state.visible;
     }
 
     /// Setzt die Größe des Docks auf den Standard zurück.
     pub fn reset_size(&mut self, side: DockSide) {
-        let _ = side;
+        self.state_mut(side).size = match side {
+            DockSide::Left => SIDEBAR_WIDTH,
+            DockSide::Right => RIGHT_DOCK_WIDTH,
+            DockSide::Bottom => BOTTOM_DOCK_HEIGHT,
+        };
     }
 
     /// Größe, mit der das Dock bei dieser Fenstergröße tatsächlich erscheint, 0 wenn
@@ -81,27 +97,109 @@ impl DockLayout {
     /// dabei ein Dock kleiner als [`DOCK_MIN_SIZE`], fällt zuerst das rechte, dann das linke weg,
     /// denn ein zu schmaler Streifen ist unbrauchbar, und die gespeicherte Größe bleibt für später.
     pub fn visible_size(&self, side: DockSide, window: (f32, f32)) -> f32 {
-        let _ = (side, window);
-        0.0
+        let (w, h) = sane_window(window);
+        let (left, right) = fit_row(w, self.wanted(DockSide::Left), self.wanted(DockSide::Right));
+        match side {
+            DockSide::Left => left,
+            DockSide::Right => right,
+            DockSide::Bottom => fit_column(h, self.wanted(DockSide::Bottom)),
+        }
+    }
+
+    /// Gewünschte Größe: 0 für ein ausgeblendetes Dock, sonst die gespeicherte Größe ohne
+    /// nicht endliche Werte und mindestens [`DOCK_MIN_SIZE`].
+    fn wanted(&self, side: DockSide) -> f32 {
+        let state = self.state(side);
+        if !state.visible {
+            0.0
+        } else if state.size.is_finite() {
+            state.size.max(DOCK_MIN_SIZE)
+        } else {
+            DOCK_MIN_SIZE
+        }
     }
 
     /// Ändert die Größe um `delta` (positiv vergrößert) und klemmt sie an die Grenzen.
     /// Ausgeblendete Docks, nicht endliche Werte und Fenster ohne Platz ändern nichts.
     pub fn resize(&mut self, side: DockSide, delta: f32, window: (f32, f32)) {
-        let _ = (side, delta, window);
+        if !delta.is_finite() {
+            return;
+        }
+        let current = self.visible_size(side, window);
+        if current <= 0.0 {
+            return;
+        }
+        let (w, h) = sane_window(window);
+        // Höchstgröße: Anteil des Fensters, und der Hauptbereich behält sein Minimum
+        // neben dem sichtbaren Dock der Gegenseite.
+        let max = match side {
+            DockSide::Left | DockSide::Right => {
+                let other = if side == DockSide::Left {
+                    DockSide::Right
+                } else {
+                    DockSide::Left
+                };
+                (w * DOCK_MAX_FRACTION).min(w - MAIN_MIN_WIDTH - self.visible_size(other, window))
+            }
+            DockSide::Bottom => (h * DOCK_MAX_FRACTION).min(h - MAIN_MIN_HEIGHT),
+        };
+        self.state_mut(side).size = (current + delta).clamp(DOCK_MIN_SIZE, max.max(DOCK_MIN_SIZE));
     }
 
     /// Breite und Höhe des Hauptbereichs. Ausgeblendete Docks zählen nicht mit.
     pub fn main_area(&self, window: (f32, f32)) -> (f32, f32) {
-        let _ = window;
-        (0.0, 0.0)
+        let (w, h) = sane_window(window);
+        let width = w
+            - self.visible_size(DockSide::Left, window)
+            - self.visible_size(DockSide::Right, window);
+        let height = h - self.visible_size(DockSide::Bottom, window);
+        (width.max(0.0), height.max(0.0))
+    }
+}
+
+/// Fenstermaße ohne NaN, Unendlich und negative Werte.
+fn sane_window((w, h): (f32, f32)) -> (f32, f32) {
+    let sane = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    (sane(w), sane(h))
+}
+
+/// Verteilt die Breite `w` auf linkes und rechtes Dock. `left` und `right` sind die
+/// gewünschten Größen, 0 für ausgeblendet.
+fn fit_row(w: f32, left: f32, right: f32) -> (f32, f32) {
+    let avail = w - MAIN_MIN_WIDTH;
+    if avail < DOCK_MIN_SIZE {
+        return (0.0, 0.0);
+    }
+    let cap = (w * DOCK_MAX_FRACTION).min(avail);
+    let (left, right) = (left.min(cap), right.min(cap));
+    let sum = left + right;
+    if sum <= avail {
+        return (left, right);
+    }
+    let scale = avail / sum;
+    // Abrunden: ganze Pixel, und Rundungsfehler dürfen den Hauptbereich nicht unter sein Minimum drücken.
+    let (scaled_left, scaled_right) = ((left * scale).floor(), (right * scale).floor());
+    if scaled_left >= DOCK_MIN_SIZE && scaled_right >= DOCK_MIN_SIZE {
+        (scaled_left, scaled_right)
+    } else {
+        // Zu schmal für beide: das rechte Dock fällt weg, das linke behält seine Größe.
+        (left, 0.0)
+    }
+}
+
+/// Höhe des unteren Docks bei Fensterhöhe `h`, 0 wenn es nicht passt oder ausgeblendet ist.
+fn fit_column(h: f32, bottom: f32) -> f32 {
+    let cap = (h * DOCK_MAX_FRACTION).min(h - MAIN_MIN_HEIGHT);
+    if bottom <= 0.0 || cap < DOCK_MIN_SIZE {
+        0.0
+    } else {
+        bottom.min(cap)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{DOCK_MAX_FRACTION, DOCK_MIN_SIZE, MAIN_MIN_HEIGHT, MAIN_MIN_WIDTH};
 
     /// Typische Fläche unter Leiste und über Statusleiste.
     const WIN: (f32, f32) = (1280.0, 728.0);
@@ -114,7 +212,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_shows_only_the_left_dock() {
         let l = DockLayout::default();
         assert!(l.left.visible && !l.right.visible && !l.bottom.visible);
@@ -124,7 +221,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_flips_visibility_and_keeps_size() {
         let mut l = DockLayout::default();
         l.resize(DockSide::Left, 40.0, WIN);
@@ -139,7 +235,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_grows_and_shrinks() {
         let mut l = DockLayout::default();
         l.resize(DockSide::Left, 60.0, WIN);
@@ -149,7 +244,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_clamps_to_minimum() {
         let mut l = all_visible();
         for side in [DockSide::Left, DockSide::Right, DockSide::Bottom] {
@@ -159,7 +253,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_clamps_to_fraction_of_window() {
         let mut l = DockLayout::default();
         l.resize(DockSide::Left, 10_000.0, WIN);
@@ -170,7 +263,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn main_area_keeps_its_minimum_when_both_side_docks_grow() {
         let mut l = all_visible();
         l.resize(DockSide::Left, 10_000.0, WIN);
@@ -181,7 +273,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn main_area_keeps_its_minimum_in_a_small_window() {
         let l = all_visible();
         for win in [
@@ -202,7 +293,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn too_narrow_window_drops_the_right_dock_first() {
         let l = all_visible();
         // 320 Hauptbereich + 240 links lassen für rechts nur 40 px.
@@ -212,7 +302,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn small_window_does_not_lose_the_stored_size() {
         let mut l = all_visible();
         l.resize(DockSide::Right, 20.0, WIN);
@@ -222,7 +311,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hidden_docks_do_not_take_space() {
         let mut l = DockLayout::default();
         assert_eq!(l.main_area(WIN), (WIN.0 - SIDEBAR_WIDTH, WIN.1));
@@ -233,7 +321,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resizing_a_hidden_dock_changes_nothing() {
         let mut l = DockLayout::default();
         let before = l;
@@ -242,7 +329,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_delta_changes_nothing() {
         let mut l = DockLayout::default();
         let before = l;
@@ -253,7 +339,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_and_negative_window_sizes_are_safe() {
         let mut l = all_visible();
         for win in [
@@ -273,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_stored_size_falls_back_to_minimum() {
         let mut l = DockLayout::default();
         l.left.size = f32::NAN;
@@ -281,7 +365,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_restores_the_default_size() {
         let mut l = all_visible();
         l.resize(DockSide::Left, 80.0, WIN);
