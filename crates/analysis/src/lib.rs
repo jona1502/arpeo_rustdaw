@@ -5,7 +5,10 @@
 
 use realfft::RealFftPlanner;
 
+pub mod live_loudness;
 pub mod peak_cache;
+
+pub use live_loudness::{LiveLoudness, LiveReading};
 
 /// Kürzeste Eingabe in Sekunden, für die ein Tempo erkannt wird.
 pub const MIN_SECONDS: f64 = 4.0;

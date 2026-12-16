@@ -24,6 +24,7 @@ use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 #[cfg(feature = "audio")]
 use crate::audio_conf::AudioConf;
+use crate::loudness::LoudnessReader;
 use crate::plan_link::PlanInbox;
 #[cfg(feature = "audio")]
 use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
@@ -674,6 +675,8 @@ pub struct BridgeCore {
     resume: Option<u64>,
     /// Schleife an oder aus, wie die Oberfläche sie geschaltet hat, für eine neue Engine.
     looping: bool,
+    /// Lautheit des Masters (LUFS, True Peak), gemessen im Messthread (siehe `loudness`).
+    loudness: LoudnessReader,
 }
 
 impl BridgeCore {
@@ -715,6 +718,7 @@ impl BridgeCore {
             position_forced: false,
             resume: None,
             looping: false,
+            loudness: LoudnessReader::new(),
             meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
             master: Arc::default(),
@@ -786,6 +790,12 @@ impl BridgeCore {
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
     pub fn initial_tracks(&self) -> Vec<InitialTrack> {
         self.initial.clone()
+    }
+
+    /// Leser der Master Lautheit. Der erste Aufruf startet den Messthread auf dem Abgriff der
+    /// aktuellen Engine, ohne Aufruf läuft keiner.
+    pub fn loudness(&mut self) -> LoudnessReader {
+        self.loudness.clone()
     }
 
     /// Die geteilte Master Verstärkung, die der Audio Callback liest.
@@ -2591,5 +2601,65 @@ mod tests {
         let tail = &buf[buf.len() - 64..];
         assert!(tail.iter().all(|s| s.abs() < 1e-6), "{tail:?}");
         assert_eq!(engine.position().read().plan, 1, "kein neuer Plan");
+    }
+
+    // Lautheit des Masters
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn play_from_stop_and_seek_reset_the_loudness_but_play_while_playing_does_not() {
+        let (mut core, _engine) = BridgeCore::demo(SR);
+        let reader = core.loudness();
+        let start = reader.resets();
+        core.send(Command::Play);
+        assert_eq!(reader.resets(), start + 1, "Play aus dem Stop");
+        core.send(Command::Play);
+        assert_eq!(reader.resets(), start + 1, "Play beim Spielen");
+        core.send(Command::Seek { tick: 960 });
+        assert_eq!(reader.resets(), start + 2, "Seek");
+        core.send(Command::SetTempo { bpm: 90.0 });
+        core.send(Command::Stop);
+        assert_eq!(reader.resets(), start + 2, "Stop und Tempo");
+        core.send(Command::Seek { tick: 0 });
+        assert_eq!(reader.resets(), start + 3, "Seek im Stop");
+        core.send(Command::Play);
+        assert_eq!(reader.resets(), start + 4);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_loudness_follows_the_engine_and_starts_over_after_adopt() {
+        let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ok() {
+                assert!(std::time::Instant::now() < until, "Zeit abgelaufen: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let (mut core, mut engine) = audible_demo(SR);
+        let reader = core.loudness();
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * 512];
+        for _ in 0..200 {
+            engine.render(&mut buf);
+        }
+        wait_for("Messung der ersten Engine", &|| {
+            reader.read().integrated_lufs.is_finite()
+        });
+
+        let before = reader.resets();
+        let (mut fresh, handle) = new_engine(96_000.0);
+        core.adopt(handle);
+        assert_eq!(reader.resets(), before + 1, "adopt setzt zurück");
+        wait_for("Zurücksetzen", &|| reader.read().is_unmeasured());
+        // Die neue Engine spielt das Muster des Kerns weiter (Step 0 an, Play).
+        for _ in 0..400 {
+            fresh.render(&mut buf);
+        }
+        wait_for("Messung der neuen Engine", &|| {
+            reader.read().integrated_lufs.is_finite()
+        });
+        // Ein zweiter Leser sieht dasselbe, es gibt nur einen Messthread.
+        assert_eq!(core.loudness().resets(), reader.resets());
     }
 }

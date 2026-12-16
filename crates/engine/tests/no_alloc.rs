@@ -712,3 +712,49 @@ fn live_plan_track_values_neither_allocate_nor_free() {
     std::hint::black_box(seen);
     unmeasured(|| tx.reclaim());
 }
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn render_into_the_master_tap_neither_allocates_nor_frees() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Der Abgriff laeuft voll (Ueberlauf wird gezaehlt), wird zwischendurch geleert und am Ende
+    // verworfen, ohne dass `render` allokiert oder freigibt.
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let mut tap = engine.take_master_tap().unwrap();
+    tx.send(Command::SetBpm(400.0)).unwrap();
+    for track in 0..3 {
+        for step in 0..16 {
+            tx.send(Command::SetStep {
+                track,
+                step,
+                on: true,
+            })
+            .unwrap();
+        }
+    }
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    let mut read = vec![0.0f32; 2 * 4096];
+    engine.render(&mut small);
+    let (before, freed) = (allocs(), frees());
+    let mut got = 0;
+    for i in 0..400 {
+        engine.render(&mut small);
+        engine.render(&mut large);
+        // Erst nach dem Ueberlauf regelmaessig lesen.
+        if i > 100 && i % 2 == 0 {
+            got += tap.read(&mut read);
+        }
+    }
+    assert_eq!(allocs(), before);
+    assert_eq!(frees(), freed);
+    assert!(got > 0);
+    assert!(tap.dropped_frames() > 0);
+    unmeasured(|| drop(tap));
+    let before = allocs();
+    for _ in 0..50 {
+        engine.render(&mut large);
+    }
+    assert_eq!(allocs(), before);
+}

@@ -11,6 +11,7 @@ use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 use crate::playback::Playback;
 use crate::position::{PositionReader, PositionWriter};
+use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -395,6 +396,10 @@ pub struct Engine {
     /// Pegel je Spur (Post Fader), je Plan Spur (nach ihrem Fader) und Master (nach dem
     /// Begrenzer), im Konstruktor angelegt.
     meters: MeterWriter,
+    /// Abgriff des Master Ausgangs (derselbe Punkt wie das Master Meter) fuer die Lautheit.
+    tap: TapWriter,
+    /// Leseseite des Abgriffs, bis `take_master_tap` sie abholt.
+    master_tap: Option<MasterTap>,
     limiter: Limiter,
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
     buf_l: Vec<f32>,
@@ -428,6 +433,7 @@ impl Engine {
         // Der Begrenzer legt seine Puffer jetzt an, `render` allokiert nicht.
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
+        let (tap, reader) = master_tap(sample_rate, TAP_FRAMES);
         Self {
             sample_rate,
             bpm: 120.0,
@@ -450,6 +456,8 @@ impl Engine {
             position: PositionWriter::default(),
             playback: Playback::new(sample_rate),
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
+            tap,
+            master_tap: Some(reader),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
@@ -475,6 +483,14 @@ impl Engine {
     /// Engine in den Audio Callback verschiebt, holt sich den Leser vorher, wie `playhead`.
     pub fn meters(&self) -> MeterReader {
         self.meters.reader()
+    }
+
+    /// Abgriff des Master Ausgangs fuer die Lautheitsmessung (siehe `tap`), genau einmal.
+    ///
+    /// Der Ring entsteht im Konstruktor. Wie `meters` vor dem Verschieben der Engine in den
+    /// Audio Callback holen. Der zweite Aufruf liefert `None`.
+    pub fn take_master_tap(&mut self) -> Option<MasterTap> {
+        self.master_tap.take()
     }
 
     /// Latenz des Master Begrenzers in Frames.
@@ -813,6 +829,8 @@ impl Engine {
             }
             let master = self.meters.master();
             self.meters.commit(master, &stats, n);
+            // Dieselben Frames gehen in den Abgriff fuer LUFS und True Peak.
+            self.tap.write(chunk);
         }
         self.buf_l = buf_l;
         self.buf_r = buf_r;
@@ -1615,6 +1633,91 @@ mod tests {
         assert_eq!(e.insert_sidechain(t, 0), Some(1));
         assert_eq!(e.insert_sidechain(t, 1), None);
         assert_eq!(e.insert_sidechain(t, 2), None);
+    }
+
+    /// Demo Engine mit vollem Muster, damit der Ausgang wechselt und nicht still ist.
+    fn busy_engine() -> Engine {
+        let (mut e, mut tx) = demo_engine(SR);
+        tx.send(Command::SetBpm(300.0)).unwrap();
+        for track in 0..3 {
+            for step in 0..STEPS {
+                tx.send(Command::SetStep {
+                    track,
+                    step,
+                    on: step % 3 != 2,
+                })
+                .unwrap();
+            }
+        }
+        tx.send(Command::Play).unwrap();
+        e.render(&mut []);
+        e
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_tap_delivers_exactly_the_rendered_output() {
+        let mut e = busy_engine();
+        let mut tap = e.take_master_tap().expect("erster Abruf");
+        let mut out = Vec::new();
+        let mut tapped = Vec::new();
+        let mut buf = vec![0.0f32; 2 * TAP_FRAMES];
+        // Blockgroessen unter, auf und ueber dem internen Stueck, gelesen zwischen den Bloecken.
+        for (i, frames) in [1usize, 37, 256, 333, 1000, 4096]
+            .iter()
+            .cycle()
+            .take(60)
+            .enumerate()
+        {
+            let mut block = vec![0.0f32; 2 * frames];
+            e.render(&mut block);
+            out.extend_from_slice(&block);
+            if i % 4 == 3 {
+                let n = tap.read(&mut buf);
+                tapped.extend_from_slice(&buf[..2 * n]);
+            }
+        }
+        let n = tap.read(&mut buf);
+        tapped.extend_from_slice(&buf[..2 * n]);
+        assert!(out.iter().any(|s| s.abs() > 0.05), "der Lauf klingt");
+        assert_eq!(tapped.len(), out.len());
+        assert!(
+            tapped
+                .iter()
+                .zip(&out)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "der Abgriff ist bitgleich zum Ausgang"
+        );
+        assert_eq!(tap.dropped_frames(), 0);
+        assert_eq!(tap.sample_rate(), SR);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_tap_overflow_keeps_the_oldest_frames_and_counts_the_rest() {
+        let mut e = busy_engine();
+        let mut tap = e.take_master_tap().unwrap();
+        let extra = 1234;
+        let mut out = vec![0.0f32; 2 * (TAP_FRAMES + extra)];
+        for block in out.chunks_mut(2 * 500) {
+            e.render(block);
+        }
+        assert_eq!(tap.dropped_frames(), extra as u64);
+        let mut buf = vec![0.0f32; 2 * (TAP_FRAMES + extra)];
+        assert_eq!(tap.read(&mut buf), TAP_FRAMES);
+        assert!(
+            buf[..2 * TAP_FRAMES]
+                .iter()
+                .zip(&out)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    fn master_tap_is_handed_out_once() {
+        let (mut e, _tx) = demo_engine(SR);
+        assert!(e.take_master_tap().is_some());
+        assert!(e.take_master_tap().is_none());
     }
 
     #[test]
