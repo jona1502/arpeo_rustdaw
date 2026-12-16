@@ -5,6 +5,7 @@ use rustdaw_model::{Note, Tick};
 use super::super::NotesEdit;
 use super::super::geometry::indices_of;
 use super::super::notes::{Grid, move_notes, resize_note, set_velocity};
+use super::super::tools::velocity::{RampPoint, notes_between, ramp_velocity};
 
 /// Was gezogen wird.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,7 +14,6 @@ pub(super) enum DragKind {
     Resize,
     Velocity,
     /// Linie in der Velocity Spur, mit Alt gezogen.
-    #[allow(dead_code)] // Wird im nächsten Commit von der Maus benutzt.
     VelocityLine,
 }
 
@@ -23,7 +23,7 @@ impl DragKind {
             DragKind::Move => NotesEdit::MOVE,
             DragKind::Resize => NotesEdit::RESIZE,
             DragKind::Velocity => NotesEdit::VELOCITY,
-            DragKind::VelocityLine => NotesEdit::VELOCITY,
+            DragKind::VelocityLine => NotesEdit::VELOCITY_LINE,
         }
     }
 }
@@ -97,7 +97,19 @@ impl Drag {
                 set_velocity(&self.base, &self.sel_idx, p.velocity),
                 self.sel_idx.clone(),
             ),
-            DragKind::VelocityLine => (self.base.clone(), self.sel_idx.clone()),
+            DragKind::VelocityLine => {
+                let a = RampPoint {
+                    tick: self.anchor.tick,
+                    velocity: f64::from(self.anchor.velocity),
+                };
+                let b = RampPoint {
+                    tick: p.tick,
+                    velocity: f64::from(p.velocity),
+                };
+                let under = notes_between(&self.base, a.tick, b.tick);
+                let out = ramp_velocity(&self.base, &under, &self.sel_idx, a, b);
+                (out.notes, out.selected)
+            }
         }
     }
 }
@@ -178,7 +190,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_line_ramps_the_notes_under_the_line() {
         let base = vec![
             n(0, 480, 60),
@@ -199,7 +210,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_line_with_no_note_under_it_changes_nothing() {
         let base = vec![n(0, 480, 60), n(1920, 480, 60)];
         let drag = Drag::begin(DragKind::VelocityLine, &base, vec![], at(500.0, 0, 20));
@@ -208,7 +218,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_line_has_its_own_undo_label() {
         assert_eq!(DragKind::VelocityLine.label(), NotesEdit::VELOCITY_LINE);
     }
