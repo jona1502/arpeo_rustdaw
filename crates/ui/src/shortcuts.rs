@@ -170,6 +170,20 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Verlauf",
+        rows: &[
+            (
+                "Klick auf einen Schritt",
+                "Zu diesem Zustand zurück oder vor springen",
+            ),
+            (
+                "Pfeil hoch / Pfeil runter",
+                "Einen Schritt rückgängig machen / wiederholen",
+            ),
+            ("Pos1 / Ende", "Zum Ausgangszustand / zum letzten Schritt"),
+        ],
+    },
+    ContextGroup {
         title: "Mixer",
         rows: &[
             ("Klick auf einen Kanalzug", "Spur auf der Song Seite wählen"),
@@ -696,5 +710,17 @@ mod tests {
                 .iter()
                 .any(|r| r.keys.contains("Clip-Anzeigen zurücksetzen"))
         );
+    }
+
+    #[test]
+    fn history_panel_lists_its_keys() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Verlauf");
+        for keys in ["Klick auf einen Schritt", "Pfeil hoch", "Pos1", "Ende"] {
+            assert!(
+                rows.iter().any(|r| r.keys.contains(keys)),
+                "{keys} fehlt: {rows:?}"
+            );
+        }
     }
 }

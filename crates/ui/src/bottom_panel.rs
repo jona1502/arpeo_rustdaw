@@ -1,4 +1,4 @@
-//! Reiter des unteren Docks ohne gpui: Mixer und Piano Roll teilen sich den unteren Bereich.
+//! Reiter des unteren Docks ohne gpui: Mixer, Piano Roll und Verlauf teilen sich den unteren Bereich.
 //!
 //! Ein Befehl für einen Reiter blendet das Dock ein und zeigt den Reiter. Ist genau dieser
 //! Reiter schon sichtbar, blendet derselbe Befehl das Dock aus, so wie F9 und F7 in gängigen
@@ -14,17 +14,20 @@ pub enum BottomTab {
     Mixer,
     /// Piano Roll für den gewählten MIDI Clip.
     PianoRoll,
+    /// Verlauf der Änderungen mit Sprung zu einem früheren Zustand.
+    History,
 }
 
 impl BottomTab {
     /// Alle Reiter in der Reihenfolge der Reiterleiste.
-    pub const ALL: [BottomTab; 2] = [BottomTab::Mixer, BottomTab::PianoRoll];
+    pub const ALL: [BottomTab; 3] = [BottomTab::Mixer, BottomTab::PianoRoll, BottomTab::History];
 
     /// Beschriftung in der Reiterleiste.
     pub fn title(self) -> &'static str {
         match self {
             BottomTab::Mixer => "Mixer",
             BottomTab::PianoRoll => "Piano Roll",
+            BottomTab::History => "Verlauf",
         }
     }
 }
@@ -54,12 +57,6 @@ mod tests {
 
     fn hidden() -> DockLayout {
         DockLayout::default()
-    }
-
-    #[test]
-    fn titles_are_mixer_and_piano_roll() {
-        let titles: Vec<_> = BottomTab::ALL.iter().map(|t| t.title()).collect();
-        assert_eq!(titles, ["Mixer", "Piano Roll"]);
     }
 
     #[test]
@@ -127,5 +124,11 @@ mod tests {
         ensure_tab(&mut docks, &mut tab, BottomTab::PianoRoll);
         assert!(docks.state(DockSide::Bottom).visible);
         assert_eq!(tab, BottomTab::PianoRoll);
+    }
+
+    #[test]
+    fn titles_are_mixer_piano_roll_and_verlauf() {
+        let titles: Vec<_> = BottomTab::ALL.iter().map(|t| t.title()).collect();
+        assert_eq!(titles, ["Mixer", "Piano Roll", "Verlauf"]);
     }
 }

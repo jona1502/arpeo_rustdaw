@@ -29,10 +29,10 @@ use crate::commands::{
     HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN,
     TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
     TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_MIXER,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
+    VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
@@ -46,7 +46,10 @@ const BOTTOM_TAB_H: f32 = 28.0;
 const NO_TEMPO_SOURCE: &str = "Kein Audio Clip mit Datei gewählt";
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
-use crate::history::{Commands, Edit, History, SetTempoEdit, ToggleStepEdit};
+use crate::history::{
+    Commands, Edit, History, HistoryJump, HistoryNav, SetTempoEdit, ToggleStepEdit,
+};
+use crate::history_panel::history_panel;
 use crate::link::EngineLink;
 use crate::meter::MeterState;
 use crate::mixer::view::{MixerEvent, MixerView};
@@ -282,6 +285,8 @@ pub struct Shell {
     theme: Theme,
     state: ShellState,
     focus: FocusHandle,
+    /// Tastaturfokus des Verlaufs im unteren Dock.
+    history_focus: FocusHandle,
     last_poll: Instant,
     docks: DockLayout,
     /// Der sichtbare Reiter im unteren Dock.
@@ -425,6 +430,7 @@ impl Shell {
             theme,
             state: ShellState::new(link),
             focus: cx.focus_handle(),
+            history_focus: cx.focus_handle(),
             last_poll: Instant::now(),
             docks: DockLayout::default(),
             bottom_tab: BottomTab::default(),
@@ -1038,6 +1044,7 @@ impl Shell {
             MIXER_RESET_CLIPS => self.mixer.update(cx, |mixer, cx| mixer.reset_all_clips(cx)),
             VIEW_MIXER => self.show_bottom_tab(BottomTab::Mixer, cx),
             VIEW_PIANO_ROLL => self.show_bottom_tab(BottomTab::PianoRoll, cx),
+            VIEW_HISTORY => self.show_bottom_tab(BottomTab::History, cx),
             _ => {}
         }
     }
@@ -1272,6 +1279,18 @@ impl Shell {
                 .flex_1()
                 .min_h_0()
                 .child(self.piano.clone()),
+            BottomTab::History => {
+                div()
+                    .id("bottom-history-body")
+                    .flex_1()
+                    .min_h_0()
+                    .child(history_panel(
+                        &self.state.history().list(),
+                        t,
+                        &self.history_focus,
+                        cx,
+                    ))
+            }
         };
         div()
             .flex()
@@ -1343,6 +1362,27 @@ impl Shell {
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
         self.mirror(&cmds, cx);
+    }
+
+    /// Der Fokus des Verlaufs, damit ein Klick darauf die Pfeiltasten bekommt.
+    pub(crate) fn history_focus(&self) -> FocusHandle {
+        self.history_focus.clone()
+    }
+
+    /// Springt zum Zustand `index` der Verlaufsliste, indem es über das gewöhnliche Undo und
+    /// Redo schrittweise dorthin läuft. Die Engine bekommt so dieselben Befehle wie sonst.
+    pub(crate) fn jump_to_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        match self.state.history().jump_steps(index) {
+            Some(HistoryJump::Undo(n)) => (0..n).for_each(|_| self.undo(cx)),
+            Some(HistoryJump::Redo(n)) => (0..n).for_each(|_| self.redo(cx)),
+            None => {}
+        }
+    }
+
+    /// Bewegt die Position im Verlauf per Taste (Pfeile, Pos1, Ende).
+    pub(crate) fn navigate_history(&mut self, nav: HistoryNav, cx: &mut Context<Self>) {
+        let target = self.state.history().list().target(nav);
+        self.jump_to_history(target, cx);
     }
 
     /// Zieht die lokalen Spiegel mit den Befehlen nach, die Undo oder Redo an die Engine

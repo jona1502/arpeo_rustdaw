@@ -24,6 +24,56 @@ pub const DEFAULT_CAPACITY: usize = 500;
 /// Zeitspanne, in der aufeinanderfolgende gleichartige Edits zu einem Schritt werden.
 pub const DEFAULT_MERGE_WINDOW: Duration = Duration::from_millis(500);
 
+/// Beschriftung des Ausgangszustands in der Verlaufsliste.
+pub const INITIAL_LABEL: &str = "Projekt geöffnet";
+
+/// Die Schritte der Historie für die Verlaufsanzeige: der Ausgangszustand, dann jeder Edit in
+/// der Reihenfolge, in der er angewendet wurde. Redo fähige Schritte stehen hinter `current`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryList {
+    /// Beschriftungen, Index 0 ist [`INITIAL_LABEL`].
+    pub labels: Vec<String>,
+    /// Index des aktuellen Zustands in `labels`.
+    pub current: usize,
+    /// Ob wegen der Obergrenze schon ältere Schritte verworfen wurden.
+    pub truncated: bool,
+}
+
+/// Was nötig ist, um einen Zustand der Verlaufsliste zu erreichen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryJump {
+    /// So viele Schritte zurücknehmen.
+    Undo(usize),
+    /// So viele Schritte wiederholen.
+    Redo(usize),
+}
+
+/// Tastenbewegung in der Verlaufsliste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryNav {
+    /// Ein Schritt zurück.
+    Up,
+    /// Ein Schritt vor.
+    Down,
+    /// Zum Ausgangszustand.
+    Home,
+    /// Zum letzten Schritt.
+    End,
+}
+
+impl HistoryList {
+    /// Zielindex nach einer Tastenbewegung, immer innerhalb der Liste.
+    pub fn target(&self, nav: HistoryNav) -> usize {
+        let last = self.labels.len().saturating_sub(1);
+        match nav {
+            HistoryNav::Up => self.current.saturating_sub(1),
+            HistoryNav::Down => (self.current + 1).min(last),
+            HistoryNav::Home => 0,
+            HistoryNav::End => last,
+        }
+    }
+}
+
 /// Eine rückgängig zu machende Änderung des Nutzers.
 pub trait Edit: fmt::Debug {
     /// Hängt die Befehle an `out`, die die Änderung (erneut) anwenden.
@@ -356,6 +406,8 @@ pub struct History {
     capacity: usize,
     merge_window: Duration,
     last_push: Option<Instant>,
+    /// Zahl der wegen der Obergrenze verworfenen Schritte.
+    dropped: usize,
 }
 
 impl Default for History {
@@ -378,6 +430,7 @@ impl History {
             capacity,
             merge_window,
             last_push: None,
+            dropped: 0,
         }
     }
 
@@ -407,6 +460,7 @@ impl History {
         self.undo.push_back(Box::new(edit));
         while self.undo.len() > self.capacity {
             self.undo.pop_front();
+            self.dropped += 1;
         }
     }
 
@@ -477,11 +531,38 @@ impl History {
         self.redo.len()
     }
 
+    /// Die Verlaufsliste: Ausgangszustand, Undo Schritte, dann Redo Schritte.
+    pub fn list(&self) -> HistoryList {
+        let labels = std::iter::once(INITIAL_LABEL.to_string())
+            .chain(self.undo.iter().map(|edit| edit.label()))
+            // Der Redo Stapel hat den nächsten Schritt oben, die Liste braucht ihn zuerst.
+            .chain(self.redo.iter().rev().map(|edit| edit.label()))
+            .collect();
+        HistoryList {
+            labels,
+            current: self.undo.len(),
+            truncated: self.dropped > 0,
+        }
+    }
+
+    /// Schritte, die von der jetzigen Position zum Zustand `index` der Verlaufsliste führen.
+    /// `index` wird auf die Liste begrenzt, `None` wenn man schon dort ist.
+    pub fn jump_steps(&self, index: usize) -> Option<HistoryJump> {
+        let current = self.undo.len();
+        let target = index.min(current + self.redo.len());
+        match target.cmp(&current) {
+            std::cmp::Ordering::Less => Some(HistoryJump::Undo(current - target)),
+            std::cmp::Ordering::Greater => Some(HistoryJump::Redo(target - current)),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+
     /// Verwirft beide Stapel.
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
         self.last_push = None;
+        self.dropped = 0;
     }
 }
 
@@ -1239,5 +1320,163 @@ mod tests {
             assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
         }
         assert!(project.tracks[0].solo && project.name == "Neu");
+    }
+
+    /// Eine Historie mit Toggle Edits auf den Spuren 1 bis `n`, ohne Zusammenfassen.
+    fn filled(n: u32) -> History {
+        let mut h = History::new();
+        for i in 1..=n {
+            h.push(toggle(i, 0));
+        }
+        h
+    }
+
+    fn labels_of(h: &History) -> Vec<String> {
+        h.list().labels
+    }
+
+    #[test]
+    fn empty_history_lists_only_the_initial_state() {
+        let list = History::new().list();
+        assert_eq!(list.labels, [INITIAL_LABEL]);
+        assert_eq!(list.current, 0);
+        assert!(!list.truncated);
+    }
+
+    #[test]
+    fn list_has_initial_state_then_edits_in_order() {
+        let h = filled(2);
+        assert_eq!(
+            labels_of(&h),
+            [
+                INITIAL_LABEL.to_string(),
+                toggle(1, 0).label(),
+                toggle(2, 0).label()
+            ]
+        );
+        assert_eq!(h.list().current, 2);
+    }
+
+    #[test]
+    fn undone_edits_stay_in_the_list_behind_the_current_position() {
+        let mut h = filled(3);
+        let before = labels_of(&h);
+        h.undo();
+        h.undo();
+        assert_eq!(labels_of(&h), before);
+        assert_eq!(h.list().current, 1);
+        h.redo();
+        assert_eq!(h.list().current, 2);
+    }
+
+    #[test]
+    fn a_new_edit_after_undo_drops_the_redo_steps_from_the_list() {
+        let mut h = filled(3);
+        h.undo();
+        h.undo();
+        h.push(toggle(9, 0));
+        let list = h.list();
+        assert_eq!(
+            list.labels,
+            [
+                INITIAL_LABEL.to_string(),
+                toggle(1, 0).label(),
+                toggle(9, 0).label()
+            ]
+        );
+        assert_eq!(list.current, 2);
+    }
+
+    #[test]
+    fn merged_edits_are_one_list_entry() {
+        let (mut h, now) = history();
+        h.push_at(tempo(120.0, 121.0), now);
+        h.push_at(tempo(121.0, 122.0), ms(now, 10));
+        assert_eq!(h.list().labels.len(), 2);
+    }
+
+    #[test]
+    fn capacity_marks_the_list_as_truncated() {
+        let mut h = History::with_limits(2, DEFAULT_MERGE_WINDOW);
+        h.push(toggle(1, 0));
+        h.push(toggle(2, 0));
+        assert!(!h.list().truncated);
+        h.push(toggle(3, 0));
+        let list = h.list();
+        assert!(list.truncated);
+        assert_eq!(list.labels.len(), 3);
+        assert_eq!(list.labels[1], toggle(2, 0).label());
+        h.clear();
+        assert!(!h.list().truncated);
+    }
+
+    #[test]
+    fn jump_steps_count_undo_and_redo() {
+        let mut h = filled(4);
+        assert_eq!(h.jump_steps(1), Some(HistoryJump::Undo(3)));
+        assert_eq!(h.jump_steps(0), Some(HistoryJump::Undo(4)));
+        assert_eq!(h.jump_steps(4), None);
+        h.undo();
+        h.undo();
+        assert_eq!(h.jump_steps(4), Some(HistoryJump::Redo(2)));
+        assert_eq!(h.jump_steps(3), Some(HistoryJump::Redo(1)));
+        assert_eq!(h.jump_steps(2), None);
+    }
+
+    #[test]
+    fn jump_steps_clamp_the_index_to_the_list() {
+        let mut h = filled(2);
+        assert_eq!(h.jump_steps(99), None);
+        h.undo();
+        assert_eq!(h.jump_steps(99), Some(HistoryJump::Redo(1)));
+    }
+
+    #[test]
+    fn jump_steps_on_an_empty_history_is_none() {
+        assert_eq!(History::new().jump_steps(0), None);
+        assert_eq!(History::new().jump_steps(5), None);
+    }
+
+    #[test]
+    fn following_jump_steps_reaches_the_target() {
+        let mut h = filled(5);
+        for target in [0, 3, 5, 1, 1, 4] {
+            match h.jump_steps(target) {
+                Some(HistoryJump::Undo(n)) => (0..n).for_each(|_| drop(h.undo())),
+                Some(HistoryJump::Redo(n)) => (0..n).for_each(|_| drop(h.redo())),
+                None => {}
+            }
+            assert_eq!(h.list().current, target);
+        }
+    }
+
+    #[test]
+    fn navigation_moves_by_one_and_jumps_to_the_ends() {
+        let list = filled(3).list();
+        assert_eq!(list.current, 3);
+        assert_eq!(list.target(HistoryNav::Up), 2);
+        assert_eq!(list.target(HistoryNav::Down), 3);
+        assert_eq!(list.target(HistoryNav::Home), 0);
+        assert_eq!(list.target(HistoryNav::End), 3);
+        let mut h = filled(3);
+        h.undo();
+        h.undo();
+        let list = h.list();
+        assert_eq!(list.target(HistoryNav::Down), 2);
+        assert_eq!(list.target(HistoryNav::Up), 0);
+        assert_eq!(list.target(HistoryNav::End), 3);
+    }
+
+    #[test]
+    fn navigation_stays_put_on_an_empty_history() {
+        let list = History::new().list();
+        for nav in [
+            HistoryNav::Up,
+            HistoryNav::Down,
+            HistoryNav::Home,
+            HistoryNav::End,
+        ] {
+            assert_eq!(list.target(nav), 0);
+        }
     }
 }

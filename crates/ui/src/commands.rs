@@ -101,6 +101,8 @@ pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_doc
 pub const VIEW_MIXER: CommandId = CommandId("view.mixer");
 /// Kennung: Piano Roll im unteren Bereich zeigen oder ausblenden.
 pub const VIEW_PIANO_ROLL: CommandId = CommandId("view.piano_roll");
+/// Kennung: Verlauf im unteren Bereich zeigen oder ausblenden.
+pub const VIEW_HISTORY: CommandId = CommandId("view.history");
 /// Kennung: zur Song Seite wechseln.
 pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
 /// Kennung: zur Beat Seite wechseln.
@@ -155,7 +157,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 37] = [
+    const DEFAULTS: [CommandInfo; 38] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -221,6 +223,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Piano Roll anzeigen",
             category: "Ansicht",
             default_keys: &["f7"],
+        },
+        CommandInfo {
+            id: VIEW_HISTORY,
+            title: "Verlauf anzeigen",
+            category: "Ansicht",
+            default_keys: &[],
         },
         CommandInfo {
             id: VIEW_PAGE_SONG,
@@ -809,5 +817,14 @@ mod tests {
         assert_eq!(info.category, "Mixer");
         assert!(search(&r, "clip").contains(&MIXER_RESET_CLIPS));
         assert!(search(&r, "zurücks").contains(&MIXER_RESET_CLIPS));
+    }
+
+    #[test]
+    fn default_registry_has_the_history_view_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.all().iter().find(|c| c.id.as_str() == "view.history");
+        assert_eq!(info.map(|c| c.title), Some("Verlauf anzeigen"));
+        assert_eq!(info.map(|c| c.category), Some("Ansicht"));
+        assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
     }
 }
