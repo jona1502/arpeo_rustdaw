@@ -10,9 +10,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px,
+    AnyElement, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px,
 };
 use rustdaw_model::{Project, Track, TrackId};
 
@@ -24,11 +25,20 @@ use crate::history::TrackFlag;
 use crate::mixer::layout::{
     FADER_H, SLOT_H, STRIP_W, fader_pixel, meter_frac, slot_rows, strip_opacity, thumb_top,
 };
+use crate::mixer::menu::{
+    StripAction, StripKind, action_event, action_label, color_event, strip_menu, strip_title,
+};
 use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu};
+use crate::palette::OpenCommandPalette;
+use crate::shell::{Redo, TogglePage, Undo};
+use crate::song::colors::swatches;
 use crate::song::track_list::{SlotWindow, rgb_hsla};
+use crate::song::track_manage_view::RenameTrack;
+use crate::song::track_ops::NameInput;
 use crate::theme::Theme;
+use crate::transport::TogglePlay;
 use crate::widgets::mini_meter::{Level, fill_height, level_of};
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 
@@ -39,9 +49,36 @@ const FADER_THUMB_W: f32 = 26.0;
 const FADER_THUMB_H: f32 = 12.0;
 /// Breite des Pan Reglers, passend zum Kanalzug.
 const PAN_W: f32 = STRIP_W - 24.0;
+/// Höhe des Farbbalkens am oberen Rand eines Kanalzugs.
+const COLOR_BAR_H: f32 = 5.0;
+/// Breite des Strip Menüs und Kantenlänge einer Farbzelle samt Abstand.
+const STRIP_MENU_W: f32 = 160.0;
+const SWATCH_SIZE: f32 = 16.0;
+const SWATCH_GAP: f32 = 4.0;
+/// Farbzellen je Zeile in der Farbauswahl.
+const SWATCH_COLUMNS: usize = 8;
+
+/// Text des Tooltips mit dem vollen Namen, in den Farben des Themes.
+struct NameTip(SharedString, Theme);
+
+impl Render for NameTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.1;
+        div()
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(CHIP_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .bg(Hsla::from(t.surface))
+            .text_size(px(FONT_CHIP))
+            .text_color(Hsla::from(t.text))
+            .child(self.0.clone())
+    }
+}
 
 /// Änderung, die der Nutzer im Mixer gemacht hat. Die Ansicht hat sie schon angewendet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MixerEvent {
     /// Lautstärke einer Spur in dB, `from` ist der Wert vor diesem Schritt.
     Volume {
@@ -86,6 +123,25 @@ pub enum MixerEvent {
         /// Platz in der Spur, 0 bis 9.
         slot: usize,
     },
+    /// Der Name wurde am Kanalzug eingegeben, `name` ist der rohe Text.
+    Rename {
+        /// Die Spur.
+        track: TrackId,
+        /// Eingegebener Text, vor dem Kürzen.
+        name: String,
+    },
+    /// Eine Palettenfarbe wurde für die Spur gewählt.
+    Color {
+        /// Die Spur.
+        track: TrackId,
+        /// Neue Farbe.
+        color: rustdaw_model::Rgb,
+    },
+    /// Klick auf einen Kanalzug: die Song Seite wählt diese Spur. Kein Edit.
+    Select {
+        /// Die Spur.
+        track: TrackId,
+    },
 }
 
 /// Das offene Menü an einem Insert Platz.
@@ -94,6 +150,15 @@ struct OpenSlotMenu {
     track: TrackId,
     slot: usize,
     at: Point<Pixels>,
+}
+
+/// Das offene Kontextmenü eines Kanalzugs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OpenStripMenu {
+    track: TrackId,
+    at: Point<Pixels>,
+    /// Ob statt der Einträge die Farbauswahl gezeigt wird.
+    colors: bool,
 }
 
 /// Der Mixer als gpui Ansicht.
@@ -109,6 +174,16 @@ pub struct MixerView {
     slot_window: SlotWindow,
     /// Das offene Insert Menü, höchstens eines.
     menu: Option<OpenSlotMenu>,
+    /// Das offene Kontextmenü eines Kanalzugs, höchstens eines und nie zusammen mit `menu`.
+    strip_menu: Option<OpenStripMenu>,
+    /// Die Spur, deren Name gerade geändert wird, mit dem Text im Eingabefeld.
+    rename: Option<(TrackId, NameInput)>,
+    rename_focus: Option<FocusHandle>,
+    /// Das Feld nimmt beim nächsten Zeichnen den Fokus.
+    focus_pending: bool,
+    /// Der Fokus vor der Eingabe, dorthin geht er nach Enter und Escape zurück.
+    restore_focus: Option<FocusHandle>,
+    release_focus: bool,
 }
 
 impl EventEmitter<MixerEvent> for MixerView {}
@@ -126,6 +201,12 @@ impl MixerView {
             pans: HashMap::new(),
             slot_window: SlotWindow::default(),
             menu: None,
+            strip_menu: None,
+            rename: None,
+            rename_focus: None,
+            focus_pending: false,
+            restore_focus: None,
+            release_focus: false,
         }
     }
 
@@ -254,6 +335,7 @@ impl MixerView {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.strip_menu = None;
         self.menu = Some(OpenSlotMenu { track, slot, at });
         cx.notify();
     }
@@ -323,6 +405,277 @@ impl MixerView {
                     .child(choice_label(choice))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_slot(choice, cx))),
             );
+        }
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.at)
+                    .anchor(gpui::Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(panel),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// Öffnet das Kontextmenü eines Kanalzugs an der Stelle `at`.
+    fn open_strip_menu(&mut self, track: TrackId, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.strip_menu = Some(OpenStripMenu {
+            track,
+            at,
+            colors: false,
+        });
+        cx.notify();
+    }
+
+    fn close_strip_menu(&mut self, cx: &mut Context<Self>) {
+        if self.strip_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Führt einen Eintrag des Strip Menüs aus. Umbenennen und Farbe öffnen Oberfläche, alles
+    /// andere wird zum Ereignis, das die Shell zum Edit macht.
+    fn pick_strip_action(&mut self, action: StripAction, cx: &mut Context<Self>) {
+        let Some(menu) = self.strip_menu else { return };
+        match action {
+            StripAction::Colors => {
+                self.strip_menu = Some(OpenStripMenu {
+                    colors: true,
+                    ..menu
+                });
+                cx.notify();
+                return;
+            }
+            StripAction::Rename => self.begin_rename(menu.track, cx),
+            _ => {
+                let event = self
+                    .project
+                    .track(menu.track)
+                    .and_then(|t| action_event(t, action));
+                match event {
+                    Some(MixerEvent::Volume { track, to, .. }) => self.set_volume(track, to, cx),
+                    Some(MixerEvent::Pan { track, to, .. }) => self.set_pan(track, to, cx),
+                    Some(MixerEvent::Flag { track, flag, .. }) => {
+                        self.toggle_flag(track, flag, cx);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.strip_menu = None;
+        cx.notify();
+    }
+
+    /// Meldet die gewählte Farbe. Die Shell macht den Edit der Song Seite daraus.
+    fn pick_color(&mut self, color: rustdaw_model::Rgb, cx: &mut Context<Self>) {
+        let Some(menu) = self.strip_menu.take() else {
+            return;
+        };
+        if let Some(event) = color_event(&self.project, menu.track, color) {
+            cx.emit(event);
+        }
+        cx.notify();
+    }
+
+    /// Beginnt die Namenseingabe am Kanalzug. Das Feld nimmt beim nächsten Zeichnen den Fokus.
+    fn begin_rename(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let Some(t) = self.project.track(track) else {
+            return;
+        };
+        self.rename = Some((track, NameInput::new(&t.name)));
+        self.menu = None;
+        self.strip_menu = None;
+        if self.rename_focus.is_none() {
+            self.rename_focus = Some(cx.focus_handle());
+        }
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Meldet den eingegebenen Namen. Leer oder unverändert ergibt in der Shell keinen Edit.
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some((track, input)) = self.rename.take() else {
+            return;
+        };
+        self.release_focus = true;
+        cx.emit(MixerEvent::Rename {
+            track,
+            name: input.text().to_string(),
+        });
+        cx.notify();
+    }
+
+    /// Bricht die Namenseingabe ab, der Name bleibt.
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        if self.rename.take().is_some() {
+            self.release_focus = true;
+            cx.notify();
+        }
+    }
+
+    fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some((_, input)) = &mut self.rename {
+            input.push_text(text);
+            cx.notify();
+        }
+    }
+
+    /// Eine Taste im Eingabefeld: Enter übernimmt, Escape bricht ab, sonst wird getippt.
+    fn on_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = &k.modifiers;
+        match k.key.as_str() {
+            "enter" => self.commit_rename(cx),
+            "escape" => self.cancel_rename(cx),
+            "backspace" => {
+                if let Some((_, input)) = &mut self.rename {
+                    input.backspace();
+                }
+                cx.notify();
+            }
+            _ => {
+                if !(m.control || m.alt || m.platform)
+                    && let Some(text) = &k.key_char
+                {
+                    self.type_text(text, cx);
+                }
+            }
+        }
+    }
+
+    /// Name des Kanalzugs: Text (Doppelklick ändert ihn, zu langer Name endet mit Ellipse und
+    /// steht im Tooltip voll) oder das Eingabefeld.
+    fn strip_name(&self, track: &Track, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let id = track.id;
+        let base = div()
+            .w(px(STRIP_W - 12.0))
+            .px(px(4.0))
+            .text_size(px(FONT_CHIP))
+            .text_color(Hsla::from(t.text));
+        match (&self.rename, &self.rename_focus) {
+            (Some((rename_id, input)), Some(focus)) if *rename_id == id => base
+                .id(format!("mixer-name-input-{}", id.0))
+                .key_context("MixerRename")
+                .track_focus(focus)
+                .flex()
+                .justify_end()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .rounded(px(CHIP_RADIUS))
+                .bg(Hsla::from(t.control))
+                .child(format!("{}\u{258F}", input.text()))
+                .on_key_down(cx.listener(|this, event, _, cx| this.on_rename_key(event, cx)))
+                // Der Eingabe gehören Leertaste, Tabulator, Undo und die Palette, solange sie
+                // läuft: sonst startet beim Tippen die Wiedergabe oder die Seite wechselt.
+                .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.type_text(" ", cx)))
+                .on_action(cx.listener(|_, _: &TogglePage, _, _| {}))
+                .on_action(cx.listener(|_, _: &Undo, _, _| {}))
+                .on_action(cx.listener(|_, _: &Redo, _, _| {}))
+                .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))
+                .on_action(cx.listener(|_, _: &RenameTrack, _, _| {}))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
+                .into_any_element(),
+            _ => {
+                let full = SharedString::from(strip_title(StripKind::Track, Some(track)));
+                let theme = self.theme;
+                base.id(format!("mixer-name-{}", id.0))
+                    .truncate()
+                    .child(full.clone())
+                    .tooltip(move |_, cx| cx.new(|_| NameTip(full.clone(), theme)).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.click_count >= 2 {
+                                this.begin_rename(id, cx);
+                            }
+                        }),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// Das Kontextmenü eines Kanalzugs, `None` wenn keins offen ist oder die Spur fehlt.
+    fn strip_menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let menu = self.strip_menu?;
+        let track = self.project.track(menu.track)?;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .w(px(STRIP_MENU_W))
+            .py_1()
+            .occlude()
+            .rounded(px(FIELD_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(Hsla::from(t.panel))
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_strip_menu(cx);
+            }));
+        if menu.colors {
+            let cells = swatches(&self.project, &t.track_palette, menu.track);
+            let mut grid = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(SWATCH_GAP))
+                .p(px(INSERT_MENU_PAD_X))
+                .w(px(
+                    SWATCH_COLUMNS as f32 * (SWATCH_SIZE + SWATCH_GAP) + 2.0 * INSERT_MENU_PAD_X
+                ));
+            for (i, cell) in cells.into_iter().enumerate() {
+                let color = cell.color;
+                let mut el = div()
+                    .id(format!("mixer-color-{i}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(SWATCH_SIZE))
+                    .rounded(px(CHIP_RADIUS))
+                    .border_2()
+                    .border_color(if cell.current {
+                        Hsla::from(t.text)
+                    } else {
+                        rgb_hsla(color)
+                    })
+                    .bg(rgb_hsla(color))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_color(color, cx)));
+                if cell.used_by.is_some() {
+                    // Der Punkt zeigt: die Farbe trägt schon eine andere Spur, beide tauschen.
+                    el = el.child(
+                        div()
+                            .size(px(4.0))
+                            .rounded_full()
+                            .bg(Hsla::from(t.background)),
+                    );
+                }
+                grid = grid.child(el);
+            }
+            panel = panel.child(grid);
+        } else {
+            for (i, action) in strip_menu(StripKind::Track).iter().copied().enumerate() {
+                panel = panel.child(
+                    div()
+                        .id(format!("mixer-strip-menu-{i}"))
+                        .flex()
+                        .items_center()
+                        .h(px(INSERT_MENU_ITEM_H))
+                        .px(px(INSERT_MENU_PAD_X))
+                        .text_size(px(FONT_CHIP))
+                        .text_color(Hsla::from(t.text))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Hsla::from(t.control)))
+                        .child(action_label(action, track))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pick_strip_action(action, cx);
+                        })),
+                );
+            }
         }
         Some(
             deferred(
@@ -562,6 +915,7 @@ impl MixerView {
         let t = self.theme;
         let id = track.id;
         let opacity = strip_opacity(is_audible(project, id));
+        let name = self.strip_name(track, cx);
         let slots = slot_rows(track, self.slot_window).into_iter().map(|row| {
             let (label, color) = match &row.plugin {
                 None => ("+".to_string(), t.text_muted),
@@ -608,6 +962,8 @@ impl MixerView {
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        // Der Platz hat sein eigenes Menü, nicht das des Kanalzugs.
+                        cx.stop_propagation();
                         this.open_slot_menu(id, slot, e.position, cx);
                     }),
                 )
@@ -623,19 +979,26 @@ impl MixerView {
         let pan = self.pans.get(&id).cloned();
         let levels = self.levels.get(&id).copied().unwrap_or((0.0, 0.0));
         self.strip_frame(opacity)
+            .id(format!("mixer-strip-{}", id.0))
+            .pt_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, _, cx| cx.emit(MixerEvent::Select { track: id })),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.open_strip_menu(id, e.position, cx);
+                }),
+            )
             .child(
                 div()
-                    .w(px(STRIP_W - 12.0))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(CHIP_RADIUS))
-                    .bg(rgb_hsla(track.color))
-                    .text_size(px(FONT_CHIP))
-                    .text_color(Hsla::from(t.background))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(track.name.clone()),
+                    .w_full()
+                    .h(px(COLOR_BAR_H))
+                    .flex_none()
+                    .bg(rgb_hsla(track.color)),
             )
+            .child(name)
             .child(window_toggle)
             .child(div().flex().flex_col().gap(px(2.0)).children(slots))
             .children(pan)
@@ -675,14 +1038,28 @@ impl MixerView {
                 div()
                     .text_size(px(FONT_CHIP))
                     .text_color(Hsla::from(t.text))
-                    .child("Master"),
+                    .child(strip_title(StripKind::Master, None)),
             )
             .child(self.meter(self.master))
     }
 }
 
 impl Render for MixerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_pending {
+            self.focus_pending = false;
+            if let Some(focus) = &self.rename_focus {
+                if self.restore_focus.is_none() {
+                    self.restore_focus = window.focused(cx);
+                }
+                window.focus(focus, cx);
+            }
+        } else if self.release_focus {
+            self.release_focus = false;
+            if let Some(back) = self.restore_focus.take() {
+                window.focus(&back, cx);
+            }
+        }
         let t = self.theme;
         let project = self.project.clone();
         let strips: Vec<_> = strip_order(&project)
@@ -691,11 +1068,13 @@ impl Render for MixerView {
             .map(|track| self.strip(track, &project, cx).into_any_element())
             .collect();
         let menu = self.slot_menu_element(cx);
+        let strip_menu = self.strip_menu_element(cx);
         div()
             .flex()
             .size_full()
             .bg(Hsla::from(t.surface))
             .children(menu)
+            .children(strip_menu)
             .child(
                 div()
                     .id("mixer-strips")

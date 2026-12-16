@@ -111,6 +111,26 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Mixer",
+        rows: &[
+            ("Klick auf einen Kanalzug", "Spur auf der Song Seite wählen"),
+            ("Doppelklick auf den Namen", "Spur am Ort umbenennen"),
+            (
+                "Rechtsklick auf einen Kanalzug",
+                "Menü mit Umbenennen, Farbe, Stumm, Solo und Zurücksetzen von Fader und Pan",
+            ),
+            (
+                "Eingabe / Esc beim Umbenennen",
+                "Name übernehmen / abbrechen",
+            ),
+            (
+                "Rechtsklick auf einen Insert Platz",
+                "Effekt wählen oder entfernen",
+            ),
+            ("Doppelklick auf Fader", "Fader auf 0 dB zurücksetzen"),
+        ],
+    },
+    ContextGroup {
         title: "Maus",
         rows: &[
             ("Klick auf die Zeitanzeige", "Zeitformat umschalten"),
@@ -347,7 +367,7 @@ mod tests {
         let first_context = titles.iter().position(|t| *t == "Piano Roll");
         let last_global = titles.iter().rposition(|t| *t == "Transport");
         assert!(first_context > last_global, "{titles:?}");
-        for title in ["Piano Roll", "Zeitleiste", "Browser", "Maus"] {
+        for title in ["Piano Roll", "Zeitleiste", "Browser", "Mixer", "Maus"] {
             assert!(titles.contains(&title), "{title} fehlt: {titles:?}");
         }
     }

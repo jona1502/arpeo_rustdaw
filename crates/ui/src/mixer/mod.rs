@@ -3,6 +3,7 @@
 //! Die Ansicht kommt später. Hier liegt nur die Logik, die sich ohne Fenster testen lässt.
 
 pub mod layout;
+pub mod menu;
 pub mod strip;
 pub mod view;
 pub mod wiring;

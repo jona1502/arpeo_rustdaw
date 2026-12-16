@@ -61,6 +61,7 @@ use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::track_manage_view::RenameTrack;
+use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::timeline::edit::resize_edit;
@@ -841,6 +842,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        if let MixerEvent::Select { track } = *event {
+            self.song_page
+                .update(cx, |page, cx| page.select_track(Some(track), cx));
+            return;
+        }
         let Some(edit) = MixerEdit::from_event(self.song_page.read(cx).project(), event) else {
             return;
         };
@@ -852,6 +858,8 @@ impl Shell {
             MixerEdit::Pan(e) => self.state.record(e),
             MixerEdit::Flag(e) => self.state.record(e),
             MixerEdit::Insert(e) => self.state.record(e),
+            MixerEdit::Rename(e) => self.state.record(TrackManageEdit::Rename(e)),
+            MixerEdit::Color(e) => self.state.record(e),
         }
         cx.notify();
     }
