@@ -354,7 +354,7 @@ impl SongPage {
 
 impl Render for SongPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_send_overlay(window, cx);
+        self.sync_send_overlay(self.insert_menu.is_some(), window, cx);
         let send_ui = self.sends.ui();
         let t = self.theme;
         let border = Hsla::from(t.border);

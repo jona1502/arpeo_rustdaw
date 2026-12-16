@@ -351,8 +351,10 @@ pub enum OverlayKind {
 /// ob das Insert Menü und ob das Send Overlay geschlossen werden müssen, gegeben welche gerade
 /// offen sind.
 pub fn overlays_to_close(newest: OverlayKind, insert_open: bool, send_open: bool) -> (bool, bool) {
-    let _ = (newest, insert_open, send_open);
-    (false, false)
+    match newest {
+        OverlayKind::Insert => (false, send_open),
+        OverlayKind::Send => (insert_open, false),
+    }
 }
 
 /// Ein Eintrag der kleinen Menüs an den Send Feldern.
@@ -979,7 +981,6 @@ mod tests {
     // ---- Nur ein Overlay ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn opening_the_insert_menu_closes_the_send_overlay_and_vice_versa() {
         use OverlayKind::{Insert, Send};
         // Insert Menü geöffnet, Send Overlay war offen: Send schließt.
