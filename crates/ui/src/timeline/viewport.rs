@@ -300,6 +300,11 @@ impl Viewport {
         (tick.0 as f64 - self.scroll_ticks) * self.px_per_tick
     }
 
+    /// Pixel Position eines Ticks ohne Rundung, Gegenstück zu [`Viewport::x_to_tick_f64`].
+    pub fn tick_f64_to_x(&self, tick: f64) -> f64 {
+        (tick - self.scroll_ticks) * self.px_per_tick
+    }
+
     /// Tick an einer Pixel Position, ohne Rundung. Für exakte Rechnung wie den Zoom Anker.
     pub fn x_to_tick_f64(&self, x: f64) -> f64 {
         self.scroll_ticks + x / self.px_per_tick

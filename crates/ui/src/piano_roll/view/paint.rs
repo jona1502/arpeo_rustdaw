@@ -1,8 +1,8 @@
 //! Zeichnen der Piano Roll: Raster, Klaviatur, Noten, Ghost Notes und Velocity Spur.
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Hsla, Pixels, Point,
-    SharedString, TextAlign, TextRun, Window, fill, font, point, px, quad, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Hsla, PathBuilder, Pixels,
+    Point, SharedString, TextAlign, TextRun, Window, fill, font, point, px, quad, size,
 };
 use rustdaw_model::{Note, Tick};
 
@@ -13,6 +13,7 @@ use super::super::geometry::{
 use super::super::look::{label_fits, text_on, velocity_strength};
 use super::super::notes::{Grid, is_black_key, pitch_name};
 use super::super::scale::ScaleSetting;
+use super::drag::VelocityLine;
 use crate::assets::FONT_FAMILY;
 use crate::design::FONT_SMALL;
 use crate::theme::{Color, Theme};
@@ -59,6 +60,8 @@ pub(super) struct PaintInput {
     pub(super) show_names: bool,
     /// Tonhöhen der gehaltenen Tasten des Tastaturklaviers, auf der Klaviatur hervorgehoben.
     pub(super) pressed: Vec<u8>,
+    /// Vorschaulinie des laufenden Alt Zugs in der Velocity Spur.
+    pub(super) velocity_line: Option<VelocityLine>,
 }
 
 fn hsla(c: Color) -> Hsla {
@@ -412,6 +415,23 @@ fn paint_lane(
         };
         let bar = frame.rect(KEYS_W + x - BAR_W / 2.0, top + lane_h - bar_h, BAR_W, bar_h);
         window.paint_quad(fill(bar, hsla(color)));
+    }
+    if let Some(line) = input.velocity_line {
+        // Die Linie liegt über den Balken, vom Anfasspunkt bis zum Zeiger.
+        let at = |(tick, velocity): (f64, u8)| {
+            let x = viewport.tick_f64_to_x(tick);
+            let y = top + lane_h - velocity_bar_h(velocity, lane_h);
+            point(
+                frame.origin.x + px(KEYS_W + x as f32),
+                frame.origin.y + px(y),
+            )
+        };
+        let mut path = PathBuilder::stroke(px(2.0));
+        path.move_to(at(line.from));
+        path.line_to(at(line.to));
+        if let Ok(path) = path.build() {
+            window.paint_path(path, hsla(t.text));
+        }
     }
     window.paint_quad(fill(
         frame.rect(0.0, top, KEYS_W + grid_w, 1.0),

@@ -195,6 +195,8 @@ pub struct PianoRollView {
     /// Länge, mit der eine neue Note entsteht: die zuletzt eingestellte.
     last_length: Option<Tick>,
     drag: Option<Drag>,
+    /// Letzter Zeigerstand des laufenden Zugs, für die Vorschaulinie der Alt Velocity Linie.
+    drag_pointer: Option<Pointer>,
     /// Zug am Griff am Clipende: die Länge beim Anfassen. Die Vorschau steht in `open.length`.
     clip_drag: Option<Tick>,
     hover_edge: bool,
@@ -262,6 +264,7 @@ impl PianoRollView {
             track_color: None,
             last_length: None,
             drag: None,
+            drag_pointer: None,
             clip_drag: None,
             hover_edge: false,
             hover_note: None,
@@ -525,6 +528,11 @@ impl Render for PianoRollView {
             step_cursor: self.step_mode.then(|| self.step.cursor()),
             pressed: self.typing.held_pitches(),
             show_names: self.show_names,
+            velocity_line: self
+                .drag
+                .as_ref()
+                .zip(self.drag_pointer)
+                .and_then(|(drag, p)| drag.line(p)),
         };
         let header = self.header(cx);
         let dialog = self.tool_dialog(cx);

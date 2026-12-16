@@ -214,6 +214,7 @@ impl PianoRollView {
             return;
         };
         let (after, sel) = drag.preview(pointer, self.grid.for_drag(alt));
+        self.drag_pointer = Some(pointer);
         open.notes = after;
         self.selected = sel;
         cx.notify();
