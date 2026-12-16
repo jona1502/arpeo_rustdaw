@@ -1,0 +1,13 @@
+//! Mixer im Vollbild (Entwurf `docs/design/mixeridee1.png`).
+//!
+//! Er ersetzt den Hauptbereich unter Titel- und Transportleiste: oben eine Leiste mit den
+//! Reitern Channels, Inserts, Sends und Routing samt Filter, darunter ein Kanalzug je Spur,
+//! die Bus Spuren und der Master. Die Logik ohne gpui steht in [`filter`], [`layout`] und
+//! [`rows`]. Einzige Quelle bleibt das Projekt der Song Seite, Änderungen laufen als
+//! [`crate::mixer::view::MixerEvent`] über dieselben Edits wie im unteren Mixer.
+
+pub mod filter;
+pub mod inspector;
+pub mod layout;
+pub mod rows;
+pub mod view;

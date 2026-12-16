@@ -265,6 +265,44 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Mixer im Vollbild",
+        rows: &[
+            (
+                "Esc / Tab",
+                "Vollbild Mixer schließen, zurück zur Seite davor",
+            ),
+            (
+                "Klick auf Channels / Inserts / Sends / Routing",
+                "Abschnitte der Kanalzüge wählen: alles kompakt, alle Inserts, alle Sends, Send Ziele",
+            ),
+            (
+                "Klick auf einen Kanalzug",
+                "Spur wählen (wie in der Spurliste)",
+            ),
+            (
+                "Klick auf den Ring eines Inserts",
+                "Bypass des Effekts ein oder aus",
+            ),
+            (
+                "Klick auf + bei Inserts / Rechtsklick auf einen Insert",
+                "Effekt einsetzen / entfernen",
+            ),
+            (
+                "Klick auf + bei Sends / Rechtsklick auf einen Send",
+                "Send auf eine Send Spur anlegen / entfernen",
+            ),
+            ("Mausrad über einem Send", "Send Pegel in 0,5 dB Schritten"),
+            (
+                "Ziehen / Mausrad / Doppelklick am Pan Regler",
+                "Pan ändern (Umschalt fein) / auf Mitte setzen",
+            ),
+            (
+                "Ziehen / Doppelklick am Fader",
+                "Lautstärke ändern (Umschalt fein) / auf 0 dB setzen",
+            ),
+        ],
+    },
+    ContextGroup {
         title: "Maus",
         rows: &[
             ("Klick auf die Zeitanzeige", "Zeitformat umschalten"),
@@ -809,7 +847,7 @@ mod tests {
                 .visible()
                 .iter()
                 .flat_map(|g| &g.rows)
-                .any(|r| r.keys == "Tab / F9")
+                .any(|r| r.keys == "F9")
         );
         state.push_text("x\n");
         assert_eq!(state.query(), "f9x");
@@ -818,6 +856,17 @@ mod tests {
         state.backspace();
         assert_eq!(state.query(), "");
         assert_eq!(state.visible(), all_groups(&registry));
+    }
+
+    #[test]
+    fn full_mixer_group_explains_closing_and_the_strip_gestures() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Mixer im Vollbild");
+        assert!(has_row(rows, "Esc") && has_row(rows, "Tab"));
+        let has = |text: &str| rows.iter().any(|r| r.text.contains(text));
+        assert!(has("Bypass"));
+        assert!(has("Send"));
+        assert!(has("Pan"));
     }
 
     #[test]

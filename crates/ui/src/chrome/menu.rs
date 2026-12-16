@@ -9,9 +9,9 @@ use crate::commands::{
     EDIT_REDO, EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
     SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
     TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -87,6 +87,8 @@ impl Menu {
                 Command(VIEW_TOGGLE_LEFT_DOCK),
                 Command(VIEW_TOGGLE_RIGHT_DOCK),
                 Command(VIEW_TOGGLE_BOTTOM_DOCK),
+                Command(VIEW_MIXER_FULL),
+                Command(VIEW_MIXER),
                 Command(VIEW_HISTORY),
                 Separator,
                 Command(VIEW_PAGE_SONG),
@@ -363,6 +365,15 @@ mod tests {
         let items = Menu::Tools.items();
         assert_eq!(items.first(), Some(&MenuItem::Command(TOOLS_DETECT_TEMPO)));
         assert!(!items.iter().any(|i| matches!(i, MenuItem::Disabled(_))));
+    }
+
+    #[test]
+    fn view_menu_offers_both_mixers() {
+        let items = Menu::View.items();
+        let pos = |id| items.iter().position(|i| *i == MenuItem::Command(id));
+        let full = pos(VIEW_MIXER_FULL).expect("Mixer im Vollbild");
+        let bottom = pos(VIEW_MIXER).expect("Mixer unten");
+        assert_eq!(bottom, full + 1);
     }
 
     #[test]

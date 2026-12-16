@@ -79,7 +79,7 @@ pub fn global_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
         KeyBinding::new("ctrl-tab", shell::TogglePage, Some("Shell")),
         KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
-        KeyBinding::new("tab", shell::ShowMixer, Some("Shell")),
+        KeyBinding::new("tab", shell::ToggleMixerFull, Some("Shell")),
         KeyBinding::new("f9", shell::ShowMixer, Some("Shell")),
         KeyBinding::new("f7", shell::ShowPianoRoll, Some("Shell")),
         // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text, und
@@ -340,11 +340,11 @@ mod tests {
     }
 
     #[test]
-    fn tab_toggles_the_mixer_and_ctrl_tab_switches_the_page() {
+    fn tab_toggles_the_full_mixer_f9_the_bottom_mixer_and_ctrl_tab_the_page() {
         let bindings = global_key_bindings();
         assert_eq!(
             action_in(&bindings, "tab", &["Shell"]),
-            Some("shell::ShowMixer")
+            Some("shell::ToggleMixerFull")
         );
         assert_eq!(
             action_in(&bindings, "f9", &["Shell"]),

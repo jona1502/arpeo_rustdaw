@@ -107,8 +107,10 @@ pub const VIEW_TOGGLE_LEFT_DOCK: CommandId = CommandId("view.toggle_left_dock");
 pub const VIEW_TOGGLE_RIGHT_DOCK: CommandId = CommandId("view.toggle_right_dock");
 /// Kennung: unteren Bereich ein oder aus.
 pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_dock");
-/// Kennung: Mixer im unteren Bereich zeigen oder ausblenden.
+/// Kennung: Mixer im unteren Bereich zeigen oder ausblenden (F9).
 pub const VIEW_MIXER: CommandId = CommandId("view.mixer");
+/// Kennung: Mixer im Vollbild statt des Hauptbereichs zeigen oder schließen.
+pub const VIEW_MIXER_FULL: CommandId = CommandId("view.mixer_full");
 /// Kennung: Piano Roll im unteren Bereich zeigen oder ausblenden.
 pub const VIEW_PIANO_ROLL: CommandId = CommandId("view.piano_roll");
 /// Kennung: Ghost Notes in der Piano Roll ein oder aus.
@@ -169,7 +171,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 44] = [
+    const DEFAULTS: [CommandInfo; 45] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -225,10 +227,16 @@ pub fn default_registry() -> CommandRegistry {
             default_keys: &["ctrl-j"],
         },
         CommandInfo {
-            id: VIEW_MIXER,
-            title: "Mixer anzeigen",
+            id: VIEW_MIXER_FULL,
+            title: "Mixer im Vollbild",
             category: "Ansicht",
-            default_keys: &["tab", "f9"],
+            default_keys: &["tab"],
+        },
+        CommandInfo {
+            id: VIEW_MIXER,
+            title: "Mixer im unteren Bereich",
+            category: "Ansicht",
+            default_keys: &["f9"],
         },
         CommandInfo {
             id: VIEW_PIANO_ROLL,
@@ -537,14 +545,19 @@ mod tests {
     }
 
     #[test]
-    fn default_registry_has_mixer_on_tab_and_f9_and_piano_roll_on_f7() {
+    fn default_registry_has_full_mixer_on_tab_bottom_mixer_on_f9_and_piano_roll_on_f7() {
         let r = default_registry();
         let info = |id: CommandId| r.all().iter().find(|c| c.id == id).copied();
+        let full = info(VIEW_MIXER_FULL).expect("full mixer");
         let mixer = info(VIEW_MIXER).expect("mixer");
         let piano = info(VIEW_PIANO_ROLL).expect("piano roll");
         assert_eq!(
+            (full.title, full.default_keys, full.category),
+            ("Mixer im Vollbild", &["tab"][..], "Ansicht")
+        );
+        assert_eq!(
             (mixer.title, mixer.default_keys),
-            ("Mixer anzeigen", &["tab", "f9"][..])
+            ("Mixer im unteren Bereich", &["f9"][..])
         );
         assert_eq!(
             (piano.title, piano.default_keys),

@@ -35,7 +35,7 @@ use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu};
 use crate::palette::OpenCommandPalette;
-use crate::shell::{Redo, ShowMixer, TogglePage, Undo};
+use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::track_list::{SlotWindow, rgb_hsla};
 use crate::song::track_manage_view::RenameTrack;
@@ -156,6 +156,36 @@ pub enum MixerEvent {
     Select {
         /// Die Spur.
         track: TrackId,
+    },
+    /// Der Ring eines belegten Insert Platzes wurde geklickt: Bypass umlegen.
+    Bypass {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz in der Spur, 0 bis 9.
+        slot: usize,
+    },
+    /// "+" der Send Liste: einen Send auf `target` im ersten freien Platz anlegen.
+    AddSend {
+        /// Die Spur.
+        track: TrackId,
+        /// Die Send Spur (Bus).
+        target: TrackId,
+    },
+    /// Pegel eines Sends in dB (Mausrad), `to` ist der neue Wert.
+    SendLevel {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz des Sends, 0 bis 9.
+        slot: usize,
+        /// Neuer Pegel.
+        to: f32,
+    },
+    /// Einen Send entfernen.
+    RemoveSend {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz des Sends, 0 bis 9.
+        slot: usize,
     },
 }
 
@@ -620,6 +650,7 @@ impl MixerView {
                 .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.type_text(" ", cx)))
                 .on_action(cx.listener(|_, _: &TogglePage, _, _| {}))
                 .on_action(cx.listener(|_, _: &ShowMixer, _, _| {}))
+                .on_action(cx.listener(|_, _: &ToggleMixerFull, _, _| {}))
                 .on_action(cx.listener(|_, _: &Undo, _, _| {}))
                 .on_action(cx.listener(|_, _: &Redo, _, _| {}))
                 .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))
