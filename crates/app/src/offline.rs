@@ -3,14 +3,37 @@
 use rustdaw_engine::Engine;
 use rustdaw_io::AudioBuffer;
 
+/// Blockgröße beim Rendern in Frames.
+const BLOCK_FRAMES: usize = 512;
+
 /// Rendert `frames` Frames und gleicht die Latenz der Engine aus.
 ///
 /// Die Engine liefert zuerst `latency_samples()` Frames Stille. Es werden so viele Frames mehr
 /// gerendert und vorn verworfen, damit der Ton an der richtigen Stelle beginnt und die Datei
 /// genau `frames` Frames lang ist.
 pub fn render_aligned(engine: &mut Engine, sample_rate: u32, frames: usize) -> AudioBuffer {
-    let _ = (engine, sample_rate, frames);
-    unimplemented!("implemented in next commit")
+    let latency = engine.latency_samples();
+    let total = frames + latency;
+    let mut left = Vec::with_capacity(frames);
+    let mut right = Vec::with_capacity(frames);
+    let mut block = vec![0.0f32; 2 * BLOCK_FRAMES];
+    let mut done = 0;
+    while done < total {
+        let n = (total - done).min(BLOCK_FRAMES);
+        let slice = &mut block[..n * 2];
+        engine.render(slice);
+        // Die ersten `latency` Frames sind Stille des Begrenzers und fallen weg
+        for i in latency.saturating_sub(done)..n {
+            left.push(slice[2 * i]);
+            right.push(slice[2 * i + 1]);
+        }
+        done += n;
+    }
+    AudioBuffer {
+        sample_rate,
+        left,
+        right,
+    }
 }
 
 #[cfg(test)]
@@ -49,7 +72,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn output_has_requested_length() {
         let mut engine = playing_engine();
         let buf = render_aligned(&mut engine, SR, FRAMES + 3);
@@ -59,7 +81,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn latency_silence_is_removed_from_the_start() {
         let mut raw_engine = playing_engine();
         let latency = raw_engine.latency_samples();
@@ -73,7 +94,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn aligned_output_is_raw_output_shifted_by_latency() {
         let mut raw_engine = playing_engine();
         let latency = raw_engine.latency_samples();
@@ -86,7 +106,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_frames_gives_empty_buffer() {
         let mut engine = playing_engine();
         let buf = render_aligned(&mut engine, SR, 0);
