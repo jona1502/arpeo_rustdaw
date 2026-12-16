@@ -13,7 +13,8 @@
 //! * Die Werkzeugleiste steuert Snap und Zoom der Zeitleiste, deren Auswahl merkt sich die Seite.
 //! * Der Abspielkopf folgt der Engine ([`SongPage::apply_engine_events`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,9 +29,16 @@ use rustdaw_protocol::Event;
 
 use crate::design::{INSERTS_W, RULER_H, TRACK_LIST_W, TRACK_NAME_W, TRACK_ROW_H};
 use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
+use crate::song::asset_peaks::AssetPeaks;
 use crate::song::demo::demo_project;
+use crate::song::import::{
+    AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, plan_import,
+    probe_files, target_rejects_audio,
+};
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
+use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
+use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
@@ -43,7 +51,7 @@ use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
 use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
-use crate::timeline::view::{TimelineEvent, TimelineView};
+use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
 
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +61,11 @@ pub enum SongEvent {
     Edit(TrackFlagEdit),
     /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
     AddTrack(Box<AddTrackEdit>),
+    /// Die Seite hat Audio Dateien als Clips (und neue Spuren) angelegt. Der Edit ist schon
+    /// angewendet, es ist ein einziger Schritt für die ganze Ablage.
+    ImportAudio(Box<ImportAudioEdit>),
+    /// Meldung für die Titelleiste, etwa das Ergebnis eines Imports.
+    Status(String),
     /// Die Seite hat eine Sektion oder einen Akkord angelegt, geändert oder gelöscht (Zeitleiste).
     /// Der Edit ist schon angewendet.
     Arrange(ArrangeEdit),
@@ -65,6 +78,10 @@ pub enum SongEvent {
     /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
     /// Der Edit ist schon angewendet.
     Insert(Box<InsertEdit>),
+    /// Die Seite hat einen Send geändert (anlegen, ändern, entfernen). Schon angewendet.
+    SetSend(SetSendEdit),
+    /// Die Seite hat eine Send Spur samt Send angelegt, ein Schritt. Schon angewendet.
+    AddSendTrack(Box<AddSendTrackEdit>),
 }
 
 /// Eine laufende Namenseingabe am Ort.
@@ -87,8 +104,8 @@ pub struct InsertMenu {
 
 /// Die Song Seite mit Spurliste.
 pub struct SongPage {
-    theme: Theme,
-    project: Project,
+    pub(crate) theme: Theme,
+    pub(crate) project: Project,
     insert_window: SlotWindow,
     send_window: SlotWindow,
     /// Werkzeugleiste über der ganzen Seite.
@@ -101,6 +118,12 @@ pub struct SongPage {
     menu: OpenMenu<Point<Pixels>, InsertMenu>,
     /// Der gewählte Clip der Zeitleiste mit seiner Spur.
     selected: Option<(TrackId, ClipId)>,
+    /// Die Audio Dateien des Projekts: Pfad, Dauer und grobe Spitzenwerte je [`AssetId`].
+    ///
+    /// [`AssetId`]: rustdaw_model::AssetId
+    assets: Rc<RefCell<AssetTable>>,
+    /// Liest abgelegte Dateien, die app speist sie ein. Vorgabe: liest nichts.
+    probe: Arc<dyn AudioProbe>,
     /// Die gewählte Spur (Klick auf den Spurkopf).
     track_sel: Option<TrackId>,
     /// Die Spur, deren Name gerade geändert wird.
@@ -118,7 +141,9 @@ pub struct SongPage {
     /// Obere Kante des Zeilenbereichs im Fenster, vom letzten Zeichnen gemessen.
     rows_top: Rc<Cell<f32>>,
     /// Halten die Abos auf Werkzeugleiste und Zeitleiste am Leben.
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
+    /// Menüs und Send Fenster an den Send Feldern der Spurliste.
+    pub(crate) sends: SendsView,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -132,9 +157,12 @@ impl SongPage {
     /// Song Seite über einem eigenen Projekt.
     pub fn with_project(project: Project, theme: Theme, cx: &mut Context<Self>) -> Self {
         let toolstrip = cx.new(|_| Toolstrip::new(theme));
+        let assets = Rc::new(RefCell::new(AssetTable::seeded_from(&project)));
         let timeline = cx.new(|cx| {
             let mut view = TimelineView::new(Arc::new(ordered_project(&project)), theme);
             view.set_extra_rows(TRAILING_ROWS, cx);
+            // Importierte Clips zeigen die Wellenform ihrer Datei.
+            view.set_peak_source(Box::new(AssetPeaks::new(assets.clone())), cx);
             view
         });
         let subscriptions = [
@@ -144,9 +172,14 @@ impl SongPage {
             cx.subscribe(&timeline, |page, _timeline, event: &TimelineEvent, cx| {
                 page.on_timeline(event, cx)
             }),
+            cx.subscribe(&timeline, |page, _timeline, drop: &FilesDropped, cx| {
+                page.import_files(drop.paths.clone(), drop.target, cx)
+            }),
         ];
         Self {
             theme,
+            assets,
+            probe: Arc::new(NoProbe),
             project,
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
@@ -164,6 +197,7 @@ impl SongPage {
             drag: None,
             rows_top: Rc::new(Cell::new(0.0)),
             _subscriptions: subscriptions,
+            sends: SendsView::default(),
         }
     }
 
@@ -177,6 +211,65 @@ impl SongPage {
     /// [`SongPage::edit_project`].
     pub fn project_mut(&mut self) -> &mut Project {
         &mut self.project
+    }
+
+    /// Setzt die Leseschicht für abgelegte Audio Dateien (siehe [`AudioProbe`]).
+    pub fn set_audio_probe(&mut self, probe: Arc<dyn AudioProbe>) {
+        self.probe = probe;
+    }
+
+    /// Legt aus abgelegten Dateien Clips an: je Datei einer, ab `target.tick`, auf der Zielspur
+    /// und darunter, sonst auf neuen Audio Spuren. Die Dateien werden im Hintergrund gelesen,
+    /// danach folgt ein einziger Edit ([`SongEvent::ImportAudio`]) und eine Meldung
+    /// ([`SongEvent::Status`]). MIDI und Send Spuren lehnen die Ablage ab.
+    pub fn import_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        if target_rejects_audio(&self.project, target) {
+            let report = ImportReport {
+                wrong_track: true,
+                ..ImportReport::default()
+            };
+            cx.emit(SongEvent::Status(report.message()));
+            return;
+        }
+        let probe = self.probe.clone();
+        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &paths) });
+        cx.spawn(async move |this, cx| {
+            let probed = reading.await;
+            // Schlägt das fehl, ist die Seite weg und es gibt nichts mehr anzulegen.
+            this.update(cx, |page, cx| page.finish_import(probed, target, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Zweiter Teil von [`SongPage::import_files`] im UI Thread: plant, wendet an, meldet.
+    fn finish_import(
+        &mut self,
+        probed: Vec<crate::song::import::Probed>,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = plan_import(
+            &mut self.project,
+            &mut self.assets.borrow_mut(),
+            &self.theme,
+            probed,
+            target,
+        );
+        if let Some(edit) = plan.edit {
+            edit.apply_project(&mut self.project);
+            cx.emit(SongEvent::ImportAudio(Box::new(edit)));
+        }
+        cx.emit(SongEvent::Status(plan.report.message()));
+        self.project_edited(cx);
     }
 
     /// Ändert das Projekt mit `change` (etwa Undo oder Redo der Shell) und führt danach die
@@ -621,6 +714,8 @@ impl SongPage {
 
 impl Render for SongPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_send_overlay(!matches!(self.menu, OpenMenu::None), window, cx);
+        let send_ui = self.sends.ui();
         if self.focus_pending {
             self.focus_pending = false;
             if let Some(focus) = &self.rename_focus {
@@ -653,6 +748,7 @@ impl Render for SongPage {
             self.insert_window,
             self.send_window,
             &ui,
+            &send_ui,
             cx,
         );
         let marker = self
@@ -769,5 +865,6 @@ impl Render for SongPage {
                     ),
             )
             .children(track_menu)
+            .children(self.send_overlay(window, cx))
     }
 }

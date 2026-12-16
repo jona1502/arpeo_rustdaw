@@ -24,6 +24,8 @@ use crate::design::{
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::{InsertMenu, SongPage};
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
+use crate::song::send_overlay::SendUi;
+use crate::song::sends::{Rect, can_have_sends, nth_free_slot};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::theme::Theme;
 
@@ -296,7 +298,15 @@ pub fn rows(
     sends: SlotWindow,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
-    rows_with_ui(project, theme, inserts, sends, &RowUi::default(), cx)
+    rows_with_ui(
+        project,
+        theme,
+        inserts,
+        sends,
+        &RowUi::default(),
+        &SendUi::default(),
+        cx,
+    )
 }
 
 /// Wie [`rows`], dazu mit Auswahl und Namenseingabe der Spurverwaltung.
@@ -306,10 +316,11 @@ pub fn rows_with_ui(
     inserts: SlotWindow,
     sends: SlotWindow,
     ui: &RowUi,
+    send_ui: &SendUi,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
     let mut rows: Vec<Stateful<Div>> = list_tracks(project)
-        .map(|track| row(project, track, theme, inserts, sends, ui, cx))
+        .map(|track| row(project, track, theme, inserts, sends, ui, send_ui, cx))
         .collect();
     rows.push(add_send_row(theme, cx));
     rows
@@ -343,6 +354,9 @@ fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
         .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx)))
 }
 
+// Eine Zeile braucht Projekt, Spur, Theme, beide Fenster und beide Ansicht Zustände: sie zu
+// bündeln würde nur eine Struktur für einen einzigen Aufrufer anlegen.
+#[allow(clippy::too_many_arguments)]
 fn row(
     project: &Project,
     track: &Track,
@@ -350,6 +364,7 @@ fn row(
     inserts: SlotWindow,
     sends: SlotWindow,
     ui: &RowUi,
+    send_ui: &SendUi,
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
     let t = *theme;
@@ -416,10 +431,17 @@ fn row(
         .overflow_hidden();
     let chips = send_chips(project, track, sends);
     for send in chips {
-        send_cell = send_cell.child(send_chip(&send, &t));
+        let selected = send_ui.open == Some((id, send.slot));
+        send_cell = send_cell.child(send_chip(id, &send, selected, send_ui, &t, cx));
     }
-    for _ in 0..send_plus_count(track, sends) {
-        send_cell = send_cell.child(plus(&t));
+    // Send Spuren haben keine Sends (keine Schleifen), also auch kein "+".
+    if can_have_sends(track) {
+        for n in 0..send_plus_count(track, sends) {
+            send_cell = send_cell.child(match nth_free_slot(track, sends, n) {
+                Some(slot) => send_plus(id, slot, send_ui, &t, cx).into_any_element(),
+                None => plus(&t).into_any_element(),
+            });
+        }
     }
 
     let row = div()
@@ -657,9 +679,21 @@ fn chip(name: &str, t: &Theme) -> Div {
         .child(name.to_string())
 }
 
-/// Ein Send Chip: Name des Ziels und der Pegel in kleiner Schrift.
-fn send_chip(send: &SendChip, t: &Theme) -> Div {
+/// Ein Send Chip: Name des Ziels und der Pegel in kleiner Schrift. Ein Klick öffnet das Send
+/// Fenster, ein Rechtsklick das Menü zum Entfernen. Solange das Fenster offen ist, hat der
+/// Chip einen Akzentrahmen (`selected`).
+fn send_chip(
+    track: TrackId,
+    send: &SendChip,
+    selected: bool,
+    ui: &SendUi,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let slot = send.slot;
     div()
+        .id(format!("send-chip-{}-{slot}", track.0))
+        .relative()
         .flex()
         .flex_none()
         .items_center()
@@ -668,9 +702,10 @@ fn send_chip(send: &SendChip, t: &Theme) -> Div {
         .px(px(SEND_CHIP_PAD_X))
         .rounded(px(CHIP_RADIUS))
         .border_1()
-        .border_color(Hsla::from(t.border))
+        .border_color(Hsla::from(if selected { t.accent } else { t.border }))
         .bg(Hsla::from(t.control))
         .whitespace_nowrap()
+        .cursor_pointer()
         .child(
             div()
                 .text_size(px(FONT_CHIP))
@@ -683,6 +718,42 @@ fn send_chip(send: &SendChip, t: &Theme) -> Div {
                 .text_color(Hsla::from(t.text_muted))
                 .child(send.level.clone()),
         )
+        .child(ui.bounds.measure(track, slot))
+        .on_click(cx.listener(move |page, _, window, cx| {
+            page.open_send_popup(track, slot, window, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                let at = Rect {
+                    x: f32::from(event.position.x),
+                    y: f32::from(event.position.y),
+                    w: 0.0,
+                    h: 0.0,
+                };
+                page.open_send_chip_menu(track, slot, at, window, cx);
+            }),
+        )
+}
+
+/// Das "+" eines freien Send Platzes: ein Klick öffnet die Auswahl der Send Spuren.
+fn send_plus(
+    track: TrackId,
+    slot: usize,
+    ui: &SendUi,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *t;
+    plus(&t)
+        .id(format!("send-plus-{}-{slot}", track.0))
+        .relative()
+        .cursor_pointer()
+        .hover(|s| s.bg(Hsla::from(t.control)))
+        .child(ui.bounds.measure(track, slot))
+        .on_click(cx.listener(move |page, _, window, cx| {
+            page.open_send_menu(track, slot, window, cx);
+        }))
 }
 
 /// Das Plus Feld für einen freien Platz. Es schrumpft, wenn die Chips den Platz brauchen.
