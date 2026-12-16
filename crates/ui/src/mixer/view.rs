@@ -58,21 +58,21 @@ const SWATCH_GAP: f32 = 4.0;
 /// Farbzellen je Zeile in der Farbauswahl.
 const SWATCH_COLUMNS: usize = 8;
 
-/// Text des Tooltips mit dem vollen Namen.
-struct NameTip(SharedString);
+/// Text des Tooltips mit dem vollen Namen, in den Farben des Themes.
+struct NameTip(SharedString, Theme);
 
 impl Render for NameTip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = cx;
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.1;
         div()
             .px(px(6.0))
             .py(px(2.0))
             .rounded(px(CHIP_RADIUS))
             .border_1()
-            .border_color(gpui::rgb(0x55_55_55))
-            .bg(gpui::rgb(0x22_22_22))
+            .border_color(Hsla::from(t.border))
+            .bg(Hsla::from(t.surface))
             .text_size(px(FONT_CHIP))
-            .text_color(gpui::rgb(0xEE_EE_EE))
+            .text_color(Hsla::from(t.text))
             .child(self.0.clone())
     }
 }
@@ -581,10 +581,11 @@ impl MixerView {
                 .into_any_element(),
             _ => {
                 let full = SharedString::from(strip_title(StripKind::Track, Some(track)));
+                let theme = self.theme;
                 base.id(format!("mixer-name-{}", id.0))
                     .truncate()
                     .child(full.clone())
-                    .tooltip(move |_, cx| cx.new(|_| NameTip(full.clone())).into())
+                    .tooltip(move |_, cx| cx.new(|_| NameTip(full.clone(), theme)).into())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
