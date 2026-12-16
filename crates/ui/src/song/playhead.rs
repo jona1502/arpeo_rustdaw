@@ -104,6 +104,12 @@ impl SongPosition {
         }
     }
 
+    /// Setzt den Schleifenbereich `[start, end)` oder hebt ihn auf (`None`). Ein leerer oder
+    /// umgekehrter Bereich zählt als `None`.
+    pub fn set_loop(&mut self, range: Option<(Tick, Tick)>) {
+        let _ = range;
+    }
+
     /// Aktuelle Songlänge.
     pub fn len(&self) -> Tick {
         Tick(self.len)
@@ -239,6 +245,13 @@ impl PlayheadClock {
         self.song.set_len(len);
     }
 
+    /// Setzt den Schleifenbereich `[start, end)` oder hebt ihn auf (`None`). Ist er gesetzt,
+    /// springt der Kopf am Ende hart zurück auf den Beginn, und Play startet außerhalb des
+    /// Bereichs am Beginn.
+    pub fn set_loop(&mut self, range: Option<(Tick, Tick)>) {
+        self.song.set_loop(range);
+    }
+
     /// Setzt den Kopf hart auf `tick`, etwa nach einem Klick ins Lineal. Läuft die Wiedergabe,
     /// rechnet die Uhr von dort weiter, bis die Engine ein Ereignis schickt.
     pub fn seek(&mut self, tick: Tick, now: Instant) {
@@ -363,6 +376,202 @@ mod tests {
         clock.apply_event(&transport(true, bpm), base);
         clock.apply_event(&step(0), base);
         clock
+    }
+
+    /// Ein Sechzehntel in Ticks.
+    const STEP: u64 = 240;
+
+    fn looped_position(len_bars: u64, start: u64, end: u64) -> SongPosition {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(len_bars * BAR));
+        pos.set_loop(Some((Tick(start), Tick(end))));
+        pos
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_position_wraps_from_loop_end_to_loop_start() {
+        let mut pos = looped_position(4, BAR, 2 * BAR);
+        pos.rebase(Tick(BAR));
+        assert_eq!(pos.on_step(0, true), Tick(BAR));
+        for s in 1..16 {
+            assert_eq!(pos.on_step(s, true), Tick(BAR + u64::from(s) * STEP));
+        }
+        // Der Wrap der Engine fällt genau auf das Ende: hart zurück auf den Beginn.
+        assert_eq!(pos.on_step(0, true), Tick(BAR));
+        assert_eq!(pos.on_step(1, true), Tick(BAR + STEP));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_loop_end_inside_a_step_keeps_the_overshoot() {
+        let end = 2 * BAR - 120;
+        let mut pos = looped_position(4, BAR, end);
+        pos.rebase(Tick(BAR));
+        for s in 0..16 {
+            pos.on_step(s, true);
+        }
+        // Der nächste Step liegt 120 Ticks hinter dem Ende.
+        assert_eq!(pos.on_step(0, true), Tick(BAR + 120));
+        assert_eq!(pos.on_step(1, true), Tick(BAR + 120 + STEP));
+    }
+
+    #[test]
+    fn without_a_loop_the_position_wraps_at_the_song_end() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(2 * BAR));
+        pos.set_loop(None);
+        pos.rebase(Tick(BAR));
+        for s in 0..16 {
+            pos.on_step(s, true);
+        }
+        assert_eq!(pos.on_step(0, true), Tick(0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_loop_may_reach_beyond_the_song_length() {
+        // Song von einem Takt, Schleife über vier Takte.
+        let mut pos = looped_position(1, 0, 4 * BAR);
+        pos.on_step(0, true);
+        for lap in 1..4u64 {
+            for s in 0..16 {
+                pos.on_step(s, true);
+            }
+            assert_eq!(pos.on_step(0, true), Tick(lap * BAR));
+        }
+        // Nach dem vierten Takt wieder am Anfang der Schleife.
+        for s in 1..16 {
+            pos.on_step(s, true);
+        }
+        assert_eq!(pos.on_step(0, true), Tick(0));
+    }
+
+    #[test]
+    fn starting_behind_the_loop_end_does_not_wrap() {
+        let mut pos = looped_position(4, 0, BAR);
+        pos.rebase(Tick(2 * BAR));
+        assert_eq!(pos.on_step(0, true), Tick(2 * BAR));
+        assert_eq!(pos.on_step(5, true), Tick(2 * BAR + 5 * STEP));
+    }
+
+    #[test]
+    fn a_seek_behind_the_loop_end_does_not_count_as_a_wrap() {
+        let mut pos = looped_position(4, BAR, 2 * BAR);
+        pos.rebase(Tick(BAR));
+        assert_eq!(pos.on_step(0, true), Tick(BAR));
+        pos.rebase(Tick(3 * BAR));
+        assert_eq!(pos.on_step(1, true), Tick(3 * BAR + STEP));
+    }
+
+    #[test]
+    fn an_empty_or_reversed_loop_is_ignored() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(2 * BAR));
+        pos.set_loop(Some((Tick(BAR), Tick(BAR))));
+        pos.set_loop(Some((Tick(2 * BAR), Tick(BAR))));
+        pos.rebase(Tick(BAR));
+        for s in 0..16 {
+            pos.on_step(s, true);
+        }
+        assert_eq!(pos.on_step(0, true), Tick(0));
+    }
+
+    /// Uhr mit Schleife `[start, end)`, Songlänge vier Takte, bei 120 bpm (1920 Ticks je
+    /// Sekunde, ein Sechzehntel dauert 125 ms), noch gestoppt.
+    fn looped_clock(base: Instant, start: u64, end: u64) -> PlayheadClock {
+        let mut clock = PlayheadClock::new(base);
+        clock.set_song_len(Tick(4 * BAR));
+        clock.set_loop(Some((Tick(start), Tick(end))));
+        clock
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn play_starts_at_the_loop_start_when_outside() {
+        let base = Instant::now();
+        let mut clock = looped_clock(base, BAR, 2 * BAR);
+        clock.apply_event(&transport(true, 120.0), base);
+        assert_eq!(clock.now_tick(base), Tick(BAR));
+        clock.apply_event(&step(0), base);
+        assert_eq!(clock.now_tick(base), Tick(BAR));
+        assert_eq!(clock.now_tick(ms(base, 50.0)), Tick(BAR + 96));
+    }
+
+    #[test]
+    fn play_inside_the_loop_keeps_the_position() {
+        let base = Instant::now();
+        let mut clock = looped_clock(base, BAR, 2 * BAR);
+        clock.seek(Tick(BAR + 1000), base);
+        clock.apply_event(&transport(true, 120.0), base);
+        clock.apply_event(&step(0), base);
+        assert_eq!(clock.now_tick(base), Tick(BAR + 960));
+    }
+
+    #[test]
+    fn play_without_a_loop_starts_where_the_head_is() {
+        let base = Instant::now();
+        let mut clock = PlayheadClock::new(base);
+        clock.apply_event(&transport(true, 120.0), base);
+        assert_eq!(clock.now_tick(base), Tick::ZERO);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_head_jumps_back_at_the_loop_end_with_events() {
+        let base = Instant::now();
+        let mut clock = looped_clock(base, BAR, 2 * BAR);
+        clock.apply_event(&transport(true, 120.0), base);
+        for s in 0..16u32 {
+            clock.apply_event(&step(s as u16), ms(base, f64::from(s) * 125.0));
+        }
+        let before = clock.now_tick(ms(base, 1990.0));
+        assert!(before.0 < 2 * BAR, "{before:?}");
+        // Das Ereignis des Wraps trifft pünktlich ein.
+        clock.apply_event(&step(0), ms(base, 2000.0));
+        assert_eq!(clock.now_tick(ms(base, 2000.0)), Tick(BAR));
+        clock.apply_event(&step(1), ms(base, 2125.0));
+        assert_eq!(clock.now_tick(ms(base, 2125.0)), Tick(BAR + STEP));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_head_wraps_by_itself_when_the_event_is_late() {
+        let base = Instant::now();
+        let end = 2 * BAR - 120;
+        let mut clock = looped_clock(base, BAR, end);
+        clock.apply_event(&transport(true, 120.0), base);
+        for s in 0..16u32 {
+            clock.apply_event(&step(s as u16), ms(base, f64::from(s) * 125.0));
+        }
+        // Step 15 bei 1875 ms steht auf Tick BAR + 3600. Bis 1990 ms läuft der Kopf 220 Ticks
+        // weiter, das sind 100 hinter dem Ende, ohne dass ein Ereignis kam.
+        let head = clock.now_tick(ms(base, 1990.0)).0;
+        assert!((BAR + 98..=BAR + 102).contains(&head), "{head}");
+    }
+
+    #[test]
+    fn without_a_loop_the_head_runs_to_the_ceiling() {
+        let base = Instant::now();
+        let mut clock = PlayheadClock::new(base);
+        clock.set_song_len(Tick(4 * BAR));
+        clock.apply_event(&transport(true, 120.0), base);
+        for s in 0..16u32 {
+            clock.apply_event(&step(s as u16), ms(base, f64::from(s) * 125.0));
+        }
+        assert_eq!(
+            clock.now_tick(ms(base, 2100.0)),
+            Tick(15 * STEP + HARD_JUMP_TICKS as u64 - 1)
+        );
+    }
+
+    #[test]
+    fn clearing_the_loop_restores_the_song_end() {
+        let base = Instant::now();
+        let mut clock = looped_clock(base, BAR, 2 * BAR);
+        clock.set_loop(None);
+        clock.apply_event(&transport(true, 120.0), base);
+        assert_eq!(clock.now_tick(base), Tick::ZERO);
     }
 
     #[test]
@@ -600,6 +809,7 @@ mod tests {
 
     // --- SongPosition ---
 
+    /// Ein Takt in 4/4 in Ticks.
     const BAR: u64 = 3840;
 
     fn run(pos: &mut SongPosition, steps: impl IntoIterator<Item = u16>) -> Vec<u64> {
