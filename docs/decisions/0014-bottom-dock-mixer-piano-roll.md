@@ -47,3 +47,7 @@ M2 Spur B verlangt Mixer v1 und Piano Roll v1. Die Song Seite besitzt das Projek
 * Beim Loslassen meldet die Ansicht `PianoRollEvent::ClipLength { track, clip, length }`. Die Shell macht daraus mit `timeline::edit::resize_edit` denselben `ReplaceClipEdit` mit `ClipEditKind::Resize` wie beim Ziehen des rechten Clip Rands ("Clip X in der Länge ändern"), ein Undo Schritt.
 * Noten hinter dem neuen Ende bleiben erhalten, wie bei der Zeitleiste (Beginn, Offset und Inhalt ändern sich nicht). Sie liegen im abgedunkelten Bereich und zählen nicht, bis der Clip wieder länger wird. "Clip an Noten anpassen" gibt es noch nicht.
 * Keine Änderung an `model` und `protocol`. Nicht von Hand geprüft: Zug mit der Maus, Griff bei starkem Zoom.
+
+## Nachtrag: Alt zieht frei
+
+* Alt beim Ziehen schaltet das Raster aus, für Verschieben und Länge einer Note und für den Griff am Clipende. `Grid::for_drag(alt)` liefert dasselbe Raster mit `Snap::Off`, die Taktart bleibt. Die Ansicht liest Alt bei jeder Mausbewegung neu. Noten sind dann Tick genau, die Mindestlänge einer Note ein Tick. Die Clip Länge behält ohne Raster die Mindestlänge einer Viertel (`cliplen::min_clip_length`). Umschalt (Auswahl erweitern) und das Mausrad mit Alt (senkrechter Zoom) bleiben unverändert, Alt war im Zug noch frei. Siehe ADR 0010 zu Strg (Kopieren) und den Fenstermanagern.

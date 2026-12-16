@@ -222,7 +222,7 @@ mod tests {
             tick,
             track: Some(TrackId(track)),
             px: (tick as f32, 0.0),
-            alt: false,
+            copy: false,
         };
 
         let mut project = Project::new("t");

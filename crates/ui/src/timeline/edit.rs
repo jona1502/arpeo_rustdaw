@@ -136,8 +136,8 @@ pub struct Pointer {
     pub track: Option<TrackId>,
     /// Position in Pixel, nur für die Zugschwelle.
     pub px: (f32, f32),
-    /// Alt ist gedrückt (Kopieren), nur für die Vorschau.
-    pub alt: bool,
+    /// Die Kopier Taste ist gedrückt, nur für die Vorschau.
+    pub copy: bool,
 }
 
 /// Was die Ansicht während des Ziehens statt des Clips zeichnet.
@@ -153,7 +153,7 @@ pub struct Preview {
     pub length: Tick,
     /// Neuer Offset ins Material.
     pub offset: Tick,
-    /// Alt ist gedrückt: das Original bleibt stehen, die Vorschau ist die Kopie.
+    /// Kopieren: das Original bleibt stehen, die Vorschau ist die Kopie.
     pub copy: bool,
 }
 
@@ -178,7 +178,7 @@ impl ClipDrag {
         if !pointer.tick.is_finite() {
             return;
         }
-        self.target.copy = pointer.alt && self.zone == GrabZone::Body;
+        self.target.copy = pointer.copy && self.zone == GrabZone::Body;
         if !self.active {
             let (dx, dy) = (pointer.px.0 - self.down_px.0, pointer.px.1 - self.down_px.1);
             // NaN vergleicht falsch und bleibt unter der Schwelle.
@@ -386,7 +386,7 @@ impl DragState {
         self.drag.take().is_some()
     }
 
-    /// Beendet den Zug. Liefert den Edit, wenn sich etwas geändert hat. Mit `copy` (Alt beim
+    /// Beendet den Zug. Liefert den Edit, wenn sich etwas geändert hat. Mit `copy` (Strg beim
     /// Loslassen) entsteht beim Verschieben eine Kopie mit der Kennung aus `new_id`, das
     /// Original bleibt. `new_id` wird nur aufgerufen, wenn wirklich eine Kopie entsteht.
     pub fn finish(
@@ -421,7 +421,7 @@ pub enum ClipEditKind {
     Delete,
     /// Direkt hinter dem Original dupliziert.
     Duplicate,
-    /// Mit Alt gezogen: Kopie an anderer Stelle.
+    /// Mit Strg gezogen: Kopie an anderer Stelle.
     Copy,
     /// Per Doppelklick neu angelegt (leerer MIDI Clip).
     Create,
@@ -595,6 +595,7 @@ mod tests {
     use super::*;
     use crate::design::{HEADER_H, TRACK_ROW_H};
     use crate::timeline::geometry::{clip_rect, row_top};
+    use crate::timeline::viewport::drag_snap;
     use rustdaw_model::{ClipContent, Rgb, Track};
 
     const ROW_H: f32 = TRACK_ROW_H;
@@ -646,7 +647,7 @@ mod tests {
             tick,
             track: track.map(TrackId),
             px: (tick as f32, 0.0),
-            alt: false,
+            copy: false,
         }
     }
 
@@ -920,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_copy_keeps_the_original_and_takes_the_id_from_the_caller() {
+    fn copy_keeps_the_original_and_takes_the_id_from_the_caller() {
         let mut p = project();
         let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
         d.update(&p, Snap::Beat, ptr(4000.0 + 3840.0, Some(2)));
@@ -944,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_copy_without_a_change_makes_no_id_and_no_edit() {
+    fn copy_without_a_change_makes_no_id_and_no_edit() {
         let p = project();
         let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
         d.update(&p, Snap::Off, ptr(4000.0 + 50.0, Some(1)));
@@ -959,11 +960,11 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_marks_a_copy_while_alt_is_held() {
+    fn the_preview_marks_a_copy_while_copy_is_held() {
         let p = project();
         let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
         let mut moved = ptr(9000.0, Some(1));
-        moved.alt = true;
+        moved.copy = true;
         d.update(&p, Snap::Off, moved);
         assert_eq!(d.preview().map(|v| v.copy), Some(true));
         d.update(&p, Snap::Off, ptr(9000.0, Some(1)));
@@ -1208,5 +1209,61 @@ mod tests {
         );
         assert!(resize_edit(&p, ClipId(30), Tick(0)).is_none());
         assert!(resize_edit(&p, ClipId(999), Tick(100)).is_none());
+    }
+
+    // --- Alt: freier Zug --------------------------------------------------------------------
+
+    #[test]
+    fn alt_moves_the_start_by_single_ticks_with_every_snap() {
+        let p = project();
+        for snap in Snap::ALL {
+            let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+            d.update(&p, drag_snap(snap, true), ptr(4000.0 + 1234.0, Some(1)));
+            let pv = d.preview().expect("Vorschau");
+            assert_eq!(pv.start, Tick(5074), "{snap:?}");
+            assert_eq!(pv.length, Tick(7680), "{snap:?}");
+            // Ohne Alt rastet derselbe Zug wie bisher.
+            let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+            d.update(&p, drag_snap(snap, false), ptr(4000.0 + 1234.0, Some(1)));
+            assert_eq!(
+                d.preview().map(|v| v.start),
+                Some(snap.snap(Tick(5074), M44)),
+                "{snap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn alt_move_never_goes_before_tick_zero() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, drag_snap(Snap::Bar, true), ptr(-50_000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick::ZERO));
+    }
+
+    #[test]
+    fn alt_right_resize_ends_on_the_exact_tick() {
+        let p = project();
+        let free = drag_snap(Snap::Div(4), true);
+        let mut d = start_drag(&p, 1, 10, GrabZone::RightEdge, 11_520.0);
+        d.update(&p, free, ptr(11_520.0 + 1000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.length), Some(Tick(8680)));
+        // Mindestlänge ist ein Tick.
+        d.update(&p, free, ptr(-5000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.length), Some(Tick(1)));
+    }
+
+    #[test]
+    fn alt_left_resize_starts_on_the_exact_tick_and_keeps_the_content() {
+        let p = project();
+        // Clip 12: 30720..38400, Offset 1920.
+        let free = drag_snap(Snap::Div(4), true);
+        let mut d = start_drag(&p, 1, 12, GrabZone::LeftEdge, 30_720.0);
+        d.update(&p, free, ptr(30_720.0 + 1001.0, Some(1)));
+        let pv = d.preview().expect("Vorschau");
+        assert_eq!(
+            (pv.start, pv.length, pv.offset),
+            (Tick(31_721), Tick(6679), Tick(2921))
+        );
     }
 }

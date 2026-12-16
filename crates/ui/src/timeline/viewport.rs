@@ -68,6 +68,13 @@ pub enum Snap {
     Triplet(u32),
 }
 
+/// Das Raster, das beim Ziehen gilt: mit Alt ist es aus, der Zug ist dann frei (Tick genau).
+/// Ohne Alt bleibt `snap`. Der Aufrufer liest Alt bei jeder Mausbewegung neu, damit das Loslassen
+/// oder Drücken mitten im Zug sofort wirkt.
+pub fn drag_snap(snap: Snap, alt: bool) -> Snap {
+    if alt { Snap::Off } else { snap }
+}
+
 impl Snap {
     /// Raster eines neuen Songs: Sechzehntel.
     pub const DEFAULT: Snap = Snap::Div(16);
@@ -750,5 +757,13 @@ mod tests {
         let mut v = vp(1000.0, 0.5, 0.0);
         v.set_scroll_ticks(u64::MAX as f64);
         assert!(v.grid_lines(M44, Snap::Beat).count() < 10);
+    }
+
+    #[test]
+    fn alt_switches_the_drag_snap_off() {
+        for snap in Snap::ALL {
+            assert_eq!(drag_snap(snap, true), Snap::Off, "{snap:?}");
+            assert_eq!(drag_snap(snap, false), snap, "{snap:?}");
+        }
     }
 }

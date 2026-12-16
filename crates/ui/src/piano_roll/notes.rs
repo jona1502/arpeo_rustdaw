@@ -8,7 +8,7 @@
 
 use rustdaw_model::{Note, PPQ, Tick, TimeSig};
 
-use crate::timeline::viewport::Snap;
+use crate::timeline::viewport::{Snap, drag_snap};
 
 /// Anschlagstärke einer neu gesetzten Note.
 pub const DEFAULT_VELOCITY: u8 = 100;
@@ -34,6 +34,14 @@ impl Grid {
     /// Rastet `tick` ein, bei ausgeschaltetem Raster unverändert.
     pub fn snap(self, tick: Tick) -> Tick {
         self.snap.snap(tick, self.meter)
+    }
+
+    /// Das Raster beim Ziehen: mit Alt aus (frei, Tick genau), sonst unverändert.
+    pub fn for_drag(self, alt: bool) -> Grid {
+        Grid {
+            snap: drag_snap(self.snap, alt),
+            ..self
+        }
     }
 
     /// Kürzeste erlaubte Notenlänge: ein Rasterschritt, ohne Raster ein Tick.
@@ -529,5 +537,24 @@ mod tests {
         let existing = vec![n(0, 50, 64)];
         let out = place_chord(&existing, Tick(0), 60, &[], grid(Snap::Div(4)), None);
         assert_eq!(out, existing);
+    }
+
+    #[test]
+    fn alt_grid_is_off_and_keeps_the_meter() {
+        let g = grid(Snap::Div(4));
+        let free = g.for_drag(true);
+        assert_eq!(free.snap, Snap::Off);
+        assert_eq!(free.meter, g.meter);
+        assert_eq!(free.step(), None);
+        assert_eq!(free.min_length(), Tick(1));
+        assert_eq!(g.for_drag(false), g);
+    }
+
+    #[test]
+    fn alt_move_keeps_the_distance_between_notes_off_the_grid() {
+        let notes = [n(100, 50, 60), n(700, 50, 62)];
+        let out = move_notes(&notes, &[0, 1], 123, 0, grid(Snap::Div(4)).for_drag(true));
+        assert_eq!(out[0].start, Tick(223));
+        assert_eq!(out[1].start, Tick(823));
     }
 }
