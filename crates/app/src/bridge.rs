@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use rustdaw_engine::{
-    Command as EngineCommand, CommandSender, Engine, demo_engine, enable_ftz_daz,
+    Command as EngineCommand, CommandSender, Engine, MeterReader, demo_engine, enable_ftz_daz,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -239,6 +239,13 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
         Command::SetParam { .. } => None,
     }
 }
+
+/// Übersetzt die Pegelbank der Engine in [`Event::Level`]: je Spur eines, dann den Master.
+///
+/// `tracks[i]` ist die Id der Spur mit dem Index `i` in der Engine, also dieselbe Reihenfolge
+/// wie die Startzeilen. Eine Id ohne Platz in der Bank wird übergangen. Liest mit `take`, setzt
+/// also Spitzen und Clip zurück: Es darf nur einen Aufrufer geben, den Poll der Oberfläche.
+pub fn meter_events(_reader: &MeterReader, _tracks: &[TrackId], _sink: &mut dyn FnMut(Event)) {}
 
 /// Peak und RMS je Kanal eines interleaved Stereo Blocks: `(peak_l, peak_r, rms_l, rms_r)`.
 ///
@@ -1739,6 +1746,155 @@ mod tests {
                 .zip(&expected)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
+    }
+
+    // Pegel aus der Engine
+
+    /// Rendert so viel, dass der erste Step durch den Begrenzer kommt.
+    fn render_past_latency(engine: &mut Engine) {
+        let mut out = vec![0.0f32; 2 * (engine.latency_samples() + 512)];
+        engine.render(&mut out);
+    }
+
+    fn level_events(events: &[Event]) -> Vec<(MeterTarget, Level)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Level { target, level } => Some((*target, *level)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn mapped(reader: &MeterReader, tracks: &[TrackId]) -> Vec<(MeterTarget, Level)> {
+        let mut got = Vec::new();
+        meter_events(reader, tracks, &mut |e| got.push(e));
+        level_events(&got)
+    }
+
+    fn as_level(r: rustdaw_engine::MeterReading) -> Level {
+        Level {
+            peak_l: r.peak_l,
+            peak_r: r.peak_r,
+            rms_l: r.rms_l,
+            rms_r: r.rms_r,
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn meter_events_map_tracks_by_position_then_the_master() {
+        let (mut core, mut engine) = audible_demo(SR);
+        let reader = engine.meters();
+        core.send(Command::Play);
+        render_past_latency(&mut engine);
+        let kick = reader.track(0).expect("kick");
+        let master = reader.master();
+        assert!(kick.peak_l > 0.1, "{kick:?}");
+        // Die Ids folgen der Position in der Engine, nicht ihrem Wert.
+        let ids = [TrackId(7), TrackId(3), TrackId(5)];
+        let got = mapped(&reader, &ids);
+        let targets: Vec<MeterTarget> = got.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            targets,
+            [
+                MeterTarget::Track(TrackId(7)),
+                MeterTarget::Track(TrackId(3)),
+                MeterTarget::Track(TrackId(5)),
+                MeterTarget::Master,
+            ]
+        );
+        assert_eq!(got[0].1, as_level(kick), "TrackId(7) bekommt Spur 0");
+        assert_eq!(got[1].1.peak_l, 0.0, "die Snare schweigt");
+        assert_eq!(got[2].1.peak_l, 0.0, "die Hat schweigt");
+        assert_eq!(got[3].1, as_level(master));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn meter_events_take_the_peaks_but_keep_the_rms() {
+        let (mut core, mut engine) = audible_demo(SR);
+        let reader = engine.meters();
+        core.send(Command::Play);
+        render_past_latency(&mut engine);
+        let ids = [TrackId(0), TrackId(1), TrackId(2)];
+        let first = mapped(&reader, &ids);
+        assert!(first[0].1.peak_l > 0.1);
+        let again = mapped(&reader, &ids);
+        assert_eq!(again.len(), 4);
+        for (target, level) in &again {
+            assert_eq!(level.peak_l, 0.0, "{target:?}");
+            assert_eq!(level.peak_r, 0.0, "{target:?}");
+        }
+        assert!(again[0].1.rms_l > 0.0, "der Effektivwert bleibt stehen");
+        assert!(again[3].1.rms_l > 0.0, "der Effektivwert bleibt stehen");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn meter_events_skip_ids_without_a_slot_and_always_report_the_master() {
+        let (_engine_core, engine) = BridgeCore::demo(SR);
+        let reader = engine.meters();
+        assert_eq!(reader.track_count(), 3);
+        let more: Vec<TrackId> = (0..5).map(TrackId).collect();
+        let got = mapped(&reader, &more);
+        let targets: Vec<MeterTarget> = got.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            targets,
+            [
+                MeterTarget::Track(TrackId(0)),
+                MeterTarget::Track(TrackId(1)),
+                MeterTarget::Track(TrackId(2)),
+                MeterTarget::Master,
+            ]
+        );
+        let fewer = mapped(&reader, &[TrackId(0)]);
+        assert_eq!(fewer.len(), 2);
+        assert_eq!(fewer[0].0, MeterTarget::Track(TrackId(0)));
+        assert_eq!(fewer[1].0, MeterTarget::Master);
+        let none = mapped(&reader, &[]);
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].0, MeterTarget::Master);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn poll_reports_every_track_and_the_master_from_the_engine() {
+        let (mut core, mut engine) = audible_demo(SR);
+        core.send(Command::Play);
+        render_past_latency(&mut engine);
+        let got = level_events(&events(&mut core));
+        let targets: Vec<MeterTarget> = got.iter().map(|(t, _)| *t).collect();
+        let ids: Vec<MeterTarget> = core
+            .initial_tracks()
+            .iter()
+            .map(|t| MeterTarget::Track(t.id))
+            .chain([MeterTarget::Master])
+            .collect();
+        assert_eq!(targets, ids);
+        assert!(got[0].1.peak_l > 0.1, "kick {:?}", got[0].1);
+        assert_eq!(got[1].1.peak_l, 0.0);
+        assert!(got[3].1.peak_l > 0.1, "master {:?}", got[3].1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn after_the_swap_poll_reads_the_meters_of_the_new_engine() {
+        let (mut core, mut old) = audible_demo(SR);
+        core.send(Command::Play);
+        let (mut fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        let _ = events(&mut core);
+        render_past_latency(&mut old);
+        let silent = level_events(&events(&mut core));
+        assert!(
+            silent.iter().all(|(_, l)| l.peak_l == 0.0),
+            "die alte Engine zählt nicht mehr: {silent:?}"
+        );
+        render_past_latency(&mut fresh);
+        let loud = level_events(&events(&mut core));
+        assert!(loud[0].1.peak_l > 0.1, "{loud:?}");
+        assert!(loud[3].1.peak_l > 0.1, "{loud:?}");
     }
 
     // Aussetzer zählen
