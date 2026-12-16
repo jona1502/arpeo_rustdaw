@@ -213,4 +213,93 @@ impl NoteBank {
             *pending = true;
         }
     }
+
+    /// Tonhoehen der Spur `track`, deren Ein verworfen wurde und deren Aus noch aussteht.
+    #[cfg(test)]
+    fn dropped(&self, track: usize) -> [u128; 2] {
+        let _ = track;
+        [0; 2]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{NoteEvent, PlanTrack};
+
+    const SR: u32 = 48_000;
+
+    fn ev(sample: u64, on: bool, pitch: u8) -> NoteEvent {
+        NoteEvent {
+            sample,
+            on,
+            pitch,
+            velocity: 1.0,
+            track: 0,
+        }
+    }
+
+    /// Plan mit einer Spur und mehr Ereignissen im ersten Stueck, als ein Synth einreihen kann:
+    /// eine lange Note ab 0 (zuerst eingereiht, ihr Aus bei 255 passt nicht mehr), dazu kurze
+    /// Noten auf Tonhoehe 50 an jedem Sample und eine Note ab 250, deren Ein verworfen wird und
+    /// deren Aus erst im dritten Stueck kommt.
+    fn crowded_plan() -> Plan {
+        let mut p = Plan::new(1, SR);
+        p.tracks = vec![PlanTrack::default()];
+        p.notes = vec![ev(0, true, 100), ev(255, false, 100)];
+        for s in 1..=200 {
+            p.notes.push(ev(s, true, 50));
+            p.notes.push(ev(s + 1, false, 50));
+        }
+        p.notes.push(ev(250, true, 70));
+        p.notes.push(ev(600, false, 70));
+        p.normalize();
+        p
+    }
+
+    /// Rechnet `pieces` Stuecke ab `pos` und gibt die naechste Position zurueck.
+    fn run(bank: &mut NoteBank, plan: &Plan, mut pos: u64, pieces: usize) -> u64 {
+        let mut l = [0.0f32; NOTE_BLOCK];
+        let mut r = [0.0f32; NOTE_BLOCK];
+        for _ in 0..pieces {
+            l.fill(0.0);
+            r.fill(0.0);
+            bank.render(plan, true, pos, &mut l, &mut r);
+            assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
+            pos += NOTE_BLOCK as u64;
+        }
+        pos
+    }
+
+    #[test]
+    fn a_crowded_piece_leaves_no_hanging_note() {
+        let plan = crowded_plan();
+        let mut bank = NoteBank::new(SR as f32);
+        bank.set_tracks(&plan);
+        let pos = run(&mut bank, &plan, 0, 1);
+        assert!(bank.instruments[0].active_voices() > 0, "es klingt");
+        // Release 0,15 s, danach ist alles still.
+        run(&mut bank, &plan, pos, 60);
+        assert_eq!(bank.instruments[0].active_voices(), 0, "Note haengt");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_off_of_a_dropped_note_on_is_dropped_too() {
+        let plan = crowded_plan();
+        let mut bank = NoteBank::new(SR as f32);
+        bank.set_tracks(&plan);
+        let bit70 = [1u128 << 70, 0];
+        let pos = run(&mut bank, &plan, 0, 1);
+        assert_eq!(bank.dropped(0), bit70, "das Ein bei 250 passte nicht");
+        let pos = run(&mut bank, &plan, pos, 1);
+        assert_eq!(bank.dropped(0), bit70, "das Aus steht noch aus");
+        run(&mut bank, &plan, pos, 1);
+        assert_eq!(bank.dropped(0), [0; 2], "mit dem Aus vergessen");
+        // Ein Sprung vergisst verworfene Noten ebenso.
+        run(&mut bank, &plan, 0, 1);
+        assert_eq!(bank.dropped(0), bit70);
+        bank.release_all();
+        assert_eq!(bank.dropped(0), [0; 2]);
+    }
 }
