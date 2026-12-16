@@ -2,7 +2,9 @@
 //!
 //! Die Ansicht kommt später. Hier liegt nur die Logik, die sich ohne Fenster testen lässt.
 
+pub mod layout;
 pub mod strip;
+pub mod view;
 
 use crate::widgets::slider::{MAX_DB, Scale};
 
