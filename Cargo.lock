@@ -614,6 +614,9 @@ version = "0.1.0"
 [[package]]
 name = "rustdaw-protocol"
 version = "0.1.0"
+dependencies = [
+ "rustdaw-model",
+]
 
 [[package]]
 name = "rustdaw-ui"
