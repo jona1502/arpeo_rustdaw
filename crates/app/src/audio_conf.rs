@@ -1,0 +1,248 @@
+//! Gemerkte Audio Auswahl in `$XDG_CONFIG_HOME/rustdaw/audio.conf`.
+//!
+//! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate` und
+//! `buffer`. Sie enthält nur Gerätenamen und Zahlen. Gelesen wird beim Start, geschrieben nach
+//! einem erfolgreichen Anwenden, beides im Oberflächen Thread und nie im Audio Thread.
+//! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+/// Die gemerkte Auswahl. `None` heißt Standard.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioConf {
+    /// Name des Ausgabegeräts.
+    pub output: Option<String>,
+    /// Name des Eingabegeräts.
+    pub input: Option<String>,
+    /// Sample Rate in Hz.
+    pub sample_rate: Option<u32>,
+    /// Feste Puffergröße in Samples.
+    pub buffer: Option<u32>,
+}
+
+/// Eine gelesene Konfiguration samt Warnungen über Zeilen, die nicht zu gebrauchen waren.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    /// Was sich lesen ließ.
+    pub conf: AudioConf,
+    /// Eine Warnung je unbrauchbare Zeile oder für die ganze Datei.
+    pub warnings: Vec<String>,
+}
+
+/// Liest den Inhalt einer Datei. Unbekannte Schlüssel und Kommentare (`#`) werden übergangen,
+/// unbrauchbare Zeilen ergeben eine Warnung, der Rest bleibt gültig. Der letzte von mehreren
+/// gleichen Schlüsseln gilt.
+pub fn parse(text: &str) -> Loaded {
+    let _ = text;
+    Loaded::default()
+}
+
+/// Der Inhalt der Datei für `conf`. Zeilenumbrüche in Namen werden zu Leerzeichen.
+pub fn render(conf: &AudioConf) -> String {
+    let _ = conf;
+    String::new()
+}
+
+/// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/audio.conf`, sonst `~/.config/rustdaw/audio.conf`.
+/// Ein relativer oder leerer `xdg` Wert gilt nicht (XDG Spezifikation). `None`, wenn beides fehlt.
+pub fn conf_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let _ = (xdg, home);
+    None
+}
+
+/// [`conf_path`] aus der Umgebung des Prozesses.
+pub fn default_path() -> Option<PathBuf> {
+    conf_path(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// Liest die Datei. Fehlt sie, ist das die Voreinstellung ohne Warnung. Lässt sie sich nicht
+/// lesen oder ist sie kein Text, ist es die Voreinstellung mit einer Warnung.
+pub fn load(path: &Path) -> Loaded {
+    let _ = path;
+    Loaded::default()
+}
+
+/// Schreibt die Datei und legt den Ordner an. Zuerst in eine Nachbardatei, dann umbenannt,
+/// damit ein Abbruch keine halbe Datei hinterlässt.
+pub fn save(path: &Path, conf: &AudioConf) -> std::io::Result<()> {
+    let _ = (path, conf);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Temporärer Ordner, der beim Verwerfen gelöscht wird.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("rustdaw-conf-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn full() -> AudioConf {
+        AudioConf {
+            output: Some("HDA Intel PCH: ALC1220 Analog (hw:0,0)".into()),
+            input: Some("USB Mikro = Tisch".into()),
+            sample_rate: Some(44_100),
+            buffer: Some(256),
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn render_then_parse_gives_the_same_conf() {
+        let loaded = parse(&render(&full()));
+        assert_eq!(loaded.conf, full());
+        assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_empty_conf_renders_only_comments_or_nothing_and_parses_back() {
+        let loaded = parse(&render(&AudioConf::default()));
+        assert_eq!(loaded.conf, AudioConf::default());
+        assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn values_may_contain_equals_signs_and_keep_inner_spaces() {
+        let loaded = parse("output = a=b  c \ninput=\nbuffer=64\n");
+        assert_eq!(loaded.conf.output.as_deref(), Some("a=b  c"));
+        assert_eq!(loaded.conf.input, None);
+        assert_eq!(loaded.conf.buffer, Some(64));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn comments_blank_lines_and_unknown_keys_are_ignored_quietly() {
+        let loaded = parse("# Kommentar\n\nfarbe=rot\nsample_rate=48000\r\n");
+        assert_eq!(loaded.conf.sample_rate, Some(48_000));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bad_lines_warn_and_the_rest_stays_valid() {
+        let loaded = parse(
+            "output=Intern\nkaputt ohne gleichheitszeichen\nsample_rate=viel\nbuffer=0\nbuffer=-5\ninput=Mikro\n",
+        );
+        assert_eq!(loaded.conf.output.as_deref(), Some("Intern"));
+        assert_eq!(loaded.conf.input.as_deref(), Some("Mikro"));
+        assert_eq!(loaded.conf.sample_rate, None);
+        assert_eq!(loaded.conf.buffer, None);
+        assert_eq!(loaded.warnings.len(), 4, "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_last_of_equal_keys_wins() {
+        let loaded = parse("buffer=64\nbuffer=128\n");
+        assert_eq!(loaded.conf.buffer, Some(128));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn newlines_in_names_cannot_inject_keys() {
+        let evil = AudioConf {
+            output: Some("Gerät\nbuffer=1".into()),
+            ..AudioConf::default()
+        };
+        let loaded = parse(&render(&evil));
+        assert_eq!(loaded.conf.buffer, None);
+        assert_eq!(loaded.conf.output.as_deref(), Some("Gerät buffer=1"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn path_prefers_an_absolute_xdg_dir_then_home() {
+        let p = conf_path(Some(OsStr::new("/x/cfg")), Some(OsStr::new("/home/u")));
+        assert_eq!(p, Some(PathBuf::from("/x/cfg/rustdaw/audio.conf")));
+        let p = conf_path(None, Some(OsStr::new("/home/u")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/audio.conf")));
+        // Relativ oder leer gilt nicht, sagt die Spezifikation.
+        let p = conf_path(Some(OsStr::new("rel")), Some(OsStr::new("/home/u")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/audio.conf")));
+        let p = conf_path(Some(OsStr::new("")), Some(OsStr::new("/home/u")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/audio.conf")));
+        assert_eq!(conf_path(None, None), None);
+        assert_eq!(conf_path(None, Some(OsStr::new(""))), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn save_creates_the_folder_and_load_reads_it_back() {
+        let dir = TempDir::new("roundtrip");
+        let path = dir.0.join("neu").join("rustdaw").join("audio.conf");
+        save(&path, &full()).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.conf, full());
+        assert!(loaded.warnings.is_empty());
+        // Überschreiben ersetzt, es bleibt keine Nebendatei.
+        let other = AudioConf {
+            buffer: Some(64),
+            ..AudioConf::default()
+        };
+        save(&path, &other).unwrap();
+        assert_eq!(load(&path).conf, other);
+        let files = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(files, 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_missing_file_is_the_default_without_a_warning() {
+        let dir = TempDir::new("missing");
+        let loaded = load(&dir.0.join("gibt-es-nicht.conf"));
+        assert_eq!(loaded, Loaded::default());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_binary_file_is_the_default_with_a_warning() {
+        let dir = TempDir::new("binary");
+        let path = dir.0.join("audio.conf");
+        std::fs::write(&path, [0xff, 0xfe, 0x00, 0x80, 0xc3]).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.conf, AudioConf::default());
+        assert_eq!(loaded.warnings.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_directory_instead_of_a_file_is_the_default_with_a_warning() {
+        let dir = TempDir::new("isdir");
+        let loaded = load(&dir.0);
+        assert_eq!(loaded.conf, AudioConf::default());
+        assert_eq!(loaded.warnings.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_half_broken_file_keeps_its_good_lines() {
+        let dir = TempDir::new("half");
+        let path = dir.0.join("audio.conf");
+        std::fs::write(&path, "output=Intern\n\u{0}\u{0}müll müll\nbuffer=128\n").unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.conf.output.as_deref(), Some("Intern"));
+        assert_eq!(loaded.conf.buffer, Some(128));
+        assert_eq!(loaded.warnings.len(), 1);
+    }
+}
