@@ -33,18 +33,19 @@ use gpui::{
 };
 use rustdaw_model::{Clip, ClipContent, ClipId, Project, Rgb, Tick, TimeSig, Track};
 
+use super::arrange::{ArrangePreview, CHEVRON_STRIP_W, chord_bar_h};
 use super::geometry::{
-    Rect, clip_rect, row_top, rows_view_h, visible_chords, visible_clips, visible_columns,
+    Rect, clip_rect, row_top, rows_view_h_in, visible_chords, visible_clips, visible_columns,
     visible_rows, visible_sections,
 };
 use super::peaks::PeakCache;
 use super::viewport::{GridKind, Snap, Viewport};
 use crate::assets::FONT_FAMILY;
 use crate::design::{
-    CHORD_H, CHORD_SEP_H, CLIP_RADIUS, CLIP_SELECTED_BORDER, FONT_LABEL, FONT_RULER, HEADER_H,
-    ICON_S, NOTE_H, PLAYHEAD_TRI_H, PLAYHEAD_TRI_TOP, PLAYHEAD_TRI_W, PLAYHEAD_W, RULER_H,
-    RULER_LABEL_CY, RULER_TICK_H, RULER_TICK_TOP, SECTION_H, SECTION_RADIUS, SECTION_TEXT_X,
-    SECTION_TOP, SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
+    CHORD_SEP_H, CLIP_RADIUS, CLIP_SELECTED_BORDER, FONT_LABEL, FONT_RULER, ICON_S, NOTE_H,
+    PLAYHEAD_TRI_H, PLAYHEAD_TRI_TOP, PLAYHEAD_TRI_W, PLAYHEAD_W, RULER_H, RULER_LABEL_CY,
+    RULER_TICK_H, RULER_TICK_TOP, SECTION_H, SECTION_RADIUS, SECTION_TEXT_X, SECTION_TOP,
+    SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
 };
 use crate::theme::{Color, Theme};
 
@@ -52,8 +53,6 @@ use crate::theme::{Color, Theme};
 const WAVE_PAD: f32 = 5.0;
 /// Abstand der Notenstriche vom oberen und unteren Clip Rand in Pixel.
 const NOTE_PAD: f32 = 7.0;
-/// Breite des Streifens links in der Akkordleiste, in dem der Pfeil steht.
-const CHEVRON_STRIP_W: f32 = 24.0;
 
 /// Alles, was zum Zeichnen der Zeitleiste nötig ist.
 #[derive(Clone)]
@@ -74,6 +73,12 @@ pub struct TimelineInput {
     pub row_h: f32,
     /// Snap Raster, bestimmt die feinen Rasterlinien.
     pub snap: Snap,
+    /// Höhe des Kopfbereichs über den Zeilen, siehe [`super::arrange::header_h`].
+    pub header_h: f32,
+    /// Ob die Akkordleiste offen ist, sonst zeigt sie nur den schmalen Streifen mit dem Pfeil.
+    pub chords_open: bool,
+    /// Sektionen und Akkorde während des Ziehens, sonst die des Projekts.
+    pub arrange: Option<ArrangePreview>,
 }
 
 /// Taktart am linken Rand des Ausschnitts, sie bestimmt das Raster. Taktart Wechsel im
@@ -152,9 +157,9 @@ fn paint_timeline(
 
     let rows_bounds = frame.bounds(Rect::new(
         0.0,
-        HEADER_H,
+        input.header_h,
         frame.width,
-        rows_view_h(frame.height),
+        rows_view_h_in(frame.height, input.header_h),
     ));
     window.with_content_mask(
         Some(ContentMask {
@@ -178,7 +183,8 @@ fn paint_rows(
 ) {
     let t = &input.theme;
     let project = &*input.project;
-    let rows_h = rows_view_h(frame.height);
+    let rows_h = rows_view_h_in(frame.height, input.header_h);
+    let header_h = input.header_h;
 
     // Raster über die ganze Höhe, auch unterhalb der letzten Spur.
     let meter = meter_at_left(project, viewport);
@@ -189,7 +195,7 @@ fn paint_rows(
         };
         let x = (line.x as f32).round();
         window.paint_quad(fill(
-            frame.bounds(Rect::new(x, HEADER_H, 1.0, rows_h)),
+            frame.bounds(Rect::new(x, header_h, 1.0, rows_h)),
             hsla(color),
         ));
     }
@@ -199,7 +205,7 @@ fn paint_rows(
         let Some(track) = project.tracks.get(index) else {
             continue;
         };
-        let top = HEADER_H + row_top(index, input.row_h, input.scroll_y);
+        let top = header_h + row_top(index, input.row_h, input.scroll_y);
         // Trennlinie am unteren Rand der Zeile.
         window.paint_quad(fill(
             frame.bounds(Rect::new(0.0, top + input.row_h - 1.0, frame.width, 1.0)),
@@ -387,7 +393,11 @@ fn paint_header(
         hsla(t.background),
     ));
     let cy = SECTION_TOP + SECTION_H / 2.0;
-    for (section, rect) in visible_sections(&project.sections, viewport) {
+    let sections = input
+        .arrange
+        .as_ref()
+        .map_or(project.sections.as_slice(), |a| a.sections.as_slice());
+    for (section, rect) in visible_sections(sections, viewport) {
         let bounds = frame.bounds(rect);
         window.paint_quad(quad(
             bounds,
@@ -424,57 +434,79 @@ fn paint_header(
         });
     }
 
-    // Akkordleiste: Streifen, Namen mittig in ihrem Feld, Trenner an den Feldanfängen.
+    // Akkordleiste: Streifen, Namen mittig in ihrem Feld, Trenner an den Feldanfängen. Eingeklappt
+    // bleibt nur ein schmaler Streifen mit dem Pfeil.
     let chord_top = SECTION_TOP + SECTION_H;
+    let bar_h = chord_bar_h(input.chords_open);
     window.paint_quad(fill(
-        frame.bounds(Rect::new(0.0, chord_top, w, CHORD_H)),
+        frame.bounds(Rect::new(0.0, chord_top, w, bar_h)),
         hsla(t.chord_bg),
     ));
-    let chord_cy = chord_top + CHORD_H / 2.0;
-    let last_len = Tick(meter.ticks_per_bar());
-    for cell in visible_chords(&project.chords, viewport, last_len) {
-        let Some(mark) = project.chords.get(cell.index) else {
-            continue;
-        };
-        let cell_w = cell.x1 - cell.x0;
-        let bounds = frame.bounds(Rect::new(cell.x0, chord_top, cell_w, CHORD_H));
-        if cell.index > 0 {
-            window.paint_quad(fill(
-                frame.bounds(Rect::new(
-                    cell.x0.round(),
-                    chord_cy - CHORD_SEP_H / 2.0,
-                    1.0,
-                    CHORD_SEP_H,
-                )),
-                hsla(t.border_strong),
-            ));
+    let chord_cy = chord_top + bar_h / 2.0;
+    if input.chords_open {
+        let chords = input
+            .arrange
+            .as_ref()
+            .map_or(project.chords.as_slice(), |a| a.chords.as_slice());
+        let last_len = Tick(meter.ticks_per_bar());
+        for cell in visible_chords(chords, viewport, last_len) {
+            let Some(mark) = chords.get(cell.index) else {
+                continue;
+            };
+            let cell_w = cell.x1 - cell.x0;
+            let bounds = frame.bounds(Rect::new(cell.x0, chord_top, cell_w, bar_h));
+            if cell.index > 0 {
+                window.paint_quad(fill(
+                    frame.bounds(Rect::new(
+                        cell.x0.round(),
+                        chord_cy - CHORD_SEP_H / 2.0,
+                        1.0,
+                        CHORD_SEP_H,
+                    )),
+                    hsla(t.border_strong),
+                ));
+            }
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let name = SharedString::from(mark.name.clone());
+                let width = text_width(&name, FONT_RULER, FontWeight::NORMAL, window);
+                paint_text(
+                    &name,
+                    FONT_RULER,
+                    FontWeight::NORMAL,
+                    hsla(t.text),
+                    frame.pt(cell.x0 + (cell_w - width) / 2.0, chord_cy),
+                    window,
+                    cx,
+                );
+            });
         }
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            let name = SharedString::from(mark.name.clone());
-            let width = text_width(&name, FONT_RULER, FontWeight::NORMAL, window);
-            paint_text(
-                &name,
-                FONT_RULER,
-                FontWeight::NORMAL,
-                hsla(t.text),
-                frame.pt(cell.x0 + (cell_w - width) / 2.0, chord_cy),
-                window,
-                cx,
-            );
-        });
+        // Pfeil links, fest am Rand. Der Streifen deckt einen Akkord darunter ab.
+        window.paint_quad(fill(
+            frame.bounds(Rect::new(0.0, chord_top, CHEVRON_STRIP_W, bar_h)),
+            hsla(t.chord_bg),
+        ));
     }
-    // Pfeil links, fest am Rand. Der Streifen deckt einen Akkord darunter ab.
-    window.paint_quad(fill(
-        frame.bounds(Rect::new(0.0, chord_top, CHEVRON_STRIP_W, CHORD_H)),
-        hsla(t.chord_bg),
-    ));
+    paint_chevron(input.chords_open, chord_cy, frame, hsla(t.text), window);
+}
+
+/// Pfeil links in der Akkordleiste: nach unten, wenn sie offen ist, sonst nach rechts.
+fn paint_chevron(open: bool, cy: f32, frame: &Frame, color: Hsla, window: &mut Window) {
     let mut chevron = PathBuilder::stroke(px(1.75));
-    let (cx0, half_w, half_h) = (7.0 + ICON_S / 2.0, ICON_S / 4.0 + 0.5, ICON_S / 8.0 + 1.0);
-    chevron.move_to(frame.pt(cx0 - half_w, chord_cy - half_h));
-    chevron.line_to(frame.pt(cx0, chord_cy + half_h));
-    chevron.line_to(frame.pt(cx0 + half_w, chord_cy - half_h));
+    let cx0 = 7.0 + ICON_S / 2.0;
+    if open {
+        let (half_w, half_h) = (ICON_S / 4.0 + 0.5, ICON_S / 8.0 + 1.0);
+        chevron.move_to(frame.pt(cx0 - half_w, cy - half_h));
+        chevron.line_to(frame.pt(cx0, cy + half_h));
+        chevron.line_to(frame.pt(cx0 + half_w, cy - half_h));
+    } else {
+        // Der Streifen ist niedrig, der Pfeil entsprechend klein.
+        let (half_w, half_h) = (2.0, 3.0);
+        chevron.move_to(frame.pt(cx0 - half_w, cy - half_h));
+        chevron.line_to(frame.pt(cx0 + half_w, cy));
+        chevron.line_to(frame.pt(cx0 - half_w, cy + half_h));
+    }
     if let Ok(path) = chevron.build() {
-        window.paint_path(path, hsla(t.text));
+        window.paint_path(path, color);
     }
 }
 
