@@ -7,15 +7,16 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions,
-    deferred, div, px,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, actions, deferred, div, px,
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
 use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
+use crate::chrome::popup::TransportPopup;
 use crate::chrome::state::status_visible;
 use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
@@ -343,7 +344,10 @@ impl Shell {
             cx.subscribe(&piano, |shell, _piano, event: &PianoRollEvent, cx| {
                 shell.apply_piano(event, cx);
             }),
-            cx.observe(&song_page, |shell, _page, cx| {
+            cx.observe(&song_page, |shell, page, cx| {
+                // Auch die Werkzeugleiste ändert das Raster, das Popup merkt es sich.
+                let snap = page.read(cx).snap(cx);
+                shell.chrome.remember_grid(snap);
                 shell.sync_mixer(cx);
                 shell.sync_piano(cx);
             }),
@@ -497,6 +501,36 @@ impl Shell {
     }
 
     /// Wechselt zwischen Song und Beat Seite.
+    /// Rechtsklick auf Tempo oder Taktart: öffnet das Popup und nimmt den Fokus, damit Escape
+    /// es schließen kann.
+    pub(crate) fn open_popup(
+        &mut self,
+        popup: TransportPopup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chrome.open_popup(popup);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Wählt im Raster Popup einen Wert: gilt für Zeitleiste, Werkzeugleiste und Piano Roll.
+    pub(crate) fn pick_grid(&mut self, snap: Snap, cx: &mut Context<Self>) {
+        let snap = self.chrome.pick_grid(snap);
+        self.song_page
+            .update(cx, |page, cx| page.set_snap(snap, cx));
+        cx.notify();
+    }
+
+    /// Schaltet das Einrasten um, das Raster bleibt gemerkt.
+    pub(crate) fn toggle_snap(&mut self, cx: &mut Context<Self>) {
+        let current = self.song_page.read(cx).snap(cx);
+        let snap = self.chrome.toggle_snap(current);
+        self.song_page
+            .update(cx, |page, cx| page.set_snap(snap, cx));
+        cx.notify();
+    }
+
     pub(crate) fn toggle_page(&mut self, cx: &mut Context<Self>) {
         self.set_page(self.page.toggled(), cx);
     }
@@ -1033,6 +1067,7 @@ impl Render for Shell {
                 playhead: self.song_page.read(cx).playhead_at(Instant::now(), cx),
                 page: self.page,
                 docks: self.docks,
+                snap: self.song_page.read(cx).snap(cx),
                 compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,
             },
             cx,
@@ -1066,6 +1101,13 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &ToggleBottomDock, _window, cx| {
                 shell.toggle_dock(DockSide::Bottom, cx)
+            }))
+            .on_key_down(cx.listener(|shell, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "escape" && shell.chrome.popup.is_some() {
+                    shell.chrome.close_popup();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
                 let Some(drag) = shell.drag else { return };

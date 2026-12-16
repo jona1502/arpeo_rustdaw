@@ -8,6 +8,8 @@ pub mod dropdown;
 pub mod frame;
 pub mod menu;
 pub mod parts;
+pub mod popup;
+pub mod popup_view;
 pub mod state;
 pub mod time_display;
 pub mod titlebar;

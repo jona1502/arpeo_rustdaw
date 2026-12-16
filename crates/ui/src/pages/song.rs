@@ -213,6 +213,8 @@ impl SongPage {
         let timeline = cx.new(|cx| {
             let mut view = TimelineView::new(Arc::new(ordered_project(&project)), theme);
             view.set_extra_rows(TRAILING_ROWS, cx);
+            // Die Zeitleiste startet mit eigenem Raster, hier gilt dasselbe wie in der Werkzeugleiste.
+            view.set_snap(Snap::DEFAULT, cx);
             view.set_rows(row_layout(&project, &Collapsed::default()), cx);
             // Importierte Clips zeigen die Wellenform ihrer Datei.
             view.set_peak_source(Box::new(AssetPeaks::new(assets.clone())), cx);
@@ -377,6 +379,16 @@ impl SongPage {
     /// Das Einrast Raster der Zeitleiste.
     pub fn snap(&self, cx: &App) -> Snap {
         self.timeline.read(cx).snap()
+    }
+
+    /// Setzt das Raster von außen (Popup der Transportleiste). Zeitleiste und Werkzeugleiste
+    /// zeigen danach dasselbe, die Piano Roll liest es über die Shell beim Neuzeichnen.
+    pub fn set_snap(&mut self, snap: Snap, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_snap(snap, cx));
+        self.toolstrip
+            .update(cx, |strip, cx| strip.set_snap(snap, cx));
+        cx.notify();
     }
 
     /// Zähler der Projektänderungen. Ändert er sich, hat sich das Projekt geändert.

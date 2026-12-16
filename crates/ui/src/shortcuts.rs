@@ -105,7 +105,11 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         title: "Maus",
         rows: &[
             ("Klick auf die Zeitanzeige", "Zeitformat umschalten"),
-            ("Rechtsklick auf das Tempo", "Auto BPM ein oder aus"),
+            ("Rechtsklick auf das Tempo", "Popup mit Auto BPM"),
+            (
+                "Rechtsklick auf die Taktart",
+                "Popup mit Raster und Einrasten",
+            ),
             (
                 "Mausrad auf dem Tempo",
                 "Tempo ändern (mit Umschalt schneller)",
