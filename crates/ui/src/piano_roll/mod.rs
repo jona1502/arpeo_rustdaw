@@ -4,6 +4,7 @@ pub mod chords;
 pub mod clipboard;
 pub mod cliplen;
 pub mod geometry;
+pub mod look;
 pub mod notes;
 pub mod scale;
 pub mod step_input;
