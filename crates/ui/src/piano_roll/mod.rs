@@ -1,0 +1,154 @@
+//! Piano Roll v1, Spur B. Hier nur die Logik ohne gpui, die Ansicht folgt später.
+
+pub mod notes;
+
+use rustdaw_model::{ClipId, Note, Project, TrackId};
+
+use crate::history::{Commands, Edit};
+
+/// Ersetzt die Notenliste eines MIDI Clips (Undo über die alte Liste).
+///
+/// Fehlt Spur oder Clip, oder ist der Clip kein MIDI Clip, tut der Edit nichts. Die Engine
+/// bekommt noch keine Befehle, wie bei `TrackFlagEdit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotesEdit {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Der Clip.
+    pub clip: ClipId,
+    /// Noten vor der Änderung.
+    pub before: Vec<Note>,
+    /// Noten nach der Änderung.
+    pub after: Vec<Note>,
+    /// Deutsches Label.
+    pub label: &'static str,
+}
+
+impl NotesEdit {
+    /// Label für [`notes::place_note`].
+    pub const PLACE: &'static str = "Note setzen";
+    /// Label für [`notes::move_notes`].
+    pub const MOVE: &'static str = "Noten verschieben";
+    /// Label für [`notes::resize_note`].
+    pub const RESIZE: &'static str = "Notenlänge ändern";
+    /// Label für [`notes::delete_notes`].
+    pub const DELETE: &'static str = "Noten löschen";
+    /// Label für [`notes::set_velocity`].
+    pub const VELOCITY: &'static str = "Velocity ändern";
+    /// Label für [`notes::quantize`].
+    pub const QUANTIZE: &'static str = "Quantisieren";
+
+    /// Setzt die Notenliste des Clips auf `notes`.
+    fn set(&self, project: &mut Project, notes: &[Note]) {
+        let _ = (project, notes);
+    }
+}
+
+impl Edit for NotesEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        self.set(project, &self.after);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        self.set(project, &self.before);
+    }
+
+    fn label(&self) -> String {
+        String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdaw_model::{AssetId, Clip, ClipContent, Rgb, Tick, Track, TrackKind};
+
+    fn note(start: u64) -> Note {
+        Note {
+            start: Tick(start),
+            length: Tick(10),
+            pitch: 60,
+            velocity: 100,
+        }
+    }
+
+    fn project(content: ClipContent) -> Project {
+        let mut project = Project::new("Test");
+        let mut track = Track::new(TrackId(1), "Keys", Rgb(1, 2, 3), TrackKind::Midi);
+        track.clips.push(Clip {
+            id: ClipId(7),
+            start: Tick::ZERO,
+            length: Tick(1000),
+            offset: Tick::ZERO,
+            name: "Clip".to_string(),
+            color: None,
+            content,
+        });
+        project.tracks.push(track);
+        project
+    }
+
+    fn edit(track: u32, clip: u32) -> NotesEdit {
+        NotesEdit {
+            track: TrackId(track),
+            clip: ClipId(clip),
+            before: vec![note(0)],
+            after: vec![note(0), note(5)],
+            label: NotesEdit::PLACE,
+        }
+    }
+
+    fn notes_of(project: &Project) -> Option<Vec<Note>> {
+        match &project.track(TrackId(1))?.clips.first()?.content {
+            ClipContent::Midi { notes } => Some(notes.clone()),
+            ClipContent::Audio { .. } => None,
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn apply_and_revert_swap_the_note_list() {
+        let mut p = project(ClipContent::Midi {
+            notes: vec![note(0)],
+        });
+        let e = edit(1, 7);
+        e.apply_project(&mut p);
+        assert_eq!(notes_of(&p), Some(vec![note(0), note(5)]));
+        e.revert_project(&mut p);
+        assert_eq!(notes_of(&p), Some(vec![note(0)]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn missing_track_or_clip_and_audio_clips_stay_untouched() {
+        let midi = ClipContent::Midi { notes: vec![] };
+        for (t, c) in [(2, 7), (1, 8)] {
+            let mut p = project(midi.clone());
+            let before = p.clone();
+            edit(t, c).apply_project(&mut p);
+            assert_eq!(p, before);
+        }
+        let mut p = project(ClipContent::Audio {
+            asset: AssetId(1),
+            gain_db: 0.0,
+        });
+        let before = p.clone();
+        edit(1, 7).apply_project(&mut p);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn label_is_the_german_text_and_no_engine_commands() {
+        let e = edit(1, 7);
+        assert_eq!(e.label(), "Note setzen");
+        let mut out = Commands::new();
+        e.apply(&mut out);
+        e.revert(&mut out);
+        assert!(out.is_empty());
+    }
+}
