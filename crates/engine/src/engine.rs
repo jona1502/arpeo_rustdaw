@@ -73,6 +73,14 @@ pub enum Command {
         slot: usize,
         bypass: bool,
     },
+    /// Waehlt die Schluesselquelle (Spurindex) eines Kompressor Platzes, `None` nimmt wieder das
+    /// eigene Eingangssignal. Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
+    /// allen Inserts und dem Fader, aus demselben Block. Siehe `insert`.
+    SetInsertSidechain {
+        target: InsertTarget,
+        slot: usize,
+        source: Option<usize>,
+    },
     /// Setzt einen Parameter der gewaehlten Art, Tabelle in `insert`.
     SetInsertParam {
         target: InsertTarget,
@@ -366,6 +374,11 @@ impl Engine {
         .and_then(|c| c.kind(slot))
     }
 
+    /// Schluesselquelle des Insert Platzes (Stub), `None` ohne Quelle oder bei unbekanntem Ziel.
+    pub fn insert_sidechain(&self, _target: InsertTarget, _slot: usize) -> Option<usize> {
+        todo!("implemented in next commit")
+    }
+
     /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
     fn chain_mut(&mut self, target: InsertTarget) -> Option<&mut InsertChain> {
         match target {
@@ -462,6 +475,8 @@ impl Engine {
                         chain.set_bypass(slot, bypass);
                     }
                 }
+                // Stub, Umsetzung im naechsten Commit.
+                Command::SetInsertSidechain { .. } => {}
                 Command::SetInsertParam {
                     target,
                     slot,
@@ -1149,5 +1164,200 @@ mod tests {
             }
         }
         e.render(&mut [0.0; 64]);
+    }
+
+    /// Engine mit stummer Kick (nur als Schluessel) und einem Pad, das durchgehend klingt.
+    /// Die Kick schlaegt bei Step 4 an (Frame 22050 bei 120 BPM), das Pad bei Step 0.
+    fn duck_engine(sidechain: Option<Option<usize>>) -> Engine {
+        let (mut tx, rx) = command_queue(SR);
+        let kick: Vec<f32> = (0..4000)
+            .map(|i| (std::f32::consts::TAU * 80.0 * i as f32 / SR).sin() * 0.9)
+            .collect();
+        let pad: Vec<f32> = (0..40_000)
+            .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin() * 0.25)
+            .collect();
+        let tracks = vec![
+            Track::new("kick", kick, pattern(&[4])),
+            Track::new("pad", pad, pattern(&[0])),
+        ];
+        let mut e = Engine::new(SR, rx, tracks);
+        tx.send(Command::SetMute {
+            track: 0,
+            mute: true,
+        })
+        .unwrap();
+        if let Some(source) = sidechain {
+            let t = InsertTarget::Track(1);
+            tx.send(Command::SetInsertKind {
+                target: t,
+                slot: 0,
+                kind: Some(InsertKind::Compressor),
+            })
+            .unwrap();
+            for (param, value) in [(0, -30.0), (1, 20.0), (3, 0.5), (4, 50.0)] {
+                tx.send(Command::SetInsertParam {
+                    target: t,
+                    slot: 0,
+                    param,
+                    value,
+                })
+                .unwrap();
+            }
+            tx.send(Command::SetInsertSidechain {
+                target: t,
+                slot: 0,
+                source,
+            })
+            .unwrap();
+        }
+        tx.send(Command::Play).unwrap();
+        e.render(&mut []);
+        e
+    }
+
+    /// Effektivwert der linken Seite in den Frames `from..to` eines Laufs von 30000 Frames.
+    fn duck_rms(mut e: Engine, from: usize, to: usize) -> f32 {
+        let mut out = vec![0.0f32; 2 * 30_000];
+        for block in out.chunks_mut(2 * 500) {
+            e.render(block);
+        }
+        let left: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+        let w = &left[from..to];
+        (w.iter().map(|v| v * v).sum::<f32>() / w.len() as f32).sqrt()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn kick_ducks_the_pad_only_while_it_plays() {
+        let plain = |from, to| duck_rms(duck_engine(None), from, to);
+        let keyed = |from, to| duck_rms(duck_engine(Some(Some(0))), from, to);
+        // Vor der Kick ist der Schluessel still: das Pad bleibt, wie es ist.
+        let (before_plain, before_keyed) = (plain(8000, 20_000), keyed(8000, 20_000));
+        assert!(
+            (before_keyed / before_plain - 1.0).abs() < 0.02,
+            "Pad vor der Kick veraendert: {before_keyed} gegen {before_plain}"
+        );
+        // Waehrend der Kick sinkt es deutlich, danach kommt es zurueck.
+        let (during_plain, during_keyed) = (plain(22_300, 24_000), keyed(22_300, 24_000));
+        assert!(
+            during_keyed < during_plain * 0.3,
+            "Pad nicht abgesenkt: {during_keyed} gegen {during_plain}"
+        );
+        let (after_plain, after_keyed) = (plain(28_000, 30_000), keyed(28_000, 30_000));
+        assert!(
+            (after_keyed / after_plain - 1.0).abs() < 0.1,
+            "Pad kommt nicht zurueck: {after_keyed} gegen {after_plain}"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn without_a_source_the_kick_does_not_duck_the_pad() {
+        // Eigenes Signal als Schluessel: das Pad liegt gleichmaessig ueber der Schwelle,
+        // die Kick (stumm) aendert nichts daran.
+        let own = |from, to| duck_rms(duck_engine(Some(None)), from, to);
+        let before = own(12_000, 20_000);
+        let during = own(22_300, 24_000);
+        assert!(
+            (during / before - 1.0).abs() < 0.05,
+            "Kick wirkt ohne Quelle: {during} gegen {before}"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_track_can_key_itself_without_a_cycle() {
+        // Der Schluessel ist das Signal vor allen Inserts, ein Kreis ist nicht moeglich.
+        // Eigene Spur an erster Stelle heisst: dasselbe Ergebnis wie ohne Quelle.
+        let render = |source| {
+            let mut e = duck_engine(Some(source));
+            let mut out = vec![0.0f32; 2 * 30_000];
+            for block in out.chunks_mut(2 * 500) {
+                e.render(block);
+            }
+            out
+        };
+        let own = render(None);
+        let selfkey = render(Some(1));
+        assert!(own.iter().all(|v| v.is_finite()));
+        assert!(
+            own.iter()
+                .zip(&selfkey)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn sidechain_command_validates_source_and_slot_kind() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let t = InsertTarget::Track(0);
+        let send = |tx: &mut CommandSender, slot, source| {
+            tx.send(Command::SetInsertSidechain {
+                target: t,
+                slot,
+                source,
+            })
+            .unwrap();
+        };
+        // Leerer Platz und Platz anderer Art nehmen keine Quelle an.
+        send(&mut tx, 0, Some(1));
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 1,
+            kind: Some(InsertKind::Delay),
+        })
+        .unwrap();
+        send(&mut tx, 1, Some(1));
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 2,
+            kind: Some(InsertKind::Compressor),
+        })
+        .unwrap();
+        // Unbekannte Quellspur und unbekannter Platz werden ignoriert.
+        send(&mut tx, 2, Some(99));
+        send(&mut tx, 99, Some(1));
+        e.render(&mut []);
+        for slot in [0, 1, 2, 99] {
+            assert_eq!(e.insert_sidechain(t, slot), None, "Platz {slot}");
+        }
+        send(&mut tx, 2, Some(1));
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 2), Some(1));
+        // Ein Kompressor am Master darf eine Spur als Quelle nehmen.
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Master,
+            slot: 0,
+            kind: Some(InsertKind::Compressor),
+        })
+        .unwrap();
+        tx.send(Command::SetInsertSidechain {
+            target: InsertTarget::Master,
+            slot: 0,
+            source: Some(0),
+        })
+        .unwrap();
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(InsertTarget::Master, 0), Some(0));
+        // `None` loest die Quelle, ein Wechsel der Art ebenfalls.
+        send(&mut tx, 2, None);
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 2), None);
+        send(&mut tx, 2, Some(0));
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 2,
+            kind: Some(InsertKind::Eq),
+        })
+        .unwrap();
+        tx.send(Command::SetInsertKind {
+            target: t,
+            slot: 2,
+            kind: Some(InsertKind::Compressor),
+        })
+        .unwrap();
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 2), None);
     }
 }
