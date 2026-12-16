@@ -6,6 +6,8 @@
 
 use rustdaw_model::{Project, Track, TrackId, TrackKind};
 
+use crate::mixer::strip::strip_order;
+
 /// Ein Reiter der oberen Leiste.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MixerTab {
@@ -70,12 +72,20 @@ pub const COMPACT_INSERT_ROWS: usize = 5;
 pub const COMPACT_SEND_ROWS: usize = 3;
 
 /// Die Abschnitte des Kanalzugs für den Reiter.
-pub fn sections(_tab: MixerTab) -> Sections {
+pub fn sections(tab: MixerTab) -> Sections {
+    let (inserts, sends) = match tab {
+        MixerTab::Channels => (
+            Rows::Compact(COMPACT_INSERT_ROWS),
+            Rows::Compact(COMPACT_SEND_ROWS),
+        ),
+        MixerTab::Inserts => (Rows::All, Rows::Hidden),
+        MixerTab::Sends | MixerTab::Routing => (Rows::Hidden, Rows::All),
+    };
     Sections {
-        inserts: Rows::Hidden,
-        sends: Rows::Hidden,
-        arrows: false,
-        highlight_bus: false,
+        inserts,
+        sends,
+        arrows: tab == MixerTab::Routing,
+        highlight_bus: tab == MixerTab::Sends,
     }
 }
 
@@ -93,43 +103,66 @@ pub enum OutputFilter {
 pub const ALL_CHANNELS: &str = "All Channels";
 
 /// Die Bus Spuren in der Reihenfolge des Mixers.
-pub fn buses(_project: &Project) -> Vec<TrackId> {
-    Vec::new()
+pub fn buses(project: &Project) -> Vec<TrackId> {
+    strip_order(project)
+        .into_iter()
+        .filter(|id| project.track(*id).is_some_and(is_bus))
+        .collect()
 }
 
 /// Die Einträge des Filters: alle Kanalzüge, dann jeder Bus.
-pub fn filter_options(_project: &Project) -> Vec<OutputFilter> {
-    Vec::new()
+pub fn filter_options(project: &Project) -> Vec<OutputFilter> {
+    std::iter::once(OutputFilter::All)
+        .chain(buses(project).into_iter().map(OutputFilter::Bus))
+        .collect()
 }
 
 /// Der Filter, der noch gilt: ein Bus, den es nicht mehr gibt, wird zu "alle".
-pub fn resolve_filter(_project: &Project, filter: OutputFilter) -> OutputFilter {
-    filter
+pub fn resolve_filter(project: &Project, filter: OutputFilter) -> OutputFilter {
+    match filter {
+        OutputFilter::Bus(id) if project.track(id).is_some_and(is_bus) => filter,
+        _ => OutputFilter::All,
+    }
 }
 
 /// Beschriftung eines Filters: [`ALL_CHANNELS`] oder der Name des Busses.
-pub fn filter_label(_project: &Project, _filter: OutputFilter) -> String {
-    String::new()
+pub fn filter_label(project: &Project, filter: OutputFilter) -> String {
+    match resolve_filter(project, filter) {
+        OutputFilter::Bus(id) => project
+            .track(id)
+            .map_or_else(|| ALL_CHANNELS.to_string(), |t| t.name.clone()),
+        OutputFilter::All => ALL_CHANNELS.to_string(),
+    }
 }
 
 /// Ob die Spur einen Send auf `bus` hat (auch stumm).
-pub fn sends_to(_track: &Track, _bus: TrackId) -> bool {
-    false
+pub fn sends_to(track: &Track, bus: TrackId) -> bool {
+    track.sends.iter().any(|s| s.target == Some(bus))
 }
 
 /// Die sichtbaren Kanalzüge von links nach rechts (ohne Master).
-pub fn visible_strips(_project: &Project, _filter: OutputFilter) -> Vec<TrackId> {
-    Vec::new()
+pub fn visible_strips(project: &Project, filter: OutputFilter) -> Vec<TrackId> {
+    let order = strip_order(project);
+    match resolve_filter(project, filter) {
+        OutputFilter::All => order,
+        OutputFilter::Bus(bus) => order
+            .into_iter()
+            .filter(|id| *id == bus || project.track(*id).is_some_and(|t| sends_to(t, bus)))
+            .collect(),
+    }
 }
 
 /// Der gewählte Bus: `chosen`, solange es ihn als Bus gibt, sonst der erste Bus.
-pub fn resolve_bus(_project: &Project, _chosen: Option<TrackId>) -> Option<TrackId> {
-    None
+pub fn resolve_bus(project: &Project, chosen: Option<TrackId>) -> Option<TrackId> {
+    chosen
+        .filter(|id| project.track(*id).is_some_and(is_bus))
+        .or_else(|| buses(project).first().copied())
 }
 
 /// Beschriftung der Bus Wahl: Name des Busses oder "—" ohne Bus.
-pub fn bus_label(_project: &Project, _bus: Option<TrackId>) -> String {
-    String::new()
+pub fn bus_label(project: &Project, bus: Option<TrackId>) -> String {
+    bus.and_then(|id| project.track(id))
+        .map_or_else(|| "—".to_string(), |t| t.name.clone())
 }
 
 /// Ob ein Bus Kanalzug (für die Farbe der Kopfzeile und den Ausgang).
@@ -173,7 +206,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn channels_is_compact_and_the_other_tabs_focus_one_section() {
         let c = sections(MixerTab::Channels);
         assert_eq!(c.inserts, Rows::Compact(COMPACT_INSERT_ROWS));
@@ -190,7 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn buses_follow_the_mixer_order() {
         let (p, [_, _, room, delay]) = project();
         assert_eq!(buses(&p), vec![room, delay]);
@@ -198,7 +229,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn filter_offers_all_then_every_bus_with_labels() {
         let (p, [_, _, room, delay]) = project();
         assert_eq!(
@@ -218,7 +248,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn vanished_or_non_bus_filter_falls_back_to_all() {
         let (p, [drums, _, room, _]) = project();
         assert_eq!(
@@ -240,7 +269,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn all_shows_every_strip_buses_last() {
         let (p, [drums, bass, room, delay]) = project();
         assert_eq!(
@@ -250,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bus_filter_shows_its_senders_and_itself() {
         let (mut p, [drums, bass, room, delay]) = project();
         assert!(sends_to(p.track(drums).expect("drums"), room));
@@ -274,7 +301,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bus_choice_keeps_a_valid_bus_or_takes_the_first() {
         let (p, [drums, _, room, delay]) = project();
         assert_eq!(resolve_bus(&p, Some(delay)), Some(delay));

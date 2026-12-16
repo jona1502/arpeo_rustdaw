@@ -1,8 +1,10 @@
 //! Zeilen und Beschriftungen eines Kanalzugs im Vollbild Mixer ohne gpui.
 
-use rustdaw_model::{Project, Track, TrackId};
+use rustdaw_model::{Project, Slot, Track, TrackId};
 
 use crate::mixer::full::filter::Rows;
+use crate::mixer::{clamp_pan, format_db};
+use crate::song::sends::{can_have_sends, send_targets};
 
 /// Eine Zeile der Insert Liste.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,8 +31,49 @@ pub enum InsertRow {
 /// den ersten freien Platz. Passt das nicht, stehen so viele Plugins da, wie neben einer Zeile
 /// "+n" Platz haben, und "+" fehlt (der Reiter Inserts zeigt alles). "Alle": jeder Platz,
 /// frei als "+". Ausgeblendet: leer.
-pub fn insert_rows(_track: &Track, _rows: Rows) -> Vec<InsertRow> {
-    Vec::new()
+pub fn insert_rows(track: &Track, rows: Rows) -> Vec<InsertRow> {
+    let plugin = |slot: usize| match track.inserts.get(slot) {
+        Some(Slot::Plugin { name, bypass }) => Some(InsertRow::Plugin {
+            slot,
+            name: name.clone(),
+            bypass: *bypass,
+        }),
+        _ => None,
+    };
+    match rows {
+        Rows::Hidden => Vec::new(),
+        Rows::All => (0..track.inserts.len())
+            .map(|slot| plugin(slot).unwrap_or(InsertRow::Add { slot }))
+            .collect(),
+        Rows::Compact(max) => {
+            let filled: Vec<InsertRow> = (0..track.inserts.len()).filter_map(plugin).collect();
+            let free = track.inserts.iter().position(|s| *s == Slot::Empty);
+            compact(
+                filled,
+                free.map(|slot| InsertRow::Add { slot }),
+                max,
+                InsertRow::More,
+            )
+        }
+    }
+}
+
+/// Kürzt `items` samt der Zeile `add` auf `max` Zeilen: passt alles, kommt `add` ans Ende,
+/// sonst ersetzt eine Zeile "+n" den Rest und `add` fällt weg.
+fn compact<T>(mut items: Vec<T>, add: Option<T>, max: usize, more: fn(usize) -> T) -> Vec<T> {
+    if max == 0 {
+        return Vec::new();
+    }
+    let need = items.len() + usize::from(add.is_some());
+    if need <= max {
+        items.extend(add);
+        return items;
+    }
+    let shown = max - 1;
+    let rest = items.len() - shown;
+    items.truncate(shown);
+    items.push(more(rest));
+    items
 }
 
 /// Ein Send in der Liste.
@@ -61,40 +104,85 @@ pub enum SendLine {
 
 /// Die Send Liste der Spur für `rows`, wie [`insert_rows`]. "+" gibt es nur, wenn die Spur
 /// Sends haben darf (keine Bus Spur), ein Platz frei ist und es ein Ziel (Bus) gibt.
-pub fn send_lines(_project: &Project, _track: &Track, _rows: Rows) -> Vec<SendLine> {
-    Vec::new()
+pub fn send_lines(project: &Project, track: &Track, rows: Rows) -> Vec<SendLine> {
+    if rows == Rows::Hidden {
+        return Vec::new();
+    }
+    let sends: Vec<SendLine> = track
+        .sends
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, s)| {
+            let target = s.target?;
+            Some(SendLine::Send(SendRow {
+                slot,
+                target,
+                name: project
+                    .track(target)
+                    .map_or_else(|| "?".to_string(), |t| t.name.clone()),
+                level_db: s.level_db,
+                mute: s.mute,
+            }))
+        })
+        .collect();
+    let add = (can_have_sends(track)
+        && first_free_send(track).is_some()
+        && !send_targets(project).is_empty())
+    .then_some(SendLine::Add);
+    match rows {
+        Rows::Compact(max) => compact(sends, add, max, SendLine::More),
+        _ => sends.into_iter().chain(add).collect(),
+    }
 }
 
 /// Der erste freie Send Platz der Spur.
-pub fn first_free_send(_track: &Track) -> Option<usize> {
-    None
+pub fn first_free_send(track: &Track) -> Option<usize> {
+    track.sends.iter().position(|s| s.target.is_none())
 }
 
 /// Panorama wie im Entwurf: "C", "L 15", "R 30". Geklemmt, ganze Prozent, NaN ist "C".
-pub fn pan_label(_pan: f32) -> String {
-    String::new()
+pub fn pan_label(pan: f32) -> String {
+    let pan = clamp_pan(pan);
+    // Durch die Klemmung höchstens 100.
+    let percent = (pan.abs() * 100.0).round() as u32;
+    match (percent, pan < 0.0) {
+        (0, _) => "C".to_string(),
+        (n, true) => format!("L {n}"),
+        (n, false) => format!("R {n}"),
+    }
 }
 
 /// Pegel mit Einheit für das Feld unter dem Pan Regler und die Sends: "-6.0 dB", "+3.0 dB",
 /// "-∞ dB".
-pub fn db_label(_db: f32) -> String {
-    String::new()
+pub fn db_label(db: f32) -> String {
+    let text = format_db(db);
+    if text == "-inf" {
+        "-∞ dB".to_string()
+    } else {
+        format!("{text} dB")
+    }
 }
 
 /// Lautheit (LUFS integriert) für das Feld am Master, "—" ohne Messwert.
-pub fn lufs_text(_lufs: Option<f32>) -> String {
-    String::new()
+pub fn lufs_text(lufs: Option<f32>) -> String {
+    match lufs.filter(|v| v.is_finite()) {
+        Some(v) => format!("{:.1}", v + 0.0),
+        None => "—".to_string(),
+    }
 }
 
 /// True Peak für das Feld am Master: "-1.0 dB", "—" ohne Messwert.
-pub fn true_peak_text(_db: Option<f32>) -> String {
-    String::new()
+pub fn true_peak_text(db: Option<f32>) -> String {
+    match db.filter(|v| v.is_finite()) {
+        Some(v) => format!("{:.1} dB", v + 0.0),
+        None => "—".to_string(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Rgb, Slot, TrackKind};
+    use rustdaw_model::{Rgb, TrackKind};
 
     fn plugin(name: &str, bypass: bool) -> Slot {
         Slot::Plugin {
@@ -120,7 +208,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn compact_inserts_list_plugins_then_add_for_the_first_gap() {
         let t = track(&[(0, "EQ", false), (2, "Comp", true)]);
         assert_eq!(
@@ -138,7 +225,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn compact_inserts_overflow_into_a_more_row() {
         let names = ["A", "B", "C", "D", "E", "F"];
         let list: Vec<_> = names
@@ -167,7 +253,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn all_inserts_show_every_slot_and_hidden_shows_none() {
         let t = track(&[(1, "EQ", false)]);
         let rows = insert_rows(&t, Rows::All);
@@ -199,7 +284,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_lines_name_the_target_and_offer_add() {
         let (p, lead, room, _) = routed();
         let t = p.track(lead).expect("lead");
@@ -221,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn buses_and_projects_without_targets_get_no_add() {
         let (p, _, room, _) = routed();
         let bus = p.track(room).expect("room");
@@ -236,7 +319,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_lines_overflow_and_hide() {
         let (mut p, lead, room, delay) = routed();
         if let Some(t) = p.track_mut(lead) {
@@ -256,7 +338,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_to_a_vanished_track_is_named_with_a_question_mark() {
         let (mut p, lead, _, _) = routed();
         if let Some(t) = p.track_mut(lead) {
@@ -270,7 +351,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_label_puts_a_space_between_side_and_percent() {
         assert_eq!(pan_label(0.0), "C");
         assert_eq!(pan_label(-0.15), "L 15");
@@ -281,7 +361,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn db_label_has_unit_and_infinity() {
         assert_eq!(db_label(-6.0), "-6.0 dB");
         assert_eq!(db_label(-3.84), "-3.8 dB");
@@ -292,7 +371,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn loudness_fields_show_values_or_a_dash() {
         assert_eq!(lufs_text(Some(-16.14)), "-16.1");
         assert_eq!(lufs_text(None), "—");
