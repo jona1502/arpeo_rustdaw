@@ -564,7 +564,7 @@ impl Edit for ReplaceClipEdit {
 }
 
 /// Der Clip `clip` mit Spur und Platz in der Clip Liste.
-fn placement_of(project: &Project, clip: ClipId) -> Option<ClipPlacement> {
+pub(super) fn placement_of(project: &Project, clip: ClipId) -> Option<ClipPlacement> {
     project.tracks.iter().find_map(|t| {
         let index = t.clips.iter().position(|c| c.id == clip)?;
         Some(ClipPlacement {
@@ -632,18 +632,51 @@ pub fn duplicate_edit(project: &Project, clip: ClipId, new_id: ClipId) -> Option
 
 /// Edit zum Umbenennen von `clip`. Der Name wird getrimmt. `None` bei leerem oder unverändertem
 /// Namen und wenn es den Clip nicht gibt.
-pub fn rename_edit(_project: &Project, _clip: ClipId, _name: &str) -> Option<ReplaceClipEdit> {
-    None
+pub fn rename_edit(project: &Project, clip: ClipId, name: &str) -> Option<ReplaceClipEdit> {
+    let name = name.trim();
+    let before = placement_of(project, clip)?;
+    if name.is_empty() || name == before.clip.name {
+        return None;
+    }
+    let after = ClipPlacement {
+        clip: Clip {
+            name: name.to_owned(),
+            ..before.clip.clone()
+        },
+        ..before.clone()
+    };
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Rename,
+        before: Some(before),
+        after: Some(after),
+        also: None,
+    })
 }
 
 /// Edit zum Setzen der eigenen Farbe von `clip` (`None` = wieder die Spurfarbe). `None` wenn es
 /// den Clip nicht gibt oder sich die Farbe nicht ändert.
 pub fn recolor_edit(
-    _project: &Project,
-    _clip: ClipId,
-    _color: Option<Rgb>,
+    project: &Project,
+    clip: ClipId,
+    color: Option<Rgb>,
 ) -> Option<ReplaceClipEdit> {
-    None
+    let before = placement_of(project, clip)?;
+    if color == before.clip.color {
+        return None;
+    }
+    let after = ClipPlacement {
+        clip: Clip {
+            color,
+            ..before.clip.clone()
+        },
+        ..before.clone()
+    };
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Recolor,
+        before: Some(before),
+        after: Some(after),
+        also: None,
+    })
 }
 
 #[cfg(test)]
@@ -1324,7 +1357,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_trims_and_undo_restores_the_name() {
         let mut p = project();
         let before = p.clone();
@@ -1337,7 +1369,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_refuses_noops() {
         let p = project();
         assert_eq!(rename_edit(&p, ClipId(10), "Take 10"), None);
@@ -1346,7 +1377,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn recolor_sets_and_clears_the_own_colour() {
         let mut p = project();
         let before = p.clone();

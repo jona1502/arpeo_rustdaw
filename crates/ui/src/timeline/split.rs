@@ -6,10 +6,10 @@
 //! Noten vor dem Schnitt bleiben links, Noten ab dem Schnitt gehen nach rechts und werden
 //! zurückgesetzt, eine Note über den Schnitt wird links gekürzt und rechts als Rest angelegt.
 
-use rustdaw_model::{ClipId, Project, Tick};
+use rustdaw_model::{Clip, ClipContent, ClipId, Note, Project, Tick};
 
-use super::edit::ReplaceClipEdit;
-use super::viewport::Snap;
+use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
+use super::viewport::{Snap, drag_snap};
 
 /// Ein Eintrag des Clip Kontextmenüs. Die Farbauswahl ist kein Eintrag, sie hat eine eigene Zeile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,37 +43,134 @@ impl ClipMenuItem {
 }
 
 /// Ob `at` strikt im Inneren von `clip` liegt, also zwei nicht leere Teile entstehen.
-pub fn can_split(_project: &Project, _clip: ClipId, _at: Tick) -> bool {
-    false
+pub fn can_split(project: &Project, clip: ClipId, at: Tick) -> bool {
+    find(project, clip).is_some_and(|c| c.start < at && at < c.end())
+}
+
+fn find(project: &Project, clip: ClipId) -> Option<&Clip> {
+    project
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == clip)
 }
 
 /// Der Tick, an dem ein Rechtsklick bei `tick` teilt: auf das Raster gerastet, mit Alt
-/// (`alt`) auf den Tick genau (siehe `drag_snap`).
-pub fn split_tick(_project: &Project, _snap: Snap, _alt: bool, tick: Tick) -> Tick {
-    tick
+/// (`alt`) auf den Tick genau (siehe [`drag_snap`]).
+pub fn split_tick(project: &Project, snap: Snap, alt: bool, tick: Tick) -> Tick {
+    snap_at(project, drag_snap(snap, alt), tick)
+}
+
+/// Teilt Noten bei `at` (relativ zum Clip): links bleibt, was vor dem Schnitt beginnt (eine
+/// kreuzende Note gekürzt), rechts kommt, was ab dem Schnitt klingt, zurückgesetzt um `at`.
+fn split_notes(notes: &[Note], at: u64) -> (Vec<Note>, Vec<Note>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for n in notes {
+        let end = n.start.0.saturating_add(n.length.0);
+        if n.start.0 >= at {
+            right.push(Note {
+                start: Tick(n.start.0 - at),
+                ..*n
+            });
+        } else if end <= at {
+            left.push(*n);
+        } else {
+            left.push(Note {
+                length: Tick(at - n.start.0),
+                ..*n
+            });
+            right.push(Note {
+                start: Tick::ZERO,
+                length: Tick(end - at),
+                ..*n
+            });
+        }
+    }
+    (left, right)
 }
 
 /// Edit zum Teilen von `clip` bei `at` mit der Kennung `new_id` für den rechten Teil. `None`,
 /// wenn es den Clip nicht gibt oder `at` nicht strikt im Inneren liegt.
 pub fn split_edit(
-    _project: &Project,
-    _clip: ClipId,
-    _at: Tick,
-    _new_id: ClipId,
+    project: &Project,
+    clip: ClipId,
+    at: Tick,
+    new_id: ClipId,
 ) -> Option<ReplaceClipEdit> {
-    None
+    let before = placement_of(project, clip)?;
+    let c = &before.clip;
+    if !(c.start < at && at < c.end()) {
+        return None;
+    }
+    let cut = at.0 - c.start.0;
+    let (left_content, right_content, right_offset) = match &c.content {
+        ClipContent::Audio { .. } => (
+            c.content.clone(),
+            c.content.clone(),
+            Tick(c.offset.0.saturating_add(cut)),
+        ),
+        ClipContent::Midi { notes } => {
+            let (l, r) = split_notes(notes, cut);
+            (
+                ClipContent::Midi { notes: l },
+                ClipContent::Midi { notes: r },
+                c.offset,
+            )
+        }
+    };
+    let left = Clip {
+        length: Tick(cut),
+        content: left_content,
+        ..c.clone()
+    };
+    let right = Clip {
+        id: new_id,
+        start: at,
+        length: Tick(c.length.0 - cut),
+        offset: right_offset,
+        content: right_content,
+        ..c.clone()
+    };
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Split,
+        after: Some(ClipPlacement {
+            clip: left,
+            ..before.clone()
+        }),
+        also: Some(ClipPlacement {
+            track: before.track,
+            index: before.index + 1,
+            clip: right,
+        }),
+        before: Some(before),
+    })
 }
 
 /// Die Einträge des Kontextmenüs für `clip`, in Anzeigereihenfolge. Teilen am Abspielkopf nur,
 /// wenn der Kopf im Inneren liegt, Teilen an der Maus nur, wenn `mouse_split` (schon gerastet)
 /// im Inneren liegt, die Piano Roll nur bei MIDI Clips. Leer, wenn es den Clip nicht gibt.
 pub fn menu_items(
-    _project: &Project,
-    _clip: ClipId,
-    _playhead: Tick,
-    _mouse_split: Tick,
+    project: &Project,
+    clip: ClipId,
+    playhead: Tick,
+    mouse_split: Tick,
 ) -> Vec<ClipMenuItem> {
-    Vec::new()
+    let Some(c) = find(project, clip) else {
+        return Vec::new();
+    };
+    let mut items = vec![ClipMenuItem::Rename, ClipMenuItem::Duplicate];
+    if can_split(project, clip, playhead) {
+        items.push(ClipMenuItem::SplitAtPlayhead);
+    }
+    if can_split(project, clip, mouse_split) {
+        items.push(ClipMenuItem::SplitAtMouse);
+    }
+    if matches!(c.content, ClipContent::Midi { .. }) {
+        items.push(ClipMenuItem::OpenPianoRoll);
+    }
+    items.push(ClipMenuItem::Delete);
+    items
 }
 
 #[cfg(test)]
@@ -145,7 +242,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn splitting_audio_advances_the_offset_of_the_right_part() {
         let mut p = project();
         let edit = split_edit(&p, ClipId(10), Tick(1800), ClipId(30)).expect("Edit");
@@ -167,7 +263,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_right_part_sits_directly_behind_the_left_one() {
         let mut p = project();
         let edit = split_edit(&p, ClipId(10), Tick(2000), ClipId(30)).expect("Edit");
@@ -177,7 +272,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn splitting_midi_cuts_and_rebases_the_notes() {
         let mut p = project();
         let edit = split_edit(&p, ClipId(20), Tick(500), ClipId(30)).expect("Edit");
@@ -200,7 +294,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_note_ending_exactly_at_the_split_stays_left() {
         let mut p = project();
         let edit = split_edit(&p, ClipId(20), Tick(700), ClipId(30)).expect("Edit");
@@ -216,7 +309,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn undo_and_redo_restore_the_project_exactly() {
         for (clip_id, at) in [(10, 1800), (20, 500)] {
             let mut p = project();
@@ -233,7 +325,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_edit_is_one_step_with_the_label_and_reports_the_new_id() {
         let p = project();
         let edit = split_edit(&p, ClipId(10), Tick(1800), ClipId(30)).expect("Edit");
@@ -242,7 +333,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_strictly_inside_points_split() {
         let p = project();
         // Clip 10 liegt bei 1000..3000.
@@ -261,7 +351,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_mouse_split_snaps_unless_alt_is_held() {
         let p = project();
         // 4/4 bei 960 Ticks pro Viertel: Viertel = 960.
@@ -272,7 +361,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn menu_items_follow_the_clip_kind_and_the_positions() {
         let p = project();
         use ClipMenuItem::*;
