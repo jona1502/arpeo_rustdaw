@@ -49,6 +49,13 @@ impl NotesEdit {
     /// Label für [`notes::quantize`].
     pub const QUANTIZE: &'static str = "Quantisieren";
 
+    /// Label für Strg+X ([`clipboard::copy_selection`] mit [`notes::delete_notes`]).
+    pub const CUT: &'static str = "Noten ausschneiden";
+    /// Label für Strg+V ([`clipboard::paste`]).
+    pub const PASTE: &'static str = "Noten einfügen";
+    /// Label für Strg+D ([`clipboard::duplicate`]).
+    pub const DUPLICATE: &'static str = "Noten duplizieren";
+
     /// Setzt die Notenliste des Clips auf `notes`.
     fn set(&self, project: &mut Project, notes: &[Note]) {
         let content = project
@@ -161,6 +168,23 @@ mod tests {
     fn chord_label_is_german_and_differs_from_the_single_note() {
         assert_eq!(NotesEdit::PLACE_CHORD, "Akkord setzen");
         assert_ne!(NotesEdit::PLACE_CHORD, NotesEdit::PLACE);
+    }
+
+    #[test]
+    fn clipboard_labels_are_german_and_distinct() {
+        let all = [
+            NotesEdit::CUT,
+            NotesEdit::PASTE,
+            NotesEdit::DUPLICATE,
+            NotesEdit::DELETE,
+            NotesEdit::MOVE,
+        ];
+        assert_eq!(NotesEdit::CUT, "Noten ausschneiden");
+        assert_eq!(NotesEdit::PASTE, "Noten einfügen");
+        assert_eq!(NotesEdit::DUPLICATE, "Noten duplizieren");
+        for (i, a) in all.iter().enumerate() {
+            assert!(all.iter().skip(i + 1).all(|b| a != b));
+        }
     }
 
     #[test]

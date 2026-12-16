@@ -67,6 +67,13 @@ pub fn round_up_to_grid(span: Tick, grid: Grid) -> Tick {
     Tick(span.0.div_ceil(step).max(1).saturating_mul(step))
 }
 
+/// Ende des Blocks der gewählten Noten: frühester Anfang plus aufgerundete Länge. Dort liegt
+/// die erste Einfügeposition nach dem Kopieren. `None` ohne gültige Auswahl.
+pub fn block_end(notes: &[Note], selected: &[usize], grid: Grid) -> Option<Tick> {
+    let _ = (notes, selected, grid);
+    None
+}
+
 /// Fügt `board` bei `at` (gerastet) ein.
 ///
 /// Noten ab `len` fallen weg, längere werden gekürzt. Eine Note, die mit Anfang und Tonhöhe
@@ -201,6 +208,14 @@ mod tests {
             .iter()
             .filter_map(|i| placed.after.get(*i).copied())
             .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn block_end_is_earliest_start_plus_rounded_span() {
+        let notes = [n(STEP, STEP, 60), n(STEP * 2, STEP + 1, 64)];
+        assert_eq!(block_end(&notes, &[0, 1], grid()), Some(Tick(STEP * 4)));
+        assert_eq!(block_end(&notes, &[], grid()), None);
     }
 
     #[test]
