@@ -10,6 +10,7 @@ pub mod design;
 pub mod dnd;
 pub mod dock;
 pub mod history;
+pub mod keys_piano;
 pub mod layout;
 pub mod link;
 pub mod meter;
