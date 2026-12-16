@@ -392,6 +392,7 @@ mod tests {
     use crate::stream_host::StreamHost;
     use rustdaw_model::TrackId;
     use rustdaw_protocol::Command;
+    use rustdaw_ui::audio_settings::StreamTiming;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -564,6 +565,23 @@ mod tests {
             }
         );
         assert_eq!(c.dropouts(), Some(0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn timing_reports_what_the_callback_measured() {
+        let (c, _core, _old) = controller(None);
+        assert_eq!(c.timing(), Some(StreamTiming::default()));
+        c.parts
+            .health
+            .note_block(256, Some(Duration::from_micros(6_890)));
+        assert_eq!(
+            c.timing(),
+            Some(StreamTiming {
+                block: Some(256),
+                output_delay: Some(Duration::from_micros(6_890)),
+            })
+        );
     }
 
     #[test]

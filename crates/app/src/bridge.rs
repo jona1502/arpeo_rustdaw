@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 #[cfg(feature = "audio")]
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use rustdaw_engine::{
     Command as EngineCommand, CommandSender, Engine, MeterReader, MeterReading, demo_engine,
@@ -282,6 +282,10 @@ pub struct StreamHealth {
     failed: std::sync::atomic::AtomicBool,
     errors: AtomicU32,
     overruns: AtomicU32,
+    /// Frames des letzten Blocks, 0 heißt unbekannt.
+    block_frames: AtomicU32,
+    /// Ausgabe Latenz des letzten Blocks in Nanosekunden, 0 heißt unbekannt.
+    delay_nanos: AtomicU64,
 }
 
 impl StreamHealth {
@@ -308,6 +312,25 @@ impl StreamHealth {
     pub fn reset(&self) {
         self.errors.store(0, Ordering::Relaxed);
         self.overruns.store(0, Ordering::Relaxed);
+    }
+
+    /// Audio Thread: merkt Frames und Ausgabe Latenz eines Blocks, wie der Treiber sie meldet.
+    /// `None` heißt, der Treiber nennt keine Latenz. Zu große Werte werden gekappt.
+    pub fn note_block(&self, frames: usize, delay: Option<std::time::Duration>) {
+        let _ = (frames, delay);
+    }
+
+    /// Frames je Block des laufenden Streams, `None` vor dem ersten Block.
+    pub fn block_frames(&self) -> Option<u32> {
+        Some(self.block_frames.load(Ordering::Relaxed)).filter(|&n| n > 0)
+    }
+
+    /// Ausgabe Latenz des letzten Blocks, `None` vor dem ersten Block oder ohne Angabe des
+    /// Treibers.
+    pub fn output_delay(&self) -> Option<std::time::Duration> {
+        Some(self.delay_nanos.load(Ordering::Relaxed))
+            .filter(|&n| n > 0)
+            .map(std::time::Duration::from_nanos)
     }
 
     /// Ob seit dem Start ein Fehler gemeldet wurde.
@@ -1710,6 +1733,39 @@ mod tests {
         health.reset();
         assert_eq!(health.dropouts(), 0);
         assert!(health.has_failed(), "das Flag meldet nur den ersten Fehler");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_last_block_and_its_output_delay_are_kept_until_reset() {
+        use std::time::Duration;
+        let health = StreamHealth::default();
+        assert_eq!(health.block_frames(), None);
+        assert_eq!(health.output_delay(), None);
+        health.note_block(64, Some(Duration::from_micros(3_333)));
+        assert_eq!(health.block_frames(), Some(64));
+        assert_eq!(health.output_delay(), Some(Duration::from_micros(3_333)));
+        // Ein Block ohne Angabe des Treibers löscht die alte Latenz.
+        health.note_block(128, None);
+        assert_eq!(health.block_frames(), Some(128));
+        assert_eq!(health.output_delay(), None);
+        health.note_block(128, Some(Duration::from_millis(5)));
+        health.reset();
+        assert_eq!(health.block_frames(), None);
+        assert_eq!(health.output_delay(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn block_and_delay_saturate_and_an_empty_block_is_unknown() {
+        use std::time::Duration;
+        let health = StreamHealth::default();
+        health.note_block(usize::MAX, Some(Duration::MAX));
+        assert_eq!(health.block_frames(), Some(u32::MAX));
+        assert_eq!(health.output_delay(), Some(Duration::from_nanos(u64::MAX)));
+        health.note_block(0, Some(Duration::ZERO));
+        assert_eq!(health.block_frames(), None);
+        assert_eq!(health.output_delay(), None);
     }
 
     #[test]
