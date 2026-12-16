@@ -1,8 +1,9 @@
 //! Send Spuren: Namen, Farben und die Edits, die eine neue Bus Spur anlegen.
 
-use rustdaw_model::{Project, Rgb, Track, TrackKind};
+use rustdaw_model::{Project, Track, TrackKind};
 
 use crate::history::AddTrackEdit;
+use crate::song::colors::next_free_color;
 use crate::theme::Theme;
 
 /// Buchstaben der ersten 26 Send Spuren.
@@ -26,21 +27,12 @@ pub fn next_send_name(project: &Project) -> String {
         .unwrap_or_else(|| "Send".to_string())
 }
 
-/// Baut den Edit für eine neue Send Spur: Art Bus, Name aus [`next_send_name`], Farbe reihum
-/// aus der Palette des Themes (nach Zahl der vorhandenen Bus Spuren), neue Kennung aus dem
+/// Baut den Edit für eine neue Send Spur: Art Bus, Name aus [`next_send_name`], Farbe aus
+/// [`next_free_color`] (die erste Palettenfarbe, die keine Spur trägt), neue Kennung aus dem
 /// Projekt. Der Edit ist noch nicht angewendet.
 pub fn new_send_edit(project: &mut Project, theme: &Theme) -> AddTrackEdit {
     let name = next_send_name(project);
-    let buses = project
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Bus)
-        .count();
-    let palette = theme.track_palette;
-    // Die Palette hat feste Länge ungleich null, der Rest liegt immer im Bereich.
-    let color = palette
-        .get(buses % palette.len())
-        .map_or(Rgb(0, 0, 0), |c| Rgb(c.r, c.g, c.b));
+    let color = next_free_color(project, &theme.track_palette);
     let id = project.next_track_id();
     AddTrackEdit {
         track: Track::new(id, name, color, TrackKind::Bus),
@@ -51,7 +43,7 @@ pub fn new_send_edit(project: &mut Project, theme: &Theme) -> AddTrackEdit {
 mod tests {
     use super::*;
     use crate::history::Edit;
-    use rustdaw_model::{Slot, TrackId};
+    use rustdaw_model::{Rgb, Slot, TrackId};
 
     fn add(project: &mut Project) -> AddTrackEdit {
         let edit = new_send_edit(project, &Theme::dark());
@@ -140,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn colors_cycle_through_the_palette_by_bus_count() {
+    fn colors_follow_the_palette_while_it_has_free_entries() {
         let palette = Theme::dark().track_palette;
         let mut p = Project::new("t");
         let colors: Vec<Rgb> = (0..9).map(|_| add(&mut p).track.color).collect();
@@ -148,6 +140,20 @@ mod tests {
             let want = palette[i % palette.len()];
             assert_eq!(*c, Rgb(want.r, want.g, want.b), "{i}");
         }
+    }
+
+    #[test]
+    fn a_send_takes_the_first_colour_no_other_track_uses() {
+        let palette = Theme::dark().track_palette;
+        let c = |i: usize| Rgb(palette[i].r, palette[i].g, palette[i].b);
+        let mut p = Project::new("t");
+        for i in [0, 1] {
+            let id = p.next_track_id();
+            p.tracks
+                .push(Track::new(id, format!("N{i}"), c(i), TrackKind::Audio));
+        }
+        assert_eq!(add(&mut p).track.color, c(2));
+        assert_eq!(add(&mut p).track.color, c(3));
     }
 
     #[test]

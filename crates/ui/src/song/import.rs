@@ -17,7 +17,9 @@ use rustdaw_model::{AssetId, Clip, ClipContent, Project, Rgb, Tick, Track, Track
 
 use crate::design::HEADER_H;
 use crate::dnd::is_audio_path;
-use crate::history::{Commands, Edit};
+use crate::history::{Commands, Edit, insert_track_in_order};
+use crate::song::colors::free_color_among;
+use crate::song::wiring::GAP_TRACK_ID;
 use crate::theme::Theme;
 use crate::timeline::geometry::row_at;
 use crate::timeline::input::seek_tick;
@@ -225,9 +227,11 @@ pub fn drop_target_in(
     y: f32,
 ) -> DropTarget {
     let tick = seek_tick(project, viewport, snap, x);
+    // Die Zeile "+ Spur" ist in der Zeitleiste eine leere Platzhalter Spur, aber keine Spur.
     let track = row_at(y - header_h, project.tracks.len(), row_h, scroll_y)
         .and_then(|index| project.tracks.get(index))
-        .map(|t| t.id);
+        .map(|t| t.id)
+        .filter(|&id| id != GAP_TRACK_ID);
     DropTarget { track, tick }
 }
 
@@ -238,19 +242,6 @@ pub fn target_rejects_audio(project: &Project, target: DropTarget) -> bool {
         .track
         .and_then(|id| project.track(id))
         .is_some_and(|t| t.kind != TrackKind::Audio)
-}
-
-/// Die erste Farbe der Palette, die keine Spur trägt. Sind alle vergeben, geht es reihum
-/// weiter (nach Zahl der Spuren). Vorläufig, bis die Farbvergabe der Spurliste das übernimmt.
-pub fn first_unused_color(used: &[Rgb], theme: &Theme) -> Rgb {
-    let palette = theme.track_palette.map(|c| Rgb(c.r, c.g, c.b));
-    palette
-        .iter()
-        .find(|c| !used.contains(c))
-        // Die Palette hat feste Länge ungleich null, der Rest liegt immer im Bereich.
-        .or_else(|| palette.get(used.len() % palette.len()))
-        .copied()
-        .unwrap_or(Rgb(0, 0, 0))
 }
 
 /// Der Name für Spur und Clip aus dem Dateinamen: ohne Endung, bei leerem Namen "Audio".
@@ -378,7 +369,7 @@ impl Edit for ImportAudioEdit {
             if let Some(track) = &entry.new_track
                 && project.track(track.id).is_none()
             {
-                project.tracks.push(track.clone());
+                insert_track_in_order(project, track.clone());
             }
             if let Some(track) = project.track_mut(entry.track)
                 && !track.clips.iter().any(|c| c.id == entry.clip.id)
@@ -471,7 +462,7 @@ pub fn plan_import(
         let (track, new_track) = match existing {
             Some(id) => (id, None),
             None => {
-                let color = first_unused_color(&used, theme);
+                let color = free_color_among(&used, &theme.track_palette);
                 used.push(color);
                 let id = project.next_track_id();
                 report.new_tracks += 1;
@@ -634,32 +625,56 @@ mod tests {
     }
 
     #[test]
-    fn first_unused_color_skips_taken_palette_entries() {
+    fn new_tracks_never_repeat_a_color_even_with_a_full_palette() {
         let theme = Theme::dark();
-        let c = |i: usize| {
-            let c = theme.track_palette[i];
-            Rgb(c.r, c.g, c.b)
-        };
-        assert_eq!(first_unused_color(&[], &theme), c(0));
-        assert_eq!(first_unused_color(&[c(0)], &theme), c(1));
-        assert_eq!(first_unused_color(&[c(0), c(2)], &theme), c(1));
-        assert_eq!(first_unused_color(&[Rgb(1, 2, 3)], &theme), c(0));
+        let mut project = Project::new("t");
+        for (i, c) in theme.track_palette.iter().enumerate() {
+            let id = project.next_track_id();
+            let color = Rgb(c.r, c.g, c.b);
+            project
+                .tracks
+                .push(Track::new(id, format!("S{i}"), color, TrackKind::Audio));
+        }
+        let before = project.tracks.len();
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav", "/a/b.wav"],
+            at(None, 0),
+        );
+        let edit = out.edit.expect("edit");
+        let mut seen: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
+        for entry in &edit.entries {
+            let color = entry.new_track.as_ref().expect("neue Spur").color;
+            assert!(!seen.contains(&color), "{color:?} doppelt vergeben");
+            seen.push(color);
+        }
+        assert_eq!(project.tracks.len(), before, "plan ändert die Spuren nicht");
     }
 
     #[test]
-    fn first_unused_color_goes_round_when_all_are_taken() {
+    fn new_tracks_take_the_next_free_palette_colors() {
         let theme = Theme::dark();
-        let all: Vec<Rgb> = theme
-            .track_palette
+        let mut project = Project::new("t");
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav", "/a/b.wav"],
+            at(None, 0),
+        );
+        let edit = out.edit.expect("edit");
+        let got: Vec<Rgb> = edit
+            .entries
+            .iter()
+            .map(|e| e.new_track.as_ref().expect("neue Spur").color)
+            .collect();
+        let want: Vec<Rgb> = theme.track_palette[..2]
             .iter()
             .map(|c| Rgb(c.r, c.g, c.b))
             .collect();
-        let first = first_unused_color(&all, &theme);
-        assert!(all.contains(&first));
-        // Eine Spur mehr, eine andere Farbe.
-        let mut more = all.clone();
-        more.push(first);
-        assert_ne!(first_unused_color(&more, &theme), first);
+        assert_eq!(got, want);
     }
 
     // --- Zielspur ---
@@ -1108,6 +1123,98 @@ mod tests {
             5.0,
         );
         assert_eq!(t.track, None);
+    }
+
+    /// Das Projekt wie die Zeitleiste es sieht: mit der Platzhalter Zeile "+ Spur".
+    fn timeline_view(project: &Project) -> Project {
+        crate::song::wiring::ordered_project(project)
+    }
+
+    #[test]
+    fn a_drop_on_the_plus_track_row_targets_no_track() {
+        use crate::design::{HEADER_H, TRACK_ROW_H};
+        let project = project_with(&[TrackKind::Audio, TrackKind::Audio, TrackKind::Bus]);
+        let seen = timeline_view(&project);
+        let viewport = Viewport::new(1000.0, 0.1);
+        let drop_at = |row: f32| {
+            drop_target(
+                &seen,
+                &viewport,
+                Snap::Div(4),
+                TRACK_ROW_H,
+                0.0,
+                100.0,
+                HEADER_H + TRACK_ROW_H * (row + 0.5),
+            )
+        };
+        assert_eq!(drop_at(1.0).track, Some(project.tracks[1].id));
+        // Zeile 2 ist "+ Spur".
+        assert_eq!(drop_at(2.0).track, None);
+        // Zeile 3 ist die Send Spur.
+        assert_eq!(drop_at(3.0).track, Some(project.tracks[2].id));
+    }
+
+    #[test]
+    fn a_drop_on_the_plus_track_row_creates_a_new_track_behind_the_normal_ones() {
+        use crate::design::{HEADER_H, TRACK_ROW_H};
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Bus]);
+        let seen = timeline_view(&project);
+        let viewport = Viewport::new(1000.0, 0.1);
+        let target = drop_target(
+            &seen,
+            &viewport,
+            Snap::Div(4),
+            TRACK_ROW_H,
+            0.0,
+            100.0,
+            HEADER_H + TRACK_ROW_H * 1.5,
+        );
+        let mut assets = AssetTable::new();
+        let paths = vec![p("/a/kick.wav")];
+        let probed = probe_files(&fake(2.0), &paths);
+        let out = plan_import(&mut project, &mut assets, &Theme::dark(), probed, target);
+        assert!(!out.report.wrong_track);
+        assert_eq!(out.report.new_tracks, 1);
+        let edit = out.edit.expect("edit");
+        edit.apply_project(&mut project);
+        let kinds: Vec<TrackKind> = project.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [TrackKind::Audio, TrackKind::Audio, TrackKind::Bus],
+            "die neue Spur steht vor der Send Spur"
+        );
+        edit.revert_project(&mut project);
+        assert_eq!(project.tracks.len(), 2);
+    }
+
+    #[test]
+    fn new_tracks_of_an_import_stay_in_front_of_the_send_tracks() {
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Bus, TrackKind::Bus]);
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav", "/a/b.wav"],
+            at(None, 0),
+        );
+        let edit = out.edit.expect("edit");
+        // Die erste Datei kommt auf die vorhandene Audio Spur nur bei Ziel, hier ohne: beide neu.
+        edit.apply_project(&mut project);
+        let kinds: Vec<TrackKind> = project.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                TrackKind::Audio,
+                TrackKind::Audio,
+                TrackKind::Audio,
+                TrackKind::Bus,
+                TrackKind::Bus
+            ]
+        );
+        let names: Vec<&str> = project.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(&names[1..3], ["a", "b"], "Reihenfolge der Dateien bleibt");
+        edit.revert_project(&mut project);
+        assert_eq!(project.tracks.len(), 3);
     }
 
     #[test]

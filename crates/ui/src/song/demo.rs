@@ -1,4 +1,5 @@
-//! Demo Projekt "Night Passage", so wie der Entwurf `docs/design/songidee1.png` es zeigt.
+//! Das leere Start Projekt und das Demo Projekt "Night Passage", das den Entwurf
+//! `docs/design/songidee1.png` nachbaut.
 //!
 //! Die Zahlen (Clip Grenzen, Akkord Positionen) sind im Bild gemessen und auf Viertelnoten
 //! gerundet. Die Zeitleiste zeichnet Clips, Sektionen und Akkorde erst mit einer späteren
@@ -19,7 +20,7 @@ struct TrackSpec {
 }
 
 /// Die acht Spuren von oben nach unten. Die Spurfarbe ist der Eintrag gleichen Index in
-/// `Theme::track_palette`.
+/// [`TRACK_COLORS`].
 const TRACKS: [TrackSpec; 8] = [
     TrackSpec {
         name: "Drums",
@@ -61,6 +62,13 @@ const TRACKS: [TrackSpec; 8] = [
         kind: TrackKind::Midi,
         clips: &[(32, 80)],
     },
+];
+
+/// Die Spurfarben des Entwurfs, gemessen (ADR 0012), in der Reihenfolge von [`TRACKS`]. Das Demo
+/// nimmt sie aus dieser Liste und nicht aus `Theme::track_palette`, damit der Sichtvergleich mit
+/// dem Bild stimmt, auch wenn die Palette für neue Spuren andere Farben bekommt.
+const TRACK_COLORS: [u32; 8] = [
+    0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xcd9f5b, 0xd57767, 0x917cc4, 0x569d98,
 ];
 
 /// Die Abschnitte: Name und Beginn in Takten ab 1, jeder vier Takte lang.
@@ -109,9 +117,9 @@ pub fn demo_project() -> Project {
     project.tempo_map = TempoMap::new(124.0, TimeSig::COMMON);
 
     let mut asset = 0;
-    for (spec, color) in TRACKS.iter().zip(theme.track_palette) {
+    for (spec, hex) in TRACKS.iter().zip(TRACK_COLORS) {
         let id = project.next_track_id();
-        let mut track = Track::new(id, spec.name, rgb(color), spec.kind);
+        let mut track = Track::new(id, spec.name, hex_rgb(hex), spec.kind);
         track.rec_arm = spec.name == "Lead Vocal";
         for (n, &(start, end)) in spec.clips.iter().enumerate() {
             let clip_id = project.next_clip_id();
@@ -162,6 +170,20 @@ pub fn demo_project() -> Project {
     project
 }
 
+/// Das leere Projekt, mit dem die Song Seite startet: "Neues Projekt", 120 bpm in 4/4, ohne
+/// Spuren, Clips, Abschnitte und Akkorde.
+pub fn empty_project() -> Project {
+    let mut project = Project::new("Neues Projekt");
+    project.tempo_map = TempoMap::new(120.0, TimeSig::COMMON);
+    project
+}
+
+/// Ein Wert der Form `0xRRGGBB` als Farbe des Modells.
+fn hex_rgb(hex: u32) -> Rgb {
+    let c = Color::hex(hex);
+    rgb(c)
+}
+
 /// Eine Theme Farbe als Spurfarbe des Modells.
 fn rgb(c: Color) -> Rgb {
     Rgb(c.r, c.g, c.b)
@@ -197,7 +219,6 @@ fn notes(track: &str, length: Tick) -> Vec<Note> {
 mod tests {
     use super::*;
     use crate::song::track_list::list_tracks;
-    use crate::theme::Theme;
     use rustdaw_model::{ClipContent, PPQ, Rgb, Send, Slot, Tick, TimeSig, Track, TrackKind};
 
     fn track<'a>(project: &'a Project, name: &str) -> &'a Track {
@@ -233,6 +254,26 @@ mod tests {
     }
 
     #[test]
+    fn empty_project_has_name_tempo_and_time_signature_but_no_content() {
+        let p = empty_project();
+        assert_eq!(p.name, "Neues Projekt");
+        assert_eq!(p.tempo_map.tempo_at(Tick::ZERO), 120.0);
+        assert_eq!(p.tempo_map.time_sig_at_bar(1), TimeSig::COMMON);
+        assert!(p.tracks.is_empty());
+        assert!(p.sections.is_empty());
+        assert!(p.chords.is_empty());
+        assert_eq!(p.loop_range, None);
+    }
+
+    #[test]
+    fn empty_project_hands_out_ids_from_zero() {
+        let mut p = empty_project();
+        assert_eq!(p.next_track_id().0, 0);
+        assert_eq!(p.next_clip_id().0, 0);
+        assert_eq!(p.next_section_id().0, 0);
+    }
+
+    #[test]
     fn eight_visible_tracks_in_the_order_of_the_design() {
         let p = demo_project();
         let names: Vec<&str> = list_tracks(&p).map(|t| t.name.as_str()).collect();
@@ -256,11 +297,16 @@ mod tests {
     }
 
     #[test]
-    fn track_colors_come_from_the_theme_palette_in_order() {
+    fn demo_track_colors_are_the_measured_design_colors() {
+        // Quadratfarben des Entwurfs (ADR 0012), damit der Sichtvergleich mit dem Bild stimmt,
+        // egal wie die Palette für neue Spuren aussieht.
+        let measured = [
+            0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xcd9f5b, 0xd57767, 0x917cc4, 0x569d98,
+        ];
         let p = demo_project();
-        let palette = Theme::dark().track_palette;
-        for (name, c) in NAMES.iter().zip(palette) {
-            assert_eq!(track(&p, name).color, Rgb(c.r, c.g, c.b), "{name}");
+        for (name, hex) in NAMES.iter().zip(measured) {
+            let (r, g, b) = ((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+            assert_eq!(track(&p, name).color, Rgb(r, g, b), "{name}");
         }
     }
 
