@@ -13,13 +13,6 @@
 //!   Clip nicht (Ende der Spurliste, andere Spurart), bleibt die ganze Gruppe auf ihren Spuren.
 //! * Unveränderte Clips tauchen im Edit nicht auf.
 
-#![expect(
-    unused_imports,
-    unused_mut,
-    unused_variables,
-    reason = "Rumpf folgt im nächsten Commit"
-)]
-
 use std::any::Any;
 
 use rustdaw_model::{Clip, ClipId, Project, Tick, TrackId};
@@ -42,13 +35,15 @@ pub struct GroupClipEdit {
 impl GroupClipEdit {
     /// Kennungen der neu angelegten Clips (Kopien).
     pub fn new_clip_ids(&self) -> Vec<ClipId> {
-        todo!("implemented in next commit")
+        self.edits.iter().filter_map(|e| e.new_clip_id()).collect()
     }
 
     /// Sorgt dafür, dass `project.next_clip_id()` nie die Kennung eines angelegten Clips
     /// vergibt, siehe [`ReplaceClipEdit::reserve_ids`].
     pub fn reserve_ids(&self, project: &mut Project) {
-        todo!("implemented in next commit")
+        for edit in &self.edits {
+            edit.reserve_ids(project);
+        }
     }
 }
 
@@ -58,32 +53,89 @@ impl Edit for GroupClipEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        todo!("implemented in next commit")
+        for edit in &self.edits {
+            edit.apply_project(project);
+        }
     }
 
     fn revert_project(&self, project: &mut Project) {
-        todo!("implemented in next commit")
+        for edit in self.edits.iter().rev() {
+            edit.revert_project(project);
+        }
     }
 
     fn label(&self) -> String {
-        todo!("implemented in next commit")
+        let what = match self.kind {
+            ClipEditKind::Copy => "kopieren",
+            ClipEditKind::Delete => "löschen",
+            _ => "verschieben",
+        };
+        format!("{} Clips {what}", self.edits.len())
     }
 
     fn as_any(&self) -> Option<&dyn Any> {
-        todo!("implemented in next commit")
+        Some(self)
     }
 }
 
 /// Um wie viele Spuren die Gruppe wandert, wenn der Hauptclip von `from` nach `to` wechselt.
 /// 0, wenn das für irgendeinen Clip nicht geht (außerhalb der Spuren, andere Spurart).
 pub fn group_track_shift(project: &Project, ids: &[ClipId], from: TrackId, to: TrackId) -> isize {
-    todo!("implemented in next commit")
+    let index_of = |id: TrackId| project.tracks.iter().position(|t| t.id == id);
+    let (Some(a), Some(b)) = (index_of(from), index_of(to)) else {
+        return 0;
+    };
+    let shift = b as isize - a as isize;
+    let fits = ids.iter().all(|id| {
+        let Some(place) = placement_of(project, *id) else {
+            return true;
+        };
+        let Some(i) = index_of(place.track) else {
+            return false;
+        };
+        let target = i
+            .checked_add_signed(shift)
+            .and_then(|j| project.tracks.get(j));
+        let kind = project.tracks.get(i).map(|t| t.kind);
+        matches!((kind, target), (Some(k), Some(t)) if compatible(k, t.kind))
+    });
+    if fits { shift } else { 0 }
 }
 
 /// Die Vorschauen aller gewählten Clips (`ids`) zum Zug des Hauptclips `primary`, der Hauptclip
 /// eingeschlossen. Clips, die es nicht gibt, fehlen.
 pub fn group_previews(project: &Project, ids: &[ClipId], primary: Preview) -> Vec<Preview> {
-    todo!("implemented in next commit")
+    let Some(origin) = placement_of(project, primary.clip) else {
+        return Vec::new();
+    };
+    let wanted = primary.start.0 as i64 - origin.clip.start.0 as i64;
+    let shift = group_track_shift(project, ids, origin.track, primary.track);
+    let min_start = ids
+        .iter()
+        .filter_map(|id| placement_of(project, *id))
+        .map(|p| p.clip.start.0 as i64)
+        .min()
+        .unwrap_or(0);
+    // Die Gruppe stoppt am Songanfang.
+    let delta = wanted.max(-min_start);
+    ids.iter()
+        .filter_map(|id| placement_of(project, *id))
+        .map(|p| {
+            let from = project.tracks.iter().position(|t| t.id == p.track);
+            let track = from
+                .and_then(|i| i.checked_add_signed(shift))
+                .and_then(|j| project.tracks.get(j))
+                .map_or(p.track, |t| t.id);
+            Preview {
+                clip: p.clip.id,
+                track,
+                start: Tick(p.clip.start.0.saturating_add_signed(delta)),
+                length: p.clip.length,
+                offset: p.clip.offset,
+                copy: primary.copy,
+            }
+        })
+        .collect()
 }
 
 /// Edit zum gemeinsamen Verschieben der Clips auf ihre `previews`. Mit `copy` entstehen
@@ -95,12 +147,79 @@ pub fn group_move_edit(
     copy: bool,
     mut new_id: impl FnMut() -> ClipId,
 ) -> Option<GroupClipEdit> {
-    todo!("implemented in next commit")
+    let mut scratch = project.clone();
+    let mut edits = Vec::new();
+    for pv in previews {
+        let before = placement_of(&scratch, pv.clip)?;
+        let moved = |id: ClipId| Clip {
+            id,
+            start: pv.start,
+            length: pv.length,
+            offset: pv.offset,
+            ..before.clip.clone()
+        };
+        if pv.start == before.clip.start && pv.track == before.track {
+            continue;
+        }
+        let len = scratch.track(pv.track)?.clips.len();
+        let edit = if copy {
+            ReplaceClipEdit {
+                kind: ClipEditKind::Copy,
+                before: None,
+                after: Some(ClipPlacement {
+                    track: pv.track,
+                    index: len,
+                    clip: moved(new_id()),
+                }),
+                also: None,
+            }
+        } else {
+            let others = len - usize::from(pv.track == before.track).min(len);
+            ReplaceClipEdit {
+                kind: ClipEditKind::Move,
+                after: Some(ClipPlacement {
+                    track: pv.track,
+                    index: others,
+                    clip: moved(before.clip.id),
+                }),
+                before: Some(before.clone()),
+                also: None,
+            }
+        };
+        edit.apply_project(&mut scratch);
+        edits.push(edit);
+    }
+    (!edits.is_empty()).then_some(GroupClipEdit {
+        kind: if copy {
+            ClipEditKind::Copy
+        } else {
+            ClipEditKind::Move
+        },
+        edits,
+    })
 }
 
 /// Edit zum Löschen aller `ids`, `None` wenn keiner davon existiert.
 pub fn group_delete_edit(project: &Project, ids: &[ClipId]) -> Option<GroupClipEdit> {
-    todo!("implemented in next commit")
+    let mut scratch = project.clone();
+    let mut edits = Vec::new();
+    for id in ids {
+        let Some(before) = placement_of(&scratch, *id) else {
+            continue;
+        };
+        let edit = ReplaceClipEdit {
+            kind: ClipEditKind::Delete,
+            before: Some(before),
+            after: None,
+            also: None,
+        };
+        edit.apply_project(&mut scratch);
+        edits.push(edit);
+    }
+    (!edits.is_empty()).then_some(GroupClipEdit {
+        kind: ClipEditKind::Delete,
+        edits,
+    })
 }
 
 #[cfg(test)]
@@ -156,7 +275,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn previews_shift_every_clip_by_the_primary_delta() {
         let p = project();
         let out = group_previews(&p, &[id(1), id(3)], pv(1, 1, 1920));
@@ -168,7 +286,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn previews_stop_at_the_start_of_the_song() {
         let p = project();
         // Der Hauptclip wollte 960 nach links, Clip 3 darf nur 1000 weit, Clip 1 nur 960.
@@ -178,7 +295,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn previews_follow_a_track_change_of_the_primary() {
         let p = project();
         let out = group_previews(&p, &[id(1), id(2)], pv(1, 2, 960));
@@ -190,7 +306,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_shift_is_refused_when_one_clip_would_not_fit() {
         let p = project();
         assert_eq!(
@@ -206,7 +321,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_edit_is_one_step_and_reverts_exactly() {
         let p = project();
         let previews = group_previews(&p, &[id(1), id(2), id(3)], pv(2, 1, 4800));
@@ -223,7 +337,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_edit_across_tracks_reverts_the_clip_order() {
         let p = project();
         let previews = group_previews(&p, &[id(1), id(2)], pv(1, 2, 960));
@@ -238,7 +351,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unchanged_previews_give_no_edit() {
         let p = project();
         let previews = group_previews(&p, &[id(1), id(2)], pv(1, 1, 960));
@@ -246,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn copy_edit_keeps_the_originals_and_uses_fresh_ids() {
         let p = project();
         let mut next = 50;
@@ -275,7 +386,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reserve_ids_moves_the_counter_past_the_copies() {
         let mut p = project();
         let edit = GroupClipEdit {
@@ -289,7 +399,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delete_edit_removes_all_and_restores_the_order() {
         let p = project();
         let edit = group_delete_edit(&p, &[id(2), id(1), id(3), id(77)]).expect("Löschen");
