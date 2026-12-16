@@ -102,6 +102,17 @@ pub fn pick_format(
     })
 }
 
+/// Ob `wanted` das Standardgerät meint: kein Name oder der Name, den der Host für sein
+/// Standardgerät nennt (`default_name`).
+///
+/// Dann öffnet [`open_output`] das Standardgerät direkt. Die Suche nach Namen ginge über alle
+/// Geräte des Hosts, und ALSA öffnet dabei jedes einmal: das kostet Zeit und schreibt für
+/// Geräte, die PipeWire belegt hält, "unable to open slave" auf stderr.
+pub fn is_default_output(wanted: Option<&str>, default_name: Option<&str>) -> bool {
+    let _ = (wanted, default_name);
+    false
+}
+
 /// Ein Auftrag für den Thread.
 type Job = Box<dyn FnOnce(&mut Slot) + Send>;
 
@@ -327,6 +338,21 @@ mod tests {
             }
         }
         assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn no_name_or_the_default_name_means_the_default_device() {
+        assert!(is_default_output(None, Some("default")));
+        assert!(is_default_output(None, None));
+        assert!(is_default_output(Some("default"), Some("default")));
+    }
+
+    #[test]
+    fn another_name_or_an_unknown_default_means_a_search() {
+        assert!(!is_default_output(Some("pipewire"), Some("default")));
+        assert!(!is_default_output(Some("default"), None));
+        assert!(!is_default_output(Some("Default"), Some("default")));
     }
 
     fn range(channels: u16, min: u32, max: u32) -> ConfigRange {
