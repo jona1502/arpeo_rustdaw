@@ -1,0 +1,478 @@
+//! Ordnerbaum des Browsers ohne gpui: Orte, Auf und Zuklappen, Sortierung und Eintragsgrenze.
+//!
+//! Ordner werden erst beim Aufklappen gelesen, auf dem UI Thread. Gezeigt werden nur Ordner und
+//! Audio Dateien, versteckte Einträge (Punkt am Namensanfang) bleiben weg.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::dnd::is_audio_path;
+
+/// Höchstzahl der Einträge, die ein aufgeklappter Ordner zeigt.
+pub const MAX_ENTRIES: usize = 500;
+
+/// Art eines Eintrags im Baum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    /// Ein Ordner.
+    Dir,
+    /// Eine Audio Datei.
+    Audio,
+}
+
+/// Ein Ordner oder eine Audio Datei in einem Ordner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Voller Pfad.
+    pub path: PathBuf,
+    /// Anzeigename, nur der Dateiname.
+    pub name: String,
+    /// Ordner oder Audio Datei.
+    pub kind: EntryKind,
+}
+
+/// Inhalt eines gelesenen Ordners.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Sortierte Einträge, höchstens [`MAX_ENTRIES`], und die Zahl der weggelassenen.
+    Entries {
+        /// Ordner zuerst, dann Dateien, ohne Rücksicht auf Groß und Kleinschreibung.
+        entries: Vec<Entry>,
+        /// Wie viele Einträge über der Grenze lagen.
+        more: usize,
+    },
+    /// Der Ordner ließ sich nicht lesen.
+    Unreadable,
+}
+
+/// Art einer Zeile in der flachen Darstellung des Baums.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    /// Wurzel: ein Ort.
+    Place,
+    /// Ordner.
+    Dir,
+    /// Audio Datei.
+    File,
+    /// Hinweis „nicht lesbar“.
+    Unreadable,
+    /// Hinweis „… N weitere“.
+    More(usize),
+}
+
+/// Eine Zeile des Baums, so wie die Ansicht sie zeichnet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// Pfad des Eintrags, bei Hinweisen der des Ordners.
+    pub path: PathBuf,
+    /// Anzeigename.
+    pub name: String,
+    /// Einrückung, 0 bei Orten.
+    pub depth: usize,
+    /// Art der Zeile.
+    pub kind: RowKind,
+    /// Ob ein Ordner oder Ort aufgeklappt ist.
+    pub expanded: bool,
+}
+
+/// Sortiert Ordner vor Dateien, innerhalb davon nach Name ohne Rücksicht auf Groß und Kleinschreibung.
+pub fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by_cached_key(|e| (e.kind != EntryKind::Dir, e.name.to_lowercase()));
+}
+
+/// Liest einen Ordner: Audio Dateien und Ordner, ohne versteckte, sortiert, auf [`MAX_ENTRIES`] begrenzt.
+pub fn read_listing(dir: &Path) -> Listing {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Listing::Unreadable;
+    };
+    let mut entries = Vec::new();
+    for item in read.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = item.path();
+        // `Path::is_dir` folgt Verknüpfungen, ein kaputter Link zählt als Datei und fällt am Audio Test durch.
+        let kind = if path.is_dir() {
+            EntryKind::Dir
+        } else if is_audio_path(&path) {
+            EntryKind::Audio
+        } else {
+            continue;
+        };
+        entries.push(Entry { path, name, kind });
+    }
+    sort_entries(&mut entries);
+    let more = entries.len().saturating_sub(MAX_ENTRIES);
+    entries.truncate(MAX_ENTRIES);
+    Listing::Entries { entries, more }
+}
+
+/// Die Orte, die der Browser von Anfang an zeigt: Home und, falls vorhanden, der Musikordner.
+///
+/// `xdg_music` ist der Wert von `XDG_MUSIC_DIR`, ein führendes `$HOME` wird ersetzt. Ohne Treffer
+/// gelten `~/Musik` und `~/Music`. `exists` fragt, ob ein Ordner da ist.
+pub fn default_places(
+    home: Option<&Path>,
+    xdg_music: Option<&str>,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home {
+        places.push(home.to_path_buf());
+    }
+    let candidates: Vec<PathBuf> = match xdg_music.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => {
+            let value = value.trim_matches('"');
+            let resolved = match (value.strip_prefix("$HOME"), home) {
+                (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+                _ => PathBuf::from(value),
+            };
+            vec![resolved]
+        }
+        None => home
+            .map(|h| vec![h.join("Musik"), h.join("Music")])
+            .unwrap_or_default(),
+    };
+    if let Some(music) = candidates
+        .into_iter()
+        .find(|c| c.is_absolute() && !places.contains(c) && exists(c))
+    {
+        places.push(music);
+    }
+    places
+}
+
+/// Zustand des Baums: die Orte und die aufgeklappten Ordner mit ihrem gelesenen Inhalt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeState {
+    places: Vec<PathBuf>,
+    open: BTreeMap<PathBuf, Listing>,
+}
+
+impl TreeState {
+    /// Baum mit diesen Orten, alles zugeklappt.
+    pub fn new(places: Vec<PathBuf>) -> Self {
+        Self {
+            places,
+            open: BTreeMap::new(),
+        }
+    }
+
+    /// Die Orte in ihrer Reihenfolge.
+    pub fn places(&self) -> &[PathBuf] {
+        &self.places
+    }
+
+    /// Fügt einen Ordner als Ort an. Gibt `false` zurück, wenn er kein Ordner ist oder schon da steht.
+    pub fn add_place(&mut self, path: &Path) -> bool {
+        if !path.is_dir() || self.places.iter().any(|p| p == path) {
+            return false;
+        }
+        self.places.push(path.to_path_buf());
+        true
+    }
+
+    /// Ob der Ordner aufgeklappt ist.
+    pub fn is_expanded(&self, path: &Path) -> bool {
+        self.open.contains_key(path)
+    }
+
+    /// Klappt einen Ordner auf (liest ihn) oder zu (vergisst ihn samt allem darunter).
+    pub fn toggle(&mut self, path: &Path) {
+        if self.open.contains_key(path) {
+            self.open.retain(|p, _| !p.starts_with(path));
+        } else {
+            self.open.insert(path.to_path_buf(), read_listing(path));
+        }
+    }
+
+    /// Der sichtbare Baum als flache Liste.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for place in &self.places {
+            let name = place
+                .file_name()
+                .unwrap_or(place.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            self.push_row(&mut rows, place, name, 0, RowKind::Place);
+        }
+        rows
+    }
+
+    /// Hängt eine Zeile an und, wenn der Ordner offen ist, darunter seinen Inhalt.
+    fn push_row(
+        &self,
+        rows: &mut Vec<Row>,
+        path: &Path,
+        name: String,
+        depth: usize,
+        kind: RowKind,
+    ) {
+        let listing = self.open.get(path);
+        rows.push(Row {
+            path: path.to_path_buf(),
+            name,
+            depth,
+            kind,
+            expanded: listing.is_some(),
+        });
+        let child_depth = depth + 1;
+        match listing {
+            None => {}
+            Some(Listing::Unreadable) => rows.push(Row {
+                path: path.to_path_buf(),
+                name: "nicht lesbar".to_string(),
+                depth: child_depth,
+                kind: RowKind::Unreadable,
+                expanded: false,
+            }),
+            Some(Listing::Entries { entries, more }) => {
+                for e in entries {
+                    match e.kind {
+                        EntryKind::Dir => {
+                            self.push_row(rows, &e.path, e.name.clone(), child_depth, RowKind::Dir)
+                        }
+                        EntryKind::Audio => rows.push(Row {
+                            path: e.path.clone(),
+                            name: e.name.clone(),
+                            depth: child_depth,
+                            kind: RowKind::File,
+                            expanded: false,
+                        }),
+                    }
+                }
+                if *more > 0 {
+                    rows.push(Row {
+                        path: path.to_path_buf(),
+                        name: format!("… {more} weitere"),
+                        depth: child_depth,
+                        kind: RowKind::More(*more),
+                        expanded: false,
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Temporärer Ordner mit eindeutigem Namen, wird beim Drop gelöscht.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("rustdaw-browser-{}-{n}-{tag}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn file(&self, rel: &str) {
+            let p = self.0.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"").unwrap();
+        }
+
+        fn dir(&self, rel: &str) {
+            fs::create_dir_all(self.0.join(rel)).unwrap();
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn entry(name: &str, kind: EntryKind) -> Entry {
+        Entry {
+            path: PathBuf::from(name),
+            name: name.to_string(),
+            kind,
+        }
+    }
+
+    fn names(l: &Listing) -> Vec<&str> {
+        match l {
+            Listing::Entries { entries, .. } => entries.iter().map(|e| e.name.as_str()).collect(),
+            Listing::Unreadable => vec![],
+        }
+    }
+
+    #[test]
+    fn sort_puts_folders_first_and_ignores_case() {
+        let mut v = vec![
+            entry("b.wav", EntryKind::Audio),
+            entry("Zeta", EntryKind::Dir),
+            entry("A.wav", EntryKind::Audio),
+            entry("alpha", EntryKind::Dir),
+        ];
+        sort_entries(&mut v);
+        let got: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(got, ["alpha", "Zeta", "A.wav", "b.wav"]);
+    }
+
+    #[test]
+    fn listing_keeps_only_folders_and_audio_and_skips_hidden() {
+        let t = TempDir::new("filter");
+        t.file("kick.wav");
+        t.file("notes.txt");
+        t.file(".hidden.wav");
+        t.dir(".git");
+        t.dir("Drums");
+        let l = read_listing(t.path());
+        assert_eq!(names(&l), ["Drums", "kick.wav"]);
+    }
+
+    #[test]
+    fn listing_is_capped_and_counts_the_rest() {
+        let t = TempDir::new("cap");
+        for i in 0..MAX_ENTRIES + 3 {
+            t.file(&format!("s{i:04}.wav"));
+        }
+        match read_listing(t.path()) {
+            Listing::Entries { entries, more } => {
+                assert_eq!(entries.len(), MAX_ENTRIES);
+                assert_eq!(more, 3);
+                assert_eq!(entries[0].name, "s0000.wav");
+            }
+            Listing::Unreadable => panic!("lesbar erwartet"),
+        }
+    }
+
+    #[test]
+    fn missing_folder_is_unreadable_not_a_panic() {
+        let t = TempDir::new("missing");
+        assert_eq!(
+            read_listing(&t.path().join("gibt-es-nicht")),
+            Listing::Unreadable
+        );
+    }
+
+    #[test]
+    fn places_are_home_and_the_first_existing_music_folder() {
+        let home = Path::new("/home/u");
+        let exists = |p: &Path| p == Path::new("/home/u") || p == Path::new("/home/u/Musik");
+        assert_eq!(
+            default_places(Some(home), None, exists),
+            [PathBuf::from("/home/u"), PathBuf::from("/home/u/Musik")]
+        );
+        let only_music = |p: &Path| p == Path::new("/home/u/Music");
+        assert_eq!(
+            default_places(Some(home), None, only_music),
+            [PathBuf::from("/home/u"), PathBuf::from("/home/u/Music")]
+        );
+    }
+
+    #[test]
+    fn xdg_music_dir_wins_and_expands_home() {
+        let home = Path::new("/home/u");
+        let all = |_: &Path| true;
+        assert_eq!(
+            default_places(Some(home), Some("$HOME/Klang"), all),
+            [PathBuf::from("/home/u"), PathBuf::from("/home/u/Klang")]
+        );
+        assert_eq!(
+            default_places(Some(home), Some("/srv/audio"), all),
+            [PathBuf::from("/home/u"), PathBuf::from("/srv/audio")]
+        );
+    }
+
+    #[test]
+    fn places_skip_missing_home_and_duplicates() {
+        assert!(default_places(None, None, |_| true).is_empty());
+        let home = Path::new("/home/u");
+        // XDG ohne Eintrag zeigt auf Home selbst: kein zweiter Ort.
+        assert_eq!(
+            default_places(Some(home), Some("$HOME"), |_| true),
+            [PathBuf::from("/home/u")]
+        );
+    }
+
+    #[test]
+    fn add_place_accepts_folders_once() {
+        let t = TempDir::new("place");
+        t.file("a.wav");
+        let mut s = TreeState::default();
+        assert!(s.add_place(t.path()));
+        assert!(!s.add_place(t.path()));
+        assert!(!s.add_place(&t.path().join("a.wav")));
+        assert_eq!(s.places(), [t.path().to_path_buf()]);
+    }
+
+    #[test]
+    fn toggle_expands_lazily_and_collapses_with_descendants() {
+        let t = TempDir::new("toggle");
+        t.file("Drums/kick.wav");
+        t.file("Drums/Sub/deep.wav");
+        let mut s = TreeState::new(vec![t.path().to_path_buf()]);
+        assert_eq!(s.rows().len(), 1);
+        assert!(!s.is_expanded(t.path()));
+
+        s.toggle(t.path());
+        let drums = t.path().join("Drums");
+        let rows = s.rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].kind, RowKind::Place);
+        assert!(rows[0].expanded);
+        assert_eq!((rows[1].kind, rows[1].depth), (RowKind::Dir, 1));
+
+        s.toggle(&drums);
+        let rows = s.rows();
+        let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
+        assert_eq!(
+            got,
+            [
+                (t.path().file_name().unwrap().to_str().unwrap(), 0),
+                ("Drums", 1),
+                ("Sub", 2),
+                ("kick.wav", 2)
+            ]
+        );
+        assert_eq!(rows[3].kind, RowKind::File);
+
+        s.toggle(&drums.join("Sub"));
+        assert_eq!(s.rows().len(), 5);
+
+        // Zuklappen vergisst auch die offenen Unterordner.
+        s.toggle(t.path());
+        assert_eq!(s.rows().len(), 1);
+        s.toggle(t.path());
+        assert!(!s.is_expanded(&drums));
+        assert_eq!(s.rows().len(), 2);
+    }
+
+    #[test]
+    fn unreadable_and_more_become_hint_rows() {
+        let t = TempDir::new("hints");
+        for i in 0..MAX_ENTRIES + 2 {
+            t.file(&format!("s{i:04}.wav"));
+        }
+        let gone = t.path().join("weg");
+        let mut s = TreeState::new(vec![t.path().to_path_buf(), gone.clone()]);
+        s.toggle(t.path());
+        s.toggle(&gone);
+        let rows = s.rows();
+        let more = rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::More(_)))
+            .unwrap();
+        assert_eq!(more.kind, RowKind::More(2));
+        assert_eq!(more.depth, 1);
+        assert_eq!(rows.last().unwrap().kind, RowKind::Unreadable);
+        assert_eq!(rows.last().unwrap().depth, 1);
+    }
+}

@@ -18,6 +18,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0012 | Design Tokens, Icons und Schrift | [0012-design-tokens.md](0012-design-tokens.md) |
 | 0013 | Audio Einstellungen | [0013-audio-settings.md](0013-audio-settings.md) |
 | 0014 | Unteres Dock mit Mixer und Piano Roll | [0014-bottom-dock-mixer-piano-roll.md](0014-bottom-dock-mixer-piano-roll.md) |
+| 0015 | Browser Version 1 | [0015-browser-v1.md](0015-browser-v1.md) |
 
 ## Vorlage
 
