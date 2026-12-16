@@ -14,6 +14,7 @@ use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::sampler::{SampleData, Sampler, SamplerMode, SamplerParams};
 use rustdaw_dsp::samples;
 use rustdaw_dsp::sanitize::sanitize;
+use rustdaw_dsp::smooth::{Ramp, ramp_len};
 use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,6 +35,10 @@ const LIMITER_BLOCK: usize = 256;
 
 /// Dauer der Rampen in Millisekunden, mit denen Gain, Pan, Mute, Master und der Bypass der
 /// Inserts ihren neuen Wert erreichen, damit eine Aenderung nicht knackt (Zipper Geraeusch).
+///
+/// Die Rampe ist linear und laeuft je Sample, ihr groesster Schritt ist die Aenderung geteilt
+/// durch `PARAM_RAMP_MS * Abtastrate / 1000` Frames. Alles, was vor dem ersten gerenderten Frame
+/// eintrifft, gilt sofort, ein geladenes Projekt blendet also nicht ein.
 pub const PARAM_RAMP_MS: f32 = 10.0;
 
 /// Alles was die Oberflaeche der Engine sagen kann.
@@ -278,7 +283,12 @@ pub struct Engine {
     step: usize,
     countdown: f64,
     rx: CommandReceiver,
-    gains: Vec<(f32, f32)>,
+    /// Faktor links und rechts je Spur aus Gain, Pan und Mute, als Rampe zum Ziel.
+    faders: Vec<(Ramp, Ramp)>,
+    /// Master Lautstaerke als Rampe zum Ziel `master`.
+    master_ramp: Ramp,
+    /// Ob schon ein Frame gerendert wurde. Bis dahin springen alle Rampen.
+    started: bool,
     /// Insert Kette je Spur (vor Gain und Pan), gleiche Reihenfolge wie `tracks`.
     inserts: Vec<InsertChain>,
     /// Signal jeder Spur nach dem Sampler und vor den Inserts im aktuellen Stueck, der Schluessel
@@ -303,7 +313,15 @@ impl Engine {
     pub fn new(sample_rate: f32, rx: CommandReceiver, tracks: Vec<Track>) -> Self {
         let sample_rate = valid_rate(sample_rate);
         let n_tracks = tracks.len();
-        let gains = vec![(0.0, 0.0); n_tracks];
+        let ramp = ramp_len(PARAM_RAMP_MS / 1000.0, sample_rate);
+        let faders = tracks
+            .iter()
+            .map(|t| {
+                let (l, r) = fader_target(t);
+                (Ramp::new(l, ramp), Ramp::new(r, ramp))
+            })
+            .collect();
+        let master = 0.8;
         let inserts = tracks
             .iter()
             .map(|_| InsertChain::new(sample_rate))
@@ -319,14 +337,16 @@ impl Engine {
             sample_rate,
             bpm: 120.0,
             playing: false,
-            master: 0.8,
+            master,
             swing: 0.0,
             tracks,
             samplers,
             step: 0,
             countdown: 0.0,
             rx,
-            gains,
+            faders,
+            master_ramp: Ramp::new(master, ramp),
+            started: false,
             inserts,
             key_l: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
@@ -559,14 +579,26 @@ impl Engine {
     pub fn render(&mut self, out: &mut [f32]) {
         self.drain_commands();
 
-        // Pan Gesetz mit gleicher Leistung, einmal pro Block berechnet.
-        for (g, t) in self.gains.iter_mut().zip(self.tracks.iter()) {
-            let angle = (t.pan + 1.0) * FRAC_PI_4;
-            let amp = if t.mute { 0.0 } else { t.gain };
-            *g = (angle.cos() * amp, angle.sin() * amp);
+        // Ziele einmal pro Block, die Rampen laufen je Sample darauf zu. Ein Ziel, das sich nicht
+        // geaendert hat, laesst eine laufende Rampe weiterlaufen.
+        for ((l, r), t) in self.faders.iter_mut().zip(self.tracks.iter()) {
+            let (gl, gr) = fader_target(t);
+            l.set_target(gl);
+            r.set_target(gr);
+        }
+        self.master_ramp.set_target(self.master);
+        if !self.started {
+            for (l, r) in &mut self.faders {
+                l.snap();
+                r.snap();
+            }
+            self.master_ramp.snap();
         }
 
         let (frames, rest) = out.as_chunks_mut::<2>();
+        if !frames.is_empty() {
+            self.started = true;
+        }
         // Ein loses Sample ohne Frame bekommt Stille statt alter Pufferwerte.
         rest.fill(0.0);
         // Puffer voruebergehend aus self nehmen, damit `fire_step` und die Sampler frei bleiben.
@@ -610,10 +642,10 @@ impl Engine {
             }
             bl.fill(0.0);
             br.fill(0.0);
-            for (t, (((chain, &(gl, gr)), kl), kr)) in self
+            for (t, (((chain, (fl, fr)), kl), kr)) in self
                 .inserts
                 .iter_mut()
-                .zip(self.gains.iter())
+                .zip(self.faders.iter_mut())
                 .zip(self.key_l.iter())
                 .zip(self.key_r.iter())
                 .enumerate()
@@ -633,7 +665,8 @@ impl Engine {
                     .zip(sl.iter())
                     .zip(sr.iter())
                 {
-                    let (l, r) = (l * gl, r * gr);
+                    // Eine stehende Rampe liefert genau ihr Ziel, das Ergebnis bleibt bitgleich.
+                    let (l, r) = (l * fl.tick(), r * fr.tick());
                     *dl += l;
                     *dr += r;
                     stats.add(l, r);
@@ -642,8 +675,9 @@ impl Engine {
             }
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
             for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
-                *dl = sanitize(*dl * self.master);
-                *dr = sanitize(*dr * self.master);
+                let master = self.master_ramp.tick();
+                *dl = sanitize(*dl * master);
+                *dr = sanitize(*dr * master);
             }
             // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
             self.master_inserts
@@ -665,6 +699,14 @@ impl Engine {
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
     }
+}
+
+/// Faktor links und rechts einer Spur: Pan Gesetz mit gleicher Leistung mal Gain, 0 bei Mute.
+/// Mute laeuft damit ueber dieselbe Rampe und blendet aus statt abzureissen.
+fn fader_target(t: &Track) -> (f32, f32) {
+    let angle = (t.pan + 1.0) * FRAC_PI_4;
+    let amp = if t.mute { 0.0 } else { t.gain };
+    (angle.cos() * amp, angle.sin() * amp)
 }
 
 fn pattern(on: &[usize]) -> [bool; STEPS] {
@@ -1624,7 +1666,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_change_ramps_without_a_jump_and_stops_on_the_target() {
         let (left, _) = ramp_run(
             &[(
@@ -1651,7 +1692,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_change_ramps_both_sides() {
         let (left, right) = ramp_run(&[(0, Command::SetPan { track: 0, pan: 1.0 })], 4000, 333);
         assert!(max_step(&left) <= bound(1.0), "links {}", max_step(&left));
@@ -1665,7 +1705,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mute_fades_out_and_back_in() {
         let mute = |mute| Command::SetMute { track: 0, mute };
         let (left, _) = ramp_run(&[(0, mute(true)), (2000, mute(false))], 4000, 333);
@@ -1683,7 +1722,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_change_ramps_without_a_jump() {
         let (left, _) = ramp_run(&[(0, Command::SetMaster(0.2))], 4000, 333);
         assert!(
@@ -1695,7 +1733,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ramps_do_not_depend_on_block_size() {
         let cmds = [
             (
