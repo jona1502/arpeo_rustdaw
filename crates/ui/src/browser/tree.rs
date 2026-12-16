@@ -410,6 +410,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn folders_stay_visible_in_folders_over_the_cap() {
+        let t = TempDir::new("capdirs");
+        for i in 0..MAX_ENTRIES + 5 {
+            t.file(&format!("s{i:04}.wav"));
+        }
+        t.dir("zz Ordner");
+        match read_listing(t.path()) {
+            Listing::Entries { entries, more } => {
+                assert_eq!(entries.len(), MAX_ENTRIES);
+                assert_eq!(more, 6);
+                assert_eq!(entries[0].name, "zz Ordner");
+                assert_eq!(entries[1].name, "s0000.wav");
+                assert_eq!(
+                    entries[MAX_ENTRIES - 1].name,
+                    format!("s{:04}.wav", MAX_ENTRIES - 2)
+                );
+            }
+            Listing::Unreadable => panic!("lesbar erwartet"),
+        }
+    }
+
+    #[test]
     fn rest_counts_only_folders_and_audio_that_are_not_hidden() {
         let t = TempDir::new("capcount");
         for i in 0..MAX_ENTRIES {
