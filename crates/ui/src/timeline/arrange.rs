@@ -24,6 +24,8 @@ pub const DEFAULT_SECTION_BARS: u32 = 4;
 pub const CHORD_H_COLLAPSED: f32 = 12.0;
 /// Breite des Streifens links in der Akkordleiste, in dem der Pfeil steht.
 pub const CHEVRON_STRIP_W: f32 = 24.0;
+/// Linker Rand der Hinweise in leeren Leisten, bündig rechts neben dem Pfeilstreifen.
+pub const HINT_X: f32 = CHEVRON_STRIP_W + 4.0;
 /// Breite der Randzonen einer Sektion, in denen Ziehen die Länge ändert.
 pub const EDGE_PX: f32 = 6.0;
 /// Geschätzte Breite eines Zeichens im Akkordnamen für den Treffertest.
@@ -32,6 +34,21 @@ pub const CHORD_CHAR_W: f32 = 7.0;
 pub const CHORD_HIT_PAD: f32 = 6.0;
 /// Farbe neuer Sektionen. Die Leiste zeichnet mit der Themefarbe, das Feld ist nur Datum.
 pub const SECTION_COLOR: Rgb = Rgb(0x6b, 0x72, 0x80);
+
+/// Hinweis in der leeren Sektionsleiste, damit sie nicht wie ein toter Balken aussieht.
+pub const SECTION_HINT: &str = "Doppelklick legt einen Abschnitt an";
+/// Hinweis in der leeren, offenen Akkordleiste.
+pub const CHORD_HINT: &str = "Doppelklick legt einen Akkord an";
+
+/// Hinweis für die Sektionsleiste, solange sie leer ist.
+pub fn section_hint(sections: &[Section]) -> Option<&'static str> {
+    sections.is_empty().then_some(SECTION_HINT)
+}
+
+/// Hinweis für die Akkordleiste, solange sie leer und offen ist.
+pub fn chord_hint(chords: &[ChordMark], open: bool) -> Option<&'static str> {
+    (open && chords.is_empty()).then_some(CHORD_HINT)
+}
 
 /// Höhe der Akkordleiste, offen [`CHORD_H`], eingeklappt [`CHORD_H_COLLAPSED`].
 pub fn chord_bar_h(open: bool) -> f32 {
@@ -866,6 +883,25 @@ mod tests {
         assert_eq!(track_header_h(true), crate::design::TRACK_HEADER_H);
         assert_eq!(track_header_h(false), header_h(false) - RULER_H);
         const { assert!(CHORD_H_COLLAPSED > 0.0 && CHORD_H_COLLAPSED < CHORD_H) };
+    }
+
+    #[test]
+    fn empty_section_bar_shows_hint_until_first_section() {
+        assert_eq!(section_hint(&[]), Some(SECTION_HINT));
+        assert_eq!(section_hint(&[section(0, "Intro", 0, 4)]), None);
+    }
+
+    #[test]
+    fn empty_chord_bar_shows_hint_only_when_open() {
+        assert_eq!(chord_hint(&[], true), Some(CHORD_HINT));
+        assert_eq!(chord_hint(&[], false), None);
+        assert_eq!(chord_hint(&[chord(0, "Am")], true), None);
+    }
+
+    #[test]
+    fn hints_name_the_double_click() {
+        assert!(SECTION_HINT.contains("Doppelklick"));
+        assert!(CHORD_HINT.contains("Doppelklick"));
     }
 
     #[test]

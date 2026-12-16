@@ -33,7 +33,9 @@ use gpui::{
 };
 use rustdaw_model::{Clip, ClipContent, ClipId, Project, Rgb, Tick, TimeSig, Track};
 
-use super::arrange::{ArrangePreview, CHEVRON_STRIP_W, chord_bar_h};
+use super::arrange::{
+    ArrangePreview, CHEVRON_STRIP_W, HINT_X, chord_bar_h, chord_hint, section_hint,
+};
 use super::edit::Preview;
 use super::geometry::{
     Rect, clip_rect, row_top, rows_view_h_in, visible_chords, visible_clips, visible_columns,
@@ -475,6 +477,10 @@ fn paint_header(
         });
     }
 
+    if let Some(hint) = section_hint(sections) {
+        paint_hint(hint, cy, frame, hsla(t.text_muted), window, cx);
+    }
+
     // Akkordleiste: Streifen, Namen mittig in ihrem Feld, Trenner an den Feldanfängen. Eingeklappt
     // bleibt nur ein schmaler Streifen mit dem Pfeil.
     let chord_top = SECTION_TOP + SECTION_H;
@@ -521,6 +527,9 @@ fn paint_header(
                 );
             });
         }
+        if let Some(hint) = chord_hint(chords, input.chords_open) {
+            paint_hint(hint, chord_cy, frame, hsla(t.text_muted), window, cx);
+        }
         // Pfeil links, fest am Rand. Der Streifen deckt einen Akkord darunter ab.
         window.paint_quad(fill(
             frame.bounds(Rect::new(0.0, chord_top, CHEVRON_STRIP_W, bar_h)),
@@ -528,6 +537,26 @@ fn paint_header(
         ));
     }
     paint_chevron(input.chords_open, chord_cy, frame, hsla(t.text), window);
+}
+
+/// Hinweis in einer leeren Leiste, gedämpft und links neben dem Pfeilstreifen.
+fn paint_hint(
+    hint: &'static str,
+    cy: f32,
+    frame: &Frame,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    paint_text(
+        &SharedString::new_static(hint),
+        FONT_RULER,
+        FontWeight::NORMAL,
+        color,
+        frame.pt(HINT_X, cy),
+        window,
+        cx,
+    );
 }
 
 /// Pfeil links in der Akkordleiste: nach unten, wenn sie offen ist, sonst nach rechts.
