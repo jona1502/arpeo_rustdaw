@@ -460,6 +460,7 @@ impl Shell {
         self.last_poll = now;
         let changed = self.state.poll(dt);
         self.forward_events(cx);
+        self.sync_typing(cx);
         self.poll_audio_settings(cx);
         let expired = self
             .status
@@ -471,6 +472,16 @@ impl Shell {
         if changed || expired {
             cx.notify();
         }
+    }
+
+    /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
+    fn sync_typing(&mut self, cx: &mut Context<Self>) {
+        let playing = self.state.transport.playing;
+        let armed = self.chrome.recording;
+        let playhead = self.song_page.read(cx).playhead_at(Instant::now(), cx);
+        self.piano.update(cx, |piano, cx| {
+            piano.set_transport(playing, armed, playhead, cx)
+        });
     }
 
     /// Reicht alle gelesenen Ereignisse an das Step Grid weiter.
