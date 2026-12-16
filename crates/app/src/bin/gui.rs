@@ -23,10 +23,10 @@ use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::ui_conf::{self, FilePreferences};
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
-use rustdaw_ui::bpm_ask::{MemoryPreferences, Preferences};
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::mock::{MockEngine, demo_rows};
+use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::step_grid::TrackRow;
 
 /// Ob die Mock Engine ausdrücklich verlangt ist, per Argument oder Umgebungsvariable.

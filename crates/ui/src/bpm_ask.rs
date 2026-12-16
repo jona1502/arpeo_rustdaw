@@ -1,12 +1,9 @@
 //! Die Frage "BPM automatisch erkennen?" nach dem Import von Audio Dateien, ohne gpui.
 //!
 //! Ist Auto BPM an, fragt die Shell nach einem Import, ob das Tempo erkannt werden soll. Die
-//! Antwort lässt sich merken. Wo sie gespeichert wird, weiß `ui` nicht (kein Dateizugriff, siehe
-//! TECHSTACK): das Trait [`Preferences`] setzt die app um, so wie `AudioProbe` beim Audio Import.
-//! Eine Tempo Erkennung selbst gibt es noch nicht (TECHSTACK, offene Frage 6), die Shell meldet
+//! Antwort lässt sich merken, das Trait [`crate::prefs::Preferences`] speichert sie (die app setzt
+//! es um). Eine Tempo Erkennung selbst gibt es noch nicht (TECHSTACK, offene Frage 6), die Shell meldet
 //! nur [`DETECT_PENDING_MESSAGE`].
-
-use std::cell::Cell;
 
 /// Die Antwort auf "BPM automatisch erkennen?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,31 +57,6 @@ pub fn remembered_label(remembered: Option<BpmAnswer>) -> Option<&'static str> {
     match remembered? {
         BpmAnswer::Detect => Some("Gemerkt: immer erkennen"),
         BpmAnswer::Skip => Some("Gemerkt: nie erkennen"),
-    }
-}
-
-/// Speicher für Einstellungen der Oberfläche. Die app setzt ihn mit einer Datei um. Der Aufruf
-/// läuft im Oberflächen Thread und darf kurz blockieren, nie im Audio Thread.
-pub trait Preferences {
-    /// Die gemerkte Antwort, `None` heißt: immer fragen.
-    fn bpm_answer(&self) -> Option<BpmAnswer>;
-    /// Merkt die Antwort oder vergisst sie mit `None`.
-    fn set_bpm_answer(&self, answer: Option<BpmAnswer>);
-}
-
-/// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
-#[derive(Debug, Default)]
-pub struct MemoryPreferences {
-    bpm: Cell<Option<BpmAnswer>>,
-}
-
-impl Preferences for MemoryPreferences {
-    fn bpm_answer(&self) -> Option<BpmAnswer> {
-        self.bpm.get()
-    }
-
-    fn set_bpm_answer(&self, answer: Option<BpmAnswer>) {
-        self.bpm.set(answer);
     }
 }
 
@@ -145,15 +117,5 @@ mod tests {
             Some("Gemerkt: nie erkennen")
         );
         assert_eq!(remembered_label(None), None);
-    }
-
-    #[test]
-    fn memory_preferences_store_and_forget() {
-        let prefs = MemoryPreferences::default();
-        assert_eq!(prefs.bpm_answer(), None);
-        prefs.set_bpm_answer(Some(BpmAnswer::Skip));
-        assert_eq!(prefs.bpm_answer(), Some(BpmAnswer::Skip));
-        prefs.set_bpm_answer(None);
-        assert_eq!(prefs.bpm_answer(), None);
     }
 }

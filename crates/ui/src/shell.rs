@@ -14,10 +14,7 @@ use gpui::{
 
 use crate::audio_settings::{AudioDevices, AudioHost};
 use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
-use crate::bpm_ask::{
-    BpmAnswer, DETECT_PENDING_MESSAGE, Decision, MemoryPreferences, Preferences, answer_to_store,
-    decide,
-};
+use crate::bpm_ask::{BpmAnswer, DETECT_PENDING_MESSAGE, Decision, answer_to_store, decide};
 use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
@@ -57,6 +54,7 @@ use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
 use crate::piano_roll::wiring::{clip_meter, ghost_notes, selected_clip};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, Key};
+use crate::prefs::{MemoryPreferences, Preferences};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};

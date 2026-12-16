@@ -127,7 +127,8 @@ mod file_prefs {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
-    use rustdaw_ui::bpm_ask::{BpmAnswer, Preferences};
+    use rustdaw_ui::bpm_ask::BpmAnswer;
+    use rustdaw_ui::prefs::Preferences;
 
     use super::{Answer, UiConf, load, save};
 
