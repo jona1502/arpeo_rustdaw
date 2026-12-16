@@ -339,7 +339,9 @@ impl Plan {
     /// * Bereiche ohne Laenge oder mit unbekannter Spur fallen weg, ein Ende hinter `u64::MAX`
     ///   wird gekuerzt, danach stabil nach Beginn sortiert.
     /// * Noten mit unbekannter Spur, Tonhoehe ueber 127 oder einem Ein bei `u64::MAX` fallen
-    ///   weg, der Anschlag wird auf `0..=1` begrenzt. Sortiert nach Sample, am selben Sample Aus
+    ///   weg, der Anschlag wird auf `0..=1` begrenzt. Ein Aus gehoert in Eingangsreihenfolge zum
+    ///   letzten offenen Ein derselben Spur und Tonhoehe, liegt es auf demselben Sample (Note
+    ///   ohne Laenge), rueckt es ein Sample nach hinten. Sortiert nach Sample, am selben Sample Aus
     ///   vor Ein. Ein Ein auf eine klingende Note derselben Spur und Tonhoehe beendet sie dort,
     ///   ein Aus ohne Ein faellt weg, ein Ein ohne Aus endet mit dem Inhalt des Plans (letztes
     ///   Ende eines Bereichs oder letzte Note), mindestens ein Sample nach seinem Beginn.
@@ -375,6 +377,19 @@ impl Plan {
         });
         for n in &mut self.notes {
             n.velocity = finite_clamp(n.velocity, 0.0, 1.0);
+        }
+        // Noten ohne Laenge: in Eingangsreihenfolge gehoert ein Aus zum letzten offenen Ein
+        // derselben Spur und Tonhoehe. Liegen beide auf demselben Sample, rueckt das Aus ein
+        // Sample nach hinten, sonst kaeme es beim Sortieren vor sein Ein und das Ein hinge.
+        let mut open: BTreeMap<(usize, u8), Vec<u64>> = BTreeMap::new();
+        for n in &mut self.notes {
+            let stack = open.entry((n.track, n.pitch)).or_default();
+            if n.on {
+                stack.push(n.sample);
+            } else if stack.pop() == Some(n.sample) {
+                // Ein bei `u64::MAX` ist oben schon weg, das Aus laeuft also nicht ueber.
+                n.sample = n.sample.saturating_add(1);
+            }
         }
         // Stabil, `false < true`: am selben Sample das Aus vor dem Ein.
         self.notes.sort_by_key(|n| (n.sample, n.on));
@@ -628,7 +643,8 @@ mod tests {
         p.tracks = vec![PlanTrack::default(); 2];
         p.regions = vec![region(0, 5000, 0, 1.0)];
         p.notes = vec![
-            // Ein und Aus derselben Tonhoehe am selben Sample: das Aus kommt zuerst.
+            // Eine Note ohne Laenge auf einer klingenden Note: die klingende endet, die neue
+            // dauert ein Sample.
             note(100, true, 60, 0),
             note(200, true, 60, 0),
             note(200, false, 60, 0),
@@ -662,6 +678,7 @@ mod tests {
                 (100, true, 60, 0),
                 (200, false, 60, 0),
                 (200, true, 60, 0),
+                (201, false, 60, 0),
                 (300, true, 62, 0),
                 (300, true, 62, 1),
                 (400, false, 62, 0),
@@ -669,7 +686,6 @@ mod tests {
                 (450, false, 62, 1),
                 (500, false, 62, 0),
                 (700, true, 67, 1),
-                (5000, false, 60, 0),
                 (5000, false, 67, 1),
             ]
         );
@@ -684,7 +700,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_note_without_length_lasts_one_sample() {
         // Ein und Aus am selben Sample, in dieser Reihenfolge: eine Note ohne Laenge. Sie dauert
         // ein Sample und haengt nicht bis zum Ende des Plans.
