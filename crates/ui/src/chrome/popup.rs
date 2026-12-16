@@ -37,13 +37,12 @@ pub fn toggle_snap(current: Snap, last: Snap) -> (Snap, Snap) {
     }
 }
 
-/// Kurzer Text neben der Taktart, zum Beispiel `4/4 · 1/16`, bei freiem Raster `4/4 · frei`.
-pub fn grid_summary(sig: TimeSig, snap: Snap) -> String {
-    let grid = match snap {
+/// Kurzname des Rasters für die Leiste: `1/16`, `Takt`, bei ausgeschaltetem Einrasten `frei`.
+pub fn grid_label(snap: Snap) -> String {
+    match snap {
         Snap::Off => "frei".to_owned(),
         other => other.label(),
-    };
-    format!("{} · {grid}", sig_text(sig))
+    }
 }
 
 /// Kopfzeile des Raster Popups, zum Beispiel `Taktart 4/4`.
@@ -82,15 +81,10 @@ mod tests {
     }
 
     #[test]
-    fn summary_and_header_name_the_signature_and_grid() {
-        assert_eq!(grid_summary(TimeSig::COMMON, Snap::Div(16)), "4/4 · 1/16");
-        assert_eq!(
-            grid_summary(TimeSig::COMMON, Snap::Triplet(8)),
-            "4/4 · 1/8T"
-        );
-        assert_eq!(grid_summary(TimeSig::COMMON, Snap::Bar), "4/4 · Takt");
-        assert_eq!(grid_summary(TimeSig::COMMON, Snap::Off), "4/4 · frei");
+    fn labels_and_header_name_the_signature_and_grid() {
+        assert_eq!(grid_label(Snap::Triplet(8)), "1/8T");
+        assert_eq!(grid_label(Snap::Off), "frei");
+        assert_eq!(grid_label(Snap::Div(4)), "1/4");
         assert_eq!(signature_header(TimeSig::COMMON), "Taktart 4/4");
-        assert_eq!(sig_text(TimeSig::COMMON), "4/4");
     }
 }

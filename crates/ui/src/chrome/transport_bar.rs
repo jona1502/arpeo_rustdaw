@@ -12,18 +12,21 @@ use gpui::{
 use rustdaw_model::Tick;
 
 use super::parts::{divider, gap, spacer, tabular_nums};
+use super::popup::{TransportPopup, grid_label};
+use super::popup_view::{anchored_below, auto_bpm_panel, grid_panel, panel_if};
 use super::state::ChromeState;
 use super::time_display::{bpm_text, format_time, sig_text};
 use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
 use crate::design::{
-    FIELD_DOT, FIELD_H, FIELD_RADIUS, FONT_LABEL, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL,
-    TRANSPORT_BUTTON, TRANSPORT_H,
+    FIELD_DOT, FIELD_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_TIME, FONT_TITLE, FONT_TRACK,
+    ICON_XL, TRANSPORT_BUTTON, TRANSPORT_H,
 };
 use crate::dock::{DockLayout, DockSide};
 use crate::pages::{Page, switcher};
 use crate::shell::Shell;
 use crate::theme::{Color, Theme};
+use crate::timeline::viewport::Snap;
 use crate::transport::{BPM_STEP, BPM_STEP_FAST, TransportState};
 
 /// Was die Transportleiste pro Bild braucht, aus der Shell zusammengestellt.
@@ -40,6 +43,8 @@ pub struct TransportBarProps<'a> {
     pub page: Page,
     /// Welche Docks sichtbar sind.
     pub docks: DockLayout,
+    /// Raster der Song Seite, für Anzeige und Popup.
+    pub snap: Snap,
     /// Schmale Fenster: Dock Knöpfe nur mit Icon, kürzerer Lautstärkeregler.
     pub compact: bool,
 }
@@ -132,12 +137,11 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
             };
             shell.nudge_bpm(if dy > 0.0 { step } else { -step }, cx);
         }))
-        // Rechtsklick auf das Tempo schaltet Auto BPM an oder aus.
+        // Rechtsklick auf das Tempo öffnet das Popup mit dem Schalter Auto BPM.
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(|shell, _: &MouseDownEvent, _window, cx| {
-                shell.chrome.toggle_auto_bpm();
-                cx.notify();
+            cx.listener(|shell, _: &MouseDownEvent, window, cx| {
+                shell.open_popup(TransportPopup::AutoBpm, window, cx);
             }),
         )
         .child(
@@ -152,9 +156,15 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
                 .font_features(tabular_nums())
                 .child(bpm_text(props.transport.bpm)),
         );
+    let tempo = anchored_below(
+        tempo,
+        panel_if(chrome.popup, TransportPopup::AutoBpm, || {
+            auto_bpm_panel(chrome.auto_bpm, &t, cx)
+        }),
+    );
 
     // Nur Anzeige: Tempo Erkennung gibt es noch nicht. Der Punkt leuchtet, solange Auto BPM
-    // an ist. Ein Klick auf das Feld oder ein Rechtsklick auf das Tempo schaltet um.
+    // an ist. Ein Klick auf das Feld schaltet um, der Rechtsklick auf das Tempo öffnet das Popup.
     let auto_on = chrome.auto_bpm;
     let auto_bpm = div()
         .id("tr-auto-bpm")
@@ -184,10 +194,36 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .text_color(Hsla::from(if auto_on { t.text } else { t.text_muted }))
         .child("Auto BPM");
 
+    // Rechtsklick auf die Taktart öffnet das Raster Popup. Daneben steht das Raster klein.
     let signature = div()
+        .id("tr-signature")
+        .flex()
         .flex_none()
-        .text_size(px(FONT_TITLE))
-        .child(sig_text(chrome.time_sig()));
+        .items_baseline()
+        .gap(px(8.0))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|shell, _: &MouseDownEvent, window, cx| {
+                shell.open_popup(TransportPopup::Grid, window, cx);
+            }),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_TITLE))
+                .child(sig_text(chrome.time_sig())),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text_muted))
+                .child(grid_label(props.snap)),
+        );
+    let signature = anchored_below(
+        signature,
+        panel_if(chrome.popup, TransportPopup::Grid, || {
+            grid_panel(chrome.time_sig(), props.snap, chrome.last_grid, &t, cx)
+        }),
+    );
 
     // Master Lautstärke: wie Tempo und Zeit eine Bedienung des Mixes, daher zwischen Taktart
     // und dem Umschalter der Seiten, vor dessen Trennlinie.
