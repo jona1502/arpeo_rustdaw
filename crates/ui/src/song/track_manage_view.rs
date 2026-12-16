@@ -198,6 +198,6 @@ pub fn context_menu(at: Point<gpui::Pixels>, t: &Theme, cx: &mut Context<SongPag
                 .on_mouse_down_out(cx.listener(|page, _, _, cx| page.close_menu(cx))),
         ),
     )
-    .with_priority(2)
+    .with_priority(4)
     .into_any_element()
 }

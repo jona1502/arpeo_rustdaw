@@ -31,9 +31,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Bounds, Context, EventEmitter, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
+    Bounds, Context, Div, EventEmitter, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, ScrollEvent, Styled, Window, div, px,
+    ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::{ClipId, Project, Rgb, SectionId, Tick, TrackId};
 use rustdaw_protocol::Event;
@@ -160,10 +160,9 @@ enum MenuTarget {
     },
 }
 
-/// Das offene Kontextmenü, Position lokal zur Zeitleiste.
+/// Das offene Kontextmenü, Position in Fensterkoordinaten (der Klickpunkt).
 struct Menu {
-    x: f32,
-    y: f32,
+    at: Point<Pixels>,
     target: MenuTarget,
 }
 
@@ -843,7 +842,10 @@ impl TimelineView {
             },
             _ => None,
         };
-        self.menu = target.map(|target| Menu { x, y, target });
+        self.menu = target.map(|target| Menu {
+            at: event.position,
+            target,
+        });
         cx.notify();
     }
 
@@ -1177,13 +1179,13 @@ impl Render for TimelineView {
         }
         if let Some(menu) = &self.menu {
             root = match menu.target {
-                MenuTarget::Section(_) => root.child(self.render_menu(menu.x, menu.y, cx)),
+                MenuTarget::Section(_) => root.child(self.render_menu(menu.at, cx)),
                 MenuTarget::Clip {
                     clip,
                     playhead,
                     split,
                     ..
-                } => root.child(self.render_clip_menu(menu.x, menu.y, clip, playhead, split, cx)),
+                } => root.child(self.render_clip_menu(menu.at, clip, playhead, split, cx)),
             };
         }
         root
@@ -1192,7 +1194,7 @@ impl Render for TimelineView {
 
 impl TimelineView {
     /// Das Kontextmenü mit Umbenennen und Löschen.
-    fn render_menu(&self, x: f32, y: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_menu(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let row = |ix: usize, label: &'static str, rename: bool, cx: &mut Context<Self>| {
             div()
@@ -1213,10 +1215,7 @@ impl TimelineView {
                 )
                 .child(label)
         };
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
+        let panel = div()
             .w(px(MENU_W))
             .py(px(4.0))
             .bg(Hsla::from(t.panel))
@@ -1224,7 +1223,8 @@ impl TimelineView {
             .border_color(Hsla::from(t.border_strong))
             .rounded(px(6.0))
             .child(row(0, "Umbenennen", true, cx))
-            .child(row(1, "Löschen", false, cx))
+            .child(row(1, "Löschen", false, cx));
+        menu_at(at, panel)
     }
 }
 
@@ -1232,8 +1232,7 @@ impl TimelineView {
     /// Das Kontextmenü eines Clips: die Einträge aus [`menu_items`] und eine Zeile Farbfelder.
     fn render_clip_menu(
         &self,
-        x: f32,
-        y: f32,
+        at: Point<Pixels>,
         clip: ClipId,
         playhead: Tick,
         split: Tick,
@@ -1241,9 +1240,6 @@ impl TimelineView {
     ) -> impl IntoElement {
         let t = self.theme;
         let mut menu = div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
             .w(px(CLIP_MENU_W))
             .py(px(4.0))
             .bg(Hsla::from(t.panel))
@@ -1334,16 +1330,32 @@ impl TimelineView {
                     ),
             );
         }
-        menu.child(
-            div()
-                .px(px(10.0))
-                .pt(px(4.0))
-                .text_size(px(FONT_LABEL))
-                .text_color(Hsla::from(t.text_muted))
-                .child("Farbe"),
-        )
-        .child(swatches)
+        let panel = menu
+            .child(
+                div()
+                    .px(px(10.0))
+                    .pt(px(4.0))
+                    .text_size(px(FONT_LABEL))
+                    .text_color(Hsla::from(t.text_muted))
+                    .child("Farbe"),
+            )
+            .child(swatches);
+        menu_at(at, panel)
     }
+}
+
+/// Setzt ein Kontextmenü an den Klickpunkt. `anchored` hält es mit Rand im Fenster, am rechten
+/// und unteren Rand rutscht es nach links und oben. Priorität 4: über Zeitleiste und Mixer,
+/// unter den Dialogen (5).
+fn menu_at(at: Point<Pixels>, panel: Div) -> impl IntoElement {
+    deferred(
+        anchored()
+            .position(at)
+            .anchor(gpui::Anchor::TopLeft)
+            .snap_to_window_with_margin(px(8.0))
+            .child(panel),
+    )
+    .with_priority(4)
 }
 
 #[cfg(test)]

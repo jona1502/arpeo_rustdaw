@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, div, px,
+    Context, Div, Hsla, InteractiveElement, IntoElement, MouseDownEvent, ParentElement,
+    StatefulInteractiveElement, Styled, anchored, div, point, px,
 };
 
 use super::menu::{Menu, MenuItem, shortcut_text};
@@ -35,7 +35,7 @@ pub fn view(
     labels: &HistoryLabels,
     theme: &Theme,
     cx: &mut Context<Shell>,
-) -> Stateful<Div> {
+) -> gpui::Anchored {
     let t = *theme;
     let rows: Vec<_> = menu
         .items()
@@ -83,11 +83,8 @@ pub fn view(
             }
         })
         .collect();
-    div()
+    let panel = div()
         .id("menu-dropdown")
-        .absolute()
-        .top(px(TITLEBAR_H - 1.0))
-        .left(px(0.0))
         .min_w(px(MIN_W))
         .py(px(4.0))
         .rounded(px(FIELD_RADIUS))
@@ -105,7 +102,14 @@ pub fn view(
                 cx.notify();
             }
         }))
-        .children(rows)
+        .children(rows);
+    // Ohne `position` hängt `anchored` am Menünamen. Es sitzt unter der Titelleiste und bleibt
+    // mit Rand im Fenster, auch beim letzten Menü am rechten Rand.
+    anchored()
+        .anchor(gpui::Anchor::TopLeft)
+        .offset(point(px(0.0), px(TITLEBAR_H - 1.0)))
+        .snap_to_window_with_margin(px(8.0))
+        .child(panel)
 }
 
 /// Eine Zeile mit Beschriftung links und Kürzel rechts. Ohne `enabled` grau und ohne Hover.
