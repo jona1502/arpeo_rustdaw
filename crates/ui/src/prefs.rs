@@ -23,36 +23,45 @@ pub trait Preferences {
     /// Merkt die Favoriten, ersetzt die bisherigen.
     fn set_favorites(&self, favorites: &[PathBuf]);
     /// Das Theme beim Start, ohne Angabe das dunkle.
-    fn theme_mode(&self) -> ThemeMode {
-        ThemeMode::default()
-    }
+    fn theme_mode(&self) -> ThemeMode;
     /// Merkt das Theme.
-    fn set_theme_mode(&self, _mode: ThemeMode) {}
+    fn set_theme_mode(&self, mode: ThemeMode);
     /// Auto BPM beim Start, ohne Angabe an.
-    fn auto_bpm(&self) -> bool {
-        true
-    }
+    fn auto_bpm(&self) -> bool;
     /// Merkt, ob Auto BPM beim Start an ist.
-    fn set_auto_bpm(&self, _on: bool) {}
+    fn set_auto_bpm(&self, on: bool);
     /// Das Standard Raster neuer Sitzungen, nie [`Snap::Off`], ohne Angabe [`Snap::DEFAULT`].
-    fn default_grid(&self) -> Snap {
-        Snap::DEFAULT
-    }
+    fn default_grid(&self) -> Snap;
     /// Merkt das Standard Raster. [`Snap::Off`] ist kein Raster und wird übergangen.
-    fn set_default_grid(&self, _grid: Snap) {}
+    fn set_default_grid(&self, grid: Snap);
     /// Ob das Einrasten in neuen Sitzungen an ist, ohne Angabe an.
-    fn default_snap_on(&self) -> bool {
-        true
-    }
+    fn default_snap_on(&self) -> bool;
     /// Merkt, ob das Einrasten in neuen Sitzungen an ist.
-    fn set_default_snap_on(&self, _on: bool) {}
+    fn set_default_snap_on(&self, on: bool);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MemoryPreferences {
     bpm: Cell<Option<BpmAnswer>>,
     favorites: RefCell<Vec<PathBuf>>,
+    theme: Cell<ThemeMode>,
+    auto_bpm: Cell<bool>,
+    grid: Cell<Snap>,
+    snap_on: Cell<bool>,
+}
+
+impl Default for MemoryPreferences {
+    fn default() -> Self {
+        Self {
+            bpm: Cell::new(None),
+            favorites: RefCell::new(Vec::new()),
+            theme: Cell::new(ThemeMode::default()),
+            auto_bpm: Cell::new(true),
+            grid: Cell::new(Snap::DEFAULT),
+            snap_on: Cell::new(true),
+        }
+    }
 }
 
 impl Preferences for MemoryPreferences {
@@ -71,6 +80,40 @@ impl Preferences for MemoryPreferences {
     fn set_favorites(&self, favorites: &[PathBuf]) {
         *self.favorites.borrow_mut() = favorites.to_vec();
     }
+
+    fn theme_mode(&self) -> ThemeMode {
+        self.theme.get()
+    }
+
+    fn set_theme_mode(&self, mode: ThemeMode) {
+        self.theme.set(mode);
+    }
+
+    fn auto_bpm(&self) -> bool {
+        self.auto_bpm.get()
+    }
+
+    fn set_auto_bpm(&self, on: bool) {
+        self.auto_bpm.set(on);
+    }
+
+    fn default_grid(&self) -> Snap {
+        self.grid.get()
+    }
+
+    fn set_default_grid(&self, grid: Snap) {
+        if grid != Snap::Off {
+            self.grid.set(grid);
+        }
+    }
+
+    fn default_snap_on(&self) -> bool {
+        self.snap_on.get()
+    }
+
+    fn set_default_snap_on(&self, on: bool) {
+        self.snap_on.set(on);
+    }
 }
 
 #[cfg(test)]
@@ -78,7 +121,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn memory_preferences_start_with_the_defaults() {
         let prefs = MemoryPreferences::default();
         assert_eq!(prefs.theme_mode(), ThemeMode::Dark);
@@ -88,7 +130,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn memory_preferences_keep_every_setting_apart() {
         let prefs = MemoryPreferences::default();
         prefs.set_theme_mode(ThemeMode::Light);
@@ -104,7 +145,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn memory_preferences_ignore_snap_off_as_default_grid() {
         let prefs = MemoryPreferences::default();
         prefs.set_default_grid(Snap::Bar);

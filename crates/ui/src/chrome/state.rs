@@ -120,8 +120,8 @@ impl ChromeState {
     /// Übernimmt die Vorgaben aus den Einstellungen: Auto BPM und das gemerkte Raster. Das
     /// Raster der Zeitleiste setzt die Shell selbst (siehe [`Settings::startup_snap`]).
     pub fn apply_settings(&mut self, settings: &Settings) {
-        let _ = settings;
-        todo!("implemented in next commit")
+        self.auto_bpm = settings.auto_bpm;
+        self.last_grid = settings.grid;
     }
 
     /// Öffnet ein Popup der Transportleiste (ein offenes anderes wird ersetzt).
@@ -241,7 +241,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn settings_set_auto_bpm_and_the_remembered_grid() {
         use crate::prefs::MemoryPreferences;
         use crate::settings::Change;

@@ -299,8 +299,30 @@ mod file_prefs {
 
     use rustdaw_ui::bpm_ask::BpmAnswer;
     use rustdaw_ui::prefs::Preferences;
+    use rustdaw_ui::theme::ThemeMode;
+    use rustdaw_ui::timeline::viewport::Snap;
 
-    use super::{Answer, UiConf, load, save};
+    use super::{Answer, GridSetting, ThemeSetting, UiConf, load, save};
+
+    /// Das Raster der Oberfläche als Wert der Datei, `None` für [`Snap::Off`].
+    fn grid_to_conf(snap: Snap) -> Option<GridSetting> {
+        match snap {
+            Snap::Off => None,
+            Snap::Bar => Some(GridSetting::Bar),
+            Snap::Beat => Some(GridSetting::Beat),
+            Snap::Div(n) => Some(GridSetting::Div(n)),
+            Snap::Triplet(n) => Some(GridSetting::Triplet(n)),
+        }
+    }
+
+    fn grid_from_conf(grid: GridSetting) -> Snap {
+        match grid {
+            GridSetting::Bar => Snap::Bar,
+            GridSetting::Beat => Snap::Beat,
+            GridSetting::Div(n) => Snap::Div(n),
+            GridSetting::Triplet(n) => Snap::Triplet(n),
+        }
+    }
 
     /// [`Preferences`] über einer Datei. Ohne Pfad (kein `HOME`) bleibt alles im Arbeitsspeicher.
     pub struct FilePreferences {
@@ -365,6 +387,49 @@ mod file_prefs {
                 });
             });
         }
+
+        fn theme_mode(&self) -> ThemeMode {
+            match self.conf.borrow().theme {
+                Some(ThemeSetting::Light) => ThemeMode::Light,
+                Some(ThemeSetting::Dark) | None => ThemeMode::Dark,
+            }
+        }
+
+        fn set_theme_mode(&self, mode: ThemeMode) {
+            self.update(|conf| {
+                conf.theme = Some(match mode {
+                    ThemeMode::Dark => ThemeSetting::Dark,
+                    ThemeMode::Light => ThemeSetting::Light,
+                });
+            });
+        }
+
+        fn auto_bpm(&self) -> bool {
+            self.conf.borrow().auto_bpm.unwrap_or(true)
+        }
+
+        fn set_auto_bpm(&self, on: bool) {
+            self.update(|conf| conf.auto_bpm = Some(on));
+        }
+
+        fn default_grid(&self) -> Snap {
+            let grid = self.conf.borrow().grid;
+            grid.map_or(Snap::DEFAULT, grid_from_conf)
+        }
+
+        fn set_default_grid(&self, grid: Snap) {
+            if let Some(grid) = grid_to_conf(grid) {
+                self.update(|conf| conf.grid = Some(grid));
+            }
+        }
+
+        fn default_snap_on(&self) -> bool {
+            self.conf.borrow().snap_on.unwrap_or(true)
+        }
+
+        fn set_default_snap_on(&self, on: bool) {
+            self.update(|conf| conf.snap_on = Some(on));
+        }
     }
 
     #[cfg(test)]
@@ -405,7 +470,6 @@ mod file_prefs {
         }
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn settings_persist_across_a_restart_next_to_the_rest() {
             use rustdaw_ui::theme::ThemeMode;
             use rustdaw_ui::timeline::viewport::Snap;
@@ -431,7 +495,6 @@ mod file_prefs {
         }
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn grid_settings_without_a_path_stay_in_memory() {
             use rustdaw_ui::timeline::viewport::Snap;
             let prefs = FilePreferences::open(None);

@@ -47,21 +47,53 @@ pub enum Change {
 impl Settings {
     /// Liest alle Werte aus dem Speicher.
     pub fn load(prefs: &dyn Preferences) -> Self {
-        let _ = prefs;
-        todo!("implemented in next commit")
+        Self {
+            theme: prefs.theme_mode(),
+            auto_bpm: prefs.auto_bpm(),
+            grid: prefs.default_grid(),
+            snap_on: prefs.default_snap_on(),
+            bpm_answer: prefs.bpm_answer(),
+            favorites: prefs.favorites(),
+        }
     }
 
     /// Übernimmt die Änderung und schreibt sie in den Speicher. Ungültiges (Raster `Off`, ein
     /// Favorit außerhalb der Liste) ändert nichts. Gibt zurück, ob sich etwas geändert hat.
     pub fn apply(&mut self, change: &Change, prefs: &dyn Preferences) -> bool {
-        let _ = (change, prefs);
-        todo!("implemented in next commit")
+        match change {
+            Change::Theme(mode) if *mode != self.theme => {
+                self.theme = *mode;
+                prefs.set_theme_mode(*mode);
+            }
+            Change::AutoBpm(on) if *on != self.auto_bpm => {
+                self.auto_bpm = *on;
+                prefs.set_auto_bpm(*on);
+            }
+            Change::BpmAnswer(answer) if *answer != self.bpm_answer => {
+                self.bpm_answer = *answer;
+                prefs.set_bpm_answer(*answer);
+            }
+            Change::Grid(grid) if *grid != Snap::Off && *grid != self.grid => {
+                self.grid = *grid;
+                prefs.set_default_grid(*grid);
+            }
+            Change::SnapOn(on) if *on != self.snap_on => {
+                self.snap_on = *on;
+                prefs.set_default_snap_on(*on);
+            }
+            Change::RemoveFavorite(ix) if *ix < self.favorites.len() => {
+                self.favorites.remove(*ix);
+                prefs.set_favorites(&self.favorites);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Das Raster, mit dem eine Sitzung beginnt: das Standard Raster oder `Off` bei
     /// ausgeschaltetem Einrasten.
     pub fn startup_snap(&self) -> Snap {
-        todo!("implemented in next commit")
+        if self.snap_on { self.grid } else { Snap::Off }
     }
 }
 
@@ -77,8 +109,10 @@ pub fn bpm_answer_choices() -> [(Option<BpmAnswer>, &'static str); 3] {
 
 /// Beschriftung des Themes.
 pub fn theme_label(mode: ThemeMode) -> &'static str {
-    let _ = mode;
-    todo!("implemented in next commit")
+    match mode {
+        ThemeMode::Dark => "Dunkel",
+        ThemeMode::Light => "Hell",
+    }
 }
 
 #[cfg(test)]
@@ -91,7 +125,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn load_reads_the_defaults_of_an_empty_store() {
         let s = Settings::load(&MemoryPreferences::default());
         assert_eq!(s.theme, ThemeMode::Dark);
@@ -102,7 +135,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_change_lands_in_the_model_and_in_the_store() {
         let prefs = MemoryPreferences::default();
         prefs.set_favorites(&[p("/a"), p("/b"), p("/c")]);
@@ -122,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_answer_can_be_reset_to_ask_every_time() {
         let prefs = MemoryPreferences::default();
         prefs.set_bpm_answer(Some(BpmAnswer::Detect));
@@ -133,7 +164,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_changes_and_no_ops_report_no_change() {
         let prefs = MemoryPreferences::default();
         prefs.set_favorites(&[p("/a")]);
@@ -148,7 +178,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_startup_snap_is_the_grid_or_off() {
         let prefs = MemoryPreferences::default();
         let mut s = Settings::load(&prefs);
@@ -160,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_answer_choices_cover_every_state_once() {
         let choices = bpm_answer_choices();
         let answers: Vec<_> = choices.iter().map(|c| c.0).collect();
@@ -171,7 +199,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn theme_labels_are_german() {
         assert_eq!(theme_label(ThemeMode::Light), "Hell");
         assert_eq!(theme_label(ThemeMode::Dark), "Dunkel");
