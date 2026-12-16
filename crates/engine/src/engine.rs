@@ -1655,7 +1655,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_tap_delivers_exactly_the_rendered_output() {
         let mut e = busy_engine();
         let mut tap = e.take_master_tap().expect("erster Abruf");
@@ -1693,7 +1692,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_tap_overflow_keeps_the_oldest_frames_and_counts_the_rest() {
         let mut e = busy_engine();
         let mut tap = e.take_master_tap().unwrap();

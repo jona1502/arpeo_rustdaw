@@ -13,8 +13,6 @@ pub mod clip_sync;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
 pub mod json;
-// Stubs bis zum naechsten Commit.
-#[allow(dead_code, unused_imports)]
 pub mod loudness;
 pub mod offline;
 #[cfg(feature = "gui")]

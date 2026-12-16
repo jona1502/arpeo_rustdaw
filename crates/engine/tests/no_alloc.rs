@@ -714,7 +714,6 @@ fn live_plan_track_values_neither_allocate_nor_free() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn render_into_the_master_tap_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Der Abgriff laeuft voll (Ueberlauf wird gezaehlt), wird zwischendurch geleert und am Ende

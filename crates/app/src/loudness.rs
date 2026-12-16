@@ -17,7 +17,7 @@
 //!   ADR 0004, Nachtrag Master Lautheit).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::time::Duration;
 
 use rustdaw_analysis::{LiveLoudness, LiveReading};
@@ -83,7 +83,7 @@ pub trait MasterLoudnessPort {
 }
 
 /// Die geteilten Werte: ein Seqlock ueber die Messwerte und der Zaehler der Rueckstellwuensche.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Shared {
     /// Gerade: Ruhe, ungerade: der Messthread schreibt.
     seq: AtomicU32,
@@ -98,6 +98,18 @@ struct Shared {
 #[derive(Debug, Clone)]
 pub struct LoudnessReader {
     shared: Arc<Shared>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        let none = LoudnessReading::NONE.integrated_lufs.to_bits();
+        Self {
+            seq: AtomicU32::new(0),
+            values: std::array::from_fn(|_| AtomicU64::new(none)),
+            dropped: AtomicU64::new(0),
+            resets: AtomicU64::new(0),
+        }
+    }
 }
 
 impl Default for LoudnessReader {
@@ -115,17 +127,48 @@ impl LoudnessReader {
         }
     }
 
-    /// Die zuletzt veroeffentlichten Werte.
+    /// Die zuletzt veroeffentlichten Werte, immer ein zusammengehoeriger Satz.
+    ///
+    /// Gerät der Leser mitten in einen Schreibvorgang, versucht er es erneut und gibt nach
+    /// einigen Versuchen seine Zeitscheibe ab, damit ein verdraengter Messthread fertig wird.
     pub fn read(&self) -> LoudnessReading {
-        LoudnessReading::NONE
+        let s = &*self.shared;
+        let mut tries = 0u32;
+        loop {
+            let before = s.seq.load(Ordering::Acquire);
+            if before.is_multiple_of(2) {
+                let [i, st, m, tp] = &s.values;
+                let reading = LoudnessReading {
+                    integrated_lufs: f64::from_bits(i.load(Ordering::Relaxed)),
+                    short_term_lufs: f64::from_bits(st.load(Ordering::Relaxed)),
+                    momentary_lufs: f64::from_bits(m.load(Ordering::Relaxed)),
+                    true_peak_dbtp: f64::from_bits(tp.load(Ordering::Relaxed)),
+                    dropped_frames: s.dropped.load(Ordering::Relaxed),
+                };
+                // Die Werte muessen gelesen sein, bevor der Zaehler erneut gelesen wird.
+                fence(Ordering::Acquire);
+                if s.seq.load(Ordering::Relaxed) == before {
+                    return reading;
+                }
+            }
+            tries = tries.wrapping_add(1);
+            if tries.is_multiple_of(64) {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
     }
 
-    /// Wunsch an den Messthread, integrierte Lautheit und True Peak zurueckzusetzen.
-    pub fn request_reset(&self) {}
+    /// Wunsch an den Messthread, integrierte Lautheit und True Peak zurueckzusetzen. Er wird
+    /// bei der naechsten Leerung ausgefuehrt.
+    pub fn request_reset(&self) {
+        self.shared.resets.fetch_add(1, Ordering::Release);
+    }
 
     /// Anzahl der Rueckstellwuensche seit dem Anlegen.
     pub fn resets(&self) -> u64 {
-        0
+        self.shared.resets.load(Ordering::Acquire)
     }
 }
 
@@ -153,29 +196,75 @@ impl LoudnessCore {
     /// Eine Messung, die ihre Werte in `reader` veroeffentlicht.
     pub fn new(reader: &LoudnessReader) -> Self {
         Self {
+            seen_resets: reader.resets(),
             shared: Arc::clone(&reader.shared),
             tap: None,
             meter: None,
             buf: vec![0.0; 2 * READ_FRAMES],
-            seen_resets: 0,
         }
     }
 
-    /// Misst ab jetzt den Abgriff einer neuen Engine, mit deren Rate und von vorn.
+    /// Misst ab jetzt den Abgriff einer neuen Engine, mit deren Rate und von vorn. Der alte
+    /// Abgriff wird verworfen, seine Engine schreibt danach nichts mehr hinein. Offene
+    /// Rueckstellwuensche sind damit erledigt.
     pub fn attach(&mut self, tap: MasterTap) {
+        // `as` saettigt, die Rate der Engine ist immer endlich und positiv.
+        self.meter = LiveLoudness::new(tap.sample_rate().round() as u32);
+        self.seen_resets = self.shared.resets.load(Ordering::Acquire);
+        self.publish(LoudnessReading {
+            dropped_frames: tap.dropped_frames(),
+            ..LoudnessReading::NONE
+        });
         self.tap = Some(tap);
     }
 
     /// Fuehrt einen offenen Rueckstellwunsch aus, leert den Ring in die Messung und
     /// veroeffentlicht die Werte. Liefert die Anzahl der gemessenen Frames.
     pub fn step(&mut self) -> usize {
-        let _ = (&mut self.meter, &mut self.buf, self.seen_resets);
-        0
+        let resets = self.shared.resets.load(Ordering::Acquire);
+        let reset = resets != self.seen_resets;
+        self.seen_resets = resets;
+        let (Some(tap), Some(meter)) = (&mut self.tap, &mut self.meter) else {
+            return 0;
+        };
+        if reset {
+            meter.reset();
+        }
+        let mut fed = 0;
+        loop {
+            let n = tap.read(&mut self.buf);
+            if let Some(frames) = self.buf.get(..2 * n) {
+                meter.add_interleaved(frames);
+            }
+            fed += n;
+            // Ein kurzes Lesen heisst, der Ring ist leer. So endet die Schleife auch dann,
+            // wenn die Engine schneller schreibt, als gemessen wird.
+            if n < READ_FRAMES {
+                break;
+            }
+        }
+        if fed > 0 || reset {
+            let reading = reading_of(meter.reading(), tap.dropped_frames());
+            self.publish(reading);
+        }
+        fed
     }
 
-    /// Schreibt einen Satz Werte fuer die Leser (einziger Schreiber).
+    /// Schreibt einen Satz Werte fuer die Leser. Es gibt genau einen Schreiber, diese Messung,
+    /// deshalb reicht Laden und Speichern des Zaehlers.
     fn publish(&self, reading: LoudnessReading) {
-        let _ = (&self.shared, reading);
+        let s = &*self.shared;
+        let seq = s.seq.load(Ordering::Relaxed);
+        s.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        // Der ungerade Zaehler muss sichtbar sein, bevor sich die Werte aendern.
+        fence(Ordering::Release);
+        let [i, st, m, tp] = &s.values;
+        i.store(reading.integrated_lufs.to_bits(), Ordering::Relaxed);
+        st.store(reading.short_term_lufs.to_bits(), Ordering::Relaxed);
+        m.store(reading.momentary_lufs.to_bits(), Ordering::Relaxed);
+        tp.store(reading.true_peak_dbtp.to_bits(), Ordering::Relaxed);
+        s.dropped.store(reading.dropped_frames, Ordering::Relaxed);
+        s.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 }
 
@@ -189,16 +278,37 @@ pub struct LoudnessWorker {
 impl LoudnessWorker {
     /// Startet den Messthread, der in `reader` veroeffentlicht und `tap` misst, falls gegeben.
     pub fn spawn(reader: &LoudnessReader, tap: Option<MasterTap>) -> std::io::Result<Self> {
-        let _ = (reader, tap);
+        use std::sync::mpsc::RecvTimeoutError;
+
+        let (tx, rx) = std::sync::mpsc::channel::<MasterTap>();
+        let mut core = LoudnessCore::new(reader);
+        if let Some(tap) = tap {
+            core.attach(tap);
+        }
+        let thread = std::thread::Builder::new()
+            .name("rustdaw-loudness".into())
+            .spawn(move || {
+                loop {
+                    match rx.recv_timeout(DRAIN_INTERVAL) {
+                        Ok(tap) => core.attach(tap),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                    core.step();
+                }
+            })?;
         Ok(Self {
-            tx: None,
-            thread: None,
+            tx: Some(tx),
+            thread: Some(thread),
         })
     }
 
-    /// Misst ab jetzt den Abgriff einer neuen Engine (siehe [`LoudnessCore::attach`]).
+    /// Misst ab jetzt den Abgriff einer neuen Engine (siehe [`LoudnessCore::attach`]). Ist der
+    /// Thread schon beendet, geht der Abgriff verloren.
     pub fn attach(&self, tap: MasterTap) {
-        let _ = tap;
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(tap);
+        }
     }
 }
 
@@ -295,7 +405,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn core_matches_the_offline_measure_of_the_engine_output() {
         let (mut e, tap) = busy_engine(SR);
         let reader = LoudnessReader::new();
@@ -323,7 +432,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_reset_request_restarts_the_measurement() {
         let (mut e, tap) = busy_engine(SR);
         let reader = LoudnessReader::new();
@@ -350,7 +458,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn attaching_a_new_engine_starts_over_at_its_rate() {
         let (mut e, tap) = busy_engine(SR);
         let reader = LoudnessReader::new();
@@ -375,7 +482,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_overflowing_ring_is_reported() {
         let (mut e, tap) = busy_engine(SR);
         let reader = LoudnessReader::new();
@@ -396,7 +502,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_worker_measures_in_the_background_and_ends_on_drop() {
         let (mut e, tap) = busy_engine(SR);
         let reader = LoudnessReader::new();
@@ -421,7 +526,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn readers_never_see_a_torn_set_of_values() {
         // Der Schreiber legt immer Saetze mit gleichen Werten ab.
         let reader = LoudnessReader::new();

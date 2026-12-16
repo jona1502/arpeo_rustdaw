@@ -32,7 +32,10 @@ impl LiveReading {
 
 /// Laufende Messung eines verschachtelten Stereo Stroms (links, rechts, links, rechts ...).
 pub struct LiveLoudness {
+    meter: ebur128::EbuR128,
     sample_rate: u32,
+    /// Bereinigte Kopie der Eingabe, waechst mit dem groessten Stueck.
+    clean: Vec<f32>,
 }
 
 impl std::fmt::Debug for LiveLoudness {
@@ -46,7 +49,19 @@ impl std::fmt::Debug for LiveLoudness {
 impl LiveLoudness {
     /// Neue Messung fuer `sample_rate`, `None` bei einer Rate, die ebur128 nicht annimmt.
     pub fn new(sample_rate: u32) -> Option<Self> {
-        Some(Self { sample_rate })
+        use ebur128::{EbuR128, Mode};
+        if sample_rate == 0 {
+            return None;
+        }
+        // Das Histogramm haelt Speicher und Rechenzeit der integrierten Lautheit fest, egal wie
+        // lange gemessen wird, und rundet dafuer auf 0,1 LU.
+        let mode = Mode::I | Mode::S | Mode::M | Mode::TRUE_PEAK | Mode::HISTOGRAM;
+        let meter = EbuR128::new(2, sample_rate, mode).ok()?;
+        Some(Self {
+            meter,
+            sample_rate,
+            clean: Vec::new(),
+        })
     }
 
     /// Rate der Messung in Hz.
@@ -57,15 +72,43 @@ impl LiveLoudness {
     /// Nimmt verschachtelte Stereo Frames auf. Ein ungerades letztes Sample wird ignoriert,
     /// `NaN` und unendliche Werte zaehlen als 0.
     pub fn add_interleaved(&mut self, frames: &[f32]) {
-        let _ = frames;
+        let (pairs, _) = frames.as_chunks::<2>();
+        let samples = pairs.as_flattened();
+        if samples.is_empty() {
+            return;
+        }
+        self.clean.clear();
+        self.clean
+            .extend(samples.iter().map(|&x| if x.is_finite() { x } else { 0.0 }));
+        // Fehler gibt es nur bei falscher Kanalzahl oder Laenge, beides ist hier ausgeschlossen.
+        let _ = self.meter.add_frames_f32(&self.clean);
     }
 
     /// Verwirft alles Gemessene, die naechste Messung beginnt bei null.
-    pub fn reset(&mut self) {}
+    pub fn reset(&mut self) {
+        self.meter.reset();
+    }
 
     /// Die aktuellen Werte.
     pub fn reading(&self) -> LiveReading {
-        LiveReading::NONE
+        let lufs = |r: Result<f64, ebur128::Error>| match r {
+            Ok(v) if v.is_finite() => v,
+            _ => f64::NEG_INFINITY,
+        };
+        let peak = (0..2)
+            .filter_map(|c| self.meter.true_peak(c).ok())
+            .filter(|p| p.is_finite())
+            .fold(0.0, f64::max);
+        LiveReading {
+            integrated_lufs: lufs(self.meter.loudness_global()),
+            short_term_lufs: lufs(self.meter.loudness_shortterm()),
+            momentary_lufs: lufs(self.meter.loudness_momentary()),
+            true_peak_dbtp: if peak > 0.0 {
+                20.0 * peak.log10()
+            } else {
+                f64::NEG_INFINITY
+            },
+        }
     }
 }
 
@@ -95,7 +138,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stereo_sine_at_minus_23_dbfs_reads_minus_23_lufs() {
         // EBU Tech 3341, Fall 1: 1 kHz Sinus, -23 dBFS auf beiden Kanaelen, -23 LUFS.
         for sample_rate in [44_100u32, 48_000, 96_000] {
@@ -121,7 +163,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn full_scale_sine_peaks_near_zero_dbtp() {
         let signal = stereo_sine(997.0, 0.0, 48_000, 3.0);
         let r = fed_in_chunks(&signal, 48_000, 2 * 64).reading();
@@ -129,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chunk_size_does_not_change_the_result_and_matches_the_offline_measure() {
         let signal = stereo_sine(440.0, -14.0, 48_000, 6.0);
         let a = fed_in_chunks(&signal, 48_000, 2).reading();
@@ -158,7 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_forgets_everything_measured() {
         let loud = stereo_sine(1000.0, -6.0, 48_000, 3.0);
         let quiet = stereo_sine(1000.0, -30.0, 48_000, 3.0);
@@ -175,7 +214,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn silence_and_bad_input_stay_unmeasured_and_finite_where_measured() {
         let mut m = LiveLoudness::new(48_000).unwrap();
         m.add_interleaved(&[0.0; 2 * 48_000]);

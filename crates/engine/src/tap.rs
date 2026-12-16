@@ -38,8 +38,13 @@ impl MasterTap {
     /// Kopiert so viele ganze Frames wie vorhanden und wie in `out` passen nach `out`
     /// (verschachtelt) und liefert ihre Anzahl. Ein ungerader Rest von `out` bleibt unberuehrt.
     pub fn read(&mut self, out: &mut [f32]) -> usize {
-        let _ = (out, &mut self.consumer);
-        0
+        // Der Schreiber legt nur ganze Frames ab, gelesen werden ebenso nur ganze.
+        let frames = (self.consumer.slots() / 2).min(out.len() / 2);
+        let Some(dst) = out.get_mut(..2 * frames) else {
+            return 0; // kann nicht vorkommen, frames passt in out
+        };
+        let (done, _) = self.consumer.pop_partial_slice(dst);
+        done.len() / 2
     }
 
     /// Frames, die seit dem Anlegen wegen eines vollen Rings verworfen wurden.
@@ -63,7 +68,19 @@ pub(crate) struct TapWriter {
 impl TapWriter {
     /// Schreibt die Frames eines Stuecks, ohne Allokation, Sperre oder Panic.
     pub(crate) fn write(&mut self, frames: &[[f32; 2]]) {
-        let _ = (frames, &mut self.producer, &self.dropped);
+        if frames.is_empty() || self.producer.is_abandoned() {
+            return;
+        }
+        let fit = (self.producer.slots() / 2).min(frames.len());
+        let lost = frames.len() - fit;
+        if lost > 0 {
+            // `as` ist verlustfrei, `usize` hat hoechstens 64 Bit.
+            self.dropped.fetch_add(lost as u64, Ordering::Relaxed);
+        }
+        if let Some(keep) = frames.get(..fit) {
+            // Passt ganz hinein: der Leser kann `slots` inzwischen nur vergroessern.
+            let _ = self.producer.push_partial_slice(keep.as_flattened());
+        }
     }
 }
 
@@ -93,7 +110,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn frames_come_out_in_order_and_paired() {
         let (mut w, mut tap) = master_tap(48_000.0, 64);
         w.write(&frames(0, 10));
@@ -108,7 +124,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_full_ring_drops_whole_frames_and_counts_them() {
         let (mut w, mut tap) = master_tap(48_000.0, 16);
         w.write(&frames(0, 10));
@@ -125,7 +140,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reads_never_split_a_frame() {
         let (mut w, mut tap) = master_tap(48_000.0, 16);
         w.write(&frames(0, 5));
@@ -140,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_a_reader_nothing_is_written_or_counted() {
         let (mut w, tap) = master_tap(48_000.0, 4);
         let dropped = Arc::clone(&tap.dropped);
