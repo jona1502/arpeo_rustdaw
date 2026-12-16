@@ -1,4 +1,5 @@
 //! Filter, Huellkurven, Oszillatoren, Effekte und Instrumente.
+
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
 /// Stereo Delay mit Tempo Sync und Ping Pong.
@@ -13,14 +14,13 @@ pub mod eq;
 pub mod gain;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
 pub mod lfo;
-/// Bandbegrenzte Oszillatoren (PolyBLEP), Sinus, Saege, Rechteck, Dreieck.
-pub mod osc;
-/// Vorgerechnete Klangquellen wie Drum Samples.
 /// Lookahead Peak Limiter.
 pub mod limiter;
+/// Bandbegrenzte Oszillatoren (PolyBLEP), Sinus, Saege, Rechteck, Dreieck.
+pub mod osc;
 /// Algorithmischer Stereo Hall.
 pub mod reverb;
-/// Klangquellen, vorab in Puffer gerechnet.
+/// Vorgerechnete Klangquellen wie Drum Samples.
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
 pub mod sanitize;
