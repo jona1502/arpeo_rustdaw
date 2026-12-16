@@ -131,7 +131,7 @@ pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 24] = [
+    const DEFAULTS: [CommandInfo; 26] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -261,6 +261,18 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TRACK_DELETE,
             title: "Spur löschen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_COLLAPSE_ALL,
+            title: "Alle Spuren einklappen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_EXPAND_ALL,
+            title: "Alle Spuren ausklappen",
             category: "Spur",
             default_keys: &[],
         },
@@ -434,7 +446,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_collapse_and_expand_all_tracks_without_shortcuts() {
         let r = default_registry();
         for (id, text, title) in [
