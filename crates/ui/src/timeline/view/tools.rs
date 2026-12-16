@@ -151,6 +151,7 @@ impl TimelineView {
     /// Clip um oder lässt nur ihn gewählt.
     pub(super) fn finish_drag(&mut self, copy: bool, cx: &mut Context<Self>) {
         let pending = self.click_on_up.take();
+        let spot = self.spot_on_up.take();
         if !self.drag.is_dragging() {
             return;
         }
@@ -199,6 +200,10 @@ impl TimelineView {
                 self.selection.set_single(Some(clip));
             }
             self.emit_primary(cx);
+        }
+        // Edit Modus Spot: ein Klick ohne Zug fragt nach der Startposition.
+        if let Some(clip) = spot.filter(|_| !moved) {
+            self.begin_spot(clip, cx);
         }
         cx.notify();
     }

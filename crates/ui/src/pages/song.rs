@@ -1098,6 +1098,12 @@ impl SongPage {
             .update(cx, |timeline, cx| timeline.set_edit_mode(mode, cx));
     }
 
+    /// Öffnet die Positionseingabe für den gewählten Clip (Befehl "Clip an Position setzen").
+    pub fn spot_selected(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.spot_selected(cx));
+    }
+
     /// Zoomt die Zeitleiste auf den ganzen Song (Befehl "Alles zeigen").
     pub fn zoom_fit_all(&mut self, cx: &mut Context<Self>) {
         self.timeline

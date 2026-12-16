@@ -26,8 +26,8 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT,
-    EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD,
-    MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
+    EDIT_REDO, EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
+    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
     TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
     TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
@@ -1066,6 +1066,9 @@ impl Shell {
                 };
                 self.song_page
                     .update(cx, |page, cx| page.set_edit_mode(mode, cx));
+            }
+            EDIT_SPOT_CLIP if self.page == Page::Song => {
+                self.song_page.update(cx, |page, cx| page.spot_selected(cx))
             }
             VIEW_TOGGLE_FOLLOW => self.song_page.update(cx, |page, cx| page.toggle_follow(cx)),
             VIEW_FIT_ALL => self.song_page.update(cx, |page, cx| page.zoom_fit_all(cx)),

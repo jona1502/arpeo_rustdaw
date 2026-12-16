@@ -43,7 +43,7 @@ use self::gain::GainDragState;
 use super::actions::{
     AddMarker, CancelClipDrag, DeleteClip, DuplicateClip, EditModeGrid, EditModeShuffle,
     EditModeSlip, EditModeSpot, FitAll, FitSelection, KEY_CONTEXT, NextMarker, PrevMarker,
-    SelectAllClips, SplitClip, ToggleFollow, ToggleLoop,
+    SelectAllClips, SplitClip, SpotClip, ToggleFollow, ToggleLoop,
 };
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
@@ -70,12 +70,15 @@ use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::{Cut, scissors_cut};
 use super::selection::{Marquee, Selection};
-use super::shuffle::{shuffle_delete_edit, shuffle_duplicate_edit};
+use super::shuffle::{
+    shuffle_delete_edit, shuffle_duplicate_edit, shuffle_edit, shuffle_move_previews,
+};
 use super::slip::ContentSlip;
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
+use super::spot::{SPOT_HINT, parse_position, spot_edit, spot_preview, spot_text};
 use super::toolstrip::{FitKind, Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
-use crate::design::{FONT_LABEL, HEADER_H};
+use crate::design::{FONT_LABEL, FONT_SMALL, HEADER_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::import::{DropTarget, drop_target_in};
@@ -182,12 +185,17 @@ enum EditSubject {
     Marker(MarkerId),
     /// Der Name eines Clips.
     Clip(ClipId),
+    /// Die Startposition eines Clips (Edit Modus Spot).
+    Spot(ClipId),
 }
 
 /// Die Eingabe an Ort und Stelle.
 struct Editing {
     target: EditSubject,
     field: TextField,
+    /// Enter mit ungültigem Text (nur bei [`EditSubject::Spot`]): das Feld bleibt offen und
+    /// zeigt einen roten Rahmen, bis weiter getippt wird.
+    error: bool,
 }
 
 /// Wofür das Kontextmenü gilt.
@@ -224,6 +232,8 @@ const CLIP_COLORS: usize = 8;
 const MENU_ROW_H: f32 = 26.0;
 /// Kleinste Breite des Eingabefelds beim Umbenennen einer Sektion.
 const MIN_INPUT_W: f32 = 72.0;
+/// Kleinste Breite des Felds für die Startposition (Spot), es fasst `999.4.4.239`.
+const SPOT_INPUT_W: f32 = 120.0;
 
 /// Die Zeitleiste als gpui Ansicht.
 pub struct TimelineView {
@@ -247,6 +257,10 @@ pub struct TimelineView {
     drag: DragState,
     /// Laufender Zug am Inhalt eines Clips (Strg+Alt), siehe [`ContentSlip`].
     content_slip: Option<ContentSlip>,
+    /// Clip, dessen Positionseingabe ein Loslassen ohne Zug öffnet (Edit Modus Spot).
+    spot_on_up: Option<ClipId>,
+    /// Das nächste Zeichnen holt den Fokus in die Zeitleiste (Positionseingabe per Befehl).
+    focus_pending: bool,
     /// Der Zeiger steht auf einem Clip Rand (Mauszeiger Größe ändern).
     hover_edge: bool,
     /// Clip unter dem Zeiger, zeigt seinen Gain Griff.
@@ -309,6 +323,8 @@ impl TimelineView {
             tool: Tool::Select,
             drag: DragState::default(),
             content_slip: None,
+            spot_on_up: None,
+            focus_pending: false,
             hover_edge: false,
             hover_clip: None,
             hover_handle: false,
@@ -988,6 +1004,7 @@ impl TimelineView {
         }
         self.sync_width();
         self.menu = None;
+        self.spot_on_up = None;
         // Ein Klick außerhalb der Eingabe übernimmt sie.
         self.commit_editing(cx);
         let (x, y) = self.local(event.position);
@@ -1060,6 +1077,11 @@ impl TimelineView {
                         y,
                     )
                     .map_or(GrabZone::Body, |(_, _, zone)| zone);
+                    // Im Modus Spot fragt ein Klick ohne Zug nach der Position.
+                    self.spot_on_up = (self.edit_mode.spots_on_click()
+                        && zone == GrabZone::Body
+                        && event.click_count == 1)
+                        .then_some(clip);
                     let pointer = self.pointer(event.position, event.modifiers.control);
                     self.drag.begin(&self.project, track, clip, zone, pointer);
                 }
@@ -1264,10 +1286,14 @@ impl TimelineView {
                 .get(id)
                 .map(|m| m.name.clone())
                 .unwrap_or_default(),
+            EditSubject::Spot(id) => placement_of(&self.project, id)
+                .map(|p| spot_text(p.clip.start, &self.project.tempo_map))
+                .unwrap_or_default(),
         };
         self.editing = Some(Editing {
             target,
             field: TextField::new(text),
+            error: false,
         });
         let focus = self.focus_handle(cx);
         window.focus(&focus, cx);
@@ -1301,6 +1327,13 @@ impl TimelineView {
                         self.emit_edit(edit, cx);
                     }
                 }
+                EditSubject::Spot(id) => {
+                    if let Some(start) =
+                        parse_position(editing.field.text(), &self.project.tempo_map)
+                    {
+                        self.apply_spot(id, start, cx);
+                    }
+                }
             }
             cx.notify();
         }
@@ -1312,6 +1345,49 @@ impl TimelineView {
         }
     }
 
+    /// Öffnet die Positionseingabe (Edit Modus Spot) für `clip`. Das nächste Zeichnen holt den
+    /// Fokus, damit das auch aus der Befehlspalette und dem Menü heraus klappt.
+    pub(super) fn begin_spot(&mut self, clip: ClipId, cx: &mut Context<Self>) {
+        let Some(place) = placement_of(&self.project, clip) else {
+            return;
+        };
+        self.arrange_drag = None;
+        self.menu = None;
+        self.editing = Some(Editing {
+            target: EditSubject::Spot(clip),
+            field: TextField::new(spot_text(place.clip.start, &self.project.tempo_map)),
+            error: false,
+        });
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Öffnet die Positionseingabe für den gewählten Clip (Taste P, Befehl "Clip an Position
+    /// setzen"). Ohne Auswahl oder während eines Zugs passiert nichts.
+    pub fn spot_selected(&mut self, cx: &mut Context<Self>) {
+        if self.drag.is_dragging() || self.content_slip.is_some() {
+            return;
+        }
+        if let Some(clip) = self.selection.primary() {
+            self.begin_spot(clip, cx);
+        }
+    }
+
+    /// Setzt `clip` auf den Beginn `start`, im Modus Shuffle mit nachrückenden Clips.
+    fn apply_spot(&mut self, clip: ClipId, start: Tick, cx: &mut Context<Self>) {
+        if self.edit_mode.ripples() {
+            let Some(primary) = spot_preview(&self.project, clip, start) else {
+                return;
+            };
+            let previews = shuffle_move_previews(&self.project, primary);
+            if let Some(edit) = shuffle_edit(&self.project, &previews, false, || clip) {
+                self.emit_group_edit(edit, cx);
+            }
+        } else if let Some(edit) = spot_edit(&self.project, clip, start) {
+            self.emit_edit(edit, cx);
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.as_mut() else {
             return;
@@ -1320,13 +1396,24 @@ impl TimelineView {
         let m = &k.modifiers;
         match k.key.as_str() {
             "escape" => self.cancel_editing(cx),
+            // Eine ungültige Position schließt das Feld nicht, es zeigt den Fehler.
+            "enter"
+                if matches!(editing.target, EditSubject::Spot(_))
+                    && parse_position(editing.field.text(), &self.project.tempo_map).is_none() =>
+            {
+                editing.error = true;
+            }
             "enter" => self.commit_editing(cx),
-            "backspace" => editing.field.backspace(),
+            "backspace" => {
+                editing.field.backspace();
+                editing.error = false;
+            }
             _ => {
                 if !(m.control || m.alt || m.platform)
                     && let Some(text) = &k.key_char
                 {
                     editing.field.push_text(text);
+                    editing.error = false;
                 }
             }
         }
@@ -1468,7 +1555,12 @@ impl TimelineView {
                 Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
             }
             EditSubject::Marker(id) => self.marker_input_rect(id),
-            EditSubject::Clip(id) => {
+            EditSubject::Clip(id) | EditSubject::Spot(id) => {
+                let min_w = if matches!(target, EditSubject::Spot(_)) {
+                    SPOT_INPUT_W
+                } else {
+                    MIN_INPUT_W
+                };
                 let place = placement_of(&self.project, id)?;
                 let index = self
                     .project
@@ -1482,7 +1574,7 @@ impl TimelineView {
                     top,
                     (&*self.rows).height(index),
                 );
-                Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
+                Some((r.x, r.y, r.w.max(min_w), r.h))
             }
         }
     }
@@ -1525,6 +1617,9 @@ impl Render for TimelineView {
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
+        if std::mem::take(&mut self.focus_pending) {
+            window.focus(&focus, cx);
+        }
         let resizing = matches!(
             self.drag.zone(),
             Some(GrabZone::LeftEdge | GrabZone::RightEdge)
@@ -1555,6 +1650,7 @@ impl Render for TimelineView {
             .on_action(cx.listener(|this, _: &AddMarker, _, cx| this.add_marker_at_playhead(cx)))
             .on_action(cx.listener(|this, _: &PrevMarker, _, cx| this.seek_prev_marker(cx)))
             .on_action(cx.listener(|this, _: &NextMarker, _, cx| this.seek_next_marker(cx)))
+            .on_action(cx.listener(|this, _: &SpotClip, _, cx| this.spot_selected(cx)))
             .on_action(cx.listener(|this, _: &EditModeGrid, _, cx| {
                 this.set_edit_mode(EditMode::Grid, cx);
             }))
@@ -1641,13 +1737,35 @@ impl Render for TimelineView {
                         .whitespace_nowrap()
                         .bg(Hsla::from(t.surface))
                         .border_1()
-                        .border_color(Hsla::from(t.accent))
+                        .border_color(Hsla::from(if editing.error { t.rec } else { t.accent }))
                         .text_size(px(FONT_LABEL))
                         .text_color(Hsla::from(t.text))
                         // Ein Klick ins Feld übernimmt die Eingabe nicht.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(format!("{}\u{258F}", editing.field.text())),
                 );
+                // Die Positionseingabe erklärt unter dem Feld, was sie versteht.
+                if matches!(editing.target, EditSubject::Spot(_)) {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y + h + 2.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .whitespace_nowrap()
+                            .bg(Hsla::from(t.panel))
+                            .border_1()
+                            .border_color(Hsla::from(t.border_strong))
+                            .text_size(px(FONT_SMALL))
+                            .text_color(Hsla::from(if editing.error {
+                                t.rec
+                            } else {
+                                t.text_muted
+                            }))
+                            .child(SPOT_HINT),
+                    );
+                }
             }
         }
         if let Some(menu) = &self.menu {

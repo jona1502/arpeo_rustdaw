@@ -46,7 +46,9 @@ actions!(
         /// Edit Modus Shuffle (3).
         EditModeShuffle,
         /// Edit Modus Spot (4).
-        EditModeSpot
+        EditModeSpot,
+        /// Fragt nach der Startposition des gewählten Clips (P).
+        SpotClip
     ]
 );
 
@@ -70,5 +72,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("2", EditModeSlip, Some(KEY_CONTEXT)),
         KeyBinding::new("3", EditModeShuffle, Some(KEY_CONTEXT)),
         KeyBinding::new("4", EditModeSpot, Some(KEY_CONTEXT)),
+        KeyBinding::new("p", SpotClip, Some(KEY_CONTEXT)),
     ]);
 }
