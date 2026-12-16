@@ -28,18 +28,17 @@ pub struct Grid {
 impl Grid {
     /// Rasterweite in Ticks, `None` bei ausgeschaltetem Raster.
     pub fn step(self) -> Option<u64> {
-        None
+        self.snap.step_ticks(self.meter)
     }
 
     /// Rastet `tick` ein, bei ausgeschaltetem Raster unverändert.
     pub fn snap(self, tick: Tick) -> Tick {
-        let _ = tick;
-        Tick::ZERO
+        self.snap.snap(tick, self.meter)
     }
 
     /// Kürzeste erlaubte Notenlänge: ein Rasterschritt, ohne Raster ein Tick.
     pub fn min_length(self) -> Tick {
-        Tick::ZERO
+        Tick(self.step().unwrap_or(1))
     }
 }
 
@@ -63,7 +62,13 @@ pub struct NoteHit {
 
 /// Sortiert nach `start`, dann `pitch`.
 pub fn sort_notes(notes: &mut [Note]) {
-    let _ = notes;
+    notes.sort_by_key(|n| (n.start, n.pitch));
+}
+
+/// Kopie der Liste, sortiert.
+fn sorted(mut notes: Vec<Note>) -> Vec<Note> {
+    sort_notes(&mut notes);
+    notes
 }
 
 /// Setzt eine Note bei `tick` und `pitch`.
@@ -78,8 +83,46 @@ pub fn place_note(
     grid: Grid,
     last_length: Option<Tick>,
 ) -> Vec<Note> {
-    let _ = (tick, pitch, grid, last_length);
-    notes.to_vec()
+    let start = grid.snap(tick);
+    let pitch = pitch.min(MAX_PITCH);
+    if notes.iter().any(|n| n.start == start && n.pitch == pitch) {
+        return notes.to_vec();
+    }
+    let length = last_length
+        .or_else(|| grid.step().map(Tick))
+        .unwrap_or(FALLBACK_LENGTH);
+    let mut out = notes.to_vec();
+    out.push(Note {
+        start,
+        length,
+        pitch,
+        velocity: DEFAULT_VELOCITY,
+    });
+    sorted(out)
+}
+
+/// Die Noten an den (sortierten, gültigen) Indizes `idx`, zum Ändern.
+fn picked<'a>(notes: &'a mut [Note], idx: &'a [usize]) -> impl Iterator<Item = &'a mut Note> {
+    notes
+        .iter_mut()
+        .enumerate()
+        .filter(|(i, _)| idx.binary_search(i).is_ok())
+        .map(|(_, n)| n)
+}
+
+/// Höchste MIDI Tonhöhe.
+const MAX_PITCH: u8 = 127;
+
+/// Die gültigen, nicht doppelten Indizes aus `selected` als Notenliste Positionen.
+fn valid(notes: &[Note], selected: &[usize]) -> Vec<usize> {
+    let mut v: Vec<usize> = selected
+        .iter()
+        .copied()
+        .filter(|i| *i < notes.len())
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// Verschiebt die gewählten Noten um `delta_tick` und `delta_pitch`.
@@ -93,30 +136,61 @@ pub fn move_notes(
     delta_pitch: i32,
     grid: Grid,
 ) -> Vec<Note> {
-    let _ = (selected, delta_tick, delta_pitch, grid);
-    notes.to_vec()
+    let idx = valid(notes, selected);
+    let chosen: Vec<Note> = idx.iter().filter_map(|i| notes.get(*i).copied()).collect();
+    let Some(first) = chosen.iter().map(|n| n.start.0).min() else {
+        return notes.to_vec();
+    };
+    let want = Tick(first.saturating_add_signed(delta_tick));
+    let dt = i128::from(grid.snap(want).0) - i128::from(first);
+    let low = chosen.iter().map(|n| i32::from(n.pitch)).min().unwrap_or(0);
+    let high = chosen.iter().map(|n| i32::from(n.pitch)).max().unwrap_or(0);
+    let dp = delta_pitch.clamp(-low, i32::from(MAX_PITCH) - high);
+    let mut out = notes.to_vec();
+    for note in picked(&mut out, &idx) {
+        let start = (i128::from(note.start.0) + dt).clamp(0, i128::from(u64::MAX));
+        note.start = Tick(u64::try_from(start).unwrap_or(0));
+        let pitch = (i32::from(note.pitch) + dp).clamp(0, i32::from(MAX_PITCH));
+        note.pitch = u8::try_from(pitch).unwrap_or(note.pitch);
+    }
+    sorted(out)
 }
 
 /// Zieht den rechten Rand der Note `index` auf `new_end` (gerastet).
 ///
 /// Die Länge ist mindestens [`Grid::min_length`], der Anfang bleibt.
 pub fn resize_note(notes: &[Note], index: usize, new_end: Tick, grid: Grid) -> Vec<Note> {
-    let _ = (index, new_end, grid);
-    notes.to_vec()
+    let mut out = notes.to_vec();
+    if let Some(note) = out.get_mut(index) {
+        let end = grid.snap(new_end);
+        let length = end.saturating_sub(note.start);
+        note.length = length.max(grid.min_length());
+    }
+    out
 }
 
 /// Löscht die gewählten Noten.
 pub fn delete_notes(notes: &[Note], selected: &[usize]) -> Vec<Note> {
-    let _ = selected;
-    notes.to_vec()
+    let idx = valid(notes, selected);
+    let keep = |i: &usize| idx.binary_search(i).is_err();
+    let out = notes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| keep(i))
+        .map(|(_, n)| *n)
+        .collect();
+    sorted(out)
 }
 
 /// Setzt die Velocity der gewählten Noten, geklemmt auf höchstens 127.
 ///
 /// 0 ist erlaubt, bedeutet in MIDI aber Note Off. Die Ansicht sollte nur 1..=127 anbieten.
 pub fn set_velocity(notes: &[Note], selected: &[usize], velocity: u8) -> Vec<Note> {
-    let _ = (selected, velocity);
-    notes.to_vec()
+    let mut out = notes.to_vec();
+    for note in picked(&mut out, &valid(notes, selected)) {
+        note.velocity = velocity.min(MAX_PITCH);
+    }
+    out
 }
 
 /// Quantisiert die Anfänge der gewählten Noten, die Länge bleibt.
@@ -124,8 +198,14 @@ pub fn set_velocity(notes: &[Note], selected: &[usize], velocity: u8) -> Vec<Not
 /// `strength` in Prozent (über 100 zählt als 100): 100 setzt den Anfang aufs Raster, 50 zieht
 /// ihn halb dorthin, 0 ändert nichts. Bei ausgeschaltetem Raster bleibt alles gleich.
 pub fn quantize(notes: &[Note], selected: &[usize], grid: Grid, strength: u8) -> Vec<Note> {
-    let _ = (selected, grid, strength);
-    notes.to_vec()
+    let strength = i128::from(strength.min(100));
+    let mut out = notes.to_vec();
+    for note in picked(&mut out, &valid(notes, selected)) {
+        let diff = i128::from(grid.snap(note.start).0) - i128::from(note.start.0);
+        let start = i128::from(note.start.0) + diff * strength / 100;
+        note.start = Tick(u64::try_from(start).unwrap_or(note.start.0));
+    }
+    sorted(out)
 }
 
 /// Welche Note liegt bei `tick` und `pitch`?
@@ -133,28 +213,49 @@ pub fn quantize(notes: &[Note], selected: &[usize], grid: Grid, strength: u8) ->
 /// Der rechte Rand ist die letzte `edge_zone` Ticks der Note, höchstens die halbe Länge, damit
 /// kurze Noten einen Körper behalten. Bei Überlappung gewinnt die später in der Liste.
 pub fn hit_test(notes: &[Note], tick: Tick, pitch: u8, edge_zone: u64) -> Option<NoteHit> {
-    let _ = (notes, tick, pitch, edge_zone);
-    None
+    let (index, note) = notes.iter().enumerate().rev().find(|(_, n)| {
+        n.pitch == pitch && n.start <= tick && tick < n.start.saturating_add(n.length)
+    })?;
+    let zone = edge_zone.min(note.length.0 / 2);
+    let edge_from = note
+        .start
+        .saturating_add(note.length)
+        .0
+        .saturating_sub(zone);
+    let part = if zone > 0 && tick.0 >= edge_from {
+        NotePart::RightEdge
+    } else {
+        NotePart::Body
+    };
+    Some(NoteHit { index, part })
 }
 
 /// Schneidet die Noten auf einen Clip der Länge `len`: Noten ab `len` fallen weg, längere
 /// werden gekürzt. Nötig nur auf Wunsch, die Piano Roll lässt Noten über das Ende hinaus zu.
 pub fn clamp_to_clip(notes: &[Note], len: Tick) -> Vec<Note> {
-    let _ = len;
-    notes.to_vec()
+    notes
+        .iter()
+        .filter(|n| n.start < len)
+        .map(|n| Note {
+            length: n.length.min(len.saturating_sub(n.start)),
+            ..*n
+        })
+        .collect()
 }
 
 /// Name der Tonhöhe mit Oktave nach der C4 Konvention: 60 ist "C4" (wissenschaftlich, 0 ist
 /// "C-1"), schwarze Tasten mit Kreuz, zum Beispiel "C#4".
 pub fn pitch_name(pitch: u8) -> String {
-    let _ = pitch;
-    String::new()
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let name = NAMES.get(usize::from(pitch % 12)).copied().unwrap_or("?");
+    format!("{name}{}", i16::from(pitch / 12) - 1)
 }
 
 /// Ob die Taste auf der Klaviatur schwarz ist (Cis, Dis, Fis, Gis, Ais).
 pub fn is_black_key(pitch: u8) -> bool {
-    let _ = pitch;
-    false
+    matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
 }
 
 #[cfg(test)]
@@ -180,7 +281,6 @@ mod tests {
     const SIXTEENTH: u64 = PPQ / 4;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_step_and_min_length() {
         assert_eq!(grid(Snap::Div(16)).step(), Some(SIXTEENTH));
         assert_eq!(grid(Snap::Div(16)).min_length(), Tick(SIXTEENTH));
@@ -191,7 +291,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn place_snaps_and_uses_grid_length_and_default_velocity() {
         let out = place_note(&[], Tick(250), 60, grid(Snap::Div(16)), None);
         assert_eq!(
@@ -206,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn place_prefers_last_length_then_fallback_and_clamps_pitch() {
         let g = grid(Snap::Off);
         assert_eq!(place_note(&[], Tick(5), 200, g, None)[0].pitch, 127);
@@ -219,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn place_keeps_the_list_sorted_and_ignores_duplicates() {
         let g = grid(Snap::Div(4));
         let notes = vec![n(0, 10, 60), n(PPQ * 2, 10, 60)];
@@ -230,7 +327,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_snaps_the_earliest_note_and_keeps_distances() {
         let notes = vec![n(0, 100, 60), n(PPQ / 2, 100, 64)];
         let out = move_notes(&notes, &[0, 1], 1000, 2, grid(Snap::Div(4)));
@@ -240,7 +336,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_never_goes_before_zero_or_out_of_pitch_range() {
         let notes = vec![n(100, 50, 1), n(300, 50, 126)];
         let out = move_notes(&notes, &[0, 1], -5000, 10, grid(Snap::Off));
@@ -252,7 +347,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_resorts_and_skips_invalid_indices() {
         let notes = vec![n(0, 100, 60), n(100, 100, 60)];
         let out = move_notes(&notes, &[0, 9], 300, 0, grid(Snap::Off));
@@ -261,7 +355,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resize_snaps_the_end_and_keeps_a_minimum() {
         let notes = vec![n(0, PPQ, 60)];
         let g = grid(Snap::Div(16));
@@ -279,14 +372,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delete_removes_only_the_selected_notes() {
         let notes = vec![n(0, 1, 60), n(1, 1, 61), n(2, 1, 62)];
         assert_eq!(delete_notes(&notes, &[0, 2, 7]), vec![n(1, 1, 61)]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_is_clamped_to_127() {
         let notes = vec![n(0, 1, 60), n(1, 1, 61)];
         let out = set_velocity(&notes, &[1], 255);
@@ -295,7 +386,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn quantize_by_strength_keeps_the_length() {
         let notes = vec![n(100, 33, 60)];
         let g = grid(Snap::Div(4));
@@ -309,7 +399,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_test_finds_body_and_right_edge() {
         let notes = vec![n(100, 400, 60)];
         let body = hit_test(&notes, Tick(200), 60, 50).expect("body");
@@ -322,7 +411,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_test_keeps_a_body_on_short_notes_and_prefers_later_notes() {
         let short = vec![n(0, 10, 60)];
         let hit = hit_test(&short, Tick(0), 60, 1000).expect("hit");
@@ -335,7 +423,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamp_to_clip_drops_and_shortens() {
         let notes = vec![n(0, 100, 60), n(90, 100, 61), n(120, 10, 62)];
         assert_eq!(
@@ -345,7 +432,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pitch_names_follow_the_c4_convention() {
         assert_eq!(pitch_name(60), "C4");
         assert_eq!(pitch_name(61), "C#4");
@@ -355,7 +441,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn black_keys_are_the_five_sharps_of_each_octave() {
         let black: Vec<u8> = (60..72).filter(|p| is_black_key(*p)).collect();
         assert_eq!(black, vec![61, 63, 66, 68, 70]);

@@ -2,7 +2,7 @@
 
 pub mod notes;
 
-use rustdaw_model::{ClipId, Note, Project, TrackId};
+use rustdaw_model::{ClipContent, ClipId, Note, Project, TrackId};
 
 use crate::history::{Commands, Edit};
 
@@ -40,7 +40,14 @@ impl NotesEdit {
 
     /// Setzt die Notenliste des Clips auf `notes`.
     fn set(&self, project: &mut Project, notes: &[Note]) {
-        let _ = (project, notes);
+        let content = project
+            .track_mut(self.track)
+            .and_then(|t| t.clips.iter_mut().find(|c| c.id == self.clip))
+            .map(|c| &mut c.content);
+        if let Some(ClipContent::Midi { notes: stored }) = content {
+            stored.clear();
+            stored.extend_from_slice(notes);
+        }
     }
 }
 
@@ -58,14 +65,14 @@ impl Edit for NotesEdit {
     }
 
     fn label(&self) -> String {
-        String::new()
+        self.label.to_owned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{AssetId, Clip, ClipContent, Rgb, Tick, Track, TrackKind};
+    use rustdaw_model::{AssetId, Clip, Rgb, Tick, Track, TrackKind};
 
     fn note(start: u64) -> Note {
         Note {
@@ -110,7 +117,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn apply_and_revert_swap_the_note_list() {
         let mut p = project(ClipContent::Midi {
             notes: vec![note(0)],
@@ -123,7 +129,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn missing_track_or_clip_and_audio_clips_stay_untouched() {
         let midi = ClipContent::Midi { notes: vec![] };
         for (t, c) in [(2, 7), (1, 8)] {
@@ -142,7 +147,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn label_is_the_german_text_and_no_engine_commands() {
         let e = edit(1, 7);
         assert_eq!(e.label(), "Note setzen");
