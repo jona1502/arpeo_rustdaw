@@ -131,6 +131,9 @@ pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 /// Kennung: neues, leeres Projekt anlegen.
 pub const FILE_NEW_PROJECT: CommandId = CommandId("file.new_project");
 
+/// Kennung: Tempo aus dem gewählten Audio Clip erkennen.
+pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
+
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
     const DEFAULTS: [CommandInfo; 27] = [
@@ -639,5 +642,17 @@ mod tests {
             .filter(|c| c.default_keys.contains(&"f1"))
             .count();
         assert_eq!(f1, 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_detect_tempo_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(TOOLS_DETECT_TEMPO).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "tools.detect_tempo");
+        assert_eq!(info.title, "Tempo erkennen");
+        assert_eq!(info.category, "Werkzeuge");
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "tempo").contains(&TOOLS_DETECT_TEMPO));
     }
 }

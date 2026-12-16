@@ -296,4 +296,13 @@ mod tests {
             .expect("Eintrag fehlt");
         assert_eq!(items[at - 1], MenuItem::Separator);
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tools_starts_with_the_enabled_tempo_detection() {
+        use crate::commands::TOOLS_DETECT_TEMPO;
+        let items = Menu::Tools.items();
+        assert_eq!(items.first(), Some(&MenuItem::Command(TOOLS_DETECT_TEMPO)));
+        assert!(!items.iter().any(|i| matches!(i, MenuItem::Disabled(_))));
+    }
 }
