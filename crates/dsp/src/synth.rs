@@ -226,10 +226,11 @@ impl<const N: usize> Synth<N> {
     /// Note an, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
     ///
     /// Ist die Warteschlange voll, wird die Note verworfen.
-    pub fn note_on(&mut self, note: u8, velocity: f32, sample_offset: usize) {
+    pub fn note_on(&mut self, note: u8, velocity: f32, sample_offset: usize) -> bool {
         let velocity = finite_or(velocity, 0.0).clamp(0.0, 1.0);
         self.events
             .push(sample_offset, EventKind::NoteOn { note, velocity });
+        true
     }
 
     /// Note aus, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
@@ -506,7 +507,9 @@ mod tests {
         let (mut lb, mut rb) = (Vec::new(), Vec::new());
         for i in 0..4 {
             match i {
-                0 => b.note_on(57, 0.8, 10),
+                0 => {
+                    b.note_on(57, 0.8, 10);
+                }
                 1 => {
                     b.note_off(57, 400 - 256);
                     b.note_on(64, 0.8, 500 - 256);
@@ -653,5 +656,45 @@ mod tests {
         }
         let (l, _) = block(&mut s, 512);
         assert!(l.iter().all(|v| v.is_finite()));
+    }
+
+    /// Fuellt die Warteschlange bis auf `free` Plaetze mit wirkungslosen Ereignissen.
+    fn fill_queue(s: &mut Synth<4>, free: usize) {
+        for _ in 0..EVENT_CAP - free {
+            s.sustain_pedal(false, 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn note_on_reports_whether_it_was_queued() {
+        let mut s = synth(quick());
+        fill_queue(&mut s, 1);
+        assert!(s.note_on(60, 1.0, 0), "der letzte Platz");
+        assert!(!s.note_on(62, 1.0, 0), "voll, verworfen");
+        let (l, _) = block(&mut s, 256);
+        assert!(energy(&l) > 0.0);
+        assert_eq!(s.active_voices(), 1, "nur die eingereihte Note klingt");
+        assert!(s.note_on(64, 1.0, 0), "nach dem Block ist wieder Platz");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_note_off_that_does_not_fit_still_ends_its_note() {
+        // Das Ein bekommt den letzten Platz, das Aus passt nicht mehr. Es darf nicht vor dem Ein
+        // greifen, sonst haengt die Note.
+        let mut s = synth(quick());
+        fill_queue(&mut s, 1);
+        assert!(s.note_on(60, 1.0, 10));
+        s.note_off(60, 20);
+        let (l, _) = block(&mut s, 256);
+        assert!(energy(&l[10..]) > 0.0, "die Note klingt");
+        // Release 50 ms: nach 0,2 s ist alles still.
+        for _ in 0..40 {
+            block(&mut s, 256);
+        }
+        assert_eq!(s.active_voices(), 0, "Note haengt");
+        let (l, _) = block(&mut s, 256);
+        assert_eq!(energy(&l), 0.0);
     }
 }
