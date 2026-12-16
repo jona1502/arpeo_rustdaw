@@ -5,6 +5,7 @@
 //! Ereignisse tragen einen Sample Versatz und greifen sample genau im Block.
 
 use crate::envelope::{Adsr, AdsrParams};
+use crate::events::EventQueue;
 use crate::lfo::{Lfo, LfoShape};
 use crate::osc::{Oscillator, Waveform};
 use crate::svf::{FilterMode, Svf};
@@ -100,17 +101,6 @@ enum EventKind {
     Sustain(bool),
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Event {
-    offset: usize,
-    kind: EventKind,
-}
-
-const NO_EVENT: Event = Event {
-    offset: 0,
-    kind: EventKind::Sustain(false),
-};
-
 /// Eine Stimme mit zwei Oszillatoren, Filter und zwei Huellkurven.
 #[derive(Clone, Debug)]
 struct Voice {
@@ -167,8 +157,7 @@ pub struct Synth<const N: usize> {
     voices: [Voice; N],
     pool: VoicePool<N>,
     lfo: Lfo,
-    events: [Event; EVENT_CAP],
-    event_count: usize,
+    events: EventQueue<EventKind, EVENT_CAP>,
 }
 
 impl<const N: usize> Synth<N> {
@@ -185,8 +174,7 @@ impl<const N: usize> Synth<N> {
             voices: std::array::from_fn(|_| Voice::new(sample_rate)),
             pool: VoicePool::new(params.voice_mode, params.steal_policy),
             lfo: Lfo::new(sample_rate),
-            events: [NO_EVENT; EVENT_CAP],
-            event_count: 0,
+            events: EventQueue::new(),
         };
         s.set_params(&params);
         s
@@ -235,55 +223,36 @@ impl<const N: usize> Synth<N> {
         }
     }
 
-    fn push(&mut self, event: Event) -> bool {
-        match self.events.get_mut(self.event_count) {
-            Some(slot) => {
-                *slot = event;
-                self.event_count += 1;
-                true
-            }
-            None => false,
-        }
-    }
-
     /// Note an, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
     ///
     /// Ist die Warteschlange voll, wird die Note verworfen.
     pub fn note_on(&mut self, note: u8, velocity: f32, sample_offset: usize) {
         let velocity = finite_or(velocity, 0.0).clamp(0.0, 1.0);
-        self.push(Event {
-            offset: sample_offset,
-            kind: EventKind::NoteOn { note, velocity },
-        });
+        self.events
+            .push(sample_offset, EventKind::NoteOn { note, velocity });
     }
 
     /// Note aus, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
     ///
     /// Ist die Warteschlange voll, greift das Ereignis sofort, damit keine Note haengt.
     pub fn note_off(&mut self, note: u8, sample_offset: usize) {
-        let e = Event {
-            offset: sample_offset,
-            kind: EventKind::NoteOff { note },
-        };
-        if !self.push(e) {
-            self.apply(e.kind);
+        let kind = EventKind::NoteOff { note };
+        if !self.events.push(sample_offset, kind) {
+            self.apply(kind);
         }
     }
 
     /// Sustain Pedal.
     pub fn sustain_pedal(&mut self, down: bool, sample_offset: usize) {
-        let e = Event {
-            offset: sample_offset,
-            kind: EventKind::Sustain(down),
-        };
-        if !self.push(e) {
-            self.apply(e.kind);
+        let kind = EventKind::Sustain(down);
+        if !self.events.push(sample_offset, kind) {
+            self.apply(kind);
         }
     }
 
     /// Laesst alle Noten sofort ausklingen und verwirft wartende Ereignisse.
     pub fn all_notes_off(&mut self) {
-        self.event_count = 0;
+        self.events.clear();
         let mask = self.pool.all_notes_off();
         self.release_mask(mask);
     }
@@ -354,21 +323,9 @@ impl<const N: usize> Synth<N> {
 
     /// Fuehrt alle Ereignisse aus, die bis `pos` faellig sind, in Eingangsreihenfolge.
     fn apply_due(&mut self, pos: usize) {
-        let count = self.event_count;
-        let mut keep = 0;
-        for i in 0..count {
-            let Some(&e) = self.events.get(i) else { break };
-            if e.offset <= pos {
-                self.apply(e.kind);
-            } else {
-                if let Some(slot) = self.events.get_mut(keep) {
-                    *slot = e;
-                }
-                keep += 1;
-            }
+        while let Some(kind) = self.events.pop_due(pos) {
+            self.apply(kind);
         }
-        // Waehrend `apply` kommen keine neuen Ereignisse dazu.
-        self.event_count = keep;
     }
 
     /// Rechnet einen Block und ueberschreibt die Puffer.
@@ -382,13 +339,7 @@ impl<const N: usize> Synth<N> {
         let mut pos = 0;
         while pos < len {
             self.apply_due(pos);
-            let next = self
-                .events
-                .iter()
-                .take(self.event_count)
-                .map(|e| e.offset)
-                .min()
-                .unwrap_or(len);
+            let next = self.events.next_offset().unwrap_or(len);
             let end = next.clamp(pos + 1, len);
             let mut s = pos;
             while s < end {
@@ -401,9 +352,7 @@ impl<const N: usize> Synth<N> {
             pos = end;
         }
         // Wartende Ereignisse ruecken in den naechsten Block.
-        for e in self.events.iter_mut().take(self.event_count) {
-            e.offset = e.offset.saturating_sub(len);
-        }
+        self.events.advance(len);
 
         for s in left.iter_mut().take(len).chain(right.iter_mut().take(len)) {
             if !s.is_finite() {

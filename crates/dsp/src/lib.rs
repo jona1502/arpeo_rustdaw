@@ -12,6 +12,8 @@ pub mod effect;
 pub mod envelope;
 /// Parametrischer Equalizer aus fuenf Biquad Baendern.
 pub mod eq;
+/// Ereigniswarteschlange fester Groesse mit Sample Versatz.
+pub mod events;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
@@ -22,6 +24,8 @@ pub mod limiter;
 pub mod osc;
 /// Algorithmischer Stereo Hall.
 pub mod reverb;
+/// Sampler Instrument mit Tonhoehe, Huellkurve, One Shot, Gate und Loop.
+pub mod sampler;
 /// Vorgerechnete Klangquellen wie Drum Samples.
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
