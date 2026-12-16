@@ -115,6 +115,42 @@ pub fn is_default_output(wanted: Option<&str>, default_name: Option<&str>) -> bo
     }
 }
 
+/// Die Umgebungsvariable, aus der das ALSA Plugin von PipeWire beim Öffnen eines Geräts das
+/// Ziel liest (`target.object` des Streams). Leer heißt: kein Ziel, das Standardgerät.
+pub const TARGET_VAR: &str = "PIPEWIRE_NODE";
+
+/// Wohin der Stream geht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Der Systemstandard: das ALSA Gerät `default`, PipeWire wählt das Standardgerät.
+    System,
+    /// Ein PipeWire Gerät mit diesem `node.name`, über das ALSA Gerät `default`.
+    Node(String),
+    /// Ein ALSA Gerät mit diesem Namen, ohne Ziel für PipeWire.
+    Alsa(String),
+}
+
+/// Wohin die Auswahl `output` den Stream schickt: ohne Auswahl und mit `default` an den
+/// Systemstandard, mit [`crate::system_audio::NODE_PREFIX`] an ein PipeWire Gerät, sonst an das
+/// ALSA Gerät dieses Namens.
+pub fn route_of(_output: Option<&str>) -> Route {
+    Route::System
+}
+
+/// Der Wert für [`TARGET_VAR`] bei dieser Route: der Knoten, sonst leer (kein Ziel).
+pub fn target_value(_route: &Route) -> &str {
+    ""
+}
+
+/// Ob ein PipeWire Gerät da ist, nach der Antwort von `pw-dump`. Lässt sich PipeWire nicht
+/// fragen, wird es versucht: der Stream öffnet dann und PipeWire wählt notfalls selbst.
+pub fn check_node(
+    _system: Result<crate::system_audio::SystemNodes, crate::system_audio::ToolError>,
+    _node: &str,
+) -> Result<(), String> {
+    Ok(())
+}
+
 /// Ein Auftrag für den Thread.
 type Job = Box<dyn FnOnce(&mut Slot) + Send>;
 
@@ -349,6 +385,50 @@ mod tests {
             }
         }
         assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn routes_tell_the_system_default_a_node_and_an_alsa_device_apart() {
+        assert_eq!(route_of(None), Route::System);
+        assert_eq!(route_of(Some("default")), Route::System);
+        assert_eq!(
+            route_of(Some("pw-node:alsa_output.usb-Volt")),
+            Route::Node("alsa_output.usb-Volt".into())
+        );
+        assert_eq!(
+            route_of(Some("hw:CARD=Generic,DEV=0")),
+            Route::Alsa("hw:CARD=Generic,DEV=0".into())
+        );
+        assert_eq!(route_of(Some("pw-node:")), Route::Alsa("pw-node:".into()));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn only_a_node_sets_a_target() {
+        assert_eq!(target_value(&Route::Node("x".into())), "x");
+        assert_eq!(target_value(&Route::System), "");
+        assert_eq!(target_value(&Route::Alsa("hw:0".into())), "");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_node_pipewire_does_not_know_is_an_error_but_an_unknown_answer_is_not() {
+        use crate::system_audio::{Node, SystemNodes, ToolError};
+        let system = || SystemNodes {
+            sinks: vec![Node {
+                name: "alsa_output.usb-Volt".into(),
+                label: "Volt 1".into(),
+            }],
+            ..SystemNodes::default()
+        };
+        assert_eq!(check_node(Ok(system()), "alsa_output.usb-Volt"), Ok(()));
+        let err = check_node(Ok(system()), "alsa_output.weg").unwrap_err();
+        assert!(err.contains("alsa_output.weg"), "{err}");
+        assert_eq!(
+            check_node(Err(ToolError::Missing("pw-dump".into())), "alsa_output.weg"),
+            Ok(())
+        );
     }
 
     #[test]

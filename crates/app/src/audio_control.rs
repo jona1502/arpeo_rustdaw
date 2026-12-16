@@ -19,6 +19,7 @@ use rustdaw_ui::chrome::AudioInfo;
 use crate::audio_conf::{self, AudioConf};
 use crate::bridge::{BridgeParts, EngineHandle, Started, start_output};
 use crate::stream_host::{ConfigRange, Opened, StreamPlan};
+use crate::system_audio::SystemNodes;
 
 /// Die Raten, die das Fenster anbietet, wenn das Gerät sie kann.
 pub const STANDARD_RATES: [u32; 8] = [
@@ -78,6 +79,36 @@ pub fn caps_from_ranges(
 /// schreibt für belegte "unable to open slave" auf stderr.
 pub fn input_check_needed(saved: Option<&str>, default_input: Option<&str>) -> bool {
     saved.is_some_and(|name| default_input != Some(name))
+}
+
+/// Baut die Liste für das Fenster.
+///
+/// Vorne steht der Systemstandard (`default_output`, die Fähigkeiten des ALSA Geräts
+/// `default`), beschriftet mit dem Gerät, auf das er gerade zeigt. Dahinter die Geräte von
+/// PipeWire aus `system` mit ihren Namen, sie spielen über dasselbe ALSA Gerät und haben
+/// dessen Fähigkeiten. Zuletzt die ALSA Geräte als technische Einträge für "Erweitert", ohne
+/// `default`, `pipewire` und `pulse`, die nur weitere Namen des Systemstandards sind. Ohne
+/// PipeWire bleiben Systemstandard und ALSA Geräte, mit einem Hinweis.
+pub fn build_list(
+    host: String,
+    _default_output: Option<DeviceCaps>,
+    _default_input: Option<DeviceCaps>,
+    _system: Result<SystemNodes, String>,
+    _alsa_outputs: Vec<DeviceCaps>,
+    _alsa_inputs: Vec<DeviceCaps>,
+) -> DeviceList {
+    DeviceList {
+        host,
+        outputs: Vec::new(),
+        inputs: Vec::new(),
+        notice: None,
+    }
+}
+
+/// Ob die Prüfung der gemerkten Eingabe `saved` alle ALSA Geräte abfragen muss. Ein PipeWire
+/// Gerät findet sich ohne sie, und die Abfrage schreibt "unable to open slave" auf stderr.
+pub fn input_check_scans_alsa(_saved: &str) -> bool {
+    true
 }
 
 /// Fragt Ausgabe- und Eingabegeräte des Standard Hosts ab. Läuft im Thread des Hosts, die
@@ -729,6 +760,176 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, AudioEvent::Applied { .. }))
         );
+    }
+
+    fn caps_named(name: &str, rates: &[u32]) -> DeviceCaps {
+        DeviceCaps {
+            name: name.into(),
+            channels: vec![2],
+            sample_rates: rates.to_vec(),
+            default_rate: Some(48_000),
+            buffer: Some((32, 8192)),
+            ..DeviceCaps::default()
+        }
+    }
+
+    fn nodes() -> SystemNodes {
+        use crate::system_audio::Node;
+        let node = |name: &str, label: &str| Node {
+            name: name.into(),
+            label: label.into(),
+        };
+        SystemNodes {
+            sinks: vec![
+                node("alsa_output.hdmi", "HDMI Digitales Stereo"),
+                node("alsa_output.usb-Volt", "Volt 1 Analoges Stereo"),
+            ],
+            sources: vec![node("alsa_input.usb-Volt", "Volt 1 Analoges Stereo")],
+            default_sink: Some("alsa_output.usb-Volt".into()),
+            default_source: Some("alsa_input.usb-Volt".into()),
+        }
+    }
+
+    fn alsa_outputs() -> Vec<DeviceCaps> {
+        ["pipewire", "pulse", "default", "sysdefault:CARD=Generic"]
+            .into_iter()
+            .map(|n| DeviceCaps {
+                is_default: n == "default",
+                ..caps_named(n, &[44_100, 48_000])
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_list_starts_with_the_system_default_named_after_its_device() {
+        let list = build_list(
+            "ALSA".into(),
+            Some(caps_named("default", &[44_100, 48_000, 96_000])),
+            Some(caps_named("default", &[48_000])),
+            Ok(nodes()),
+            alsa_outputs(),
+            vec![caps_named("front:CARD=C960,DEV=0", &[48_000])],
+        );
+        let first = &list.outputs[0];
+        assert_eq!(first.name, "default");
+        assert_eq!(first.label, "Systemstandard (Volt 1 Analoges Stereo)");
+        assert_eq!(first.hardware.as_deref(), Some("Volt 1 Analoges Stereo"));
+        assert!(first.is_default && !first.advanced);
+        assert_eq!(
+            list.default_output().map(|d| d.name.as_str()),
+            Some("default")
+        );
+        assert_eq!(
+            list.inputs[0].label,
+            "Systemstandard (Volt 1 Analoges Stereo)"
+        );
+        assert_eq!(list.notice, None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pipewire_devices_follow_with_their_names_and_the_caps_of_the_default() {
+        let default = caps_named("default", &[44_100, 48_000, 96_000]);
+        let list = build_list(
+            "ALSA".into(),
+            Some(default.clone()),
+            Some(caps_named("default", &[48_000])),
+            Ok(nodes()),
+            Vec::new(),
+            Vec::new(),
+        );
+        let named: Vec<(&str, &str)> = list.outputs[1..]
+            .iter()
+            .map(|d| (d.name.as_str(), d.label.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("pw-node:alsa_output.hdmi", "HDMI Digitales Stereo"),
+                ("pw-node:alsa_output.usb-Volt", "Volt 1 Analoges Stereo"),
+            ]
+        );
+        for d in &list.outputs[1..] {
+            assert!(!d.is_default && !d.advanced);
+            assert_eq!(d.sample_rates, default.sample_rates);
+            assert_eq!(d.buffer, default.buffer);
+        }
+        assert_eq!(list.inputs[1].name, "pw-node:alsa_input.usb-Volt");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alsa_devices_come_last_as_advanced_without_the_aliases_of_the_default() {
+        let list = build_list(
+            "ALSA".into(),
+            Some(caps_named("default", &[48_000])),
+            Some(caps_named("default", &[48_000])),
+            Ok(nodes()),
+            alsa_outputs(),
+            vec![caps_named("front:CARD=C960,DEV=0", &[48_000])],
+        );
+        let advanced: Vec<&str> = list
+            .outputs
+            .iter()
+            .filter(|d| d.advanced)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(advanced, ["sysdefault:CARD=Generic"]);
+        assert!(
+            list.outputs
+                .last()
+                .is_some_and(|d| d.advanced && !d.is_default)
+        );
+        assert_eq!(
+            list.outputs.iter().filter(|d| d.name == "default").count(),
+            1
+        );
+        assert!(list.inputs.last().is_some_and(|d| d.advanced));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn without_pipewire_the_default_and_alsa_remain_with_a_notice() {
+        let list = build_list(
+            "ALSA".into(),
+            Some(caps_named("default", &[48_000])),
+            None,
+            Err("pw-dump nicht gefunden".into()),
+            alsa_outputs(),
+            Vec::new(),
+        );
+        assert_eq!(list.outputs[0].label, "Systemstandard");
+        assert_eq!(list.outputs[0].hardware, None);
+        assert_eq!(list.outputs.len(), 2);
+        assert!(list.inputs.is_empty());
+        let notice = list.notice.expect("Hinweis");
+        assert!(notice.contains("pw-dump nicht gefunden"), "{notice}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_default_sink_pipewire_does_not_list_leaves_the_plain_label() {
+        let mut system = nodes();
+        system.default_sink = Some("weg".into());
+        system.default_source = None;
+        let list = build_list(
+            "ALSA".into(),
+            Some(caps_named("default", &[48_000])),
+            Some(caps_named("default", &[48_000])),
+            Ok(system),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(list.outputs[0].label, "Systemstandard");
+        assert_eq!(list.inputs[0].label, "Systemstandard");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn only_an_alsa_input_needs_the_alsa_scan() {
+        assert!(!input_check_scans_alsa("pw-node:alsa_input.usb-Volt"));
+        assert!(input_check_scans_alsa("front:CARD=C960,DEV=0"));
     }
 
     fn list(inputs: &[(&str, bool)]) -> DeviceList {
