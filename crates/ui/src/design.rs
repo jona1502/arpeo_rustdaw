@@ -13,8 +13,9 @@ pub const TOOLSTRIP_H: f32 = 50.0;
 pub const RULER_H: f32 = 50.0;
 /// Höhe der Sektionsleiste.
 pub const SECTION_H: f32 = 26.0;
-/// Höhe der Akkordspur.
-pub const CHORD_H: f32 = 37.0;
+/// Höhe der Akkordspur. Im Entwurf füllt der Akkordstreifen von y=233 bis zum Beginn der
+/// Spurzeilen bei y=281, die Akkordnamen liegen mittig darin (y=250 bis 261).
+pub const CHORD_H: f32 = 46.0;
 /// Höhe der Kopfzeile der Spurliste (TRACK, INSERTS, SENDS).
 pub const TRACK_HEADER_H: f32 = 69.0;
 /// Höhe einer Spurzeile.
@@ -32,6 +33,71 @@ pub const SENDS_W: f32 = 211.0;
 pub const TRACK_LIST_W: f32 = TRACK_NAME_W + INSERTS_W + SENDS_W;
 /// Breite eines Takts bei der Standard Vergrößerung.
 pub const BAR_W: f32 = 52.0;
+
+/// Abstand der Sektionsleiste vom oberen Rand der Zeitleiste. Im Entwurf beginnt sie bei y=207,
+/// das Lineal bei y=160, sie ragt also 3 Pixel in das Lineal hinein.
+pub const SECTION_TOP: f32 = 47.0;
+/// Höhe des Kopfbereichs der Zeitleiste über den Spurzeilen (Lineal, Sektionen, Akkorde).
+/// Gleich hoch wie der Kopf der Spurliste samt Lineal Platz, damit die Zeilen beider Seiten
+/// auf einer Höhe beginnen.
+pub const HEADER_H: f32 = RULER_H + TRACK_HEADER_H;
+/// Lücke zwischen zwei Sektionsblöcken (Entwurf: Block endet bei x=864, nächster beginnt 866).
+pub const SECTION_GAP: f32 = 2.0;
+/// Eckenradius der Sektionsblöcke.
+pub const SECTION_RADIUS: f32 = 4.0;
+/// Breite des gefüllten Dreiecks vor dem Sektionsnamen (Entwurf x=668 bis 677).
+pub const SECTION_TRI_W: f32 = 9.0;
+/// Höhe des Sektionsdreiecks.
+pub const SECTION_TRI_H: f32 = 10.0;
+/// Abstand des Dreiecks vom linken Blockrand.
+pub const SECTION_TRI_X: f32 = 9.0;
+/// Abstand des Sektionsnamens vom linken Blockrand (Entwurf: Block bei x=659, Text bei x=686).
+pub const SECTION_TEXT_X: f32 = 27.0;
+/// Höhe der Trennstriche zwischen Akkorden (Entwurf y=247 bis 263).
+pub const CHORD_SEP_H: f32 = 16.0;
+
+/// Obere Kante der Taktstriche im Lineal (Entwurf y=195, Lineal ab y=160).
+pub const RULER_TICK_TOP: f32 = 35.0;
+/// Länge der Taktstriche im Lineal.
+pub const RULER_TICK_H: f32 = 9.0;
+/// Mitte der Taktzahlen im Lineal, von oben gemessen (Entwurf y=176,5).
+pub const RULER_LABEL_CY: f32 = 16.5;
+
+/// Breite der Abspielkopf Linie.
+pub const PLAYHEAD_W: f32 = 2.0;
+/// Breite des Dreiecks am Abspielkopf (Entwurf x=757 bis 771).
+pub const PLAYHEAD_TRI_W: f32 = 14.0;
+/// Höhe des Dreiecks am Abspielkopf (Entwurf y=192 bis 203).
+pub const PLAYHEAD_TRI_H: f32 = 11.0;
+/// Obere Kante des Dreiecks, von der Oberkante des Lineals gemessen.
+pub const PLAYHEAD_TRI_TOP: f32 = 32.0;
+
+/// Abstand eines Clips vom oberen und unteren Rand seiner Spurzeile. Im Entwurf ist ein Clip
+/// 49 bis 50 Pixel hoch in einer 54 bis 57 Pixel hohen Zeile.
+pub const CLIP_INSET_Y: f32 = 3.0;
+/// Eckenradius der Clips.
+pub const CLIP_RADIUS: f32 = 4.0;
+/// Breite des Akzentrahmens um den gewählten Clip (Entwurf rund 2 Pixel).
+pub const CLIP_SELECTED_BORDER: f32 = 2.0;
+/// Höhe eines Notenstrichs in MIDI Clips (Entwurf rund 3 Pixel).
+pub const NOTE_H: f32 = 3.0;
+
+/// Linker Rand der Werkzeugleiste bis zum ersten Knopf (Entwurf x=20).
+pub const TOOLSTRIP_PAD_X: f32 = 20.0;
+/// Breite eines Werkzeug Knopfs (Entwurf x=20 bis 62).
+pub const TOOL_BUTTON_W: f32 = 42.0;
+/// Höhe eines Werkzeug Knopfs (Entwurf y=117 bis 151).
+pub const TOOL_BUTTON_H: f32 = 34.0;
+/// Abstand zwischen Werkzeug Knöpfen (Mitten im Entwurf 52 Pixel auseinander).
+pub const TOOL_GAP: f32 = 10.0;
+/// Höhe der senkrechten Trenner in der Werkzeugleiste (Entwurf y=122 bis 145).
+pub const TOOLSTRIP_SEP_H: f32 = 22.0;
+/// Breite des Snap Auswahlfelds (Entwurf x=280 bis 381).
+pub const SNAP_FIELD_W: f32 = 101.0;
+/// Höhe des Snap Auswahlfelds (Entwurf y=119 bis 148).
+pub const SNAP_FIELD_H: f32 = 29.0;
+/// Eckenradius der Werkzeug Knöpfe und des Snap Felds.
+pub const TOOL_RADIUS: f32 = 5.0;
 
 /// Kantenlänge des Spurfarbe Quadrats.
 pub const TRACK_SWATCH: f32 = 16.0;
@@ -59,6 +125,73 @@ pub const FONT_CHIP: f32 = 12.0;
 /// Schriftgröße der dB Werte an den Sends.
 pub const FONT_SMALL: f32 = 11.0;
 
+// Send Fenster ("Lead Vocal · Send A"), gemessen im Entwurf bei 796..1303 mal 728..876.
+// Alle Positionen sind Abstände von der äußeren linken oberen Ecke des Rahmens.
+
+/// Breite des Send Fensters einschließlich Rahmen.
+pub const POPUP_W: f32 = 508.0;
+/// Höhe des Send Fensters einschließlich Rahmen.
+pub const POPUP_H: f32 = 149.0;
+/// Eckenradius des Send Fensters.
+pub const POPUP_RADIUS: f32 = 12.0;
+/// Höhe der Titelzeile bis zur Trennlinie.
+pub const POPUP_HEADER_H: f32 = 33.0;
+/// Linker Rand des Inhalts.
+pub const POPUP_PAD_X: f32 = 20.0;
+/// Obere Kante der ersten Zeile (Ziel, PRE/POST) unter dem Rahmen.
+pub const POPUP_ROW1_Y: f32 = 43.0;
+/// Obere Kante des Level Wertfelds.
+pub const POPUP_LEVEL_Y: f32 = 80.0;
+/// Obere Kante des Pan Wertfelds.
+pub const POPUP_PAN_Y: f32 = 109.0;
+/// Linke Kante der Segmentwahl PRE/POST.
+pub const POPUP_SEGMENTED_X: f32 = 256.0;
+/// Linke Kante der Reglerbahnen.
+pub const POPUP_SLIDER_X: f32 = 79.0;
+/// Linke Kante der Wertfelder.
+pub const POPUP_VALUE_X: f32 = 288.0;
+/// Linke Kante der Pegelanzeige.
+pub const POPUP_METER_X: f32 = 388.0;
+/// Obere Kante der Pegelanzeige.
+pub const POPUP_METER_Y: f32 = 59.0;
+/// Linke Kante des Mute Kästchens.
+pub const POPUP_MUTE_X: f32 = 437.0;
+/// Obere Kante des Mute Kästchens.
+pub const POPUP_MUTE_Y: f32 = 91.0;
+
+/// Breite des Auswahlfelds (Dropdown) im Send Fenster.
+pub const DROPDOWN_W: f32 = 214.0;
+/// Höhe eines Auswahlfelds.
+pub const DROPDOWN_H: f32 = 28.0;
+/// Breite der Segmentwahl PRE/POST.
+pub const SEGMENTED_W: f32 = 110.0;
+/// Höhe der Segmentwahl.
+pub const SEGMENTED_H: f32 = 26.0;
+/// Länge einer Reglerbahn.
+pub const SLIDER_W: f32 = 196.0;
+/// Dicke der Reglerbahn und ihrer Füllung.
+pub const SLIDER_TRACK_H: f32 = 4.0;
+/// Durchmesser des Reglergriffs einschließlich Ring.
+pub const SLIDER_THUMB: f32 = 12.0;
+/// Dicke des Rings um den Reglergriff.
+pub const SLIDER_THUMB_RING: f32 = 2.0;
+/// Breite eines Wertfelds.
+pub const VALUE_FIELD_W: f32 = 70.0;
+/// Höhe eines Wertfelds.
+pub const VALUE_FIELD_H: f32 = 27.0;
+/// Breite eines Balkens der kleinen Pegelanzeige.
+pub const MINI_METER_BAR_W: f32 = 8.0;
+/// Abstand der beiden Balken.
+pub const MINI_METER_GAP: f32 = 4.0;
+/// Höhe der kleinen Pegelanzeige.
+pub const MINI_METER_H: f32 = 70.0;
+/// Kantenlänge des Kästchens einer Checkbox.
+pub const CHECKBOX: f32 = 16.0;
+
+/// Schriftgröße der Wertfelder ("-12.0 dB").
+pub const FONT_VALUE: f32 = 12.5;
+/// Schriftgröße des Titels im Send Fenster.
+pub const FONT_POPUP_TITLE: f32 = 15.5;
 // Kopf der Song Seite (Titelleiste und Transportleiste), gemessen am Entwurf. Die Mitten und
 // Abstände der Elemente stehen in `chrome::titlebar` und `chrome::transport_bar`.
 
@@ -179,6 +312,20 @@ const _: () = {
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
     assert!(FONT_LABEL < FONT_TRACK && FONT_TRACK < FONT_TITLE && FONT_TITLE < FONT_TIME);
     assert!(TRACK_BUTTON < TRACK_ROW_H && CHIP_H < TRACK_ROW_H);
+    assert!(POPUP_PAD_X + DROPDOWN_W < POPUP_SEGMENTED_X);
+    assert!(POPUP_SEGMENTED_X + SEGMENTED_W < POPUP_METER_X);
+    assert!(POPUP_SLIDER_X + SLIDER_W < POPUP_VALUE_X);
+    assert!(POPUP_VALUE_X + VALUE_FIELD_W < POPUP_METER_X);
+    assert!(POPUP_METER_X + 2.0 * MINI_METER_BAR_W + MINI_METER_GAP < POPUP_MUTE_X);
+    assert!(POPUP_PAN_Y + VALUE_FIELD_H < POPUP_H);
+    assert!(POPUP_METER_Y + MINI_METER_H < POPUP_H);
+    assert!(SLIDER_TRACK_H < SLIDER_THUMB);
+    assert!(SECTION_TOP + SECTION_H + CHORD_H == HEADER_H);
+    assert!(SECTION_TOP < RULER_H);
+    assert!(RULER_TICK_TOP + RULER_TICK_H <= SECTION_TOP);
+    assert!(PLAYHEAD_TRI_TOP + PLAYHEAD_TRI_H <= RULER_TICK_TOP + RULER_TICK_H);
+    assert!(2.0 * CLIP_INSET_Y < TRACK_ROW_H);
+    assert!(TOOL_BUTTON_H < TOOLSTRIP_H && SNAP_FIELD_H < TOOLSTRIP_H);
     assert!(VOLUME_HANDLE > VOLUME_TRACK_H && VOLUME_HANDLE < VOLUME_HIT_H);
     assert!(VOLUME_TRACK_W_COMPACT < VOLUME_TRACK_W);
     assert!(TRANSPORT_BUTTON <= TRANSPORT_H && FIELD_H < TRANSPORT_H);
