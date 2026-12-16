@@ -7,16 +7,20 @@
 
 use rustdaw_model::{Note, Tick};
 
-use super::notes::Grid;
+use super::notes::{FALLBACK_LENGTH, Grid, sort_notes};
 use crate::keys_piano::{KeysPiano, NoteOff};
 
 /// Zustand der Schritteingabe: Tastaturklavier, Cursor und ob seit dem Vorrücken gesetzt wurde.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct StepInput {
     keys: KeysPiano,
     cursor: Tick,
     placed: bool,
+}
+
+/// Ein Rasterschritt in Ticks, ohne Raster eine Viertel.
+fn step_of(grid: Grid) -> Tick {
+    grid.step().map_or(FALLBACK_LENGTH, Tick)
 }
 
 impl StepInput {
@@ -27,32 +31,47 @@ impl StepInput {
 
     /// Cursor in Ticks ab dem Clipanfang.
     pub fn cursor(&self) -> Tick {
-        Tick::ZERO
+        self.cursor
     }
 
     /// Aktuelle Basisoktave (C4 ist 4).
     pub fn octave(&self) -> i8 {
-        4
+        self.keys.octave()
     }
 
     /// Eine Oktave höher.
-    pub fn octave_up(&mut self) {}
+    pub fn octave_up(&mut self) {
+        self.keys.octave_up();
+    }
 
     /// Eine Oktave tiefer.
-    pub fn octave_down(&mut self) {}
+    pub fn octave_down(&mut self) {
+        self.keys.octave_down();
+    }
 
     /// Setzt den Cursor auf `tick`, eingerastet und höchstens auf das Clipende `len`.
-    pub fn set_cursor(&mut self, _tick: Tick, _grid: Grid, _len: Tick) {}
+    pub fn set_cursor(&mut self, tick: Tick, grid: Grid, len: Tick) {
+        self.cursor = grid.snap(tick).min(len);
+        self.placed = false;
+    }
 
     /// Cursor einen Rasterschritt vor, höchstens bis `len`.
-    pub fn step_forward(&mut self, _grid: Grid, _len: Tick) {}
+    pub fn step_forward(&mut self, grid: Grid, len: Tick) {
+        self.cursor = self.cursor.saturating_add(step_of(grid)).min(len);
+        self.placed = false;
+    }
 
     /// Cursor einen Rasterschritt zurück, höchstens bis zum Clipanfang.
-    pub fn step_back(&mut self, _grid: Grid) {}
+    pub fn step_back(&mut self, grid: Grid) {
+        self.cursor = self.cursor.saturating_sub(step_of(grid));
+        self.placed = false;
+    }
 
     /// Lässt alle Tasten los und setzt den Cursor an den Clipanfang. Oktave und Velocity bleiben.
     pub fn reset(&mut self) -> Vec<NoteOff> {
-        Vec::new()
+        self.cursor = Tick::ZERO;
+        self.placed = false;
+        self.keys.release_all()
     }
 
     /// Taste gedrückt. Liefert die neue Notenliste (sortiert), wenn eine Note am Cursor gesetzt
@@ -61,18 +80,40 @@ impl StepInput {
     /// Liste gleich.
     pub fn key_down(
         &mut self,
-        _key: &str,
-        _notes: &[Note],
-        _len: Tick,
-        _grid: Grid,
+        key: &str,
+        notes: &[Note],
+        len: Tick,
+        grid: Grid,
     ) -> Option<Vec<Note>> {
-        None
+        let on = self.keys.key_down(key)?;
+        if self.cursor >= len {
+            return None;
+        }
+        self.placed = true;
+        let mut out = notes.to_vec();
+        if !out
+            .iter()
+            .any(|n| n.start == self.cursor && n.pitch == on.pitch)
+        {
+            out.push(Note {
+                start: self.cursor,
+                length: step_of(grid).min(len.saturating_sub(self.cursor)),
+                pitch: on.pitch,
+                velocity: on.velocity,
+            });
+            sort_notes(&mut out);
+        }
+        Some(out)
     }
 
     /// Taste losgelassen. Rückt den Cursor vor und meldet `true`, wenn nun keine Taste mehr
     /// gehalten wird und seit dem letzten Vorrücken eine Note gesetzt wurde.
-    pub fn key_up(&mut self, _key: &str, _grid: Grid, _len: Tick) -> bool {
-        false
+    pub fn key_up(&mut self, key: &str, grid: Grid, len: Tick) -> bool {
+        if self.keys.key_up(key).is_none() || self.keys.any_held() || !self.placed {
+            return false;
+        }
+        self.step_forward(grid, len);
+        true
     }
 }
 
@@ -101,7 +142,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn key_places_a_grid_long_note_at_the_cursor() {
         let mut s = StepInput::new();
         let after = s.key_down("y", &[], LEN, grid());
@@ -117,7 +157,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cursor_advances_one_step_after_key_up() {
         let mut s = StepInput::new();
         press(&mut s, "y", &[]);
@@ -130,7 +169,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn held_keys_form_a_chord_and_advance_once() {
         let mut s = StepInput::new();
         let a = press(&mut s, "y", &[]);
@@ -146,7 +184,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn key_repeat_and_unknown_keys_place_nothing() {
         let mut s = StepInput::new();
         press(&mut s, "y", &[]);
@@ -156,7 +193,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_advance_without_a_placed_note() {
         let mut s = StepInput::new();
         press(&mut s, "y", &[]);
@@ -168,7 +204,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn same_note_twice_keeps_the_list_but_still_advances() {
         let mut s = StepInput::new();
         let a = press(&mut s, "y", &[]);
@@ -180,7 +215,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cursor_stops_at_the_clip_end_and_places_nothing_there() {
         let len = Tick(step() * 2);
         let mut s = StepInput::new();
@@ -194,7 +228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn last_note_is_cut_at_the_clip_end() {
         let len = Tick(step() + step() / 2);
         let mut s = StepInput::new();
@@ -204,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_back_saturates_at_the_clip_start() {
         let mut s = StepInput::new();
         s.step_back(grid());
@@ -216,7 +248,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_cursor_snaps_and_clamps() {
         let mut s = StepInput::new();
         s.set_cursor(Tick(step() + 3), grid(), LEN);
@@ -226,7 +257,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn octave_shifts_the_pitch_and_key_up_still_matches() {
         let mut s = StepInput::new();
         s.octave_up();
@@ -238,7 +268,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_releases_keys_and_rewinds_but_keeps_the_octave() {
         let mut s = StepInput::new();
         s.octave_up();
