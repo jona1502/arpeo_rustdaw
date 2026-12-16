@@ -1,5 +1,8 @@
 //! Die Seiten des Hauptbereichs (Song und Beat) und ihre Umschaltlogik ohne gpui.
 
+pub mod beat;
+pub mod song;
+
 /// Eine Seite des Hauptbereichs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
