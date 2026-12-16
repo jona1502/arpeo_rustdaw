@@ -10,6 +10,7 @@ use rustdaw_model::Note;
 
 use super::notes::valid;
 
+pub mod humanize;
 pub mod quantize;
 
 /// Ergebnis eines Werkzeugs: neue sortierte Notenliste und die Auswahl darin.
@@ -27,8 +28,26 @@ pub struct Edited {
 /// alten Liste. Auch gleiche Noten bleiben unterscheidbar, weil die Auswahl pro Note mitgeführt
 /// wird und nicht über den Wert gesucht.
 pub fn rebuild(notes: &[Note], replace: &[(usize, Note)], selected: &[usize]) -> Edited {
-    let _ = (notes, replace, selected);
-    todo!("implemented in next commit")
+    let mut tagged: Vec<(Note, bool)> = notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, selected.contains(&i)))
+        .collect();
+    for (index, note) in replace {
+        if let Some(slot) = tagged.get_mut(*index) {
+            slot.0 = *note;
+        }
+    }
+    tagged.sort_by_key(|(n, _)| (n.start, n.pitch));
+    Edited {
+        selected: tagged
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, chosen))| *chosen)
+            .map(|(i, _)| i)
+            .collect(),
+        notes: tagged.into_iter().map(|(n, _)| n).collect(),
+    }
 }
 
 /// Die Indizes, auf die ein Werkzeug wirkt: die gültige Auswahl, wenn `only_selected` gilt und
@@ -57,7 +76,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rebuild_replaces_sorts_and_moves_the_selection_along() {
         let notes = vec![n(0, 60, 80), n(100, 62, 80), n(200, 64, 80)];
         let out = rebuild(&notes, &[(0, n(300, 60, 80))], &[0, 2]);
@@ -69,7 +87,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rebuild_keeps_equal_notes_apart() {
         let notes = vec![n(0, 60, 80), n(0, 60, 80)];
         let out = rebuild(&notes, &[(1, n(0, 60, 90))], &[1]);
@@ -80,7 +97,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rebuild_skips_invalid_indices() {
         let notes = vec![n(0, 60, 80)];
         let out = rebuild(&notes, &[(5, n(9, 60, 80))], &[7]);

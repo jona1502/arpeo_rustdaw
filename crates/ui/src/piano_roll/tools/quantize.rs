@@ -1,9 +1,9 @@
 //! Quantisieren mit Stärke, Swing und Wahl von Anfang, Ende oder beidem.
 
-use rustdaw_model::Note;
+use rustdaw_model::{Note, Tick};
 
-use super::Edited;
-use crate::piano_roll::notes::Grid;
+use super::{Edited, rebuild};
+use crate::piano_roll::notes::{Grid, valid};
 
 /// Was quantisiert wird.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +33,27 @@ pub struct QuantizeOptions {
 /// Die Rasterstelle, auf die `tick` zieht: die nächste, jede zweite um den Swing verschoben.
 /// Bei ausgeschaltetem Raster bleibt `tick`.
 pub fn grid_target(tick: u64, grid: Grid, swing: u8) -> u64 {
-    let _ = (tick, grid, swing);
-    todo!("implemented in next commit")
+    let Some(step) = grid.step().filter(|s| *s > 0) else {
+        return tick;
+    };
+    let index = tick.saturating_add(step / 2) / step;
+    let pos = index.saturating_mul(step);
+    if index % 2 == 1 {
+        pos.saturating_add(step.saturating_mul(u64::from(swing.min(100))) / 200)
+    } else {
+        pos
+    }
+}
+
+/// Die Note mit Anfang `start` und Ende `end`. Die Länge fällt nie unter einen Rasterschritt,
+/// außer die Note war schon kürzer, dann behält sie ihre Länge.
+fn with_end(note: Note, start: u64, end: u64, grid: Grid) -> Note {
+    let floor = grid.min_length().min(note.length);
+    Note {
+        start: Tick(start),
+        length: Tick(end.saturating_sub(start)).max(floor),
+        ..note
+    }
 }
 
 /// Quantisiert die Noten an `targets`, `selected` bleibt die Auswahl.
@@ -44,8 +63,34 @@ pub fn quantize_with(
     selected: &[usize],
     opts: QuantizeOptions,
 ) -> Edited {
-    let _ = (notes, targets, selected, opts);
-    todo!("implemented in next commit")
+    if opts.strength == 0 {
+        return rebuild(notes, &[], selected);
+    }
+    let strength = i128::from(opts.strength.min(100));
+    let toward = |from: u64| {
+        let to = i128::from(grid_target(from, opts.grid, opts.swing));
+        let moved = i128::from(from) + (to - i128::from(from)) * strength / 100;
+        u64::try_from(moved).unwrap_or(from)
+    };
+    let replace: Vec<(usize, Note)> = valid(notes, targets)
+        .into_iter()
+        .filter_map(|i| {
+            let note = *notes.get(i)?;
+            let end = note.start.saturating_add(note.length).0;
+            let out = match opts.target {
+                QuantizeTarget::Starts => Note {
+                    start: Tick(toward(note.start.0)),
+                    ..note
+                },
+                QuantizeTarget::Ends => with_end(note, note.start.0, toward(end), opts.grid),
+                QuantizeTarget::Both => {
+                    with_end(note, toward(note.start.0), toward(end), opts.grid)
+                }
+            };
+            Some((i, out))
+        })
+        .collect();
+    rebuild(notes, &replace, selected)
 }
 
 #[cfg(test)]
@@ -83,7 +128,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_target_without_swing_is_the_plain_snap() {
         let g = opts(100, 0, QuantizeTarget::Starts).grid;
         for tick in [0, 1, 119, 120, 121, 250, 479, 480, 1000] {
@@ -92,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn swing_delays_every_second_grid_position() {
         let g = opts(100, 0, QuantizeTarget::Starts).grid;
         assert_eq!(grid_target(0, g, 100), 0);
@@ -103,7 +146,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_target_is_unchanged_without_a_grid() {
         let g = Grid {
             snap: Snap::Off,
@@ -113,14 +155,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn starts_snap_and_keep_the_length() {
         let out = run(&[n(250, 100)], opts(100, 0, QuantizeTarget::Starts));
         assert_eq!(out, vec![n(STEP, 100)]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn strength_moves_part_of_the_way() {
         let out = run(&[n(200, 100)], opts(50, 0, QuantizeTarget::Starts));
         assert_eq!(out, vec![n(220, 100)]);
@@ -131,14 +171,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn swing_pushes_the_second_position_back() {
         let out = run(&[n(250, 100)], opts(100, 100, QuantizeTarget::Starts));
         assert_eq!(out, vec![n(STEP + STEP / 2, 100)]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ends_only_keeps_the_start_and_snaps_the_end() {
         let out = run(&[n(0, 230)], opts(100, 0, QuantizeTarget::Ends));
         assert_eq!(out, vec![n(0, STEP)]);
@@ -147,24 +185,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ends_never_collapse_a_note() {
-        // Das Ende rastet auf 0, die Note behält ihre Länge.
+        // Das Ende rastet auf 0, die Note behält ihre Länge; sonst nie unter einem Rasterschritt.
         let out = run(&[n(0, 100)], opts(100, 0, QuantizeTarget::Ends));
         assert_eq!(out, vec![n(0, 100)]);
         let out = run(&[n(250, 300)], opts(100, 0, QuantizeTarget::Ends));
-        assert_eq!(out, vec![n(250, 230)]);
+        assert_eq!(out, vec![n(250, STEP)]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn both_snaps_start_and_end() {
         let out = run(&[n(10, 215)], opts(100, 0, QuantizeTarget::Both));
         assert_eq!(out, vec![n(0, STEP)]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_the_targets_change_and_the_selection_follows() {
         let notes = vec![n(250, 100), n(500, 100), n(990, 100)];
         let out = quantize_with(&notes, &[0, 2], &[2], opts(100, 0, QuantizeTarget::Starts));
@@ -173,7 +208,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_grid_changes_nothing() {
         let mut o = opts(100, 100, QuantizeTarget::Both);
         o.grid.snap = Snap::Off;
