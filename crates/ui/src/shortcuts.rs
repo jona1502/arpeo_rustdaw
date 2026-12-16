@@ -105,6 +105,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Clip oder Sektion frei verschieben oder kürzen, ohne Raster",
             ),
             ("Strg beim Loslassen eines Clip Zugs", "Clip kopieren"),
+            (
+                "Umschalt beim Ziehen am Gain Griff",
+                "Clip Gain in feinen Schritten ändern",
+            ),
             ("Eingabe", "Sektionsnamen übernehmen"),
         ],
     },
@@ -171,8 +175,16 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Clip an der Maus teilen, eingerastet (mit Alt frei)",
             ),
             (
+                "Ziehen am Gain Griff eines Audio Clips",
+                "Clip Gain ändern, bei einer Auswahl für alle gewählten Audio Clips",
+            ),
+            (
+                "Doppelklick auf den Gain Griff",
+                "Clip Gain auf 0 dB zurücksetzen",
+            ),
+            (
                 "Rechtsklick auf einen Clip",
-                "Menü: Umbenennen, Duplizieren, Teilen, Löschen, Farbe",
+                "Menü: Umbenennen, Duplizieren, Teilen, Löschen, Farbe, Clip Gain zurücksetzen",
             ),
             (
                 "Audiodatei ablegen",
@@ -459,7 +471,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timeline_lists_the_clip_gain_handle() {
         let groups = all_groups(&default_registry());
         let mouse = rows_of(&groups, "Maus");
