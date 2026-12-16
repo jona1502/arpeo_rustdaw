@@ -1,0 +1,300 @@
+//! Logik der Effektfenster: welche Fenster offen sind, ihre Reihenfolge, Position und Titel.
+//!
+//! Reine Logik ohne gpui. Ein Effektfenster gehört zu einem belegten Insert Platz, also zu
+//! Spur und Platz ([`Key`]). Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
+//! entschieden wird.
+
+use std::collections::HashMap;
+
+use rustdaw_model::{Project, TrackId};
+
+/// Ein Effektfenster gehört zu Spur und Insert Platz (0 bis 9).
+pub type Key = (TrackId, usize);
+
+/// Breite eines Effektfensters in Pixeln.
+pub const EFFECT_W: f32 = 300.0;
+/// Höhe der Titelleiste in Pixeln.
+pub const EFFECT_TITLE_H: f32 = 30.0;
+/// Gesamthöhe eines Effektfensters in Pixeln.
+pub const EFFECT_H: f32 = 236.0;
+
+/// Was die Ansicht über den Effekt eines Platzes wissen muss.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectInfo {
+    /// Titel der Titelleiste, siehe [`effect_title`].
+    pub title: String,
+    /// Name des Effekts, etwa "EQ".
+    pub effect: String,
+    /// Ob der Effekt umgangen wird.
+    pub bypass: bool,
+}
+
+/// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
+/// darüber hinaus steht "?".
+pub fn effect_title(track_name: &str, slot: usize, effect: &str) -> String {
+    let _ = (track_name, slot, effect);
+    todo!("implemented in next commit")
+}
+
+/// Beschriftungen der Regler Attrappen für den Effekt `effect`. Unbekannte Effekte bekommen
+/// drei allgemeine. Werte gibt es nicht, sie liefert erst die Engine (Spur A).
+pub fn param_labels(effect: &str) -> &'static [&'static str] {
+    let _ = effect;
+    todo!("implemented in next commit")
+}
+
+/// Setzt die linke obere Ecke so, dass die Titelleiste ganz im Fenster `view` (Breite, Höhe)
+/// liegt. Der Rumpf darf unten herausragen. Ungültige Werte (NaN) landen bei 0.
+pub fn clamp_position(pos: (f32, f32), view: (f32, f32)) -> (f32, f32) {
+    let _ = (pos, view);
+    todo!("implemented in next commit")
+}
+
+/// Die Angaben zum Effekt am Platz `key`, `None` bei fehlender Spur oder freiem Platz.
+pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
+    let _ = (project, key);
+    todo!("implemented in next commit")
+}
+
+/// Die offenen Effektfenster, ihre Stapelreihenfolge und die gemerkten Positionen.
+#[derive(Debug, Default)]
+pub struct EffectWindows {
+    /// Offene Fenster von hinten nach vorn, das letzte liegt oben.
+    order: Vec<Key>,
+    /// Zuletzt gewählte Position je Platz, auch von geschlossenen Fenstern.
+    #[allow(dead_code)] // Stub bis zum nächsten Commit.
+    remembered: HashMap<Key, (f32, f32)>,
+}
+
+impl EffectWindows {
+    /// Öffnet das Fenster für `key` oder holt es nach vorn, wenn es schon offen ist. Ein
+    /// neues Fenster erscheint an seiner gemerkten Position, sonst versetzt zu den offenen.
+    /// `view` ist die Größe des Hauptfensters.
+    pub fn open(&mut self, key: Key, view: (f32, f32)) {
+        let _ = (key, view);
+        todo!("implemented in next commit")
+    }
+
+    /// Holt ein offenes Fenster nach vorn. `false`, wenn es nicht offen ist.
+    pub fn focus(&mut self, key: Key) -> bool {
+        let _ = key;
+        todo!("implemented in next commit")
+    }
+
+    /// Schließt das Fenster, die Position bleibt gemerkt. `false`, wenn es nicht offen war.
+    pub fn close(&mut self, key: Key) -> bool {
+        let _ = key;
+        todo!("implemented in next commit")
+    }
+
+    /// Ob das Fenster offen ist.
+    pub fn is_open(&self, key: Key) -> bool {
+        let _ = key;
+        todo!("implemented in next commit")
+    }
+
+    /// Das oberste Fenster.
+    pub fn top(&self) -> Option<Key> {
+        todo!("implemented in next commit")
+    }
+
+    /// Die offenen Fenster von hinten nach vorn, so wie sie gezeichnet werden.
+    pub fn keys(&self) -> &[Key] {
+        &self.order
+    }
+
+    /// Die Position des Fensters im Hauptfenster `view`, `None` ohne Fenster. Sie ist
+    /// geklemmt, auch wenn das Hauptfenster seit dem Verschieben kleiner wurde.
+    pub fn position(&self, key: Key, view: (f32, f32)) -> Option<(f32, f32)> {
+        let _ = (key, view);
+        todo!("implemented in next commit")
+    }
+
+    /// Verschiebt das Fenster, die Position wird geklemmt und gemerkt.
+    pub fn move_to(&mut self, key: Key, pos: (f32, f32), view: (f32, f32)) {
+        let _ = (key, pos, view);
+        todo!("implemented in next commit")
+    }
+
+    /// Schließt alle Fenster, deren Platz leer oder deren Spur weg ist (Entfernen, Undo,
+    /// Spur gelöscht). Gibt die geschlossenen zurück.
+    pub fn sync(&mut self, project: &Project) -> Vec<Key> {
+        let _ = project;
+        todo!("implemented in next commit")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdaw_model::{Rgb, Slot, Track, TrackKind};
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+    const A: Key = (TrackId(0), 2);
+    const B: Key = (TrackId(1), 0);
+
+    fn project() -> Project {
+        let mut p = Project::new("T");
+        for name in ["Bass", "Drums"] {
+            let id = p.next_track_id();
+            p.tracks
+                .push(Track::new(id, name, Rgb(1, 2, 3), TrackKind::Audio));
+        }
+        p.tracks[0].inserts[2] = Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        p.tracks[1].inserts[0] = Slot::Plugin {
+            name: "Comp".into(),
+            bypass: true,
+        };
+        p
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn title_names_track_slot_and_effect() {
+        assert_eq!(
+            effect_title("Bass", 2, "EQ"),
+            "Bass \u{b7} Insert C \u{b7} EQ"
+        );
+        assert_eq!(
+            effect_title("Drums", 9, "Gate"),
+            "Drums \u{b7} Insert J \u{b7} Gate"
+        );
+        assert_eq!(effect_title("X", 10, "EQ"), "X \u{b7} Insert ? \u{b7} EQ");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn eq_mock_has_low_mid_high_and_unknown_gets_generic() {
+        assert_eq!(param_labels("EQ"), ["Low", "Mid", "High"]);
+        assert!(!param_labels("Comp").is_empty());
+        assert!(!param_labels("Reverb").is_empty());
+        assert_eq!(param_labels("Irgendwas").len(), 3);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clamp_keeps_the_title_bar_inside() {
+        assert_eq!(clamp_position((100.0, 100.0), VIEW), (100.0, 100.0));
+        assert_eq!(clamp_position((-50.0, -10.0), VIEW), (0.0, 0.0));
+        assert_eq!(
+            clamp_position((5000.0, 5000.0), VIEW),
+            (VIEW.0 - EFFECT_W, VIEW.1 - EFFECT_TITLE_H)
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clamp_survives_tiny_windows_and_nan() {
+        assert_eq!(clamp_position((10.0, 10.0), (100.0, 10.0)), (0.0, 0.0));
+        assert_eq!(clamp_position((f32::NAN, f32::NAN), VIEW), (0.0, 0.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn info_reads_effect_and_bypass_from_the_project() {
+        let p = project();
+        let i = info(&p, A).expect("belegt");
+        assert_eq!(i.title, "Bass \u{b7} Insert C \u{b7} EQ");
+        assert_eq!(i.effect, "EQ");
+        assert!(!i.bypass);
+        assert!(info(&p, B).expect("belegt").bypass);
+        assert_eq!(info(&p, (TrackId(0), 3)), None);
+        assert_eq!(info(&p, (TrackId(9), 0)), None);
+        assert_eq!(info(&p, (TrackId(0), 99)), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn open_adds_on_top_and_reopening_brings_to_front() {
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.open(B, VIEW);
+        assert_eq!(w.keys(), [A, B]);
+        assert_eq!(w.top(), Some(B));
+        w.open(A, VIEW);
+        assert_eq!(w.keys(), [B, A]);
+        assert_eq!(w.top(), Some(A));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn focus_and_close() {
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.open(B, VIEW);
+        assert!(w.focus(A));
+        assert_eq!(w.top(), Some(A));
+        assert!(!w.focus((TrackId(5), 5)));
+        assert!(w.close(A));
+        assert!(!w.close(A));
+        assert!(!w.is_open(A));
+        assert!(w.is_open(B));
+        assert_eq!(w.top(), Some(B));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_windows_do_not_cover_each_other_exactly() {
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.open(B, VIEW);
+        assert_ne!(w.position(A, VIEW), w.position(B, VIEW));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn moved_position_is_clamped_and_remembered_after_close() {
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.move_to(A, (400.0, 300.0), VIEW);
+        assert_eq!(w.position(A, VIEW), Some((400.0, 300.0)));
+        w.move_to(A, (-80.0, 9999.0), VIEW);
+        assert_eq!(w.position(A, VIEW), Some((0.0, VIEW.1 - EFFECT_TITLE_H)));
+        w.move_to(A, (400.0, 300.0), VIEW);
+        w.close(A);
+        assert_eq!(w.position(A, VIEW), None);
+        w.open(A, VIEW);
+        assert_eq!(w.position(A, VIEW), Some((400.0, 300.0)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn position_follows_a_shrunk_main_window() {
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.move_to(A, (900.0, 700.0), VIEW);
+        let small = (800.0, 500.0);
+        assert_eq!(
+            w.position(A, small),
+            Some((small.0 - EFFECT_W, small.1 - EFFECT_TITLE_H))
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_of_a_closed_window_is_ignored() {
+        let mut w = EffectWindows::default();
+        w.move_to(A, (10.0, 10.0), VIEW);
+        assert_eq!(w.position(A, VIEW), None);
+        assert!(w.keys().is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn sync_closes_windows_of_emptied_slots_and_deleted_tracks() {
+        let mut p = project();
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.open(B, VIEW);
+        assert!(w.sync(&p).is_empty());
+        p.tracks[0].inserts[2] = Slot::Empty;
+        assert_eq!(w.sync(&p), [A]);
+        assert_eq!(w.keys(), [B]);
+        p.tracks.remove(1);
+        assert_eq!(w.sync(&p), [B]);
+        assert!(w.keys().is_empty());
+    }
+}
