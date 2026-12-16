@@ -9,6 +9,7 @@ pub mod history;
 pub mod layout;
 pub mod link;
 pub mod meter;
+pub mod pages;
 pub mod palette;
 pub mod shell;
 pub mod step_grid;

@@ -95,6 +95,12 @@ pub const VIEW_TOGGLE_LEFT_DOCK: CommandId = CommandId("view.toggle_left_dock");
 pub const VIEW_TOGGLE_RIGHT_DOCK: CommandId = CommandId("view.toggle_right_dock");
 /// Kennung: unteren Bereich ein oder aus.
 pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_dock");
+/// Kennung: zur Song Seite wechseln.
+pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
+/// Kennung: zur Beat Seite wechseln.
+pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
+/// Kennung: zwischen Song und Beat Seite wechseln.
+pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
@@ -272,6 +278,19 @@ mod tests {
         };
         assert_eq!(keys("edit.undo"), Some(&["ctrl-z"][..]));
         assert_eq!(keys("edit.redo"), Some(&["ctrl-shift-z", "ctrl-y"][..]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_page_commands() {
+        let r = default_registry();
+        let keys = |id| r.get(id).map(|c| c.default_keys);
+        assert_eq!(keys(VIEW_PAGE_SONG), Some(&[][..]));
+        assert_eq!(keys(VIEW_PAGE_BEAT), Some(&[][..]));
+        assert_eq!(keys(VIEW_TOGGLE_PAGE), Some(&["tab"][..]));
+        for id in [VIEW_PAGE_SONG, VIEW_PAGE_BEAT, VIEW_TOGGLE_PAGE] {
+            assert_eq!(r.get(id).map(|c| c.category), Some("Ansicht"));
+        }
     }
 
     #[test]
