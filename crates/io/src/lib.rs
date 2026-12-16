@@ -1,5 +1,6 @@
 //! Audio Dateien lesen, Streaming, Resampling und MIDI.
 
+use std::fmt;
 use std::path::Path;
 
 /// Laedt eine WAV Datei und mischt sie auf Mono herunter.
@@ -21,4 +22,240 @@ pub fn load_wav(path: impl AsRef<Path>) -> Result<Vec<f32>, hound::Error> {
         .chunks(ch)
         .map(|f| f.iter().sum::<f32>() / ch as f32)
         .collect())
+}
+
+/// Dekodiertes Audio als zwei getrennte Kanäle (planar), immer Stereo.
+///
+/// Planar, weil die Engine pro Kanal rechnet. Mono Dateien stehen in beiden Kanälen, mehr als
+/// zwei Kanäle sind auf Stereo heruntergemischt. Beide Vektoren sind gleich lang.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioBuffer {
+    pub sample_rate: u32,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+}
+
+/// Fehler beim Laden einer Audio Datei.
+#[derive(Debug)]
+pub enum LoadError {
+    /// Die Datei lässt sich nicht öffnen oder lesen.
+    Io(std::io::Error),
+    /// Das Format ist unbekannt oder wird nicht unterstützt.
+    Unsupported,
+    /// Die Datei ist beschädigt oder enthält kein Audio.
+    Decode(String),
+    /// Die Zielrate oder die Rate der Datei ist 0.
+    InvalidRate,
+    /// Beim Resampling ist ein Fehler aufgetreten.
+    Resample(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "Datei nicht lesbar: {e}"),
+            Self::Unsupported => write!(f, "Format nicht unterstützt"),
+            Self::Decode(e) => write!(f, "Dekodieren fehlgeschlagen: {e}"),
+            Self::InvalidRate => write!(f, "ungültige Abtastrate"),
+            Self::Resample(e) => write!(f, "Resampling fehlgeschlagen: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// Lädt WAV, FLAC, MP3 oder OGG als Stereo und wandelt auf `target_rate`, falls die Datei eine
+/// andere Rate hat. Läuft auf dem Disk oder Lade Thread, nie im Audio Thread.
+pub fn load_audio(path: impl AsRef<Path>, target_rate: u32) -> Result<AudioBuffer, LoadError> {
+    let _ = (path, target_rate);
+    Err(LoadError::Unsupported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+    use std::path::PathBuf;
+
+    const FREQ: f32 = 440.0;
+    const AMP: f32 = 0.5;
+
+    /// Eindeutiger Pfad im Temp Ordner, damit parallele Tests sich nicht stören.
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("rustdaw-io-{}-{name}", std::process::id()))
+    }
+
+    /// Schreibt eine Sekunde Sinus (440 Hz) als 16 Bit WAV.
+    fn write_sine(name: &str, rate: u32, channels: u16) -> PathBuf {
+        let path = temp_path(name);
+        let spec = hound::WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for n in 0..rate {
+            let v = (AMP * (TAU * FREQ * n as f32 / rate as f32).sin() * 32767.0) as i16;
+            for _ in 0..channels {
+                writer.write_sample(v).unwrap();
+            }
+        }
+        writer.finalize().unwrap();
+        path
+    }
+
+    fn zero_crossings(samples: &[f32]) -> usize {
+        samples
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count()
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    /// Prüft Länge, Frequenz, Amplitude und den Anfang eines geladenen Sinus.
+    fn check_sine(buf: &AudioBuffer, rate: u32) {
+        assert_eq!(buf.sample_rate, rate);
+        assert_eq!(buf.left.len(), buf.right.len());
+        let expected = rate as i64;
+        assert!(
+            (buf.left.len() as i64 - expected).abs() <= 4,
+            "Länge {}",
+            buf.left.len()
+        );
+        // Aufsteigende Nulldurchgänge entsprechen der Frequenz (eine Sekunde, 440 Hz).
+        let crossings = zero_crossings(&buf.left) as i64;
+        assert!((crossings - 440).abs() <= 1, "Nulldurchgänge {crossings}");
+        let max = peak(&buf.left);
+        assert!((AMP * 0.95..=AMP * 1.05).contains(&max), "Spitze {max}");
+        // Kein Versatz: der Sinus startet bei 0 und steigt, nach einer Periode (rate/440
+        // Samples) ist der Wert wieder nahe 0.
+        assert!(buf.left[0].abs() < 0.05, "Anfang {}", buf.left[0]);
+        let period = rate as f32 / FREQ;
+        let quarter = (period / 4.0).round() as usize;
+        assert!(
+            (buf.left[quarter] - AMP).abs() < 0.05,
+            "Viertelperiode {}",
+            buf.left[quarter]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mono_44100_to_48000() {
+        let path = write_sine("m44-48.wav", 44100, 1);
+        let buf = load_audio(&path, 48000).unwrap();
+        let _ = std::fs::remove_file(&path);
+        check_sine(&buf, 48000);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stereo_48000_to_44100() {
+        let path = write_sine("s48-44.wav", 48000, 2);
+        let buf = load_audio(&path, 44100).unwrap();
+        let _ = std::fs::remove_file(&path);
+        check_sine(&buf, 44100);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn same_rate_is_not_resampled() {
+        let path = write_sine("s48-48.wav", 48000, 2);
+        let buf = load_audio(&path, 48000).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(buf.left.len(), 48000);
+        check_sine(&buf, 48000);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mono_is_duplicated_to_both_channels() {
+        let path = write_sine("m48-dup.wav", 48000, 1);
+        let buf = load_audio(&path, 48000).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(buf.left, buf.right);
+        assert!(peak(&buf.left) > 0.4);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn three_channels_are_downmixed_to_stereo() {
+        let path = temp_path("c3.wav");
+        let spec = hound::WavSpec {
+            channels: 3,
+            sample_rate: 8000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for _ in 0..800 {
+            // Nur links, nur rechts gleich Null, Mitte leise.
+            writer.write_sample(16000i16).unwrap();
+            writer.write_sample(0i16).unwrap();
+            writer.write_sample(0i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let buf = load_audio(&path, 8000).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(buf.left.len(), 800);
+        assert!(peak(&buf.left) > 0.1);
+        assert!(peak(&buf.right) < 1e-6);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn fixtures_mp3_flac_ogg_load() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures");
+        for name in ["t.mp3", "t.flac", "t.ogg"] {
+            let buf = load_audio(dir.join(name), 48000).unwrap();
+            assert_eq!(buf.sample_rate, 48000, "{name}");
+            // Eine Sekunde, MP3 und OGG haben etwas Verzögerung und Auffüllung.
+            assert!(
+                (buf.left.len() as i64 - 48000).abs() < 48000 / 8,
+                "{name} Länge {}",
+                buf.left.len()
+            );
+            assert_eq!(buf.left, buf.right, "{name} ist Mono");
+            let max = peak(&buf.left);
+            assert!((0.04..=0.09).contains(&max), "{name} Spitze {max}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn missing_file_is_an_error() {
+        assert!(load_audio(temp_path("gibt-es-nicht.wav"), 48000).is_err());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn garbage_file_is_an_error() {
+        for name in ["muell.wav", "muell.mp3", "muell.xyz"] {
+            let path = temp_path(name);
+            std::fs::write(&path, b"das ist kein Audio, nur Text").unwrap();
+            let result = load_audio(&path, 48000);
+            let _ = std::fs::remove_file(&path);
+            assert!(result.is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn target_rate_zero_is_an_error() {
+        let path = write_sine("rate0.wav", 8000, 1);
+        let result = load_audio(&path, 0);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(result, Err(LoadError::InvalidRate)));
+    }
 }
