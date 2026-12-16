@@ -13,8 +13,8 @@ use gpui::{
 use crate::browser::{Browser, StatusMessage};
 use crate::commands::{
     CommandId, EDIT_REDO, EDIT_UNDO, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
@@ -22,6 +22,9 @@ use crate::history::{Commands, History, SetTempoEdit, ToggleStepEdit};
 use crate::layout::{STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
+use crate::pages::beat::BeatPage;
+use crate::pages::song::SongPage;
+use crate::pages::{Page, switcher};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
@@ -47,6 +50,8 @@ actions!(
         ToggleLeftDock,
         /// Blendet den unteren Bereich ein oder aus.
         ToggleBottomDock,
+        /// Wechselt zwischen Song und Beat Seite (Tab).
+        TogglePage,
     ]
 );
 
@@ -196,6 +201,10 @@ pub struct Shell {
     /// Laufendes Ziehen an einem Dock Griff.
     drag: Option<DockDrag>,
     grid: Entity<StepGrid>,
+    /// Aktive Seite des Hauptbereichs, beim Start Song.
+    page: Page,
+    song_page: Entity<SongPage>,
+    beat_page: Entity<BeatPage>,
     browser: Entity<Browser>,
     /// Letzte Meldung in der Statusleiste, etwa nach einem Drop.
     status: Option<SharedString>,
@@ -219,6 +228,9 @@ impl Shell {
             shell.forward_events(cx);
             cx.notify();
         });
+        let theme = Theme::for_mode(ThemeMode::default());
+        let song_page = cx.new(|_| SongPage::new(theme));
+        let beat_page = cx.new(|_| BeatPage::new(grid.clone(), theme));
         let browser = cx.new(|_| Browser::new());
         let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
             shell.status = Some(msg.0.clone().into());
@@ -235,13 +247,16 @@ impl Shell {
         });
         Self {
             mode: ThemeMode::default(),
-            theme: Theme::for_mode(ThemeMode::default()),
+            theme,
             state: ShellState::new(link),
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
             docks: DockLayout::default(),
             drag: None,
             grid,
+            page: Page::default(),
+            song_page,
+            beat_page,
             browser,
             status: None,
             _grid_commands: grid_commands,
@@ -296,7 +311,24 @@ impl Shell {
         self.grid.update(cx, |grid, cx| grid.set_theme(theme, cx));
         self.browser
             .update(cx, |browser, cx| browser.set_theme(theme, cx));
+        self.song_page
+            .update(cx, |page, cx| page.set_theme(theme, cx));
+        self.beat_page
+            .update(cx, |page, cx| page.set_theme(theme, cx));
         cx.notify();
+    }
+
+    /// Zeigt die Seite im Hauptbereich.
+    pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            cx.notify();
+        }
+    }
+
+    /// Wechselt zwischen Song und Beat Seite.
+    pub(crate) fn toggle_page(&mut self, cx: &mut Context<Self>) {
+        self.set_page(self.page.toggled(), cx);
     }
 
     /// Öffnet die Befehlspalette mit Fokus darin, oder schließt sie, wenn sie offen ist.
@@ -342,6 +374,9 @@ impl Shell {
             TRANSPORT_PLAY => self.play(cx),
             TRANSPORT_STOP => self.stop(cx),
             VIEW_TOGGLE_THEME => self.toggle_theme(cx),
+            VIEW_PAGE_SONG => self.set_page(Page::Song, cx),
+            VIEW_PAGE_BEAT => self.set_page(Page::Beat, cx),
+            VIEW_TOGGLE_PAGE => self.toggle_page(cx),
             EDIT_UNDO => self.undo(cx),
             EDIT_REDO => self.redo(cx),
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
@@ -466,15 +501,22 @@ impl Render for Shell {
             .hover(|s| s.bg(Hsla::from(t.border)))
             .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_theme(cx)))
             .child(theme_label);
+        let page_switcher = switcher::view(self.page, &t, cx);
+        let page_view = match self.page {
+            Page::Song => self.song_page.clone().into_any_element(),
+            Page::Beat => self.beat_page.clone().into_any_element(),
+        };
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
         let palette = self.palette.as_ref().map(|(p, _)| p.clone());
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
             .key_context("Shell")
+            .font_family(crate::assets::FONT_FAMILY)
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
             .on_action(cx.listener(|shell, _: &Undo, _window, cx| shell.undo(cx)))
             .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
+            .on_action(cx.listener(|shell, _: &TogglePage, _window, cx| shell.toggle_page(cx)))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
             .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
                 shell.toggle_dock(DockSide::Left, cx)
@@ -520,6 +562,7 @@ impl Render for Shell {
                     .border_b_1()
                     .border_color(Hsla::from(t.border))
                     .child("rustdaw")
+                    .child(page_switcher)
                     .child(transport)
                     .child(div().flex_1())
                     .child(meter),
@@ -585,7 +628,7 @@ impl Render for Shell {
                                             }
                                         },
                                     ))
-                                    .child(self.grid.clone()),
+                                    .child(page_view),
                             )
                             .when(bottom_h > 0.0, |col| {
                                 col.child(handle(DockSide::Bottom, cx)).child(

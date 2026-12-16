@@ -6,11 +6,26 @@
 //! * [`TrackId`] und [`ParamId`] sind kleine, kopierbare Kennungen.
 //! * [`ParamDescriptor`] beschreibt einen Parameter (Bereich, Einheit, Kurve, Standardwert).
 //!   Er besitzt Strings und gehört deshalb nie in den Audio Thread.
+//! * [`Tick`], [`TimeSig`] und [`TempoMap`] bilden die Zeitbasis des Songs (960 Ticks pro
+//!   Viertelnote) und rechnen in Sekunden und Takt und Zählzeit um.
+//! * [`Project`] sammelt Tempo Karte, [`Track`]s mit [`Clip`]s, Abschnitte und Akkorde, so wie
+//!   die Song Seite sie zeigt. Reine Daten, nur zur Anzeige und Bearbeitung in der Oberfläche.
 
 #![deny(missing_docs)]
 
+mod clip;
 mod id;
 mod param;
+mod project;
+mod time;
+mod track;
 
-pub use id::{ParamId, TrackId};
+pub use clip::{Clip, ClipContent, Note};
+pub use id::{AssetId, ClipId, ParamId, SectionId, TrackId};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
+pub use project::{ChordMark, Project, Section};
+pub use time::{
+    BarBeat, DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, TempoMap, TempoPoint, Tick, TimeSig,
+    TimeSigChange, TimeSigError,
+};
+pub use track::{INSERT_SLOTS, Rgb, SEND_SLOTS, Send, Slot, Track, TrackKind};

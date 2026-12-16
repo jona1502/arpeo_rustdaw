@@ -1,14 +1,18 @@
 //! Zeichnet die Oberfläche und kennt nur protocol und model.
 #![deny(missing_docs)]
 
+pub mod assets;
 pub mod browser;
 pub mod commands;
+pub mod design;
 pub mod dnd;
 pub mod dock;
 pub mod history;
 pub mod layout;
 pub mod link;
 pub mod meter;
+pub mod mock;
+pub mod pages;
 pub mod palette;
 pub mod shell;
 pub mod step_grid;
@@ -44,8 +48,10 @@ use transport::TogglePlay;
 /// hängt. Ein Fehler beim Öffnen des Fensters wird nur geloggt.
 pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
     application()
+        .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            assets::install_fonts(cx);
             cx.bind_keys([
                 KeyBinding::new("space", TogglePlay, Some("Shell")),
                 KeyBinding::new("ctrl-z", Undo, Some("Shell")),
@@ -55,6 +61,7 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
                 KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
+                KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
             ]);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
