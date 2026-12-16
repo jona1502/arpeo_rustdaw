@@ -16,12 +16,18 @@ impl Page {
 
     /// Die jeweils andere Seite.
     pub const fn toggled(self) -> Self {
-        self
+        match self {
+            Self::Song => Self::Beat,
+            Self::Beat => Self::Song,
+        }
     }
 
     /// Anzeigename im Umschalter.
     pub const fn label(self) -> &'static str {
-        ""
+        match self {
+            Self::Song => "SONG",
+            Self::Beat => "BEAT",
+        }
     }
 }
 
@@ -30,13 +36,11 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_page_is_song() {
         assert_eq!(Page::default(), Page::Song);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggled_switches_and_is_an_involution() {
         assert_eq!(Page::Song.toggled(), Page::Beat);
         assert_eq!(Page::Beat.toggled(), Page::Song);
@@ -46,7 +50,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn labels_are_upper_case_names() {
         assert_eq!(Page::Song.label(), "SONG");
         assert_eq!(Page::Beat.label(), "BEAT");
