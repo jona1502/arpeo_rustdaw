@@ -28,6 +28,10 @@
 //! Effekten braucht so zwei Puffer. Alle Knoten laufen, auch solche, die den Ausgang nicht
 //! erreichen, ihr Puffer wird gleich danach wieder frei.
 
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::ops::Range;
+
 /// Kanaele je Port. Alle Ports sind stereo.
 pub const CHANNELS: usize = 2;
 
@@ -170,7 +174,11 @@ impl std::error::Error for GraphError {}
 /// Topologie des Graphen, nur ausserhalb des Audio Threads.
 #[derive(Debug, Clone, Default)]
 pub struct Graph {
+    nodes: BTreeMap<NodeId, Ports>,
+    /// Sortiert nach `from`, damit die Nachfolger eines Knotens ein Bereich sind.
+    edges: BTreeSet<Edge>,
     next_id: u32,
+    output: Option<NodeId>,
 }
 
 impl Graph {
@@ -179,79 +187,269 @@ impl Graph {
     }
 
     /// Legt einen Knoten mit diesen Eingaengen an.
-    pub fn add_node(&mut self, _ports: Ports) -> Result<NodeId, GraphError> {
+    pub fn add_node(&mut self, ports: Ports) -> Result<NodeId, GraphError> {
         let id = NodeId(self.next_id);
         self.next_id = self
             .next_id
             .checked_add(1)
             .ok_or(GraphError::TooManyNodes)?;
+        self.nodes.insert(id, ports);
         Ok(id)
     }
 
-    /// Entfernt einen Knoten samt allen Kanten, die ihn beruehren.
+    /// Entfernt einen Knoten samt allen Kanten, die ihn beruehren. War er der Ausgang, ist danach
+    /// keiner gesetzt.
     pub fn remove_node(&mut self, id: NodeId) -> Result<(), GraphError> {
-        Err(GraphError::UnknownNode(id))
+        if self.nodes.remove(&id).is_none() {
+            return Err(GraphError::UnknownNode(id));
+        }
+        self.edges.retain(|e| e.from != id && e.to != id);
+        if self.output == Some(id) {
+            self.output = None;
+        }
+        Ok(())
     }
 
-    /// Fuegt eine Kante hinzu.
+    /// Fuegt eine Kante hinzu. Abgelehnt werden unbekannte Knoten, ein fehlender Eingang, eine
+    /// doppelte Kante und jede Kante, die einen Kreis schliessen wuerde.
     pub fn add_edge(&mut self, edge: Edge) -> Result<(), GraphError> {
-        Err(GraphError::UnknownNode(edge.to))
+        let ports = self
+            .ports(edge.to)
+            .ok_or(GraphError::UnknownNode(edge.to))?;
+        if !self.nodes.contains_key(&edge.from) {
+            return Err(GraphError::UnknownNode(edge.from));
+        }
+        if !ports.has(edge.port) {
+            return Err(GraphError::NoSuchPort {
+                node: edge.to,
+                port: edge.port,
+            });
+        }
+        if self.edges.contains(&edge) {
+            return Err(GraphError::DuplicateEdge(edge));
+        }
+        if self.reaches(edge.to, edge.from) {
+            return Err(GraphError::Cycle {
+                from: edge.from,
+                to: edge.to,
+            });
+        }
+        self.edges.insert(edge);
+        Ok(())
     }
 
     /// Entfernt eine Kante.
     pub fn remove_edge(&mut self, edge: Edge) -> Result<(), GraphError> {
-        Err(GraphError::UnknownEdge(edge))
+        if self.edges.remove(&edge) {
+            Ok(())
+        } else {
+            Err(GraphError::UnknownEdge(edge))
+        }
     }
 
     /// Setzt den Knoten, dessen Ausgang `GraphProcessor::process` liefert.
     pub fn set_output(&mut self, id: NodeId) -> Result<(), GraphError> {
-        Err(GraphError::UnknownNode(id))
+        if !self.nodes.contains_key(&id) {
+            return Err(GraphError::UnknownNode(id));
+        }
+        self.output = Some(id);
+        Ok(())
     }
 
     pub fn output(&self) -> Option<NodeId> {
-        None
+        self.output
     }
 
-    pub fn ports(&self, _id: NodeId) -> Option<Ports> {
-        None
+    pub fn ports(&self, id: NodeId) -> Option<Ports> {
+        self.nodes.get(&id).copied()
     }
 
-    pub fn contains_node(&self, _id: NodeId) -> bool {
-        false
+    pub fn contains_node(&self, id: NodeId) -> bool {
+        self.nodes.contains_key(&id)
     }
 
-    pub fn contains_edge(&self, _edge: Edge) -> bool {
-        false
+    pub fn contains_edge(&self, edge: Edge) -> bool {
+        self.edges.contains(&edge)
     }
 
     pub fn node_count(&self) -> usize {
-        0
+        self.nodes.len()
     }
 
     pub fn edge_count(&self) -> usize {
-        0
+        self.edges.len()
     }
 
     /// Alle Kanten, sortiert nach Quelle, Ziel und Eingang.
     pub fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
-        std::iter::empty()
+        self.edges.iter().copied()
     }
 
-    /// Reihenfolge, in der alle Knoten laufen.
+    /// Kanten, die aus `id` herausgehen.
+    fn outgoing(&self, id: NodeId) -> impl Iterator<Item = Edge> + '_ {
+        let start = Edge::main(id, NodeId(0));
+        self.edges
+            .range(start..)
+            .take_while(move |e| e.from == id)
+            .copied()
+    }
+
+    /// Kanten, die in den Eingang `port` von `id` fuehren, nach Quelle sortiert.
+    fn incoming(&self, id: NodeId, port: InputPort) -> impl Iterator<Item = Edge> + '_ {
+        self.edges
+            .iter()
+            .filter(move |e| e.to == id && e.port == port)
+            .copied()
+    }
+
+    /// Fuehrt ein Weg von `from` nach `to` (oder ist es derselbe Knoten).
+    fn reaches(&self, from: NodeId, to: NodeId) -> bool {
+        let mut stack = vec![from];
+        let mut seen = BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if n == to {
+                return true;
+            }
+            if seen.insert(n) {
+                stack.extend(self.outgoing(n).map(|e| e.to));
+            }
+        }
+        false
+    }
+
+    /// Reihenfolge, in der alle Knoten laufen: jede Quelle vor ihren Zielen, bei Gleichstand die
+    /// kleinere Kennung zuerst.
     pub fn topological_order(&self) -> Result<Vec<NodeId>, GraphError> {
-        Ok(Vec::new())
+        let mut indegree: BTreeMap<NodeId, usize> = self.nodes.keys().map(|&n| (n, 0)).collect();
+        for e in &self.edges {
+            if let Some(d) = indegree.get_mut(&e.to) {
+                *d += 1;
+            }
+        }
+        let mut ready: BinaryHeap<Reverse<NodeId>> = indegree
+            .iter()
+            .filter(|&(_, &d)| d == 0)
+            .map(|(&n, _)| Reverse(n))
+            .collect();
+        let mut order = Vec::with_capacity(self.nodes.len());
+        while let Some(Reverse(n)) = ready.pop() {
+            order.push(n);
+            for e in self.outgoing(n) {
+                if let Some(d) = indegree.get_mut(&e.to) {
+                    *d -= 1;
+                    if *d == 0 {
+                        ready.push(Reverse(e.to));
+                    }
+                }
+            }
+        }
+        if order.len() == self.nodes.len() {
+            return Ok(order);
+        }
+        // Kann nicht vorkommen, `add_edge` laesst keinen Kreis zu. Gemeldet wird eine Kante im Kreis.
+        let placed: BTreeSet<NodeId> = order.iter().copied().collect();
+        let e = self
+            .edges
+            .iter()
+            .find(|e| !placed.contains(&e.from) && !placed.contains(&e.to))
+            .copied()
+            .unwrap_or(Edge::main(NodeId(0), NodeId(0)));
+        Err(GraphError::Cycle {
+            from: e.from,
+            to: e.to,
+        })
     }
 
     /// Uebersetzt den Graphen in einen Ablaufplan fuer Bloecke bis `max_block` Frames.
-    pub fn compile(&self, _max_block: usize) -> Result<Schedule, GraphError> {
-        Err(GraphError::NoOutput)
+    pub fn compile(&self, max_block: usize) -> Result<Schedule, GraphError> {
+        if max_block == 0 {
+            return Err(GraphError::InvalidBlockSize);
+        }
+        let output = self.output.ok_or(GraphError::NoOutput)?;
+        let order = self.topological_order()?;
+        // Position im Ablauf je Knoten. Kanten beruehren nur vorhandene Knoten (Invariante von
+        // `add_edge` und `remove_node`), die Abfragen unten finden also immer etwas.
+        let pos: BTreeMap<NodeId, usize> = order.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+        let at = |n: NodeId| pos.get(&n).copied().unwrap_or(0);
+
+        // Letzter Schritt, der den Ausgang eines Knotens liest. Der Ausgangsknoten bleibt belegt.
+        let mut last_use: Vec<Option<usize>> = vec![None; order.len()];
+        for e in &self.edges {
+            let (s, t) = (at(e.from), at(e.to));
+            if let Some(l) = last_use.get_mut(s) {
+                *l = Some(l.map_or(t, |old| old.max(t)));
+            }
+        }
+        let out_pos = at(output);
+        if let Some(l) = last_use.get_mut(out_pos) {
+            *l = Some(usize::MAX);
+        }
+
+        let mut free = BTreeSet::new();
+        let mut buffer_count = 0;
+        let mut buffer_of = vec![0; order.len()];
+        let mut steps = Vec::with_capacity(order.len());
+        let mut inputs = Vec::new();
+        for (i, &n) in order.iter().enumerate() {
+            let out = free.pop_first().unwrap_or_else(|| {
+                buffer_count += 1;
+                buffer_count - 1
+            });
+            buffer_of[i] = out;
+            let main_start = inputs.len();
+            inputs.extend(
+                self.incoming(n, InputPort::Main)
+                    .map(|e| buffer_of[at(e.from)]),
+            );
+            let side_start = inputs.len();
+            inputs.extend(
+                self.incoming(n, InputPort::Sidechain)
+                    .map(|e| buffer_of[at(e.from)]),
+            );
+            steps.push(Step {
+                output: out,
+                main: main_start..side_start,
+                sidechain: side_start..inputs.len(),
+            });
+            // Erst nach der Zuweisung des Ausgangs freigeben: der Ausgang ist nie ein Eingang.
+            for e in self.edges.iter().filter(|e| e.to == n) {
+                let s = at(e.from);
+                if last_use[s] == Some(i) {
+                    free.insert(buffer_of[s]);
+                }
+            }
+            if last_use[i].is_none() {
+                free.insert(out);
+            }
+        }
+        Ok(Schedule {
+            order: order.into_boxed_slice(),
+            steps: steps.into_boxed_slice(),
+            inputs: inputs.into_boxed_slice(),
+            buffer_count,
+            output: buffer_of.get(out_pos).copied().unwrap_or(0),
+            max_block,
+        })
     }
+}
+
+/// Ein Schritt im Ablauf: welcher Puffer der Ausgang ist und aus welchen Puffern die Eingaenge
+/// summiert werden (Bereiche in `Schedule::inputs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Step {
+    output: usize,
+    main: Range<usize>,
+    sidechain: Range<usize>,
 }
 
 /// Fertiger, unveraenderlicher Ablaufplan. Schritt `i` bearbeitet den Knoten `order()[i]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     order: Box<[NodeId]>,
+    steps: Box<[Step]>,
+    inputs: Box<[usize]>,
+    buffer_count: usize,
+    output: usize,
     max_block: usize,
 }
 
@@ -263,7 +461,7 @@ impl Schedule {
 
     /// Anzahl Stereo Puffer, die der Ablauf braucht.
     pub fn buffer_count(&self) -> usize {
-        0
+        self.buffer_count
     }
 
     /// Groesster Block, den ein Knoten auf einmal sieht.
@@ -272,13 +470,20 @@ impl Schedule {
     }
 
     /// Stereo Puffer, in den `id` schreibt.
-    pub fn output_buffer_of(&self, _id: NodeId) -> Option<usize> {
-        None
+    pub fn output_buffer_of(&self, id: NodeId) -> Option<usize> {
+        let i = self.order.iter().position(|&n| n == id)?;
+        self.steps.get(i).map(|s| s.output)
     }
 
     /// Stereo Puffer, aus denen die Kanten in den Eingang `port` von `id` gelesen werden.
-    pub fn input_buffers_of(&self, _id: NodeId, _port: InputPort) -> Option<&[usize]> {
-        None
+    pub fn input_buffers_of(&self, id: NodeId, port: InputPort) -> Option<&[usize]> {
+        let i = self.order.iter().position(|&n| n == id)?;
+        let step = self.steps.get(i)?;
+        let range = match port {
+            InputPort::Main => step.main.clone(),
+            InputPort::Sidechain => step.sidechain.clone(),
+        };
+        self.inputs.get(range)
     }
 }
 
@@ -304,23 +509,129 @@ pub trait Node: Send {
 /// Fuehrt einen [`Schedule`] im Audio Thread aus.
 pub struct GraphProcessor {
     schedule: Schedule,
+    /// Instanz je Schritt, gleiche Reihenfolge wie `schedule.order`.
+    nodes: Vec<Box<dyn Node>>,
+    /// Kanal `2 * b` ist links, `2 * b + 1` rechts von Puffer `b`, je `max_block` lang.
+    buffers: Vec<Vec<f32>>,
+    side_l: Vec<f32>,
+    side_r: Vec<f32>,
 }
 
 impl GraphProcessor {
-    /// Legt alle Puffer an und holt je Knoten eine Instanz von `make`.
-    pub fn new(schedule: Schedule, _make: impl FnMut(NodeId) -> Box<dyn Node>) -> Self {
-        GraphProcessor { schedule }
+    /// Legt alle Puffer an und holt je Knoten eine Instanz von `make`, ausserhalb des Audio
+    /// Threads.
+    pub fn new(schedule: Schedule, mut make: impl FnMut(NodeId) -> Box<dyn Node>) -> Self {
+        let n = schedule.max_block;
+        let nodes = schedule.order.iter().map(|&id| make(id)).collect();
+        let buffers = vec![vec![0.0; n]; CHANNELS * schedule.buffer_count];
+        GraphProcessor {
+            schedule,
+            nodes,
+            buffers,
+            side_l: vec![0.0; n],
+            side_r: vec![0.0; n],
+        }
     }
 
     pub fn schedule(&self) -> &Schedule {
         &self.schedule
     }
 
-    /// Fuellt `left` und `right` mit dem Ausgang des Graphen.
+    /// Fuellt `left` und `right` mit dem Ausgang des Graphen. Laengere Puffer als `max_block`
+    /// laufen in Stuecken. Sind die Slices verschieden lang, wird der Ueberhang still.
+    /// Allokiert nicht, sperrt nicht, paniert nicht.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        left.iter_mut()
-            .chain(right.iter_mut())
-            .for_each(|x| *x = 0.0);
+        let frames = left.len().min(right.len());
+        let block = self.schedule.max_block.max(1);
+        let mut start = 0;
+        while start < frames {
+            let n = (frames - start).min(block);
+            self.process_block(n);
+            let end = start + n;
+            let (Some(l), Some(r)) = (left.get_mut(start..end), right.get_mut(start..end)) else {
+                break; // kann nicht vorkommen, end ist hoechstens frames
+            };
+            let out = self.schedule.output * CHANNELS;
+            copy(l, self.buffers.get(out));
+            copy(r, self.buffers.get(out + 1));
+            start = end;
+        }
+        for x in left.iter_mut().skip(frames) {
+            *x = 0.0;
+        }
+        for x in right.iter_mut().skip(frames) {
+            *x = 0.0;
+        }
+    }
+
+    /// Ein Durchlauf ueber alle Schritte fuer `n` Frames, `n` hoechstens `max_block`.
+    fn process_block(&mut self, n: usize) {
+        let GraphProcessor {
+            schedule,
+            nodes,
+            buffers,
+            side_l,
+            side_r,
+        } = self;
+        for (step, node) in schedule.steps.iter().zip(nodes.iter_mut()) {
+            let (ol, or) = (step.output * CHANNELS, step.output * CHANNELS + 1);
+            for ch in [ol, or] {
+                if let Some(b) = buffers.get_mut(ch) {
+                    b.iter_mut().take(n).for_each(|x| *x = 0.0);
+                }
+            }
+            for &src in schedule.inputs.get(step.main.clone()).unwrap_or(&[]) {
+                let (sl, sr) = (src * CHANNELS, src * CHANNELS + 1);
+                // Der Ausgang ist nie einer der Eingaenge (siehe `compile`), der Zugriff klappt.
+                if let Ok([dl, dr, sl, sr]) = buffers.get_disjoint_mut([ol, or, sl, sr]) {
+                    add(dl, sl, n);
+                    add(dr, sr, n);
+                }
+            }
+            let side = schedule.inputs.get(step.sidechain.clone()).unwrap_or(&[]);
+            let sidechain = if side.is_empty() {
+                None
+            } else {
+                side_l.iter_mut().take(n).for_each(|x| *x = 0.0);
+                side_r.iter_mut().take(n).for_each(|x| *x = 0.0);
+                for &src in side {
+                    if let (Some(l), Some(r)) =
+                        (buffers.get(src * CHANNELS), buffers.get(src * CHANNELS + 1))
+                    {
+                        add(side_l, l, n);
+                        add(side_r, r, n);
+                    }
+                }
+                match (side_l.get(..n), side_r.get(..n)) {
+                    (Some(left), Some(right)) => Some(Sidechain { left, right }),
+                    _ => None,
+                }
+            };
+            let Ok([dl, dr]) = buffers.get_disjoint_mut([ol, or]) else {
+                continue;
+            };
+            let (Some(dl), Some(dr)) = (dl.get_mut(..n), dr.get_mut(..n)) else {
+                continue;
+            };
+            node.process(dl, dr, sidechain);
+        }
+    }
+}
+
+fn add(dst: &mut [f32], src: &[f32], n: usize) {
+    for (d, s) in dst.iter_mut().zip(src).take(n) {
+        *d += *s;
+    }
+}
+
+fn copy(dst: &mut [f32], src: Option<&Vec<f32>>) {
+    match src {
+        Some(src) => {
+            for (d, s) in dst.iter_mut().zip(src.iter()) {
+                *d = *s;
+            }
+        }
+        None => dst.iter_mut().for_each(|x| *x = 0.0),
     }
 }
 
@@ -380,7 +691,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nodes_and_edges_are_added_and_removed() {
         let mut g = Graph::new();
         let a = g.add_node(Ports::SOURCE).unwrap();
@@ -413,7 +723,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_edges_are_rejected_and_change_nothing() {
         let mut g = Graph::new();
         let src = g.add_node(Ports::SOURCE).unwrap();
@@ -452,7 +761,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cycles_are_rejected_on_both_ports() {
         let mut g = Graph::new();
         let a = g.add_node(Ports::KEYED).unwrap();
@@ -484,7 +792,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn order_respects_edges_and_breaks_ties_by_id() {
         let mut g = Graph::new();
         let mix = g.add_node(Ports::EFFECT).unwrap();
@@ -501,7 +808,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn order_does_not_depend_on_edge_insertion_order() {
         let build = |edges_reversed: bool| {
             let mut g = Graph::new();
@@ -529,7 +835,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn compile_needs_output_and_block_size() {
         let mut g = Graph::new();
         let a = g.add_node(Ports::SOURCE).unwrap();
@@ -543,7 +848,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_long_chain_reuses_two_buffers() {
         let mut g = Graph::new();
         let mut prev = g.add_node(Ports::SOURCE).unwrap();
@@ -567,7 +871,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn live_buffers_are_never_shared() {
         // Fan out und Sidechain: der Ausgang von src lebt bis zum letzten Leser.
         let mut g = Graph::new();
@@ -618,7 +921,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn process_sums_inputs_in_order() {
         // (1 + 2) * 0.5 und daneben 4, summiert im Mix: 5.5 links, (3 + 30) * 0.5 + 40 rechts.
         let mut g = Graph::new();
@@ -648,7 +950,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sidechain_arrives_separately_and_only_with_an_edge() {
         let mut g = Graph::new();
         let sig = g.add_node(Ports::SOURCE).unwrap();
@@ -680,7 +981,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn long_and_uneven_buffers_run_in_blocks() {
         let mut g = Graph::new();
         let ramp = g.add_node(Ports::SOURCE).unwrap();

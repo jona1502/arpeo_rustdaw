@@ -250,7 +250,6 @@ fn render_with_sidechain_and_all_kinds_does_not_allocate() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn graph_process_does_not_allocate() {
     use rustdaw_engine::graph::{Edge, Graph, GraphProcessor, Node, Ports, Sidechain};
 
