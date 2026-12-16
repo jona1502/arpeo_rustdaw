@@ -35,6 +35,9 @@ use rustdaw_model::{Clip, ClipContent, ClipId, Project, Rgb, Tick, TimeSig, Trac
 
 use super::arrange::{ArrangePreview, HINT_X, section_hint};
 use super::edit::Preview;
+use super::gain::{
+    HANDLE_W, clip_gain_db, db_to_linear, format_gain, handle_rect, handle_y, scale_peak,
+};
 use super::geometry::{
     Rect, clip_rect, row_top, rows_view_h_in, visible_clips, visible_columns, visible_rows,
     visible_sections,
@@ -90,6 +93,36 @@ pub struct TimelineInput {
     pub marquee: Option<Rect>,
     /// Schnittlinie der Schere unter dem Zeiger.
     pub cut: Option<Cut>,
+    /// Clip unter dem Zeiger, er zeigt seinen Gain Griff.
+    pub hover: Option<ClipId>,
+    /// Werte des laufenden Zugs am Gain Griff (Clip, dB), sie gelten statt der des Projekts.
+    pub gain_preview: Vec<(ClipId, f32)>,
+    /// Clip, an dessen Griff gerade gezogen wird, er zeigt den Wert als Beschriftung.
+    pub gain_label: Option<ClipId>,
+}
+
+/// Was beim Zeichnen eines Audio Clips zum Gain gehört.
+#[derive(Clone, Copy)]
+struct GainView {
+    db: f32,
+    handle: bool,
+    label: bool,
+}
+
+/// Der Gain Zustand für `clip`, `None` bei MIDI. Der Griff zeigt sich bei gewähltem Clip, unter
+/// dem Zeiger und während des Ziehens.
+fn gain_view(input: &TimelineInput, clip: &Clip, selected: bool) -> Option<GainView> {
+    let own = clip_gain_db(clip)?;
+    let preview = input
+        .gain_preview
+        .iter()
+        .find(|(id, _)| *id == clip.id)
+        .map(|(_, db)| *db);
+    Some(GainView {
+        db: preview.unwrap_or(own),
+        handle: selected || preview.is_some() || input.hover == Some(clip.id),
+        label: input.gain_label == Some(clip.id),
+    })
 }
 
 /// Taktart am linken Rand des Ausschnitts, sie bestimmt das Raster. Taktart Wechsel im
@@ -245,16 +278,18 @@ fn paint_rows(
                 continue;
             }
             let selected = input.selected.contains(&clip.id);
+            let gain = gain_view(input, clip, selected);
             paint_clip(
-                clip, track, rect, selected, viewport, peaks, t, frame, window, cx,
+                clip, track, rect, selected, gain, viewport, peaks, t, frame, window, cx,
             );
         }
         // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
         for (_, clip) in ghosts.iter().filter(|(pv, _)| pv.track == track.id) {
             let rect = clip_rect(clip, viewport, top, row_h);
             if rect.w >= 1.0 {
+                let gain = gain_view(input, clip, true);
                 paint_clip(
-                    clip, track, rect, true, viewport, peaks, t, frame, window, cx,
+                    clip, track, rect, true, gain, viewport, peaks, t, frame, window, cx,
                 );
             }
         }
@@ -285,12 +320,13 @@ fn paint_clip(
     track: &Track,
     rect: Rect,
     selected: bool,
+    gain: Option<GainView>,
     viewport: &Viewport,
     peaks: &RefCell<PeakCache>,
     t: &Theme,
     frame: &Frame,
     window: &mut Window,
-    _cx: &mut App,
+    cx: &mut App,
 ) {
     let color = rgb(clip.color.unwrap_or(track.color));
     let bounds = frame.bounds(rect);
@@ -308,7 +344,8 @@ fn paint_clip(
         ClipContent::Audio { .. } => {
             let mut cache = peaks.borrow_mut();
             let columns = cache.get(clip, viewport.px_per_tick());
-            paint_waveform(columns, rect, color, viewport, frame, window);
+            let linear = gain.map_or(1.0, |g| db_to_linear(g.db));
+            paint_waveform(columns, rect, color, linear, t, viewport, frame, window);
         }
         ClipContent::Midi { notes } => {
             paint_notes(notes, rect, color, viewport, frame, window);
@@ -325,13 +362,79 @@ fn paint_clip(
             BorderStyle::Solid,
         ));
     }
+    if let Some(gain) = gain.filter(|g| g.handle) {
+        window.with_content_mask(Some(mask), |window| {
+            paint_gain_handle(rect, gain, t, frame, window, cx);
+        });
+    }
+}
+
+/// Der Gain Griff: eine kurze Linie in der Clip Mitte, auf ihrer Höhe eine blasse Linie über
+/// die ganze Breite, beim Ziehen der Wert daneben.
+fn paint_gain_handle(
+    rect: Rect,
+    gain: GainView,
+    t: &Theme,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(grip) = handle_rect(rect, gain.db) else {
+        return;
+    };
+    let cy = handle_y(rect, gain.db);
+    let mut faint = hsla(t.text);
+    faint.a = 0.22;
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(rect.x, cy - 0.5, rect.w, 1.0)),
+        faint,
+    ));
+    let mut pill = hsla(t.text);
+    pill.a = 0.95;
+    window.paint_quad(quad(
+        frame.bounds(Rect::new(grip.x, cy - 1.5, HANDLE_W, 3.0)),
+        Corners::all(px(1.5)),
+        pill,
+        Edges::all(px(0.0)),
+        transparent_black(),
+        BorderStyle::Solid,
+    ));
+    if gain.label {
+        let text = SharedString::from(format_gain(gain.db));
+        let w = text.len() as f32 * FONT_LABEL * 0.62 + 10.0;
+        let h = FONT_LABEL + 8.0;
+        let x = (grip.right() + 6.0)
+            .min(rect.right() - w - 2.0)
+            .max(rect.x + 2.0);
+        let y = (cy - h / 2.0).clamp(rect.y + 1.0, (rect.bottom() - h - 1.0).max(rect.y + 1.0));
+        window.paint_quad(quad(
+            frame.bounds(Rect::new(x, y, w, h)),
+            Corners::all(px(3.0)),
+            hsla(t.panel),
+            Edges::all(px(1.0)),
+            hsla(t.border_strong),
+            BorderStyle::Solid,
+        ));
+        paint_text(
+            &text,
+            FONT_LABEL,
+            FontWeight::MEDIUM,
+            hsla(t.text),
+            frame.pt(x + 5.0, y + h / 2.0),
+            window,
+            cx,
+        );
+    }
 }
 
 /// Füllt die Hüllkurve der Spitzenwerte als gespiegeltes Polygon.
+#[allow(clippy::too_many_arguments)]
 fn paint_waveform(
     peaks: &[f32],
     rect: Rect,
     color: Color,
+    linear: f32,
+    t: &Theme,
     viewport: &Viewport,
     frame: &Frame,
     window: &mut Window,
@@ -344,7 +447,8 @@ fn paint_waveform(
     let cy = rect.y + rect.h / 2.0;
     let amp = (rect.h / 2.0 - WAVE_PAD).max(1.0);
     let x_of = |i: usize| rect.x + (i as f32 + 0.5) * col_w;
-    let half = |p: f32| (p * amp).max(0.5);
+    // Die Hüllkurve wächst mit dem Clip Gain und stößt am Clip Rand an.
+    let half = |p: f32| (scale_peak(p, linear).0 * amp).max(0.5);
 
     let mut path = PathBuilder::fill();
     let first = range.start;
@@ -358,6 +462,23 @@ fn paint_waveform(
     path.close();
     if let Ok(path) = path.build() {
         window.paint_path(path, hsla(color));
+    }
+    // Wo die Spitze über Vollaussteuerung läge, markiert ein blasser roter Strich den Rand.
+    if linear > 1.0 {
+        let mut warn = hsla(t.meter_clip);
+        warn.a = 0.7;
+        for (k, p) in visible.iter().enumerate() {
+            if !scale_peak(*p, linear).1 {
+                continue;
+            }
+            let x = x_of(first + k) - col_w.max(1.0) / 2.0;
+            for y in [cy - amp, cy + amp - 2.0] {
+                window.paint_quad(fill(
+                    frame.bounds(Rect::new(x, y, col_w.max(1.0), 2.0)),
+                    warn,
+                ));
+            }
+        }
     }
 }
 
