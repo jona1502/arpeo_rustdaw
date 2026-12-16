@@ -1,0 +1,111 @@
+//! Kopfleiste der Piano Roll: Knöpfe für Grundton, Skala, Akkord und Schritteingabe.
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    SharedString, Styled, div, px,
+};
+
+use super::super::notes::pitch_name;
+use super::PianoRollView;
+use crate::design::FONT_SMALL;
+
+/// Höhe der Kopfleiste mit den Auswahlknöpfen.
+const HEADER_H: f32 = 26.0;
+
+impl PianoRollView {
+    /// Kopfleiste mit den Auswahlknöpfen. Jeder Klick schaltet den Wert weiter.
+    pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let root = format!("Grundton {}", self.scale.root_name());
+        let scale = format!("Skala {}", self.scale.scale.label());
+        let chord = format!("Akkord {}", self.chord.label());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .h(px(HEADER_H))
+            .flex_none()
+            .bg(Hsla::from(t.panel))
+            .border_b_1()
+            .border_color(Hsla::from(t.border_strong))
+            .child(self.header_button(root, cx, |v| v.scale = v.scale.next_root()))
+            .child(self.header_button(scale, cx, |v| v.scale = v.scale.next_scale()))
+            .child(self.header_button(chord, cx, |v| v.chord = v.chord.next()))
+            .child(self.step_button(cx))
+            .when(self.step_mode, |d| d.child(self.octave_label()))
+    }
+
+    /// Schalter der Schritteingabe, gefärbt solange sie an ist.
+    fn step_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        self.styled_button(
+            "Eingabe".to_owned(),
+            self.step_mode,
+            cx,
+            Self::toggle_step_mode,
+        )
+    }
+
+    /// Aktuelle Oktave der Schritteingabe als Name des tiefsten C, zum Beispiel "C4".
+    fn octave_label(&self) -> impl IntoElement + use<> {
+        let midi = (i16::from(self.step.octave()) + 1) * 12;
+        let name = pitch_name(u8::try_from(midi).unwrap_or(0));
+        div()
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(self.theme.text_muted))
+            .child(SharedString::from(name))
+    }
+
+    /// Ein Knopf der Kopfleiste, `step` schaltet die Einstellung weiter.
+    fn header_button(
+        &self,
+        label: String,
+        cx: &Context<Self>,
+        step: fn(&mut Self),
+    ) -> impl IntoElement + use<> {
+        self.styled_button(label, false, cx, step)
+    }
+
+    /// Knopf der Kopfleiste, `active` färbt ihn zum Akzent hin.
+    fn styled_button(
+        &self,
+        label: String,
+        active: bool,
+        cx: &Context<Self>,
+        step: fn(&mut Self),
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let bg = if active {
+            t.control.mix(t.accent, 45)
+        } else {
+            t.control
+        };
+        div()
+            .flex()
+            .items_center()
+            .px(px(8.0))
+            .h(px(HEADER_H - 6.0))
+            .rounded(px(4.0))
+            .bg(Hsla::from(bg))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(t.text))
+            .cursor_pointer()
+            .child(SharedString::from(label))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    step(this);
+                    // Die Tasten der Schritteingabe brauchen den Fokus der Ansicht.
+                    if let Some(focus) = &this.focus {
+                        window.focus(focus, cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+}
