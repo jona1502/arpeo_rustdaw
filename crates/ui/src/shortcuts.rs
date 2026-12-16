@@ -821,6 +821,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn full_mixer_group_explains_closing_and_the_strip_gestures() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Mixer im Vollbild");
+        assert!(has_row(rows, "Esc") && has_row(rows, "Tab"));
+        let has = |text: &str| rows.iter().any(|r| r.text.contains(text));
+        assert!(has("Bypass"));
+        assert!(has("Send"));
+        assert!(has("Pan"));
+    }
+
+    #[test]
     fn mixer_group_explains_the_meter_clicks_and_the_reset_command() {
         let groups = all_groups(&default_registry());
         let mixer = rows_of(&groups, "Mixer");

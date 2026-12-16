@@ -366,6 +366,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn view_menu_offers_both_mixers() {
+        use crate::commands::{VIEW_MIXER, VIEW_MIXER_FULL};
+        let items = Menu::View.items();
+        let pos = |id| items.iter().position(|i| *i == MenuItem::Command(id));
+        let full = pos(VIEW_MIXER_FULL).expect("Mixer im Vollbild");
+        let bottom = pos(VIEW_MIXER).expect("Mixer unten");
+        assert_eq!(bottom, full + 1);
+    }
+
+    #[test]
     fn view_menu_offers_the_history_panel() {
         let items = Menu::View.items();
         assert!(items.contains(&MenuItem::Command(CommandId("view.history"))));

@@ -340,11 +340,12 @@ mod tests {
     }
 
     #[test]
-    fn tab_toggles_the_mixer_and_ctrl_tab_switches_the_page() {
+    #[ignore = "implemented in next commit"]
+    fn tab_toggles_the_full_mixer_f9_the_bottom_mixer_and_ctrl_tab_the_page() {
         let bindings = global_key_bindings();
         assert_eq!(
             action_in(&bindings, "tab", &["Shell"]),
-            Some("shell::ShowMixer")
+            Some("shell::ToggleMixerFull")
         );
         assert_eq!(
             action_in(&bindings, "f9", &["Shell"]),
