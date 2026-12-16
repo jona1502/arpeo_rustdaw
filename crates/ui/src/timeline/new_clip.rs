@@ -67,6 +67,7 @@ pub fn create_clip_edit(
                 content: ClipContent::Midi { notes: Vec::new() },
             },
         }),
+        also: None,
     })
 }
 

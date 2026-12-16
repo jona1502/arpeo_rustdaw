@@ -19,7 +19,8 @@
 //! [`super::edit`]). Während des Ziehens ändert sich das Projekt nicht, die Ansicht zeichnet nur
 //! eine Vorschau. Beim Loslassen meldet sie genau ein [`TimelineEvent::Edit`]. Sie spiegelt den
 //! Edit in ihrer Kopie des Projekts. Der Besitzer wendet ihn auf das echte Projekt an (vorher
-//! [`ReplaceClipEdit::reserve_ids`]) und zeichnet ihn in der Historie auf. Die Kürzel gelten nur
+//! [`ReplaceClipEdit::reserve_ids`]) und zeichnet ihn in der Historie auf. Rechtsklick auf einen Clip öffnet
+//! sein Menü (Umbenennen, Duplizieren, Teilen, Löschen, Farbe). Die Kürzel gelten nur
 //! im Tastaturkontext der Zeitleiste ([`super::actions::KEY_CONTEXT`]).
 
 use std::cell::{Cell, RefCell};
@@ -34,10 +35,10 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Render, ScrollEvent, Styled, Window, div, px,
 };
-use rustdaw_model::{ClipId, Project, SectionId, Tick, TrackId};
+use rustdaw_model::{ClipId, Project, Rgb, SectionId, Tick, TrackId};
 use rustdaw_protocol::Event;
 
-use super::actions::{CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT};
+use super::actions::{CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT, SplitClip};
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
     commit_name, delete_section_request, drag_section, finish_section_drag, header_hit,
@@ -46,12 +47,14 @@ use super::arrange::{
 use super::canvas::{TimelineInput, timeline_canvas};
 use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
+    placement_of, recolor_edit, rename_edit,
 };
-use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect};
+use super::geometry::{clamp_scroll_y, clip_rect, row_at, row_top, rows_view_h_in, section_rect};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
-use super::rows::RowLayout;
+use super::rows::{RowHeights, RowLayout};
+use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
 use crate::design::{FONT_LABEL, HEADER_H};
@@ -128,9 +131,18 @@ struct Drag {
     preview: Option<ArrangePreview>,
 }
 
+/// Was die Eingabe ändert.
+#[derive(Clone, Copy, Debug)]
+enum EditSubject {
+    /// Der Name einer Sektion.
+    Arrange(EditTarget),
+    /// Der Name eines Clips.
+    Clip(ClipId),
+}
+
 /// Die Eingabe an Ort und Stelle.
 struct Editing {
-    target: EditTarget,
+    target: EditSubject,
     field: TextField,
 }
 
@@ -138,6 +150,14 @@ struct Editing {
 #[derive(Clone, Copy, Debug)]
 enum MenuTarget {
     Section(SectionId),
+    /// Ein Clip. `playhead` und `split` (gerasteter Tick unter dem Zeiger) gelten für den
+    /// Moment des Rechtsklicks, damit das Menü beim Zeichnen nicht springt.
+    Clip {
+        track: TrackId,
+        clip: ClipId,
+        playhead: Tick,
+        split: Tick,
+    },
 }
 
 /// Das offene Kontextmenü, Position lokal zur Zeitleiste.
@@ -149,6 +169,12 @@ struct Menu {
 
 /// Breite des Kontextmenüs.
 const MENU_W: f32 = 132.0;
+/// Breite des Clip Kontextmenüs, sie fasst die Zeile mit den Farbfeldern.
+const CLIP_MENU_W: f32 = 204.0;
+/// Kantenlänge eines Farbfelds im Clip Kontextmenü.
+const SWATCH: f32 = 16.0;
+/// Anzahl der Farben der Spurpalette, die das Clip Kontextmenü anbietet.
+const CLIP_COLORS: usize = 8;
 /// Höhe einer Zeile im Kontextmenü.
 const MENU_ROW_H: f32 = 26.0;
 /// Kleinste Breite des Eingabefelds beim Umbenennen einer Sektion.
@@ -560,16 +586,24 @@ impl TimelineView {
 
     /// Löscht den gewählten Clip.
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self
-            .selected
-            .filter(|_| !self.drag.is_dragging())
-            .and_then(|id| delete_edit(&self.project, id))
-        else {
+        if let Some(id) = self.selected {
+            self.delete_clip(id, cx);
+        }
+    }
+
+    /// Löscht `clip`. War er gewählt, ist danach nichts mehr gewählt.
+    fn delete_clip(&mut self, clip: ClipId, cx: &mut Context<Self>) {
+        if self.drag.is_dragging() {
+            return;
+        }
+        let Some(edit) = delete_edit(&self.project, clip) else {
             return;
         };
         self.emit_edit(edit, cx);
-        self.selected = None;
-        cx.emit(TimelineEvent::Select(None));
+        if self.selected == Some(clip) {
+            self.selected = None;
+            cx.emit(TimelineEvent::Select(None));
+        }
         cx.notify();
     }
 
@@ -590,9 +624,16 @@ impl TimelineView {
 
     /// Dupliziert den gewählten Clip direkt hinter dem Original und wählt die Kopie.
     fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.filter(|_| !self.drag.is_dragging()) else {
+        if let Some(id) = self.selected {
+            self.duplicate_clip(id, cx);
+        }
+    }
+
+    /// Dupliziert `clip` direkt hinter dem Original und wählt die Kopie.
+    fn duplicate_clip(&mut self, id: ClipId, cx: &mut Context<Self>) {
+        if self.drag.is_dragging() {
             return;
-        };
+        }
         // Die Kennung erst vergeben, wenn es den Clip gibt.
         if delete_edit(&self.project, id).is_none() {
             return;
@@ -606,6 +647,27 @@ impl TimelineView {
         if let Some(track) = target {
             self.select_and_emit(track, new_id, cx);
         }
+        cx.notify();
+    }
+
+    /// Teilt den gewählten Clip am Abspielkopf, wenn der im Inneren des Clips liegt.
+    fn split_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            self.split_clip(id, self.playhead, cx);
+        }
+    }
+
+    /// Teilt `clip` bei `at` in einem Schritt. Die Auswahl bleibt auf dem linken Teil.
+    fn split_clip(&mut self, clip: ClipId, at: Tick, cx: &mut Context<Self>) {
+        // Die Kennung erst vergeben, wenn geteilt werden kann.
+        if self.drag.is_dragging() || !can_split(&self.project, clip, at) {
+            return;
+        }
+        let new_id = Arc::make_mut(&mut self.project).next_clip_id();
+        let Some(edit) = split_edit(&self.project, clip, at, new_id) else {
+            return;
+        };
+        self.emit_edit(edit, cx);
         cx.notify();
     }
 
@@ -699,7 +761,7 @@ impl TimelineView {
                 }
             }
             HeaderHit::Section { id, .. } if double => {
-                self.begin_edit(EditTarget::Section(id), window, cx);
+                self.begin_edit(EditSubject::Arrange(EditTarget::Section(id)), window, cx);
             }
             HeaderHit::Section { id, zone } => {
                 let kind = match zone {
@@ -738,27 +800,66 @@ impl TimelineView {
         header_hit(&self.project, &self.viewport, x, y)
     }
 
-    /// Rechtsklick: Kontextmenü für die Sektion unter dem Zeiger.
-    fn on_right_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    /// Rechtsklick: Kontextmenü für den Clip oder die Sektion unter dem Zeiger. Ein Clip wird
+    /// dabei gewählt, und die Zeitleiste nimmt den Fokus, damit Escape das Menü schließt.
+    fn on_right_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_width();
         self.commit_editing(cx);
         self.arrange_drag = None;
-        let (x, y) = self.local(event.position);
-        self.menu = match self.header_hit(x, y) {
-            HeaderHit::Section { id, .. } => Some(MenuTarget::Section(id)),
-            _ => None,
+        if let Some(focus) = &self.focus {
+            window.focus(focus, cx);
         }
-        .map(|target| Menu { x, y, target });
+        let (x, y) = self.local(event.position);
+        let hit = hit_test_in(
+            &self.project,
+            &self.viewport,
+            self.header_h(),
+            &*self.rows,
+            self.scroll_y,
+            x,
+            y,
+        );
+        let target = match hit {
+            Hit::Clip { track, clip } if !self.drag.is_dragging() => {
+                if self.selected != Some(clip) {
+                    self.select_and_emit(track, clip, cx);
+                }
+                let tick = self.viewport.x_to_tick(f64::from(x));
+                Some(MenuTarget::Clip {
+                    track,
+                    clip,
+                    playhead: self.playhead,
+                    split: split_tick(&self.project, self.snap, event.modifiers.alt, tick),
+                })
+            }
+            Hit::Header => match self.header_hit(x, y) {
+                HeaderHit::Section { id, .. } => Some(MenuTarget::Section(id)),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.menu = target.map(|target| Menu { x, y, target });
         cx.notify();
     }
 
     /// Öffnet die Eingabe für `target` mit dem bisherigen Namen.
-    fn begin_edit(&mut self, target: EditTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_edit(&mut self, target: EditSubject, window: &mut Window, cx: &mut Context<Self>) {
         self.arrange_drag = None;
         self.menu = None;
+        let text = match target {
+            EditSubject::Arrange(target) => initial_text(&self.project, target),
+            EditSubject::Clip(id) => placement_of(&self.project, id)
+                .map(|p| p.clip.name)
+                .unwrap_or_default(),
+        };
         self.editing = Some(Editing {
             target,
-            field: TextField::new(initial_text(&self.project, target)),
+            field: TextField::new(text),
         });
         let focus = self.focus_handle(cx);
         window.focus(&focus, cx);
@@ -772,9 +873,18 @@ impl TimelineView {
     /// Übernimmt die Eingabe und meldet das Ergebnis, falls es eines gibt.
     fn commit_editing(&mut self, cx: &mut Context<Self>) {
         if let Some(editing) = self.editing.take() {
-            if let Some(request) = commit_name(&self.project, editing.target, editing.field.text())
-            {
-                cx.emit(TimelineEvent::Arrange(request));
+            match editing.target {
+                EditSubject::Arrange(target) => {
+                    if let Some(request) = commit_name(&self.project, target, editing.field.text())
+                    {
+                        cx.emit(TimelineEvent::Arrange(request));
+                    }
+                }
+                EditSubject::Clip(id) => {
+                    if let Some(edit) = rename_edit(&self.project, id, editing.field.text()) {
+                        self.emit_edit(edit, cx);
+                    }
+                }
             }
             cx.notify();
         }
@@ -857,33 +967,90 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Wählt einen Eintrag des Kontextmenüs.
+    /// Wählt einen Eintrag des Sektionsmenüs.
     fn on_menu(&mut self, rename: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else {
             return;
         };
+        let MenuTarget::Section(id) = menu.target else {
+            return;
+        };
         if rename {
-            let target = match menu.target {
-                MenuTarget::Section(id) => EditTarget::Section(id),
-            };
-            self.begin_edit(target, window, cx);
+            self.begin_edit(EditSubject::Arrange(EditTarget::Section(id)), window, cx);
             return;
         }
-        let request = match menu.target {
-            MenuTarget::Section(id) => delete_section_request(&self.project, id),
-        };
-        if let Some(request) = request {
+        if let Some(request) = delete_section_request(&self.project, id) {
             cx.emit(TimelineEvent::Arrange(request));
         }
         cx.notify();
     }
 
+    /// Wählt einen Eintrag des Clip Menüs.
+    fn on_clip_menu(&mut self, item: ClipMenuItem, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Menu {
+            target:
+                MenuTarget::Clip {
+                    track,
+                    clip,
+                    playhead,
+                    split,
+                },
+            ..
+        }) = self.menu.take()
+        else {
+            return;
+        };
+        match item {
+            ClipMenuItem::Rename => self.begin_edit(EditSubject::Clip(clip), window, cx),
+            ClipMenuItem::Duplicate => self.duplicate_clip(clip, cx),
+            ClipMenuItem::SplitAtPlayhead => self.split_clip(clip, playhead, cx),
+            ClipMenuItem::SplitAtMouse => self.split_clip(clip, split, cx),
+            ClipMenuItem::OpenPianoRoll => {
+                self.select_and_emit(track, clip, cx);
+                cx.emit(TimelineEvent::OpenClip { track, clip });
+            }
+            ClipMenuItem::Delete => self.delete_clip(clip, cx),
+        }
+        cx.notify();
+    }
+
+    /// Setzt die eigene Farbe des Clips im Menü (`None`: wieder die Spurfarbe).
+    fn on_clip_color(&mut self, color: Option<Rgb>, cx: &mut Context<Self>) {
+        let Some(Menu {
+            target: MenuTarget::Clip { clip, .. },
+            ..
+        }) = self.menu.take()
+        else {
+            return;
+        };
+        if let Some(edit) = recolor_edit(&self.project, clip, color) {
+            self.emit_edit(edit, cx);
+        }
+        cx.notify();
+    }
+
     /// Position und Größe der Eingabe in der Zeitleiste: `(x, y, Breite, Höhe)`.
-    fn input_rect(&self, target: EditTarget) -> Option<(f32, f32, f32, f32)> {
+    fn input_rect(&self, target: EditSubject) -> Option<(f32, f32, f32, f32)> {
         match target {
-            EditTarget::Section(id) => {
+            EditSubject::Arrange(EditTarget::Section(id)) => {
                 let s = self.project.sections.iter().find(|s| s.id == id)?;
                 let r = section_rect(s, &self.viewport);
+                Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
+            }
+            EditSubject::Clip(id) => {
+                let place = placement_of(&self.project, id)?;
+                let index = self
+                    .project
+                    .tracks
+                    .iter()
+                    .position(|t| t.id == place.track)?;
+                let top = self.header_h() + row_top(index, &*self.rows, self.scroll_y);
+                let r = clip_rect(
+                    &place.clip,
+                    &self.viewport,
+                    top,
+                    (&*self.rows).height(index),
+                );
                 Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
             }
         }
@@ -933,8 +1100,9 @@ impl Render for TimelineView {
             .when(self.hover_edge || resizing, |d| d.cursor_ew_resize())
             .on_action(cx.listener(|this, _: &DeleteClip, _, cx| this.delete_selected(cx)))
             .on_action(cx.listener(|this, _: &DuplicateClip, _, cx| this.duplicate_selected(cx)))
+            .on_action(cx.listener(|this, _: &SplitClip, _, cx| this.split_selected(cx)))
             .on_action(cx.listener(|this, _: &CancelClipDrag, _, cx| {
-                if this.drag.cancel() {
+                if this.menu.take().is_some() || this.drag.cancel() {
                     cx.notify();
                 } else {
                     cx.propagate();
@@ -959,7 +1127,9 @@ impl Render for TimelineView {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| this.on_right_down(event, cx)),
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_right_down(event, window, cx);
+                }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.on_mouse_move(event, cx);
@@ -1006,7 +1176,15 @@ impl Render for TimelineView {
             }
         }
         if let Some(menu) = &self.menu {
-            root = root.child(self.render_menu(menu.x, menu.y, cx));
+            root = match menu.target {
+                MenuTarget::Section(_) => root.child(self.render_menu(menu.x, menu.y, cx)),
+                MenuTarget::Clip {
+                    clip,
+                    playhead,
+                    split,
+                    ..
+                } => root.child(self.render_clip_menu(menu.x, menu.y, clip, playhead, split, cx)),
+            };
         }
         root
     }
@@ -1047,6 +1225,124 @@ impl TimelineView {
             .rounded(px(6.0))
             .child(row(0, "Umbenennen", true, cx))
             .child(row(1, "Löschen", false, cx))
+    }
+}
+
+impl TimelineView {
+    /// Das Kontextmenü eines Clips: die Einträge aus [`menu_items`] und eine Zeile Farbfelder.
+    fn render_clip_menu(
+        &self,
+        x: f32,
+        y: f32,
+        clip: ClipId,
+        playhead: Tick,
+        split: Tick,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.theme;
+        let mut menu = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(CLIP_MENU_W))
+            .py(px(4.0))
+            .bg(Hsla::from(t.panel))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .rounded(px(6.0))
+            // Ein Klick im Menü soll die Zeitleiste nicht erreichen (er würde das Menü schließen).
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (ix, item) in menu_items(&self.project, clip, playhead, split)
+            .into_iter()
+            .enumerate()
+        {
+            menu = menu.child(
+                div()
+                    .id(("clip-menu", ix))
+                    .flex()
+                    .items_center()
+                    .h(px(MENU_ROW_H))
+                    .px(px(10.0))
+                    .text_size(px(FONT_LABEL))
+                    .text_color(Hsla::from(t.text))
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.on_clip_menu(item, window, cx);
+                        }),
+                    )
+                    .child(item.label()),
+            );
+        }
+        let own = placement_of(&self.project, clip).and_then(|p| p.clip.color);
+        let mut swatches = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(10.0))
+            .py(px(4.0));
+        // Erst "Spurfarbe" (keine eigene Farbe), dann die ersten Farben der Spurpalette.
+        swatches = swatches.child(
+            div()
+                .id(("clip-color", 0usize))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(SWATCH))
+                .h(px(SWATCH))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(Hsla::from(if own.is_none() {
+                    t.accent
+                } else {
+                    t.border_strong
+                }))
+                .text_size(px(FONT_LABEL))
+                .text_color(Hsla::from(t.text_muted))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.on_clip_color(None, cx);
+                    }),
+                )
+                .child("\u{00d7}"),
+        );
+        for (ix, c) in t.track_palette.iter().take(CLIP_COLORS).enumerate() {
+            let rgb = Rgb(c.r, c.g, c.b);
+            swatches = swatches.child(
+                div()
+                    .id(("clip-color", ix + 1))
+                    .w(px(SWATCH))
+                    .h(px(SWATCH))
+                    .rounded(px(3.0))
+                    .bg(Hsla::from(*c))
+                    .border_1()
+                    .border_color(Hsla::from(if own == Some(rgb) {
+                        t.accent
+                    } else {
+                        t.border_strong
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.on_clip_color(Some(rgb), cx);
+                        }),
+                    ),
+            );
+        }
+        menu.child(
+            div()
+                .px(px(10.0))
+                .pt(px(4.0))
+                .text_size(px(FONT_LABEL))
+                .text_color(Hsla::from(t.text_muted))
+                .child("Farbe"),
+        )
+        .child(swatches)
     }
 }
 

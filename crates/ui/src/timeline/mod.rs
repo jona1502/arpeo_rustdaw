@@ -19,6 +19,7 @@ pub mod input;
 pub mod new_clip;
 pub mod peaks;
 pub mod rows;
+pub mod split;
 pub mod toolstrip;
 pub mod view;
 pub mod viewport;

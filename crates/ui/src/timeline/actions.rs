@@ -1,4 +1,4 @@
-//! Tastenkürzel der Zeitleiste (Clip löschen, duplizieren, Zug abbrechen).
+//! Tastenkürzel der Zeitleiste (Clip löschen, duplizieren, teilen, Zug abbrechen).
 //!
 //! Die Kürzel gelten nur im Tastaturkontext [`KEY_CONTEXT`]. Den setzt die Zeitleiste auf ihr
 //! eigenes Element, und er ist nur aktiv, solange sie den Fokus hat (nach einem Klick hinein).
@@ -17,6 +17,8 @@ actions!(
         DeleteClip,
         /// Dupliziert den gewählten Clip direkt dahinter (Strg+D).
         DuplicateClip,
+        /// Teilt den gewählten Clip am Abspielkopf (S).
+        SplitClip,
         /// Bricht einen laufenden Zug ab (Escape).
         CancelClipDrag
     ]
@@ -28,6 +30,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", DeleteClip, Some(KEY_CONTEXT)),
         KeyBinding::new("backspace", DeleteClip, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-d", DuplicateClip, Some(KEY_CONTEXT)),
+        KeyBinding::new("s", SplitClip, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", CancelClipDrag, Some(KEY_CONTEXT)),
     ]);
 }
