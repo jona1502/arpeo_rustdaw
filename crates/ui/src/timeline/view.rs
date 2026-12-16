@@ -113,6 +113,7 @@ pub struct TimelineView {
     selected: Option<ClipId>,
     scroll_y: f32,
     row_h: f32,
+    extra_rows: usize,
     snap: Snap,
     chords_open: bool,
     drag: Option<Drag>,
@@ -136,6 +137,7 @@ impl TimelineView {
             selected: None,
             scroll_y: 0.0,
             row_h: TRACK_ROW_H,
+            extra_rows: 0,
             snap: Snap::Div(4),
             chords_open: true,
             drag: None,
@@ -249,6 +251,20 @@ impl TimelineView {
         }
     }
 
+    /// Setzt, wie viele leere Zeilen hinter der letzten Spur stehen, etwa weil die Spurliste
+    /// dort Zeilen ohne Spur zeigt. Sie zählen beim Scrollen und bekommen eine Trennlinie.
+    pub fn set_extra_rows(&mut self, extra_rows: usize, cx: &mut Context<Self>) {
+        self.extra_rows = extra_rows;
+        self.scroll_y = self.clamped_scroll(self.scroll_y);
+        cx.notify();
+    }
+
+    /// Klemmt eine senkrechte Scroll Position auf den scrollbaren Bereich dieser Ansicht, wie
+    /// [`TimelineView::set_scroll_y`] es tut. Für den Besitzer, der erst rechnen will.
+    pub fn clamp_scroll(&self, scroll_y: f32) -> f32 {
+        self.clamped_scroll(scroll_y)
+    }
+
     /// Setzt die senkrechte Scroll Position von außen (Abgleich mit der Spurliste), geklemmt.
     /// Meldet nichts, damit sich beide Seiten nicht gegenseitig anstoßen.
     pub fn set_scroll_y(&mut self, scroll_y: f32, cx: &mut Context<Self>) {
@@ -277,18 +293,18 @@ impl TimelineView {
         }
     }
 
+    /// Anzahl der Zeilen: Spuren plus leere Zeilen dahinter.
+    fn row_count(&self) -> usize {
+        self.project.tracks.len() + self.extra_rows
+    }
+
     /// Höhe des Spurbereichs im letzten Frame.
     fn view_h(&self) -> f32 {
         rows_view_h_in(self.bounds.get().size.height.as_f32(), self.header_h())
     }
 
     fn clamped_scroll(&self, scroll_y: f32) -> f32 {
-        clamp_scroll_y(
-            scroll_y,
-            self.project.tracks.len(),
-            self.row_h,
-            self.view_h(),
-        )
+        clamp_scroll_y(scroll_y, self.row_count(), self.row_h, self.view_h())
     }
 
     /// Übernimmt die Breite des letzten Frames in den Viewport.
@@ -319,11 +335,12 @@ impl TimelineView {
         });
         let (viewport, scroll_y) = (self.viewport, self.scroll_y);
         let view_h = self.view_h();
+        let rows = self.row_count();
         self.scroll_y = apply_wheel(
             &mut self.viewport,
             self.scroll_y,
             action,
-            self.project.tracks.len(),
+            rows,
             self.row_h,
             view_h,
         );
@@ -664,6 +681,7 @@ impl Render for TimelineView {
             playhead: self.playhead,
             selected: self.selected,
             scroll_y: self.scroll_y,
+            extra_rows: self.extra_rows,
             row_h: self.row_h,
             snap: self.snap,
             header_h: self.header_h(),

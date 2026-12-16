@@ -234,13 +234,13 @@ impl ArrangeRequest {
     /// Macht aus der Absicht einen Edit. Eine neue Sektion bekommt hier ihre Kennung aus dem
     /// Projekt, sie wird nach einem Undo nicht wiederverwendet. Der Edit ist noch nicht
     /// angewendet.
-    pub fn into_edit(self, project: &mut Project) -> Box<dyn Edit> {
+    pub fn into_edit(self, project: &mut Project) -> ArrangeEdit {
         match self {
             Self::AddSection {
                 start,
                 length,
                 name,
-            } => Box::new(AddSectionEdit {
+            } => ArrangeEdit::AddSection(AddSectionEdit {
                 section: Section {
                     id: project.next_section_id(),
                     name,
@@ -249,12 +249,67 @@ impl ArrangeRequest {
                     color: SECTION_COLOR,
                 },
             }),
-            Self::SetSection { old, new } => Box::new(SetSectionEdit { old, new }),
-            Self::DeleteSection(section) => Box::new(DeleteSectionEdit { section }),
-            Self::AddChord(mark) => Box::new(AddChordEdit { mark }),
-            Self::SetChord { old, new } => Box::new(SetChordEdit { old, new }),
-            Self::DeleteChord(mark) => Box::new(DeleteChordEdit { mark }),
+            Self::SetSection { old, new } => ArrangeEdit::SetSection(SetSectionEdit { old, new }),
+            Self::DeleteSection(section) => {
+                ArrangeEdit::DeleteSection(DeleteSectionEdit { section })
+            }
+            Self::AddChord(mark) => ArrangeEdit::AddChord(AddChordEdit { mark }),
+            Self::SetChord { old, new } => ArrangeEdit::SetChord(SetChordEdit { old, new }),
+            Self::DeleteChord(mark) => ArrangeEdit::DeleteChord(DeleteChordEdit { mark }),
         }
+    }
+}
+
+/// Einer der sechs Edits, als ein klonbarer Typ für Ereignisse an die Shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArrangeEdit {
+    /// Sektion anlegen.
+    AddSection(AddSectionEdit),
+    /// Sektion ändern.
+    SetSection(SetSectionEdit),
+    /// Sektion löschen.
+    DeleteSection(DeleteSectionEdit),
+    /// Akkord anlegen.
+    AddChord(AddChordEdit),
+    /// Akkord ändern.
+    SetChord(SetChordEdit),
+    /// Akkord löschen.
+    DeleteChord(DeleteChordEdit),
+}
+
+impl ArrangeEdit {
+    /// Der Edit hinter der Hülle.
+    fn inner(&self) -> &dyn Edit {
+        match self {
+            Self::AddSection(e) => e,
+            Self::SetSection(e) => e,
+            Self::DeleteSection(e) => e,
+            Self::AddChord(e) => e,
+            Self::SetChord(e) => e,
+            Self::DeleteChord(e) => e,
+        }
+    }
+}
+
+impl Edit for ArrangeEdit {
+    fn apply(&self, out: &mut Commands) {
+        self.inner().apply(out);
+    }
+
+    fn revert(&self, out: &mut Commands) {
+        self.inner().revert(out);
+    }
+
+    fn apply_project(&self, project: &mut Project) {
+        self.inner().apply_project(project);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        self.inner().revert_project(project);
+    }
+
+    fn label(&self) -> String {
+        self.inner().label()
     }
 }
 
@@ -1196,6 +1251,9 @@ mod tests {
 
     #[test]
     fn requests_become_edits_with_fresh_ids() {
+        let wrapped = ArrangeRequest::AddChord(chord(0, "C")).into_edit(&mut Project::new("T"));
+        assert_eq!(wrapped.clone(), wrapped);
+        assert_eq!(wrapped.label(), "Akkord C anlegen");
         let mut p = Project::new("T");
         let req = |name: &str| ArrangeRequest::AddSection {
             start: Tick(0),

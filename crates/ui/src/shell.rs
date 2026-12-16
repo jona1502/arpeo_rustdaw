@@ -259,11 +259,12 @@ impl Shell {
             cx.notify();
         });
         let theme = Theme::for_mode(ThemeMode::default());
-        let song_page = cx.new(|_| SongPage::new(theme));
+        let song_page = cx.new(|cx| SongPage::new(theme, cx));
         let song_edits = cx.subscribe(&song_page, |shell, _page, event: &SongEvent, cx| {
             match event {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::Arrange(edit) => shell.state.record(edit.clone()),
             }
             cx.notify();
         });
@@ -340,6 +341,9 @@ impl Shell {
                 grid.apply_event(event, cx);
             }
         });
+        // Der Abspielkopf der Zeitleiste läuft auch bei verborgener Song Seite mit.
+        self.song_page
+            .update(cx, |page, cx| page.apply_engine_events(&events, cx));
     }
 
     /// Ablage im Arrangement: noch ohne Wirkung, nur die Meldung in der Statusleiste.
@@ -524,19 +528,17 @@ impl Shell {
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.state;
-        let cmds = self.song_page.update(cx, |page, cx| {
-            cx.notify();
-            state.undo_in(page.project_mut())
-        });
+        let cmds = self
+            .song_page
+            .update(cx, |page, cx| page.edit_project(cx, |p| state.undo_in(p)));
         self.mirror(&cmds, cx);
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.state;
-        let cmds = self.song_page.update(cx, |page, cx| {
-            cx.notify();
-            state.redo_in(page.project_mut())
-        });
+        let cmds = self
+            .song_page
+            .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
         self.mirror(&cmds, cx);
     }
 
