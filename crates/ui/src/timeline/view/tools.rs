@@ -5,7 +5,7 @@
 use super::*;
 use crate::timeline::edit::Preview;
 use crate::timeline::geometry::Rect;
-use crate::timeline::group::{group_move_edit, group_previews};
+use crate::timeline::group::{group_duplicate_edit, group_move_edit, group_previews};
 use crate::timeline::selection::rect_hits;
 
 impl TimelineView {
@@ -131,6 +131,25 @@ impl TimelineView {
             self.selection.apply_hits(&copies, false);
             self.emit_primary(cx);
         }
+    }
+
+    /// Dupliziert die ganze Auswahl als einen Schritt und wählt die Kopien.
+    pub(super) fn duplicate_group(&mut self, cx: &mut Context<Self>) {
+        if self.drag.is_dragging() {
+            return;
+        }
+        // Die Kennungen kommen von einer Kopie des Zählers, `emit_group_edit` zieht ihn nach.
+        let mut counter = (*self.project).clone();
+        let Some(edit) = group_duplicate_edit(&self.project, self.selection.ids(), || {
+            counter.next_clip_id()
+        }) else {
+            return;
+        };
+        let copies = edit.new_clip_ids();
+        self.emit_group_edit(edit, cx);
+        self.selection.apply_hits(&copies, false);
+        self.emit_primary(cx);
+        cx.notify();
     }
 
     /// Beginnt einen Rahmen bei `(x, y)`. Umschalt oder Strg ergänzen die Auswahl.

@@ -52,7 +52,7 @@ use super::edit::{
     placement_of, recolor_edit, rename_edit,
 };
 use super::geometry::{clamp_scroll_y, clip_rect, row_at, row_top, rows_view_h_in, section_rect};
-use super::group::{GroupClipEdit, group_delete_edit};
+use super::group::{GroupClipEdit, group_delete_edit, group_recolor_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
@@ -679,10 +679,13 @@ impl TimelineView {
         self.select_and_emit(track, new_id, cx);
     }
 
-    /// Dupliziert den gewählten Clip direkt hinter dem Original und wählt die Kopie.
+    /// Dupliziert die Auswahl: ein Clip direkt hinter dem Original, mehrere als Block hinter
+    /// dem Ende der Auswahl. Danach sind die Kopien gewählt.
     fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selection.primary() {
-            self.duplicate_clip(id, cx);
+        match self.selection.ids() {
+            [] => {}
+            [one] => self.duplicate_clip(*one, cx),
+            _ => self.duplicate_group(cx),
         }
     }
 
@@ -1078,8 +1081,12 @@ impl TimelineView {
         else {
             return;
         };
+        // Bei mehreren gewählten Clips gelten Löschen und Duplizieren für die ganze Auswahl,
+        // der Rest bleibt beim angeklickten Clip.
+        let multi = self.selection.len() > 1 && self.selection.contains(clip);
         match item {
             ClipMenuItem::Rename => self.begin_edit(EditSubject::Clip(clip), window, cx),
+            ClipMenuItem::Duplicate if multi => self.duplicate_selected(cx),
             ClipMenuItem::Duplicate => self.duplicate_clip(clip, cx),
             ClipMenuItem::SplitAtPlayhead => self.split_clip(clip, playhead, cx),
             ClipMenuItem::SplitAtMouse => self.split_clip(clip, split, cx),
@@ -1087,6 +1094,7 @@ impl TimelineView {
                 self.select_and_emit(track, clip, cx);
                 cx.emit(TimelineEvent::OpenClip { track, clip });
             }
+            ClipMenuItem::Delete if multi => self.delete_selected(cx),
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
         }
         cx.notify();
@@ -1101,7 +1109,11 @@ impl TimelineView {
         else {
             return;
         };
-        if let Some(edit) = recolor_edit(&self.project, clip, color) {
+        if self.selection.len() > 1 && self.selection.contains(clip) {
+            if let Some(edit) = group_recolor_edit(&self.project, self.selection.ids(), color) {
+                self.emit_group_edit(edit, cx);
+            }
+        } else if let Some(edit) = recolor_edit(&self.project, clip, color) {
             self.emit_edit(edit, cx);
         }
         cx.notify();
