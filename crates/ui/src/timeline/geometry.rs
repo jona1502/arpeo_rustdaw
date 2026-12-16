@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use rustdaw_model::{Clip, Section, Tick, Track};
 
+use super::rows::RowHeights;
 use super::viewport::Viewport;
 use crate::design::{CLIP_INSET_Y, HEADER_H, SECTION_GAP, SECTION_H, SECTION_TOP};
 
@@ -70,22 +71,23 @@ pub fn rows_view_h_in(total_h: f32, header_h: f32) -> f32 {
 }
 
 /// Obere Kante der Zeile `index` relativ zum Spurbereich (unter [`HEADER_H`]), mit Scroll.
-pub fn row_top(index: usize, row_h: f32, scroll_y: f32) -> f32 {
-    index as f32 * row_h - scroll_y
+/// `row_h` ist eine Zahl für gleich hohe Zeilen oder ein [`RowLayout`](super::rows::RowLayout).
+pub fn row_top(index: usize, row_h: impl RowHeights, scroll_y: f32) -> f32 {
+    row_h.top(index) - scroll_y
 }
 
-/// Gesamthöhe aller Zeilen.
-pub fn content_h(count: usize, row_h: f32) -> f32 {
-    count as f32 * positive(row_h)
+/// Gesamthöhe der ersten `count` Zeilen.
+pub fn content_h(count: usize, row_h: impl RowHeights) -> f32 {
+    row_h.top(count)
 }
 
 /// Größte erlaubte vertikale Scroll Position, 0 wenn alles hineinpasst.
-pub fn max_scroll_y(count: usize, row_h: f32, view_h: f32) -> f32 {
+pub fn max_scroll_y(count: usize, row_h: impl RowHeights, view_h: f32) -> f32 {
     (content_h(count, row_h) - positive(view_h)).max(0.0)
 }
 
 /// Klemmt eine vertikale Scroll Position auf `0..=max_scroll_y`. Ungültige Werte werden 0.
-pub fn clamp_scroll_y(scroll_y: f32, count: usize, row_h: f32, view_h: f32) -> f32 {
+pub fn clamp_scroll_y(scroll_y: f32, count: usize, row_h: impl RowHeights, view_h: f32) -> f32 {
     if !scroll_y.is_finite() {
         return 0.0;
     }
@@ -93,26 +95,34 @@ pub fn clamp_scroll_y(scroll_y: f32, count: usize, row_h: f32, view_h: f32) -> f
 }
 
 /// Indizes der Zeilen, die im Spurbereich der Höhe `view_h` sichtbar sind (auch teilweise).
-pub fn visible_rows(count: usize, row_h: f32, scroll_y: f32, view_h: f32) -> Range<usize> {
-    let (row_h, view_h) = (positive(row_h), positive(view_h));
-    if count == 0 || row_h == 0.0 || view_h == 0.0 {
+pub fn visible_rows(
+    count: usize,
+    row_h: impl RowHeights,
+    scroll_y: f32,
+    view_h: f32,
+) -> Range<usize> {
+    let view_h = positive(view_h);
+    if count == 0 || row_h.height(0) <= 0.0 || view_h == 0.0 {
         return 0..0;
     }
     let scroll_y = positive(scroll_y);
-    // `as usize` sättigt, `min(count)` begrenzt auf die vorhandenen Zeilen.
-    let first = ((scroll_y / row_h).floor() as usize).min(count);
-    let last = (((scroll_y + view_h) / row_h).ceil() as usize).min(count);
-    first..last
+    let first = row_h.index_at(scroll_y).min(count);
+    let bottom = scroll_y + view_h;
+    let mut last = row_h.index_at(bottom);
+    // Eine nur angeschnittene Zeile gehört dazu.
+    if row_h.top(last) < bottom {
+        last += 1;
+    }
+    first..last.min(count)
 }
 
 /// Zeile an der Höhe `y` relativ zum Spurbereich, `None` unterhalb der letzten Zeile oder
 /// oberhalb des Bereichs.
-pub fn row_at(y: f32, count: usize, row_h: f32, scroll_y: f32) -> Option<usize> {
-    let row_h = positive(row_h);
-    if row_h == 0.0 || !y.is_finite() || y < 0.0 {
+pub fn row_at(y: f32, count: usize, row_h: impl RowHeights, scroll_y: f32) -> Option<usize> {
+    if row_h.height(0) <= 0.0 || !y.is_finite() || y < 0.0 {
         return None;
     }
-    let index = ((y + positive(scroll_y)) / row_h).floor() as usize;
+    let index = row_h.index_at(y + positive(scroll_y));
     (index < count).then_some(index)
 }
 
@@ -183,6 +193,7 @@ pub fn visible_columns(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::rows::RowLayout;
     use rustdaw_model::{ClipContent, ClipId, SectionId};
     use rustdaw_model::{Rgb, TrackId, TrackKind};
 
@@ -397,5 +408,53 @@ mod tests {
         // Entartet.
         assert!(visible_columns(0.0, 0.0, 10, 0.0, 500.0).is_empty());
         assert!(visible_columns(0.0, 100.0, 0, 0.0, 500.0).is_empty());
+    }
+
+    /// Zeilen 54, 28, 54 hoch: die mittlere ist eingeklappt.
+    fn mixed_rows() -> RowLayout {
+        RowLayout::new(vec![54.0, 28.0, 54.0], 54.0)
+    }
+
+    #[test]
+    fn row_at_finds_rows_of_unequal_height() {
+        let l = mixed_rows();
+        assert_eq!(row_at(53.0, 3, &l, 0.0), Some(0));
+        assert_eq!(row_at(60.0, 3, &l, 0.0), Some(1));
+        assert_eq!(row_at(82.0, 3, &l, 0.0), Some(2));
+        assert_eq!(row_at(136.0, 3, &l, 0.0), None);
+        // Mit Scroll: y=10 liegt bei Inhaltshöhe 70, in der eingeklappten Zeile.
+        assert_eq!(row_at(10.0, 3, &l, 60.0), Some(1));
+        assert_eq!(row_at(-1.0, 3, &l, 0.0), None);
+    }
+
+    #[test]
+    fn row_top_and_content_follow_the_layout() {
+        let l = mixed_rows();
+        assert_eq!(row_top(2, &l, 10.0), 72.0);
+        assert_eq!(content_h(3, &l), 136.0);
+        assert_eq!(max_scroll_y(3, &l, 100.0), 36.0);
+        assert_eq!(clamp_scroll_y(500.0, 3, &l, 100.0), 36.0);
+        // Eine Zeile mehr (hinter den bekannten Höhen) zählt mit dem Standard.
+        assert_eq!(content_h(4, &l), 190.0);
+    }
+
+    #[test]
+    fn visible_rows_include_partly_visible_rows_of_unequal_height() {
+        let l = mixed_rows();
+        assert_eq!(visible_rows(3, &l, 0.0, 54.0), 0..1);
+        assert_eq!(visible_rows(3, &l, 0.0, 55.0), 0..2);
+        assert_eq!(visible_rows(3, &l, 60.0, 20.0), 1..2);
+        assert_eq!(visible_rows(3, &l, 60.0, 30.0), 1..3);
+        assert_eq!(visible_rows(3, &l, 0.0, 1000.0), 0..3);
+    }
+
+    #[test]
+    fn clips_in_a_collapsed_row_use_the_compact_height() {
+        let l = mixed_rows();
+        let vp = viewport();
+        let clip = clip(1, 0, 960);
+        let rect = clip_rect(&clip, &vp, HEADER_H + (&l).top(1), (&l).height(1));
+        assert_eq!(rect.h, 28.0 - 2.0 * CLIP_INSET_Y);
+        assert_eq!(rect.y, HEADER_H + 54.0 + CLIP_INSET_Y);
     }
 }

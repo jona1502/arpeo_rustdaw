@@ -23,6 +23,7 @@ use crate::song::wiring::GAP_TRACK_ID;
 use crate::theme::Theme;
 use crate::timeline::geometry::row_at;
 use crate::timeline::input::seek_tick;
+use crate::timeline::rows::RowHeights;
 use crate::timeline::viewport::{Snap, Viewport};
 
 /// Obergrenze für die Spitzenwerte je Datei. Größere Listen werden beim Eintragen in die
@@ -218,7 +219,7 @@ pub fn drop_target(
     project: &Project,
     viewport: &Viewport,
     snap: Snap,
-    row_h: f32,
+    row_h: impl RowHeights,
     scroll_y: f32,
     x: f32,
     y: f32,
@@ -232,7 +233,7 @@ pub fn drop_target_in(
     project: &Project,
     viewport: &Viewport,
     snap: Snap,
-    row_h: f32,
+    row_h: impl RowHeights,
     scroll_y: f32,
     header_h: f32,
     x: f32,

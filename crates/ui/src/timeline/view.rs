@@ -50,9 +50,10 @@ use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
+use super::rows::RowLayout;
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
-use crate::design::{FONT_LABEL, HEADER_H, TRACK_ROW_H};
+use crate::design::{FONT_LABEL, HEADER_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::import::{DropTarget, drop_target_in};
@@ -159,7 +160,7 @@ pub struct TimelineView {
     clock: PlayheadClock,
     selected: Option<ClipId>,
     scroll_y: f32,
-    row_h: f32,
+    rows: Arc<RowLayout>,
     extra_rows: usize,
     snap: Snap,
     arrange_drag: Option<Drag>,
@@ -188,7 +189,7 @@ impl TimelineView {
             clock: PlayheadClock::new(Instant::now()),
             selected: None,
             scroll_y: 0.0,
-            row_h: TRACK_ROW_H,
+            rows: Arc::new(RowLayout::default()),
             extra_rows: 0,
             snap: Snap::Div(4),
             arrange_drag: None,
@@ -308,10 +309,11 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Setzt die Zeilenhöhe, etwa wenn die Spurliste eine andere Höhe nutzt.
-    pub fn set_row_h(&mut self, row_h: f32, cx: &mut Context<Self>) {
-        if row_h.is_finite() && row_h > 0.0 {
-            self.row_h = row_h;
+    /// Setzt die Zeilenhöhen, etwa weil die Spurliste Spuren eingeklappt hat. Zeilen hinter den
+    /// bekannten Höhen sind `TRACK_ROW_H` hoch.
+    pub fn set_rows(&mut self, rows: RowLayout, cx: &mut Context<Self>) {
+        if *self.rows != rows {
+            self.rows = Arc::new(rows);
             self.scroll_y = self.clamped_scroll(self.scroll_y);
             cx.notify();
         }
@@ -373,7 +375,7 @@ impl TimelineView {
     }
 
     fn clamped_scroll(&self, scroll_y: f32) -> f32 {
-        clamp_scroll_y(scroll_y, self.row_count(), self.row_h, self.view_h())
+        clamp_scroll_y(scroll_y, self.row_count(), &*self.rows, self.view_h())
     }
 
     /// Übernimmt die Breite des letzten Frames in den Viewport.
@@ -411,7 +413,7 @@ impl TimelineView {
             &self.project,
             &self.viewport,
             self.snap,
-            self.row_h,
+            &*self.rows,
             self.scroll_y,
             self.header_h(),
             x,
@@ -441,7 +443,7 @@ impl TimelineView {
             self.scroll_y,
             action,
             rows,
-            self.row_h,
+            &*self.rows,
             view_h,
         );
         if self.viewport != viewport {
@@ -462,7 +464,7 @@ impl TimelineView {
                 row_at(
                     y - header_h,
                     self.project.tracks.len(),
-                    self.row_h,
+                    &*self.rows,
                     self.scroll_y,
                 )
             })
@@ -513,7 +515,7 @@ impl TimelineView {
                 &self.project,
                 &self.viewport,
                 self.header_h(),
-                self.row_h,
+                &*self.rows,
                 self.scroll_y,
                 x,
                 y,
@@ -619,7 +621,7 @@ impl TimelineView {
             &self.project,
             &self.viewport,
             self.header_h(),
-            self.row_h,
+            &*self.rows,
             self.scroll_y,
             x,
             y,
@@ -643,7 +645,7 @@ impl TimelineView {
                         &self.project,
                         &self.viewport,
                         self.header_h(),
-                        self.row_h,
+                        &*self.rows,
                         self.scroll_y,
                         x,
                         y,
@@ -899,7 +901,7 @@ impl Render for TimelineView {
             selected: self.selected,
             scroll_y: self.scroll_y,
             extra_rows: self.extra_rows,
-            row_h: self.row_h,
+            rows: self.rows.clone(),
             snap: self.snap,
             header_h: self.header_h(),
             arrange: self.arrange_drag.as_ref().and_then(|d| d.preview.clone()),

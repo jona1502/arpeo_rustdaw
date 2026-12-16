@@ -24,6 +24,7 @@ use rustdaw_model::{Clip, ClipId, Project, Tick, TimeSig, TrackId, TrackKind};
 
 use super::geometry::{Rect, clip_rect, row_top};
 use super::input::{Hit, hit_test_in};
+use super::rows::RowHeights;
 use super::viewport::{Snap, Viewport};
 use crate::design::HEADER_H;
 use crate::history::{Commands, Edit};
@@ -64,7 +65,7 @@ pub fn grab_zone(rect: Rect, x: f32) -> GrabZone {
 pub fn clip_zone_at(
     project: &Project,
     viewport: &Viewport,
-    row_h: f32,
+    row_h: impl RowHeights,
     scroll_y: f32,
     x: f32,
     y: f32,
@@ -77,7 +78,7 @@ pub fn clip_zone_in(
     project: &Project,
     viewport: &Viewport,
     header_h: f32,
-    row_h: f32,
+    row_h: impl RowHeights,
     scroll_y: f32,
     x: f32,
     y: f32,
@@ -94,7 +95,7 @@ pub fn clip_zone_in(
         .iter()
         .find(|c| c.id == clip)?;
     let top = header_h + row_top(index, row_h, scroll_y);
-    let rect = clip_rect(found, viewport, top, row_h);
+    let rect = clip_rect(found, viewport, top, row_h.height(index));
     Some((track, clip, grab_zone(rect, x)))
 }
 
