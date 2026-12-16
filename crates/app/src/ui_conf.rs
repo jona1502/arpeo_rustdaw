@@ -160,6 +160,12 @@ mod file_prefs {
             })
         }
 
+        fn favorites(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+
+        fn set_favorites(&self, _favorites: &[PathBuf]) {}
+
         fn set_bpm_answer(&self, answer: Option<BpmAnswer>) {
             let conf = UiConf {
                 bpm_answer: answer.map(|a| match a {

@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod favorites;
 pub mod nav;
 pub mod tree;
 
