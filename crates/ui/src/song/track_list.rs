@@ -102,6 +102,11 @@ pub fn insert_cells(track: &Track, window: SlotWindow) -> Vec<Option<&str>> {
         .collect()
 }
 
+/// Ob die Zeile einen Aufnahme Knopf hat. Bus Spuren nehmen nichts auf.
+pub fn has_rec_button(_track: &Track) -> bool {
+    true
+}
+
 /// Wie viele "+" Felder die Send Spalte zeigt. Ohne Chips ein Feld pro freiem Platz (fünf
 /// leere Felder wie bei den Inserts), mit Chips nur ein "+" am Ende, solange ein Platz frei ist.
 pub fn send_plus_count(track: &Track, window: SlotWindow) -> usize {
@@ -622,9 +627,41 @@ mod tests {
     }
 
     #[test]
-    fn list_tracks_hides_buses() {
+    #[ignore = "implemented in next commit"]
+    fn list_tracks_puts_buses_after_the_normal_tracks() {
+        let mut p = fixture();
+        // Ein Bus mitten zwischen den Spuren und eine Spur am Ende.
+        let id = p.next_track_id();
+        p.tracks
+            .insert(2, Track::new(id, "Mitte", Rgb(1, 1, 1), TrackKind::Bus));
+        let id = p.next_track_id();
+        p.tracks
+            .push(Track::new(id, "Ende", Rgb(1, 1, 1), TrackKind::Audio));
+        let names: Vec<&str> = list_tracks(&p).map(|t| t.name.as_str()).collect();
+        assert_eq!(names.len(), p.tracks.len());
+        assert_eq!(names[8], "Ende");
+        // Innerhalb der Gruppen bleibt die Reihenfolge der Liste.
+        assert_eq!(&names[9..], ["Mitte", "Room", "Para", "Plate", "Delay"]);
+        assert_eq!(&names[..3], ["Drums", "Bass", "Piano"]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn only_buses_lack_the_rec_button() {
         let p = fixture();
+        for t in &p.tracks {
+            assert_eq!(has_rec_button(t), t.kind != TrackKind::Bus, "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn list_tracks_without_buses_keeps_the_order() {
+        let p = demo_project();
         assert_eq!(list_tracks(&p).count(), 8);
+        assert_eq!(
+            list_tracks(&p).next().map(|t| t.name.as_str()),
+            Some("Drums")
+        );
         assert!(list_tracks(&p).all(|t| t.kind != TrackKind::Bus));
         assert_eq!(list_tracks(&Project::new("leer")).count(), 0);
     }

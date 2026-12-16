@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use rustdaw_model::{Project, TrackId};
+use rustdaw_model::{Project, Track, TrackId};
 use rustdaw_protocol::Command;
 
 use crate::transport::bpm_label;
@@ -200,6 +200,32 @@ impl TrackFlagEdit {
             TrackFlag::Solo => track.solo = value,
             TrackFlag::RecArm => track.rec_arm = value,
         }
+    }
+}
+
+/// Legt eine Spur an. Anwenden hängt sie ans Ende der Liste, Zurücknehmen entfernt genau
+/// diese Kennung wieder. Die Kennung vergibt der Aufrufer vor dem Aufzeichnen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddTrackEdit {
+    /// Die neue Spur, fertig mit Kennung, Name und Farbe.
+    pub track: Track,
+}
+
+impl Edit for AddTrackEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, _project: &mut Project) {
+        unimplemented!()
+    }
+
+    fn revert_project(&self, _project: &mut Project) {
+        unimplemented!()
+    }
+
+    fn label(&self) -> String {
+        unimplemented!()
     }
 }
 
@@ -816,5 +842,67 @@ mod tests {
         h.push_at(flag(TrackFlag::Mute, true), now);
         h.push_at(flag(TrackFlag::Mute, false), ms(now, 10));
         assert_eq!(h.undo_len(), 2);
+    }
+
+    fn bus_edit(id: u32, name: &str) -> AddTrackEdit {
+        AddTrackEdit {
+            track: Track::new(TrackId(id), name, Rgb(9, 9, 9), TrackKind::Bus),
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn add_track_edit_appends_and_reverts_exactly_its_id() {
+        let mut project = project_with_track();
+        let before = project.clone();
+        let a = bus_edit(5, "Send A");
+        let b = bus_edit(6, "Send A");
+        a.apply_project(&mut project);
+        b.apply_project(&mut project);
+        let ids: Vec<u32> = project.tracks.iter().map(|t| t.id.0).collect();
+        assert_eq!(ids, [0, 5, 6]);
+        // Gleicher Name, andere Kennung: nur die eigene Spur geht.
+        a.revert_project(&mut project);
+        let ids: Vec<u32> = project.tracks.iter().map(|t| t.id.0).collect();
+        assert_eq!(ids, [0, 6]);
+        b.revert_project(&mut project);
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn add_track_edit_does_not_duplicate_and_ignores_missing_tracks() {
+        let mut project = project_with_track();
+        let edit = bus_edit(5, "Send A");
+        edit.apply_project(&mut project);
+        edit.apply_project(&mut project);
+        assert_eq!(project.tracks.len(), 2);
+        let before = project.clone();
+        bus_edit(77, "Send Z").revert_project(&mut project);
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn add_track_edit_label_names_the_track_and_makes_no_engine_commands() {
+        let edit = bus_edit(5, "Send B");
+        assert_eq!(edit.label(), "Spur Send B anlegen");
+        assert!(applied(&edit).is_empty());
+        assert!(reverted(&edit).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn add_track_edit_undoes_and_redoes_through_the_history() {
+        let (mut h, now) = history();
+        let mut project = project_with_track();
+        let edit = bus_edit(5, "Send A");
+        edit.apply_project(&mut project);
+        h.push_at(edit, now);
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(project.tracks.len(), 1);
+        assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
+        assert_eq!(project.tracks.len(), 2);
+        assert_eq!(project.tracks[1].id, TrackId(5));
     }
 }
