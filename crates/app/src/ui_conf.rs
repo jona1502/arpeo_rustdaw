@@ -1,8 +1,10 @@
 //! Gemerkte Einstellungen der Oberfläche in `$XDG_CONFIG_HOME/rustdaw/ui.conf`.
 //!
 //! Eine einfache Schlüssel=Wert Datei nur mit `std`, wie `audio.conf` (siehe [`crate::audio_conf`]):
-//! bisher nur `bpm_answer` (`detect`, `skip` oder leer für "immer fragen"). Eine kaputte Datei
-//! ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
+//! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen") und `favorite=<Pfad>`, eine Zeile
+//! je Favorit des Browsers in ihrer Reihenfolge. Pfade mit Zeilenumbruch, relative und solche mit
+//! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
+//! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -52,9 +54,14 @@ pub fn parse(text: &str) -> Loaded {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
-        // Schlüssel späterer Versionen sind kein Fehler.
-        if key != "bpm_answer" {
-            continue;
+        match key {
+            "bpm_answer" => {}
+            "favorite" => {
+                parse_favorite(&mut loaded, number, value);
+                continue;
+            }
+            // Schlüssel späterer Versionen sind kein Fehler.
+            _ => continue,
         }
         match value {
             "" => loaded.conf.bpm_answer = None,
@@ -69,6 +76,29 @@ pub fn parse(text: &str) -> Loaded {
     loaded
 }
 
+/// Nimmt einen Favoriten auf: leer wird übergangen, ein relativer Pfad ergibt eine Warnung,
+/// Doppelte fallen weg.
+fn parse_favorite(loaded: &mut Loaded, number: usize, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        loaded.warnings.push(format!(
+            "ui.conf Zeile {}: \"favorite\" braucht einen absoluten Pfad, übergangen",
+            number + 1
+        ));
+    } else if !loaded.conf.favorites.contains(&path) {
+        loaded.conf.favorites.push(path);
+    }
+}
+
+/// Ob sich der Pfad als eine Zeile `favorite=<Pfad>` ablegen und unverändert wieder lesen lässt.
+fn storable(path: &Path) -> Option<&str> {
+    let text = path.to_str()?;
+    (path.is_absolute() && !text.contains(['\n', '\r']) && text.trim() == text).then_some(text)
+}
+
 /// Der Inhalt der Datei für `conf`.
 pub fn render(conf: &UiConf) -> String {
     let value = match conf.bpm_answer {
@@ -76,7 +106,13 @@ pub fn render(conf: &UiConf) -> String {
         Some(Answer::Detect) => "detect",
         Some(Answer::Skip) => "skip",
     };
-    format!("# rustdaw Oberfläche, leer heißt Standard\nbpm_answer={value}\n")
+    let mut text = format!("# rustdaw Oberfläche, leer heißt Standard\nbpm_answer={value}\n");
+    for text_path in conf.favorites.iter().filter_map(|p| storable(p)) {
+        text.push_str("favorite=");
+        text.push_str(text_path);
+        text.push('\n');
+    }
+    text
 }
 
 /// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/ui.conf`, sonst `~/.config/rustdaw/ui.conf`.
@@ -154,30 +190,13 @@ mod file_prefs {
         }
     }
 
-    impl Preferences for FilePreferences {
-        fn bpm_answer(&self) -> Option<BpmAnswer> {
-            self.conf.borrow().bpm_answer.map(|a| match a {
-                Answer::Detect => BpmAnswer::Detect,
-                Answer::Skip => BpmAnswer::Skip,
-            })
-        }
-
-        fn favorites(&self) -> Vec<PathBuf> {
-            Vec::new()
-        }
-
-        fn set_favorites(&self, _favorites: &[PathBuf]) {}
-
-        fn set_bpm_answer(&self, answer: Option<BpmAnswer>) {
-            let conf = UiConf {
-                bpm_answer: answer.map(|a| match a {
-                    BpmAnswer::Detect => Answer::Detect,
-                    BpmAnswer::Skip => Answer::Skip,
-                }),
-                favorites: self.conf.borrow().favorites.clone(),
-            };
-            // Ein Schreibfehler ist kein Grund, die Arbeit zu stören: die Antwort gilt bis zum
-            // Ende der Sitzung, die Meldung steht auf stderr.
+    impl FilePreferences {
+        /// Ändert eine Kopie der ganzen Konfiguration und schreibt sie, so verliert ein Schreiber
+        /// nie die Werte des anderen. Ein Schreibfehler ist kein Grund, die Arbeit zu stören: der
+        /// Wert gilt bis zum Ende der Sitzung, die Meldung steht auf stderr.
+        fn update(&self, change: impl FnOnce(&mut UiConf)) {
+            let mut conf = self.conf.borrow().clone();
+            change(&mut conf);
             if let Some(path) = &self.path
                 && let Err(err) = save(path, &conf)
             {
@@ -187,6 +206,32 @@ mod file_prefs {
                 );
             }
             *self.conf.borrow_mut() = conf;
+        }
+    }
+
+    impl Preferences for FilePreferences {
+        fn bpm_answer(&self) -> Option<BpmAnswer> {
+            self.conf.borrow().bpm_answer.map(|a| match a {
+                Answer::Detect => BpmAnswer::Detect,
+                Answer::Skip => BpmAnswer::Skip,
+            })
+        }
+
+        fn favorites(&self) -> Vec<PathBuf> {
+            self.conf.borrow().favorites.clone()
+        }
+
+        fn set_favorites(&self, favorites: &[PathBuf]) {
+            self.update(|conf| conf.favorites = favorites.to_vec());
+        }
+
+        fn set_bpm_answer(&self, answer: Option<BpmAnswer>) {
+            self.update(|conf| {
+                conf.bpm_answer = answer.map(|a| match a {
+                    BpmAnswer::Detect => Answer::Detect,
+                    BpmAnswer::Skip => Answer::Skip,
+                });
+            });
         }
     }
 
@@ -209,7 +254,6 @@ mod file_prefs {
         }
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn favorites_and_the_answer_survive_each_others_writes() {
             let dir = TempDir::new("prefs-both");
             let path = dir.0.join("ui.conf");
@@ -229,7 +273,6 @@ mod file_prefs {
         }
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn favorites_without_a_path_stay_in_memory() {
             let prefs = FilePreferences::open(None);
             prefs.set_favorites(&[PathBuf::from("/x")]);
@@ -315,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn favorites_round_trip_in_order_next_to_the_answer() {
         let original = UiConf {
             bpm_answer: Some(Answer::Skip),
@@ -327,7 +369,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn paths_that_a_line_cannot_hold_are_not_written() {
         let conf = UiConf {
             bpm_answer: None,
@@ -339,7 +380,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn favorites_ignore_empty_relative_and_duplicate_lines() {
         let loaded = parse("favorite=/a\nfavorite=\nfavorite=rel\nfavorite=/b\nfavorite=/a\n");
         assert_eq!(loaded.conf.favorites, favs(&["/a", "/b"]));
@@ -347,7 +387,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_old_file_without_favorites_still_loads() {
         let loaded = parse("bpm_answer=detect\n");
         assert_eq!(loaded.conf.bpm_answer, Some(Answer::Detect));
