@@ -92,8 +92,8 @@ pub struct Theme {
     pub section_bg: Color,
     /// Fläche der Akkordspur.
     pub chord_bg: Color,
-    /// Farben der Spuren und ihrer Clips. Die ersten acht sind die Spurfarben des Entwurfs in
-    /// dessen Reihenfolge, die weiteren acht sind dazu abgeleitet (siehe ADR 0012).
+    /// Farben der Spuren und ihrer Clips, paarweise klar verschieden. Die ersten fünf sind
+    /// Spurfarben des Entwurfs, die weiteren dazu abgeleitet (siehe ADR 0012).
     pub track_palette: [Color; TRACK_PALETTE_LEN],
     /// Mute, aktiv.
     pub mute: Color,
@@ -171,18 +171,18 @@ impl Theme {
                 Color::hex(0x3b6ea8),
                 Color::hex(0x6f5bb0),
                 Color::hex(0x9c6f1c),
-                Color::hex(0x8f6618),
                 Color::hex(0xb4452f),
-                Color::hex(0x5e4aa3),
-                Color::hex(0x2d7f78),
-                Color::hex(0x4e7c4f),
-                Color::hex(0x915276),
-                Color::hex(0x7a823d),
-                Color::hex(0x2595b1),
-                Color::hex(0x875695),
                 Color::hex(0xa66537),
-                Color::hex(0x66707c),
+                Color::hex(0x915276),
+                Color::hex(0x875695),
+                Color::hex(0x2595b1),
+                Color::hex(0x4e7c4f),
+                Color::hex(0x7a823d),
                 Color::hex(0x1e8f44),
+                Color::hex(0x66707c),
+                Color::hex(0x9c8b1c),
+                Color::hex(0xc0589a),
+                Color::hex(0x7d5238),
             ],
             mute: Color::hex(0x9a6a00),
             solo: Color::hex(0x1d6fb8),
@@ -229,18 +229,18 @@ impl Theme {
                 Color::hex(0x5e8bc1),
                 Color::hex(0x9381c6),
                 Color::hex(0xcea159),
-                Color::hex(0xcd9f5b),
                 Color::hex(0xd57767),
-                Color::hex(0x917cc4),
-                Color::hex(0x569d98),
-                Color::hex(0x6aa86b),
-                Color::hex(0xc46f9f),
-                Color::hex(0xa5b052),
-                Color::hex(0x4fb0c8),
-                Color::hex(0xb774c9),
                 Color::hex(0xe0884a),
-                Color::hex(0x8a97a8),
+                Color::hex(0xc46f9f),
+                Color::hex(0xb774c9),
+                Color::hex(0x4fb0c8),
+                Color::hex(0x6aa86b),
+                Color::hex(0xa5b052),
                 Color::hex(0x7fcfa8),
+                Color::hex(0x8a97a8),
+                Color::hex(0xd8c060),
+                Color::hex(0xd9a0c8),
+                Color::hex(0xa8795a),
             ],
             mute: Color::hex(0xe5b94e),
             solo: Color::hex(0x62b4e8),
@@ -444,12 +444,6 @@ mod tests {
         }
     }
 
-    /// Abstand zweier Farben im RGB Raum.
-    fn rgb_distance(a: Color, b: Color) -> f32 {
-        let d = |x: u8, y: u8| f32::from(x.abs_diff(y));
-        (d(a.r, b.r).powi(2) + d(a.g, b.g).powi(2) + d(a.b, b.b).powi(2)).sqrt()
-    }
-
     #[test]
     fn track_palette_has_sixteen_distinct_visible_colours() {
         for mode in MODES {
@@ -468,26 +462,14 @@ mod tests {
     }
 
     #[test]
-    fn the_measured_colours_come_first_and_the_added_ones_stand_apart() {
-        // Die gemessenen Quadratfarben des Entwurfs (ADR 0012) stehen vorn, in dieser Reihenfolge.
-        let measured = [
-            0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xcd9f5b, 0xd57767, 0x917cc4, 0x569d98,
-        ];
+    fn the_first_colours_are_the_measured_ones() {
+        // Die gemessenen Quadratfarben des Entwurfs (ADR 0012): Teal, Blau, Violett und Amber
+        // stehen vorn, danach das Rot der Lead Vocal. Die fast gleichen Zweitfarben des Entwurfs
+        // (Amber 2, Violett 2, Teal 2) sind durch gut unterscheidbare ersetzt.
+        let measured = [0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xd57767];
         let dark = Theme::dark().track_palette;
         for (c, hex) in dark.iter().zip(measured) {
             assert_eq!(*c, Color::hex(hex));
-        }
-        // Die ergänzten Farben sind von allen anderen deutlich verschieden (die gemessenen
-        // haben im Bild drei fast gleiche Paare, die bleiben wie gemessen).
-        for mode in MODES {
-            let t = Theme::for_mode(mode);
-            for (i, c) in t.track_palette.iter().enumerate().skip(8) {
-                for (j, d) in t.track_palette.iter().enumerate() {
-                    if i != j {
-                        assert!(rgb_distance(*c, *d) >= 30.0, "{mode:?} {i} {j}");
-                    }
-                }
-            }
         }
     }
 
@@ -530,7 +512,6 @@ mod tests {
     const MIN_PALETTE_DELTA_E: f32 = 15.0;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn all_palette_colours_are_clearly_different_from_each_other() {
         for mode in MODES {
             let t = Theme::for_mode(mode);
