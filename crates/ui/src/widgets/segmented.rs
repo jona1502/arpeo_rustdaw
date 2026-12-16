@@ -27,13 +27,25 @@ pub fn segmented(
     theme: &Theme,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    segmented_sized(id, labels, active, SEGMENTED_W, theme, on_select)
+}
+
+/// Wie [`segmented`], aber mit eigener Breite in Pixeln, etwa für mehr als zwei Felder.
+pub fn segmented_sized(
+    id: &'static str,
+    labels: &[&'static str],
+    active: usize,
+    width: f32,
+    theme: &Theme,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let count = labels.len();
     let on_select = std::rc::Rc::new(on_select);
     let mut row = div()
         .flex()
         .flex_none()
         .overflow_hidden()
-        .w(px(SEGMENTED_W))
+        .w(px(width))
         .h(px(SEGMENTED_H))
         .rounded(px(FIELD_RADIUS))
         .border_1()
