@@ -34,42 +34,78 @@ pub const CHORD_HIT_PAD: f32 = 6.0;
 pub const SECTION_COLOR: Rgb = Rgb(0x6b, 0x72, 0x80);
 
 /// Höhe der Akkordleiste, offen [`CHORD_H`], eingeklappt [`CHORD_H_COLLAPSED`].
-pub fn chord_bar_h(_open: bool) -> f32 {
-    unimplemented!()
+pub fn chord_bar_h(open: bool) -> f32 {
+    if open { CHORD_H } else { CHORD_H_COLLAPSED }
 }
 
 /// Höhe des Kopfbereichs (Lineal, Sektionen, Akkorde) über den Spurzeilen.
-pub fn header_h(_open: bool) -> f32 {
-    unimplemented!()
+pub fn header_h(open: bool) -> f32 {
+    SECTION_TOP + SECTION_H + chord_bar_h(open)
 }
 
 /// Höhe der Kopfzeile der Spurliste (TRACK, INSERTS, SENDS), damit die Zeilen beider Seiten auf
 /// einer Höhe beginnen: [`header_h`] ohne das Lineal.
-pub fn track_header_h(_open: bool) -> f32 {
-    unimplemented!()
+pub fn track_header_h(open: bool) -> f32 {
+    header_h(open) - RULER_H
 }
 
 /// Name für eine neue Sektion: der Reihe nach [`SECTION_NAMES`] nach der Zahl der vorhandenen
 /// Sektionen, danach von vorn.
-pub fn next_section_name(_sections: &[Section]) -> &'static str {
-    unimplemented!()
+pub fn next_section_name(sections: &[Section]) -> &'static str {
+    SECTION_NAMES[sections.len() % SECTION_NAMES.len()]
 }
 
 /// Beginn des Takts, in dem `tick` liegt.
-pub fn bar_floor(_project: &Project, _tick: Tick) -> Tick {
-    unimplemented!()
+pub fn bar_floor(project: &Project, tick: Tick) -> Tick {
+    let map = &project.tempo_map;
+    map.bar_start_tick(map.tick_to_barbeat(tick).bar)
 }
 
 /// Nächster Taktanfang, in der Mitte nach oben.
-pub fn nearest_bar(_project: &Project, _tick: Tick) -> Tick {
-    unimplemented!()
+pub fn nearest_bar(project: &Project, tick: Tick) -> Tick {
+    let map = &project.tempo_map;
+    let bar = map.tick_to_barbeat(tick).bar;
+    let lo = map.bar_start_tick(bar);
+    let hi = map.bar_start_tick(bar.saturating_add(1));
+    if tick.0.saturating_sub(lo.0) >= hi.0.saturating_sub(tick.0) {
+        hi
+    } else {
+        lo
+    }
+}
+
+/// Beginn des Takts nach dem, in dem `tick` liegt.
+fn next_bar(project: &Project, tick: Tick) -> Tick {
+    let map = &project.tempo_map;
+    map.bar_start_tick(map.tick_to_barbeat(tick).bar.saturating_add(1))
 }
 
 /// Beginn und Länge einer neuen Sektion für einen Doppelklick bei `at`: ab dem Takt des Klicks,
 /// [`DEFAULT_SECTION_BARS`] Takte lang oder bis zur nächsten Sektion. `None`, wenn der Klick in
 /// einer Sektion liegt oder kein Platz bleibt.
-pub fn plan_section(_project: &Project, _at: Tick) -> Option<(Tick, Tick)> {
-    unimplemented!()
+pub fn plan_section(project: &Project, at: Tick) -> Option<(Tick, Tick)> {
+    let start = bar_floor(project, at);
+    let map = &project.tempo_map;
+    if project
+        .sections
+        .iter()
+        .any(|s| (s.start <= at && at < s.end()) || (s.start <= start && start < s.end()))
+    {
+        return None;
+    }
+    let bar = map.tick_to_barbeat(start).bar;
+    let mut end = map.bar_start_tick(bar.saturating_add(DEFAULT_SECTION_BARS));
+    if let Some(next) = project
+        .sections
+        .iter()
+        .map(|s| s.start)
+        .filter(|s| *s > start)
+        .min()
+    {
+        end = end.min(next);
+    }
+    let length = end.saturating_sub(start);
+    (length > Tick::ZERO).then_some((start, length))
 }
 
 /// Wie eine Sektion gezogen wird.
@@ -88,36 +124,75 @@ pub enum SectionDrag {
 /// Alles rastet auf Taktgrenzen, die Sektion schlägt an den Nachbarn an und ist mindestens
 /// einen Takt lang. `None` bei unbekannter Kennung.
 pub fn drag_section(
-    _project: &Project,
-    _id: SectionId,
-    _kind: SectionDrag,
-    _pointer: Tick,
-    _grab: Tick,
+    project: &Project,
+    id: SectionId,
+    kind: SectionDrag,
+    pointer: Tick,
+    grab: Tick,
 ) -> Option<(Tick, Tick)> {
-    unimplemented!()
+    let orig = project.sections.iter().find(|s| s.id == id)?;
+    let others = || project.sections.iter().filter(move |s| s.id != id);
+    // Ende des Vorgängers und Anfang des Nachfolgers, die Grenzen der Bewegung.
+    let lower = others()
+        .filter(|s| s.end() <= orig.start)
+        .map(Section::end)
+        .max()
+        .unwrap_or(Tick::ZERO);
+    let upper = others()
+        .filter(|s| s.start >= orig.end())
+        .map(|s| s.start)
+        .min();
+    let clamp = |v: Tick, lo: Tick, hi: Tick| Tick(v.0.max(lo.0).min(hi.0.max(lo.0)));
+    match kind {
+        SectionDrag::Move => {
+            let want = nearest_bar(project, pointer.saturating_sub(grab));
+            let hi = upper.map_or(Tick(u64::MAX), |u| u.saturating_sub(orig.length));
+            Some((clamp(want, lower, hi), orig.length))
+        }
+        SectionDrag::ResizeRight => {
+            let want = nearest_bar(project, pointer);
+            let end = clamp(
+                want,
+                next_bar(project, orig.start),
+                upper.unwrap_or(Tick(u64::MAX)),
+            );
+            Some((orig.start, end.saturating_sub(orig.start)))
+        }
+        SectionDrag::ResizeLeft => {
+            let want = nearest_bar(project, pointer);
+            let last_bar = bar_floor(project, orig.end().saturating_sub(Tick(1)));
+            let start = clamp(want, lower, last_bar);
+            Some((start, orig.end().saturating_sub(start)))
+        }
+    }
 }
 
 /// Rastet `tick` auf das Snap Raster mit der Taktart an dieser Stelle.
-pub fn snap_chord(_project: &Project, _snap: Snap, _tick: Tick) -> Tick {
-    unimplemented!()
+pub fn snap_chord(project: &Project, snap: Snap, tick: Tick) -> Tick {
+    let map = &project.tempo_map;
+    snap.snap(tick, map.time_sig_at_bar(map.tick_to_barbeat(tick).bar))
 }
 
 /// Position eines neuen Akkords bei `tick`: gerastet, `None` wenn dort schon einer liegt.
-pub fn plan_chord(_project: &Project, _snap: Snap, _tick: Tick) -> Option<Tick> {
-    unimplemented!()
+pub fn plan_chord(project: &Project, snap: Snap, tick: Tick) -> Option<Tick> {
+    let at = snap_chord(project, snap, tick);
+    project.chords.iter().all(|c| c.at != at).then_some(at)
 }
 
 /// Neue Position des Akkords bei `at`, wenn der Zeiger bei `pointer` steht (`grab` wie bei
 /// [`drag_section`]). Gerastet, liegt dort schon ein anderer Akkord, bleibt es bei `at`.
 /// `None` bei unbekanntem Akkord.
 pub fn drag_chord(
-    _project: &Project,
-    _at: Tick,
-    _snap: Snap,
-    _pointer: Tick,
-    _grab: Tick,
+    project: &Project,
+    at: Tick,
+    snap: Snap,
+    pointer: Tick,
+    grab: Tick,
 ) -> Option<Tick> {
-    unimplemented!()
+    project.chords.iter().find(|c| c.at == at)?;
+    let want = snap_chord(project, snap, pointer.saturating_sub(grab));
+    let taken = project.chords.iter().any(|c| c.at == want && c.at != at);
+    Some(if taken { at } else { want })
 }
 
 /// Was die Ansicht dem Besitzer des Projekts meldet. Es ist die Absicht des Nutzers, ein Edit
@@ -159,41 +234,84 @@ impl ArrangeRequest {
     /// Macht aus der Absicht einen Edit. Eine neue Sektion bekommt hier ihre Kennung aus dem
     /// Projekt, sie wird nach einem Undo nicht wiederverwendet. Der Edit ist noch nicht
     /// angewendet.
-    pub fn into_edit(self, _project: &mut Project) -> Box<dyn Edit> {
-        unimplemented!()
+    pub fn into_edit(self, project: &mut Project) -> Box<dyn Edit> {
+        match self {
+            Self::AddSection {
+                start,
+                length,
+                name,
+            } => Box::new(AddSectionEdit {
+                section: Section {
+                    id: project.next_section_id(),
+                    name,
+                    start,
+                    length,
+                    color: SECTION_COLOR,
+                },
+            }),
+            Self::SetSection { old, new } => Box::new(SetSectionEdit { old, new }),
+            Self::DeleteSection(section) => Box::new(DeleteSectionEdit { section }),
+            Self::AddChord(mark) => Box::new(AddChordEdit { mark }),
+            Self::SetChord { old, new } => Box::new(SetChordEdit { old, new }),
+            Self::DeleteChord(mark) => Box::new(DeleteChordEdit { mark }),
+        }
     }
 }
 
 /// Löschen der Sektion `id`, `None` bei unbekannter Kennung.
-pub fn delete_section_request(_project: &Project, _id: SectionId) -> Option<ArrangeRequest> {
-    unimplemented!()
+pub fn delete_section_request(project: &Project, id: SectionId) -> Option<ArrangeRequest> {
+    let section = project.sections.iter().find(|s| s.id == id)?;
+    Some(ArrangeRequest::DeleteSection(section.clone()))
 }
 
 /// Löschen des Akkords bei `at`, `None` wenn dort keiner liegt.
-pub fn delete_chord_request(_project: &Project, _at: Tick) -> Option<ArrangeRequest> {
-    unimplemented!()
+pub fn delete_chord_request(project: &Project, at: Tick) -> Option<ArrangeRequest> {
+    let mark = project.chords.iter().find(|c| c.at == at)?;
+    Some(ArrangeRequest::DeleteChord(mark.clone()))
 }
 
 /// Ergebnis eines Ziehens an einer Sektion beim Loslassen, `None` wenn sich nichts ändert.
 pub fn finish_section_drag(
-    _project: &Project,
-    _id: SectionId,
-    _kind: SectionDrag,
-    _pointer: Tick,
-    _grab: Tick,
+    project: &Project,
+    id: SectionId,
+    kind: SectionDrag,
+    pointer: Tick,
+    grab: Tick,
 ) -> Option<ArrangeRequest> {
-    unimplemented!()
+    let (start, length) = drag_section(project, id, kind, pointer, grab)?;
+    let old = project.sections.iter().find(|s| s.id == id)?;
+    if old.start == start && old.length == length {
+        return None;
+    }
+    let mut new = old.clone();
+    new.start = start;
+    new.length = length;
+    Some(ArrangeRequest::SetSection {
+        old: old.clone(),
+        new,
+    })
 }
 
 /// Ergebnis eines Ziehens an einem Akkord beim Loslassen, `None` wenn sich nichts ändert.
 pub fn finish_chord_drag(
-    _project: &Project,
-    _at: Tick,
-    _snap: Snap,
-    _pointer: Tick,
-    _grab: Tick,
+    project: &Project,
+    at: Tick,
+    snap: Snap,
+    pointer: Tick,
+    grab: Tick,
 ) -> Option<ArrangeRequest> {
-    unimplemented!()
+    let to = drag_chord(project, at, snap, pointer, grab)?;
+    if to == at {
+        return None;
+    }
+    let old = project.chords.iter().find(|c| c.at == at)?;
+    Some(ArrangeRequest::SetChord {
+        old: old.clone(),
+        new: ChordMark {
+            at: to,
+            name: old.name.clone(),
+        },
+    })
 }
 
 /// Was die Texteingabe gerade bearbeitet.
@@ -208,14 +326,66 @@ pub enum EditTarget {
 }
 
 /// Anfangstext der Eingabe: der bisherige Name, bei einem neuen Akkord leer.
-pub fn initial_text(_project: &Project, _target: EditTarget) -> String {
-    unimplemented!()
+pub fn initial_text(project: &Project, target: EditTarget) -> String {
+    match target {
+        EditTarget::Section(id) => project
+            .sections
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.clone()),
+        EditTarget::Chord(at) => project
+            .chords
+            .iter()
+            .find(|c| c.at == at)
+            .map(|c| c.name.clone()),
+        EditTarget::NewChord(_) => None,
+    }
+    .unwrap_or_default()
 }
 
 /// Wendet den eingegebenen Namen an. Leerer Name: bei einem vorhandenen Akkord löscht er ihn,
 /// sonst bricht er ab (neuer Akkord, Sektion). Unveränderter Name und fehlendes Ziel: `None`.
-pub fn commit_name(_project: &Project, _target: EditTarget, _text: &str) -> Option<ArrangeRequest> {
-    unimplemented!()
+pub fn commit_name(project: &Project, target: EditTarget, text: &str) -> Option<ArrangeRequest> {
+    let name = text.trim();
+    match target {
+        EditTarget::Section(id) => {
+            let old = project.sections.iter().find(|s| s.id == id)?;
+            if name.is_empty() || name == old.name {
+                return None;
+            }
+            let mut new = old.clone();
+            new.name = name.to_string();
+            Some(ArrangeRequest::SetSection {
+                old: old.clone(),
+                new,
+            })
+        }
+        EditTarget::Chord(at) => {
+            let old = project.chords.iter().find(|c| c.at == at)?;
+            if name.is_empty() {
+                return Some(ArrangeRequest::DeleteChord(old.clone()));
+            }
+            if name == old.name {
+                return None;
+            }
+            Some(ArrangeRequest::SetChord {
+                old: old.clone(),
+                new: ChordMark {
+                    at,
+                    name: name.to_string(),
+                },
+            })
+        }
+        EditTarget::NewChord(at) => {
+            if name.is_empty() || project.chords.iter().any(|c| c.at == at) {
+                return None;
+            }
+            Some(ArrangeRequest::AddChord(ChordMark {
+                at,
+                name: name.to_string(),
+            }))
+        }
+    }
 }
 
 /// Einzeiliges Textfeld, nimmt Zeichen an wie die Befehlspalette: Steuerzeichen fallen weg,
@@ -227,23 +397,23 @@ pub struct TextField {
 
 impl TextField {
     /// Feld mit Anfangstext.
-    pub fn new(_text: impl Into<String>) -> Self {
-        unimplemented!()
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
     }
 
     /// Der Text.
     pub fn text(&self) -> &str {
-        unimplemented!()
+        &self.text
     }
 
     /// Hängt Text an, Steuerzeichen werden ignoriert.
-    pub fn push_text(&mut self, _text: &str) {
-        unimplemented!()
+    pub fn push_text(&mut self, text: &str) {
+        self.text.extend(text.chars().filter(|c| !c.is_control()));
     }
 
     /// Löscht das letzte Zeichen, bei leerem Feld passiert nichts.
     pub fn backspace(&mut self) {
-        unimplemented!()
+        self.text.pop();
     }
 }
 
@@ -285,19 +455,101 @@ pub enum HeaderHit {
 /// Findet, was bei `(x, y)` (lokal zur Zeitleiste) in den beiden Leisten liegt. `last_len` ist
 /// die Länge des letzten Akkordfelds, wie die Leiste sie zeichnet.
 pub fn header_hit(
-    _project: &Project,
-    _viewport: &Viewport,
-    _chords_open: bool,
-    _last_len: Tick,
-    _x: f32,
-    _y: f32,
+    project: &Project,
+    viewport: &Viewport,
+    chords_open: bool,
+    last_len: Tick,
+    x: f32,
+    y: f32,
 ) -> HeaderHit {
-    unimplemented!()
+    if !(x.is_finite() && y.is_finite()) {
+        return HeaderHit::None;
+    }
+    let chord_top = SECTION_TOP + SECTION_H;
+    if (SECTION_TOP..chord_top).contains(&y) {
+        return section_hit(project, viewport, x, y);
+    }
+    if !(chord_top..chord_top + chord_bar_h(chords_open)).contains(&y) {
+        return HeaderHit::None;
+    }
+    if x < CHEVRON_STRIP_W {
+        return HeaderHit::Chevron;
+    }
+    if !chords_open {
+        return HeaderHit::None;
+    }
+    for cell in super::geometry::visible_chords(&project.chords, viewport, last_len) {
+        let Some(mark) = project.chords.get(cell.index) else {
+            continue;
+        };
+        let (l0, l1) = label_span(cell.x0, cell.x1, &mark.name);
+        let on_start = x >= cell.x0 - CHORD_HIT_PAD && x < cell.x0 + CHORD_HIT_PAD;
+        if on_start || (x >= l0 && x < l1) {
+            return HeaderHit::Chord(cell.index);
+        }
+    }
+    HeaderHit::ChordEmpty
 }
 
-/// Gerade Strecke eines Akkordnamens im Feld `x0..x1`: mittig, geschätzte Breite.
-fn _label_span(_x0: f32, _x1: f32, _name: &str) -> (f32, f32) {
-    unimplemented!()
+/// Der Block unter dem Zeiger in der Sektionsleiste.
+fn section_hit(project: &Project, viewport: &Viewport, x: f32, y: f32) -> HeaderHit {
+    for (section, rect) in super::geometry::visible_sections(&project.sections, viewport) {
+        if !rect.contains(x, y) {
+            continue;
+        }
+        let edge = EDGE_PX.min(rect.w / 3.0);
+        let zone = if x < rect.x + edge {
+            SectionZone::Left
+        } else if x >= rect.right() - edge {
+            SectionZone::Right
+        } else if (rect.x + SECTION_TRI_X - 2.0..rect.x + SECTION_TRI_X + SECTION_TRI_W + 2.0)
+            .contains(&x)
+        {
+            SectionZone::Triangle
+        } else {
+            SectionZone::Body
+        };
+        return HeaderHit::Section {
+            id: section.id,
+            zone,
+        };
+    }
+    HeaderHit::SectionEmpty
+}
+
+/// Waagrechte Strecke eines Akkordnamens im Feld `x0..x1`: mittig, mit geschätzter Breite.
+fn label_span(x0: f32, x1: f32, name: &str) -> (f32, f32) {
+    let width = name.chars().count() as f32 * CHORD_CHAR_W;
+    let start = x0 + ((x1 - x0) - width) / 2.0;
+    (start, start + width)
+}
+
+/// Fügt `section` nach Beginn sortiert ein.
+fn insert_section(sections: &mut Vec<Section>, section: Section) {
+    let at = sections.partition_point(|s| s.start <= section.start);
+    sections.insert(at, section);
+}
+
+/// Fügt `mark` nach Position sortiert ein.
+fn insert_chord(chords: &mut Vec<ChordMark>, mark: ChordMark) {
+    let at = chords.partition_point(|c| c.at <= mark.at);
+    chords.insert(at, mark);
+}
+
+/// Ersetzt die Sektion mit der Kennung von `with` und hält die Liste sortiert.
+fn replace_section(project: &mut Project, with: &Section) {
+    if let Some(ix) = project.sections.iter().position(|s| s.id == with.id) {
+        project.sections.remove(ix);
+        insert_section(&mut project.sections, with.clone());
+    }
+}
+
+/// Ersetzt den Akkord bei `from` durch `with` und hält die Liste sortiert.
+fn replace_chord(project: &mut Project, from: Tick, with: &ChordMark) {
+    if let Some(ix) = project.chords.iter().position(|c| c.at == from) {
+        project.chords.remove(ix);
+        insert_chord(&mut project.chords, with.clone());
+    }
 }
 
 /// Legt eine Sektion an. Anwenden fügt sie sortiert nach Beginn ein, Zurücknehmen entfernt
@@ -306,6 +558,26 @@ fn _label_span(_x0: f32, _x1: f32, _name: &str) -> (f32, f32) {
 pub struct AddSectionEdit {
     /// Die neue Sektion mit Kennung.
     pub section: Section,
+}
+
+impl Edit for AddSectionEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        if project.sections.iter().all(|s| s.id != self.section.id) {
+            insert_section(&mut project.sections, self.section.clone());
+        }
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        project.sections.retain(|s| s.id != self.section.id);
+    }
+
+    fn label(&self) -> String {
+        format!("Sektion {} anlegen", self.section.name)
+    }
 }
 
 /// Ändert eine Sektion von `old` zu `new` (gleiche Kennung).
@@ -317,6 +589,31 @@ pub struct SetSectionEdit {
     pub new: Section,
 }
 
+impl Edit for SetSectionEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        replace_section(project, &self.new);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        replace_section(project, &self.old);
+    }
+
+    fn label(&self) -> String {
+        let (old, new) = (&self.old, &self.new);
+        if old.name != new.name {
+            format!("Sektion {} in {} umbenennen", old.name, new.name)
+        } else if old.length != new.length {
+            format!("Länge von Sektion {} ändern", new.name)
+        } else {
+            format!("Sektion {} verschieben", new.name)
+        }
+    }
+}
+
 /// Löscht eine Sektion. Zurücknehmen fügt sie wieder ein.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteSectionEdit {
@@ -324,11 +621,51 @@ pub struct DeleteSectionEdit {
     pub section: Section,
 }
 
+impl Edit for DeleteSectionEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        project.sections.retain(|s| s.id != self.section.id);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        if project.sections.iter().all(|s| s.id != self.section.id) {
+            insert_section(&mut project.sections, self.section.clone());
+        }
+    }
+
+    fn label(&self) -> String {
+        format!("Sektion {} löschen", self.section.name)
+    }
+}
+
 /// Legt einen Akkord an.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddChordEdit {
     /// Der neue Akkord.
     pub mark: ChordMark,
+}
+
+impl Edit for AddChordEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        if project.chords.iter().all(|c| c.at != self.mark.at) {
+            insert_chord(&mut project.chords, self.mark.clone());
+        }
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        project.chords.retain(|c| c.at != self.mark.at);
+    }
+
+    fn label(&self) -> String {
+        format!("Akkord {} anlegen", self.mark.name)
+    }
 }
 
 /// Ändert einen Akkord von `old` zu `new`, gefunden wird er über `old.at`.
@@ -340,6 +677,29 @@ pub struct SetChordEdit {
     pub new: ChordMark,
 }
 
+impl Edit for SetChordEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        replace_chord(project, self.old.at, &self.new);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        replace_chord(project, self.new.at, &self.old);
+    }
+
+    fn label(&self) -> String {
+        let (old, new) = (&self.old, &self.new);
+        if old.name != new.name {
+            format!("Akkord {} in {} umbenennen", old.name, new.name)
+        } else {
+            format!("Akkord {} verschieben", new.name)
+        }
+    }
+}
+
 /// Löscht einen Akkord. Zurücknehmen fügt ihn wieder ein.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteChordEdit {
@@ -347,40 +707,25 @@ pub struct DeleteChordEdit {
     pub mark: ChordMark,
 }
 
-macro_rules! stub_edit {
-    ($($ty:ty),*) => {$(
-        impl Edit for $ty {
-            fn apply(&self, _out: &mut Commands) {}
-            fn revert(&self, _out: &mut Commands) {}
-            fn apply_project(&self, _project: &mut Project) {
-                unimplemented!()
-            }
-            fn revert_project(&self, _project: &mut Project) {
-                unimplemented!()
-            }
-            fn label(&self) -> String {
-                unimplemented!()
-            }
-        }
-    )*};
-}
-stub_edit!(
-    AddSectionEdit,
-    SetSectionEdit,
-    DeleteSectionEdit,
-    AddChordEdit,
-    SetChordEdit,
-    DeleteChordEdit
-);
+impl Edit for DeleteChordEdit {
+    fn apply(&self, _out: &mut Commands) {}
 
-// Platzhalter, damit die Importe der Stubs genutzt sind.
-const _: (f32, f32, f32, f32, f32) = (
-    RULER_H,
-    SECTION_H,
-    SECTION_TOP + CHORD_H,
-    SECTION_TRI_W,
-    SECTION_TRI_X,
-);
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        project.chords.retain(|c| c.at != self.mark.at);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        if project.chords.iter().all(|c| c.at != self.mark.at) {
+            insert_chord(&mut project.chords, self.mark.clone());
+        }
+    }
+
+    fn label(&self) -> String {
+        format!("Akkord {} löschen", self.mark.name)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -419,7 +764,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_bar_height_is_full_or_collapsed_strip() {
         assert_eq!(chord_bar_h(true), CHORD_H);
         assert_eq!(chord_bar_h(false), CHORD_H_COLLAPSED);
@@ -431,7 +775,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn section_names_follow_the_sequence_and_wrap() {
         let mut list = Vec::new();
         let mut names = Vec::new();
@@ -449,7 +792,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bars_floor_and_round_to_the_nearest() {
         let p = Project::new("T");
         assert_eq!(bar_floor(&p, Tick(BAR + 5)), Tick(BAR));
@@ -460,7 +802,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bars_follow_the_time_signature() {
         let mut p = Project::new("T");
         p.tempo_map
@@ -470,7 +811,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_section_starts_at_the_clicked_bar_and_is_four_bars_long() {
         let p = Project::new("T");
         assert_eq!(
@@ -481,7 +821,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_section_ends_at_the_next_section() {
         let p = project_with(vec![section(1, "Verse", 6, 4)], vec![]);
         assert_eq!(
@@ -496,7 +835,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_new_section_inside_an_existing_one() {
         let p = project_with(vec![section(1, "Verse", 2, 4)], vec![]);
         assert_eq!(plan_section(&p, Tick(2 * BAR)), None);
@@ -516,7 +854,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_a_section_snaps_to_bars() {
         let p = three();
         // Anfasser 100 Ticks im Block, Zeiger bei 5 Takten plus 100: Anfang bei Takt 5.
@@ -531,7 +868,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_a_section_stops_at_its_neighbours() {
         let p = three();
         // Weit nach rechts: B endet an C (Takt 8), also Anfang bei Takt 6.
@@ -546,7 +882,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resizing_the_right_edge_snaps_to_bars_and_keeps_one_bar() {
         let p = three();
         let longer = drag_section(
@@ -571,7 +906,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resizing_the_left_edge_keeps_the_end() {
         let p = three();
         let shorter = drag_section(
@@ -597,7 +931,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_an_unknown_section_gives_nothing() {
         let p = three();
         assert_eq!(
@@ -607,7 +940,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chords_snap_to_the_grid() {
         let p = Project::new("T");
         assert_eq!(snap_chord(&p, Snap::Div(4), Tick(1000)), Tick(960));
@@ -616,7 +948,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_chord_needs_a_free_spot() {
         let p = project_with(vec![], vec![chord(960, "C")]);
         assert_eq!(plan_chord(&p, Snap::Div(4), Tick(1500)), Some(Tick(1920)));
@@ -624,7 +955,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_a_chord_snaps_and_refuses_an_occupied_spot() {
         let p = project_with(vec![], vec![chord(0, "C"), chord(3840, "Am")]);
         // Anfasser 100 Ticks im Feld, Zeiger bei 2000 plus 100: gerastet auf 1920.
@@ -644,7 +974,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn finishing_a_drag_without_change_reports_nothing() {
         let p = three();
         assert_eq!(
@@ -677,7 +1006,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_commits_the_trimmed_name() {
         let p = three();
         let got = commit_name(&p, EditTarget::Section(SectionId(2)), "  Hook ");
@@ -705,7 +1033,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_chord_name_deletes_or_cancels() {
         let p = project_with(vec![], vec![chord(0, "C")]);
         assert_eq!(
@@ -732,7 +1059,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn text_field_filters_control_characters() {
         let mut f = TextField::new("Am");
         f.push_text("7\n\t");
@@ -745,7 +1071,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn section_edit_apply_and_revert() {
         let mut p = three();
         let add = AddSectionEdit {
@@ -781,7 +1106,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_edit_apply_and_revert() {
         let base = vec![chord(0, "C"), chord(3840, "Am")];
         let mut p = project_with(vec![], base.clone());
@@ -814,7 +1138,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn requests_become_edits_with_fresh_ids() {
         let mut p = Project::new("T");
         let req = |name: &str| ArrangeRequest::AddSection {
@@ -861,7 +1184,6 @@ mod tests {
     const CHORD_Y: f32 = SECTION_TOP + SECTION_H + CHORD_H / 2.0;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn section_zones_edges_triangle_and_body() {
         // Block B: Takt 4 bis 6, also x = 384 bis 576 (Lücke 2 px: Rand ab 385).
         let p = three();
@@ -882,7 +1204,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_hits_name_and_start_but_not_the_rest_of_the_field() {
         let p = project_with(vec![], vec![chord(0, "Cmaj"), chord(4 * BAR, "Am")]);
         // Feld 0: x 0 bis 384, Name mittig um 192.
@@ -896,7 +1217,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chevron_and_collapsed_strip() {
         let p = project_with(vec![], vec![chord(0, "C")]);
         assert_eq!(hit(&p, true, 10.0, CHORD_Y), HeaderHit::Chevron);
