@@ -76,16 +76,20 @@ pub fn global_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-,", shell::OpenSettings, Some("Shell")),
         KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
         KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
-        KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
+        KeyBinding::new("ctrl-tab", shell::TogglePage, Some("Shell")),
         KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
+        KeyBinding::new("tab", shell::ShowMixer, Some("Shell")),
         KeyBinding::new("f9", shell::ShowMixer, Some("Shell")),
         KeyBinding::new("f7", shell::ShowPianoRoll, Some("Shell")),
-        // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text.
+        // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text, und
+        // Strg+Tab wechselt nicht die Seite.
         KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
         KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
+        KeyBinding::new("ctrl-tab", gpui::NoAction, Some("ArrangeInput")),
         // Dasselbe im Filterfeld des Browsers.
         KeyBinding::new("space", gpui::NoAction, Some("BrowserFilter")),
         KeyBinding::new("tab", gpui::NoAction, Some("BrowserFilter")),
+        KeyBinding::new("ctrl-tab", gpui::NoAction, Some("BrowserFilter")),
         // Effektfenster liegen neben dem Shell Kontext, brauchen aber Transport und Undo.
         KeyBinding::new("space", TogglePlay, Some("EffectWindow")),
         KeyBinding::new("ctrl-z", Undo, Some("EffectWindow")),
@@ -310,6 +314,60 @@ mod tests {
                 && b.predicate().is_some_and(|p| p.eval(&shell))
                 && !gpui::is_no_action(b.action())
         })
+    }
+
+    /// Der Name der Aktion, die `keys` im Kontextstapel `stack` (von außen nach innen) auslöst,
+    /// wie gpui sie wählt: die Bindung des tiefsten passenden Kontexts, bei Gleichstand die
+    /// spätere. `None`, wenn nichts passt oder die gewählte Bindung `NoAction` ist.
+    fn action_in(
+        bindings: &[KeyBinding],
+        keys: &'static str,
+        stack: &[&str],
+    ) -> Option<&'static str> {
+        let typed = [Keystroke::parse(keys).expect("Kürzel lässt sich lesen")];
+        let stack: Vec<KeyContext> = stack
+            .iter()
+            .map(|c| KeyContext::parse(c).expect("Kontext lässt sich lesen"))
+            .collect();
+        let (_, _, winner) = bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.match_keystrokes(&typed) == Some(false))
+            .filter_map(|(i, b)| Some((b.predicate()?.depth_of(&stack)?, i, b)))
+            .max_by_key(|&(depth, i, _)| (depth, i))?;
+        (!gpui::is_no_action(winner.action())).then(|| winner.action().name())
+    }
+
+    #[test]
+    fn tab_toggles_the_mixer_and_ctrl_tab_switches_the_page() {
+        let bindings = global_key_bindings();
+        assert_eq!(
+            action_in(&bindings, "tab", &["Shell"]),
+            Some("shell::ShowMixer")
+        );
+        assert_eq!(
+            action_in(&bindings, "f9", &["Shell"]),
+            Some("shell::ShowMixer")
+        );
+        assert_eq!(
+            action_in(&bindings, "ctrl-tab", &["Shell"]),
+            Some("shell::TogglePage")
+        );
+    }
+
+    #[test]
+    fn text_inputs_in_the_shell_keep_tab_and_ctrl_tab() {
+        // Beim Tippen darf weder der Mixer aufgehen noch die Seite wechseln.
+        let bindings = global_key_bindings();
+        for input in ["ArrangeInput", "BrowserFilter"] {
+            for keys in ["tab", "ctrl-tab"] {
+                assert_eq!(
+                    action_in(&bindings, keys, &["Shell", input]),
+                    None,
+                    "{keys} in {input}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ Die Oberfläche bekommt zwei Seiten im Hauptbereich: Song (Arrangement entlang d
 * **Song Seite als Platzhalter (überholt, siehe Nachtrag Aufbau der Song Seite).** `SongPage` ist eine leere Fläche im Theme Hintergrund mit einem Hinweis. Der Inhalt kommt mit späteren Aufgaben.
 * **Umschalter.** `pages::switcher::view` zeichnet zwei Segmente, das aktive in der Akzentfarbe des Themes. Es gibt noch keine eigenen Farbfelder, die genaue Gestaltung folgt mit den Design Tokens.
 * **Drop Fläche bleibt in der Shell.** Das Ablegen von Dateien im Arrangement gilt für beide Seiten, weil die Fläche um die Seite liegt.
-* **Befehle.** `view.page_song`, `view.page_beat` und `view.toggle_page` stehen in der Befehlspalette. Neues Kürzel nur `tab` für `view.toggle_page` im Kontext "Shell". Die Palette liegt neben diesem Kontext und wertet Tasten selbst aus, es gibt kein Textfeld im Shell Kontext, und `tab` war nicht belegt.
+* **Befehle.** `view.page_song`, `view.page_beat` und `view.toggle_page` stehen in der Befehlspalette. Neues Kürzel nur `tab` für `view.toggle_page` im Kontext "Shell". Die Palette liegt neben diesem Kontext und wertet Tasten selbst aus, es gibt kein Textfeld im Shell Kontext, und `tab` war nicht belegt. Überholt, siehe Nachtrag Tab für den Mixer: heute `ctrl-tab`.
 * **Theme Wechsel** erreicht beide Seiten über `set_theme` in `Shell::toggle_theme`.
 
 ## Folgen
@@ -112,3 +112,11 @@ Marker benennen Stellen im Song, springen sie an und dienen als Grenzen für die
 * **Bedienung.** Taste M setzt einen Marker am Abspielkopf (`AddMarker`, Komma und Punkt springen zum vorigen und nächsten, `PrevMarker`, `NextMarker`), alle drei nur im Tastaturkontext der Zeitleiste, damit sie beim Tippen nicht stören. Klick auf ein Fähnchen setzt den Abspielkopf (beim Loslassen, ein Weg über 3 px macht daraus einen Zug), Ziehen verschiebt auf das Raster (mit Alt frei, Escape stellt wieder her), Doppelklick benennt an Ort und Stelle um (wie Sektionen und Clips), Rechtsklick öffnet das Menü Umbenennen, Löschen, "Loop bis zum nächsten Marker". Das Letzte setzt den Schleifenbereich und schaltet die Schleife ein, falls sie aus ist (über `TimelineEvent::ToggleLoop`, der Schalter liegt bei der Shell). Ein Klick in der Markerspur neben einem Fähnchen setzt weiter den Abspielkopf.
 * **Palette.** "Marker setzen" (`marker.add`), "Zum vorigen Marker springen" (`marker.prev`), "Zum nächsten Marker springen" (`marker.next`), Kategorie "Marker", ohne globale Taste. Zum Anspringen meldet die Zeitleiste `TimelineEvent::Seek`, wie ein Klick ins Lineal.
 * **Grenzen.** Eine Liste oder ein Auswahlmenü der Marker gibt es nicht. Marker bleiben beim Laden eines anderen Projekts stehen (wie der Schleifenbereich), bis sie mit dem Speichern ins Modell wandern. Die Breite eines Fähnchens kommt aus einer festen Zeichenbreite und nicht aus dem gesetzten Text, bei sehr breiten Zeichen kann ein Name früher abgeschnitten werden.
+
+## Nachtrag Tab für den Mixer
+
+Tab öffnet und schließt jetzt den Mixer, wie es [BEAT-TO-SONG.md](../concepts/BEAT-TO-SONG.md) vorsieht. Der Wechsel zwischen Song und Beat zieht auf Strg+Tab um.
+
+* **Kürzel.** `view.mixer` hat die Tasten `tab` und `f9`, beide lösen `ShowMixer` aus (`bottom_panel::show_tab`: zeigt den Mixer, ist er schon sichtbar, blendet sich das Dock aus). `view.toggle_page` hat `ctrl-tab` (`TogglePage`). Beide Befehle bleiben im Menü View und in der Palette, die Übersicht der Kürzel und das Menü lesen die Tasten aus dem Register. `ctrl-tab` war nirgends belegt.
+* **Eingaben.** Die Kontexte `ArrangeInput` und `BrowserFilter` binden `tab` und `ctrl-tab` auf `NoAction`. Die Namensfelder der Spurliste (`TrackRename`) und des Mixers (`MixerRename`) schlucken `TogglePage` und `ShowMixer`, damit Tippen weder den Mixer öffnet noch die Seite wechselt. Damit gehört dem Feld auch F9. Palette, Übersicht, Einstellungen, Audio Einstellungen und der BPM Dialog liegen neben dem Shell Kontext und bekommen Tab nicht.
+* **Folge.** Fokus Navigation mit Tab gibt es im Shell Kontext weiterhin nicht.

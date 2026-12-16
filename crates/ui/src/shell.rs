@@ -108,7 +108,7 @@ actions!(
         ToggleLeftDock,
         /// Blendet den unteren Bereich ein oder aus.
         ToggleBottomDock,
-        /// Wechselt zwischen Song und Beat Seite (Tab).
+        /// Wechselt zwischen Song und Beat Seite (Strg+Tab).
         TogglePage,
         /// Zeigt die Übersicht der Tastenkürzel oder schließt sie (F1).
         ShowShortcuts,
@@ -116,7 +116,7 @@ actions!(
         OpenSettings,
         /// Schaltet die Ghost Notes der Piano Roll ein oder aus (Strg+Umschalt+G).
         ToggleGhostNotes,
-        /// Zeigt den Mixer im unteren Bereich oder blendet ihn aus (F9).
+        /// Zeigt den Mixer im unteren Bereich oder blendet ihn aus (Tab oder F9).
         ShowMixer,
         /// Zeigt die Piano Roll im unteren Bereich oder blendet sie aus (F7).
         ShowPianoRoll,
