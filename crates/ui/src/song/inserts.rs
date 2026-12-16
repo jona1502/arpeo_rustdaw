@@ -1,0 +1,521 @@
+//! Insert Plätze der Spurliste: Auswahl der eingebauten Effekte, Einsetzen, Entfernen,
+//! Bypass und Verschieben.
+//!
+//! Reine Logik ohne gpui, nur Oberfläche und Projektdaten. Verarbeiten tut noch nichts
+//! (das DSP gehört zu Spur A). Jede Änderung ist ein Projekt Edit mit `apply_project` und
+//! `revert_project`, den die Seite anwendet und als Ereignis meldet.
+
+use rustdaw_model::{Project, Slot, Track, TrackId};
+
+use crate::history::{Commands, Edit};
+use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
+
+/// Ein eingebauter Effekt in der Auswahl.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effect {
+    /// Kurzname für den Chip, er wird als Name im Platz gespeichert.
+    pub short: &'static str,
+    /// Langer Name in der Liste.
+    pub long: &'static str,
+}
+
+/// Die eingebauten Effekte in der Reihenfolge der Auswahl.
+pub const EFFECTS: [Effect; 8] = [
+    Effect {
+        short: "EQ",
+        long: "Equalizer",
+    },
+    Effect {
+        short: "Comp",
+        long: "Kompressor",
+    },
+    Effect {
+        short: "Sat",
+        long: "Sättigung",
+    },
+    Effect {
+        short: "DeEss",
+        long: "De-Esser",
+    },
+    Effect {
+        short: "Reverb",
+        long: "Hall",
+    },
+    Effect {
+        short: "Delay",
+        long: "Echo",
+    },
+    Effect {
+        short: "Gate",
+        long: "Noise Gate",
+    },
+    Effect {
+        short: "Limiter",
+        long: "Limiter",
+    },
+];
+
+/// Richtung beim Verschieben eines Plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shift {
+    /// Einen Platz nach links (zu A hin).
+    Left,
+    /// Einen Platz nach rechts (zu J hin).
+    Right,
+}
+
+/// Eine Aktion im Menü eines belegten Plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipAction {
+    /// Bypass an oder aus.
+    ToggleBypass,
+    /// Einen Platz nach links.
+    MoveLeft,
+    /// Einen Platz nach rechts.
+    MoveRight,
+    /// Plugin entfernen.
+    Remove,
+}
+
+/// Ein Eintrag des Chip Menüs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuEntry {
+    /// Die Aktion.
+    pub action: ChipAction,
+    /// Beschriftung.
+    pub label: String,
+    /// Ob die Aktion im Moment möglich ist.
+    pub enabled: bool,
+}
+
+/// Platz in der Spur zur Position `cell` (0 bis 4) im Fenster, `None` außerhalb.
+pub fn slot_of_cell(window: SlotWindow, cell: usize) -> Option<usize> {
+    (cell < VISIBLE_SLOTS).then(|| window.range().start + cell)
+}
+
+/// Position im Fenster zum Platz `slot`, `None` wenn der Platz im anderen Fenster liegt.
+pub fn cell_of_slot(window: SlotWindow, slot: usize) -> Option<usize> {
+    window
+        .range()
+        .contains(&slot)
+        .then(|| slot - window.range().start)
+}
+
+/// Setzt einen Platz von `old` auf `new`. Zurücknehmen stellt `old` wieder her.
+///
+/// Deckt Einsetzen, Entfernen und Bypass ab. Fehlt die Spur, tut der Edit nichts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetSlotEdit {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Name der Spur zum Zeitpunkt der Änderung, nur für das Label.
+    pub name: String,
+    /// Platz in der Spur, 0 bis 9.
+    pub slot: usize,
+    /// Inhalt vor der Änderung.
+    pub old: Slot,
+    /// Inhalt nach der Änderung.
+    pub new: Slot,
+}
+
+/// Tauscht zwei Plätze einer Spur. Verschieben auf einen freien Platz ist ein Tausch mit
+/// `Slot::Empty`, Zurücknehmen tauscht noch einmal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveSlotEdit {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Name der Spur, nur für das Label.
+    pub name: String,
+    /// Name des verschobenen Plugins, nur für das Label.
+    pub plugin: String,
+    /// Platz vor dem Verschieben.
+    pub from: usize,
+    /// Platz danach.
+    pub to: usize,
+}
+
+/// Eine Änderung eines Insert Platzes, so wie die Seite sie meldet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InsertEdit {
+    /// Einsetzen, Entfernen oder Bypass.
+    Set(SetSlotEdit),
+    /// Verschieben.
+    Move(MoveSlotEdit),
+}
+
+impl Edit for SetSlotEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, _project: &mut Project) {}
+
+    fn revert_project(&self, _project: &mut Project) {}
+
+    fn label(&self) -> String {
+        String::new()
+    }
+}
+
+impl Edit for MoveSlotEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, _project: &mut Project) {}
+
+    fn revert_project(&self, _project: &mut Project) {}
+
+    fn label(&self) -> String {
+        String::new()
+    }
+}
+
+/// Der Edit, der `effect` in den freien Platz `slot` setzt. `None`, wenn es die Spur nicht
+/// gibt, der Platz außerhalb von 0 bis 9 liegt oder schon belegt ist.
+pub fn insert_edit(
+    _project: &Project,
+    _track: TrackId,
+    _slot: usize,
+    _effect: &Effect,
+) -> Option<SetSlotEdit> {
+    None
+}
+
+/// Der Edit, der das Plugin im Platz `slot` entfernt. `None` bei leerem Platz oder fehlender Spur.
+pub fn remove_edit(_project: &Project, _track: TrackId, _slot: usize) -> Option<SetSlotEdit> {
+    None
+}
+
+/// Der Edit, der den Bypass des Plugins im Platz `slot` umlegt. `None` bei leerem Platz.
+pub fn bypass_edit(_project: &Project, _track: TrackId, _slot: usize) -> Option<SetSlotEdit> {
+    None
+}
+
+/// Der Edit, der das Plugin im Platz `slot` einen Platz verschiebt. `None` bei leerem Platz,
+/// an den Grenzen (A nach links, J nach rechts) und bei fehlender Spur.
+pub fn move_edit(
+    _project: &Project,
+    _track: TrackId,
+    _slot: usize,
+    _shift: Shift,
+) -> Option<MoveSlotEdit> {
+    None
+}
+
+/// Die Einträge des Menüs für das Plugin im Platz `slot`, leer bei freiem Platz.
+pub fn chip_menu(_track: &Track, _slot: usize) -> Vec<MenuEntry> {
+    Vec::new()
+}
+
+/// Der Edit zur Aktion des Chip Menüs, `None` wenn sie nicht möglich ist.
+pub fn action_edit(
+    _project: &Project,
+    _track: TrackId,
+    _slot: usize,
+    _action: ChipAction,
+) -> Option<InsertEdit> {
+    None
+}
+
+/// Die Namen der Effekte für die Auswahl, `Kurzname` und langer Name.
+pub fn effect_label(_effect: &Effect) -> String {
+    String::new()
+}
+
+/// Ob ein Plugin im Platz `slot` umgangen ist, `false` bei leerem Platz.
+pub fn is_bypassed(_track: &Track, _slot: usize) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdaw_model::{INSERT_SLOTS, Rgb, TrackKind};
+
+    const T: TrackId = TrackId(1);
+
+    fn plugin(name: &str, bypass: bool) -> Slot {
+        Slot::Plugin {
+            name: name.to_string(),
+            bypass,
+        }
+    }
+
+    fn project_with(kind: TrackKind, slots: &[(usize, Slot)]) -> Project {
+        let mut p = Project::new("t");
+        let mut t = Track::new(T, "Drums", Rgb(1, 2, 3), kind);
+        for (i, s) in slots {
+            t.inserts[*i] = s.clone();
+        }
+        p.tracks.push(t);
+        p
+    }
+
+    fn slots(p: &Project) -> Vec<Slot> {
+        p.track(T).map(|t| t.inserts.to_vec()).unwrap_or_default()
+    }
+
+    #[test]
+    fn effects_list_has_the_eight_builtins_with_unique_short_names() {
+        let shorts: Vec<&str> = EFFECTS.iter().map(|e| e.short).collect();
+        assert_eq!(
+            shorts,
+            [
+                "EQ", "Comp", "Sat", "DeEss", "Reverb", "Delay", "Gate", "Limiter"
+            ]
+        );
+        for (i, e) in EFFECTS.iter().enumerate() {
+            assert!(!e.long.is_empty());
+            assert!(EFFECTS[..i].iter().all(|o| o.short != e.short));
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn effect_label_joins_short_and_long_name() {
+        assert_eq!(effect_label(&EFFECTS[0]), "EQ  Equalizer");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn cell_and_slot_convert_for_both_windows() {
+        assert_eq!(slot_of_cell(SlotWindow::AE, 0), Some(0));
+        assert_eq!(slot_of_cell(SlotWindow::AE, 4), Some(4));
+        assert_eq!(slot_of_cell(SlotWindow::FJ, 0), Some(5));
+        assert_eq!(slot_of_cell(SlotWindow::FJ, 4), Some(9));
+        assert_eq!(slot_of_cell(SlotWindow::FJ, 5), None);
+        assert_eq!(cell_of_slot(SlotWindow::AE, 4), Some(4));
+        assert_eq!(cell_of_slot(SlotWindow::AE, 5), None);
+        assert_eq!(cell_of_slot(SlotWindow::FJ, 5), Some(0));
+        assert_eq!(cell_of_slot(SlotWindow::FJ, 9), Some(4));
+        assert_eq!(cell_of_slot(SlotWindow::FJ, 10), None);
+        for w in SlotWindow::ALL {
+            for cell in 0..VISIBLE_SLOTS {
+                let slot = slot_of_cell(w, cell);
+                assert_eq!(slot.and_then(|s| cell_of_slot(w, s)), Some(cell));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn insert_sets_a_free_slot_without_bypass() {
+        let mut p = project_with(TrackKind::Audio, &[]);
+        let Some(e) = insert_edit(&p, T, 2, &EFFECTS[1]) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(e.old, Slot::Empty);
+        assert_eq!(e.new, plugin("Comp", false));
+        e.apply_project(&mut p);
+        assert_eq!(slots(&p)[2], plugin("Comp", false));
+        assert_eq!(slots(&p)[3], Slot::Empty);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn insert_works_in_the_f_to_j_window_and_on_send_tracks() {
+        let mut p = project_with(TrackKind::Bus, &[]);
+        let slot = slot_of_cell(SlotWindow::FJ, 1);
+        let e = slot.and_then(|s| insert_edit(&p, T, s, &EFFECTS[4]));
+        let Some(e) = e else { panic!("kein Edit") };
+        assert_eq!(e.slot, 6);
+        e.apply_project(&mut p);
+        assert_eq!(slots(&p)[6], plugin("Reverb", false));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn insert_rejects_occupied_slots_bad_index_and_missing_track() {
+        let p = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
+        assert_eq!(insert_edit(&p, T, 0, &EFFECTS[1]), None);
+        assert_eq!(insert_edit(&p, T, 10, &EFFECTS[1]), None);
+        assert_eq!(insert_edit(&p, TrackId(99), 1, &EFFECTS[1]), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn remove_empties_the_slot_and_reverts_with_the_old_state() {
+        let mut p = project_with(TrackKind::Audio, &[(1, plugin("Sat", true))]);
+        let Some(e) = remove_edit(&p, T, 1) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(e.old, plugin("Sat", true));
+        assert_eq!(e.new, Slot::Empty);
+        e.apply_project(&mut p);
+        assert_eq!(slots(&p)[1], Slot::Empty);
+        e.revert_project(&mut p);
+        assert_eq!(slots(&p)[1], plugin("Sat", true));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn remove_and_bypass_of_a_free_slot_are_none() {
+        let p = project_with(TrackKind::Audio, &[]);
+        assert_eq!(remove_edit(&p, T, 0), None);
+        assert_eq!(bypass_edit(&p, T, 0), None);
+        assert_eq!(remove_edit(&p, T, 10), None);
+        assert_eq!(bypass_edit(&p, TrackId(99), 0), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bypass_toggles_and_keeps_the_name() {
+        let mut p = project_with(TrackKind::Audio, &[(3, plugin("EQ", false))]);
+        let Some(on) = bypass_edit(&p, T, 3) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(on.new, plugin("EQ", true));
+        on.apply_project(&mut p);
+        assert!(p.track(T).is_some_and(|t| is_bypassed(t, 3)));
+        let Some(off) = bypass_edit(&p, T, 3) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(off.new, plugin("EQ", false));
+        off.apply_project(&mut p);
+        assert!(p.track(T).is_some_and(|t| !is_bypassed(t, 3)));
+        assert_eq!(slots(&p)[3], plugin("EQ", false));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn set_edit_apply_and_revert_round_trip_and_ignore_a_missing_track() {
+        let original = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
+        let mut p = original.clone();
+        let Some(e) = bypass_edit(&p, T, 0) else {
+            panic!("kein Edit")
+        };
+        e.apply_project(&mut p);
+        e.apply_project(&mut p);
+        assert_eq!(slots(&p)[0], plugin("EQ", true));
+        e.revert_project(&mut p);
+        assert_eq!(slots(&p), slots(&original));
+        let mut other = Project::new("leer");
+        e.apply_project(&mut other);
+        e.revert_project(&mut other);
+        assert!(other.tracks.is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_swaps_with_a_free_or_occupied_neighbour() {
+        let mut p = project_with(
+            TrackKind::Audio,
+            &[(1, plugin("EQ", false)), (2, plugin("Comp", true))],
+        );
+        let Some(e) = move_edit(&p, T, 1, Shift::Right) else {
+            panic!("kein Edit")
+        };
+        assert_eq!((e.from, e.to, e.plugin.as_str()), (1, 2, "EQ"));
+        e.apply_project(&mut p);
+        assert_eq!(slots(&p)[1], plugin("Comp", true));
+        assert_eq!(slots(&p)[2], plugin("EQ", false));
+        e.revert_project(&mut p);
+        assert_eq!(slots(&p)[1], plugin("EQ", false));
+        assert_eq!(slots(&p)[2], plugin("Comp", true));
+
+        let Some(left) = move_edit(&p, T, 1, Shift::Left) else {
+            panic!("kein Edit")
+        };
+        left.apply_project(&mut p);
+        assert_eq!(slots(&p)[0], plugin("EQ", false));
+        assert_eq!(slots(&p)[1], Slot::Empty);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_stops_at_the_borders_and_on_free_slots() {
+        let p = project_with(
+            TrackKind::Audio,
+            &[(0, plugin("EQ", false)), (9, plugin("Limiter", false))],
+        );
+        assert_eq!(move_edit(&p, T, 0, Shift::Left), None);
+        assert_eq!(move_edit(&p, T, 9, Shift::Right), None);
+        assert!(move_edit(&p, T, 0, Shift::Right).is_some());
+        assert!(move_edit(&p, T, 9, Shift::Left).is_some());
+        assert_eq!(move_edit(&p, T, 4, Shift::Left), None);
+        assert_eq!(move_edit(&p, T, INSERT_SLOTS, Shift::Left), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn move_across_the_window_border_works() {
+        let mut p = project_with(TrackKind::Audio, &[(4, plugin("Sat", false))]);
+        let Some(e) = move_edit(&p, T, 4, Shift::Right) else {
+            panic!("kein Edit")
+        };
+        e.apply_project(&mut p);
+        assert_eq!(slots(&p)[5], plugin("Sat", false));
+        assert_eq!(slots(&p)[4], Slot::Empty);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn chip_menu_lists_four_actions_and_disables_moves_at_the_borders() {
+        let p = project_with(
+            TrackKind::Audio,
+            &[(0, plugin("EQ", false)), (2, plugin("Comp", true))],
+        );
+        let Some(t) = p.track(T) else {
+            panic!("Spur fehlt")
+        };
+        assert!(chip_menu(t, 1).is_empty());
+        let first = chip_menu(t, 0);
+        let actions: Vec<ChipAction> = first.iter().map(|m| m.action).collect();
+        assert_eq!(
+            actions,
+            [
+                ChipAction::ToggleBypass,
+                ChipAction::MoveLeft,
+                ChipAction::MoveRight,
+                ChipAction::Remove
+            ]
+        );
+        assert!(!first[1].enabled);
+        assert!(first[2].enabled && first[3].enabled && first[0].enabled);
+        // Der Bypass Eintrag sagt, was als Nächstes passiert.
+        assert_ne!(first[0].label, chip_menu(t, 2)[0].label);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn action_edit_maps_each_action_and_refuses_impossible_ones() {
+        let p = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
+        assert!(matches!(
+            action_edit(&p, T, 0, ChipAction::ToggleBypass),
+            Some(InsertEdit::Set(_))
+        ));
+        assert!(matches!(
+            action_edit(&p, T, 0, ChipAction::Remove),
+            Some(InsertEdit::Set(_))
+        ));
+        assert!(matches!(
+            action_edit(&p, T, 0, ChipAction::MoveRight),
+            Some(InsertEdit::Move(_))
+        ));
+        assert_eq!(action_edit(&p, T, 0, ChipAction::MoveLeft), None);
+        assert_eq!(action_edit(&p, T, 1, ChipAction::Remove), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn labels_name_plugin_and_track() {
+        let p = project_with(TrackKind::Audio, &[(0, plugin("EQ", false))]);
+        let Some(ins) = insert_edit(&p, T, 1, &EFFECTS[1]) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(ins.label(), "Comp in Drums einsetzen");
+        let Some(rm) = remove_edit(&p, T, 0) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(rm.label(), "EQ aus Drums entfernen");
+        let Some(by) = bypass_edit(&p, T, 0) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(by.label(), "EQ in Drums umgehen");
+        let Some(mv) = move_edit(&p, T, 0, Shift::Right) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(mv.label(), "EQ in Drums verschieben");
+    }
+}
