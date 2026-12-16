@@ -16,10 +16,10 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, TITLEBAR_H, TRANSPORT_H};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
@@ -32,6 +32,7 @@ use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::song::inserts::InsertEdit;
+use crate::song::track_manage_view::RenameTrack;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::transport::{TogglePlay, TransportState};
@@ -266,6 +267,7 @@ impl Shell {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Arrange(edit) => shell.state.record(edit.clone()),
+                SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
@@ -472,6 +474,16 @@ impl Shell {
             TRACK_ADD_SEND => self
                 .song_page
                 .update(cx, |page, cx| page.add_send_track(cx)),
+            // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
+            TRACK_RENAME if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.rename_selected(cx)),
+            TRACK_DUPLICATE if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.duplicate_selected(cx)),
+            TRACK_DELETE if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.delete_selected(cx)),
             EDIT_UNDO => self.undo(cx),
             EDIT_REDO => self.redo(cx),
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
@@ -621,6 +633,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
             .on_action(cx.listener(|shell, _: &TogglePage, _window, cx| shell.toggle_page(cx)))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
+            .on_action(cx.listener(|shell, _: &RenameTrack, _window, cx| {
+                shell.run_command(TRACK_RENAME, cx)
+            }))
             .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
                 shell.toggle_dock(DockSide::Left, cx)
             }))

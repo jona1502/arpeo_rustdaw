@@ -1,7 +1,9 @@
-//! Bausteine der Song Seite: Demo Projekt, Spurliste und das Zusammenspiel mit der Zeitleiste.
+//! Bausteine der Song Seite: Demo Projekt, Spurliste, Spurverwaltung und das Zusammenspiel mit der Zeitleiste.
 
 pub mod demo;
 pub mod inserts;
 pub mod send_track;
 pub mod track_list;
+pub mod track_manage_view;
+pub mod track_ops;
 pub mod wiring;
