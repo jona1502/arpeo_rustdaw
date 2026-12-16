@@ -38,7 +38,9 @@ use gpui::{
 use rustdaw_model::{ClipId, Project, Rgb, SectionId, Tick, TrackId};
 use rustdaw_protocol::Event;
 
-use super::actions::{CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT, SplitClip};
+use super::actions::{
+    CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT, SelectAllClips, SplitClip,
+};
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
     commit_name, delete_section_request, drag_section, finish_section_drag, header_hit,
@@ -50,10 +52,13 @@ use super::edit::{
     placement_of, recolor_edit, rename_edit,
 };
 use super::geometry::{clamp_scroll_y, clip_rect, row_at, row_top, rows_view_h_in, section_rect};
+use super::group::{GroupClipEdit, group_delete_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
+use super::scissors::{Cut, scissors_cut};
+use super::selection::{Marquee, Selection};
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
@@ -63,6 +68,8 @@ use crate::history::Edit;
 use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::PlayheadClock;
 use crate::theme::Theme;
+
+mod tools;
 
 /// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
 /// [`KEY_CONTEXT`] mit den Clip Kürzeln. So greifen Entf, Rücktaste, Strg+D und Escape der Clip
@@ -102,6 +109,10 @@ pub enum TimelineEvent {
     /// die Historie. Bei Kopie und Duplikat folgt danach ein [`TimelineEvent::Select`] auf den
     /// neuen Clip, bei Löschen eines auf `None`.
     Edit(Box<ReplaceClipEdit>),
+    /// Mehrere Clips wurden gemeinsam bewegt, kopiert oder gelöscht, ein Schritt für die
+    /// Historie. Sonst wie [`TimelineEvent::Edit`], bei Kopien folgt ein
+    /// [`TimelineEvent::Select`] auf den Hauptclip.
+    GroupEdit(Box<GroupClipEdit>),
 }
 
 /// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
@@ -187,7 +198,7 @@ pub struct TimelineView {
     playhead: Tick,
     /// Rechnet den Abspielkopf zwischen den Engine Ereignissen weiter.
     clock: PlayheadClock,
-    selected: Option<ClipId>,
+    selection: Selection,
     scroll_y: f32,
     rows: Arc<RowLayout>,
     extra_rows: usize,
@@ -199,6 +210,13 @@ pub struct TimelineView {
     drag: DragState,
     /// Der Zeiger steht auf einem Clip Rand (Mauszeiger Größe ändern).
     hover_edge: bool,
+    /// Laufender Rahmen der Rahmenauswahl.
+    marquee: Option<Marquee>,
+    /// Schnitt unter der Maus mit der Schere (für die Schnittlinie).
+    cut: Option<Cut>,
+    /// Was ein Klick ohne Zug an der Auswahl ändert: der Clip und ob umgeschaltet wird
+    /// (Umschalt oder Strg) oder die Auswahl auf ihn schrumpft. Der Zug macht daraus nichts.
+    click_on_up: Option<(ClipId, bool)>,
     /// Fokus der Zeitleiste, legt die erste Darstellung an (die Ansicht braucht dafür ein
     /// `cx`, `new` hat keins).
     focus: Option<FocusHandle>,
@@ -216,7 +234,7 @@ impl TimelineView {
             theme,
             playhead: Tick::ZERO,
             clock: PlayheadClock::new(Instant::now()),
-            selected: None,
+            selection: Selection::default(),
             scroll_y: 0.0,
             rows: Arc::new(RowLayout::default()),
             extra_rows: 0,
@@ -227,6 +245,9 @@ impl TimelineView {
             tool: Tool::Select,
             drag: DragState::default(),
             hover_edge: false,
+            marquee: None,
+            cut: None,
+            click_on_up: None,
             focus: None,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
@@ -243,9 +264,14 @@ impl TimelineView {
         self.scroll_y
     }
 
-    /// Gewählter Clip.
+    /// Der Hauptclip der Auswahl: der zuletzt gewählte. Piano Roll und Taste S gelten ihm.
     pub fn selected(&self) -> Option<ClipId> {
-        self.selected
+        self.selection.primary()
+    }
+
+    /// Alle gewählten Clips.
+    pub fn selected_ids(&self) -> &[ClipId] {
+        self.selection.ids()
     }
 
     /// Position des Abspielkopfs, wie sie zuletzt gezeichnet wurde.
@@ -282,6 +308,7 @@ impl TimelineView {
                 .iter()
                 .any(|t| t.clips.iter().any(|c| c.id == id))
         });
+        self.selection.retain_existing(&project);
         self.project = project;
         self.scroll_y = self.clamped_scroll(self.scroll_y);
         cx.notify();
@@ -326,9 +353,9 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Setzt die Auswahl von außen. Meldet nichts.
+    /// Setzt die Auswahl von außen auf einen Clip (oder keinen). Meldet nichts.
     pub fn set_selected(&mut self, clip: Option<ClipId>, cx: &mut Context<Self>) {
-        self.selected = clip;
+        self.selection.set_single(clip);
         cx.notify();
     }
 
@@ -389,6 +416,9 @@ impl TimelineView {
             ToolstripEvent::Tool(tool) => {
                 self.tool = tool;
                 self.drag.cancel();
+                self.marquee = None;
+                self.cut = None;
+                cx.notify();
             }
         }
     }
@@ -516,8 +546,25 @@ impl TimelineView {
 
     /// Wählt `clip` auf `track` und meldet es.
     fn select_and_emit(&mut self, track: TrackId, clip: ClipId, cx: &mut Context<Self>) {
-        self.selected = Some(clip);
+        self.selection.set_single(Some(clip));
         cx.emit(TimelineEvent::Select(Some((track, clip))));
+    }
+
+    /// Meldet den Hauptclip der Auswahl (oder `None`), nachdem sie sich geändert hat.
+    fn emit_primary(&mut self, cx: &mut Context<Self>) {
+        let primary = self
+            .selection
+            .primary()
+            .and_then(|id| placement_of(&self.project, id).map(|p| (p.track, id)));
+        cx.emit(TimelineEvent::Select(primary));
+    }
+
+    /// Spiegelt einen Gruppen Edit in der eigenen Kopie des Projekts und meldet ihn.
+    fn emit_group_edit(&mut self, edit: GroupClipEdit, cx: &mut Context<Self>) {
+        let project = Arc::make_mut(&mut self.project);
+        edit.reserve_ids(project);
+        edit.apply_project(project);
+        cx.emit(TimelineEvent::GroupEdit(Box::new(edit)));
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -527,6 +574,10 @@ impl TimelineView {
             return;
         }
         self.sync_width();
+        if self.marquee.is_some() {
+            self.on_marquee_move(event, cx);
+            return;
+        }
         if self.drag.is_dragging() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let pointer = self.pointer(event.position, event.modifiers.control);
@@ -541,6 +592,7 @@ impl TimelineView {
             return;
         }
         let (x, y) = self.local(event.position);
+        self.update_cut(x, y, event.modifiers.alt, cx);
         let edge = self.tool == Tool::Select
             && clip_zone_in(
                 &self.project,
@@ -565,32 +617,34 @@ impl TimelineView {
             self.finish_arrange_drag(event.position, cx);
             return;
         }
-        if !self.drag.is_dragging() {
+        if self.marquee.is_some() {
+            self.finish_marquee(cx);
             return;
         }
-        let project = &mut self.project;
-        let edit = self.drag.finish(event.modifiers.control, || {
-            Arc::make_mut(project).next_clip_id()
-        });
-        if let Some(edit) = edit {
-            let target = edit.after.as_ref().map(|a| (a.track, a.clip.id));
-            let is_new = edit.new_clip_id().is_some();
-            self.emit_edit(edit, cx);
-            if let Some((track, clip)) = target.filter(|_| is_new) {
-                self.select_and_emit(track, clip, cx);
+        self.finish_drag(event.modifiers.control, cx);
+    }
+
+    /// Löscht die gewählten Clips in einem Schritt.
+    fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        if self.drag.is_dragging() {
+            return;
+        }
+        match self.selection.ids() {
+            [] => {}
+            [one] => self.delete_clip(*one, cx),
+            many => {
+                let Some(edit) = group_delete_edit(&self.project, many) else {
+                    return;
+                };
+                self.emit_group_edit(edit, cx);
+                self.selection.clear();
+                cx.emit(TimelineEvent::Select(None));
+                cx.notify();
             }
         }
-        cx.notify();
     }
 
-    /// Löscht den gewählten Clip.
-    fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected {
-            self.delete_clip(id, cx);
-        }
-    }
-
-    /// Löscht `clip`. War er gewählt, ist danach nichts mehr gewählt.
+    /// Löscht `clip`. War er gewählt, fällt er aus der Auswahl.
     fn delete_clip(&mut self, clip: ClipId, cx: &mut Context<Self>) {
         if self.drag.is_dragging() {
             return;
@@ -599,9 +653,9 @@ impl TimelineView {
             return;
         };
         self.emit_edit(edit, cx);
-        if self.selected == Some(clip) {
-            self.selected = None;
-            cx.emit(TimelineEvent::Select(None));
+        if self.selection.contains(clip) {
+            self.selection.click(clip, true);
+            self.emit_primary(cx);
         }
         cx.notify();
     }
@@ -623,7 +677,7 @@ impl TimelineView {
 
     /// Dupliziert den gewählten Clip direkt hinter dem Original und wählt die Kopie.
     fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected {
+        if let Some(id) = self.selection.primary() {
             self.duplicate_clip(id, cx);
         }
     }
@@ -651,7 +705,7 @@ impl TimelineView {
 
     /// Teilt den gewählten Clip am Abspielkopf, wenn der im Inneren des Clips liegt.
     fn split_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected {
+        if let Some(id) = self.selection.primary() {
             self.split_clip(id, self.playhead, cx);
         }
     }
@@ -701,12 +755,20 @@ impl TimelineView {
                     x,
                 )));
             }
+            Hit::Clip { .. } if self.tool == Tool::Scissors => {
+                self.scissors_down(x, y, event.modifiers.alt, cx);
+            }
+            Hit::Clip { clip, .. } if self.tool == Tool::Marquee => {
+                self.begin_marquee((x, y), event.modifiers, Some(clip));
+            }
             Hit::Clip { track, clip } => {
-                self.selected = Some(clip);
-                cx.emit(TimelineEvent::Select(Some((track, clip))));
+                let extend = event.modifiers.shift || event.modifiers.control;
+                self.select_down(clip, extend, cx);
                 if event.click_count >= 2 && is_midi_clip(&self.project, track, clip) {
                     cx.emit(TimelineEvent::OpenClip { track, clip });
                 }
+                // Ein Clip, den Umschalt oder Strg gerade abgewählt hätte, wird erst beim
+                // Loslassen abgewählt: Strg und Ziehen soll die Auswahl kopieren.
                 if self.tool == Tool::Select {
                     let zone = clip_zone_in(
                         &self.project,
@@ -728,8 +790,14 @@ impl TimelineView {
                 self.create_clip_at(track, tick, cx);
             }
             Hit::Row(_) | Hit::Empty => {
-                if self.selected.take().is_some() {
+                let extend = event.modifiers.shift || event.modifiers.control;
+                if self.tool == Tool::Select && !extend && !self.selection.is_empty() {
+                    self.selection.clear();
                     cx.emit(TimelineEvent::Select(None));
+                }
+                // Mit der Schere tut ein Klick ins Leere nichts.
+                if self.tool != Tool::Scissors {
+                    self.begin_marquee((x, y), event.modifiers, None);
                 }
             }
             Hit::Header => self.on_header_down(x, y, event.click_count, window, cx),
@@ -825,8 +893,12 @@ impl TimelineView {
         );
         let target = match hit {
             Hit::Clip { track, clip } if !self.drag.is_dragging() => {
-                if self.selected != Some(clip) {
+                if !self.selection.contains(clip) {
                     self.select_and_emit(track, clip, cx);
+                } else if self.selection.primary() != Some(clip) {
+                    // Ein Clip der Auswahl: die Auswahl bleibt, er wird der Hauptclip.
+                    self.selection.click(clip, false);
+                    self.emit_primary(cx);
                 }
                 let tick = self.viewport.x_to_tick(f64::from(x));
                 Some(MenuTarget::Clip {
@@ -1076,14 +1148,16 @@ impl Render for TimelineView {
             viewport: self.viewport,
             theme: self.theme,
             playhead: self.playhead,
-            selected: self.selected,
+            selected: self.selection.ids().to_vec(),
             scroll_y: self.scroll_y,
             extra_rows: self.extra_rows,
             rows: self.rows.clone(),
             snap: self.snap,
             header_h: self.header_h(),
             arrange: self.arrange_drag.as_ref().and_then(|d| d.preview.clone()),
-            preview: self.drag.preview(),
+            previews: self.drag_previews(),
+            marquee: self.marquee_rect(),
+            cut: self.cut,
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
@@ -1100,16 +1174,12 @@ impl Render for TimelineView {
             .key_context(key_context_for(self.editing.is_some()))
             .track_focus(&focus)
             .when(self.hover_edge || resizing, |d| d.cursor_ew_resize())
+            .when(self.tool != Tool::Select, |d| d.cursor_crosshair())
             .on_action(cx.listener(|this, _: &DeleteClip, _, cx| this.delete_selected(cx)))
             .on_action(cx.listener(|this, _: &DuplicateClip, _, cx| this.duplicate_selected(cx)))
             .on_action(cx.listener(|this, _: &SplitClip, _, cx| this.split_selected(cx)))
-            .on_action(cx.listener(|this, _: &CancelClipDrag, _, cx| {
-                if this.menu.take().is_some() || this.drag.cancel() {
-                    cx.notify();
-                } else {
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(|this, _: &SelectAllClips, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &CancelClipDrag, _, cx| this.cancel_or_deselect(cx)))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let alt = window.modifiers().alt;

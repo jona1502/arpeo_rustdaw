@@ -57,6 +57,7 @@ use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_proj
 use crate::theme::Theme;
 use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
 use crate::timeline::edit::ReplaceClipEdit;
+use crate::timeline::group::GroupClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
@@ -95,6 +96,9 @@ pub enum SongEvent {
     /// Die Seite hat einen Clip bearbeitet (verschoben, gekürzt, kopiert, gelöscht,
     /// dupliziert). Der Edit ist schon angewendet.
     ClipEdit(Box<ReplaceClipEdit>),
+    /// Die Seite hat mehrere Clips gemeinsam bewegt, kopiert oder gelöscht, ein Schritt der
+    /// Historie. Der Edit ist schon angewendet.
+    ClipGroupEdit(Box<GroupClipEdit>),
     /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
     /// Der Edit ist schon angewendet.
     Insert(Box<InsertEdit>),
@@ -999,6 +1003,12 @@ impl SongPage {
                 edit.reserve_ids(&mut self.project);
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ClipEdit(edit.clone()));
+                self.project_edited(cx);
+            }
+            TimelineEvent::GroupEdit(edit) => {
+                edit.reserve_ids(&mut self.project);
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::ClipGroupEdit(edit.clone()));
                 self.project_edited(cx);
             }
         }
