@@ -124,12 +124,20 @@ impl Engine {
                 Command::Stop => self.playing = false,
                 Command::SetBpm(b) => self.bpm = b.clamp(20.0, 400.0),
                 Command::ToggleStep { track, step } => {
-                    if let Some(s) = self.tracks.get_mut(track).and_then(|t| t.steps.get_mut(step)) {
+                    if let Some(s) = self
+                        .tracks
+                        .get_mut(track)
+                        .and_then(|t| t.steps.get_mut(step))
+                    {
                         *s = !*s;
                     }
                 }
                 Command::SetStep { track, step, on } => {
-                    if let Some(s) = self.tracks.get_mut(track).and_then(|t| t.steps.get_mut(step)) {
+                    if let Some(s) = self
+                        .tracks
+                        .get_mut(track)
+                        .and_then(|t| t.steps.get_mut(step))
+                    {
                         *s = on;
                     }
                 }
@@ -218,7 +226,11 @@ pub fn demo_engine(sample_rate: f32) -> (Engine, Sender<Command>) {
     let tracks = vec![
         Track::new("kick", samples::kick(sample_rate), pattern(&[0, 4, 8, 12])),
         Track::new("snare", samples::snare(sample_rate), pattern(&[4, 12])),
-        Track::new("hat", samples::hat(sample_rate), pattern(&[0, 2, 4, 6, 8, 10, 12, 14])),
+        Track::new(
+            "hat",
+            samples::hat(sample_rate),
+            pattern(&[0, 2, 4, 6, 8, 10, 12, 14]),
+        ),
     ];
     (Engine::new(sample_rate, rx, tracks), tx)
 }
@@ -276,7 +288,11 @@ mod tests {
     fn commands_change_state() {
         let (mut e, tx) = demo_engine(SR);
         tx.send(Command::ToggleStep { track: 0, step: 1 }).unwrap();
-        tx.send(Command::SetMute { track: 2, mute: true }).unwrap();
+        tx.send(Command::SetMute {
+            track: 2,
+            mute: true,
+        })
+        .unwrap();
         tx.send(Command::SetBpm(9999.0)).unwrap();
         let mut buf = vec![0.0f32; 2];
         e.render(&mut buf);
@@ -288,8 +304,16 @@ mod tests {
     #[test]
     fn bad_indices_do_not_panic() {
         let (mut e, tx) = demo_engine(SR);
-        tx.send(Command::ToggleStep { track: 99, step: 99 }).unwrap();
-        tx.send(Command::SetGain { track: 99, gain: 1.0 }).unwrap();
+        tx.send(Command::ToggleStep {
+            track: 99,
+            step: 99,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 99,
+            gain: 1.0,
+        })
+        .unwrap();
         let mut buf = vec![0.0f32; 2];
         e.render(&mut buf);
     }

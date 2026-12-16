@@ -40,5 +40,8 @@ fn main() {
         done += frames;
     }
     writer.finalize().unwrap();
-    println!("{} geschrieben, {} Takte bei {} BPM, Spitzenpegel {:.2}", path, bars, bpm, peak);
+    println!(
+        "{} geschrieben, {} Takte bei {} BPM, Spitzenpegel {:.2}",
+        path, bars, bpm, peak
+    );
 }

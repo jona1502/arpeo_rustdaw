@@ -24,7 +24,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("kein Ausgabegeraet gefunden")?;
     let supported = device.default_output_config()?;
     if supported.sample_format() != cpal::SampleFormat::F32 {
-        return Err("das Geraet nutzt kein f32 Format, bitte PipeWire oder PulseAudio ALSA Plugin nutzen".into());
+        return Err(
+            "das Geraet nutzt kein f32 Format, bitte PipeWire oder PulseAudio ALSA Plugin nutzen"
+                .into(),
+        );
     }
     let config: cpal::StreamConfig = supported.config();
     let sr = config.sample_rate.0 as f32;
@@ -64,7 +67,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     stream.play()?;
 
-    println!("Ausgabe {} mit {} Hz, {} Kanaele", device.name()?, sr, channels);
+    println!(
+        "Ausgabe {} mit {} Hz, {} Kanaele",
+        device.name()?,
+        sr,
+        channels
+    );
     println!("{HELP}");
 
     let find = |s: &str| -> Option<usize> {
@@ -98,7 +106,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ => println!("Spur oder Step passt nicht"),
             },
             ["mute", tr] | ["unmute", tr] => match find(tr) {
-                Some(track) => tx.send(Command::SetMute { track, mute: w[0] == "mute" })?,
+                Some(track) => tx.send(Command::SetMute {
+                    track,
+                    mute: w[0] == "mute",
+                })?,
                 None => println!("Spur unbekannt"),
             },
             ["gain", tr, v] => match (find(tr), v.parse()) {
