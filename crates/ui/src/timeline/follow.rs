@@ -34,8 +34,17 @@ pub fn playhead_in_view(viewport: &Viewport, playhead: Tick) -> bool {
 
 /// Neue Scroll Position (Ticks), wenn der Ausschnitt dem Kopf folgen muss, sonst `None`.
 pub fn follow_target(viewport: &Viewport, playhead: Tick) -> Option<f64> {
-    let _ = (viewport, playhead);
-    None
+    let width = viewport.width_px();
+    if width <= 0.0 {
+        return None;
+    }
+    let x = viewport.tick_to_x(playhead);
+    if x >= 0.0 && x <= TRIGGER * width {
+        return None;
+    }
+    let target = (playhead.0 as f64 - LANDING * width / viewport.px_per_tick()).max(0.0);
+    // Steht der Ausschnitt schon dort (Kopf am Songanfang), gibt es nichts zu tun.
+    ((target - viewport.scroll_ticks()).abs() > 1e-9).then_some(target)
 }
 
 /// Zustand des Mitlaufens: Schalter, Pause und die letzte bekannte Wiedergabe.
@@ -81,18 +90,44 @@ impl Follow {
 
     /// Schaltet um. Ein Wechsel hebt die Pause auf.
     pub fn set_enabled(&mut self, on: bool) {
-        let _ = on;
+        self.enabled = on;
+        self.paused = None;
     }
 
     /// Meldet Scrollen von Hand (Rad, waagrecht). `viewport` ist der Ausschnitt danach.
     pub fn manual_scroll(&mut self, viewport: &Viewport, playhead: Tick, playing: bool) {
-        let _ = (viewport, playhead, playing);
+        if !(self.enabled && playing) {
+            return;
+        }
+        let inside = playhead_in_view(viewport, playhead);
+        self.paused = match self.paused {
+            // Der Kopf war weg und ist durch das Scrollen zurück: weiter mit Mitlaufen.
+            Some(Paused { left_view: true }) if inside => None,
+            _ => Some(Paused { left_view: !inside }),
+        };
     }
 
     /// Ein Bild lang: liefert die neue Scroll Position, falls der Ausschnitt folgen soll.
     pub fn step(&mut self, viewport: &Viewport, playhead: Tick, playing: bool) -> Option<f64> {
-        let _ = (viewport, playhead, playing);
-        None
+        let started = playing && !self.was_playing;
+        self.was_playing = playing;
+        if !(self.enabled && playing) {
+            return None;
+        }
+        if started {
+            self.paused = None;
+        }
+        if let Some(Paused { left_view }) = self.paused {
+            if !playhead_in_view(viewport, playhead) {
+                self.paused = Some(Paused { left_view: true });
+                return None;
+            }
+            if !left_view {
+                return None;
+            }
+            self.paused = None;
+        }
+        follow_target(viewport, playhead)
     }
 }
 
@@ -124,7 +159,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn target_puts_the_head_at_ten_percent_after_the_trigger() {
         let v = vp(0.0);
         let s = follow_target(&v, t(3601)).expect("Sprung");
@@ -136,18 +170,19 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn target_jumps_for_a_head_left_of_the_view_and_clamps_at_zero() {
         let v = vp(8000.0);
-        // Schleifen Wrap auf Takt 2: 10 % links davon wären negativ.
-        assert_eq!(follow_target(&v, t(BAR)), Some(0.0));
-        // Wrap auf Takt 4: 10 % der Breite davor.
-        let s = follow_target(&v, t(3 * BAR)).expect("Sprung");
-        assert!((s - (3.0 * BAR as f64 - 400.0)).abs() < 1e-9);
+        // Wrap an den Songanfang: 10 % links davon wären negativ, der Ausschnitt klemmt bei 0.
+        assert_eq!(follow_target(&v, t(200)), Some(0.0));
+        // Wrap auf Takt 2: 400 Ticks davor.
+        let s = follow_target(&v, t(BAR)).expect("Sprung");
+        assert!((s - (BAR as f64 - 400.0)).abs() < 1e-9);
+        // Wrap auf Takt 3 (7680): 400 Ticks davor.
+        let s = follow_target(&v, t(2 * BAR)).expect("Sprung");
+        assert!((s - (2.0 * BAR as f64 - 400.0)).abs() < 1e-9);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn target_jumps_for_a_head_far_to_the_right() {
         let v = vp(0.0);
         let s = follow_target(&v, t(20_000)).expect("Sprung");
@@ -177,7 +212,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_scrolls_only_while_playing_and_enabled() {
         let v = vp(0.0);
         let mut f = Follow::new();
@@ -188,7 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn manual_scroll_while_playing_pauses_until_the_head_returns() {
         let mut f = Follow::new();
         assert_eq!(f.step(&vp(0.0), t(1000), true), None);
@@ -206,9 +239,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn manual_scroll_with_the_head_still_visible_keeps_the_pause() {
         let mut f = Follow::new();
+        f.step(&vp(0.0), t(1000), true);
         let v = vp(500.0);
         f.manual_scroll(&v, t(1000), true);
         assert!(f.is_paused());
@@ -218,7 +251,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn manual_scroll_that_brings_the_head_back_ends_the_pause() {
         let mut f = Follow::new();
         let away = vp(20_000.0);
@@ -228,7 +260,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn restarting_playback_ends_the_pause() {
         let mut f = Follow::new();
         f.step(&vp(0.0), t(0), true);
@@ -240,7 +271,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggling_resets_the_pause() {
         let mut f = Follow::new();
         f.manual_scroll(&vp(20_000.0), t(0), true);
@@ -262,12 +292,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_loop_wrap_while_following_jumps_back_to_the_head() {
         let mut f = Follow::new();
         // Der Kopf lief bis rechts, der Ausschnitt steht bei 8000, dann Wrap auf Takt 2.
         let v = vp(8000.0);
         assert_eq!(f.step(&v, t(8000 + 1000), true), None);
-        assert_eq!(f.step(&v, t(BAR), true), Some(0.0));
+        assert_eq!(f.step(&v, t(200), true), Some(0.0));
     }
 }
