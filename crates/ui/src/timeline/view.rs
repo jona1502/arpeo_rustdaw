@@ -195,7 +195,7 @@ impl TimelineView {
             scroll_y: 0.0,
             rows: Arc::new(RowLayout::default()),
             extra_rows: 0,
-            snap: Snap::Div(4),
+            snap: Snap::DEFAULT,
             arrange_drag: None,
             editing: None,
             menu: None,

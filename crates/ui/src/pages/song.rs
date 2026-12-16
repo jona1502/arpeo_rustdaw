@@ -213,8 +213,6 @@ impl SongPage {
         let timeline = cx.new(|cx| {
             let mut view = TimelineView::new(Arc::new(ordered_project(&project)), theme);
             view.set_extra_rows(TRAILING_ROWS, cx);
-            // Die Zeitleiste startet mit eigenem Raster, hier gilt dasselbe wie in der Werkzeugleiste.
-            view.set_snap(Snap::DEFAULT, cx);
             view.set_rows(row_layout(&project, &Collapsed::default()), cx);
             // Importierte Clips zeigen die Wellenform ihrer Datei.
             view.set_peak_source(Box::new(AssetPeaks::new(assets.clone())), cx);
