@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
 use rustdaw_engine::{Command as EngineCommand, Engine, demo_engine};
+use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 /// Kleinstes Tempo, das die Engine annimmt.
@@ -195,6 +196,17 @@ pub fn render_block(
     }
 }
 
+/// Eine Spur, wie die Engine sie beim Start hat, als Startdaten für die Oberfläche.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialTrack {
+    /// Kennung der Spur, entspricht dem Index in der Engine (siehe [`translate`]).
+    pub id: TrackId,
+    /// Name der Spur.
+    pub name: String,
+    /// Zustand der Steps, `true` bedeutet aktiv.
+    pub steps: Vec<bool>,
+}
+
 /// Zustand der Brücke ohne cpal.
 ///
 /// Führt den Transport selbst, weil die Engine ihn nicht meldet, und bestätigt jeden
@@ -207,12 +219,25 @@ pub struct BridgeCore {
     bpm: f32,
     last_playhead: usize,
     pending: VecDeque<Event>,
+    initial: Vec<InitialTrack>,
 }
 
 impl BridgeCore {
     /// Kern samt Demo Engine, die der Aufrufer in den Audio Thread bringt.
     pub fn demo(sample_rate: f32) -> (Self, Engine) {
         let (engine, tx) = demo_engine(sample_rate);
+        // Jetzt lesen: danach gehört die Engine dem Audio Thread.
+        let initial = engine
+            .track_names()
+            .into_iter()
+            .zip(engine.pattern_snapshot())
+            .enumerate()
+            .map(|(i, (name, steps))| InitialTrack {
+                id: TrackId(u32::try_from(i).unwrap_or(u32::MAX)),
+                name,
+                steps: steps.to_vec(),
+            })
+            .collect();
         let core = Self {
             playhead: engine.playhead(),
             tx,
@@ -221,8 +246,14 @@ impl BridgeCore {
             bpm: ENGINE_DEFAULT_BPM,
             last_playhead: 0,
             pending: VecDeque::new(),
+            initial,
         };
         (core, engine)
+    }
+
+    /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
+    pub fn initial_tracks(&self) -> Vec<InitialTrack> {
+        self.initial.clone()
     }
 
     /// Der Pegelspeicher, den der Audio Callback füllt.
@@ -303,6 +334,12 @@ impl EngineBridge {
                 Self::silent()
             }
         }
+    }
+
+    /// Die Spuren der Engine beim Start. Auch die stumme Brücke liefert die Demo Spuren, damit
+    /// das Raster ohne Soundkarte bedienbar bleibt, die Klicks verhallen dann nur.
+    pub fn initial_tracks(&self) -> Vec<InitialTrack> {
+        self.core.initial_tracks()
     }
 
     /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
@@ -408,6 +445,25 @@ mod tests {
                 _ => None,
             })
             .expect("poll must report a master level")
+    }
+
+    // initial tracks
+
+    #[test]
+    fn demo_core_reports_kick_snare_hat_with_their_patterns() {
+        let (core, _engine) = BridgeCore::demo(SR);
+        let tracks = core.initial_tracks();
+        let names: Vec<&str> = tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["kick", "snare", "hat"]);
+        let ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [TrackId(0), TrackId(1), TrackId(2)]);
+        let on = |t: &InitialTrack| -> Vec<usize> {
+            (0..t.steps.len()).filter(|&i| t.steps[i]).collect()
+        };
+        assert_eq!(tracks[0].steps.len(), 16);
+        assert_eq!(on(&tracks[0]), [0, 4, 8, 12]);
+        assert_eq!(on(&tracks[1]), [4, 12]);
+        assert_eq!(on(&tracks[2]), [0, 2, 4, 6, 8, 10, 12, 14]);
     }
 
     // translate

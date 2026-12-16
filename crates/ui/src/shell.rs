@@ -3,16 +3,17 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Task, Window, div, px,
+    AppContext, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Task, Window, div, px,
 };
 
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
+use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::Theme;
 use crate::transport::{self, TogglePlay, TransportState};
-use rustdaw_protocol::Command;
+use rustdaw_protocol::{Command, Event};
 
 /// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
 ///
@@ -24,6 +25,8 @@ pub struct ShellState {
     pub transport: TransportState,
     /// Master Pegel mit Peak Hold.
     pub meter: MeterState,
+    /// Gelesene Ereignisse, die die Shell noch an andere Ansichten weitergeben muss.
+    events: Vec<Event>,
 }
 
 impl ShellState {
@@ -33,6 +36,7 @@ impl ShellState {
             link,
             transport: TransportState::default(),
             meter: MeterState::new(),
+            events: Vec::new(),
         }
     }
 
@@ -40,6 +44,17 @@ impl ShellState {
     pub fn toggle_play(&mut self) {
         let cmd = self.transport.toggle();
         self.send(cmd);
+    }
+
+    /// Schickt einen fertigen Befehl, etwa vom Step Grid, und holt die Antwort sofort ab.
+    pub fn send_command(&mut self, cmd: Command) {
+        self.send(cmd);
+    }
+
+    /// Übergibt die seit dem letzten Aufruf gelesenen Ereignisse, damit die Shell sie an
+    /// weitere Ansichten (Step Grid) weiterreicht.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
     }
 
     /// Schickt Play und holt die Antwort sofort ab.
@@ -69,10 +84,12 @@ impl ShellState {
             link,
             transport,
             meter,
+            events,
         } = self;
         link.poll(&mut |event| {
             transport.apply(event);
             meter.apply(event);
+            events.push(event);
         });
         before != (self.transport, self.meter)
     }
@@ -88,20 +105,29 @@ impl ShellState {
 /// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
-/// Wurzelansicht des Fensters: obere Leiste mit Transport und Pegel, sonst Platzhalter.
+/// Wurzelansicht des Fensters: obere Leiste mit Transport und Pegel, Step Grid im Hauptbereich.
 pub struct Shell {
     theme: Theme,
     state: ShellState,
     focus: FocusHandle,
     last_poll: Instant,
+    grid: Entity<StepGrid>,
+    /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
+    _grid_commands: Subscription,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
     _poller: Task<()>,
 }
 
 impl Shell {
     /// Erzeugt die Shell mit dem dunklen Theme über der gegebenen Verbindung und startet den
-    /// Timer, der sie abfragt.
-    pub fn new(link: Box<dyn EngineLink>, cx: &mut Context<Self>) -> Self {
+    /// Timer, der sie abfragt. `rows` sind die Spuren, die das Step Grid zeigt.
+    pub fn new(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, cx: &mut Context<Self>) -> Self {
+        let grid = cx.new(|_| StepGrid::new(rows));
+        let grid_commands = cx.subscribe(&grid, |shell, _grid, cmd: &Command, cx| {
+            shell.state.send_command(*cmd);
+            shell.forward_events(cx);
+            cx.notify();
+        });
         let poller = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -116,6 +142,8 @@ impl Shell {
             state: ShellState::new(link),
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
+            grid,
+            _grid_commands: grid_commands,
             _poller: poller,
         }
     }
@@ -130,28 +158,47 @@ impl Shell {
         let now = Instant::now();
         let dt = now.duration_since(self.last_poll).as_secs_f32();
         self.last_poll = now;
-        if self.state.poll(dt) {
+        let changed = self.state.poll(dt);
+        self.forward_events(cx);
+        if changed {
             cx.notify();
         }
     }
 
+    /// Reicht alle gelesenen Ereignisse an das Step Grid weiter.
+    fn forward_events(&mut self, cx: &mut Context<Self>) {
+        let events = self.state.take_events();
+        if events.is_empty() {
+            return;
+        }
+        self.grid.update(cx, |grid, cx| {
+            for event in &events {
+                grid.apply_event(event, cx);
+            }
+        });
+    }
+
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.state.play();
+        self.forward_events(cx);
         cx.notify();
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.state.stop();
+        self.forward_events(cx);
         cx.notify();
     }
 
     pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
         self.state.toggle_play();
+        self.forward_events(cx);
         cx.notify();
     }
 
     pub(crate) fn nudge_bpm(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.state.nudge_bpm(delta);
+        self.forward_events(cx);
         cx.notify();
     }
 }
@@ -211,7 +258,7 @@ impl Render for Shell {
                             .h_full()
                             .bg(Hsla::from(t.background))
                             .p_3()
-                            .child("Arrangement"),
+                            .child(self.grid.clone()),
                     ),
             )
             .child(
@@ -231,6 +278,8 @@ impl Render for Shell {
 mod tests {
     use super::*;
     use crate::link::RecordingLink;
+    use crate::step_grid::{StepGridState, TrackRow};
+    use rustdaw_model::TrackId;
     use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
     fn state() -> (ShellState, RecordingLink) {
@@ -248,6 +297,65 @@ mod tests {
                 rms_r: 0.0,
             },
         }
+    }
+
+    fn grid() -> StepGridState {
+        StepGridState::new(vec![TrackRow {
+            id: TrackId(0),
+            name: "kick".into(),
+            steps: vec![false; 16],
+        }])
+    }
+
+    #[test]
+    fn polled_playhead_reaches_the_step_grid_state() {
+        let (mut s, probe) = state();
+        let mut g = grid();
+        probe.push_event(Event::Playhead { step: 5 });
+        s.poll(0.0);
+        for e in s.take_events() {
+            g.apply(&e);
+        }
+        assert_eq!(g.playhead(), Some(5));
+        assert!(s.take_events().is_empty(), "events are handed out once");
+    }
+
+    #[test]
+    fn events_arrive_in_engine_order_including_non_playhead_ones() {
+        let (mut s, probe) = state();
+        probe.push_event(Event::Playhead { step: 2 });
+        probe.push_event(master(0.5));
+        s.poll(0.0);
+        let got = s.take_events();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], Event::Playhead { step: 2 });
+    }
+
+    #[test]
+    fn stop_confirmation_after_a_command_clears_the_grid_playhead() {
+        let (mut s, probe) = state();
+        let mut g = grid();
+        g.apply(&Event::Playhead { step: 3 });
+        probe.push_event(Event::Transport {
+            playing: false,
+            bpm: 120.0,
+        });
+        s.stop();
+        for e in s.take_events() {
+            g.apply(&e);
+        }
+        assert_eq!(g.playhead(), None);
+    }
+
+    #[test]
+    fn grid_command_goes_to_the_link() {
+        let (mut s, probe) = state();
+        let cmd = Command::ToggleStep {
+            track: TrackId(1),
+            step: 4,
+        };
+        s.send_command(cmd);
+        assert_eq!(probe.sent(), vec![cmd]);
     }
 
     #[test]
