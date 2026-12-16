@@ -13,6 +13,7 @@ pub mod actions;
 pub mod arrange;
 pub mod canvas;
 pub mod edit;
+pub mod fit;
 pub mod fixture;
 pub mod follow;
 pub mod gain;
