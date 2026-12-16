@@ -4,8 +4,18 @@
 //! Änderungen als [`ToolstripEvent`]. Werkzeuglogik (was Schere oder Rahmenauswahl tun) gibt es
 //! hier nicht, nur die Wahl.
 
+use gpui::{
+    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, deferred, div, px,
+};
+
 use super::viewport::{Snap, Viewport};
-use crate::assets::Icon;
+use crate::assets::{Icon, icon};
+use crate::design::{
+    FONT_CHIP, FONT_TRACK, ICON_L, SNAP_FIELD_H, SNAP_FIELD_W, TOOL_BUTTON_H, TOOL_BUTTON_W,
+    TOOL_GAP, TOOL_RADIUS, TOOLSTRIP_H, TOOLSTRIP_PAD_X, TOOLSTRIP_SEP_H,
+};
+use crate::theme::{CLIP_TINT_PERCENT, Theme};
 
 /// Zoomfaktor eines Klicks auf Zoom ein, Zoom aus teilt durch denselben Wert.
 pub const ZOOM_STEP: f64 = 1.25;
@@ -142,6 +152,248 @@ impl ToolstripState {
     pub fn zoom(&mut self, dir: ZoomDir) -> ToolstripEvent {
         self.menu_open = false;
         ToolstripEvent::Zoom(dir)
+    }
+}
+
+/// Höhe eines Eintrags der Snap Liste.
+const MENU_ITEM_H: f32 = 28.0;
+
+/// Die Werkzeugleiste als Ansicht. Meldet Änderungen als [`ToolstripEvent`].
+///
+/// Verdrahtung: `cx.subscribe(&strip, ...)` und die Ereignisse an den Besitzer der Zeitleiste
+/// weitergeben, siehe `TimelineView::handle_toolstrip`.
+pub struct Toolstrip {
+    theme: Theme,
+    state: ToolstripState,
+}
+
+impl Toolstrip {
+    /// Leiste mit den Vorgaben des Entwurfs (Auswahl, Snap 1/4).
+    pub fn new(theme: Theme) -> Self {
+        Self {
+            theme,
+            state: ToolstripState::default(),
+        }
+    }
+
+    /// Der Zustand, zum Lesen.
+    pub fn state(&self) -> &ToolstripState {
+        &self.state
+    }
+
+    /// Wechselt das Theme und zeichnet neu.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// Setzt das Snap Raster von außen, etwa aus einem gespeicherten Zustand. Meldet nichts.
+    pub fn set_snap(&mut self, snap: Snap, cx: &mut Context<Self>) {
+        self.state.snap = snap;
+        cx.notify();
+    }
+
+    /// Setzt das Werkzeug von außen, etwa per Kürzel. Meldet nichts.
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.state.tool = tool;
+        cx.notify();
+    }
+}
+
+impl EventEmitter<ToolstripEvent> for Toolstrip {}
+
+/// Farbe der senkrechten Trenner: Stufe zwischen `border_strong` und `text_dim`. Im Entwurf
+/// ist der hellste Pixel `5f6972`, das trifft diese Mischung (`61676f`).
+fn separator_color(t: &Theme) -> Hsla {
+    Hsla::from(t.border_strong.mix(t.text_dim, 45))
+}
+
+impl Render for Toolstrip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        // Die Leiste hat im Entwurf dieselbe Farbe wie der Akkordstreifen (`1c2126`).
+        let bar_bg = t.chord_bg;
+        let state = self.state;
+
+        let button = |id: &'static str, glyph: Icon, active: bool| {
+            let base = div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(TOOL_BUTTON_W))
+                .h(px(TOOL_BUTTON_H))
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .cursor_pointer();
+            let color = if active { t.accent } else { t.text };
+            let base = if active {
+                base.border_color(Hsla::from(t.accent))
+                    .bg(Hsla::from(bar_bg.mix(t.accent, CLIP_TINT_PERCENT)))
+            } else {
+                base.border_color(gpui::transparent_black())
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+            };
+            base.child(
+                icon(glyph)
+                    .w(px(ICON_L))
+                    .h(px(ICON_L))
+                    .text_color(Hsla::from(color)),
+            )
+        };
+
+        let tools = Tool::ALL.map(|tool| {
+            button(tool.label(), tool.icon(), state.tool() == tool).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(event) = this.state.select_tool(tool) {
+                        cx.emit(event);
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+
+        let zoom = |id: &'static str, glyph: Icon, dir: ZoomDir, cx: &mut Context<Self>| {
+            button(id, glyph, false).on_click(cx.listener(move |this, _, _, cx| {
+                cx.emit(this.state.zoom(dir));
+                cx.notify();
+            }))
+        };
+
+        let separator = || {
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(px(TOOLSTRIP_SEP_H))
+                .bg(separator_color(&t))
+        };
+
+        let field = div()
+            .id("snap-field")
+            .flex()
+            .items_center()
+            .justify_between()
+            .w(px(SNAP_FIELD_W))
+            .h(px(SNAP_FIELD_H))
+            .pl(px(9.0))
+            .pr(px(5.0))
+            .rounded(px(TOOL_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(Hsla::from(t.control))
+            .cursor_pointer()
+            .text_size(px(FONT_TRACK))
+            .child(state.snap().label())
+            .child(
+                icon(Icon::ChevronDown)
+                    .w(px(ICON_L))
+                    .h(px(ICON_L))
+                    .text_color(Hsla::from(t.text)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.state.toggle_menu();
+                    cx.notify();
+                }),
+            );
+
+        let menu = state.menu_open().then(|| {
+            let items = Snap::ALL.into_iter().enumerate().map(|(i, snap)| {
+                let selected = snap == state.snap();
+                div()
+                    .id(("snap-item", i))
+                    .flex()
+                    .items_center()
+                    .h(px(MENU_ITEM_H))
+                    .px_3()
+                    .cursor_pointer()
+                    .text_size(px(FONT_CHIP + 1.0))
+                    .text_color(Hsla::from(if selected { t.accent } else { t.text }))
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+                    .child(snap.label())
+                    // Beim Drücken, nicht beim Loslassen: die Liste schließt sich schon beim
+                    // Drücken und wäre beim Loslassen weg.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(event) = this.state.select_snap(snap) {
+                                cx.emit(event);
+                            }
+                            cx.notify();
+                        }),
+                    )
+            });
+            deferred(
+                div()
+                    .absolute()
+                    .top(px(SNAP_FIELD_H + 4.0))
+                    .left_0()
+                    .w(px(SNAP_FIELD_W))
+                    .py_1()
+                    .occlude()
+                    .rounded(px(TOOL_RADIUS))
+                    .border_1()
+                    .border_color(Hsla::from(t.border_strong))
+                    .bg(Hsla::from(t.panel))
+                    .children(items),
+            )
+            .with_priority(1)
+        });
+
+        // Feld und Liste liegen in einem Rahmen: ein Klick auf das Feld zählt nicht als
+        // Klick daneben, ein Klick irgendwo sonst schließt die Liste.
+        let snap_box = div()
+            .relative()
+            .flex_none()
+            .ml(px(17.0))
+            .child(field)
+            .children(menu)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.state.menu_open() {
+                    this.state.close_menu();
+                    cx.notify();
+                }
+            }));
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .h(px(TOOLSTRIP_H))
+            .pl(px(TOOLSTRIP_PAD_X))
+            .bg(Hsla::from(bar_bg))
+            .border_b_1()
+            .border_color(Hsla::from(t.border))
+            .text_color(Hsla::from(t.text))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(TOOL_GAP))
+                    .children(tools),
+            )
+            .child(div().flex_none().ml(px(29.0)).child(separator()))
+            .child(
+                div()
+                    .flex_none()
+                    .ml(px(31.0))
+                    .text_size(px(FONT_TRACK))
+                    .child("Snap"),
+            )
+            .child(snap_box)
+            .child(div().flex_none().ml(px(21.0)).child(separator()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .ml(px(20.0))
+                    .child(zoom("zoom-out", Icon::ZoomOut, ZoomDir::Out, cx))
+                    .child(zoom("zoom-in", Icon::ZoomIn, ZoomDir::In, cx)),
+            )
     }
 }
 
