@@ -142,6 +142,37 @@ fn backtrack(samples: &[f32], start: usize) -> usize {
     start
 }
 
+/// Lautheit eines Stereo Signals nach ITU-R BS.1770 und EBU R128.
+///
+/// Werte ohne Messung (Stille, zu kurze Eingabe) sind `f64::NEG_INFINITY`, die Lautheitsspanne
+/// ist dann 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loudness {
+    /// Integrierte Lautheit mit Gating in LUFS.
+    pub integrated_lufs: f64,
+    /// Größte Kurzzeit Lautheit (Fenster von 3 s) in LUFS, erst ab 3 s Länge messbar.
+    pub short_term_max_lufs: f64,
+    /// Lautheitsspanne (LRA) in LU.
+    pub loudness_range: f64,
+    /// Größter True Peak (4fach überabgetastet) beider Kanäle in dBTP.
+    pub true_peak_dbtp: f64,
+    /// Größter Sample Peak beider Kanäle in dBFS.
+    pub sample_peak_dbfs: f64,
+}
+
+/// Misst die Lautheit von linkem und rechtem Kanal. Bei ungleicher Länge zählt die kürzere,
+/// `NaN` und unendliche Werte zählen als 0.
+pub fn loudness(left: &[f32], right: &[f32], sample_rate: u32) -> Loudness {
+    let _ = (left, right, sample_rate);
+    Loudness {
+        integrated_lufs: f64::NEG_INFINITY,
+        short_term_max_lufs: f64::NEG_INFINITY,
+        loudness_range: 0.0,
+        true_peak_dbtp: f64::NEG_INFINITY,
+        sample_peak_dbfs: f64::NEG_INFINITY,
+    }
+}
+
 /// Hüllkurve der Einsätze für die Tempo Erkennung: Spektralfluss, `None` bei Stille.
 fn onset_envelope(samples: &[f32]) -> Option<Vec<f64>> {
     let flux = spectral_flux(samples)?;
@@ -434,5 +465,109 @@ mod tests {
         assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
         assert!(counts[0] < counts[10], "{counts:?}");
         assert!(counts[10] <= 6, "{counts:?}");
+    }
+
+    fn sine(freq: f64, dbfs: f64, sample_rate: u32, seconds: f64) -> Vec<f32> {
+        let amp = 10f64.powf(dbfs / 20.0);
+        (0..(seconds * f64::from(sample_rate)) as usize)
+            .map(|i| {
+                (amp * (std::f64::consts::TAU * freq * i as f64 / f64::from(sample_rate)).sin())
+                    as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stereo_sine_at_minus_20_dbfs_measures_minus_20_lufs() {
+        for sample_rate in [44_100u32, 48_000] {
+            let ch = sine(997.0, -20.0, sample_rate, 8.0);
+            let l = loudness(&ch, &ch, sample_rate);
+            assert!((l.integrated_lufs + 20.0).abs() <= 0.5, "{l:?}");
+            assert!((l.short_term_max_lufs + 20.0).abs() <= 0.5, "{l:?}");
+            assert!(l.loudness_range < 1.0, "{l:?}");
+            assert!((l.sample_peak_dbfs + 20.0).abs() <= 0.1, "{l:?}");
+            assert!((l.true_peak_dbtp + 20.0).abs() <= 0.3, "{l:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn full_scale_sine_on_one_channel_is_about_minus_3_lufs() {
+        let ch = sine(997.0, 0.0, 48_000, 6.0);
+        let silent = vec![0.0; ch.len()];
+        let l = loudness(&ch, &silent, 48_000);
+        assert!((l.integrated_lufs + 3.01).abs() <= 0.5, "{l:?}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn full_scale_sine_peaks_near_zero_dbtp() {
+        let ch = sine(997.0, 0.0, 48_000, 4.0);
+        let l = loudness(&ch, &ch, 48_000);
+        assert!(l.true_peak_dbtp.abs() <= 0.3, "{l:?}");
+        assert!(
+            l.sample_peak_dbfs <= 0.0 && l.sample_peak_dbfs > -0.1,
+            "{l:?}"
+        );
+        assert!((l.integrated_lufs).abs() <= 0.5, "{l:?}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn true_peak_is_not_below_sample_peak() {
+        // Ein Ton bei einem Viertel der Abtastrate mit Phase 45 Grad trifft nie den Scheitel.
+        let sample_rate = 48_000;
+        let ch: Vec<f32> = (0..sample_rate as usize * 4)
+            .map(|i| {
+                (std::f64::consts::FRAC_PI_4 + std::f64::consts::FRAC_PI_2 * i as f64).sin() as f32
+            })
+            .collect();
+        let l = loudness(&ch, &ch, sample_rate);
+        assert!(l.true_peak_dbtp >= l.sample_peak_dbfs, "{l:?}");
+        assert!(l.true_peak_dbtp > l.sample_peak_dbfs + 1.0, "{l:?}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn loudness_range_reflects_quiet_and_loud_sections() {
+        let mut ch = sine(997.0, -40.0, 48_000, 12.0);
+        ch.extend(sine(997.0, -20.0, 48_000, 12.0));
+        let l = loudness(&ch, &ch, 48_000);
+        assert!(l.loudness_range > 10.0, "{l:?}");
+        assert!((l.short_term_max_lufs + 20.0).abs() <= 0.5, "{l:?}");
+    }
+
+    #[test]
+    fn silence_has_no_loudness() {
+        let silent = vec![0.0f32; 48_000 * 4];
+        let l = loudness(&silent, &silent, 48_000);
+        assert_eq!(l.integrated_lufs, f64::NEG_INFINITY);
+        assert_eq!(l.short_term_max_lufs, f64::NEG_INFINITY);
+        assert_eq!(l.true_peak_dbtp, f64::NEG_INFINITY);
+        assert_eq!(l.sample_peak_dbfs, f64::NEG_INFINITY);
+        assert_eq!(l.loudness_range, 0.0);
+    }
+
+    #[test]
+    fn degenerate_loudness_input_does_not_panic() {
+        let _ = loudness(&[], &[], 48_000);
+        let _ = loudness(&[0.5; 10], &[0.5; 10], 0);
+        let _ = loudness(&[0.5; 100], &[], 48_000);
+        let nan = vec![f32::NAN; 48_000];
+        let l = loudness(&nan, &nan, 48_000);
+        assert_eq!(l.integrated_lufs, f64::NEG_INFINITY);
+        assert_eq!(l.sample_peak_dbfs, f64::NEG_INFINITY);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn unequal_channel_lengths_use_the_shorter() {
+        let long = sine(997.0, -20.0, 48_000, 6.0);
+        let short = &long[..48_000 * 4];
+        let a = loudness(&long, short, 48_000);
+        let b = loudness(short, short, 48_000);
+        assert_eq!(a, b);
+        assert!(a.integrated_lufs.is_finite());
     }
 }
