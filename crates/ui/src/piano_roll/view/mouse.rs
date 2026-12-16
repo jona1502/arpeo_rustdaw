@@ -59,6 +59,7 @@ impl PianoRollView {
     ) {
         let focus = self.focus_handle(window, cx);
         window.focus(&focus, cx);
+        self.lane_menu = None;
         self.sync();
         let Some(layout) = self.layout() else {
             return;
@@ -165,6 +166,23 @@ impl PianoRollView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
+        if event.modifiers.alt {
+            // Alt: eine Linie ziehen, die Noten unter ihr bekommen die Velocity der Linie.
+            let anchor = Pointer {
+                tick: self.viewport.x_to_tick_f64(f64::from(x)),
+                pitch: 0,
+                velocity: y_to_velocity(y, layout.lane_h),
+            };
+            let drag = Drag::begin(
+                DragKind::VelocityLine,
+                &open.notes,
+                self.selected.clone(),
+                anchor,
+            );
+            self.drag = Some(drag);
+            self.drag_to(anchor, false, cx);
+            return;
+        }
         let Some(index) = velocity_hit(&open.notes, &self.viewport, x, y, layout.lane_h) else {
             if !event.modifiers.shift {
                 self.selected.clear();

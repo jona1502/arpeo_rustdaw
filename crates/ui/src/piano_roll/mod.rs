@@ -8,6 +8,7 @@ pub mod look;
 pub mod notes;
 pub mod scale;
 pub mod step_input;
+pub mod tools;
 pub mod typing;
 pub mod view;
 pub mod wiring;
@@ -53,6 +54,22 @@ impl NotesEdit {
     pub const VELOCITY: &'static str = "Velocity ändern";
     /// Label für [`notes::quantize`].
     pub const QUANTIZE: &'static str = "Quantisieren";
+    /// Label für [`tools::humanize::humanize`].
+    pub const HUMANIZE: &'static str = "Humanisieren";
+    /// Label für [`tools::velocity::scale_velocity`].
+    pub const VELOCITY_SCALE: &'static str = "Velocity skalieren";
+    /// Label für [`tools::velocity::fix_velocity`].
+    pub const VELOCITY_SET: &'static str = "Velocity setzen";
+    /// Label für die Linie in der Velocity Spur ([`tools::velocity::ramp_velocity`]).
+    pub const VELOCITY_LINE: &'static str = "Velocity Linie";
+    /// Label für Crescendo ([`tools::velocity::ramp_over`]).
+    pub const CRESCENDO: &'static str = "Crescendo";
+    /// Label für Decrescendo ([`tools::velocity::ramp_over`]).
+    pub const DECRESCENDO: &'static str = "Decrescendo";
+    /// Label für [`tools::legato::legato`].
+    pub const LEGATO: &'static str = "Legato";
+    /// Label für [`tools::legato::set_lengths`].
+    pub const LENGTHS: &'static str = "Längen setzen";
 
     /// Label für Strg+X ([`clipboard::copy_selection`] mit [`notes::delete_notes`]).
     pub const CUT: &'static str = "Noten ausschneiden";

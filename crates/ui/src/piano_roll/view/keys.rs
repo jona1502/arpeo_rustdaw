@@ -7,6 +7,7 @@ use rustdaw_model::Note;
 use super::super::clipboard::{block_end, copy_selection, duplicate, nudge, paste, select_all};
 use super::super::geometry::indices_of;
 use super::super::notes::{delete_notes, quantize};
+use super::super::tools::dialog::ToolKind;
 use super::{NotesEdit, PianoRollView};
 
 /// Stärke in Prozent beim Quantisieren mit `q`.
@@ -61,12 +62,23 @@ impl PianoRollView {
         let Some(open) = self.open.as_ref() else {
             return false;
         };
-        if !matches!(key, "a" | "c" | "x" | "v" | "d" | "k") {
+        if !matches!(key, "a" | "c" | "x" | "v" | "d" | "k" | "q" | "l") {
             return false;
         }
-        if key == "k" {
-            self.toggle_typing_mode(cx);
-            return true;
+        match key {
+            "k" => {
+                self.toggle_typing_mode(cx);
+                return true;
+            }
+            "q" => {
+                self.open_tool(ToolKind::Quantize, cx);
+                return true;
+            }
+            "l" => {
+                self.open_tool(ToolKind::Legato, cx);
+                return true;
+            }
+            _ => {}
         }
         let (before, len) = (open.notes.clone(), open.length);
         let selected = self.selected.clone();
@@ -165,6 +177,18 @@ impl PianoRollView {
     pub(super) fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        if self.tool_open.is_some() || self.lane_menu.is_some() {
+            // Ein offener Dialog oder ein Menü nimmt Escape und Enter, sonst nichts.
+            match key {
+                "escape" => {
+                    self.close_tool(cx);
+                }
+                "enter" if self.tool_open.is_some() => self.apply_tool(cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
             if self.cancel_drag(cx) {
                 cx.stop_propagation();
@@ -199,6 +223,11 @@ impl PianoRollView {
             return;
         }
         if m.shift {
+            // Umschalt+Q öffnet den Quantisier Dialog, außer die Tasten spielen Noten.
+            if key.eq_ignore_ascii_case("q") && !self.step_mode && !self.typing_mode {
+                self.open_tool(ToolKind::Quantize, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         let Some(open) = self.open.as_ref().filter(|_| !self.selected.is_empty()) else {

@@ -14,7 +14,14 @@
 //! gerastet. Alt beim Ziehen schaltet das Raster aus (Tick genau, [`super::notes::Grid::for_drag`]). Der Griff oben am Clipende (Streifen im Raster) ändert
 //! die Länge des Clips, gerastet, mindestens ein Rasterschritt ([`super::cliplen`], Meldung
 //! [`PianoRollEvent::ClipLength`]). Entf und
-//! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. Mit Fokus
+//! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab.
+//! Strg+Q (oder Umschalt+Q, nicht bei Schritteingabe und Tastaturklavier) und der Knopf
+//! "Quantisieren…" öffnen den Quantisier Dialog (Raster, Stärke, Swing, Anfänge, Enden), der
+//! Knopf "Humanisieren…" den zum Humanisieren, Strg+L und "Legato…" den für Legato und Längen
+//! auf Rasterlänge. Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
+//! ein Undo Schritt (Logik in [`super::tools`], Verdrahtung in `tools`). In der Velocity Spur
+//! zieht Alt eine Linie, die Noten darunter folgen ihr, und ein Rechtsklick öffnet das Menü
+//! mit Skalieren, Festsetzen, Crescendo und Decrescendo. Mit Fokus
 //! gilt außerdem (Logik in [`super::clipboard`]): Strg+A wählt alle Noten, Strg+C kopiert die
 //! Auswahl in eine interne Zwischenablage, Strg+X schneidet sie aus, Strg+V fügt sie ein
 //! (bei der Schritteingabe am Cursor, sonst hinter dem zuletzt kopierten oder eingefügten Block,
@@ -54,7 +61,8 @@
 //!
 //! Diese Datei hält den Zustand, die öffentliche Schnittstelle und `Render`. Die Untermodule
 //! trennen die Zuständigkeiten: `mouse` (Klicken, Ziehen, Rad), `keys` (Tastatur und
-//! Schritteingabe), `drag` (Zustand eines Zugs), `header` (Kopfleiste), `paint` (Zeichnen).
+//! Schritteingabe), `drag` (Zustand eines Zugs), `header` (Kopfleiste), `tools` (Dialoge und
+//! Menü der Werkzeuge), `paint` (Zeichnen).
 //!
 //! # Leistung
 //!
@@ -66,6 +74,7 @@ mod header;
 mod keys;
 mod mouse;
 mod paint;
+mod tools;
 mod typing;
 
 use std::cell::Cell;
@@ -91,6 +100,7 @@ use super::geometry::{
 use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
 use super::step_input::StepInput;
+use super::tools::dialog::{ToolKind, ToolSettings};
 use super::typing::RecordSession;
 use crate::design::FONT_LABEL;
 use crate::keys_piano::KeysPiano;
@@ -219,6 +229,12 @@ pub struct PianoRollView {
     board: Option<Board>,
     /// Wo Strg+V ohne Schritteingabe einfügt: hinter dem zuletzt kopierten oder eingefügten Block.
     paste_at: Tick,
+    /// Einstellungen der Werkzeug Dialoge, bleiben über das Schließen hinaus stehen.
+    tools: ToolSettings,
+    /// Der offene Werkzeug Dialog.
+    tool_open: Option<ToolKind>,
+    /// Fensterposition des offenen Kontextmenüs der Velocity Spur.
+    lane_menu: Option<Point<Pixels>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -263,6 +279,9 @@ impl PianoRollView {
             transport: TransportInfo::default(),
             board: None,
             paste_at: Tick::ZERO,
+            tools: ToolSettings::default(),
+            tool_open: None,
+            lane_menu: None,
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
     }
@@ -501,6 +520,8 @@ impl Render for PianoRollView {
             show_names: self.show_names,
         };
         let header = self.header(cx);
+        let dialog = self.tool_dialog(cx);
+        let lane_menu = self.lane_menu_view(cx);
         let bounds = self.bounds.clone();
         let resizing = self.clip_drag.is_some()
             || self
@@ -528,6 +549,15 @@ impl Render for PianoRollView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_drag(cx)),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if let Some(focus) = &this.focus {
+                        window.focus(focus, cx);
+                    }
+                    this.on_right_down(event, cx);
+                }),
+            )
             .child(header)
             .child(
                 canvas(
@@ -537,5 +567,7 @@ impl Render for PianoRollView {
                 .w_full()
                 .flex_1(),
             )
+            .children(dialog)
+            .children(lane_menu)
     }
 }

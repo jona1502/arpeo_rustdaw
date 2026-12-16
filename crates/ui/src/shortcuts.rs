@@ -41,6 +41,26 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         rows: &[
             ("Entf / Rücktaste", "Gewählte Noten löschen"),
             ("Q", "Gewählte Noten quantisieren"),
+            (
+                "Strg+Q / Umschalt+Q",
+                "Quantisieren Dialog: Raster, Stärke, Swing, Anfänge oder Enden (Umschalt+Q nicht bei Schritteingabe und Tastaturklavier)",
+            ),
+            (
+                "Strg+L",
+                "Legato Dialog: Noten bis zum nächsten Anfang verlängern oder auf Rasterlänge setzen",
+            ),
+            (
+                "Alt+Ziehen in der Velocity Spur",
+                "Linie ziehen: die Noten unter der Linie bekommen deren Velocity",
+            ),
+            (
+                "Rechtsklick in der Velocity Spur",
+                "Menü: Velocity skalieren, fest setzen, Crescendo, Decrescendo",
+            ),
+            (
+                "Enter / Esc (Werkzeug Dialog)",
+                "Dialog anwenden oder schließen",
+            ),
             ("Strg+A", "Alle Noten wählen"),
             ("Strg+C", "Auswahl kopieren"),
             ("Strg+X", "Auswahl ausschneiden"),
@@ -638,6 +658,21 @@ mod tests {
             "Umschalt+Pfeil hoch",
             "Pfeil hoch",
             "Esc",
+        ] {
+            assert!(has_row(rows, keys), "{keys} fehlt: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn piano_roll_lists_the_note_tools() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Piano Roll");
+        for keys in [
+            "Strg+Q",
+            "Umschalt+Q",
+            "Strg+L",
+            "Alt+Ziehen in der Velocity Spur",
+            "Rechtsklick in der Velocity Spur",
         ] {
             assert!(has_row(rows, keys), "{keys} fehlt: {rows:?}");
         }
