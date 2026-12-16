@@ -12,7 +12,7 @@
 //! Abtastrate angelegt, danach allokiert nichts mehr. Die Lesestelle ist linear
 //! interpoliert, das daempft bei hohen Frequenzen leicht.
 
-use crate::effect::Effect;
+use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, clamp_finite, coef};
 use std::f32::consts::TAU;
@@ -71,8 +71,8 @@ impl Chorus {
         let max_sample_rate = clamp_finite(48_000.0, max_sample_rate, MIN_SR, 768_000.0);
         let len = (BUFFER_MS * max_sample_rate / 1000.0).ceil() as usize + 4;
         let mut fx = Self {
-            buf_l: vec![0.0; len],
-            buf_r: vec![0.0; len],
+            buf_l: prefaulted_line(len),
+            buf_r: prefaulted_line(len),
             write: 0,
             sample_rate: 48_000.0,
             max_sample_rate,

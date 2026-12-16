@@ -6,7 +6,7 @@
 //! Mischung, Rueckkopplung und Daempfung gleiten ebenfalls (Einpol, 5 ms), vor dem
 //! ersten Block springen alle Werte direkt.
 
-use crate::effect::Effect;
+use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, coef};
 use std::f32::consts::TAU;
@@ -90,8 +90,8 @@ impl Delay {
         let max_time_ms = clean(max_time_ms, 1000.0, 1.0, 60_000.0);
         let len = (max_time_ms * max_sample_rate / 1000.0).ceil() as usize + 4;
         let mut d = Self {
-            buf_l: vec![0.0; len],
-            buf_r: vec![0.0; len],
+            buf_l: prefaulted_line(len),
+            buf_r: prefaulted_line(len),
             write: 0,
             sample_rate: 48_000.0,
             max_sample_rate,
