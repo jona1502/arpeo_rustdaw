@@ -14,6 +14,7 @@ pub mod arrange;
 pub mod canvas;
 pub mod edit;
 pub mod fixture;
+pub mod gain;
 pub mod geometry;
 pub mod group;
 pub mod input;

@@ -73,6 +73,7 @@ impl Edit for GroupClipEdit {
             ClipEditKind::Duplicate => "duplizieren",
             ClipEditKind::Resize => "in der Länge ändern",
             ClipEditKind::Recolor => "umfärben",
+            ClipEditKind::Gain => "Gain ändern",
             _ => "verschieben",
         };
         format!("{} Clips {what}", self.edits.len())

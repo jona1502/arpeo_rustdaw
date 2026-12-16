@@ -434,6 +434,8 @@ pub enum ClipEditKind {
     Rename,
     /// Eigene Farbe gesetzt oder entfernt (Kontextmenü).
     Recolor,
+    /// Clip Gain geändert (Griff im Clip, Zurücksetzen im Kontextmenü).
+    Gain,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -554,6 +556,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Split => "teilen",
             ClipEditKind::Rename => "umbenennen",
             ClipEditKind::Recolor => "umfärben",
+            ClipEditKind::Gain => "Gain ändern",
         };
         if name.is_empty() {
             format!("Clip {what}")
