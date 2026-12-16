@@ -15,12 +15,14 @@ use gpui::{
 };
 use gpui_platform::application;
 use link::EngineLink;
+use step_grid::TrackRow;
 use transport::TogglePlay;
 
 /// Öffnet das Hauptfenster und läuft, bis es geschlossen wird.
 ///
 /// `link` ist die Verbindung zur Engine, die der Aufrufer einspeist. Die Oberfläche kennt nur
-/// den Trait [`EngineLink`], nie die Engine selbst. Die Leertaste schaltet Play und Stop um.
+/// den Trait [`EngineLink`], nie die Engine selbst. `rows` sind die Spuren, die das Step Grid
+/// beim Start zeigt, der Aufrufer liest sie aus der Engine. Die Leertaste schaltet Play und Stop um.
 ///
 /// Die Wahl zwischen Wayland und X11 trifft gpui über die Umgebung: ist
 /// `WAYLAND_DISPLAY` gesetzt, gilt Wayland, sonst X11 über `DISPLAY`.
@@ -29,7 +31,7 @@ use transport::TogglePlay;
 /// einzige Fenster schließt. Das ist auf Linux der Standard, wird aber
 /// ausdrücklich gesetzt, damit das Verhalten nicht an einer Voreinstellung
 /// hängt. Ein Fehler beim Öffnen des Fensters wird nur geloggt.
-pub fn run(link: Box<dyn EngineLink>) {
+pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
     application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
@@ -47,7 +49,7 @@ pub fn run(link: Box<dyn EngineLink>) {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let shell = cx.new(|cx| shell::Shell::new(link, cx));
+                    let shell = cx.new(|cx| shell::Shell::new(link, rows, cx));
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.
                     let focus = shell.read(cx).focus_handle().clone();
                     window.focus(&focus, cx);

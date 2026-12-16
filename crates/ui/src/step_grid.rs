@@ -1,8 +1,8 @@
 //! Step Grid: Zeilen pro Spur, ein Schalter pro Step und ein laufender Playhead.
 
 use gpui::{
-    Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled,
-    Window, div, px,
+    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, Styled, Window, div, px,
 };
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event};
@@ -90,23 +90,20 @@ impl StepGridState {
 
 /// Gpui Ansicht des Step Grids.
 ///
-/// Ein Klick mit der linken Maustaste auf eine Zelle schaltet den Step um und reicht den
-/// Befehl an den Ausgang weiter.
+/// Ein Klick mit der linken Maustaste auf eine Zelle schaltet den Step um und sendet den
+/// Befehl als [`EventEmitter`] Ereignis. Wer das Grid besitzt, abonniert es mit
+/// `cx.subscribe` und leitet den Befehl weiter.
 pub struct StepGrid {
     state: StepGridState,
     theme: Theme,
-    on_command: Box<dyn FnMut(Command) + 'static>,
 }
 
 impl StepGrid {
     /// Erzeugt die Ansicht mit dem dunklen Theme.
-    ///
-    /// `on_command` erhält jeden Befehl, den ein Klick auslöst.
-    pub fn new(rows: Vec<TrackRow>, on_command: Box<dyn FnMut(Command) + 'static>) -> Self {
+    pub fn new(rows: Vec<TrackRow>) -> Self {
         Self {
             state: StepGridState::new(rows),
             theme: Theme::dark(),
-            on_command,
         }
     }
 
@@ -124,6 +121,8 @@ impl StepGrid {
         &self.state
     }
 }
+
+impl EventEmitter<Command> for StepGrid {}
 
 impl Render for StepGrid {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -152,7 +151,7 @@ impl Render for StepGrid {
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 if let Some(cmd) = this.state.toggle(row_ix, step_ix) {
-                                    (this.on_command)(cmd);
+                                    cx.emit(cmd);
                                     cx.notify();
                                 }
                             }),
