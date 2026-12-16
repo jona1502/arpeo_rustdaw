@@ -32,7 +32,7 @@ M2 Spur B verlangt Mixer v1 und Piano Roll v1. Die Song Seite besitzt das Projek
 * Jeder Kanalzug zeigt ein Fenster der Insert Plätze, A bis E oder F bis J, mit demselben Umschalter wie die Spurliste (`SlotWindow`). Das Fenster gilt für alle Kanalzüge gemeinsam. Zehn Zeilen machten den Kanalzug im 320 Pixel hohen Dock um rund 110 Pixel höher, deshalb fünf Zeilen mit 16 Pixeln.
 * Freie Plätze zeigen ein gedämpftes "+", belegte den Namen des Plugins (gedämpft bei Bypass). Ein Klick öffnet ein kleines Menü an der Klickstelle: bei freiem Platz die eingebauten Effekte (`EFFECTS`), bei belegtem nur "Entfernen". Bypass und Verschieben bleiben der Spurliste vorbehalten. Der Master hat im Modell keine Inserts und bekommt keine Spalte.
 * `MixerEvent::Insert { track, slot, choice }` wird in `mixer::wiring` mit `inserts::insert_edit` und `inserts::remove_edit` zum selben `SetSlotEdit` wie auf der Song Seite. Undo und Redo laufen damit gleich. Die Ansicht ändert nichts lokal, die Shell gibt den neuen Stand über die Revision zurück.
-* Ein Plugin Fenster öffnet der Mixer nicht, es gibt noch keine Effekte (Spur A).
+* Ab ADR 0017 öffnet ein Linksklick auf einen belegten Platz das Effektfenster, das Menü mit "Entfernen" kommt dann mit Rechtsklick (freie Plätze: beides das Effektmenü). Klang und Parameter gibt es weiter nicht (Spur A).
 
 ## Nachtrag: Doppelklick öffnet die Piano Roll
 
