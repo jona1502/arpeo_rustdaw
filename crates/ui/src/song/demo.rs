@@ -20,7 +20,7 @@ struct TrackSpec {
 }
 
 /// Die acht Spuren von oben nach unten. Die Spurfarbe ist der Eintrag gleichen Index in
-/// `Theme::track_palette`.
+/// [`TRACK_COLORS`].
 const TRACKS: [TrackSpec; 8] = [
     TrackSpec {
         name: "Drums",
@@ -62,6 +62,13 @@ const TRACKS: [TrackSpec; 8] = [
         kind: TrackKind::Midi,
         clips: &[(32, 80)],
     },
+];
+
+/// Die Spurfarben des Entwurfs, gemessen (ADR 0012), in der Reihenfolge von [`TRACKS`]. Das Demo
+/// nimmt sie aus dieser Liste und nicht aus `Theme::track_palette`, damit der Sichtvergleich mit
+/// dem Bild stimmt, auch wenn die Palette für neue Spuren andere Farben bekommt.
+const TRACK_COLORS: [u32; 8] = [
+    0x549893, 0x5e8bc1, 0x9381c6, 0xcea159, 0xcd9f5b, 0xd57767, 0x917cc4, 0x569d98,
 ];
 
 /// Die Abschnitte: Name und Beginn in Takten ab 1, jeder vier Takte lang.
@@ -110,9 +117,9 @@ pub fn demo_project() -> Project {
     project.tempo_map = TempoMap::new(124.0, TimeSig::COMMON);
 
     let mut asset = 0;
-    for (spec, color) in TRACKS.iter().zip(theme.track_palette) {
+    for (spec, hex) in TRACKS.iter().zip(TRACK_COLORS) {
         let id = project.next_track_id();
-        let mut track = Track::new(id, spec.name, rgb(color), spec.kind);
+        let mut track = Track::new(id, spec.name, hex_rgb(hex), spec.kind);
         track.rec_arm = spec.name == "Lead Vocal";
         for (n, &(start, end)) in spec.clips.iter().enumerate() {
             let clip_id = project.next_clip_id();
@@ -171,6 +178,12 @@ pub fn empty_project() -> Project {
     project
 }
 
+/// Ein Wert der Form `0xRRGGBB` als Farbe des Modells.
+fn hex_rgb(hex: u32) -> Rgb {
+    let c = Color::hex(hex);
+    rgb(c)
+}
+
 /// Eine Theme Farbe als Spurfarbe des Modells.
 fn rgb(c: Color) -> Rgb {
     Rgb(c.r, c.g, c.b)
@@ -206,7 +219,6 @@ fn notes(track: &str, length: Tick) -> Vec<Note> {
 mod tests {
     use super::*;
     use crate::song::track_list::list_tracks;
-    use crate::theme::Theme;
     use rustdaw_model::{ClipContent, PPQ, Rgb, Send, Slot, Tick, TimeSig, Track, TrackKind};
 
     fn track<'a>(project: &'a Project, name: &str) -> &'a Track {
@@ -282,15 +294,6 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), p.tracks.len());
-    }
-
-    #[test]
-    fn track_colors_come_from_the_theme_palette_in_order() {
-        let p = demo_project();
-        let palette = Theme::dark().track_palette;
-        for (name, c) in NAMES.iter().zip(palette) {
-            assert_eq!(track(&p, name).color, Rgb(c.r, c.g, c.b), "{name}");
-        }
     }
 
     #[test]
