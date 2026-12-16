@@ -34,12 +34,33 @@ impl StepGridState {
     ///
     /// Liegt Zeile oder Step außerhalb des gültigen Bereichs, passiert nichts und das
     /// Ergebnis ist `None`.
-    pub fn toggle(&mut self, _row: usize, _step: usize) -> Option<Command> {
-        None
+    pub fn toggle(&mut self, row: usize, step: usize) -> Option<Command> {
+        let step_id = u16::try_from(step).ok()?;
+        let row = self.rows.get_mut(row)?;
+        let cell = row.steps.get_mut(step)?;
+        *cell = !*cell;
+        Some(Command::ToggleStep {
+            track: row.id,
+            step: step_id,
+        })
     }
 
     /// Übernimmt ein Ereignis der Engine. Nicht relevante Ereignisse werden ignoriert.
-    pub fn apply(&mut self, _event: &Event) {}
+    ///
+    /// Ein Playhead hinter dem Ende der längsten Zeile wird verworfen. Stoppt der
+    /// Transport, verschwindet der Playhead.
+    pub fn apply(&mut self, event: &Event) {
+        match *event {
+            Event::Playhead { step } => {
+                let len = self.rows.iter().map(|r| r.steps.len()).max().unwrap_or(0);
+                if usize::from(step) < len {
+                    self.playhead = Some(step);
+                }
+            }
+            Event::Transport { playing: false, .. } => self.playhead = None,
+            Event::Transport { .. } | Event::Level { .. } => {}
+        }
+    }
 
     /// Die Zeilen in Anzeigereihenfolge.
     pub fn rows(&self) -> &[TrackRow] {
@@ -72,7 +93,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_flips_step_and_returns_command() {
         let mut s = state();
         let cmd = s.toggle(1, 5);
@@ -88,7 +108,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_twice_restores_state() {
         let mut s = state();
         let before = s.clone();
@@ -98,7 +117,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_out_of_range_returns_none_and_changes_nothing() {
         let mut s = state();
         let before = s.clone();
@@ -109,7 +127,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn playhead_event_sets_playhead() {
         let mut s = state();
         s.apply(&Event::Playhead { step: 4 });
@@ -119,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn playhead_outside_length_is_ignored() {
         let mut s = state();
         s.apply(&Event::Playhead { step: 2 });
@@ -130,7 +146,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn transport_stop_clears_playhead() {
         let mut s = state();
         s.apply(&Event::Playhead { step: 8 });
@@ -147,7 +162,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn other_events_change_nothing() {
         use rustdaw_protocol::{Level, MeterTarget};
         let mut s = state();
