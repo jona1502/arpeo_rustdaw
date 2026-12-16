@@ -101,6 +101,21 @@ impl MeterReader {
         self.bank.slots.len().saturating_sub(1)
     }
 
+    /// Anzahl der Plan Spuren, die gemessen werden. Stub, folgt im naechsten Commit.
+    pub fn plan_track_count(&self) -> usize {
+        0
+    }
+
+    /// Liest eine Plan Spur, ohne zurueckzusetzen. Stub, folgt im naechsten Commit.
+    pub fn plan_track(&self, _track: usize) -> Option<MeterReading> {
+        None
+    }
+
+    /// Liest eine Plan Spur und setzt Spitze und Clip zurueck. Stub, folgt im naechsten Commit.
+    pub fn take_plan_track(&self, _track: usize) -> Option<MeterReading> {
+        None
+    }
+
     /// Liest eine Spur, ohne zurueckzusetzen. `None` bei unbekannter Spur.
     pub fn track(&self, track: usize) -> Option<MeterReading> {
         self.track_slot(track).map(Slot::read)

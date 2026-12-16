@@ -4,6 +4,7 @@ pub mod insert;
 pub mod meter;
 mod notes;
 pub mod plan;
+mod plan_mix;
 mod playback;
 pub mod position;
 
@@ -16,5 +17,6 @@ pub use insert::{INSERT_SLOTS, InsertChain, InsertFx, InsertKind, InsertTarget};
 pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
 pub use notes::NOTE_VOICES;
 pub use plan::{AudioRegion, ClipAudio, NoteEvent, Plan, PlanTrack, TempoSegment, TempoTable};
+pub use plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 pub use position::{PositionReader, SongPosition};
 pub use rustdaw_dsp::denormal::enable_ftz_daz;

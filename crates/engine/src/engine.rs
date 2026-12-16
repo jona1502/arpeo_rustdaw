@@ -8,6 +8,7 @@
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
 use crate::plan::Plan;
+use crate::plan_mix::PlanTrackValue;
 use crate::playback::Playback;
 use crate::position::{PositionReader, PositionWriter};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -126,6 +127,13 @@ pub enum Command {
     /// Schaltet die Schleife des Plans (`Plan::loop_range`) ein oder aus.
     SetLoop {
         on: bool,
+    },
+    /// Setzt einen Live Wert einer Plan Spur (Index in `Plan::tracks`) im aktuellen Plan, mit
+    /// Rampe ueber `PARAM_RAMP_MS`. Ohne Plan oder bei unbekannter Spur wirkungslos. Ein neuer
+    /// Plan bringt wieder seine eigenen Startwerte mit (siehe `plan_mix`).
+    SetPlanTrack {
+        track: usize,
+        value: PlanTrackValue,
     },
 }
 
@@ -642,6 +650,8 @@ impl Engine {
                 }
                 Command::Seek { tick } => self.playback.seek(tick, self.playing, &mut self.rx),
                 Command::SetLoop { on } => self.playback.set_loop(on),
+                // Stub, folgt im naechsten Commit.
+                Command::SetPlanTrack { .. } => {}
             }
         }
     }
