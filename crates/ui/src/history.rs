@@ -539,7 +539,6 @@ mod tests {
 
     /// Der Rundlauf einer Sitzung: mehrere gemischte Edits, alles zurück, alles wieder vor.
     #[test]
-    #[ignore = "implemented in next commit"]
     fn round_trip_restores_and_replays_the_grid_state() {
         let t0 = Instant::now();
         let mut h = History::new();

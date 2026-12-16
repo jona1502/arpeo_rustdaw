@@ -67,8 +67,18 @@ impl StepGridState {
     /// nachziehen. [`Command::ToggleStep`] schaltet den Step der Spur mit dieser Kennung um.
     /// Alle anderen Befehle gehören nicht zum Grid und werden ignoriert, ebenso unbekannte
     /// Spuren und Steps außerhalb der Zeile. Liefert `true`, wenn sich ein Step geändert hat.
-    pub fn apply_command(&mut self, _cmd: &Command) -> bool {
-        false
+    pub fn apply_command(&mut self, cmd: &Command) -> bool {
+        let Command::ToggleStep { track, step } = *cmd else {
+            return false;
+        };
+        let Some(row) = self.rows.iter_mut().find(|r| r.id == track) else {
+            return false;
+        };
+        let Some(cell) = row.steps.get_mut(usize::from(step)) else {
+            return false;
+        };
+        *cell = !*cell;
+        true
     }
 
     /// Übernimmt ein Ereignis der Engine. Nicht relevante Ereignisse werden ignoriert.
@@ -297,7 +307,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn apply_command_toggles_the_step_of_the_track_with_that_id() {
         let mut s = state();
         let cmd = Command::ToggleStep {
@@ -312,7 +321,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn apply_command_matches_the_command_from_toggle() {
         let mut local = state();
         let mut mirrored = state();
