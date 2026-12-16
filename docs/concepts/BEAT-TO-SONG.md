@@ -97,7 +97,7 @@ In Song stehen Inserts und Sends in separaten, einblendbaren Spalten unmittelbar
 
 ## 7. Projektmodell und technische Umsetzung
 
-Anschluss an TECHSTACK.md und ROADMAP.md:
+Anschluss an [TECHSTACK.md](../project/TECHSTACK.md) und [ROADMAP.md](../project/ROADMAP.md):
 
 - Ein Projekt, eine Audio-Engine, ein gemeinsamer Audio-Graph.
 - Zwei Arrangement-Dokumente im Projekt: Song und Beat.

@@ -1,5 +1,5 @@
 # cargo-deny configuration, schema version 2.
-# Licence policy: see TECHSTACK.md, section "Lizenzübersicht und Entscheidung".
+# Licence policy: see docs/project/TECHSTACK.md, section "Lizenzübersicht und Entscheidung".
 # No GPL, LGPL or AGPL while the rustdaw licence is open.
 
 [graph]
