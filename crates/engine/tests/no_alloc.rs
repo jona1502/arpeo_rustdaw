@@ -316,3 +316,43 @@ fn graph_process_does_not_allocate() {
     assert!(large.0.iter().all(|x| x.is_finite()));
     assert!(large.0.iter().any(|&x| x != 0.0));
 }
+
+#[test]
+fn render_with_metering_does_not_allocate() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Laut genug fuer Clip auf den Spuren, alle Steps aktiv, Blockgroessen unter und ueber dem
+    // internen Stueck. Gelesen wird zwischen den Bloecken wie vom Poll der Oberflaeche.
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let meters = engine.meters();
+    tx.send(Command::SetBpm(400.0)).unwrap();
+    tx.send(Command::SetMaster(1.5)).unwrap();
+    for track in 0..3 {
+        tx.send(Command::SetGain { track, gain: 2.0 }).unwrap();
+        for step in 0..16 {
+            tx.send(Command::SetStep {
+                track,
+                step,
+                on: true,
+            })
+            .unwrap();
+        }
+    }
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let before = ALLOCS.load(Ordering::Relaxed);
+    let mut seen = 0.0f32;
+    for i in 0..400 {
+        engine.render(&mut small);
+        engine.render(&mut large);
+        if i % 3 == 0 {
+            for t in 0..meters.track_count() {
+                seen = seen.max(meters.take_track(t).map_or(0.0, |r| r.peak_l));
+            }
+            seen = seen.max(meters.take_master().rms_l);
+        }
+    }
+    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+    std::hint::black_box(seen);
+}
