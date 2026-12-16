@@ -2,7 +2,7 @@
 
 ## Kontext
 
-Die Oberfläche bekommt zwei Seiten im Hauptbereich: Song (Arrangement entlang der Zeit) und Beat (das bisherige Step Grid). Ein Umschalter mit den Segmenten SONG und BEAT sitzt oben links in der Kopfleiste, so wie im Entwurf `songidee1.png`.
+Die Oberfläche bekommt zwei Seiten im Hauptbereich: Song (Arrangement entlang der Zeit) und Beat (das bisherige Step Grid). Ein Umschalter mit den Segmenten SONG und BEAT sitzt oben links in der Kopfleiste, so wie im Entwurf [`songidee1.png`](../design/songidee1.png).
 
 ## Entscheidung
 

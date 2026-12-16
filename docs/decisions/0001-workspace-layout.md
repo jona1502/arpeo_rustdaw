@@ -2,7 +2,7 @@
 
 ## Kontext
 
-Das Phase 0 Grundgerüst war ein einzelnes Crate `rustdaw` mit Engine, Klangerzeugung, Datei Laden und beiden Binaries. TECHSTACK.md sieht dagegen neun Schichten vor, deren Abhängigkeiten nur nach unten gehen. Ohne getrennte Crates prüft der Compiler diese Regel nicht.
+Das Phase 0 Grundgerüst war ein einzelnes Crate `rustdaw` mit Engine, Klangerzeugung, Datei Laden und beiden Binaries. [TECHSTACK.md](../project/TECHSTACK.md) sieht dagegen neun Schichten vor, deren Abhängigkeiten nur nach unten gehen. Ohne getrennte Crates prüft der Compiler diese Regel nicht.
 
 ## Entscheidung
 

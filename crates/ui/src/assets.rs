@@ -11,6 +11,8 @@ pub enum Icon {
     SkipBack,
     /// Abspielen, auch als Dreieck der Sektionen.
     Play,
+    /// Abspielen als ausgefülltes Dreieck, wie im Transport des Entwurfs.
+    PlayFilled,
     /// Stopp, auch als Maximieren Knopf.
     Square,
     /// Aufnahme.
@@ -49,9 +51,10 @@ pub enum Icon {
 
 impl Icon {
     /// Alle Icons, in der Reihenfolge der Deklaration.
-    pub const ALL: [Icon; 19] = [
+    pub const ALL: [Icon; 20] = [
         Icon::SkipBack,
         Icon::Play,
+        Icon::PlayFilled,
         Icon::Square,
         Icon::Circle,
         Icon::Repeat,
@@ -76,6 +79,7 @@ impl Icon {
         match self {
             Icon::SkipBack => "skip-back",
             Icon::Play => "play",
+            Icon::PlayFilled => "play-filled",
             Icon::Square => "square",
             Icon::Circle => "circle",
             Icon::Repeat => "repeat",
@@ -112,6 +116,10 @@ const ICON_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/skip-back.svg"),
     ),
     ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
+    (
+        "icons/play-filled.svg",
+        include_bytes!("../assets/icons/play-filled.svg"),
+    ),
     (
         "icons/square.svg",
         include_bytes!("../assets/icons/square.svg"),

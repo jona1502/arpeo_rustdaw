@@ -1,11 +1,16 @@
-//! Umschalter mit den Segmenten SONG und BEAT für die obere Leiste.
+//! Umschalter mit den Segmenten SONG und BEAT für die Transportleiste.
+//!
+//! Maße und Farben vom Entwurf: 34 Pixel hohes Feld mit 1 Pixel Rand und Eckenradius 6,
+//! zwei Segmente zu je 94 Pixeln, das aktive in der Akzentfarbe mit dunkler Schrift (im
+//! Bild sind die Buchstaben auf Orange fast schwarz), das andere auf Feldfarbe.
 
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
+    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::Page;
+use crate::design::{FIELD_H, FIELD_RADIUS, FONT_LABEL, SEGMENT_W};
 use crate::shell::Shell;
 use crate::theme::Theme;
 
@@ -20,11 +25,11 @@ pub fn view(active: Page, theme: &Theme, cx: &mut Context<Shell>) -> impl IntoEl
             .flex()
             .items_center()
             .justify_center()
-            .px_4()
+            .flex_none()
+            .w(px(SEGMENT_W))
             .h_full()
-            .rounded_sm()
-            .text_sm()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_size(px(FONT_LABEL))
+            .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .child(page.label());
         let segment: Stateful<Div> = if selected {
@@ -33,8 +38,9 @@ pub fn view(active: Page, theme: &Theme, cx: &mut Context<Shell>) -> impl IntoEl
                 .text_color(Hsla::from(t.background))
         } else {
             segment
-                .text_color(Hsla::from(t.text_muted))
-                .hover(|s| s.bg(Hsla::from(t.border)).text_color(Hsla::from(t.text)))
+                .bg(Hsla::from(t.control))
+                .text_color(Hsla::from(t.text))
+                .hover(|s| s.bg(Hsla::from(t.border)))
         };
         segment.on_click(cx.listener(move |shell, _, _window, cx| shell.set_page(page, cx)))
     });
@@ -42,12 +48,11 @@ pub fn view(active: Page, theme: &Theme, cx: &mut Context<Shell>) -> impl IntoEl
         .flex()
         .flex_none()
         .items_center()
-        .gap_1()
-        .p_1()
-        .h(px(32.0))
-        .rounded_md()
-        .bg(Hsla::from(t.background))
+        .h(px(FIELD_H))
+        .rounded(px(FIELD_RADIUS))
+        .overflow_hidden()
         .border_1()
         .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
         .children(segments)
 }

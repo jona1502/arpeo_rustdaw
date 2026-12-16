@@ -140,6 +140,8 @@ pub struct MockEngine<C: Clock = SystemClock> {
     reported: Option<u16>,
     /// Ob nach `Stop` noch der Satz Stille aussteht.
     silence_due: bool,
+    /// Zuletzt gesetzte Master Verstärkung, nur gemerkt.
+    master_gain: f32,
 }
 
 impl MockEngine<SystemClock> {
@@ -179,7 +181,14 @@ impl<C: Clock> MockEngine<C> {
             step: 0,
             reported: None,
             silence_due: false,
+            master_gain: 1.0,
         }
+    }
+
+    /// Die zuletzt gesetzte Master Verstärkung (linear), 1.0 beim Start. Die Mock Engine
+    /// merkt sie sich nur, gehört wird nichts.
+    pub fn master_gain(&self) -> f32 {
+        self.master_gain
     }
 
     /// Ob der Step der Spur aktiv ist. Unbekannte Spur oder Step ergeben `false`.
@@ -295,7 +304,12 @@ impl<C: Clock> EngineLink for MockEngine<C> {
                     *s = !*s;
                 }
             }
-            // Wie in der Bridge: Parameter kennt die Mock Engine nicht.
+            Command::SetParam { param, value } if param == crate::link::MASTER_VOLUME => {
+                if value.is_finite() {
+                    self.master_gain = value.clamp(0.0, 2.0);
+                }
+            }
+            // Wie in der Bridge: andere Parameter kennt die Mock Engine nicht.
             Command::SetParam { .. } => {}
         }
     }
@@ -338,6 +352,22 @@ mod tests {
         fn now(&self) -> Duration {
             self.0.get()
         }
+    }
+
+    #[test]
+    fn master_volume_is_remembered_and_other_params_are_ignored() {
+        let (mut m, _clock) = setup();
+        assert_eq!(m.master_gain(), 1.0);
+        m.send(Command::SetParam {
+            param: crate::link::MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(m.master_gain(), 0.5);
+        m.send(Command::SetParam {
+            param: rustdaw_model::ParamId(7),
+            value: 0.25,
+        });
+        assert_eq!(m.master_gain(), 0.5);
     }
 
     fn setup() -> (MockEngine<FakeClock>, FakeClock) {

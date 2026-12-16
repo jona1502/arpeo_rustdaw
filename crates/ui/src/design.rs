@@ -125,7 +125,106 @@ pub const FONT_CHIP: f32 = 12.0;
 /// Schriftgröße der dB Werte an den Sends.
 pub const FONT_SMALL: f32 = 11.0;
 
+// Kopf der Song Seite (Titelleiste und Transportleiste), gemessen am Entwurf. Die Mitten und
+// Abstände der Elemente stehen in `chrome::titlebar` und `chrome::transport_bar`.
+
+/// Schriftgröße des Logos "rustdaw" (Breite 77 Pixel, Inter Medium).
+pub const FONT_LOGO: f32 = 20.0;
+/// Schriftgröße der Audio Anzeige in der Titelleiste (Breite von "PipeWire" 63 Pixel).
+pub const FONT_STATUS: f32 = 15.0;
+/// Kantenlänge der Icons in der Transportleiste. Der Entwurf zeigt Glyphen von etwa 23 Pixeln
+/// ohne Rand, Lucide füllt rund 83 Prozent der Fläche, daraus folgen 28.
+pub const ICON_XL: f32 = 28.0;
+/// Kantenlänge der Fenster Icons (Minus, Quadrat, Kreuz, Glyphen 14 Pixel).
+pub const ICON_WINDOW: f32 = 18.0;
+/// Kantenlänge eines Transportknopfs. Die Mitten liegen im Entwurf 63,4 Pixel auseinander.
+pub const TRANSPORT_BUTTON: f32 = 44.0;
+/// Breite eines Fensterknopfs, die Mitten im Entwurf liegen 38 Pixel auseinander.
+pub const WINDOW_BUTTON_W: f32 = 38.0;
+/// Höhe von Feldern der Transportleiste (Auto BPM, Umschalter SONG und BEAT).
+pub const FIELD_H: f32 = 34.0;
+/// Breite eines Segments im Umschalter SONG und BEAT.
+pub const SEGMENT_W: f32 = 94.0;
+/// Eckenradius von Feldern, Umschalter und Menüs.
+pub const FIELD_RADIUS: f32 = 6.0;
+/// Durchmesser des Audio Punkts in der Titelleiste.
+pub const STATUS_DOT: f32 = 14.0;
+/// Durchmesser des Punkts im Feld Auto BPM.
+pub const FIELD_DOT: f32 = 11.0;
+/// Breite des CPU Balkens.
+pub const CPU_BAR_W: f32 = 86.0;
+/// Höhe des CPU Balkens.
+pub const CPU_BAR_H: f32 = 13.0;
+/// Breite der kleinen Pegelanzeige neben dem CPU Balken. Im Entwurf gibt es sie nicht.
+pub const MASTER_METER_W: f32 = 44.0;
+/// Höhe eines der beiden Pegelbalken.
+pub const MASTER_METER_H: f32 = 4.0;
+/// Breite der unsichtbaren Zone am Fensterrand, an der sich die Größe ziehen lässt.
+pub const RESIZE_EDGE: f32 = 5.0;
+
+/// Länge der Reglerbahn der Master Lautstärke (Entwurf der Aufgabe: 120 bis 160 Pixel).
+pub const VOLUME_TRACK_W: f32 = 140.0;
+/// Bahnlänge in schmalen Fenstern.
+pub const VOLUME_TRACK_W_COMPACT: f32 = 100.0;
+/// Dicke der Bahn, wie die Regler im Send Fenster des Entwurfs (5 bis 6 Pixel).
+pub const VOLUME_TRACK_H: f32 = 6.0;
+/// Durchmesser des Griffs mit Ring, im Entwurf etwa 14 Pixel.
+pub const VOLUME_HANDLE: f32 = 14.0;
+/// Höhe der Fläche, auf der sich der Regler greifen lässt.
+pub const VOLUME_HIT_H: f32 = 24.0;
+/// Breite des Textes mit dem Pegel, Platz für "-60.0 dB".
+pub const VOLUME_VALUE_W: f32 = 52.0;
+/// Fenster schmaler als dieser Wert zeigen die Dock Knöpfe nur mit Icon.
+pub const COMPACT_BELOW: f32 = 1450.0;
+
+// Feinmaße der Spurliste, im Entwurf gemessen (Zeile Drums, y 281 bis 338, und Kopfzeile).
+
+/// Höhe eines Send Chips (Entwurf: y 295 bis 324). Er ist höher als ein Insert Chip, weil er
+/// den Pegel in kleiner Schrift neben dem Namen trägt.
+pub const SEND_CHIP_H: f32 = 28.0;
+/// Abstand des Farbquadrats vom linken Rand der Spurliste.
+pub const TRACK_PAD_L: f32 = 18.0;
+/// Abstand zwischen Farbquadrat und Spurname.
+pub const TRACK_NAME_GAP: f32 = 12.0;
+/// Abstand zwischen den Knöpfen M, S und Rec.
+pub const TRACK_BUTTON_GAP: f32 = 6.0;
+/// Abstand des Rec Knopfs zum rechten Rand der Namensspalte.
+pub const TRACK_BUTTON_PAD_R: f32 = 6.0;
+/// Durchmesser des Rec Rings im Knopf.
+pub const REC_RING: f32 = 13.0;
+/// Abstand des ersten Inserts zum linken Rand der Insert Spalte.
+pub const INSERTS_PAD_L: f32 = 12.0;
+/// Abstand des ersten Sends zum linken Rand der Send Spalte.
+pub const SENDS_PAD_L: f32 = 11.0;
+/// Abstand zwischen Chips und Plus Feldern.
+pub const CHIP_GAP: f32 = 6.0;
+/// Seitlicher Innenabstand eines Insert Chips.
+pub const CHIP_PAD_X: f32 = 8.0;
+/// Seitlicher Innenabstand eines Send Chips.
+pub const SEND_CHIP_PAD_X: f32 = 6.0;
+/// Abstand zwischen Name und Pegel im Send Chip.
+pub const SEND_CHIP_GAP: f32 = 4.0;
+/// Breite eines Plus Felds für einen freien Platz. Es darf bis `PLUS_MIN_W` schrumpfen,
+/// wenn die Chips den Platz brauchen (Lead Vocal hat vier Inserts).
+pub const PLUS_W: f32 = 34.0;
+/// Kleinste Breite eines Plus Felds.
+pub const PLUS_MIN_W: f32 = 12.0;
+/// Eckenradius von Chips, Knöpfen und Farbquadrat.
+pub const CHIP_RADIUS: f32 = 4.0;
+/// Höhe des Bereichs der Spaltenköpfe, in dem die Beschriftung mittig sitzt. Die Beschriftung
+/// liegt im Entwurf 23 Pixel unter der Oberkante der Kopfzeile.
+pub const HEADER_LABEL_H: f32 = 46.0;
+/// Abstand der Beschriftung TRACK vom linken Rand.
+pub const HEADER_TRACK_PAD_L: f32 = 23.0;
+/// Abstand des Umschalters A-E / F-J vom rechten Rand der Insert Spalte.
+pub const HEADER_INSERTS_TOGGLE_PAD_R: f32 = 21.0;
+/// Abstand des Umschalters A-E / F-J vom rechten Rand der Send Spalte.
+pub const HEADER_SENDS_TOGGLE_PAD_R: f32 = 14.0;
+
 const _: () = {
+    assert!(SEND_CHIP_H > CHIP_H && SEND_CHIP_H < TRACK_ROW_H);
+    assert!(PLUS_MIN_W < PLUS_W);
+    assert!(HEADER_LABEL_H < TRACK_HEADER_H);
     assert!(TRACK_LIST_W == 656.0);
     assert!(TRACK_ROW_EXPANDED_H > TRACK_ROW_H);
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
@@ -137,4 +236,8 @@ const _: () = {
     assert!(PLAYHEAD_TRI_TOP + PLAYHEAD_TRI_H <= RULER_TICK_TOP + RULER_TICK_H);
     assert!(2.0 * CLIP_INSET_Y < TRACK_ROW_H);
     assert!(TOOL_BUTTON_H < TOOLSTRIP_H && SNAP_FIELD_H < TOOLSTRIP_H);
+    assert!(VOLUME_HANDLE > VOLUME_TRACK_H && VOLUME_HANDLE < VOLUME_HIT_H);
+    assert!(VOLUME_TRACK_W_COMPACT < VOLUME_TRACK_W);
+    assert!(TRANSPORT_BUTTON <= TRANSPORT_H && FIELD_H < TRANSPORT_H);
+    assert!(WINDOW_BUTTON_W > ICON_WINDOW && ICON_XL < TRANSPORT_BUTTON);
 };
