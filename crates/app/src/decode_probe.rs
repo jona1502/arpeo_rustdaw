@@ -161,6 +161,7 @@ impl AudioProbe for SymphoniaProbe {
         Ok(AudioInfo {
             duration_seconds: frames as f64 / f64::from(rate),
             peaks,
+            detail: None,
         })
     }
 }
@@ -220,6 +221,18 @@ mod tests {
         let info = SymphoniaProbe.probe(&fixture("t.flac")).unwrap();
         check_sine(&info, 0.001);
         assert_eq!(info.peaks.len(), 8000usize.div_ceil(PEAK_FRAMES));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn flac_detail_covers_the_whole_sine() {
+        let info = SymphoniaProbe.probe(&fixture("t.flac")).unwrap();
+        let detail = info.detail.expect("Feindaten");
+        assert_eq!(detail.frames(), 8000);
+        let last = detail.level(detail.level_count() - 1).unwrap();
+        // Ein Sinus mit Amplitude 0,0625: echtes Minimum und Maximum, nicht nur Beträge.
+        assert!((last[0].0 + 0.0625).abs() < 0.005, "{last:?}");
+        assert!((last[0].1 - 0.0625).abs() < 0.005, "{last:?}");
     }
 
     #[test]

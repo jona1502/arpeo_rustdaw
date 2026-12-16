@@ -88,6 +88,7 @@ impl AudioProbe for HoundProbe {
         Ok(AudioInfo {
             duration_seconds: frames as f64 / f64::from(spec.sample_rate),
             peaks,
+            detail: None,
         })
     }
 }
@@ -179,6 +180,28 @@ mod tests {
         assert_eq!(info.peaks.len(), 2);
         assert!((info.peaks[0] - 0.1).abs() < 1e-6);
         assert!((info.peaks[1] - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn wav_detail_has_true_min_and_max() {
+        let file = TempWav::new("detail");
+        let mut w = WavWriter::create(&file.0, spec(1, 8000, 16, SampleFormat::Int)).unwrap();
+        for i in 0..1000 {
+            w.write_sample(if i % 2 == 0 { 16_384i16 } else { -8192 })
+                .unwrap();
+        }
+        w.finalize().unwrap();
+        let info = HoundProbe.probe(&file.0).unwrap();
+        let detail = info.detail.expect("Feindaten");
+        assert_eq!(detail.frames(), 1000);
+        assert!(
+            detail
+                .level(0)
+                .unwrap()
+                .iter()
+                .all(|&(lo, hi)| (lo + 0.25).abs() < 1e-3 && (hi - 0.5).abs() < 1e-3)
+        );
     }
 
     #[test]
