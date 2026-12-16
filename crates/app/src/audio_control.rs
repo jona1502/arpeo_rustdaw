@@ -138,6 +138,8 @@ struct State {
     current: AudioSelection,
     queue: VecDeque<AudioEvent>,
     devices: Option<PendingDevices>,
+    /// Die Liste wurde verlangt, während die stille Prüfung lief. Sie folgt danach.
+    list_wanted: bool,
     apply: Option<PendingApply>,
 }
 
@@ -168,6 +170,7 @@ impl AudioController {
             },
             queue: notices.into_iter().map(AudioEvent::Notice).collect(),
             devices: None,
+            list_wanted: false,
             apply: None,
         };
         Self {
@@ -209,7 +212,11 @@ impl AudioController {
 
     fn request_list(&self) {
         let mut state = self.state.borrow_mut();
-        if state.devices.is_some() {
+        if let Some(pending) = &state.devices {
+            // Eine laufende stille Prüfung meldet keine Liste, also danach eine eigene Abfrage.
+            if pending.silent {
+                state.list_wanted = true;
+            }
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -323,9 +330,15 @@ impl AudioDevices for AudioController {
             }
         };
         if let Some((result, silent)) = finished_devices {
-            let mut state = self.state.borrow_mut();
-            state.devices = None;
-            Self::finish_devices(&mut state, silent, result);
+            let list_wanted = {
+                let mut state = self.state.borrow_mut();
+                state.devices = None;
+                Self::finish_devices(&mut state, silent, result);
+                std::mem::take(&mut state.list_wanted)
+            };
+            if list_wanted {
+                self.request_list();
+            }
         }
         let finished_apply = {
             let state = self.state.borrow();
@@ -722,7 +735,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_list_request_during_the_silent_check_is_answered_after_it() {
         let (c, _core, _old) = controller(None);
         let (tx, rx) = std::sync::mpsc::channel();
