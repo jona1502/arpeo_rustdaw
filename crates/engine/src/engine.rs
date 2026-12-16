@@ -686,14 +686,17 @@ mod tests {
     #[test]
     fn overlapping_hits_on_one_track_do_not_stack() {
         // Das Sample ist laenger als ein Step. Ein erneuter Anschlag derselben Note ersetzt
-        // die laufende Stimme (kurzes Ausblenden), er addiert sich nicht darauf.
+        // die laufende Stimme: sie blendet in 4 ms aus, waehrend die neue sofort einsetzt.
+        // Nur in diesem kurzen Fenster liegt der Pegel ueber dem einer Stimme.
         let (mut e, _tx) = plain_engine(vec![0.25; 20_000], &[0, 1, 2]);
         let mut out = vec![0.0f32; 2 * 20_000];
         for b in out.chunks_mut(2 * 512) {
             e.render(b);
         }
         let peak = out.chunks(2).fold(0.0f32, |m, f| m.max(f[0].abs()));
-        assert!(peak < 0.3, "Anschlaege stapeln sich: {peak}");
+        assert!(peak < 0.3 * 2.0, "Anschlaege stapeln sich: {peak}");
+        let above = out.chunks(2).filter(|f| f[0].abs() > 0.3).count();
+        assert!(above < 2 * 176, "Ueberlagerung dauert zu lange: {above}");
         assert!(peak > 0.2, "Anschlag fehlt: {peak}");
     }
 
