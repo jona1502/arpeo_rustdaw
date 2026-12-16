@@ -310,6 +310,10 @@ impl SetTrackColorEdit {
 
 /// Ersetzt das ganze Projekt durch ein anderes, etwa beim Laden des Demo Projekts. Zurücknehmen
 /// stellt das vorherige Projekt wieder her.
+///
+/// Das passt zur gemeinsamen Historie, weil sie ein Stapel ist: Edits vor dem Ersetzen werden
+/// erst zurückgenommen, wenn das alte Projekt wieder da ist, Edits danach schon vorher. Jeder
+/// Edit sieht also immer das Projekt, für das er aufgezeichnet wurde.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplaceProjectEdit {
     /// Beschreibung für die Statusleiste, etwa "Demo Projekt laden".
@@ -325,8 +329,16 @@ impl Edit for ReplaceProjectEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
+    fn apply_project(&self, project: &mut Project) {
+        project.clone_from(&self.new);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        project.clone_from(&self.old);
+    }
+
     fn label(&self) -> String {
-        String::new()
+        self.label.clone()
     }
 }
 
@@ -1170,7 +1182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn replace_project_swaps_the_whole_project_and_back() {
         let mut project = two_coloured_tracks();
         let old = project.clone();
@@ -1190,7 +1201,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn replace_project_sits_in_the_shared_history_between_other_edits() {
         let (mut h, now) = history();
         let mut project = two_coloured_tracks();
