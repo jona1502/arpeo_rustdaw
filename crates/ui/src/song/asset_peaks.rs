@@ -1,0 +1,171 @@
+//! Wellenform Quelle für importierte Audio Clips: reicht die groben Spitzenwerte aus der
+//! [`AssetTable`] an den Peak Cache der Zeitleiste weiter.
+//!
+//! Die Tabelle gehört der Song Seite und wird nur im UI Thread gelesen und geschrieben, daher
+//! `Rc<RefCell<..>>`. Clips ohne Eintrag (Demo Clips, MIDI) zeichnen weiter den Platzhalter.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rustdaw_model::{Clip, ClipContent};
+
+use super::import::AssetTable;
+use crate::timeline::peaks::{PeakSource, PlaceholderPeaks};
+
+/// Spitzenwerte aus den Dateien der [`AssetTable`], sonst der Platzhalter.
+pub struct AssetPeaks {
+    assets: Rc<RefCell<AssetTable>>,
+}
+
+impl AssetPeaks {
+    /// Quelle über der gemeinsamen Tabelle.
+    pub fn new(assets: Rc<RefCell<AssetTable>>) -> Self {
+        Self { assets }
+    }
+}
+
+/// Rechnet den Ausschnitt `from..to` (Anteile der Datei, `0.0..=1.0`) der groben Spitzenwerte
+/// auf genau `columns` Spalten um, jede mit dem Maximum ihres Teilstücks. Jede Spalte deckt
+/// mindestens einen Wert ab. Bei leeren Werten oder `columns == 0` bleibt `out` leer.
+pub fn resample(_peaks: &[f32], _from: f64, _to: f64, _columns: usize, out: &mut Vec<f32>) {
+    out.clear();
+}
+
+impl PeakSource for AssetPeaks {
+    fn peaks(&self, _clip: &Clip, columns: usize, out: &mut Vec<f32>) {
+        let _ = (
+            &self.assets,
+            ClipContent::Midi { notes: Vec::new() },
+            PlaceholderPeaks,
+        );
+        out.clear();
+        out.resize(columns, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::import::AssetInfo;
+    use rustdaw_model::{AssetId, ClipId, Tick};
+    use std::path::PathBuf;
+
+    fn table_with(peaks: &[f32], nominal: u64) -> (Rc<RefCell<AssetTable>>, AssetId) {
+        let mut table = AssetTable::new();
+        let id = table.register(AssetInfo {
+            path: PathBuf::from("/a/a.wav"),
+            duration_seconds: 1.0,
+            nominal_ticks: Tick(nominal),
+            peaks: peaks.to_vec(),
+        });
+        (Rc::new(RefCell::new(table)), id)
+    }
+
+    fn audio_clip(asset: AssetId, offset: u64, length: u64) -> Clip {
+        Clip {
+            id: ClipId(1),
+            start: Tick::ZERO,
+            length: Tick(length),
+            offset: Tick(offset),
+            name: String::new(),
+            color: None,
+            content: ClipContent::Audio {
+                asset,
+                gain_db: 0.0,
+            },
+        }
+    }
+
+    fn run(source: &AssetPeaks, clip: &Clip, columns: usize) -> Vec<f32> {
+        let mut out = vec![9.0];
+        source.peaks(clip, columns, &mut out);
+        out
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn whole_clip_shows_the_whole_file() {
+        let (table, id) = table_with(&[0.0, 1.0], 1000);
+        let source = AssetPeaks::new(table);
+        assert_eq!(
+            run(&source, &audio_clip(id, 0, 1000), 4),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn trimmed_clip_shows_its_part() {
+        let (table, id) = table_with(&[0.1, 0.2, 0.3, 0.4], 1000);
+        let source = AssetPeaks::new(table);
+        // Zweite Hälfte der Datei.
+        assert_eq!(run(&source, &audio_clip(id, 500, 500), 2), [0.3, 0.4]);
+        // Erste Hälfte.
+        assert_eq!(run(&source, &audio_clip(id, 0, 500), 2), [0.1, 0.2]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_column_takes_the_maximum_of_its_values() {
+        let (table, id) = table_with(&[0.1, 0.9, 0.2, 0.3], 1000);
+        let source = AssetPeaks::new(table);
+        assert_eq!(run(&source, &audio_clip(id, 0, 1000), 2), [0.9, 0.3]);
+        assert_eq!(run(&source, &audio_clip(id, 0, 1000), 1), [0.9]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_clip_past_the_end_of_the_file_is_clamped() {
+        let (table, id) = table_with(&[0.5, 0.5], 1000);
+        let source = AssetPeaks::new(table);
+        let out = run(&source, &audio_clip(id, 900, 5000), 8);
+        assert_eq!(out.len(), 8);
+        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn more_columns_than_values_still_fills_every_column() {
+        let (table, id) = table_with(&[0.25, 0.75], 1000);
+        let source = AssetPeaks::new(table);
+        let out = run(&source, &audio_clip(id, 0, 1000), 7);
+        assert_eq!(out.len(), 7);
+        assert!(out.iter().all(|v| *v == 0.25 || *v == 0.75), "{out:?}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn unknown_assets_and_midi_clips_fall_back_to_the_placeholder() {
+        let (table, _) = table_with(&[0.5], 1000);
+        let source = AssetPeaks::new(table);
+        let mut expected = Vec::new();
+        let unknown = audio_clip(AssetId(500), 0, 3840);
+        PlaceholderPeaks.peaks(&unknown, 16, &mut expected);
+        assert_eq!(run(&source, &unknown, 16), expected);
+
+        let mut midi = audio_clip(AssetId(0), 0, 3840);
+        midi.content = ClipContent::Midi { notes: Vec::new() };
+        PlaceholderPeaks.peaks(&midi, 16, &mut expected);
+        assert_eq!(run(&source, &midi, 16), expected);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn zero_columns_give_nothing() {
+        let (table, id) = table_with(&[0.5], 1000);
+        let source = AssetPeaks::new(table);
+        assert!(run(&source, &audio_clip(id, 0, 1000), 0).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn resample_handles_empty_and_inverted_input() {
+        let mut out = vec![1.0];
+        resample(&[], 0.0, 1.0, 4, &mut out);
+        assert!(out.is_empty());
+        resample(&[0.5, 0.7], 0.8, 0.2, 3, &mut out);
+        assert_eq!(out.len(), 3);
+        resample(&[0.5], f64::NAN, f64::NAN, 2, &mut out);
+        assert_eq!(out.len(), 2);
+    }
+}
