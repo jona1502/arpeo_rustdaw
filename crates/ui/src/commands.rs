@@ -83,10 +83,12 @@ pub const TRANSPORT_PLAY: CommandId = CommandId("transport.play");
 pub const TRANSPORT_STOP: CommandId = CommandId("transport.stop");
 /// Kennung: Befehlspalette öffnen.
 pub const VIEW_COMMAND_PALETTE: CommandId = CommandId("view.command_palette");
+/// Wechselt zwischen hellem und dunklem Theme.
+pub const VIEW_TOGGLE_THEME: CommandId = CommandId("view.toggle_theme");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 4] = [
+    const DEFAULTS: [CommandInfo; 5] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -110,6 +112,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Befehlspalette",
             category: "Ansicht",
             default_keys: &["ctrl-shift-p"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_THEME,
+            title: "Theme hell oder dunkel",
+            category: "Ansicht",
+            default_keys: &["ctrl-shift-t"],
         },
     ];
     let mut registry = CommandRegistry::new();
@@ -200,7 +208,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_theme_toggle() {
         let r = default_registry();
         let theme = r

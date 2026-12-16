@@ -10,7 +10,8 @@ use gpui::{
 
 use crate::browser::{Browser, StatusMessage};
 use crate::commands::{
-    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, default_registry,
+    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
@@ -271,6 +272,7 @@ impl Shell {
             TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
             TRANSPORT_PLAY => self.play(cx),
             TRANSPORT_STOP => self.stop(cx),
+            VIEW_TOGGLE_THEME => self.toggle_theme(cx),
             _ => {}
         }
     }
