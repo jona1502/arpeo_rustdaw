@@ -387,7 +387,30 @@ mod tests {
             Listing::Entries { entries, more } => {
                 assert_eq!(entries.len(), MAX_ENTRIES);
                 assert_eq!(more, 3);
-                assert_eq!(entries[0].name, "s0000.wav");
+                // Die Auswahl hängt von der Lesereihenfolge ab, die Anzeige bleibt sortiert.
+                let mut sorted = entries.clone();
+                sort_entries(&mut sorted);
+                assert_eq!(entries, sorted);
+            }
+            Listing::Unreadable => panic!("lesbar erwartet"),
+        }
+    }
+
+    #[test]
+    fn rest_counts_only_folders_and_audio_that_are_not_hidden() {
+        let t = TempDir::new("capcount");
+        for i in 0..MAX_ENTRIES {
+            t.file(&format!("s{i:04}.wav"));
+        }
+        t.file("extra.wav");
+        t.dir("Ordner");
+        t.file("notes.txt");
+        t.file(".versteckt.wav");
+        t.dir(".git");
+        match read_listing(t.path()) {
+            Listing::Entries { entries, more } => {
+                assert_eq!(entries.len(), MAX_ENTRIES);
+                assert_eq!(more, 2);
             }
             Listing::Unreadable => panic!("lesbar erwartet"),
         }
