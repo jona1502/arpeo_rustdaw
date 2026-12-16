@@ -257,6 +257,11 @@ pub struct PlanTrack {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    /// Insert Kette der Spur (`0..PLAN_MIX_TRACKS`), `None` ohne Kette. Die Nummer gehoert der
+    /// Spur, nicht ihrem Index im Plan: die app vergibt sie je `TrackId`, so behaelt eine Spur
+    /// ihre Effekte samt Zustand, auch wenn ein neuer Plan sie an einen anderen Index legt.
+    /// Siehe `plan_mix`.
+    pub inserts: Option<usize>,
 }
 
 impl Default for PlanTrack {
@@ -266,6 +271,7 @@ impl Default for PlanTrack {
             pan: 0.0,
             mute: false,
             solo: false,
+            inserts: None,
         }
     }
 }

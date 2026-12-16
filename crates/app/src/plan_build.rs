@@ -85,6 +85,8 @@ pub fn build_plan(
             pan: t.pan,
             mute: t.mute,
             solo: t.solo,
+            // Die Kette vergibt die Brücke je `TrackId` (`insert_sync`).
+            inserts: None,
         })
         .collect();
     for (index, track) in project.tracks.iter().enumerate() {

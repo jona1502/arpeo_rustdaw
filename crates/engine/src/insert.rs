@@ -177,7 +177,11 @@ impl InsertKind {
 /// Wohin ein Insert Befehl zielt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InsertTarget {
+    /// Spur des Testmusters (Index wie `Engine::new`).
     Track(usize),
+    /// Insert Kette der Plan Spuren (`0..PLAN_MIX_TRACKS`), die Nummer aus `PlanTrack::inserts`,
+    /// nicht der Index der Spur im Plan.
+    Plan(usize),
     Master,
 }
 

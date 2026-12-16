@@ -832,3 +832,98 @@ fn render_into_the_master_tap_neither_allocates_nor_frees() {
     }
     assert_eq!(allocs(), before);
 }
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn inserts_on_plan_tracks_neither_allocate_nor_free() {
+    use rustdaw_engine::{INSERT_SLOTS, InsertKind, InsertTarget, PLAN_MIX_TRACKS, PlanTrack};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    // Jede Spur mit einer Kette, die sich mit jedem Tausch verschiebt (andere Spur, andere
+    // Kette), dazu Spuren ohne Kette und hinter dem Mixer.
+    let chained = |id: u32| {
+        let mut p = note_plan(id);
+        p.tracks = (0..PLAN_MIX_TRACKS + 2)
+            .map(|i| PlanTrack {
+                inserts: (i % 5 != 4).then_some((i + id as usize) % (PLAN_MIX_TRACKS + 1)),
+                ..PlanTrack::default()
+            })
+            .collect();
+        for (i, r) in p.regions.iter_mut().enumerate() {
+            r.track = [0, 1, 2, 4, PLAN_MIX_TRACKS + 1][i % 5];
+        }
+        p
+    };
+    unmeasured(|| tx.set_plan(chained(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let kinds = [
+        Some(InsertKind::Eq),
+        Some(InsertKind::Delay),
+        Some(InsertKind::Reverb),
+        Some(InsertKind::Limiter),
+        Some(InsertKind::Compressor),
+        Some(InsertKind::Chorus),
+        Some(InsertKind::Flanger),
+        Some(InsertKind::Phaser),
+        Some(InsertKind::Saturation),
+        Some(InsertKind::Bitcrusher),
+        Some(InsertKind::Gate),
+        Some(InsertKind::DeEsser),
+        None,
+    ];
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut sum = 0.0f32;
+    for i in 0..300usize {
+        // Alle Arten auf allen Plaetzen, Parameter, Bypass und Plan Tausch mit neuen Ketten.
+        unmeasured(|| {
+            for chain in [i % PLAN_MIX_TRACKS, (i * 7 + 3) % PLAN_MIX_TRACKS] {
+                let target = InsertTarget::Plan(chain);
+                let slot = i % INSERT_SLOTS;
+                tx.send(Command::SetInsertKind {
+                    target,
+                    slot,
+                    kind: kinds[(i + chain) % kinds.len()],
+                })
+                .unwrap();
+                tx.send(Command::SetInsertParam {
+                    target,
+                    slot,
+                    param: (i % 9) as u8,
+                    value: (i % 5) as f32 * 0.2,
+                })
+                .unwrap();
+                tx.send(Command::SetInsertBypass {
+                    target,
+                    slot: (i + 1) % INSERT_SLOTS,
+                    bypass: i % 3 == 0,
+                })
+                .unwrap();
+            }
+            if i % 9 == 0 {
+                tx.set_plan(chained(i as u32 + 2)).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Seek {
+                    tick: (i * 131 % 3000) as u64,
+                })
+                .unwrap();
+            }
+            tx.reclaim();
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += large.iter().map(|s| s.abs()).sum::<f32>();
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(sum > 0.0, "die Spuren klingen");
+    unmeasured(|| tx.reclaim());
+}

@@ -531,6 +531,7 @@ impl Engine {
     pub fn insert_kind(&self, target: InsertTarget, slot: usize) -> Option<InsertKind> {
         match target {
             InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Plan(_) => None,
             InsertTarget::Master => Some(&self.master_inserts),
         }
         .and_then(|c| c.kind(slot))
@@ -540,6 +541,7 @@ impl Engine {
     pub fn insert_sidechain(&self, target: InsertTarget, slot: usize) -> Option<usize> {
         match target {
             InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Plan(_) => None,
             InsertTarget::Master => Some(&self.master_inserts),
         }
         .and_then(|c| c.sidechain(slot))
@@ -549,6 +551,7 @@ impl Engine {
     fn chain_mut(&mut self, target: InsertTarget) -> Option<&mut InsertChain> {
         match target {
             InsertTarget::Track(i) => self.inserts.get_mut(i),
+            InsertTarget::Plan(_) => None,
             InsertTarget::Master => Some(&mut self.master_inserts),
         }
     }
