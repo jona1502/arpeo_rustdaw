@@ -289,7 +289,21 @@ pub struct Opened {
     pub buffer: Option<u32>,
 }
 
-/// Die Bereiche eines Geräts aus den cpal Typen.
+/// Die feste Größe für cpal zu einem Puffer von `buffer` Frames, `None` für den Standard.
+///
+/// cpal 0.18 setzt mit `BufferSize::Fixed(n)` unter ALSA die Periode auf `n` Frames, also die
+/// Frames je Callback, und den Puffer des Treibers auf zwei Perioden. cpal 0.15 setzte mit
+/// derselben Zahl den ganzen Puffer (vier Perioden zu `n / 4`). Der Puffer im Fenster ist
+/// jetzt die Periode: Perioden unter 64 Frames öffnen über das ALSA Plugin von PipeWire ohne
+/// Fehler, rufen den Callback aber nur einmal auf (Stille), und die Bereiche, die cpal 0.18
+/// nennt, sind Bereiche der Periode (siehe [`ranges_of`]). Ein halbierter Puffer hätte die
+/// Latenz von cpal 0.15 gehalten, Puffer 64 aber verstummen lassen.
+pub fn cpal_buffer(buffer: Option<u32>) -> cpal::BufferSize {
+    buffer.map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed)
+}
+
+/// Die Bereiche eines Geräts aus den cpal Typen. Der Bereich der Puffergröße ist unter ALSA
+/// seit cpal 0.18 der Bereich der Periode, passend zu [`cpal_buffer`].
 pub fn ranges_of(
     configs: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
 ) -> Vec<ConfigRange> {
@@ -403,9 +417,7 @@ pub fn open_output<T>(
     let config = cpal::StreamConfig {
         channels: format.channels,
         sample_rate: format.sample_rate,
-        buffer_size: plan
-            .buffer
-            .map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed),
+        buffer_size: cpal_buffer(plan.buffer),
     };
     let (mut callback, extra) = make(format.sample_rate, format.channels);
     let stream = device
