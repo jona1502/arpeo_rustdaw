@@ -12,7 +12,9 @@ use rustdaw_model::{Project, TrackId};
 use crate::design::{INSERTS_W, RULER_H, TOOLSTRIP_H, TRACK_LIST_W, TRACK_NAME_W};
 use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
 use crate::song::demo::demo_project;
+use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
+use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::theme::Theme;
 
@@ -24,17 +26,23 @@ pub enum SongEvent {
     Edit(TrackFlagEdit),
     /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
     AddTrack(Box<AddTrackEdit>),
+    /// Die Seite hat einen Send geändert (anlegen, ändern, entfernen). Schon angewendet.
+    SetSend(SetSendEdit),
+    /// Die Seite hat eine Send Spur samt Send angelegt, ein Schritt. Schon angewendet.
+    AddSendTrack(Box<AddSendTrackEdit>),
 }
 
 /// Die Song Seite mit Spurliste.
 pub struct SongPage {
-    theme: Theme,
-    project: Project,
+    pub(crate) theme: Theme,
+    pub(crate) project: Project,
     insert_window: SlotWindow,
     send_window: SlotWindow,
     /// Vertikaler Scroll Zustand der Spurliste. Die Zeitleiste teilt ihn später, damit beide
     /// Spalten zusammen laufen.
     scroll: ScrollHandle,
+    /// Menüs und Send Fenster an den Send Feldern der Spurliste.
+    pub(crate) sends: SendsView,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -53,6 +61,7 @@ impl SongPage {
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
             scroll: ScrollHandle::new(),
+            sends: SendsView::default(),
         }
     }
 
@@ -124,11 +133,20 @@ impl SongPage {
 }
 
 impl Render for SongPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_send_overlay(window, cx);
+        let send_ui = self.sends.ui();
         let t = self.theme;
         let border = Hsla::from(t.border);
         let header = track_list::header(&t, self.insert_window, self.send_window, cx);
-        let rows = track_list::rows(&self.project, &t, self.insert_window, self.send_window, cx);
+        let rows = track_list::rows(
+            &self.project,
+            &t,
+            self.insert_window,
+            self.send_window,
+            &send_ui,
+            cx,
+        );
         // Die Spaltentrenner laufen als Linien über die ganze Höhe, auch unter der letzten Zeile.
         let separator = |x: f32| {
             div()
@@ -204,5 +222,6 @@ impl Render for SongPage {
                     // Fläche der Zeitleiste.
                     .child(div().flex_1().h_full().bg(Hsla::from(t.background))),
             )
+            .children(self.send_overlay(window, cx))
     }
 }

@@ -264,6 +264,8 @@ impl Shell {
             match event {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::SetSend(edit) => shell.state.record(*edit),
+                SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
             }
             cx.notify();
         });
