@@ -324,7 +324,9 @@ pub struct StreamHealth {
 impl StreamHealth {
     /// Audio Thread: markiert den Stream als fehlerhaft, ohne Allokation, Sperre oder Ausgabe.
     pub fn mark_failed(&self) {
-        self.failed.store(true, Ordering::Relaxed);
+        // Release: wer das Flag mit Acquire liest, sieht auch die vorher gemerkte Art des
+        // Fehlers aus [`StreamHealth::mark_fault`].
+        self.failed.store(true, Ordering::Release);
         bump(&self.errors);
     }
 
@@ -397,7 +399,7 @@ impl StreamHealth {
 
     /// Ob seit dem Start ein Fehler gemeldet wurde.
     pub fn has_failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+        self.failed.load(Ordering::Acquire)
     }
 }
 

@@ -24,6 +24,9 @@ const RMS_SECS: f32 = 0.010;
 const SMOOTH_SECS: f32 = 0.005;
 /// Kleinster erkannter Pegel (-120 dB), schuetzt vor log10(0).
 const MIN_LEVEL: f32 = 1e-6;
+/// Groesster erkannter Schluesselpegel (+100 dB). Haelt den Effektivwert endlich und
+/// laesst den Detektor nach einer riesigen Spitze schnell wieder arbeiten.
+const MAX_KEY: f32 = 1e5;
 /// Faktor von dB auf den natuerlichen Logarithmus des Amplitudenfaktors.
 const DB_TO_NEPER: f32 = std::f32::consts::LN_10 / 20.0;
 /// Absenkung in dB, ab der die automatische Rueckstellung ganz langsam ist.
@@ -292,8 +295,11 @@ impl Compressor {
 
     /// Erkannter Pegel (linear) eines Kanals.
     fn detect(mode: DetectorMode, ms: &mut f32, rms_coef: f32, key: f32) -> f32 {
+        // Ohne Grenze liesse ein riesiger, endlicher Schluessel key * key ueberlaufen, der
+        // Mittelwert wuerde unendlich und im naechsten Sample NaN.
+        let key = key.abs().min(MAX_KEY);
         match mode {
-            DetectorMode::Peak => key.abs(),
+            DetectorMode::Peak => key,
             DetectorMode::Rms => {
                 *ms = flush_denormal(*ms + rms_coef * (key * key - *ms));
                 ms.sqrt() * SQRT_2
@@ -687,6 +693,29 @@ mod tests {
         assert!(c.gain_reduction_db().is_finite());
         let (a, b) = dc(&mut c, 0.1, 0.1, 480);
         assert!(a.is_finite() && b.is_finite() && a > 0.0);
+    }
+
+    #[test]
+    fn rms_detector_recovers_from_a_huge_key_sample() {
+        // Ein endlicher, aber riesiger Schluessel laesst key * key ueberlaufen.
+        let rms_comp = || {
+            let mut c = fast(-20.0, 4.0, 0.0);
+            c.set_detector(DetectorMode::Rms);
+            c
+        };
+        let want = sine_gain_db(&mut rms_comp(), db_to_lin(-5.0));
+        for huge in [2e19_f32, -1e30, f32::MAX] {
+            let mut c = rms_comp();
+            let mut l = vec![huge];
+            let mut r = vec![huge];
+            c.process(&mut l, &mut r);
+            assert!(c.gain_reduction_db().is_finite());
+            let got = sine_gain_db(&mut c, db_to_lin(-5.0));
+            assert!(
+                (got - want).abs() < 0.3,
+                "key {huge}: got {got} dB, want {want} dB"
+            );
+        }
     }
 
     #[test]
