@@ -1,8 +1,12 @@
 //! Kanalzüge des Mixers: Edits für Lautstärke und Panorama, Hörbarkeit und Reihenfolge.
 
-use rustdaw_model::{Project, TrackId};
+use std::any::Any;
+
+use rustdaw_model::{Project, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
+use crate::mixer::{clamp_pan, format_db, format_pan};
+use crate::song::track_ops::display_order;
 
 /// Setzt die Lautstärke einer Spur. Zurücknehmen stellt den alten Wert wieder her.
 ///
@@ -25,8 +29,40 @@ impl Edit for SetVolumeEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
+    fn apply_project(&self, project: &mut Project) {
+        if let Some(track) = project.track_mut(self.track) {
+            track.volume_db = self.to;
+        }
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        if let Some(track) = project.track_mut(self.track) {
+            track.volume_db = self.from;
+        }
+    }
+
     fn label(&self) -> String {
-        unimplemented!()
+        format!("{} Lautstärke auf {} dB", self.name, format_db(self.to))
+    }
+
+    /// Nimmt einen Edit derselben Spur auf, der dort weitermacht, wo dieser aufhört: der
+    /// gemeinsame Schritt geht von meinem `from` zu seinem `to`. Sonst bleibt alles wie es ist.
+    fn merge(&mut self, next: &dyn Edit) -> bool {
+        let Some(next) = next
+            .as_any()
+            .and_then(|any| any.downcast_ref::<SetVolumeEdit>())
+        else {
+            return false;
+        };
+        if next.track != self.track || next.from != self.to {
+            return false;
+        }
+        self.to = next.to;
+        true
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(self)
     }
 }
 
@@ -50,8 +86,40 @@ impl Edit for SetPanEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
+    fn apply_project(&self, project: &mut Project) {
+        if let Some(track) = project.track_mut(self.track) {
+            track.pan = clamp_pan(self.to);
+        }
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        if let Some(track) = project.track_mut(self.track) {
+            track.pan = clamp_pan(self.from);
+        }
+    }
+
     fn label(&self) -> String {
-        unimplemented!()
+        format!("{} Panorama auf {}", self.name, format_pan(self.to))
+    }
+
+    /// Nimmt einen Edit derselben Spur auf, der dort weitermacht, wo dieser aufhört: der
+    /// gemeinsame Schritt geht von meinem `from` zu seinem `to`. Sonst bleibt alles wie es ist.
+    fn merge(&mut self, next: &dyn Edit) -> bool {
+        let Some(next) = next
+            .as_any()
+            .and_then(|any| any.downcast_ref::<SetPanEdit>())
+        else {
+            return false;
+        };
+        if next.track != self.track || next.from != self.to {
+            return false;
+        }
+        self.to = next.to;
+        true
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(self)
     }
 }
 
@@ -62,15 +130,31 @@ impl Edit for SetPanEdit {
 /// Spur ist zusätzlich hörbar, wenn eine hörbare Spur (keine Bus Spur) einen nicht stummen
 /// Send auf sie hat, auch wenn sie selbst nicht solo ist. Eine unbekannte Spur ist nicht hörbar.
 pub fn is_audible(project: &Project, track: TrackId) -> bool {
-    let _ = (project, track);
-    unimplemented!()
+    let Some(t) = project.track(track) else {
+        return false;
+    };
+    if t.mute {
+        return false;
+    }
+    if !project.tracks.iter().any(|x| x.solo) || t.solo {
+        return true;
+    }
+    t.kind == TrackKind::Bus && project.tracks.iter().any(|x| feeds(x, track))
+}
+
+/// Ob `from` eine hörbare Spur ohne Bus Art ist und einen nicht stummen Send auf `bus` hat.
+/// Hörbar heißt hier: nicht stumm und solo (die Regel gilt nur, wenn es eine Solo Spur gibt).
+fn feeds(from: &rustdaw_model::Track, bus: TrackId) -> bool {
+    from.kind != TrackKind::Bus
+        && from.solo
+        && !from.mute
+        && from.sends.iter().any(|s| s.target == Some(bus) && !s.mute)
 }
 
 /// Die Spuren des Mixers von links nach rechts: erst die normalen Spuren in der Reihenfolge
 /// der Spurliste, dann die Bus Spuren.
 pub fn strip_order(project: &Project) -> Vec<TrackId> {
-    let _ = project;
-    unimplemented!()
+    display_order(project)
 }
 
 #[cfg(test)]
@@ -109,7 +193,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn volume_edit_applies_and_reverts() {
         let mut p = drums();
         let e = volume(0.0, -6.0);
@@ -120,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_edit_applies_and_reverts() {
         let mut p = drums();
         let e = pan(0.0, -0.5);
@@ -131,7 +213,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edits_on_a_missing_track_change_nothing() {
         let mut p = drums();
         let before = p.clone();
@@ -146,7 +227,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edits_create_no_engine_commands() {
         let mut out = Vec::new();
         volume(0.0, -6.0).apply(&mut out);
@@ -155,7 +235,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn labels_are_german_and_name_the_track() {
         assert_eq!(volume(0.0, -6.0).label(), "Drums Lautstärke auf -6.0 dB");
         assert_eq!(
@@ -167,7 +246,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drag_steps_merge_into_one() {
         let mut first = volume(0.0, -1.0);
         assert!(first.merge(&volume(-1.0, -2.0)));
@@ -179,7 +257,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn merge_refuses_other_tracks_gaps_and_types() {
         let mut v = volume(0.0, -1.0);
         let mut other = volume(-1.0, -2.0);
@@ -212,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_solo_everything_unmuted_is_audible() {
         let (mut p, a, b, bus) = mixed();
         flags(&mut p, b, true, false);
@@ -223,7 +299,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn solo_silences_the_others_and_mute_wins() {
         let (mut p, a, b, bus) = mixed();
         flags(&mut p, a, false, true);
@@ -235,7 +310,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bus_is_audible_through_an_audible_send_or_its_own_solo() {
         let (mut p, a, b, bus) = mixed();
         send(&mut p, a, bus);
@@ -257,7 +331,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn strip_order_puts_buses_last() {
         let mut p = Project::new("Test");
         let a = add(&mut p, "A", TrackKind::Audio);

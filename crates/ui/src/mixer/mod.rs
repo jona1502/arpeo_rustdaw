@@ -4,6 +4,8 @@
 
 pub mod strip;
 
+use crate::widgets::slider::{MAX_DB, Scale};
+
 /// Wert, auf den ein Doppelklick den Fader zurücksetzt: 0 dB.
 pub const FADER_RESET_DB: f32 = 0.0;
 
@@ -16,35 +18,53 @@ pub const PAN_RESET: f32 = 0.0;
 /// +6 dB bei 1. Alles ab dem unteren Ende der Kennlinie sowie minus unendlich ergibt 0, nicht
 /// endliche Eingaben (NaN) ebenfalls.
 pub fn db_to_position(db: f32) -> f32 {
-    let _ = db;
-    unimplemented!()
+    Scale::Level.to_frac(db)
 }
 
 /// Pegel in dB für eine Fader Position. Position 0 ist minus unendlich, 1 ist +6 dB, Werte
 /// außerhalb werden geklemmt, NaN ergibt minus unendlich.
 pub fn position_to_db(position: f32) -> f32 {
-    let _ = position;
-    unimplemented!()
+    Scale::Level.from_frac(position)
 }
 
 /// Pegel als Text mit einer Nachkommastelle: "-inf", "-12.0", "0.0", "+3.0". Werte über +6 dB
 /// werden auf +6 geklemmt, NaN gilt als minus unendlich.
 pub fn format_db(db: f32) -> String {
-    let _ = db;
-    unimplemented!()
+    if db.is_nan() {
+        return "-inf".to_string();
+    }
+    let snapped = Scale::Level.snap(db.min(MAX_DB));
+    if !snapped.is_finite() {
+        return "-inf".to_string();
+    }
+    // `+ 0.0` macht aus -0,0 eine 0, damit nie "-0.0" erscheint.
+    let snapped = snapped + 0.0;
+    if snapped > 0.0 {
+        format!("+{snapped:.1}")
+    } else {
+        format!("{snapped:.1}")
+    }
 }
 
 /// Panorama als Text: "C" für die Mitte, "L35" für 35 Prozent links, "R100" für ganz rechts.
 /// Der Wert wird auf -1 bis 1 geklemmt und auf ganze Prozent gerundet, NaN ergibt "C".
 pub fn format_pan(pan: f32) -> String {
-    let _ = pan;
-    unimplemented!()
+    // Auf ganze Prozent runden, der Wert ist durch die Klemmung höchstens 100.
+    let percent = (clamp_pan(pan).abs() * 100.0).round() as u32;
+    match (percent, pan < 0.0) {
+        (0, _) => "C".to_string(),
+        (n, true) => format!("L{n}"),
+        (n, false) => format!("R{n}"),
+    }
 }
 
 /// Klemmt ein Panorama auf -1 bis 1, NaN ergibt 0 (Mitte).
 pub fn clamp_pan(pan: f32) -> f32 {
-    let _ = pan;
-    unimplemented!()
+    if pan.is_nan() {
+        0.0
+    } else {
+        pan.clamp(-1.0, 1.0)
+    }
 }
 
 #[cfg(test)]
@@ -52,7 +72,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn position_endpoints_and_unity() {
         assert_eq!(db_to_position(f32::NEG_INFINITY), 0.0);
         assert_eq!(db_to_position(6.0), 1.0);
@@ -62,7 +81,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn curve_is_monotonic() {
         let mut last = -1.0;
         for i in 0..=600 {
@@ -74,7 +92,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn curve_round_trips() {
         for i in 1..=100 {
             let pos = i as f32 / 100.0;
@@ -88,7 +105,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn curve_survives_odd_input() {
         assert_eq!(db_to_position(f32::NAN), 0.0);
         assert_eq!(db_to_position(f32::INFINITY), 1.0);
@@ -100,7 +116,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn db_text() {
         assert_eq!(format_db(f32::NEG_INFINITY), "-inf");
         assert_eq!(format_db(-100.0), "-inf");
@@ -113,7 +128,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_text() {
         assert_eq!(format_pan(0.0), "C");
         assert_eq!(format_pan(-0.35), "L35");
@@ -124,7 +138,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pan_clamps() {
         assert_eq!(clamp_pan(2.0), 1.0);
         assert_eq!(clamp_pan(-2.0), -1.0);
