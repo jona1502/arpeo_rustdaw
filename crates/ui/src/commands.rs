@@ -140,7 +140,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 29] = [
+    const DEFAULTS: [CommandInfo; 30] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -254,6 +254,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Audio Einstellungen",
             category: "Audio",
             default_keys: &[],
+        },
+        CommandInfo {
+            id: SETTINGS_OPEN,
+            title: "Einstellungen",
+            category: "Einstellungen",
+            default_keys: &["ctrl-,"],
         },
         CommandInfo {
             id: TOOLS_DETECT_TEMPO,
@@ -683,7 +689,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_settings_on_ctrl_comma() {
         let r = default_registry();
         let info = r.get(SETTINGS_OPEN).expect("Befehl fehlt");

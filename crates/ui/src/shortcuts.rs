@@ -424,7 +424,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_settings_shortcut_is_in_the_overview() {
         let groups = all_groups(&default_registry());
         let row = groups

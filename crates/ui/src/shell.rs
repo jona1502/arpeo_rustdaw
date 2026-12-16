@@ -26,10 +26,10 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
-    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    HELP_SHORTCUTS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
+    TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
+    TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
+    VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
     default_registry,
 };
@@ -102,6 +102,8 @@ actions!(
         TogglePage,
         /// Zeigt die Übersicht der Tastenkürzel oder schließt sie (F1).
         ShowShortcuts,
+        /// Öffnet das Einstellungsfenster oder schließt es (Strg+,).
+        OpenSettings,
     ]
 );
 
@@ -975,6 +977,11 @@ impl Shell {
                 self.audio_settings.request_open();
                 cx.notify();
             }
+            // Geöffnet wird beim nächsten Zeichnen, dort gibt es das Fenster für den Fokus.
+            SETTINGS_OPEN => {
+                self.settings_requested = true;
+                cx.notify();
+            }
             HELP_SHORTCUTS => {
                 self.shortcuts_requested = true;
                 cx.notify();
@@ -1448,6 +1455,11 @@ impl Render for Shell {
             .capture_any_mouse_up(cx.listener(|shell, _: &MouseUpEvent, _window, _cx| {
                 shell.drag = None;
             }))
+            .on_action(
+                cx.listener(|shell, _: &OpenSettings, window, cx| {
+                    shell.toggle_settings(window, cx)
+                }),
+            )
             .on_action(cx.listener(|shell, _: &ShowShortcuts, window, cx| {
                 shell.toggle_shortcuts(window, cx)
             }))
