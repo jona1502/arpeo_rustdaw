@@ -242,8 +242,8 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
         // umstellt, entfällt diese Brücke ohnehin.
         Command::SetParam { .. } => None,
         // Die Engine rechnet mit der Tempo Tabelle ihres Plans um, ohne Plan wirkt beides nicht.
-        // Stub bis zum nächsten Commit.
-        Command::Seek { .. } | Command::SetLoop { .. } => None,
+        Command::Seek { tick } => Some(EngineCommand::Seek { tick }),
+        Command::SetLoop { on } => Some(EngineCommand::SetLoop { on }),
     }
 }
 
@@ -747,14 +747,26 @@ impl BridgeCore {
     /// (Kennung 0) gibt es keine Meldung, dann gilt für die Anzeige weiter der Step des
     /// Testmusters.
     fn position_event(&mut self, now: std::time::Instant) -> Option<Event> {
-        // Stub bis zum nächsten Commit.
-        let _ = (
-            now,
-            &self.position,
-            &mut self.last_position,
-            &mut self.position_forced,
-        );
-        None
+        let position = self.position.read();
+        if position.plan == 0 {
+            return None;
+        }
+        let due = match self.last_position {
+            None => true,
+            Some((last, at)) => {
+                self.position_forced
+                    || (last != position && now.duration_since(at) >= POSITION_INTERVAL)
+            }
+        };
+        if !due {
+            return None;
+        }
+        self.position_forced = false;
+        self.last_position = Some((position, now));
+        Some(Event::Position {
+            tick: position.tick,
+            plan: position.plan,
+        })
     }
 }
 
@@ -2154,7 +2166,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn translate_maps_seek_and_loop_to_the_engine() {
         assert!(matches!(
             translate(Command::Seek { tick: 1_920 }),
@@ -2178,7 +2189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_position_is_reported_with_the_plan_and_throttled() {
         // Plan ohne eigenes Tempo: 25 Samples je Tick.
         let (mut core, mut engine) = core_with_plan(rustdaw_engine::Plan::new(1, SR as u32));
@@ -2197,7 +2207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_seek_reaches_the_engine_and_is_reported_at_once() {
         let (mut core, mut engine) = core_with_plan(rustdaw_engine::Plan::new(1, SR as u32));
         let mut buf = vec![0.0f32; 2 * 64];
@@ -2209,7 +2218,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_loop_reaches_the_engine_and_survives_a_new_engine() {
         let mut plan = rustdaw_engine::Plan::new(1, SR as u32);
         // Schleife über die ersten 100 Ticks.
