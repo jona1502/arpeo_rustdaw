@@ -36,6 +36,14 @@ pub fn next_free_color(project: &Project, palette: &[Color]) -> Rgb {
         .unwrap_or(Rgb(0, 0, 0))
 }
 
+/// Wie [`next_free_color`], für eine Liste schon vergebener Farben statt eines Projekts: die
+/// erste Palettenfarbe, die nicht in `used` steht, sonst eine abgeleitete oder gestreute.
+/// Der Import plant mehrere neue Spuren auf einmal und braucht dafür die geplanten Farben mit.
+pub fn free_color_among(used: &[Rgb], palette: &[Color]) -> Rgb {
+    let _ = (used, palette);
+    Rgb(0, 0, 0)
+}
+
 /// Die abgeleitete Variante `round` (ab 1) einer Palettenfarbe: ungerade Runden mischen Weiß
 /// bei, gerade Schwarz, jede Doppelrunde etwas stärker.
 pub fn derived_color(base: Color, round: usize) -> Color {
@@ -397,5 +405,33 @@ mod tests {
         assert_eq!(colour_of(&p, 1), sw(palette[1]));
         crate::history::Edit::revert_project(&edit, &mut p);
         assert_eq!(p, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn free_color_among_matches_next_free_color() {
+        let palette = Theme::dark().track_palette;
+        for n in [0, 1, 5, 16, 17, 40] {
+            let mut p = Project::new("t");
+            let mut used = Vec::new();
+            for _ in 0..n {
+                let c = next_free_color(&p, &palette);
+                assert_eq!(free_color_among(&used, &palette), c, "bei {n} Spuren");
+                add(&mut p, c);
+                used.push(c);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn free_color_among_skips_all_used_colors() {
+        let palette = Theme::dark().track_palette;
+        let mut used: Vec<Rgb> = Vec::new();
+        for _ in 0..60 {
+            let c = free_color_among(&used, &palette);
+            assert!(!used.contains(&c), "{c:?} doppelt vergeben");
+            used.push(c);
+        }
     }
 }

@@ -662,6 +662,60 @@ mod tests {
         assert_ne!(first_unused_color(&more, &theme), first);
     }
 
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_tracks_never_repeat_a_color_even_with_a_full_palette() {
+        let theme = Theme::dark();
+        let mut project = Project::new("t");
+        for (i, c) in theme.track_palette.iter().enumerate() {
+            let id = project.next_track_id();
+            let color = Rgb(c.r, c.g, c.b);
+            project
+                .tracks
+                .push(Track::new(id, format!("S{i}"), color, TrackKind::Audio));
+        }
+        let before = project.tracks.len();
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav", "/a/b.wav"],
+            at(None, 0),
+        );
+        let edit = out.edit.expect("edit");
+        let mut seen: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
+        for entry in &edit.entries {
+            let color = entry.new_track.as_ref().expect("neue Spur").color;
+            assert!(!seen.contains(&color), "{color:?} doppelt vergeben");
+            seen.push(color);
+        }
+        assert_eq!(project.tracks.len(), before, "plan ändert die Spuren nicht");
+    }
+
+    #[test]
+    fn new_tracks_take_the_next_free_palette_colors() {
+        let theme = Theme::dark();
+        let mut project = Project::new("t");
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav", "/a/b.wav"],
+            at(None, 0),
+        );
+        let edit = out.edit.expect("edit");
+        let got: Vec<Rgb> = edit
+            .entries
+            .iter()
+            .map(|e| e.new_track.as_ref().expect("neue Spur").color)
+            .collect();
+        let want: Vec<Rgb> = theme.track_palette[..2]
+            .iter()
+            .map(|c| Rgb(c.r, c.g, c.b))
+            .collect();
+        assert_eq!(got, want);
+    }
+
     // --- Zielspur ---
 
     #[test]
