@@ -124,6 +124,27 @@ impl LevelMeter {
     }
 }
 
+/// Merkt sich, ob der cpal Stream einen Fehler gemeldet hat.
+///
+/// Der Fehler Callback läuft unter ALSA im Audio Thread und darf dort weder ausgeben noch
+/// sperren. Er setzt nur das Flag, gemeldet wird außerhalb des Audio Threads.
+#[derive(Debug, Default)]
+pub struct StreamHealth {
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl StreamHealth {
+    /// Audio Thread: markiert den Stream als fehlerhaft, ohne Allokation, Sperre oder Ausgabe.
+    pub fn mark_failed(&self) {
+        self.failed.store(true, Ordering::Relaxed);
+    }
+
+    /// Ob seit dem Start ein Fehler gemeldet wurde.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+}
+
 /// Der Inhalt des Audio Callbacks: rendert `data` und misst den Pegel.
 ///
 /// Die Engine rendert immer Stereo. Hat das Gerät mehr oder weniger Kanäle, geht das Ergebnis
@@ -143,6 +164,8 @@ pub fn render_block(
     if channels == 2 {
         engine.render(data);
         meter.publish(data);
+        // Ein Rest ohne vollen Frame wird nicht gerendert, cpal hielte sonst alte Werte.
+        data.as_chunks_mut::<2>().1.fill(0.0);
         return;
     }
     if channels == 0 {
@@ -158,7 +181,8 @@ pub fn render_block(
         engine.render(stereo);
         meter.publish(stereo);
         let (frames_in, _) = stereo.as_chunks::<2>();
-        for (&[left, right], dst) in frames_in.iter().zip(chunk.chunks_exact_mut(channels)) {
+        let mut frames_out = chunk.chunks_exact_mut(channels);
+        for (&[left, right], dst) in frames_in.iter().zip(&mut frames_out) {
             for (k, out) in dst.iter_mut().enumerate() {
                 *out = match k {
                     0 => left,
@@ -167,6 +191,8 @@ pub fn render_block(
                 };
             }
         }
+        // Lose Samples ohne vollen Frame bekommen Stille statt alter Pufferwerte.
+        frames_out.into_remainder().fill(0.0);
     }
 }
 
@@ -285,7 +311,14 @@ impl BridgeCore {
 /// Hält den cpal Stream am Leben, mit dem Drop endet der Ton.
 #[cfg(feature = "audio")]
 pub struct EngineBridge {
+    // Nur die `EngineLink` Impl hinter `gui` liest den Kern.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     core: BridgeCore,
+    // Nur die `EngineLink` Impl hinter `gui` meldet Stream Fehler.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    health: Arc<StreamHealth>,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    error_reported: bool,
     _stream: Option<cpal::Stream>,
 }
 
@@ -316,6 +349,8 @@ impl EngineBridge {
         let (core, _engine) = BridgeCore::demo(48_000.0);
         Self {
             core,
+            health: Arc::default(),
+            error_reported: false,
             _stream: None,
         }
     }
@@ -341,12 +376,15 @@ impl EngineBridge {
         let (core, mut engine) = BridgeCore::demo(sample_rate);
         let meter = core.meter();
         let mut scratch = [0.0f32; SCRATCH_LEN];
+        let health = Arc::new(StreamHealth::default());
+        let health_cb = Arc::clone(&health);
         let stream = device.build_output_stream(
             &config,
             move |data: &mut [f32], _| {
                 render_block(&mut engine, &mut scratch, data, channels, &meter);
             },
-            |err| eprintln!("Audio Fehler {err}"),
+            // Läuft unter ALSA im Audio Thread: nur das Flag setzen, nicht ausgeben.
+            move |_err| health_cb.mark_failed(),
             None,
         )?;
         stream.play()?;
@@ -356,6 +394,8 @@ impl EngineBridge {
         );
         Ok(Self {
             core,
+            health,
+            error_reported: false,
             _stream: Some(stream),
         })
     }
@@ -368,6 +408,11 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     }
 
     fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        // UI Thread: einen Stream Fehler genau einmal melden, nicht bei jedem Poll.
+        if !self.error_reported && self.health.has_failed() {
+            self.error_reported = true;
+            eprintln!("rustdaw: der Audio Stream hat einen Fehler gemeldet, der Ton kann fehlen");
+        }
         self.core.poll(sink);
     }
 }
@@ -712,6 +757,31 @@ mod tests {
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 0, &meter);
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 1, &meter);
         render_block(&mut engine, &mut scratch, &mut [0.0; 7], 2, &meter);
+    }
+
+    #[test]
+    fn stream_health_remembers_a_failure() {
+        let health = StreamHealth::default();
+        assert!(!health.has_failed());
+        health.mark_failed();
+        assert!(health.has_failed());
+        health.mark_failed();
+        assert!(health.has_failed());
+    }
+
+    #[test]
+    fn samples_past_the_last_full_frame_are_silenced() {
+        let (core, mut engine) = BridgeCore::demo(SR);
+        let meter = core.meter();
+        let mut scratch = [0.0; SCRATCH_LEN];
+        // Stereo mit ungerader Länge: das letzte Sample gehört zu keinem Frame.
+        let mut stereo = [1.0f32; 7];
+        render_block(&mut engine, &mut scratch, &mut stereo, 2, &meter);
+        assert_eq!(stereo[6], 0.0);
+        // Sechs Kanäle, 2 volle Frames plus 3 lose Samples.
+        let mut surround = [1.0f32; 15];
+        render_block(&mut engine, &mut scratch, &mut surround, 6, &meter);
+        assert!(surround[12..].iter().all(|&s| s == 0.0));
     }
 
     #[cfg(feature = "audio")]
