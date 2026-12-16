@@ -7,7 +7,7 @@ use gpui::{
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event};
 
-use crate::theme::Theme;
+use crate::theme::{Color, Theme};
 
 /// Breite der Spalte mit dem Spurnamen in Pixeln.
 pub const NAME_WIDTH: f32 = 72.0;
@@ -209,6 +209,13 @@ pub fn pulse_percent(elapsed: std::time::Duration) -> u8 {
     }
     // ms < PULSE_MS, der Wert liegt zwischen 1 und 100.
     (100 - ms * 100 / PULSE_MS) as u8
+}
+
+/// Füllfarbe einer Zelle: Steps in `accent`, leere Zellen wechseln je Taktschlag die Tönung,
+/// die Spalte des Playheads ist heller und ein eben ausgelöster Step leuchtet mit `pulse`
+/// Prozent auf.
+pub fn cell_fill(_t: &Theme, _on: bool, _step: usize, _playing: bool, _pulse: u8) -> Color {
+    todo!("implemented in next commit")
 }
 
 /// Eine Änderung des Grids, die als ein Undo Schritt gilt.
@@ -929,5 +936,49 @@ mod tests {
         let mid = pulse_percent(Duration::from_millis(60));
         assert!(mid > 0 && mid < 100, "{mid}");
         assert_eq!(pulse_percent(Duration::from_millis(500)), 0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_idle_step_is_drawn_in_the_accent() {
+        let t = Theme::dark();
+        assert_eq!(cell_fill(&t, true, 3, false, 0), t.accent);
+        assert_eq!(cell_fill(&t, true, 9, false, 0), t.accent);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_firing_step_is_lighter_the_stronger_the_pulse() {
+        let t = Theme::dark();
+        let lum = |c: Color| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
+        let strong = cell_fill(&t, true, 4, true, 100);
+        let weak = cell_fill(&t, true, 4, true, 30);
+        let none = cell_fill(&t, true, 4, true, 0);
+        assert_eq!(none, t.accent);
+        assert!(lum(strong) > lum(weak) && lum(weak) > lum(none));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_cells_alternate_the_tint_per_beat() {
+        let t = Theme::dark();
+        let first = cell_fill(&t, false, 0, false, 0);
+        assert_eq!(first, cell_fill(&t, false, 3, false, 0));
+        let second = cell_fill(&t, false, 4, false, 0);
+        assert_eq!(second, cell_fill(&t, false, 7, false, 0));
+        assert_ne!(first, second);
+        assert_eq!(first, cell_fill(&t, false, 8, false, 0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_playing_column_stands_out_on_empty_cells_too() {
+        let t = Theme::dark();
+        for step in [0, 4] {
+            assert_ne!(
+                cell_fill(&t, false, step, true, 0),
+                cell_fill(&t, false, step, false, 0)
+            );
+        }
     }
 }
