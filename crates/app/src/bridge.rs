@@ -142,6 +142,8 @@ pub fn render_block(
     if channels == 2 {
         engine.render(data);
         meter.publish(data);
+        // Ein Rest ohne vollen Frame wird nicht gerendert, cpal hielte sonst alte Werte.
+        data.as_chunks_mut::<2>().1.fill(0.0);
         return;
     }
     if channels == 0 {
@@ -157,7 +159,8 @@ pub fn render_block(
         engine.render(stereo);
         meter.publish(stereo);
         let (frames_in, _) = stereo.as_chunks::<2>();
-        for (&[left, right], dst) in frames_in.iter().zip(chunk.chunks_exact_mut(channels)) {
+        let mut frames_out = chunk.chunks_exact_mut(channels);
+        for (&[left, right], dst) in frames_in.iter().zip(&mut frames_out) {
             for (k, out) in dst.iter_mut().enumerate() {
                 *out = match k {
                     0 => left,
@@ -166,6 +169,8 @@ pub fn render_block(
                 };
             }
         }
+        // Lose Samples ohne vollen Frame bekommen Stille statt alter Pufferwerte.
+        frames_out.into_remainder().fill(0.0);
     }
 }
 
@@ -661,7 +666,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn samples_past_the_last_full_frame_are_silenced() {
         let (core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
