@@ -6,7 +6,7 @@
 //! Werte trägt (ADR 0017 Nachtrag, ADR 0019). Die Oberfläche kennt `dsp` nicht, deshalb
 //! steht sie hier doppelt.
 
-use crate::widgets::knob::KnobSpec;
+use crate::widgets::knob::{KnobSpec, Mapping, Unit};
 
 /// Art eines eingebauten Effekts, entspricht `InsertKind` der Engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,18 +55,33 @@ impl FxParam {
 impl FxKind {
     /// Die Art zum Effektnamen im Modell ("EQ", "Delay", "Reverb", "Limiter"), `None` für
     /// alle anderen Namen.
-    pub fn from_name(_name: &str) -> Option<Self> {
-        todo!()
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "EQ" => Some(Self::Eq),
+            "Delay" => Some(Self::Delay),
+            "Reverb" => Some(Self::Reverb),
+            "Limiter" => Some(Self::Limiter),
+            _ => None,
+        }
     }
 
     /// Anzahl der Parameter, wie `InsertKind::param_count` der Engine.
     pub fn param_count(self) -> usize {
-        todo!()
+        match self {
+            Self::Eq => EQ_BANDS * 4,
+            Self::Delay | Self::Reverb => 5,
+            Self::Limiter => 2,
+        }
     }
 
     /// Der Parameter mit dem Engine Index `index`, `None` jenseits der Tabelle.
-    pub fn param(self, _index: usize) -> Option<FxParam> {
-        todo!()
+    pub fn param(self, index: usize) -> Option<FxParam> {
+        match self {
+            Self::Eq => eq_param(index),
+            Self::Delay => DELAY.get(index).copied(),
+            Self::Reverb => REVERB.get(index).copied(),
+            Self::Limiter => LIMITER.get(index).copied(),
+        }
     }
 }
 
@@ -74,9 +89,101 @@ impl FxKind {
 pub const EQ_BANDS: usize = 5;
 
 /// Name des EQ Bandes (0 bis 4).
-pub fn eq_band_name(_band: usize) -> &'static str {
-    todo!()
+pub fn eq_band_name(band: usize) -> &'static str {
+    ["Low Shelf", "Peak 1", "Peak 2", "Peak 3", "High Shelf"]
+        .get(band)
+        .copied()
+        .unwrap_or("?")
 }
+
+/// Standardfrequenzen der EQ Bänder in Hz.
+const EQ_FREQS: [f32; EQ_BANDS] = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
+
+/// Ein Regler als Tabelleneintrag.
+const fn knob(name: &'static str, spec: KnobSpec) -> FxParam {
+    FxParam {
+        name,
+        control: Control::Knob(spec),
+    }
+}
+
+/// Ein EQ Parameter: 0 bis 14 Band mal 3 plus Feld (Frequenz, Güte, Gain), 15 bis 19 Schalter.
+fn eq_param(index: usize) -> Option<FxParam> {
+    if let Some(band) = index.checked_sub(EQ_BANDS * 3) {
+        return (band < EQ_BANDS).then_some(FxParam {
+            name: "Band an",
+            control: Control::Toggle { default: true },
+        });
+    }
+    let band = index / 3;
+    let shelf = band == 0 || band == EQ_BANDS - 1;
+    let freq = *EQ_FREQS.get(band)?;
+    let q_default = if shelf {
+        std::f32::consts::FRAC_1_SQRT_2
+    } else {
+        1.0
+    };
+    Some(match index % 3 {
+        0 => knob(
+            "Freq",
+            KnobSpec::new(20.0, 20_000.0, freq, Mapping::Log, Unit::Hz),
+        ),
+        1 => knob(
+            "Q",
+            KnobSpec::new(0.1, 20.0, q_default, Mapping::Log, Unit::None),
+        ),
+        _ => knob(
+            "Gain",
+            KnobSpec::new(-36.0, 36.0, 0.0, Mapping::Linear, Unit::Db),
+        ),
+    })
+}
+
+const fn percent(default: f32, max: f32) -> KnobSpec {
+    KnobSpec::new(0.0, max, default, Mapping::Linear, Unit::Percent)
+}
+
+/// Delay: Zeit, Rückkopplung, Mischung, Ping Pong, Dämpfung.
+const DELAY: [FxParam; 5] = [
+    knob(
+        "Zeit",
+        KnobSpec::new(0.0, 2000.0, 250.0, Mapping::Log, Unit::Ms),
+    ),
+    knob("Feedback", percent(0.35, 0.95)),
+    knob("Mix", percent(0.3, 1.0)),
+    FxParam {
+        name: "Ping Pong",
+        control: Control::Toggle { default: false },
+    },
+    knob(
+        "Dämpfung",
+        KnobSpec::new(100.0, 20_000.0, 8000.0, Mapping::Log, Unit::Hz),
+    ),
+];
+
+/// Reverb: Raum, Dämpfung, Breite, Mischung, Vorverzögerung.
+const REVERB: [FxParam; 5] = [
+    knob("Raum", percent(0.5, 1.0)),
+    knob("Dämpfung", percent(0.5, 1.0)),
+    knob("Breite", percent(1.0, 1.0)),
+    knob("Mix", percent(0.3, 1.0)),
+    knob(
+        "Pre-Delay",
+        KnobSpec::new(0.0, 200.0, 0.0, Mapping::Linear, Unit::Ms),
+    ),
+];
+
+/// Limiter: Obergrenze, Rückstellzeit.
+const LIMITER: [FxParam; 2] = [
+    knob(
+        "Ceiling",
+        KnobSpec::new(-60.0, 0.0, 0.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Release",
+        KnobSpec::new(1.0, 2000.0, 100.0, Mapping::Log, Unit::Ms),
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -91,7 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn names_map_to_kinds_and_unknown_stay_none() {
         assert_eq!(FxKind::from_name("EQ"), Some(FxKind::Eq));
         assert_eq!(FxKind::from_name("Delay"), Some(FxKind::Delay));
@@ -103,7 +209,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn counts_match_the_engine_table() {
         assert_eq!(FxKind::Eq.param_count(), 20);
         assert_eq!(FxKind::Delay.param_count(), 5);
@@ -116,7 +221,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn eq_indices_follow_band_times_three_plus_field() {
         let freq_default = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
         for (band, &freq) in freq_default.iter().enumerate() {
@@ -146,7 +250,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delay_table_matches_the_engine() {
         let time = knob(FxKind::Delay, 0);
         assert_eq!(
@@ -175,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reverb_and_limiter_tables_match_the_engine() {
         let expect = [
             (0.0, 1.0, 0.5),
@@ -209,7 +311,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_default_lies_inside_its_range_and_has_a_name() {
         for kind in [FxKind::Eq, FxKind::Delay, FxKind::Reverb, FxKind::Limiter] {
             for i in 0..kind.param_count() {
