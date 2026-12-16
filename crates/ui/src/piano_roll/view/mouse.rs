@@ -4,13 +4,14 @@ use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollEvent, Wi
 use rustdaw_model::Tick;
 
 use super::super::chords::Chord;
+use super::super::cliplen::{handle_hit, snap_clip_length};
 use super::super::geometry::{
     KEYS_W, ROW_H, clamp_scroll_y, edge_zone_ticks, indices_of, velocity_hit, y_to_pitch,
     y_to_velocity,
 };
 use super::super::notes::{NotePart, hit_test, place_chord, place_note};
 use super::drag::{Drag, DragKind, Pointer};
-use super::{Layout, NotesEdit, PianoRollView};
+use super::{Layout, NotesEdit, PianoRollEvent, PianoRollView};
 use crate::timeline::input::{WHEEL_LINE_PX, Wheel, wheel_action};
 
 impl PianoRollView {
@@ -50,6 +51,13 @@ impl PianoRollView {
         };
         let (x, y) = self.local(event.position);
         if x < KEYS_W || y < 0.0 || self.open.is_none() {
+            return;
+        }
+        if let Some(open) = self.open.as_ref()
+            && handle_hit(&self.viewport, open.length, x - KEYS_W, y)
+        {
+            self.clip_drag = Some(open.length);
+            cx.notify();
             return;
         }
         if y < layout.grid_h {
@@ -184,10 +192,14 @@ impl PianoRollView {
         let Some(layout) = self.layout() else {
             return;
         };
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.clip_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let pointer = self.pointer(event.position, layout);
-                self.drag_to(pointer, cx);
+                if self.clip_drag.is_some() {
+                    self.clip_length_to(pointer.tick, cx);
+                } else {
+                    self.drag_to(pointer, cx);
+                }
             } else {
                 // Die Taste wurde außerhalb losgelassen, ohne dass wir es erfuhren.
                 self.finish_drag(cx);
@@ -195,22 +207,50 @@ impl PianoRollView {
             return;
         }
         let (x, y) = self.local(event.position);
-        let edge = self.open.as_ref().is_some_and(|open| {
-            let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)).max(0.0) as u64);
-            x >= KEYS_W
-                && y < layout.grid_h
-                && y_to_pitch(y, ROW_H, self.scroll_y)
-                    .and_then(|p| hit_test(&open.notes, tick, p, edge_zone_ticks(&self.viewport)))
-                    .is_some_and(|h| h.part == NotePart::RightEdge)
+        let on_handle = self.open.as_ref().is_some_and(|open| {
+            x >= KEYS_W && handle_hit(&self.viewport, open.length, x - KEYS_W, y)
         });
+        let edge = on_handle
+            || self.open.as_ref().is_some_and(|open| {
+                let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)).max(0.0) as u64);
+                x >= KEYS_W
+                    && y < layout.grid_h
+                    && y_to_pitch(y, ROW_H, self.scroll_y)
+                        .and_then(|p| {
+                            hit_test(&open.notes, tick, p, edge_zone_ticks(&self.viewport))
+                        })
+                        .is_some_and(|h| h.part == NotePart::RightEdge)
+            });
         if edge != self.hover_edge {
             self.hover_edge = edge;
             cx.notify();
         }
     }
 
+    /// Setzt die Vorschau der Clip Länge auf den Zeigerstand `tick` (relativ zum Clipanfang).
+    fn clip_length_to(&mut self, tick: f64, cx: &mut Context<Self>) {
+        let (Some(start), Some(open)) = (self.clip_drag, self.open.as_mut()) else {
+            return;
+        };
+        open.length = snap_clip_length(tick, start, self.grid);
+        cx.notify();
+    }
+
     /// Beendet den Zug und meldet die Änderung, falls es eine gibt.
     pub(super) fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(start) = self.clip_drag.take() {
+            if let Some(open) = self.open.as_ref()
+                && open.length != start
+            {
+                cx.emit(PianoRollEvent::ClipLength {
+                    track: open.track,
+                    clip: open.clip,
+                    length: open.length,
+                });
+            }
+            cx.notify();
+            return;
+        }
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -228,6 +268,13 @@ impl PianoRollView {
 
     /// Bricht den Zug ab und stellt die Noten vom Anfassen wieder her.
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(start) = self.clip_drag.take() {
+            if let Some(open) = self.open.as_mut() {
+                open.length = start;
+            }
+            cx.notify();
+            return true;
+        }
         let (Some(drag), Some(open)) = (self.drag.take(), self.open.as_mut()) else {
             return false;
         };
