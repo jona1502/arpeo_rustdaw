@@ -690,6 +690,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn rms_detector_recovers_from_a_huge_key_sample() {
+        // Ein endlicher, aber riesiger Schluessel laesst key * key ueberlaufen.
+        let rms_comp = || {
+            let mut c = fast(-20.0, 4.0, 0.0);
+            c.set_detector(DetectorMode::Rms);
+            c
+        };
+        let want = sine_gain_db(&mut rms_comp(), db_to_lin(-5.0));
+        for huge in [2e19_f32, -1e30, f32::MAX] {
+            let mut c = rms_comp();
+            let mut l = vec![huge];
+            let mut r = vec![huge];
+            c.process(&mut l, &mut r);
+            assert!(c.gain_reduction_db().is_finite());
+            let got = sine_gain_db(&mut c, db_to_lin(-5.0));
+            assert!(
+                (got - want).abs() < 0.3,
+                "key {huge}: got {got} dB, want {want} dB"
+            );
+        }
+    }
+
+    #[test]
     fn reset_clears_state() {
         let mut c = fast(-30.0, 100.0, 0.0);
         c.set_detector(DetectorMode::Rms);
