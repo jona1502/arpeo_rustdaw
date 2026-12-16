@@ -16,7 +16,7 @@ use super::menu::Menu;
 use super::parts::divider;
 use super::state::{ChromeState, LevelZone, level_zone};
 use crate::assets::{Icon, icon};
-use crate::commands::default_registry;
+use crate::commands::{AUDIO_SETTINGS, default_registry};
 use crate::design::{
     CPU_BAR_H, CPU_BAR_W, FONT_LOGO, FONT_STATUS, FONT_TITLE, ICON_WINDOW, MASTER_METER_H,
     MASTER_METER_W, STATUS_DOT, TITLEBAR_H, WINDOW_BUTTON_W,
@@ -135,7 +135,7 @@ pub fn view(
                 .px(px(20.0))
                 .children(status),
         )
-        .child(audio_status(&props.chrome.audio, props.meter, &t))
+        .child(audio_status(&props.chrome.audio, props.meter, &t, cx))
         .when(csd, |bar| bar.child(window_buttons(&t)))
 }
 
@@ -160,11 +160,17 @@ fn drag_area(csd: bool, cx: &mut Context<Shell>) -> Div {
     )
 }
 
-/// Punkt, Host, Rate, Puffer, kleine Pegelanzeige und CPU.
+/// Punkt, Host, Rate, Puffer, kleine Pegelanzeige und CPU. Ein Klick darauf öffnet die Audio
+/// Einstellungen.
 ///
 /// CPU gibt es im Protokoll noch nicht (kein Ereignis dafür), die Anzeige bleibt "CPU –" mit
 /// leerem Balken.
-fn audio_status(audio: &AudioInfo, meter: &MeterState, t: &Theme) -> impl IntoElement + use<> {
+fn audio_status(
+    audio: &AudioInfo,
+    meter: &MeterState,
+    t: &Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
     let dot = if audio.is_running() {
         t.status_ok
     } else {
@@ -177,13 +183,26 @@ fn audio_status(audio: &AudioInfo, meter: &MeterState, t: &Theme) -> impl IntoEl
             .text_color(Hsla::from(t.text))
             .child(s)
     };
-    let mut row = div().flex().flex_none().items_center().gap(px(13.0)).child(
-        div()
-            .flex_none()
-            .size(px(STATUS_DOT))
-            .rounded_full()
-            .bg(Hsla::from(dot)),
-    );
+    let mut row = div()
+        .id("audio-status")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(13.0))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|shell, _: &MouseDownEvent, _window, cx| {
+                shell.run_command(AUDIO_SETTINGS, cx);
+            }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .size(px(STATUS_DOT))
+                .rounded_full()
+                .bg(Hsla::from(dot)),
+        );
     for (ix, part) in audio.parts().into_iter().enumerate() {
         if ix > 0 {
             row = row.child(divider(t, 11.0));
