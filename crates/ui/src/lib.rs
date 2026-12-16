@@ -2,10 +2,12 @@
 #![deny(missing_docs)]
 
 pub mod browser;
+pub mod commands;
 pub mod dnd;
 pub mod layout;
 pub mod link;
 pub mod meter;
+pub mod palette;
 pub mod shell;
 pub mod step_grid;
 pub mod theme;
@@ -17,6 +19,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use link::EngineLink;
+use palette::OpenCommandPalette;
 use shell::ToggleTheme;
 use step_grid::TrackRow;
 use transport::TogglePlay;
@@ -41,6 +44,7 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
             cx.bind_keys([
                 KeyBinding::new("space", TogglePlay, Some("Shell")),
                 KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
+                KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
             ]);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(

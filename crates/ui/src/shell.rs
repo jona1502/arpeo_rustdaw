@@ -3,16 +3,21 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Context, Entity, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, actions, div, px,
 };
 
 use crate::browser::{Browser, StatusMessage};
+use crate::commands::{
+    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_TOGGLE_THEME,
+    default_registry,
+};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
+use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::transport::{self, TogglePlay, TransportState};
@@ -131,6 +136,8 @@ pub struct Shell {
     _grid_commands: Subscription,
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
+    /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
+    palette: Option<(Entity<Palette>, Subscription)>,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
     _poller: Task<()>,
 }
@@ -170,6 +177,7 @@ impl Shell {
             status: None,
             _grid_commands: grid_commands,
             _browser_status: browser_status,
+            palette: None,
             _poller: poller,
         }
     }
@@ -222,6 +230,53 @@ impl Shell {
         cx.notify();
     }
 
+    /// Öffnet die Befehlspalette mit Fokus darin, oder schließt sie, wenn sie offen ist.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let theme = self.theme;
+        let palette = cx.new(|cx| {
+            let mut palette = Palette::new(default_registry(), cx);
+            palette.set_theme(theme);
+            palette
+        });
+        let sub = cx.subscribe_in(
+            &palette,
+            window,
+            |shell, _palette, event: &PaletteEvent, window, cx| {
+                shell.close_palette(window, cx);
+                if let PaletteEvent::Run(id) = event {
+                    shell.run_command(*id, cx);
+                }
+            },
+        );
+        let focus = palette.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.palette = Some((palette, sub));
+        cx.notify();
+    }
+
+    /// Schließt die Palette und gibt den Fokus an die Shell zurück.
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Führt den Befehl zur Kennung aus. Unbekannte Kennungen tun nichts.
+    fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
+        match id {
+            TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
+            TRANSPORT_PLAY => self.play(cx),
+            TRANSPORT_STOP => self.stop(cx),
+            VIEW_TOGGLE_THEME => self.toggle_theme(cx),
+            _ => {}
+        }
+    }
+
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.state.play();
         self.forward_events(cx);
@@ -271,11 +326,16 @@ impl Render for Shell {
             .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_theme(cx)))
             .child(theme_label);
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
-        div()
+        let palette = self.palette.as_ref().map(|(p, _)| p.clone());
+        // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
+        let root = div()
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
+            .on_action(cx.listener(|shell, _: &OpenCommandPalette, window, cx| {
+                shell.toggle_palette(window, cx)
+            }))
             .flex()
             .flex_col()
             .size_full()
@@ -360,7 +420,8 @@ impl Render for Shell {
                     .child(status)
                     .child(div().flex_1())
                     .child(theme_button),
-            )
+            );
+        div().size_full().child(root).children(palette)
     }
 }
 
