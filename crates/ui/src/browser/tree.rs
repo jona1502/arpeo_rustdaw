@@ -143,6 +143,14 @@ pub fn default_places(
     places
 }
 
+/// Ob `name` den Filter trifft: Teilzeichenfolge ohne Rücksicht auf Groß und Kleinschreibung.
+///
+/// Ein leerer Filter trifft alles.
+pub fn name_matches(name: &str, filter: &str) -> bool {
+    let _ = (name, filter);
+    todo!("implemented in next commit")
+}
+
 /// Zustand des Baums: die Orte und die aufgeklappten Ordner mit ihrem gelesenen Inhalt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TreeState {
@@ -199,6 +207,14 @@ impl TreeState {
             self.push_row(&mut rows, place, name, 0, RowKind::Place);
         }
         rows
+    }
+
+    /// Der Baum nach Filter: Dateien, die treffen, und Ordner, die treffen oder unter denen
+    /// ein bereits geladener Eintrag trifft. Zugeklappte Ordner werden nicht gelesen. Hinweiszeilen
+    /// („nicht lesbar“, „… N weitere“) entfallen. Ein leerer Filter liefert [`TreeState::rows`].
+    pub fn rows_filtered(&self, filter: &str) -> Vec<Row> {
+        let _ = filter;
+        todo!("implemented in next commit")
     }
 
     /// Hängt eine Zeile an und, wenn der Ordner offen ist, darunter seinen Inhalt.
@@ -474,5 +490,75 @@ mod tests {
         assert_eq!(more.depth, 1);
         assert_eq!(rows.last().unwrap().kind, RowKind::Unreadable);
         assert_eq!(rows.last().unwrap().depth, 1);
+    }
+
+    /// Baum mit /r (offen: Drums offen mit kick.wav und snare.wav, Vocals zu, loop.wav).
+    fn filter_tree() -> (TempDir, TreeState) {
+        let t = TempDir::new("rowsfilter");
+        t.file("Drums/kick.wav");
+        t.file("Drums/Snare.wav");
+        t.dir("Vocals");
+        t.file("loop.wav");
+        let mut tree = TreeState::new(vec![t.path().to_path_buf()]);
+        tree.toggle(t.path());
+        tree.toggle(&t.path().join("Drums"));
+        (t, tree)
+    }
+
+    fn row_names(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn name_matches_ignores_case_and_empty_matches_all() {
+        assert!(name_matches("Kick.WAV", "kick"));
+        assert!(name_matches("kick.wav", "ICK.w"));
+        assert!(name_matches("kick.wav", ""));
+        assert!(!name_matches("kick.wav", "snare"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_filter_is_the_plain_tree() {
+        let (_t, tree) = filter_tree();
+        assert_eq!(tree.rows_filtered(""), tree.rows());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn filter_keeps_matching_files_and_their_ancestors() {
+        let (t, tree) = filter_tree();
+        let rows = tree.rows_filtered("SNARE");
+        let place = t.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(row_names(&rows), [place.as_str(), "Drums", "Snare.wav"]);
+        assert!(rows.iter().all(|r| r.kind != RowKind::More(0)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn filter_matching_a_folder_shows_that_folder_only() {
+        let (t, tree) = filter_tree();
+        let rows = tree.rows_filtered("vocal");
+        let place = t.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(row_names(&rows), [place.as_str(), "Vocals"]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn filter_does_not_read_closed_folders() {
+        let t = TempDir::new("rowslazy");
+        t.file("Closed/hidden-match.wav");
+        let mut tree = TreeState::new(vec![t.path().to_path_buf()]);
+        tree.toggle(t.path());
+        assert!(tree.rows_filtered("hidden-match").is_empty());
+        assert!(!tree.is_expanded(&t.path().join("Closed")));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn filter_without_hits_is_empty_and_hides_hints() {
+        let (_t, tree) = filter_tree();
+        assert!(tree.rows_filtered("zzz").is_empty());
     }
 }

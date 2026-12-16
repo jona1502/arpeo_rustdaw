@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod nav;
 pub mod tree;
 
 use tree::{RowKind, TreeState, default_places};
