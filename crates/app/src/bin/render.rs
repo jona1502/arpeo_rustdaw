@@ -11,7 +11,7 @@ fn main() {
     let bpm: f32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(120.0);
 
     let sr = 44100u32;
-    let (mut engine, tx) = demo_engine(sr as f32);
+    let (mut engine, mut tx) = demo_engine(sr as f32);
     tx.send(Command::SetBpm(bpm)).unwrap();
     tx.send(Command::Play).unwrap();
 

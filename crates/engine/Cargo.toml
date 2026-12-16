@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 rustdaw-dsp = { path = "../dsp" }
+rtrb = { workspace = true }

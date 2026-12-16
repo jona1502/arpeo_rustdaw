@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sr = config.sample_rate.0 as f32;
     let channels = config.channels as usize;
 
-    let (mut engine, tx) = demo_engine(sr);
+    let (mut engine, mut tx) = demo_engine(sr);
     let playhead = engine.playhead();
     let names = engine.track_names();
     let mut pattern = engine.pattern_snapshot();
