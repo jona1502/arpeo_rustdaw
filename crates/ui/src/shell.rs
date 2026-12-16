@@ -16,10 +16,10 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
+    TRACK_ADD_SEND, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, TITLEBAR_H, TRANSPORT_H};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
@@ -34,7 +34,7 @@ use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::transport::{TogglePlay, TransportState};
-use rustdaw_model::Project;
+use rustdaw_model::{Project, TrackKind};
 use rustdaw_protocol::{Command, Event};
 
 actions!(
@@ -264,6 +264,8 @@ impl Shell {
             match event {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ReplaceProject(edit) => shell.state.record((**edit).clone()),
             }
             cx.notify();
         });
@@ -462,6 +464,13 @@ impl Shell {
             TRACK_ADD_SEND => self
                 .song_page
                 .update(cx, |page, cx| page.add_send_track(cx)),
+            TRACK_ADD_AUDIO => self
+                .song_page
+                .update(cx, |page, cx| page.add_track(TrackKind::Audio, cx)),
+            TRACK_ADD_MIDI => self
+                .song_page
+                .update(cx, |page, cx| page.add_track(TrackKind::Midi, cx)),
+            FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             EDIT_UNDO => self.undo(cx),
             EDIT_REDO => self.redo(cx),
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
