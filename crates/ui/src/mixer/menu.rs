@@ -4,6 +4,9 @@
 use rustdaw_model::{Project, Rgb, Track, TrackId};
 
 use super::view::MixerEvent;
+use super::{FADER_RESET_DB, PAN_RESET};
+use crate::history::TrackFlag;
+use crate::song::colors::set_color_edit;
 
 /// Die Art eines Kanalzugs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,40 +36,87 @@ pub enum StripAction {
 
 /// Die Einträge des Menüs in Anzeigereihenfolge. Der Master hat keine.
 pub fn strip_menu(kind: StripKind) -> &'static [StripAction] {
-    let _ = kind;
-    &[]
+    match kind {
+        StripKind::Track => &[
+            StripAction::Rename,
+            StripAction::Colors,
+            StripAction::ToggleMute,
+            StripAction::ToggleSolo,
+            StripAction::ResetFader,
+            StripAction::ResetPan,
+        ],
+        StripKind::Master => &[],
+    }
 }
 
 /// Beschriftung eines Eintrags. Mute und Solo bekommen ein Häkchen, solange sie an sind.
 pub fn action_label(action: StripAction, track: &Track) -> String {
-    let _ = (action, track);
-    String::new()
+    let checked = |on: bool, text: &str| {
+        if on {
+            format!("\u{2713} {text}")
+        } else {
+            text.to_string()
+        }
+    };
+    match action {
+        StripAction::Rename => "Umbenennen".to_string(),
+        StripAction::Colors => "Farbe".to_string(),
+        StripAction::ToggleMute => checked(track.mute, "Stumm"),
+        StripAction::ToggleSolo => checked(track.solo, "Solo"),
+        StripAction::ResetFader => "Fader zurücksetzen".to_string(),
+        StripAction::ResetPan => "Pan zurücksetzen".to_string(),
+    }
 }
 
 /// Das Ereignis zu einem Eintrag. `None` für Umbenennen und Farbe (die öffnen nur Oberfläche)
 /// und für ein Zurücksetzen, das nichts ändern würde.
 pub fn action_event(track: &Track, action: StripAction) -> Option<MixerEvent> {
-    let _ = (track, action);
-    None
+    let id = track.id;
+    match action {
+        StripAction::Rename | StripAction::Colors => None,
+        StripAction::ToggleMute => Some(MixerEvent::Flag {
+            track: id,
+            flag: TrackFlag::Mute,
+            value: !track.mute,
+        }),
+        StripAction::ToggleSolo => Some(MixerEvent::Flag {
+            track: id,
+            flag: TrackFlag::Solo,
+            value: !track.solo,
+        }),
+        StripAction::ResetFader => {
+            (track.volume_db != FADER_RESET_DB).then_some(MixerEvent::Volume {
+                track: id,
+                from: track.volume_db,
+                to: FADER_RESET_DB,
+            })
+        }
+        StripAction::ResetPan => (track.pan != PAN_RESET).then_some(MixerEvent::Pan {
+            track: id,
+            from: track.pan,
+            to: PAN_RESET,
+        }),
+    }
 }
 
 /// Das Ereignis für eine gewählte Palettenfarbe. `None`, wenn es die Spur nicht gibt oder sie
 /// die Farbe schon trägt.
 pub fn color_event(project: &Project, track: TrackId, color: Rgb) -> Option<MixerEvent> {
-    let _ = (project, track, color);
-    None
+    set_color_edit(project, track, color)?;
+    Some(MixerEvent::Color { track, color })
 }
 
 /// Der Name im Kopf des Kanalzugs. Der Master heißt immer "Master".
 pub fn strip_title(kind: StripKind, track: Option<&Track>) -> String {
-    let _ = (kind, track);
-    String::new()
+    match kind {
+        StripKind::Master => "Master".to_string(),
+        StripKind::Track => track.map_or(String::new(), |t| t.name.clone()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::TrackFlag;
     use rustdaw_model::TrackKind;
 
     fn track() -> Track {
@@ -74,7 +124,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_menu_lists_all_actions_in_order() {
         assert_eq!(
             strip_menu(StripKind::Track),
@@ -90,7 +139,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_has_no_menu_and_a_fixed_title() {
         assert!(strip_menu(StripKind::Master).is_empty());
         assert_eq!(strip_title(StripKind::Master, None), "Master");
@@ -100,7 +148,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn labels_are_german_and_flags_show_a_check() {
         let mut t = track();
         assert_eq!(action_label(StripAction::Rename, &t), "Umbenennen");
@@ -119,7 +166,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flag_actions_toggle_the_current_value() {
         let mut t = track();
         assert_eq!(
@@ -142,7 +188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resets_go_to_unity_and_center_or_do_nothing() {
         let mut t = track();
         assert_eq!(action_event(&t, StripAction::ResetFader), None);
@@ -170,7 +215,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_and_colors_open_ui_only() {
         let t = track();
         assert_eq!(action_event(&t, StripAction::Rename), None);
@@ -178,7 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn color_event_skips_the_current_color_and_missing_tracks() {
         let mut p = Project::new("T");
         p.tracks.push(track());

@@ -9,8 +9,9 @@ use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::InsertChoice;
+use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
-use crate::song::track_ops::RenameTrackEdit;
+use crate::song::track_ops::{RenameTrackEdit, rename_edit};
 
 /// Ein Edit aus dem Mixer.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,9 +62,13 @@ impl MixerEdit {
                 }
                 InsertChoice::Remove => inserts::remove_edit(project, track, slot)?,
             }),
-            // Das Effektfenster ist Oberfläche, kein Projekt Edit.
-            // Rename, Color und Select kommen mit dem Code Commit.
-            MixerEvent::Rename { .. } | MixerEvent::Color { .. } => return None,
+            MixerEvent::Rename { track, ref name } => {
+                MixerEdit::Rename(rename_edit(project, track, name)?)
+            }
+            MixerEvent::Color { track, color } => {
+                MixerEdit::Color(set_color_edit(project, track, color)?)
+            }
+            // Das Effektfenster und die Auswahl sind Oberfläche, kein Projekt Edit.
             MixerEvent::OpenEffect { .. } | MixerEvent::Select { .. } => return None,
         };
         Some(edit)
@@ -228,7 +233,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_event_becomes_the_song_page_rename_and_undoes() {
         let mut p = drums();
         let event = MixerEvent::Rename {
@@ -247,7 +251,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_or_unchanged_rename_gives_no_edit() {
         let p = drums();
         for name in ["", "   ", "Drums", " Drums "] {
@@ -265,7 +268,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn taken_color_swaps_and_undoes() {
         let mut p = two_tracks();
         let event = MixerEvent::Color {
@@ -286,7 +288,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn selecting_is_no_edit() {
         let event = MixerEvent::Select { track: TrackId(0) };
         assert_eq!(MixerEdit::from_event(&drums(), &event), None);
