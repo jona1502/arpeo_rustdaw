@@ -4,7 +4,65 @@
 ///
 /// Wirkt nur auf den Thread, der die Funktion aufruft. Der Audio Callback
 /// ruft sie deshalb einmal selbst auf, nicht der Thread, der den Stream baut.
-pub fn enable_ftz_daz() {}
+///
+/// Auf x86_64 setzen wir die Bits FTZ (0x8000) und DAZ (0x0040) im MXCSR,
+/// auf aarch64 das Bit FZ (Bit 24) im FPCR. Auf anderen Architekturen
+/// passiert nichts, dort bleibt [`crate::sanitize::flush_denormal`] als Netz.
+/// Die Funktion allokiert nicht, sperrt nicht und gibt nichts aus.
+pub fn enable_ftz_daz() {
+    imp::enable();
+}
+
+#[cfg(target_arch = "x86_64")]
+mod imp {
+    use core::arch::asm;
+
+    const FTZ: u32 = 1 << 15;
+    const DAZ: u32 = 1 << 6;
+
+    pub fn enable() {
+        let mut csr: u32 = 0;
+        // SAFETY: stmxcsr schreibt genau 4 Byte an die Adresse von `csr`, die
+        // gueltig und beschreibbar ist. SSE gehoert zu x86_64.
+        unsafe {
+            asm!("stmxcsr [{p}]", p = in(reg) &mut csr, options(nostack, preserves_flags));
+        }
+        csr |= FTZ | DAZ;
+        // SAFETY: ldmxcsr liest 4 Byte von `csr`. Gesetzt werden nur die
+        // Bits FTZ und DAZ auf dem zuvor gelesenen Wert, also kein
+        // reservierter Wert, der einen Fehler ausloest.
+        unsafe {
+            asm!("ldmxcsr [{p}]", p = in(reg) &csr, options(nostack, readonly, preserves_flags));
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod imp {
+    use core::arch::asm;
+
+    const FZ: u64 = 1 << 24;
+
+    pub fn enable() {
+        let fpcr: u64;
+        // SAFETY: Lesen von FPCR hat keine Nebenwirkung und ist im
+        // Benutzermodus erlaubt.
+        unsafe {
+            asm!("mrs {r}, fpcr", r = out(reg) fpcr, options(nomem, nostack, preserves_flags));
+        }
+        let fpcr = fpcr | FZ;
+        // SAFETY: Schreibt den gelesenen FPCR Wert mit gesetztem FZ Bit
+        // zurueck. Das aendert nur die Behandlung Denormaler im aktuellen Thread.
+        unsafe {
+            asm!("msr fpcr, {r}", r = in(reg) fpcr, options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod imp {
+    pub fn enable() {}
+}
 
 #[cfg(test)]
 mod tests {
@@ -29,7 +87,6 @@ mod tests {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
-    #[ignore = "implemented in next commit"]
     fn x86_64_sets_ftz_and_daz_bits() {
         on_fresh_thread(|| {
             assert_eq!(mxcsr() & 0x8040, 0);
@@ -40,7 +97,6 @@ mod tests {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
-    #[ignore = "implemented in next commit"]
     fn x86_64_denormal_results_and_inputs_become_zero() {
         on_fresh_thread(|| {
             // Ohne Schalter bleibt das Ergebnis denormal.
@@ -57,7 +113,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn calling_twice_and_on_any_arch_does_not_panic() {
         on_fresh_thread(|| {
             enable_ftz_daz();
