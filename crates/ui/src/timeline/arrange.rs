@@ -536,13 +536,30 @@ pub struct ArrangePreview {
 
 impl ArrangePreview {
     /// Vorschau mit der Sektion `id` an Beginn und Länge `to`.
-    pub fn section(_project: &Project, _id: SectionId, _to: (Tick, Tick)) -> Self {
-        unimplemented!()
+    pub fn section(project: &Project, id: SectionId, to: (Tick, Tick)) -> Self {
+        let mut sections = project.sections.clone();
+        if let Some(s) = sections.iter_mut().find(|s| s.id == id) {
+            s.start = to.0;
+            s.length = to.1;
+        }
+        Self {
+            sections,
+            chords: project.chords.clone(),
+        }
     }
 
     /// Vorschau mit dem Akkord bei `from` an der Stelle `to`.
-    pub fn chord(_project: &Project, _from: Tick, _to: Tick) -> Self {
-        unimplemented!()
+    pub fn chord(project: &Project, from: Tick, to: Tick) -> Self {
+        let mut chords = project.chords.clone();
+        if let Some(ix) = chords.iter().position(|c| c.at == from) {
+            let mut mark = chords.remove(ix);
+            mark.at = to;
+            insert_chord(&mut chords, mark);
+        }
+        Self {
+            sections: project.sections.clone(),
+            chords,
+        }
     }
 }
 
@@ -1160,7 +1177,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn preview_moves_one_item_and_keeps_the_rest() {
         let p = three();
         let v = ArrangePreview::section(&p, SectionId(2), (Tick(5 * BAR), Tick(3 * BAR)));
