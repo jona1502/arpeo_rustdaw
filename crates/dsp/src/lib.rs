@@ -24,6 +24,8 @@ pub mod events;
 pub mod flanger;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
+/// Noise Gate und Expander mit Hold, Hysterese und externem Schluessel.
+pub mod gate;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
 pub mod lfo;
 /// Lookahead Peak Limiter.
