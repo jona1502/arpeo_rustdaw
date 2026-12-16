@@ -208,6 +208,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_dock_toggles() {
+        let r = default_registry();
+        let keys = |id: &str| {
+            r.all()
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.default_keys)
+        };
+        assert_eq!(keys("view.toggle_left_dock"), Some(&["ctrl-b"][..]));
+        assert_eq!(keys("view.toggle_bottom_dock"), Some(&["ctrl-j"][..]));
+        assert_eq!(keys("view.toggle_right_dock"), Some(&[][..]));
+    }
+
+    #[test]
     fn default_registry_has_the_theme_toggle() {
         let r = default_registry();
         let theme = r
