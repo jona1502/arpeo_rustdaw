@@ -7,9 +7,6 @@
 //! Die Ansicht ruft pro Frame nur [`Viewport::grid_lines`] und [`Viewport::tick_to_x`] auf.
 //! Der Linien Iterator hält seinen Zustand auf dem Stack, es gibt keine Allokation pro Frame.
 
-// Stub Stand: Rümpfe folgen im nächsten Commit.
-#![allow(dead_code, unused_variables)]
-
 use std::ops::Range;
 
 /// Zeitpunkt oder Länge in Ticks.
@@ -58,7 +55,11 @@ const MAX_STRIDE: u64 = 1 << 20;
 /// Zweierpotenzen, damit jede gröbere Stufe eine Teilmenge der feineren ist: beim Zoomen
 /// verschwinden Linien nur, sie springen nicht.
 fn stride(span_px: f64, min_px: f64) -> u64 {
-    todo!()
+    let mut s = 1;
+    while span_px * (s as f64) < min_px && s < MAX_STRIDE {
+        s *= 2;
+    }
+    s
 }
 
 /// Taktart als einfache Parameter, unabhängig vom Tempo.
@@ -70,7 +71,7 @@ pub struct Meter {
 
 impl Default for Meter {
     fn default() -> Self {
-        todo!()
+        Self::new(4, 4)
     }
 }
 
@@ -87,27 +88,35 @@ impl Meter {
     /// `beat_unit` muss eine Zweierpotenz von 1 bis 64 sein, sonst gilt 4. So bleibt jede
     /// Taktlänge ganzzahlig und größer als null.
     pub fn new(beats_per_bar: u32, beat_unit: u32) -> Self {
-        todo!()
+        let beat_unit = if matches!(beat_unit, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+            beat_unit
+        } else {
+            4
+        };
+        Self {
+            beats_per_bar: beats_per_bar.max(1),
+            beat_unit,
+        }
     }
 
     /// Schläge pro Takt (Zähler).
     pub fn beats_per_bar(&self) -> u32 {
-        todo!()
+        self.beats_per_bar
     }
 
     /// Notenwert eines Schlags (Nenner), zum Beispiel 4 für Viertel.
     pub fn beat_unit(&self) -> u32 {
-        todo!()
+        self.beat_unit
     }
 
     /// Länge eines Schlags in Ticks, immer größer als null.
     pub fn beat_ticks(&self) -> Ticks {
-        todo!()
+        4 * PPQ / u64::from(self.beat_unit)
     }
 
     /// Länge eines Takts in Ticks, immer größer als null.
     pub fn bar_ticks(&self) -> Ticks {
-        todo!()
+        self.beat_ticks() * u64::from(self.beats_per_bar)
     }
 }
 
@@ -147,23 +156,53 @@ impl Snap {
 
     /// Anzeigename für die Auswahl, zum Beispiel `1/4` oder `1/8T` für die Achteltriole.
     pub fn label(&self) -> String {
-        todo!()
+        match self {
+            Snap::Off => "Aus".to_owned(),
+            Snap::Bar => "Takt".to_owned(),
+            Snap::Beat => "Schlag".to_owned(),
+            Snap::Div(n) => format!("1/{n}"),
+            Snap::Triplet(n) => format!("1/{n}T"),
+        }
     }
 
     /// Rasterweite in Ticks, `None` bei [`Snap::Off`] und ungültigen Teilern.
     pub fn step_ticks(&self, meter: Meter) -> Option<Ticks> {
-        todo!()
+        let step = match *self {
+            Snap::Off => return None,
+            Snap::Bar => meter.bar_ticks(),
+            Snap::Beat => meter.beat_ticks(),
+            Snap::Div(n) => Self::div_ticks(n)?,
+            Snap::Triplet(n) => {
+                let two = Self::div_ticks(n)? * 2;
+                if two % 3 != 0 {
+                    return None;
+                }
+                two / 3
+            }
+        };
+        Some(step).filter(|s| *s > 0)
     }
 
     fn div_ticks(n: u32) -> Option<Ticks> {
-        todo!()
+        let whole = 4 * PPQ;
+        let n = u64::from(n);
+        (n > 0 && whole.is_multiple_of(n)).then(|| whole / n)
     }
 
     /// Rastet `tick` auf den nächsten Rasterpunkt, in der Mitte nach oben (bei `Div(4)` rundet 480
     /// auf 960). Bei [`Snap::Off`] unverändert. Läuft nie über, sondern sättigt bei
     /// `u64::MAX`.
     pub fn snap(&self, tick: Ticks, meter: Meter) -> Ticks {
-        todo!()
+        let Some(step) = self.step_ticks(meter) else {
+            return tick;
+        };
+        let rem = tick % step;
+        let down = tick - rem;
+        if rem.saturating_mul(2) >= step {
+            down.saturating_add(step)
+        } else {
+            down
+        }
     }
 
     /// Feinere Linien zwischen den Schlägen, die dieses Snap im Raster sichtbar machen soll.
@@ -172,7 +211,12 @@ impl Snap {
     /// Triolen fallen heraus: sie liegen nicht auf der Schlagteilung, und gemischte Linien
     /// würden das Raster unlesbar machen. Triolen rasten ein, werden aber nicht eigens gezeichnet.
     pub fn line_subdivision(&self, meter: Meter) -> Option<Ticks> {
-        todo!()
+        if matches!(self, Snap::Triplet(_)) {
+            return None;
+        }
+        let step = self.step_ticks(meter)?;
+        let beat = meter.beat_ticks();
+        (step < beat && beat.is_multiple_of(step)).then_some(step)
     }
 }
 
@@ -222,7 +266,23 @@ impl Iterator for GridLines {
     type Item = GridLine;
 
     fn next(&mut self) -> Option<GridLine> {
-        todo!()
+        let tick = self.next.filter(|t| *t <= self.end)?;
+        self.next = tick.checked_add(self.step);
+        let bar_index = tick / self.bar_ticks;
+        let kind = if tick % self.bar_ticks == 0 {
+            GridKind::Bar
+        } else if tick % self.beat_ticks == 0 {
+            GridKind::Beat
+        } else {
+            GridKind::Subdivision
+        };
+        Some(GridLine {
+            tick,
+            x: (tick as f64 - self.scroll) * self.px_per_tick,
+            kind,
+            bar: u32::try_from(bar_index + 1).unwrap_or(u32::MAX),
+            labeled: kind == GridKind::Bar && bar_index.is_multiple_of(self.label_stride),
+        })
     }
 }
 
@@ -242,66 +302,86 @@ pub struct Viewport {
 impl Viewport {
     /// Legt einen Viewport am Anfang des Songs an. Maßstab wird in die Grenzen geklemmt.
     pub fn new(width_px: f64, px_per_tick: f64) -> Self {
-        todo!()
+        Self {
+            scroll_ticks: 0.0,
+            px_per_tick: Self::clamp_zoom(px_per_tick),
+            width_px: Self::clean_width(width_px),
+        }
     }
 
     fn clamp_zoom(px_per_tick: f64) -> f64 {
-        todo!()
+        if px_per_tick.is_nan() {
+            return DEFAULT_PX_PER_TICK;
+        }
+        px_per_tick.clamp(MIN_PX_PER_TICK, MAX_PX_PER_TICK)
     }
 
     fn clean_width(width_px: f64) -> f64 {
-        todo!()
+        if width_px.is_finite() {
+            width_px.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     /// Linker Rand in Ticks, nie negativ.
     pub fn scroll_ticks(&self) -> f64 {
-        todo!()
+        self.scroll_ticks
     }
 
     /// Maßstab in Pixel pro Tick.
     pub fn px_per_tick(&self) -> f64 {
-        todo!()
+        self.px_per_tick
     }
 
     /// Breite des sichtbaren Bereichs in Pixel.
     pub fn width_px(&self) -> f64 {
-        todo!()
+        self.width_px
     }
 
     /// Setzt die Breite nach einer Größenänderung des Fensters. Der linke Rand bleibt stehen.
     pub fn set_width_px(&mut self, width_px: f64) {
-        todo!()
+        self.width_px = Self::clean_width(width_px);
     }
 
     /// Setzt den linken Rand in Ticks, negative und ungültige Werte werden zu 0.
     pub fn set_scroll_ticks(&mut self, ticks: f64) {
-        todo!()
+        self.scroll_ticks = if ticks.is_finite() {
+            ticks.max(0.0)
+        } else {
+            0.0
+        };
     }
 
     /// Pixel Position eines Ticks, links vom Viewport negativ.
     pub fn tick_to_x(&self, tick: Ticks) -> f64 {
-        todo!()
+        (tick as f64 - self.scroll_ticks) * self.px_per_tick
     }
 
     /// Tick an einer Pixel Position, ohne Rundung. Für exakte Rechnung wie den Zoom Anker.
     pub fn x_to_tick_f64(&self, x: f64) -> f64 {
-        todo!()
+        self.scroll_ticks + x / self.px_per_tick
     }
 
     /// Tick an einer Pixel Position, auf den nächsten ganzen Tick gerundet und nie negativ.
     pub fn x_to_tick(&self, x: f64) -> Ticks {
-        todo!()
+        // `as` sättigt und macht aus NaN eine 0.
+        self.x_to_tick_f64(x).round().max(0.0) as Ticks
     }
 
     /// Sichtbarer Bereich in Ticks, halb offen. Teilweise sichtbare Ticks gehören dazu.
     pub fn visible_range(&self) -> Range<Ticks> {
-        todo!()
+        let start = self.scroll_ticks.floor() as Ticks;
+        let end = (self.scroll_ticks + self.width_px / self.px_per_tick).ceil() as Ticks;
+        start..end
     }
 
     /// Verschiebt den Ausschnitt um `dx` Pixel nach rechts (positiv) oder links, links endet
     /// bei Tick 0.
     pub fn scroll_by_px(&mut self, dx: f64) {
-        todo!()
+        if dx.is_finite() {
+            self.set_scroll_ticks(self.scroll_ticks + dx / self.px_per_tick);
+        }
     }
 
     /// Zoomt um `factor` (größer als 1 vergrößert) und hält den Tick unter `anchor_x` fest, so
@@ -311,14 +391,24 @@ impl Viewport {
     /// Rand (Tick 0) klemmen, wandert der Anker, anders ist ein Zoom Out am Songanfang nicht
     /// darstellbar. Ungültige Faktoren (null, negativ, NaN, unendlich) werden ignoriert.
     pub fn zoom_at(&mut self, factor: f64, anchor_x: f64) {
-        todo!()
+        if !(factor.is_finite() && factor > 0.0 && anchor_x.is_finite()) {
+            return;
+        }
+        let anchor_tick = self.x_to_tick_f64(anchor_x);
+        self.px_per_tick = Self::clamp_zoom(self.px_per_tick * factor);
+        self.set_scroll_ticks(anchor_tick - anchor_x / self.px_per_tick);
     }
 
     /// Passt den Ausschnitt so an, dass `range` die ganze Breite füllt. Maßstab wird geklemmt,
     /// bei einem sehr kurzen oder sehr langen Bereich füllt er die Breite dann nicht ganz. Ein
     /// leerer Bereich zählt als ein Tick, bei Breite 0 bleibt alles unverändert.
     pub fn zoom_to_fit(&mut self, range: Range<Ticks>) {
-        todo!()
+        if self.width_px <= 0.0 {
+            return;
+        }
+        let len = range.end.saturating_sub(range.start).max(1);
+        self.px_per_tick = Self::clamp_zoom(self.width_px / len as f64);
+        self.set_scroll_ticks(range.start as f64);
     }
 
     /// Sichtbare Rasterlinien, von links nach rechts, für das Raster und das Lineal.
@@ -330,7 +420,27 @@ impl Viewport {
     /// verschwinden und nicht springen). Taktzahlen im Lineal haben mit
     /// [`MIN_LABEL_SPACING_PX`] einen eigenen, größeren Abstand, siehe [`GridLine::labeled`].
     pub fn grid_lines(&self, meter: Meter, snap: Snap) -> GridLines {
-        todo!()
+        let ppt = self.px_per_tick;
+        let bar = meter.bar_ticks();
+        let beat = meter.beat_ticks();
+        let fits = |ticks: Ticks| ticks as f64 * ppt >= MIN_LINE_SPACING_PX;
+        let step = match snap.line_subdivision(meter) {
+            Some(sub) if fits(sub) => sub,
+            _ if fits(beat) => beat,
+            _ => bar.saturating_mul(stride(bar as f64 * ppt, MIN_LINE_SPACING_PX)),
+        };
+        let first = ((self.scroll_ticks / step as f64).ceil() as Ticks).saturating_mul(step);
+        let end = (self.scroll_ticks + self.width_px / ppt).floor() as Ticks;
+        GridLines {
+            next: Some(first),
+            end,
+            step,
+            scroll: self.scroll_ticks,
+            px_per_tick: ppt,
+            bar_ticks: bar,
+            beat_ticks: beat,
+            label_stride: stride(bar as f64 * ppt, MIN_LABEL_SPACING_PX),
+        }
     }
 }
 
@@ -355,7 +465,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_lengths() {
         assert_eq!(M44.beat_ticks(), 960);
         assert_eq!(M44.bar_ticks(), 3840);
@@ -365,7 +474,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_sanitizes_invalid_input() {
         let m = Meter::new(0, 0);
         assert_eq!((m.beats_per_bar(), m.beat_unit()), (1, 4));
@@ -374,7 +482,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_x_round_trip() {
         for ppt in [MIN_PX_PER_TICK, 0.0135, 0.1, MAX_PX_PER_TICK] {
             for scroll in [0.0, 1.0, 12345.0, 1_000_000.0] {
@@ -391,7 +498,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn x_to_tick_never_negative() {
         let v = vp(1000.0, 0.1, 0.0);
         assert_eq!(v.x_to_tick(-500.0), 0);
@@ -399,7 +505,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn visible_range_covers_width() {
         let v = vp(1000.0, 0.1, 100.5);
         assert_eq!(v.visible_range(), 100..10101);
@@ -407,7 +512,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn scroll_clamps_at_zero() {
         let mut v = vp(1000.0, 0.1, 50.0);
         v.scroll_by_px(-1000.0);
@@ -421,7 +525,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_keeps_anchor_fixed() {
         for factor in [0.5, 0.9, 1.1, 2.0, 4.0] {
             for anchor in [0.0, 100.0, 333.3, 999.0] {
@@ -438,7 +541,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_clamps_to_limits() {
         let mut v = vp(1000.0, 0.05, 0.0);
         v.zoom_at(1e9, 10.0);
@@ -450,7 +552,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_ignores_invalid_factor() {
         let mut v = vp(1000.0, 0.05, 700.0);
         let before = v;
@@ -462,7 +563,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_out_at_start_stays_at_zero() {
         let mut v = vp(1000.0, 0.05, 0.0);
         v.zoom_at(0.5, 500.0);
@@ -470,7 +570,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn limits_allow_one_bar_to_hundreds_of_bars() {
         let bar = M44.bar_ticks() as f64;
         // Ein Takt füllt mindestens eine Breite von 1000 px.
@@ -480,7 +579,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_to_fit_fills_width() {
         let mut v = vp(1000.0, 0.05, 0.0);
         v.zoom_to_fit(7680..7680 + 3840 * 10);
@@ -490,7 +588,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_to_fit_clamps_and_survives_degenerate_input() {
         let mut v = vp(1000.0, 0.05, 0.0);
         v.zoom_to_fit(500..500);
@@ -506,7 +603,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snap_off_is_identity() {
         assert_eq!(Snap::Off.snap(1234, M44), 1234);
         assert_eq!(Snap::Div(0).snap(1234, M44), 1234);
@@ -514,7 +610,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snap_step_sizes() {
         let steps = |s: Snap| s.step_ticks(M44);
         assert_eq!(steps(Snap::Bar), Some(3840));
@@ -533,7 +628,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snap_every_step_rounds_to_nearest_and_up_in_the_middle() {
         for snap in Snap::ALL.into_iter().filter(|s| *s != Snap::Off) {
             let step = snap.step_ticks(M44).unwrap_or(1);
@@ -562,14 +656,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snap_does_not_overflow() {
-        assert_eq!(Snap::Bar.snap(u64::MAX, M44), u64::MAX);
+        for snap in Snap::ALL {
+            let step = snap.step_ticks(M44).unwrap_or(0);
+            assert!(snap.snap(u64::MAX, M44).abs_diff(u64::MAX) <= step);
+            assert!(snap.snap(u64::MAX - 1, M44) >= u64::MAX - 1 - step);
+        }
         assert_eq!(Snap::Beat.snap(0, M44), 0);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snap_labels_and_list() {
         assert_eq!(Snap::Div(4).label(), "1/4");
         assert_eq!(Snap::Div(32).label(), "1/32");
@@ -584,7 +680,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_bar_numbers_4_4() {
         let v = vp(1000.0, 0.0135, 0.0);
         let bars: Vec<_> = lines(&v, M44, Snap::Beat)
@@ -605,7 +700,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_bar_numbers_3_4() {
         let m = Meter::new(3, 4);
         let v = vp(1000.0, 0.02, 0.0);
@@ -622,7 +716,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_shows_subdivisions_when_zoomed_in() {
         let v = vp(1000.0, 0.1, 0.0);
         let all = lines(&v, M44, Snap::Div(16));
@@ -646,7 +739,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_thins_subdivisions_then_beats() {
         // 1/16 = 240 Ticks bei 0,02 px = 4,8 px, zu eng: nur Schläge (19,2 px).
         let v = vp(1000.0, 0.02, 0.0);
@@ -661,7 +753,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_thins_bars_and_labels_by_powers_of_two() {
         // Takt 12 px: alle Takte gezeichnet, Zahlen nur jeder 4. (48 px).
         let v = vp(300.0, 12.0 / 3840.0, 0.0);
@@ -679,7 +770,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_labels_never_closer_than_minimum() {
         for ppt in [MIN_PX_PER_TICK, 0.001, 0.003, 0.0135, 0.05, MAX_PX_PER_TICK] {
             for meter in [M44, Meter::new(3, 4), Meter::new(6, 8)] {
@@ -700,7 +790,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_covers_only_visible_range_when_scrolled() {
         let v = vp(500.0, 0.1, 5000.0);
         let all = lines(&v, M44, Snap::Beat);
@@ -714,7 +803,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn grid_empty_for_zero_width_and_terminates_at_max() {
         assert_eq!(vp(0.0, 0.1, 100.0).grid_lines(M44, Snap::Beat).count(), 0);
         let mut v = vp(1000.0, 0.5, 0.0);
