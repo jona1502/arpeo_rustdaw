@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use rustdaw_model::{DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, Tick};
+use rustdaw_model::{DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, Project, Tick};
 use rustdaw_protocol::Event;
 
 use crate::chrome::time_display::{TICKS_PER_STEP, step_to_tick};
@@ -25,6 +25,56 @@ const MAX_AHEAD_TICKS: f64 = HARD_JUMP_TICKS - 1.0;
 
 /// Dauer, in der die Uhr eine kleine Abweichung zur Linie des Ereignisses abbaut, mindestens.
 const SMOOTH_MIN_S: f64 = 0.05;
+
+/// Länge des Songs: das Ende des letzten Clips über alle Spuren, aufgerundet auf einen ganzen
+/// Takt der Tempo Karte. Ohne Clips ist es ein Takt.
+pub fn song_length(_project: &Project) -> Tick {
+    todo!("implemented in next commit")
+}
+
+/// Rechnet die Step Meldung der Engine (0 bis 15, endlose Runde) in die Position im Song um.
+#[derive(Clone, Debug)]
+pub struct SongPosition {
+    _stub: (),
+}
+
+impl Default for SongPosition {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SongPosition {
+    /// Neue Position am Anfang, Songlänge ein Takt in 4/4.
+    pub fn new() -> Self {
+        todo!("implemented in next commit")
+    }
+
+    /// Setzt die Songlänge, 0 wird ignoriert.
+    pub fn set_len(&mut self, _len: Tick) {
+        todo!("implemented in next commit")
+    }
+
+    /// Aktuelle Songlänge.
+    pub fn len(&self) -> Tick {
+        todo!("implemented in next commit")
+    }
+
+    /// Nimmt einen Step der Engine entgegen und gibt die Position im Song zurück.
+    pub fn on_step(&mut self, _step: u16, _playing: bool) -> Tick {
+        todo!("implemented in next commit")
+    }
+
+    /// Zurück an den Songanfang (Stop).
+    pub fn reset(&mut self) {
+        todo!("implemented in next commit")
+    }
+
+    /// Verschiebt die Zuordnung so, dass die aktuelle Position `tick` ist (Seek).
+    pub fn rebase(&mut self, _tick: Tick) {
+        todo!("implemented in next commit")
+    }
+}
 
 /// Abspielkopf zwischen den Engine Ereignissen.
 ///
@@ -105,6 +155,11 @@ impl PlayheadClock {
         self.smooth_s = SMOOTH_MIN_S;
         self.ceiling = tick + MAX_AHEAD_TICKS;
         self.confirmed = tick;
+    }
+
+    /// Setzt die Songlänge, nach der die Wiedergabe wieder bei 0 beginnt.
+    pub fn set_song_len(&mut self, _len: Tick) {
+        todo!("implemented in next commit")
     }
 
     /// Setzt den Kopf hart auf `tick`, etwa nach einem Klick ins Lineal. Läuft die Wiedergabe,
@@ -339,17 +394,6 @@ mod tests {
     }
 
     #[test]
-    fn wrap_from_the_last_step_to_the_first_is_a_hard_jump() {
-        let base = Instant::now();
-        let mut clock = playing_clock(base, 120.0);
-        clock.apply_event(&step(15), base);
-        let t = ms(base, 100.0);
-        assert!(clock.now_tick(t) > Tick(15 * 240));
-        clock.apply_event(&step(0), t);
-        assert_eq!(clock.now_tick(t), Tick::ZERO);
-    }
-
-    #[test]
     fn a_large_jump_forward_is_hard() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -381,15 +425,6 @@ mod tests {
         clock.seek(Tick(9600), t);
         assert_eq!(clock.now_tick(t), Tick(9600));
         assert_eq!(clock.now_tick(ms(base, 30.0 + 50.0)), Tick(9600 + 96));
-    }
-
-    #[test]
-    fn the_engine_overrides_a_seek_with_a_hard_jump() {
-        let base = Instant::now();
-        let mut clock = playing_clock(base, 120.0);
-        clock.seek(Tick(9600), base);
-        clock.apply_event(&step(3), ms(base, 10.0));
-        assert_eq!(clock.now_tick(ms(base, 10.0)), step_to_tick(3));
     }
 
     #[test]
@@ -478,6 +513,255 @@ mod tests {
         clock.apply_event(&step(2), base);
         let earlier = base - Duration::from_millis(500);
         assert_eq!(clock.now_tick(earlier), step_to_tick(2));
+    }
+
+    // --- SongPosition ---
+
+    const BAR: u64 = 3840;
+
+    fn run(pos: &mut SongPosition, steps: impl IntoIterator<Item = u16>) -> Vec<u64> {
+        steps.into_iter().map(|s| pos.on_step(s, true).0).collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn one_bar_song_repeats_the_engine_bar() {
+        let mut pos = SongPosition::new();
+        assert_eq!(pos.len(), Tick(BAR));
+        let got = run(&mut pos, [0, 1, 15, 0, 1]);
+        assert_eq!(got, [0, 240, 3600, 0, 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn counts_wraps_and_loops_at_the_song_end() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(2 * BAR));
+        let got = run(&mut pos, [14, 15, 0, 1, 15, 0, 1]);
+        // Steps 14, 15 | Runde 2: 0, 1, 15 | Songende, zurück auf 0
+        assert_eq!(got, [3360, 3600, 3840, 4080, 7440, 0, 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_same_step_twice_is_no_wrap() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        assert_eq!(run(&mut pos, [5, 5, 6]), [1200, 1200, 1440]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_wrap_from_any_higher_step_counts() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        assert_eq!(run(&mut pos, [9, 2]), [2160, 3840 + 480]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn no_wraps_are_counted_while_stopped() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        assert_eq!(pos.on_step(15, false), Tick(3600));
+        assert_eq!(pos.on_step(0, false), Tick(0));
+        assert_eq!(pos.on_step(0, true), Tick(0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn reset_starts_over() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        run(&mut pos, [0, 15, 0, 15, 0]);
+        pos.reset();
+        assert_eq!(run(&mut pos, [0, 1]), [0, 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rebase_while_playing_continues_from_the_seek_target() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(8 * BAR));
+        run(&mut pos, [0, 1, 2]);
+        pos.rebase(Tick(9600));
+        assert_eq!(run(&mut pos, [3, 4]), [9840, 10080]);
+        // Auch über den Wrap der Engine hinweg.
+        assert_eq!(run(&mut pos, [15, 0]), [9600 + 13 * 240, 9600 + 14 * 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rebase_while_stopped_sets_the_start_of_the_next_play() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(8 * BAR));
+        pos.rebase(Tick(9600));
+        assert_eq!(run(&mut pos, [0, 1]), [9600, 9840]);
+        pos.reset();
+        assert_eq!(run(&mut pos, [0]), [0]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_zero_length_is_ignored() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick::ZERO);
+        assert_eq!(pos.len(), Tick(BAR));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_shorter_song_takes_effect_on_the_next_step() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        run(&mut pos, [0, 15, 0, 15, 0]);
+        pos.set_len(Tick(BAR));
+        assert_eq!(pos.on_step(1, true), Tick(240));
+    }
+
+    // --- song_length ---
+
+    use rustdaw_model::{AssetId, Clip, ClipContent, Rgb, TimeSig, Track, TrackKind};
+
+    fn project_with_clips(ends: &[(u64, u64)]) -> Project {
+        let mut p = Project::new("t");
+        for (i, &(start, length)) in ends.iter().enumerate() {
+            let id = p.next_track_id();
+            let clip_id = p.next_clip_id();
+            let mut track = Track::new(id, format!("T{i}"), Rgb(1, 2, 3), TrackKind::Audio);
+            track.clips.push(Clip {
+                id: clip_id,
+                start: Tick(start),
+                length: Tick(length),
+                offset: Tick::ZERO,
+                name: String::new(),
+                color: None,
+                content: ClipContent::Audio {
+                    asset: AssetId(clip_id.0),
+                    gain_db: 0.0,
+                },
+            });
+            p.tracks.push(track);
+        }
+        p
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_empty_project_is_one_bar_long() {
+        assert_eq!(song_length(&Project::new("leer")), Tick(BAR));
+        assert_eq!(song_length(&project_with_clips(&[])), Tick(BAR));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_song_ends_at_the_last_clip_rounded_up_to_a_bar() {
+        // Ende bei 3840 + 1 -> zwei Takte, genau bei 2 Takten bleibt es bei 2.
+        let p = project_with_clips(&[(0, BAR + 1)]);
+        assert_eq!(song_length(&p), Tick(2 * BAR));
+        let p = project_with_clips(&[(BAR, BAR)]);
+        assert_eq!(song_length(&p), Tick(2 * BAR));
+        let p = project_with_clips(&[(0, 100)]);
+        assert_eq!(song_length(&p), Tick(BAR));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_last_clip_over_all_tracks_counts() {
+        let p = project_with_clips(&[(0, BAR), (5 * BAR, 100), (BAR, BAR)]);
+        assert_eq!(song_length(&p), Tick(6 * BAR));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn song_bars_follow_the_time_signature() {
+        let mut p = project_with_clips(&[(0, 3000)]);
+        p.tempo_map
+            .set_time_sig(1, TimeSig::new(3, 4).expect("3/4 ist gültig"));
+        // Ein 3/4 Takt hat 2880 Ticks, 3000 liegt im zweiten.
+        assert_eq!(song_length(&p), Tick(5760));
+    }
+
+    // --- PlayheadClock mit Song Position ---
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_mere_engine_wrap_is_no_jump_in_a_longer_song() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(4 * BAR));
+        clock.apply_event(&step(15), base);
+        let t = ms(base, 120.0);
+        let before = clock.now_tick(t);
+        assert!(before >= Tick(15 * 240));
+        clock.apply_event(&step(0), t);
+        let after = clock.now_tick(t);
+        assert!(after >= before, "{after:?} < {before:?}");
+        assert!(after.0 - before.0 <= 2, "kein Sprung: {before:?} {after:?}");
+        // Danach läuft er im zweiten Takt weiter.
+        assert!(clock.now_tick(ms(base, 120.0 + 62.5)) >= Tick(BAR + 100));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_song_loop_is_a_hard_jump_to_zero() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(2 * BAR));
+        for s in [15, 0, 15] {
+            clock.apply_event(&step(s), base);
+        }
+        let t = ms(base, 100.0);
+        assert!(clock.now_tick(t) > Tick(BAR + 15 * 240));
+        clock.apply_event(&step(0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_one_bar_song_still_jumps_back_each_bar() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.apply_event(&step(15), base);
+        let t = ms(base, 100.0);
+        clock.apply_event(&step(0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stop_and_play_start_the_song_from_zero_again() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(4 * BAR));
+        for s in [15, 0, 5] {
+            clock.apply_event(&step(s), base);
+        }
+        let t = ms(base, 50.0);
+        clock.apply_event(&transport(false, 120.0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+        clock.apply_event(&transport(true, 120.0), t);
+        clock.apply_event(&step(0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+        clock.apply_event(&step(1), ms(base, 175.0));
+        assert!(clock.now_tick(ms(base, 175.0)).0 < BAR);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_seek_while_playing_moves_the_song_position_not_only_the_head() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(8 * BAR));
+        clock.apply_event(&step(2), base);
+        let t = ms(base, 30.0);
+        clock.seek(Tick(9600), t);
+        assert_eq!(clock.now_tick(t), Tick(9600));
+        // Das nächste Engine Ereignis führt von dort weiter statt zurück zum alten Takt.
+        let t2 = ms(base, 125.0);
+        clock.apply_event(&step(3), t2);
+        let got = clock.now_tick(t2).0;
+        assert!((9600..=9600 + 240).contains(&got), "{got}");
     }
 
     /// Kleiner deterministischer Zufallsgenerator für das Jitter, Wert in -1,0 bis 1,0.
