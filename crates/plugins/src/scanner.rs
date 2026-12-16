@@ -7,16 +7,27 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::info::PluginInfo;
+use crate::record::decode_scan;
 
 /// Name des Scanner Programms.
 pub const SCANNER_BIN: &str = "rustdaw-plugin-scan";
 
 /// Standard Frist je Plugin Datei.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Höchstens so viele Bytes der Ausgabe werden gelesen, der Rest verworfen.
+const MAX_STDOUT: u64 = 4 << 20;
+/// Höchstens so viele Bytes von stderr werden für die Meldung behalten.
+const MAX_STDERR: u64 = 16 << 10;
+/// Abstand der Prüfungen, ob der Prozess fertig ist.
+const POLL: Duration = Duration::from_millis(5);
 
 /// Wie der Scanner gestartet wird. Der Pfad der Plugin Datei kommt als letztes Argument dazu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,8 +106,71 @@ pub fn run_scan(
     file: &Path,
     timeout: Duration,
 ) -> Result<Vec<PluginInfo>, ScanFailure> {
-    let _ = (command, file, timeout);
-    Err(ScanFailure::Spawn("noch nicht umgesetzt".to_owned()))
+    let mut child = Command::new(&command.program)
+        .args(&command.args)
+        .arg(file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| ScanFailure::Spawn(format!("{}: {e}", command.program.display())))?;
+    // Beide Rohre werden nebenher geleert, sonst bliebe ein gesprächiges Plugin beim Schreiben
+    // hängen und liefe in die Frist.
+    let stdout = child.stdout.take().map(|s| drain(s, MAX_STDOUT));
+    let stderr = child.stderr.take().map(|s| drain(s, MAX_STDERR));
+    let Some(status) = wait_until(&mut child, Instant::now() + timeout) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        // Die Lese Threads werden nicht abgewartet: hat der Scanner Kinder gestartet, die die
+        // Rohre erben, enden sie erst mit diesen.
+        return Err(ScanFailure::Timeout(timeout));
+    };
+    let out = join(stdout);
+    let err = join(stderr);
+    if !status.success() {
+        use std::os::unix::process::ExitStatusExt;
+        return Err(ScanFailure::Exited {
+            code: status.code(),
+            signal: status.signal(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        });
+    }
+    let text = String::from_utf8(out).map_err(|_| ScanFailure::Garbage("kein UTF-8".into()))?;
+    let mut plugins = decode_scan(&text).map_err(ScanFailure::Garbage)?;
+    for info in &mut plugins {
+        info.path = file.to_path_buf();
+    }
+    Ok(plugins)
+}
+
+fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        std::thread::sleep(POLL.min(deadline - now));
+    }
+}
+
+fn drain(pipe: impl Read + Send + 'static, max: u64) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut pipe = pipe;
+        let _ = pipe.by_ref().take(max).read_to_end(&mut buf);
+        // Den Rest verwerfen, damit der Prozess nicht beim Schreiben hängt.
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        buf
+    })
+}
+
+fn join(handle: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    handle.and_then(|h| h.join().ok()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -104,7 +178,6 @@ mod tests {
     use super::*;
     use crate::info::sample;
     use crate::record::encode_scan;
-    use std::time::Instant;
 
     /// Ein falscher Scanner: `sh -c <script>`, der Pfad kommt als `$1` an.
     fn fake(script: &str) -> ScanCommand {
@@ -117,7 +190,6 @@ mod tests {
     const FILE: &str = "/p/x.clap";
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn good_output_is_read_and_gets_the_scanned_path() {
         let text = encode_scan(&[sample("com.a", &["audio-effect"])]);
         let cmd = fake(&format!("printf '%s' '{text}'"));
@@ -128,7 +200,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_file_is_passed_as_last_argument() {
         let cmd = fake(&format!(
             "[ \"$1\" = {FILE} ] && printf 'rustdaw-plugin-scan 1\\ndone\\n'"
@@ -140,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_zero_exit_is_a_failure_with_stderr() {
         let cmd = fake("echo 'kein CLAP' >&2; exit 3");
         let got = run_scan(&cmd, Path::new(FILE), Duration::from_secs(10));
@@ -155,7 +225,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_crash_by_signal_is_a_failure() {
         let cmd = fake("kill -SEGV $$");
         let got = run_scan(&cmd, Path::new(FILE), Duration::from_secs(10));
@@ -172,7 +241,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_hanging_scanner_is_killed_after_the_timeout() {
         let cmd = fake("exec sleep 30");
         let start = Instant::now();
@@ -182,7 +250,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn garbage_or_truncated_output_is_a_failure() {
         for script in [
             "echo hallo",
@@ -198,7 +265,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_program_is_a_spawn_failure() {
         let cmd = ScanCommand::new("/nirgends/rustdaw-plugin-scan");
         let got = run_scan(&cmd, Path::new(FILE), Duration::from_secs(1));

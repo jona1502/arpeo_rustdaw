@@ -81,17 +81,32 @@ impl PluginInfo {
     /// Die Hauptkategorie. Nennt ein Plugin mehrere, gilt die erste in der Reihenfolge
     /// Instrument, Audio Effekt, Noten Effekt, Noten Erkennung, Analyse.
     pub fn kind(&self) -> PluginKind {
-        PluginKind::Other
+        let has = |f: &str| self.features.iter().any(|x| x == f);
+        if has("instrument") {
+            PluginKind::Instrument
+        } else if has("audio-effect") {
+            PluginKind::AudioEffect
+        } else if has("note-effect") {
+            PluginKind::NoteEffect
+        } else if has("note-detector") {
+            PluginKind::NoteDetector
+        } else if has("analyzer") {
+            PluginKind::Analyzer
+        } else {
+            PluginKind::Other
+        }
     }
 
     /// Ob das Plugin in einen Audio Insert passt: ein Audio Effekt oder eine Analyse.
     pub fn is_effect(&self) -> bool {
-        false
+        self.features
+            .iter()
+            .any(|f| f == "audio-effect" || f == "analyzer")
     }
 
     /// Ob das Plugin ein Instrument ist.
     pub fn is_instrument(&self) -> bool {
-        false
+        self.features.iter().any(|f| f == "instrument")
     }
 }
 
@@ -114,7 +129,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn kind_follows_the_main_category_order() {
         assert_eq!(
             sample("a", &["stereo", "audio-effect"]).kind(),
@@ -129,7 +143,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn effects_and_instruments_are_told_apart() {
         assert!(sample("a", &["audio-effect"]).is_effect());
         assert!(sample("a", &["analyzer"]).is_effect());

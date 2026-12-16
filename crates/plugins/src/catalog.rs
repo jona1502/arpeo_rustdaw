@@ -1,8 +1,9 @@
 //! Eine Suche über alle Plugin Dateien: Cache nutzen, Neues scannen, Fehlschläge sperren.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::cache::ScanCache;
+use crate::cache::{CacheEntry, FileStamp, ScanCache};
 use crate::info::PluginInfo;
 use crate::scanner::ScanFailure;
 
@@ -26,8 +27,30 @@ pub fn refresh(
     files: &[PathBuf],
     mut scan: impl FnMut(&Path) -> Result<Vec<PluginInfo>, ScanFailure>,
 ) -> RefreshReport {
-    let _ = (cache, files, &mut scan);
-    RefreshReport::default()
+    let mut report = RefreshReport::default();
+    let mut present: HashSet<&Path> = HashSet::new();
+    for file in files {
+        let Ok(stamp) = FileStamp::of(file) else {
+            continue;
+        };
+        present.insert(file);
+        if cache.get(file, stamp).is_some() {
+            report.from_cache += 1;
+            continue;
+        }
+        report.scanned += 1;
+        let entry = match scan(file) {
+            Ok(plugins) => CacheEntry::Scanned(plugins),
+            Err(failure) => {
+                let reason = failure.to_string();
+                report.newly_blocked.push((file.clone(), reason.clone()));
+                CacheEntry::Blocked(reason)
+            }
+        };
+        cache.insert(file.clone(), stamp, entry);
+    }
+    cache.retain(|path| present.contains(path));
+    report
 }
 
 #[cfg(test)]
@@ -54,7 +77,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unchanged_files_come_from_the_cache() {
         let dir = temp_dir("refresh-cache");
         let a = file(&dir, "a.clap");
@@ -78,7 +100,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_mtime_invalidates_the_entry() {
         let dir = temp_dir("refresh-mtime");
         let a = file(&dir, "a.clap");
@@ -97,7 +118,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_failed_scan_is_blocked_and_not_loaded_again() {
         let dir = temp_dir("refresh-block");
         let bad = file(&dir, "bad.clap");
@@ -127,7 +147,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unblocked_files_are_scanned_again() {
         let dir = temp_dir("refresh-unblock");
         let bad = file(&dir, "bad.clap");
@@ -143,7 +162,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn vanished_files_leave_the_cache() {
         let dir = temp_dir("refresh-gone");
         let a = file(&dir, "a.clap");

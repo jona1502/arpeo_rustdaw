@@ -22,8 +22,10 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use crate::info::PluginInfo;
+use crate::record::{escape, read_plugin, unescape, write_plugin};
 
 /// Erste Zeile der Cache Datei, mit Version des Formats.
 pub const CACHE_HEADER: &str = "rustdaw-plugin-cache 1";
@@ -43,8 +45,40 @@ pub struct FileStamp {
 impl FileStamp {
     /// Der Stempel der Datei unter `path`, Links werden verfolgt.
     pub fn of(path: &Path) -> io::Result<Self> {
-        let _ = path;
-        Err(io::Error::other("noch nicht umgesetzt"))
+        let meta = std::fs::metadata(path)?;
+        let modified = meta.modified()?;
+        let (secs, nanos) = match modified.duration_since(UNIX_EPOCH) {
+            Ok(d) => (
+                i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                d.subsec_nanos(),
+            ),
+            Err(e) => {
+                let d = e.duration();
+                (
+                    -i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                    d.subsec_nanos(),
+                )
+            }
+        };
+        Ok(Self {
+            secs,
+            nanos,
+            len: meta.len(),
+        })
+    }
+
+    fn render(self) -> String {
+        format!("{} {} {}", self.secs, self.nanos, self.len)
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(' ');
+        let stamp = Self {
+            secs: parts.next()?.parse().ok()?,
+            nanos: parts.next()?.parse().ok()?,
+            len: parts.next()?.parse().ok()?,
+        };
+        parts.next().is_none().then_some(stamp)
     }
 }
 
@@ -80,69 +114,174 @@ impl ScanCache {
 
     /// Der Eintrag zu `path`, aber nur, wenn er zu `stamp` passt.
     pub fn get(&self, path: &Path, stamp: FileStamp) -> Option<&CacheEntry> {
-        let _ = (&self.entries, path, stamp);
-        None
+        self.entries
+            .get(path)
+            .filter(|(s, _)| *s == stamp)
+            .map(|(_, e)| e)
     }
 
     /// Legt den Eintrag zu `path` ab und ersetzt einen alten.
     pub fn insert(&mut self, path: PathBuf, stamp: FileStamp, entry: CacheEntry) {
-        let _ = (path, stamp, entry);
+        self.entries.insert(path, (stamp, entry));
     }
 
     /// Vergisst alle Dateien, für die `keep` nein sagt, etwa weil sie nicht mehr gefunden wurden.
     pub fn retain(&mut self, mut keep: impl FnMut(&Path) -> bool) {
-        let _ = &mut keep;
+        self.entries.retain(|path, _| keep(path));
     }
 
     /// Gibt eine gesperrte Datei frei, damit die nächste Suche sie neu scannt. `false`, wenn sie
     /// nicht gesperrt war.
     pub fn unblock(&mut self, path: &Path) -> bool {
-        let _ = path;
-        false
+        if matches!(self.entries.get(path), Some((_, CacheEntry::Blocked(_)))) {
+            self.entries.remove(path);
+            true
+        } else {
+            false
+        }
     }
 
     /// Alle gesperrten Dateien mit Grund, nach Pfad sortiert.
     pub fn blocked(&self) -> Vec<(PathBuf, String)> {
-        Vec::new()
+        self.entries
+            .iter()
+            .filter_map(|(path, (_, entry))| match entry {
+                CacheEntry::Blocked(reason) => Some((path.clone(), reason.clone())),
+                CacheEntry::Scanned(_) => None,
+            })
+            .collect()
     }
 
     /// Alle gescannten Plugins, nach Pfad der Datei und dann in der Reihenfolge der Datei.
     pub fn plugins(&self) -> Vec<PluginInfo> {
-        Vec::new()
+        self.entries
+            .values()
+            .filter_map(|(_, entry)| match entry {
+                CacheEntry::Scanned(list) => Some(list.iter().cloned()),
+                CacheEntry::Blocked(_) => None,
+            })
+            .flatten()
+            .collect()
     }
 
     /// Anzahl der Dateien im Cache.
     pub fn len(&self) -> usize {
-        0
+        self.entries.len()
     }
 
     /// Ob der Cache leer ist.
     pub fn is_empty(&self) -> bool {
-        true
+        self.entries.is_empty()
     }
 
     /// Der Cache als Text. Pfade ohne UTF-8 fehlen darin.
     pub fn render(&self) -> String {
-        String::new()
+        let mut out = String::new();
+        out.push_str(CACHE_HEADER);
+        out.push('\n');
+        for (path, (stamp, entry)) in &self.entries {
+            let Some(text) = path.to_str() else {
+                continue;
+            };
+            out.push_str(&format!("file={}\n", escape(text)));
+            out.push_str(&format!("stamp={}\n", stamp.render()));
+            match entry {
+                CacheEntry::Blocked(reason) => {
+                    out.push_str(&format!("blocked={}\n", escape(reason)));
+                }
+                CacheEntry::Scanned(list) => {
+                    out.push_str(&format!("plugins={}\n", list.len()));
+                    for info in list {
+                        write_plugin(&mut out, info);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Liest [`ScanCache::render`] zurück. Bei jedem Fehler ist der Cache leer.
     pub fn parse(text: &str) -> LoadedCache {
-        let _ = text;
-        LoadedCache::default()
+        match parse_strict(text) {
+            Ok(cache) => LoadedCache {
+                cache,
+                warning: None,
+            },
+            Err(e) => LoadedCache {
+                cache: Self::new(),
+                warning: Some(format!("Plugin Cache unbrauchbar, wird neu aufgebaut: {e}")),
+            },
+        }
     }
 
     /// Liest die Datei unter `path`. Fehlt sie, ist der Cache leer, ohne Warnung.
     pub fn load(path: &Path) -> LoadedCache {
-        let _ = path;
-        LoadedCache::default()
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => LoadedCache::default(),
+            Err(e) => LoadedCache {
+                cache: Self::new(),
+                warning: Some(format!("Plugin Cache {} nicht lesbar: {e}", path.display())),
+            },
+        }
     }
 
     /// Schreibt den Cache nach `path`, über eine temporäre Datei und Umbenennen.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let _ = path;
-        Ok(())
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, self.render())?;
+        std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
     }
+}
+
+fn parse_strict(text: &str) -> Result<ScanCache, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(CACHE_HEADER) {
+        return Err("Kopfzeile fehlt".to_owned());
+    }
+    let mut cache = ScanCache::new();
+    while let Some(line) = lines.next() {
+        if line.is_empty() {
+            continue;
+        }
+        let path = value(line, "file")?;
+        let stamp_text = value(lines.next().ok_or("Eintrag ohne stamp")?, "stamp")?;
+        let stamp = FileStamp::parse(&stamp_text).ok_or("kaputter stamp")?;
+        let next = lines.next().ok_or("Eintrag ohne Inhalt")?;
+        let entry = if let Ok(reason) = value(next, "blocked") {
+            CacheEntry::Blocked(reason)
+        } else {
+            let count: usize = value(next, "plugins")?
+                .parse()
+                .map_err(|_| "kaputte Anzahl")?;
+            let mut list = Vec::new();
+            for _ in 0..count {
+                if lines.next() != Some("plugin") {
+                    return Err("plugin erwartet".to_owned());
+                }
+                list.push(read_plugin(&mut lines)?);
+            }
+            CacheEntry::Scanned(list)
+        };
+        cache.insert(PathBuf::from(path), stamp, entry);
+    }
+    Ok(cache)
+}
+
+/// Der Wert einer Zeile `key=wert`, mit Escapes aufgelöst.
+fn value(line: &str, key: &str) -> Result<String, String> {
+    let raw = line
+        .strip_prefix(key)
+        .and_then(|rest| rest.strip_prefix('='))
+        .ok_or_else(|| format!("{key}= erwartet statt {line:?}"))?;
+    unescape(raw).ok_or_else(|| format!("kaputtes Escape in {line:?}"))
 }
 
 #[cfg(test)]
@@ -161,7 +300,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn entries_only_match_their_stamp() {
         let mut cache = ScanCache::new();
         let path = PathBuf::from("/p/a.clap");
@@ -178,7 +316,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn touching_a_file_changes_its_stamp() {
         let dir = temp_dir("stamp");
         let file = dir.join("a.clap");
@@ -211,7 +348,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn render_and_parse_round_trip() {
         let mut cache = ScanCache::new();
         let mut a = sample("a", &["audio-effect"]);
@@ -239,7 +375,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn broken_cache_is_empty_with_a_warning() {
         for bad in [
             "",
@@ -255,7 +390,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn blocklist_lists_and_unblocks() {
         let mut cache = ScanCache::new();
         let bad = PathBuf::from("/p/bad.clap");
@@ -270,7 +404,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn save_and_load_through_a_file() {
         let dir = temp_dir("cachefile");
         let path = dir.join("sub/plugins.cache");
