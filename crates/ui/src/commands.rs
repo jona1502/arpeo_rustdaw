@@ -167,7 +167,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 38] = [
+    const DEFAULTS: [CommandInfo; 43] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -305,6 +305,36 @@ pub fn default_registry() -> CommandRegistry {
             title: "Wiederholen",
             category: "Bearbeiten",
             default_keys: &["ctrl-shift-z", "ctrl-y"],
+        },
+        CommandInfo {
+            id: EDIT_MODE_GRID,
+            title: "Edit Modus Grid",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_MODE_SLIP,
+            title: "Edit Modus Slip",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_MODE_SHUFFLE,
+            title: "Edit Modus Shuffle",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_MODE_SPOT,
+            title: "Edit Modus Spot",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_SPOT_CLIP,
+            title: "Clip an Position setzen",
+            category: "Bearbeiten",
+            default_keys: &[],
         },
         CommandInfo {
             id: TRACK_ADD_AUDIO,
@@ -667,7 +697,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_edit_modes_without_global_keys() {
         let r = default_registry();
         for (id, text, title) in [

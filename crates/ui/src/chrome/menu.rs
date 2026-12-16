@@ -5,10 +5,11 @@
 //! über dieselbe Kennung aus wie die Befehlspalette.
 
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
-    TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
-    TRACK_RENAME, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    AUDIO_SETTINGS, CommandId, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT,
+    EDIT_REDO, EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
+    SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
     VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
     VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
 };
@@ -69,7 +70,17 @@ impl Menu {
                 Separator,
                 Disabled("Exportieren …"),
             ],
-            Menu::Edit => &[Command(EDIT_UNDO), Command(EDIT_REDO)],
+            Menu::Edit => &[
+                Command(EDIT_UNDO),
+                Command(EDIT_REDO),
+                Separator,
+                Command(EDIT_MODE_GRID),
+                Command(EDIT_MODE_SLIP),
+                Command(EDIT_MODE_SHUFFLE),
+                Command(EDIT_MODE_SPOT),
+                Separator,
+                Command(EDIT_SPOT_CLIP),
+            ],
             Menu::View => &[
                 Command(VIEW_TOGGLE_THEME),
                 Separator,
@@ -161,11 +172,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_menu_offers_the_edit_modes_and_spot_after_undo() {
-        use crate::commands::{
-            EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_SPOT_CLIP,
-        };
         use MenuItem::{Command, Separator};
         assert_eq!(
             Menu::Edit.items(),

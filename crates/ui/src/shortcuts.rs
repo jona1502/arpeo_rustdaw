@@ -148,6 +148,15 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Clip oder Sektion frei verschieben oder kürzen, ohne Raster",
             ),
             ("Strg beim Loslassen eines Clip Zugs", "Clip kopieren"),
+            ("1 / 2 / 3 / 4", "Edit Modus Grid, Slip, Shuffle oder Spot"),
+            (
+                "P",
+                "Gewählten Clip an eine eingetippte Position setzen (Spot)",
+            ),
+            (
+                "Strg+Alt beim Ziehen im Clip",
+                "Inhalt eines Audio Clips verschieben, Beginn und Länge bleiben",
+            ),
             (
                 "Umschalt beim Ziehen am Gain Griff",
                 "Clip Gain in feinen Schritten ändern",
@@ -276,6 +285,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             (
                 "Ziehen mit dem Rahmenwerkzeug",
                 "Rahmen aufziehen, auch von einem Clip aus",
+            ),
+            (
+                "Klick auf einen Clip im Modus Spot",
+                "Startposition in Takt und Zählzeit oder als Zeit eintippen",
             ),
             (
                 "Klick mit der Schere",
@@ -726,7 +739,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timeline_lists_the_edit_modes_spot_and_content_slip() {
         let groups = all_groups(&default_registry());
         let timeline = rows_of(&groups, "Zeitleiste");
