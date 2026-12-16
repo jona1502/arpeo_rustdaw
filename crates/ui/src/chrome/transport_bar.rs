@@ -91,8 +91,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         &t,
     )
     .on_click(cx.listener(|shell, _, _window, cx| {
-        shell.chrome.looping = !shell.chrome.looping;
-        cx.notify();
+        shell.toggle_looping(cx);
     }));
     let metronome = icon_button(
         "tr-metronome",

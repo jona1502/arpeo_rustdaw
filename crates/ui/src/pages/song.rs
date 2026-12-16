@@ -79,6 +79,9 @@ pub enum SongEvent {
     /// Die Seite hat ein neues, leeres Projekt angelegt (der Edit kam schon als
     /// [`SongEvent::ReplaceProject`]). Die Shell setzt den Projektnamen zurück.
     NewProject,
+    /// Das Kürzel für die Schleife in der Zeitleiste wurde gedrückt. Die Shell schaltet
+    /// `chrome.looping` um und gibt es mit `SongPage::set_looping` zurück.
+    ToggleLoop,
     /// Die Seite hat Audio Dateien als Clips (und neue Spuren) angelegt. Der Edit ist schon
     /// angewendet, es ist ein einziger Schritt für die ganze Ablage.
     ImportAudio(Box<ImportAudioEdit>),
@@ -986,6 +989,13 @@ impl SongPage {
         cx.notify();
     }
 
+    /// Schaltet die Schleife der Zeitleiste ein oder aus (Spiegel von `chrome.looping`). Ohne
+    /// Bereich legt sie beim Einschalten den Standardbereich an.
+    pub fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_looping(on, cx));
+    }
+
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
     fn on_timeline(&mut self, event: &TimelineEvent, cx: &mut Context<Self>) {
         match event {
@@ -996,6 +1006,8 @@ impl SongPage {
                 self.timeline
                     .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
             }
+            // Der Schalter liegt in der Transportleiste, die Shell schaltet ihn um.
+            TimelineEvent::ToggleLoop => cx.emit(SongEvent::ToggleLoop),
             TimelineEvent::Select(selection) => {
                 self.selected = *selection;
                 // Die Piano Roll im unteren Dock folgt der Auswahl.

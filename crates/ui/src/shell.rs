@@ -350,6 +350,7 @@ impl Shell {
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ReplaceProject(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ToggleLoop => shell.toggle_looping(cx),
                 SongEvent::NewProject => {
                     shell.chrome.project_name = PLACEHOLDER_PROJECT_NAME.to_owned();
                 }
@@ -701,6 +702,21 @@ impl Shell {
         let snap = self.chrome.pick_grid(snap);
         self.song_page
             .update(cx, |page, cx| page.set_snap(snap, cx));
+        cx.notify();
+    }
+
+    /// Schaltet die Schleife um: der Schalter der Transportleiste, die Zeitleiste folgt.
+    pub(crate) fn toggle_looping(&mut self, cx: &mut Context<Self>) {
+        let on = !self.chrome.looping;
+        self.set_looping(on, cx);
+    }
+
+    /// Setzt die Schleife und gibt sie an die Zeitleiste weiter, die beim Einschalten ohne
+    /// Bereich den Standardbereich anlegt.
+    pub(crate) fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.chrome.looping = on;
+        self.song_page
+            .update(cx, |page, cx| page.set_looping(on, cx));
         cx.notify();
     }
 

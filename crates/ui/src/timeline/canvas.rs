@@ -42,6 +42,7 @@ use super::geometry::{
     Rect, clip_rect, row_top, rows_view_h_in, visible_clips, visible_columns, visible_rows,
     visible_sections,
 };
+use super::looprange::{LOOP_STRIP_H, LoopRange};
 use super::peaks::PeakCache;
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::Cut;
@@ -99,6 +100,10 @@ pub struct TimelineInput {
     pub gain_preview: Vec<(ClipId, f32)>,
     /// Clip, an dessen Griff gerade gezogen wird, er zeigt den Wert als Beschriftung.
     pub gain_label: Option<ClipId>,
+    /// Schleifenbereich, auch bei ausgeschalteter Schleife (dann gedämpft).
+    pub loop_range: Option<LoopRange>,
+    /// Die Schleife ist eingeschaltet.
+    pub looping: bool,
 }
 
 /// Was beim Zeichnen eines Audio Clips zum Gain gehört.
@@ -211,6 +216,7 @@ fn paint_timeline(
         }),
         |window| {
             paint_rows(input, &viewport, peaks, &frame, window, cx);
+            paint_loop_shade(input, &viewport, &frame, window);
             paint_tool_overlays(input, &frame, window);
         },
     );
@@ -539,6 +545,7 @@ fn paint_header(
         frame.bounds(Rect::new(0.0, 0.0, w, RULER_H)),
         hsla(t.ruler),
     ));
+    paint_loop_band(input, viewport, frame, window);
     let meter = meter_at_left(project, viewport);
     for line in viewport
         .grid_lines(meter, input.snap)
@@ -659,6 +666,95 @@ fn paint_tool_overlays(input: &TimelineInput, frame: &Frame, window: &mut Window
             frame.bounds(Rect::new(x, cut.y, CUT_LINE_W, cut.h)),
             hsla(input.theme.playhead),
         ));
+    }
+}
+
+/// Deckkraft des Schleifenbereichs im Lineal, eingeschaltet und gedämpft.
+const LOOP_BAND_ALPHA: (f32, f32) = (0.22, 0.10);
+/// Deckkraft des Streifens oben im Lineal, in dem der Bereich gezogen wird.
+const LOOP_STRIP_ALPHA: (f32, f32) = (0.85, 0.35);
+/// Deckkraft der Tönung über den Spuren, nur bei eingeschalteter Schleife.
+const LOOP_SHADE_ALPHA: f32 = 0.07;
+/// Breite der Randgriffe und Randlinien in Pixel.
+const LOOP_EDGE_W: f32 = 2.0;
+
+/// Pixelspanne des Bereichs, auf die Breite der Zeitleiste geklemmt. `None`, wenn nichts davon
+/// sichtbar ist.
+fn loop_span(range: LoopRange, viewport: &Viewport, width: f32) -> Option<(f32, f32)> {
+    let xs = viewport.tick_to_x(range.start) as f32;
+    let xe = viewport.tick_to_x(range.end) as f32;
+    (xs.is_finite() && xe.is_finite() && xe > 0.0 && xs < width).then_some((xs, xe))
+}
+
+/// Schleifenbereich im Lineal: Band über die Höhe des Lineals, kräftiger Streifen oben mit
+/// Randgriffen. Bei ausgeschalteter Schleife grau und blass.
+fn paint_loop_band(input: &TimelineInput, viewport: &Viewport, frame: &Frame, window: &mut Window) {
+    let Some(range) = input.loop_range else {
+        return;
+    };
+    let Some((xs, xe)) = loop_span(range, viewport, frame.width) else {
+        return;
+    };
+    let t = &input.theme;
+    let on = input.looping;
+    let color = hsla(if on { t.accent } else { t.text_muted });
+    let pick = |alphas: (f32, f32)| if on { alphas.0 } else { alphas.1 };
+    let (x0, x1) = (xs.max(0.0), xe.min(frame.width));
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(x0, 0.0, x1 - x0, SECTION_TOP)),
+        color.opacity(pick(LOOP_BAND_ALPHA)),
+    ));
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(x0, 0.0, x1 - x0, LOOP_STRIP_H)),
+        color.opacity(pick(LOOP_STRIP_ALPHA)),
+    ));
+    // Die Randgriffe stehen nur dort, wo der Rand sichtbar ist.
+    for x in [xs, xe - LOOP_EDGE_W] {
+        if x >= 0.0 && x + LOOP_EDGE_W <= frame.width {
+            window.paint_quad(fill(
+                frame.bounds(Rect::new(x, 0.0, LOOP_EDGE_W, SECTION_TOP)),
+                color.opacity(pick(LOOP_STRIP_ALPHA)),
+            ));
+        }
+    }
+}
+
+/// Zarte Tönung des Bereichs über den Spuren, nur bei eingeschalteter Schleife.
+fn paint_loop_shade(
+    input: &TimelineInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    window: &mut Window,
+) {
+    let (true, Some(range)) = (input.looping, input.loop_range) else {
+        return;
+    };
+    let Some((xs, xe)) = loop_span(range, viewport, frame.width) else {
+        return;
+    };
+    let color = hsla(input.theme.accent);
+    let (x0, x1) = (xs.max(0.0), xe.min(frame.width));
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(
+            x0,
+            input.header_h,
+            x1 - x0,
+            (frame.height - input.header_h).max(0.0),
+        )),
+        color.opacity(LOOP_SHADE_ALPHA),
+    ));
+    for x in [xs, xe - 1.0] {
+        if x >= 0.0 && x + 1.0 <= frame.width {
+            window.paint_quad(fill(
+                frame.bounds(Rect::new(
+                    x,
+                    input.header_h,
+                    1.0,
+                    (frame.height - input.header_h).max(0.0),
+                )),
+                color.opacity(0.5),
+            ));
+        }
     }
 }
 

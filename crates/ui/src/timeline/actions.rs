@@ -1,5 +1,5 @@
 //! Tastenkürzel der Zeitleiste (Clips löschen, duplizieren, teilen, alle wählen, Zug oder Auswahl
-//! abbrechen).
+//! abbrechen, Schleife umschalten).
 //!
 //! Die Kürzel gelten nur im Tastaturkontext [`KEY_CONTEXT`]. Den setzt die Zeitleiste auf ihr
 //! eigenes Element, und er ist nur aktiv, solange sie den Fokus hat (nach einem Klick hinein).
@@ -23,7 +23,9 @@ actions!(
         /// Wählt alle Clips (Strg+A).
         SelectAllClips,
         /// Bricht einen laufenden Zug oder Rahmen ab, sonst hebt sie die Auswahl auf (Escape).
-        CancelClipDrag
+        CancelClipDrag,
+        /// Schaltet die Schleife ein oder aus (L).
+        ToggleLoop
     ]
 );
 
@@ -36,5 +38,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-a", SelectAllClips, Some(KEY_CONTEXT)),
         KeyBinding::new("s", SplitClip, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", CancelClipDrag, Some(KEY_CONTEXT)),
+        KeyBinding::new("l", ToggleLoop, Some(KEY_CONTEXT)),
     ]);
 }
