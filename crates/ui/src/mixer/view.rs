@@ -414,7 +414,7 @@ impl MixerView {
                     .snap_to_window_with_margin(px(8.0))
                     .child(panel),
             )
-            .with_priority(2)
+            .with_priority(4)
             .into_any_element(),
         )
     }
@@ -685,7 +685,7 @@ impl MixerView {
                     .snap_to_window_with_margin(px(8.0))
                     .child(panel),
             )
-            .with_priority(2)
+            .with_priority(4)
             .into_any_element(),
         )
     }
