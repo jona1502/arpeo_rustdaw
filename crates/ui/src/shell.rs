@@ -18,17 +18,18 @@ use crate::commands::{
 };
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
-use crate::history::{Commands, History, SetTempoEdit, ToggleStepEdit};
+use crate::history::{Commands, Edit, History, SetTempoEdit, ToggleStepEdit};
 use crate::layout::{STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
 use crate::pages::beat::BeatPage;
-use crate::pages::song::SongPage;
+use crate::pages::song::{SongEvent, SongPage};
 use crate::pages::{Page, switcher};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::transport::{self, TogglePlay, TransportState};
+use rustdaw_model::Project;
 use rustdaw_protocol::{Command, Event};
 
 actions!(
@@ -117,6 +118,26 @@ impl ShellState {
         let cmds = self.history.redo().unwrap_or_default();
         self.send_all(&cmds);
         cmds
+    }
+
+    /// Wie [`ShellState::undo`], nimmt aber auch Änderungen am Projekt zurück (M, S, Rec der
+    /// Spurliste). Die Befehle für die Engine kommen wie bei `undo` zurück.
+    pub fn undo_in(&mut self, project: &mut Project) -> Commands {
+        let cmds = self.history.undo_in(project).unwrap_or_default();
+        self.send_all(&cmds);
+        cmds
+    }
+
+    /// Wie [`ShellState::redo`], wendet aber auch Änderungen am Projekt erneut an.
+    pub fn redo_in(&mut self, project: &mut Project) -> Commands {
+        let cmds = self.history.redo_in(project).unwrap_or_default();
+        self.send_all(&cmds);
+        cmds
+    }
+
+    /// Zeichnet eine Änderung auf, die die Ansicht schon am Projekt vorgenommen hat.
+    pub fn record(&mut self, edit: impl Edit + 'static) {
+        self.history.push(edit);
     }
 
     /// Übergibt die seit dem letzten Aufruf gelesenen Ereignisse, damit die Shell sie an
@@ -210,6 +231,8 @@ pub struct Shell {
     status: Option<SharedString>,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
+    /// Hält die Verbindung zur Song Seite am Leben: deren Projekt Edits landen in der Historie.
+    _song_edits: Subscription,
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
     /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
@@ -230,6 +253,11 @@ impl Shell {
         });
         let theme = Theme::for_mode(ThemeMode::default());
         let song_page = cx.new(|_| SongPage::new(theme));
+        let song_edits = cx.subscribe(&song_page, |shell, _page, event: &SongEvent, cx| {
+            let SongEvent::Edit(edit) = event;
+            shell.state.record(edit.clone());
+            cx.notify();
+        });
         let beat_page = cx.new(|_| BeatPage::new(grid.clone(), theme));
         let browser = cx.new(|_| Browser::new());
         let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
@@ -260,6 +288,7 @@ impl Shell {
             browser,
             status: None,
             _grid_commands: grid_commands,
+            _song_edits: song_edits,
             _browser_status: browser_status,
             palette: None,
             _poller: poller,
@@ -438,12 +467,20 @@ impl Shell {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
-        let cmds = self.state.undo();
+        let state = &mut self.state;
+        let cmds = self.song_page.update(cx, |page, cx| {
+            cx.notify();
+            state.undo_in(page.project_mut())
+        });
         self.mirror(&cmds, cx);
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
-        let cmds = self.state.redo();
+        let state = &mut self.state;
+        let cmds = self.song_page.update(cx, |page, cx| {
+            cx.notify();
+            state.redo_in(page.project_mut())
+        });
         self.mirror(&cmds, cx);
     }
 
@@ -878,6 +915,38 @@ mod tests {
         assert_eq!(s.redo(), vec![toggle_cmd(1, 4)]);
         assert_eq!(s.history().undo_len(), 1);
         assert!(!s.history().can_redo());
+        assert_eq!(probe.sent().len(), 3);
+    }
+
+    #[test]
+    fn project_edits_are_recorded_and_undone_through_the_shared_history() {
+        use crate::history::{TrackFlag, TrackFlagEdit};
+        use crate::song::demo::demo_project;
+        let (mut s, probe) = state();
+        let mut project = demo_project();
+        let drums = project.tracks[0].id;
+        let edit = TrackFlagEdit {
+            track: drums,
+            name: "Drums".into(),
+            flag: TrackFlag::Mute,
+            value: true,
+        };
+        edit.apply_project(&mut project);
+        s.record(edit);
+        assert_eq!(
+            s.history().undo_label().as_deref(),
+            Some("Drums stummschalten")
+        );
+        // Ein Step Edit dazwischen: Undo geht in umgekehrter Reihenfolge durch beide Arten.
+        s.send_command(toggle_cmd(1, 4));
+        assert_eq!(s.undo_in(&mut project), vec![toggle_cmd(1, 4)]);
+        assert!(project.tracks[0].mute);
+        assert!(s.undo_in(&mut project).is_empty());
+        assert!(!project.tracks[0].mute);
+        assert!(s.redo_in(&mut project).is_empty());
+        assert!(project.tracks[0].mute);
+        assert_eq!(s.redo_in(&mut project), vec![toggle_cmd(1, 4)]);
+        // Die Projekt Änderung selbst erzeugt nie einen Befehl für die Engine.
         assert_eq!(probe.sent().len(), 3);
     }
 
