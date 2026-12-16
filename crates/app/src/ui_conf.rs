@@ -19,6 +19,47 @@ pub enum Answer {
     Skip,
 }
 
+/// Theme in der Datei (`theme=dark` oder `theme=light`). Die Oberfläche kennt `ThemeMode`, hier steht
+/// aus demselben Grund wie bei [`Answer`] ein eigener Typ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeSetting {
+    /// `dark`: dunkles Theme.
+    Dark,
+    /// `light`: helles Theme.
+    Light,
+}
+
+/// Standard Raster in der Datei (`default_grid=`): `bar`, `beat`, `1/N` oder `1/NT` für Triolen.
+/// Gültig sind die Teiler, die die Oberfläche anbietet (siehe [`GridSetting::parse`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridSetting {
+    /// `bar`: auf Taktgrenzen.
+    Bar,
+    /// `beat`: auf Schläge.
+    Beat,
+    /// `1/N`: Teiler einer Ganzen Note.
+    Div(u32),
+    /// `1/NT`: Triole zu `1/N`.
+    Triplet(u32),
+}
+
+impl GridSetting {
+    /// Teiler für `1/N`.
+    const DIVS: [u32; 5] = [2, 4, 8, 16, 32];
+    /// Teiler für `1/NT`.
+    const TRIPLETS: [u32; 4] = [4, 8, 16, 32];
+
+    /// Liest `bar`, `beat`, `1/16` oder `1/8t`. Alles andere ist `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        todo!("implemented in next commit: {text}")
+    }
+
+    /// Der Text in der Datei, [`GridSetting::parse`] liest ihn zurück.
+    pub fn render(self) -> String {
+        todo!("implemented in next commit")
+    }
+}
+
 /// Die gemerkten Einstellungen. Leer heißt Standard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiConf {
@@ -26,6 +67,17 @@ pub struct UiConf {
     pub bpm_answer: Option<Answer>,
     /// Favoriten des Browsers (`favorite=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
     pub favorites: Vec<PathBuf>,
+    /// Theme beim Start (`theme=`), `None` heißt dunkel.
+    pub theme: Option<ThemeSetting>,
+    /// Auto BPM beim Start (`auto_bpm=on` oder `off`), `None` heißt an.
+    pub auto_bpm: Option<bool>,
+    /// Standard Raster (`default_grid=`), `None` heißt 1/16.
+    pub grid: Option<GridSetting>,
+    /// Einrasten beim Start (`snap_on=on` oder `off`), `None` heißt an.
+    pub snap_on: Option<bool>,
+    /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
+    /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
+    pub extra: Vec<String>,
 }
 
 /// Eine gelesene Konfiguration samt Warnungen über unbrauchbare Zeilen.
@@ -317,7 +369,7 @@ mod tests {
     fn conf(answer: Option<Answer>) -> UiConf {
         UiConf {
             bpm_answer: answer,
-            favorites: Vec::new(),
+            ..UiConf::default()
         }
     }
 
@@ -362,6 +414,7 @@ mod tests {
         let original = UiConf {
             bpm_answer: Some(Answer::Skip),
             favorites: favs(&["/data/Mein Ordner", "/a=b/c", "/home/u/Müll #1"]),
+            ..UiConf::default()
         };
         let loaded = parse(&render(&original));
         assert_eq!(loaded.conf, original);
@@ -371,8 +424,8 @@ mod tests {
     #[test]
     fn paths_that_a_line_cannot_hold_are_not_written() {
         let conf = UiConf {
-            bpm_answer: None,
             favorites: favs(&["/ok", "/zwei\nzeilen", "/cr\rhier", "relativ"]),
+            ..UiConf::default()
         };
         let text = render(&conf);
         assert_eq!(text.matches("favorite=").count(), 1, "{text}");
@@ -391,6 +444,93 @@ mod tests {
         let loaded = parse("bpm_answer=detect\n");
         assert_eq!(loaded.conf.bpm_answer, Some(Answer::Detect));
         assert!(loaded.conf.favorites.is_empty());
+    }
+
+    fn full() -> UiConf {
+        UiConf {
+            bpm_answer: Some(Answer::Detect),
+            favorites: favs(&["/data/s"]),
+            theme: Some(ThemeSetting::Light),
+            auto_bpm: Some(false),
+            grid: Some(GridSetting::Triplet(8)),
+            snap_on: Some(false),
+            extra: vec!["zukunft=1".to_owned()],
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_setting_round_trips() {
+        let loaded = parse(&render(&full()));
+        assert_eq!(loaded.conf, full());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn unset_settings_write_no_line_and_read_back_as_none() {
+        let text = render(&UiConf::default());
+        for key in ["theme=", "auto_bpm=", "default_grid=", "snap_on="] {
+            assert!(!text.contains(key), "{text}");
+        }
+        assert_eq!(parse(&text).conf, UiConf::default());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_grid_value_round_trips_and_bad_ones_do_not_parse() {
+        for g in [
+            GridSetting::Bar,
+            GridSetting::Beat,
+            GridSetting::Div(2),
+            GridSetting::Div(32),
+            GridSetting::Triplet(4),
+            GridSetting::Triplet(32),
+        ] {
+            assert_eq!(GridSetting::parse(&g.render()), Some(g), "{g:?}");
+        }
+        assert_eq!(GridSetting::parse("1/16T"), Some(GridSetting::Triplet(16)));
+        for bad in ["", "1/3", "1/0", "1/2t", "0/4", "x", "1/", "1/16 t", "-1/4"] {
+            assert_eq!(GridSetting::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn unknown_lines_survive_a_rewrite_in_order() {
+        let text = "farbe=rot\nbpm_answer=skip\nlayout = breit\nfavorite=/a\n";
+        let loaded = parse(text);
+        assert_eq!(loaded.conf.extra, ["farbe=rot", "layout = breit"]);
+        assert!(loaded.warnings.is_empty());
+        let again = parse(&render(&loaded.conf));
+        assert_eq!(again.conf, loaded.conf);
+        let out = render(&loaded.conf);
+        assert!(
+            out.contains("farbe=rot\n") && out.contains("layout = breit\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bad_values_of_the_new_keys_warn_and_keep_the_default() {
+        let loaded = parse("theme=pink\nauto_bpm=vielleicht\ndefault_grid=1/3\nsnap_on=2\n");
+        assert_eq!(loaded.warnings.len(), 4, "{:?}", loaded.warnings);
+        assert_eq!(loaded.conf, UiConf::default());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_keys_read_values_trimmed_and_the_last_wins() {
+        let loaded =
+            parse("theme = light \ntheme=dark\nauto_bpm=off\nsnap_on=on\ndefault_grid=1/8t\n");
+        assert_eq!(loaded.conf.theme, Some(ThemeSetting::Dark));
+        assert_eq!(loaded.conf.auto_bpm, Some(false));
+        assert_eq!(loaded.conf.snap_on, Some(true));
+        assert_eq!(loaded.conf.grid, Some(GridSetting::Triplet(8)));
+        assert!(loaded.warnings.is_empty());
+        // Leer heißt wieder Standard.
+        assert_eq!(parse("theme=light\ntheme=\n").conf.theme, None);
     }
 
     #[test]
