@@ -11,7 +11,16 @@
 //!   Wechsel der Engine (`adopt`, etwa nach einer anderen Rate). Der Wunsch geht ueber einen
 //!   Zaehler ([`LoudnessReader::request_reset`]), der Messthread fuehrt ihn bei seiner naechsten
 //!   Leerung aus, vor den neuen Frames. Frames, die schon im Ring lagen, zaehlen danach mit,
-//!   das sind hoechstens [`DRAIN_INTERVAL`] Audio.
+//!   das sind hoechstens [`DRAIN_INTERVAL`] Audio plus ein Puffer des Geraets (die Engine
+//!   uebernimmt den Befehl erst mit dem naechsten Callback). Kurzzeit (3 s) und Momentan
+//!   Lautheit (400 ms) lesen nach dem Zuruecksetzen so lange zu niedrig, bis ihr Fenster
+//!   wieder gefuellt ist.
+//! * **Spaeter Start.** Was im Ring liegt, wenn ein Abgriff angehaengt wird, ist alt (der Ring
+//!   laeuft voll, solange niemand misst). [`LoudnessCore::attach`] verwirft es und zaehlt
+//!   verworfene Frames erst ab dann.
+//! * **Ein Schreiber.** Werte veroeffentlicht nur der eine [`LoudnessCore`] je Leser, deshalb
+//!   kann ihn nur die app anlegen. Lesen ist lock frei, kann aber kurz kreisen oder die
+//!   Zeitscheibe abgeben, wenn es in einen Schreibvorgang geraet.
 //! * **Entwurf fuer die Oberflaeche.** [`MasterLoudnessPort`] ist der Port, ueber den der
 //!   Master Kanal im Vollbild Mixer die Werte lesen soll. Er ist noch nicht verdrahtet (siehe
 //!   ADR 0004, Nachtrag Master Lautheit).
@@ -40,7 +49,8 @@ pub struct LoudnessReading {
     pub momentary_lufs: f64,
     /// Groesster True Peak seit dem letzten Zuruecksetzen in dBTP.
     pub true_peak_dbtp: f64,
-    /// Frames, die die Engine verworfen hat, weil der Ring voll war (seit Start der Engine).
+    /// Frames, die die Engine verworfen hat, weil der Ring voll war (seit dem Anhaengen ihres
+    /// Abgriffs an die Messung).
     pub dropped_frames: u64,
 }
 
@@ -75,7 +85,7 @@ impl LoudnessReading {
 /// ein neues Protokoll Ereignis (Aenderung an `protocol`, braucht beide Personen). Siehe ADR
 /// 0004, Nachtrag Master Lautheit.
 pub trait MasterLoudnessPort {
-    /// Die aktuellen Werte, blockiert nie.
+    /// Die aktuellen Werte, lock frei (kann kurz kreisen oder die Zeitscheibe abgeben).
     fn master_loudness(&self) -> LoudnessReading;
 
     /// Setzt integrierte Lautheit und True Peak zurueck, etwa per Klick auf die Anzeige.
@@ -190,31 +200,37 @@ pub struct LoudnessCore {
     meter: Option<LiveLoudness>,
     buf: Vec<f32>,
     seen_resets: u64,
+    /// Verworfene Frames des Abgriffs beim Anhaengen, gemeldet wird nur, was danach dazukam.
+    dropped_base: u64,
 }
 
 impl LoudnessCore {
-    /// Eine Messung, die ihre Werte in `reader` veroeffentlicht.
-    pub fn new(reader: &LoudnessReader) -> Self {
+    /// Eine Messung, die ihre Werte in `reader` veroeffentlicht. Je Leser darf es nur eine
+    /// geben (einziger Schreiber des Seqlocks), deshalb nur innerhalb der app.
+    pub(crate) fn new(reader: &LoudnessReader) -> Self {
         Self {
             seen_resets: reader.resets(),
             shared: Arc::clone(&reader.shared),
             tap: None,
             meter: None,
             buf: vec![0.0; 2 * READ_FRAMES],
+            dropped_base: 0,
         }
     }
 
     /// Misst ab jetzt den Abgriff einer neuen Engine, mit deren Rate und von vorn. Der alte
     /// Abgriff wird verworfen, seine Engine schreibt danach nichts mehr hinein. Offene
     /// Rueckstellwuensche sind damit erledigt.
-    pub fn attach(&mut self, tap: MasterTap) {
+    ///
+    /// Was schon im Ring liegt, ist alt (er laeuft voll, solange niemand misst) und wird
+    /// verworfen. Verworfene Frames zaehlen erst ab jetzt.
+    pub fn attach(&mut self, mut tap: MasterTap) {
+        while tap.read(&mut self.buf) == READ_FRAMES {}
+        self.dropped_base = tap.dropped_frames();
         // `as` saettigt, die Rate der Engine ist immer endlich und positiv.
         self.meter = LiveLoudness::new(tap.sample_rate().round() as u32);
         self.seen_resets = self.shared.resets.load(Ordering::Acquire);
-        self.publish(LoudnessReading {
-            dropped_frames: tap.dropped_frames(),
-            ..LoudnessReading::NONE
-        });
+        self.publish(LoudnessReading::NONE);
         self.tap = Some(tap);
     }
 
@@ -244,7 +260,8 @@ impl LoudnessCore {
             }
         }
         if fed > 0 || reset {
-            let reading = reading_of(meter.reading(), tap.dropped_frames());
+            let dropped = tap.dropped_frames().saturating_sub(self.dropped_base);
+            let reading = reading_of(meter.reading(), dropped);
             self.publish(reading);
         }
         fed
@@ -482,7 +499,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_late_attach_discards_the_stale_backlog() {
         // Der Messthread startet erst, nachdem der Ring voll gelaufen ist: was davor lag, ist
         // alt und zaehlt weder als Messung noch als verworfen.
