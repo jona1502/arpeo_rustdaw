@@ -818,7 +818,7 @@ impl TimelineView {
         };
         drag.preview = match drag.target {
             DragTarget::Section(id, kind) => {
-                drag_section(&self.project, id, kind, pointer, drag.grab)
+                drag_section(&self.project, id, kind, pointer, drag.grab, Snap::Bar)
                     .map(|to| ArrangePreview::section(&self.project, id, to))
             }
         };
@@ -839,7 +839,7 @@ impl TimelineView {
         let pointer = self.pointer_tick(position);
         let request = match drag.target {
             DragTarget::Section(id, kind) => {
-                finish_section_drag(&self.project, id, kind, pointer, drag.grab)
+                finish_section_drag(&self.project, id, kind, pointer, drag.grab, Snap::Bar)
             }
         };
         if let Some(request) = request {

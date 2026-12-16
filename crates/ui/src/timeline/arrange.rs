@@ -9,7 +9,7 @@
 
 use rustdaw_model::{Project, Rgb, Section, SectionId, Tick};
 
-use super::viewport::Viewport;
+use super::viewport::{Snap, Viewport};
 use crate::design::{HEADER_H, SECTION_TOP, SECTION_TRI_W, SECTION_TRI_X};
 use crate::history::{Commands, Edit};
 
@@ -108,13 +108,19 @@ pub enum SectionDrag {
 /// der Abstand des Zeigers zum Sektionsanfang beim Anfassen (nur für [`SectionDrag::Move`]).
 /// Alles rastet auf Taktgrenzen, die Sektion schlägt an den Nachbarn an und ist mindestens
 /// einen Takt lang. `None` bei unbekannter Kennung.
+///
+/// `snap` ist das Raster des Zugs: [`Snap::Bar`] rastet auf Takte, [`Snap::Off`] (Alt gedrückt,
+/// siehe [`drag_snap`]) macht den Zug Tick genau mit einem Tick als Mindestlänge.
 pub fn drag_section(
     project: &Project,
     id: SectionId,
     kind: SectionDrag,
     pointer: Tick,
     grab: Tick,
+    snap: Snap,
 ) -> Option<(Tick, Tick)> {
+    // Rumpf folgt im nächsten Commit.
+    let _ = snap;
     let orig = project.sections.iter().find(|s| s.id == id)?;
     let others = || project.sections.iter().filter(move |s| s.id != id);
     // Ende des Vorgängers und Anfang des Nachfolgers, die Grenzen der Bewegung.
@@ -260,8 +266,9 @@ pub fn finish_section_drag(
     kind: SectionDrag,
     pointer: Tick,
     grab: Tick,
+    snap: Snap,
 ) -> Option<ArrangeRequest> {
-    let (start, length) = drag_section(project, id, kind, pointer, grab)?;
+    let (start, length) = drag_section(project, id, kind, pointer, grab, snap)?;
     let old = project.sections.iter().find(|s| s.id == id)?;
     if old.start == start && old.length == length {
         return None;
@@ -535,6 +542,7 @@ impl Edit for DeleteSectionEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::viewport::drag_snap;
     use rustdaw_model::TimeSig;
 
     const BAR: u64 = 3840;
@@ -657,6 +665,7 @@ mod tests {
             SectionDrag::Move,
             Tick(5 * BAR + 100),
             Tick(100),
+            Snap::Bar,
         );
         assert_eq!(got, Some((Tick(5 * BAR), Tick(2 * BAR))));
     }
@@ -665,13 +674,34 @@ mod tests {
     fn moving_a_section_stops_at_its_neighbours() {
         let p = three();
         // Weit nach rechts: B endet an C (Takt 8), also Anfang bei Takt 6.
-        let right = drag_section(&p, SectionId(2), SectionDrag::Move, Tick(20 * BAR), Tick(0));
+        let right = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::Move,
+            Tick(20 * BAR),
+            Tick(0),
+            Snap::Bar,
+        );
         assert_eq!(right, Some((Tick(6 * BAR), Tick(2 * BAR))));
         // Weit nach links: B beginnt am Ende von A (Takt 2).
-        let left = drag_section(&p, SectionId(2), SectionDrag::Move, Tick(0), Tick(0));
+        let left = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::Move,
+            Tick(0),
+            Tick(0),
+            Snap::Bar,
+        );
         assert_eq!(left, Some((Tick(2 * BAR), Tick(2 * BAR))));
         // Die letzte Sektion darf nach rechts frei wandern, die erste nicht vor Tick 0.
-        let free = drag_section(&p, SectionId(3), SectionDrag::Move, Tick(30 * BAR), Tick(0));
+        let free = drag_section(
+            &p,
+            SectionId(3),
+            SectionDrag::Move,
+            Tick(30 * BAR),
+            Tick(0),
+            Snap::Bar,
+        );
         assert_eq!(free, Some((Tick(30 * BAR), Tick(2 * BAR))));
     }
 
@@ -684,9 +714,17 @@ mod tests {
             SectionDrag::ResizeRight,
             Tick(7 * BAR + 100),
             Tick(0),
+            Snap::Bar,
         );
         assert_eq!(longer, Some((Tick(4 * BAR), Tick(3 * BAR))));
-        let tiny = drag_section(&p, SectionId(2), SectionDrag::ResizeRight, Tick(0), Tick(0));
+        let tiny = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::ResizeRight,
+            Tick(0),
+            Tick(0),
+            Snap::Bar,
+        );
         assert_eq!(tiny, Some((Tick(4 * BAR), Tick(BAR))));
         // An C anschlagen.
         let far = drag_section(
@@ -695,6 +733,7 @@ mod tests {
             SectionDrag::ResizeRight,
             Tick(40 * BAR),
             Tick(0),
+            Snap::Bar,
         );
         assert_eq!(far, Some((Tick(4 * BAR), Tick(4 * BAR))));
     }
@@ -708,6 +747,7 @@ mod tests {
             SectionDrag::ResizeLeft,
             Tick(5 * BAR),
             Tick(0),
+            Snap::Bar,
         );
         assert_eq!(shorter, Some((Tick(5 * BAR), Tick(BAR))));
         // Über das Ende hinaus: mindestens ein Takt.
@@ -717,10 +757,18 @@ mod tests {
             SectionDrag::ResizeLeft,
             Tick(9 * BAR),
             Tick(0),
+            Snap::Bar,
         );
         assert_eq!(over, Some((Tick(5 * BAR), Tick(BAR))));
         // Nach links an A anschlagen (Ende Takt 2).
-        let far = drag_section(&p, SectionId(2), SectionDrag::ResizeLeft, Tick(0), Tick(0));
+        let far = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::ResizeLeft,
+            Tick(0),
+            Tick(0),
+            Snap::Bar,
+        );
         assert_eq!(far, Some((Tick(2 * BAR), Tick(4 * BAR))));
     }
 
@@ -728,7 +776,14 @@ mod tests {
     fn dragging_an_unknown_section_gives_nothing() {
         let p = three();
         assert_eq!(
-            drag_section(&p, SectionId(99), SectionDrag::Move, Tick(0), Tick(0)),
+            drag_section(
+                &p,
+                SectionId(99),
+                SectionDrag::Move,
+                Tick(0),
+                Tick(0),
+                Snap::Bar
+            ),
             None
         );
     }
@@ -737,11 +792,24 @@ mod tests {
     fn finishing_a_drag_without_change_reports_nothing() {
         let p = three();
         assert_eq!(
-            finish_section_drag(&p, SectionId(2), SectionDrag::Move, Tick(4 * BAR), Tick(0)),
+            finish_section_drag(
+                &p,
+                SectionId(2),
+                SectionDrag::Move,
+                Tick(4 * BAR),
+                Tick(0),
+                Snap::Bar
+            ),
             None
         );
-        let moved =
-            finish_section_drag(&p, SectionId(2), SectionDrag::Move, Tick(5 * BAR), Tick(0));
+        let moved = finish_section_drag(
+            &p,
+            SectionId(2),
+            SectionDrag::Move,
+            Tick(5 * BAR),
+            Tick(0),
+            Snap::Bar,
+        );
         let mut new = section(2, "B", 5, 2);
         new.color = SECTION_COLOR;
         assert_eq!(
@@ -892,5 +960,90 @@ mod tests {
         // Lücke und freie Fläche.
         assert_eq!(hit(&p, 300.0, SEC_Y), HeaderHit::SectionEmpty);
         assert_eq!(hit(&p, 100.0, 5.0), HeaderHit::None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_moves_a_section_by_single_ticks() {
+        let p = three();
+        let free = drag_snap(Snap::Bar, true);
+        let got = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::Move,
+            Tick(5 * BAR + 100),
+            Tick(0),
+            free,
+        );
+        assert_eq!(got, Some((Tick(5 * BAR + 100), Tick(2 * BAR))));
+        // Die Nachbarn halten auch den freien Zug auf: B endet spätestens an C.
+        let stop = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::Move,
+            Tick(40 * BAR),
+            Tick(0),
+            free,
+        );
+        assert_eq!(stop, Some((Tick(6 * BAR), Tick(2 * BAR))));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_resizes_a_section_by_single_ticks_and_keeps_one_tick() {
+        let p = three();
+        let free = drag_snap(Snap::Bar, true);
+        let right = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::ResizeRight,
+            Tick(7 * BAR + 100),
+            Tick(0),
+            free,
+        );
+        assert_eq!(right, Some((Tick(4 * BAR), Tick(3 * BAR + 100))));
+        let tiny = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::ResizeRight,
+            Tick(0),
+            Tick(0),
+            free,
+        );
+        assert_eq!(tiny, Some((Tick(4 * BAR), Tick(1))));
+        let left = drag_section(
+            &p,
+            SectionId(2),
+            SectionDrag::ResizeLeft,
+            Tick(5 * BAR + 100),
+            Tick(0),
+            free,
+        );
+        assert_eq!(left, Some((Tick(5 * BAR + 100), Tick(BAR - 100))));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_drag_finishes_with_the_free_position() {
+        let p = three();
+        let free = drag_snap(Snap::Bar, true);
+        let got = finish_section_drag(
+            &p,
+            SectionId(2),
+            SectionDrag::Move,
+            Tick(4 * BAR + 7),
+            Tick(0),
+            free,
+        );
+        let mut new = section(2, "B", 4, 2);
+        new.start = Tick(4 * BAR + 7);
+        new.color = SECTION_COLOR;
+        assert_eq!(
+            got,
+            Some(ArrangeRequest::SetSection {
+                old: p.sections[1].clone(),
+                new
+            })
+        );
     }
 }

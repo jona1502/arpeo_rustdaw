@@ -595,6 +595,7 @@ mod tests {
     use super::*;
     use crate::design::{HEADER_H, TRACK_ROW_H};
     use crate::timeline::geometry::{clip_rect, row_top};
+    use crate::timeline::viewport::drag_snap;
     use rustdaw_model::{ClipContent, Rgb, Track};
 
     const ROW_H: f32 = TRACK_ROW_H;
@@ -1208,5 +1209,65 @@ mod tests {
         );
         assert!(resize_edit(&p, ClipId(30), Tick(0)).is_none());
         assert!(resize_edit(&p, ClipId(999), Tick(100)).is_none());
+    }
+
+    // --- Alt: freier Zug --------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_moves_the_start_by_single_ticks_with_every_snap() {
+        let p = project();
+        for snap in Snap::ALL {
+            let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+            d.update(&p, drag_snap(snap, true), ptr(4000.0 + 1234.0, Some(1)));
+            let pv = d.preview().expect("Vorschau");
+            assert_eq!(pv.start, Tick(5074), "{snap:?}");
+            assert_eq!(pv.length, Tick(7680), "{snap:?}");
+            // Ohne Alt rastet derselbe Zug wie bisher.
+            let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+            d.update(&p, drag_snap(snap, false), ptr(4000.0 + 1234.0, Some(1)));
+            assert_eq!(
+                d.preview().map(|v| v.start),
+                Some(snap.snap(Tick(5074), M44)),
+                "{snap:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_move_never_goes_before_tick_zero() {
+        let p = project();
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update(&p, drag_snap(Snap::Bar, true), ptr(-50_000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick::ZERO));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_right_resize_ends_on_the_exact_tick() {
+        let p = project();
+        let free = drag_snap(Snap::Div(4), true);
+        let mut d = start_drag(&p, 1, 10, GrabZone::RightEdge, 11_520.0);
+        d.update(&p, free, ptr(11_520.0 + 1000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.length), Some(Tick(8680)));
+        // Mindestlänge ist ein Tick.
+        d.update(&p, free, ptr(-5000.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.length), Some(Tick(1)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_left_resize_starts_on_the_exact_tick_and_keeps_the_content() {
+        let p = project();
+        // Clip 12: 30720..38400, Offset 1920.
+        let free = drag_snap(Snap::Div(4), true);
+        let mut d = start_drag(&p, 1, 12, GrabZone::LeftEdge, 30_720.0);
+        d.update(&p, free, ptr(30_720.0 + 1001.0, Some(1)));
+        let pv = d.preview().expect("Vorschau");
+        assert_eq!(
+            (pv.start, pv.length, pv.offset),
+            (Tick(31_721), Tick(6679), Tick(2921))
+        );
     }
 }

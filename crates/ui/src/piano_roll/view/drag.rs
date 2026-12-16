@@ -178,4 +178,28 @@ mod tests {
         assert_eq!(DragKind::Resize.label(), NotesEdit::RESIZE);
         assert_eq!(DragKind::Velocity.label(), NotesEdit::VELOCITY);
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_moves_by_single_ticks() {
+        let base = vec![n(0, 480, 60), n(960, 480, 64)];
+        let drag = Drag::begin(DragKind::Move, &base, vec![0], at(100.0, 60, 0));
+        let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(true));
+        assert_eq!(after[0].start, Tick(967));
+        // Ohne Alt rastet derselbe Zug auf 960.
+        let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(false));
+        assert_eq!(after[0].start, Tick(960));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_resizes_to_the_exact_tick_with_a_one_tick_minimum() {
+        let base = vec![n(0, 480, 60)];
+        let drag = Drag::begin(DragKind::Resize, &base, vec![0], at(480.0, 60, 0));
+        let free = grid().for_drag(true);
+        let (after, _) = drag.preview(at(1900.0, 60, 0), free);
+        assert_eq!(after[0].length, Tick(1900));
+        let (after, _) = drag.preview(at(-50.0, 60, 0), free);
+        assert_eq!(after[0].length, Tick(1));
+    }
 }

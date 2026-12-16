@@ -110,4 +110,18 @@ mod tests {
         );
         assert!(!handle_hit(&vp, Tick(3840), end_x, -1.0));
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn alt_sets_the_clip_length_to_the_exact_tick() {
+        let g = grid(Snap::Div(4));
+        let step = g.step().expect("Raster an");
+        let free = g.for_drag(true);
+        assert_eq!(
+            snap_clip_length(step as f64 * 3.0 + 1.0, Tick(step * 8), free),
+            Tick(step * 3 + 1)
+        );
+        // Ohne Raster bleibt die Mindestlänge eine Viertel.
+        assert_eq!(snap_clip_length(5.0, Tick(step * 8), free), Tick(PPQ));
+    }
 }
