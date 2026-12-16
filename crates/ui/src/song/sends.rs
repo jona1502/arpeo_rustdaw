@@ -338,6 +338,23 @@ pub fn remove_send_edit(project: &Project, track: TrackId, slot: usize) -> Optio
     })
 }
 
+/// Die beiden Overlays der Song Seite, die sich ausschließen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayKind {
+    /// Das Menü an einem Insert Platz.
+    Insert,
+    /// Menü oder Fenster an einem Send Feld.
+    Send,
+}
+
+/// Es ist nur ein Overlay gleichzeitig offen: das zuletzt geöffnete (`newest`) gewinnt. Liefert,
+/// ob das Insert Menü und ob das Send Overlay geschlossen werden müssen, gegeben welche gerade
+/// offen sind.
+pub fn overlays_to_close(newest: OverlayKind, insert_open: bool, send_open: bool) -> (bool, bool) {
+    let _ = (newest, insert_open, send_open);
+    (false, false)
+}
+
 /// Ein Eintrag der kleinen Menüs an den Send Feldern.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuEntry {
@@ -957,5 +974,21 @@ mod tests {
             popup_position(at, (168.0, 56.0), WIN),
             (50.0, 60.0 + OVERLAY_GAP)
         );
+    }
+
+    // ---- Nur ein Overlay ----
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn opening_the_insert_menu_closes_the_send_overlay_and_vice_versa() {
+        use OverlayKind::{Insert, Send};
+        // Insert Menü geöffnet, Send Overlay war offen: Send schließt.
+        assert_eq!(overlays_to_close(Insert, true, true), (false, true));
+        // Send Overlay geöffnet, Insert Menü war offen: Insert schließt.
+        assert_eq!(overlays_to_close(Send, true, true), (true, false));
+        // Ist nur das neue offen, schließt nichts.
+        assert_eq!(overlays_to_close(Insert, true, false), (false, false));
+        assert_eq!(overlays_to_close(Send, false, true), (false, false));
+        assert_eq!(overlays_to_close(Send, false, false), (false, false));
     }
 }
