@@ -159,6 +159,17 @@ impl ShellState {
         self.send(cmd);
     }
 
+    /// Schickt die Befehle einer Gruppe an die Engine und zeichnet sie als einen Schritt auf.
+    pub fn send_group(&mut self, _cmds: &[Command], _label: String) {
+        todo!("implemented in next commit")
+    }
+
+    /// Zeichnet eine Gruppe als einen Schritt auf, deren Befehle schon gesendet sind (etwa
+    /// während eines Zeichenzugs).
+    pub fn record_group(&mut self, _cmds: &[Command], _label: String) {
+        todo!("implemented in next commit")
+    }
+
     /// Nimmt die letzte Änderung zurück. Die Befehle gehen an die Engine und kommen zurück,
     /// damit die Shell lokale Spiegel (Step Grid) mit denselben Befehlen nachziehen kann.
     /// Das Zurücknehmen selbst wird nicht aufgezeichnet. Leer, wenn es nichts zurückzunehmen gibt.
@@ -1831,6 +1842,40 @@ mod tests {
         assert_eq!(s.history().undo_len(), 1);
         assert!(!s.history().can_redo());
         assert_eq!(probe.sent().len(), 3);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_group_is_one_undo_step_and_goes_to_the_engine() {
+        let (mut s, probe) = state();
+        s.send_group(&[toggle_cmd(1, 0), toggle_cmd(1, 2)], "Muster".into());
+        assert_eq!(probe.sent(), [toggle_cmd(1, 0), toggle_cmd(1, 2)]);
+        assert_eq!(s.history().undo_len(), 1);
+        assert_eq!(s.history().undo_label().as_deref(), Some("Muster"));
+        assert_eq!(s.undo(), vec![toggle_cmd(1, 2), toggle_cmd(1, 0)]);
+        assert_eq!(s.redo(), vec![toggle_cmd(1, 0), toggle_cmd(1, 2)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_recorded_group_sends_nothing_itself() {
+        let (mut s, probe) = state();
+        s.record_group(&[toggle_cmd(1, 0), toggle_cmd(1, 2)], "Muster".into());
+        assert!(probe.sent().is_empty());
+        assert_eq!(s.history().undo_len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_group_of_one_toggle_is_a_plain_step_edit_and_an_empty_group_is_nothing() {
+        let (mut s, _probe) = state();
+        s.send_group(&[], "leer".into());
+        assert!(!s.history().can_undo());
+        s.send_group(&[toggle_cmd(1, 4)], "egal".into());
+        assert_eq!(
+            s.history().undo_label().as_deref(),
+            Some("Step 5 auf Spur 1 umschalten")
+        );
     }
 
     #[test]

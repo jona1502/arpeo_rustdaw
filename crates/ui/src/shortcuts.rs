@@ -509,6 +509,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_beat_group_lists_grid_keys_and_gestures() {
+        let group = CONTEXT_GROUPS
+            .iter()
+            .find(|g| g.title == "Beat")
+            .expect("Beat");
+        let text = |keys: &str| group.rows.iter().find(|(k, _)| *k == keys).map(|(_, t)| *t);
+        assert!(text("Pfeiltasten").is_some());
+        assert!(text("Eingabe / X").is_some());
+        assert!(text("1 bis 9").is_some());
+        assert!(text("Ziehen über Steps").is_some());
+        assert!(text("Rechtsklick auf einen Spurnamen").is_some());
+    }
+
+    #[test]
     fn every_registry_key_appears_in_the_overview() {
         let registry = default_registry();
         let groups = all_groups(&registry);

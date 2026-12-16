@@ -30,10 +30,14 @@ pub struct TrackRow {
 }
 
 /// Zustand des Step Grids ohne gpui, damit er sich einfach testen lässt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StepGridState {
     rows: Vec<TrackRow>,
     playhead: Option<u16>,
+    /// Zelle des Tastaturcursors als (Zeile, Step).
+    cursor: (usize, usize),
+    /// Der laufende Zeichenzug mit der Maus, `None` ohne gedrückte Taste.
+    paint: Option<Paint>,
 }
 
 impl StepGridState {
@@ -42,6 +46,8 @@ impl StepGridState {
         Self {
             rows,
             playhead: None,
+            cursor: (0, 0),
+            paint: None,
         }
     }
 
@@ -106,6 +112,146 @@ impl StepGridState {
     /// Der aktuelle Playhead, `None` wenn keiner läuft.
     pub fn playhead(&self) -> Option<u16> {
         self.playhead
+    }
+}
+
+/// Ein Zeichenzug mit der Maus: der Wert, den er setzt, und die Befehle bis jetzt.
+#[derive(Clone, Debug, PartialEq)]
+struct Paint {
+    row: usize,
+    value: bool,
+    cmds: Vec<Command>,
+}
+
+/// Eine Mustereinwirkung auf eine ganze Zeile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternOp {
+    /// Alle Steps ausschalten.
+    Clear,
+    /// Nur jeder n-te Step (ab Step 1) ist an, alle anderen aus.
+    Every(usize),
+    /// Jeden Step umkehren.
+    Invert,
+    /// Das Muster um n Steps nach rechts drehen, negativ nach links.
+    Rotate(isize),
+}
+
+/// Die Einträge des Zeilenmenüs in Anzeigereihenfolge.
+pub const ROW_MENU: &[PatternOp] = &[];
+
+impl PatternOp {
+    /// Beschriftung im Menü und im Verlauf.
+    pub fn label(self) -> String {
+        todo!("implemented in next commit")
+    }
+}
+
+/// Ergebnis von `op` auf `steps`, gleiche Länge wie die Eingabe.
+pub fn apply_op(_steps: &[bool], _op: PatternOp) -> Vec<bool> {
+    todo!("implemented in next commit")
+}
+
+/// Die kleinste Liste an Umschaltbefehlen, die `old` in `new` überführt.
+pub fn diff_steps(_track: TrackId, _old: &[bool], _new: &[bool]) -> Vec<Command> {
+    todo!("implemented in next commit")
+}
+
+/// Stärke des Aufleuchtens eines Steps in Prozent, `elapsed` nach dem Auslösen.
+pub fn pulse_percent(_elapsed: std::time::Duration) -> u8 {
+    todo!("implemented in next commit")
+}
+
+/// Eine Änderung des Grids, die als ein Undo Schritt gilt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridEdit {
+    /// Die Umschaltbefehle in der Reihenfolge, in der sie galten.
+    pub cmds: Vec<Command>,
+    /// Beschreibung für den Verlauf, auf Deutsch.
+    pub label: String,
+}
+
+impl StepGridState {
+    /// Beginnt einen Zeichenzug. Der Wert ist das Gegenteil der Zelle, die Zelle wird sofort
+    /// geändert. Liefert den Befehl für die Engine, `None` außerhalb des Bereichs.
+    pub fn begin_paint(&mut self, _row: usize, _step: usize) -> Option<Command> {
+        todo!("implemented in next commit")
+    }
+
+    /// Zieht den Zeichenzug über eine Zelle. Nur die Zeile des Beginns zählt, Zellen mit dem
+    /// Wert bleiben unberührt.
+    pub fn paint_over(&mut self, _row: usize, _step: usize) -> Option<Command> {
+        todo!("implemented in next commit")
+    }
+
+    /// Beendet den Zeichenzug und liefert ihn als einen Edit, `None` ohne Änderung.
+    pub fn end_paint(&mut self) -> Option<GridEdit> {
+        todo!("implemented in next commit")
+    }
+
+    /// Ob gerade ein Zeichenzug läuft.
+    pub fn is_painting(&self) -> bool {
+        todo!("implemented in next commit")
+    }
+
+    /// Wendet `op` auf die Zeile an und liefert die Änderung als einen Edit.
+    pub fn run_op(&mut self, _row: usize, _op: PatternOp) -> Option<GridEdit> {
+        todo!("implemented in next commit")
+    }
+
+    /// Die Zelle des Tastaturcursors als (Zeile, Step).
+    pub fn cursor(&self) -> (usize, usize) {
+        todo!("implemented in next commit")
+    }
+
+    /// Bewegt den Cursor um Zeilen und Steps, geklemmt auf das Grid.
+    pub fn move_cursor(&mut self, _d_row: isize, _d_step: isize) {
+        todo!("implemented in next commit")
+    }
+
+    /// Setzt die Cursor Zeile (ab 0), falls es sie gibt.
+    pub fn select_row(&mut self, _row: usize) {
+        todo!("implemented in next commit")
+    }
+
+    /// Setzt den Cursor auf eine Zelle, falls es sie gibt.
+    pub fn set_cursor(&mut self, _row: usize, _step: usize) {
+        todo!("implemented in next commit")
+    }
+
+    /// Schaltet den Step unter dem Cursor um.
+    pub fn toggle_cursor(&mut self) -> Option<GridEdit> {
+        todo!("implemented in next commit")
+    }
+}
+
+/// Mehrere Step Umschaltungen als ein Undo Schritt. Umschalten ist selbst die Umkehrung, das
+/// Zurücknehmen schickt dieselben Befehle in umgekehrter Reihenfolge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToggleStepsEdit {
+    /// Spur und Step jeder Umschaltung.
+    pub toggles: Vec<(TrackId, u16)>,
+    /// Beschreibung für den Verlauf.
+    pub label: String,
+}
+
+impl ToggleStepsEdit {
+    /// Der Edit zu den Befehlen, andere Befehle als `ToggleStep` zählen nicht.
+    pub fn from_commands(_cmds: &[Command], _label: String) -> Self {
+        todo!("implemented in next commit")
+    }
+}
+
+impl crate::history::Edit for ToggleStepsEdit {
+    fn apply(&self, _out: &mut crate::history::Commands) {
+        todo!("implemented in next commit")
+    }
+
+    fn revert(&self, _out: &mut crate::history::Commands) {
+        todo!("implemented in next commit")
+    }
+
+    fn label(&self) -> String {
+        self.label.clone()
     }
 }
 
@@ -373,5 +519,317 @@ mod tests {
         assert!(!s.apply_command(&Command::Stop));
         assert!(!s.apply_command(&Command::SetTempo { bpm: 90.0 }));
         assert_eq!(s, before);
+    }
+
+    fn on_steps(s: &StepGridState, row: usize) -> Vec<usize> {
+        s.rows()[row]
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &on)| on.then_some(i))
+            .collect()
+    }
+
+    fn toggle(track: u32, step: u16) -> Command {
+        Command::ToggleStep {
+            track: TrackId(track),
+            step,
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn paint_on_an_off_step_turns_on_every_step_dragged_over() {
+        let mut s = state();
+        assert_eq!(s.begin_paint(0, 2), Some(toggle(7, 2)));
+        assert_eq!(s.paint_over(0, 3), Some(toggle(7, 3)));
+        assert_eq!(s.paint_over(0, 4), Some(toggle(7, 4)));
+        assert_eq!(on_steps(&s, 0), [2, 3, 4]);
+        assert!(s.is_painting());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn paint_on_an_on_step_turns_off_and_leaves_off_steps_alone() {
+        let mut s = state();
+        s.toggle(0, 1);
+        s.toggle(0, 2);
+        assert_eq!(s.begin_paint(0, 1), Some(toggle(7, 1)));
+        // Step 3 ist schon aus, Step 2 geht aus.
+        assert_eq!(s.paint_over(0, 3), None);
+        assert_eq!(s.paint_over(0, 2), Some(toggle(7, 2)));
+        assert!(on_steps(&s, 0).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn paint_ignores_other_rows_and_out_of_range_cells() {
+        let mut s = state();
+        s.begin_paint(0, 0);
+        assert_eq!(s.paint_over(1, 1), None);
+        assert_eq!(s.paint_over(0, 16), None);
+        assert_eq!(s.paint_over(5, 0), None);
+        assert_eq!(on_steps(&s, 0), [0]);
+        assert!(on_steps(&s, 1).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn paint_over_without_a_drag_does_nothing() {
+        let mut s = state();
+        assert_eq!(s.paint_over(0, 0), None);
+        assert!(!s.is_painting());
+        assert_eq!(s.end_paint(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn end_paint_returns_one_edit_with_all_toggles() {
+        let mut s = state();
+        s.begin_paint(1, 4);
+        s.paint_over(1, 5);
+        s.paint_over(1, 5);
+        s.paint_over(1, 6);
+        let edit = s.end_paint().expect("edit");
+        assert_eq!(edit.cmds, [toggle(9, 4), toggle(9, 5), toggle(9, 6)]);
+        assert!(!edit.label.is_empty());
+        assert!(!s.is_painting());
+        assert_eq!(s.end_paint(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn begin_paint_out_of_range_starts_no_drag() {
+        let mut s = state();
+        assert_eq!(s.begin_paint(2, 0), None);
+        assert_eq!(s.begin_paint(0, 16), None);
+        assert!(!s.is_painting());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn undoing_a_paint_drag_restores_the_pattern_in_one_step() {
+        use crate::history::History;
+        let mut s = state();
+        let before = s.clone();
+        s.begin_paint(0, 0);
+        s.paint_over(0, 1);
+        s.paint_over(0, 2);
+        let edit = s.end_paint().expect("edit");
+        let mut h = History::new();
+        h.push(ToggleStepsEdit::from_commands(&edit.cmds, edit.label));
+        assert_eq!(h.undo_len(), 1);
+        for cmd in h.undo().expect("undo") {
+            s.apply_command(&cmd);
+        }
+        assert_eq!(s.rows(), before.rows());
+        for cmd in h.redo().expect("redo") {
+            s.apply_command(&cmd);
+        }
+        assert_eq!(on_steps(&s, 0), [0, 1, 2]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggle_steps_edit_reverts_in_reverse_order() {
+        use crate::history::Edit;
+        let edit = ToggleStepsEdit::from_commands(&[toggle(1, 0), toggle(1, 3)], "x".into());
+        let (mut a, mut r) = (Vec::new(), Vec::new());
+        edit.apply(&mut a);
+        edit.revert(&mut r);
+        assert_eq!(a, [toggle(1, 0), toggle(1, 3)]);
+        assert_eq!(r, [toggle(1, 3), toggle(1, 0)]);
+        assert_eq!(edit.label(), "x");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggle_steps_edit_skips_other_commands() {
+        let edit = ToggleStepsEdit::from_commands(&[Command::Play, toggle(1, 2)], "x".into());
+        assert_eq!(edit.toggles, [(TrackId(1), 2)]);
+    }
+
+    fn bits(s: &str) -> Vec<bool> {
+        s.chars().map(|c| c == 'x').collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clear_turns_everything_off() {
+        assert_eq!(
+            apply_op(&bits("x.x.x..x"), PatternOp::Clear),
+            bits("........")
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_n_sets_a_regular_pattern_and_replaces_the_rest() {
+        let steps = bits("x.x.x..x........");
+        assert_eq!(
+            apply_op(&steps, PatternOp::Every(2)),
+            bits("x.x.x.x.x.x.x.x.")
+        );
+        assert_eq!(
+            apply_op(&steps, PatternOp::Every(4)),
+            bits("x...x...x...x...")
+        );
+        assert_eq!(apply_op(&steps, PatternOp::Every(0)), steps);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn invert_flips_every_step_and_twice_is_identity() {
+        let steps = bits("x..x.x..");
+        let once = apply_op(&steps, PatternOp::Invert);
+        assert_eq!(once, bits(".xx.x.xx"));
+        assert_eq!(apply_op(&once, PatternOp::Invert), steps);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rotate_wraps_in_both_directions() {
+        let steps = bits("x..x....");
+        assert_eq!(apply_op(&steps, PatternOp::Rotate(1)), bits(".x..x..."));
+        assert_eq!(apply_op(&steps, PatternOp::Rotate(-1)), bits("..x....x"));
+        assert_eq!(apply_op(&steps, PatternOp::Rotate(8)), steps);
+        assert_eq!(
+            apply_op(&steps, PatternOp::Rotate(-9)),
+            apply_op(&steps, PatternOp::Rotate(-1))
+        );
+        assert_eq!(apply_op(&[], PatternOp::Rotate(3)), Vec::<bool>::new());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn diff_lists_only_the_changed_steps() {
+        let old = bits("x.x.");
+        let new = bits("xx..");
+        assert_eq!(
+            diff_steps(TrackId(3), &old, &new),
+            [toggle(3, 1), toggle(3, 2)]
+        );
+        assert!(diff_steps(TrackId(3), &old, &old).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn run_op_changes_the_row_and_returns_the_minimal_edit() {
+        let mut s = state();
+        s.toggle(1, 0);
+        s.toggle(1, 4);
+        let edit = s.run_op(1, PatternOp::Every(4)).expect("edit");
+        // Step 0 und 4 stehen schon, es kommen nur 8 und 12 dazu.
+        assert_eq!(edit.cmds, [toggle(9, 8), toggle(9, 12)]);
+        assert_eq!(on_steps(&s, 1), [0, 4, 8, 12]);
+        assert!(edit.label.contains("snare"));
+        assert!(edit.label.contains("Jeder 4. Step"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn run_op_without_change_or_row_returns_none() {
+        let mut s = state();
+        assert_eq!(s.run_op(0, PatternOp::Clear), None);
+        assert_eq!(s.run_op(5, PatternOp::Invert), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn run_op_edit_undoes_through_apply_command() {
+        let mut s = state();
+        s.toggle(0, 3);
+        let before = s.clone();
+        let edit = s.run_op(0, PatternOp::Rotate(2)).expect("edit");
+        assert_ne!(s, before);
+        for cmd in edit.cmds.iter().rev() {
+            s.apply_command(cmd);
+        }
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pattern_op_labels_are_german() {
+        assert_eq!(PatternOp::Clear.label(), "Leeren");
+        assert_eq!(PatternOp::Every(2).label(), "Jeder 2. Step");
+        assert_eq!(PatternOp::Every(4).label(), "Jeder 4. Step");
+        assert_eq!(PatternOp::Invert.label(), "Umkehren");
+        assert_eq!(PatternOp::Rotate(-1).label(), "Verschieben \u{2190}");
+        assert_eq!(PatternOp::Rotate(1).label(), "Verschieben \u{2192}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn row_menu_lists_the_operations_in_order() {
+        assert_eq!(
+            ROW_MENU,
+            [
+                PatternOp::Clear,
+                PatternOp::Every(2),
+                PatternOp::Every(4),
+                PatternOp::Invert,
+                PatternOp::Rotate(-1),
+                PatternOp::Rotate(1),
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn cursor_starts_at_the_origin_and_is_clamped() {
+        let mut s = state();
+        assert_eq!(s.cursor(), (0, 0));
+        s.move_cursor(-1, -1);
+        assert_eq!(s.cursor(), (0, 0));
+        s.move_cursor(5, 40);
+        assert_eq!(s.cursor(), (1, 15));
+        s.move_cursor(-1, -3);
+        assert_eq!(s.cursor(), (0, 12));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn select_row_and_set_cursor_ignore_missing_cells() {
+        let mut s = state();
+        s.select_row(1);
+        assert_eq!(s.cursor(), (1, 0));
+        s.select_row(2);
+        assert_eq!(s.cursor(), (1, 0));
+        s.set_cursor(0, 9);
+        assert_eq!(s.cursor(), (0, 9));
+        s.set_cursor(0, 16);
+        assert_eq!(s.cursor(), (0, 9));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn select_row_keeps_the_step_column() {
+        let mut s = state();
+        s.set_cursor(0, 6);
+        s.select_row(1);
+        assert_eq!(s.cursor(), (1, 6));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggle_cursor_flips_the_cell_under_the_cursor() {
+        let mut s = state();
+        s.set_cursor(1, 5);
+        let edit = s.toggle_cursor().expect("edit");
+        assert_eq!(edit.cmds, [toggle(9, 5)]);
+        assert!(s.rows()[1].steps[5]);
+        s.toggle_cursor();
+        assert!(!s.rows()[1].steps[5]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pulse_is_full_at_the_hit_and_fades_to_zero() {
+        use std::time::Duration;
+        assert_eq!(pulse_percent(Duration::ZERO), 100);
+        let mid = pulse_percent(Duration::from_millis(60));
+        assert!(mid > 0 && mid < 100, "{mid}");
+        assert_eq!(pulse_percent(Duration::from_millis(500)), 0);
     }
 }
