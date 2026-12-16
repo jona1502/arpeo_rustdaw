@@ -14,12 +14,6 @@
 //! * Der Rahmen steht in Welt Koordinaten (Tick und Höhe im Inhalt), damit Scrollen und Zoomen
 //!   während des Ziehens ihn nicht verrutschen lassen.
 
-#![expect(
-    unused_imports,
-    unused_variables,
-    reason = "Rumpf folgt im nächsten Commit"
-)]
-
 use rustdaw_model::{ClipId, Project};
 
 use super::geometry::{Rect, clip_rect, row_top};
@@ -39,60 +33,107 @@ pub struct Selection {
 impl Selection {
     /// Der Hauptclip: der zuletzt gewählte.
     pub fn primary(&self) -> Option<ClipId> {
-        todo!("implemented in next commit")
+        self.primary
     }
 
     /// Alle gewählten Clips in der Reihenfolge der Wahl.
     pub fn ids(&self) -> &[ClipId] {
-        todo!("implemented in next commit")
+        &self.clips
     }
 
     /// Anzahl der gewählten Clips.
     pub fn len(&self) -> usize {
-        todo!("implemented in next commit")
+        self.clips.len()
     }
 
     /// Ob nichts gewählt ist.
     pub fn is_empty(&self) -> bool {
-        todo!("implemented in next commit")
+        self.clips.is_empty()
     }
 
     /// Ob `clip` gewählt ist.
     pub fn contains(&self, clip: ClipId) -> bool {
-        todo!("implemented in next commit")
+        self.clips.contains(&clip)
     }
 
     /// Leert die Auswahl.
     pub fn clear(&mut self) {
-        todo!("implemented in next commit")
+        self.clips.clear();
+        self.primary = None;
     }
 
     /// Wählt genau diesen einen Clip (oder nichts).
     pub fn set_single(&mut self, clip: Option<ClipId>) {
-        todo!("implemented in next commit")
+        self.clips.clear();
+        self.clips.extend(clip);
+        self.primary = clip;
     }
 
     /// Klick auf `clip`. Mit `extend` (Umschalt oder Strg) wird er hinzugefügt oder
     /// abgewählt, sonst gilt er allein, außer er gehört zu einer größeren Auswahl.
     pub fn click(&mut self, clip: ClipId, extend: bool) {
-        todo!("implemented in next commit")
+        if extend {
+            if let Some(i) = self.clips.iter().position(|c| *c == clip) {
+                self.clips.remove(i);
+                if self.primary == Some(clip) {
+                    self.primary = self.clips.last().copied();
+                }
+            } else {
+                self.clips.push(clip);
+                self.primary = Some(clip);
+            }
+        } else if self.contains(clip) && self.clips.len() > 1 {
+            self.primary = Some(clip);
+        } else {
+            self.set_single(Some(clip));
+        }
     }
 
     /// Übernimmt das Ergebnis eines Rahmens: ersetzt die Auswahl oder ergänzt sie (`extend`).
     /// Der Hauptclip ist der letzte Treffer, ohne Treffer bleibt er wie er war.
     pub fn apply_hits(&mut self, hits: &[ClipId], extend: bool) {
-        todo!("implemented in next commit")
+        if !extend {
+            self.clips.clear();
+            self.primary = None;
+        }
+        for hit in hits {
+            if !self.clips.contains(hit) {
+                self.clips.push(*hit);
+            }
+        }
+        if let Some(last) = hits.last() {
+            self.primary = Some(*last);
+        }
+        if self.primary.is_none() {
+            self.primary = self.clips.last().copied();
+        }
     }
 
     /// Wählt alle Clips des Projekts, Hauptclip ist der letzte.
     pub fn select_all(&mut self, project: &Project) {
-        todo!("implemented in next commit")
+        self.clips = project
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(|c| c.id))
+            .collect();
+        self.primary = self.clips.last().copied();
     }
 
     /// Wirft Clips hinaus, die es im Projekt nicht mehr gibt. `true`, wenn sich etwas
     /// geändert hat.
     pub fn retain_existing(&mut self, project: &Project) -> bool {
-        todo!("implemented in next commit")
+        let before = self.clips.len();
+        self.clips.retain(|id| {
+            project
+                .tracks
+                .iter()
+                .any(|t| t.clips.iter().any(|c| c.id == *id))
+        });
+        let primary_gone = self.primary.is_some_and(|p| !self.clips.contains(&p));
+        if primary_gone {
+            self.primary = self.clips.last().copied();
+        }
+        primary_gone || self.clips.len() != before
     }
 }
 
@@ -122,34 +163,63 @@ impl Marquee {
         extend: bool,
         clicked: Option<ClipId>,
     ) -> Self {
-        todo!("implemented in next commit")
+        Self {
+            start_tick: viewport.x_to_tick_f64(f64::from(x)),
+            start_y: y - header_h + scroll_y,
+            current: (x, y),
+            down_px: (x, y),
+            active: false,
+            extend,
+            clicked,
+        }
     }
 
     /// Führt den Zeiger nach. Unter der Schwelle bleibt der Rahmen aus.
     pub fn update(&mut self, (x, y): (f32, f32)) {
-        todo!("implemented in next commit")
+        if !(x.is_finite() && y.is_finite()) {
+            return;
+        }
+        self.current = (x, y);
+        if !self.active {
+            let (dx, dy) = (x - self.down_px.0, y - self.down_px.1);
+            self.active = dx.hypot(dy) >= MARQUEE_THRESHOLD_PX;
+        }
     }
 
     /// Ob die Schwelle überschritten ist und der Rahmen gilt.
     pub fn is_active(&self) -> bool {
-        todo!("implemented in next commit")
+        self.active
     }
 
     /// Das Rechteck, lokal zur Zeitleiste, oben nicht über den Kopf hinaus. `None`, solange
     /// der Rahmen nicht aktiv ist.
     pub fn rect(&self, viewport: &Viewport, header_h: f32, scroll_y: f32) -> Option<Rect> {
-        todo!("implemented in next commit")
+        if !self.active {
+            return None;
+        }
+        let start = (
+            ((self.start_tick - viewport.scroll_ticks()) * viewport.px_per_tick()) as f32,
+            self.start_y + header_h - scroll_y,
+        );
+        let r = corners_rect(start, self.current);
+        let top = r.y.max(header_h);
+        Some(Rect::new(r.x, top, r.w, (r.bottom() - top).max(0.0)))
     }
 }
 
 /// Das Rechteck zwischen zwei Eckpunkten, in beliebiger Reihenfolge.
 pub fn corners_rect(a: (f32, f32), b: (f32, f32)) -> Rect {
-    todo!("implemented in next commit")
+    Rect::new(
+        a.0.min(b.0),
+        a.1.min(b.1),
+        (a.0 - b.0).abs(),
+        (a.1 - b.1).abs(),
+    )
 }
 
 /// Ob sich zwei Rechtecke überlappen. Das bloße Berühren der Kanten zählt nicht.
 pub fn intersects(a: Rect, b: Rect) -> bool {
-    todo!("implemented in next commit")
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 
 /// Alle Clips, deren Rechteck `rect` (lokal zur Zeitleiste) schneidet, in Zeichenreihenfolge.
@@ -161,7 +231,22 @@ pub fn rect_hits(
     scroll_y: f32,
     rect: Rect,
 ) -> Vec<ClipId> {
-    todo!("implemented in next commit")
+    let mut hits = Vec::new();
+    for (index, track) in project.tracks.iter().enumerate() {
+        let top = header_h + row_top(index, row_h, scroll_y);
+        let height = row_h.height(index);
+        if top + height <= rect.y || top >= rect.bottom() {
+            continue;
+        }
+        hits.extend(
+            track
+                .clips
+                .iter()
+                .filter(|c| intersects(clip_rect(c, viewport, top, height), rect))
+                .map(|c| c.id),
+        );
+    }
+    hits
 }
 
 #[cfg(test)]
@@ -214,7 +299,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plain_click_selects_only_that_clip() {
         let mut s = sel(&[1, 2]);
         s.click(id(3), false);
@@ -223,7 +307,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extend_click_adds_and_makes_the_clip_primary() {
         let mut s = sel(&[1]);
         s.click(id(2), true);
@@ -232,7 +315,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extend_click_on_a_selected_clip_removes_it() {
         let mut s = sel(&[1, 2, 3]);
         s.click(id(2), true);
@@ -247,7 +329,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plain_click_inside_a_group_keeps_the_group() {
         let mut s = sel(&[1, 2, 3]);
         s.click(id(1), false);
@@ -260,7 +341,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_single_and_clear() {
         let mut s = sel(&[1, 2]);
         s.set_single(Some(id(3)));
@@ -274,7 +354,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn marquee_hits_replace_or_extend() {
         let mut s = sel(&[1]);
         s.apply_hits(&[id(2), id(3)], false);
@@ -287,7 +366,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn marquee_without_hits_clears_unless_extending() {
         let mut s = sel(&[1, 2]);
         s.apply_hits(&[], true);
@@ -298,7 +376,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn select_all_takes_every_clip() {
         let mut s = Selection::default();
         s.select_all(&project());
@@ -310,7 +387,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn retain_existing_drops_gone_clips_and_fixes_the_primary() {
         let mut s = sel(&[1, 9]);
         assert_eq!(s.primary(), Some(id(9)));
@@ -321,14 +397,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn corners_rect_orders_the_corners() {
         let r = corners_rect((30.0, 40.0), (10.0, 5.0));
         assert_eq!(r, Rect::new(10.0, 5.0, 20.0, 35.0));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn touching_edges_do_not_intersect() {
         let a = Rect::new(0.0, 0.0, 10.0, 10.0);
         assert!(intersects(a, Rect::new(9.0, 9.0, 5.0, 5.0)));
@@ -337,7 +411,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rect_hits_find_intersecting_clips_across_tracks() {
         let (p, vp) = (project(), viewport());
         // Von x = 10 (Clip 1) bis x = 200 (Clip 2), Spur 1 und Spur 2 (Clip 3: x = 25..125).
@@ -347,7 +420,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rect_hits_respect_row_and_time() {
         let (p, vp) = (project(), viewport());
         // Nur Spur 2, rechts von Clip 3.
@@ -362,7 +434,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rect_hits_follow_the_vertical_scroll() {
         let (p, vp) = (project(), viewport());
         // Um eine Zeile gescrollt liegt Spur 2 direkt unter dem Kopf.
@@ -371,7 +442,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn marquee_stays_inactive_below_the_threshold() {
         let vp = viewport();
         let mut m = Marquee::begin(&vp, HEADER, 0.0, (50.0, 100.0), false, None);
@@ -387,7 +457,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn marquee_rect_is_clamped_below_the_header_and_follows_scroll() {
         let mut vp = viewport();
         let mut m = Marquee::begin(&vp, HEADER, 0.0, (50.0, HEADER + 30.0), true, Some(id(1)));
