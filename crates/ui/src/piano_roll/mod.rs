@@ -8,6 +8,7 @@ pub mod look;
 pub mod notes;
 pub mod scale;
 pub mod step_input;
+pub mod typing;
 pub mod view;
 pub mod wiring;
 
