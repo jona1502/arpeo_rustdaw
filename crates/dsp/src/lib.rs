@@ -1,5 +1,6 @@
 //! Filter, Huellkurven, Oszillatoren, Effekte und Instrumente.
 
+pub mod biquad;
 pub mod effect;
 pub mod gain;
 pub mod samples;
