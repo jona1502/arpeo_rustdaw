@@ -1,4 +1,4 @@
-//! Reine Geometrie der Zeitleiste ohne gpui: Zeilen, Clip Rechtecke, Sektionen, Akkorde.
+//! Reine Geometrie der Zeitleiste ohne gpui: Zeilen, Clip Rechtecke, Sektionen.
 //!
 //! Alle Koordinaten sind lokal zur Zeitleiste in logischen Pixeln, `x` ab dem linken Rand der
 //! Zeitleiste und `y` ab ihrem oberen Rand (Lineal). Die Spurzeilen beginnen bei
@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use rustdaw_model::{ChordMark, Clip, Section, Tick, Track};
+use rustdaw_model::{Clip, Section, Tick, Track};
 
 use super::viewport::Viewport;
 use crate::design::{CLIP_INSET_Y, HEADER_H, SECTION_GAP, SECTION_H, SECTION_TOP};
@@ -64,7 +64,7 @@ pub fn rows_view_h(total_h: f32) -> f32 {
     rows_view_h_in(total_h, HEADER_H)
 }
 
-/// Wie [`rows_view_h`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
+/// Wie [`rows_view_h`] für einen Kopfbereich der Höhe `header_h`.
 pub fn rows_view_h_in(total_h: f32, header_h: f32) -> f32 {
     (total_h - header_h).max(0.0)
 }
@@ -160,40 +160,6 @@ pub fn visible_sections<'a>(
         .map(move |s| (s, section_rect(s, &viewport)))
 }
 
-/// Ein Akkordfeld in der Akkordleiste.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChordCell {
-    /// Index in der Akkordliste.
-    pub index: usize,
-    /// Linke Kante.
-    pub x0: f32,
-    /// Rechte Kante.
-    pub x1: f32,
-}
-
-/// Die sichtbaren Akkordfelder. Ein Akkord gilt bis zum nächsten, der letzte (und jeder, vor
-/// dem der nächste nicht später beginnt) `last_len` lang.
-pub fn visible_chords<'a>(
-    chords: &'a [ChordMark],
-    viewport: &Viewport,
-    last_len: Tick,
-) -> impl Iterator<Item = ChordCell> + 'a {
-    let range = viewport.visible_range();
-    let viewport = *viewport;
-    chords.iter().enumerate().filter_map(move |(index, mark)| {
-        let next = chords.get(index + 1).map(|c| c.at).filter(|n| *n > mark.at);
-        let end = next.unwrap_or_else(|| mark.at.saturating_add(last_len));
-        if end <= mark.at || mark.at >= range.end || end <= range.start {
-            return None;
-        }
-        Some(ChordCell {
-            index,
-            x0: viewport.tick_to_x(mark.at) as f32,
-            x1: viewport.tick_to_x(end) as f32,
-        })
-    })
-}
-
 /// Spaltenbereich einer Wellenform, der im Sichtfenster `view_x0..view_x1` liegt. Das
 /// Rechteck des Clips hat die Breite `clip_w` ab `clip_x`, die Wellenform `columns` Spalten.
 /// Eine Spalte vor und hinter dem Sichtfenster gehört dazu, damit der Rand sauber ausläuft.
@@ -254,13 +220,6 @@ mod tests {
             start: Tick(start),
             length: Tick(length),
             color: Rgb(0, 0, 0),
-        }
-    }
-
-    fn chord(at: u64) -> ChordMark {
-        ChordMark {
-            at: Tick(at),
-            name: "C".into(),
         }
     }
 
@@ -423,34 +382,6 @@ mod tests {
             .map(|(s, _)| (s.start.0 / 15_360) as usize)
             .collect();
         assert_eq!(names, vec![0, 1, 2]);
-    }
-
-    #[test]
-    fn chord_cells_run_to_the_next_chord() {
-        let chords = [chord(0), chord(3840), chord(7680)];
-        let cells: Vec<ChordCell> = visible_chords(&chords, &viewport(), Tick(3840)).collect();
-        assert_eq!(cells.len(), 3);
-        assert_eq!((cells[0].x0, cells[0].x1), (0.0, 96.0));
-        assert_eq!((cells[1].x0, cells[1].x1), (96.0, 192.0));
-        // Der letzte Akkord gilt `last_len` lang.
-        assert_eq!((cells[2].x0, cells[2].x1), (192.0, 288.0));
-        assert_eq!(cells[2].index, 2);
-    }
-
-    #[test]
-    fn chord_cells_filter_by_viewport_and_survive_bad_order() {
-        let mut vp = viewport();
-        vp.set_scroll_ticks(7700.0);
-        let chords = [chord(0), chord(3840), chord(7680), chord(200_000)];
-        let idx: Vec<usize> = visible_chords(&chords, &vp, Tick(3840))
-            .map(|c| c.index)
-            .collect();
-        assert_eq!(idx, vec![2]);
-        // Unsortiert oder doppelt: kein Panic, jede Zelle hat die Mindestlänge.
-        let bad = [chord(3840), chord(3840), chord(0)];
-        for c in visible_chords(&bad, &viewport(), Tick(3840)) {
-            assert!(c.x1 > c.x0);
-        }
     }
 
     #[test]

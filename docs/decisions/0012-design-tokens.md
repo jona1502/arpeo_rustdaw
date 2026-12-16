@@ -8,7 +8,7 @@ Die Song Seite soll dem Eigenentwurf [`songidee1.png`](../design/songidee1.png) 
 
 * Das Bild (1672 mal 941 Pixel, RGB, 8 Bit) ist verrauscht. Farben sind Medianwerte flacher Flächen. Bei Text und Linien steht der hellste Pixel, bei Akzenten der gesättigtste. Gemessen mit einem PNG Leser aus Python stdlib, der Filter 0 bis 4 dekodiert.
 * Das Bild wird 1 zu 1 als logische Pixel gelesen (Skalierung 1,0). Ob der Entwurf eigentlich mit anderem Faktor skaliert ist, lässt sich dem Bild nicht entnehmen. Alle Maße stehen in `crates/ui/src/design.rs` an einer Stelle, ein Faktor wäre dort leicht nachzuziehen.
-* `Theme` bekommt neue Felder: `text_dim`, `on_accent`, `control`, `panel`, `border_strong`, `ruler`, `grid_bar`, `grid_beat`, `playhead`, `section_bg`, `chord_bg`, `track_palette` (8 Farben), `mute`, `solo`, `rec`, `rec_armed`, `meter_ok`, `meter_warn`, `meter_clip`, `meter_bg`, `status_ok`. Bestehende Felder bleiben, nur die Dunkelwerte ändern sich.
+* `Theme` bekommt neue Felder: `text_dim`, `on_accent`, `control`, `panel`, `border_strong`, `ruler`, `grid_bar`, `grid_beat`, `playhead`, `section_bg`, `toolstrip_bg`, `track_palette` (8 Farben), `mute`, `solo`, `rec`, `rec_armed`, `meter_ok`, `meter_warn`, `meter_clip`, `meter_bg`, `status_ok`. Bestehende Felder bleiben, nur die Dunkelwerte ändern sich.
 * Clip Füllung ist die Spurfarbe zu 12 Prozent über dem Hintergrund (`Theme::clip_fill`). Gemessen: Piano Clip `232631`, Strings Clip `1c2a2c`.
 * Hell: gleiche Farbtöne, dunklere Varianten, damit sie auf hellem Grund lesbar bleiben (Akzent `c2570a` statt `fa9b4b`).
 * Icons: Lucide (Lizenz ISC, einige Icons zusätzlich MIT nach Feather, beide Hinweise stehen in `crates/ui/assets/icons/LICENSE`), Stand Repository `main` vom 16.12.2026. Schrift: Inter 4.1 Regular, Medium, SemiBold, Bold, Lizenz SIL OFL 1.1 (`crates/ui/assets/fonts/OFL.txt`). Beides ist per `include_bytes` eingebettet (`crates/ui/src/assets.rs`), kein neues Crate.
@@ -43,7 +43,7 @@ Koordinaten in Pixeln des Bildes (x, y). "Median" heißt Median einer kleinen fl
 | `panel` (Popup Fläche) | 1000,760 bis 1100,770 | `191e22` | Median |
 | `ruler` | 1000,160 bis 1100,166 | `1a1e23`, gewählt `191e22` | Median |
 | `section_bg` (Sektionskopf) | 660,210 bis 860,230 | `333d44` | Median |
-| `chord_bg` (Akkordspur) | 850,244 bis 900,248 | `1c2126` | Median |
+| `toolstrip_bg` (Werkzeugleiste, früher `chord_bg`) | 850,244 bis 900,248 | `1c2126` | Median |
 | `grid_bar` (Taktlinie) | 812,900 | `1f242a` | Pixel |
 | `grid_beat` | im Bild nicht sichtbar | `1a1e23` | abgeleitet |
 | Meter Hintergrund, Reglerbahn | 1184,790 und 1000,818 | `353c42`, `2f3539` | Median |

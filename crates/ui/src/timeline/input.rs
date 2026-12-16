@@ -20,7 +20,7 @@ pub const ZOOM_PER_NOTCH: f64 = 1.15;
 pub enum Hit {
     /// Im Lineal, ein Klick setzt den Abspielkopf.
     Ruler,
-    /// In der Sektions oder Akkordleiste.
+    /// In der Sektionsleiste.
     Header,
     /// Auf einem Clip.
     Clip {
@@ -48,7 +48,7 @@ pub fn hit_test(
     hit_test_in(project, viewport, HEADER_H, row_h, scroll_y, x, y)
 }
 
-/// Wie [`hit_test`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
+/// Wie [`hit_test`] für einen Kopfbereich der Höhe `header_h`.
 pub fn hit_test_in(
     project: &Project,
     viewport: &Viewport,
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn hit_test_in_moves_the_rows_with_the_header() {
         let (p, vp) = (project(), viewport());
-        let h = HEADER_H - 34.0;
+        let h = HEADER_H - 10.0;
         assert_eq!(
             hit_test_in(&p, &vp, h, ROW_H, 0.0, 100.0, h - 0.5),
             Hit::Header

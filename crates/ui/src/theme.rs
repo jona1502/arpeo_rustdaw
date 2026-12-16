@@ -90,8 +90,8 @@ pub struct Theme {
     pub playhead: Color,
     /// Kopfzeilen der Sektionen.
     pub section_bg: Color,
-    /// Fläche der Akkordspur.
-    pub chord_bg: Color,
+    /// Fläche der Werkzeugleiste.
+    pub toolstrip_bg: Color,
     /// Farben der Spuren und ihrer Clips, paarweise klar verschieden. Die ersten fünf sind
     /// Spurfarben des Entwurfs, die weiteren dazu abgeleitet (siehe ADR 0012).
     pub track_palette: [Color; TRACK_PALETTE_LEN],
@@ -165,7 +165,7 @@ impl Theme {
             grid_beat: Color::hex(0xe4e7ec),
             playhead: Color::hex(0xc2570a),
             section_bg: Color::hex(0xd9dee6),
-            chord_bg: Color::hex(0xe9ecf1),
+            toolstrip_bg: Color::hex(0xe9ecf1),
             track_palette: [
                 Color::hex(0x2f7a74),
                 Color::hex(0x3b6ea8),
@@ -223,7 +223,7 @@ impl Theme {
             grid_beat: Color::hex(0x1a1e23),
             playhead: Color::hex(0xfa9b4b),
             section_bg: Color::hex(0x333d44),
-            chord_bg: Color::hex(0x1c2126),
+            toolstrip_bg: Color::hex(0x1c2126),
             track_palette: [
                 Color::hex(0x549893),
                 Color::hex(0x5e8bc1),
@@ -408,14 +408,13 @@ mod tests {
                 Theme::contrast_ratio(t.text, t.section_bg) >= 7.0,
                 "{mode:?}"
             );
-            assert!(Theme::contrast_ratio(t.text, t.chord_bg) >= 7.0, "{mode:?}");
-            // Hinweise in der leeren Sektions und Akkordleiste.
             assert!(
-                Theme::contrast_ratio(t.text_muted, t.background) >= 4.5,
+                Theme::contrast_ratio(t.text, t.toolstrip_bg) >= 7.0,
                 "{mode:?}"
             );
+            // Hinweis in der leeren Sektionsleiste.
             assert!(
-                Theme::contrast_ratio(t.text_muted, t.chord_bg) >= 4.5,
+                Theme::contrast_ratio(t.text_muted, t.background) >= 4.5,
                 "{mode:?}"
             );
             assert!(Theme::contrast_ratio(t.text, t.panel) >= 7.0, "{mode:?}");

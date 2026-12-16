@@ -1,12 +1,12 @@
 //! Kleine Beispielprojekte für Tests und Sichttests der Zeitleiste.
 //!
 //! [`night_passage`] bildet den Entwurf `docs/design/songidee1.png` nach: acht Spuren, fünf
-//! Sektionen, Akkorde und Clips an den Stellen des Bildes. [`stress`] erzeugt viele Clips zum
+//! Sektionen und Clips an den Stellen des Bildes. [`stress`] erzeugt viele Clips zum
 //! Messen. Das eigentliche Demo Projekt der Song Seite entsteht getrennt davon.
 
 use rustdaw_model::{
-    AssetId, ChordMark, Clip, ClipContent, ClipId, Note, PPQ, Project, Rgb, Section, Tick, Track,
-    TrackId, TrackKind,
+    AssetId, Clip, ClipContent, ClipId, Note, PPQ, Project, Rgb, Section, Tick, Track, TrackId,
+    TrackKind,
 };
 
 /// Ticks eines 4/4 Takts.
@@ -146,16 +146,6 @@ pub fn night_passage() -> Project {
         });
     }
 
-    let chords = [
-        "Cmaj", "Am", "Fmaj7", "G", "Cmaj", "Am", "Fmaj7", "G", "Cmaj", "Em", "Am", "F", "G",
-        "Cmaj", "Am", "G", "Cmaj", "Am", "Fmaj7", "G",
-    ];
-    for (i, name) in chords.into_iter().enumerate() {
-        p.chords.push(ChordMark {
-            at: Tick(i as u64 * BAR),
-            name: name.to_owned(),
-        });
-    }
     p
 }
 
@@ -225,7 +215,6 @@ mod tests {
         );
         let sections: Vec<&str> = p.sections.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(sections, ["Verse", "Chorus", "Verse", "Bridge", "Chorus"]);
-        assert_eq!(p.chords.len(), 20);
     }
 
     #[test]
@@ -257,10 +246,9 @@ mod tests {
     }
 
     #[test]
-    fn sections_and_chords_are_sorted() {
+    fn sections_are_sorted() {
         let p = night_passage();
         assert!(p.sections.windows(2).all(|w| w[0].end() == w[1].start));
-        assert!(p.chords.windows(2).all(|w| w[0].at < w[1].at));
     }
 
     #[test]

@@ -190,3 +190,12 @@ Sends sind in der Spurliste der Song Seite bedienbar. Das betrifft nur Oberfläc
 * `track_list::rows` bekommt einen Parameter `SendUi` (offener Send und Ablage der Maße). Die Logik steht in `song/sends.rs`, die Ansicht in `song/send_overlay.rs`, die Edits liegen bewusst dort und nicht in `history.rs`, um Merge Konflikte mit anderen Edits klein zu halten.
 * `SongEvent` hat zwei neue Varianten, die Shell zeichnet sie in ihre Historie auf.
 * Offen: Löschen von Spuren (verwaiste Sends gezielt aufräumen oder verbieten), Sends auf mehr als einen Platz pro Ziel (heute erlaubt, auch doppelt auf dasselbe Ziel), Pegelanzeige im Send Fenster (bleibt leer, es gibt kein Audio).
+
+## Nachtrag Akkordleiste entfernt (16.12.2026)
+
+Auf Wunsch des Nutzers ist die Akkordleiste aus der Zeitleiste der Song Seite entfernt. Das betrifft den Abschnitt "Nachtrag Sektionen und Akkorde" oben: Zeichnung, Höhe, Treffertest, Pfeil zum Einklappen, Anlegen, Umbenennen, Ziehen und Löschen von Akkorden, der Hinweis und die Edits `AddChordEdit`, `SetChordEdit`, `DeleteChordEdit` gibt es in `ui` nicht mehr. `ArrangeEdit` bündelt nur noch die drei Sektions Edits. Die Sektionsleiste bleibt unverändert.
+
+* **Modell bleibt.** `Project::chords` und `ChordMark` stehen weiter in `model`. Die Oberfläche liest und schreibt das Feld nicht mehr, das Demo Projekt legt keine Akkorde an. Das Feld aus dem Modell zu nehmen, ändert `model` und braucht die Zustimmung beider Personen, es ist deshalb nicht Teil dieser Änderung.
+* **Der Klavier Akkord Stempel ist ein anderes Feature** (Kopfleiste der Piano Roll) und bleibt.
+* **Kopfhöhe.** `HEADER_H` ist jetzt `SECTION_TOP + SECTION_H`, `TRACK_HEADER_H` folgt als `HEADER_H - RULER_H`. Die Spurzeilen rücken entsprechend nach oben.
+* **Themefarbe.** `Theme::chord_bg` hieß nur noch für die Werkzeugleiste so, sie heißt jetzt `toolstrip_bg` (gleiche Werte).

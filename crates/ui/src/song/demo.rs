@@ -1,13 +1,13 @@
 //! Das leere Start Projekt und das Demo Projekt "Night Passage", das den Entwurf
 //! `docs/design/songidee1.png` nachbaut.
 //!
-//! Die Zahlen (Clip Grenzen, Akkord Positionen) sind im Bild gemessen und auf Viertelnoten
-//! gerundet. Die Zeitleiste zeichnet Clips, Sektionen und Akkorde erst mit einer späteren
+//! Die Zahlen (Clip Grenzen) sind im Bild gemessen und auf Viertelnoten
+//! gerundet. Die Zeitleiste zeichnet Clips und Sektionen erst mit einer späteren
 //! Aufgabe, die Daten sind aber vollständig.
 
 use rustdaw_model::{
-    AssetId, ChordMark, Clip, ClipContent, Note, PPQ, Project, Rgb, Section, TempoMap, Tick,
-    TimeSig, Track, TrackKind,
+    AssetId, Clip, ClipContent, Note, PPQ, Project, Rgb, Section, TempoMap, Tick, TimeSig, Track,
+    TrackKind,
 };
 
 use crate::theme::{Color, Theme};
@@ -83,30 +83,7 @@ const SECTIONS: [(&str, u64); 5] = [
 /// Länge eines Abschnitts in Takten.
 const SECTION_BARS: u64 = 4;
 
-/// Die Akkorde mit ihrem Beginn in Viertelnoten ab Songanfang. Die Positionen sind im Bild
-/// gemessen (etwa 1,15 Takte pro Akkord, nicht auf Takte ausgerichtet) und auf Viertelnoten
-/// gerundet.
-const CHORDS: [(&str, u64); 16] = [
-    ("Cmaj", 0),
-    ("Am", 5),
-    ("Fmaj7", 10),
-    ("G", 14),
-    ("Cmaj", 19),
-    ("Am", 24),
-    ("Fmaj7", 28),
-    ("G", 34),
-    ("Cmaj", 38),
-    ("Em", 43),
-    ("Am", 48),
-    ("F", 52),
-    ("G", 57),
-    ("Cmaj", 62),
-    ("Am", 67),
-    ("G", 72),
-];
-
-/// Das Demo Projekt der Song Seite: 124 bpm in 4/4, acht Spuren mit Clips, fünf Sektionen
-/// und 16 Akkorde.
+/// Das Demo Projekt der Song Seite: 124 bpm in 4/4, acht Spuren mit Clips, fünf Sektionen.
 ///
 /// Die Effekte im Entwurf (Inserts, Sends, Bus Spuren) zeigen nur, wie eine Spurliste mit
 /// mehreren Effekten aussieht. Das Demo startet bewusst ohne Effekte: alle Plätze sind frei,
@@ -160,18 +137,11 @@ pub fn demo_project() -> Project {
             color: section_color,
         });
     }
-    project.chords = CHORDS
-        .iter()
-        .map(|&(name, beat)| ChordMark {
-            at: Tick(beat * PPQ),
-            name: name.to_string(),
-        })
-        .collect();
     project
 }
 
 /// Das leere Projekt, mit dem die Song Seite startet: "Neues Projekt", 120 bpm in 4/4, ohne
-/// Spuren, Clips, Abschnitte und Akkorde.
+/// Spuren, Clips und Abschnitte.
 pub fn empty_project() -> Project {
     let mut project = Project::new("Neues Projekt");
     project.tempo_map = TempoMap::new(120.0, TimeSig::COMMON);
@@ -261,7 +231,6 @@ mod tests {
         assert_eq!(p.tempo_map.time_sig_at_bar(1), TimeSig::COMMON);
         assert!(p.tracks.is_empty());
         assert!(p.sections.is_empty());
-        assert!(p.chords.is_empty());
         assert_eq!(p.loop_range, None);
     }
 
@@ -363,25 +332,6 @@ mod tests {
         let mut ids: Vec<u32> = p.sections.iter().map(|s| s.id.0).collect();
         ids.dedup();
         assert_eq!(ids.len(), 5);
-    }
-
-    #[test]
-    fn sixteen_chords_with_measured_positions() {
-        let p = demo_project();
-        let names: Vec<&str> = p.chords.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "Cmaj", "Am", "Fmaj7", "G", "Cmaj", "Am", "Fmaj7", "G", "Cmaj", "Em", "Am", "F",
-                "G", "Cmaj", "Am", "G"
-            ]
-        );
-        let at: Vec<u64> = p.chords.iter().map(|c| c.at.0 / PPQ).collect();
-        assert_eq!(
-            at,
-            [0, 5, 10, 14, 19, 24, 28, 34, 38, 43, 48, 52, 57, 62, 67, 72]
-        );
-        assert!(p.chords.iter().all(|c| c.at.0 % PPQ == 0));
     }
 
     fn spans(t: &Track) -> Vec<(u64, u64)> {

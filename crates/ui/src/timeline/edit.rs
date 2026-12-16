@@ -72,7 +72,7 @@ pub fn clip_zone_at(
     clip_zone_in(project, viewport, HEADER_H, row_h, scroll_y, x, y)
 }
 
-/// Wie [`clip_zone_at`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
+/// Wie [`clip_zone_at`] für einen Kopfbereich der Höhe `header_h`.
 pub fn clip_zone_in(
     project: &Project,
     viewport: &Viewport,
@@ -725,13 +725,13 @@ mod tests {
     }
 
     #[test]
-    fn clip_zone_in_follows_a_collapsed_header() {
+    fn clip_zone_in_follows_the_given_header() {
         let p = project();
         let vp = Viewport::new(960.0, 0.025);
-        let collapsed = crate::timeline::arrange::header_h(false);
+        let collapsed = HEADER_H - 10.0;
         let normal = HEADER_H;
         assert!(collapsed < normal);
-        // Die Mitte der ersten Zeile liegt bei eingeklapptem Kopf höher.
+        // Die Mitte der ersten Zeile liegt bei kleinerem Kopf höher.
         let rect = clip_rect(&p.tracks[0].clips[0], &vp, collapsed, ROW_H);
         let y = rect.y + rect.h / 2.0;
         let x = rect.x + rect.w / 2.0;

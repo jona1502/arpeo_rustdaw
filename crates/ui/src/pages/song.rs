@@ -27,7 +27,7 @@ use gpui::{
 use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
-use crate::design::{INSERTS_W, RULER_H, TRACK_LIST_W, TRACK_NAME_W, TRACK_ROW_H};
+use crate::design::{INSERTS_W, RULER_H, TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_W, TRACK_ROW_H};
 use crate::history::{
     AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
 };
@@ -76,7 +76,7 @@ pub enum SongEvent {
     ImportAudio(Box<ImportAudioEdit>),
     /// Meldung für die Titelleiste, etwa das Ergebnis eines Imports.
     Status(String),
-    /// Die Seite hat eine Sektion oder einen Akkord angelegt, geändert oder gelöscht (Zeitleiste).
+    /// Die Seite hat eine Sektion angelegt, geändert oder gelöscht (Zeitleiste).
     /// Der Edit ist schon angewendet.
     Arrange(ArrangeEdit),
     /// Die Seite hat eine Spur umbenannt, gelöscht, dupliziert oder verschoben. Der Edit ist
@@ -852,8 +852,6 @@ impl SongPage {
             }
             TimelineEvent::ViewportChanged(_) => {}
             TimelineEvent::Arrange(request) => self.apply_arrange(request.clone(), cx),
-            // Die Kopfzeile der Spurliste liest ihre Höhe beim Zeichnen aus der Zeitleiste.
-            TimelineEvent::ChordsToggled(_) => cx.notify(),
             // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
             // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
             TimelineEvent::Edit(edit) => {
@@ -865,7 +863,7 @@ impl SongPage {
         }
     }
 
-    /// Sektion oder Akkord der Zeitleiste: macht aus der Absicht einen Edit, wendet ihn an und
+    /// Sektion der Zeitleiste: macht aus der Absicht einen Edit, wendet ihn an und
     /// meldet ihn der Shell für die Historie.
     fn apply_arrange(&mut self, request: ArrangeRequest, cx: &mut Context<Self>) {
         let edit = request.into_edit(&mut self.project);
@@ -914,7 +912,7 @@ impl Render for SongPage {
         }
         let t = self.theme;
         let border = Hsla::from(t.border);
-        let header_h = self.timeline.read(cx).track_header_h();
+        let header_h = TRACK_HEADER_H;
         let header = track_list::header(&t, header_h, self.insert_window, self.send_window, cx);
         let ui = RowUi {
             selected: self.selected_track(),

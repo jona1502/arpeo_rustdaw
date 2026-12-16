@@ -13,7 +13,7 @@ Fortsetzung von [2026-12-16.md](2026-12-16.md). Du bist Spur B (Oberfläche und 
 ## Was gebaut wurde (PR 37 bis 56)
 
 * PR 37: Statusdokument der Nacht
-* PR 38: Hinweis in leerer Abschnittsleiste („Doppelklick legt einen Abschnitt an“) und leerer, aufgeklappter Akkordleiste („Doppelklick legt einen Akkord an“). Die Farbe `text_muted` hat einen Kontrasttest mit mindestens 4,5.
+* PR 38: Hinweis in leerer Abschnittsleiste („Doppelklick legt einen Abschnitt an“) und leerer, aufgeklappter Akkordleiste („Doppelklick legt einen Akkord an“). Die Akkordleiste ist später entfernt worden, es bleibt der Abschnittshinweis. Die Farbe `text_muted` hat einen Kontrasttest mit mindestens 4,5.
 * PR 39: ROADMAP Häkchen für die Mock Engine
 * PR 40: Computer Tastatur als Klavier (`keys_piano.rs`), deutsches QWERTZ Layout, untere Reihe ab C4, obere eine Oktave höher. Noch reine Logik ohne Anbindung.
 * PR 41: Mixer Logik: Fader Skala in dB, Pan, Anzeige der Werte, Undo für Lautstärke und Pan mit Zusammenfassen schneller Änderungen
@@ -58,7 +58,7 @@ Ohne Audiogerät `RUSTDAW_MOCK=1` davor setzen. Dann:
 6. In der Piano Roll „Eingabe“ drücken und mit `y`, `x`, `c` und `q`, `w`, `e` Noten setzen. Danach „Eingabe“ aus, Noten mit Strg+A wählen, Strg+D duplizieren, mit den Pfeiltasten verschieben.
 7. Im Mixer auf einen Insert Platz klicken und einen Effekt einsetzen, dann Strg+Z.
 8. Im Browser links einen Ort aufklappen und eine Audiodatei auf die Zeitleiste ziehen.
-9. Abschnitts und Akkordleiste im leeren Projekt ansehen, ob der Hinweis gut lesbar ist.
+9. Abschnittsleiste im leeren Projekt ansehen, ob der Hinweis gut lesbar ist.
 
 ## Weiter offen
 
