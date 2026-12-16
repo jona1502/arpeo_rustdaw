@@ -107,13 +107,23 @@ pub fn send_chips(project: &Project, track: &Track, window: SlotWindow) -> Vec<S
 }
 
 /// Ob der Schalter der Spur gerade gesetzt ist.
-pub fn flag_value(_track: &Track, _flag: TrackFlag) -> bool {
-    false
+pub fn flag_value(track: &Track, flag: TrackFlag) -> bool {
+    match flag {
+        TrackFlag::Mute => track.mute,
+        TrackFlag::Solo => track.solo,
+        TrackFlag::RecArm => track.rec_arm,
+    }
 }
 
 /// Der Edit, der den Schalter der Spur umlegt, `None` wenn es die Spur nicht gibt.
-pub fn toggle_edit(_project: &Project, _track: TrackId, _flag: TrackFlag) -> Option<TrackFlagEdit> {
-    None
+pub fn toggle_edit(project: &Project, track: TrackId, flag: TrackFlag) -> Option<TrackFlagEdit> {
+    let t = project.track(track)?;
+    Some(TrackFlagEdit {
+        track,
+        name: t.name.clone(),
+        flag,
+        value: !flag_value(t, flag),
+    })
 }
 
 #[cfg(test)]
@@ -243,7 +253,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flag_value_reads_the_matching_field() {
         let p = demo_project();
         let vocal = p.tracks.iter().find(|t| t.name == "Lead Vocal");
@@ -256,7 +265,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_edit_sets_the_opposite_value_and_names_the_track() {
         let p = demo_project();
         let drums = drums(&p).id;
@@ -279,7 +287,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_edit_for_a_missing_track_is_none() {
         let p = demo_project();
         assert_eq!(toggle_edit(&p, TrackId(999), TrackFlag::Solo), None);
