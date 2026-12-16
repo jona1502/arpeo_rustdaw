@@ -117,6 +117,9 @@ pub fn run_with_devices(
                 // Beim Tippen in der Zeitleiste (Sektions und Akkordnamen) bleiben Leertaste und Tab Text.
                 KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
                 KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
+                // Dasselbe im Filterfeld des Browsers.
+                KeyBinding::new("space", gpui::NoAction, Some("BrowserFilter")),
+                KeyBinding::new("tab", gpui::NoAction, Some("BrowserFilter")),
                 KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
             ]);
             timeline::actions::bind_keys(cx);
