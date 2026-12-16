@@ -2,13 +2,11 @@
 
 /// Einpol Glaettung eines Parameters mit direktem Sprung vor dem ersten Block.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
 pub struct Smoothed {
     cur: f32,
     target: f32,
 }
 
-#[allow(dead_code)]
 impl Smoothed {
     /// Startet auf `value`.
     pub fn new(value: f32) -> Self {
@@ -21,7 +19,10 @@ impl Smoothed {
     /// Setzt ein neues Ziel. Nicht endliche Werte werden ignoriert, alle
     /// anderen auf `lo..=hi` begrenzt. Mit `jump` springt der Wert sofort.
     pub fn set(&mut self, value: f32, lo: f32, hi: f32, jump: bool) {
-        let _ = (value, lo, hi, jump);
+        self.target = clamp_finite(self.target, value, lo, hi);
+        if jump {
+            self.cur = self.target;
+        }
     }
 
     /// Springt auf das Ziel.
@@ -36,21 +37,25 @@ impl Smoothed {
 
     /// Ein Schritt zum Ziel mit Koeffizient `coef` (siehe [`coef`]).
     pub fn next(&mut self, coef: f32) -> f32 {
-        let _ = coef;
+        let next = self.cur + (self.target - self.cur) * coef;
+        // Bewegt sich der Wert nicht mehr (Rundung), direkt einrasten.
+        self.cur = if next == self.cur { self.target } else { next };
         self.cur
     }
 }
 
 /// Koeffizient einer Einpol Glaettung mit Zeitkonstante `seconds`.
 pub fn coef(seconds: f32, sr: f32) -> f32 {
-    let _ = (seconds, sr);
-    0.0
+    1.0 - (-1.0 / (seconds.max(1e-5) * sr.max(1.0))).exp()
 }
 
 /// Uebernimmt `value` begrenzt auf `lo..=hi`, bei NaN oder inf bleibt `old`.
 pub fn clamp_finite(old: f32, value: f32, lo: f32, hi: f32) -> f32 {
-    let _ = (value, lo, hi);
-    old
+    if value.is_finite() {
+        value.clamp(lo, hi)
+    } else {
+        old
+    }
 }
 
 #[cfg(test)]
@@ -58,7 +63,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamp_finite_ignores_non_finite_and_clamps() {
         assert_eq!(clamp_finite(0.5, f32::NAN, 0.0, 1.0), 0.5);
         assert_eq!(clamp_finite(0.5, f32::INFINITY, 0.0, 1.0), 0.5);
@@ -68,7 +72,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn jump_sets_value_at_once_otherwise_glides() {
         let mut s = Smoothed::new(0.0);
         s.set(1.0, 0.0, 2.0, true);
@@ -84,7 +87,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_ignores_nan_and_snap_reaches_target() {
         let mut s = Smoothed::new(0.3);
         s.set(f32::NAN, 0.0, 1.0, true);
@@ -95,7 +97,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn coef_is_between_zero_and_one_and_faster_for_short_times() {
         let fast = coef(0.001, 48_000.0);
         let slow = coef(0.1, 48_000.0);
