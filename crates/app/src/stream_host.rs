@@ -109,8 +109,10 @@ pub fn pick_format(
 /// Geräte des Hosts, und ALSA öffnet dabei jedes einmal: das kostet Zeit und schreibt für
 /// Geräte, die PipeWire belegt hält, "unable to open slave" auf stderr.
 pub fn is_default_output(wanted: Option<&str>, default_name: Option<&str>) -> bool {
-    let _ = (wanted, default_name);
-    false
+    match wanted {
+        None => true,
+        Some(name) => default_name == Some(name),
+    }
 }
 
 /// Ein Auftrag für den Thread.
@@ -218,13 +220,17 @@ pub fn ranges_of(
         .collect()
 }
 
-/// Das Ausgabegerät mit diesem Namen, oder ohne Namen das Standardgerät.
+/// Das Ausgabegerät mit diesem Namen, oder ohne Namen das Standardgerät. Trägt das
+/// Standardgerät den Namen, wird nicht gesucht (siehe [`is_default_output`]).
 fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
     use cpal::traits::{DeviceTrait, HostTrait};
+    let default = host.default_output_device();
+    let default_name = default.as_ref().and_then(|d| d.name().ok());
+    if is_default_output(name, default_name.as_deref()) {
+        return default.ok_or_else(|| "kein Ausgabegerät gefunden".to_owned());
+    }
     let Some(name) = name else {
-        return host
-            .default_output_device()
-            .ok_or_else(|| "kein Ausgabegerät gefunden".to_owned());
+        return Err("kein Ausgabegerät gefunden".to_owned());
     };
     host.output_devices()
         .map_err(|e| format!("Geräte nicht abrufbar: {e}"))?
@@ -341,7 +347,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_name_or_the_default_name_means_the_default_device() {
         assert!(is_default_output(None, Some("default")));
         assert!(is_default_output(None, None));
