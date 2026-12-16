@@ -15,12 +15,14 @@ pub mod meter;
 pub mod mock;
 pub mod pages;
 pub mod palette;
+pub mod popup;
 pub mod shell;
 pub mod song;
 pub mod step_grid;
 pub mod theme;
 pub mod timeline;
 pub mod transport;
+pub mod widgets;
 
 use chrome::AudioInfo;
 use gpui::{
