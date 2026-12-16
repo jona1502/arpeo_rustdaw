@@ -52,6 +52,9 @@ pub(crate) struct PlanMixer {
     bus_r: Box<[f32]>,
     /// Ob der Bus im laufenden Stueck Signal bekommen hat (und damit geleert ist).
     used: Box<[bool]>,
+    /// Ob die Spur im laufenden Stueck Inhalt hatte, auch wenn er bei stehendem Fader auf 0 nicht
+    /// gemischt wurde ([`PlanMixer::mark_content`]).
+    content: Box<[bool]>,
     /// Faktor links und rechts je Spur aus Pegel, Pan, Mute und Solo, als Rampe zum Ziel.
     faders: Box<[(Ramp, Ramp)]>,
     /// Werte nach dem Fader fuer die Meter seit dem letzten [`PlanMixer::commit_meters`].
@@ -66,6 +69,7 @@ impl PlanMixer {
             bus_l: vec![0.0; PLAN_MIX_TRACKS * NOTE_BLOCK].into_boxed_slice(),
             bus_r: vec![0.0; PLAN_MIX_TRACKS * NOTE_BLOCK].into_boxed_slice(),
             used: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            content: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             faders: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
                 .into_boxed_slice(),
             stats: vec![ChunkStats::default(); PLAN_MIX_TRACKS].into_boxed_slice(),
@@ -74,23 +78,36 @@ impl PlanMixer {
 
     /// Beginnt ein Stueck: die Fader zielen auf die Werte der Spuren von `plan` (Startwerte des
     /// Plans mit allen Live Werten seither), Spuren, die der Plan nicht kennt, auf 0. Ein Fader,
-    /// dessen Bus im letzten Stueck still war, springt auf das Ziel, so beginnt ein Bereich oder
-    /// eine Note sofort mit dem vollen Pegel. Danach gelten alle Busse als leer.
+    /// dessen Spur im letzten Stueck keinen Inhalt hatte, springt auf das Ziel, so beginnt ein
+    /// Bereich oder eine Note sofort mit dem vollen Pegel. Lief Inhalt nur ungemischt (Fader auf
+    /// 0, etwa stumm), faehrt die Rampe, das Einschalten knackt nicht. Danach gelten alle Busse
+    /// als leer.
     pub(crate) fn begin(&mut self, plan: &Plan) {
         let solo = plan.tracks.iter().any(|t| t.solo);
-        for (i, ((fl, fr), &was_used)) in self.faders.iter_mut().zip(self.used.iter()).enumerate() {
+        for (i, ((fl, fr), &had_content)) in
+            self.faders.iter_mut().zip(self.content.iter()).enumerate()
+        {
             let (gl, gr) = match plan.tracks.get(i) {
                 Some(t) if audible(t, solo) => pan_gains(t.pan, t.gain),
                 _ => (0.0, 0.0),
             };
             fl.set_target(gl);
             fr.set_target(gr);
-            if !was_used {
+            if !had_content {
                 fl.snap();
                 fr.snap();
             }
         }
         self.used.fill(false);
+        self.content.fill(false);
+    }
+
+    /// Merkt, dass die Spur im laufenden Stueck Inhalt hat, ohne in ihren Bus zu mischen (der
+    /// Fader steht auf 0, siehe [`PlanMixer::is_silent`]).
+    pub(crate) fn mark_content(&mut self, track: usize) {
+        if let Some(c) = self.content.get_mut(track) {
+            *c = true;
+        }
     }
 
     /// Ob die Spur sicher still ist: ihr Fader steht ohne Rampe auf 0. Dann braucht niemand in
@@ -113,6 +130,9 @@ impl PlanMixer {
             l.fill(0.0);
             r.fill(0.0);
             *used = true;
+        }
+        if let Some(c) = self.content.get_mut(track) {
+            *c = true;
         }
         Some((l, r))
     }

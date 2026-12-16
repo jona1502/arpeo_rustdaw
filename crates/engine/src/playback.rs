@@ -371,6 +371,7 @@ fn mix(
         };
         let (dl, dr, gl, gr) = if region.track < PLAN_MIX_TRACKS {
             if mixer.is_silent(region.track) {
+                mixer.mark_content(region.track);
                 continue;
             }
             let Some((bl, br)) = mixer.bus(region.track, len) else {

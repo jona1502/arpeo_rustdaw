@@ -369,7 +369,6 @@ fn a_note_off_while_muted_still_ends_the_note() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn unmuting_a_playing_region_ramps_without_a_click() {
     let (mut e, mut tx, _) = playing(plan(1, vec![left(), right()], vec![dc(0, 0.4)]));
     let lat = e.latency_samples();
