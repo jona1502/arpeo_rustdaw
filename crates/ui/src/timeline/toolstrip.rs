@@ -28,12 +28,20 @@ impl Tool {
 
     /// Icon des Werkzeugs.
     pub fn icon(self) -> Icon {
-        Icon::Plus
+        match self {
+            Tool::Select => Icon::Pointer,
+            Tool::Marquee => Icon::BoxSelect,
+            Tool::Scissors => Icon::Scissors,
+        }
     }
 
     /// Name für Hinweise.
     pub fn label(self) -> &'static str {
-        ""
+        match self {
+            Tool::Select => "Auswahl",
+            Tool::Marquee => "Rahmenauswahl",
+            Tool::Scissors => "Schere",
+        }
     }
 }
 
@@ -48,7 +56,11 @@ pub enum ZoomDir {
 
 /// Ändert den Maßstab um [`ZOOM_STEP`] und hält den Tick in der Mitte des Ausschnitts fest.
 pub fn zoom_step(viewport: &mut Viewport, dir: ZoomDir) {
-    let _ = (viewport, dir);
+    let factor = match dir {
+        ZoomDir::In => ZOOM_STEP,
+        ZoomDir::Out => 1.0 / ZOOM_STEP,
+    };
+    viewport.zoom_at(factor, viewport.width_px() / 2.0);
 }
 
 /// Ereignis der Werkzeugleiste.
@@ -73,9 +85,9 @@ pub struct ToolstripState {
 impl Default for ToolstripState {
     fn default() -> Self {
         Self {
-            tool: Tool::Scissors,
-            snap: Snap::Off,
-            menu_open: true,
+            tool: Tool::Select,
+            snap: Snap::Div(4),
+            menu_open: false,
         }
     }
 }
@@ -98,26 +110,38 @@ impl ToolstripState {
 
     /// Wählt ein Werkzeug. Das Ereignis kommt nur, wenn sich etwas ändert. Schließt die Liste.
     pub fn select_tool(&mut self, tool: Tool) -> Option<ToolstripEvent> {
-        let _ = tool;
-        None
+        self.menu_open = false;
+        if self.tool == tool {
+            return None;
+        }
+        self.tool = tool;
+        Some(ToolstripEvent::Tool(tool))
     }
 
     /// Wählt ein Snap Raster und schließt die Liste. Das Ereignis kommt nur bei einer Änderung.
     pub fn select_snap(&mut self, snap: Snap) -> Option<ToolstripEvent> {
-        let _ = snap;
-        None
+        self.menu_open = false;
+        if self.snap == snap {
+            return None;
+        }
+        self.snap = snap;
+        Some(ToolstripEvent::Snap(snap))
     }
 
     /// Öffnet oder schließt die Snap Liste.
-    pub fn toggle_menu(&mut self) {}
+    pub fn toggle_menu(&mut self) {
+        self.menu_open = !self.menu_open;
+    }
 
     /// Schließt die Snap Liste.
-    pub fn close_menu(&mut self) {}
+    pub fn close_menu(&mut self) {
+        self.menu_open = false;
+    }
 
     /// Ereignis für einen Klick auf Zoom ein oder aus. Schließt die Liste.
     pub fn zoom(&mut self, dir: ZoomDir) -> ToolstripEvent {
-        let _ = dir;
-        ToolstripEvent::Tool(Tool::Scissors)
+        self.menu_open = false;
+        ToolstripEvent::Zoom(dir)
     }
 }
 
@@ -127,7 +151,6 @@ mod tests {
     use crate::timeline::viewport::{MAX_PX_PER_TICK, MIN_PX_PER_TICK};
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn defaults_are_select_and_quarter_note_snap() {
         let s = ToolstripState::default();
         assert_eq!(s.tool(), Tool::Select);
@@ -138,7 +161,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tools_have_distinct_icons_and_labels() {
         let icons: Vec<Icon> = Tool::ALL.iter().map(|t| t.icon()).collect();
         assert_eq!(icons, vec![Icon::Pointer, Icon::BoxSelect, Icon::Scissors]);
@@ -149,7 +171,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn selecting_a_tool_reports_only_changes() {
         let mut s = ToolstripState::default();
         assert_eq!(s.select_tool(Tool::Select), None);
@@ -162,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn selecting_a_snap_closes_the_menu_and_reports_changes() {
         let mut s = ToolstripState::default();
         s.toggle_menu();
@@ -180,7 +200,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn menu_toggles_and_closes() {
         let mut s = ToolstripState::default();
         s.toggle_menu();
@@ -192,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn picking_a_tool_or_zooming_closes_the_menu() {
         let mut s = ToolstripState::default();
         s.toggle_menu();
@@ -204,7 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_steps_scale_by_the_step_and_keep_the_centre() {
         let mut vp = Viewport::new(1000.0, 0.0135);
         vp.set_scroll_ticks(20_000.0);
@@ -218,7 +235,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_steps_stop_at_the_limits() {
         let mut vp = Viewport::new(1000.0, MAX_PX_PER_TICK);
         zoom_step(&mut vp, ZoomDir::In);
