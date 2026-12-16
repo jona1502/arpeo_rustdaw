@@ -237,7 +237,6 @@ impl Engine {
 
     /// Aktueller Swing, 0.0 bis 1.0.
     pub fn swing(&self) -> f32 {
-        // Platzhalter, `SetSwing` wirkt erst im naechsten Commit.
         self.swing
     }
 
@@ -315,15 +314,31 @@ impl Engine {
                 | Command::SetGain { .. }
                 | Command::SetPan { .. }
                 | Command::SetMaster(_) => {}
-                // Platzhalter, die Umsetzung folgt im naechsten Commit.
+                Command::SetSwing(w) if w.is_finite() => self.swing = w.clamp(0.0, 1.0),
+                // NaN und inf beim Swing: ignorieren, der alte Wert bleibt.
                 Command::SetSwing(_) => {}
             }
         }
     }
 
+    /// Verzoegerung eines Steps in Frames durch den Swing. Nur ungerade 16tel rutschen nach
+    /// hinten, voller Swing (1.0) bis zur Triole: ein Drittel eines 16tels, das Paar teilt
+    /// sich dann 2:1 (66,7 %). Die gerade Lage ist 0.0 (50 %). Tempo, Step Zaehler und
+    /// Playhead bleiben im geraden Raster, nur der Anschlag im Sampler wird verschoben.
+    fn swing_delay(&self, step: usize) -> usize {
+        if step % 2 == 1 && self.swing > 0.0 {
+            (f64::from(self.swing) * self.step_frames() / 3.0).round() as usize
+        } else {
+            0
+        }
+    }
+
     /// Schlaegt alle Spuren an, deren Step aktiv ist. `offset` ist der Frame im aktuellen
-    /// Stueck, auf dem der Step beginnt, der Sampler startet die Stimme genau dort.
+    /// Stueck, auf dem der Step beginnt, der Sampler startet die Stimme genau dort. Mit Swing
+    /// liegt der Versatz dahinter, auch ueber das Stueck hinaus, der Sampler hebt Ereignisse
+    /// auf, bis ihr Frame kommt.
     fn fire_step(&mut self, offset: usize) {
+        let offset = offset + self.swing_delay(self.step);
         for (t, sampler) in self.tracks.iter().zip(self.samplers.iter_mut()) {
             if !t.mute && t.steps.get(self.step).copied().unwrap_or(false) {
                 sampler.note_on(STEP_NOTE, 1.0, offset);
@@ -764,7 +779,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn swing_delays_odd_steps_by_a_third_of_a_sixteenth() {
         // 120 BPM bei 48 kHz: ein 16tel hat 6000 Frames, volle Triole verschiebt um 2000.
         for block in [64usize, 333, 4096] {
@@ -784,7 +798,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn swing_keeps_tempo_and_playhead() {
         let (mut e, _tx) = swing_engine(1.0);
         let head = e.playhead();
@@ -798,7 +811,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn swing_command_clamps_and_ignores_non_finite() {
         let (mut e, mut tx) = demo_engine(SR);
         assert_eq!(e.swing(), 0.0);

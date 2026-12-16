@@ -76,7 +76,6 @@ fn render_with_firing_steps_does_not_allocate() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn render_with_swing_does_not_allocate() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Alle Steps aktiv, volles Swing, langsames und schnelles Tempo, Versatz ueber Stuecke hinweg.
