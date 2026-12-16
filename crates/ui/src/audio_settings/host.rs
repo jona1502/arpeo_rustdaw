@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, Subscription, Window};
+use gpui::{AppContext, Context, Entity, Focusable, Subscription, Window};
 
 use super::devices::{AudioDevices, AudioEvent, NoDevices};
 use super::view::{AudioSettings, AudioSettingsEvent};
@@ -85,8 +85,9 @@ impl AudioHost {
             window,
             |shell, _view, event: &AudioSettingsEvent, window, cx| match event {
                 AudioSettingsEvent::Close => {
-                    let focus = shell.focus_handle().clone();
-                    shell.audio_settings.close(&focus, window, cx);
+                    if shell.audio_settings.close(cx) {
+                        shell.restore_focus(window, cx);
+                    }
                 }
                 AudioSettingsEvent::Apply(selection) => {
                     shell.audio_settings.devices.apply(selection)
@@ -100,17 +101,14 @@ impl AudioHost {
         cx.notify();
     }
 
-    /// Schließt das Fenster und gibt den Fokus an die Shell zurück.
-    pub fn close(
-        &mut self,
-        shell_focus: &FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Shell>,
-    ) {
-        if self.window.take().is_some() {
-            window.focus(shell_focus, cx);
+    /// Schließt das Fenster. `true`, wenn es offen war: dann gibt die Shell den Fokus zurück
+    /// wie nach den anderen Fenstern.
+    pub fn close(&mut self, cx: &mut Context<Shell>) -> bool {
+        let was_open = self.window.take().is_some();
+        if was_open {
             cx.notify();
         }
+        was_open
     }
 
     /// Wechselt das Theme des offenen Fensters.

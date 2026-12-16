@@ -31,8 +31,8 @@ pub fn orphaned(page: Page, bottom: Option<BottomTab>, held: FocusIn) -> bool {
         || (held.history && bottom != Some(BottomTab::History))
 }
 
-/// Wohin der Fokus nach dem Schließen eines Fensters (Palette, Übersicht, Einstellungen,
-/// BPM Frage) geht.
+/// Wohin der Fokus nach dem Schließen eines Fensters (Palette, Übersicht, Einstellungen, Audio
+/// Einstellungen, BPM Frage) geht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Restore {
     /// Zurück auf das Element, das ihn vor dem Öffnen hatte.
