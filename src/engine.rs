@@ -293,4 +293,23 @@ mod tests {
         let mut buf = vec![0.0f32; 2];
         e.render(&mut buf);
     }
+
+    #[test]
+    fn render_matches_golden_hash() {
+        const GOLDEN: u64 = 0xc445_7b97_d4fd_df35;
+        let (mut e, tx) = demo_engine(SR);
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 88200];
+        for block in out.chunks_mut(512) {
+            e.render(block);
+        }
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for s in &out {
+            for b in s.to_bits().to_le_bytes() {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        assert_eq!(hash, GOLDEN, "{hash:#018x}");
+    }
 }
