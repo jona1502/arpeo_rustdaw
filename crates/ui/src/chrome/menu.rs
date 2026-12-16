@@ -229,4 +229,16 @@ mod tests {
                 .any(|i| matches!(i, MenuItem::Disabled(t) if t.contains("Tempo")))
         );
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tools_lists_the_shortcut_overview_after_a_separator() {
+        use crate::commands::HELP_SHORTCUTS;
+        let items = Menu::Tools.items();
+        let at = items
+            .iter()
+            .position(|i| *i == MenuItem::Command(HELP_SHORTCUTS))
+            .expect("Eintrag fehlt");
+        assert_eq!(items[at - 1], MenuItem::Separator);
+    }
 }
