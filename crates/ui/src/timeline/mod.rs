@@ -10,6 +10,7 @@
 //!   (Clips ziehen, kürzen, löschen, duplizieren).
 
 pub mod actions;
+pub mod arrange;
 pub mod canvas;
 pub mod edit;
 pub mod fixture;

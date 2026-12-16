@@ -8,25 +8,25 @@ use std::ops::Range;
 use gpui::{
     Anchor, AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
-    Styled, anchored, deferred, div, point, px,
+    Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
 use crate::assets::{Icon, icon};
 use crate::design::{
     CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
-    FONT_TRACK, HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R,
-    HEADER_TRACK_PAD_L, ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W,
-    INSERTS_PAD_L, INSERTS_W, PICKER_CELL, PICKER_COLUMNS, PICKER_DOT, PICKER_GAP, PICKER_OFFSET,
-    PICKER_PAD, PICKER_RING, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
-    SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
-    TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
-    TRACK_SWATCH,
+    HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
+    ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, INSERTS_W,
+    PICKER_CELL, PICKER_COLUMNS, PICKER_DOT, PICKER_GAP, PICKER_OFFSET, PICKER_PAD, PICKER_RING,
+    PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H, SEND_CHIP_PAD_X, SENDS_PAD_L,
+    SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_LIST_W, TRACK_NAME_GAP,
+    TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H, TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::{InsertMenu, SongPage};
 use crate::song::colors::swatches;
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
+use crate::song::track_manage_view::{self, RowUi};
 use crate::theme::Theme;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
@@ -201,6 +201,7 @@ pub fn toggle_edit(project: &Project, track: TrackId, flag: TrackFlag) -> Option
 /// F-J schaltet das Fenster der Spalte in der Seite um.
 pub fn header(
     theme: &Theme,
+    height: f32,
     inserts: SlotWindow,
     sends: SlotWindow,
     cx: &mut Context<SongPage>,
@@ -220,7 +221,7 @@ pub fn header(
         div()
             .flex()
             .items_center()
-            .h(px(HEADER_LABEL_H))
+            .h(px(HEADER_LABEL_H.min(height)))
             .pl(px(pad_l))
             .whitespace_nowrap()
             .child(text)
@@ -229,7 +230,7 @@ pub fn header(
         .flex()
         .flex_none()
         .w(px(TRACK_LIST_W))
-        .h(px(TRACK_HEADER_H))
+        .h(px(height))
         .bg(Hsla::from(t.surface))
         .border_b_1()
         .border_color(Hsla::from(t.border))
@@ -241,6 +242,7 @@ pub fn header(
                     "inserts-window",
                     inserts,
                     HEADER_INSERTS_TOGGLE_PAD_R,
+                    HEADER_LABEL_H.min(height),
                     &t,
                     cx,
                     SongPage::set_insert_window,
@@ -253,6 +255,7 @@ pub fn header(
                     "sends-window",
                     sends,
                     HEADER_SENDS_TOGGLE_PAD_R,
+                    HEADER_LABEL_H.min(height),
                     &t,
                     cx,
                     SongPage::set_send_window,
@@ -266,6 +269,7 @@ fn window_toggle(
     id: &'static str,
     active: SlotWindow,
     pad_r: f32,
+    row_h: f32,
     t: &Theme,
     cx: &mut Context<SongPage>,
     pick: fn(&mut SongPage, SlotWindow, &mut Context<SongPage>),
@@ -277,7 +281,7 @@ fn window_toggle(
         .right(px(pad_r))
         .flex()
         .items_center()
-        .h(px(HEADER_LABEL_H))
+        .h(px(row_h))
         .gap(px(8.0));
     for (i, window) in SlotWindow::ALL.into_iter().enumerate() {
         if i > 0 {
@@ -318,20 +322,29 @@ fn window_toggle(
 ///
 /// Der Entwurf zeigt die Lead Vocal Zeile höher (darunter liegen Takes). Takes und Comping
 /// gehören nicht zu v1, deshalb haben alle Zeilen dieselbe Höhe.
-///
-/// `picker` ist die Spur mit offener Farbauswahl samt Fokus, falls es eine gibt.
 pub fn rows(
     project: &Project,
     theme: &Theme,
     inserts: SlotWindow,
     sends: SlotWindow,
-    picker: Option<(TrackId, &FocusHandle)>,
+    cx: &mut Context<SongPage>,
+) -> Vec<Stateful<Div>> {
+    rows_with_ui(project, theme, inserts, sends, &RowUi::default(), cx)
+}
+
+/// Wie [`rows`], dazu mit Auswahl, Namenseingabe und Farbauswahl der Spurverwaltung.
+pub fn rows_with_ui(
+    project: &Project,
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    ui: &RowUi,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
     list_rows(project)
         .into_iter()
         .map(|entry| match entry {
-            ListRow::Track(track) => row(project, track, theme, inserts, sends, picker, cx),
+            ListRow::Track(track) => row(project, track, theme, inserts, sends, ui, cx),
             ListRow::AddTrack => add_row("add-track", "Spur", theme)
                 .on_click(cx.listener(|page, _, _window, cx| page.add_track(TrackKind::Audio, cx))),
             ListRow::AddSend => add_row("add-send-track", "Send Spur", theme)
@@ -367,29 +380,24 @@ fn add_row(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div
         .child(label)
 }
 
-/// Das Farbquadrat der Spur. Ein Klick öffnet oder schließt die Farbauswahl, die als Popover
-/// unter dem Quadrat hängt.
+/// Das Farbquadrat der Spur. Gedrückt hält man darin die Spur zum Ziehen (siehe
+/// [`track_manage_view::swatch`]), ein Klick ohne Bewegung öffnet oder schließt die Farbauswahl,
+/// die als Popover unter dem Quadrat hängt.
 fn swatch(
     project: &Project,
     track: &Track,
     theme: &Theme,
-    picker: Option<(TrackId, &FocusHandle)>,
+    ui: &RowUi,
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
     let t = *theme;
     let id = track.id;
-    let square = div()
-        .id(format!("track-color-{}", id.0))
+    let square = track_manage_view::swatch(track, cx)
         .relative()
-        .flex_none()
-        .size(px(TRACK_SWATCH))
-        .rounded(px(CHIP_RADIUS))
-        .bg(rgb_hsla(track.color))
-        .cursor_pointer()
         .on_click(cx.listener(move |page, _, window, cx| {
             page.toggle_color_picker(id, window, cx);
         }));
-    match picker {
+    match ui.picker {
         Some((open, focus)) if open == id => square.child(color_picker(project, id, &t, focus, cx)),
         _ => square,
     }
@@ -492,7 +500,7 @@ fn row(
     theme: &Theme,
     inserts: SlotWindow,
     sends: SlotWindow,
-    picker: Option<(TrackId, &FocusHandle)>,
+    ui: &RowUi,
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
     let t = *theme;
@@ -505,17 +513,8 @@ fn row(
         .h_full()
         .pl(px(TRACK_PAD_L))
         .pr(px(TRACK_BUTTON_PAD_R))
-        .child(swatch(project, track, &t, picker, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .ml(px(TRACK_NAME_GAP))
-                .truncate()
-                .text_size(px(FONT_TRACK))
-                .text_color(Hsla::from(t.text))
-                .child(track.name.clone()),
-        )
+        .child(swatch(project, track, &t, ui, cx))
+        .child(track_manage_view::name(track, ui, &t, cx))
         .child(
             div()
                 .flex()
@@ -574,7 +573,7 @@ fn row(
         send_cell = send_cell.child(plus(&t));
     }
 
-    div()
+    let row = div()
         .id(format!("track-row-{}", id.0))
         .flex()
         .flex_none()
@@ -583,9 +582,13 @@ fn row(
         .border_b_1()
         .border_color(Hsla::from(t.border))
         .text_color(Hsla::from(t.text))
+        .when(ui.selected == Some(id), |d| {
+            d.bg(track_manage_view::selected_bg(&t))
+        })
         .child(name_cell)
         .child(insert_cell)
-        .child(send_cell)
+        .child(send_cell);
+    track_manage_view::row_handlers(row, id, cx)
 }
 
 /// Ein Knopf M, S oder Rec. Gesetzt ist Mute gelb, Solo blau und Rec mit dunkelrotem Grund
@@ -853,7 +856,7 @@ fn plus(t: &Theme) -> Div {
 }
 
 /// Eine Modellfarbe als gpui Farbe.
-fn rgb_hsla(c: Rgb) -> Hsla {
+pub(crate) fn rgb_hsla(c: Rgb) -> Hsla {
     gpui::rgb(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2)).into()
 }
 

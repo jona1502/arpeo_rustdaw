@@ -9,6 +9,9 @@
 //! Die Mock Engine zeigt dieselben Zeilen wie die Demo der echten Engine (kick, snare, hat),
 //! siehe [`rustdaw_ui::mock::demo_rows`].
 
+use std::sync::Arc;
+
+use rustdaw_app::audio_probe::HoundProbe;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
@@ -69,5 +72,5 @@ fn main() {
             }
         }
     };
-    rustdaw_ui::run(link, rows, audio);
+    rustdaw_ui::run_with_probe(link, rows, audio, Arc::new(HoundProbe));
 }

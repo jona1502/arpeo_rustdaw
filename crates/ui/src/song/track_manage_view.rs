@@ -1,0 +1,190 @@
+//! Ansicht der Spurverwaltung: Auswahl, Namenseingabe am Ort, Kontextmenü und Einfügemarke.
+//!
+//! Die Logik liegt in [`crate::song::track_ops`], der Zustand in der `SongPage`. Hier stehen
+//! nur die gpui Bausteine, die `track_list` in die Zeilen einhängt.
+
+use gpui::{
+    AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Point, Stateful, Styled, anchored, deferred, div, px,
+};
+use rustdaw_model::{Track, TrackId};
+
+use crate::design::{
+    CHIP_RADIUS, FONT_CHIP, FONT_TRACK, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_ROW_H, TRACK_SWATCH,
+};
+use crate::pages::song::SongPage;
+use crate::palette::OpenCommandPalette;
+use crate::shell::{Redo, TogglePage, Undo};
+use crate::song::track_list::rgb_hsla;
+use crate::song::track_ops::TrackMenuItem;
+use crate::theme::Theme;
+use crate::transport::TogglePlay;
+
+gpui::actions!(
+    track,
+    [
+        /// Benennt die gewählte Spur um (F2).
+        RenameTrack
+    ]
+);
+
+/// Höhe eines Eintrags im Kontextmenü.
+const MENU_ITEM_H: f32 = 28.0;
+/// Breite des Kontextmenüs.
+const MENU_W: f32 = 150.0;
+/// Dicke der Einfügemarke.
+const DROP_LINE_H: f32 = 2.0;
+/// Anteil der Steuerfarbe an der Hinterlegung der gewählten Spur.
+const SELECTED_OPACITY: f32 = 0.6;
+
+/// Was die Zeilen der Spurliste über die Verwaltung wissen müssen.
+#[derive(Clone, Copy, Default)]
+pub struct RowUi<'a> {
+    /// Die gewählte Spur.
+    pub selected: Option<TrackId>,
+    /// Die Spur, deren Name gerade geändert wird, mit Text und Fokus des Eingabefelds.
+    pub rename: Option<(TrackId, &'a str, &'a FocusHandle)>,
+    /// Die Spur mit offener Farbauswahl samt Fokus der Auswahl.
+    pub picker: Option<(TrackId, &'a FocusHandle)>,
+}
+
+/// Hinterlegung der gewählten Spur, `None` für die anderen.
+pub fn selected_bg(theme: &Theme) -> Hsla {
+    Hsla::from(theme.control).opacity(SELECTED_OPACITY)
+}
+
+/// Hängt die Auswahl (Linksklick) und das Kontextmenü (Rechtsklick) an eine Zeile.
+pub fn row_handlers(row: Stateful<Div>, id: TrackId, cx: &mut Context<SongPage>) -> Stateful<Div> {
+    row.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |page, _, _, cx| page.select_track(Some(id), cx)),
+    )
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
+            page.open_menu(id, event.position, cx)
+        }),
+    )
+}
+
+/// Das Farbquadrat des Spurkopfs. Daran lässt sich die Spur greifen und ziehen.
+pub fn swatch(track: &Track, cx: &mut Context<SongPage>) -> Stateful<Div> {
+    let id = track.id;
+    div()
+        .id(format!("track-swatch-{}", id.0))
+        .flex_none()
+        .size(px(TRACK_SWATCH))
+        .rounded(px(CHIP_RADIUS))
+        .bg(rgb_hsla(track.color))
+        .cursor_grab()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
+                page.begin_drag(id, f32::from(event.position.y), cx)
+            }),
+        )
+}
+
+/// Der Name der Spur: Text, den man greifen kann (Doppelklick ändert ihn), oder das Eingabefeld
+/// in gleicher Schrift und Größe.
+pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) -> AnyElement {
+    let t = *t;
+    let id = track.id;
+    let base = div()
+        .flex_1()
+        .min_w_0()
+        .ml(px(TRACK_NAME_GAP))
+        .text_size(px(FONT_TRACK))
+        .text_color(Hsla::from(t.text));
+    match ui.rename {
+        Some((rename_id, text, focus)) if rename_id == id => base
+            .id(format!("track-name-input-{}", id.0))
+            .key_context("TrackRename")
+            .track_focus(focus)
+            .flex()
+            .justify_end()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .rounded(px(CHIP_RADIUS))
+            .bg(Hsla::from(t.control))
+            .child(format!("{text}\u{258F}"))
+            .on_key_down(cx.listener(|page, event, _, cx| page.on_rename_key(event, cx)))
+            // Der Eingabe gehören Leertaste, Tabulator, Undo und die Palette, solange sie läuft:
+            // sonst startet beim Tippen die Wiedergabe oder ein Wechsel der Seite.
+            .on_action(cx.listener(|page, _: &TogglePlay, _, cx| page.type_text(" ", cx)))
+            .on_action(cx.listener(|_, _: &TogglePage, _, _| {}))
+            .on_action(cx.listener(|_, _: &Undo, _, _| {}))
+            .on_action(cx.listener(|_, _: &Redo, _, _| {}))
+            .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))
+            .on_action(cx.listener(|_, _: &RenameTrack, _, _| {}))
+            .on_mouse_down_out(cx.listener(|page, _, _, cx| page.commit_rename(cx)))
+            .into_any_element(),
+        _ => base
+            .id(format!("track-name-{}", id.0))
+            .truncate()
+            .cursor_grab()
+            .child(track.name.clone())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
+                    if event.click_count >= 2 {
+                        page.begin_rename(id, cx);
+                    } else {
+                        page.begin_drag(id, f32::from(event.position.y), cx);
+                    }
+                }),
+            )
+            .into_any_element(),
+    }
+}
+
+/// Die Einfügemarke beim Ziehen: eine Linie in Akzentfarbe in der Lücke `gap` der Zeilen.
+pub fn drop_marker(gap: usize, t: &Theme) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(px(gap as f32 * TRACK_ROW_H - DROP_LINE_H / 2.0))
+        .w(px(TRACK_LIST_W))
+        .h(px(DROP_LINE_H))
+        .bg(Hsla::from(t.accent))
+}
+
+/// Das Kontextmenü an der Stelle `at` (Fensterkoordinaten).
+pub fn context_menu(at: Point<gpui::Pixels>, t: &Theme, cx: &mut Context<SongPage>) -> AnyElement {
+    let t = *t;
+    let items = TrackMenuItem::ALL.into_iter().enumerate().map(|(i, item)| {
+        div()
+            .id(("track-menu-item", i))
+            .flex()
+            .items_center()
+            .h(px(MENU_ITEM_H))
+            .px_3()
+            .cursor_pointer()
+            .text_size(px(FONT_CHIP + 1.0))
+            .text_color(Hsla::from(t.text))
+            .hover(|s| s.bg(Hsla::from(t.control)))
+            .child(item.label())
+            // Beim Drücken, nicht beim Loslassen: das Menü schließt sich schon beim Drücken.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |page, _, _, cx| page.pick_menu_item(item, cx)),
+            )
+    });
+    deferred(
+        anchored().position(at).snap_to_window().child(
+            div()
+                .id("track-menu")
+                .w(px(MENU_W))
+                .py_1()
+                .occlude()
+                .rounded(px(CHIP_RADIUS))
+                .border_1()
+                .border_color(Hsla::from(t.border_strong))
+                .bg(Hsla::from(t.panel))
+                .children(items)
+                .on_mouse_down_out(cx.listener(|page, _, _, cx| page.close_menu(cx))),
+        ),
+    )
+    .with_priority(2)
+    .into_any_element()
+}

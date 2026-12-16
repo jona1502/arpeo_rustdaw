@@ -18,3 +18,24 @@ gpui 0.3.0 sendet `FileDropEvent` sowohl im Wayland als auch im X11 Backend (`gp
 
 * Neue Ziele und Nutzlasten erweitern nur `accepts` und seine Tabelle im Test.
 * Wenn `model` echte Effekt und Clip Kennungen bekommt, ersetzen sie die Platzhalter.
+
+## Nachtrag Drop auf die Song Seite
+
+Eine Audio Datei auf der Song Seite legt jetzt einen Clip an. Das gilt für Dateien aus dem Dateimanager (`ExternalPaths`) und aus dem Browser Dock (`DragPayload::Files`). Abspielen gehört weiter nicht dazu, die Wiedergabe von Clips ist Spur A.
+
+### Entscheidung
+
+* **Ziel.** Die Zeitleiste rechnet die Mausposition in Spur und Tick um (`song::import::drop_target`, der Tick rastet wie beim Klick ins Lineal auf das Snap Raster ein) und meldet `FilesDropped`. Liegt der Zeiger auf einer Audio Spur, entsteht dort ein Clip ab dem Tick. Liegt er unter der letzten Spur, im Kopfbereich oder fehlt die Spur, entsteht eine neue Audio Spur mit dem Clip. MIDI und Send Spuren lehnen ab, die Titelleiste meldet "Diese Spur nimmt kein Audio an". Eine Ablage außerhalb der Zeitleiste (Spurliste, Werkzeugleiste) nimmt die Shell als Ablage auf leerer Fläche: neue Spur ab Tick 0.
+* **Neue Spur.** Name ist der Dateiname ohne Endung, die Farbe die erste aus `theme.track_palette`, die keine Spur trägt (`first_unused_color`, vorläufig, bis die Farbvergabe der Spurliste das übernimmt). Sind alle vergeben, geht es reihum weiter.
+* **Mehrere Dateien.** Alle Clips beginnen am selben Tick. Die erste Datei kommt auf die Zielspur, jede weitere auf die nächste Audio Spur darunter, MIDI und Send Spuren werden übersprungen. Hinter der letzten Spur entstehen neue Spuren. So bleibt die Ablage vorhersehbar ("untereinander ab hier") und nichts überlagert sich auf einer Spur. Die ganze Ablage ist ein Edit (`ImportAudioEdit`) und damit ein Undo Schritt, neue Spuren und Clips zusammen.
+* **Länge.** Die Dauer der Datei wird über die Tempo Karte des Projekts in Ticks gerechnet: `seconds_to_tick(tick_to_seconds(start) + Dauer) - start`, mindestens ein Tick. Bei 120 bpm sind zwei Sekunden 3840 Ticks, bei 124 bpm 3968. Spätere Tempo Änderungen strecken den Clip nicht, das wäre Zeit Dehnung.
+* **Dateien lesen steht hinter einem Trait.** `ui` kennt laut TECHSTACK nur `protocol` und `model`, nie `io`, und hat kein `hound`. `song::import::AudioProbe` liefert Dauer und grobe Spitzenwerte, die app setzt es um (`rustdaw_app::audio_probe::HoundProbe`) und gibt es mit `run_with_probe` hinein. `io::load_wav` taugt dafür nicht: es liefert nur Mono Samples ohne Abtastrate und lädt die ganze Datei. `io` bleibt unberührt, eine eigene Header Funktion dort wäre ein Wunsch an Spur A. Gelesen wird in einem Hintergrund Task der Oberfläche, nie im Audio Thread. Die Spur und die Clips legt danach der UI Thread an.
+* **Nur WAV.** Andere Audio Endungen (flac, mp3, ogg, aiff) werden nicht geöffnet, die Meldung lautet "noch nicht unterstützt (nur WAV)". Die Dekodierung mit symphonia ist Spur A. Dateien ohne Audio Endung werden wie bisher als "ignoriert" gezählt, nicht lesbare und leere Dateien haben eigene Meldungen.
+* **Asset Tabelle in der Oberfläche.** `model` hat `AssetId`, aber keine Zuordnung zu Dateien. Die Tabelle (`AssetTable`: Kennung zu Pfad, Dauer, grobe Spitzenwerte) hält die `SongPage`, `model` bleibt unberührt, weil es ein Vertrag ist, den beide Personen freigeben. Dieselbe Datei bekommt dieselbe Kennung. Neue Kennungen beginnen über allen Audio Clips des Projekts, damit sie sich nicht mit Demo Clips überschneiden. Die Tabelle wächst auch nach einem Undo weiter (der Eintrag ist harmlos). Beim Speichern von Projekten muss sie in die Projektdatei wandern, das ist offen.
+* **Wellenform.** `AssetPeaks` ist ein `PeakSource` über der Tabelle. Die app liefert einen Spitzenwert je 256 Frames, die Tabelle fasst auf höchstens 65 536 Werte je Datei zusammen (256 KiB). Welchen Teil der Datei ein Clip zeigt, ergibt sich aus Beginn und Länge des Clips bezogen auf die Länge in Ticks beim Import. Das stimmt, solange sich das Tempo danach nicht ändert. Clips ohne Eintrag zeichnen weiter den Platzhalter.
+
+### Folgen
+
+* Die Song Seite abonniert `FilesDropped` der Zeitleiste und ruft `SongPage::import_files`. Die Zeitleiste bekommt `AssetPeaks` als Quelle der Wellenformen. Die Zeitleiste zeigt unter den Spuren Leerzeilen, eine Ablage dort zählt als leere Fläche.
+* Clips dürfen sich auf einer Spur überlagern, das Projekt prüft das nicht (ADR 0010).
+* Wer Formate über symphonia öffnet, setzt nur `AudioProbe` neu um, die Oberfläche bleibt gleich. Dann entfällt auch die Prüfung auf die WAV Endung in `probe_files`.

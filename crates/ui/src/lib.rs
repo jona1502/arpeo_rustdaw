@@ -24,6 +24,8 @@ pub mod timeline;
 pub mod transport;
 pub mod widgets;
 
+use std::sync::Arc;
+
 use chrome::AudioInfo;
 use gpui::{
     App, AppContext, Bounds, KeyBinding, TaskExt, TitlebarOptions, WindowBounds, WindowDecorations,
@@ -59,6 +61,18 @@ use transport::TogglePlay;
 /// ausdrücklich gesetzt, damit das Verhalten nicht an einer Voreinstellung
 /// hängt. Ein Fehler beim Öffnen des Fensters wird nur geloggt.
 pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
+    run_with_probe(link, rows, audio, Arc::new(song::import::NoProbe));
+}
+
+/// Wie [`run`], mit einer Leseschicht für Audio Dateien: `probe` öffnet abgelegte Dateien und
+/// liefert Dauer und Spitzenwerte (siehe [`song::import::AudioProbe`]). Die app speist sie ein,
+/// `ui` liest selbst keine Dateien. Mit [`run`] ist jede Datei "noch nicht unterstützt".
+pub fn run_with_probe(
+    link: Box<dyn EngineLink>,
+    rows: Vec<TrackRow>,
+    audio: AudioInfo,
+    probe: Arc<dyn song::import::AudioProbe>,
+) {
     application()
         .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -74,6 +88,10 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
                 KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
+                // Beim Tippen in der Zeitleiste (Sektions und Akkordnamen) bleiben Leertaste und Tab Text.
+                KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
+                KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
+                KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
             ]);
             timeline::actions::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
@@ -93,6 +111,7 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
                     let shell = cx.new(|cx| {
                         let mut shell = shell::Shell::new(link, rows, cx);
                         shell.set_audio_info(audio, cx);
+                        shell.set_audio_probe(probe, cx);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.
