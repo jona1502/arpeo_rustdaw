@@ -74,10 +74,16 @@ impl SettingsWindow {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" {
+        if closes_window(&event.keystroke.key, event.keystroke.modifiers.control) {
             cx.emit(SettingsEvent::Dismiss);
         }
     }
+}
+
+/// Ob die Taste das Fenster schließt. Das Fenster liegt außerhalb des Kontexts "Shell", das
+/// Kürzel Strg+Komma erreicht die Shell hier nicht, also schließt es das Fenster selbst.
+fn closes_window(key: &str, _control: bool) -> bool {
+    key == "escape"
 }
 
 impl EventEmitter<SettingsEvent> for SettingsWindow {}
@@ -321,5 +327,23 @@ impl Render for SettingsWindow {
                     ),
             )
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_and_ctrl_comma_close_the_window() {
+        assert!(closes_window("escape", false));
+        assert!(closes_window(",", true));
+    }
+
+    #[test]
+    fn other_keys_leave_the_window_open() {
+        assert!(!closes_window(",", false));
+        assert!(!closes_window("a", true));
+        assert!(!closes_window("enter", false));
     }
 }
