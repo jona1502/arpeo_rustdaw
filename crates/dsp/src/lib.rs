@@ -12,6 +12,8 @@ pub mod effect;
 pub mod envelope;
 /// Parametrischer Equalizer aus fuenf Biquad Baendern.
 pub mod eq;
+/// Ereigniswarteschlange fester Groesse mit Sample Versatz.
+pub mod events;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
