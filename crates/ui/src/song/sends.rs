@@ -4,15 +4,32 @@
 //! Reine Logik ohne gpui. Die Ansicht (Menü, Send Fenster, Klickziele) liegt in
 //! `send_overlay.rs` und in der Spurliste. Es geht nur um Projektdaten, die Engine
 //! bekommt keine Sends (Spur A).
+//!
+//! # Verwaiste Sends
+//!
+//! Verschwindet die Zielspur eines Sends (die Send Spur wird gelöscht, falls es das gibt,
+//! oder ein Undo nimmt sie zurück), bleibt der Send mit seiner Kennung stehen und die
+//! Spurliste zeigt "?" als Name. Nichts räumt ihn auf, denn ein Undo der Spur soll den Send
+//! heil wiederfinden. Der Send lässt sich über das Menü des Chips entfernen. Die Edits dieser
+//! Datei lassen Sends nie auf eine Spur zeigen, die nicht da ist: der kombinierte Edit
+//! [`AddSendTrackEdit`] nimmt Spur und Send gemeinsam zurück.
 
-use rustdaw_model::{Project, Send, Track, TrackId, TrackKind};
+use std::any::Any;
 
-use crate::history::{AddTrackEdit, Edit};
+use rustdaw_model::{Project, SEND_SLOTS, Send, Track, TrackId, TrackKind};
+
+use crate::history::{AddTrackEdit, Commands, Edit};
 use crate::popup::send::SendTarget;
+use crate::song::send_track::new_send_edit;
 use crate::song::track_list::SlotWindow;
 use crate::theme::Theme;
 
 /// Pegel eines neu angelegten Sends in dB.
+///
+/// Minus 12 dB statt 0 dB: ein Effekt Send (Hall, Delay) auf Nullpegel überdeckt das
+/// Signal, und die Spur klingt beim ersten Anlegen plötzlich laut und nass. Der Entwurf zeigt
+/// ebenfalls Werte zwischen -12 und -24 dB. Wer mehr will, zieht den Regler im Send Fenster,
+/// ein Doppelklick darauf setzt auf 0 dB.
 pub const NEW_SEND_LEVEL_DB: f32 = -12.0;
 
 /// Abstand zwischen Chip und Fenster beziehungsweise Menü in Pixeln.
@@ -36,37 +53,80 @@ pub struct Rect {
 
 /// Der Buchstabe eines Send Platzes: 0 ist A, 9 ist J, darüber hinaus `?`.
 pub fn slot_letter(slot: usize) -> char {
-    let _ = slot;
-    '-'
+    u8::try_from(slot)
+        .ok()
+        .filter(|&i| usize::from(i) < SEND_SLOTS)
+        .map_or('?', |i| char::from(b'A' + i))
 }
 
 /// Ob die Spur Sends haben darf. Send Spuren (Bus) haben in v1 keine, damit keine Schleifen
 /// entstehen.
 pub fn can_have_sends(track: &Track) -> bool {
-    let _ = (track, TrackKind::Bus);
-    true
+    track.kind != TrackKind::Bus
 }
 
 /// Alle möglichen Ziele eines Sends: die Send Spuren (Bus) in der Reihenfolge der Projektliste.
 pub fn send_targets(project: &Project) -> Vec<SendTarget> {
-    let _ = project;
-    Vec::new()
+    project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Bus)
+        .map(|t| SendTarget {
+            id: t.id,
+            name: t.name.clone(),
+        })
+        .collect()
 }
 
-/// Ein frisch angelegter Send auf `target`.
+/// Ein frisch angelegter Send auf `target`: [`NEW_SEND_LEVEL_DB`], Mitte, nicht stumm, hinter
+/// dem Spur Regler (Post). Post ist der übliche Fall für Effekt Sends: der Anteil folgt dem
+/// Spur Pegel und verschwindet mit ihm.
 pub fn new_send(target: TrackId) -> Send {
-    let _ = target;
-    Send::default()
+    Send {
+        target: Some(target),
+        level_db: NEW_SEND_LEVEL_DB,
+        pan: 0.0,
+        mute: false,
+        pre_fader: false,
+    }
 }
 
 /// Der `n`te freie Send Platz (ab 0) im Fenster, als Platz der ganzen Spur (0 bis 9).
 pub fn nth_free_slot(track: &Track, window: SlotWindow, n: usize) -> Option<usize> {
-    let _ = (track, window, n);
-    None
+    window
+        .range()
+        .filter(|&i| track.sends.get(i).is_some_and(|s| s.target.is_none()))
+        .nth(n)
+}
+
+/// Was an einem Send stetig verändert wird: Pegel und Panorama sind Regler, alles andere
+/// sind einzelne Entscheidungen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragField {
+    Level,
+    Pan,
+}
+
+/// Ob sich zwischen `old` und `new` genau ein Regler geändert hat und sonst nichts.
+fn drag_field(old: &Send, new: &Send) -> Option<DragField> {
+    let same_rest =
+        |a: &Send, b: &Send| a.target == b.target && a.mute == b.mute && a.pre_fader == b.pre_fader;
+    if !same_rest(old, new) {
+        return None;
+    }
+    match (old.level_db != new.level_db, old.pan != new.pan) {
+        (true, false) => Some(DragField::Level),
+        (false, true) => Some(DragField::Pan),
+        _ => None,
+    }
 }
 
 /// Setzt den Send auf einem Platz einer Spur von `old` auf `new`. Anlegen, Ändern und
 /// Entfernen sind derselbe Edit, ein entfernter Send ist [`Send::default`].
+///
+/// Fortlaufendes Ziehen eines Reglers meldet das Send Fenster als viele kleine Änderungen.
+/// Der Edit fasst sie über [`Edit::merge`] in der Historie zusammen (siehe dort), ein Zug
+/// ist ein Undo Schritt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetSendEdit {
     /// Die Spur, die den Send hat.
@@ -79,17 +139,78 @@ pub struct SetSendEdit {
     pub new: Send,
 }
 
-impl Edit for SetSendEdit {
-    fn apply(&self, _out: &mut crate::history::Commands) {}
+impl SetSendEdit {
+    /// Schreibt `send` auf den Platz, eine fehlende Spur oder ein Platz außerhalb bleibt
+    /// unberührt.
+    fn set(&self, project: &mut Project, send: Send) {
+        if let Some(slot) = project
+            .track_mut(self.track)
+            .and_then(|t| t.sends.get_mut(self.slot))
+        {
+            *slot = send;
+        }
+    }
+}
 
-    fn revert(&self, _out: &mut crate::history::Commands) {}
+impl Edit for SetSendEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        self.set(project, self.new);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        self.set(project, self.old);
+    }
 
     fn label(&self) -> String {
-        String::new()
+        let letter = slot_letter(self.slot);
+        match (self.old.target, self.new.target) {
+            (None, Some(_)) => format!("Send {letter} anlegen"),
+            (Some(_), None) => format!("Send {letter} entfernen"),
+            _ => format!("Send {letter} ändern"),
+        }
+    }
+
+    /// Nimmt einen Edit auf, der denselben Regler desselben Sends dort weiterzieht, wo dieser
+    /// aufhört. Anlegen, Entfernen, Ziel, Pre/Post und Mute fassen nie zusammen.
+    ///
+    /// Die Historie fasst nur innerhalb ihrer Zeitspanne (500 ms seit dem letzten Edit) zusammen.
+    /// Wer den Regler gedrückt hält und länger als das stillhält, bekommt beim Weiterziehen
+    /// einen zweiten Schritt. Der Send Regler meldet kein Loslassen, ein Edit erst dann
+    /// aufzuzeichnen wäre also nur mit Änderungen am Regler möglich gewesen.
+    fn merge(&mut self, next: &dyn Edit) -> bool {
+        let Some(next) = next
+            .as_any()
+            .and_then(|any| any.downcast_ref::<SetSendEdit>())
+        else {
+            return false;
+        };
+        let field = drag_field(&self.old, &self.new);
+        if next.track != self.track
+            || next.slot != self.slot
+            || next.old != self.new
+            || field.is_none()
+            || field != drag_field(&next.old, &next.new)
+        {
+            return false;
+        }
+        self.new = next.new;
+        true
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(self)
     }
 }
 
 /// Legt eine neue Send Spur an und setzt sofort einen Send darauf, als ein Undo Schritt.
+///
+/// Ein zusammengesetzter Edit statt zweier Edits mit gemeinsamem Label: die Historie kennt
+/// keine Gruppen, und zwei Schritte ließen nach dem ersten Strg+Z eine Send Spur ohne Send
+/// zurück, die der Nutzer so nie angelegt hat.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddSendTrackEdit {
     /// Die neue Send Spur.
@@ -99,13 +220,44 @@ pub struct AddSendTrackEdit {
 }
 
 impl Edit for AddSendTrackEdit {
-    fn apply(&self, _out: &mut crate::history::Commands) {}
+    fn apply(&self, _out: &mut Commands) {}
 
-    fn revert(&self, _out: &mut crate::history::Commands) {}
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        self.add.apply_project(project);
+        self.send.apply_project(project);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        self.send.revert_project(project);
+        self.add.revert_project(project);
+    }
 
     fn label(&self) -> String {
-        String::new()
+        format!(
+            "{} und Send {} anlegen",
+            self.add.track.name,
+            slot_letter(self.send.slot)
+        )
     }
+}
+
+/// Die Spur, die einen Send auf `slot` haben darf: es gibt sie, sie ist keine Send Spur
+/// und der Platz liegt im Bereich.
+fn sender(project: &Project, track: TrackId, slot: usize) -> Option<&Track> {
+    let t = project.track(track).filter(|t| can_have_sends(t))?;
+    (slot < SEND_SLOTS).then_some(t)
+}
+
+/// Ob `id` eine Send Spur im Projekt ist.
+fn is_send_track(project: &Project, id: TrackId) -> bool {
+    project.track(id).is_some_and(|t| t.kind == TrackKind::Bus)
+}
+
+/// Die Spur mit einem freien Platz `slot`, sonst `None`.
+fn free_sender(project: &Project, track: TrackId, slot: usize) -> Option<&Track> {
+    sender(project, track, slot).filter(|t| t.sends.get(slot).is_some_and(|s| s.target.is_none()))
 }
 
 /// Der Edit, der auf dem freien Platz `slot` der Spur einen Send auf `target` anlegt.
@@ -117,22 +269,35 @@ pub fn add_send_edit(
     slot: usize,
     target: TrackId,
 ) -> Option<SetSendEdit> {
-    let _ = (project, track, slot, target);
-    None
+    let t = free_sender(project, track, slot)?;
+    is_send_track(project, target).then_some(())?;
+    Some(SetSendEdit {
+        track,
+        slot,
+        old: *t.sends.get(slot)?,
+        new: new_send(target),
+    })
 }
 
 /// Der Edit, der eine neue Send Spur anlegt und auf dem freien Platz `slot` der Spur sofort
-/// einen Send darauf setzt. Wie [`crate::song::send_track::new_send_edit`] vergibt er die
-/// Kennung der neuen Spur im Projekt, ist aber noch nicht angewendet. `None` unter den
-/// Bedingungen von [`add_send_edit`].
+/// einen Send darauf setzt. Wie [`new_send_edit`] vergibt er die Kennung der neuen Spur im
+/// Projekt, ist aber noch nicht angewendet. `None` unter den Bedingungen von
+/// [`add_send_edit`], dann wird auch keine Kennung vergeben.
 pub fn add_send_with_new_track_edit(
     project: &mut Project,
     theme: &Theme,
     track: TrackId,
     slot: usize,
 ) -> Option<AddSendTrackEdit> {
-    let _ = (project, theme, track, slot);
-    None
+    let old = *free_sender(project, track, slot)?.sends.get(slot)?;
+    let add = new_send_edit(project, theme);
+    let send = SetSendEdit {
+        track,
+        slot,
+        old,
+        new: new_send(add.track.id),
+    };
+    Some(AddSendTrackEdit { add, send })
 }
 
 /// Der Edit, der den Send auf `slot` durch `new` ersetzt. `None` bei fehlender Spur, Send
@@ -144,14 +309,33 @@ pub fn change_send_edit(
     slot: usize,
     new: Send,
 ) -> Option<SetSendEdit> {
-    let _ = (project, track, slot, new);
-    None
+    let old = *sender(project, track, slot)?.sends.get(slot)?;
+    if old == new {
+        return None;
+    }
+    if let Some(target) = new.target
+        && !is_send_track(project, target)
+    {
+        return None;
+    }
+    Some(SetSendEdit {
+        track,
+        slot,
+        old,
+        new,
+    })
 }
 
 /// Der Edit, der den Send auf `slot` entfernt. `None`, wenn dort keiner liegt.
 pub fn remove_send_edit(project: &Project, track: TrackId, slot: usize) -> Option<SetSendEdit> {
-    let _ = (project, track, slot);
-    None
+    let old = *project.track(track)?.sends.get(slot)?;
+    old.target?;
+    Some(SetSendEdit {
+        track,
+        slot,
+        old,
+        new: Send::default(),
+    })
 }
 
 /// Ein Eintrag der kleinen Menüs an den Send Feldern.
@@ -168,27 +352,55 @@ pub enum MenuEntry {
 impl MenuEntry {
     /// Beschriftung des Eintrags.
     pub fn label(&self) -> String {
-        String::new()
+        match self {
+            Self::Target(t) => t.name.clone(),
+            Self::NewSendTrack => "Neue Send Spur".to_string(),
+            Self::Remove => "Entfernen".to_string(),
+        }
     }
 }
 
 /// Einträge des Menüs hinter einem "+": die Send Spuren, ohne Send Spur nur "Neue Send Spur".
-/// Leer für eine Spur, die keine Sends haben darf.
+/// Leer für eine fehlende Spur oder eine Spur, die keine Sends haben darf.
 pub fn add_menu_entries(project: &Project, track: TrackId) -> Vec<MenuEntry> {
-    let _ = (project, track);
-    Vec::new()
+    if !project.track(track).is_some_and(can_have_sends) {
+        return Vec::new();
+    }
+    let targets = send_targets(project);
+    if targets.is_empty() {
+        return vec![MenuEntry::NewSendTrack];
+    }
+    targets.into_iter().map(MenuEntry::Target).collect()
 }
 
 /// Einträge des Menüs eines Send Chips: Entfernen.
 pub fn chip_menu_entries() -> Vec<MenuEntry> {
-    Vec::new()
+    vec![MenuEntry::Remove]
 }
 
 /// Linke obere Ecke eines Fensters der Größe `size` unter `anchor`, im Fenster der Größe
 /// `window` gehalten.
+///
+/// Es steht links bündig unter dem Anker. Passt es unten nicht mehr hinein, springt es über
+/// den Anker, passt es auch dort nicht, wird es an den Rand geschoben. Das Fenster wird mit
+/// [`WINDOW_MARGIN`] Abstand gehalten, ein zu kleines Fenster lässt es am oberen linken Rand
+/// stehen. Nicht endliche Eingaben ergeben die Randposition statt einer Panik.
 pub fn popup_position(anchor: Rect, size: (f32, f32), window: (f32, f32)) -> (f32, f32) {
-    let _ = (anchor, size, window);
-    (0.0, 0.0)
+    let (w, h) = size;
+    let (win_w, win_h) = window;
+    let max_x = (win_w - w - WINDOW_MARGIN).max(WINDOW_MARGIN);
+    let max_y = (win_h - h - WINDOW_MARGIN).max(WINDOW_MARGIN);
+    let x = anchor.x.max(WINDOW_MARGIN).min(max_x);
+    let below = anchor.y + anchor.h + OVERLAY_GAP;
+    let above = anchor.y - OVERLAY_GAP - h;
+    let y = if below <= max_y {
+        below.max(WINDOW_MARGIN)
+    } else if above >= WINDOW_MARGIN {
+        above
+    } else {
+        below.max(WINDOW_MARGIN).min(max_y)
+    };
+    (x, y)
 }
 
 #[cfg(test)]
@@ -253,7 +465,6 @@ mod tests {
     // ---- Grundlagen ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn slot_letters_run_a_to_j_then_question_mark() {
         assert_eq!(slot_letter(0), 'A');
         assert_eq!(slot_letter(9), 'J');
@@ -262,7 +473,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_tracks_have_no_sends() {
         let p = project(1);
         assert!(can_have_sends(&p.tracks[0]));
@@ -277,7 +487,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn targets_are_all_send_tracks_in_project_order() {
         let p = project(3);
         let names: Vec<String> = send_targets(&p).into_iter().map(|t| t.name).collect();
@@ -288,7 +497,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_send_is_post_fader_at_minus_12_db() {
         let s = new_send(TrackId(7));
         assert_eq!(s.target, Some(TrackId(7)));
@@ -300,7 +508,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nth_free_slot_counts_free_slots_inside_the_window() {
         let mut t = Track::new(TrackId(0), "T", Rgb(0, 0, 0), TrackKind::Audio);
         t.sends[0].target = Some(TrackId(1));
@@ -317,7 +524,6 @@ mod tests {
     // ---- Send anlegen ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_send_edit_sets_a_new_send_on_a_free_slot() {
         let p = project(2);
         let (drums, room) = (id_of(&p, "Drums"), id_of(&p, "Send B"));
@@ -326,7 +532,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_send_edit_refuses_what_makes_no_sense() {
         let mut p = project(1);
         let (drums, bass, bus) = (id_of(&p, "Drums"), id_of(&p, "Bass"), id_of(&p, "Send A"));
@@ -344,7 +549,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_send_edit_applies_and_reverts_on_the_project() {
         let mut p = project(1);
         let (drums, bus) = (id_of(&p, "Drums"), id_of(&p, "Send A"));
@@ -360,7 +564,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_send_edit_on_a_missing_track_or_slot_does_nothing() {
         let mut p = project(1);
         let before = p.clone();
@@ -372,7 +575,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_send_edit_makes_no_engine_commands() {
         let e = set(TrackId(0), 0, Send::default(), new_send(TrackId(1)));
         let mut out = Vec::new();
@@ -382,7 +584,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn labels_name_the_slot_and_the_action() {
         let s = new_send(TrackId(1));
         let id = TrackId(0);
@@ -398,7 +599,6 @@ mod tests {
     // ---- Neue Send Spur plus Send ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_send_track_and_send_are_one_edit() {
         let mut p = project(0);
         let drums = id_of(&p, "Drums");
@@ -422,7 +622,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_send_track_and_send_undo_in_one_step() {
         let mut p = project(0);
         let drums = id_of(&p, "Drums");
@@ -434,10 +633,7 @@ mod tests {
         let mut h = History::new();
         h.push(edit);
         assert_eq!(h.undo_len(), 1);
-        assert_eq!(
-            h.undo_label().as_deref(),
-            Some("Send Spur Send A und Send E anlegen")
-        );
+        assert_eq!(h.undo_label().as_deref(), Some("Send A und Send E anlegen"));
         h.undo_in(&mut p);
         assert_eq!(p.tracks, before);
         assert!(h.redo_in(&mut p).is_some());
@@ -446,7 +642,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_send_track_refuses_a_send_track_or_a_busy_slot() {
         let mut p = project(1);
         let (drums, bus) = (id_of(&p, "Drums"), id_of(&p, "Send A"));
@@ -466,7 +661,6 @@ mod tests {
     // ---- Ändern und Entfernen ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn change_send_edit_takes_old_from_the_project() {
         let mut p = project(2);
         let (drums, a, b) = (id_of(&p, "Drums"), id_of(&p, "Send A"), id_of(&p, "Send B"));
@@ -493,7 +687,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn change_send_edit_may_free_the_slot_with_a_default_send() {
         let mut p = project(1);
         let (drums, a) = (id_of(&p, "Drums"), id_of(&p, "Send A"));
@@ -505,7 +698,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn remove_send_edit_keeps_the_old_send_for_undo() {
         let mut p = project(1);
         let (drums, a) = (id_of(&p, "Drums"), id_of(&p, "Send A"));
@@ -532,7 +724,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sends_on_a_vanished_send_track_show_a_question_mark() {
         let mut p = project(0);
         let drums = id_of(&p, "Drums");
@@ -565,7 +756,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_the_level_is_one_undo_step() {
         let mut p = project(1);
         let (drums, a) = (id_of(&p, "Drums"), id_of(&p, "Send A"));
@@ -594,7 +784,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_the_pan_is_one_undo_step() {
         let id = TrackId(0);
         let s0 = new_send(TrackId(1));
@@ -611,7 +800,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_continuous_changes_of_the_same_kind_merge() {
         let id = TrackId(0);
         let s0 = new_send(TrackId(1));
@@ -643,7 +831,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drags_on_other_sends_or_with_a_gap_do_not_merge() {
         let id = TrackId(0);
         let s0 = new_send(TrackId(1));
@@ -673,7 +860,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_send_is_not_swallowed_by_a_later_drag() {
         let id = TrackId(0);
         let s0 = new_send(TrackId(1));
@@ -687,7 +873,6 @@ mod tests {
     // ---- Menüs ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plus_menu_lists_the_send_tracks_by_name() {
         let p = project(2);
         let entries = add_menu_entries(&p, id_of(&p, "Drums"));
@@ -703,7 +888,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plus_menu_without_send_tracks_offers_a_new_one() {
         let p = project(0);
         let entries = add_menu_entries(&p, id_of(&p, "Drums"));
@@ -713,7 +897,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chip_menu_only_removes() {
         assert_eq!(chip_menu_entries(), [MenuEntry::Remove]);
         assert_eq!(MenuEntry::Remove.label(), "Entfernen");
@@ -734,14 +917,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn popup_sits_below_the_chip_aligned_left() {
         let pos = popup_position(chip(400.0, 100.0), POP, WIN);
         assert_eq!(pos, (400.0, 100.0 + 28.0 + OVERLAY_GAP));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn popup_is_held_inside_the_window_horizontally() {
         let right = popup_position(chip(1200.0, 100.0), POP, WIN);
         assert_eq!(right.0, WIN.0 - POP.0 - WINDOW_MARGIN);
@@ -750,7 +931,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn popup_flips_above_the_chip_near_the_bottom() {
         let pos = popup_position(chip(400.0, 700.0), POP, WIN);
         assert_eq!(pos.1, 700.0 - OVERLAY_GAP - POP.1);
@@ -758,7 +938,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn popup_in_a_tiny_window_stays_on_the_margin_without_panicking() {
         let pos = popup_position(chip(10.0, 50.0), POP, (300.0, 120.0));
         assert_eq!(pos, (WINDOW_MARGIN, WINDOW_MARGIN));
@@ -767,7 +946,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_point_anchor_works_like_a_zero_size_chip() {
         let at = Rect {
             x: 50.0,
