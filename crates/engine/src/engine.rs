@@ -5,7 +5,7 @@
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
-use crate::insert::{InsertKind, InsertTarget};
+use crate::insert::{InsertChain, InsertKind, InsertTarget};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -193,6 +193,10 @@ pub struct Engine {
     countdown: f64,
     rx: CommandReceiver,
     gains: Vec<(f32, f32)>,
+    /// Insert Kette je Spur (vor Gain und Pan), gleiche Reihenfolge wie `tracks`.
+    inserts: Vec<InsertChain>,
+    /// Insert Kette des Masters, hinter der Master Lautstaerke und vor dem Begrenzer.
+    master_inserts: InsertChain,
     playhead: Arc<AtomicUsize>,
     limiter: Limiter,
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
@@ -212,6 +216,10 @@ impl Engine {
             48_000.0
         };
         let gains = vec![(0.0, 0.0); tracks.len()];
+        let inserts = tracks
+            .iter()
+            .map(|_| InsertChain::new(sample_rate))
+            .collect();
         let samplers = tracks
             .iter()
             .map(|t| t.build_sampler(sample_rate))
@@ -231,6 +239,8 @@ impl Engine {
             countdown: 0.0,
             rx,
             gains,
+            inserts,
+            master_inserts: InsertChain::new(sample_rate),
             playhead: Arc::new(AtomicUsize::new(0)),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
@@ -277,6 +287,14 @@ impl Engine {
     /// Laenge eines 16tel Steps in Frames.
     fn step_frames(&self) -> f64 {
         60.0 / self.bpm as f64 / 4.0 * self.sample_rate as f64
+    }
+
+    /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
+    fn chain_mut(&mut self, target: InsertTarget) -> Option<&mut InsertChain> {
+        match target {
+            InsertTarget::Track(i) => self.inserts.get_mut(i),
+            InsertTarget::Master => Some(&mut self.master_inserts),
+        }
     }
 
     fn drain_commands(&mut self) {
@@ -344,10 +362,31 @@ impl Engine {
                 Command::SetSwing(w) if w.is_finite() => self.swing = w.clamp(0.0, 1.0),
                 // NaN und inf beim Swing: ignorieren, der alte Wert bleibt.
                 Command::SetSwing(_) => {}
-                // Geruest: die Wirkung folgt im naechsten Commit.
-                Command::SetInsertKind { .. }
-                | Command::SetInsertBypass { .. }
-                | Command::SetInsertParam { .. } => {}
+                Command::SetInsertKind { target, slot, kind } => {
+                    if let Some(chain) = self.chain_mut(target) {
+                        chain.set_kind(slot, kind);
+                    }
+                }
+                Command::SetInsertBypass {
+                    target,
+                    slot,
+                    bypass,
+                } => {
+                    if let Some(chain) = self.chain_mut(target) {
+                        chain.set_bypass(slot, bypass);
+                    }
+                }
+                Command::SetInsertParam {
+                    target,
+                    slot,
+                    param,
+                    value,
+                } => {
+                    // Unbekannter Parameter, Platz oder nicht endlicher Wert: ignoriert.
+                    if let Some(chain) = self.chain_mut(target) {
+                        chain.set_param(slot, param, value);
+                    }
+                }
             }
         }
     }
@@ -422,8 +461,15 @@ impl Engine {
 
             bl.fill(0.0);
             br.fill(0.0);
-            for (sampler, &(gl, gr)) in self.samplers.iter_mut().zip(self.gains.iter()) {
+            for ((sampler, &(gl, gr)), chain) in self
+                .samplers
+                .iter_mut()
+                .zip(self.gains.iter())
+                .zip(self.inserts.iter_mut())
+            {
                 sampler.render(sl, sr);
+                // Pre Fader: die Inserts sehen das Signal vor Gain, Pan und Mute.
+                chain.process(sl, sr);
                 for (((dl, dr), &l), &r) in bl
                     .iter_mut()
                     .zip(br.iter_mut())
@@ -439,6 +485,8 @@ impl Engine {
                 *dl = sanitize(*dl * self.master);
                 *dr = sanitize(*dr * self.master);
             }
+            // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
+            self.master_inserts.process(bl, br);
             self.limiter.process(bl, br);
             // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {

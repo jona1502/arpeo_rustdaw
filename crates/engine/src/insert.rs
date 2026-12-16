@@ -1,5 +1,3 @@
-#![allow(dead_code, unused_imports)] // Geruest, die Umsetzung folgt im naechsten Commit.
-
 //! Insert Ketten fuer Spuren und Master.
 //!
 //! Jede Spur und der Master haben eine Kette mit `INSERT_SLOTS` Plaetzen. Jeder Platz haelt
@@ -100,6 +98,17 @@ impl InsertSlot {
             limiter: Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS),
         }
     }
+
+    /// Loescht den Zustand der klingenden Instanz (Fahnen, Filterspeicher).
+    fn reset_active(&mut self) {
+        match self.kind {
+            Some(InsertKind::Eq) => self.eq.reset(),
+            Some(InsertKind::Delay) => self.delay.reset(),
+            Some(InsertKind::Reverb) => self.reverb.reset(),
+            Some(InsertKind::Limiter) => self.limiter.reset(),
+            None => {}
+        }
+    }
 }
 
 /// Feste Kette von `INSERT_SLOTS` Plaetzen, komplett im Konstruktor angelegt.
@@ -125,19 +134,90 @@ impl InsertChain {
         self.slots.get(slot).is_some_and(|s| s.bypass)
     }
 
-    /// Waehlt die Art des Platzes, `None` leert ihn.
-    pub fn set_kind(&mut self, _slot: usize, _kind: Option<InsertKind>) {}
-
-    /// Schaltet den Bypass.
-    pub fn set_bypass(&mut self, _slot: usize, _bypass: bool) {}
-
-    /// Setzt einen Parameter der klingenden Art, `true` wenn angenommen.
-    pub fn set_param(&mut self, _slot: usize, _param: u8, _value: f32) -> bool {
-        false
+    /// Waehlt die Art des Platzes, `None` leert ihn. Eine neue Art startet mit leerem
+    /// Zustand, dieselbe Art noch einmal aendert nichts. Der Bypass bleibt erhalten.
+    pub fn set_kind(&mut self, slot: usize, kind: Option<InsertKind>) {
+        if let Some(s) = self.slots.get_mut(slot).filter(|s| s.kind != kind) {
+            s.kind = kind;
+            s.reset_active();
+        }
     }
 
-    /// Schickt das Signal durch alle belegten Plaetze.
-    pub fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+    /// Schaltet den Bypass. Beim Zurueckschalten startet der Effekt mit leerem Zustand,
+    /// damit keine alte Fahne wieder auftaucht.
+    pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            if s.bypass && !bypass {
+                s.reset_active();
+            }
+            s.bypass = bypass;
+        }
+    }
+
+    /// Setzt einen Parameter der klingenden Art, siehe Tabelle in der Moduldoku. Liefert
+    /// `true`, wenn der Wert angenommen wurde.
+    pub fn set_param(&mut self, slot: usize, param: u8, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        let Some(s) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        let Some(kind) = s.kind.filter(|k| param < k.param_count()) else {
+            return false;
+        };
+        match kind {
+            InsertKind::Eq => {
+                if let Some(band) = param.checked_sub(15) {
+                    s.eq.set_enabled(usize::from(band), value >= 0.5);
+                } else {
+                    let index = usize::from(param / 3);
+                    let Some(mut b) = s.eq.band(index) else {
+                        return false;
+                    };
+                    match param % 3 {
+                        0 => b.freq = value,
+                        1 => b.q = value,
+                        _ => b.gain_db = value,
+                    }
+                    s.eq.set_band(index, b);
+                }
+            }
+            InsertKind::Delay => match param {
+                0 => s.delay.set_time_ms(value),
+                1 => s.delay.set_feedback(value),
+                2 => s.delay.set_mix(value),
+                3 => s.delay.set_ping_pong(value >= 0.5),
+                _ => s.delay.set_damping_hz(value),
+            },
+            InsertKind::Reverb => match param {
+                0 => s.reverb.set_room_size(value),
+                1 => s.reverb.set_damping(value),
+                2 => s.reverb.set_width(value),
+                3 => s.reverb.set_mix(value),
+                _ => s.reverb.set_predelay_ms(value),
+            },
+            InsertKind::Limiter => match param {
+                0 => s.limiter.set_ceiling_db(value),
+                _ => s.limiter.set_release_ms(value),
+            },
+        }
+        true
+    }
+
+    /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht im Bypass
+    /// sind. Eine leere Kette fasst die Puffer nicht an.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for s in self.slots.iter_mut().filter(|s| !s.bypass) {
+            match s.kind {
+                Some(InsertKind::Eq) => s.eq.process(left, right),
+                Some(InsertKind::Delay) => s.delay.process(left, right),
+                Some(InsertKind::Reverb) => s.reverb.process(left, right),
+                Some(InsertKind::Limiter) => s.limiter.process(left, right),
+                None => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -180,7 +260,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn eq_slot_cuts_its_band_only() {
         let mut chain = InsertChain::new(SR);
         chain.set_kind(0, Some(InsertKind::Eq));
@@ -201,7 +280,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delay_slot_echoes_at_the_set_time() {
         let mut chain = InsertChain::new(SR);
         chain.set_kind(1, Some(InsertKind::Delay));
@@ -225,7 +303,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bypass_is_dry_and_resumes() {
         let mut chain = InsertChain::new(SR);
         chain.set_kind(0, Some(InsertKind::Delay));
@@ -249,7 +326,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_slots_params_and_values_are_ignored() {
         let mut chain = InsertChain::new(SR);
         // Leerer Platz nimmt nichts an.
@@ -284,7 +360,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn switching_kind_clears_state_and_keeps_bypass() {
         let mut chain = InsertChain::new(SR);
         chain.set_kind(0, Some(InsertKind::Delay));
