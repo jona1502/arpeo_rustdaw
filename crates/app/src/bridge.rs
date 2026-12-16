@@ -2059,14 +2059,50 @@ mod tests {
     }
 
     #[test]
-    fn cpal_errors_map_to_their_fault() {
+    fn cpal_errors_map_to_their_issue() {
         assert_eq!(
-            fault_of(&cpal::ErrorKind::DeviceNotAvailable.into()),
-            StreamFault::DeviceGone
+            issue_of(&cpal::ErrorKind::DeviceNotAvailable.into()),
+            StreamIssue::Fault(StreamFault::DeviceGone)
         );
         let backend = cpal::Error::with_message(cpal::ErrorKind::BackendError, "poll failed");
-        assert_eq!(fault_of(&backend), StreamFault::Driver);
+        assert_eq!(issue_of(&backend), StreamIssue::Fault(StreamFault::Driver));
+        assert_eq!(
+            issue_of(&cpal::ErrorKind::StreamInvalidated.into()),
+            StreamIssue::Fault(StreamFault::Driver)
+        );
+        assert_eq!(issue_of(&cpal::ErrorKind::Xrun.into()), StreamIssue::Xrun);
         assert_ne!(StreamFault::DeviceGone.text(), StreamFault::Driver.text());
+    }
+
+    #[test]
+    fn an_xrun_counts_as_a_dropout_but_does_not_fail_the_stream() {
+        let health = StreamHealth::default();
+        health.mark_issue(StreamIssue::Xrun);
+        health.mark_issue(StreamIssue::Xrun);
+        assert_eq!(health.dropouts(), 2);
+        assert!(!health.has_failed(), "cpal behebt den Unterlauf selbst");
+        assert_eq!(health.last_fault(), None);
+        health.reset();
+        assert_eq!(health.dropouts(), 0);
+    }
+
+    #[test]
+    fn a_fault_issue_fails_the_stream_like_mark_fault() {
+        let health = StreamHealth::default();
+        health.mark_issue(StreamIssue::Fault(StreamFault::DeviceGone));
+        assert!(health.has_failed());
+        assert_eq!(health.last_fault(), Some(StreamFault::DeviceGone));
+        assert_eq!(health.dropouts(), 1);
+    }
+
+    #[test]
+    fn xruns_alone_never_trigger_the_stall_watch() {
+        let health = StreamHealth::default();
+        let mut watch = StallWatch::default();
+        let t0 = std::time::Instant::now();
+        health.mark_issue(StreamIssue::Xrun);
+        assert!(!watch.check(health.has_failed(), health.blocks(), t0));
+        assert!(!watch.check(health.has_failed(), health.blocks(), t0 + STALL_TIMEOUT * 4));
     }
 
     #[test]

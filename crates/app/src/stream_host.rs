@@ -628,6 +628,77 @@ mod tests {
     }
 
     #[test]
+    fn the_buffer_is_the_period_cpal_asks_for() {
+        assert_eq!(cpal_buffer(None), cpal::BufferSize::Default);
+        assert_eq!(cpal_buffer(Some(64)), cpal::BufferSize::Fixed(64));
+        assert_eq!(cpal_buffer(Some(1024)), cpal::BufferSize::Fixed(1024));
+    }
+
+    #[test]
+    fn ranges_take_the_period_range_cpal_reports() {
+        let configs = [
+            cpal::SupportedStreamConfigRange::new(
+                2,
+                44_100,
+                96_000,
+                cpal::SupportedBufferSize::Range { min: 32, max: 512 },
+                cpal::SampleFormat::F32,
+            ),
+            cpal::SupportedStreamConfigRange::new(
+                1,
+                48_000,
+                48_000,
+                cpal::SupportedBufferSize::Unknown,
+                cpal::SampleFormat::I16,
+            ),
+        ];
+        let ranges = ranges_of(configs.into_iter());
+        assert_eq!(
+            ranges,
+            [
+                ConfigRange {
+                    channels: 2,
+                    min_rate: 44_100,
+                    max_rate: 96_000,
+                    f32: true,
+                    buffer: Some((32, 512)),
+                },
+                ConfigRange {
+                    channels: 1,
+                    min_rate: 48_000,
+                    max_rate: 48_000,
+                    f32: false,
+                    buffer: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn build_errors_get_a_text() {
+        assert_eq!(
+            build_error_text(&cpal::ErrorKind::DeviceNotAvailable.into()),
+            "Gerät nicht verfügbar"
+        );
+        let unsupported = cpal::Error::with_message(cpal::ErrorKind::UnsupportedConfig, "x");
+        assert!(build_error_text(&unsupported).contains("Konfiguration"));
+        let other = cpal::Error::with_message(cpal::ErrorKind::DeviceBusy, "busy here");
+        assert_eq!(build_error_text(&other), "busy here");
+    }
+
+    #[test]
+    fn numeric_card_aliases_are_recognised() {
+        assert!(is_numeric_card_alias("hw:CARD=0,DEV=0"));
+        assert!(is_numeric_card_alias("plughw:CARD=12,DEV=3"));
+        assert!(!is_numeric_card_alias("hw:CARD=Generic,DEV=0"));
+        assert!(!is_numeric_card_alias("plughw:CARD=Generic,DEV=0"));
+        assert!(!is_numeric_card_alias("front:CARD=0,DEV=0"));
+        assert!(!is_numeric_card_alias("default"));
+        assert!(!is_numeric_card_alias("hw:CARD=,DEV=0"));
+        assert!(!is_numeric_card_alias("hw:0,0"));
+    }
+
+    #[test]
     fn the_first_range_that_fits_the_buffer_wins() {
         let mut small = range(2, 48_000, 48_000);
         small.buffer = Some((16, 32));
