@@ -18,6 +18,22 @@ use crate::theme::Theme;
 /// Höhe einer Zeile in logischen Pixeln.
 const ROW_H: f32 = 24.0;
 
+/// Obere Kante der Zeile `index` im Inhalt, mit der Kopfzeile "Älteste Schritte verworfen"
+/// davor, falls es sie gibt.
+pub fn row_top(index: usize, truncated: bool) -> f32 {
+    let _ = (index, truncated);
+    0.0
+}
+
+/// Neue Scrollposition (Abstand des Inhalts vom oberen Rand, nicht negativ), bei der die Zeile
+/// mit der oberen Kante `row_top` und der Höhe `row_h` ganz im Fenster der Höhe `view_h` liegt.
+/// Liegt sie schon ganz darin, bleibt `scroll_top` unverändert, sonst wird so wenig wie möglich
+/// bewegt.
+pub fn scroll_top_for_row(row_top: f32, row_h: f32, view_h: f32, scroll_top: f32) -> f32 {
+    let _ = (row_top, row_h, view_h);
+    scroll_top
+}
+
 /// Taste des Panels als Bewegung in der Liste, `None` für alle anderen Tasten.
 pub fn nav_for_key(key: &str) -> Option<HistoryNav> {
     match key {
@@ -115,5 +131,45 @@ mod tests {
         for key in ["left", "enter", "a", "pageup", "escape"] {
             assert_eq!(nav_for_key(key), None, "{key}");
         }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rows_stack_below_the_truncation_header() {
+        assert_eq!(row_top(0, false), 0.0);
+        assert_eq!(row_top(3, false), 3.0 * ROW_H);
+        assert_eq!(row_top(0, true), ROW_H);
+        assert_eq!(row_top(3, true), 4.0 * ROW_H);
+    }
+
+    #[test]
+    fn a_visible_row_does_not_scroll() {
+        assert_eq!(scroll_top_for_row(48.0, 24.0, 120.0, 0.0), 0.0);
+        assert_eq!(scroll_top_for_row(100.0, 24.0, 120.0, 20.0), 20.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_row_below_the_view_scrolls_up_to_the_bottom_edge() {
+        // Zeile endet bei 304, Fenster 120 hoch: Oberkante des Fensters bei 184.
+        assert_eq!(scroll_top_for_row(280.0, 24.0, 120.0, 0.0), 184.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_row_above_the_view_scrolls_down_to_the_top_edge() {
+        assert_eq!(scroll_top_for_row(48.0, 24.0, 120.0, 200.0), 48.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_view_smaller_than_the_row_shows_the_row_top() {
+        assert_eq!(scroll_top_for_row(100.0, 24.0, 10.0, 0.0), 100.0);
+    }
+
+    #[test]
+    fn scroll_top_is_never_negative() {
+        assert_eq!(scroll_top_for_row(0.0, 24.0, 120.0, 0.0), 0.0);
+        assert!(scroll_top_for_row(5.0, 24.0, 20.0, 0.0) >= 0.0);
     }
 }
