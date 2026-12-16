@@ -104,7 +104,7 @@ impl ChromeState {
 
     /// Schaltet Auto BPM an oder aus (Rechtsklick auf die BPM Zahl oder Klick auf das Feld).
     pub fn toggle_auto_bpm(&mut self) {
-        todo!()
+        self.auto_bpm = !self.auto_bpm;
     }
 
     /// Die Taktart zu Beginn des Songs.
@@ -170,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn auto_bpm_starts_off_and_toggles() {
         let mut s = state();
         assert!(!s.auto_bpm);

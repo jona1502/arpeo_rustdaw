@@ -6,8 +6,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, ScrollEvent,
-    Stateful, StatefulInteractiveElement, Styled, div, px,
+    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, ScrollEvent, Stateful, StatefulInteractiveElement, Styled, div, px,
 };
 use rustdaw_model::Tick;
 
@@ -132,6 +132,14 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
             };
             shell.nudge_bpm(if dy > 0.0 { step } else { -step }, cx);
         }))
+        // Rechtsklick auf das Tempo schaltet Auto BPM an oder aus.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|shell, _: &MouseDownEvent, _window, cx| {
+                shell.chrome.toggle_auto_bpm();
+                cx.notify();
+            }),
+        )
         .child(
             div()
                 .text_size(px(FONT_TRACK))
@@ -145,8 +153,16 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
                 .child(bpm_text(props.transport.bpm)),
         );
 
-    // Nur Anzeige: Tempo Erkennung gibt es noch nicht.
+    // Nur Anzeige: Tempo Erkennung gibt es noch nicht. Der Punkt leuchtet, solange Auto BPM
+    // an ist. Ein Klick auf das Feld oder ein Rechtsklick auf das Tempo schaltet um.
+    let auto_on = chrome.auto_bpm;
     let auto_bpm = div()
+        .id("tr-auto-bpm")
+        .cursor_pointer()
+        .on_click(cx.listener(|shell, _, _window, cx| {
+            shell.chrome.toggle_auto_bpm();
+            cx.notify();
+        }))
         .flex()
         .flex_none()
         .items_center()
@@ -163,8 +179,9 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
                 .flex_none()
                 .size(px(FIELD_DOT))
                 .rounded_full()
-                .bg(Hsla::from(t.accent)),
+                .bg(Hsla::from(if auto_on { t.accent } else { t.text_muted })),
         )
+        .text_color(Hsla::from(if auto_on { t.text } else { t.text_muted }))
         .child("Auto BPM");
 
     let signature = div()
