@@ -1,17 +1,8 @@
-//! GUI Binary, startet nur die Oberfläche (Feature `gui`).
+//! GUI Binary, startet die Oberfläche über der echten Engine (Feature `gui`).
 
-use rustdaw_protocol::{Command, Event};
-use rustdaw_ui::link::EngineLink;
-
-/// Platzhalter ohne Engine, bis die Bridge angeschlossen ist.
-struct NoEngine;
-
-impl EngineLink for NoEngine {
-    fn send(&mut self, _cmd: Command) {}
-
-    fn poll(&mut self, _sink: &mut dyn FnMut(Event)) {}
-}
+use rustdaw_app::bridge::EngineBridge;
 
 fn main() {
-    rustdaw_ui::run(Box::new(NoEngine));
+    // Ohne Audio Gerät läuft die Brücke stumm weiter, `start` meldet das auf stderr.
+    rustdaw_ui::run(Box::new(EngineBridge::start()));
 }

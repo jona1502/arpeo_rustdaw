@@ -17,7 +17,7 @@ name = "daw"
 path = "src/main.rs"
 required-features = ["audio"]
 
-# Oberfläche ist noch nicht fertig und steht hinter dem Feature gui
+# Oberfläche steht hinter dem Feature gui und zieht Audio mit, sie spielt über die Engine
 [[bin]]
 name = "gui"
 path = "src/bin/gui.rs"
@@ -26,7 +26,7 @@ required-features = ["gui"]
 [features]
 default = ["audio"]
 audio = ["dep:cpal"]
-gui = ["dep:rustdaw-ui"]
+gui = ["dep:rustdaw-ui", "audio"]
 
 [dependencies]
 rustdaw-engine = { path = "../engine" }
