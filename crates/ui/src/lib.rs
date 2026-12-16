@@ -30,6 +30,7 @@ pub mod palette;
 pub mod piano_roll;
 pub mod popup;
 pub mod prefs;
+pub mod sat_curve;
 pub mod settings;
 pub mod settings_view;
 pub mod shell;
