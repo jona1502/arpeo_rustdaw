@@ -5,8 +5,9 @@
 //! über dieselbe Kennung aus wie die Befehlspalette.
 
 use crate::commands::{
-    CommandId, EDIT_REDO, EDIT_UNDO, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -80,10 +81,7 @@ impl Menu {
                 Disabled("Spur duplizieren"),
                 Disabled("Spur löschen"),
             ],
-            Menu::Tools => &[
-                Disabled("Tempo erkennen"),
-                Disabled("Audio Einstellungen …"),
-            ],
+            Menu::Tools => &[Disabled("Tempo erkennen"), Command(AUDIO_SETTINGS)],
         }
     }
 }
@@ -217,7 +215,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tools_opens_the_audio_settings_and_keeps_the_other_placeholder() {
         use crate::commands::AUDIO_SETTINGS;
         assert!(

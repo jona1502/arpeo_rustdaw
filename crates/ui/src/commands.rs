@@ -114,7 +114,7 @@ pub const TRACK_DELETE: CommandId = CommandId("track.delete");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 17] = [
+    const DEFAULTS: [CommandInfo; 18] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -192,6 +192,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Wiederholen",
             category: "Bearbeiten",
             default_keys: &["ctrl-shift-z", "ctrl-y"],
+        },
+        CommandInfo {
+            id: AUDIO_SETTINGS,
+            title: "Audio Einstellungen",
+            category: "Audio",
+            default_keys: &[],
         },
         CommandInfo {
             id: TRACK_ADD_SEND,
@@ -459,7 +465,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_audio_settings_without_a_shortcut() {
         let registry = default_registry();
         let info = registry.get(AUDIO_SETTINGS).expect("Befehl fehlt");
