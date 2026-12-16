@@ -136,6 +136,28 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Spurliste",
+        rows: &[
+            (
+                "Pfeil hoch / Pfeil runter",
+                "Vorige oder nächste Spur wählen",
+            ),
+            ("Pos1 / Ende", "Erste oder letzte Spur wählen"),
+            (
+                "Strg+Umschalt+Pfeil hoch / Strg+Umschalt+Pfeil runter",
+                "Gewählte Spur nach oben oder unten verschieben",
+            ),
+            (
+                "Pfeil links / Pfeil rechts",
+                "Gewählte Spur einklappen oder ausklappen",
+            ),
+            ("Umschalt+M", "Gewählte Spur stumm schalten"),
+            ("Umschalt+S", "Solo der gewählten Spur umschalten"),
+            ("Umschalt+R", "Aufnahme der gewählten Spur scharf schalten"),
+            ("Strg+Umschalt+D", "Gewählte Spur duplizieren"),
+        ],
+    },
+    ContextGroup {
         title: "Browser",
         rows: &[
             ("Pfeil hoch / Pfeil runter", "Auswahl bewegen"),
@@ -441,7 +463,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_track_list_group_lists_navigation_and_track_keys() {
         let group = CONTEXT_GROUPS
             .iter()
