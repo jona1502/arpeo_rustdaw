@@ -22,6 +22,25 @@ impl PeakLevels {
     /// unendlich) werden 0, alles andere wird auf `-1.0..=1.0` begrenzt, `lo` und `hi` je Block
     /// bleiben in der Reihenfolge `lo <= hi`.
     pub fn new(base_bucket: usize, frames: u64, levels: Vec<Vec<(f32, f32)>>) -> Self {
+        let clean = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let levels = levels
+            .into_iter()
+            .map(|level| {
+                level
+                    .into_iter()
+                    .map(|(a, b)| {
+                        let (a, b) = (clean(a), clean(b));
+                        (a.min(b), a.max(b))
+                    })
+                    .collect()
+            })
+            .collect();
         Self {
             base_bucket: base_bucket.max(1),
             frames,
@@ -57,8 +76,16 @@ impl PeakLevels {
     /// Gröbste Ebene, deren Blöcke höchstens `frames_per_column` Frames umfassen, sonst Ebene 0.
     /// `None` ohne Ebenen. Ungültige Werte (NaN, negativ) wählen Ebene 0.
     pub fn level_for(&self, frames_per_column: f64) -> Option<usize> {
-        let _ = frames_per_column;
-        todo!("implemented in next commit")
+        if self.levels.is_empty() {
+            return None;
+        }
+        if !frames_per_column.is_finite() {
+            return Some(0);
+        }
+        let level = (0..self.levels.len())
+            .rev()
+            .find(|&level| self.bucket_size(level) as f64 <= frames_per_column);
+        Some(level.unwrap_or(0))
     }
 
     /// Bildet den Ausschnitt `from..to` (Anteile der Datei, `0.0..=1.0` ist die ganze Datei) auf
@@ -66,8 +93,46 @@ impl PeakLevels {
     /// dürfen über die Datei hinausreichen, dort ist der Wert `(0.0, 0.0)`. Vertauschte Grenzen
     /// werden getauscht. Bei `columns == 0` oder ohne Ebenen bleibt `out` leer.
     pub fn columns(&self, from: f64, to: f64, columns: usize, out: &mut Vec<(f32, f32)>) {
-        let _ = (from, to, columns, out);
-        todo!("implemented in next commit")
+        out.clear();
+        if columns == 0 {
+            return;
+        }
+        let unit = |v: f64| if v.is_finite() { v } else { 0.0 };
+        let (a, b) = (unit(from), unit(to));
+        let (from, to) = if a <= b { (a, b) } else { (b, a) };
+        let frames = self.frames as f64;
+        // Frames je Spalte bestimmen die Ebene, nie weniger als ein Frame.
+        let width = ((to - from) * frames / columns as f64).max(1.0);
+        let Some(level) = self.level_for(width) else {
+            return;
+        };
+        let blocks = &self.levels[level];
+        let bucket = self.bucket_size(level) as f64;
+        out.reserve(columns);
+        for c in 0..columns {
+            let start = from * frames + c as f64 * width;
+            let end = start + width;
+            if end <= 0.0 || start >= frames {
+                out.push((0.0, 0.0));
+                continue;
+            }
+            // `as usize` sättigt, `min` hält die Indizes im Bereich.
+            let lo = ((start.max(0.0) / bucket).floor() as usize).min(blocks.len());
+            let hi = ((end.min(frames) / bucket).ceil() as usize)
+                .max(lo + 1)
+                .min(blocks.len());
+            let range =
+                blocks
+                    .get(lo..hi)
+                    .filter(|part| !part.is_empty())
+                    .map_or((0.0, 0.0), |part| {
+                        part.iter()
+                            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &(a, b)| {
+                                (l.min(a), h.max(b))
+                            })
+                    });
+            out.push(range);
+        }
     }
 }
 
@@ -110,7 +175,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_choice_follows_the_zoom() {
         let p = four_blocks();
         assert_eq!(p.level_count(), 3);
@@ -126,7 +190,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_levels_there_is_nothing_to_choose_or_draw() {
         let p = PeakLevels::new(256, 0, Vec::new());
         assert_eq!(p.level_for(10.0), None);
@@ -134,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn whole_file_maps_block_by_block() {
         let p = four_blocks();
         assert_eq!(
@@ -144,7 +206,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn coarser_columns_take_the_true_min_and_max() {
         let p = four_blocks();
         // Zwei Spalten: Ebene 1, Minimum und Maximum beider Blöcke, kein Mittelwert.
@@ -153,7 +214,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn offset_and_length_select_the_part() {
         let p = four_blocks();
         // Zweite Hälfte der Datei.
@@ -165,7 +225,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn more_columns_than_blocks_repeat_blocks() {
         let p = four_blocks();
         let out = run(&p, 0.0, 0.25, 4);
@@ -173,7 +232,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn columns_past_the_end_are_silent() {
         let p = four_blocks();
         let out = run(&p, 0.5, 1.5, 4);
@@ -181,7 +239,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_columns_and_bad_input_stay_safe() {
         let p = four_blocks();
         assert!(run(&p, 0.0, 1.0, 0).is_empty());
@@ -189,7 +246,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_values_are_cleaned_on_construction() {
         let p = PeakLevels::new(256, 256, vec![vec![(f32::NAN, 5.0)], vec![(0.5, -0.5)]]);
         assert_eq!(p.level(0).unwrap(), [(0.0, 1.0)]);
