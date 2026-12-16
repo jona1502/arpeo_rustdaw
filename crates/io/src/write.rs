@@ -82,8 +82,99 @@ pub fn write_wav_with(
     format: WavFormat,
     options: &WriteOptions,
 ) -> Result<(), WriteError> {
-    let _ = (path.as_ref(), buffer, format, options);
-    unimplemented!("implemented in next commit")
+    let path = path.as_ref();
+    if buffer.left.len() != buffer.right.len() {
+        return Err(WriteError::LengthMismatch);
+    }
+    if buffer.sample_rate == 0 {
+        return Err(WriteError::InvalidRate);
+    }
+    // Erst in <Pfad>.tmp schreiben, dann umbenennen: ein Fehler hinterlässt keine halbe Datei
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let result = write_to(&tmp, buffer, format, options)
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(WriteError::Io));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Kleiner, schneller Zufallsgenerator (SplitMix64), nur für Dither, kein Krypto.
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Gleichverteilt in [0, 1), 24 Bit Auflösung.
+    fn uniform(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 / (1u32 << 24) as f32
+    }
+
+    /// Dreieckverteilt in (-1, 1) LSB, Differenz zweier gleichverteilter Werte.
+    fn tpdf(&mut self) -> f32 {
+        self.uniform() - self.uniform()
+    }
+}
+
+/// Wandelt einen Sample in eine Ganzzahl mit `bits` Bit, mit Begrenzung und optionalem Dither.
+fn quantize(x: f32, bits: u32, rng: Option<&mut Rng>) -> i32 {
+    let x = if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) };
+    let scale = (1i64 << (bits - 1)) as f64;
+    let dither = rng.map_or(0.0, |r| r.tpdf() as f64);
+    let q = (x as f64 * scale + dither).round();
+    // Dither darf nicht über den Zahlenbereich hinausschieben
+    q.clamp(-scale, scale - 1.0) as i32
+}
+
+fn write_to(
+    path: &Path,
+    buffer: &AudioBuffer,
+    format: WavFormat,
+    options: &WriteOptions,
+) -> Result<(), WriteError> {
+    let (bits, sample_format) = match format {
+        WavFormat::Pcm16 => (16, hound::SampleFormat::Int),
+        WavFormat::Pcm24 => (24, hound::SampleFormat::Int),
+        WavFormat::Float32 => (32, hound::SampleFormat::Float),
+    };
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: buffer.sample_rate,
+        bits_per_sample: bits,
+        sample_format,
+    };
+    let file = std::fs::File::create(path).map_err(WriteError::Io)?;
+    let mut writer = hound::WavWriter::new(std::io::BufWriter::new(file), spec).map_err(encode)?;
+    let mut rng = Rng(options.seed);
+    for (&l, &r) in buffer.left.iter().zip(&buffer.right) {
+        for x in [l, r] {
+            match format {
+                WavFormat::Float32 => writer.write_sample(if x.is_nan() { 0.0 } else { x }),
+                _ => writer.write_sample(quantize(
+                    x,
+                    bits as u32,
+                    options.dither.then_some(&mut rng),
+                )),
+            }
+            .map_err(encode)?;
+        }
+    }
+    writer.finalize().map_err(encode)
+}
+
+fn encode(e: hound::Error) -> WriteError {
+    match e {
+        hound::Error::IoError(e) => WriteError::Io(e),
+        other => WriteError::Encode(other.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -149,7 +240,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn roundtrip_without_dither_is_within_half_lsb() {
         let dir = temp_dir("rt-nodither");
         let src = sine_buffer();
@@ -167,7 +257,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn roundtrip_with_dither_is_within_two_lsb() {
         let dir = temp_dir("rt-dither");
         let src = sine_buffer();
@@ -186,7 +275,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn float32_roundtrip_is_exact() {
         let dir = temp_dir("rt-float");
         let path = dir.join("a.wav");
@@ -197,7 +285,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn length_rate_and_channels_are_preserved() {
         let dir = temp_dir("shape");
         let mut src = sine_buffer();
@@ -219,7 +306,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bit_depth_in_header_matches_format() {
         let dir = temp_dir("header");
         let src = constant_buffer(0.1, 16);
@@ -237,7 +323,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn integer_formats_clamp_out_of_range() {
         let dir = temp_dir("clamp");
         let src = AudioBuffer {
@@ -266,7 +351,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_becomes_silence() {
         let dir = temp_dir("nan");
         let src = AudioBuffer {
@@ -286,7 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn float32_keeps_values_above_full_scale() {
         let dir = temp_dir("float-over");
         let path = dir.join("a.wav");
@@ -296,7 +379,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dither_noise_is_bounded_and_centered() {
         let dir = temp_dir("dither-stats");
         let path = dir.join("a.wav");
@@ -318,7 +400,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dither_off_keeps_silence_exact() {
         let dir = temp_dir("dither-off");
         let path = dir.join("a.wav");
@@ -329,7 +410,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn same_seed_gives_identical_files_other_seed_differs() {
         let dir = temp_dir("seed");
         let src = sine_buffer();
@@ -344,7 +424,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn success_leaves_no_tmp_file() {
         let dir = temp_dir("atomic-ok");
         let path = dir.join("out.wav");
@@ -357,7 +436,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn overwrite_replaces_existing_file() {
         let dir = temp_dir("overwrite");
         let path = dir.join("out.wav");
@@ -368,7 +446,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn failed_export_leaves_no_half_file() {
         let dir = temp_dir("atomic-fail");
         // Ziel ist ein Ordner, das Umbenennen scheitert
@@ -388,7 +465,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_buffers_are_rejected_without_creating_files() {
         let dir = temp_dir("invalid");
         let path = dir.join("a.wav");
