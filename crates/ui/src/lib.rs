@@ -232,3 +232,36 @@ pub fn run_with_detector(
             cx.activate(true);
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyContext, Keystroke};
+
+    /// Ob eine der Bindungen `keys` im Kontext der Shell ganz trifft und etwas auslöst.
+    fn bound_in_shell(bindings: &[KeyBinding], keys: &'static str) -> bool {
+        let typed = [Keystroke::parse(keys).expect("Kürzel lässt sich lesen")];
+        let shell = [KeyContext::parse("Shell").expect("Kontext lässt sich lesen")];
+        bindings.iter().any(|b| {
+            b.match_keystrokes(&typed) == Some(false)
+                && b.predicate().is_some_and(|p| p.eval(&shell))
+                && !gpui::is_no_action(b.action())
+        })
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_registry_shortcut_is_bound_in_the_shell() {
+        // Palette, Menü und Übersicht zeigen die Kürzel des Registers, also muss jedes wirken.
+        let bindings = global_key_bindings();
+        for info in commands::default_registry().all() {
+            for keys in info.default_keys {
+                assert!(
+                    bound_in_shell(&bindings, keys),
+                    "{keys} für {} ist nicht gebunden",
+                    info.id.as_str()
+                );
+            }
+        }
+    }
+}
