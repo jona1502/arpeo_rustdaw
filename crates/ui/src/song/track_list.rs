@@ -7,21 +7,21 @@ use std::ops::Range;
 
 use gpui::{
     Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
 use crate::assets::{Icon, icon};
 use crate::design::{
-    CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
+    CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
     HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
     ICON_S, INSERTS_PAD_L, INSERTS_W, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
     SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
     TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
-    TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::SongPage;
+use crate::song::track_manage_view::{self, RowUi};
 use crate::theme::Theme;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
@@ -289,8 +289,20 @@ pub fn rows(
     sends: SlotWindow,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
+    rows_with_ui(project, theme, inserts, sends, &RowUi::default(), cx)
+}
+
+/// Wie [`rows`], dazu mit Auswahl und Namenseingabe der Spurverwaltung.
+pub fn rows_with_ui(
+    project: &Project,
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    ui: &RowUi,
+    cx: &mut Context<SongPage>,
+) -> Vec<Stateful<Div>> {
     let mut rows: Vec<Stateful<Div>> = list_tracks(project)
-        .map(|track| row(project, track, theme, inserts, sends, cx))
+        .map(|track| row(project, track, theme, inserts, sends, ui, cx))
         .collect();
     rows.push(add_send_row(theme, cx));
     rows
@@ -330,6 +342,7 @@ fn row(
     theme: &Theme,
     inserts: SlotWindow,
     sends: SlotWindow,
+    ui: &RowUi,
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
     let t = *theme;
@@ -342,23 +355,8 @@ fn row(
         .h_full()
         .pl(px(TRACK_PAD_L))
         .pr(px(TRACK_BUTTON_PAD_R))
-        .child(
-            div()
-                .flex_none()
-                .size(px(TRACK_SWATCH))
-                .rounded(px(CHIP_RADIUS))
-                .bg(rgb_hsla(track.color)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .ml(px(TRACK_NAME_GAP))
-                .truncate()
-                .text_size(px(FONT_TRACK))
-                .text_color(Hsla::from(t.text))
-                .child(track.name.clone()),
-        )
+        .child(track_manage_view::swatch(track, cx))
+        .child(track_manage_view::name(track, ui, &t, cx))
         .child(
             div()
                 .flex()
@@ -407,7 +405,7 @@ fn row(
         send_cell = send_cell.child(plus(&t));
     }
 
-    div()
+    let row = div()
         .id(format!("track-row-{}", id.0))
         .flex()
         .flex_none()
@@ -416,9 +414,13 @@ fn row(
         .border_b_1()
         .border_color(Hsla::from(t.border))
         .text_color(Hsla::from(t.text))
+        .when(ui.selected == Some(id), |d| {
+            d.bg(track_manage_view::selected_bg(&t))
+        })
         .child(name_cell)
         .child(insert_cell)
-        .child(send_cell)
+        .child(send_cell);
+    track_manage_view::row_handlers(row, id, cx)
 }
 
 /// Ein Knopf M, S oder Rec. Gesetzt ist Mute gelb, Solo blau und Rec mit dunkelrotem Grund
@@ -556,7 +558,7 @@ fn plus(t: &Theme) -> Div {
 }
 
 /// Eine Modellfarbe als gpui Farbe.
-fn rgb_hsla(c: Rgb) -> Hsla {
+pub(crate) fn rgb_hsla(c: Rgb) -> Hsla {
     gpui::rgb(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2)).into()
 }
 
