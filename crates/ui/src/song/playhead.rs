@@ -6,16 +6,21 @@
 //! führt sich beim nächsten Ereignis sanft nach, statt zu springen. Sie ist ein Übergang:
 //! Sobald die Engine die Position mit Sample oder Tick Genauigkeit liefert, bleibt sie als
 //! Glättung (siehe ADR 0011, Nachtrag flüssiger Abspielkopf).
+//!
+//! [`SongPosition`] setzt davor die Step Meldung (0 bis 15, ein Takt in Endlosschleife) in die
+//! Position im Song um, damit der Kopf über den ersten Takt hinaus zu den Clips läuft (ADR 0011,
+//! Nachtrag Songposition).
 
 use std::time::Instant;
 
-use rustdaw_model::{DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, Tick};
+use rustdaw_model::{DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, Project, Tick};
 use rustdaw_protocol::Event;
 
-use crate::chrome::time_display::{TICKS_PER_STEP, step_to_tick};
+use crate::chrome::time_display::TICKS_PER_STEP;
 
 /// Ein Positions Ereignis setzt die Uhr hart statt sanft, wenn die Abweichung so viele Ticks
-/// erreicht (ein Sechzehntel). Jeder Rücksprung ist ebenfalls hart (Schleife, Seek, Stop).
+/// erreicht (ein Sechzehntel). Jeder Rücksprung ist ebenfalls hart (Songschleife, Seek, Stop),
+/// ein Wrap der Engine von Step 15 auf 0 zählt dank [`SongPosition`] nicht dazu.
 pub const HARD_JUMP_TICKS: f64 = TICKS_PER_STEP as f64;
 
 /// So weit läuft der Kopf höchstens über das letzte bestätigte Ereignis hinaus: bis kurz vor
@@ -26,13 +31,132 @@ const MAX_AHEAD_TICKS: f64 = HARD_JUMP_TICKS - 1.0;
 /// Dauer, in der die Uhr eine kleine Abweichung zur Linie des Ereignisses abbaut, mindestens.
 const SMOOTH_MIN_S: f64 = 0.05;
 
+/// Schritte einer Runde des Testmusters der Engine, danach beginnt sie wieder bei Step 0.
+const STEPS_PER_LAP: u16 = 16;
+
+/// Länge einer Runde des Testmusters in Ticks (ein Takt in 4/4).
+const LAP_TICKS: i64 = STEPS_PER_LAP as i64 * TICKS_PER_STEP as i64;
+
+/// Länge des Songs: das Ende des letzten Clips über alle Spuren, aufgerundet auf einen ganzen
+/// Takt der Tempo Karte. Ohne Clips ist es ein Takt.
+pub fn song_length(project: &Project) -> Tick {
+    let map = &project.tempo_map;
+    let end = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .map(|c| c.end())
+        .max()
+        .unwrap_or(Tick::ZERO);
+    let pos = map.tick_to_barbeat(end);
+    let on_bar_start = pos.beat == 1 && pos.tick == 0;
+    // Liegt das Ende genau auf einem Taktanfang, bleibt es dort, sonst zählt der nächste Takt.
+    let bar = if on_bar_start {
+        pos.bar
+    } else {
+        pos.bar.saturating_add(1)
+    };
+    // Mindestens ein Takt, auch für ein leeres Projekt (Ende 0).
+    map.bar_start_tick(bar).max(map.bar_start_tick(2))
+}
+
+/// Rechnet die Step Meldung der Engine in die Position im Song um.
+///
+/// Die Engine spielt nur ein Muster von 16 Steps (ein Takt in 4/4) in einer Endlosschleife und
+/// meldet deshalb Step 0 bis 15. Ein Wrap auf einen kleineren Step, während die Wiedergabe
+/// läuft, ist ein Takt weiter im Song. Die Position wächst so über die Runden und beginnt bei
+/// der Songlänge wieder bei 0. Das ist ein Übergang, bis die Engine die Songposition selbst
+/// meldet (siehe ADR 0011, Nachtrag Songposition).
+#[derive(Clone, Copy, Debug)]
+pub struct SongPosition {
+    /// Verschiebung der Zuordnung in Ticks, 0 nach Stop, nach einem Seek ungleich 0.
+    origin: i64,
+    /// Zahl der Wraps seit dem Start der Wiedergabe.
+    wraps: i64,
+    /// Letzter Step der laufenden Wiedergabe, `None` vor dem ersten Ereignis.
+    last: Option<u16>,
+    /// Songlänge in Ticks, immer größer 0.
+    len: u64,
+}
+
+impl Default for SongPosition {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SongPosition {
+    /// Neue Position am Anfang, Songlänge ein Takt in 4/4.
+    pub fn new() -> Self {
+        Self {
+            origin: 0,
+            wraps: 0,
+            last: None,
+            len: LAP_TICKS as u64,
+        }
+    }
+
+    /// Setzt die Songlänge, 0 wird ignoriert. Die gezählten Wraps bleiben, die Position fällt
+    /// beim nächsten Step in die neue Länge.
+    pub fn set_len(&mut self, len: Tick) {
+        if len.0 > 0 {
+            self.len = len.0;
+        }
+    }
+
+    /// Aktuelle Songlänge.
+    pub fn len(&self) -> Tick {
+        Tick(self.len)
+    }
+
+    /// Nimmt einen Step der Engine entgegen und gibt die Position im Song zurück. Wraps zählen
+    /// nur, solange `playing` gilt, ein Step im Stillstand ändert den Zähler nicht.
+    pub fn on_step(&mut self, step: u16, playing: bool) -> Tick {
+        if playing {
+            if self.last.is_some_and(|last| step < last) {
+                self.wraps = self.wraps.saturating_add(1);
+            }
+            self.last = Some(step);
+        }
+        let abs = self
+            .origin
+            .saturating_add(self.wraps.saturating_mul(LAP_TICKS))
+            .saturating_add(i64::from(step) * TICKS_PER_STEP as i64);
+        let len = i64::try_from(self.len).unwrap_or(i64::MAX);
+        // `len` ist größer 0, `rem_euclid` kann nicht durch 0 teilen.
+        Tick(abs.rem_euclid(len) as u64)
+    }
+
+    /// Zurück an den Songanfang (Stop). Die Länge bleibt.
+    pub fn reset(&mut self) {
+        self.origin = 0;
+        self.wraps = 0;
+        self.last = None;
+    }
+
+    /// Verschiebt die Zuordnung so, dass die aktuelle Position des Musters auf `tick` fällt
+    /// (auf das Sechzehntel abgerundet, Seek). Die Engine kann nicht springen, ihre
+    /// Step Meldungen laufen weiter und führen von dort aus fort. Im Stillstand legt das den
+    /// Start des nächsten Play fest.
+    pub fn rebase(&mut self, tick: Tick) {
+        let step = TICKS_PER_STEP as i64;
+        let target = i64::try_from(tick.0 / TICKS_PER_STEP)
+            .unwrap_or(i64::MAX / step)
+            .saturating_mul(step);
+        let now_step = i64::from(self.last.unwrap_or(0));
+        self.origin = target
+            .saturating_sub(self.wraps.saturating_mul(LAP_TICKS))
+            .saturating_sub(now_step * step);
+    }
+}
+
 /// Abspielkopf zwischen den Engine Ereignissen.
 ///
 /// Die Uhr hält das letzte bestätigte Ereignis (Tick und Zeitpunkt), das Tempo und ob die
 /// Wiedergabe läuft. [`PlayheadClock::now_tick`] rechnet daraus linear weiter. Kommt das
 /// nächste Ereignis, baut die Uhr eine kleine Abweichung innerhalb von mindestens 50 ms ab,
-/// statt zu springen. Bei einer Abweichung ab einem Sechzehntel oder einem Rücksprung (Wrap der
-/// Schleife, Seek, Stop) springt sie hart. Solange die Wiedergabe läuft, geht der Kopf nie
+/// statt zu springen. Bei einer Abweichung ab einem Sechzehntel oder einem Rücksprung (Ende der
+/// Songschleife, Seek, Stop) springt sie hart. Solange die Wiedergabe läuft, geht der Kopf nie
 /// rückwärts, außer bei diesem harten Sprung.
 ///
 /// Die Zeit kommt immer als Parameter, die Uhr liest selbst nie die Systemzeit.
@@ -51,6 +175,8 @@ pub struct PlayheadClock {
     ceiling: f64,
     /// Letzter bestätigter Tick, gegen den ein Rücksprung erkannt wird.
     confirmed: f64,
+    /// Rechnet die Steps der Engine in die Position im Song um.
+    song: SongPosition,
 }
 
 impl PlayheadClock {
@@ -65,6 +191,7 @@ impl PlayheadClock {
             smooth_s: SMOOTH_MIN_S,
             ceiling: 0.0,
             confirmed: 0.0,
+            song: SongPosition::new(),
         }
     }
 
@@ -107,9 +234,15 @@ impl PlayheadClock {
         self.confirmed = tick;
     }
 
+    /// Setzt die Songlänge, nach der die Wiedergabe wieder bei 0 beginnt.
+    pub fn set_song_len(&mut self, len: Tick) {
+        self.song.set_len(len);
+    }
+
     /// Setzt den Kopf hart auf `tick`, etwa nach einem Klick ins Lineal. Läuft die Wiedergabe,
     /// rechnet die Uhr von dort weiter, bis die Engine ein Ereignis schickt.
     pub fn seek(&mut self, tick: Tick, now: Instant) {
+        self.song.rebase(tick);
         self.jump(tick.0 as f64, now);
     }
 
@@ -117,7 +250,10 @@ impl PlayheadClock {
     /// Tempo). Pegel haben keinen Bezug und werden ignoriert.
     pub fn apply_event(&mut self, event: &Event, now: Instant) {
         match *event {
-            Event::Playhead { step } => self.on_position(step_to_tick(step), now),
+            Event::Playhead { step } => {
+                let tick = self.song.on_step(step, self.playing);
+                self.on_position(tick, now);
+            }
             Event::Transport { playing, bpm } => self.on_transport(playing, bpm, now),
             Event::Level { .. } => {}
         }
@@ -162,6 +298,7 @@ impl PlayheadClock {
                 self.bpm = bpm;
             }
             self.playing = false;
+            self.song.reset();
             self.jump(0.0, now);
             return;
         }
@@ -199,6 +336,7 @@ impl PlayheadClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chrome::time_display::step_to_tick;
     use rustdaw_protocol::{Level, MeterTarget};
     use std::time::Duration;
 
@@ -339,17 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn wrap_from_the_last_step_to_the_first_is_a_hard_jump() {
-        let base = Instant::now();
-        let mut clock = playing_clock(base, 120.0);
-        clock.apply_event(&step(15), base);
-        let t = ms(base, 100.0);
-        assert!(clock.now_tick(t) > Tick(15 * 240));
-        clock.apply_event(&step(0), t);
-        assert_eq!(clock.now_tick(t), Tick::ZERO);
-    }
-
-    #[test]
     fn a_large_jump_forward_is_hard() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -381,15 +508,6 @@ mod tests {
         clock.seek(Tick(9600), t);
         assert_eq!(clock.now_tick(t), Tick(9600));
         assert_eq!(clock.now_tick(ms(base, 30.0 + 50.0)), Tick(9600 + 96));
-    }
-
-    #[test]
-    fn the_engine_overrides_a_seek_with_a_hard_jump() {
-        let base = Instant::now();
-        let mut clock = playing_clock(base, 120.0);
-        clock.seek(Tick(9600), base);
-        clock.apply_event(&step(3), ms(base, 10.0));
-        assert_eq!(clock.now_tick(ms(base, 10.0)), step_to_tick(3));
     }
 
     #[test]
@@ -478,6 +596,236 @@ mod tests {
         clock.apply_event(&step(2), base);
         let earlier = base - Duration::from_millis(500);
         assert_eq!(clock.now_tick(earlier), step_to_tick(2));
+    }
+
+    // --- SongPosition ---
+
+    const BAR: u64 = 3840;
+
+    fn run(pos: &mut SongPosition, steps: impl IntoIterator<Item = u16>) -> Vec<u64> {
+        steps.into_iter().map(|s| pos.on_step(s, true).0).collect()
+    }
+
+    #[test]
+    fn one_bar_song_repeats_the_engine_bar() {
+        let mut pos = SongPosition::new();
+        assert_eq!(pos.len(), Tick(BAR));
+        let got = run(&mut pos, [0, 1, 15, 0, 1]);
+        assert_eq!(got, [0, 240, 3600, 0, 240]);
+    }
+
+    #[test]
+    fn counts_wraps_and_loops_at_the_song_end() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(2 * BAR));
+        let got = run(&mut pos, [14, 15, 0, 1, 15, 0, 1]);
+        // Steps 14, 15 | Runde 2: 0, 1, 15 | Songende, zurück auf 0
+        assert_eq!(got, [3360, 3600, 3840, 4080, 7440, 0, 240]);
+    }
+
+    #[test]
+    fn the_same_step_twice_is_no_wrap() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        assert_eq!(run(&mut pos, [5, 5, 6]), [1200, 1200, 1440]);
+    }
+
+    #[test]
+    fn a_wrap_from_any_higher_step_counts() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        assert_eq!(run(&mut pos, [9, 2]), [2160, 3840 + 480]);
+    }
+
+    #[test]
+    fn no_wraps_are_counted_while_stopped() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        assert_eq!(pos.on_step(15, false), Tick(3600));
+        assert_eq!(pos.on_step(0, false), Tick(0));
+        assert_eq!(pos.on_step(0, true), Tick(0));
+    }
+
+    #[test]
+    fn reset_starts_over() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        run(&mut pos, [0, 15, 0, 15, 0]);
+        pos.reset();
+        assert_eq!(run(&mut pos, [0, 1]), [0, 240]);
+    }
+
+    #[test]
+    fn rebase_while_playing_continues_from_the_seek_target() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(8 * BAR));
+        run(&mut pos, [0, 1, 2]);
+        pos.rebase(Tick(9600));
+        assert_eq!(run(&mut pos, [3, 4]), [9840, 10080]);
+        // Auch über den Wrap der Engine hinweg.
+        assert_eq!(run(&mut pos, [15, 0]), [9600 + 13 * 240, 9600 + 14 * 240]);
+    }
+
+    #[test]
+    fn rebase_while_stopped_sets_the_start_of_the_next_play() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(8 * BAR));
+        pos.rebase(Tick(9600));
+        assert_eq!(run(&mut pos, [0, 1]), [9600, 9840]);
+        pos.reset();
+        assert_eq!(run(&mut pos, [0]), [0]);
+    }
+
+    #[test]
+    fn a_zero_length_is_ignored() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick::ZERO);
+        assert_eq!(pos.len(), Tick(BAR));
+    }
+
+    #[test]
+    fn a_shorter_song_takes_effect_on_the_next_step() {
+        let mut pos = SongPosition::new();
+        pos.set_len(Tick(4 * BAR));
+        run(&mut pos, [0, 15, 0, 15, 0]);
+        pos.set_len(Tick(BAR));
+        assert_eq!(pos.on_step(1, true), Tick(240));
+    }
+
+    // --- song_length ---
+
+    use rustdaw_model::{AssetId, Clip, ClipContent, Rgb, TimeSig, Track, TrackKind};
+
+    fn project_with_clips(ends: &[(u64, u64)]) -> Project {
+        let mut p = Project::new("t");
+        for (i, &(start, length)) in ends.iter().enumerate() {
+            let id = p.next_track_id();
+            let clip_id = p.next_clip_id();
+            let mut track = Track::new(id, format!("T{i}"), Rgb(1, 2, 3), TrackKind::Audio);
+            track.clips.push(Clip {
+                id: clip_id,
+                start: Tick(start),
+                length: Tick(length),
+                offset: Tick::ZERO,
+                name: String::new(),
+                color: None,
+                content: ClipContent::Audio {
+                    asset: AssetId(clip_id.0),
+                    gain_db: 0.0,
+                },
+            });
+            p.tracks.push(track);
+        }
+        p
+    }
+
+    #[test]
+    fn an_empty_project_is_one_bar_long() {
+        assert_eq!(song_length(&Project::new("leer")), Tick(BAR));
+        assert_eq!(song_length(&project_with_clips(&[])), Tick(BAR));
+    }
+
+    #[test]
+    fn the_song_ends_at_the_last_clip_rounded_up_to_a_bar() {
+        // Ende bei 3840 + 1 -> zwei Takte, genau bei 2 Takten bleibt es bei 2.
+        let p = project_with_clips(&[(0, BAR + 1)]);
+        assert_eq!(song_length(&p), Tick(2 * BAR));
+        let p = project_with_clips(&[(BAR, BAR)]);
+        assert_eq!(song_length(&p), Tick(2 * BAR));
+        let p = project_with_clips(&[(0, 100)]);
+        assert_eq!(song_length(&p), Tick(BAR));
+    }
+
+    #[test]
+    fn the_last_clip_over_all_tracks_counts() {
+        let p = project_with_clips(&[(0, BAR), (5 * BAR, 100), (BAR, BAR)]);
+        assert_eq!(song_length(&p), Tick(6 * BAR));
+    }
+
+    #[test]
+    fn song_bars_follow_the_time_signature() {
+        let mut p = project_with_clips(&[(0, 3000)]);
+        p.tempo_map
+            .set_time_sig(1, TimeSig::new(3, 4).expect("3/4 ist gültig"));
+        // Ein 3/4 Takt hat 2880 Ticks, 3000 liegt im zweiten.
+        assert_eq!(song_length(&p), Tick(5760));
+    }
+
+    // --- PlayheadClock mit Song Position ---
+
+    #[test]
+    fn a_mere_engine_wrap_is_no_jump_in_a_longer_song() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(4 * BAR));
+        clock.apply_event(&step(15), base);
+        let t = ms(base, 120.0);
+        let before = clock.now_tick(t);
+        assert!(before >= Tick(15 * 240));
+        clock.apply_event(&step(0), t);
+        let after = clock.now_tick(t);
+        assert!(after >= before, "{after:?} < {before:?}");
+        assert!(after.0 - before.0 <= 2, "kein Sprung: {before:?} {after:?}");
+        // Danach läuft er im zweiten Takt weiter.
+        assert!(clock.now_tick(ms(base, 120.0 + 62.5)) >= Tick(BAR + 100));
+    }
+
+    #[test]
+    fn the_song_loop_is_a_hard_jump_to_zero() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(2 * BAR));
+        for s in [15, 0, 15] {
+            clock.apply_event(&step(s), base);
+        }
+        let t = ms(base, 100.0);
+        assert!(clock.now_tick(t) > Tick(BAR + 15 * 240));
+        clock.apply_event(&step(0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+    }
+
+    #[test]
+    fn a_one_bar_song_still_jumps_back_each_bar() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.apply_event(&step(15), base);
+        let t = ms(base, 100.0);
+        clock.apply_event(&step(0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+    }
+
+    #[test]
+    fn stop_and_play_start_the_song_from_zero_again() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(4 * BAR));
+        for s in [15, 0, 5] {
+            clock.apply_event(&step(s), base);
+        }
+        let t = ms(base, 50.0);
+        clock.apply_event(&transport(false, 120.0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+        clock.apply_event(&transport(true, 120.0), t);
+        clock.apply_event(&step(0), t);
+        assert_eq!(clock.now_tick(t), Tick::ZERO);
+        clock.apply_event(&step(1), ms(base, 175.0));
+        assert!(clock.now_tick(ms(base, 175.0)).0 < BAR);
+    }
+
+    #[test]
+    fn a_seek_while_playing_moves_the_song_position_not_only_the_head() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.set_song_len(Tick(8 * BAR));
+        clock.apply_event(&step(2), base);
+        let t = ms(base, 30.0);
+        clock.seek(Tick(9600), t);
+        assert_eq!(clock.now_tick(t), Tick(9600));
+        // Das nächste Engine Ereignis führt von dort weiter statt zurück zum alten Takt.
+        let t2 = ms(base, 125.0);
+        clock.apply_event(&step(3), t2);
+        let got = clock.now_tick(t2).0;
+        assert!((9600..=9600 + 240).contains(&got), "{got}");
     }
 
     /// Kleiner deterministischer Zufallsgenerator für das Jitter, Wert in -1,0 bis 1,0.

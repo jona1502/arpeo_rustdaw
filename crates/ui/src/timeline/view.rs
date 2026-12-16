@@ -66,7 +66,7 @@ use crate::design::{FONT_LABEL, HEADER_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::import::{DropTarget, drop_target_in};
-use crate::song::playhead::PlayheadClock;
+use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 
 mod tools;
@@ -228,12 +228,14 @@ impl TimelineView {
     /// Legt die Ansicht am Songanfang an: Standard Maßstab, Zeilenhöhe aus dem Entwurf, Snap 1/4,
     /// nichts gewählt, Abspielkopf auf Tick 0, Platzhalter Wellenformen.
     pub fn new(project: Arc<Project>, theme: Theme) -> Self {
+        let mut clock = PlayheadClock::new(Instant::now());
+        clock.set_song_len(song_length(&project));
         Self {
             project,
             viewport: Viewport::new(0.0, DEFAULT_PX_PER_TICK),
             theme,
             playhead: Tick::ZERO,
-            clock: PlayheadClock::new(Instant::now()),
+            clock,
             selection: Selection::default(),
             scroll_y: 0.0,
             rows: Arc::new(RowLayout::default()),
@@ -309,6 +311,8 @@ impl TimelineView {
                 .any(|t| t.clips.iter().any(|c| c.id == id))
         });
         self.selection.retain_existing(&project);
+        // Die Songlänge folgt den Clips, die Wiedergabe schleift am Ende des letzten.
+        self.clock.set_song_len(song_length(&project));
         self.project = project;
         self.scroll_y = self.clamped_scroll(self.scroll_y);
         cx.notify();
