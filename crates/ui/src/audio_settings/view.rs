@@ -22,11 +22,11 @@ use crate::theme::Theme;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 
 /// Breite des Fensters in Pixeln.
-pub const WINDOW_W: f32 = 560.0;
+pub const WINDOW_W: f32 = 660.0;
 /// Breite der Beschriftungen links in Pixeln.
 const LABEL_W: f32 = 150.0;
 /// Breite der Auswahlfelder in Pixeln.
-const FIELD_W: f32 = 340.0;
+const FIELD_W: f32 = 440.0;
 /// Höhe der Knöpfe in Pixeln.
 const BUTTON_H: f32 = 30.0;
 /// Breite der Knöpfe in Pixeln.
@@ -38,6 +38,9 @@ pub enum AudioSettingsEvent {
     /// "Anwenden" mit der gewählten Auswahl. Das Fenster wartet auf [`AudioSettings::applied`]
     /// oder [`AudioSettings::failed`].
     Apply(AudioSelection),
+    /// "Neu suchen": die Geräteliste erneut abfragen. Die Antwort kommt über
+    /// [`AudioSettings::set_devices`].
+    Refresh,
     /// "Schließen", Escape oder das Kreuz.
     Close,
 }
@@ -178,6 +181,20 @@ impl AudioSettings {
         }
     }
 
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.model.begin_refresh() {
+            cx.emit(AudioSettingsEvent::Refresh);
+            cx.notify();
+        }
+    }
+
+    fn toggle_advanced(&mut self, cx: &mut Context<Self>) {
+        let on = !self.model.shows_advanced();
+        if self.model.set_show_advanced(on) {
+            self.sync(cx);
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(AudioSettingsEvent::Close),
@@ -252,12 +269,17 @@ fn button(
         (true, false) => base
             .bg(Hsla::from(t.control))
             .text_color(Hsla::from(t.text_dim)),
-        (false, _) => base
+        (false, true) => base
             .bg(Hsla::from(t.control))
             .border_1()
             .border_color(Hsla::from(t.border_strong))
             .text_color(Hsla::from(t.text))
             .cursor_pointer(),
+        (false, false) => base
+            .bg(Hsla::from(t.control))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .text_color(Hsla::from(t.text_dim)),
     }
 }
 
@@ -286,6 +308,38 @@ impl Render for AudioSettings {
                 .text_size(px(FONT_CHIP))
                 .text_color(Hsla::from(color))
                 .child(text)
+        });
+        // Ein Auswahlfeld mit einer gedämpften Zeile darunter, etwa auf welchem Gerät es spielt.
+        let field_with_line = |field: Entity<Dropdown>, line: Option<String>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .w(px(FIELD_W))
+                .child(field)
+                .children(line.map(|line| {
+                    div()
+                        .text_size(px(FONT_CHIP))
+                        .text_color(Hsla::from(t.text_muted))
+                        .child(line)
+                }))
+        };
+        let advanced_label = if m.shows_advanced() {
+            "ALSA Geräte ausblenden"
+        } else {
+            "Erweitert: ALSA Geräte zeigen"
+        };
+        let advanced = m.has_advanced().then(|| {
+            div()
+                .id("audio-settings-advanced")
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text_dim))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.toggle_advanced(cx)),
+                )
+                .child(advanced_label)
         });
         let value = |s: String| {
             div()
@@ -365,13 +419,19 @@ impl Render for AudioSettings {
                     .flex_col()
                     .gap(px(14.0))
                     .p(px(POPUP_PAD_X))
-                    .child(row("Ausgabegerät", None, &t, self.output.clone()))
+                    .child(row(
+                        "Ausgabegerät",
+                        None,
+                        &t,
+                        field_with_line(self.output.clone(), m.playing_text()),
+                    ))
                     .child(row(
                         "Eingabegerät",
                         Some("für Aufnahme (folgt)"),
                         &t,
-                        self.input.clone(),
+                        field_with_line(self.input.clone(), m.input_device_text()),
                     ))
+                    .children(advanced.map(|toggle| div().pl(px(LABEL_W)).child(toggle)))
                     .child(row("Sample Rate", None, &t, self.rate.clone()))
                     .child(row("Puffergröße", None, &t, self.buffer.clone()))
                     .child(row(
@@ -391,8 +451,22 @@ impl Render for AudioSettings {
                     .child(
                         div()
                             .flex()
-                            .justify_end()
+                            .items_center()
                             .gap(px(10.0))
+                            .child(
+                                button(
+                                    "audio-settings-refresh",
+                                    "Neu suchen",
+                                    false,
+                                    !m.is_loading(),
+                                    &t,
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| this.refresh(cx)),
+                                ),
+                            )
+                            .child(div().flex_1())
                             .child(
                                 button(
                                     "audio-settings-apply",

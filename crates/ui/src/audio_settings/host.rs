@@ -92,6 +92,7 @@ impl AudioHost {
                 AudioSettingsEvent::Apply(selection) => {
                     shell.audio_settings.devices.apply(selection)
                 }
+                AudioSettingsEvent::Refresh => shell.audio_settings.devices.request_devices(),
             },
         );
         let focus = view.read(cx).focus_handle(cx);

@@ -115,6 +115,92 @@ pub fn is_default_output(wanted: Option<&str>, default_name: Option<&str>) -> bo
     }
 }
 
+/// Die Umgebungsvariable, aus der das ALSA Plugin von PipeWire beim Öffnen eines Geräts das
+/// Ziel liest (`target.object` des Streams). Leer heißt: kein Ziel, das Standardgerät.
+pub const TARGET_VAR: &str = "PIPEWIRE_NODE";
+
+/// Wohin der Stream geht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Der Systemstandard: das ALSA Gerät `default`, PipeWire wählt das Standardgerät.
+    System,
+    /// Ein PipeWire Gerät mit diesem `node.name`, über das ALSA Gerät `default`.
+    Node(String),
+    /// Ein ALSA Gerät mit diesem Namen, ohne Ziel für PipeWire.
+    Alsa(String),
+}
+
+/// Wohin die Auswahl `output` den Stream schickt: ohne Auswahl und mit `default` an den
+/// Systemstandard, mit [`crate::system_audio::NODE_PREFIX`] an ein PipeWire Gerät, sonst an das
+/// ALSA Gerät dieses Namens.
+pub fn route_of(output: Option<&str>) -> Route {
+    match output {
+        None | Some(crate::audio_conf::SYSTEM_DEFAULT) => Route::System,
+        Some(key) => match crate::system_audio::node_of(key) {
+            Some(node) => Route::Node(node.to_owned()),
+            None => Route::Alsa(key.to_owned()),
+        },
+    }
+}
+
+/// Der Wert für [`TARGET_VAR`] bei dieser Route: der Knoten, sonst leer (kein Ziel).
+pub fn target_value(route: &Route) -> &str {
+    match route {
+        Route::Node(node) => node,
+        Route::System | Route::Alsa(_) => "",
+    }
+}
+
+/// Legt [`TARGET_VAR`] leer an, falls es fehlt. Nur am Anfang von `main` aufrufen, bevor es
+/// weitere Threads gibt.
+///
+/// Danach ändert [`set_target`] nur noch den Wert eines vorhandenen Eintrags der Umgebung. glibc
+/// ersetzt dabei einen Zeiger in der bestehenden Liste und gibt alte Texte nie frei, ein Thread,
+/// der gleichzeitig `getenv` ruft, sieht den alten oder den neuen Wert. Ein neuer Eintrag
+/// dagegen kann die Liste neu anlegen und die alte freigeben.
+pub fn prepare_target() {
+    if std::env::var_os(TARGET_VAR).is_none() {
+        // SAFETY: Läuft am Anfang von `main`, bevor ein weiterer Thread existiert, also liest
+        // und schreibt niemand gleichzeitig die Umgebung.
+        unsafe { std::env::set_var(TARGET_VAR, "") };
+    }
+}
+
+/// Setzt das Ziel für den nächsten Stream, den das ALSA Plugin von PipeWire öffnet. Nur im
+/// Thread des Hosts direkt vor dem Öffnen aufrufen. Ist der Wert schon gesetzt, bleibt die
+/// Umgebung unberührt, ebenso wenn ein leerer Wert gewünscht ist und die Variable fehlt (dann
+/// hat `main` [`prepare_target`] nicht gerufen, etwa im Binary `daw`, und es gibt nichts zu tun).
+fn set_target(value: &str) {
+    match std::env::var_os(TARGET_VAR) {
+        Some(current) if current == value => {}
+        None if value.is_empty() => {}
+        _ => {
+            // SAFETY: Rusts eigene Zugriffe auf die Umgebung sind über eine Sperre der
+            // Standardbibliothek geordnet. Offen sind nur C Bibliotheken, die gleichzeitig
+            // `getenv` rufen. `prepare_target` hat den Eintrag beim Start angelegt, glibc
+            // ersetzt hier nur dessen Zeiger und gibt alte Texte nicht frei (siehe dort), ein
+            // gleichzeitiges `getenv` liest also einen gültigen Text. Ohne `prepare_target`
+            // fehlt diese Zusicherung, deshalb ruft jedes Binary, das PipeWire Geräte öffnet,
+            // es am Anfang von `main` (heute nur `gui`, `daw` öffnet nur den Standard).
+            unsafe { std::env::set_var(TARGET_VAR, value) };
+        }
+    }
+}
+
+/// Ob ein PipeWire Gerät da ist, nach der Antwort von `pw-dump`. Lässt sich PipeWire nicht
+/// fragen, wird es versucht: der Stream öffnet dann und PipeWire wählt notfalls selbst.
+pub fn check_node(
+    system: Result<crate::system_audio::SystemNodes, crate::system_audio::ToolError>,
+    node: &str,
+) -> Result<(), String> {
+    match system {
+        Ok(nodes) if nodes.sink(node).is_none() => Err(format!(
+            "Gerät \"{node}\" ist nicht angeschlossen oder PipeWire kennt es nicht"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Ein Auftrag für den Thread.
 type Job = Box<dyn FnOnce(&mut Slot) + Send>;
 
@@ -254,7 +340,17 @@ pub fn open_output<T>(
     use cpal::traits::{DeviceTrait, StreamTrait};
 
     let host = cpal::default_host();
-    let device = find_output(&host, plan.output.as_deref())?;
+    let route = route_of(plan.output.as_deref());
+    if let Route::Node(node) = &route {
+        check_node(crate::system_audio::query(), node)?;
+    }
+    // Das Ziel gilt für das Öffnen des Streams über das ALSA Plugin von PipeWire. Ohne Knoten
+    // wird es geleert, sonst landete ein Wechsel zurück zum Standard auf dem alten Gerät.
+    set_target(target_value(&route));
+    let device = match &route {
+        Route::System | Route::Node(_) => find_output(&host, None)?,
+        Route::Alsa(name) => find_output(&host, Some(name))?,
+    };
     let ranges = ranges_of(
         device
             .supported_output_configs()
@@ -297,7 +393,12 @@ pub fn open_output<T>(
         .map_err(|e| format!("Stream startet nicht: {e}"))?;
     let opened = Opened {
         host: host.id().name().to_owned(),
-        device: device.name().unwrap_or_default(),
+        // Die Auswahl, wie sie in der Liste steht: bei einem PipeWire Gerät dessen Schlüssel,
+        // nicht der Name des ALSA Geräts, über das es spielt.
+        device: plan
+            .output
+            .clone()
+            .unwrap_or_else(|| device.name().unwrap_or_default()),
         sample_rate: format.sample_rate,
         channels: format.channels,
         buffer: plan.buffer,
@@ -349,6 +450,47 @@ mod tests {
             }
         }
         assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn routes_tell_the_system_default_a_node_and_an_alsa_device_apart() {
+        assert_eq!(route_of(None), Route::System);
+        assert_eq!(route_of(Some("default")), Route::System);
+        assert_eq!(
+            route_of(Some("pw-node:alsa_output.usb-Volt")),
+            Route::Node("alsa_output.usb-Volt".into())
+        );
+        assert_eq!(
+            route_of(Some("hw:CARD=Generic,DEV=0")),
+            Route::Alsa("hw:CARD=Generic,DEV=0".into())
+        );
+        assert_eq!(route_of(Some("pw-node:")), Route::Alsa("pw-node:".into()));
+    }
+
+    #[test]
+    fn only_a_node_sets_a_target() {
+        assert_eq!(target_value(&Route::Node("x".into())), "x");
+        assert_eq!(target_value(&Route::System), "");
+        assert_eq!(target_value(&Route::Alsa("hw:0".into())), "");
+    }
+
+    #[test]
+    fn a_node_pipewire_does_not_know_is_an_error_but_an_unknown_answer_is_not() {
+        use crate::system_audio::{Node, SystemNodes, ToolError};
+        let system = || SystemNodes {
+            sinks: vec![Node {
+                name: "alsa_output.usb-Volt".into(),
+                label: "Volt 1".into(),
+            }],
+            ..SystemNodes::default()
+        };
+        assert_eq!(check_node(Ok(system()), "alsa_output.usb-Volt"), Ok(()));
+        let err = check_node(Ok(system()), "alsa_output.weg").unwrap_err();
+        assert!(err.contains("alsa_output.weg"), "{err}");
+        assert_eq!(
+            check_node(Err(ToolError::Missing("pw-dump".into())), "alsa_output.weg"),
+            Ok(())
+        );
     }
 
     #[test]

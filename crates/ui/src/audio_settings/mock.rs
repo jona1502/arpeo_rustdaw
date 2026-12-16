@@ -34,28 +34,56 @@ fn caps(name: &str, is_default: bool, rates: &[u32], buffer: Option<(u32, u32)>)
             .then_some(48_000)
             .or(rates.first().copied()),
         buffer,
+        ..DeviceCaps::default()
     }
 }
 
-/// Die feste Liste der Beispielgeräte.
+/// Ein Beispielgerät mit Namen für Menschen, der Schlüssel ist der Name selbst.
+fn named(name: &str, rates: &[u32], buffer: Option<(u32, u32)>) -> DeviceCaps {
+    DeviceCaps {
+        label: name.to_owned(),
+        ..caps(name, false, rates, buffer)
+    }
+}
+
+/// Der Systemstandard, der gerade auf `hardware` zeigt.
+fn system_default(hardware: &str, rates: &[u32], buffer: Option<(u32, u32)>) -> DeviceCaps {
+    DeviceCaps {
+        label: format!("Systemstandard ({hardware})"),
+        hardware: Some(hardware.to_owned()),
+        ..caps(MockDevices::SYSTEM, true, rates, buffer)
+    }
+}
+
+/// Ein technisches Gerät für "Erweitert".
+fn alsa(name: &str, rates: &[u32], buffer: Option<(u32, u32)>) -> DeviceCaps {
+    DeviceCaps {
+        advanced: true,
+        ..caps(name, false, rates, buffer)
+    }
+}
+
+/// Die feste Liste der Beispielgeräte, aufgebaut wie die echte über PipeWire: Systemstandard,
+/// Geräte mit Namen, dahinter ein ALSA Gerät für "Erweitert".
 pub fn example_list() -> DeviceList {
+    let speaker_rates = [44_100, 48_000, 96_000];
     DeviceList {
         host: "Mock".to_owned(),
         outputs: vec![
-            caps(
-                "Mock Lautsprecher",
-                true,
-                &[44_100, 48_000, 96_000],
-                Some((32, 4096)),
-            ),
-            caps("Mock Kopfhörer", false, &[44_100, 48_000], Some((64, 1024))),
+            system_default("Mock Lautsprecher", &speaker_rates, Some((32, 4096))),
+            named("Mock Lautsprecher", &speaker_rates, Some((32, 4096))),
+            named("Mock Kopfhörer", &[44_100, 48_000], Some((64, 1024))),
             // Kennt weder Puffer Bereich noch mehr als eine Rate und lässt sich nie öffnen.
-            caps(MockDevices::FAILING, false, &[48_000], None),
+            named(MockDevices::FAILING, &[48_000], None),
+            alsa("hw:CARD=Mock,DEV=0", &[44_100, 48_000], Some((64, 4096))),
         ],
         inputs: vec![
-            caps("Mock Mikrofon", true, &[44_100, 48_000], None),
-            caps("Mock Line In", false, &[48_000, 96_000], None),
+            system_default("Mock Mikrofon", &[44_100, 48_000], None),
+            named("Mock Mikrofon", &[44_100, 48_000], None),
+            named("Mock Line In", &[48_000, 96_000], None),
+            alsa("front:CARD=Mock,DEV=0", &[48_000], None),
         ],
+        notice: None,
     }
 }
 
@@ -63,13 +91,16 @@ impl MockDevices {
     /// Name des Beispielgeräts, dessen Anwenden immer scheitert.
     pub const FAILING: &'static str = "Mock HDMI";
 
+    /// Schlüssel des Systemstandards, wie bei der echten app.
+    pub const SYSTEM: &'static str = "default";
+
     /// Neue Beispielgeräte, die Ausgabe steht auf dem Standardgerät.
     pub fn new() -> Self {
         Self {
             state: RefCell::new(State {
                 current: AudioSelection {
-                    output: Some("Mock Lautsprecher".to_owned()),
-                    input: Some("Mock Mikrofon".to_owned()),
+                    output: Some(Self::SYSTEM.to_owned()),
+                    input: Some(Self::SYSTEM.to_owned()),
                     sample_rate: Some(48_000),
                     buffer: Some(128),
                 },
@@ -154,6 +185,31 @@ mod tests {
         let mut got = Vec::new();
         devices.poll(&mut |e| got.push(e));
         got
+    }
+
+    #[test]
+    fn the_list_shows_friendly_names_a_system_default_and_an_alsa_device() {
+        let list = example_list();
+        let default = list.default_output().expect("Standard");
+        assert!(
+            default.label.starts_with("Systemstandard"),
+            "{}",
+            default.label
+        );
+        assert!(default.hardware.is_some());
+        assert!(list.outputs.iter().any(|d| d.advanced));
+        assert!(
+            list.outputs
+                .iter()
+                .filter(|d| !d.advanced)
+                .all(|d| !d.label.is_empty())
+        );
+        assert!(
+            list.inputs
+                .iter()
+                .filter(|d| !d.advanced)
+                .all(|d| !d.label.is_empty())
+        );
     }
 
     #[test]

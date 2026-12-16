@@ -26,7 +26,7 @@ pub struct Message {
 }
 
 /// Längste Anzeige eines Gerätenamens in den Auswahlfeldern, in Zeichen.
-const NAME_MAX: usize = 36;
+const NAME_MAX: usize = 60;
 
 /// Was das Fenster weiß und anzeigt.
 #[derive(Clone, Debug)]
@@ -39,6 +39,7 @@ pub struct SettingsModel {
     message: Option<Message>,
     dropouts: Option<u32>,
     timing: Option<StreamTiming>,
+    show_advanced: bool,
 }
 
 impl SettingsModel {
@@ -53,6 +54,7 @@ impl SettingsModel {
             message: None,
             dropouts: None,
             timing: None,
+            show_advanced: false,
         }
     }
 
@@ -75,10 +77,12 @@ impl SettingsModel {
             Ok(list) => {
                 let resolved = resolve_selection(&list, &self.draft);
                 self.draft = resolved.selection;
+                let mut notes = resolved.notes;
+                notes.extend(list.notice.clone());
                 self.list = Some(list);
-                self.message = (!resolved.notes.is_empty()).then(|| Message {
+                self.message = (!notes.is_empty()).then(|| Message {
                     kind: MessageKind::Info,
-                    text: resolved.notes.join(". "),
+                    text: notes.join(". "),
                 });
             }
             Err(reason) => {
@@ -97,38 +101,40 @@ impl SettingsModel {
         self.loading
     }
 
+    /// Die Ausgabegeräte, die das Feld zeigt (siehe [`visible`]).
+    fn visible_outputs(&self) -> Vec<&DeviceCaps> {
+        self.list.as_ref().map_or_else(Vec::new, |l| {
+            visible(&l.outputs, self.draft.output.as_deref(), self.show_advanced)
+        })
+    }
+
+    /// Die Eingabegeräte, die das Feld zeigt (siehe [`visible`]).
+    fn visible_inputs(&self) -> Vec<&DeviceCaps> {
+        self.list.as_ref().map_or_else(Vec::new, |l| {
+            visible(&l.inputs, self.draft.input.as_deref(), self.show_advanced)
+        })
+    }
+
     /// Einträge des Feldes Ausgabegerät.
     pub fn output_items(&self) -> Vec<String> {
-        self.list
-            .as_ref()
-            .map_or_else(Vec::new, |l| names(&l.outputs))
+        names(&self.visible_outputs())
     }
 
     /// Gewählter Eintrag des Feldes Ausgabegerät.
     pub fn output_selected(&self) -> Option<usize> {
         let name = self.draft.output.as_deref()?;
-        self.list
-            .as_ref()?
-            .outputs
-            .iter()
-            .position(|d| d.name == name)
+        self.visible_outputs().iter().position(|d| d.name == name)
     }
 
     /// Einträge des Feldes Eingabegerät.
     pub fn input_items(&self) -> Vec<String> {
-        self.list
-            .as_ref()
-            .map_or_else(Vec::new, |l| names(&l.inputs))
+        names(&self.visible_inputs())
     }
 
     /// Gewählter Eintrag des Feldes Eingabegerät.
     pub fn input_selected(&self) -> Option<usize> {
         let name = self.draft.input.as_deref()?;
-        self.list
-            .as_ref()?
-            .inputs
-            .iter()
-            .position(|d| d.name == name)
+        self.visible_inputs().iter().position(|d| d.name == name)
     }
 
     /// Einträge des Feldes Sample Rate, nur die des gewählten Ausgabegeräts.
@@ -173,10 +179,10 @@ impl SettingsModel {
     /// Wählt das Ausgabegerät `index`. Rate und Puffer fallen auf den Standard zurück, wenn das
     /// neue Gerät sie nicht kann. Liefert, ob sich etwas geändert hat.
     pub fn choose_output(&mut self, index: usize) -> bool {
-        let Some(list) = &self.list else {
+        let Some(name) = self.visible_outputs().get(index).map(|d| d.name.clone()) else {
             return false;
         };
-        let Some(name) = list.outputs.get(index).map(|d| d.name.clone()) else {
+        let Some(list) = &self.list else {
             return false;
         };
         if self.draft.output.as_deref() == Some(name.as_str()) {
@@ -202,12 +208,7 @@ impl SettingsModel {
 
     /// Wählt das Eingabegerät `index`.
     pub fn choose_input(&mut self, index: usize) -> bool {
-        let Some(name) = self
-            .list
-            .as_ref()
-            .and_then(|l| l.inputs.get(index))
-            .map(|d| d.name.clone())
-        else {
+        let Some(name) = self.visible_inputs().get(index).map(|d| d.name.clone()) else {
             return false;
         };
         if self.draft.input.as_deref() == Some(name.as_str()) {
@@ -335,13 +336,81 @@ impl SettingsModel {
     pub fn message(&self) -> Option<&Message> {
         self.message.as_ref()
     }
+
+    /// Ob die Liste technische Geräte für "Erweitert" enthält.
+    pub fn has_advanced(&self) -> bool {
+        self.list
+            .as_ref()
+            .is_some_and(|l| l.outputs.iter().chain(&l.inputs).any(|d| d.advanced))
+    }
+
+    /// Ob die technischen Geräte gerade eingeblendet sind.
+    pub fn shows_advanced(&self) -> bool {
+        self.show_advanced
+    }
+
+    /// Blendet die technischen Geräte ein oder aus. Liefert, ob sich etwas geändert hat.
+    pub fn set_show_advanced(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.show_advanced, on) != on
+    }
+
+    /// Die Zeile unter dem Ausgabegerät: auf welchem Gerät die laufende Ausgabe spielt.
+    pub fn playing_text(&self) -> Option<String> {
+        let list = self.list.as_ref()?;
+        let device = match self.applied.output.as_deref() {
+            Some(name) => list
+                .output(name)
+                .map_or_else(|| name.to_owned(), |d| d.hardware_name().to_owned()),
+            None => list.default_output()?.hardware_name().to_owned(),
+        };
+        Some(format!("Spielt auf: {device}"))
+    }
+
+    /// Die Zeile unter dem Eingabegerät: welches Gerät die Auswahl meint.
+    pub fn input_device_text(&self) -> Option<String> {
+        let list = self.list.as_ref()?;
+        let device = match self.draft.input.as_deref() {
+            Some(name) => list.input(name)?,
+            None => list.default_input()?,
+        };
+        Some(format!("Gerät: {}", device.hardware_name()))
+    }
+
+    /// Beginnt eine neue Geräteabfrage. Liefert `false`, wenn schon eine läuft.
+    pub fn begin_refresh(&mut self) -> bool {
+        !std::mem::replace(&mut self.loading, true)
+    }
 }
 
-/// Anzeigenamen einer Geräteliste, das Standardgerät mit Zusatz.
-fn names(devices: &[DeviceCaps]) -> Vec<String> {
+/// Die Geräte, die ein Feld zeigt: alle für Menschen, die technischen (ALSA) nur mit
+/// "Erweitert", oder wenn eines gewählt ist, oder wenn es keine anderen gibt.
+fn visible<'a>(
+    devices: &'a [DeviceCaps],
+    chosen: Option<&str>,
+    show_advanced: bool,
+) -> Vec<&'a DeviceCaps> {
+    let only_advanced = devices.iter().all(|d| d.advanced);
     devices
         .iter()
-        .map(|d| display_name(&d.name, d.is_default, NAME_MAX))
+        .filter(|d| {
+            !d.advanced || show_advanced || only_advanced || chosen == Some(d.name.as_str())
+        })
+        .collect()
+}
+
+/// Anzeigenamen einer Geräteliste: das Label, technische Geräte mit "ALSA: " davor. Ein
+/// Gerät ohne Label zeigt seinen Namen, als Standardgerät mit Zusatz.
+fn names(devices: &[&DeviceCaps]) -> Vec<String> {
+    devices
+        .iter()
+        .map(|d| {
+            let shown = if d.advanced {
+                format!("ALSA: {}", d.shown_name())
+            } else {
+                d.shown_name().to_owned()
+            };
+            display_name(&shown, d.is_default && d.label.is_empty(), NAME_MAX)
+        })
         .collect()
 }
 
@@ -358,6 +427,7 @@ mod tests {
             sample_rates: rates.to_vec(),
             default_rate: rates.first().copied(),
             buffer,
+            ..DeviceCaps::default()
         }
     }
 
@@ -372,6 +442,7 @@ mod tests {
                 caps("Mikro", true, &[48_000], None),
                 caps("Line", false, &[48_000], None),
             ],
+            notice: None,
         }
     }
 
@@ -382,6 +453,62 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: Some(128),
         }
+    }
+
+    fn system(name: &str, label: &str, hardware: Option<&str>, is_default: bool) -> DeviceCaps {
+        DeviceCaps {
+            label: label.to_owned(),
+            hardware: hardware.map(str::to_owned),
+            ..caps(name, is_default, &[44_100, 48_000], Some((64, 4096)))
+        }
+    }
+
+    fn alsa(name: &str) -> DeviceCaps {
+        DeviceCaps {
+            advanced: true,
+            ..caps(name, false, &[48_000], Some((64, 4096)))
+        }
+    }
+
+    /// Eine Liste wie auf einem Rechner mit PipeWire: Systemstandard, echte Geräte, ALSA.
+    fn friendly_list() -> DeviceList {
+        DeviceList {
+            host: "ALSA".into(),
+            outputs: vec![
+                system(
+                    "default",
+                    "Systemstandard (Volt 1 Analoges Stereo)",
+                    Some("Volt 1 Analoges Stereo"),
+                    true,
+                ),
+                system("pw-node:volt", "Volt 1 Analoges Stereo", None, false),
+                system("pw-node:hdmi", "HDMI Digitales Stereo", None, false),
+                alsa("hw:0,0"),
+                alsa("sysdefault:CARD=Generic"),
+            ],
+            inputs: vec![
+                system(
+                    "default",
+                    "Systemstandard (Volt 1 Analoges Stereo)",
+                    Some("Volt 1 Analoges Stereo"),
+                    true,
+                ),
+                system("pw-node:volt-in", "Volt 1 Analoges Stereo", None, false),
+                alsa("front:CARD=C960,DEV=0"),
+            ],
+            notice: None,
+        }
+    }
+
+    fn friendly(output: &str) -> SettingsModel {
+        let mut m = SettingsModel::new(AudioSelection {
+            output: Some(output.into()),
+            input: Some("default".into()),
+            sample_rate: Some(48_000),
+            buffer: Some(128),
+        });
+        m.set_devices(Ok(friendly_list()));
+        m
     }
 
     fn loaded() -> SettingsModel {
@@ -595,5 +722,131 @@ mod tests {
         assert!(!m.set_timing(Some(t)));
         assert_eq!(m.timing_text(), "Block 128");
         assert!(m.set_timing(None));
+    }
+
+    // Namen für Menschen und "Erweitert"
+
+    #[test]
+    fn the_lists_show_friendly_names_and_hide_alsa_devices() {
+        let m = friendly("default");
+        assert_eq!(
+            m.output_items(),
+            [
+                "Systemstandard (Volt 1 Analoges Stereo)",
+                "Volt 1 Analoges Stereo",
+                "HDMI Digitales Stereo"
+            ]
+        );
+        assert_eq!(m.output_selected(), Some(0));
+        assert_eq!(
+            m.input_items(),
+            [
+                "Systemstandard (Volt 1 Analoges Stereo)",
+                "Volt 1 Analoges Stereo"
+            ]
+        );
+        assert!(m.has_advanced());
+        assert!(!m.shows_advanced());
+    }
+
+    #[test]
+    fn advanced_shows_alsa_devices_marked_and_indices_follow_the_visible_list() {
+        let mut m = friendly("default");
+        assert!(m.set_show_advanced(true));
+        assert!(!m.set_show_advanced(true));
+        assert_eq!(
+            m.output_items()[3..],
+            ["ALSA: hw:0,0", "ALSA: sysdefault:CARD=Generic"]
+        );
+        assert!(m.choose_output(3));
+        assert_eq!(m.draft().output.as_deref(), Some("hw:0,0"));
+        // Ausgeblendet bleibt die gewählte ALSA Ausgabe sichtbar und gewählt.
+        assert!(m.set_show_advanced(false));
+        assert_eq!(m.output_items().len(), 4);
+        assert_eq!(m.output_items()[3], "ALSA: hw:0,0");
+        assert_eq!(m.output_selected(), Some(3));
+        assert!(m.choose_output(2));
+        assert_eq!(m.draft().output.as_deref(), Some("pw-node:hdmi"));
+    }
+
+    #[test]
+    fn a_running_alsa_device_stays_visible_while_advanced_is_hidden() {
+        let m = friendly("sysdefault:CARD=Generic");
+        assert_eq!(m.output_items().len(), 4);
+        assert_eq!(m.output_selected(), Some(3));
+        assert_eq!(m.output_items()[3], "ALSA: sysdefault:CARD=Generic");
+    }
+
+    #[test]
+    fn a_list_with_only_alsa_devices_shows_them_all() {
+        let mut list = friendly_list();
+        list.outputs.retain(|d| d.advanced);
+        list.inputs.retain(|d| d.advanced);
+        let mut m = SettingsModel::new(AudioSelection::default());
+        m.set_devices(Ok(list));
+        assert_eq!(
+            m.output_items(),
+            ["ALSA: hw:0,0", "ALSA: sysdefault:CARD=Generic"]
+        );
+        assert_eq!(m.input_items(), ["ALSA: front:CARD=C960,DEV=0"]);
+    }
+
+    #[test]
+    fn the_playing_line_names_the_device_behind_the_running_output() {
+        let mut m = friendly("default");
+        assert_eq!(
+            m.playing_text().as_deref(),
+            Some("Spielt auf: Volt 1 Analoges Stereo")
+        );
+        assert!(m.choose_output(2));
+        // Erst nach dem Anwenden spielt etwas anderes.
+        assert_eq!(
+            m.playing_text().as_deref(),
+            Some("Spielt auf: Volt 1 Analoges Stereo")
+        );
+        let selection = m.begin_apply().expect("Auswahl");
+        m.applied_ok(selection);
+        assert_eq!(
+            m.playing_text().as_deref(),
+            Some("Spielt auf: HDMI Digitales Stereo")
+        );
+        assert_eq!(
+            m.input_device_text().as_deref(),
+            Some("Gerät: Volt 1 Analoges Stereo")
+        );
+    }
+
+    #[test]
+    fn without_a_list_there_is_no_playing_line() {
+        let m = SettingsModel::new(running());
+        assert_eq!(m.playing_text(), None);
+        assert_eq!(m.input_device_text(), None);
+    }
+
+    #[test]
+    fn the_notice_of_the_list_is_shown() {
+        let mut list = friendly_list();
+        list.notice = Some("PipeWire nicht erreichbar".into());
+        let mut m = SettingsModel::new(AudioSelection::default());
+        m.set_devices(Ok(list));
+        let msg = m.message().expect("Hinweis");
+        assert_eq!(msg.kind, MessageKind::Info);
+        assert!(
+            msg.text.contains("PipeWire nicht erreichbar"),
+            "{}",
+            msg.text
+        );
+    }
+
+    #[test]
+    fn refresh_loads_again_and_keeps_a_draft_that_still_exists() {
+        let mut m = friendly("default");
+        assert!(m.choose_output(1));
+        assert!(m.begin_refresh());
+        assert!(m.is_loading());
+        assert!(!m.begin_refresh(), "eine Abfrage läuft schon");
+        m.set_devices(Ok(friendly_list()));
+        assert!(!m.is_loading());
+        assert_eq!(m.draft().output.as_deref(), Some("pw-node:volt"));
     }
 }
