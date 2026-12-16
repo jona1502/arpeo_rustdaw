@@ -753,4 +753,16 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn effect_window_lists_the_knob_gestures() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Effektfenster");
+        assert!(has_row(rows, "Ziehen an einem Regler"));
+        assert!(has_row(rows, "Umschalt beim Ziehen"));
+        assert!(has_row(rows, "Doppelklick auf einen Regler"));
+        assert!(has_row(rows, "Mausrad auf einem Regler"));
+        assert!(has_row(rows, "Zurücksetzen"));
+    }
 }
