@@ -11,34 +11,141 @@
 //!
 //! Ungültige Eingaben liefern `None`, die Ansicht lässt das Feld dann offen.
 
-use rustdaw_model::{ClipId, Project, TempoMap, Tick};
+use rustdaw_model::{BarBeat, Clip, ClipId, Project, TempoMap, Tick};
 
-use super::edit::{Preview, ReplaceClipEdit};
+use super::edit::{ClipEditKind, ClipPlacement, Preview, ReplaceClipEdit, placement_of};
+use crate::chrome::time_display::TICKS_PER_STEP;
 
 /// Hinweis unter dem Eingabefeld.
 pub const SPOT_HINT: &str = "Takt.Zählzeit.16tel oder m:ss.mmm, Enter setzt, Esc bricht ab";
 
+/// Eine Zahl ohne Vorzeichen aus Ziffern, sonst `None`.
+fn digits(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+/// Eine Kommazahl ohne Vorzeichen (Punkt oder Komma), endlich, sonst `None`.
+fn decimal(part: &str) -> Option<f64> {
+    let part = part.trim().replace(',', ".");
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    part.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Sekunden aus `m:ss(.mmm)` oder `h:mm:ss(.mmm)`.
+fn clock_seconds(text: &str) -> Option<f64> {
+    let parts: Vec<&str> = text.split(':').collect();
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [m, s] => (0, digits(m.trim())?, decimal(s)?),
+        [h, m, s] => {
+            let m = digits(m.trim())?;
+            if m >= 60 {
+                return None;
+            }
+            (digits(h.trim())?, m, decimal(s)?)
+        }
+        _ => return None,
+    };
+    if seconds >= 60.0 {
+        return None;
+    }
+    Some(hours as f64 * 3600.0 + minutes as f64 * 60.0 + seconds)
+}
+
+/// Takt, Zählzeit, Sechzehntel und Ticks, geprüft gegen die Taktart des Takts.
+fn bar_beat(text: &str, map: &TempoMap) -> Option<Tick> {
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.len() > 4 {
+        return None;
+    }
+    let mut nums = [1u64, 1, 1, 0];
+    for (slot, part) in nums.iter_mut().zip(&parts) {
+        *slot = digits(part)?;
+    }
+    let [bar, beat, sixteenth, tick] = nums;
+    let bar = u32::try_from(bar).ok().filter(|b| *b >= 1)?;
+    let sig = map.time_sig_at_bar(bar);
+    let per_beat = sig.ticks_per_beat();
+    let steps = (per_beat / TICKS_PER_STEP).max(1);
+    if !(1..=u64::from(sig.num())).contains(&beat)
+        || !(1..=steps).contains(&sixteenth)
+        || tick >= TICKS_PER_STEP
+    {
+        return None;
+    }
+    let in_beat = (sixteenth - 1) * TICKS_PER_STEP + tick;
+    Some(map.barbeat_to_tick(BarBeat {
+        bar,
+        beat: u32::try_from(beat).ok()?,
+        tick: u32::try_from(in_beat).ok()?,
+    }))
+}
+
 /// Liest eine Position aus `text`, siehe Moduldoku. `None` bei ungültiger Eingabe.
-pub fn parse_position(_text: &str, _map: &TempoMap) -> Option<Tick> {
-    None
+pub fn parse_position(text: &str, map: &TempoMap) -> Option<Tick> {
+    let text = text.trim();
+    if text.contains(':') {
+        return clock_seconds(text).map(|s| map.seconds_to_tick(s));
+    }
+    if let Some(seconds) = text.strip_suffix('s') {
+        return decimal(seconds).map(|s| map.seconds_to_tick(s));
+    }
+    bar_beat(text, map)
 }
 
 /// Text, mit dem das Feld für einen Clip bei `tick` startet: Takt, Zählzeit und Sechzehntel ab
 /// 1, Ticks im Sechzehntel nur wenn nicht 0. [`parse_position`] liest ihn wieder genau ein.
-pub fn spot_text(_tick: Tick, _map: &TempoMap) -> String {
-    String::new()
+pub fn spot_text(tick: Tick, map: &TempoMap) -> String {
+    let pos = map.tick_to_barbeat(tick);
+    let in_beat = u64::from(pos.tick);
+    let sixteenth = in_beat / TICKS_PER_STEP + 1;
+    let rest = in_beat % TICKS_PER_STEP;
+    if rest == 0 {
+        format!("{}.{}.{}", pos.bar, pos.beat, sixteenth)
+    } else {
+        format!("{}.{}.{}.{}", pos.bar, pos.beat, sixteenth, rest)
+    }
 }
 
 /// Vorschau von `clip` mit neuem Beginn `start` auf seiner Spur, für den Modus Shuffle. `None`,
 /// wenn es den Clip nicht gibt.
-pub fn spot_preview(_project: &Project, _clip: ClipId, _start: Tick) -> Option<Preview> {
-    None
+pub fn spot_preview(project: &Project, clip: ClipId, start: Tick) -> Option<Preview> {
+    let place = placement_of(project, clip)?;
+    Some(Preview {
+        clip,
+        track: place.track,
+        start,
+        length: place.clip.length,
+        offset: place.clip.offset,
+        copy: false,
+    })
 }
 
 /// Edit, der `clip` auf seiner Spur nach `start` verschiebt (danach liegt er oben wie bei jedem
 /// Verschieben). `None`, wenn es den Clip nicht gibt oder er schon dort beginnt.
-pub fn spot_edit(_project: &Project, _clip: ClipId, _start: Tick) -> Option<ReplaceClipEdit> {
-    None
+pub fn spot_edit(project: &Project, clip: ClipId, start: Tick) -> Option<ReplaceClipEdit> {
+    let before = placement_of(project, clip)?;
+    if before.clip.start == start {
+        return None;
+    }
+    let len = project.track(before.track)?.clips.len();
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Move,
+        after: Some(ClipPlacement {
+            track: before.track,
+            index: len.saturating_sub(1),
+            clip: Clip {
+                start,
+                ..before.clip.clone()
+            },
+        }),
+        before: Some(before),
+        also: None,
+    })
 }
 
 #[cfg(test)]
@@ -76,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bars_beats_and_sixteenths_start_at_one() {
         let m = map();
         assert_eq!(parse_position("1", &m), Some(Tick::ZERO));
@@ -92,7 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn out_of_range_or_garbage_is_rejected() {
         let m = map();
         for bad in [
@@ -122,7 +227,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_meter_limits_beats_and_sixteenths() {
         let mut m = map();
         m.set_time_sig(1, TimeSig::new(6, 8).expect("6/8"));
@@ -134,7 +238,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clock_times_follow_the_tempo() {
         let m = map();
         // 120 BPM: eine Sekunde sind zwei Viertel.
@@ -148,7 +251,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn spot_text_round_trips() {
         let m = map();
         assert_eq!(spot_text(Tick::ZERO, &m), "1.1.1");
@@ -161,7 +263,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn spot_edit_moves_the_clip_on_its_track() {
         let p = project();
         let edit = spot_edit(&p, ClipId(1), Tick(8 * PPQ)).expect("Edit");
@@ -181,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn spot_preview_keeps_track_length_and_offset() {
         let p = project();
         let pv = spot_preview(&p, ClipId(2), Tick(5)).expect("Vorschau");
