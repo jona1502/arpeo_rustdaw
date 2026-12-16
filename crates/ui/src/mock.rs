@@ -85,11 +85,61 @@ pub fn demo_rows() -> Vec<TrackRow> {
     ]
 }
 
+/// Längste Zeit, die ein einzelner Poll nachholt. Nach einer langen Pause (Fenster im
+/// Hintergrund, Haltepunkt) springt der Playhead nicht endlos, die Schleife bleibt kurz.
+const MAX_CATCH_UP: Duration = Duration::from_secs(1);
+/// Abklingzeit des synthetischen Pegels, der Peak fällt je Zeitkonstante auf 1/e.
+const DECAY_TAU_SECS: f32 = 0.1;
+/// Verhältnis von RMS zu Peak beim synthetischen Pegel.
+const RMS_FACTOR: f32 = 0.5;
+/// Der rechte Kanal ist etwas leiser, damit die Meter nicht deckungsgleich laufen.
+const RIGHT_FACTOR: f32 = 0.9;
+
+/// Eine Spur der Mock Engine mit ihrem laufenden Pegel.
+struct MockTrack {
+    id: TrackId,
+    steps: Vec<bool>,
+    /// Aktueller Spitzenpegel links, linear.
+    peak: f32,
+    /// Spitze, auf die ein aktiver Step den Pegel hebt. Je Zeile etwas leiser.
+    gain: f32,
+}
+
+impl MockTrack {
+    fn level(&self) -> Level {
+        Level {
+            peak_l: self.peak,
+            peak_r: self.peak * RIGHT_FACTOR,
+            rms_l: self.peak * RMS_FACTOR,
+            rms_r: self.peak * RMS_FACTOR * RIGHT_FACTOR,
+        }
+    }
+}
+
 /// Engine Ersatz ohne Audio, siehe die Moduldokumentation.
+///
+/// Der Playhead läuft nur bei `playing` und nur, wenn [`EngineLink::poll`] aufgerufen wird.
+/// Pegel entstehen synthetisch und deterministisch: Ein aktiver Step hebt den Peak seiner
+/// Spur auf deren Spitze (kick 0,9, snare 0,65, hat 0,4, weitere 0,3), danach klingt er
+/// exponentiell ab. Der Master ist die Summe der Spuren, begrenzt auf 1.
+///
+/// Nach `Stop` folgt mit dem nächsten Poll genau ein Satz Pegel mit Wert 0, damit die Anzeige
+/// zurückfällt. Danach kommen bis zum nächsten `Play` keine Pegel mehr.
 pub struct MockEngine<C: Clock = SystemClock> {
-    _clock: C,
-    _rows: Vec<TrackRow>,
-    _pending: VecDeque<Event>,
+    clock: C,
+    tracks: Vec<MockTrack>,
+    pending: VecDeque<Event>,
+    playing: bool,
+    bpm: f32,
+    /// Zeitpunkt des letzten Fortschreibens.
+    last_now: Duration,
+    /// Zeit seit dem letzten Step Wechsel.
+    acc: Duration,
+    step: u16,
+    /// Zuletzt gemeldeter Step, `None` heißt: der nächste Poll meldet ihn in jedem Fall.
+    reported: Option<u16>,
+    /// Ob nach `Stop` noch der Satz Stille aussteht.
+    silence_due: bool,
 }
 
 impl MockEngine<SystemClock> {
@@ -100,36 +150,171 @@ impl MockEngine<SystemClock> {
 }
 
 impl<C: Clock> MockEngine<C> {
-    /// Mock mit eigener Uhr, für Tests.
+    /// Mock mit eigener Uhr, für Tests. Steps jenseits der Schleife werden abgeschnitten,
+    /// zu kurze Zeilen mit `false` aufgefüllt.
     pub fn with_clock(rows: Vec<TrackRow>, clock: C) -> Self {
+        let tracks = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut steps = row.steps;
+                steps.resize(usize::from(LOOP_STEPS), false);
+                MockTrack {
+                    id: row.id,
+                    steps,
+                    peak: 0.0,
+                    gain: (0.9 - 0.25 * i as f32).max(0.3),
+                }
+            })
+            .collect();
+        let last_now = clock.now();
         Self {
-            _clock: clock,
-            _rows: rows,
-            _pending: VecDeque::new(),
+            clock,
+            tracks,
+            pending: VecDeque::new(),
+            playing: false,
+            bpm: DEFAULT_BPM,
+            last_now,
+            acc: Duration::ZERO,
+            step: 0,
+            reported: None,
+            silence_due: false,
         }
     }
 
     /// Ob der Step der Spur aktiv ist. Unbekannte Spur oder Step ergeben `false`.
     pub fn step_active(&self, track: TrackId, step: u16) -> bool {
-        let _ = (track, step);
-        false
+        self.tracks
+            .iter()
+            .find(|t| t.id == track)
+            .and_then(|t| t.steps.get(usize::from(step)))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    fn transport_event(&self) -> Event {
+        Event::Transport {
+            playing: self.playing,
+            bpm: self.bpm,
+        }
+    }
+
+    /// Hebt die Pegel der Spuren, deren aktueller Step aktiv ist.
+    fn trigger(&mut self) {
+        let step = usize::from(self.step);
+        for t in &mut self.tracks {
+            if t.steps.get(step).copied().unwrap_or(false) {
+                t.peak = t.peak.max(t.gain);
+            }
+        }
+    }
+
+    /// Schreibt die Zeit bis jetzt fort: Pegel abklingen lassen, Steps weiterschalten.
+    fn advance(&mut self) {
+        let now = self.clock.now();
+        let dt = now.saturating_sub(self.last_now).min(MAX_CATCH_UP);
+        self.last_now = now;
+
+        let decay = (-dt.as_secs_f32() / DECAY_TAU_SECS).exp();
+        for t in &mut self.tracks {
+            t.peak *= decay;
+        }
+
+        // bpm ist endlich und mindestens BPM_MIN, die Division ist sicher.
+        let step_len = Duration::from_secs_f64(15.0 / f64::from(self.bpm));
+        self.acc += dt;
+        while self.acc >= step_len {
+            self.acc -= step_len;
+            self.step = (self.step + 1) % LOOP_STEPS;
+            self.trigger();
+        }
+    }
+
+    fn emit_levels(&self, sink: &mut dyn FnMut(Event)) {
+        let (mut peak, mut rms_sq) = (0.0f32, 0.0f32);
+        for t in &self.tracks {
+            let l = t.level();
+            peak += l.peak_l;
+            rms_sq += l.rms_l * l.rms_l;
+            sink(Event::Level {
+                target: MeterTarget::Track(t.id),
+                level: l,
+            });
+        }
+        let (peak, rms) = (peak.min(1.0), rms_sq.sqrt().min(1.0));
+        sink(Event::Level {
+            target: MeterTarget::Master,
+            level: Level {
+                peak_l: peak,
+                peak_r: peak * RIGHT_FACTOR,
+                rms_l: rms,
+                rms_r: rms * RIGHT_FACTOR,
+            },
+        });
     }
 }
 
 impl<C: Clock> EngineLink for MockEngine<C> {
     fn send(&mut self, cmd: Command) {
-        let _ = cmd;
+        match cmd {
+            Command::Play => {
+                if !self.playing {
+                    self.playing = true;
+                    self.last_now = self.clock.now();
+                    self.acc = Duration::ZERO;
+                    self.step = 0;
+                    self.reported = None;
+                    self.silence_due = false;
+                    self.trigger();
+                }
+                self.pending.push_back(self.transport_event());
+            }
+            Command::Stop => {
+                if self.playing {
+                    self.playing = false;
+                    self.silence_due = true;
+                    for t in &mut self.tracks {
+                        t.peak = 0.0;
+                    }
+                }
+                self.pending.push_back(self.transport_event());
+            }
+            Command::SetTempo { bpm } => {
+                if bpm.is_finite() {
+                    self.bpm = bpm.clamp(BPM_MIN, BPM_MAX);
+                }
+                self.pending.push_back(self.transport_event());
+            }
+            Command::ToggleStep { track, step } => {
+                if let Some(s) = self
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.id == track)
+                    .and_then(|t| t.steps.get_mut(usize::from(step)))
+                {
+                    *s = !*s;
+                }
+            }
+            // Wie in der Bridge: Parameter kennt die Mock Engine nicht.
+            Command::SetParam { .. } => {}
+        }
     }
 
     fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
-        let _ = sink;
-        let _ = Level {
-            peak_l: 0.0,
-            peak_r: 0.0,
-            rms_l: 0.0,
-            rms_r: 0.0,
-        };
-        let _ = MeterTarget::Master;
+        while let Some(event) = self.pending.pop_front() {
+            sink(event);
+        }
+        if self.playing {
+            self.advance();
+            if self.reported != Some(self.step) {
+                self.reported = Some(self.step);
+                sink(Event::Playhead { step: self.step });
+            }
+            self.emit_levels(sink);
+        } else if self.silence_due {
+            self.silence_due = false;
+            self.emit_levels(sink);
+        }
     }
 }
 
@@ -204,7 +389,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn silent_before_any_command() {
         let (mut m, clock) = setup();
         clock.advance_ms(1000);
@@ -212,7 +396,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn play_and_stop_report_transport() {
         let (mut m, _c) = setup();
         m.send(Command::Play);
@@ -223,7 +406,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tempo_is_clamped_and_reported() {
         let (mut m, _c) = setup();
         m.send(Command::SetTempo { bpm: 140.0 });
@@ -235,7 +417,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_tempo_keeps_the_old_one() {
         let (mut m, _c) = setup();
         m.send(Command::SetTempo { bpm: f32::NAN });
@@ -243,7 +424,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn playhead_starts_at_zero_and_advances_every_16th_at_120_bpm() {
         let (mut m, clock) = setup();
         m.send(Command::Play);
@@ -258,7 +438,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn playhead_wraps_after_16_steps() {
         let (mut m, clock) = setup();
         m.send(Command::Play);
@@ -274,7 +453,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tempo_change_changes_the_step_length() {
         let (mut m, clock) = setup();
         m.send(Command::SetTempo { bpm: 240.0 });
@@ -286,7 +464,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn playhead_stands_still_while_stopped() {
         let (mut m, clock) = setup();
         m.send(Command::Play);
@@ -299,7 +476,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn restart_begins_at_step_zero_again() {
         let (mut m, clock) = setup();
         m.send(Command::Play);
@@ -314,7 +490,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_step_flips_and_remembers_per_track() {
         let (mut m, _c) = setup();
         let kick = TrackId(0);
@@ -335,7 +510,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_step_outside_the_grid_is_ignored() {
         let (mut m, _c) = setup();
         m.send(Command::ToggleStep {
@@ -356,7 +530,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn levels_only_while_playing() {
         let (mut m, clock) = setup();
         clock.advance_ms(1000);
@@ -384,7 +557,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn active_step_spikes_and_decays() {
         let (mut m, clock) = setup();
         m.send(Command::Play);
@@ -412,7 +584,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn levels_are_linear_finite_and_in_range() {
         let (mut m, clock) = setup();
         m.send(Command::Play);
@@ -427,7 +598,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn same_inputs_give_the_same_events() {
         fn run() -> Vec<Event> {
             let (mut m, clock) = setup();
@@ -444,7 +614,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_long_gap_does_not_stall_the_poll() {
         let (mut m, clock) = setup();
         m.send(Command::Play);
