@@ -360,6 +360,10 @@ impl Shell {
         // Der Abspielkopf der Zeitleiste läuft auch bei verborgener Song Seite mit.
         self.song_page
             .update(cx, |page, cx| page.apply_engine_events(&events, cx));
+        // Die Zeitanzeige der Transportleiste liest denselben Kopf.
+        if events.iter().any(|e| !matches!(e, Event::Level { .. })) {
+            cx.notify();
+        }
     }
 
     /// Reicht die Leseschicht für Audio Dateien an die Song Seite weiter (siehe
@@ -634,7 +638,7 @@ impl Render for Shell {
                 chrome: &self.chrome,
                 theme: &t,
                 transport: &self.state.transport,
-                playhead: self.grid.read(cx).state().playhead(),
+                playhead: self.song_page.read(cx).playhead_at(Instant::now(), cx),
                 page: self.page,
                 docks: self.docks,
                 compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,

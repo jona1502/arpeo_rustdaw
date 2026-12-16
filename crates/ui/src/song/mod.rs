@@ -5,6 +5,7 @@ pub mod asset_peaks;
 pub mod demo;
 pub mod import;
 pub mod inserts;
+pub mod playhead;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;
