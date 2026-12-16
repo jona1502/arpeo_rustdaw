@@ -18,6 +18,7 @@ use rustdaw_model::{AssetId, Clip, ClipContent, Project, Rgb, Tick, Track, Track
 use crate::design::HEADER_H;
 use crate::dnd::is_audio_path;
 use crate::history::{Commands, Edit};
+use crate::song::colors::free_color_among;
 use crate::theme::Theme;
 use crate::timeline::geometry::row_at;
 use crate::timeline::input::seek_tick;
@@ -240,19 +241,6 @@ pub fn target_rejects_audio(project: &Project, target: DropTarget) -> bool {
         .is_some_and(|t| t.kind != TrackKind::Audio)
 }
 
-/// Die erste Farbe der Palette, die keine Spur trägt. Sind alle vergeben, geht es reihum
-/// weiter (nach Zahl der Spuren). Vorläufig, bis die Farbvergabe der Spurliste das übernimmt.
-pub fn first_unused_color(used: &[Rgb], theme: &Theme) -> Rgb {
-    let palette = theme.track_palette.map(|c| Rgb(c.r, c.g, c.b));
-    palette
-        .iter()
-        .find(|c| !used.contains(c))
-        // Die Palette hat feste Länge ungleich null, der Rest liegt immer im Bereich.
-        .or_else(|| palette.get(used.len() % palette.len()))
-        .copied()
-        .unwrap_or(Rgb(0, 0, 0))
-}
-
 /// Der Name für Spur und Clip aus dem Dateinamen: ohne Endung, bei leerem Namen "Audio".
 pub fn name_from_path(path: &Path) -> String {
     path.file_stem()
@@ -471,7 +459,7 @@ pub fn plan_import(
         let (track, new_track) = match existing {
             Some(id) => (id, None),
             None => {
-                let color = first_unused_color(&used, theme);
+                let color = free_color_among(&used, &theme.track_palette);
                 used.push(color);
                 let id = project.next_track_id();
                 report.new_tracks += 1;
@@ -634,36 +622,6 @@ mod tests {
     }
 
     #[test]
-    fn first_unused_color_skips_taken_palette_entries() {
-        let theme = Theme::dark();
-        let c = |i: usize| {
-            let c = theme.track_palette[i];
-            Rgb(c.r, c.g, c.b)
-        };
-        assert_eq!(first_unused_color(&[], &theme), c(0));
-        assert_eq!(first_unused_color(&[c(0)], &theme), c(1));
-        assert_eq!(first_unused_color(&[c(0), c(2)], &theme), c(1));
-        assert_eq!(first_unused_color(&[Rgb(1, 2, 3)], &theme), c(0));
-    }
-
-    #[test]
-    fn first_unused_color_goes_round_when_all_are_taken() {
-        let theme = Theme::dark();
-        let all: Vec<Rgb> = theme
-            .track_palette
-            .iter()
-            .map(|c| Rgb(c.r, c.g, c.b))
-            .collect();
-        let first = first_unused_color(&all, &theme);
-        assert!(all.contains(&first));
-        // Eine Spur mehr, eine andere Farbe.
-        let mut more = all.clone();
-        more.push(first);
-        assert_ne!(first_unused_color(&more, &theme), first);
-    }
-
-    #[test]
-    #[ignore = "implemented in next commit"]
     fn new_tracks_never_repeat_a_color_even_with_a_full_palette() {
         let theme = Theme::dark();
         let mut project = Project::new("t");

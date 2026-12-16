@@ -19,7 +19,15 @@ const DERIVED_STEP_PERCENT: u8 = 12;
 /// trägt. Sind alle belegt, eine abgeleitete Variante (heller oder dunkler gemischt), die
 /// ebenfalls keine Spur trägt. Das gilt für normale Spuren und Send Spuren gleich.
 pub fn next_free_color(project: &Project, palette: &[Color]) -> Rgb {
-    let free = |c: Rgb| project.tracks.iter().all(|t| t.color != c);
+    let used: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
+    free_color_among(&used, palette)
+}
+
+/// Wie [`next_free_color`], für eine Liste schon vergebener Farben statt eines Projekts: die
+/// erste Palettenfarbe, die nicht in `used` steht, sonst eine abgeleitete oder gestreute.
+/// Der Import plant mehrere neue Spuren auf einmal und braucht dafür die geplanten Farben mit.
+pub fn free_color_among(used: &[Rgb], palette: &[Color]) -> Rgb {
+    let free = |c: Rgb| !used.contains(&c);
     if let Some(c) = palette.iter().map(|&c| to_rgb(c)).find(|&c| free(c)) {
         return c;
     }
@@ -30,18 +38,10 @@ pub fn next_free_color(project: &Project, palette: &[Color]) -> Rgb {
         }
     }
     // Sehr viele Spuren: irgendeine freie Farbe. Unter `len + 1` Kandidaten ist immer eine frei.
-    (0..=project.tracks.len())
+    (0..=used.len())
         .map(spread_color)
         .find(|&c| free(c))
         .unwrap_or(Rgb(0, 0, 0))
-}
-
-/// Wie [`next_free_color`], für eine Liste schon vergebener Farben statt eines Projekts: die
-/// erste Palettenfarbe, die nicht in `used` steht, sonst eine abgeleitete oder gestreute.
-/// Der Import plant mehrere neue Spuren auf einmal und braucht dafür die geplanten Farben mit.
-pub fn free_color_among(used: &[Rgb], palette: &[Color]) -> Rgb {
-    let _ = (used, palette);
-    Rgb(0, 0, 0)
 }
 
 /// Die abgeleitete Variante `round` (ab 1) einer Palettenfarbe: ungerade Runden mischen Weiß
@@ -408,7 +408,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn free_color_among_matches_next_free_color() {
         let palette = Theme::dark().track_palette;
         for n in [0, 1, 5, 16, 17, 40] {
@@ -424,7 +423,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn free_color_among_skips_all_used_colors() {
         let palette = Theme::dark().track_palette;
         let mut used: Vec<Rgb> = Vec::new();

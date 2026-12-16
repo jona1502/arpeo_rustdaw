@@ -31,7 +31,7 @@ use crate::history::{
     AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
 };
 use crate::song::asset_peaks::AssetPeaks;
-use crate::song::colors::set_color_edit;
+use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
     AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, plan_import,
@@ -46,7 +46,7 @@ use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
     NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
-    duplicate_edit, first_unused_color, rename_edit, selection_after_delete, theme_palette,
+    duplicate_edit, rename_edit, selection_after_delete,
 };
 use crate::song::wiring::{
     SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
@@ -626,7 +626,7 @@ impl SongPage {
 
     /// Legt eine Kopie direkt unter der Spur an und wählt sie.
     pub fn duplicate_track(&mut self, track: TrackId, cx: &mut Context<Self>) {
-        let color = first_unused_color(&self.project, &theme_palette(&self.theme));
+        let color = next_free_color(&self.project, &self.theme.track_palette);
         let Some(edit) = duplicate_edit(&mut self.project, track, color) else {
             return;
         };

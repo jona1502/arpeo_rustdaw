@@ -15,7 +15,6 @@ use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
 use crate::song::track_list::list_tracks;
-use crate::theme::Theme;
 
 /// Wie weit die Maus bei gedrückter Taste wandern muss, bis aus einem Klick ein Ziehen wird.
 pub const DRAG_THRESHOLD: f32 = 4.0;
@@ -283,30 +282,6 @@ pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit>
     let index = project.tracks.iter().position(|t| t.id == track)?;
     let track = project.tracks.get(index)?.clone();
     Some(DeleteTrackEdit { index, track })
-}
-
-/// Die erste Farbe der Palette, die keine Spur trägt. Sind alle vergeben, geht es reihum nach
-/// der Zahl der Spuren weiter. Eine leere Palette liefert Grau.
-///
-/// VORLÄUFIG: die Aufgabe "track-colors" baut `next_free_color`. Beim Zusammenführen ersetzt
-/// deren Funktion diese hier.
-pub fn first_unused_color(project: &Project, palette: &[Rgb]) -> Rgb {
-    let taken = |c: &Rgb| project.tracks.iter().any(|t| t.color == *c);
-    palette
-        .iter()
-        .find(|c| !taken(c))
-        .or_else(|| palette.get(project.tracks.len().checked_rem(palette.len())?))
-        .copied()
-        .unwrap_or(Rgb(0x8e, 0x94, 0x9a))
-}
-
-/// Die Palette des Themes als Modellfarben.
-pub fn theme_palette(theme: &Theme) -> Vec<Rgb> {
-    theme
-        .track_palette
-        .iter()
-        .map(|c| Rgb(c.r, c.g, c.b))
-        .collect()
 }
 
 /// Der Edit zum Duplizieren: die Kopie steht direkt hinter dem Original, heißt
@@ -846,34 +821,6 @@ mod tests {
             ["Drums", "Bass", "Piano", "Room", "Room Kopie", "Delay"]
         );
         assert_eq!(duplicate_edit(&mut p, TrackId(999), Rgb(0, 0, 0)), None);
-    }
-
-    #[test]
-    fn first_unused_color_skips_taken_ones_and_cycles_when_full() {
-        let palette = [Rgb(1, 0, 0), Rgb(2, 0, 0), Rgb(3, 0, 0)];
-        let mut p = Project::new("t");
-        assert_eq!(first_unused_color(&p, &palette), Rgb(1, 0, 0));
-        for (i, c) in [Rgb(1, 0, 0), Rgb(3, 0, 0)].into_iter().enumerate() {
-            let tid = p.next_track_id();
-            p.tracks
-                .push(Track::new(tid, format!("T{i}"), c, TrackKind::Audio));
-        }
-        assert_eq!(first_unused_color(&p, &palette), Rgb(2, 0, 0));
-        let tid = p.next_track_id();
-        p.tracks
-            .push(Track::new(tid, "T2", Rgb(2, 0, 0), TrackKind::Audio));
-        // Alle vergeben: drei Spuren, also die vierte Farbe, reihum wieder die erste.
-        assert_eq!(first_unused_color(&p, &palette), Rgb(1, 0, 0));
-        assert_eq!(first_unused_color(&p, &[]), Rgb(0x8e, 0x94, 0x9a));
-    }
-
-    #[test]
-    fn theme_palette_has_one_entry_per_theme_color() {
-        let theme = Theme::dark();
-        let palette = theme_palette(&theme);
-        assert_eq!(palette.len(), theme.track_palette.len());
-        let first = theme.track_palette[0];
-        assert_eq!(palette[0], Rgb(first.r, first.g, first.b));
     }
 
     // ---- Verschieben ----
