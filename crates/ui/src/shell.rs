@@ -26,12 +26,13 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
-    TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
-    TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
-    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    HELP_SHORTCUTS, MIXER_RESET_CLIPS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO,
+    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
+    TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
+    TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_MIXER, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
@@ -470,6 +471,7 @@ impl Shell {
         self.last_poll = now;
         let changed = self.state.poll(dt);
         self.forward_events(cx);
+        self.mixer.update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
         self.sync_typing(cx);
         self.poll_audio_settings(cx);
         let expired = self
@@ -500,6 +502,8 @@ impl Shell {
         if events.is_empty() {
             return;
         }
+        self.mixer
+            .update(cx, |mixer, cx| mixer.apply_levels(&events, cx));
         self.grid.update(cx, |grid, cx| {
             for event in &events {
                 grid.apply_event(event, cx);
@@ -1024,6 +1028,7 @@ impl Shell {
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
             VIEW_TOGGLE_RIGHT_DOCK => self.toggle_dock(DockSide::Right, cx),
             VIEW_TOGGLE_BOTTOM_DOCK => self.toggle_dock(DockSide::Bottom, cx),
+            MIXER_RESET_CLIPS => self.mixer.update(cx, |mixer, cx| mixer.reset_all_clips(cx)),
             VIEW_MIXER => self.show_bottom_tab(BottomTab::Mixer, cx),
             VIEW_PIANO_ROLL => self.show_bottom_tab(BottomTab::PianoRoll, cx),
             _ => {}

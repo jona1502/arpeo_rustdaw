@@ -4,6 +4,7 @@
 
 pub mod layout;
 pub mod menu;
+pub mod meters;
 pub mod strip;
 pub mod view;
 pub mod wiring;
