@@ -32,6 +32,10 @@ const LIMITER_LOOKAHEAD_MS: f32 = 2.0;
 /// Frames, die `render` auf einmal durch den Begrenzer schickt.
 const LIMITER_BLOCK: usize = 256;
 
+/// Dauer der Rampen in Millisekunden, mit denen Gain, Pan, Mute, Master und der Bypass der
+/// Inserts ihren neuen Wert erreichen, damit eine Aenderung nicht knackt (Zipper Geraeusch).
+pub const PARAM_RAMP_MS: f32 = 10.0;
+
 /// Alles was die Oberflaeche der Engine sagen kann.
 #[derive(Debug, Clone, Copy)]
 pub enum Command {
@@ -1577,5 +1581,180 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Rampenlaenge in Frames bei `SR`.
+    const RAMP: usize = (PARAM_RAMP_MS * SR / 1000.0) as usize;
+
+    fn max_step(x: &[f32]) -> f32 {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Eine Spur mit konstantem Sample 0.5 ueber 20000 Frames, nur links, Gain 1, Master 1. Nach
+    /// 4000 Frames laufen die Befehle `cmds` jeweils `(Frame, Befehl)` ab Frame 4000 gezaehlt
+    /// ein, gerendert wird in Bloecken von hoechstens `block` Frames. Liefert links und rechts
+    /// der `frames` Frames nach Frame 4000.
+    fn ramp_run(cmds: &[(usize, Command)], frames: usize, block: usize) -> (Vec<f32>, Vec<f32>) {
+        let (mut e, mut tx) = plain_engine(vec![0.5; 20_000], &[0]);
+        let mut warm = vec![0.0f32; 2 * 4000];
+        e.render(&mut warm);
+        assert!((warm[2 * 3999] - 0.5).abs() < 1e-6, "{}", warm[2 * 3999]);
+        let mut out = vec![0.0f32; 2 * frames];
+        let mut pos = 0;
+        let mut cmds = cmds.iter().peekable();
+        while pos < frames {
+            while let Some(&(_, cmd)) = cmds.next_if(|(f, _)| *f <= pos) {
+                tx.send(cmd).unwrap();
+            }
+            let until = cmds.peek().map_or(frames, |(f, _)| (*f).min(frames));
+            let end = until.min(pos + block);
+            e.render(&mut out[2 * pos..2 * end]);
+            pos = end;
+        }
+        let left = out.chunks(2).map(|f| f[0]).collect();
+        let right = out.chunks(2).map(|f| f[1]).collect();
+        (left, right)
+    }
+
+    /// Groesster erlaubter Schritt, wenn sich ein Faktor auf 0.5 um `delta` aendert.
+    fn bound(delta: f32) -> f32 {
+        0.5 * delta / RAMP as f32 * 1.01 + 1e-6
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn gain_change_ramps_without_a_jump_and_stops_on_the_target() {
+        let (left, _) = ramp_run(
+            &[(
+                0,
+                Command::SetGain {
+                    track: 0,
+                    gain: 0.0,
+                },
+            )],
+            4000,
+            333,
+        );
+        let step = max_step(&left);
+        assert!(step <= bound(1.0), "Sprung beim Gain: {step}");
+        let moving = left
+            .iter()
+            .filter(|v| **v > 0.0 && **v < 0.5 - 1e-6)
+            .count();
+        assert!(
+            (RAMP - 2..=RAMP).contains(&moving),
+            "Rampe dauert {moving} statt {RAMP} Frames"
+        );
+        assert!(left[2000..].iter().all(|v| *v == 0.0), "steht nicht auf 0");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn pan_change_ramps_both_sides() {
+        let (left, right) = ramp_run(&[(0, Command::SetPan { track: 0, pan: 1.0 })], 4000, 333);
+        assert!(max_step(&left) <= bound(1.0), "links {}", max_step(&left));
+        assert!(
+            max_step(&right) <= bound(1.0),
+            "rechts {}",
+            max_step(&right)
+        );
+        assert!(left[2000..].iter().all(|v| v.abs() < 1e-6));
+        assert!(right[2000..].iter().all(|v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mute_fades_out_and_back_in() {
+        let mute = |mute| Command::SetMute { track: 0, mute };
+        let (left, _) = ramp_run(&[(0, mute(true)), (2000, mute(false))], 4000, 333);
+        assert!(
+            max_step(&left) <= bound(1.0),
+            "Sprung bei Mute: {}",
+            max_step(&left)
+        );
+        assert!(
+            left[1500..2000].iter().all(|v| *v == 0.0),
+            "stumm ist still"
+        );
+        // Die Stimme lief weiter, nach dem Einblenden klingt sie wieder voll.
+        assert!(left[3500..].iter().all(|v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_change_ramps_without_a_jump() {
+        let (left, _) = ramp_run(&[(0, Command::SetMaster(0.2))], 4000, 333);
+        assert!(
+            max_step(&left) <= bound(0.8),
+            "Sprung beim Master: {}",
+            max_step(&left)
+        );
+        assert!(left[2000..].iter().all(|v| (v - 0.1).abs() < 1e-6));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn ramps_do_not_depend_on_block_size() {
+        let cmds = [
+            (
+                0,
+                Command::SetGain {
+                    track: 0,
+                    gain: 0.3,
+                },
+            ),
+            (100, Command::SetPan { track: 0, pan: 0.2 }),
+            (250, Command::SetMaster(1.2)),
+            (
+                300,
+                Command::SetGain {
+                    track: 0,
+                    gain: 1.4,
+                },
+            ),
+        ];
+        let (base_l, base_r) = ramp_run(&cmds, 2000, 1);
+        assert!(max_step(&base_l) < 0.01, "{}", max_step(&base_l));
+        for block in [7usize, 64, 333] {
+            let (l, r) = ramp_run(&cmds, 2000, block);
+            for (got, want) in l.iter().zip(&base_l).chain(r.iter().zip(&base_r)) {
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "Block {block}: {got} statt {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_before_the_first_frame_apply_at_once() {
+        // Was vor dem ersten Frame kommt (Projekt laden), soll nicht erst hochfahren.
+        let (tx, rx) = command_queue(SR);
+        let mut e = Engine::new(
+            SR,
+            rx,
+            vec![Track::new("t", vec![0.5; 4000], pattern(&[0]))],
+        );
+        let mut tx = tx;
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 0.25,
+        })
+        .unwrap();
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let latency = e.latency_samples();
+        let mut out = vec![0.0f32; 2 * (latency + 8)];
+        e.render(&mut out);
+        let first = out[2 * latency];
+        assert!((first - 0.125).abs() < 1e-6, "erster Frame {first}");
+        assert_eq!(out[2 * latency + 1], 0.0);
     }
 }

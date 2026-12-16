@@ -364,3 +364,59 @@ fn render_with_metering_does_not_allocate() {
     assert_eq!(allocs(), before);
     std::hint::black_box(seen);
 }
+
+#[test]
+fn render_with_fader_ramps_and_bypass_fades_does_not_allocate() {
+    use rustdaw_engine::{InsertKind, InsertTarget};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Gain, Pan, Mute und Master aendern sich staendig, auch mitten in laufenden Rampen, und
+    // Bypass Ueberblendungen laufen ueber Bloecke unter und ueber dem internen Stueck.
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    tx.send(Command::SetBpm(400.0)).unwrap();
+    for target in [InsertTarget::Track(0), InsertTarget::Master] {
+        unmeasured(|| {
+            tx.send(Command::SetInsertKind {
+                target,
+                slot: 0,
+                kind: Some(InsertKind::Delay),
+            })
+        })
+        .unwrap();
+    }
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let before = allocs();
+    for i in 0..400usize {
+        let track = i % 3;
+        let x = (i % 7) as f32 / 6.0;
+        tx.send(Command::SetGain {
+            track,
+            gain: 2.0 * x,
+        })
+        .unwrap();
+        tx.send(Command::SetPan {
+            track,
+            pan: 2.0 * x - 1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMute {
+            track,
+            mute: i % 5 == 0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.5 * x)).unwrap();
+        for target in [InsertTarget::Track(0), InsertTarget::Master] {
+            tx.send(Command::SetInsertBypass {
+                target,
+                slot: 0,
+                bypass: i % 4 < 2,
+            })
+            .unwrap();
+        }
+        engine.render(&mut small);
+        engine.render(&mut large);
+    }
+    assert_eq!(allocs(), before);
+}
