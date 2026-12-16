@@ -8,6 +8,7 @@
 //!   die die Seite mit [`view::TimelineView::handle_toolstrip`] weitergibt.
 //! * Der Rest ist Logik ohne gpui: [`viewport`], [`geometry`], [`input`], [`peaks`].
 
+pub mod arrange;
 pub mod canvas;
 pub mod fixture;
 pub mod geometry;
