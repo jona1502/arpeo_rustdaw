@@ -112,7 +112,7 @@ pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 16] = [
+    const DEFAULTS: [CommandInfo; 17] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -207,6 +207,12 @@ pub fn default_registry() -> CommandRegistry {
             id: TRACK_ADD_SEND,
             title: "Send Spur hinzufügen",
             category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: FILE_LOAD_DEMO,
+            title: "Demo Projekt laden",
+            category: "Datei",
             default_keys: &[],
         },
     ];
@@ -349,7 +355,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_load_demo_project_without_a_shortcut() {
         let r = default_registry();
         let info = r.get(FILE_LOAD_DEMO);
