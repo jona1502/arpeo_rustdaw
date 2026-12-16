@@ -28,6 +28,9 @@ use crate::commands::{
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
+/// Was die Piano Roll von der Song Seite braucht: Revision, gewählter Clip und Raster.
+type PianoKey = (u64, Option<(TrackId, ClipId)>, Snap);
+
 /// Höhe der Reiterleiste im unteren Dock.
 const BOTTOM_TAB_H: f32 = 28.0;
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
@@ -41,12 +44,17 @@ use crate::pages::Page;
 use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
+use crate::piano_roll::NotesEdit;
+use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
+use crate::piano_roll::wiring::{clip_meter, selected_clip};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::InsertEdit;
 use crate::song::track_manage_view::RenameTrack;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
+use crate::timeline::viewport::Snap;
 use crate::transport::{TogglePlay, TransportState};
+use rustdaw_model::{ClipId, TrackId};
 use rustdaw_model::{Project, Tick, TrackKind};
 use rustdaw_protocol::{Command, Event};
 
@@ -261,8 +269,12 @@ pub struct Shell {
     mixer: Entity<MixerView>,
     /// Stand der Song Seite, den der Mixer zuletzt bekommen hat.
     mixer_revision: Option<u64>,
-    /// Hält die Abos auf Mixer Ereignisse und Änderungen der Song Seite am Leben.
-    _mixer_subscriptions: [Subscription; 2],
+    /// Piano Roll im unteren Dock.
+    piano: Entity<PianoRollView>,
+    /// Stand der Song Seite (Revision, Auswahl, Raster), den die Piano Roll zuletzt bekam.
+    piano_key: Option<PianoKey>,
+    /// Hält die Abos auf Mixer und Piano Roll Ereignisse und Änderungen der Song Seite am Leben.
+    _bottom_subscriptions: [Subscription; 3],
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
     /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
@@ -306,11 +318,18 @@ impl Shell {
             cx.notify();
         });
         let mixer = cx.new(|_| MixerView::new(theme));
-        let mixer_subscriptions = [
+        let piano = cx.new(|_| PianoRollView::new(theme));
+        let bottom_subscriptions = [
             cx.subscribe(&mixer, |shell, _mixer, event: &MixerEvent, cx| {
                 shell.apply_mixer(event, cx);
             }),
-            cx.observe(&song_page, |shell, _page, cx| shell.sync_mixer(cx)),
+            cx.subscribe(&piano, |shell, _piano, event: &PianoRollEvent, cx| {
+                shell.apply_piano(event, cx);
+            }),
+            cx.observe(&song_page, |shell, _page, cx| {
+                shell.sync_mixer(cx);
+                shell.sync_piano(cx);
+            }),
         ];
         let beat_page = cx.new(|_| BeatPage::new(grid.clone(), theme));
         let browser = cx.new(|_| Browser::new());
@@ -348,7 +367,9 @@ impl Shell {
             _song_edits: song_edits,
             mixer,
             mixer_revision: None,
-            _mixer_subscriptions: mixer_subscriptions,
+            piano,
+            piano_key: None,
+            _bottom_subscriptions: bottom_subscriptions,
             _browser_status: browser_status,
             palette: None,
             _poller: poller,
@@ -442,6 +463,8 @@ impl Shell {
         self.audio_settings.set_theme(theme, cx);
         self.mixer
             .update(cx, |mixer, cx| mixer.set_theme(theme, cx));
+        self.piano
+            .update(cx, |piano, cx| piano.set_theme(theme, cx));
         cx.notify();
     }
 
@@ -634,9 +657,55 @@ impl Shell {
         cx.notify();
     }
 
+    /// Gibt der Piano Roll den gewählten Clip, seine Spurfarbe und das Raster, aber nur, wenn
+    /// sich Projekt, Auswahl oder Raster geändert haben.
+    fn sync_piano(&mut self, cx: &mut Context<Self>) {
+        let page = self.song_page.read(cx);
+        let key = (page.revision(), page.selected(), page.snap(cx));
+        if self.piano_key == Some(key) {
+            return;
+        }
+        self.piano_key = Some(key);
+        let project = page.project();
+        let chosen = selected_clip(project, key.1);
+        let meter = chosen
+            .as_ref()
+            .map(|(_, clip, _)| clip_meter(project, clip));
+        self.piano.update(cx, |piano, cx| {
+            if let Some(meter) = meter {
+                piano.set_grid(key.2, meter, cx);
+            }
+            piano.set_track_color(chosen.as_ref().map(|(_, _, color)| *color), cx);
+            piano.set_clip(chosen.map(|(track, clip, _)| (track, clip)), cx);
+        });
+    }
+
+    /// Wendet eine Notenänderung der Piano Roll über die Song Seite an und zeichnet sie auf.
+    fn apply_piano(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) {
+        let PianoRollEvent::Notes {
+            track,
+            clip,
+            before,
+            after,
+            label,
+        } = event;
+        let edit = NotesEdit {
+            track: *track,
+            clip: *clip,
+            before: before.clone(),
+            after: after.clone(),
+            label,
+        };
+        self.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| edit.apply_project(p))
+        });
+        self.state.record(edit);
+        cx.notify();
+    }
+
     /// Unteres Dock: Reiterleiste und darunter der Inhalt des gewählten Reiters. Der Mixer
-    /// scrollt senkrecht, wenn das Dock niedriger als ein Kanalzug ist. Die Piano Roll ist noch
-    /// ein Platzhalter.
+    /// scrollt senkrecht, wenn das Dock niedriger als ein Kanalzug ist. Die Piano Roll zeigt den
+    /// gewählten Clip der Zeitleiste.
     fn bottom_dock(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let mut tabs = div()
@@ -679,9 +748,8 @@ impl Shell {
             BottomTab::PianoRoll => div()
                 .id("bottom-piano-roll")
                 .flex_1()
-                .p_3()
-                .text_color(Hsla::from(t.text_muted))
-                .child("Piano Roll"),
+                .min_h_0()
+                .child(self.piano.clone()),
         };
         div()
             .flex()

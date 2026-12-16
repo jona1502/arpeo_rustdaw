@@ -56,6 +56,7 @@ use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
+use crate::timeline::viewport::Snap;
 
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -340,6 +341,11 @@ impl SongPage {
                 .update(cx, |timeline, cx| timeline.set_selected(None, cx));
         }
         cx.notify();
+    }
+
+    /// Das Einrast Raster der Zeitleiste.
+    pub fn snap(&self, cx: &App) -> Snap {
+        self.timeline.read(cx).snap()
     }
 
     /// Zähler der Projektänderungen. Ändert er sich, hat sich das Projekt geändert.
@@ -815,6 +821,8 @@ impl SongPage {
     fn on_toolstrip(&mut self, event: &ToolstripEvent, cx: &mut Context<Self>) {
         self.timeline
             .update(cx, |timeline, cx| timeline.handle_toolstrip(event, cx));
+        // Das Raster gilt auch für die Piano Roll, die Shell liest es beim Neuzeichnen.
+        cx.notify();
     }
 
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
@@ -827,7 +835,11 @@ impl SongPage {
                 self.timeline
                     .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
             }
-            TimelineEvent::Select(selection) => self.selected = *selection,
+            TimelineEvent::Select(selection) => {
+                self.selected = *selection;
+                // Die Piano Roll im unteren Dock folgt der Auswahl.
+                cx.notify();
+            }
             // Die Zeitleiste steht schon dort, nur die Spurliste muss folgen.
             TimelineEvent::ScrollYChanged(y) => {
                 if self.scroll.from_timeline(*y) {
