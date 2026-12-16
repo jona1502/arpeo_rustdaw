@@ -158,6 +158,22 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Beat",
+        rows: &[
+            (
+                "Ziehen über Steps",
+                "Steps setzen oder löschen (ein Undo Schritt)",
+            ),
+            (
+                "Rechtsklick auf einen Spurnamen",
+                "Menü: Leeren, Jeder 2. Step, Jeder 4. Step, Umkehren, Verschieben",
+            ),
+            ("Pfeiltasten", "Cursor im Grid bewegen"),
+            ("Eingabe / X", "Step unter dem Cursor umschalten"),
+            ("1 bis 9", "Zeile des Cursors wählen"),
+        ],
+    },
+    ContextGroup {
         title: "Browser",
         rows: &[
             ("Pfeil hoch / Pfeil runter", "Auswahl bewegen"),
@@ -509,7 +525,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_beat_group_lists_grid_keys_and_gestures() {
         let group = CONTEXT_GROUPS
             .iter()
