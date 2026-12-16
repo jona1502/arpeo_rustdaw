@@ -76,7 +76,7 @@ impl ChipBounds {
 
 /// Was die Spurliste vom Overlay wissen muss: welcher Send gerade das Fenster offen hat
 /// (sein Chip bekommt den Akzentrahmen) und wohin die Felder ihre Maße schreiben.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct SendUi {
     /// Spur und Platz des Sends, dessen Fenster offen ist.
     pub open: Option<(TrackId, usize)>,
@@ -186,16 +186,13 @@ impl SendsView {
     fn sync(
         &mut self,
         project: &Project,
-        insert_menu_open: bool,
+        menu_open: bool,
         window: &mut Window,
         cx: &mut Context<SongPage>,
     ) {
-        // Das Insert Menü ist das neuere Overlay: das Send Overlay macht ihm Platz.
-        let (_, close_send) = overlays_to_close(
-            OverlayKind::Insert,
-            insert_menu_open,
-            self.overlay.is_some(),
-        );
+        // Ein Menü der Seite (Spur oder Insert) ist das neuere Overlay: das Send Overlay macht ihm Platz.
+        let (_, close_send) =
+            overlays_to_close(OverlayKind::Menu, menu_open, self.overlay.is_some());
         if close_send {
             self.close(window, cx, false);
             return;
@@ -361,7 +358,8 @@ impl SongPage {
         if add_menu_entries(&self.project, track).is_empty() {
             return;
         }
-        // Das Send Overlay ist das neuere: ein offenes Insert Menü schließt.
+        // Das Send Overlay ist das neuere: ein offenes Menü der Seite (Spur oder Insert) schließt.
+        self.close_menu(cx);
         self.close_insert_menu(cx);
         self.sends
             .open(track, slot, anchor, Kind::Menu(MenuKind::Add), window, cx);
@@ -379,6 +377,7 @@ impl SongPage {
         if remove_send_edit(&self.project, track, slot).is_none() {
             return;
         }
+        self.close_menu(cx);
         self.close_insert_menu(cx);
         self.sends
             .open(track, slot, at, Kind::Menu(MenuKind::Chip), window, cx);
@@ -416,6 +415,7 @@ impl SongPage {
                 SendPopupEvent::Close => page.sends.close(window, cx, true),
             },
         );
+        self.close_menu(cx);
         self.close_insert_menu(cx);
         self.sends.open(
             track,
@@ -492,11 +492,11 @@ impl SongPage {
     /// Gleicht das Overlay mit dem Projekt ab, siehe [`SendsView`]. Vor jedem Zeichnen.
     pub(crate) fn sync_send_overlay(
         &mut self,
-        insert_menu_open: bool,
+        menu_open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sends.sync(&self.project, insert_menu_open, window, cx);
+        self.sends.sync(&self.project, menu_open, window, cx);
     }
 
     /// Das Overlay der Sends als Element für die Wurzel der Seite.

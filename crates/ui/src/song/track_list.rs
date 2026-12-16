@@ -7,25 +7,26 @@ use std::ops::Range;
 
 use gpui::{
     Anchor, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, anchored, deferred, div, px,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled, anchored, deferred, div,
+    prelude::FluentBuilder, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
 use crate::assets::{Icon, icon};
 use crate::design::{
     CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
-    FONT_TRACK, HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R,
-    HEADER_TRACK_PAD_L, ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W,
-    INSERTS_PAD_L, INSERTS_W, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
-    SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
-    TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
-    TRACK_SWATCH,
+    HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
+    ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, INSERTS_W,
+    PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H, SEND_CHIP_PAD_X, SENDS_PAD_L,
+    SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_LIST_W, TRACK_NAME_GAP,
+    TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::{InsertMenu, SongPage};
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{Rect, can_have_sends, nth_free_slot};
+use crate::song::track_manage_view::{self, RowUi};
 use crate::theme::Theme;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
@@ -171,6 +172,7 @@ pub fn toggle_edit(project: &Project, track: TrackId, flag: TrackFlag) -> Option
 /// F-J schaltet das Fenster der Spalte in der Seite um.
 pub fn header(
     theme: &Theme,
+    height: f32,
     inserts: SlotWindow,
     sends: SlotWindow,
     cx: &mut Context<SongPage>,
@@ -190,7 +192,7 @@ pub fn header(
         div()
             .flex()
             .items_center()
-            .h(px(HEADER_LABEL_H))
+            .h(px(HEADER_LABEL_H.min(height)))
             .pl(px(pad_l))
             .whitespace_nowrap()
             .child(text)
@@ -199,7 +201,7 @@ pub fn header(
         .flex()
         .flex_none()
         .w(px(TRACK_LIST_W))
-        .h(px(TRACK_HEADER_H))
+        .h(px(height))
         .bg(Hsla::from(t.surface))
         .border_b_1()
         .border_color(Hsla::from(t.border))
@@ -211,6 +213,7 @@ pub fn header(
                     "inserts-window",
                     inserts,
                     HEADER_INSERTS_TOGGLE_PAD_R,
+                    HEADER_LABEL_H.min(height),
                     &t,
                     cx,
                     SongPage::set_insert_window,
@@ -223,6 +226,7 @@ pub fn header(
                     "sends-window",
                     sends,
                     HEADER_SENDS_TOGGLE_PAD_R,
+                    HEADER_LABEL_H.min(height),
                     &t,
                     cx,
                     SongPage::set_send_window,
@@ -236,6 +240,7 @@ fn window_toggle(
     id: &'static str,
     active: SlotWindow,
     pad_r: f32,
+    row_h: f32,
     t: &Theme,
     cx: &mut Context<SongPage>,
     pick: fn(&mut SongPage, SlotWindow, &mut Context<SongPage>),
@@ -247,7 +252,7 @@ fn window_toggle(
         .right(px(pad_r))
         .flex()
         .items_center()
-        .h(px(HEADER_LABEL_H))
+        .h(px(row_h))
         .gap(px(8.0));
     for (i, window) in SlotWindow::ALL.into_iter().enumerate() {
         if i > 0 {
@@ -291,11 +296,31 @@ pub fn rows(
     theme: &Theme,
     inserts: SlotWindow,
     sends: SlotWindow,
+    cx: &mut Context<SongPage>,
+) -> Vec<Stateful<Div>> {
+    rows_with_ui(
+        project,
+        theme,
+        inserts,
+        sends,
+        &RowUi::default(),
+        &SendUi::default(),
+        cx,
+    )
+}
+
+/// Wie [`rows`], dazu mit Auswahl und Namenseingabe der Spurverwaltung.
+pub fn rows_with_ui(
+    project: &Project,
+    theme: &Theme,
+    inserts: SlotWindow,
+    sends: SlotWindow,
+    ui: &RowUi,
     send_ui: &SendUi,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
     let mut rows: Vec<Stateful<Div>> = list_tracks(project)
-        .map(|track| row(project, track, theme, inserts, sends, send_ui, cx))
+        .map(|track| row(project, track, theme, inserts, sends, ui, send_ui, cx))
         .collect();
     rows.push(add_send_row(theme, cx));
     rows
@@ -329,12 +354,16 @@ fn add_send_row(theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
         .on_click(cx.listener(|page, _, _window, cx| page.add_send_track(cx)))
 }
 
+// Eine Zeile braucht Projekt, Spur, Theme, beide Fenster und beide Ansicht Zustände: sie zu
+// bündeln würde nur eine Struktur für einen einzigen Aufrufer anlegen.
+#[allow(clippy::too_many_arguments)]
 fn row(
     project: &Project,
     track: &Track,
     theme: &Theme,
     inserts: SlotWindow,
     sends: SlotWindow,
+    ui: &RowUi,
     send_ui: &SendUi,
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
@@ -348,23 +377,8 @@ fn row(
         .h_full()
         .pl(px(TRACK_PAD_L))
         .pr(px(TRACK_BUTTON_PAD_R))
-        .child(
-            div()
-                .flex_none()
-                .size(px(TRACK_SWATCH))
-                .rounded(px(CHIP_RADIUS))
-                .bg(rgb_hsla(track.color)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .ml(px(TRACK_NAME_GAP))
-                .truncate()
-                .text_size(px(FONT_TRACK))
-                .text_color(Hsla::from(t.text))
-                .child(track.name.clone()),
-        )
+        .child(track_manage_view::swatch(track, cx))
+        .child(track_manage_view::name(track, ui, &t, cx))
         .child(
             div()
                 .flex()
@@ -430,7 +444,7 @@ fn row(
         }
     }
 
-    div()
+    let row = div()
         .id(format!("track-row-{}", id.0))
         .flex()
         .flex_none()
@@ -439,9 +453,13 @@ fn row(
         .border_b_1()
         .border_color(Hsla::from(t.border))
         .text_color(Hsla::from(t.text))
+        .when(ui.selected == Some(id), |d| {
+            d.bg(track_manage_view::selected_bg(&t))
+        })
         .child(name_cell)
         .child(insert_cell)
-        .child(send_cell)
+        .child(send_cell);
+    track_manage_view::row_handlers(row, id, cx)
 }
 
 /// Ein Knopf M, S oder Rec. Gesetzt ist Mute gelb, Solo blau und Rec mit dunkelrotem Grund
@@ -758,7 +776,7 @@ fn plus(t: &Theme) -> Div {
 }
 
 /// Eine Modellfarbe als gpui Farbe.
-fn rgb_hsla(c: Rgb) -> Hsla {
+pub(crate) fn rgb_hsla(c: Rgb) -> Hsla {
     gpui::rgb(u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2)).into()
 }
 

@@ -1,5 +1,6 @@
 //! Fensterrahmen mit Leiste, Seitenleiste, Hauptbereich und Statusleiste.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
@@ -16,10 +17,10 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    CommandId, EDIT_REDO, EDIT_UNDO, TRACK_ADD_SEND, TRACK_DELETE, TRACK_DUPLICATE, TRACK_RENAME,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, TITLEBAR_H, TRANSPORT_H};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
@@ -31,11 +32,13 @@ use crate::pages::Page;
 use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
+use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::InsertEdit;
+use crate::song::track_manage_view::RenameTrack;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::transport::{TogglePlay, TransportState};
-use rustdaw_model::Project;
+use rustdaw_model::{Project, Tick};
 use rustdaw_protocol::{Command, Event};
 
 actions!(
@@ -265,6 +268,12 @@ impl Shell {
             match event {
                 SongEvent::Edit(edit) => shell.state.record(edit.clone()),
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ImportAudio(edit) => shell.state.record((**edit).clone()),
+                SongEvent::Status(text) => {
+                    shell.status = Some((text.clone().into(), Instant::now()));
+                }
+                SongEvent::Arrange(edit) => shell.state.record(edit.clone()),
+                SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
@@ -353,8 +362,24 @@ impl Shell {
             .update(cx, |page, cx| page.apply_engine_events(&events, cx));
     }
 
-    /// Ablage im Arrangement: noch ohne Wirkung, nur die Meldung in der Statusleiste.
+    /// Reicht die Leseschicht für Audio Dateien an die Song Seite weiter (siehe
+    /// [`AudioProbe`]). Ohne sie ist jede Datei "noch nicht unterstützt".
+    pub fn set_audio_probe(&mut self, probe: Arc<dyn AudioProbe>, cx: &mut Context<Self>) {
+        self.song_page
+            .update(cx, |page, _| page.set_audio_probe(probe));
+    }
+
+    /// Ablage im Arrangement. Auf der Song Seite legt sie Clips an (auf einer neuen Spur ab
+    /// Takt 1, die Zeitleiste zielt genauer, wenn sie selbst die Ablage annimmt), sonst gibt es
+    /// nur die Meldung in der Statusleiste.
     fn drop_on_arrangement(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        if self.page == Page::Song {
+            let paths = paths.to_vec();
+            self.song_page.update(cx, |page, cx| {
+                page.import_files(paths, DropTarget::new_track(Tick::ZERO), cx);
+            });
+            return;
+        }
         let dropped = paths.iter().filter(|p| is_audio_path(p)).count();
         self.status = Some((
             drop_message(dropped, paths.len().saturating_sub(dropped)).into(),
@@ -473,6 +498,16 @@ impl Shell {
             TRACK_ADD_SEND => self
                 .song_page
                 .update(cx, |page, cx| page.add_send_track(cx)),
+            // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
+            TRACK_RENAME if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.rename_selected(cx)),
+            TRACK_DUPLICATE if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.duplicate_selected(cx)),
+            TRACK_DELETE if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.delete_selected(cx)),
             EDIT_UNDO => self.undo(cx),
             EDIT_REDO => self.redo(cx),
             VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
@@ -622,6 +657,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
             .on_action(cx.listener(|shell, _: &TogglePage, _window, cx| shell.toggle_page(cx)))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
+            .on_action(cx.listener(|shell, _: &RenameTrack, _window, cx| {
+                shell.run_command(TRACK_RENAME, cx)
+            }))
             .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
                 shell.toggle_dock(DockSide::Left, cx)
             }))

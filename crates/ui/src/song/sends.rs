@@ -341,19 +341,20 @@ pub fn remove_send_edit(project: &Project, track: TrackId, slot: usize) -> Optio
 /// Die beiden Overlays der Song Seite, die sich ausschließen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
-    /// Das Menü an einem Insert Platz.
-    Insert,
+    /// Das offene Menü der Song Seite (`OpenMenu`): Kontextmenü einer Spur oder Menü eines
+    /// Insert Platzes.
+    Menu,
     /// Menü oder Fenster an einem Send Feld.
     Send,
 }
 
 /// Es ist nur ein Overlay gleichzeitig offen: das zuletzt geöffnete (`newest`) gewinnt. Liefert,
-/// ob das Insert Menü und ob das Send Overlay geschlossen werden müssen, gegeben welche gerade
+/// ob das Menü der Seite und ob das Send Overlay geschlossen werden müssen, gegeben welche gerade
 /// offen sind.
-pub fn overlays_to_close(newest: OverlayKind, insert_open: bool, send_open: bool) -> (bool, bool) {
+pub fn overlays_to_close(newest: OverlayKind, menu_open: bool, send_open: bool) -> (bool, bool) {
     match newest {
-        OverlayKind::Insert => (false, send_open),
-        OverlayKind::Send => (insert_open, false),
+        OverlayKind::Menu => (false, send_open),
+        OverlayKind::Send => (menu_open, false),
     }
 }
 
@@ -981,14 +982,14 @@ mod tests {
     // ---- Nur ein Overlay ----
 
     #[test]
-    fn opening_the_insert_menu_closes_the_send_overlay_and_vice_versa() {
-        use OverlayKind::{Insert, Send};
-        // Insert Menü geöffnet, Send Overlay war offen: Send schließt.
-        assert_eq!(overlays_to_close(Insert, true, true), (false, true));
-        // Send Overlay geöffnet, Insert Menü war offen: Insert schließt.
+    fn opening_a_page_menu_closes_the_send_overlay_and_vice_versa() {
+        use OverlayKind::{Menu, Send};
+        // Menü (Spur oder Insert) geöffnet, Send Overlay war offen: Send schließt.
+        assert_eq!(overlays_to_close(Menu, true, true), (false, true));
+        // Send Overlay geöffnet, Menü war offen: das Menü schließt.
         assert_eq!(overlays_to_close(Send, true, true), (true, false));
         // Ist nur das neue offen, schließt nichts.
-        assert_eq!(overlays_to_close(Insert, true, false), (false, false));
+        assert_eq!(overlays_to_close(Menu, true, false), (false, false));
         assert_eq!(overlays_to_close(Send, false, true), (false, false));
         assert_eq!(overlays_to_close(Send, false, false), (false, false));
     }
