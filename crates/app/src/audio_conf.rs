@@ -50,8 +50,8 @@ pub fn parse(text: &str) -> Loaded {
         let (key, value) = (key.trim(), value.trim());
         let conf = &mut loaded.conf;
         match key {
-            "output" => conf.output = text_value(value),
-            "input" => conf.input = text_value(value),
+            "output" => conf.output = device_value(value),
+            "input" => conf.input = device_value(value),
             "sample_rate" | "buffer" => match number_value(value) {
                 Some(n) => {
                     if key == "buffer" {
@@ -72,9 +72,19 @@ pub fn parse(text: &str) -> Loaded {
     loaded
 }
 
-/// Ein Text Wert, leer heißt Standard.
-fn text_value(value: &str) -> Option<String> {
-    (!value.is_empty()).then(|| value.to_owned())
+/// Name des Systemstandards, wie ALSA und die Geräteliste ihn nennen.
+pub const SYSTEM_DEFAULT: &str = "default";
+
+/// Ein Gerätename, leer heißt Standard. Die ALSA Geräte `pipewire` und `pulse` leiten wie
+/// `default` an das Standardgerät von PipeWire oder PulseAudio weiter, ältere Versionen haben
+/// sie gespeichert. Sie werden als `default` gelesen, das Fenster zeigt sie dann als
+/// Systemstandard mit dem Namen des Geräts.
+fn device_value(value: &str) -> Option<String> {
+    match value {
+        "" => None,
+        "pipewire" | "pulse" => Some(SYSTEM_DEFAULT.to_owned()),
+        other => Some(other.to_owned()),
+    }
 }
 
 /// Ein Zahlen Wert: leer heißt Standard (`Some(None)`), eine Zahl größer 0 ist gültig
@@ -106,8 +116,43 @@ pub fn render(conf: &AudioConf) -> String {
 /// Der Inhalt der Datei für `conf` auf der Grundlage von `existing`, dem bisherigen Inhalt:
 /// Kommentare, Leerzeilen und unbekannte Schlüssel bleiben stehen, die bekannten Schlüssel
 /// werden an ihrer Stelle ersetzt, fehlende hinten angehängt.
-pub fn render_onto(_existing: &str, conf: &AudioConf) -> String {
-    render(conf)
+pub fn render_onto(existing: &str, conf: &AudioConf) -> String {
+    if existing.trim().is_empty() {
+        return render(conf);
+    }
+    let fresh = render(conf);
+    let known: Vec<(&str, &str)> = fresh
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    let mut written: Vec<&str> = Vec::new();
+    let mut out = String::new();
+    for raw in existing.lines() {
+        let key = raw
+            .trim()
+            .split_once('=')
+            .filter(|_| !raw.trim_start().starts_with('#'))
+            .map(|(key, _)| key.trim());
+        match key.and_then(|key| known.iter().find(|(k, _)| *k == key)) {
+            Some((key, value)) => {
+                // Doppelte Zeilen eines bekannten Schlüssels fallen weg, sonst gälte die letzte.
+                if !written.contains(key) {
+                    written.push(key);
+                    out.push_str(&format!("{key}={value}\n"));
+                }
+            }
+            None => {
+                out.push_str(raw);
+                out.push('\n');
+            }
+        }
+    }
+    for (key, value) in &known {
+        if !written.contains(key) {
+            out.push_str(&format!("{key}={value}\n"));
+        }
+    }
+    out
 }
 
 /// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/audio.conf`, sonst `~/.config/rustdaw/audio.conf`.
@@ -153,7 +198,9 @@ pub fn save(path: &Path, conf: &AudioConf) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, render(conf))?;
+    // Eine Datei, die sich nicht lesen lässt, wird ersetzt wie bisher.
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    std::fs::write(&tmp, render_onto(&existing, conf))?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
@@ -320,7 +367,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pipewire_and_pulse_are_read_as_the_system_default() {
         let loaded = parse("output=pipewire\ninput=pulse\n");
         assert_eq!(loaded.conf.output.as_deref(), Some("default"));
@@ -339,7 +385,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn render_onto_keeps_comments_and_unknown_keys_and_replaces_known_ones_in_place() {
         let existing = "# von Hand\noutput=default\nfarbe=rot\n\n# Puffer\nbuffer=64\nbuffer=32\nzukunft = 1\n";
         let conf = AudioConf {
@@ -356,14 +401,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn render_onto_nothing_is_the_plain_file() {
         assert_eq!(render_onto("", &full()), render(&full()));
         assert_eq!(render_onto("  \n", &full()), render(&full()));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn save_keeps_the_unknown_lines_of_the_file() {
         let dir = TempDir::new("keep");
         let path = dir.0.join("audio.conf");
