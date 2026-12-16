@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
 
 use rustdaw_ui::audio_settings::{
     AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, StreamTiming,
@@ -18,7 +19,7 @@ use rustdaw_ui::chrome::AudioInfo;
 
 use crate::audio_conf::SYSTEM_DEFAULT;
 use crate::audio_conf::{self, AudioConf};
-use crate::bridge::{BridgeParts, EngineHandle, Started, start_output};
+use crate::bridge::{BridgeParts, EngineHandle, StallWatch, Started, start_output};
 use crate::stream_host::{ConfigRange, Opened, StreamPlan};
 use crate::system_audio::{self, Node, SystemNodes};
 
@@ -241,6 +242,8 @@ struct PendingDevices {
 struct PendingApply {
     reply: Receiver<Started>,
     selection: AudioSelection,
+    /// Neustart nach einem hängenden Stream statt einer Auswahl der Oberfläche.
+    restart: bool,
 }
 
 struct State {
@@ -250,6 +253,8 @@ struct State {
     /// Die Liste wurde verlangt, während die stille Prüfung lief. Sie folgt danach.
     list_wanted: bool,
     apply: Option<PendingApply>,
+    /// Erkennt einen Stream, der nach einem Fehler nicht mehr rendert.
+    watch: StallWatch,
 }
 
 /// Die Steuerung der Ausgabe, wie die Oberfläche sie sieht.
@@ -281,6 +286,7 @@ impl AudioController {
             devices: None,
             list_wanted: false,
             apply: None,
+            watch: StallWatch::default(),
         };
         Self {
             parts,
@@ -355,6 +361,52 @@ impl AudioController {
         }
     }
 
+    /// Schließt einen erfolgreichen Neustart nach einem hängenden Stream ab.
+    ///
+    /// Die neue Engine spielt an der letzten Songposition weiter. Die Auswahl bleibt, wie sie
+    /// war, und wird nicht gespeichert, die Oberfläche bekommt nur eine Meldung.
+    fn complete_restart(&self, opened: Opened, handle: EngineHandle) {
+        self.parts.core.borrow_mut().adopt_resuming(handle);
+        self.parts.health.reset();
+        self.state
+            .borrow_mut()
+            .queue
+            .push_back(AudioEvent::Notice(format!(
+                "Die Ausgabe \"{}\" hing nach einem Fehler des Treibers und wurde neu gestartet",
+                opened.device
+            )));
+    }
+
+    /// Öffnet die laufende Auswahl neu, wenn der Stream hängt (siehe [`StallWatch`]). Läuft
+    /// schon ein Anwenden, wartet die Wache darauf.
+    fn watch_stall(&self, now: Instant) {
+        let mut state = self.state.borrow_mut();
+        if state.apply.is_some() {
+            return;
+        }
+        let health = &self.parts.health;
+        if !state.watch.check(health.has_failed(), health.blocks(), now) {
+            return;
+        }
+        let selection = state.current.clone();
+        let plan = StreamPlan {
+            output: selection.output.clone(),
+            sample_rate: selection.sample_rate,
+            buffer: selection.buffer,
+        };
+        let reply = start_output(
+            &self.parts.host,
+            plan,
+            &self.parts.core.borrow(),
+            &self.parts.health,
+        );
+        state.apply = Some(PendingApply {
+            reply,
+            selection,
+            restart: true,
+        });
+    }
+
     /// Schließt ein erfolgreiches Anwenden ab: neue Engine einhängen, Zähler zurücksetzen,
     /// Auswahl merken und speichern, und der Oberfläche melden, was jetzt läuft.
     fn complete_apply(&self, wanted: AudioSelection, opened: Opened, handle: EngineHandle) {
@@ -419,10 +471,35 @@ impl AudioDevices for AudioController {
         state.apply = Some(PendingApply {
             reply,
             selection: selection.clone(),
+            restart: false,
         });
     }
 
     fn poll(&self, sink: &mut dyn FnMut(AudioEvent)) {
+        self.poll_at(Instant::now(), sink);
+    }
+
+    fn current(&self) -> AudioSelection {
+        self.state.borrow().current.clone()
+    }
+
+    fn dropouts(&self) -> Option<u32> {
+        Some(self.parts.health.dropouts())
+    }
+
+    fn timing(&self) -> Option<StreamTiming> {
+        let health = &self.parts.health;
+        Some(StreamTiming {
+            block: health.block_frames(),
+            output_delay: health.output_delay(),
+        })
+    }
+}
+
+impl AudioController {
+    /// [`AudioDevices::poll`] zum Zeitpunkt `now`.
+    fn poll_at(&self, now: Instant, sink: &mut dyn FnMut(AudioEvent)) {
+        self.watch_stall(now);
         let finished_devices = {
             let state = self.state.borrow();
             match state
@@ -453,7 +530,13 @@ impl AudioDevices for AudioController {
             let state = self.state.borrow();
             state.apply.as_ref().map(|p| p.reply.try_recv())
         };
-        match finished_apply {
+        let restart = self
+            .state
+            .borrow()
+            .apply
+            .as_ref()
+            .is_some_and(|p| p.restart);
+        let failure = match finished_apply {
             Some(Ok(Ok((opened, handle)))) => {
                 let wanted = self
                     .state
@@ -462,43 +545,39 @@ impl AudioDevices for AudioController {
                     .take()
                     .map(|p| p.selection)
                     .unwrap_or_default();
-                self.complete_apply(wanted, opened, handle);
+                if restart {
+                    self.complete_restart(opened, handle);
+                } else {
+                    self.complete_apply(wanted, opened, handle);
+                }
+                None
             }
-            Some(Ok(Err(message))) => {
-                let mut state = self.state.borrow_mut();
-                state.apply = None;
-                state.queue.push_back(AudioEvent::Failed(message));
-            }
+            Some(Ok(Err(message))) => Some(message),
             Some(Err(TryRecvError::Disconnected)) => {
-                let mut state = self.state.borrow_mut();
-                state.apply = None;
-                state.queue.push_back(AudioEvent::Failed(
-                    "der Audio Thread ist nicht erreichbar".to_owned(),
-                ));
+                Some("der Audio Thread ist nicht erreichbar".to_owned())
             }
-            Some(Err(TryRecvError::Empty)) | None => {}
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
+        if let Some(message) = failure {
+            let mut state = self.state.borrow_mut();
+            state.apply = None;
+            let event = if restart {
+                // Kein Fehler des Fensters: die Oberfläche hat nichts angewendet. Die Wache
+                // versucht es nach der nächsten Frist wieder.
+                let device = state.current.output.clone().unwrap_or_default();
+                AudioEvent::Notice(format!(
+                    "Die Ausgabe \"{device}\" hängt und ließ sich nicht neu starten ({message})"
+                ))
+            } else {
+                AudioEvent::Failed(message)
+            };
+            state.queue.push_back(event);
         }
         // Erst herausnehmen, damit `sink` die Steuerung wieder aufrufen darf.
         let events: Vec<AudioEvent> = self.state.borrow_mut().queue.drain(..).collect();
         for event in events {
             sink(event);
         }
-    }
-
-    fn current(&self) -> AudioSelection {
-        self.state.borrow().current.clone()
-    }
-
-    fn dropouts(&self) -> Option<u32> {
-        Some(self.parts.health.dropouts())
-    }
-
-    fn timing(&self) -> Option<StreamTiming> {
-        let health = &self.parts.health;
-        Some(StreamTiming {
-            block: health.block_frames(),
-            output_delay: health.output_delay(),
-        })
     }
 }
 
@@ -511,7 +590,7 @@ mod tests {
     use rustdaw_protocol::Command;
     use std::rc::Rc;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     fn range(
         channels: u16,
@@ -1067,5 +1146,67 @@ mod tests {
         assert_eq!(c.current().input.as_deref(), Some("Mikro"));
         let events = drain(&c);
         assert!(matches!(events.as_slice(), [AudioEvent::Devices(Ok(_))]));
+    }
+
+    // Hängender Stream
+
+    #[test]
+    fn a_stalled_stream_is_restarted_with_the_running_selection() {
+        let (c, _core, _old) = controller(None);
+        c.parts
+            .health
+            .mark_fault(crate::bridge::StreamFault::Driver);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        c.poll_at(t0, &mut |e| got.push(e));
+        assert!(got.is_empty(), "noch keine Frist um");
+        c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
+        // "Intern" gibt es nicht: der Neustart scheitert und sagt es, ohne Fenster Fehler.
+        let events = wait(&c);
+        let [AudioEvent::Notice(message)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert!(message.contains("Intern"), "{message}");
+        assert_eq!(c.current().output.as_deref(), Some("Intern"));
+    }
+
+    #[test]
+    fn a_stream_that_still_renders_is_not_restarted() {
+        let (c, _core, _old) = controller(None);
+        c.parts
+            .health
+            .mark_fault(crate::bridge::StreamFault::Driver);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        c.poll_at(t0, &mut |e| got.push(e));
+        c.parts.health.note_block(64, None);
+        c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
+        assert!(got.is_empty());
+        assert!(c.state.borrow().apply.is_none(), "kein Neustart unterwegs");
+    }
+
+    #[test]
+    fn a_finished_restart_swaps_the_engine_without_saving() {
+        let dir = TempDir::new("restart");
+        let path = dir.0.join("audio.conf");
+        let (c, core, _old) = controller(Some(path.clone()));
+        let (mut fresh, handle) = new_engine(48_000.0);
+        c.complete_restart(running(), handle);
+        let events = drain(&c);
+        assert!(
+            matches!(events.as_slice(), [AudioEvent::Notice(m)] if m.contains("neu gestartet")),
+            "{events:?}"
+        );
+        assert!(!path.exists(), "ein Neustart ändert die Auswahl nicht");
+        core.borrow_mut().send(Command::ToggleStep {
+            track: TrackId(1),
+            step: 3,
+        });
+        let mut out = vec![0.0f32; 2];
+        fresh.render(&mut out);
+        assert!(
+            fresh.pattern_snapshot()[1][3],
+            "Befehle gehen an die neue Engine"
+        );
     }
 }

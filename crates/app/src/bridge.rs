@@ -53,6 +53,10 @@ pub const GAIN_RAMP_SECS: f32 = 0.015;
 /// Kürzester Abstand zweier [`Event::Position`] Meldungen, etwa 60 pro Sekunde (ADR 0019).
 pub const POSITION_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
+/// So lange darf ein Stream nach einem Fehler ohne neuen Block bleiben, bevor die Ausgabe
+/// neu gestartet wird (siehe [`StallWatch`]).
+pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Längste Rampe in Frames, damit eine absurde Abtastrate die Rampe nicht endlos macht.
 const MAX_RAMP_FRAMES: u32 = 1 << 20;
 
@@ -325,6 +329,8 @@ pub struct StreamHealth {
     block_frames: AtomicU32,
     /// Ausgabe Latenz des letzten Blocks in Nanosekunden, 0 heißt unbekannt.
     delay_nanos: AtomicU64,
+    /// Gerenderte Blöcke seit dem Start, für [`StallWatch`].
+    blocks: AtomicU64,
 }
 
 impl StreamHealth {
@@ -388,6 +394,13 @@ impl StreamHealth {
         // Ein leerer Block sagt nichts über die Latenz.
         let nanos = if frames == 0 { 0 } else { nanos };
         self.delay_nanos.store(nanos, Ordering::Relaxed);
+        self.blocks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Zahl der Blöcke, die der Callback seit dem Start gerendert hat. Läuft über
+    /// [`StreamHealth::reset`] hinweg weiter.
+    pub fn blocks(&self) -> u64 {
+        self.blocks.load(Ordering::Relaxed)
     }
 
     /// Frames je Block des laufenden Streams, `None` vor dem ersten Block.
@@ -406,6 +419,40 @@ impl StreamHealth {
     /// Ob seit dem Start ein Fehler gemeldet wurde.
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
+    }
+}
+
+/// Erkennt einen Stream, der nach einem Fehler keine Blöcke mehr anfordert.
+///
+/// cpal 0.15 erholt sich unter ALSA nicht von jedem Fehler: meldet der Treiber nach einem
+/// Aussetzer dauerhaft `POLLERR` (so etwa das ALSA Plugin von PipeWire), dreht der Thread des
+/// Streams nur noch im Fehler Callback und ruft den Audio Callback nie wieder auf. Die Engine
+/// steht dann, ohne Ton und ohne Fortschritt der Songposition. Die Wache sieht das an einem
+/// gemeldeten Fehler und einem Blockzähler, der [`STALL_TIMEOUT`] lang still steht.
+#[derive(Debug, Default)]
+pub struct StallWatch {
+    /// Zuletzt gesehener Blockzähler und seit wann er so steht.
+    last: Option<(u64, std::time::Instant)>,
+}
+
+impl StallWatch {
+    /// `true`, wenn der Stream als hängend gilt: `failed` ist gesetzt und `blocks` steht seit
+    /// mindestens [`STALL_TIMEOUT`]. Danach beginnt die Wartezeit von vorn, ein weiterer
+    /// Neustart folgt frühestens nach einer weiteren Frist.
+    pub fn check(&mut self, failed: bool, blocks: u64, now: std::time::Instant) -> bool {
+        match self.last {
+            Some((seen, since)) if seen == blocks => {
+                let stalled = failed && now.saturating_duration_since(since) >= STALL_TIMEOUT;
+                if stalled {
+                    self.last = Some((blocks, now));
+                }
+                stalled
+            }
+            _ => {
+                self.last = Some((blocks, now));
+                false
+            }
+        }
     }
 }
 
@@ -557,6 +604,9 @@ pub struct BridgeCore {
     last_position: Option<(SongPosition, std::time::Instant)>,
     /// Nach `Stop` und `Seek` wird die nächste Position ohne Drosselung gemeldet.
     position_forced: bool,
+    /// Tick, an dem eine neue Engine nach [`Self::adopt_resuming`] weiterspielt, sobald ihr
+    /// erster Plan übergeben ist.
+    resume: Option<u64>,
     /// Schleife an oder aus, wie die Oberfläche sie geschaltet hat, für eine neue Engine.
     looping: bool,
 }
@@ -598,6 +648,7 @@ impl BridgeCore {
             position: engine.position(),
             last_position: None,
             position_forced: false,
+            resume: None,
             looping: false,
             meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
@@ -621,6 +672,7 @@ impl BridgeCore {
         self.meters = handle.meters;
         self.position = handle.position;
         self.last_position = None;
+        self.resume = None;
         // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
         self.last_playhead = 0;
         let tx = &mut self.tx;
@@ -642,6 +694,21 @@ impl BridgeCore {
         if let Some(plans) = &mut self.plans {
             plans.engine_changed(handle.sample_rate);
         }
+    }
+
+    /// Wie [`Self::adopt`], aber die Wiedergabe geht an der zuletzt gemeldeten Songposition
+    /// weiter statt am Anfang, etwa nach dem Neustart eines hängenden Streams. Die neue Engine
+    /// bekommt den Sprung, sobald ihr erster Plan da ist, denn ohne Plan wirkt kein `Seek`.
+    pub fn adopt_resuming(&mut self, handle: EngineHandle) {
+        // Folgt ein Neustart dem nächsten, bevor die Engine dazwischen eine Position gemeldet
+        // hat, gilt weiter das Ziel des ersten.
+        let resume = self
+            .last_position
+            .filter(|(p, _)| p.plan != 0)
+            .map(|(p, _)| p.tick)
+            .or(self.resume);
+        self.adopt(handle);
+        self.resume = resume;
     }
 
     /// Schließt den Weg der Pläne aus dem Thread des Songs an. Ab jetzt reicht [`Self::poll`]
@@ -702,6 +769,10 @@ impl BridgeCore {
         if matches!(cmd, Command::Stop | Command::Seek { .. }) {
             self.position_forced = true;
         }
+        // Ein Sprung der Oberfläche gilt vor dem Weiterspielen nach einem Neustart.
+        if matches!(cmd, Command::Seek { .. }) {
+            self.resume = None;
+        }
         if matches!(
             cmd,
             Command::Play | Command::Stop | Command::SetTempo { .. }
@@ -720,7 +791,13 @@ impl BridgeCore {
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
         match &mut self.plans {
             Some(plans) => {
-                plans.deliver(&mut self.tx);
+                // Der Sprung folgt dem Plan im Ring, die Engine nimmt den Plan vor den Befehlen.
+                if plans.deliver(&mut self.tx).is_some()
+                    && let Some(tick) = self.resume.take()
+                {
+                    let _ = self.tx.send(EngineCommand::Seek { tick });
+                    self.position_forced = true;
+                }
             }
             None => self.tx.reclaim(),
         }
@@ -2243,5 +2320,76 @@ mod tests {
         let _ = events(&mut core);
         fresh.render(&mut buf);
         assert_eq!(positions(&events(&mut core)), vec![(20, 2)]);
+    }
+
+    // Hängender Stream
+
+    #[test]
+    fn the_health_counts_the_blocks_of_the_callback() {
+        let health = StreamHealth::default();
+        assert_eq!(health.blocks(), 0);
+        health.note_block(64, None);
+        health.note_block(64, None);
+        assert_eq!(health.blocks(), 2);
+        health.reset();
+        assert_eq!(
+            health.blocks(),
+            2,
+            "der Zähler läuft über einen Neustart weiter"
+        );
+    }
+
+    #[test]
+    fn a_stream_without_blocks_after_a_fault_counts_as_stalled_once_per_timeout() {
+        let t0 = std::time::Instant::now();
+        let mut watch = StallWatch::default();
+        assert!(!watch.check(true, 10, t0));
+        assert!(!watch.check(true, 10, t0 + STALL_TIMEOUT / 2));
+        assert!(watch.check(true, 10, t0 + STALL_TIMEOUT));
+        assert!(
+            !watch.check(true, 10, t0 + STALL_TIMEOUT + STALL_TIMEOUT / 2),
+            "die Frist beginnt nach einem Treffer von vorn"
+        );
+        assert!(watch.check(true, 10, t0 + 2 * STALL_TIMEOUT));
+    }
+
+    #[test]
+    fn a_running_or_faultless_stream_never_counts_as_stalled() {
+        let t0 = std::time::Instant::now();
+        let mut watch = StallWatch::default();
+        // Blöcke laufen weiter, ein alter Fehler ändert daran nichts.
+        for i in 0..10u32 {
+            assert!(!watch.check(true, u64::from(i), t0 + STALL_TIMEOUT * i));
+        }
+        // Ohne Fehler ist ein stehender Zähler kein Hängen.
+        let mut watch = StallWatch::default();
+        assert!(!watch.check(false, 3, t0));
+        assert!(!watch.check(false, 3, t0 + 10 * STALL_TIMEOUT));
+    }
+
+    #[test]
+    fn a_resuming_engine_continues_at_the_last_position() {
+        let (mut core, mut engine) = core_with_plan(rustdaw_engine::Plan::new(1, SR as u32));
+        core.send(Command::Play);
+        // 100 Ticks zu 25 Samples.
+        let mut buf = vec![0.0f32; 2 * 2_500];
+        engine.render(&mut buf);
+        assert_eq!(positions(&events(&mut core)), vec![(100, 1)]);
+        // Ein zweiter Neustart, bevor die erste neue Engine etwas gemeldet hat.
+        let (_lost, handle) = new_engine(SR);
+        core.adopt_resuming(handle);
+        let (mut fresh, handle) = new_engine(SR);
+        core.adopt_resuming(handle);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send(Box::new(rustdaw_engine::Plan::new(2, SR as u32)));
+        let _ = events(&mut core);
+        let mut block = vec![0.0f32; 2 * 25];
+        fresh.render(&mut block);
+        assert_eq!(
+            fresh.position().read(),
+            SongPosition { tick: 101, plan: 2 },
+            "weiter ab Tick 100, nicht ab 0, und die Wiedergabe läuft"
+        );
     }
 }
