@@ -36,6 +36,6 @@ Eine Audio Datei auf der Song Seite legt jetzt einen Clip an. Das gilt für Date
 
 ### Folgen
 
-* Die Song Seite muss `FilesDropped` der Zeitleiste abonnieren und an `SongPage::import_files` geben, und der Zeitleiste mit `set_peak_source(Box::new(page.asset_peaks()), cx)` die Wellenformen reichen. Die Bausteine sind da, die Zeitleiste hängt noch nicht in der Seite.
+* Die Song Seite abonniert `FilesDropped` der Zeitleiste und ruft `SongPage::import_files`. Die Zeitleiste bekommt `AssetPeaks` als Quelle der Wellenformen. Die Zeitleiste zeigt unter den Spuren Leerzeilen, eine Ablage dort zählt als leere Fläche.
 * Clips dürfen sich auf einer Spur überlagern, das Projekt prüft das nicht (ADR 0010).
 * Wer Formate über symphonia öffnet, setzt nur `AudioProbe` neu um, die Oberfläche bleibt gleich. Dann entfällt auch die Prüfung auf die WAV Endung in `probe_files`.
