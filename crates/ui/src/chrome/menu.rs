@@ -161,6 +161,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn edit_menu_offers_the_edit_modes_and_spot_after_undo() {
+        use crate::commands::{
+            EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_SPOT_CLIP,
+        };
+        use MenuItem::{Command, Separator};
+        assert_eq!(
+            Menu::Edit.items(),
+            [
+                Command(EDIT_UNDO),
+                Command(EDIT_REDO),
+                Separator,
+                Command(EDIT_MODE_GRID),
+                Command(EDIT_MODE_SLIP),
+                Command(EDIT_MODE_SHUFFLE),
+                Command(EDIT_MODE_SPOT),
+                Separator,
+                Command(EDIT_SPOT_CLIP),
+            ]
+        );
+    }
+
+    #[test]
     fn edit_has_undo_and_redo_and_view_has_theme_docks_and_pages() {
         let has = |menu: Menu, id: CommandId| menu.items().contains(&MenuItem::Command(id));
         assert!(has(Menu::Edit, EDIT_UNDO));

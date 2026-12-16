@@ -726,6 +726,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn timeline_lists_the_edit_modes_spot_and_content_slip() {
+        let groups = all_groups(&default_registry());
+        let timeline = rows_of(&groups, "Zeitleiste");
+        for key in ["1", "2", "3", "4", "P"] {
+            assert!(has_row(timeline, key), "{key}");
+        }
+        assert!(has_row(timeline, "Strg+Alt beim Ziehen im Clip"));
+        assert!(has_row(
+            rows_of(&groups, "Maus"),
+            "Klick auf einen Clip im Modus Spot"
+        ));
+    }
+
+    #[test]
     fn timeline_lists_the_loop_key_and_the_ruler_gestures() {
         let groups = all_groups(&default_registry());
         assert!(has_row(rows_of(&groups, "Zeitleiste"), "L"));
