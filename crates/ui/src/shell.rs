@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, actions, div, px,
 };
 
 use crate::browser::{Browser, StatusMessage};
@@ -13,9 +14,17 @@ use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
 use crate::step_grid::{StepGrid, TrackRow};
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeMode};
 use crate::transport::{self, TogglePlay, TransportState};
 use rustdaw_protocol::{Command, Event};
+
+actions!(
+    rustdaw,
+    [
+        /// Schaltet zwischen hellem und dunklem Theme um (Strg+Umschalt+T).
+        ToggleTheme
+    ]
+);
 
 /// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
 ///
@@ -109,6 +118,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Wurzelansicht des Fensters: obere Leiste mit Transport und Pegel, Step Grid im Hauptbereich.
 pub struct Shell {
+    mode: ThemeMode,
     theme: Theme,
     state: ShellState,
     focus: FocusHandle,
@@ -126,7 +136,7 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// Erzeugt die Shell mit dem dunklen Theme über der gegebenen Verbindung und startet den
+    /// Erzeugt die Shell mit dem dunklen Theme (Start Modus) über der gegebenen Verbindung und startet den
     /// Timer, der sie abfragt. `rows` sind die Spuren, die das Step Grid zeigt.
     pub fn new(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, cx: &mut Context<Self>) -> Self {
         let grid = cx.new(|_| StepGrid::new(rows));
@@ -150,7 +160,8 @@ impl Shell {
             }
         });
         Self {
-            theme: Theme::dark(),
+            mode: ThemeMode::default(),
+            theme: Theme::for_mode(ThemeMode::default()),
             state: ShellState::new(link),
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
@@ -200,6 +211,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Schaltet das Theme um und gibt es an das Step Grid weiter.
+    pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.mode = self.mode.toggled();
+        self.theme = Theme::for_mode(self.mode);
+        let theme = self.theme;
+        self.grid.update(cx, |grid, cx| grid.set_theme(theme, cx));
+        cx.notify();
+    }
+
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.state.play();
         self.forward_events(cx);
@@ -232,11 +252,28 @@ impl Render for Shell {
         let status = self.status.clone().unwrap_or_default();
         let transport = transport::view(&self.state.transport, &t, cx);
         let meter = meter::view(&self.state.meter, &t);
+        let theme_label = match self.mode {
+            ThemeMode::Dark => "Hell",
+            ThemeMode::Light => "Dunkel",
+        };
+        let theme_button: Stateful<gpui::Div> = div()
+            .id("theme-toggle")
+            .flex()
+            .flex_none()
+            .items_center()
+            .px_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_color(Hsla::from(t.text))
+            .hover(|s| s.bg(Hsla::from(t.border)))
+            .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_theme(cx)))
+            .child(theme_label);
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
         div()
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
+            .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
             .flex()
             .flex_col()
             .size_full()
@@ -318,7 +355,9 @@ impl Render for Shell {
                     .text_xs()
                     .text_color(Hsla::from(t.text_muted))
                     .gap_4()
-                    .child(status),
+                    .child(status)
+                    .child(div().flex_1())
+                    .child(theme_button),
             )
     }
 }
