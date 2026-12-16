@@ -2,6 +2,8 @@
 
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
+/// Stereo Kompressor mit weichem Knie, externem Sidechain und Parallelmix.
+pub mod compressor;
 /// Stereo Delay mit Tempo Sync und Ping Pong.
 pub mod delay;
 /// Denormale im Audio Thread abschalten (FTZ und DAZ).
