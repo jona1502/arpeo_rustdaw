@@ -141,6 +141,9 @@ pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 /// Kennung: neues, leeres Projekt anlegen.
 pub const FILE_NEW_PROJECT: CommandId = CommandId("file.new_project");
 
+/// Kennung: alle Clip Anzeigen des Mixers löschen.
+pub const MIXER_RESET_CLIPS: CommandId = CommandId("mixer.reset_clips");
+
 /// Kennung: Tempo aus dem gewählten Audio Clip erkennen.
 pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
@@ -747,5 +750,17 @@ mod tests {
             .filter(|c| c.default_keys.contains(&"ctrl-,"))
             .count();
         assert_eq!(taken, 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_reset_clips_in_the_palette() {
+        let r = default_registry();
+        let info = r.get(MIXER_RESET_CLIPS).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "mixer.reset_clips");
+        assert_eq!(info.title, "Clip-Anzeigen zurücksetzen");
+        assert_eq!(info.category, "Mixer");
+        assert!(search(&r, "clip").contains(&MIXER_RESET_CLIPS));
+        assert!(search(&r, "zurücks").contains(&MIXER_RESET_CLIPS));
     }
 }

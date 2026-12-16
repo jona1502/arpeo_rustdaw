@@ -587,4 +587,19 @@ mod tests {
         assert_eq!(state.query(), "");
         assert_eq!(state.visible(), all_groups(&registry));
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mixer_group_explains_the_meter_clicks_and_the_reset_command() {
+        let groups = all_groups(&default_registry());
+        let mixer = rows_of(&groups, "Mixer");
+        let has = |text: &str| mixer.iter().any(|r| r.text.contains(text));
+        assert!(has("Clip-Anzeige"));
+        assert!(has("Peak"));
+        assert!(
+            mixer
+                .iter()
+                .any(|r| r.keys.contains("Clip-Anzeigen zurücksetzen"))
+        );
+    }
 }
