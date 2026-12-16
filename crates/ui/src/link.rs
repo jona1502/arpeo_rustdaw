@@ -47,30 +47,31 @@ mod recording {
 
     impl RecordingLink {
         pub(crate) fn new() -> Self {
-            let _ = Rc::clone(&Self::default().0);
-            todo!()
+            Self::default()
         }
 
         /// Alle bisher gesendeten Befehle in Reihenfolge.
         pub(crate) fn sent(&self) -> Vec<Command> {
-            let _ = &self.0.borrow().sent;
-            todo!()
+            self.0.borrow().sent.clone()
         }
 
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
-        pub(crate) fn push_event(&self, _event: Event) {
-            let _ = &self.0.borrow().queued;
-            todo!()
+        pub(crate) fn push_event(&self, event: Event) {
+            self.0.borrow_mut().queued.push_back(event);
         }
     }
 
     impl EngineLink for RecordingLink {
-        fn send(&mut self, _cmd: Command) {
-            todo!()
+        fn send(&mut self, cmd: Command) {
+            self.0.borrow_mut().sent.push(cmd);
         }
 
-        fn poll(&mut self, _sink: &mut dyn FnMut(Event)) {
-            todo!()
+        fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+            // Erst herausnehmen, dann liefern: der Sink darf die Verbindung wieder nutzen.
+            let events: Vec<Event> = self.0.borrow_mut().queued.drain(..).collect();
+            for event in events {
+                sink(event);
+            }
         }
     }
 }
@@ -81,7 +82,6 @@ mod tests {
     use rustdaw_model::TrackId;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn recording_link_collects_sent_commands_in_order() {
         let probe = RecordingLink::new();
         let mut link: Box<dyn EngineLink> = Box::new(probe.clone());
@@ -103,7 +103,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn recording_link_delivers_queued_events_once_and_in_order() {
         let probe = RecordingLink::new();
         let mut link = probe.clone();

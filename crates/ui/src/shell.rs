@@ -7,6 +7,7 @@ use crate::link::EngineLink;
 use crate::meter::MeterState;
 use crate::theme::Theme;
 use crate::transport::TransportState;
+use rustdaw_protocol::Command;
 
 /// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
 ///
@@ -23,39 +24,59 @@ pub struct ShellState {
 impl ShellState {
     /// Zustand mit Stille und gestopptem Transport über der gegebenen Verbindung.
     pub fn new(link: Box<dyn EngineLink>) -> Self {
-        let _ = Self {
+        Self {
             link,
             transport: TransportState::default(),
             meter: MeterState::new(),
-        };
-        todo!()
+        }
     }
 
     /// Schickt Play oder Stop, je nach bestätigtem Zustand, und holt die Antwort sofort ab.
     pub fn toggle_play(&mut self) {
-        todo!()
+        let cmd = self.transport.toggle();
+        self.send(cmd);
     }
 
     /// Schickt Play und holt die Antwort sofort ab.
     pub fn play(&mut self) {
-        let _ = &self.link;
-        todo!()
+        let cmd = self.transport.play();
+        self.send(cmd);
     }
 
     /// Schickt Stop und holt die Antwort sofort ab.
     pub fn stop(&mut self) {
-        todo!()
+        let cmd = self.transport.stop();
+        self.send(cmd);
     }
 
     /// Verschiebt das Tempo um `delta` BPM und holt die Antwort sofort ab.
-    pub fn nudge_bpm(&mut self, _delta: f32) {
-        todo!()
+    pub fn nudge_bpm(&mut self, delta: f32) {
+        let cmd = self.transport.nudge_bpm(delta);
+        self.send(cmd);
     }
 
     /// Lässt den Pegel um `dt` Sekunden fallen und liest alle neuen Ereignisse der Engine.
     /// Gibt `true` zurück, wenn sich etwas Sichtbares geändert hat.
-    pub fn poll(&mut self, _dt: f32) -> bool {
-        todo!()
+    pub fn poll(&mut self, dt: f32) -> bool {
+        let before = (self.transport, self.meter);
+        self.meter.tick(dt);
+        let Self {
+            link,
+            transport,
+            meter,
+        } = self;
+        link.poll(&mut |event| {
+            transport.apply(event);
+            meter.apply(event);
+        });
+        before != (self.transport, self.meter)
+    }
+
+    /// Schickt den Befehl und liest sofort, damit die Anzeige nicht bis zum nächsten Timer
+    /// Takt auf die Bestätigung wartet. Zwei schnelle Klicks rechnen so vom neuen Tempo aus.
+    fn send(&mut self, cmd: Command) {
+        self.link.send(cmd);
+        self.poll(0.0);
     }
 }
 
@@ -160,7 +181,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn starts_stopped_and_silent() {
         let (s, probe) = state();
         assert!(!s.transport.playing);
@@ -169,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn play_and_stop_send_their_commands() {
         let (mut s, probe) = state();
         s.play();
@@ -178,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_follows_the_confirmed_state() {
         let (mut s, probe) = state();
         s.toggle_play();
@@ -192,7 +210,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn answer_to_a_command_is_picked_up_without_waiting_for_the_timer() {
         let (mut s, probe) = state();
         probe.push_event(Event::Transport {
@@ -205,7 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nudge_sends_a_clamped_tempo() {
         let (mut s, probe) = state();
         s.nudge_bpm(10.0);
@@ -220,7 +236,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn poll_without_news_reports_no_change() {
         let (mut s, _probe) = state();
         assert!(!s.poll(0.016));
@@ -228,7 +243,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_event_is_a_change_and_the_decay_is_one_too() {
         let (mut s, probe) = state();
         probe.push_event(master(1.0));
@@ -239,7 +253,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn repeated_identical_level_with_decayed_meter_settles() {
         let (mut s, probe) = state();
         probe.push_event(master(1.0));

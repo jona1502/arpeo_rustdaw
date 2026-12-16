@@ -1,6 +1,6 @@
 //! Pegelanzeige ohne gpui: Umrechnung nach Dezibel, Peak Hold mit Abfall, Balkenhöhe.
 
-use rustdaw_protocol::Event;
+use rustdaw_protocol::{Event, MeterTarget};
 
 /// Untergrenze der Anzeige in Dezibel. Alles darunter gilt als Stille.
 pub const FLOOR_DB: f32 = -60.0;
@@ -9,13 +9,20 @@ pub const FALL_DB_PER_S: f32 = 20.0;
 
 /// Rechnet eine lineare Amplitude in Dezibel um, nach unten auf [`FLOOR_DB`] begrenzt.
 /// 1.0 ergibt 0 dB. Null, negative und nicht endliche Werte ergeben [`FLOOR_DB`].
-pub fn linear_to_db(_linear: f32) -> f32 {
-    todo!()
+pub fn linear_to_db(linear: f32) -> f32 {
+    if linear.is_finite() && linear > 0.0 {
+        (20.0 * linear.log10()).max(FLOOR_DB)
+    } else {
+        FLOOR_DB
+    }
 }
 
 /// Bildet Dezibel auf die Balkenhöhe 0 bis 1 ab: [`FLOOR_DB`] ist 0, 0 dB ist 1, linear in dB.
-pub fn db_to_fraction(_db: f32) -> f32 {
-    todo!()
+pub fn db_to_fraction(db: f32) -> f32 {
+    if db.is_nan() {
+        return 0.0;
+    }
+    ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
 }
 
 /// Gehaltene Pegel beider Kanäle. Ein neuer Peak setzt den Wert sofort hoch, danach fällt er
@@ -29,55 +36,71 @@ pub struct MeterState {
 
 impl Default for MeterState {
     fn default() -> Self {
-        todo!()
+        Self::new()
     }
 }
 
 impl MeterState {
     /// Zustand in Stille mit der Standard Abfallrate [`FALL_DB_PER_S`].
     pub fn new() -> Self {
-        todo!()
+        Self::with_fall_rate(FALL_DB_PER_S)
     }
 
     /// Wie [`MeterState::new`], aber mit eigener Abfallrate in dB pro Sekunde.
-    pub fn with_fall_rate(_db_per_s: f32) -> Self {
-        todo!()
+    pub fn with_fall_rate(db_per_s: f32) -> Self {
+        Self {
+            left_db: FLOOR_DB,
+            right_db: FLOOR_DB,
+            fall_db_per_s: db_per_s,
+        }
     }
 
     /// Lässt die gehaltenen Werte um `dt` Sekunden fallen. Negative und nicht endliche
     /// Zeiten ändern nichts. Die Zeit kommt von außen, damit der Zustand testbar bleibt.
-    pub fn tick(&mut self, _dt: f32) {
-        todo!()
+    pub fn tick(&mut self, dt: f32) {
+        if !(dt.is_finite() && dt > 0.0) {
+            return;
+        }
+        let fall = self.fall_db_per_s * dt;
+        self.left_db = (self.left_db - fall).max(FLOOR_DB);
+        self.right_db = (self.right_db - fall).max(FLOOR_DB);
     }
 
     /// Übernimmt lineare Peaks, ein Wert wirkt nur, wenn er über dem gehaltenen liegt.
-    pub fn push_peaks(&mut self, _peak_l: f32, _peak_r: f32) {
-        todo!()
+    pub fn push_peaks(&mut self, peak_l: f32, peak_r: f32) {
+        self.left_db = self.left_db.max(linear_to_db(peak_l));
+        self.right_db = self.right_db.max(linear_to_db(peak_r));
     }
 
     /// Übernimmt [`Event::Level`] für [`MeterTarget::Master`], alles andere ändert nichts.
-    pub fn apply(&mut self, _event: Event) {
-        todo!()
+    pub fn apply(&mut self, event: Event) {
+        if let Event::Level {
+            target: MeterTarget::Master,
+            level,
+        } = event
+        {
+            self.push_peaks(level.peak_l, level.peak_r);
+        }
     }
 
     /// Gehaltener Pegel links in dB.
     pub fn left_db(&self) -> f32 {
-        todo!()
+        self.left_db
     }
 
     /// Gehaltener Pegel rechts in dB.
     pub fn right_db(&self) -> f32 {
-        todo!()
+        self.right_db
     }
 
     /// Balkenhöhe links, 0 bis 1.
     pub fn left_bar(&self) -> f32 {
-        todo!()
+        db_to_fraction(self.left_db)
     }
 
     /// Balkenhöhe rechts, 0 bis 1.
     pub fn right_bar(&self) -> f32 {
-        todo!()
+        db_to_fraction(self.right_db)
     }
 }
 
@@ -85,7 +108,7 @@ impl MeterState {
 mod tests {
     use super::*;
     use rustdaw_model::TrackId;
-    use rustdaw_protocol::{Level, MeterTarget};
+    use rustdaw_protocol::Level;
 
     fn level(peak_l: f32, peak_r: f32) -> Level {
         Level {
@@ -101,21 +124,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unity_is_0_db_and_half_is_about_minus_6() {
         assert!(close(linear_to_db(1.0), 0.0));
         assert!(close(linear_to_db(0.5), -6.0206));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_and_tiny_values_give_the_floor() {
         assert_eq!(linear_to_db(0.0), FLOOR_DB);
         assert_eq!(linear_to_db(1e-9), FLOOR_DB);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn garbage_input_never_gives_nan() {
         for x in [-1.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let db = linear_to_db(x);
@@ -125,7 +145,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fraction_maps_floor_to_0_and_0_db_to_1() {
         assert_eq!(db_to_fraction(FLOOR_DB), 0.0);
         assert_eq!(db_to_fraction(0.0), 1.0);
@@ -133,7 +152,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fraction_stays_in_0_to_1() {
         for db in [-1000.0, -60.1, 0.1, 12.0, 1000.0, f32::NAN] {
             let f = db_to_fraction(db);
@@ -142,7 +160,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_state_is_silent() {
         let m = MeterState::new();
         assert_eq!(m.left_db(), FLOOR_DB);
@@ -152,7 +169,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn peak_rises_at_once() {
         let mut m = MeterState::new();
         m.push_peaks(1.0, 0.5);
@@ -162,7 +178,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn held_peak_falls_with_the_set_rate() {
         let mut m = MeterState::with_fall_rate(20.0);
         m.push_peaks(1.0, 1.0);
@@ -174,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn faster_rate_falls_faster() {
         let mut m = MeterState::with_fall_rate(40.0);
         m.push_peaks(1.0, 1.0);
@@ -183,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fall_stops_at_the_floor() {
         let mut m = MeterState::new();
         m.push_peaks(1.0, 1.0);
@@ -193,7 +206,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn lower_peak_does_not_pull_the_held_value_down() {
         let mut m = MeterState::new();
         m.push_peaks(1.0, 1.0);
@@ -203,7 +215,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_time_steps_change_nothing() {
         let mut m = MeterState::new();
         m.push_peaks(1.0, 1.0);
@@ -215,7 +226,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_event_for_master_updates_both_channels() {
         let mut m = MeterState::new();
         m.apply(Event::Level {
@@ -227,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_levels_and_other_events_are_ignored() {
         let mut m = MeterState::new();
         m.apply(Event::Level {
@@ -239,7 +248,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bars_stay_in_0_to_1_for_extreme_levels() {
         let mut m = MeterState::new();
         m.push_peaks(1000.0, f32::NAN);
