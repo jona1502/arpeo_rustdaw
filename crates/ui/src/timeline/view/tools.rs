@@ -5,7 +5,9 @@
 use super::*;
 use crate::timeline::edit::Preview;
 use crate::timeline::geometry::Rect;
-use crate::timeline::group::{group_move_edit, group_previews};
+use crate::timeline::group::{
+    group_duplicate_edit, group_move_edit, group_previews, group_resize_edit, group_resize_previews,
+};
 use crate::timeline::selection::rect_hits;
 
 impl TimelineView {
@@ -64,6 +66,21 @@ impl TimelineView {
                 .is_some_and(|pv| self.selection.contains(pv.clip))
     }
 
+    /// Der gegriffene Rand, wenn gerade die ganze Auswahl am Rand gezogen wird: ein Zug am
+    /// Rand eines Clips der Auswahl, die mehr als einen Clip hat.
+    fn group_resize_zone(&self) -> Option<GrabZone> {
+        let zone = self
+            .drag
+            .zone()
+            .filter(|z| matches!(z, GrabZone::LeftEdge | GrabZone::RightEdge))?;
+        let in_group = self.selection.len() > 1
+            && self
+                .drag
+                .preview()
+                .is_some_and(|pv| self.selection.contains(pv.clip));
+        in_group.then_some(zone)
+    }
+
     /// Die Vorschauen aller gezogenen Clips für das Zeichnen.
     pub(super) fn drag_previews(&self) -> Vec<Preview> {
         let Some(pv) = self.drag.preview() else {
@@ -71,6 +88,14 @@ impl TimelineView {
         };
         if self.group_active() {
             group_previews(&self.project, self.selection.ids(), pv)
+        } else if let Some(zone) = self.group_resize_zone() {
+            group_resize_previews(
+                &self.project,
+                self.selection.ids(),
+                pv,
+                zone,
+                self.drag_snap,
+            )
         } else {
             vec![pv]
         }
@@ -90,6 +115,21 @@ impl TimelineView {
             self.drag.cancel();
             if let Some(preview) = preview {
                 self.finish_group_drag(preview, copy, cx);
+            }
+        } else if let Some(zone) = self.group_resize_zone() {
+            let preview = self.drag.preview();
+            self.drag.cancel();
+            if let Some(preview) = preview {
+                let previews = group_resize_previews(
+                    &self.project,
+                    self.selection.ids(),
+                    preview,
+                    zone,
+                    self.drag_snap,
+                );
+                if let Some(edit) = group_resize_edit(&self.project, &previews) {
+                    self.emit_group_edit(edit, cx);
+                }
             }
         } else {
             let project = &mut self.project;
@@ -131,6 +171,25 @@ impl TimelineView {
             self.selection.apply_hits(&copies, false);
             self.emit_primary(cx);
         }
+    }
+
+    /// Dupliziert die ganze Auswahl als einen Schritt und wählt die Kopien.
+    pub(super) fn duplicate_group(&mut self, cx: &mut Context<Self>) {
+        if self.drag.is_dragging() {
+            return;
+        }
+        // Die Kennungen kommen von einer Kopie des Zählers, `emit_group_edit` zieht ihn nach.
+        let mut counter = (*self.project).clone();
+        let Some(edit) = group_duplicate_edit(&self.project, self.selection.ids(), || {
+            counter.next_clip_id()
+        }) else {
+            return;
+        };
+        let copies = edit.new_clip_ids();
+        self.emit_group_edit(edit, cx);
+        self.selection.apply_hits(&copies, false);
+        self.emit_primary(cx);
+        cx.notify();
     }
 
     /// Beginnt einen Rahmen bei `(x, y)`. Umschalt oder Strg ergänzen die Auswahl.

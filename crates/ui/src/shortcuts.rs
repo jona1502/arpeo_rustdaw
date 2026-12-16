@@ -91,7 +91,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         rows: &[
             ("Entf / Rücktaste", "Gewählte Clips löschen"),
             ("Strg+A", "Alle Clips wählen"),
-            ("Strg+D", "Gewählten Clip direkt dahinter duplizieren"),
+            (
+                "Strg+D",
+                "Gewählte Clips direkt hinter der Auswahl duplizieren",
+            ),
             ("S", "Gewählten Clip am Abspielkopf teilen"),
             (
                 "Esc",

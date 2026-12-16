@@ -16,7 +16,7 @@ actions!(
     [
         /// Löscht die gewählten Clips (Entf, Rücktaste).
         DeleteClip,
-        /// Dupliziert den gewählten Clip direkt dahinter (Strg+D).
+        /// Dupliziert die gewählten Clips direkt dahinter (Strg+D).
         DuplicateClip,
         /// Teilt den gewählten Clip am Abspielkopf (S).
         SplitClip,
