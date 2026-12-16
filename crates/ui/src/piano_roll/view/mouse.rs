@@ -59,6 +59,7 @@ impl PianoRollView {
     ) {
         let focus = self.focus_handle(window, cx);
         window.focus(&focus, cx);
+        self.lane_menu = None;
         self.sync();
         let Some(layout) = self.layout() else {
             return;

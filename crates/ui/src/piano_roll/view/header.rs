@@ -8,6 +8,7 @@ use gpui::{
 
 use super::super::look::hover_text;
 use super::super::notes::pitch_name;
+use super::super::tools::dialog::ToolKind;
 use super::PianoRollView;
 use crate::design::FONT_SMALL;
 
@@ -37,6 +38,9 @@ impl PianoRollView {
             .child(self.header_button(chord, cx, |v, _| v.chord = v.chord.next()))
             .child(self.step_button(cx))
             .child(self.typing_button(cx))
+            .child(self.tool_button("Quantisieren…", ToolKind::Quantize, cx))
+            .child(self.tool_button("Humanisieren…", ToolKind::Humanize, cx))
+            .child(self.tool_button("Legato…", ToolKind::Legato, cx))
             .when(self.typing_mode, |d| {
                 d.child(self.styled_button(
                     "Quantisieren".to_owned(),
@@ -95,6 +99,44 @@ impl PianoRollView {
             cx,
             Self::toggle_typing_mode,
         )
+    }
+
+    /// Knopf, der den Werkzeug Dialog `kind` öffnet, gefärbt solange er offen ist.
+    fn tool_button(
+        &self,
+        label: &'static str,
+        kind: ToolKind,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let bg = if self.tool_open == Some(kind) {
+            t.control.mix(t.accent, 45)
+        } else {
+            t.control
+        };
+        div()
+            .flex()
+            .items_center()
+            .px(px(8.0))
+            .h(px(HEADER_H - 6.0))
+            .rounded(px(4.0))
+            .bg(Hsla::from(bg))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(t.text))
+            .cursor_pointer()
+            .child(SharedString::from(label))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.open_tool(kind, cx);
+                    if let Some(focus) = &this.focus {
+                        window.focus(focus, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
     }
 
     /// Oktave und Velocity des Tastaturklaviers, zum Beispiel "C4 · Velocity 100".
