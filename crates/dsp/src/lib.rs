@@ -2,6 +2,7 @@
 
 pub mod biquad;
 pub mod effect;
+pub mod eq;
 pub mod gain;
 pub mod samples;
 pub mod sanitize;
