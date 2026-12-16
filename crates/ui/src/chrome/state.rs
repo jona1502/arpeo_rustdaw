@@ -79,6 +79,8 @@ pub struct ChromeState {
     pub volume_track: Rc<Cell<(f32, f32)>>,
     /// Format der Zeitanzeige, ein Klick darauf schaltet weiter.
     pub time_format: TimeFormat,
+    /// Auto BPM an. Nur Anzeige, eine Tempo Erkennung gibt es noch nicht.
+    pub auto_bpm: bool,
 }
 
 impl ChromeState {
@@ -96,7 +98,13 @@ impl ChromeState {
             volume_dragging: false,
             volume_track: Rc::new(Cell::new((0.0, 0.0))),
             time_format: TimeFormat::default(),
+            auto_bpm: false,
         }
+    }
+
+    /// Schaltet Auto BPM an oder aus (Rechtsklick auf die BPM Zahl oder Klick auf das Feld).
+    pub fn toggle_auto_bpm(&mut self) {
+        self.auto_bpm = !self.auto_bpm;
     }
 
     /// Die Taktart zu Beginn des Songs.
@@ -159,6 +167,16 @@ mod tests {
 
     fn state() -> ChromeState {
         ChromeState::new(AudioInfo::mock())
+    }
+
+    #[test]
+    fn auto_bpm_starts_off_and_toggles() {
+        let mut s = state();
+        assert!(!s.auto_bpm);
+        s.toggle_auto_bpm();
+        assert!(s.auto_bpm);
+        s.toggle_auto_bpm();
+        assert!(!s.auto_bpm);
     }
 
     #[test]
