@@ -13,14 +13,31 @@ pub struct Color {
 
 impl Color {
     /// Zerlegt einen Wert der Form `0xRRGGBB`.
-    pub const fn hex(_rgb: u32) -> Self {
-        Self { r: 0, g: 0, b: 0 }
+    pub const fn hex(rgb: u32) -> Self {
+        Self {
+            r: (rgb >> 16) as u8,
+            g: (rgb >> 8) as u8,
+            b: rgb as u8,
+        }
+    }
+
+    /// Relative Luminanz nach WCAG 2 (0 schwarz, 1 weiß).
+    fn luminance(self) -> f32 {
+        fn linear(c: u8) -> f32 {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
     }
 }
 
 impl From<Color> for gpui::Hsla {
-    fn from(_c: Color) -> Self {
-        gpui::Hsla::default()
+    fn from(c: Color) -> Self {
+        gpui::rgb(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).into()
     }
 }
 
@@ -44,20 +61,21 @@ pub struct Theme {
 impl Theme {
     /// Das dunkle Theme.
     pub const fn dark() -> Self {
-        let z = Color::hex(0);
         Self {
-            background: z,
-            surface: z,
-            border: z,
-            text: z,
-            text_muted: z,
-            accent: z,
+            background: Color::hex(0x16181d),
+            surface: Color::hex(0x1f2229),
+            border: Color::hex(0x343842),
+            text: Color::hex(0xe6e8ee),
+            text_muted: Color::hex(0xa0a6b4),
+            accent: Color::hex(0x4f8cff),
         }
     }
 
     /// Kontrastverhältnis zweier Farben nach WCAG 2, Werte von 1 bis 21.
-    pub fn contrast_ratio(_a: Color, _b: Color) -> f32 {
-        0.0
+    pub fn contrast_ratio(a: Color, b: Color) -> f32 {
+        let (la, lb) = (a.luminance(), b.luminance());
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
     }
 }
 
@@ -69,7 +87,6 @@ mod tests {
     const WHITE: Color = Color::hex(0xffffff);
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hex_splits_channels() {
         assert_eq!(
             Color::hex(0x1234ab),
@@ -82,7 +99,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn contrast_black_white_is_21_and_symmetric() {
         let ab = Theme::contrast_ratio(BLACK, WHITE);
         let ba = Theme::contrast_ratio(WHITE, BLACK);
@@ -91,7 +107,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dark_text_contrast_is_sufficient() {
         let t = Theme::dark();
         assert!(Theme::contrast_ratio(t.text, t.background) >= 7.0);
@@ -99,7 +114,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dark_surfaces_are_distinct() {
         let t = Theme::dark();
         assert_ne!(t.background, t.surface);
