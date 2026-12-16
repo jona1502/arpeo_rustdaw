@@ -1,7 +1,8 @@
 //! Filter, Huellkurven, Oszillatoren, Effekte und Instrumente.
-
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
+/// Stereo Delay mit Tempo Sync und Ping Pong.
+pub mod delay;
 /// Gemeinsame Schnittstelle `Effect` fuer Stereo Effekte.
 pub mod effect;
 /// ADSR Huellkurve, auch fuer andere Instrumente wiederverwendbar.
