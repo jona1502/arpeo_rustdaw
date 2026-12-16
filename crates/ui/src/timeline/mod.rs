@@ -1,4 +1,12 @@
 //! Zeitleiste der Song Seite.
+//!
+//! Bausteine für die Song Seite:
+//!
+//! * [`view::TimelineView`] ist die Zeitleiste rechts (Lineal, Sektionen, Akkorde, Spurzeilen),
+//!   sie meldet [`view::TimelineEvent`]s.
+//! * [`toolstrip::Toolstrip`] ist die Werkzeugleiste, sie meldet [`toolstrip::ToolstripEvent`]s,
+//!   die die Seite mit [`view::TimelineView::handle_toolstrip`] weitergibt.
+//! * Der Rest ist Logik ohne gpui: [`viewport`], [`geometry`], [`input`], [`peaks`].
 
 pub mod canvas;
 pub mod fixture;
@@ -6,4 +14,5 @@ pub mod geometry;
 pub mod input;
 pub mod peaks;
 pub mod toolstrip;
+pub mod view;
 pub mod viewport;
