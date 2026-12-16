@@ -58,7 +58,7 @@ impl Clip {
     /// Das Ende auf der Zeitleiste (exklusiv), sättigt bei `u64::MAX`.
     #[must_use]
     pub fn end(&self) -> Tick {
-        todo!()
+        self.start.saturating_add(self.length)
     }
 }
 
@@ -82,14 +82,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_end_is_start_plus_length() {
         assert_eq!(audio_clip(3840, 7680).end(), Tick(11_520));
         assert_eq!(audio_clip(0, 0).end(), Tick::ZERO);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_end_saturates() {
         assert_eq!(audio_clip(u64::MAX - 1, 10).end(), Tick(u64::MAX));
     }

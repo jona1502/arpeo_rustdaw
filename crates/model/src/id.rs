@@ -2,8 +2,9 @@
 
 /// Kennung einer Spur.
 ///
-/// Der Wert ist stabil über die Lebenszeit eines Projekts. Die Vergabe (wer zählt, ob Lücken
-/// wiederverwendet werden) ist noch nicht festgelegt und kommt in einer späteren Änderung.
+/// Der Wert ist stabil über die Lebenszeit eines Projekts. Im Projekt vergibt
+/// `Project::next_track_id` die Kennungen, ob Lücken wiederverwendet werden, ist nicht
+/// festgelegt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TrackId(pub u32);
 

@@ -103,15 +103,30 @@ impl Track {
     /// Legt eine Spur an: nicht stumm, nicht solo, nicht scharf, 0 dB, Mitte, alle Plätze
     /// frei, ohne Clips.
     #[must_use]
-    pub fn new(_id: TrackId, _name: impl Into<String>, _color: Rgb, _kind: TrackKind) -> Self {
-        todo!()
+    pub fn new(id: TrackId, name: impl Into<String>, color: Rgb, kind: TrackKind) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            color,
+            kind,
+            mute: false,
+            solo: false,
+            rec_arm: false,
+            volume_db: 0.0,
+            pan: 0.0,
+            inserts: std::array::from_fn(|_| Slot::Empty),
+            sends: [Send::default(); SEND_SLOTS],
+            clips: Vec::new(),
+        }
     }
 
     /// Die Clips, die den Bereich `[start, end)` berühren. Clips ohne Länge werden nie
     /// geliefert, ebenso keine Clips bei einem leeren Bereich (`start >= end`). Ein Clip, der
     /// genau am Rand endet oder beginnt, liegt außerhalb.
-    pub fn clips_in_range(&self, _start: Tick, _end: Tick) -> impl Iterator<Item = &Clip> + '_ {
-        std::iter::empty()
+    pub fn clips_in_range(&self, start: Tick, end: Tick) -> impl Iterator<Item = &Clip> + '_ {
+        self.clips.iter().filter(move |c| {
+            start < end && c.length > Tick::ZERO && c.start < end && c.end() > start
+        })
     }
 }
 
@@ -150,7 +165,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_track_has_neutral_mixer_state_and_free_slots() {
         let track = Track::new(TrackId(7), "Bass", Rgb(1, 2, 3), TrackKind::Midi);
         assert_eq!(track.id, TrackId(7));
@@ -168,7 +182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clips_in_range_returns_overlapping_clips_in_stored_order() {
         let track = track_with(vec![
             clip(1, 0, 3840),
@@ -182,7 +195,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clips_in_range_excludes_clips_that_only_touch_the_edges() {
         let track = track_with(vec![clip(1, 0, 3840), clip(2, 7680, 3840)]);
         // Clip 1 endet genau bei 3840, Clip 2 beginnt genau bei 7680.
@@ -191,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clips_in_range_ignores_empty_ranges_and_empty_clips() {
         let track = track_with(vec![clip(1, 0, 3840), clip(2, 100, 0)]);
         assert_eq!(ids(&track, 50, 200), [1]);
@@ -200,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clips_in_range_handles_clips_at_the_end_of_time() {
         let track = track_with(vec![clip(1, u64::MAX - 10, 100)]);
         assert_eq!(ids(&track, u64::MAX - 5, u64::MAX), [1]);

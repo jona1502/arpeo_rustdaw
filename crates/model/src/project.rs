@@ -23,7 +23,7 @@ impl Section {
     /// Das Ende (exklusiv), sättigt bei `u64::MAX`.
     #[must_use]
     pub fn end(&self) -> Tick {
-        todo!()
+        self.start.saturating_add(self.length)
     }
 }
 
@@ -63,35 +63,45 @@ pub struct Project {
 impl Project {
     /// Legt ein leeres Projekt an: 120 bpm in 4/4, ohne Spuren, Abschnitte und Akkorde.
     #[must_use]
-    pub fn new(_name: impl Into<String>) -> Self {
-        todo!()
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
     }
 
     /// Vergibt die nächste freie [`TrackId`]. Sie zählt ab 0 und sättigt bei `u32::MAX`.
     pub fn next_track_id(&mut self) -> TrackId {
-        todo!()
+        TrackId(take_id(&mut self.next_track))
     }
 
     /// Vergibt die nächste freie [`ClipId`], ab 0, sättigend.
     pub fn next_clip_id(&mut self) -> ClipId {
-        todo!()
+        ClipId(take_id(&mut self.next_clip))
     }
 
     /// Vergibt die nächste freie [`SectionId`], ab 0, sättigend.
     pub fn next_section_id(&mut self) -> SectionId {
-        todo!()
+        SectionId(take_id(&mut self.next_section))
     }
 
     /// Findet eine Spur über ihre Kennung.
     #[must_use]
-    pub fn track(&self, _id: TrackId) -> Option<&Track> {
-        todo!()
+    pub fn track(&self, id: TrackId) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.id == id)
     }
 
     /// Findet eine Spur über ihre Kennung zum Ändern.
-    pub fn track_mut(&mut self, _id: TrackId) -> Option<&mut Track> {
-        todo!()
+    pub fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|t| t.id == id)
     }
+}
+
+/// Gibt den Zählerstand zurück und zählt weiter. Bei `u32::MAX` bleibt der Zähler stehen.
+fn take_id(counter: &mut u32) -> u32 {
+    let id = *counter;
+    *counter = id.saturating_add(1);
+    id
 }
 
 #[cfg(test)]
@@ -113,7 +123,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn section_end_is_start_plus_length_and_saturates() {
         let section = |start, length| Section {
             id: SectionId(0),
@@ -127,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_project_is_empty_with_default_tempo_map() {
         let project = Project::new("Night Passage");
         assert_eq!(project.name, "Night Passage");
@@ -139,7 +147,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ids_are_handed_out_in_order_and_independently() {
         let mut project = Project::new("x");
         assert_eq!(project.next_track_id(), TrackId(0));
@@ -151,7 +158,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ids_saturate_instead_of_panicking() {
         let mut project = Project::new("x");
         project.next_track = u32::MAX;
@@ -164,7 +170,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_finds_by_id() {
         let project = project_with_tracks(&[4, 2, 9]);
         assert_eq!(
@@ -177,7 +182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_mut_changes_the_stored_track() {
         let mut project = project_with_tracks(&[1, 2]);
         project.track_mut(TrackId(2)).expect("track 2 exists").mute = true;
