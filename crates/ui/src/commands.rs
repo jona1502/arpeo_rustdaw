@@ -155,7 +155,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 34] = [
+    const DEFAULTS: [CommandInfo; 37] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -256,6 +256,24 @@ pub fn default_registry() -> CommandRegistry {
             id: VIEW_FIT_SELECTION,
             title: "Auswahl zeigen",
             category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: MARKER_ADD,
+            title: "Marker setzen",
+            category: "Marker",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: MARKER_PREV,
+            title: "Zum vorigen Marker springen",
+            category: "Marker",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: MARKER_NEXT,
+            title: "Zum nächsten Marker springen",
+            category: "Marker",
             default_keys: &[],
         },
         CommandInfo {
@@ -613,7 +631,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_marker_commands_without_global_keys() {
         let r = default_registry();
         for (id, text, title) in [
