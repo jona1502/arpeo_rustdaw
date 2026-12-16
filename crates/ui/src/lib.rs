@@ -60,6 +60,38 @@ use shell::{Redo, Undo};
 use step_grid::TrackRow;
 use transport::TogglePlay;
 
+/// Die Kürzel, die nicht zu einem einzelnen Bereich gehören: die der Shell, die Ausnahmen für
+/// Eingabefelder und die der Effektfenster. Die Bereiche binden ihre eigenen Kürzel selbst
+/// (etwa [`timeline::actions::bind_keys`]).
+pub fn global_key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("space", TogglePlay, Some("Shell")),
+        KeyBinding::new("ctrl-z", Undo, Some("Shell")),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("Shell")),
+        KeyBinding::new("ctrl-y", Redo, Some("Shell")),
+        KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
+        KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
+        KeyBinding::new("f1", shell::ShowShortcuts, Some("Shell")),
+        KeyBinding::new("ctrl-,", shell::OpenSettings, Some("Shell")),
+        KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
+        KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
+        KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
+        KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
+        // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text.
+        KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
+        KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
+        // Dasselbe im Filterfeld des Browsers.
+        KeyBinding::new("space", gpui::NoAction, Some("BrowserFilter")),
+        KeyBinding::new("tab", gpui::NoAction, Some("BrowserFilter")),
+        // Effektfenster liegen neben dem Shell Kontext, brauchen aber Transport und Undo.
+        KeyBinding::new("space", TogglePlay, Some("EffectWindow")),
+        KeyBinding::new("ctrl-z", Undo, Some("EffectWindow")),
+        KeyBinding::new("ctrl-shift-z", Redo, Some("EffectWindow")),
+        KeyBinding::new("ctrl-y", Redo, Some("EffectWindow")),
+        KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
+    ]
+}
+
 /// Öffnet das Hauptfenster und läuft, bis es geschlossen wird.
 ///
 /// `link` ist die Verbindung zur Engine, die der Aufrufer einspeist. Die Oberfläche kennt nur
@@ -164,32 +196,7 @@ pub fn run_with_detector(
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             assets::install_fonts(cx);
-            cx.bind_keys([
-                KeyBinding::new("space", TogglePlay, Some("Shell")),
-                KeyBinding::new("ctrl-z", Undo, Some("Shell")),
-                KeyBinding::new("ctrl-shift-z", Redo, Some("Shell")),
-                KeyBinding::new("ctrl-y", Redo, Some("Shell")),
-                KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
-                KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
-                KeyBinding::new("f1", shell::ShowShortcuts, Some("Shell")),
-                KeyBinding::new("ctrl-,", shell::OpenSettings, Some("Shell")),
-                KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
-                KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
-                KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
-                KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
-                // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text.
-                KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
-                KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
-                // Dasselbe im Filterfeld des Browsers.
-                KeyBinding::new("space", gpui::NoAction, Some("BrowserFilter")),
-                KeyBinding::new("tab", gpui::NoAction, Some("BrowserFilter")),
-                // Effektfenster liegen neben dem Shell Kontext, brauchen aber Transport und Undo.
-                KeyBinding::new("space", TogglePlay, Some("EffectWindow")),
-                KeyBinding::new("ctrl-z", Undo, Some("EffectWindow")),
-                KeyBinding::new("ctrl-shift-z", Redo, Some("EffectWindow")),
-                KeyBinding::new("ctrl-y", Redo, Some("EffectWindow")),
-                KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
-            ]);
+            cx.bind_keys(global_key_bindings());
             timeline::actions::bind_keys(cx);
             song::track_actions::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
