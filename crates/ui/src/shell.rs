@@ -1,5 +1,6 @@
 //! Fensterrahmen mit Leiste, Seitenleiste, Hauptbereich und Statusleiste.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use gpui::{
 
 use crate::audio_settings::{AudioDevices, AudioHost};
 use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
-use crate::bpm_ask::{BpmAnswer, DETECT_PENDING_MESSAGE, Decision, answer_to_store, decide};
+use crate::bpm_ask::{BpmAnswer, Decision, answer_to_store, decide};
 use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
@@ -61,6 +62,9 @@ use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{StepGrid, TrackRow};
+use crate::tempo_detect::{
+    NoDetector, TempoDetector, detect_first, detected_message, file_names, missing_message,
+};
 use crate::theme::{Theme, ThemeMode};
 use crate::timeline::edit::resize_edit;
 use crate::timeline::viewport::Snap;
@@ -212,6 +216,19 @@ impl ShellState {
         self.send(cmd);
     }
 
+    /// Setzt das Tempo auf `bpm` (etwa nach der Tempo Erkennung) und zeichnet es als Edit auf,
+    /// wenn es sich ändert. Das `from` ist das zuletzt bestätigte Tempo.
+    pub fn set_bpm(&mut self, bpm: f32) {
+        let from = self.transport.bpm;
+        let cmd = self.transport.set_bpm(bpm);
+        if let Command::SetTempo { bpm: to } = cmd
+            && to != from
+        {
+            self.history.push(SetTempoEdit { from, to });
+        }
+        self.send(cmd);
+    }
+
     /// Lässt den Pegel um `dt` Sekunden fallen und liest alle neuen Ereignisse der Engine.
     /// Gibt `true` zurück, wenn sich etwas Sichtbares geändert hat.
     pub fn poll(&mut self, dt: f32) -> bool {
@@ -302,7 +319,9 @@ pub struct Shell {
     bpm_dialog: Option<(Entity<BpmDialog>, Subscription)>,
     /// Die Dateien, nach denen gefragt werden soll. Das Fenster öffnet beim nächsten Zeichnen
     /// (dort gibt es das Fenster für den Fokus), und es gehört zu diesen Dateien.
-    bpm_request: Option<Vec<String>>,
+    bpm_request: Option<Vec<PathBuf>>,
+    /// Erkennt das Tempo der importierten Dateien (die app setzt es um, siehe [`TempoDetector`]).
+    detector: Arc<dyn TempoDetector>,
     /// Ein Befehl will die Übersicht öffnen, das geschieht beim nächsten Zeichnen (dort gibt es
     /// das Fenster für den Fokus).
     shortcuts_requested: bool,
@@ -335,7 +354,7 @@ impl Shell {
                 SongEvent::Status(text) => {
                     shell.status = Some((text.clone().into(), Instant::now()));
                 }
-                SongEvent::AudioImported(names) => shell.on_audio_imported(names, cx),
+                SongEvent::AudioImported(paths) => shell.on_audio_imported(paths, cx),
                 SongEvent::Arrange(edit) => shell.state.record(edit.clone()),
                 SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
@@ -414,6 +433,7 @@ impl Shell {
             prefs: Rc::new(MemoryPreferences::default()),
             bpm_dialog: None,
             bpm_request: None,
+            detector: Arc::new(NoDetector),
             _poller: poller,
         }
     }
@@ -479,37 +499,82 @@ impl Shell {
         self.prefs = prefs;
     }
 
+    /// Reicht die Tempo Erkennung an die Shell weiter (siehe [`TempoDetector`]). Ohne sie findet
+    /// "Erkennen" nie ein Tempo.
+    pub fn set_tempo_detector(&mut self, detector: Arc<dyn TempoDetector>) {
+        self.detector = detector;
+    }
+
     /// Audio Dateien sind importiert (ein Undo Schritt ist schon aufgezeichnet). Fragt je nach
     /// Auto BPM und gemerkter Antwort, erkennt gleich oder tut nichts (siehe [`decide`]).
-    fn on_audio_imported(&mut self, names: &[String], cx: &mut Context<Self>) {
+    fn on_audio_imported(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         match decide(self.chrome.auto_bpm, self.prefs.bpm_answer()) {
-            Decision::Ask => self.bpm_request = Some(names.to_vec()),
-            Decision::Detect => self.detect_tempo(names, cx),
+            Decision::Ask => self.bpm_request = Some(paths.to_vec()),
+            Decision::Detect => self.detect_tempo(paths, cx),
             Decision::Skip => {}
         }
         cx.notify();
     }
 
-    /// Die eine Stelle, an der später die Tempo Erkennung für `names` (Dateinamen der gerade
-    /// importierten Clips) angeschlossen wird. Bis es sie gibt (TECHSTACK, offene Frage 6),
-    /// meldet sie nur, dass sie folgt, und ändert nichts am Song.
-    fn detect_tempo(&mut self, names: &[String], cx: &mut Context<Self>) {
-        let _ = names;
-        self.status = Some((DETECT_PENDING_MESSAGE.into(), Instant::now()));
+    /// Erkennt das Tempo der gerade importierten Dateien in einem Hintergrund Task (Dekodieren
+    /// und Analyse dauern, die Oberfläche bleibt frei). Die erste Datei mit Tempo gewinnt, das
+    /// Tempo wird danach als ein Edit gesetzt (siehe [`Shell::finish_detect`]).
+    fn detect_tempo(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let names = file_names(paths);
+        self.status = Some((
+            format!("Tempo wird erkannt: {}", names.join(", ")).into(),
+            Instant::now(),
+        ));
+        let detector = self.detector.clone();
+        let paths = paths.to_vec();
+        let work = cx.background_spawn(async move { detect_first(detector.as_ref(), &paths) });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            // Schlägt das fehl, ist die Shell weg und es gibt nichts mehr zu setzen.
+            this.update(cx, |shell, cx| shell.finish_detect(found, &names, cx))
+                .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Zweiter Teil von [`Shell::detect_tempo`] im UI Thread: setzt das Tempo (rückgängig
+    /// machbar) und meldet, oder meldet, dass keine Datei ein Tempo hatte.
+    fn finish_detect(
+        &mut self,
+        found: Option<(f64, String)>,
+        names: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let message = match found {
+            Some((bpm, name)) => {
+                self.state.set_bpm(bpm as f32);
+                self.forward_events(cx);
+                detected_message(bpm, &name)
+            }
+            None => missing_message(names),
+        };
+        self.status = Some((message.into(), Instant::now()));
         cx.notify();
     }
 
     /// Öffnet das Fenster "BPM automatisch erkennen?" mit Fokus darin. Ein schon offenes wird
     /// durch das neue ersetzt.
-    fn open_bpm_dialog(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_bpm_dialog(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let theme = self.theme;
+        let names = file_names(&paths);
         let dialog = cx.new(|cx| BpmDialog::new(&names, theme, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
             move |shell, _dialog, event: &BpmDialogEvent, window, cx| {
                 let BpmDialogEvent::Answer { answer, remember } = *event;
-                shell.answer_bpm_dialog(answer, remember, &names, window, cx);
+                shell.answer_bpm_dialog(answer, remember, &paths, window, cx);
             },
         );
         let focus = dialog.read(cx).focus_handle(cx);
@@ -524,7 +589,7 @@ impl Shell {
         &mut self,
         answer: BpmAnswer,
         remember: bool,
-        names: &[String],
+        paths: &[PathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -535,7 +600,7 @@ impl Shell {
             window.focus(&self.focus, cx);
         }
         if answer == BpmAnswer::Detect {
-            self.detect_tempo(names, cx);
+            self.detect_tempo(paths, cx);
         }
         cx.notify();
     }
@@ -1132,8 +1197,8 @@ impl Render for Shell {
         if std::mem::take(&mut self.shortcuts_requested) && self.shortcuts.is_none() {
             self.toggle_shortcuts(window, cx);
         }
-        if let Some(names) = self.bpm_request.take() {
-            self.open_bpm_dialog(names, window, cx);
+        if let Some(paths) = self.bpm_request.take() {
+            self.open_bpm_dialog(paths, window, cx);
         }
         let area = Self::dock_area(window);
         let left_w = self.docks.visible_size(DockSide::Left, area);
@@ -1649,6 +1714,29 @@ mod tests {
                 Command::SetTempo { bpm: 120.0 }
             ]
         );
+    }
+
+    #[test]
+    fn setting_the_tempo_is_one_undoable_edit() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 120.0);
+        s.poll(0.0);
+        s.set_bpm(128.0);
+        assert_eq!(
+            s.history().undo_label().as_deref(),
+            Some("Tempo auf 128 BPM")
+        );
+        assert_eq!(s.undo(), vec![Command::SetTempo { bpm: 120.0 }]);
+        assert_eq!(probe.sent()[0], Command::SetTempo { bpm: 128.0 });
+    }
+
+    #[test]
+    fn setting_the_same_tempo_records_nothing() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 128.0);
+        s.poll(0.0);
+        s.set_bpm(128.0);
+        assert!(!s.history().can_undo());
     }
 
     #[test]

@@ -322,6 +322,8 @@ pub struct ImportReport {
     /// Dateinamen (mit Endung) der angelegten Clips, in der Reihenfolge der Dateien. Die Frage
     /// nach der Tempo Erkennung nennt sie.
     pub file_names: Vec<String>,
+    /// Pfade derselben Clips in derselben Reihenfolge. Die Tempo Erkennung liest sie.
+    pub file_paths: Vec<PathBuf>,
 }
 
 impl ImportReport {
@@ -533,6 +535,7 @@ pub fn plan_import(
                 .file_name()
                 .map_or_else(|| name.clone(), |f| f.to_string_lossy().into_owned()),
         );
+        report.file_paths.push(item.path.clone());
         let existing = if target.keep_track {
             loop {
                 match project.tracks.get(cursor) {

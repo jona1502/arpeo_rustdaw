@@ -21,6 +21,7 @@ use rustdaw_app::audio_conf;
 use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::decode_probe::AnyProbe;
+use rustdaw_app::tempo_decode::AnalysisDetector;
 use rustdaw_app::ui_conf::{self, FilePreferences};
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
 use rustdaw_ui::chrome::AudioInfo;
@@ -28,6 +29,7 @@ use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::step_grid::TrackRow;
+use rustdaw_ui::tempo_detect::{FixedDetector, TempoDetector};
 
 /// Ob die Mock Engine ausdrücklich verlangt ist, per Argument oder Umgebungsvariable.
 fn mock_requested() -> bool {
@@ -116,5 +118,19 @@ fn main() {
     } else {
         Rc::new(FilePreferences::open(ui_conf::default_path()))
     };
-    rustdaw_ui::run_with_preferences(link, rows, audio, Arc::new(AnyProbe), devices, prefs);
+    // Die Mock Engine meldet ein festes Tempo, ohne Dateien zu dekodieren.
+    let detector: Arc<dyn TempoDetector> = if mock_requested() {
+        Arc::new(FixedDetector(128.0))
+    } else {
+        Arc::new(AnalysisDetector)
+    };
+    rustdaw_ui::run_with_detector(
+        link,
+        rows,
+        audio,
+        Arc::new(AnyProbe),
+        devices,
+        prefs,
+        detector,
+    );
 }

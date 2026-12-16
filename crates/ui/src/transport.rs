@@ -88,6 +88,13 @@ impl TransportState {
             bpm: (self.bpm + delta).clamp(BPM_MIN, BPM_MAX),
         }
     }
+
+    /// Befehl, der das Tempo auf `bpm` setzt, begrenzt auf [`BPM_MIN`] bis [`BPM_MAX`].
+    pub fn set_bpm(&self, bpm: f32) -> Command {
+        Command::SetTempo {
+            bpm: bpm.clamp(BPM_MIN, BPM_MAX),
+        }
+    }
 }
 
 /// Text der Tempo Anzeige: ganze Zahl, bei Bruchteil eine Nachkommastelle.
@@ -219,6 +226,14 @@ mod tests {
 
     fn tempo(bpm: f32) -> Command {
         Command::SetTempo { bpm }
+    }
+
+    #[test]
+    fn set_bpm_sends_the_tempo_clamped() {
+        let s = state(false, 120.0);
+        assert_eq!(s.set_bpm(128.4), tempo(128.4));
+        assert_eq!(s.set_bpm(1.0), tempo(BPM_MIN));
+        assert_eq!(s.set_bpm(900.0), tempo(BPM_MAX));
     }
 
     #[test]
