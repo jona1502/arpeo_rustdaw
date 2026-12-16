@@ -1,5 +1,6 @@
 //! Zeitleiste der Song Seite.
 
+pub mod fixture;
 pub mod geometry;
 pub mod input;
 pub mod peaks;
