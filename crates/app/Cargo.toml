@@ -17,11 +17,19 @@ name = "daw"
 path = "src/main.rs"
 required-features = ["audio"]
 
+# Oberfläche ist noch nicht fertig und steht hinter dem Feature gui
+[[bin]]
+name = "gui"
+path = "src/bin/gui.rs"
+required-features = ["gui"]
+
 [features]
 default = ["audio"]
 audio = ["dep:cpal"]
+gui = ["dep:rustdaw-ui"]
 
 [dependencies]
 rustdaw-engine = { path = "../engine" }
+rustdaw-ui = { path = "../ui", optional = true }
 hound.workspace = true
 cpal = { workspace = true, optional = true }
