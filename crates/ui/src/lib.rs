@@ -18,6 +18,7 @@ pub mod mixer;
 pub mod mock;
 pub mod pages;
 pub mod palette;
+pub mod piano_roll;
 pub mod popup;
 pub mod shell;
 pub mod song;
