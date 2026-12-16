@@ -13,10 +13,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rustdaw_model::{AssetId, Clip, Project, Rgb, Tick, Track, TrackId};
+use rustdaw_model::{AssetId, Clip, ClipContent, Project, Rgb, Tick, Track, TrackId, TrackKind};
 
+use crate::design::HEADER_H;
+use crate::dnd::is_audio_path;
 use crate::history::{Commands, Edit};
 use crate::theme::Theme;
+use crate::timeline::geometry::row_at;
+use crate::timeline::input::seek_tick;
 use crate::timeline::viewport::{Snap, Viewport};
 
 /// Obergrenze für die Spitzenwerte je Datei. Größere Listen werden beim Eintragen in die
@@ -113,8 +117,20 @@ impl AssetTable {
 
     /// Leere Tabelle, deren Kennungen über allen Audio Clips des Projekts beginnen, damit sie
     /// sich nicht mit schon vergebenen (etwa im Demo Projekt) überschneiden.
-    pub fn seeded_from(_project: &Project) -> Self {
-        Self::default()
+    pub fn seeded_from(project: &Project) -> Self {
+        let highest = project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| match c.content {
+                ClipContent::Audio { asset, .. } => Some(asset.0),
+                ClipContent::Midi { .. } => None,
+            })
+            .max();
+        Self {
+            assets: HashMap::new(),
+            next: highest.map_or(0, |h| h.saturating_add(1)),
+        }
     }
 
     /// Die Datei zu einer Kennung.
@@ -134,9 +150,33 @@ impl AssetTable {
 
     /// Trägt eine Datei ein und gibt ihre Kennung zurück. Steht der Pfad schon drin, bleibt es
     /// bei der alten Kennung. Zu viele Spitzenwerte werden auf [`MAX_ASSET_PEAKS`] gekürzt.
-    pub fn register(&mut self, _info: AssetInfo) -> AssetId {
-        AssetId(self.next)
+    pub fn register(&mut self, mut info: AssetInfo) -> AssetId {
+        if let Some((id, _)) = self.assets.iter().find(|(_, a)| a.path == info.path) {
+            return *id;
+        }
+        info.peaks = limit_peaks(&info.peaks, MAX_ASSET_PEAKS);
+        let id = AssetId(self.next);
+        self.next = self.next.saturating_add(1);
+        self.assets.insert(id, info);
+        id
     }
+}
+
+/// Bringt Spitzenwerte in `0.0..=1.0` (ungültige werden 0) und fasst sie auf höchstens `max`
+/// Werte zusammen, indem je eine Gruppe benachbarter Werte ihr Maximum behält.
+fn limit_peaks(peaks: &[f32], max: usize) -> Vec<f32> {
+    let clean = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let group = peaks.len().div_ceil(max.max(1)).max(1);
+    peaks
+        .chunks(group)
+        .map(|chunk| chunk.iter().copied().map(clean).fold(0.0, f32::max))
+        .collect()
 }
 
 /// Wohin eine Ablage zielt: eine Spur (oder keine, dann entsteht eine neue) und der gerastete
@@ -160,38 +200,83 @@ impl DropTarget {
 /// beim Klick ins Lineal rastet der Tick auf `snap` ein. Im Kopfbereich (Lineal, Sektionen,
 /// Akkorde) und unterhalb der letzten Spur gibt es keine Spur.
 pub fn drop_target(
-    _project: &Project,
-    _viewport: &Viewport,
-    _snap: Snap,
-    _row_h: f32,
-    _scroll_y: f32,
-    _x: f32,
-    _y: f32,
+    project: &Project,
+    viewport: &Viewport,
+    snap: Snap,
+    row_h: f32,
+    scroll_y: f32,
+    x: f32,
+    y: f32,
 ) -> DropTarget {
-    DropTarget::new_track(Tick::ZERO)
+    let tick = seek_tick(project, viewport, snap, x);
+    let track = row_at(y - HEADER_H, project.tracks.len(), row_h, scroll_y)
+        .and_then(|index| project.tracks.get(index))
+        .map(|t| t.id);
+    DropTarget { track, tick }
 }
 
 /// Ob die Zielspur keine Audio Clips annimmt (MIDI und Send Spuren). Eine fehlende Spur ist
 /// kein Hindernis, dann entsteht eine neue.
-pub fn target_rejects_audio(_project: &Project, _target: DropTarget) -> bool {
-    false
+pub fn target_rejects_audio(project: &Project, target: DropTarget) -> bool {
+    target
+        .track
+        .and_then(|id| project.track(id))
+        .is_some_and(|t| t.kind != TrackKind::Audio)
 }
 
 /// Die erste Farbe der Palette, die keine Spur trägt. Sind alle vergeben, geht es reihum
 /// weiter (nach Zahl der Spuren). Vorläufig, bis die Farbvergabe der Spurliste das übernimmt.
-pub fn first_unused_color(_used: &[Rgb], _theme: &Theme) -> Rgb {
-    Rgb(0, 0, 0)
+pub fn first_unused_color(used: &[Rgb], theme: &Theme) -> Rgb {
+    let palette = theme.track_palette.map(|c| Rgb(c.r, c.g, c.b));
+    palette
+        .iter()
+        .find(|c| !used.contains(c))
+        // Die Palette hat feste Länge ungleich null, der Rest liegt immer im Bereich.
+        .or_else(|| palette.get(used.len() % palette.len()))
+        .copied()
+        .unwrap_or(Rgb(0, 0, 0))
 }
 
 /// Der Name für Spur und Clip aus dem Dateinamen: ohne Endung, bei leerem Namen "Audio".
-pub fn name_from_path(_path: &Path) -> String {
-    String::new()
+pub fn name_from_path(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Audio".to_string())
 }
 
 /// Liest die Dateien nacheinander. Dateien ohne Audio Endung und Audio Formate außer WAV
 /// werden gar nicht erst geöffnet.
-pub fn probe_files(_probe: &dyn AudioProbe, _paths: &[PathBuf]) -> Vec<Probed> {
-    Vec::new()
+pub fn probe_files(probe: &dyn AudioProbe, paths: &[PathBuf]) -> Vec<Probed> {
+    paths
+        .iter()
+        .map(|path| Probed {
+            path: path.clone(),
+            result: probe_one(probe, path),
+        })
+        .collect()
+}
+
+/// Ob die Endung WAV ist, ohne Beachtung der Groß und Kleinschreibung.
+fn is_wav_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+}
+
+fn probe_one(probe: &dyn AudioProbe, path: &Path) -> Result<AudioInfo, Skip> {
+    if !is_audio_path(path) {
+        return Err(Skip::NotAudio);
+    }
+    if !is_wav_path(path) {
+        return Err(Skip::Unsupported);
+    }
+    match probe.probe(path) {
+        Ok(info) if info.duration_seconds.is_finite() && info.duration_seconds > 0.0 => Ok(info),
+        Ok(_) => Err(Skip::Empty),
+        Err(ProbeError::Unsupported) => Err(Skip::Unsupported),
+        Err(ProbeError::Unreadable(msg)) => Err(Skip::Unreadable(msg)),
+    }
 }
 
 /// Was ein Import erreicht hat, für die Meldung in der Titelleiste.
@@ -216,7 +301,35 @@ pub struct ImportReport {
 impl ImportReport {
     /// Meldung für die Titelleiste, etwa "2 Clips angelegt, 1 Datei noch nicht unterstützt".
     pub fn message(&self) -> String {
-        String::new()
+        if self.wrong_track {
+            return "Diese Spur nimmt kein Audio an (MIDI und Send Spuren)".to_string();
+        }
+        let files = |n: usize| if n == 1 { "Datei" } else { "Dateien" };
+        let mut parts = Vec::new();
+        if self.imported > 0 {
+            let noun = if self.imported == 1 { "Clip" } else { "Clips" };
+            parts.push(format!("{} {noun} angelegt", self.imported));
+        }
+        if self.unsupported > 0 {
+            let n = self.unsupported;
+            parts.push(format!("{n} {} noch nicht unterstützt (nur WAV)", files(n)));
+        }
+        if self.unreadable > 0 {
+            let n = self.unreadable;
+            parts.push(format!("{n} {} nicht lesbar", files(n)));
+        }
+        if self.empty > 0 {
+            let n = self.empty;
+            parts.push(format!("{n} {} leer", files(n)));
+        }
+        if self.non_audio > 0 {
+            parts.push(format!("{} ignoriert", self.non_audio));
+        }
+        if parts.is_empty() {
+            "Keine Datei abgelegt".to_string()
+        } else {
+            parts.join(", ")
+        }
     }
 }
 
@@ -244,12 +357,38 @@ impl Edit for ImportAudioEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn apply_project(&self, _project: &mut Project) {}
+    fn apply_project(&self, project: &mut Project) {
+        for entry in &self.entries {
+            if let Some(track) = &entry.new_track
+                && project.track(track.id).is_none()
+            {
+                project.tracks.push(track.clone());
+            }
+            if let Some(track) = project.track_mut(entry.track)
+                && !track.clips.iter().any(|c| c.id == entry.clip.id)
+            {
+                track.clips.push(entry.clip.clone());
+            }
+        }
+    }
 
-    fn revert_project(&self, _project: &mut Project) {}
+    fn revert_project(&self, project: &mut Project) {
+        for entry in self.entries.iter().rev() {
+            if let Some(track) = project.track_mut(entry.track) {
+                track.clips.retain(|c| c.id != entry.clip.id);
+            }
+            if let Some(new) = &entry.new_track {
+                project.tracks.retain(|t| t.id != new.id);
+            }
+        }
+    }
 
     fn label(&self) -> String {
-        String::new()
+        match self.entries.as_slice() {
+            [] => "Audio importieren".to_string(),
+            [one] => format!("Clip {} anlegen", one.clip.name),
+            many => format!("{} Clips anlegen", many.len()),
+        }
     }
 }
 
@@ -270,22 +409,97 @@ pub struct ImportPlan {
 /// auf die nächste Audio Spur darunter (MIDI und Send Spuren werden übersprungen), hinter der
 /// letzten Spur entstehen neue Audio Spuren. Fehlt die Zielspur, entstehen nur neue Spuren.
 pub fn plan_import(
-    _project: &mut Project,
-    _assets: &mut AssetTable,
-    _theme: &Theme,
-    _probed: Vec<Probed>,
-    _target: DropTarget,
+    project: &mut Project,
+    assets: &mut AssetTable,
+    theme: &Theme,
+    probed: Vec<Probed>,
+    target: DropTarget,
 ) -> ImportPlan {
-    ImportPlan {
-        edit: None,
-        report: ImportReport::default(),
+    let mut report = ImportReport::default();
+    if target_rejects_audio(project, target) {
+        report.wrong_track = true;
+        return ImportPlan { edit: None, report };
     }
+    let mut used: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
+    // Nächste Zeile, die eine Datei aufnehmen kann. Ohne (gültige) Zielspur hinter der letzten.
+    let mut cursor = target
+        .track
+        .and_then(|id| project.tracks.iter().position(|t| t.id == id))
+        .unwrap_or(project.tracks.len());
+    let mut entries = Vec::new();
+    for item in probed {
+        let info = match item.result {
+            Ok(info) => info,
+            Err(skip) => {
+                match skip {
+                    Skip::NotAudio => report.non_audio += 1,
+                    Skip::Unsupported => report.unsupported += 1,
+                    Skip::Unreadable(_) => report.unreadable += 1,
+                    Skip::Empty => report.empty += 1,
+                }
+                continue;
+            }
+        };
+        let existing = loop {
+            match project.tracks.get(cursor) {
+                Some(t) => {
+                    cursor += 1;
+                    if t.kind == TrackKind::Audio {
+                        break Some(t.id);
+                    }
+                }
+                None => break None,
+            }
+        };
+        let name = name_from_path(&item.path);
+        let (track, new_track) = match existing {
+            Some(id) => (id, None),
+            None => {
+                let color = first_unused_color(&used, theme);
+                used.push(color);
+                let id = project.next_track_id();
+                report.new_tracks += 1;
+                (
+                    id,
+                    Some(Track::new(id, name.clone(), color, TrackKind::Audio)),
+                )
+            }
+        };
+        let asset = assets.register(AssetInfo {
+            path: item.path,
+            duration_seconds: info.duration_seconds,
+            nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
+            peaks: info.peaks,
+        });
+        let clip = Clip {
+            id: project.next_clip_id(),
+            start: target.tick,
+            length: length_in_ticks(project, target.tick, info.duration_seconds),
+            offset: Tick::ZERO,
+            name,
+            color: None,
+            content: ClipContent::Audio {
+                asset,
+                gain_db: 0.0,
+            },
+        };
+        report.imported += 1;
+        entries.push(ImportEntry {
+            new_track,
+            track,
+            clip,
+        });
+    }
+    let edit = (!entries.is_empty()).then_some(ImportAudioEdit { entries });
+    ImportPlan { edit, report }
 }
 
 /// Länge einer Datei der Dauer `seconds` ab `start` in Ticks, über die Tempo Karte (Ende in
 /// Ticks minus Beginn). Mindestens ein Tick.
-pub fn length_in_ticks(_project: &Project, _start: Tick, _seconds: f64) -> Tick {
-    Tick::ZERO
+pub fn length_in_ticks(project: &Project, start: Tick, seconds: f64) -> Tick {
+    let map = &project.tempo_map;
+    let end = map.seconds_to_tick(map.tick_to_seconds(start) + seconds);
+    Tick(end.saturating_sub(start).0.max(1))
 }
 
 #[cfg(test)]
@@ -359,7 +573,6 @@ mod tests {
     // --- Dauer in Ticks ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn length_at_120_bpm() {
         let project = Project::new("t");
         // 2 s bei 120 bpm sind vier Viertel.
@@ -368,7 +581,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn length_at_124_bpm() {
         let mut project = Project::new("t");
         project.tempo_map = TempoMap::new(124.0, TimeSig::COMMON);
@@ -377,7 +589,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn length_counts_from_the_start_across_a_tempo_change() {
         let mut project = Project::new("t");
         project.tempo_map.set_tempo(Tick(3840), 60.0);
@@ -392,7 +603,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn length_is_at_least_one_tick() {
         let project = Project::new("t");
         assert_eq!(length_in_ticks(&project, Tick::ZERO, 1e-9), Tick(1));
@@ -401,7 +611,6 @@ mod tests {
     // --- Namen, Farben ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn name_is_the_file_stem() {
         assert_eq!(name_from_path(Path::new("/a/Kick Loop.wav")), "Kick Loop");
         assert_eq!(name_from_path(Path::new("x.tar.wav")), "x.tar");
@@ -409,7 +618,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn first_unused_color_skips_taken_palette_entries() {
         let theme = Theme::dark();
         let c = |i: usize| {
@@ -423,7 +631,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn first_unused_color_goes_round_when_all_are_taken() {
         let theme = Theme::dark();
         let all: Vec<Rgb> = theme
@@ -442,7 +649,6 @@ mod tests {
     // --- Zielspur ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drop_on_an_audio_track_adds_a_clip_there() {
         let mut project = project_with(&[TrackKind::Audio, TrackKind::Audio]);
         let mut assets = AssetTable::new();
@@ -470,7 +676,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drop_below_the_last_track_creates_a_named_coloured_track() {
         let mut project = project_with(&[TrackKind::Audio]);
         let mut assets = AssetTable::new();
@@ -495,7 +700,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_target_track_falls_back_to_a_new_track() {
         let mut project = project_with(&[TrackKind::Audio]);
         let mut assets = AssetTable::new();
@@ -509,7 +713,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn midi_and_bus_tracks_reject_audio() {
         let mut project = project_with(&[TrackKind::Audio, TrackKind::Midi, TrackKind::Bus]);
         let (audio, midi, bus) = (
@@ -535,7 +738,6 @@ mod tests {
     // --- Mehrere Dateien ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn several_files_go_down_the_audio_tracks_then_make_new_ones() {
         let mut project = project_with(&[
             TrackKind::Audio,
@@ -570,7 +772,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn several_new_tracks_get_different_colours() {
         let mut project = Project::new("t");
         let mut assets = AssetTable::new();
@@ -596,7 +797,6 @@ mod tests {
     // --- Ablehnungen und Meldungen ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_wav_is_read_other_formats_are_not_supported_yet() {
         let paths = [p("/a/a.wav"), p("/a/b.mp3"), p("/a/c.txt"), p("/a/d.FLAC")];
         let probed = probe_files(&fake(1.0), &paths);
@@ -608,7 +808,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unreadable_and_empty_files_are_skipped() {
         let paths = [p("/a/broken.wav"), p("/a/zero.wav"), p("/a/ok.wav")];
         let probed = probe_files(&fake(1.0), &paths);
@@ -618,14 +817,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_probe_that_cannot_decode_marks_files_unsupported() {
         let probed = probe_files(&NoProbe, &[p("/a/a.wav")]);
         assert_eq!(probed[0].result, Err(Skip::Unsupported));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nothing_importable_gives_no_edit_and_a_message() {
         let mut project = Project::new("t");
         let mut assets = AssetTable::new();
@@ -643,7 +840,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn messages_count_and_join() {
         let report = ImportReport {
             imported: 2,
@@ -670,7 +866,6 @@ mod tests {
     // --- Edit ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_applies_and_reverts_as_one_step() {
         let mut project = project_with(&[TrackKind::Audio]);
         let track = project.tracks[0].id;
@@ -699,7 +894,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn applying_twice_does_not_duplicate() {
         let mut project = Project::new("t");
         let mut assets = AssetTable::new();
@@ -712,7 +906,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn revert_removes_only_its_own_clip() {
         let mut project = project_with(&[TrackKind::Audio]);
         let track = project.tracks[0].id;
@@ -737,18 +930,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_goes_through_the_history_as_one_undo_step() {
         use crate::history::History;
         let mut project = project_with(&[TrackKind::Audio]);
         let mut assets = AssetTable::new();
-        let before = project.clone();
         let out = plan(
             &mut project,
             &mut assets,
             &["/a/a.wav", "/a/b.wav", "/a/c.wav"],
             at(None, 0),
         );
+        // Planen vergibt Kennungen, die Zähler gehören also zum Ausgangszustand.
+        let before = project.clone();
         let edit = out.edit.expect("edit");
         edit.apply_project(&mut project);
         let mut history = History::new();
@@ -761,7 +954,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_label_names_the_file_or_counts() {
         let mut project = Project::new("t");
         let mut assets = AssetTable::new();
@@ -792,7 +984,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn registering_the_same_path_reuses_the_id() {
         let mut table = AssetTable::new();
         let a = table.register(info("/a/a.wav", 4));
@@ -806,7 +997,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seeded_table_starts_above_the_assets_of_the_project() {
         let mut project = Project::new("t");
         let id = project.next_track_id();
@@ -832,7 +1022,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn too_many_peaks_are_reduced_keeping_the_maximum() {
         let mut table = AssetTable::new();
         let mut big = info("/a/big.wav", MAX_ASSET_PEAKS * 3 + 5);
@@ -845,7 +1034,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plan_registers_the_assets_with_nominal_length() {
         let mut project = Project::new("t");
         let mut assets = AssetTable::new();
@@ -863,7 +1051,6 @@ mod tests {
     // --- Mausposition ---
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drop_target_finds_row_and_snaps_the_tick() {
         use crate::design::{HEADER_H, TRACK_ROW_H};
         let project = project_with(&[TrackKind::Audio, TrackKind::Audio]);
@@ -908,7 +1095,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn drop_target_respects_vertical_scroll() {
         use crate::design::{HEADER_H, TRACK_ROW_H};
         let project = project_with(&[TrackKind::Audio, TrackKind::Audio, TrackKind::Audio]);
