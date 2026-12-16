@@ -1,58 +1,105 @@
 //! Auswahl, Rückfall auf Standardwerte und Latenz der Audio Einstellungen, ohne gpui.
 
 use super::devices::{AudioSelection, DeviceCaps, DeviceList};
+use crate::chrome::AudioInfo;
 
 /// Die Puffergrößen, die das Fenster anbietet, soweit das Gerät sie kann.
 pub const COMMON_BUFFERS: [u32; 5] = [64, 128, 256, 512, 1024];
 
 /// Latenz eines Puffers in Millisekunden. `None` bei Rate 0 oder Puffer 0.
 pub fn latency_ms(buffer: u32, rate: u32) -> Option<f64> {
-    let _ = (buffer, rate);
-    None
+    if buffer == 0 || rate == 0 {
+        return None;
+    }
+    Some(f64::from(buffer) * 1000.0 / f64::from(rate))
 }
 
 /// Latenz als Text, etwa "128 samples · 2,7 ms". Ohne feste Größe steht "Standard des
 /// Treibers", ohne Rate fehlt der Wert in Millisekunden.
 pub fn latency_text(buffer: Option<u32>, rate: Option<u32>) -> String {
-    let _ = (buffer, rate);
-    String::new()
+    let Some(frames) = buffer.filter(|&n| n > 0) else {
+        return "Standard des Treibers".to_owned();
+    };
+    let ms = latency_ms(frames, rate.unwrap_or(0)).map_or_else(
+        || "\u{2013}".to_owned(),
+        |ms| format!("{ms:.1} ms").replace('.', ","),
+    );
+    format!("{frames} samples \u{b7} {ms}")
 }
 
 /// Zähler der Aussetzer als Text. `None` heißt: wird nicht gezählt.
 pub fn dropout_text(count: Option<u32>) -> String {
-    let _ = count;
-    String::new()
+    count.map_or_else(|| "\u{2013}".to_owned(), |n| n.to_string())
+}
+
+/// Sample Rate als Text wie in der Titelleiste, etwa "48 kHz" oder "44.1 kHz".
+pub fn rate_text(rate: u32) -> String {
+    AudioInfo {
+        host: String::new(),
+        sample_rate: rate,
+        buffer: None,
+    }
+    .sample_rate_text()
+    .unwrap_or_else(|| "\u{2013}".to_owned())
 }
 
 /// Name für die Liste: gekürzt auf `max` Zeichen mit "…", das Standardgerät mit Zusatz.
 pub fn display_name(name: &str, is_default: bool, max: usize) -> String {
-    let _ = (name, is_default, max);
-    String::new()
+    let shown = if name.chars().count() > max {
+        let keep = max.saturating_sub(1);
+        let mut cut: String = name.chars().take(keep).collect();
+        cut.push('\u{2026}');
+        cut
+    } else {
+        name.to_owned()
+    };
+    if is_default {
+        format!("{shown} (Standard)")
+    } else {
+        shown
+    }
 }
 
 /// Die Puffergrößen aus [`COMMON_BUFFERS`], die das Gerät kann. Ohne bekannten Bereich keine.
 pub fn offered_buffers(caps: &DeviceCaps) -> Vec<u32> {
-    let _ = caps;
-    Vec::new()
+    let Some((min, max)) = caps.buffer else {
+        return Vec::new();
+    };
+    COMMON_BUFFERS
+        .into_iter()
+        .filter(|n| (min..=max).contains(n))
+        .collect()
 }
 
 /// Die Raten des Geräts, aufsteigend, ohne Doppelte und ohne 0.
 pub fn offered_rates(caps: &DeviceCaps) -> Vec<u32> {
-    let _ = caps;
-    Vec::new()
+    let mut rates: Vec<u32> = caps
+        .sample_rates
+        .iter()
+        .copied()
+        .filter(|&r| r > 0)
+        .collect();
+    rates.sort_unstable();
+    rates.dedup();
+    rates
 }
 
 /// Die Rate, die gilt: `wanted`, wenn das Gerät sie kann, sonst die Rate des Geräts, 48000,
 /// 44100 oder die erste angebotene. `None`, wenn das Gerät keine nennt.
 pub fn fallback_rate(caps: &DeviceCaps, wanted: Option<u32>) -> Option<u32> {
-    let _ = (caps, wanted);
-    None
+    let rates = offered_rates(caps);
+    let can = |r: &u32| rates.contains(r);
+    wanted
+        .filter(can)
+        .or(caps.default_rate.filter(can))
+        .or(Some(48_000).filter(can))
+        .or(Some(44_100).filter(can))
+        .or(rates.first().copied())
 }
 
 /// Der Puffer, der gilt: `wanted`, wenn das Gerät ihn kann, sonst `None` (Treiber Standard).
 pub fn fallback_buffer(caps: &DeviceCaps, wanted: Option<u32>) -> Option<u32> {
-    let _ = (caps, wanted);
-    None
+    wanted.filter(|n| offered_buffers(caps).contains(n))
 }
 
 /// Eine Auswahl, an die Liste angepasst, mit den Gründen für jede Änderung.
@@ -66,13 +113,74 @@ pub struct Resolved {
 
 /// Passt `wanted` an die Liste an: ein fehlendes Gerät wird zum Standardgerät, eine Rate oder
 /// ein Puffer, den das Gerät nicht kann, fällt auf den Standard zurück (siehe
-/// [`fallback_rate`] und [`fallback_buffer`]).
+/// [`fallback_rate`] und [`fallback_buffer`]). Eine leere Liste ändert nichts.
 pub fn resolve_selection(list: &DeviceList, wanted: &AudioSelection) -> Resolved {
-    let _ = (list, wanted);
-    Resolved {
-        selection: AudioSelection::default(),
-        notes: Vec::new(),
+    let mut selection = wanted.clone();
+    let mut notes = Vec::new();
+
+    if let Some(out) = pick(
+        &list.outputs,
+        wanted.output.as_deref(),
+        "Ausgabegerät",
+        &mut notes,
+    ) {
+        selection.output = Some(out.name.clone());
+        let rate = fallback_rate(out, wanted.sample_rate);
+        if wanted.sample_rate.is_some() && rate != wanted.sample_rate {
+            notes.push(match rate {
+                Some(r) => format!(
+                    "{} wird von \"{}\" nicht unterstützt, {} gewählt",
+                    rate_text(wanted.sample_rate.unwrap_or(0)),
+                    out.name,
+                    rate_text(r)
+                ),
+                None => format!("\"{}\" nennt keine Sample Rate", out.name),
+            });
+        }
+        selection.sample_rate = rate;
+        let buffer = fallback_buffer(out, wanted.buffer);
+        if wanted.buffer.is_some() && buffer != wanted.buffer {
+            notes.push(format!(
+                "Puffer {} wird von \"{}\" nicht unterstützt, Treiber Standard gewählt",
+                wanted.buffer.unwrap_or(0),
+                out.name
+            ));
+        }
+        selection.buffer = buffer;
     }
+    if let Some(input) = pick(
+        &list.inputs,
+        wanted.input.as_deref(),
+        "Eingabegerät",
+        &mut notes,
+    ) {
+        selection.input = Some(input.name.clone());
+    }
+    Resolved { selection, notes }
+}
+
+/// Das gewünschte Gerät, wenn es in der Liste steht, sonst das Standardgerät (mit Hinweis,
+/// wenn ein Name gewünscht war). `None` bei leerer Liste.
+fn pick<'a>(
+    devices: &'a [DeviceCaps],
+    wanted: Option<&str>,
+    what: &str,
+    notes: &mut Vec<String>,
+) -> Option<&'a DeviceCaps> {
+    if let Some(found) = wanted.and_then(|name| devices.iter().find(|d| d.name == name)) {
+        return Some(found);
+    }
+    let fallback = devices
+        .iter()
+        .find(|d| d.is_default)
+        .or_else(|| devices.first())?;
+    if let Some(name) = wanted {
+        notes.push(format!(
+            "{what} \"{name}\" nicht gefunden, Standard \"{}\" gewählt",
+            fallback.name
+        ));
+    }
+    Some(fallback)
 }
 
 #[cfg(test)]
@@ -108,7 +216,6 @@ mod tests {
     // Latenz
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn latency_is_buffer_over_rate_in_milliseconds() {
         let ms = latency_ms(128, 48_000).expect("Wert");
         assert!((ms - 2.666_666).abs() < 1e-3, "{ms}");
@@ -117,14 +224,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn latency_needs_a_rate_and_a_buffer() {
         assert_eq!(latency_ms(128, 0), None);
         assert_eq!(latency_ms(0, 48_000), None);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn latency_text_uses_a_decimal_comma_and_one_decimal() {
         assert_eq!(
             latency_text(Some(128), Some(48_000)),
@@ -141,7 +246,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn latency_text_without_buffer_or_rate_is_honest() {
         assert_eq!(latency_text(None, Some(48_000)), "Standard des Treibers");
         assert_eq!(latency_text(Some(128), None), "128 samples \u{b7} \u{2013}");
@@ -152,7 +256,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dropouts_are_a_number_or_a_dash() {
         assert_eq!(dropout_text(Some(0)), "0");
         assert_eq!(dropout_text(Some(12)), "12");
@@ -162,7 +265,6 @@ mod tests {
     // Namen
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn long_names_are_cut_with_an_ellipsis_and_short_ones_stay() {
         assert_eq!(display_name("Intern", false, 20), "Intern");
         let long = "sysdefault:CARD=PCH_mit_einem_sehr_langen_Namen";
@@ -173,7 +275,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_default_device_is_marked_and_umlauts_are_not_cut_in_half() {
         assert_eq!(display_name("Intern", true, 30), "Intern (Standard)");
         let shown = display_name("Kopfhörer Äußerst Lang", false, 8);
@@ -183,7 +284,6 @@ mod tests {
     // Angebot
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_supported_buffers_are_offered() {
         let l = list();
         assert_eq!(offered_buffers(&l.outputs[0]), [64, 128, 256, 512, 1024]);
@@ -193,7 +293,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn buffer_range_edges_are_included() {
         let c = caps("X", false, &[48_000], Some((256, 256)));
         assert_eq!(offered_buffers(&c), [256]);
@@ -202,7 +301,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rates_are_sorted_unique_and_never_zero() {
         let c = caps("X", false, &[96_000, 0, 44_100, 96_000, 48_000], None);
         assert_eq!(offered_rates(&c), [44_100, 48_000, 96_000]);
@@ -211,14 +309,12 @@ mod tests {
     // Rückfall
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_supported_rate_is_kept() {
         let l = list();
         assert_eq!(fallback_rate(&l.outputs[0], Some(96_000)), Some(96_000));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unsupported_rate_falls_back_to_the_device_default_then_48000_then_44100() {
         let mut c = caps("X", false, &[44_100, 48_000, 96_000], None);
         c.default_rate = Some(44_100);
@@ -235,7 +331,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unsupported_buffer_falls_back_to_the_driver_default() {
         let l = list();
         assert_eq!(fallback_buffer(&l.outputs[1], Some(256)), Some(256));
@@ -247,7 +342,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_fitting_selection_is_unchanged_without_notes() {
         let wanted = AudioSelection {
             output: Some("USB".into()),
@@ -261,7 +355,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_output_becomes_the_default_device_and_says_so() {
         let wanted = AudioSelection {
             output: Some("Weg".into()),
@@ -276,7 +369,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_input_becomes_the_default_input() {
         let wanted = AudioSelection {
             output: Some("Intern".into()),
@@ -290,7 +382,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rate_and_buffer_the_device_cannot_do_fall_back_and_say_so() {
         let wanted = AudioSelection {
             output: Some("USB".into()),
@@ -305,7 +396,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_list_keeps_the_wish_as_it_is() {
         let empty = DeviceList {
             host: "ALSA".into(),
