@@ -265,8 +265,16 @@ impl PeakPyramid {
     /// Baut alle Ebenen bis hinauf zu einem einzigen Block. Leere Eingabe ergibt keine Ebene.
     pub fn new(samples: &[f32], base_bucket: usize) -> Self {
         let base_bucket = base_bucket.max(1);
+        Self::from_base(base_bucket, peaks(samples, base_bucket))
+    }
+
+    /// Baut die Ebenen über fertigen Blöcken der Ebene 0 (je `base_bucket` Samples), etwa aus
+    /// einem Strom, dessen Samples nicht komplett im Speicher liegen. Leere Blöcke ergeben keine
+    /// Ebene.
+    pub fn from_base(base_bucket: usize, base: Vec<(f32, f32)>) -> Self {
+        let base_bucket = base_bucket.max(1);
         let mut levels = Vec::new();
-        let mut current = peaks(samples, base_bucket);
+        let mut current = base;
         while !current.is_empty() {
             let next: Vec<(f32, f32)> = if current.len() > 1 {
                 current
@@ -288,14 +296,6 @@ impl PeakPyramid {
             base_bucket,
             levels,
         }
-    }
-
-    /// Baut die Ebenen über fertigen Blöcken der Ebene 0 (je `base_bucket` Samples), etwa aus
-    /// einem Strom, dessen Samples nicht komplett im Speicher liegen. Leere Blöcke ergeben keine
-    /// Ebene.
-    pub fn from_base(base_bucket: usize, base: Vec<(f32, f32)>) -> Self {
-        let _ = (base_bucket, base);
-        todo!("implemented in next commit")
     }
 
     /// Anzahl der Ebenen.
@@ -792,7 +792,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pyramid_from_base_equals_new() {
         let samples: Vec<f32> = (0..777)
             .map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0)
@@ -803,7 +802,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pyramid_from_empty_base_has_no_levels() {
         let pyramid = PeakPyramid::from_base(8, Vec::new());
         assert_eq!(pyramid.level_count(), 0);
@@ -811,7 +809,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pyramid_from_base_keeps_extremes_in_the_top_level() {
         let base = vec![(-0.2, 0.3), (-0.9, 0.1), (-0.1, 0.8)];
         let pyramid = PeakPyramid::from_base(256, base);
