@@ -103,6 +103,11 @@ impl Engine {
         Arc::clone(&self.playhead)
     }
 
+    /// Latenz des Master Begrenzers in Frames.
+    pub fn latency_samples(&self) -> usize {
+        0
+    }
+
     pub fn track_names(&self) -> Vec<String> {
         self.tracks.iter().map(|t| t.name.clone()).collect()
     }
@@ -390,6 +395,92 @@ mod tests {
         let (mut e, _tx) = demo_engine(SR);
         e.render(&mut []);
         e.render(&mut [1.0]);
+    }
+
+    /// Obergrenze des Master Begrenzers: -0.3 dBFS.
+    const CEILING: f32 = 0.966_051;
+
+    fn loud_engine() -> (Engine, Sender<Command>) {
+        let (e, tx) = one_track_engine(vec![4.0; 20_000]);
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 2.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.5)).unwrap();
+        (e, tx)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn nan_in_a_track_sample_never_reaches_the_output() {
+        let mut sample = vec![0.3f32; 2000];
+        sample[10] = f32::NAN;
+        sample[20] = f32::INFINITY;
+        sample[30] = f32::NEG_INFINITY;
+        let (mut e, tx) = one_track_engine(sample);
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 8192];
+        for block in buf.chunks_mut(512) {
+            e.render(block);
+        }
+        assert!(buf.iter().all(|s| s.is_finite()));
+        assert!(buf.iter().any(|s| s.abs() > 0.1), "der Rest bleibt hoerbar");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn loud_input_never_exceeds_the_ceiling() {
+        let (mut e, tx) = loud_engine();
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 30_000];
+        // Blockgroessen, die nicht zur internen Stueckelung passen.
+        for block in buf.chunks_mut(2 * 333) {
+            e.render(block);
+        }
+        let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= CEILING + 1e-6, "{peak}");
+        assert!(
+            peak > 0.9,
+            "laute Signale werden begrenzt, nicht leise: {peak}"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn quiet_input_passes_unchanged_after_the_latency() {
+        let (mut e, tx) = one_track_engine(vec![0.1; 4000]);
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let latency = e.latency_samples();
+        assert!(latency > 0 && latency <= (0.005 * SR) as usize, "{latency}");
+        let mut buf = vec![0.0f32; 2 * 3000];
+        for block in buf.chunks_mut(2 * 500) {
+            e.render(block);
+        }
+        for (i, f) in buf.chunks_exact(2).enumerate() {
+            if i < latency {
+                assert_eq!(f[0], 0.0, "Frame {i} vor der Latenz");
+            } else {
+                assert!((f[0] - 0.1).abs() < 1e-3, "Frame {i}: {}", f[0]);
+            }
+            assert_eq!(f[1], 0.0);
+        }
     }
 
     #[test]
