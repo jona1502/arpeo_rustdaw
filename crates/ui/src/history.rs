@@ -308,6 +308,28 @@ impl SetTrackColorEdit {
     }
 }
 
+/// Ersetzt das ganze Projekt durch ein anderes, etwa beim Laden des Demo Projekts. Zurücknehmen
+/// stellt das vorherige Projekt wieder her.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplaceProjectEdit {
+    /// Beschreibung für die Statusleiste, etwa "Demo Projekt laden".
+    pub label: String,
+    /// Das Projekt vor dem Ersetzen.
+    pub old: Box<Project>,
+    /// Das Projekt danach.
+    pub new: Box<Project>,
+}
+
+impl Edit for ReplaceProjectEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn label(&self) -> String {
+        String::new()
+    }
+}
+
 /// Zwei Stapel mit Edits: was sich rückgängig machen lässt und was sich wiederholen lässt.
 pub struct History {
     undo: VecDeque<Box<dyn Edit>>,
@@ -1145,5 +1167,60 @@ mod tests {
         assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
         assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
         assert_eq!(colours(&project), [Rgb(30, 30, 30), Rgb(10, 10, 10)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn replace_project_swaps_the_whole_project_and_back() {
+        let mut project = two_coloured_tracks();
+        let old = project.clone();
+        let new = Project::new("Anderes");
+        let edit = ReplaceProjectEdit {
+            label: "Demo Projekt laden".into(),
+            old: Box::new(old.clone()),
+            new: Box::new(new.clone()),
+        };
+        edit.apply_project(&mut project);
+        assert_eq!(project, new);
+        edit.revert_project(&mut project);
+        assert_eq!(project, old);
+        assert_eq!(edit.label(), "Demo Projekt laden");
+        assert!(applied(&edit).is_empty());
+        assert!(reverted(&edit).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn replace_project_sits_in_the_shared_history_between_other_edits() {
+        let (mut h, now) = history();
+        let mut project = two_coloured_tracks();
+        let start = project.clone();
+        // Ein Edit vor dem Ersetzen, einer danach (auf dem neuen Projekt, mit gleicher Kennung).
+        let before = flag(TrackFlag::Mute, true);
+        before.apply_project(&mut project);
+        let old = project.clone();
+        h.push_at(before, now);
+        let mut new = Project::new("Neu");
+        new.tracks.push(project.tracks[0].clone());
+        let replace = ReplaceProjectEdit {
+            label: "Ersetzen".into(),
+            old: Box::new(old.clone()),
+            new: Box::new(new.clone()),
+        };
+        replace.apply_project(&mut project);
+        h.push_at(replace, ms(now, 10));
+        let after = flag(TrackFlag::Solo, true);
+        after.apply_project(&mut project);
+        h.push_at(after, ms(now, 20));
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(project, new);
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(project, old);
+        assert_eq!(h.undo_in(&mut project), Some(Vec::new()));
+        assert_eq!(project, start);
+        for _ in 0..3 {
+            assert_eq!(h.redo_in(&mut project), Some(Vec::new()));
+        }
+        assert!(project.tracks[0].solo && project.name == "Neu");
     }
 }

@@ -107,6 +107,8 @@ pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
 pub const TRACK_ADD_AUDIO: CommandId = CommandId("track.add_audio");
 /// Kennung: MIDI Spur hinzufügen.
 pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
+/// Kennung: Demo Projekt laden.
+pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
@@ -344,6 +346,17 @@ mod tests {
             assert_eq!(info.map(|c| c.category), Some("Spur"));
             assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
         }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_load_demo_project_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(FILE_LOAD_DEMO);
+        assert_eq!(info.map(|c| c.id.as_str()), Some("file.load_demo"));
+        assert_eq!(info.map(|c| c.title), Some("Demo Projekt laden"));
+        assert_eq!(info.map(|c| c.category), Some("Datei"));
+        assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
     }
 
     #[test]
