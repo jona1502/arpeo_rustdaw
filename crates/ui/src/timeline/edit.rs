@@ -537,6 +537,14 @@ fn placement_of(project: &Project, clip: ClipId) -> Option<ClipPlacement> {
     })
 }
 
+/// Edit zum Ändern der Länge von `clip` auf `length`, wie ihn der rechte Rand in der Zeitleiste
+/// erzeugt: Beginn, Offset und Inhalt (auch die Noten eines MIDI Clips) bleiben, nur die Länge
+/// ändert sich. `None` wenn es den Clip nicht gibt, `length` 0 ist oder sich nichts ändert.
+pub fn resize_edit(project: &Project, clip: ClipId, length: Tick) -> Option<ReplaceClipEdit> {
+    let _ = (project, clip, length);
+    None
+}
+
 /// Edit zum Löschen von `clip`, `None` wenn es den Clip nicht gibt.
 pub fn delete_edit(project: &Project, clip: ClipId) -> Option<ReplaceClipEdit> {
     Some(ReplaceClipEdit {
@@ -1142,5 +1150,50 @@ mod tests {
             delete_edit(&q, ClipId(10)).map(|e| e.label()),
             Some("Clip löschen".to_owned())
         );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn resize_edit_changes_only_the_length_and_keeps_the_notes() {
+        let mut p = project();
+        let note = rustdaw_model::Note {
+            start: Tick(3000),
+            length: Tick(500),
+            pitch: 60,
+            velocity: 90,
+        };
+        if let Some(c) = p.track_mut(TrackId(3)).and_then(|t| t.clips.first_mut()) {
+            c.content = ClipContent::Midi { notes: vec![note] };
+        }
+        let edit = resize_edit(&p, ClipId(30), Tick(1920)).expect("Edit");
+        assert_eq!(edit.kind, ClipEditKind::Resize);
+        let before = p.clone();
+        edit.apply_project(&mut p);
+        let clip = p
+            .track(TrackId(3))
+            .and_then(|t| t.clips.first())
+            .expect("Clip");
+        assert_eq!(clip.length, Tick(1920));
+        assert_eq!(clip.start, Tick(0));
+        assert_eq!(
+            clip.content,
+            ClipContent::Midi { notes: vec![note] },
+            "Noten bleiben"
+        );
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+        assert_eq!(edit.label(), "Clip Take 30 in der Länge ändern");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn resize_edit_refuses_noops() {
+        let p = project();
+        assert!(
+            resize_edit(&p, ClipId(30), Tick(3840)).is_none(),
+            "gleiche Länge"
+        );
+        assert!(resize_edit(&p, ClipId(30), Tick(0)).is_none());
+        assert!(resize_edit(&p, ClipId(999), Tick(100)).is_none());
     }
 }
