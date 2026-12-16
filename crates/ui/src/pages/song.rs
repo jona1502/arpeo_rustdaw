@@ -16,13 +16,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
-    Styled, Subscription, Window, canvas, div, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, Styled, Subscription, Window, canvas, div, px,
 };
-use rustdaw_model::{ClipId, Project, TrackId};
+use rustdaw_model::{ClipId, Project, Tick, TrackId};
 use rustdaw_protocol::Event;
 
 use crate::design::{INSERTS_W, RULER_H, TRACK_LIST_W, TRACK_NAME_W, TRACK_ROW_H};
@@ -226,6 +227,12 @@ impl SongPage {
     pub fn apply_engine_events(&mut self, events: &[Event], cx: &mut Context<Self>) {
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_engine_events(events, cx));
+    }
+
+    /// Position des Abspielkopfs zum Zeitpunkt `now`, dieselbe wie in der Zeitleiste. Die
+    /// Zeitanzeige der Transportleiste liest sie.
+    pub fn playhead_at(&self, now: Instant, cx: &App) -> Tick {
+        self.timeline.read(cx).playhead_at(now)
     }
 
     /// Fenster der Insert Spalte (A-E oder F-J).
