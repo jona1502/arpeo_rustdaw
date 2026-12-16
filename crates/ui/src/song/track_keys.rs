@@ -8,8 +8,9 @@
 
 use rustdaw_model::{Project, TrackId};
 
-use crate::song::track_ops::MoveTrackEdit;
-use crate::timeline::rows::RowLayout;
+use crate::song::track_list::{ListRow, list_rows};
+use crate::song::track_ops::{MoveTrackEdit, display_order, move_edit};
+use crate::timeline::rows::{RowHeights, RowLayout};
 
 /// Wohin die Auswahl springt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,45 +47,71 @@ pub enum Fold {
 /// Auswahl (oder mit einer Spur, die es nicht gibt) wählen `Next` und `First` die erste Spur,
 /// `Prev` und `Last` die letzte. `None` nur bei leerer Liste.
 pub fn step_selection(order: &[TrackId], current: Option<TrackId>, step: Step) -> Option<TrackId> {
-    let _ = (order, current, step);
-    unimplemented!("implemented in next commit")
+    let pos = current.and_then(|c| order.iter().position(|id| *id == c));
+    let last = order.len().checked_sub(1)?;
+    let index = match (step, pos) {
+        (Step::First, _) | (Step::Next, None) => 0,
+        (Step::Last, _) | (Step::Prev, None) => last,
+        (Step::Next, Some(p)) => (p + 1).min(last),
+        (Step::Prev, Some(p)) => p.saturating_sub(1),
+    };
+    order.get(index).copied()
 }
 
 /// Der Edit, der die Spur um eine Zeile verschiebt. `None` am Rand ihrer Gruppe (normale Spuren
 /// und Send Spuren bleiben getrennt) und für eine Spur, die es nicht gibt.
 pub fn move_step(project: &Project, track: TrackId, dir: MoveDir) -> Option<MoveTrackEdit> {
-    let _ = (project, track, dir);
-    unimplemented!("implemented in next commit")
+    let pos = display_order(project).iter().position(|id| *id == track)?;
+    // Die Lücke zählt die Zeilen vor dem Einfügen: eine Zeile hoch heißt Lücke davor, eine
+    // Zeile runter heißt Lücke hinter dem Nachbarn.
+    let gap = match dir {
+        MoveDir::Up => pos.checked_sub(1)?,
+        MoveDir::Down => pos + 2,
+    };
+    move_edit(project, track, gap)
 }
 
 /// Die Zeile der Spur in der Spurliste samt "+ Spur" Zeile, also der Index in
 /// [`crate::song::track_layout::row_layout`]. `None` ohne die Spur.
 pub fn row_index(project: &Project, track: TrackId) -> Option<usize> {
-    let _ = (project, track);
-    unimplemented!("implemented in next commit")
+    list_rows(project)
+        .iter()
+        .position(|row| matches!(row, ListRow::Track(t) if t.id == track))
 }
 
 /// Die kleinste Scroll Änderung, die die Zeile `index` ganz sichtbar macht. Ist die Zeile
 /// sichtbar, bleibt `scroll_y` unverändert. Ist sie höher als der Ausschnitt, zählt ihre
 /// Oberkante.
 pub fn reveal_scroll(rows: &RowLayout, index: usize, scroll_y: f32, view_h: f32) -> f32 {
-    let _ = (rows, index, scroll_y, view_h);
-    unimplemented!("implemented in next commit")
+    if !scroll_y.is_finite() {
+        return 0.0;
+    }
+    if !view_h.is_finite() || view_h <= 0.0 {
+        return scroll_y;
+    }
+    let top = rows.top(index);
+    let bottom = top + rows.height(index);
+    if top < scroll_y || bottom - top > view_h {
+        top
+    } else if bottom > scroll_y + view_h {
+        bottom - view_h
+    } else {
+        scroll_y
+    }
 }
 
 /// Der neue Zustand "eingeklappt" nach dem Pfeil, `None` wenn nichts zu tun ist (schon
 /// eingeklappt beim Einklappen, schon ausgeklappt beim Ausklappen).
 pub fn fold_change(collapsed: bool, fold: Fold) -> Option<bool> {
-    let _ = (collapsed, fold);
-    unimplemented!("implemented in next commit")
+    let target = fold == Fold::Collapse;
+    (collapsed != target).then_some(target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::Edit;
     use crate::song::track_layout::{COLLAPSED_ROW_H, Collapsed, row_layout};
-    use crate::song::track_ops::display_order;
-    use crate::timeline::rows::RowHeights;
     use rustdaw_model::{Rgb, Track, TrackKind};
 
     fn project(spec: &[(&str, TrackKind)]) -> Project {
@@ -131,7 +158,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_moves_one_track_in_list_order() {
         let p = mixed();
         let order = display_order(&p);
@@ -147,7 +173,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_crosses_from_normal_tracks_into_buses() {
         let p = interleaved();
         let order = display_order(&p);
@@ -163,7 +188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_stops_at_both_ends() {
         let p = mixed();
         let order = display_order(&p);
@@ -174,7 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_first_and_last_jump_to_the_ends() {
         let p = mixed();
         let order = display_order(&p);
@@ -190,7 +213,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_without_selection_starts_at_the_matching_end() {
         let p = mixed();
         let order = display_order(&p);
@@ -208,7 +230,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_on_an_empty_list_selects_nothing() {
         for step in [Step::Prev, Step::Next, Step::First, Step::Last] {
             assert_eq!(step_selection(&[], None, step), None);
@@ -216,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_step_swaps_with_the_neighbour() {
         let p = mixed();
         let bass = id_of(&p, "Bass");
@@ -231,7 +251,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_step_stops_at_the_group_boundaries() {
         let p = mixed();
         // Oberste Spur nicht höher, unterste normale Spur nicht in die Send Spuren.
@@ -247,19 +266,23 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_step_applied_swaps_inside_an_interleaved_list() {
         let mut p = interleaved();
         let bass = id_of(&p, "Bass");
         let edit = move_step(&p, bass, MoveDir::Up).unwrap();
-        // Bass steht in der Anzeige unter Drums, die Send Spur dazwischen bleibt an ihrem Platz.
-        let t = p.tracks.remove(edit.from);
-        p.tracks.insert(edit.to, t);
-        assert_eq!(names(&p), ["Bass", "Room", "Drums", "Delay"]);
+        edit.apply_project(&mut p);
+        // In der Anzeige steht Bass jetzt über Drums, die Send Spuren bleiben unten.
+        let shown: Vec<_> = display_order(&p)
+            .iter()
+            .map(|id| p.track(*id).unwrap().name.clone())
+            .collect();
+        assert_eq!(shown, ["Bass", "Drums", "Room", "Delay"]);
+        // Rückgängig stellt die alte Reihenfolge her.
+        edit.revert_project(&mut p);
+        assert_eq!(names(&p), ["Drums", "Room", "Bass", "Delay"]);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_step_of_an_unknown_track_is_none() {
         let p = mixed();
         assert_eq!(move_step(&p, TrackId(999), MoveDir::Up), None);
@@ -267,7 +290,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn row_index_counts_the_add_track_row_before_buses() {
         let p = mixed();
         assert_eq!(row_index(&p, id_of(&p, "Drums")), Some(0));
@@ -279,7 +301,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reveal_keeps_a_visible_row_where_it_is() {
         let rows = RowLayout::uniform(10, 50.0);
         // Zeile 3 liegt bei 150..200, der Ausschnitt zeigt 100..300.
@@ -287,14 +308,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reveal_scrolls_up_to_the_top_edge() {
         let rows = RowLayout::uniform(10, 50.0);
         assert_eq!(reveal_scroll(&rows, 1, 100.0, 200.0), 50.0);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reveal_scrolls_down_to_the_bottom_edge() {
         let rows = RowLayout::uniform(10, 50.0);
         // Zeile 7 reicht bis 400, der Ausschnitt 100..300 muss auf 200..400.
@@ -302,7 +321,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reveal_respects_collapsed_row_heights() {
         let p = mixed();
         let mut collapsed = Collapsed::default();
@@ -317,14 +335,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reveal_of_a_row_taller_than_the_view_shows_its_top() {
         let rows = RowLayout::uniform(10, 50.0);
         assert_eq!(reveal_scroll(&rows, 4, 0.0, 30.0), 200.0);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reveal_ignores_bad_numbers() {
         let rows = RowLayout::uniform(10, 50.0);
         assert_eq!(reveal_scroll(&rows, 3, f32::NAN, 200.0), 0.0);
@@ -332,7 +348,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fold_change_only_acts_when_the_state_differs() {
         assert_eq!(fold_change(false, Fold::Collapse), Some(true));
         assert_eq!(fold_change(true, Fold::Collapse), None);
