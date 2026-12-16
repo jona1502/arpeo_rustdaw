@@ -20,7 +20,7 @@ use rustdaw_ui::song::publish::{SongSink, SongSnapshot};
 
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
 use crate::clip_sync::ClipSync;
-use crate::plan_build::PlanIds;
+use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 
 /// Wie oft der Thread nach fertigen Ladevorgängen schaut, solange etwas lädt.
@@ -121,8 +121,8 @@ impl SongOwner {
     /// anderen Rate alles neu, und der Plan ist in jedem Fall wieder fällig, denn die neue Engine
     /// hat noch keinen.
     pub fn set_engine_rate(&mut self, sample_rate: u32) {
-        // Stub bis zum nächsten Commit.
-        let _ = sample_rate;
+        self.sync.set_sample_rate(sample_rate);
+        self.planned = None;
     }
 
     /// Der Stand, wenn sich seit dem letzten Aufruf Song (Revision) oder bereite Puffer
@@ -140,9 +140,25 @@ impl SongOwner {
     /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
     /// Laders und mit allen Quellen, die bereit sind. Kennungen zählen ab 1.
     pub fn next_plan(&mut self) -> Option<Box<Plan>> {
-        // Stub bis zum nächsten Commit.
-        let _ = &mut self.ids;
-        None::<Box<Plan>>
+        let snapshot = self.plan_due()?.clone();
+        let timings: Vec<AssetTiming> = snapshot
+            .assets
+            .iter()
+            .map(|a| AssetTiming {
+                id: a.id,
+                duration_seconds: a.duration_seconds,
+                nominal_ticks: a.nominal_ticks,
+            })
+            .collect();
+        let loader = self.sync.loader();
+        let plan = build_plan(
+            self.ids.next_id(),
+            loader.sample_rate(),
+            &snapshot.project,
+            &timings,
+            |asset| loader.buffer(asset),
+        );
+        Some(Box::new(plan))
     }
 }
 
@@ -316,7 +332,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plans_count_from_one_and_carry_the_loaded_clips() {
         let dir = temp_dir("plans");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -340,7 +355,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_reloads_at_its_rate_and_gets_a_new_plan() {
         let dir = temp_dir("rate");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -366,7 +380,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_thread_sends_a_plan_that_sounds_in_the_engine() {
         use rustdaw_engine::{Command, demo_engine};
         let dir = temp_dir("e2e");

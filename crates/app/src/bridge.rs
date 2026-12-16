@@ -617,6 +617,10 @@ impl BridgeCore {
         if self.playing {
             let _ = tx.send(EngineCommand::Play);
         }
+        // Die neue Engine hat keinen Plan: der Thread des Songs lädt auf ihre Rate und baut neu.
+        if let Some(plans) = &mut self.plans {
+            plans.engine_changed(handle.sample_rate);
+        }
     }
 
     /// Schließt den Weg der Pläne aus dem Thread des Songs an. Ab jetzt reicht [`Self::poll`]
@@ -690,8 +694,12 @@ impl BridgeCore {
     /// Audio Threads). Übergibt dann anstehende Ereignisse, Playhead bei Änderung und die Pegel
     /// jeder Spur und des Masters aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
-        // Stub bis zum nächsten Commit.
-        let _ = &self.plans;
+        match &mut self.plans {
+            Some(plans) => {
+                plans.deliver(&mut self.tx);
+            }
+            None => self.tx.reclaim(),
+        }
         while let Some(event) = self.pending.pop_front() {
             sink(event);
         }
@@ -2026,7 +2034,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_plan_from_the_song_reaches_the_engine_in_poll_and_sounds() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let (out, inbox) = crate::plan_link::plan_channel();
@@ -2042,7 +2049,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn poll_frees_replaced_plans_outside_the_audio_thread() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let (out, inbox) = crate::plan_link::plan_channel();
@@ -2069,7 +2075,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_reports_its_rate_to_the_song() {
         let (mut core, _old) = BridgeCore::demo(SR);
         let (_out, mut inbox) = crate::plan_link::plan_channel();

@@ -58,22 +58,38 @@ impl PlanInbox {
     /// Der neueste Plan, der angekommen und noch nicht an die Engine gegangen ist. Ältere fallen
     /// hier weg, im UI Thread.
     pub fn take(&mut self) -> Option<Box<Plan>> {
-        // Stub bis zum nächsten Commit.
-        let _ = (&self.rx, &mut self.pending);
-        None
+        while let Ok(plan) = self.rx.try_recv() {
+            self.pending = Some(plan);
+        }
+        self.pending.take()
     }
 
-    /// Reicht den neuesten Plan an die Engine und gibt zurückgekommene Pläne frei.
+    /// Reicht den neuesten Plan an die Engine und gibt zurückgekommene Pläne frei. Ist der Ring
+    /// der Engine voll, bleibt der Plan für den nächsten Aufruf liegen, es sei denn, bis dahin
+    /// kommt ein neuerer. Gibt die Kennung des übergebenen Plans zurück.
     pub fn deliver(&mut self, tx: &mut CommandSender) -> Option<u32> {
-        // Stub bis zum nächsten Commit.
-        let _ = tx;
-        None
+        let delivered = match self.take() {
+            Some(plan) => {
+                let id = plan.id;
+                match tx.set_plan(plan) {
+                    Ok(()) => Some(id),
+                    Err(plan) => {
+                        self.pending = Some(plan);
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        tx.reclaim();
+        delivered
     }
 
     /// Meldet eine neu eingehängte Engine mit ihrer Rate an den Thread des Songs.
     pub fn engine_changed(&mut self, sample_rate: u32) {
-        // Stub bis zum nächsten Commit.
-        let _ = (sample_rate, &mut self.rate_listener);
+        if let Some(listener) = &mut self.rate_listener {
+            listener(sample_rate);
+        }
     }
 }
 
@@ -89,7 +105,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_the_newest_plan_goes_to_the_engine() {
         let (out, mut inbox) = plan_channel();
         let (mut tx, _rx) = command_queue(48_000.0);
@@ -101,7 +116,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_full_ring_keeps_the_plan_until_there_is_room() {
         let (out, mut inbox) = plan_channel();
         let (mut tx, _rx) = command_queue(48_000.0);
@@ -118,7 +132,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_is_reported_with_its_rate() {
         let (_out, mut inbox) = plan_channel();
         inbox.engine_changed(44_100);
