@@ -459,6 +459,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn timeline_lists_the_clip_gain_handle() {
+        let groups = all_groups(&default_registry());
+        let mouse = rows_of(&groups, "Maus");
+        assert!(has_row(mouse, "Ziehen am Gain Griff eines Audio Clips"));
+        assert!(has_row(mouse, "Doppelklick auf den Gain Griff"));
+        assert!(has_row(
+            rows_of(&groups, "Zeitleiste"),
+            "Umschalt beim Ziehen am Gain Griff"
+        ));
+    }
+
+    #[test]
     fn empty_filter_shows_everything() {
         let registry = default_registry();
         let state = ShortcutsState::new(&registry);
