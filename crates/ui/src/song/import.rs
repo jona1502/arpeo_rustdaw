@@ -13,7 +13,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rustdaw_model::{AssetId, Clip, ClipContent, Project, Rgb, Tick, Track, TrackId, TrackKind};
+use rustdaw_model::{
+    AssetId, Clip, ClipContent, ClipId, Project, Rgb, Tick, Track, TrackId, TrackKind,
+};
 
 use crate::design::HEADER_H;
 use crate::dnd::is_audio_path;
@@ -163,6 +165,24 @@ impl AssetTable {
         self.assets.insert(id, info);
         id
     }
+}
+
+/// Pfad der Audio Datei eines Clips, `None` bei MIDI, unbekanntem Clip oder einem Asset ohne
+/// Eintrag in der Tabelle (etwa im Demo Projekt).
+pub fn clip_audio_path(project: &Project, assets: &AssetTable, clip: ClipId) -> Option<PathBuf> {
+    let _ = (project, assets, clip);
+    None
+}
+
+/// Quelle für "Tempo erkennen": der gewählte Clip, wenn er eine Datei hat, sonst der erste
+/// Audio Clip des Projekts mit Datei (Spurreihenfolge, dann Clipreihenfolge).
+pub fn tempo_source_path(
+    project: &Project,
+    assets: &AssetTable,
+    selected: Option<ClipId>,
+) -> Option<PathBuf> {
+    let _ = (project, assets, selected);
+    None
 }
 
 /// Bringt Spitzenwerte in `0.0..=1.0` (ungültige werden 0) und fasst sie auf höchstens `max`
@@ -1382,6 +1402,92 @@ mod tests {
         assert_eq!(table.len(), 2);
         assert_eq!(table.get(a).map(|i| i.path.clone()), Some(p("/a/a.wav")));
         assert!(table.get(AssetId(999)).is_none());
+    }
+
+    // --- Quelle für Tempo erkennen ---
+
+    /// Zwei Audio Spuren: Clip 1 (Asset a.wav), Clip 2 (Asset ohne Eintrag), Clip 3 (b.wav),
+    /// dazu eine MIDI Spur mit Clip 4.
+    fn tempo_fixture() -> (Project, AssetTable) {
+        let mut project = Project::new("t");
+        let mut table = AssetTable::new();
+        let a = table.register(info("/a/a.wav", 2));
+        let b = table.register(info("/a/b.wav", 2));
+        let audio = |id: u32, asset: AssetId| Clip {
+            id: ClipId(id),
+            start: Tick::ZERO,
+            length: Tick(960),
+            offset: Tick::ZERO,
+            name: String::new(),
+            color: None,
+            content: ClipContent::Audio {
+                asset,
+                gain_db: 0.0,
+            },
+        };
+        let t1 = project.next_track_id();
+        let mut t1 = Track::new(t1, "1", Rgb(1, 2, 3), TrackKind::Audio);
+        t1.clips.push(audio(2, AssetId(77)));
+        t1.clips.push(audio(1, a));
+        let t2 = project.next_track_id();
+        let mut t2 = Track::new(t2, "2", Rgb(1, 2, 3), TrackKind::Audio);
+        t2.clips.push(audio(3, b));
+        project.tracks.push(t1);
+        project.tracks.push(t2);
+        (project, table)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clip_audio_path_follows_the_asset_table() {
+        let (project, table) = tempo_fixture();
+        assert_eq!(
+            clip_audio_path(&project, &table, ClipId(1)),
+            Some(p("/a/a.wav"))
+        );
+        assert_eq!(
+            clip_audio_path(&project, &table, ClipId(3)),
+            Some(p("/a/b.wav"))
+        );
+        // Asset ohne Eintrag und unbekannter Clip.
+        assert_eq!(clip_audio_path(&project, &table, ClipId(2)), None);
+        assert_eq!(clip_audio_path(&project, &table, ClipId(99)), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_source_prefers_the_selected_clip() {
+        let (project, table) = tempo_fixture();
+        assert_eq!(
+            tempo_source_path(&project, &table, Some(ClipId(3))),
+            Some(p("/a/b.wav"))
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_source_falls_back_to_the_first_clip_with_a_file() {
+        let (project, table) = tempo_fixture();
+        // Ohne Auswahl und bei einer Auswahl ohne Datei: erster Clip mit Datei ist Clip 1.
+        assert_eq!(
+            tempo_source_path(&project, &table, None),
+            Some(p("/a/a.wav"))
+        );
+        assert_eq!(
+            tempo_source_path(&project, &table, Some(ClipId(2))),
+            Some(p("/a/a.wav"))
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_source_is_none_without_any_file() {
+        let (project, _) = tempo_fixture();
+        assert_eq!(tempo_source_path(&project, &AssetTable::new(), None), None);
+        assert_eq!(
+            tempo_source_path(&Project::new("leer"), &AssetTable::new(), None),
+            None
+        );
     }
 
     #[test]
