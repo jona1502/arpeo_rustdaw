@@ -75,6 +75,19 @@ pub fn hit_test(
     }
 }
 
+/// Wie [`hit_test`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
+pub fn hit_test_in(
+    _project: &Project,
+    _viewport: &Viewport,
+    _header_h: f32,
+    _row_h: f32,
+    _scroll_y: f32,
+    _x: f32,
+    _y: f32,
+) -> Hit {
+    unimplemented!()
+}
+
 /// Ein Schritt des Mausrads in Pixeln, `dy` positiv beim Drehen vom Nutzer weg (nach oben).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wheel {
@@ -215,6 +228,29 @@ mod tests {
             Hit::Header
         );
         const { assert!(RULER_H > SECTION_TOP) };
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn hit_test_in_moves_the_rows_with_the_header() {
+        let (p, vp) = (project(), viewport());
+        let h = HEADER_H - 34.0;
+        assert_eq!(
+            hit_test_in(&p, &vp, h, ROW_H, 0.0, 100.0, h - 0.5),
+            Hit::Header
+        );
+        // Die erste Zeile beginnt jetzt bei `h`, Clip 11 liegt bei x = 192.
+        assert_eq!(
+            hit_test_in(&p, &vp, h, ROW_H, 0.0, 200.0, h + ROW_H / 2.0),
+            Hit::Clip {
+                track: TrackId(1),
+                clip: ClipId(11)
+            }
+        );
+        assert_eq!(
+            hit_test_in(&p, &vp, HEADER_H, ROW_H, 0.0, 200.0, at_row(0, ROW_H / 2.0)),
+            hit_test(&p, &vp, ROW_H, 0.0, 200.0, at_row(0, ROW_H / 2.0))
+        );
     }
 
     #[test]

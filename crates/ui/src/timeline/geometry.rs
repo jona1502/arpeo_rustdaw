@@ -64,6 +64,11 @@ pub fn rows_view_h(total_h: f32) -> f32 {
     (total_h - HEADER_H).max(0.0)
 }
 
+/// Wie [`rows_view_h`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
+pub fn rows_view_h_in(_total_h: f32, _header_h: f32) -> f32 {
+    unimplemented!()
+}
+
 /// Obere Kante der Zeile `index` relativ zum Spurbereich (unter [`HEADER_H`]), mit Scroll.
 pub fn row_top(index: usize, row_h: f32, scroll_y: f32) -> f32 {
     index as f32 * row_h - scroll_y
@@ -276,6 +281,17 @@ mod tests {
     fn rows_view_height_is_total_minus_header() {
         assert_eq!(rows_view_h(HEADER_H + 300.0), 300.0);
         assert_eq!(rows_view_h(10.0), 0.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rows_view_height_follows_a_smaller_header() {
+        assert_eq!(rows_view_h_in(200.0, 80.0), 120.0);
+        assert_eq!(rows_view_h_in(50.0, 80.0), 0.0);
+        assert_eq!(
+            rows_view_h_in(HEADER_H + 7.0, HEADER_H),
+            rows_view_h(HEADER_H + 7.0)
+        );
     }
 
     #[test]
