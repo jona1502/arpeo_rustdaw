@@ -41,6 +41,14 @@ pub fn detect_tempo(samples: &[f32], sample_rate: u32) -> Option<f64> {
     Some(fold(bpm))
 }
 
+/// Findet Einsätze (Transienten) in Mono Samples und liefert ihre Positionen in Samples,
+/// aufsteigend sortiert. `sensitivity` liegt in 0 bis 1, höhere Werte finden mehr Einsätze.
+/// Bei Stille, zu kurzer Eingabe oder Abtastrate 0 ist das Ergebnis leer.
+pub fn detect_onsets(samples: &[f32], sample_rate: u32, sensitivity: f32) -> Vec<usize> {
+    let _ = (samples, sample_rate, sensitivity);
+    Vec::new()
+}
+
 /// Hüllkurve der Einsätze für die Tempo Erkennung: Spektralfluss, `None` bei Stille.
 fn onset_envelope(samples: &[f32]) -> Option<Vec<f64>> {
     let flux = spectral_flux(samples)?;
@@ -237,5 +245,104 @@ mod tests {
         assert_eq!(detect_tempo(&samples, 44_100), None);
         assert_eq!(detect_tempo(&[], 44_100), None);
         assert_eq!(detect_tempo(&samples, 0), None);
+    }
+
+    /// Kurzer Stoß mit schnellem Anstieg (1 ms) und Abklingen, Rauschen plus Ton, ab `start`.
+    fn add_burst(out: &mut [f32], start: usize, sample_rate: u32, amp: f32, seed: &mut u32) {
+        let attack = (0.001 * f64::from(sample_rate)) as usize;
+        let len = (0.04 * f64::from(sample_rate)) as usize;
+        for i in 0..len.min(out.len().saturating_sub(start)) {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let noise = (*seed >> 8) as f32 / (1 << 24) as f32 - 0.5;
+            let tone = (i as f32 * 0.2).sin();
+            let rise = ((i + 1) as f32 / attack.max(1) as f32).min(1.0);
+            let decay = (-(i as f32) / (len as f32 / 5.0)).exp();
+            out[start + i] += amp * rise * decay * (noise + tone) * 0.5;
+        }
+    }
+
+    fn bursts_at(positions: &[usize], amps: &[f32], sample_rate: u32, seconds: f64) -> Vec<f32> {
+        let mut out = vec![0.0f32; (seconds * f64::from(sample_rate)) as usize];
+        let mut seed = 777u32;
+        for (&pos, &amp) in positions.iter().zip(amps) {
+            add_burst(&mut out, pos, sample_rate, amp, &mut seed);
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn onsets_land_on_known_positions() {
+        for sample_rate in [44_100u32, 48_000] {
+            let ms = |t: f64| (t * f64::from(sample_rate)) as usize;
+            let truth = [ms(0.3), ms(0.75), ms(1.4), ms(1.9), ms(2.6)];
+            let samples = bursts_at(&truth, &[0.8; 5], sample_rate, 3.2);
+            let found = detect_onsets(&samples, sample_rate, 0.5);
+            assert_eq!(found.len(), truth.len(), "{sample_rate} Hz: {found:?}");
+            let tolerance = ms(0.005);
+            for (f, t) in found.iter().zip(&truth) {
+                assert!(
+                    f.abs_diff(*t) <= tolerance,
+                    "{f} statt {t} bei {sample_rate} Hz"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn onsets_follow_a_click_track() {
+        let sample_rate = 44_100;
+        let samples = click_track(120.0, sample_rate, 6.0);
+        let found = detect_onsets(&samples, sample_rate, 0.5);
+        let beat = 0.5 * f64::from(sample_rate);
+        assert_eq!(found.len(), 12, "{found:?}");
+        for (k, f) in found.iter().enumerate() {
+            let truth = (k as f64 * beat).round() as usize;
+            assert!(f.abs_diff(truth) <= 221, "{f} statt {truth}");
+        }
+    }
+
+    #[test]
+    fn silence_has_no_onsets() {
+        assert!(detect_onsets(&vec![0.0; 44_100 * 3], 44_100, 1.0).is_empty());
+    }
+
+    #[test]
+    fn degenerate_input_has_no_onsets_and_does_not_panic() {
+        assert!(detect_onsets(&[], 44_100, 0.5).is_empty());
+        assert!(detect_onsets(&[0.5; 100], 44_100, 0.5).is_empty());
+        assert!(detect_onsets(&vec![0.5; 44_100], 0, 0.5).is_empty());
+        let nan = vec![f32::NAN; 44_100];
+        assert!(detect_onsets(&nan, 44_100, 0.5).is_empty());
+        let samples = bursts_at(&[10_000], &[0.8], 44_100, 1.0);
+        for s in [f32::NAN, -3.0, 7.0, f32::INFINITY] {
+            let _ = detect_onsets(&samples, 44_100, s);
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn nan_samples_count_as_silence_between_onsets() {
+        let mut samples = bursts_at(&[13_000, 40_000], &[0.8, 0.8], 44_100, 2.0);
+        samples[25_000] = f32::NAN;
+        samples[26_000] = f32::INFINITY;
+        assert_eq!(detect_onsets(&samples, 44_100, 0.5).len(), 2);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn higher_sensitivity_never_finds_fewer_onsets() {
+        let sample_rate = 44_100;
+        let ms = |t: f64| (t * f64::from(sample_rate)) as usize;
+        let truth = [ms(0.3), ms(0.8), ms(1.3), ms(1.8), ms(2.3), ms(2.8)];
+        let amps = [0.9, 0.5, 0.25, 0.1, 0.04, 0.015];
+        let samples = bursts_at(&truth, &amps, sample_rate, 3.4);
+        let counts: Vec<usize> = (0..=10)
+            .map(|k| detect_onsets(&samples, sample_rate, k as f32 / 10.0).len())
+            .collect();
+        assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
+        assert!(counts[0] < counts[10], "{counts:?}");
+        assert!(counts[10] <= 6, "{counts:?}");
     }
 }
