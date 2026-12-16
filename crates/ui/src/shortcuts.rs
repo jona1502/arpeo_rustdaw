@@ -424,6 +424,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_settings_shortcut_is_in_the_overview() {
+        let groups = all_groups(&default_registry());
+        let row = groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .find(|r| r.keys == "Strg+,")
+            .expect("Kürzel fehlt");
+        assert_eq!(row.text, "Einstellungen");
+    }
+
+    #[test]
     fn context_shortcuts_follow_the_global_ones() {
         let groups = all_groups(&default_registry());
         let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();

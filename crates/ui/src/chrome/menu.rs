@@ -281,6 +281,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn tools_opens_the_settings_before_the_help_group() {
+        use crate::commands::{HELP_SHORTCUTS, SETTINGS_OPEN};
+        let items = Menu::Tools.items();
+        let at = items
+            .iter()
+            .position(|i| *i == MenuItem::Command(SETTINGS_OPEN))
+            .expect("Eintrag fehlt");
+        let help = items
+            .iter()
+            .position(|i| *i == MenuItem::Command(HELP_SHORTCUTS))
+            .expect("Eintrag fehlt");
+        assert!(at < help);
+    }
+
+    #[test]
     fn tools_lists_the_shortcut_overview_after_a_separator() {
         use crate::commands::HELP_SHORTCUTS;
         let items = Menu::Tools.items();

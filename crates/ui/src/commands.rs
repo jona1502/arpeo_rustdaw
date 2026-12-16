@@ -109,6 +109,8 @@ pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
 pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
 /// Kennung: Fenster Audio Einstellungen öffnen.
 pub const AUDIO_SETTINGS: CommandId = CommandId("audio.settings");
+/// Kennung: Fenster Einstellungen öffnen (Theme, Auto BPM, Raster, Browser).
+pub const SETTINGS_OPEN: CommandId = CommandId("settings.open");
 /// Kennung: Send Spur (Bus) hinzufügen.
 pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
 /// Kennung: gewählte Spur umbenennen.
@@ -678,5 +680,22 @@ mod tests {
         assert_eq!(info.category, "Audio");
         assert!(info.default_keys.is_empty());
         assert!(search(&r, "tempo").contains(&TOOLS_DETECT_TEMPO));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_settings_on_ctrl_comma() {
+        let r = default_registry();
+        let info = r.get(SETTINGS_OPEN).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "settings.open");
+        assert_eq!(info.title, "Einstellungen");
+        assert_eq!(info.default_keys, &["ctrl-,"]);
+        assert!(search(&r, "einstell").contains(&SETTINGS_OPEN));
+        let taken = r
+            .all()
+            .iter()
+            .filter(|c| c.default_keys.contains(&"ctrl-,"))
+            .count();
+        assert_eq!(taken, 1);
     }
 }
