@@ -1,7 +1,22 @@
 //! Step Grid: Zeilen pro Spur, ein Schalter pro Step und ein laufender Playhead.
 
+use gpui::{
+    Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled,
+    Window, div, px,
+};
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event};
+
+use crate::theme::Theme;
+
+/// Breite der Spalte mit dem Spurnamen in Pixeln.
+pub const NAME_WIDTH: f32 = 72.0;
+/// Kantenlänge einer Zelle in Pixeln.
+pub const CELL_SIZE: f32 = 28.0;
+/// Abstand zwischen Zellen und zwischen Zeilen in Pixeln.
+pub const CELL_GAP: f32 = 4.0;
+/// Jede wievielte Zelle einen Taktschlag beginnt.
+pub const BEAT_STEPS: usize = 4;
 
 /// Eine Zeile des Step Grids, also eine Spur mit ihren Steps.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +85,98 @@ impl StepGridState {
     /// Der aktuelle Playhead, `None` wenn keiner läuft.
     pub fn playhead(&self) -> Option<u16> {
         self.playhead
+    }
+}
+
+/// Gpui Ansicht des Step Grids.
+///
+/// Ein Klick mit der linken Maustaste auf eine Zelle schaltet den Step um und reicht den
+/// Befehl an den Ausgang weiter.
+pub struct StepGrid {
+    state: StepGridState,
+    theme: Theme,
+    on_command: Box<dyn FnMut(Command) + 'static>,
+}
+
+impl StepGrid {
+    /// Erzeugt die Ansicht mit dem dunklen Theme.
+    ///
+    /// `on_command` erhält jeden Befehl, den ein Klick auslöst.
+    pub fn new(rows: Vec<TrackRow>, on_command: Box<dyn FnMut(Command) + 'static>) -> Self {
+        Self {
+            state: StepGridState::new(rows),
+            theme: Theme::dark(),
+            on_command,
+        }
+    }
+
+    /// Übernimmt ein Ereignis der Engine und zeichnet bei Änderung neu.
+    pub fn apply_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+        let before = self.state.playhead();
+        self.state.apply(event);
+        if self.state.playhead() != before {
+            cx.notify();
+        }
+    }
+
+    /// Der Zustand des Grids, etwa für Tests der Einbindung.
+    pub fn state(&self) -> &StepGridState {
+        &self.state
+    }
+}
+
+impl Render for StepGrid {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let playhead = self.state.playhead().map(usize::from);
+        let mut grid = div().flex().flex_col().gap(px(CELL_GAP));
+        for (row_ix, row) in self.state.rows().iter().enumerate() {
+            let mut cells = div().flex().flex_row().gap(px(CELL_GAP));
+            for (step_ix, &on) in row.steps.iter().enumerate() {
+                let border = if playhead == Some(step_ix) {
+                    t.text
+                } else if step_ix % BEAT_STEPS == 0 {
+                    t.text_muted
+                } else {
+                    t.border
+                };
+                cells = cells.child(
+                    div()
+                        .w(px(CELL_SIZE))
+                        .h(px(CELL_SIZE))
+                        .flex_none()
+                        .border_1()
+                        .border_color(Hsla::from(border))
+                        .bg(Hsla::from(if on { t.accent } else { t.surface }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(cmd) = this.state.toggle(row_ix, step_ix) {
+                                    (this.on_command)(cmd);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                );
+            }
+            grid = grid.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(CELL_GAP))
+                    .child(
+                        div()
+                            .w(px(NAME_WIDTH))
+                            .flex_none()
+                            .text_sm()
+                            .text_color(Hsla::from(t.text_muted))
+                            .child(row.name.clone()),
+                    )
+                    .child(cells),
+            );
+        }
+        grid.p_3().bg(Hsla::from(t.background))
     }
 }
 
