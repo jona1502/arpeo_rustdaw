@@ -10,11 +10,13 @@ pub mod bridge;
 pub mod cached_probe;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
+pub mod json;
 pub mod offline;
 #[cfg(feature = "gui")]
 pub mod peak_detail;
 #[cfg(feature = "audio")]
 pub mod stream_host;
+pub mod system_audio;
 #[cfg(feature = "gui")]
 pub mod tempo_decode;
 pub mod ui_conf;
