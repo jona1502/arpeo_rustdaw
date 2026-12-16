@@ -184,18 +184,18 @@ pub fn input_check_scans_alsa(saved: &str) -> bool {
 /// Hosts, beides kann dauern. Die Suche über alle ALSA Geräte öffnet jedes einmal, alsa-lib
 /// schreibt dabei für belegte Geräte "unable to open slave" auf stderr.
 fn enumerate(scan_alsa: bool) -> Result<DeviceList, String> {
-    use crate::stream_host::{device_name, ranges_of};
+    use crate::stream_host::{device_name, is_numeric_card_alias, ranges_of};
     use cpal::traits::{DeviceTrait, HostTrait};
 
     let host = cpal::default_host();
     let output_caps = |d: &cpal::Device, is_default: bool| {
-        let name = device_name(d)?;
+        let name = device_name(d).filter(|n| !is_numeric_card_alias(n))?;
         let ranges = ranges_of(d.supported_output_configs().ok()?);
         let default_rate = d.default_output_config().ok().map(|c| c.sample_rate());
         caps_from_ranges(name, is_default, default_rate, &ranges, true)
     };
     let input_caps = |d: &cpal::Device, is_default: bool| {
-        let name = device_name(d)?;
+        let name = device_name(d).filter(|n| !is_numeric_card_alias(n))?;
         let ranges = ranges_of(d.supported_input_configs().ok()?);
         let default_rate = d.default_input_config().ok().map(|c| c.sample_rate());
         caps_from_ranges(name, is_default, default_rate, &ranges, false)

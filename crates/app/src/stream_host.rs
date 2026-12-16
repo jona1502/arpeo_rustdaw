@@ -317,6 +317,22 @@ pub fn device_name(device: &cpal::Device) -> Option<String> {
     device.id().ok().map(|id| id.id().to_owned())
 }
 
+/// Ob `name` einer der Namen `hw:CARD=<Zahl>,…` oder `plughw:CARD=<Zahl>,…` ist.
+///
+/// cpal 0.18 hängt sie für jede Karte an die Liste der Hinweise an. Dieselben Geräte stehen dort
+/// schon unter dem Namen der Karte (`hw:CARD=Generic,DEV=0`), cpal 0.15 kannte nur diese. Die
+/// Geräteliste lässt die Zahlennamen weg, damit sie gleich bleibt.
+pub fn is_numeric_card_alias(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("hw:CARD=")
+        .or_else(|| name.strip_prefix("plughw:CARD="))
+    else {
+        return false;
+    };
+    let card = rest.split_once(',').map_or(rest, |(card, _)| card);
+    !card.is_empty() && card.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Das Ausgabegerät mit diesem Namen, oder ohne Namen das Standardgerät. Trägt das
 /// Standardgerät den Namen, wird nicht gesucht (siehe [`is_default_output`]).
 fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
