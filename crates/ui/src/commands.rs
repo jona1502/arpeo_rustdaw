@@ -57,14 +57,16 @@ impl CommandRegistry {
     /// Nimmt einen Befehl auf. Eine doppelte Kennung wird abgelehnt, das Register bleibt dann
     /// unverändert.
     pub fn register(&mut self, info: CommandInfo) -> Result<(), DuplicateCommand> {
-        let _ = info;
+        if self.get(info.id).is_some() {
+            return Err(DuplicateCommand(info.id));
+        }
+        self.commands.push(info);
         Ok(())
     }
 
     /// Der Befehl zur Kennung, falls bekannt.
     pub fn get(&self, id: CommandId) -> Option<&CommandInfo> {
-        let _ = id;
-        None
+        self.commands.iter().find(|c| c.id == id)
     }
 
     /// Alle Befehle in stabiler Reihenfolge (Registrierung).
@@ -84,20 +86,81 @@ pub const VIEW_COMMAND_PALETTE: CommandId = CommandId("view.command_palette");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    CommandRegistry::new()
+    const DEFAULTS: [CommandInfo; 4] = [
+        CommandInfo {
+            id: TRANSPORT_TOGGLE_PLAY,
+            title: "Wiedergabe starten oder stoppen",
+            category: "Transport",
+            default_keys: &["space"],
+        },
+        CommandInfo {
+            id: TRANSPORT_PLAY,
+            title: "Wiedergabe starten",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRANSPORT_STOP,
+            title: "Wiedergabe stoppen",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_COMMAND_PALETTE,
+            title: "Befehlspalette",
+            category: "Ansicht",
+            default_keys: &["ctrl-shift-p"],
+        },
+    ];
+    let mut registry = CommandRegistry::new();
+    for info in DEFAULTS {
+        // Die Kennungen oben sind verschieden, ein Fehler hieße nur: der Befehl fehlt.
+        let _ = registry.register(info);
+    }
+    registry
 }
 
 /// Bewertet, wie gut `query` auf `text` passt. `None`, wenn nicht alle Zeichen der Anfrage in
 /// Reihenfolge vorkommen. Je höher, desto besser. Eine leere Anfrage passt auf alles mit 0.
 pub fn fuzzy_score(query: &str, text: &str) -> Option<u32> {
-    let _ = (query, text);
-    None
+    const BASE: u32 = 10;
+    const WORD_START: u32 = 15;
+    const CONTIGUOUS: u32 = 10;
+    let mut wanted = query.chars().flat_map(char::to_lowercase).peekable();
+    let mut score = 0u32;
+    let mut prev: Option<char> = None;
+    let mut prev_matched = false;
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let is_match = wanted.peek() == Some(&c);
+        if is_match {
+            wanted.next();
+            score += BASE;
+            if prev.is_none_or(|p| !p.is_alphanumeric()) {
+                score += WORD_START;
+            }
+            if prev_matched {
+                score += CONTIGUOUS;
+            }
+        }
+        prev_matched = is_match;
+        prev = Some(c);
+    }
+    wanted.peek().is_none().then_some(score)
 }
 
 /// Befehle, die zur Anfrage passen, bester Treffer zuerst, bei Gleichstand nach Titel.
 pub fn search(registry: &CommandRegistry, query: &str) -> Vec<CommandId> {
-    let _ = (registry, query);
-    Vec::new()
+    let mut hits: Vec<(u32, &CommandInfo)> = registry
+        .all()
+        .iter()
+        .filter_map(|c| {
+            let by_title = fuzzy_score(query, c.title);
+            let by_id = fuzzy_score(query, c.id.as_str());
+            by_title.max(by_id).map(|score| (score, c))
+        })
+        .collect();
+    hits.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then_with(|| a.title.cmp(b.title)));
+    hits.into_iter().map(|(_, c)| c.id).collect()
 }
 
 #[cfg(test)]
@@ -114,7 +177,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_id_is_rejected_and_registry_unchanged() {
         let mut r = CommandRegistry::new();
         assert_eq!(r.register(info("a.b", "Eins")), Ok(()));
@@ -127,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn order_is_stable_and_get_finds_commands() {
         let mut r = CommandRegistry::new();
         for (id, t) in [("c", "C"), ("a", "A"), ("b", "B")] {
@@ -139,7 +200,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_transport_and_palette_commands() {
         let r = default_registry();
         for id in [
@@ -161,16 +221,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fuzzy_matches_in_order_only() {
-        assert!(fuzzy_score("wsx", "Wiedergabe starten").is_some());
+        assert!(fuzzy_score("wst", "Wiedergabe starten").is_some());
         assert!(fuzzy_score("xw", "Wiedergabe starten").is_none());
         assert!(fuzzy_score("zzz", "Wiedergabe").is_none());
         assert!(fuzzy_score("aa", "a").is_none());
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fuzzy_ignores_case_including_unicode() {
         assert!(fuzzy_score("WIE", "wiedergabe").is_some());
         assert!(fuzzy_score("befehl", "Befehlspalette").is_some());
@@ -178,7 +236,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn word_start_beats_middle_and_contiguous_beats_scattered() {
         let start = fuzzy_score("s", "Stop");
         let middle = fuzzy_score("s", "Mist");
@@ -192,14 +249,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_query_matches_everything_with_zero() {
         assert_eq!(fuzzy_score("", "irgendwas"), Some(0));
         assert_eq!(fuzzy_score("", ""), Some(0));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn search_sorts_by_score_then_title() {
         let mut r = CommandRegistry::new();
         assert!(r.register(info("m", "Mist")).is_ok());
@@ -212,7 +267,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_search_lists_everything_sorted_by_title() {
         let mut r = CommandRegistry::new();
         assert!(r.register(info("b", "Beta")).is_ok());
