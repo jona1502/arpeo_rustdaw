@@ -16,8 +16,8 @@ use crate::link::MASTER_VOLUME;
 /// Wie lange eine Meldung (etwa nach einem Drop) in der Titelleiste stehen bleibt.
 pub const STATUS_TTL: Duration = Duration::from_secs(6);
 
-/// Name des Projekts, bis es echte Projekte gibt.
-pub const PLACEHOLDER_PROJECT_NAME: &str = "Night Passage";
+/// Name in der Titelleiste, solange das Projekt nie gespeichert wurde.
+pub const PLACEHOLDER_PROJECT_NAME: &str = "Unbenannt";
 
 /// Ob eine Meldung nach `age` noch sichtbar ist.
 pub fn status_visible(age: Duration) -> bool {
@@ -107,6 +107,11 @@ impl ChromeState {
         self.auto_bpm = !self.auto_bpm;
     }
 
+    /// Ob das Projekt noch keinen eigenen Namen hat, also nie gespeichert wurde.
+    pub fn is_untitled(&self) -> bool {
+        self.project_name == PLACEHOLDER_PROJECT_NAME
+    }
+
     /// Die Taktart zu Beginn des Songs.
     pub fn time_sig(&self) -> TimeSig {
         self.tempo_map.time_sig_at_bar(1)
@@ -170,6 +175,15 @@ mod tests {
     }
 
     #[test]
+    fn starts_untitled_until_the_project_has_a_name() {
+        let mut s = state();
+        assert_eq!(s.project_name, "Unbenannt");
+        assert!(s.is_untitled());
+        s.project_name = "Night Drive".to_owned();
+        assert!(!s.is_untitled());
+    }
+
+    #[test]
     fn auto_bpm_starts_off_and_toggles() {
         let mut s = state();
         assert!(!s.auto_bpm);
@@ -184,7 +198,6 @@ mod tests {
         let s = state();
         assert_eq!(s.open_menu, None);
         assert_eq!(s.time_sig(), TimeSig::COMMON);
-        assert_eq!(s.project_name, "Night Passage");
         assert!(!s.recording && !s.looping && !s.metronome);
         assert_eq!(s.master_db, 0.0);
         assert!(!s.volume_dragging);
