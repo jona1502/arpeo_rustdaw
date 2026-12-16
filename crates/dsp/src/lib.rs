@@ -8,6 +8,8 @@ pub mod bitcrusher;
 pub mod chorus;
 /// Stereo Kompressor mit weichem Knie, externem Sidechain und Parallelmix.
 pub mod compressor;
+/// De Esser mit Detektor Band, Wideband und Split Modus und Hoermodus.
+pub mod deesser;
 /// Stereo Delay mit Tempo Sync und Ping Pong.
 pub mod delay;
 /// Denormale im Audio Thread abschalten (FTZ und DAZ).
@@ -24,6 +26,8 @@ pub mod events;
 pub mod flanger;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
+/// Noise Gate und Expander mit Hold, Hysterese und externem Schluessel.
+pub mod gate;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
 pub mod lfo;
 /// Lookahead Peak Limiter.

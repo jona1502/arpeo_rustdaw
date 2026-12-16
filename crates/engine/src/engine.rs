@@ -73,7 +73,7 @@ pub enum Command {
         slot: usize,
         bypass: bool,
     },
-    /// Waehlt die Schluesselquelle (Spurindex) eines Kompressor Platzes, `None` nimmt wieder das
+    /// Waehlt die Schluesselquelle (Spurindex) eines Kompressor oder Gate Platzes, `None` nimmt wieder das
     /// eigene Eingangssignal. Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
     /// allen Inserts und dem Fader, aus demselben Block. Siehe `insert`.
     SetInsertSidechain {
@@ -1394,6 +1394,34 @@ mod tests {
         })
         .unwrap();
         e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 2), None);
+    }
+
+    #[test]
+    fn sidechain_command_accepts_a_gate_slot_only() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let t = InsertTarget::Track(0);
+        for (slot, kind) in [
+            (0, InsertKind::Gate),
+            (1, InsertKind::DeEsser),
+            (2, InsertKind::Limiter),
+        ] {
+            tx.send(Command::SetInsertKind {
+                target: t,
+                slot,
+                kind: Some(kind),
+            })
+            .unwrap();
+            tx.send(Command::SetInsertSidechain {
+                target: t,
+                slot,
+                source: Some(1),
+            })
+            .unwrap();
+        }
+        e.render(&mut []);
+        assert_eq!(e.insert_sidechain(t, 0), Some(1));
+        assert_eq!(e.insert_sidechain(t, 1), None);
         assert_eq!(e.insert_sidechain(t, 2), None);
     }
 }

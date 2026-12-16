@@ -72,16 +72,36 @@
 //! | Bitcrusher | 0    | Bittiefe (1 bis 24, Start 8)                           |
 //! | Bitcrusher | 1    | Ziel Abtastrate in Hz (100 bis 192000, Start 12000)    |
 //! | Bitcrusher | 2    | Mischung (0 bis 1, Start 1)                            |
+//! | Gate    | 0       | Schwelle in dB (-80 bis 0, Start -40)                  |
+//! | Gate    | 1       | Tiefe in dB (0 bis 80, Start 80)                       |
+//! | Gate    | 2       | Verhaeltnis (1 bis 100, Start 100 = hartes Gate)       |
+//! | Gate    | 3       | Anstiegszeit in ms (0.01 bis 500, Start 1)             |
+//! | Gate    | 4       | Haltezeit in ms (0 bis 2000, Start 50)                 |
+//! | Gate    | 5       | Rueckstellzeit in ms (1 bis 5000, Start 100)           |
+//! | Gate    | 6       | Hysterese in dB (0 bis 24, Start 3)                    |
+//! | Gate    | 7       | Hochpass im Detektor in Hz (20 bis 2000, 0 aus, Start) |
+//! | Gate    | 8       | Tiefpass im Detektor in Hz (200 bis 20000, 0 aus, Start) |
+//! | DeEsser | 0       | Frequenz in Hz (1000 bis 16000, Start 6500)            |
+//! | DeEsser | 1       | Guete Q des Bandpasses (0.3 bis 10, Start 2)           |
+//! | DeEsser | 2       | Detektor: Hochpass (ab 0.5) oder Bandpass (Start)      |
+//! | DeEsser | 3       | Schwelle in dB (-60 bis 0, Start -30)                  |
+//! | DeEsser | 4       | Verhaeltnis (1 bis 100, Start 4)                       |
+//! | DeEsser | 5       | Anstiegszeit in ms (0.01 bis 50, Start 0.5)            |
+//! | DeEsser | 6       | Rueckstellzeit in ms (1 bis 1000, Start 50)            |
+//! | DeEsser | 7       | Split Modus (ab 0.5, nur Hoehen) oder Wideband (Start) |
+//! | DeEsser | 8       | Hoermodus ein (ab 0.5) oder aus (Start)                |
 //!
-//! Sidechain: Ein Kompressor Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
+//! Sidechain: Ein Kompressor oder Gate Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
 //! `SetInsertSidechain`). Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
 //! allen Inserts, vor Gain, Pan und Mute (Pre Fader), aus dem aktuellen Block. Weil er vor jedem
 //! Insert abgegriffen wird, haengt er nie von einer Insert Kette ab: es gibt keine Kreise, auch
 //! nicht, wenn eine Spur sich selbst oder zwei Spuren sich gegenseitig als Quelle nehmen. Gain
 //! und Pan der Quellspur aendern den Schluessel nicht, auch bei Gain 0 schluesselt sie weiter.
 //! Mute dagegen hindert die Spur, ihre Steps anzuschlagen, dann gibt es keinen neuen Schluessel. Die Engine rendert dafuer erst alle Sampler
-//! in feste Schluesselpuffer und fuehrt danach die Ketten aus. Auch der Master Kompressor kann
-//! eine Spur als Quelle nehmen. Eine neue Art im Platz loest die Quelle.
+//! in feste Schluesselpuffer und fuehrt danach die Ketten aus. Auch der Master Kompressor oder
+//! das Master Gate kann eine Spur als Quelle nehmen. Beim Gate steuert der Schluessel nur den
+//! Detektor (mit dessen Filtern), das bearbeitete Signal bleibt das eigene. Der De Esser hat
+//! keinen externen Schluessel. Eine neue Art im Platz loest die Quelle.
 //!
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
 //! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
@@ -90,10 +110,12 @@
 use rustdaw_dsp::bitcrusher::Bitcrusher;
 use rustdaw_dsp::chorus::Chorus;
 use rustdaw_dsp::compressor::{Compressor, DetectorMode};
+use rustdaw_dsp::deesser::{DeEsser, DeEsserMode, DetectorFilter};
 use rustdaw_dsp::delay::Delay;
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::eq::{NUM_BANDS, ParametricEq};
 use rustdaw_dsp::flanger::Flanger;
+use rustdaw_dsp::gate::Gate;
 use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::phaser::Phaser;
 use rustdaw_dsp::reverb::Reverb;
@@ -119,6 +141,8 @@ pub enum InsertKind {
     Phaser,
     Saturation,
     Bitcrusher,
+    Gate,
+    DeEsser,
 }
 
 impl InsertKind {
@@ -132,6 +156,7 @@ impl InsertKind {
             Self::Chorus | Self::Phaser => 7,
             Self::Flanger | Self::Saturation => 6,
             Self::Bitcrusher => 3,
+            Self::Gate | Self::DeEsser => 9,
         }
     }
 }
@@ -160,6 +185,8 @@ pub enum InsertFx {
     Phaser(Phaser),
     Saturation(Saturation),
     Bitcrusher(Bitcrusher),
+    Gate(Gate),
+    DeEsser(DeEsser),
 }
 
 impl InsertFx {
@@ -178,6 +205,8 @@ impl InsertFx {
             InsertKind::Phaser => Self::Phaser(Phaser::new(sample_rate, sample_rate)),
             InsertKind::Saturation => Self::Saturation(Saturation::new(sample_rate, sample_rate)),
             InsertKind::Bitcrusher => Self::Bitcrusher(Bitcrusher::new(sample_rate)),
+            InsertKind::Gate => Self::Gate(Gate::new(sample_rate)),
+            InsertKind::DeEsser => Self::DeEsser(DeEsser::new(sample_rate)),
         }
     }
 
@@ -194,6 +223,8 @@ impl InsertFx {
             Self::Phaser(_) => InsertKind::Phaser,
             Self::Saturation(_) => InsertKind::Saturation,
             Self::Bitcrusher(_) => InsertKind::Bitcrusher,
+            Self::Gate(_) => InsertKind::Gate,
+            Self::DeEsser(_) => InsertKind::DeEsser,
         }
     }
 
@@ -210,6 +241,8 @@ impl InsertFx {
             Self::Phaser(fx) => fx.reset(),
             Self::Saturation(fx) => fx.reset(),
             Self::Bitcrusher(fx) => fx.reset(),
+            Self::Gate(fx) => fx.reset(),
+            Self::DeEsser(fx) => fx.reset(),
         }
     }
 
@@ -312,6 +345,36 @@ impl InsertFx {
                 1 => b.set_rate_hz(value),
                 _ => b.set_mix(value),
             },
+            Self::Gate(g) => match param {
+                0 => g.set_threshold_db(value),
+                1 => g.set_range_db(value),
+                2 => g.set_ratio(value),
+                3 => g.set_attack_ms(value),
+                4 => g.set_hold_ms(value),
+                5 => g.set_release_ms(value),
+                6 => g.set_hysteresis_db(value),
+                7 => g.set_sidechain_hpf_hz(value),
+                _ => g.set_sidechain_lpf_hz(value),
+            },
+            Self::DeEsser(d) => match param {
+                0 => d.set_frequency_hz(value),
+                1 => d.set_q(value),
+                2 => d.set_filter(if value >= 0.5 {
+                    DetectorFilter::HighPass
+                } else {
+                    DetectorFilter::BandPass
+                }),
+                3 => d.set_threshold_db(value),
+                4 => d.set_ratio(value),
+                5 => d.set_attack_ms(value),
+                6 => d.set_release_ms(value),
+                7 => d.set_mode(if value >= 0.5 {
+                    DeEsserMode::Split
+                } else {
+                    DeEsserMode::Wideband
+                }),
+                _ => d.set_listen(value >= 0.5),
+            },
         }
         true
     }
@@ -328,6 +391,8 @@ impl InsertFx {
             Self::Phaser(fx) => fx.process(left, right),
             Self::Saturation(fx) => fx.process(left, right),
             Self::Bitcrusher(fx) => fx.process(left, right),
+            Self::Gate(fx) => fx.process(left, right),
+            Self::DeEsser(fx) => fx.process(left, right),
         }
     }
 }
@@ -336,7 +401,7 @@ impl InsertFx {
 struct InsertSlot {
     fx: Option<Box<InsertFx>>,
     bypass: bool,
-    /// Spurindex der Schluesselquelle, nur fuer einen Kompressor.
+    /// Spurindex der Schluesselquelle, nur fuer Kompressor und Gate.
     sidechain: Option<usize>,
 }
 
@@ -397,11 +462,16 @@ impl InsertChain {
         })
     }
 
-    /// Setzt die Schluesselquelle eines Kompressor Platzes. `None` loest sie und gilt fuer jeden
-    /// bekannten Platz, eine Quelle nimmt nur ein Platz mit Kompressor an. Ob die Spur existiert,
+    /// Setzt die Schluesselquelle eines Kompressor oder Gate Platzes. `None` loest sie und gilt fuer jeden
+    /// bekannten Platz, eine Quelle nimmt nur ein Platz mit Kompressor oder Gate an. Ob die Spur existiert,
     /// prueft der Aufrufer. Liefert `true`, wenn der Wert gilt.
     pub fn set_sidechain(&mut self, slot: usize, source: Option<usize>) -> bool {
-        if source.is_some() && self.kind(slot) != Some(InsertKind::Compressor) {
+        if source.is_some()
+            && !matches!(
+                self.kind(slot),
+                Some(InsertKind::Compressor | InsertKind::Gate)
+            )
+        {
             return false;
         }
         let Some(s) = self.slots.get_mut(slot) else {
@@ -454,15 +524,15 @@ impl InsertChain {
     }
 
     /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht im Bypass
-    /// sind. Eine leere Kette fasst die Puffer nicht an. Ein Kompressor hoert auf sein eigenes
+    /// sind. Eine leere Kette fasst die Puffer nicht an. Kompressor und Gate hoeren auf sein eigenes
     /// Eingangssignal.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.process_keyed(left, right, &[], &[]);
     }
 
-    /// Wie `process`, ein Kompressor mit Quelle hoert aber auf deren Schluessel: `key_l[i]` und
+    /// Wie `process`, ein Kompressor oder Gate mit Quelle hoert aber auf deren Schluessel: `key_l[i]` und
     /// `key_r[i]` sind die Kanaele der Spur `i` im selben Block (mindestens so lang wie `left`).
-    /// Fehlt die Spur oder ist ihr Puffer zu kurz, hoert der Kompressor auf sich selbst.
+    /// Fehlt die Spur oder ist ihr Puffer zu kurz, hoeren sie auf sich selbst.
     pub fn process_keyed(
         &mut self,
         left: &mut [f32],
@@ -475,15 +545,18 @@ impl InsertChain {
             let Some(fx) = s.fx.as_deref_mut() else {
                 continue;
             };
-            if let (InsertFx::Compressor(c), Some(src)) = (&mut *fx, s.sidechain)
-                && let (Some(kl), Some(kr)) = (
-                    key_l.get(src).and_then(|k| k.get(..n)),
-                    key_r.get(src).and_then(|k| k.get(..n)),
-                )
-            {
-                c.process_sidechain(left, right, kl, kr);
-            } else {
-                fx.process(left, right);
+            let key = s.sidechain.and_then(|src| {
+                Some((
+                    key_l.get(src).and_then(|k| k.get(..n))?,
+                    key_r.get(src).and_then(|k| k.get(..n))?,
+                ))
+            });
+            match (&mut *fx, key) {
+                (InsertFx::Compressor(c), Some((kl, kr))) => {
+                    c.process_sidechain(left, right, kl, kr)
+                }
+                (InsertFx::Gate(g), Some((kl, kr))) => g.process_sidechain(left, right, kl, kr),
+                _ => fx.process(left, right),
             }
         }
     }
@@ -692,7 +765,7 @@ mod tests {
     }
 
     /// Dokumentierte Bereiche (kleinster, groesster Wert) je Parameter der neuen Arten.
-    const NEW_KINDS: [(InsertKind, &[(f32, f32)]); 6] = [
+    const NEW_KINDS: [(InsertKind, &[(f32, f32)]); 8] = [
         (
             InsertKind::Compressor,
             &[
@@ -759,6 +832,34 @@ mod tests {
         (
             InsertKind::Bitcrusher,
             &[(1.0, 24.0), (100.0, 192_000.0), (0.0, 1.0)],
+        ),
+        (
+            InsertKind::Gate,
+            &[
+                (-80.0, 0.0),
+                (0.0, 80.0),
+                (1.0, 100.0),
+                (0.01, 500.0),
+                (0.0, 2000.0),
+                (1.0, 5000.0),
+                (0.0, 24.0),
+                (0.0, 2000.0),
+                (0.0, 20_000.0),
+            ],
+        ),
+        (
+            InsertKind::DeEsser,
+            &[
+                (1000.0, 16_000.0),
+                (0.3, 10.0),
+                (0.0, 1.0),
+                (-60.0, 0.0),
+                (1.0, 100.0),
+                (0.01, 50.0),
+                (1.0, 1000.0),
+                (0.0, 1.0),
+                (0.0, 1.0),
+            ],
         ),
     ];
 
@@ -874,5 +975,78 @@ mod tests {
         levels.sort_unstable();
         levels.dedup();
         assert!(levels.len() <= 4, "zu viele Stufen: {}", levels.len());
+    }
+
+    fn scaled_sine(freq: f32, amp: f32, n: usize) -> Vec<f32> {
+        sine(freq, n).iter().map(|x| x * amp / 0.5).collect()
+    }
+
+    #[test]
+    fn gate_slot_closes_a_quiet_signal_and_passes_a_loud_one() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Gate));
+        assert!(chain.set_param(0, 0, -30.0));
+        assert!(chain.set_param(0, 1, 40.0));
+        let quiet = scaled_sine(1000.0, 0.001, 9600);
+        let out = run(&mut chain, &quiet);
+        assert!(rms(&out[4800..]) < rms(&quiet[4800..]) * 0.02);
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Gate));
+        assert!(chain.set_param(0, 0, -30.0));
+        let loud = scaled_sine(1000.0, 0.3, 9600);
+        let out = run(&mut chain, &loud);
+        assert!(rms(&out[4800..]) > rms(&loud[4800..]) * 0.95);
+    }
+
+    #[test]
+    fn gate_slot_takes_a_key_and_deesser_does_not() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Gate));
+        chain.set_kind(1, Some(InsertKind::DeEsser));
+        chain.set_kind(2, Some(InsertKind::Eq));
+        assert!(chain.set_sidechain(0, Some(1)));
+        assert!(!chain.set_sidechain(1, Some(1)));
+        assert!(!chain.set_sidechain(2, Some(1)));
+        assert_eq!(chain.sidechain(0), Some(1));
+        assert_eq!(chain.sidechain(1), None);
+    }
+
+    #[test]
+    fn gate_follows_the_key_of_another_track() {
+        let n = 9600;
+        let quiet = scaled_sine(1000.0, 0.001, n);
+        let loud = scaled_sine(1000.0, 0.5, n);
+        let silent = vec![0.0; n];
+        let process = |key: &[f32]| {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(InsertKind::Gate));
+            assert!(chain.set_param(0, 0, -30.0));
+            assert!(chain.set_param(0, 1, 40.0));
+            assert!(chain.set_sidechain(0, Some(1)));
+            let (mut l, mut r) = (quiet.clone(), quiet.clone());
+            let keys = vec![silent.clone(), key.to_vec()];
+            chain.process_keyed(&mut l, &mut r, &keys, &keys);
+            rms(&l[n / 2..]) / rms(&quiet[n / 2..])
+        };
+        assert!(process(&loud) > 0.95, "lauter Schluessel oeffnet");
+        assert!(process(&silent) < 0.02, "stiller Schluessel haelt zu");
+    }
+
+    #[test]
+    fn deesser_slot_reduces_highs_more_than_lows() {
+        let gain = |freq: f32, listen: f32| {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(InsertKind::DeEsser));
+            assert!(chain.set_param(0, 0, 7000.0));
+            assert!(chain.set_param(0, 3, -30.0));
+            assert!(chain.set_param(0, 4, 8.0));
+            assert!(chain.set_param(0, 8, listen));
+            let input = scaled_sine(freq, 0.3, 24_000);
+            let out = run(&mut chain, &input);
+            rms(&out[19_200..]) / rms(&input[19_200..])
+        };
+        assert!(gain(7000.0, 0.0) < 0.5, "7 kHz wird abgesenkt");
+        assert!(gain(300.0, 0.0) > 0.95, "300 Hz bleibt");
+        assert!(gain(300.0, 1.0) < 0.05, "Hoermodus gibt nur das Band aus");
     }
 }
