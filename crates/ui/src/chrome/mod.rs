@@ -13,6 +13,7 @@ pub mod time_display;
 pub mod titlebar;
 pub mod transport_bar;
 pub mod volume;
+pub mod volume_slider;
 
 pub use audio_info::AudioInfo;
 pub use state::ChromeState;

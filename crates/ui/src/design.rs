@@ -96,12 +96,29 @@ pub const MASTER_METER_H: f32 = 4.0;
 /// Breite der unsichtbaren Zone am Fensterrand, an der sich die Größe ziehen lässt.
 pub const RESIZE_EDGE: f32 = 5.0;
 
+/// Länge der Reglerbahn der Master Lautstärke (Entwurf der Aufgabe: 120 bis 160 Pixel).
+pub const VOLUME_TRACK_W: f32 = 140.0;
+/// Bahnlänge in schmalen Fenstern.
+pub const VOLUME_TRACK_W_COMPACT: f32 = 100.0;
+/// Dicke der Bahn, wie die Regler im Send Fenster des Entwurfs (5 bis 6 Pixel).
+pub const VOLUME_TRACK_H: f32 = 6.0;
+/// Durchmesser des Griffs mit Ring, im Entwurf etwa 14 Pixel.
+pub const VOLUME_HANDLE: f32 = 14.0;
+/// Höhe der Fläche, auf der sich der Regler greifen lässt.
+pub const VOLUME_HIT_H: f32 = 24.0;
+/// Breite des Textes mit dem Pegel, Platz für "-60.0 dB".
+pub const VOLUME_VALUE_W: f32 = 52.0;
+/// Fenster schmaler als dieser Wert zeigen die Dock Knöpfe nur mit Icon.
+pub const COMPACT_BELOW: f32 = 1450.0;
+
 const _: () = {
     assert!(TRACK_LIST_W == 656.0);
     assert!(TRACK_ROW_EXPANDED_H > TRACK_ROW_H);
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
     assert!(FONT_LABEL < FONT_TRACK && FONT_TRACK < FONT_TITLE && FONT_TITLE < FONT_TIME);
     assert!(TRACK_BUTTON < TRACK_ROW_H && CHIP_H < TRACK_ROW_H);
+    assert!(VOLUME_HANDLE > VOLUME_TRACK_H && VOLUME_HANDLE < VOLUME_HIT_H);
+    assert!(VOLUME_TRACK_W_COMPACT < VOLUME_TRACK_W);
     assert!(TRANSPORT_BUTTON <= TRANSPORT_H && FIELD_H < TRANSPORT_H);
     assert!(WINDOW_BUTTON_W > ICON_WINDOW && ICON_XL < TRANSPORT_BUTTON);
 };

@@ -81,7 +81,7 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
                     }),
                     window_decorations: Some(WindowDecorations::Client),
                     is_resizable: true,
-                    window_min_size: Some(size(px(960.0), px(600.0))),
+                    window_min_size: Some(size(px(1240.0), px(600.0))),
                     ..Default::default()
                 },
                 |window, cx| {

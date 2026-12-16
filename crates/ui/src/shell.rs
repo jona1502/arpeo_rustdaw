@@ -20,7 +20,7 @@ use crate::commands::{
     VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
     VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
-use crate::design::{TITLEBAR_H, TRANSPORT_H};
+use crate::design::{COMPACT_BELOW, TITLEBAR_H, TRANSPORT_H};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::history::{Commands, History, SetTempoEdit, ToggleStepEdit};
@@ -384,6 +384,33 @@ impl Shell {
         }
     }
 
+    /// Setzt die Master Lautstärke auf `db` und meldet sie der Engine. Bedienung, kein Edit:
+    /// nichts davon kommt in die Undo Historie.
+    pub(crate) fn set_master_db(&mut self, db: f32, cx: &mut Context<Self>) {
+        let cmd = self.chrome.set_master_db(db);
+        self.send_volume(cmd, cx);
+    }
+
+    /// Setzt die Master Lautstärke aus der Mausposition `x` auf der Reglerbahn.
+    pub(crate) fn set_master_db_at(&mut self, x: f32, cx: &mut Context<Self>) {
+        let cmd = self.chrome.set_master_db_at(x);
+        self.send_volume(cmd, cx);
+    }
+
+    /// Ein Mausrad Schritt auf dem Lautstärkeregler.
+    pub(crate) fn nudge_master_db(&mut self, up: bool, cx: &mut Context<Self>) {
+        let cmd = self.chrome.nudge_master_db(up);
+        self.send_volume(cmd, cx);
+    }
+
+    fn send_volume(&mut self, cmd: Option<Command>, cx: &mut Context<Self>) {
+        if let Some(cmd) = cmd {
+            self.state.send_command(cmd);
+            self.forward_events(cx);
+        }
+        cx.notify();
+    }
+
     /// Setzt die Angaben zum Audio Gerät, die die Titelleiste zeigt.
     pub fn set_audio_info(&mut self, audio: AudioInfo, cx: &mut Context<Self>) {
         self.chrome.audio = audio;
@@ -523,6 +550,7 @@ impl Render for Shell {
                 playhead: self.grid.read(cx).state().playhead(),
                 page: self.page,
                 docks: self.docks,
+                compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,
             },
             cx,
         );
@@ -939,6 +967,24 @@ mod tests {
         s.poll(0.0);
         s.nudge_bpm(1.0);
         assert!(!s.history().can_undo());
+    }
+
+    #[test]
+    fn master_volume_goes_to_the_engine_but_is_not_an_edit() {
+        let (mut st, probe) = state();
+        st.send_command(Command::SetParam {
+            param: crate::link::MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(
+            probe.sent(),
+            [Command::SetParam {
+                param: crate::link::MASTER_VOLUME,
+                value: 0.5
+            }]
+        );
+        assert!(st.undo().is_empty());
+        assert_eq!(st.history().undo_label(), None);
     }
 
     #[test]

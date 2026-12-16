@@ -13,6 +13,7 @@ use gpui::{
 use super::parts::{divider, gap, spacer, tabular_nums};
 use super::state::ChromeState;
 use super::time_display::{bpm_text, format_position, sig_text, step_to_tick};
+use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
 use crate::design::{
     FIELD_DOT, FIELD_H, FIELD_RADIUS, FONT_LABEL, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL,
@@ -38,6 +39,8 @@ pub struct TransportBarProps<'a> {
     pub page: Page,
     /// Welche Docks sichtbar sind.
     pub docks: DockLayout,
+    /// Schmale Fenster: Dock Knöpfe nur mit Icon, kürzerer Lautstärkeregler.
+    pub compact: bool,
 }
 
 /// Zeichnet die Transportleiste.
@@ -161,10 +164,25 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .text_size(px(FONT_TITLE))
         .child(sig_text(chrome.time_sig()));
 
+    // Master Lautstärke: wie Tempo und Zeit eine Bedienung des Mixes, daher zwischen Taktart
+    // und dem Umschalter der Seiten, vor dessen Trennlinie.
+    let volume = volume_slider::view(
+        VolumeProps {
+            db: chrome.master_db,
+            dragging: chrome.volume_dragging,
+            track: chrome.volume_track.clone(),
+            theme: &t,
+            compact: props.compact,
+        },
+        cx,
+    );
+
+    let compact = props.compact;
     let browser = dock_button(
         "dock-left",
         Icon::Folder,
         "Browser",
+        compact,
         props.docks.state(DockSide::Left).visible,
         &t,
     )
@@ -173,6 +191,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         "dock-right",
         Icon::Activity,
         "Editor",
+        compact,
         props.docks.state(DockSide::Right).visible,
         &t,
     )
@@ -181,6 +200,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         "dock-bottom",
         Icon::Sliders,
         "Mixer",
+        compact,
         props.docks.state(DockSide::Bottom).visible,
         &t,
     )
@@ -198,19 +218,17 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .border_b_1()
         .border_color(Hsla::from(t.border))
         .text_color(Hsla::from(t.text))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(19.4))
-                .child(skip)
-                .child(play)
-                .child(stop)
-                .child(record)
-                .child(looping)
-                .child(metronome),
-        )
+        .child(skip)
+        .child(gap(19.4))
+        .child(play)
+        .child(gap(19.4))
+        .child(stop)
+        .child(gap(19.4))
+        .child(record)
+        .child(gap(19.4))
+        .child(looping)
+        .child(gap(19.4))
+        .child(metronome)
         .child(gap(46.0))
         .child(divider(&t, 28.0))
         .child(gap(41.0))
@@ -223,6 +241,8 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .child(auto_bpm)
         .child(gap(30.0))
         .child(signature)
+        .child(gap(34.0))
+        .child(volume)
         .child(gap(40.0))
         .child(divider(&t, 28.0))
         .child(gap(35.0))
@@ -265,6 +285,7 @@ fn dock_button(
     id: &'static str,
     glyph: Icon,
     label: &'static str,
+    compact: bool,
     active: bool,
     t: &Theme,
 ) -> Stateful<Div> {
@@ -282,10 +303,12 @@ fn dock_button(
         .when(active, |d| d.bg(hover))
         .hover(move |s| s.bg(hover))
         .child(icon(glyph).size(px(ICON_XL)).text_color(Hsla::from(t.text)))
-        .child(
-            div()
-                .text_size(px(FONT_TRACK))
-                .font_weight(FontWeight::NORMAL)
-                .child(label),
-        )
+        .when(!compact, |b| {
+            b.child(
+                div()
+                    .text_size(px(FONT_TRACK))
+                    .font_weight(FontWeight::NORMAL)
+                    .child(label),
+            )
+        })
 }
