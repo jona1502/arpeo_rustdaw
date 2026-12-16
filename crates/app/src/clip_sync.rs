@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rustdaw_model::AssetId;
 
-use crate::clip_loader::ClipLoader;
+use crate::clip_loader::{ClipLoader, LoadEvent, LoadOutcome};
 
 /// Der Lader und was zu ihm gehört: die Pfade des letzten Stands und die schon gemeldeten
 /// Fehler.
@@ -46,22 +46,46 @@ impl ClipSync {
     /// bekannte mit demselben Pfad lädt nicht neu) und entfernt alle anderen. Gibt die Zahl der
     /// neu gestarteten Ladevorgänge zurück.
     pub fn sync<'a>(&mut self, sources: impl IntoIterator<Item = (AssetId, &'a Path)>) -> usize {
-        let _ = (sources.into_iter().count(), &self.paths, &self.reported);
-        0
+        let mut started = 0;
+        let mut paths = HashMap::new();
+        for (asset, path) in sources {
+            if self.loader.request(asset, path) {
+                started += 1;
+            }
+            paths.insert(asset, path.to_path_buf());
+        }
+        self.loader.retain(|asset| paths.contains_key(&asset));
+        self.paths = paths;
+        started
     }
 
     /// Holt fertige Ergebnisse ab, ohne zu warten. Gibt die neuen Fehler als lesbare Zeilen
     /// zurück ("Pfad: Grund"), jeden nur einmal.
     pub fn poll(&mut self) -> Vec<String> {
-        let _ = self.loader.poll();
-        Vec::new()
+        let events = self.loader.poll();
+        self.failures(events)
     }
 
     /// Wie [`ClipSync::poll`], wartet aber, bis nichts mehr lädt oder `timeout` um ist. Für
     /// Tests, nie im UI Thread.
     pub fn wait_idle(&mut self, timeout: Duration) -> Vec<String> {
-        let _ = self.loader.wait_idle(timeout);
-        Vec::new()
+        let events = self.loader.wait_idle(timeout);
+        self.failures(events)
+    }
+
+    fn failures(&mut self, events: Vec<LoadEvent>) -> Vec<String> {
+        let mut lines = Vec::new();
+        for event in events {
+            let LoadOutcome::Failed(reason) = event.outcome else {
+                continue;
+            };
+            let path = self.paths.get(&event.asset).cloned().unwrap_or_default();
+            let line = format!("{}: {reason}", path.display());
+            if self.reported.insert((event.asset, path)) {
+                lines.push(line);
+            }
+        }
+        lines
     }
 }
 
@@ -103,7 +127,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_used_source_is_requested_and_loaded() {
         let dir = temp_dir("request");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -118,7 +141,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_same_sources_do_not_load_again() {
         let dir = temp_dir("again");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -131,7 +153,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sources_no_longer_used_are_dropped() {
         let dir = temp_dir("retain");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -149,7 +170,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_failure_is_reported_once_per_source() {
         let dir = temp_dir("fail");
         let missing = dir.join("fehlt.wav");

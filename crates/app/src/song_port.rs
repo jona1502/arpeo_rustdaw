@@ -62,8 +62,14 @@ impl SongOwner {
     /// Übernimmt einen neuen Stand und gleicht den Lader damit ab. Gibt die Zahl der neu
     /// gestarteten Ladevorgänge zurück.
     pub fn receive(&mut self, snapshot: SongSnapshot) -> usize {
-        let _ = (snapshot, &mut self.sync);
-        0
+        let started = self.sync.sync(
+            snapshot
+                .assets
+                .iter()
+                .map(|asset| (asset.id, asset.path.as_path())),
+        );
+        self.latest = Some(snapshot);
+        started
     }
 
     /// Holt fertige Ladevorgänge ab. Gibt neue Fehler zurück, jeden einmal.
@@ -92,8 +98,13 @@ impl SongOwner {
     /// Haken für ADR 0019, Schritt 5: Dort baut die app aus diesem Stand und den Puffern des
     /// Laders den Plan und schickt ihn an die Engine.
     pub fn plan_due(&mut self) -> Option<&SongSnapshot> {
-        let _ = &mut self.planned;
-        None
+        let latest = self.latest.as_ref()?;
+        let inputs = (latest.revision, self.sync.loader().generation());
+        if self.planned == Some(inputs) {
+            return None;
+        }
+        self.planned = Some(inputs);
+        Some(latest)
     }
 }
 
@@ -180,7 +191,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_snapshot_requests_its_files_and_drops_old_ones() {
         let dir = temp_dir("owner");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -199,7 +209,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_plan_is_due_on_a_new_revision_and_on_loaded_buffers() {
         let dir = temp_dir("due");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -217,7 +226,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_file_is_reported_once() {
         let dir = temp_dir("missing");
         let missing: PathBuf = dir.join("fehlt.wav");
@@ -229,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_thread_takes_snapshots_and_ends_with_the_sink() {
         let dir = temp_dir("thread");
         let a = write_fixture(&dir, "a.wav", 480);
