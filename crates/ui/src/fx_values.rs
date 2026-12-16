@@ -8,19 +8,45 @@
 
 use std::collections::HashMap;
 
-use crate::eq_curve::BandSetting;
-use crate::fx_params::FxKind;
+use crate::eq_curve::{BandKind, BandSetting};
+use crate::fx_params::{Control, EQ_BANDS, FxKind, FxParam};
 use crate::popup::effect_logic::Key;
 
 /// Die Standardwerte aller Parameter der Art, in Reihenfolge der Engine Indizes.
-pub fn defaults(_kind: FxKind) -> Vec<f32> {
-    todo!()
+pub fn defaults(kind: FxKind) -> Vec<f32> {
+    (0..kind.param_count())
+        .filter_map(|i| kind.param(i))
+        .map(|p| p.default_value())
+        .collect()
 }
 
 /// Die EQ Bänder aus den 20 EQ Werten (Reihenfolge der Engine). Fehlende Werte gelten als
 /// Standard.
-pub fn eq_settings(_values: &[f32]) -> Vec<BandSetting> {
-    todo!()
+pub fn eq_settings(values: &[f32]) -> Vec<BandSetting> {
+    let value = |i: usize| {
+        values
+            .get(i)
+            .copied()
+            .or_else(|| FxKind::Eq.param(i).map(|p| p.default_value()))
+            .unwrap_or(0.0)
+    };
+    (0..EQ_BANDS)
+        .map(|band| BandSetting {
+            kind: BandKind::of_band(band),
+            freq: value(band * 3),
+            q: value(band * 3 + 1),
+            gain_db: value(band * 3 + 2),
+            enabled: value(EQ_BANDS * 3 + band) >= 0.5,
+        })
+        .collect()
+}
+
+/// Bringt `value` in den Bereich des Parameters, Schalter auf 0 oder 1.
+fn normalize(param: &FxParam, value: f32) -> f32 {
+    match param.control {
+        Control::Knob(spec) => spec.clamp(value),
+        Control::Toggle { .. } => f32::from(u8::from(value >= 0.5)),
+    }
 }
 
 /// Werte je Platz.
@@ -31,26 +57,53 @@ pub struct FxValues {
 
 impl FxValues {
     /// Die Werte des Platzes für `kind`. Ohne Eintrag oder bei anderer Art die Standardwerte.
-    pub fn values(&self, _key: Key, _kind: FxKind) -> Vec<f32> {
-        todo!()
+    pub fn values(&self, key: Key, kind: FxKind) -> Vec<f32> {
+        match self.slots.get(&key) {
+            Some((k, v)) if *k == kind => v.clone(),
+            _ => defaults(kind),
+        }
     }
 
     /// Setzt einen Wert. Er wird in den Bereich geklemmt, Schalter auf 0 oder 1 gerundet
     /// (ab 0,5 ein). Liefert `true`, wenn er sich geändert hat, `false` bei unbekanntem Index,
     /// nicht endlichem Wert oder gleichem Wert.
-    pub fn set(&mut self, _key: Key, _kind: FxKind, _index: usize, _value: f32) -> bool {
-        todo!()
+    pub fn set(&mut self, key: Key, kind: FxKind, index: usize, value: f32) -> bool {
+        let Some(param) = kind.param(index) else {
+            return false;
+        };
+        if !value.is_finite() {
+            return false;
+        }
+        let value = normalize(&param, value);
+        let entry = self
+            .slots
+            .entry(key)
+            .and_modify(|e| {
+                if e.0 != kind {
+                    *e = (kind, defaults(kind));
+                }
+            })
+            .or_insert_with(|| (kind, defaults(kind)));
+        let Some(slot) = entry.1.get_mut(index) else {
+            return false;
+        };
+        let changed = *slot != value;
+        *slot = value;
+        changed
     }
 
     /// Setzt alle Werte des Platzes auf den Standard. Liefert `true`, wenn etwas abwich.
-    pub fn reset(&mut self, _key: Key, _kind: FxKind) -> bool {
-        todo!()
+    pub fn reset(&mut self, key: Key, kind: FxKind) -> bool {
+        let changed = self.values(key, kind) != defaults(kind);
+        self.slots.remove(&key);
+        changed
     }
 
     /// Vergisst alle Plätze, für die `kind_of` keine oder eine andere Art liefert, etwa weil
     /// der Platz leer wurde oder ein anderer Effekt darin liegt.
-    pub fn prune(&mut self, _kind_of: impl Fn(Key) -> Option<FxKind>) {
-        todo!()
+    pub fn prune(&mut self, kind_of: impl Fn(Key) -> Option<FxKind>) {
+        self.slots
+            .retain(|&key, (kind, _)| kind_of(key) == Some(*kind));
     }
 
     /// Anzahl der Plätze mit eigenen Werten.
@@ -75,7 +128,6 @@ mod tests {
     const B: Key = (TrackId(1), 0);
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn defaults_follow_the_table() {
         let d = defaults(FxKind::Delay);
         assert_eq!(d, [250.0, 0.35, 0.3, 0.0, 8000.0]);
@@ -86,7 +138,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_stores_clamped_values_per_slot() {
         let mut v = FxValues::default();
         assert_eq!(v.values(A, FxKind::Reverb), defaults(FxKind::Reverb));
@@ -105,7 +156,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggles_round_to_zero_or_one() {
         let mut v = FxValues::default();
         assert!(v.set(A, FxKind::Delay, 3, 0.7));
@@ -115,7 +165,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn another_kind_in_the_slot_starts_from_defaults() {
         let mut v = FxValues::default();
         v.set(A, FxKind::Delay, 0, 500.0);
@@ -126,7 +175,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_restores_defaults_and_reports_change() {
         let mut v = FxValues::default();
         assert!(!v.reset(A, FxKind::Eq), "nichts zu tun");
@@ -138,7 +186,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn prune_drops_empty_and_changed_slots() {
         let mut v = FxValues::default();
         v.set(A, FxKind::Eq, 2, 3.0);
@@ -151,7 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn eq_settings_read_five_bands_with_kinds_and_switches() {
         let mut values = defaults(FxKind::Eq);
         values[3 * 2 + 2] = 4.5;
