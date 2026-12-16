@@ -28,9 +28,10 @@ use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
     HELP_SHORTCUTS, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
     TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER, VIEW_PAGE_BEAT,
-    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 
@@ -350,6 +351,7 @@ impl Shell {
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ReplaceProject(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ToggleLoop => shell.toggle_looping(cx),
                 SongEvent::NewProject => {
                     shell.chrome.project_name = PLACEHOLDER_PROJECT_NAME.to_owned();
                 }
@@ -704,6 +706,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// Schaltet die Schleife um: der Schalter der Transportleiste, die Zeitleiste folgt.
+    pub(crate) fn toggle_looping(&mut self, cx: &mut Context<Self>) {
+        let on = !self.chrome.looping;
+        self.set_looping(on, cx);
+    }
+
+    /// Setzt die Schleife und gibt sie an die Zeitleiste weiter, die beim Einschalten ohne
+    /// Bereich den Standardbereich anlegt.
+    pub(crate) fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.chrome.looping = on;
+        self.song_page
+            .update(cx, |page, cx| page.set_looping(on, cx));
+        cx.notify();
+    }
+
     /// Schaltet das Einrasten um, das Raster bleibt gemerkt.
     pub(crate) fn toggle_snap(&mut self, cx: &mut Context<Self>) {
         let current = self.song_page.read(cx).snap(cx);
@@ -844,6 +861,7 @@ impl Shell {
             TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
             TRANSPORT_PLAY => self.play(cx),
             TRANSPORT_STOP => self.stop(cx),
+            TRANSPORT_TOGGLE_LOOP => self.toggle_looping(cx),
             VIEW_TOGGLE_THEME => self.toggle_theme(cx),
             VIEW_PAGE_SONG => self.set_page(Page::Song, cx),
             VIEW_PAGE_BEAT => self.set_page(Page::Beat, cx),

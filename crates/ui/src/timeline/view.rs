@@ -41,7 +41,7 @@ use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
 use super::actions::{
-    CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT, SelectAllClips, SplitClip,
+    CancelClipDrag, DeleteClip, DuplicateClip, KEY_CONTEXT, SelectAllClips, SplitClip, ToggleLoop,
 };
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
@@ -58,6 +58,7 @@ use super::geometry::{
 };
 use super::group::{GroupClipEdit, group_delete_edit, group_recolor_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
+use super::looprange::LoopRange;
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
@@ -74,6 +75,7 @@ use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 
 mod gain;
+mod looping;
 mod tools;
 
 /// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
@@ -124,6 +126,9 @@ pub enum TimelineEvent {
     /// Historie. Sonst wie [`TimelineEvent::Edit`], bei Kopien folgt ein
     /// [`TimelineEvent::Select`] auf den Hauptclip.
     GroupEdit(Box<GroupClipEdit>),
+    /// Das Kürzel für die Schleife wurde gedrückt. Der Schalter liegt in der Transportleiste,
+    /// der Besitzer schaltet ihn um und ruft [`TimelineView::set_looping`].
+    ToggleLoop,
 }
 
 /// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
@@ -240,6 +245,13 @@ pub struct TimelineView {
     /// Fokus der Zeitleiste, legt die erste Darstellung an (die Ansicht braucht dafür ein
     /// `cx`, `new` hat keins).
     focus: Option<FocusHandle>,
+    /// Schleifenbereich, Zustand der Oberfläche und nicht im Modell (siehe ADR 0011, Nachtrag
+    /// Schleifenbereich).
+    loop_range: Option<LoopRange>,
+    /// Die Schleife ist eingeschaltet, die Uhr springt dann am Ende des Bereichs zurück.
+    looping: bool,
+    /// Laufender Zug im Streifen des Lineals.
+    loop_drag: Option<looping::LoopDragState>,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -275,6 +287,9 @@ impl TimelineView {
             drag_snap: Snap::Off,
             click_on_up: None,
             focus: None,
+            loop_range: None,
+            looping: false,
+            loop_drag: None,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -596,6 +611,11 @@ impl TimelineView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.loop_drag.is_some() {
+            self.sync_width();
+            self.on_loop_move(event, cx);
+            return;
+        }
         // Ein Zug an einer Sektion hat Vorrang vor dem Zug eines Clips, beide laufen nie zugleich.
         if self.arrange_drag.is_some() {
             self.on_arrange_move(event, cx);
@@ -636,7 +656,8 @@ impl TimelineView {
                 x,
                 y,
             )
-            .is_some_and(|(_, _, zone)| zone != GrabZone::Body);
+            .is_some_and(|(_, _, zone)| zone != GrabZone::Body)
+            || self.loop_edge_at(x, y);
         let gain_hover = self.update_gain_hover(x, y);
         if edge != self.hover_edge || gain_hover {
             self.hover_edge = edge;
@@ -647,6 +668,10 @@ impl TimelineView {
     /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Strg beim Loslassen
     /// macht aus dem Verschieben eine Kopie.
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.loop_drag.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.arrange_drag.is_some() {
             self.finish_arrange_drag(event.position, cx);
             return;
@@ -779,6 +804,12 @@ impl TimelineView {
         // Ein Klick außerhalb der Eingabe übernimmt sie.
         self.commit_editing(cx);
         let (x, y) = self.local(event.position);
+        // Der obere Streifen des Lineals gehört dem Schleifenbereich, der Rest setzt den Kopf.
+        if self.is_loop_strip(y) && x.is_finite() {
+            self.on_loop_down(x, event.click_count, cx);
+            cx.notify();
+            return;
+        }
         match hit_test_in(
             &self.project,
             &self.viewport,
@@ -1221,13 +1252,15 @@ impl Render for TimelineView {
             hover: self.hover_clip,
             gain_preview: self.gain_preview(),
             gain_label: self.gain_drag.as_ref().map(|g| g.drag.clip),
+            loop_range: self.loop_range,
+            looping: self.looping,
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
         let resizing = matches!(
             self.drag.zone(),
             Some(GrabZone::LeftEdge | GrabZone::RightEdge)
-        );
+        ) || self.loop_resizing();
         let mut root = div()
             .id("timeline")
             .relative()
@@ -1247,6 +1280,7 @@ impl Render for TimelineView {
             .on_action(cx.listener(|this, _: &SplitClip, _, cx| this.split_selected(cx)))
             .on_action(cx.listener(|this, _: &SelectAllClips, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &CancelClipDrag, _, cx| this.cancel_or_deselect(cx)))
+            .on_action(cx.listener(|_, _: &ToggleLoop, _, cx| cx.emit(TimelineEvent::ToggleLoop)))
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, window, cx| {
                     // Alt allein bewegt die Maus nicht: die Schnittlinie folgt hier.

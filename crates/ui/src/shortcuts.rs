@@ -96,6 +96,7 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Gewählte Clips direkt hinter der Auswahl duplizieren",
             ),
             ("S", "Gewählten Clip am Abspielkopf teilen"),
+            ("L", "Schleife ein oder aus"),
             (
                 "Esc",
                 "Laufenden Zug oder offenes Clip Menü abbrechen, sonst Auswahl aufheben",
@@ -193,6 +194,14 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             (
                 "Alt beim Ablegen",
                 "Clip auf die Spur unter der Maus legen, ohne neue Spur",
+            ),
+            (
+                "Ziehen im oberen Streifen des Lineals",
+                "Schleifenbereich aufziehen (mit Alt frei), seine Ränder ändern die Länge, die Mitte verschiebt ihn",
+            ),
+            (
+                "Doppelklick auf den Schleifenbereich",
+                "Schleifenbereich löschen",
             ),
             ("Doppelklick auf eine leere Spur", "Clip anlegen"),
             (
@@ -480,6 +489,15 @@ mod tests {
             rows_of(&groups, "Zeitleiste"),
             "Umschalt beim Ziehen am Gain Griff"
         ));
+    }
+
+    #[test]
+    fn timeline_lists_the_loop_key_and_the_ruler_gestures() {
+        let groups = all_groups(&default_registry());
+        assert!(has_row(rows_of(&groups, "Zeitleiste"), "L"));
+        let mouse = rows_of(&groups, "Maus");
+        assert!(has_row(mouse, "Ziehen im oberen Streifen des Lineals"));
+        assert!(has_row(mouse, "Doppelklick auf den Schleifenbereich"));
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod gain;
 pub mod geometry;
 pub mod group;
 pub mod input;
+pub mod looprange;
 pub mod new_clip;
 pub mod peaks;
 pub mod rows;

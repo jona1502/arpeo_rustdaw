@@ -81,6 +81,8 @@ pub const TRANSPORT_TOGGLE_PLAY: CommandId = CommandId("transport.toggle_play");
 pub const TRANSPORT_PLAY: CommandId = CommandId("transport.play");
 /// Kennung: Wiedergabe stoppen.
 pub const TRANSPORT_STOP: CommandId = CommandId("transport.stop");
+/// Kennung: Schleife ein oder aus.
+pub const TRANSPORT_TOGGLE_LOOP: CommandId = CommandId("transport.toggle_loop");
 /// Kennung: Befehlspalette öffnen.
 pub const VIEW_COMMAND_PALETTE: CommandId = CommandId("view.command_palette");
 /// Wechselt zwischen hellem und dunklem Theme.
@@ -136,7 +138,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 28] = [
+    const DEFAULTS: [CommandInfo; 29] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -152,6 +154,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TRANSPORT_STOP,
             title: "Wiedergabe stoppen",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRANSPORT_TOGGLE_LOOP,
+            title: "Schleife ein oder aus",
             category: "Transport",
             default_keys: &[],
         },
@@ -544,6 +552,17 @@ mod tests {
             .iter()
             .find(|c| c.id.as_str() == "view.toggle_theme");
         assert_eq!(theme.map(|c| c.default_keys), Some(&["ctrl-shift-t"][..]));
+    }
+
+    #[test]
+    fn default_registry_has_the_loop_command_without_a_global_key() {
+        let r = default_registry();
+        let info = r.get(TRANSPORT_TOGGLE_LOOP).expect("Befehl fehlt");
+        assert_eq!(info.category, "Transport");
+        assert!(info.title.contains("Schleife"));
+        // L gilt nur in der Zeitleiste, global bliebe es beim Tippen im Weg.
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "schleife").contains(&TRANSPORT_TOGGLE_LOOP));
     }
 
     #[test]
