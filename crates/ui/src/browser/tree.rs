@@ -6,6 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::dnd::is_audio_path;
+
 /// Höchstzahl der Einträge, die ein aufgeklappter Ordner zeigt.
 pub const MAX_ENTRIES: usize = 500;
 
@@ -74,13 +76,36 @@ pub struct Row {
 }
 
 /// Sortiert Ordner vor Dateien, innerhalb davon nach Name ohne Rücksicht auf Groß und Kleinschreibung.
-pub fn sort_entries(_entries: &mut [Entry]) {
-    unimplemented!("next commit")
+pub fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by_cached_key(|e| (e.kind != EntryKind::Dir, e.name.to_lowercase()));
 }
 
 /// Liest einen Ordner: Audio Dateien und Ordner, ohne versteckte, sortiert, auf [`MAX_ENTRIES`] begrenzt.
-pub fn read_listing(_dir: &Path) -> Listing {
-    unimplemented!("next commit")
+pub fn read_listing(dir: &Path) -> Listing {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Listing::Unreadable;
+    };
+    let mut entries = Vec::new();
+    for item in read.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = item.path();
+        // `Path::is_dir` folgt Verknüpfungen, ein kaputter Link zählt als Datei und fällt am Audio Test durch.
+        let kind = if path.is_dir() {
+            EntryKind::Dir
+        } else if is_audio_path(&path) {
+            EntryKind::Audio
+        } else {
+            continue;
+        };
+        entries.push(Entry { path, name, kind });
+    }
+    sort_entries(&mut entries);
+    let more = entries.len().saturating_sub(MAX_ENTRIES);
+    entries.truncate(MAX_ENTRIES);
+    Listing::Entries { entries, more }
 }
 
 /// Die Orte, die der Browser von Anfang an zeigt: Home und, falls vorhanden, der Musikordner.
@@ -88,11 +113,34 @@ pub fn read_listing(_dir: &Path) -> Listing {
 /// `xdg_music` ist der Wert von `XDG_MUSIC_DIR`, ein führendes `$HOME` wird ersetzt. Ohne Treffer
 /// gelten `~/Musik` und `~/Music`. `exists` fragt, ob ein Ordner da ist.
 pub fn default_places(
-    _home: Option<&Path>,
-    _xdg_music: Option<&str>,
-    _exists: impl Fn(&Path) -> bool,
+    home: Option<&Path>,
+    xdg_music: Option<&str>,
+    exists: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
-    unimplemented!("next commit")
+    let mut places: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home {
+        places.push(home.to_path_buf());
+    }
+    let candidates: Vec<PathBuf> = match xdg_music.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => {
+            let value = value.trim_matches('"');
+            let resolved = match (value.strip_prefix("$HOME"), home) {
+                (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+                _ => PathBuf::from(value),
+            };
+            vec![resolved]
+        }
+        None => home
+            .map(|h| vec![h.join("Musik"), h.join("Music")])
+            .unwrap_or_default(),
+    };
+    if let Some(music) = candidates
+        .into_iter()
+        .find(|c| c.is_absolute() && !places.contains(c) && exists(c))
+    {
+        places.push(music);
+    }
+    places
 }
 
 /// Zustand des Baums: die Orte und die aufgeklappten Ordner mit ihrem gelesenen Inhalt.
@@ -117,23 +165,95 @@ impl TreeState {
     }
 
     /// Fügt einen Ordner als Ort an. Gibt `false` zurück, wenn er kein Ordner ist oder schon da steht.
-    pub fn add_place(&mut self, _path: &Path) -> bool {
-        unimplemented!("next commit")
+    pub fn add_place(&mut self, path: &Path) -> bool {
+        if !path.is_dir() || self.places.iter().any(|p| p == path) {
+            return false;
+        }
+        self.places.push(path.to_path_buf());
+        true
     }
 
     /// Ob der Ordner aufgeklappt ist.
-    pub fn is_expanded(&self, _path: &Path) -> bool {
-        unimplemented!("next commit")
+    pub fn is_expanded(&self, path: &Path) -> bool {
+        self.open.contains_key(path)
     }
 
     /// Klappt einen Ordner auf (liest ihn) oder zu (vergisst ihn samt allem darunter).
-    pub fn toggle(&mut self, _path: &Path) {
-        unimplemented!("next commit")
+    pub fn toggle(&mut self, path: &Path) {
+        if self.open.contains_key(path) {
+            self.open.retain(|p, _| !p.starts_with(path));
+        } else {
+            self.open.insert(path.to_path_buf(), read_listing(path));
+        }
     }
 
     /// Der sichtbare Baum als flache Liste.
     pub fn rows(&self) -> Vec<Row> {
-        unimplemented!("next commit")
+        let mut rows = Vec::new();
+        for place in &self.places {
+            let name = place
+                .file_name()
+                .unwrap_or(place.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            self.push_row(&mut rows, place, name, 0, RowKind::Place);
+        }
+        rows
+    }
+
+    /// Hängt eine Zeile an und, wenn der Ordner offen ist, darunter seinen Inhalt.
+    fn push_row(
+        &self,
+        rows: &mut Vec<Row>,
+        path: &Path,
+        name: String,
+        depth: usize,
+        kind: RowKind,
+    ) {
+        let listing = self.open.get(path);
+        rows.push(Row {
+            path: path.to_path_buf(),
+            name,
+            depth,
+            kind,
+            expanded: listing.is_some(),
+        });
+        let child_depth = depth + 1;
+        match listing {
+            None => {}
+            Some(Listing::Unreadable) => rows.push(Row {
+                path: path.to_path_buf(),
+                name: "nicht lesbar".to_string(),
+                depth: child_depth,
+                kind: RowKind::Unreadable,
+                expanded: false,
+            }),
+            Some(Listing::Entries { entries, more }) => {
+                for e in entries {
+                    match e.kind {
+                        EntryKind::Dir => {
+                            self.push_row(rows, &e.path, e.name.clone(), child_depth, RowKind::Dir)
+                        }
+                        EntryKind::Audio => rows.push(Row {
+                            path: e.path.clone(),
+                            name: e.name.clone(),
+                            depth: child_depth,
+                            kind: RowKind::File,
+                            expanded: false,
+                        }),
+                    }
+                }
+                if *more > 0 {
+                    rows.push(Row {
+                        path: path.to_path_buf(),
+                        name: format!("… {more} weitere"),
+                        depth: child_depth,
+                        kind: RowKind::More(*more),
+                        expanded: false,
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -193,7 +313,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sort_puts_folders_first_and_ignores_case() {
         let mut v = vec![
             entry("b.wav", EntryKind::Audio),
@@ -207,7 +326,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn listing_keeps_only_folders_and_audio_and_skips_hidden() {
         let t = TempDir::new("filter");
         t.file("kick.wav");
@@ -220,7 +338,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn listing_is_capped_and_counts_the_rest() {
         let t = TempDir::new("cap");
         for i in 0..MAX_ENTRIES + 3 {
@@ -237,7 +354,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn missing_folder_is_unreadable_not_a_panic() {
         let t = TempDir::new("missing");
         assert_eq!(
@@ -247,7 +363,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn places_are_home_and_the_first_existing_music_folder() {
         let home = Path::new("/home/u");
         let exists = |p: &Path| p == Path::new("/home/u") || p == Path::new("/home/u/Musik");
@@ -263,7 +378,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn xdg_music_dir_wins_and_expands_home() {
         let home = Path::new("/home/u");
         let all = |_: &Path| true;
@@ -278,7 +392,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn places_skip_missing_home_and_duplicates() {
         assert!(default_places(None, None, |_| true).is_empty());
         let home = Path::new("/home/u");
@@ -290,7 +403,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_place_accepts_folders_once() {
         let t = TempDir::new("place");
         t.file("a.wav");
@@ -302,7 +414,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_expands_lazily_and_collapses_with_descendants() {
         let t = TempDir::new("toggle");
         t.file("Drums/kick.wav");
@@ -345,7 +456,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unreadable_and_more_become_hint_rows() {
         let t = TempDir::new("hints");
         for i in 0..MAX_ENTRIES + 2 {
