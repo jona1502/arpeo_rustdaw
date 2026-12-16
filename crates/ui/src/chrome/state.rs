@@ -9,6 +9,7 @@ use rustdaw_protocol::Command;
 
 use super::audio_info::AudioInfo;
 use super::menu::Menu;
+use super::time_display::TimeFormat;
 use super::volume::{MAX_DB, MIN_DB, db_to_gain, pos_to_db, snap_db, wheel_db, x_to_pos};
 use crate::link::MASTER_VOLUME;
 
@@ -76,6 +77,8 @@ pub struct ChromeState {
     pub volume_dragging: bool,
     /// Linke Kante und Breite der Reglerbahn in Fenster Pixeln, vom letzten Zeichnen.
     pub volume_track: Rc<Cell<(f32, f32)>>,
+    /// Format der Zeitanzeige, ein Klick darauf schaltet weiter.
+    pub time_format: TimeFormat,
 }
 
 impl ChromeState {
@@ -92,6 +95,7 @@ impl ChromeState {
             master_db: 0.0,
             volume_dragging: false,
             volume_track: Rc::new(Cell::new((0.0, 0.0))),
+            time_format: TimeFormat::default(),
         }
     }
 

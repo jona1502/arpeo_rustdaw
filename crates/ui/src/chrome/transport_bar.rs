@@ -13,7 +13,7 @@ use rustdaw_model::Tick;
 
 use super::parts::{divider, gap, spacer, tabular_nums};
 use super::state::ChromeState;
-use super::time_display::{bpm_text, format_position, sig_text};
+use super::time_display::{bpm_text, format_time, sig_text};
 use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
 use crate::design::{
@@ -48,7 +48,7 @@ pub struct TransportBarProps<'a> {
 pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let t = *props.theme;
     let chrome = props.chrome;
-    let position = format_position(props.playhead, &chrome.tempo_map);
+    let position = format_time(props.playhead, &chrome.tempo_map, chrome.time_format);
     let playing = props.transport.playing;
 
     let skip = icon_button("tr-start", Icon::SkipBack, t.text, false, &t).on_click(
@@ -99,10 +99,17 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         cx.notify();
     }));
 
+    // Ein Klick schaltet zwischen Takt und Minuten, Sekunden, Millisekunden um.
     let time = div()
+        .id("tr-time")
         .flex_none()
         .text_size(px(FONT_TIME))
         .font_features(tabular_nums())
+        .cursor_pointer()
+        .on_click(cx.listener(|shell, _, _window, cx| {
+            shell.chrome.time_format = shell.chrome.time_format.next();
+            cx.notify();
+        }))
         .child(position);
 
     // Tempo ändert sich nur per Mausrad: das geht über `nudge_bpm` und damit über
