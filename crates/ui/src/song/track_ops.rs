@@ -1,0 +1,1120 @@
+//! Spuren verwalten: umbenennen, löschen, duplizieren und umsortieren, ohne gpui.
+//!
+//! Die Ansicht (`SongPage`) ruft diese Funktionen auf, wendet den Edit sofort an und meldet
+//! ihn der Shell. Alles hier ist reine Logik und einzeln testbar.
+//!
+//! Sends anderer Spuren auf eine gelöschte Send Spur bleiben stehen: ihr Ziel zeigt dann auf
+//! eine Kennung, die es nicht mehr gibt, und die Spurliste zeigt "?" als Namen. Nichts wird
+//! still mitgelöscht. Wer die Spur per Undo zurückholt, bekommt die Sends damit unverändert
+//! wieder verbunden.
+
+use std::any::Any;
+use std::ops::Range;
+
+use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
+
+use crate::history::{Commands, Edit};
+use crate::song::track_list::list_tracks;
+use crate::theme::Theme;
+
+/// Wie weit die Maus bei gedrückter Taste wandern muss, bis aus einem Klick ein Ziehen wird.
+pub const DRAG_THRESHOLD: f32 = 4.0;
+
+/// Suffix für den Namen einer Kopie.
+pub const COPY_SUFFIX: &str = " Kopie";
+
+/// Der Name nach dem Eingeben: ohne Leerraum an den Enden. Ein leerer Name ist abgelehnt.
+pub fn normalize_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Texteingabe für den Namen: wie die Anfrage der Befehlspalette ein Text, an den Zeichen
+/// hängen und von dem die Rücktaste das letzte nimmt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NameInput {
+    text: String,
+}
+
+impl NameInput {
+    /// Eingabe mit dem bisherigen Namen als Anfangswert.
+    pub fn new(initial: &str) -> Self {
+        Self {
+            text: initial.to_string(),
+        }
+    }
+
+    /// Der Text, so wie er jetzt im Feld steht.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Hängt Text an. Steuerzeichen (Zeilenumbruch, Tabulator) werden ignoriert.
+    pub fn push_text(&mut self, text: &str) {
+        self.text.extend(text.chars().filter(|c| !c.is_control()));
+    }
+
+    /// Löscht das letzte Zeichen, bei leerem Feld passiert nichts.
+    pub fn backspace(&mut self) {
+        self.text.pop();
+    }
+}
+
+/// Benennt eine Spur um.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameTrackEdit {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Name vorher.
+    pub from: String,
+    /// Name nachher.
+    pub to: String,
+}
+
+/// Entfernt eine Spur samt Clips. Zurücknehmen stellt sie an derselben Stelle der Liste wieder
+/// her.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeleteTrackEdit {
+    /// Position in `Project::tracks`, an der die Spur stand.
+    pub index: usize,
+    /// Die Spur, vollständig, mit Clips.
+    pub track: Track,
+}
+
+/// Legt die Kopie einer Spur an einer Stelle der Liste an. Zurücknehmen entfernt genau diese
+/// Kennung wieder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicateTrackEdit {
+    /// Position in `Project::tracks`, an der die Kopie steht.
+    pub index: usize,
+    /// Die Kopie mit neuer Kennung, neuen Clip Kennungen, Namen und Farbe.
+    pub track: Track,
+}
+
+/// Verschiebt eine Spur in `Project::tracks` von `from` nach `to`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveTrackEdit {
+    /// Position vorher.
+    pub from: usize,
+    /// Position nachher.
+    pub to: usize,
+}
+
+/// Ein Edit der Spurverwaltung, damit die Seite der Shell nur einen Ereignistyp meldet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrackManageEdit {
+    /// Umbenennen.
+    Rename(RenameTrackEdit),
+    /// Löschen.
+    Delete(DeleteTrackEdit),
+    /// Duplizieren.
+    Duplicate(DuplicateTrackEdit),
+    /// Umsortieren.
+    Move(MoveTrackEdit),
+}
+
+/// Setzt die Spur an die Stelle `index` (hinter das Ende geklemmt), falls es ihre Kennung noch
+/// nicht gibt.
+fn insert_track(project: &mut Project, index: usize, track: &Track) {
+    if project.track(track.id).is_none() {
+        let at = index.min(project.tracks.len());
+        project.tracks.insert(at, track.clone());
+    }
+}
+
+/// Nimmt die Spur an Stelle `from` heraus und setzt sie an Stelle `to`. Liegt eine der Stellen
+/// außerhalb der Liste, passiert nichts.
+fn move_track(project: &mut Project, from: usize, to: usize) {
+    let len = project.tracks.len();
+    if from >= len || to >= len {
+        return;
+    }
+    let track = project.tracks.remove(from);
+    project.tracks.insert(to, track);
+}
+
+impl Edit for RenameTrackEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        if let Some(t) = project.track_mut(self.track) {
+            t.name.clone_from(&self.to);
+        }
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        if let Some(t) = project.track_mut(self.track) {
+            t.name.clone_from(&self.from);
+        }
+    }
+
+    fn label(&self) -> String {
+        format!("Spur {} umbenennen", self.from)
+    }
+}
+
+impl Edit for DeleteTrackEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        project.tracks.retain(|t| t.id != self.track.id);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        insert_track(project, self.index, &self.track);
+    }
+
+    fn label(&self) -> String {
+        format!("Spur {} löschen", self.track.name)
+    }
+}
+
+impl Edit for DuplicateTrackEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        insert_track(project, self.index, &self.track);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        project.tracks.retain(|t| t.id != self.track.id);
+    }
+
+    fn label(&self) -> String {
+        let name = &self.track.name;
+        let original = name.strip_suffix(COPY_SUFFIX).unwrap_or(name);
+        format!("Spur {original} duplizieren")
+    }
+}
+
+impl Edit for MoveTrackEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        move_track(project, self.from, self.to);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        move_track(project, self.to, self.from);
+    }
+
+    fn label(&self) -> String {
+        "Spur verschieben".to_string()
+    }
+}
+
+impl Edit for TrackManageEdit {
+    fn apply(&self, out: &mut Commands) {
+        match self {
+            Self::Rename(e) => e.apply(out),
+            Self::Delete(e) => e.apply(out),
+            Self::Duplicate(e) => e.apply(out),
+            Self::Move(e) => e.apply(out),
+        }
+    }
+
+    fn revert(&self, out: &mut Commands) {
+        match self {
+            Self::Rename(e) => e.revert(out),
+            Self::Delete(e) => e.revert(out),
+            Self::Duplicate(e) => e.revert(out),
+            Self::Move(e) => e.revert(out),
+        }
+    }
+
+    fn apply_project(&self, project: &mut Project) {
+        match self {
+            Self::Rename(e) => e.apply_project(project),
+            Self::Delete(e) => e.apply_project(project),
+            Self::Duplicate(e) => e.apply_project(project),
+            Self::Move(e) => e.apply_project(project),
+        }
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        match self {
+            Self::Rename(e) => e.revert_project(project),
+            Self::Delete(e) => e.revert_project(project),
+            Self::Duplicate(e) => e.revert_project(project),
+            Self::Move(e) => e.revert_project(project),
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Rename(e) => e.label(),
+            Self::Delete(e) => e.label(),
+            Self::Duplicate(e) => e.label(),
+            Self::Move(e) => e.label(),
+        }
+    }
+
+    fn merge(&mut self, _next: &dyn Edit) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        None
+    }
+}
+
+/// Der Edit zum Umbenennen. `None`, wenn es die Spur nicht gibt, der neue Name leer ist oder
+/// nach dem Kürzen dem alten gleicht.
+pub fn rename_edit(project: &Project, track: TrackId, raw: &str) -> Option<RenameTrackEdit> {
+    let current = project.track(track)?;
+    let to = normalize_name(raw)?;
+    (to != current.name).then(|| RenameTrackEdit {
+        track,
+        from: current.name.clone(),
+        to,
+    })
+}
+
+/// Der Edit zum Löschen, `None` ohne die Spur.
+pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit> {
+    let index = project.tracks.iter().position(|t| t.id == track)?;
+    let track = project.tracks.get(index)?.clone();
+    Some(DeleteTrackEdit { index, track })
+}
+
+/// Die erste Farbe der Palette, die keine Spur trägt. Sind alle vergeben, geht es reihum nach
+/// der Zahl der Spuren weiter. Eine leere Palette liefert Grau.
+///
+/// VORLÄUFIG: die Aufgabe "track-colors" baut `next_free_color`. Beim Zusammenführen ersetzt
+/// deren Funktion diese hier.
+pub fn first_unused_color(project: &Project, palette: &[Rgb]) -> Rgb {
+    let taken = |c: &Rgb| project.tracks.iter().any(|t| t.color == *c);
+    palette
+        .iter()
+        .find(|c| !taken(c))
+        .or_else(|| palette.get(project.tracks.len().checked_rem(palette.len())?))
+        .copied()
+        .unwrap_or(Rgb(0x8e, 0x94, 0x9a))
+}
+
+/// Die Palette des Themes als Modellfarben.
+pub fn theme_palette(theme: &Theme) -> Vec<Rgb> {
+    theme
+        .track_palette
+        .iter()
+        .map(|c| Rgb(c.r, c.g, c.b))
+        .collect()
+}
+
+/// Der Edit zum Duplizieren: die Kopie steht direkt hinter dem Original, heißt
+/// "<Name> Kopie", trägt `color` und bekommt eine neue Spur Kennung und neue Clip Kennungen aus
+/// dem Projekt. Die Aufnahme Bereitschaft der Kopie ist aus. `None` ohne die Spur. Der Edit ist
+/// noch nicht angewendet, die Zähler des Projekts laufen aber weiter.
+pub fn duplicate_edit(
+    project: &mut Project,
+    track: TrackId,
+    color: Rgb,
+) -> Option<DuplicateTrackEdit> {
+    let index = project.tracks.iter().position(|t| t.id == track)?;
+    let mut copy = project.tracks.get(index)?.clone();
+    copy.id = project.next_track_id();
+    copy.name.push_str(COPY_SUFFIX);
+    copy.color = color;
+    copy.rec_arm = false;
+    for clip in &mut copy.clips {
+        clip.id = project.next_clip_id();
+    }
+    Some(DuplicateTrackEdit {
+        index: index.saturating_add(1),
+        track: copy,
+    })
+}
+
+/// Die Kennungen in der Reihenfolge der Spurliste (erst normale Spuren, dann Send Spuren).
+pub fn display_order(project: &Project) -> Vec<TrackId> {
+    list_tracks(project).map(|t| t.id).collect()
+}
+
+/// Der Bereich der Spurliste, in dem die Spur stehen darf: alle normalen Spuren oder alle Send
+/// Spuren. `None` ohne die Spur.
+pub fn group_range(project: &Project, track: TrackId) -> Option<Range<usize>> {
+    let kind = project.track(track)?.kind;
+    let normal = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind != TrackKind::Bus)
+        .count();
+    Some(if kind == TrackKind::Bus {
+        normal..project.tracks.len()
+    } else {
+        0..normal
+    })
+}
+
+/// Die Höhe der Maus über dem Anfang der Zeilen: Mausposition im Fenster, abzüglich der oberen
+/// Kante des Zeilenbereichs, plus die senkrechte Scroll Position (die Zeilen sind um sie nach
+/// oben geschoben).
+pub fn content_y(window_y: f32, rows_top: f32, scroll_y: f32) -> f32 {
+    window_y - rows_top + scroll_y
+}
+
+/// Die Lücke der Spurliste (0 vor der ersten Zeile bis `rows` hinter der letzten), die der
+/// Höhe `y` über dem Listenanfang am nächsten liegt. `y` und `row_h` dürfen beliebig sein.
+pub fn nearest_gap(y: f32, row_h: f32, rows: usize) -> usize {
+    if !y.is_finite() || !row_h.is_finite() || row_h <= 0.0 {
+        return 0;
+    }
+    // Negative Werte werden beim Umwandeln zu 0, zu große sättigen.
+    ((y / row_h).round() as usize).min(rows)
+}
+
+/// Klemmt eine Lücke auf die Gruppe der Spur, damit normale Spuren nie zwischen Send Spuren
+/// landen und umgekehrt. `None` ohne die Spur.
+pub fn clamp_gap(project: &Project, track: TrackId, gap: usize) -> Option<usize> {
+    let range = group_range(project, track)?;
+    Some(gap.clamp(range.start, range.end))
+}
+
+/// Der Edit, der die Spur in die Lücke `gap` der Spurliste setzt. `None`, wenn es die Spur nicht
+/// gibt oder sie dadurch an ihrem Platz bliebe. Die Lücke wird auf die Gruppe der Spur geklemmt.
+pub fn move_edit(project: &Project, track: TrackId, gap: usize) -> Option<MoveTrackEdit> {
+    let order = display_order(project);
+    let pos = order.iter().position(|id| *id == track)?;
+    let range = group_range(project, track)?;
+    let gap = gap.clamp(range.start, range.end);
+    // Die Lücke zählt die Zeilen vor dem Einfügen, nach dem Herausnehmen rückt sie eins nach vorn.
+    let target = if gap > pos { gap - 1 } else { gap };
+    if target == pos {
+        return None;
+    }
+    // Die Plätze der Gruppe in `Project::tracks`, damit auch eine gemischte Liste stimmt.
+    let is_bus = |t: &Track| t.kind == TrackKind::Bus;
+    let own_bus = project.track(track).map(is_bus)?;
+    let slots: Vec<usize> = project
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| is_bus(t) == own_bus)
+        .map(|(i, _)| i)
+        .collect();
+    let from = *slots.get(pos - range.start)?;
+    let to = *slots.get(target - range.start)?;
+    Some(MoveTrackEdit { from, to })
+}
+
+/// Wen die Auswahl nach dem Löschen trifft: die nächste Spur der Spurliste, sonst die davor,
+/// sonst keine. Gelöscht wird nichts, die Funktion liest nur.
+pub fn selection_after_delete(project: &Project, deleted: TrackId) -> Option<TrackId> {
+    let order = display_order(project);
+    let pos = order.iter().position(|id| *id == deleted)?;
+    order
+        .get(pos + 1)
+        .or_else(|| pos.checked_sub(1).and_then(|p| order.get(p)))
+        .copied()
+}
+
+/// Ein Eintrag des Kontextmenüs eines Spurkopfs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackMenuItem {
+    /// Namen am Ort ändern.
+    Rename,
+    /// Kopie darunter anlegen.
+    Duplicate,
+    /// Spur samt Clips entfernen.
+    Delete,
+}
+
+impl TrackMenuItem {
+    /// Alle Einträge von oben nach unten.
+    pub const ALL: [TrackMenuItem; 3] = [Self::Rename, Self::Duplicate, Self::Delete];
+
+    /// Beschriftung im Menü.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rename => "Umbenennen",
+            Self::Duplicate => "Duplizieren",
+            Self::Delete => "Löschen",
+        }
+    }
+}
+
+/// Das offene Menü der Song Seite. Es ist immer höchstens eines offen: das Kontextmenü eines
+/// Spurkopfs oder das Menü eines Insert Platzes. Wer eines öffnet, schließt das andere.
+///
+/// `P` ist die Stelle im Fenster, `I` das Insert Menü, beide gehören der Ansicht.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum OpenMenu<P, I> {
+    /// Nichts offen.
+    #[default]
+    None,
+    /// Kontextmenü einer Spur an der Stelle `P`.
+    Track(TrackId, P),
+    /// Menü eines Insert Platzes.
+    Insert(I),
+}
+
+impl<P, I> OpenMenu<P, I> {
+    /// Öffnet das Spur Menü, ein offenes Insert Menü geht zu.
+    pub fn open_track(&mut self, track: TrackId, at: P) {
+        *self = Self::Track(track, at);
+    }
+
+    /// Öffnet das Insert Menü, ein offenes Spur Menü geht zu.
+    pub fn open_insert(&mut self, menu: I) {
+        *self = Self::Insert(menu);
+    }
+
+    /// Nimmt das Spur Menü heraus und schließt es. Ist ein anderes offen, bleibt es.
+    pub fn take_track(&mut self) -> Option<(TrackId, P)> {
+        match std::mem::take(self) {
+            Self::Track(track, at) => Some((track, at)),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    /// Nimmt das Insert Menü heraus und schließt es. Ist ein anderes offen, bleibt es.
+    pub fn take_insert(&mut self) -> Option<I> {
+        match std::mem::take(self) {
+            Self::Insert(menu) => Some(menu),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    /// Schließt jedes Menü.
+    pub fn close(&mut self) {
+        *self = Self::None;
+    }
+}
+
+/// Zustand eines laufenden Ziehens am Spurkopf.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackDrag {
+    /// Die gezogene Spur.
+    pub track: TrackId,
+    start_y: f32,
+    active: bool,
+    gap: usize,
+}
+
+impl TrackDrag {
+    /// Beginnt ein Ziehen mit der Maus bei `y` (Fensterkoordinate). Es ist erst ein Klick.
+    pub fn new(track: TrackId, y: f32) -> Self {
+        Self {
+            track,
+            start_y: y,
+            active: false,
+            gap: 0,
+        }
+    }
+
+    /// Ob die Maus weit genug gewandert ist: ab da gilt es als Ziehen.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Die Lücke, in die die Spur beim Loslassen fiele. Nur sinnvoll, wenn das Ziehen aktiv ist.
+    pub fn gap(&self) -> usize {
+        self.gap
+    }
+
+    /// Die Maus hat sich nach `window_y` bewegt, `content_y` ist die Höhe über dem Anfang der
+    /// Zeilen. Aktiviert das Ziehen ab [`DRAG_THRESHOLD`] und führt die Lücke nach.
+    pub fn update(&mut self, project: &Project, window_y: f32, content_y: f32, row_h: f32) {
+        if !self.active && (window_y - self.start_y).abs() >= DRAG_THRESHOLD {
+            self.active = true;
+        }
+        if !self.active {
+            return;
+        }
+        let gap = nearest_gap(content_y, row_h, project.tracks.len());
+        if let Some(gap) = clamp_gap(project, self.track, gap) {
+            self.gap = gap;
+        }
+    }
+
+    /// Der Edit beim Loslassen, `None` bei einem bloßen Klick oder wenn nichts wandert.
+    pub fn finish(&self, project: &Project) -> Option<MoveTrackEdit> {
+        if !self.active {
+            return None;
+        }
+        move_edit(project, self.track, self.gap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::track_list::list_tracks;
+    use rustdaw_model::{Clip, ClipContent, ClipId, Send, Tick, TrackKind};
+
+    fn project(spec: &[(&str, TrackKind)]) -> Project {
+        let mut p = Project::new("t");
+        for (i, (name, kind)) in spec.iter().enumerate() {
+            let id = p.next_track_id();
+            let shade = u8::try_from(i * 10).unwrap_or(0);
+            p.tracks
+                .push(Track::new(id, *name, Rgb(shade, 0, 0), *kind));
+        }
+        p
+    }
+
+    /// Drei normale Spuren (Drums, Bass, Piano) und zwei Send Spuren (Room, Delay).
+    fn mixed() -> Project {
+        project(&[
+            ("Drums", TrackKind::Audio),
+            ("Bass", TrackKind::Audio),
+            ("Piano", TrackKind::Midi),
+            ("Room", TrackKind::Bus),
+            ("Delay", TrackKind::Bus),
+        ])
+    }
+
+    fn id(p: &Project, name: &str) -> TrackId {
+        match p.tracks.iter().find(|t| t.name == name) {
+            Some(t) => t.id,
+            None => panic!("{name} fehlt"),
+        }
+    }
+
+    fn names(p: &Project) -> Vec<&str> {
+        p.tracks.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    fn display_names(p: &Project) -> Vec<&str> {
+        list_tracks(p).map(|t| t.name.as_str()).collect()
+    }
+
+    fn add_clip(p: &mut Project, track: TrackId, start: u64) -> ClipId {
+        let clip_id = p.next_clip_id();
+        if let Some(t) = p.track_mut(track) {
+            t.clips.push(Clip {
+                id: clip_id,
+                start: Tick(start),
+                length: Tick(960),
+                offset: Tick::ZERO,
+                name: "Take".into(),
+                color: None,
+                content: ClipContent::Midi { notes: Vec::new() },
+            });
+        }
+        clip_id
+    }
+
+    // ---- Namen ----
+
+    #[test]
+    fn names_are_trimmed_and_empty_ones_rejected() {
+        assert_eq!(normalize_name("  Gitarre  ").as_deref(), Some("Gitarre"));
+        assert_eq!(normalize_name("Ein  Name").as_deref(), Some("Ein  Name"));
+        assert_eq!(normalize_name(""), None);
+        assert_eq!(normalize_name("   \t "), None);
+    }
+
+    #[test]
+    fn name_input_appends_filters_controls_and_backspaces() {
+        let mut input = NameInput::new("Bass");
+        assert_eq!(input.text(), "Bass");
+        input.push_text(" 2");
+        input.push_text("\n\t");
+        assert_eq!(input.text(), "Bass 2");
+        input.backspace();
+        input.backspace();
+        assert_eq!(input.text(), "Bass");
+        // Umlaute sind ein Zeichen, kein Byte.
+        input.push_text("ö");
+        input.backspace();
+        assert_eq!(input.text(), "Bass");
+        let mut empty = NameInput::default();
+        empty.backspace();
+        assert_eq!(empty.text(), "");
+    }
+
+    #[test]
+    fn rename_changes_the_name_and_reverts() {
+        let mut p = mixed();
+        let before = p.clone();
+        let bass = id(&p, "Bass");
+        let Some(edit) = rename_edit(&p, bass, "  Bass DI ") else {
+            panic!("kein Edit")
+        };
+        assert_eq!((edit.from.as_str(), edit.to.as_str()), ("Bass", "Bass DI"));
+        edit.apply_project(&mut p);
+        assert_eq!(names(&p), ["Drums", "Bass DI", "Piano", "Room", "Delay"]);
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn rename_rejects_empty_unchanged_and_missing() {
+        let p = mixed();
+        let bass = id(&p, "Bass");
+        assert_eq!(rename_edit(&p, bass, ""), None);
+        assert_eq!(rename_edit(&p, bass, "   "), None);
+        assert_eq!(rename_edit(&p, bass, "Bass"), None);
+        assert_eq!(rename_edit(&p, bass, " Bass "), None);
+        assert_eq!(rename_edit(&p, TrackId(999), "X"), None);
+    }
+
+    #[test]
+    fn rename_edit_label_and_missing_track() {
+        let mut p = mixed();
+        let Some(edit) = rename_edit(&p, id(&p, "Bass"), "Sub") else {
+            panic!("kein Edit")
+        };
+        assert_eq!(edit.label(), "Spur Bass umbenennen");
+        let before = p.clone();
+        let ghost = RenameTrackEdit {
+            track: TrackId(999),
+            from: "a".into(),
+            to: "b".into(),
+        };
+        ghost.apply_project(&mut p);
+        ghost.revert_project(&mut p);
+        assert_eq!(p, before);
+    }
+
+    // ---- Löschen ----
+
+    #[test]
+    fn delete_removes_the_track_with_clips_and_restores_it_in_place() {
+        let mut p = mixed();
+        let bass = id(&p, "Bass");
+        add_clip(&mut p, bass, 0);
+        add_clip(&mut p, bass, 1920);
+        if let Some(t) = p.track_mut(bass) {
+            t.mute = true;
+            t.volume_db = -6.5;
+            t.sends[2] = Send {
+                target: Some(TrackId(3)),
+                level_db: -9.0,
+                ..Send::default()
+            };
+        }
+        let before = p.clone();
+        let Some(edit) = delete_edit(&p, bass) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(edit.index, 1);
+        edit.apply_project(&mut p);
+        assert_eq!(names(&p), ["Drums", "Piano", "Room", "Delay"]);
+        assert!(p.track(bass).is_none());
+        edit.revert_project(&mut p);
+        // Gleiche Stelle, gleiche Daten, gleiche Clips.
+        assert_eq!(p.tracks, before.tracks);
+    }
+
+    #[test]
+    fn delete_restores_first_and_last_positions() {
+        for name in ["Drums", "Delay"] {
+            let mut p = mixed();
+            let before = p.clone();
+            let Some(edit) = delete_edit(&p, id(&p, name)) else {
+                panic!("kein Edit")
+            };
+            edit.apply_project(&mut p);
+            edit.revert_project(&mut p);
+            assert_eq!(p.tracks, before.tracks, "{name}");
+        }
+    }
+
+    #[test]
+    fn delete_keeps_sends_that_pointed_at_the_track() {
+        let mut p = mixed();
+        let room = id(&p, "Room");
+        let drums = id(&p, "Drums");
+        if let Some(t) = p.track_mut(drums) {
+            t.sends[0].target = Some(room);
+        }
+        let Some(edit) = delete_edit(&p, room) else {
+            panic!("kein Edit")
+        };
+        edit.apply_project(&mut p);
+        // Der Send bleibt stehen, sein Ziel gibt es nicht mehr (die Liste zeigt "?").
+        assert_eq!(p.track(drums).and_then(|t| t.sends[0].target), Some(room));
+        assert!(p.track(room).is_none());
+    }
+
+    #[test]
+    fn delete_edit_is_idempotent_and_label_names_the_track() {
+        let mut p = mixed();
+        let Some(edit) = delete_edit(&p, id(&p, "Piano")) else {
+            panic!("kein Edit")
+        };
+        assert_eq!(edit.label(), "Spur Piano löschen");
+        edit.apply_project(&mut p);
+        edit.apply_project(&mut p);
+        assert_eq!(p.tracks.len(), 4);
+        edit.revert_project(&mut p);
+        edit.revert_project(&mut p);
+        assert_eq!(p.tracks.len(), 5);
+        assert_eq!(delete_edit(&p, TrackId(999)), None);
+    }
+
+    #[test]
+    fn restoring_with_a_too_large_index_appends() {
+        let mut p = mixed();
+        let Some(mut edit) = delete_edit(&p, id(&p, "Delay")) else {
+            panic!("kein Edit")
+        };
+        edit.apply_project(&mut p);
+        edit.index = 99;
+        edit.revert_project(&mut p);
+        assert_eq!(names(&p).last().copied(), Some("Delay"));
+    }
+
+    // ---- Duplizieren ----
+
+    #[test]
+    fn duplicate_sits_below_with_new_ids_name_and_color() {
+        let mut p = mixed();
+        let bass = id(&p, "Bass");
+        let c0 = add_clip(&mut p, bass, 0);
+        let c1 = add_clip(&mut p, bass, 1920);
+        if let Some(t) = p.track_mut(bass) {
+            t.rec_arm = true;
+            t.volume_db = -3.0;
+        }
+        let Some(edit) = duplicate_edit(&mut p, bass, Rgb(1, 2, 3)) else {
+            panic!("kein Edit")
+        };
+        edit.apply_project(&mut p);
+        assert_eq!(
+            names(&p),
+            ["Drums", "Bass", "Bass Kopie", "Piano", "Room", "Delay"]
+        );
+        let Some(copy) = p.track(edit.track.id) else {
+            panic!("Kopie fehlt")
+        };
+        assert_ne!(copy.id, bass);
+        assert_eq!(copy.color, Rgb(1, 2, 3));
+        assert_eq!(copy.kind, TrackKind::Audio);
+        assert_eq!(copy.volume_db, -3.0);
+        assert!(!copy.rec_arm);
+        let copy_ids: Vec<ClipId> = copy.clips.iter().map(|c| c.id).collect();
+        assert_eq!(copy_ids.len(), 2);
+        assert!(!copy_ids.contains(&c0) && !copy_ids.contains(&c1));
+        // Clip Kennungen sind im ganzen Projekt eindeutig.
+        let mut all: Vec<ClipId> = p
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(|c| c.id))
+            .collect();
+        all.sort_by_key(|c| c.0);
+        all.dedup();
+        assert_eq!(all.len(), 4);
+        // Inhalt der Clips bleibt gleich.
+        assert_eq!(copy.clips[1].start, Tick(1920));
+    }
+
+    #[test]
+    fn duplicate_reverts_exactly_and_redo_keeps_the_ids() {
+        let mut p = mixed();
+        let drums = id(&p, "Drums");
+        add_clip(&mut p, drums, 0);
+        let Some(edit) = duplicate_edit(&mut p, drums, Rgb(9, 9, 9)) else {
+            panic!("kein Edit")
+        };
+        let before = p.clone();
+        edit.apply_project(&mut p);
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+        edit.apply_project(&mut p);
+        edit.apply_project(&mut p);
+        assert_eq!(p.tracks.len(), 6);
+        assert_eq!(edit.label(), "Spur Drums duplizieren");
+    }
+
+    #[test]
+    fn duplicate_of_a_bus_stays_in_the_bus_group() {
+        let mut p = mixed();
+        let room = id(&p, "Room");
+        let Some(edit) = duplicate_edit(&mut p, room, Rgb(1, 1, 1)) else {
+            panic!("kein Edit")
+        };
+        edit.apply_project(&mut p);
+        assert_eq!(
+            display_names(&p),
+            ["Drums", "Bass", "Piano", "Room", "Room Kopie", "Delay"]
+        );
+        assert_eq!(duplicate_edit(&mut p, TrackId(999), Rgb(0, 0, 0)), None);
+    }
+
+    #[test]
+    fn first_unused_color_skips_taken_ones_and_cycles_when_full() {
+        let palette = [Rgb(1, 0, 0), Rgb(2, 0, 0), Rgb(3, 0, 0)];
+        let mut p = Project::new("t");
+        assert_eq!(first_unused_color(&p, &palette), Rgb(1, 0, 0));
+        for (i, c) in [Rgb(1, 0, 0), Rgb(3, 0, 0)].into_iter().enumerate() {
+            let tid = p.next_track_id();
+            p.tracks
+                .push(Track::new(tid, format!("T{i}"), c, TrackKind::Audio));
+        }
+        assert_eq!(first_unused_color(&p, &palette), Rgb(2, 0, 0));
+        let tid = p.next_track_id();
+        p.tracks
+            .push(Track::new(tid, "T2", Rgb(2, 0, 0), TrackKind::Audio));
+        // Alle vergeben: drei Spuren, also die vierte Farbe, reihum wieder die erste.
+        assert_eq!(first_unused_color(&p, &palette), Rgb(1, 0, 0));
+        assert_eq!(first_unused_color(&p, &[]), Rgb(0x8e, 0x94, 0x9a));
+    }
+
+    #[test]
+    fn theme_palette_has_one_entry_per_theme_color() {
+        let theme = Theme::dark();
+        let palette = theme_palette(&theme);
+        assert_eq!(palette.len(), theme.track_palette.len());
+        let first = theme.track_palette[0];
+        assert_eq!(palette[0], Rgb(first.r, first.g, first.b));
+    }
+
+    // ---- Verschieben ----
+
+    #[test]
+    fn display_order_and_group_ranges() {
+        let p = mixed();
+        assert_eq!(display_order(&p).len(), 5);
+        assert_eq!(group_range(&p, id(&p, "Bass")), Some(0..3));
+        assert_eq!(group_range(&p, id(&p, "Delay")), Some(3..5));
+        assert_eq!(group_range(&p, TrackId(999)), None);
+        let only_normal = project(&[("A", TrackKind::Audio)]);
+        assert_eq!(group_range(&only_normal, id(&only_normal, "A")), Some(0..1));
+    }
+
+    #[test]
+    fn nearest_gap_rounds_and_clamps() {
+        assert_eq!(nearest_gap(0.0, 54.0, 5), 0);
+        assert_eq!(nearest_gap(26.0, 54.0, 5), 0);
+        assert_eq!(nearest_gap(28.0, 54.0, 5), 1);
+        assert_eq!(nearest_gap(54.0 * 2.0, 54.0, 5), 2);
+        assert_eq!(nearest_gap(-100.0, 54.0, 5), 0);
+        assert_eq!(nearest_gap(9999.0, 54.0, 5), 5);
+        assert_eq!(nearest_gap(f32::NAN, 54.0, 5), 0);
+        assert_eq!(nearest_gap(10.0, 0.0, 5), 0);
+        assert_eq!(nearest_gap(10.0, 54.0, 0), 0);
+    }
+
+    #[test]
+    fn clamp_gap_keeps_the_gap_inside_the_group() {
+        let p = mixed();
+        let bass = id(&p, "Bass");
+        let delay = id(&p, "Delay");
+        assert_eq!(clamp_gap(&p, bass, 0), Some(0));
+        assert_eq!(clamp_gap(&p, bass, 3), Some(3));
+        assert_eq!(clamp_gap(&p, bass, 5), Some(3));
+        assert_eq!(clamp_gap(&p, delay, 0), Some(3));
+        assert_eq!(clamp_gap(&p, delay, 4), Some(4));
+        assert_eq!(clamp_gap(&p, TrackId(999), 1), None);
+    }
+
+    fn moved(p: &Project, name: &str, gap: usize) -> Vec<String> {
+        let mut q = p.clone();
+        if let Some(edit) = move_edit(p, id(p, name), gap) {
+            edit.apply_project(&mut q);
+        }
+        display_names(&q).into_iter().map(String::from).collect()
+    }
+
+    #[test]
+    fn move_down_and_up_inside_the_group() {
+        let p = mixed();
+        assert_eq!(
+            moved(&p, "Drums", 3),
+            ["Bass", "Piano", "Drums", "Room", "Delay"]
+        );
+        assert_eq!(
+            moved(&p, "Drums", 2),
+            ["Bass", "Drums", "Piano", "Room", "Delay"]
+        );
+        assert_eq!(
+            moved(&p, "Piano", 0),
+            ["Piano", "Drums", "Bass", "Room", "Delay"]
+        );
+        assert_eq!(
+            moved(&p, "Delay", 3),
+            ["Drums", "Bass", "Piano", "Delay", "Room"]
+        );
+    }
+
+    #[test]
+    fn moving_into_the_same_place_makes_no_edit() {
+        let p = mixed();
+        let bass = id(&p, "Bass");
+        // Die Lücken direkt davor und direkt dahinter lassen die Spur, wo sie ist.
+        assert_eq!(move_edit(&p, bass, 1), None);
+        assert_eq!(move_edit(&p, bass, 2), None);
+        assert_eq!(move_edit(&p, TrackId(999), 0), None);
+    }
+
+    #[test]
+    fn groups_never_mix() {
+        let p = mixed();
+        // Eine normale Spur lässt sich nicht hinter die Send Spuren ziehen, sie bleibt am Ende
+        // ihrer Gruppe.
+        assert_eq!(
+            moved(&p, "Drums", 5),
+            ["Bass", "Piano", "Drums", "Room", "Delay"]
+        );
+        // Eine Send Spur lässt sich nicht vor die normalen Spuren ziehen.
+        assert_eq!(
+            moved(&p, "Delay", 0),
+            ["Drums", "Bass", "Piano", "Delay", "Room"]
+        );
+    }
+
+    #[test]
+    fn move_works_when_kinds_are_interleaved_in_the_project_list() {
+        let mut p = project(&[
+            ("A", TrackKind::Audio),
+            ("Bus1", TrackKind::Bus),
+            ("B", TrackKind::Audio),
+            ("Bus2", TrackKind::Bus),
+            ("C", TrackKind::Audio),
+        ]);
+        assert_eq!(display_names(&p), ["A", "B", "C", "Bus1", "Bus2"]);
+        let before = p.clone();
+        let Some(edit) = move_edit(&p, id(&p, "A"), 3) else {
+            panic!("kein Edit")
+        };
+        edit.apply_project(&mut p);
+        assert_eq!(display_names(&p), ["B", "C", "A", "Bus1", "Bus2"]);
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+        let Some(edit) = move_edit(&p, id(&p, "Bus2"), 3) else {
+            panic!("kein Edit")
+        };
+        edit.apply_project(&mut p);
+        assert_eq!(display_names(&p), ["A", "B", "C", "Bus2", "Bus1"]);
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn move_edit_reverts_and_ignores_out_of_range_positions() {
+        let mut p = mixed();
+        let before = p.clone();
+        let edit = MoveTrackEdit { from: 0, to: 2 };
+        edit.apply_project(&mut p);
+        assert_eq!(names(&p), ["Bass", "Piano", "Drums", "Room", "Delay"]);
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+        MoveTrackEdit { from: 9, to: 0 }.apply_project(&mut p);
+        MoveTrackEdit { from: 0, to: 9 }.apply_project(&mut p);
+        assert_eq!(p, before);
+        assert_eq!(edit.label(), "Spur verschieben");
+    }
+
+    #[test]
+    fn content_y_adds_the_scroll_to_the_distance_from_the_top() {
+        assert_eq!(content_y(300.0, 200.0, 0.0), 100.0);
+        assert_eq!(content_y(300.0, 200.0, 54.0), 154.0);
+        // Drei Zeilen gescrollt, Maus an der Oberkante: Lücke 3 der Liste.
+        let y = content_y(200.0, 200.0, 3.0 * 54.0);
+        assert_eq!(nearest_gap(y, 54.0, 5), 3);
+        // Mit Scroll landet ein Zug auf dem Weg nach unten weiter hinten als ohne.
+        let p = mixed();
+        let drums = id(&p, "Drums");
+        let mut drag = TrackDrag::new(drums, 220.0);
+        drag.update(&p, 260.0, content_y(260.0, 200.0, 54.0), 54.0);
+        assert_eq!(drag.gap(), 2);
+    }
+
+    // ---- Auswahl ----
+
+    #[test]
+    fn selection_after_delete_is_the_next_track_else_the_previous_else_none() {
+        let p = mixed();
+        assert_eq!(
+            selection_after_delete(&p, id(&p, "Drums")),
+            Some(id(&p, "Bass"))
+        );
+        assert_eq!(
+            selection_after_delete(&p, id(&p, "Bass")),
+            Some(id(&p, "Piano"))
+        );
+        // Piano ist die letzte normale Spur, die nächste Zeile der Liste ist "Room".
+        assert_eq!(
+            selection_after_delete(&p, id(&p, "Piano")),
+            Some(id(&p, "Room"))
+        );
+        // Die letzte Zeile: die davor.
+        assert_eq!(
+            selection_after_delete(&p, id(&p, "Delay")),
+            Some(id(&p, "Room"))
+        );
+        let single = project(&[("A", TrackKind::Audio)]);
+        assert_eq!(selection_after_delete(&single, id(&single, "A")), None);
+        assert_eq!(selection_after_delete(&p, TrackId(999)), None);
+    }
+
+    // ---- Menü und Ziehen ----
+
+    #[test]
+    fn only_one_menu_is_open_at_a_time() {
+        let mut menu: OpenMenu<(i32, i32), u8> = OpenMenu::default();
+        assert_eq!(menu, OpenMenu::None);
+        menu.open_track(TrackId(1), (5, 6));
+        menu.open_insert(7);
+        // Das Insert Menü hat das Spur Menü geschlossen.
+        assert_eq!(menu.take_track(), None);
+        assert_eq!(menu, OpenMenu::Insert(7));
+        menu.open_track(TrackId(2), (1, 1));
+        assert_eq!(menu.take_insert(), None);
+        assert_eq!(menu.take_track(), Some((TrackId(2), (1, 1))));
+        assert_eq!(menu, OpenMenu::None);
+        menu.open_insert(3);
+        menu.close();
+        assert_eq!(menu, OpenMenu::None);
+    }
+
+    #[test]
+    fn menu_items_in_order_with_labels() {
+        let labels: Vec<&str> = TrackMenuItem::ALL.iter().map(|i| i.label()).collect();
+        assert_eq!(labels, ["Umbenennen", "Duplizieren", "Löschen"]);
+    }
+
+    #[test]
+    fn a_drag_starts_only_after_the_threshold() {
+        let p = mixed();
+        let mut drag = TrackDrag::new(id(&p, "Drums"), 100.0);
+        assert!(!drag.is_active());
+        drag.update(&p, 102.0, 10.0, 54.0);
+        assert!(!drag.is_active());
+        assert_eq!(drag.finish(&p), None);
+        drag.update(&p, 100.0 + DRAG_THRESHOLD + 1.0, 10.0, 54.0);
+        assert!(drag.is_active());
+    }
+
+    #[test]
+    fn a_drag_tracks_the_gap_and_finishes_with_a_move() {
+        let p = mixed();
+        let mut drag = TrackDrag::new(id(&p, "Drums"), 20.0);
+        drag.update(&p, 150.0, 150.0, 54.0);
+        // 150 / 54 = 2,8, also Lücke 3 (hinter der dritten Zeile).
+        assert_eq!(drag.gap(), 3);
+        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 0, to: 2 }));
+        // Weit nach unten: die Lücke bleibt in der Gruppe.
+        drag.update(&p, 900.0, 900.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        // Zurück an den Anfang: Spur bleibt, kein Edit.
+        drag.update(&p, 0.0, 0.0, 54.0);
+        assert_eq!(drag.gap(), 0);
+        assert_eq!(drag.finish(&p), None);
+    }
+
+    #[test]
+    fn a_drag_of_a_deleted_track_does_nothing() {
+        let p = mixed();
+        let mut drag = TrackDrag::new(TrackId(999), 0.0);
+        drag.update(&p, 100.0, 100.0, 54.0);
+        assert_eq!(drag.finish(&p), None);
+    }
+}

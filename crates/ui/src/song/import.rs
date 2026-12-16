@@ -208,8 +208,24 @@ pub fn drop_target(
     x: f32,
     y: f32,
 ) -> DropTarget {
+    drop_target_in(project, viewport, snap, row_h, scroll_y, HEADER_H, x, y)
+}
+
+/// Wie [`drop_target`], mit der tatsächlichen Höhe des Kopfbereichs der Zeitleiste (die
+/// Akkordleiste lässt sich einklappen).
+#[allow(clippy::too_many_arguments)]
+pub fn drop_target_in(
+    project: &Project,
+    viewport: &Viewport,
+    snap: Snap,
+    row_h: f32,
+    scroll_y: f32,
+    header_h: f32,
+    x: f32,
+    y: f32,
+) -> DropTarget {
     let tick = seek_tick(project, viewport, snap, x);
-    let track = row_at(y - HEADER_H, project.tracks.len(), row_h, scroll_y)
+    let track = row_at(y - header_h, project.tracks.len(), row_h, scroll_y)
         .and_then(|index| project.tracks.get(index))
         .map(|t| t.id);
     DropTarget { track, tick }

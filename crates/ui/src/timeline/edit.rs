@@ -23,7 +23,7 @@
 use rustdaw_model::{Clip, ClipId, Project, Tick, TimeSig, TrackId, TrackKind};
 
 use super::geometry::{Rect, clip_rect, row_top};
-use super::input::{Hit, hit_test};
+use super::input::{Hit, hit_test_in};
 use super::viewport::{Snap, Viewport};
 use crate::design::HEADER_H;
 use crate::history::{Commands, Edit};
@@ -69,7 +69,21 @@ pub fn clip_zone_at(
     x: f32,
     y: f32,
 ) -> Option<(TrackId, ClipId, GrabZone)> {
-    let Hit::Clip { track, clip } = hit_test(project, viewport, row_h, scroll_y, x, y) else {
+    clip_zone_in(project, viewport, HEADER_H, row_h, scroll_y, x, y)
+}
+
+/// Wie [`clip_zone_at`] für einen Kopfbereich der Höhe `header_h` (Akkordleiste eingeklappt).
+pub fn clip_zone_in(
+    project: &Project,
+    viewport: &Viewport,
+    header_h: f32,
+    row_h: f32,
+    scroll_y: f32,
+    x: f32,
+    y: f32,
+) -> Option<(TrackId, ClipId, GrabZone)> {
+    let Hit::Clip { track, clip } = hit_test_in(project, viewport, header_h, row_h, scroll_y, x, y)
+    else {
         return None;
     };
     let index = project.tracks.iter().position(|t| t.id == track)?;
@@ -79,7 +93,7 @@ pub fn clip_zone_at(
         .clips
         .iter()
         .find(|c| c.id == clip)?;
-    let top = HEADER_H + row_top(index, row_h, scroll_y);
+    let top = header_h + row_top(index, row_h, scroll_y);
     let rect = clip_rect(found, viewport, top, row_h);
     Some((track, clip, grab_zone(rect, x)))
 }
@@ -681,6 +695,24 @@ mod tests {
         );
         assert_eq!(clip_zone_at(&p, &vp, ROW_H, 0.0, rect.x - 20.0, y), None);
         assert_eq!(clip_zone_at(&p, &vp, ROW_H, 0.0, 100.0, 3.0), None);
+    }
+
+    #[test]
+    fn clip_zone_in_follows_a_collapsed_header() {
+        let p = project();
+        let vp = Viewport::new(960.0, 0.025);
+        let collapsed = crate::timeline::arrange::header_h(false);
+        let normal = HEADER_H;
+        assert!(collapsed < normal);
+        // Die Mitte der ersten Zeile liegt bei eingeklapptem Kopf höher.
+        let rect = clip_rect(&p.tracks[0].clips[0], &vp, collapsed, ROW_H);
+        let y = rect.y + rect.h / 2.0;
+        let x = rect.x + rect.w / 2.0;
+        assert_eq!(
+            clip_zone_in(&p, &vp, collapsed, ROW_H, 0.0, x, y),
+            Some((p.tracks[0].id, p.tracks[0].clips[0].id, GrabZone::Body))
+        );
+        assert_eq!(clip_zone_in(&p, &vp, normal, ROW_H, 0.0, x, y - 20.0), None);
     }
 
     // --- Regeln ---------------------------------------------------------------------------

@@ -103,10 +103,16 @@ pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
 pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
 /// Kennung: Send Spur (Bus) hinzufügen.
 pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
+/// Kennung: gewählte Spur umbenennen.
+pub const TRACK_RENAME: CommandId = CommandId("track.rename");
+/// Kennung: gewählte Spur duplizieren.
+pub const TRACK_DUPLICATE: CommandId = CommandId("track.duplicate");
+/// Kennung: gewählte Spur löschen.
+pub const TRACK_DELETE: CommandId = CommandId("track.delete");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 14] = [
+    const DEFAULTS: [CommandInfo; 17] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -188,6 +194,24 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TRACK_ADD_SEND,
             title: "Send Spur hinzufügen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_RENAME,
+            title: "Spur umbenennen",
+            category: "Spur",
+            default_keys: &["f2"],
+        },
+        CommandInfo {
+            id: TRACK_DUPLICATE,
+            title: "Spur duplizieren",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_DELETE,
+            title: "Spur löschen",
             category: "Spur",
             default_keys: &[],
         },
@@ -313,6 +337,25 @@ mod tests {
         assert_eq!(info.map(|c| c.title), Some("Send Spur hinzufügen"));
         assert_eq!(info.map(|c| c.category), Some("Spur"));
         assert_eq!(info.map(|c| c.default_keys), Some(&[][..]));
+    }
+
+    #[test]
+    fn default_registry_has_the_track_commands_and_only_f2_as_shortcut() {
+        let r = default_registry();
+        let keys = |id| r.get(id).map(|c| c.default_keys);
+        assert_eq!(keys(TRACK_RENAME), Some(&["f2"][..]));
+        assert_eq!(keys(TRACK_DUPLICATE), Some(&[][..]));
+        assert_eq!(keys(TRACK_DELETE), Some(&[][..]));
+        assert_eq!(TRACK_RENAME.as_str(), "track.rename");
+        assert_eq!(TRACK_DUPLICATE.as_str(), "track.duplicate");
+        assert_eq!(TRACK_DELETE.as_str(), "track.delete");
+        // F2 gehört nur dem Umbenennen.
+        let f2 = r
+            .all()
+            .iter()
+            .filter(|c| c.default_keys.contains(&"f2"))
+            .count();
+        assert_eq!(f2, 1);
     }
 
     #[test]
