@@ -112,6 +112,16 @@ impl KeysPiano {
         Some(NoteOff { pitch })
     }
 
+    /// Ob noch eine Taste gehalten wird.
+    pub fn any_held(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Ob genau diese Taste gerade gehalten wird.
+    pub fn is_held(&self, key: &str) -> bool {
+        self.held.iter().any(|(k, _)| k == key)
+    }
+
     /// Lässt alle gehaltenen Tasten los (Fokusverlust) und liefert ihre Tonhöhen.
     pub fn release_all(&mut self) -> Vec<NoteOff> {
         self.held

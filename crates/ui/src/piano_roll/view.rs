@@ -15,6 +15,12 @@
 //! Velocity Spur setzt senkrechtes Ziehen die Velocity. Das Mausrad scrollt senkrecht, Umschalt
 //! mit Rad waagerecht, Strg mit Rad zoomt waagerecht.
 //!
+//! Der Knopf "Eingabe" schaltet die Schritteingabe ein: die Tasten des Tastaturklaviers setzen
+//! Noten an den Schrittcursor (siehe [`super::step_input`]), Pfeil hoch und runter wechseln die
+//! Oktave, Pfeil links, rechts und Rücktaste bewegen den Cursor, ein Klick auf eine leere Stelle
+//! setzt ihn. `q` ist dann eine Note und quantisiert nicht. Es klingt nichts, die Noten landen
+//! nur im Clip.
+//!
 //! # Leistung
 //!
 //! Pro Bild klont die Ansicht die Notenliste und die Auswahl für den Zeichner. Gezeichnet werden
@@ -26,9 +32,10 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Corners, Edges, EventEmitter, FocusHandle,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString,
-    Styled, TextAlign, TextRun, Window, canvas, div, fill, font, point, px, quad, size,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, SharedString, Styled, Subscription, TextAlign, TextRun, Window, canvas, div, fill,
+    font, point, px, quad, size,
 };
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, Tick, TimeSig, TrackId};
 
@@ -40,10 +47,11 @@ use super::geometry::{
     y_to_pitch_clamped, y_to_velocity,
 };
 use super::notes::{
-    Grid, NotePart, delete_notes, hit_test, move_notes, place_chord, place_note, quantize,
-    resize_note, set_velocity, sort_notes,
+    Grid, NotePart, delete_notes, hit_test, move_notes, pitch_name, place_chord, place_note,
+    quantize, resize_note, set_velocity, sort_notes,
 };
 use super::scale::ScaleSetting;
+use super::step_input::StepInput;
 use crate::assets::FONT_FAMILY;
 use crate::design::{FONT_LABEL, FONT_SMALL};
 use crate::theme::{Color, Theme};
@@ -220,6 +228,12 @@ pub struct PianoRollView {
     hover_edge: bool,
     /// Fokus der Ansicht, legt die erste Darstellung an (`new` hat kein `cx`).
     focus: Option<FocusHandle>,
+    /// Hört auf den Fokusverlust der Ansicht, lässt dann alle Tasten der Schritteingabe los.
+    blur: Option<Subscription>,
+    /// Ob die Schritteingabe mit der Computer Tastatur an ist.
+    step_mode: bool,
+    /// Cursor und gehaltene Tasten der Schritteingabe.
+    step: StepInput,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -248,6 +262,9 @@ impl PianoRollView {
             drag: None,
             hover_edge: false,
             focus: None,
+            blur: None,
+            step_mode: false,
+            step: StepInput::new(),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
     }
@@ -278,6 +295,8 @@ impl PianoRollView {
         } else {
             self.selected.clear();
             self.pending_fit = midi.is_some();
+            // Anderer oder geschlossener Clip: Tasten loslassen, Cursor an den Clipanfang.
+            self.step.reset();
         }
         self.open = midi;
         cx.notify();
@@ -311,8 +330,17 @@ impl PianoRollView {
         cx.notify();
     }
 
-    fn focus_handle(&mut self, cx: &mut Context<Self>) -> FocusHandle {
-        self.focus.get_or_insert_with(|| cx.focus_handle()).clone()
+    fn focus_handle(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        if let Some(handle) = &self.focus {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle();
+        // Fokusverlust: gehaltene Tasten loslassen, sonst blieben sie hängen.
+        self.blur = Some(cx.on_blur(&handle, window, |this, _, _| {
+            this.step.release_keys();
+        }));
+        self.focus = Some(handle.clone());
+        handle
     }
 
     /// Aufteilung nach der Fläche des letzten Bilds, `None` solange sie unbekannt ist.
@@ -415,7 +443,7 @@ impl PianoRollView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focus = self.focus_handle(cx);
+        let focus = self.focus_handle(window, cx);
         window.focus(&focus, cx);
         self.sync();
         let Some(layout) = self.layout() else {
@@ -443,6 +471,9 @@ impl PianoRollView {
         let hit = pitch.and_then(|p| hit_test(&open.notes, tick, p, edge));
         let shift = event.modifiers.shift;
         let Some((hit, pitch)) = hit.zip(pitch) else {
+            if self.step_mode {
+                self.step.set_cursor(tick, self.grid, open.length);
+            }
             if event.click_count >= 2 {
                 self.place(tick, pitch, cx);
             } else if !shift {
@@ -607,6 +638,56 @@ impl PianoRollView {
         true
     }
 
+    /// Schaltet die Schritteingabe um. Aus: Tasten loslassen und den Cursor zurücksetzen.
+    fn toggle_step_mode(&mut self) {
+        self.step_mode = !self.step_mode;
+        self.step.reset();
+    }
+
+    /// Taste der Schritteingabe. `true`, wenn sie verbraucht wurde.
+    fn step_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.open.as_ref() else {
+            return false;
+        };
+        let len = open.length;
+        match key {
+            "up" => self.step.octave_up(),
+            "down" => self.step.octave_down(),
+            "right" => self.step.step_forward(self.grid, len),
+            "left" | "backspace" => self.step.step_back(self.grid),
+            _ => {
+                let before = open.notes.clone();
+                let placed = self.step.key_down(key, &before, len, self.grid);
+                // Gehaltene Taste: auch Wiederholungen und ein Cursor am Clipende verbrauchen sie.
+                let Some(after) = placed else {
+                    return self.step.is_held(key);
+                };
+                let sel = after
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| !before.contains(n))
+                    .map(|(i, _)| i)
+                    .collect();
+                self.commit(before, after, sel, NotesEdit::STEP_INPUT, cx);
+                return true;
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn on_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref().filter(|_| self.step_mode) else {
+            return;
+        };
+        if self
+            .step
+            .key_up(event.keystroke.key.as_str(), self.grid, open.length)
+        {
+            cx.notify();
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
@@ -616,7 +697,14 @@ impl PianoRollView {
             }
             return;
         }
-        if m.control || m.alt || m.platform || m.shift || self.drag.is_some() {
+        if m.control || m.alt || m.platform || self.drag.is_some() {
+            return;
+        }
+        if self.step_mode && self.step_key(key, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if m.shift {
             return;
         }
         let Some(open) = self.open.as_ref().filter(|_| !self.selected.is_empty()) else {
@@ -654,7 +742,7 @@ impl Render for PianoRollView {
             window.request_animation_frame();
         }
         let t = self.theme;
-        let focus = self.focus_handle(cx);
+        let focus = self.focus_handle(window, cx);
         let root = div()
             .relative()
             .size_full()
@@ -662,7 +750,8 @@ impl Render for PianoRollView {
             .bg(Hsla::from(t.background))
             .key_context(KEY_CONTEXT)
             .track_focus(&focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)));
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| this.on_key_up(event, cx)));
         let Some(open) = &self.open else {
             return root
                 .flex()
@@ -687,6 +776,7 @@ impl Render for PianoRollView {
                 b: c.2,
             }),
             clip_len: open.length,
+            step_cursor: self.step_mode.then(|| self.step.cursor()),
         };
         let header = self.header(cx);
         let bounds = self.bounds.clone();
@@ -748,6 +838,28 @@ impl PianoRollView {
             .child(self.header_button(root, cx, |v| v.scale = v.scale.next_root()))
             .child(self.header_button(scale, cx, |v| v.scale = v.scale.next_scale()))
             .child(self.header_button(chord, cx, |v| v.chord = v.chord.next()))
+            .child(self.step_button(cx))
+            .when(self.step_mode, |d| d.child(self.octave_label()))
+    }
+
+    /// Schalter der Schritteingabe, gefärbt solange sie an ist.
+    fn step_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        self.styled_button(
+            "Eingabe".to_owned(),
+            self.step_mode,
+            cx,
+            Self::toggle_step_mode,
+        )
+    }
+
+    /// Aktuelle Oktave der Schritteingabe als Name des tiefsten C, zum Beispiel "C4".
+    fn octave_label(&self) -> impl IntoElement + use<> {
+        let midi = (i16::from(self.step.octave()) + 1) * 12;
+        let name = pitch_name(u8::try_from(midi).unwrap_or(0));
+        div()
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(self.theme.text_muted))
+            .child(SharedString::from(name))
     }
 
     /// Ein Knopf der Kopfleiste, `step` schaltet die Einstellung weiter.
@@ -757,14 +869,30 @@ impl PianoRollView {
         cx: &Context<Self>,
         step: fn(&mut Self),
     ) -> impl IntoElement + use<> {
+        self.styled_button(label, false, cx, step)
+    }
+
+    /// Knopf der Kopfleiste, `active` färbt ihn zum Akzent hin.
+    fn styled_button(
+        &self,
+        label: String,
+        active: bool,
+        cx: &Context<Self>,
+        step: fn(&mut Self),
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
+        let bg = if active {
+            t.control.mix(t.accent, 45)
+        } else {
+            t.control
+        };
         div()
             .flex()
             .items_center()
             .px(px(8.0))
             .h(px(HEADER_H - 6.0))
             .rounded(px(4.0))
-            .bg(Hsla::from(t.control))
+            .bg(Hsla::from(bg))
             .border_1()
             .border_color(Hsla::from(t.border))
             .text_size(px(FONT_SMALL))
@@ -773,8 +901,12 @@ impl PianoRollView {
             .child(SharedString::from(label))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     step(this);
+                    // Die Tasten der Schritteingabe brauchen den Fokus der Ansicht.
+                    if let Some(focus) = &this.focus {
+                        window.focus(focus, cx);
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -794,6 +926,8 @@ struct PaintInput {
     scroll_y: f32,
     color: Color,
     clip_len: Tick,
+    /// Schrittcursor der Schritteingabe, `None` bei ausgeschalteter Eingabe.
+    step_cursor: Option<Tick>,
 }
 
 fn hsla(c: Color) -> Hsla {
@@ -994,6 +1128,15 @@ fn paint_grid(
             hsla(border),
             BorderStyle::Solid,
         ));
+    }
+    if let Some(tick) = input.step_cursor {
+        let x = viewport.tick_to_x(tick) as f32;
+        if (0.0..grid_w).contains(&x) {
+            window.paint_quad(fill(
+                frame.rect(KEYS_W + x.round(), 0.0, 2.0, grid_h),
+                hsla(t.playhead),
+            ));
+        }
     }
 }
 

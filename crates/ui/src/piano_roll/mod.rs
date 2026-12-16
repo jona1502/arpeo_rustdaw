@@ -4,6 +4,7 @@ pub mod chords;
 pub mod geometry;
 pub mod notes;
 pub mod scale;
+pub mod step_input;
 pub mod view;
 pub mod wiring;
 
@@ -34,6 +35,8 @@ impl NotesEdit {
     pub const PLACE: &'static str = "Note setzen";
     /// Label für [`notes::place_chord`].
     pub const PLACE_CHORD: &'static str = "Akkord setzen";
+    /// Label für eine Note der Schritteingabe ([`step_input::StepInput`]).
+    pub const STEP_INPUT: &'static str = "Note eingeben";
     /// Label für [`notes::move_notes`].
     pub const MOVE: &'static str = "Noten verschieben";
     /// Label für [`notes::resize_note`].
