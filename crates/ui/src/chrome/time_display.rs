@@ -32,21 +32,32 @@ pub enum TimeFormat {
 impl TimeFormat {
     /// Das nächste Format beim Klick.
     pub fn next(self) -> Self {
-        todo!()
+        match self {
+            TimeFormat::BarBeat => TimeFormat::Clock,
+            TimeFormat::Clock => TimeFormat::BarBeat,
+        }
     }
 }
 
 /// Position als "01:05.250": Minuten (mindestens zweistellig), Sekunden und Millisekunden.
 /// Die Zeit kommt aus der Tempo Karte, Tempowechsel zählen also mit.
 pub fn format_clock(tick: Tick, map: &TempoMap) -> String {
-    let _ = (tick, map);
-    todo!()
+    let seconds = map.tick_to_seconds(tick);
+    // Nicht endliche oder negative Zeiten gibt die Tempo Karte nicht her, sicher ist sicher.
+    let ms = if seconds.is_finite() && seconds > 0.0 {
+        (seconds * 1000.0).round() as u64
+    } else {
+        0
+    };
+    format!("{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
 }
 
 /// Position im gewählten Format.
 pub fn format_time(tick: Tick, map: &TempoMap, format: TimeFormat) -> String {
-    let _ = (tick, map, format);
-    todo!()
+    match format {
+        TimeFormat::BarBeat => format_position(tick, map),
+        TimeFormat::Clock => format_clock(tick, map),
+    }
 }
 
 /// Tempo als "124.00", immer mit zwei Nachkommastellen. Nicht endliche Werte zeigen "–".
@@ -144,7 +155,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn format_toggles_between_bar_beat_and_clock() {
         assert_eq!(TimeFormat::default(), TimeFormat::BarBeat);
         assert_eq!(TimeFormat::BarBeat.next(), TimeFormat::Clock);
@@ -152,7 +162,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clock_shows_minutes_seconds_and_milliseconds() {
         // 120 BPM: eine Viertel ist eine halbe Sekunde.
         let map = TempoMap::new(120.0, TimeSig::COMMON);
@@ -166,7 +175,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn format_time_picks_the_format() {
         let map = TempoMap::new(120.0, TimeSig::COMMON);
         let tick = Tick(PPQ * 5);
