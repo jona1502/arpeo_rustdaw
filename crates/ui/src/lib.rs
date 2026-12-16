@@ -76,16 +76,20 @@ pub fn global_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-,", shell::OpenSettings, Some("Shell")),
         KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
         KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
-        KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
+        KeyBinding::new("ctrl-tab", shell::TogglePage, Some("Shell")),
         KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
+        KeyBinding::new("tab", shell::ShowMixer, Some("Shell")),
         KeyBinding::new("f9", shell::ShowMixer, Some("Shell")),
         KeyBinding::new("f7", shell::ShowPianoRoll, Some("Shell")),
-        // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text.
+        // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text, und
+        // Strg+Tab wechselt nicht die Seite.
         KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
         KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
+        KeyBinding::new("ctrl-tab", gpui::NoAction, Some("ArrangeInput")),
         // Dasselbe im Filterfeld des Browsers.
         KeyBinding::new("space", gpui::NoAction, Some("BrowserFilter")),
         KeyBinding::new("tab", gpui::NoAction, Some("BrowserFilter")),
+        KeyBinding::new("ctrl-tab", gpui::NoAction, Some("BrowserFilter")),
         // Effektfenster liegen neben dem Shell Kontext, brauchen aber Transport und Undo.
         KeyBinding::new("space", TogglePlay, Some("EffectWindow")),
         KeyBinding::new("ctrl-z", Undo, Some("EffectWindow")),
@@ -335,7 +339,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tab_toggles_the_mixer_and_ctrl_tab_switches_the_page() {
         let bindings = global_key_bindings();
         assert_eq!(

@@ -35,7 +35,7 @@ use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu};
 use crate::palette::OpenCommandPalette;
-use crate::shell::{Redo, TogglePage, Undo};
+use crate::shell::{Redo, ShowMixer, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::track_list::{SlotWindow, rgb_hsla};
 use crate::song::track_manage_view::RenameTrack;
@@ -614,10 +614,12 @@ impl MixerView {
                 .bg(Hsla::from(t.control))
                 .child(format!("{}\u{258F}", input.text()))
                 .on_key_down(cx.listener(|this, event, _, cx| this.on_rename_key(event, cx)))
-                // Der Eingabe gehören Leertaste, Tabulator, Undo und die Palette, solange sie
-                // läuft: sonst startet beim Tippen die Wiedergabe oder die Seite wechselt.
+                // Der Eingabe gehören Leertaste, Tab, Strg+Tab, F9, Undo und die Palette, solange
+                // sie läuft: sonst startet beim Tippen die Wiedergabe, der Mixer schließt sich
+                // oder die Seite wechselt.
                 .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.type_text(" ", cx)))
                 .on_action(cx.listener(|_, _: &TogglePage, _, _| {}))
+                .on_action(cx.listener(|_, _: &ShowMixer, _, _| {}))
                 .on_action(cx.listener(|_, _: &Undo, _, _| {}))
                 .on_action(cx.listener(|_, _: &Redo, _, _| {}))
                 .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))

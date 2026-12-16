@@ -809,7 +809,7 @@ mod tests {
                 .visible()
                 .iter()
                 .flat_map(|g| &g.rows)
-                .any(|r| r.keys == "F9")
+                .any(|r| r.keys == "Tab / F9")
         );
         state.push_text("x\n");
         assert_eq!(state.query(), "f9x");

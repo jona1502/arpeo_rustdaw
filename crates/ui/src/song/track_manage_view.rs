@@ -12,7 +12,7 @@ use rustdaw_model::{Track, TrackId};
 use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_TRACK, TRACK_NAME_GAP, TRACK_SWATCH};
 use crate::pages::song::SongPage;
 use crate::palette::OpenCommandPalette;
-use crate::shell::{Redo, TogglePage, Undo};
+use crate::shell::{Redo, ShowMixer, TogglePage, Undo};
 use crate::song::track_layout::{Collapsed, ColumnWidths};
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_ops::TrackMenuItem;
@@ -130,10 +130,12 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             .bg(Hsla::from(t.control))
             .child(format!("{text}\u{258F}"))
             .on_key_down(cx.listener(|page, event, _, cx| page.on_rename_key(event, cx)))
-            // Der Eingabe gehören Leertaste, Tabulator, Undo und die Palette, solange sie läuft:
-            // sonst startet beim Tippen die Wiedergabe oder ein Wechsel der Seite.
+            // Der Eingabe gehören Leertaste, Tab, Strg+Tab, F9, Undo und die Palette, solange sie
+            // läuft: sonst startet beim Tippen die Wiedergabe, der Mixer geht auf oder die Seite
+            // wechselt.
             .on_action(cx.listener(|page, _: &TogglePlay, _, cx| page.type_text(" ", cx)))
             .on_action(cx.listener(|_, _: &TogglePage, _, _| {}))
+            .on_action(cx.listener(|_, _: &ShowMixer, _, _| {}))
             .on_action(cx.listener(|_, _: &Undo, _, _| {}))
             .on_action(cx.listener(|_, _: &Redo, _, _| {}))
             .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))

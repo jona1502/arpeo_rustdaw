@@ -228,7 +228,7 @@ pub fn default_registry() -> CommandRegistry {
             id: VIEW_MIXER,
             title: "Mixer anzeigen",
             category: "Ansicht",
-            default_keys: &["f9"],
+            default_keys: &["tab", "f9"],
         },
         CommandInfo {
             id: VIEW_PIANO_ROLL,
@@ -264,7 +264,7 @@ pub fn default_registry() -> CommandRegistry {
             id: VIEW_TOGGLE_PAGE,
             title: "Seite Song oder Beat wechseln",
             category: "Ansicht",
-            default_keys: &["tab"],
+            default_keys: &["ctrl-tab"],
         },
         CommandInfo {
             id: VIEW_TOGGLE_FOLLOW,
@@ -537,7 +537,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_mixer_on_tab_and_f9_and_piano_roll_on_f7() {
         let r = default_registry();
         let info = |id: CommandId| r.all().iter().find(|c| c.id == id).copied();
@@ -655,7 +654,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_page_commands() {
         let r = default_registry();
         let keys = |id| r.get(id).map(|c| c.default_keys);
