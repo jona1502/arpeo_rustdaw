@@ -1,4 +1,5 @@
-//! Demo Projekt "Night Passage", so wie der Entwurf `docs/design/songidee1.png` es zeigt.
+//! Das leere Start Projekt und das Demo Projekt "Night Passage", das den Entwurf
+//! `docs/design/songidee1.png` nachbaut.
 //!
 //! Die Zahlen (Clip Grenzen, Akkord Positionen) sind im Bild gemessen und auf Viertelnoten
 //! gerundet. Die Zeitleiste zeichnet Clips, Sektionen und Akkorde erst mit einer späteren
@@ -165,7 +166,9 @@ pub fn demo_project() -> Project {
 /// Das leere Projekt, mit dem die Song Seite startet: "Neues Projekt", 120 bpm in 4/4, ohne
 /// Spuren, Clips, Abschnitte und Akkorde.
 pub fn empty_project() -> Project {
-    Project::default()
+    let mut project = Project::new("Neues Projekt");
+    project.tempo_map = TempoMap::new(120.0, TimeSig::COMMON);
+    project
 }
 
 /// Eine Theme Farbe als Spurfarbe des Modells.
@@ -239,7 +242,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_project_has_name_tempo_and_time_signature_but_no_content() {
         let p = empty_project();
         assert_eq!(p.name, "Neues Projekt");
@@ -252,7 +254,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_project_hands_out_ids_from_zero() {
         let mut p = empty_project();
         assert_eq!(p.next_track_id().0, 0);

@@ -11,7 +11,7 @@ use rustdaw_model::{Project, TrackId};
 
 use crate::design::{INSERTS_W, RULER_H, TOOLSTRIP_H, TRACK_LIST_W, TRACK_NAME_W};
 use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
-use crate::song::demo::demo_project;
+use crate::song::demo::empty_project;
 use crate::song::send_track::new_send_edit;
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::theme::Theme;
@@ -40,9 +40,10 @@ pub struct SongPage {
 impl EventEmitter<SongEvent> for SongPage {}
 
 impl SongPage {
-    /// Song Seite im gegebenen Theme mit dem Demo Projekt.
+    /// Song Seite im gegebenen Theme mit dem leeren Projekt (siehe [`empty_project`]). Das Demo
+    /// Projekt lädt der Befehl "Demo Projekt laden".
     pub fn new(theme: Theme) -> Self {
-        Self::with_project(demo_project(), theme)
+        Self::with_project(empty_project(), theme)
     }
 
     /// Song Seite über einem eigenen Projekt.
@@ -212,7 +213,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_page_starts_with_the_empty_project() {
         let page = SongPage::new(Theme::dark());
         assert_eq!(page.project().name, "Neues Projekt");
