@@ -9,6 +9,8 @@ pub mod history;
 pub mod layout;
 pub mod link;
 pub mod meter;
+pub mod mock;
+pub mod pages;
 pub mod palette;
 pub mod shell;
 pub mod step_grid;
@@ -54,6 +56,7 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
                 KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
+                KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
             ]);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
