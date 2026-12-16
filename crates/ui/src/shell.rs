@@ -486,7 +486,7 @@ impl Shell {
                 shell.sync_piano(cx);
             }),
         ];
-        let beat_page = cx.new(|_| BeatPage::new(grid.clone(), theme));
+        let beat_page = cx.new(|cx| BeatPage::new(grid.clone(), piano.clone(), theme, cx));
         let browser = cx.new(|_| Browser::new());
         let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
             shell.status = Some((msg.0.clone().into(), Instant::now()));
@@ -1414,6 +1414,22 @@ impl Shell {
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(self.mixer.clone()),
+            // Zeigt die Beat Seite die Piano Roll schon, bleibt hier nur ein Hinweis: eine
+            // Ansicht darf nur an einer Stelle hängen.
+            BottomTab::PianoRoll
+                if self.page == Page::Beat && self.beat_page.read(cx).shows_piano() =>
+            {
+                div()
+                    .id("bottom-piano-roll")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(FONT_LABEL))
+                    .text_color(Hsla::from(t.text_muted))
+                    .child("Die Piano Roll ist im Editor der Beat Seite offen")
+            }
             BottomTab::PianoRoll => div()
                 .id("bottom-piano-roll")
                 .flex_1()
@@ -1600,7 +1616,8 @@ impl Shell {
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
         match self.prev_focus.take() {
             Some((handle, held))
-                if restore_target(self.page, bottom, held) == Restore::Previous =>
+                if restore_target(self.page, bottom, self.beat_page.read(cx).tab(), held)
+                    == Restore::Previous =>
             {
                 window.focus(&handle, cx);
             }
@@ -1614,7 +1631,7 @@ impl Shell {
     fn rescue_orphaned_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.focus_in(window, cx);
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
-        if orphaned(self.page, bottom, held) {
+        if orphaned(self.page, bottom, self.beat_page.read(cx).tab(), held) {
             window.focus(&self.focus, cx);
         }
     }

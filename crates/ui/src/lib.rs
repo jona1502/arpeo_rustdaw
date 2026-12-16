@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod audio_settings;
+pub mod beat;
 pub mod bottom_panel;
 pub mod bpm_ask;
 pub mod bpm_dialog;

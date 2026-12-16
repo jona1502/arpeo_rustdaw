@@ -1,4 +1,7 @@
 //! Step Grid: Zeilen pro Spur, ein Schalter pro Step und ein laufender Playhead.
+//!
+//! Jede Zeile sieht aus wie ein Channel im Entwurf `docs/design/beatidee1.2.png`: Farbe, Name,
+//! M und S, Sample, Lautstärke, Pan und die Step Pads in Vierergruppen.
 
 use std::time::Instant;
 
@@ -6,19 +9,37 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
-    Render, Styled, Window, anchored, deferred, div, px,
+    Render, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event};
 
+use crate::beat::editor::Placeholder;
+use crate::beat::pads::{PAD_H, PAD_W, STEPS_PER_BEAT, pad_x, pads_width};
+use crate::design::{FONT_LABEL, FONT_SMALL, TRACK_BUTTON};
+use crate::pages::beat::{placeholder_button, placeholder_field, placeholder_tip, row_color};
 use crate::theme::{Color, Theme};
+use crate::widgets::slider::Scale;
 
 /// Breite der Spalte mit dem Spurnamen in Pixeln.
-pub const NAME_WIDTH: f32 = 72.0;
-/// Kantenlänge einer Zelle in Pixeln.
-pub const CELL_SIZE: f32 = 28.0;
-/// Abstand zwischen Zellen und zwischen Zeilen in Pixeln.
-pub const CELL_GAP: f32 = 4.0;
+pub const NAME_WIDTH: f32 = 110.0;
+/// Abstand zwischen den Zeilen in Pixeln. Lage und Größe der Pads stehen in
+/// [`crate::beat::pads`].
+pub const CELL_GAP: f32 = 10.0;
+/// Kantenlänge des Farbfelds einer Zeile.
+pub const SWATCH_W: f32 = 12.0;
+/// Breite des Sample Felds einer Zeile.
+pub const SAMPLE_W: f32 = 150.0;
+/// Breite der Lautstärke Spalte einer Zeile.
+pub const VOLUME_W: f32 = 110.0;
+/// Breite der Bahn des Lautstärke Reglers.
+pub const VOLUME_TRACK_W: f32 = 48.0;
+/// Breite der Pan Spalte einer Zeile.
+pub const PAN_W: f32 = 40.0;
+/// Abstand zwischen den Spalten einer Zeile.
+pub const COLUMN_GAP: f32 = 8.0;
+/// Abstand zwischen den Spalten und den Pads.
+pub const PADS_GAP_L: f32 = 16.0;
 /// Breite des Zeilenmenüs in Pixeln.
 pub const MENU_WIDTH: f32 = 180.0;
 /// Jede wievielte Zelle einen Taktschlag beginnt.
@@ -588,9 +609,44 @@ impl Render for StepGrid {
         }
         let focused = self.focus.is_focused(window);
         let cursor = self.state.cursor();
-        let mut grid = div().flex().flex_col().gap(px(CELL_GAP));
+        let len = self
+            .state
+            .rows()
+            .iter()
+            .map(|r| r.steps.len())
+            .max()
+            .unwrap_or(0);
+        let pads_w = pads_width(len, STEPS_PER_BEAT);
+        let left_w = channel_columns_width();
+        // Kopfzeile mit den Nummern der Steps über den Pads.
+        let mut numbers = div().relative().w(px(pads_w)).h(px(18.0)).flex_none();
+        for step in 0..len {
+            numbers = numbers.child(
+                div()
+                    .absolute()
+                    .left(px(pad_x(step, STEPS_PER_BEAT)))
+                    .w(px(PAD_W))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(FONT_SMALL))
+                    .text_color(Hsla::from(if playhead == Some(step) {
+                        t.text
+                    } else {
+                        t.text_muted
+                    }))
+                    .child(format!("{}", step + 1)),
+            );
+        }
+        let mut grid = div().flex().flex_col().gap(px(CELL_GAP)).child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(PADS_GAP_L))
+                .child(div().w(px(left_w)).flex_none())
+                .child(numbers),
+        );
         for (row_ix, row) in self.state.rows().iter().enumerate() {
-            let mut cells = div().flex().flex_row().gap(px(CELL_GAP));
+            let mut cells = div().relative().w(px(pads_w)).h(px(PAD_H)).flex_none();
             for (step_ix, &on) in row.steps.iter().enumerate() {
                 let playing = playhead == Some(step_ix);
                 let is_cursor = focused && cursor == (row_ix, step_ix);
@@ -598,20 +654,18 @@ impl Render for StepGrid {
                     t.text
                 } else if playing {
                     t.playhead
-                } else if step_ix % BEAT_STEPS == 0 {
-                    t.text_muted
                 } else {
                     t.border
                 };
                 let fill = cell_fill(&t, on, step_ix, playing, pulse);
                 cells = cells.child(
                     div()
-                        .w(px(CELL_SIZE))
-                        .h(px(CELL_SIZE))
-                        .flex_none()
-                        .when(step_ix > 0 && step_ix % BEAT_STEPS == 0, |c| {
-                            c.ml(px(CELL_GAP))
-                        })
+                        .absolute()
+                        .left(px(pad_x(step_ix, STEPS_PER_BEAT)))
+                        .top_0()
+                        .w(px(PAD_W))
+                        .h(px(PAD_H))
+                        .rounded(px(3.0))
                         .border_1()
                         .when(is_cursor, |c| c.border_2())
                         .border_color(Hsla::from(border))
@@ -646,28 +700,8 @@ impl Render for StepGrid {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(CELL_GAP))
-                    .child(
-                        div()
-                            .w(px(NAME_WIDTH))
-                            .flex_none()
-                            .text_sm()
-                            .text_color(Hsla::from(if cursor.0 == row_ix {
-                                t.text
-                            } else {
-                                t.text_muted
-                            }))
-                            .child(row.name.clone())
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                    window.focus(&this.focus, cx);
-                                    this.state.select_row(row_ix);
-                                    this.menu = Some((row_ix, event.position));
-                                    cx.notify();
-                                }),
-                            ),
-                    )
+                    .gap(px(PADS_GAP_L))
+                    .child(self.channel_columns(row_ix, &row.name, cursor.0 == row_ix, cx))
                     .child(cells),
             );
         }
@@ -686,6 +720,139 @@ impl Render for StepGrid {
             )
             .child(grid.p_3().bg(Hsla::from(t.background)))
             .children(self.menu_view(cx))
+    }
+}
+
+/// Breite der Spalten links der Pads: Farbe, Name, M, S, Sample, Lautstärke und Pan.
+fn channel_columns_width() -> f32 {
+    SWATCH_W + NAME_WIDTH + 2.0 * TRACK_BUTTON + SAMPLE_W + VOLUME_W + PAN_W + 6.0 * COLUMN_GAP
+}
+
+impl StepGrid {
+    /// Die Spalten einer Zeile links der Pads. Name mit Rechtsklick für das Zeilenmenü, M, S,
+    /// Sample, Lautstärke und Pan sind Platzhalter, bis Channels im Modell stehen (ADR 0016).
+    fn channel_columns(
+        &self,
+        row_ix: usize,
+        name: &str,
+        current: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.theme;
+        let color = row_color(&t, row_ix);
+        // Lage des Griffs bei 0 dB auf der Kennlinie des Faders.
+        let knob = Scale::Level.to_frac(0.0) * VOLUME_TRACK_W;
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(px(COLUMN_GAP))
+            .w(px(channel_columns_width()))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(SWATCH_W))
+                    .rounded(px(3.0))
+                    .bg(Hsla::from(color)),
+            )
+            .child(
+                div()
+                    .w(px(NAME_WIDTH))
+                    .flex_none()
+                    .overflow_hidden()
+                    .text_size(px(FONT_LABEL))
+                    .text_color(Hsla::from(if current { t.text } else { t.text_muted }))
+                    .child(name.to_owned())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.state.select_row(row_ix);
+                            this.menu = Some((row_ix, event.position));
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(placeholder_button(
+                ("grid-m", row_ix),
+                Placeholder::ChannelMuteSolo,
+                "M",
+                &t,
+            ))
+            .child(placeholder_button(
+                ("grid-s", row_ix),
+                Placeholder::ChannelMuteSolo,
+                "S",
+                &t,
+            ))
+            .child(
+                placeholder_field(
+                    ("grid-sample", row_ix),
+                    Placeholder::SampleChoice,
+                    name.to_owned(),
+                    true,
+                    &t,
+                )
+                .w(px(SAMPLE_W)),
+            )
+            .child(
+                div()
+                    .id(("grid-volume", row_ix))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .w(px(VOLUME_W))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(px(VOLUME_TRACK_W))
+                            .h(px(3.0))
+                            .rounded(px(1.5))
+                            .bg(Hsla::from(t.border))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(knob - 4.0))
+                                    .top(px(-2.5))
+                                    .size(px(8.0))
+                                    .rounded(px(4.0))
+                                    .bg(Hsla::from(t.text_dim)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SMALL))
+                            .text_color(Hsla::from(t.text_dim))
+                            .child("0.0 dB"),
+                    )
+                    .tooltip(placeholder_tip(Placeholder::ChannelVolume, t)),
+            )
+            .child(
+                div()
+                    .id(("grid-pan", row_ix))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .w(px(PAN_W))
+                    .child(
+                        div()
+                            .size(px(12.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(Hsla::from(t.text_dim)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SMALL))
+                            .text_color(Hsla::from(t.text_dim))
+                            .child("C"),
+                    )
+                    .tooltip(placeholder_tip(Placeholder::ChannelPan, t)),
+            )
     }
 }
 
