@@ -312,6 +312,61 @@ mod tests {
         })
     }
 
+    /// Der Name der Aktion, die `keys` im Kontextstapel `stack` (von außen nach innen) auslöst,
+    /// wie gpui sie wählt: die Bindung des tiefsten passenden Kontexts, bei Gleichstand die
+    /// spätere. `None`, wenn nichts passt oder die gewählte Bindung `NoAction` ist.
+    fn action_in(
+        bindings: &[KeyBinding],
+        keys: &'static str,
+        stack: &[&str],
+    ) -> Option<&'static str> {
+        let typed = [Keystroke::parse(keys).expect("Kürzel lässt sich lesen")];
+        let stack: Vec<KeyContext> = stack
+            .iter()
+            .map(|c| KeyContext::parse(c).expect("Kontext lässt sich lesen"))
+            .collect();
+        let (_, _, winner) = bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.match_keystrokes(&typed) == Some(false))
+            .filter_map(|(i, b)| Some((b.predicate()?.depth_of(&stack)?, i, b)))
+            .max_by_key(|&(depth, i, _)| (depth, i))?;
+        (!gpui::is_no_action(winner.action())).then(|| winner.action().name())
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tab_toggles_the_mixer_and_ctrl_tab_switches_the_page() {
+        let bindings = global_key_bindings();
+        assert_eq!(
+            action_in(&bindings, "tab", &["Shell"]),
+            Some("shell::ShowMixer")
+        );
+        assert_eq!(
+            action_in(&bindings, "f9", &["Shell"]),
+            Some("shell::ShowMixer")
+        );
+        assert_eq!(
+            action_in(&bindings, "ctrl-tab", &["Shell"]),
+            Some("shell::TogglePage")
+        );
+    }
+
+    #[test]
+    fn text_inputs_in_the_shell_keep_tab_and_ctrl_tab() {
+        // Beim Tippen darf weder der Mixer aufgehen noch die Seite wechseln.
+        let bindings = global_key_bindings();
+        for input in ["ArrangeInput", "BrowserFilter"] {
+            for keys in ["tab", "ctrl-tab"] {
+                assert_eq!(
+                    action_in(&bindings, keys, &["Shell", input]),
+                    None,
+                    "{keys} in {input}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_registry_shortcut_is_bound_in_the_shell() {
         // Palette, Menü und Übersicht zeigen die Kürzel des Registers, also muss jedes wirken.

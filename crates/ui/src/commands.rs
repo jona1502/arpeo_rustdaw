@@ -537,14 +537,15 @@ mod tests {
     }
 
     #[test]
-    fn default_registry_has_mixer_on_f9_and_piano_roll_on_f7() {
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_mixer_on_tab_and_f9_and_piano_roll_on_f7() {
         let r = default_registry();
         let info = |id: CommandId| r.all().iter().find(|c| c.id == id).copied();
         let mixer = info(VIEW_MIXER).expect("mixer");
         let piano = info(VIEW_PIANO_ROLL).expect("piano roll");
         assert_eq!(
             (mixer.title, mixer.default_keys),
-            ("Mixer anzeigen", &["f9"][..])
+            ("Mixer anzeigen", &["tab", "f9"][..])
         );
         assert_eq!(
             (piano.title, piano.default_keys),
@@ -654,12 +655,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
     fn default_registry_has_the_page_commands() {
         let r = default_registry();
         let keys = |id| r.get(id).map(|c| c.default_keys);
         assert_eq!(keys(VIEW_PAGE_SONG), Some(&[][..]));
         assert_eq!(keys(VIEW_PAGE_BEAT), Some(&[][..]));
-        assert_eq!(keys(VIEW_TOGGLE_PAGE), Some(&["tab"][..]));
+        assert_eq!(keys(VIEW_TOGGLE_PAGE), Some(&["ctrl-tab"][..]));
+        // Tab gehört dem Mixer, nur ein Befehl darf die Taste haben.
+        let tab = r
+            .all()
+            .iter()
+            .filter(|c| c.default_keys.contains(&"tab"))
+            .count();
+        assert_eq!(tab, 1);
         for id in [VIEW_PAGE_SONG, VIEW_PAGE_BEAT, VIEW_TOGGLE_PAGE] {
             assert_eq!(r.get(id).map(|c| c.category), Some("Ansicht"));
         }

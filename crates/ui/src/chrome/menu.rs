@@ -316,6 +316,7 @@ mod tests {
         assert_eq!(shortcut_text("ctrl-shift-z"), "Strg+Umschalt+Z");
         assert_eq!(shortcut_text("space"), "Leertaste");
         assert_eq!(shortcut_text("tab"), "Tab");
+        assert_eq!(shortcut_text("ctrl-tab"), "Strg+Tab");
         assert_eq!(shortcut_text("ctrl-b"), "Strg+B");
         assert_eq!(shortcut_text(""), "");
     }
