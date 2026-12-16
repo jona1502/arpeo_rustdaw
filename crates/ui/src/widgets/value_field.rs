@@ -1,6 +1,11 @@
 //! Wertfeld: Textanzeige von Pegel und Panorama.
 
+use gpui::{Hsla, IntoElement, ParentElement, SharedString, Styled, div, px};
+
+use super::field_bg;
 use super::slider::MIN_DB;
+use crate::design::{FIELD_RADIUS, FONT_VALUE, VALUE_FIELD_H, VALUE_FIELD_W};
+use crate::theme::Theme;
 
 /// Pegel als Text mit einer Nachkommastelle: "-12.0 dB", "+3.0 dB", "0.0 dB", "-inf dB".
 ///
@@ -32,6 +37,24 @@ pub fn format_pan(pan: f32) -> String {
         p if pan < 0.0 => format!("L {p}"),
         p => format!("R {p}"),
     }
+}
+
+/// Feld mit zentriertem Text, etwa "-12.0 dB" oder "C".
+pub fn value_field(text: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(VALUE_FIELD_W))
+        .h(px(VALUE_FIELD_H))
+        .rounded(px(FIELD_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(theme.border))
+        .bg(field_bg(theme))
+        .text_size(px(FONT_VALUE))
+        .text_color(Hsla::from(theme.text))
+        .child(text.into())
 }
 
 #[cfg(test)]

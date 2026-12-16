@@ -3,6 +3,17 @@
 //! Die Logik in [`Scale`] und [`SliderState`] kennt kein gpui. Alle Längen sind Pixel entlang
 //! der Reglerbahn, der Griff sitzt auf `Anteil mal Bahnlänge`.
 
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    Bounds, Context, DispatchPhase, EventEmitter, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    Styled, Window, canvas, div, px,
+};
+
+use crate::design::{SLIDER_THUMB, SLIDER_THUMB_RING, SLIDER_TRACK_H, SLIDER_W};
+use crate::theme::Theme;
+
 /// Untergrenze des Pegel Reglers in dB. Dieser Wert und alles darunter gilt als minus unendlich.
 pub const MIN_DB: f32 = -72.0;
 /// Obergrenze des Pegel Reglers in dB.
@@ -265,6 +276,187 @@ pub fn value_to_x(scale: Scale, value: f32, width: f32) -> f32 {
 /// Eine Bahn der Länge `width` und ein Pixel `x` sind brauchbar.
 fn valid_track(x: f32, width: f32) -> bool {
     x.is_finite() && width.is_finite() && width > 0.0
+}
+
+/// Ereignis eines [`Slider`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SliderEvent {
+    /// Der Wert hat sich durch Ziehen, Klicken oder Doppelklick geändert.
+    Changed(f32),
+}
+
+/// Waagerechter Regler als gpui Ansicht.
+///
+/// Ziehen mit der linken Maustaste, Umschalt gedrückt für Feinmodus, Doppelklick setzt den
+/// Standard. Bei [`Scale::Level`] ist die Bahn links vom Griff mit dem Akzent gefüllt, bei
+/// [`Scale::Pan`] bleibt sie ohne Füllung. Änderungen kommen als [`SliderEvent`].
+pub struct Slider {
+    state: SliderState,
+    width: f32,
+    theme: Theme,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Slider {
+    /// Neuer Regler mit Startwert und Standardbreite [`SLIDER_W`].
+    pub fn new(scale: Scale, value: f32, theme: Theme) -> Self {
+        Self {
+            state: SliderState::new(scale, value),
+            width: SLIDER_W,
+            theme,
+            bounds: Rc::default(),
+        }
+    }
+
+    /// Setzt die Länge der Bahn in Pixeln.
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Der aktuelle Wert.
+    pub fn value(&self) -> f32 {
+        self.state.value()
+    }
+
+    /// Setzt den Wert von außen und zeichnet bei Änderung neu. Meldet kein Ereignis.
+    pub fn set_value(&mut self, value: f32, cx: &mut Context<Self>) {
+        if self.state.set_value(value) {
+            cx.notify();
+        }
+    }
+
+    /// Wechselt das Theme.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    fn report(&self, changed: bool, cx: &mut Context<Self>) {
+        if changed {
+            cx.emit(SliderEvent::Changed(self.state.value()));
+        }
+        cx.notify();
+    }
+
+    fn local_x(&self, x: Pixels) -> f32 {
+        f32::from(x - self.bounds.get().origin.x)
+    }
+
+    fn on_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let changed = if event.click_count >= 2 {
+            self.state.end_drag();
+            self.state.reset()
+        } else {
+            let x = self.local_x(event.position.x);
+            self.state.begin_drag(x, self.width, event.modifiers.shift)
+        };
+        self.report(changed, cx);
+    }
+
+    fn on_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.state.is_dragging() {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // Die Taste wurde außerhalb des Fensters losgelassen.
+            self.state.end_drag();
+            cx.notify();
+            return;
+        }
+        let x = self.local_x(event.position.x);
+        let changed = self.state.drag_to(x, self.width, event.modifiers.shift);
+        self.report(changed, cx);
+    }
+
+    fn on_up(&mut self, cx: &mut Context<Self>) {
+        if self.state.is_dragging() {
+            self.state.end_drag();
+            cx.notify();
+        }
+    }
+}
+
+impl EventEmitter<SliderEvent> for Slider {}
+
+impl Render for Slider {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let x = self.state.frac() * self.width;
+        let dragging = self.state.is_dragging();
+        let entity = cx.entity();
+        let bounds = self.bounds.clone();
+        let track_top = (SLIDER_THUMB - SLIDER_TRACK_H) / 2.0;
+        let mut root = div()
+            .relative()
+            .flex_none()
+            .w(px(self.width))
+            .h(px(SLIDER_THUMB))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| this.on_down(event, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(track_top))
+                    .left_0()
+                    .w_full()
+                    .h(px(SLIDER_TRACK_H))
+                    .rounded_full()
+                    .bg(Hsla::from(t.meter_bg)),
+            );
+        if self.state.scale() == Scale::Level {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(track_top))
+                    .left_0()
+                    .w(px(x))
+                    .h(px(SLIDER_TRACK_H))
+                    .rounded_full()
+                    .bg(Hsla::from(t.accent)),
+            );
+        }
+        root.child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(x - SLIDER_THUMB / 2.0))
+                .size(px(SLIDER_THUMB))
+                .rounded_full()
+                .border(px(SLIDER_THUMB_RING))
+                .border_color(Hsla::from(t.text))
+                .bg(Hsla::from(t.panel)),
+        )
+        .child(
+            // Misst die Bahn und hört, solange gezogen wird, Bewegung und Loslassen im ganzen
+            // Fenster ab, damit das Ziehen auch außerhalb der Bahn weiterläuft.
+            canvas(
+                move |b, _, _| bounds.set(b),
+                move |_, (), window, _| {
+                    if !dragging {
+                        return;
+                    }
+                    let moved = entity.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            moved.update(cx, |this, cx| this.on_move(event, cx));
+                        }
+                    });
+                    let released = entity.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            released.update(cx, |this, cx| this.on_up(cx));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
 }
 
 #[cfg(test)]

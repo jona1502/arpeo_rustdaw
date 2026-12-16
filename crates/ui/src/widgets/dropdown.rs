@@ -1,4 +1,14 @@
-//! Auswahlfeld: Zustand von Liste, Auswahl und Offen/Zu.
+//! Auswahlfeld: Zustand von Liste, Auswahl und Offen/Zu, dazu die gpui Ansicht.
+
+use gpui::{
+    Context, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, Styled, Window, deferred, div, prelude::FluentBuilder, px,
+};
+
+use super::field_bg;
+use crate::assets::{Icon, icon};
+use crate::design::{DROPDOWN_H, DROPDOWN_W, FIELD_RADIUS, FONT_LABEL};
+use crate::theme::Theme;
 
 /// Zustand eines Auswahlfelds ohne gpui.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +87,160 @@ impl DropdownState {
     /// Setzt die Auswahl von außen, ohne die Liste zu ändern. Ungültig ergibt `None`.
     pub fn set_selected(&mut self, selected: Option<usize>) {
         self.selected = selected.filter(|&i| i < self.items.len());
+    }
+}
+
+/// Höhe einer Zeile in der aufgeklappten Liste.
+const ROW_H: f32 = 26.0;
+
+/// Ereignis eines [`Dropdown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropdownEvent {
+    /// Ein anderer Eintrag wurde gewählt, mit seinem Index.
+    Selected(usize),
+}
+
+/// Auswahlfeld als gpui Ansicht: Feld mit Text und Chevron, Klick öffnet die Liste, die Wahl
+/// kommt als [`DropdownEvent`]. Ein Klick außerhalb schließt die Liste.
+pub struct Dropdown {
+    state: DropdownState,
+    theme: Theme,
+    width: f32,
+}
+
+impl Dropdown {
+    /// Neues Feld mit Standardbreite [`DROPDOWN_W`].
+    pub fn new(items: Vec<String>, selected: Option<usize>, theme: Theme) -> Self {
+        Self {
+            state: DropdownState::new(items, selected),
+            theme,
+            width: DROPDOWN_W,
+        }
+    }
+
+    /// Setzt die Breite in Pixeln.
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Der Zustand, etwa zum Lesen der Auswahl.
+    pub fn state(&self) -> &DropdownState {
+        &self.state
+    }
+
+    /// Tauscht die Einträge und zeichnet neu.
+    pub fn set_items(&mut self, items: Vec<String>, cx: &mut Context<Self>) {
+        self.state.set_items(items);
+        cx.notify();
+    }
+
+    /// Setzt die Auswahl von außen, ohne Ereignis.
+    pub fn set_selected(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
+        self.state.set_selected(selected);
+        cx.notify();
+    }
+
+    /// Wechselt das Theme.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+}
+
+impl EventEmitter<DropdownEvent> for Dropdown {}
+
+impl Render for Dropdown {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let field = div()
+            .id("dropdown-field")
+            .flex()
+            .items_center()
+            .justify_between()
+            .size_full()
+            .pl(px(8.0))
+            .pr(px(2.0))
+            .rounded(px(FIELD_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(field_bg(&t))
+            .text_size(px(FONT_LABEL))
+            .text_color(Hsla::from(t.text))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.state.toggle();
+                    cx.notify();
+                }),
+            )
+            .child(self.state.label().to_string())
+            .child(
+                icon(Icon::ChevronDown)
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_none()
+                    .text_color(Hsla::from(t.text)),
+            );
+        let list = self.state.is_open().then(|| {
+            let mut list = div()
+                .id("dropdown-list")
+                .occlude()
+                .absolute()
+                .top(px(DROPDOWN_H + 4.0))
+                .left_0()
+                .w(px(self.width))
+                .py(px(4.0))
+                .rounded(px(FIELD_RADIUS))
+                .border_1()
+                .border_color(Hsla::from(t.border_strong))
+                .bg(Hsla::from(t.panel))
+                .shadow_lg()
+                .text_size(px(FONT_LABEL))
+                .text_color(Hsla::from(t.text));
+            for (ix, item) in self.state.items().iter().enumerate() {
+                let selected = self.state.selected() == Some(ix);
+                let control = Hsla::from(t.control);
+                list = list.child(
+                    div()
+                        .id(("dropdown-item", ix))
+                        .flex()
+                        .items_center()
+                        .h(px(ROW_H))
+                        .px(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(control))
+                        .when(selected, |d| {
+                            d.text_color(Hsla::from(t.accent))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(ix) = this.state.choose(ix) {
+                                    cx.emit(DropdownEvent::Selected(ix));
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(item.clone()),
+                );
+            }
+            deferred(list).with_priority(1)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .w(px(self.width))
+            .h(px(DROPDOWN_H))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.state.close() {
+                    cx.notify();
+                }
+            }))
+            .child(field)
+            .children(list)
     }
 }
 

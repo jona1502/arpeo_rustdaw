@@ -124,6 +124,8 @@ pub const MINI_METER_H: f32 = 70.0;
 /// Kantenlänge des Kästchens einer Checkbox.
 pub const CHECKBOX: f32 = 16.0;
 
+/// Schriftgröße der Wertfelder ("-12.0 dB").
+pub const FONT_VALUE: f32 = 12.5;
 /// Schriftgröße des Titels im Send Fenster.
 pub const FONT_POPUP_TITLE: f32 = 15.5;
 

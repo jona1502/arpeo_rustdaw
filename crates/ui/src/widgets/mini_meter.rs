@@ -1,5 +1,10 @@
 //! Kleine Pegelanzeige mit zwei senkrechten Balken.
 
+use gpui::{Hsla, IntoElement, ParentElement, Styled, div, px};
+
+use crate::design::{MINI_METER_BAR_W, MINI_METER_GAP, MINI_METER_H};
+use crate::theme::Theme;
+
 /// Füllhöhe eines Balkens der Gesamthöhe `height` bei Anteil `frac` (0 bis 1). Werte außerhalb
 /// werden geklemmt, nicht endliche Werte und negative Höhen ergeben 0.
 pub fn fill_height(frac: f32, height: f32) -> f32 {
@@ -33,6 +38,40 @@ pub fn level_of(frac: f32) -> Level {
 
 /// Ab diesem Anteil färbt sich der Balken als Warnung.
 pub const WARN_FRAC: f32 = 0.9;
+
+/// Zwei Balken (links, rechts) mit Anteilen 0 bis 1. Die Füllung wächst von unten und ist
+/// grün, ab [`WARN_FRAC`] gelb und bei 1,0 rot.
+pub fn mini_meter(left: f32, right: f32, theme: &Theme) -> impl IntoElement {
+    let bar = |frac: f32| {
+        let color = match level_of(frac) {
+            Level::Ok => theme.meter_ok,
+            Level::Warn => theme.meter_warn,
+            Level::Clip => theme.meter_clip,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .flex_none()
+            .w(px(MINI_METER_BAR_W))
+            .h(px(MINI_METER_H))
+            .rounded(px(MINI_METER_BAR_W / 2.0))
+            .bg(Hsla::from(theme.meter_bg))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(fill_height(frac, MINI_METER_H)))
+                    .rounded(px(MINI_METER_BAR_W / 2.0))
+                    .bg(Hsla::from(color)),
+            )
+    };
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(MINI_METER_GAP))
+        .child(bar(left))
+        .child(bar(right))
+}
 
 #[cfg(test)]
 mod tests {
