@@ -319,6 +319,32 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ),
         ],
     },
+    ContextGroup {
+        title: "Effektfenster",
+        rows: &[
+            (
+                "Ziehen an einem Regler",
+                "Wert ändern, nach oben größer, nach unten kleiner",
+            ),
+            (
+                "Umschalt beim Ziehen",
+                "Feinmodus, ein Zehntel der Änderung",
+            ),
+            (
+                "Doppelklick auf einen Regler",
+                "Regler auf den Standardwert zurücksetzen",
+            ),
+            (
+                "Mausrad auf einem Regler",
+                "Wert in Stufen ändern, mit Umschalt fein",
+            ),
+            (
+                "Zurücksetzen",
+                "Knopf in der Titelleiste, setzt alle Regler des Effekts auf den Standard",
+            ),
+            ("Esc", "Effektfenster schließen"),
+        ],
+    },
 ];
 
 /// Macht aus einem Kürzel im gpui Format die deutsche Anzeige, etwa `ctrl-shift-p` zu
@@ -752,5 +778,16 @@ mod tests {
                 "{keys} fehlt: {rows:?}"
             );
         }
+    }
+
+    #[test]
+    fn effect_window_lists_the_knob_gestures() {
+        let groups = all_groups(&default_registry());
+        let rows = rows_of(&groups, "Effektfenster");
+        assert!(has_row(rows, "Ziehen an einem Regler"));
+        assert!(has_row(rows, "Umschalt beim Ziehen"));
+        assert!(has_row(rows, "Doppelklick auf einen Regler"));
+        assert!(has_row(rows, "Mausrad auf einem Regler"));
+        assert!(has_row(rows, "Zurücksetzen"));
     }
 }
