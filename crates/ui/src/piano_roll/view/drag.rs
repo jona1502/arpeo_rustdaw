@@ -12,6 +12,9 @@ pub(super) enum DragKind {
     Move,
     Resize,
     Velocity,
+    /// Linie in der Velocity Spur, mit Alt gezogen.
+    #[allow(dead_code)] // Wird im nächsten Commit von der Maus benutzt.
+    VelocityLine,
 }
 
 impl DragKind {
@@ -20,6 +23,7 @@ impl DragKind {
             DragKind::Move => NotesEdit::MOVE,
             DragKind::Resize => NotesEdit::RESIZE,
             DragKind::Velocity => NotesEdit::VELOCITY,
+            DragKind::VelocityLine => NotesEdit::VELOCITY,
         }
     }
 }
@@ -93,6 +97,7 @@ impl Drag {
                 set_velocity(&self.base, &self.sel_idx, p.velocity),
                 self.sel_idx.clone(),
             ),
+            DragKind::VelocityLine => (self.base.clone(), self.sel_idx.clone()),
         }
     }
 }
@@ -170,6 +175,42 @@ mod tests {
         let vel: Vec<u8> = after.iter().map(|x| x.velocity).collect();
         assert_eq!(vel, vec![33, 80, 33]);
         assert_eq!(sel, vec![0, 2]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn velocity_line_ramps_the_notes_under_the_line() {
+        let base = vec![
+            n(0, 480, 60),
+            n(480, 480, 60),
+            n(960, 480, 60),
+            n(1920, 480, 60),
+        ];
+        let drag = Drag::begin(DragKind::VelocityLine, &base, vec![3], at(0.0, 0, 20));
+        let (after, sel) = drag.preview(at(960.0, 0, 120), grid());
+        let vel: Vec<u8> = after.iter().map(|x| x.velocity).collect();
+        assert_eq!(vel, vec![20, 70, 120, 80]);
+        assert_eq!(sel, vec![3]);
+        // Nach links gezogen ist es dieselbe Linie rückwärts.
+        let drag = Drag::begin(DragKind::VelocityLine, &base, vec![], at(960.0, 0, 120));
+        let (after, _) = drag.preview(at(0.0, 0, 20), grid());
+        let vel: Vec<u8> = after.iter().map(|x| x.velocity).collect();
+        assert_eq!(vel, vec![20, 70, 120, 80]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn velocity_line_with_no_note_under_it_changes_nothing() {
+        let base = vec![n(0, 480, 60), n(1920, 480, 60)];
+        let drag = Drag::begin(DragKind::VelocityLine, &base, vec![], at(500.0, 0, 20));
+        let (after, _) = drag.preview(at(900.0, 0, 120), grid());
+        assert_eq!(after, base);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_line_has_its_own_undo_label() {
+        assert_eq!(DragKind::VelocityLine.label(), NotesEdit::VELOCITY_LINE);
     }
 
     #[test]
