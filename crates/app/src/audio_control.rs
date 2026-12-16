@@ -448,7 +448,12 @@ mod tests {
         Rc<RefCell<BridgeCore>>,
         rustdaw_engine::Engine,
     ) {
-        let (core, old) = BridgeCore::demo(48_000.0);
+        let (mut core, old) = BridgeCore::demo(48_000.0);
+        // Kick auf Step 0, damit die alte Engine hörbar bleibt. Der Start ist sonst leer.
+        core.send(Command::ToggleStep {
+            track: rustdaw_model::TrackId(0),
+            step: 0,
+        });
         let core = Rc::new(RefCell::new(core));
         let parts = BridgeParts {
             core: Rc::clone(&core),

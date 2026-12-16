@@ -479,6 +479,9 @@ pub struct BridgeCore {
 
 impl BridgeCore {
     /// Kern samt Demo Engine, die der Aufrufer in den Audio Thread bringt.
+    ///
+    /// Die Demo Engine bringt ein Beispiel Muster mit. Der Kern löscht es, damit ein leeres
+    /// Projekt beim Abspielen still bleibt: die Spuren bleiben, alle Steps sind aus.
     pub fn demo(sample_rate: f32) -> (Self, Engine) {
         let (engine, tx) = demo_engine(sample_rate);
         // Jetzt lesen: danach gehört die Engine dem Audio Thread.
@@ -487,10 +490,22 @@ impl BridgeCore {
             .into_iter()
             .zip(engine.pattern_snapshot())
             .enumerate()
-            .map(|(i, (name, steps))| InitialTrack {
-                id: TrackId(u32::try_from(i).unwrap_or(u32::MAX)),
-                name,
-                steps: steps.to_vec(),
+            .map(|(i, (name, steps))| {
+                for (step, &on) in steps.iter().enumerate() {
+                    if on {
+                        // Die Engine liest den Kanal beim ersten Block, noch vor jedem Ton.
+                        let _ = tx.send(EngineCommand::SetStep {
+                            track: i,
+                            step,
+                            on: false,
+                        });
+                    }
+                }
+                InitialTrack {
+                    id: TrackId(u32::try_from(i).unwrap_or(u32::MAX)),
+                    name,
+                    steps: vec![false; steps.len()],
+                }
             })
             .collect();
         let core = Self {
@@ -883,6 +898,18 @@ mod tests {
     use super::*;
     use rustdaw_model::{ParamId, TrackId};
 
+    /// Demo Kern mit Kick auf Step 0, damit der erste Block klingt. Der Start ist sonst leer.
+    fn audible_demo(sample_rate: f32) -> (BridgeCore, Engine) {
+        let (mut core, engine) = BridgeCore::demo(sample_rate);
+        core.send(Command::ToggleStep {
+            track: TrackId(0),
+            step: 0,
+        });
+        // Die Bestätigung des Steps gehört nicht zu dem, was die Tests prüfen.
+        core.pending.clear();
+        (core, engine)
+    }
+
     const SR: f32 = 48_000.0;
 
     fn close(a: f32, b: f32) -> bool {
@@ -911,20 +938,23 @@ mod tests {
     // initial tracks
 
     #[test]
-    fn demo_core_reports_kick_snare_hat_with_their_patterns() {
-        let (core, _engine) = BridgeCore::demo(SR);
+    fn the_core_starts_with_an_empty_pattern_and_plays_silence() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
         let tracks = core.initial_tracks();
         let names: Vec<&str> = tracks.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["kick", "snare", "hat"]);
-        let ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
-        assert_eq!(ids, [TrackId(0), TrackId(1), TrackId(2)]);
-        let on = |t: &InitialTrack| -> Vec<usize> {
-            (0..t.steps.len()).filter(|&i| t.steps[i]).collect()
-        };
-        assert_eq!(tracks[0].steps.len(), 16);
-        assert_eq!(on(&tracks[0]), [0, 4, 8, 12]);
-        assert_eq!(on(&tracks[1]), [4, 12]);
-        assert_eq!(on(&tracks[2]), [0, 2, 4, 6, 8, 10, 12, 14]);
+        assert!(tracks.iter().all(|t| t.steps.len() == 16));
+        assert!(tracks.iter().all(|t| t.steps.iter().all(|&on| !on)));
+        core.send(Command::Play);
+        let mut out = vec![0.0f32; 4096];
+        for _ in 0..8 {
+            engine.render(&mut out);
+            assert!(
+                out.iter().all(|&s| s == 0.0),
+                "an empty pattern must stay silent"
+            );
+        }
+        assert!(engine.pattern_snapshot().iter().flatten().all(|&on| !on));
     }
 
     // translate
@@ -1140,7 +1170,7 @@ mod tests {
 
     #[test]
     fn play_makes_the_first_block_audible_on_the_master_meter() {
-        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (mut core, mut engine) = audible_demo(SR);
         let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
@@ -1212,7 +1242,7 @@ mod tests {
 
     #[test]
     fn more_channels_get_left_and_right_and_silence_and_are_measured_on_the_stereo_mix() {
-        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (mut core, mut engine) = audible_demo(SR);
         let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
@@ -1629,7 +1659,7 @@ mod tests {
     /// Spielt den ersten Block bei eingeschwungener Master Verstärkung und liefert den
     /// Master Pegel und den Block.
     fn first_block_with_gain(gain: f32, channels: usize) -> (Level, Vec<f32>) {
-        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (mut core, mut engine) = audible_demo(SR);
         let meter = core.meter();
         let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
@@ -1772,8 +1802,8 @@ mod tests {
         fresh.render(&mut out);
         let pattern = fresh.pattern_snapshot();
         assert!(pattern[1][0], "Snare auf Step 0 wurde eingeschaltet");
-        assert!(!pattern[0][4], "Kick auf Step 4 wurde ausgeschaltet");
-        assert!(pattern[0][0], "unberührt bleibt, was die Demo hat");
+        assert!(pattern[0][4], "Kick auf Step 4 wurde eingeschaltet");
+        assert!(!pattern[0][0], "das gelöschte Demo Muster bleibt gelöscht");
         assert!(
             out[0].abs() > 0.0,
             "die Wiedergabe lief weiter, Step 0 klingt"
@@ -1812,7 +1842,7 @@ mod tests {
     #[test]
     fn without_a_swap_the_old_engine_keeps_getting_its_commands() {
         // Ein gescheitertes Anwenden ruft `adopt` nie auf: alles bleibt beim alten.
-        let (mut core, mut old) = BridgeCore::demo(SR);
+        let (mut core, mut old) = audible_demo(SR);
         core.send(Command::Play);
         let mut out = vec![0.0f32; 2];
         old.render(&mut out);
