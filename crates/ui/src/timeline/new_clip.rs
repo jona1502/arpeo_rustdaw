@@ -13,8 +13,31 @@ use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit};
 /// Beginn des nächsten Clips der Spur. `None`, wenn die Spur fehlt oder keine MIDI Spur ist
 /// oder am Taktanfang schon ein Clip liegt (kein Platz).
 pub fn free_span(project: &Project, track: TrackId, tick: Tick) -> Option<(Tick, Tick)> {
-    let _ = (project, track, tick, bar_floor);
-    None
+    let track = project.track(track)?;
+    if track.kind != TrackKind::Midi {
+        return None;
+    }
+    let map = &project.tempo_map;
+    let start = bar_floor(project, tick);
+    let bar = map.tick_to_barbeat(start).bar;
+    let bar_end = map.bar_start_tick(bar.saturating_add(1));
+    // Liegt der Taktanfang in einem Clip, ist dort kein Platz.
+    if track
+        .clips
+        .iter()
+        .any(|c| c.start <= start && start < c.end())
+    {
+        return None;
+    }
+    let limit = track
+        .clips
+        .iter()
+        .map(|c| c.start)
+        .filter(|s| *s >= start)
+        .min()
+        .map_or(bar_end, |next| next.min(bar_end));
+    let length = Tick(limit.0.saturating_sub(start.0));
+    (length > Tick::ZERO).then_some((start, length))
 }
 
 /// Edit, der auf `track` einen leeren MIDI Clip mit der Kennung `new_id` anlegt (siehe
@@ -26,14 +49,25 @@ pub fn create_clip_edit(
     tick: Tick,
     new_id: ClipId,
 ) -> Option<ReplaceClipEdit> {
-    let _ = (project, track, tick, new_id);
-    let _ = (
-        ClipEditKind::Create,
-        ClipContent::Midi { notes: Vec::new() },
-        TrackKind::Midi,
-    );
-    let _: Option<(Clip, ClipPlacement)> = None;
-    None
+    let (start, length) = free_span(project, track, tick)?;
+    let t = project.track(track)?;
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Create,
+        before: None,
+        after: Some(ClipPlacement {
+            track,
+            index: t.clips.len(),
+            clip: Clip {
+                id: new_id,
+                start,
+                length,
+                offset: Tick::ZERO,
+                name: t.name.clone(),
+                color: None,
+                content: ClipContent::Midi { notes: Vec::new() },
+            },
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -67,7 +101,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn span_is_one_bar_snapped_to_the_bar_under_the_mouse() {
         let p = project();
         assert_eq!(
@@ -81,7 +114,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn span_is_shortened_to_the_next_clip() {
         let mut p = project();
         // Takt 1 ist frei, Clip 10 beginnt bei 3840: voller Takt passt genau.
@@ -100,7 +132,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_span_without_room_or_on_other_tracks() {
         let p = project();
         // Der Taktanfang liegt schon in Clip 10.
@@ -114,7 +145,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_creates_an_empty_midi_clip_named_after_the_track() {
         let mut p = project();
         let id = p.next_clip_id();
@@ -141,7 +171,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edit_is_none_without_room() {
         let p = project();
         assert_eq!(

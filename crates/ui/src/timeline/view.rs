@@ -49,6 +49,7 @@ use super::edit::{
 };
 use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect, visible_chords};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
+use super::new_clip::{create_clip_edit, free_span};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
@@ -584,6 +585,21 @@ impl TimelineView {
         cx.notify();
     }
 
+    /// Legt per Doppelklick einen leeren MIDI Clip bei `tick` auf `track` an und wählt ihn, damit
+    /// die Piano Roll ihn zeigt. Ohne Platz oder auf einer anderen Spur als MIDI passiert nichts.
+    fn create_clip_at(&mut self, track: TrackId, tick: Tick, cx: &mut Context<Self>) {
+        // Die Kennung erst vergeben, wenn es Platz gibt.
+        if free_span(&self.project, track, tick).is_none() {
+            return;
+        }
+        let new_id = Arc::make_mut(&mut self.project).next_clip_id();
+        let Some(edit) = create_clip_edit(&self.project, track, tick, new_id) else {
+            return;
+        };
+        self.emit_edit(edit, cx);
+        self.select_and_emit(track, new_id, cx);
+    }
+
     /// Dupliziert den gewählten Clip direkt hinter dem Original und wählt die Kopie.
     fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected.filter(|_| !self.drag.is_dragging()) else {
@@ -654,6 +670,10 @@ impl TimelineView {
                     self.drag.begin(&self.project, track, clip, zone, pointer);
                 }
                 cx.notify();
+            }
+            Hit::Row(track) if event.click_count >= 2 => {
+                let tick = self.viewport.x_to_tick(f64::from(x));
+                self.create_clip_at(track, tick, cx);
             }
             Hit::Row(_) | Hit::Empty => {
                 if self.selected.take().is_some() {
