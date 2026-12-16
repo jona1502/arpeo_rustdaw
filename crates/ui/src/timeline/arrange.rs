@@ -24,6 +24,8 @@ pub const DEFAULT_SECTION_BARS: u32 = 4;
 pub const CHORD_H_COLLAPSED: f32 = 12.0;
 /// Breite des Streifens links in der Akkordleiste, in dem der Pfeil steht.
 pub const CHEVRON_STRIP_W: f32 = 24.0;
+/// Linker Rand der Hinweise in leeren Leisten, bündig rechts neben dem Pfeilstreifen.
+pub const HINT_X: f32 = CHEVRON_STRIP_W + 4.0;
 /// Breite der Randzonen einer Sektion, in denen Ziehen die Länge ändert.
 pub const EDGE_PX: f32 = 6.0;
 /// Geschätzte Breite eines Zeichens im Akkordnamen für den Treffertest.
@@ -39,13 +41,13 @@ pub const SECTION_HINT: &str = "Doppelklick legt einen Abschnitt an";
 pub const CHORD_HINT: &str = "Doppelklick legt einen Akkord an";
 
 /// Hinweis für die Sektionsleiste, solange sie leer ist.
-pub fn section_hint(_sections: &[Section]) -> Option<&'static str> {
-    None
+pub fn section_hint(sections: &[Section]) -> Option<&'static str> {
+    sections.is_empty().then_some(SECTION_HINT)
 }
 
 /// Hinweis für die Akkordleiste, solange sie leer und offen ist.
-pub fn chord_hint(_chords: &[ChordMark], _open: bool) -> Option<&'static str> {
-    None
+pub fn chord_hint(chords: &[ChordMark], open: bool) -> Option<&'static str> {
+    (open && chords.is_empty()).then_some(CHORD_HINT)
 }
 
 /// Höhe der Akkordleiste, offen [`CHORD_H`], eingeklappt [`CHORD_H_COLLAPSED`].
@@ -884,14 +886,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_section_bar_shows_hint_until_first_section() {
         assert_eq!(section_hint(&[]), Some(SECTION_HINT));
         assert_eq!(section_hint(&[section(0, "Intro", 0, 4)]), None);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_chord_bar_shows_hint_only_when_open() {
         assert_eq!(chord_hint(&[], true), Some(CHORD_HINT));
         assert_eq!(chord_hint(&[], false), None);
