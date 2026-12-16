@@ -110,7 +110,7 @@ pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 14] = [
+    const DEFAULTS: [CommandInfo; 16] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -188,6 +188,18 @@ pub fn default_registry() -> CommandRegistry {
             title: "Wiederholen",
             category: "Bearbeiten",
             default_keys: &["ctrl-shift-z", "ctrl-y"],
+        },
+        CommandInfo {
+            id: TRACK_ADD_AUDIO,
+            title: "Audio Spur hinzufügen",
+            category: "Spur",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRACK_ADD_MIDI,
+            title: "MIDI Spur hinzufügen",
+            category: "Spur",
+            default_keys: &[],
         },
         CommandInfo {
             id: TRACK_ADD_SEND,
@@ -320,7 +332,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_add_audio_and_midi_track() {
         let r = default_registry();
         let audio = r.get(TRACK_ADD_AUDIO);
