@@ -22,7 +22,7 @@
 //!
 //! NaN und unendliche Werte zaehlen als Stille, die Anzeige bleibt immer endlich.
 
-use rustdaw_dsp::sanitize::sanitize;
+use rustdaw_dsp::sanitize::{flush_denormal, sanitize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -135,14 +135,12 @@ impl MeterReader {
 }
 
 /// Werte eines Stuecks fuer einen Platz, wird im Audio Thread auf dem Stack gesammelt.
-#[allow(dead_code)] // Stub, `render` misst ab dem naechsten Commit
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ChunkStats {
     peak: [f32; 2],
     sum_sq: [f32; 2],
 }
 
-#[allow(dead_code)] // Stub, `render` misst ab dem naechsten Commit
 impl ChunkStats {
     /// Nimmt einen Stereo Frame auf.
     #[inline]
@@ -157,7 +155,6 @@ impl ChunkStats {
     }
 }
 
-#[allow(dead_code)] // Stub, `render` misst ab dem naechsten Commit
 /// Schreibseite der Bank, gehoert der Engine (Audio Thread).
 #[derive(Debug)]
 pub(crate) struct MeterWriter {
@@ -191,17 +188,44 @@ impl MeterWriter {
         }
     }
 
-    #[allow(dead_code)] // Stub, `render` misst ab dem naechsten Commit
     /// Platz des Masters.
     pub(crate) fn master(&self) -> usize {
         self.mean_sq.len().saturating_sub(1)
     }
 
-    #[allow(dead_code)] // Stub, `render` misst ab dem naechsten Commit
     /// Schreibt die Werte eines Stuecks von `frames` Frames in den Platz `slot`.
     /// Ohne Allokation, Sperre oder Panic, ein unbekannter Platz wird ignoriert.
     pub(crate) fn commit(&mut self, slot: usize, stats: &ChunkStats, frames: usize) {
-        let _ = (slot, stats, frames, self.inv_tau_frames);
+        let (Some(out), Some(mean_sq)) = (self.bank.slots.get(slot), self.mean_sq.get_mut(slot))
+        else {
+            return;
+        };
+        if frames == 0 {
+            return;
+        }
+        // Anteil, mit dem das Stueck eingeht: 1 - exp(-n / tau), ueber `exp_m1` genau auch
+        // fuer einzelne Frames.
+        let coef = -(-(frames as f32) * self.inv_tau_frames).exp_m1();
+        let inv_n = 1.0 / frames as f32;
+        for (((ms, &sum), &peak), (rms_out, peak_out)) in mean_sq
+            .iter_mut()
+            .zip(stats.sum_sq.iter())
+            .zip(stats.peak.iter())
+            .zip(out.rms.iter().zip(out.peak.iter()))
+        {
+            // Riesige Werte koennen die Summe unendlich machen, die Anzeige bleibt endlich.
+            let mean = (sum * inv_n).min(f32::MAX);
+            *ms = flush_denormal(*ms + (mean - *ms) * coef);
+            if !ms.is_finite() {
+                *ms = f32::MAX;
+            }
+            rms_out.store(ms.sqrt().to_bits(), Ordering::Relaxed);
+            // Spitzen sind endlich und nie negativ, ihre Bits ordnen sich wie die Zahlen.
+            peak_out.fetch_max(peak.to_bits(), Ordering::Relaxed);
+            if peak >= CLIP_LEVEL {
+                out.clip.store(true, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -270,7 +294,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn peak_holds_until_take_and_peek_keeps_it() {
         let mut w = MeterWriter::new(1, SR);
         let r = w.reader();
@@ -295,7 +318,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rms_of_a_steady_sine_settles_and_falls_back() {
         let mut w = MeterWriter::new(1, SR);
         let r = w.reader();
@@ -319,7 +341,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rms_time_constant_does_not_depend_on_chunk_size() {
         let frames = 20_000;
         let rms = |chunk| {
@@ -339,7 +360,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_flag_at_full_scale_only() {
         let mut w = MeterWriter::new(1, SR);
         let r = w.reader();
@@ -354,7 +374,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_samples_read_as_silence() {
         let mut w = MeterWriter::new(1, SR);
         let r = w.reader();

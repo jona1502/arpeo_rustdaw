@@ -6,7 +6,7 @@
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
-use crate::meter::{MeterReader, MeterWriter};
+use crate::meter::{ChunkStats, MeterReader, MeterWriter};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -606,12 +606,13 @@ impl Engine {
             }
             bl.fill(0.0);
             br.fill(0.0);
-            for (((chain, &(gl, gr)), kl), kr) in self
+            for (t, (((chain, &(gl, gr)), kl), kr)) in self
                 .inserts
                 .iter_mut()
                 .zip(self.gains.iter())
                 .zip(self.key_l.iter())
                 .zip(self.key_r.iter())
+                .enumerate()
             {
                 let (Some(kl), Some(kr)) = (kl.get(..n), kr.get(..n)) else {
                     break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK
@@ -620,15 +621,20 @@ impl Engine {
                 sr.copy_from_slice(kr);
                 // Pre Fader: die Inserts sehen das Signal vor Gain, Pan und Mute.
                 chain.process_keyed(sl, sr, &self.key_l, &self.key_r);
+                // Das Meter der Spur misst nach Gain, Pan und Mute (Post Fader).
+                let mut stats = ChunkStats::default();
                 for (((dl, dr), &l), &r) in bl
                     .iter_mut()
                     .zip(br.iter_mut())
                     .zip(sl.iter())
                     .zip(sr.iter())
                 {
-                    *dl += l * gl;
-                    *dr += r * gr;
+                    let (l, r) = (l * gl, r * gr);
+                    *dl += l;
+                    *dr += r;
+                    stats.add(l, r);
                 }
+                self.meters.commit(t, &stats, n);
             }
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
             for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
@@ -639,10 +645,16 @@ impl Engine {
             self.master_inserts
                 .process_keyed(bl, br, &self.key_l, &self.key_r);
             self.limiter.process(bl, br);
-            // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
+            // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet. Das Meter des
+            // Masters misst genau diesen Ausgang.
+            let mut stats = ChunkStats::default();
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
-                *frame = [sanitize(l), sanitize(r)];
+                let (l, r) = (sanitize(l), sanitize(r));
+                *frame = [l, r];
+                stats.add(l, r);
             }
+            let master = self.meters.master();
+            self.meters.commit(master, &stats, n);
         }
         self.buf_l = buf_l;
         self.buf_r = buf_r;
@@ -1462,7 +1474,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_meter_is_post_fader_and_master_is_post_limiter() {
         // Sample 4.0, ein Anschlag, Gain 2, ganz links, Master 1.5: die Spur misst 8.0 links und
         // nichts rechts, der Master nur, was nach dem Begrenzer ans Geraet geht.
@@ -1496,7 +1507,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn track_meter_follows_gain_while_other_tracks_play() {
         // Die Kick feuert mit Gain 0: ihr Meter bleibt still, das Pad zeigt seinen Pegel
         // nach Gain 0.8 und Pan Mitte (0.25 * 0.8 * cos 45 Grad).
@@ -1516,7 +1526,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn steady_track_rms_settles_on_track_and_master() {
         // 0.1 links fuer 58000 Frames, gut vier Zeitkonstanten: der Effektivwert liegt auf 0.1.
         let (mut e, _tx) = plain_engine(vec![0.1; 60_000], &[0]);
@@ -1533,7 +1542,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_readings_do_not_depend_on_block_size() {
         let run = |block: usize| {
             let (mut e, mut tx) = demo_engine(SR);
