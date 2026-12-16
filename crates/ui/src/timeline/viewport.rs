@@ -9,18 +9,7 @@
 
 use std::ops::Range;
 
-/// Zeitpunkt oder Länge in Ticks.
-///
-/// Lokaler Platzhalter, bis `model::Tick` (Branch `feat/songmodel`) auf `main` liegt. Beim
-/// Zusammenführen wird dieser Alias durch `model::Tick` ersetzt, die Rechnung bleibt gleich.
-pub type Ticks = u64;
-
-/// Ticks pro Viertelnote.
-///
-/// Lokaler Platzhalter für die PPQ Konstante aus `model` (960), siehe [`Ticks`]. 960 ist durch
-/// 2, 3, 4, 5, 6, 8, 10, 12, 16, 32 teilbar, damit sind alle Unterteilungen bis 1/32 und die
-/// Triolen ganzzahlig.
-pub const PPQ: u64 = 960;
+use rustdaw_model::{PPQ, Tick, TimeSig};
 
 /// Kleinster Maßstab in Pixel pro Tick.
 ///
@@ -60,64 +49,6 @@ fn stride(span_px: f64, min_px: f64) -> u64 {
         s *= 2;
     }
     s
-}
-
-/// Taktart als einfache Parameter, unabhängig vom Tempo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Meter {
-    beats_per_bar: u32,
-    beat_unit: u32,
-}
-
-impl Default for Meter {
-    fn default() -> Self {
-        Self::new(4, 4)
-    }
-}
-
-impl Meter {
-    /// Gebräuchlichster Takt, 4/4.
-    pub const COMMON: Meter = Meter {
-        beats_per_bar: 4,
-        beat_unit: 4,
-    };
-
-    /// Legt eine Taktart an, zum Beispiel `Meter::new(3, 4)` oder `Meter::new(6, 8)`.
-    ///
-    /// Ungültige Werte werden entschärft statt abzulehnen: `beats_per_bar` mindestens 1, und
-    /// `beat_unit` muss eine Zweierpotenz von 1 bis 64 sein, sonst gilt 4. So bleibt jede
-    /// Taktlänge ganzzahlig und größer als null.
-    pub fn new(beats_per_bar: u32, beat_unit: u32) -> Self {
-        let beat_unit = if matches!(beat_unit, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
-            beat_unit
-        } else {
-            4
-        };
-        Self {
-            beats_per_bar: beats_per_bar.max(1),
-            beat_unit,
-        }
-    }
-
-    /// Schläge pro Takt (Zähler).
-    pub fn beats_per_bar(&self) -> u32 {
-        self.beats_per_bar
-    }
-
-    /// Notenwert eines Schlags (Nenner), zum Beispiel 4 für Viertel.
-    pub fn beat_unit(&self) -> u32 {
-        self.beat_unit
-    }
-
-    /// Länge eines Schlags in Ticks, immer größer als null.
-    pub fn beat_ticks(&self) -> Ticks {
-        4 * PPQ / u64::from(self.beat_unit)
-    }
-
-    /// Länge eines Takts in Ticks, immer größer als null.
-    pub fn bar_ticks(&self) -> Ticks {
-        self.beat_ticks() * u64::from(self.beats_per_bar)
-    }
 }
 
 /// Einrast Raster der Zeitleiste, wie die Snap Auswahl im Entwurf.
@@ -166,11 +97,11 @@ impl Snap {
     }
 
     /// Rasterweite in Ticks, `None` bei [`Snap::Off`] und ungültigen Teilern.
-    pub fn step_ticks(&self, meter: Meter) -> Option<Ticks> {
+    pub fn step_ticks(&self, meter: TimeSig) -> Option<u64> {
         let step = match *self {
             Snap::Off => return None,
-            Snap::Bar => meter.bar_ticks(),
-            Snap::Beat => meter.beat_ticks(),
+            Snap::Bar => meter.ticks_per_bar(),
+            Snap::Beat => meter.ticks_per_beat(),
             Snap::Div(n) => Self::div_ticks(n)?,
             Snap::Triplet(n) => {
                 let two = Self::div_ticks(n)? * 2;
@@ -183,7 +114,7 @@ impl Snap {
         Some(step).filter(|s| *s > 0)
     }
 
-    fn div_ticks(n: u32) -> Option<Ticks> {
+    fn div_ticks(n: u32) -> Option<u64> {
         let whole = 4 * PPQ;
         let n = u64::from(n);
         (n > 0 && whole.is_multiple_of(n)).then(|| whole / n)
@@ -192,17 +123,18 @@ impl Snap {
     /// Rastet `tick` auf den nächsten Rasterpunkt, in der Mitte nach oben (bei `Div(4)` rundet 480
     /// auf 960). Bei [`Snap::Off`] unverändert. Läuft nie über, sondern sättigt bei
     /// `u64::MAX`.
-    pub fn snap(&self, tick: Ticks, meter: Meter) -> Ticks {
+    pub fn snap(&self, tick: Tick, meter: TimeSig) -> Tick {
         let Some(step) = self.step_ticks(meter) else {
             return tick;
         };
+        let tick = tick.0;
         let rem = tick % step;
         let down = tick - rem;
-        if rem.saturating_mul(2) >= step {
+        Tick(if rem.saturating_mul(2) >= step {
             down.saturating_add(step)
         } else {
             down
-        }
+        })
     }
 
     /// Feinere Linien zwischen den Schlägen, die dieses Snap im Raster sichtbar machen soll.
@@ -210,12 +142,12 @@ impl Snap {
     /// Nur wenn die Rasterweite kleiner als ein Schlag ist und den Schlag ganzzahlig teilt.
     /// Triolen fallen heraus: sie liegen nicht auf der Schlagteilung, und gemischte Linien
     /// würden das Raster unlesbar machen. Triolen rasten ein, werden aber nicht eigens gezeichnet.
-    pub fn line_subdivision(&self, meter: Meter) -> Option<Ticks> {
+    pub fn line_subdivision(&self, meter: TimeSig) -> Option<u64> {
         if matches!(self, Snap::Triplet(_)) {
             return None;
         }
         let step = self.step_ticks(meter)?;
-        let beat = meter.beat_ticks();
+        let beat = meter.ticks_per_beat();
         (step < beat && beat.is_multiple_of(step)).then_some(step)
     }
 }
@@ -235,7 +167,7 @@ pub enum GridKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridLine {
     /// Position in Ticks.
-    pub tick: Ticks,
+    pub tick: Tick,
     /// Horizontale Position im Viewport in Pixel, kann knapp am Rand liegen.
     pub x: f64,
     /// Art der Linie.
@@ -252,13 +184,13 @@ pub struct GridLine {
 /// Zustand ist ein paar Zahlen auf dem Stack, kein `Vec`.
 #[derive(Clone, Debug)]
 pub struct GridLines {
-    next: Option<Ticks>,
-    end: Ticks,
-    step: Ticks,
+    next: Option<u64>,
+    end: u64,
+    step: u64,
     scroll: f64,
     px_per_tick: f64,
-    bar_ticks: Ticks,
-    beat_ticks: Ticks,
+    bar_ticks: u64,
+    beat_ticks: u64,
     label_stride: u64,
 }
 
@@ -277,7 +209,7 @@ impl Iterator for GridLines {
             GridKind::Subdivision
         };
         Some(GridLine {
-            tick,
+            tick: Tick(tick),
             x: (tick as f64 - self.scroll) * self.px_per_tick,
             kind,
             bar: u32::try_from(bar_index + 1).unwrap_or(u32::MAX),
@@ -354,8 +286,8 @@ impl Viewport {
     }
 
     /// Pixel Position eines Ticks, links vom Viewport negativ.
-    pub fn tick_to_x(&self, tick: Ticks) -> f64 {
-        (tick as f64 - self.scroll_ticks) * self.px_per_tick
+    pub fn tick_to_x(&self, tick: Tick) -> f64 {
+        (tick.0 as f64 - self.scroll_ticks) * self.px_per_tick
     }
 
     /// Tick an einer Pixel Position, ohne Rundung. Für exakte Rechnung wie den Zoom Anker.
@@ -364,16 +296,16 @@ impl Viewport {
     }
 
     /// Tick an einer Pixel Position, auf den nächsten ganzen Tick gerundet und nie negativ.
-    pub fn x_to_tick(&self, x: f64) -> Ticks {
+    pub fn x_to_tick(&self, x: f64) -> Tick {
         // `as` sättigt und macht aus NaN eine 0.
-        self.x_to_tick_f64(x).round().max(0.0) as Ticks
+        Tick(self.x_to_tick_f64(x).round().max(0.0) as u64)
     }
 
     /// Sichtbarer Bereich in Ticks, halb offen. Teilweise sichtbare Ticks gehören dazu.
-    pub fn visible_range(&self) -> Range<Ticks> {
-        let start = self.scroll_ticks.floor() as Ticks;
-        let end = (self.scroll_ticks + self.width_px / self.px_per_tick).ceil() as Ticks;
-        start..end
+    pub fn visible_range(&self) -> Range<Tick> {
+        let start = self.scroll_ticks.floor() as u64;
+        let end = (self.scroll_ticks + self.width_px / self.px_per_tick).ceil() as u64;
+        Tick(start)..Tick(end)
     }
 
     /// Verschiebt den Ausschnitt um `dx` Pixel nach rechts (positiv) oder links, links endet
@@ -402,13 +334,13 @@ impl Viewport {
     /// Passt den Ausschnitt so an, dass `range` die ganze Breite füllt. Maßstab wird geklemmt,
     /// bei einem sehr kurzen oder sehr langen Bereich füllt er die Breite dann nicht ganz. Ein
     /// leerer Bereich zählt als ein Tick, bei Breite 0 bleibt alles unverändert.
-    pub fn zoom_to_fit(&mut self, range: Range<Ticks>) {
+    pub fn zoom_to_fit(&mut self, range: Range<Tick>) {
         if self.width_px <= 0.0 {
             return;
         }
-        let len = range.end.saturating_sub(range.start).max(1);
+        let len = range.end.0.saturating_sub(range.start.0).max(1);
         self.px_per_tick = Self::clamp_zoom(self.width_px / len as f64);
-        self.set_scroll_ticks(range.start as f64);
+        self.set_scroll_ticks(range.start.0 as f64);
     }
 
     /// Sichtbare Rasterlinien, von links nach rechts, für das Raster und das Lineal.
@@ -419,18 +351,18 @@ impl Viewport {
     /// kommt nur jeder 2., 4., 8. Takt (Zweierpotenzen, damit beim Zoomen Linien nur
     /// verschwinden und nicht springen). Taktzahlen im Lineal haben mit
     /// [`MIN_LABEL_SPACING_PX`] einen eigenen, größeren Abstand, siehe [`GridLine::labeled`].
-    pub fn grid_lines(&self, meter: Meter, snap: Snap) -> GridLines {
+    pub fn grid_lines(&self, meter: TimeSig, snap: Snap) -> GridLines {
         let ppt = self.px_per_tick;
-        let bar = meter.bar_ticks();
-        let beat = meter.beat_ticks();
-        let fits = |ticks: Ticks| ticks as f64 * ppt >= MIN_LINE_SPACING_PX;
+        let bar = meter.ticks_per_bar();
+        let beat = meter.ticks_per_beat();
+        let fits = |ticks: u64| ticks as f64 * ppt >= MIN_LINE_SPACING_PX;
         let step = match snap.line_subdivision(meter) {
             Some(sub) if fits(sub) => sub,
             _ if fits(beat) => beat,
             _ => bar.saturating_mul(stride(bar as f64 * ppt, MIN_LINE_SPACING_PX)),
         };
-        let first = ((self.scroll_ticks / step as f64).ceil() as Ticks).saturating_mul(step);
-        let end = (self.scroll_ticks + self.width_px / ppt).floor() as Ticks;
+        let first = ((self.scroll_ticks / step as f64).ceil() as u64).saturating_mul(step);
+        let end = (self.scroll_ticks + self.width_px / ppt).floor() as u64;
         GridLines {
             next: Some(first),
             end,
@@ -448,7 +380,19 @@ impl Viewport {
 mod tests {
     use super::*;
 
-    const M44: Meter = Meter::COMMON;
+    const M44: TimeSig = TimeSig::COMMON;
+
+    fn sig(num: u8, den: u8) -> TimeSig {
+        TimeSig::new(num, den).unwrap_or_default()
+    }
+
+    fn t(v: u64) -> Tick {
+        Tick(v)
+    }
+
+    fn snapped(snap: Snap, tick: u64) -> u64 {
+        snap.snap(t(tick), M44).0
+    }
 
     fn near(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
@@ -460,25 +404,17 @@ mod tests {
         v
     }
 
-    fn lines(v: &Viewport, meter: Meter, snap: Snap) -> Vec<GridLine> {
+    fn lines(v: &Viewport, meter: TimeSig, snap: Snap) -> Vec<GridLine> {
         v.grid_lines(meter, snap).collect()
     }
 
     #[test]
-    fn meter_lengths() {
-        assert_eq!(M44.beat_ticks(), 960);
-        assert_eq!(M44.bar_ticks(), 3840);
-        assert_eq!(Meter::new(3, 4).bar_ticks(), 2880);
-        assert_eq!(Meter::new(6, 8).beat_ticks(), 480);
-        assert_eq!(Meter::new(6, 8).bar_ticks(), 2880);
-    }
-
-    #[test]
-    fn meter_sanitizes_invalid_input() {
-        let m = Meter::new(0, 0);
-        assert_eq!((m.beats_per_bar(), m.beat_unit()), (1, 4));
-        assert_eq!(Meter::new(4, 3).beat_unit(), 4);
-        assert!(Meter::new(u32::MAX, 64).bar_ticks() > 0);
+    fn time_sig_lengths_match_grid_assumptions() {
+        assert_eq!(M44.ticks_per_beat(), 960);
+        assert_eq!(M44.ticks_per_bar(), 3840);
+        assert_eq!(sig(3, 4).ticks_per_bar(), 2880);
+        assert_eq!(sig(6, 8).ticks_per_beat(), 480);
+        assert_eq!(sig(6, 8).ticks_per_bar(), 2880);
     }
 
     #[test]
@@ -488,8 +424,8 @@ mod tests {
                 let v = vp(1000.0, ppt, scroll);
                 for tick in [0, 1, 959, 960, 3840, 123_456, 10_000_000] {
                     assert_eq!(
-                        v.x_to_tick(v.tick_to_x(tick)),
-                        tick,
+                        v.x_to_tick(v.tick_to_x(t(tick))),
+                        t(tick),
                         "ppt {ppt} scroll {scroll}"
                     );
                 }
@@ -500,15 +436,15 @@ mod tests {
     #[test]
     fn x_to_tick_never_negative() {
         let v = vp(1000.0, 0.1, 0.0);
-        assert_eq!(v.x_to_tick(-500.0), 0);
-        assert_eq!(v.x_to_tick(f64::NAN), 0);
+        assert_eq!(v.x_to_tick(-500.0), t(0));
+        assert_eq!(v.x_to_tick(f64::NAN), t(0));
     }
 
     #[test]
     fn visible_range_covers_width() {
         let v = vp(1000.0, 0.1, 100.5);
-        assert_eq!(v.visible_range(), 100..10101);
-        assert_eq!(vp(0.0, 0.1, 0.0).visible_range(), 0..0);
+        assert_eq!(v.visible_range(), t(100)..t(10101));
+        assert_eq!(vp(0.0, 0.1, 0.0).visible_range(), t(0)..t(0));
     }
 
     #[test]
@@ -571,7 +507,7 @@ mod tests {
 
     #[test]
     fn limits_allow_one_bar_to_hundreds_of_bars() {
-        let bar = M44.bar_ticks() as f64;
+        let bar = M44.ticks_per_bar() as f64;
         // Ein Takt füllt mindestens eine Breite von 1000 px.
         const { assert!(MAX_PX_PER_TICK * 3840.0 >= 1000.0) };
         // Mehrere hundert Takte passen auf 1000 px.
@@ -581,32 +517,35 @@ mod tests {
     #[test]
     fn zoom_to_fit_fills_width() {
         let mut v = vp(1000.0, 0.05, 0.0);
-        v.zoom_to_fit(7680..7680 + 3840 * 10);
+        v.zoom_to_fit(t(7680)..t(7680 + 3840 * 10));
         assert!(near(v.px_per_tick(), 1000.0 / 38400.0));
         assert_eq!(v.scroll_ticks(), 7680.0);
-        assert_eq!(v.visible_range(), 7680..46080);
+        assert_eq!(v.visible_range(), t(7680)..t(46080));
     }
 
     #[test]
     fn zoom_to_fit_clamps_and_survives_degenerate_input() {
         let mut v = vp(1000.0, 0.05, 0.0);
-        v.zoom_to_fit(500..500);
+        v.zoom_to_fit(t(500)..t(500));
         assert_eq!(v.px_per_tick(), MAX_PX_PER_TICK);
-        v.zoom_to_fit(0..u64::MAX);
+        v.zoom_to_fit(t(0)..t(u64::MAX));
         assert_eq!(v.px_per_tick(), MIN_PX_PER_TICK);
-        v.zoom_to_fit(Range { start: 9, end: 3 });
+        v.zoom_to_fit(Range {
+            start: t(9),
+            end: t(3),
+        });
         assert_eq!(v.scroll_ticks(), 9.0);
         let mut zero = vp(0.0, 0.05, 0.0);
         let before = zero;
-        zero.zoom_to_fit(0..100);
+        zero.zoom_to_fit(t(0)..t(100));
         assert_eq!(zero, before);
     }
 
     #[test]
     fn snap_off_is_identity() {
-        assert_eq!(Snap::Off.snap(1234, M44), 1234);
-        assert_eq!(Snap::Div(0).snap(1234, M44), 1234);
-        assert_eq!(Snap::Div(7).snap(1234, M44), 1234);
+        assert_eq!(snapped(Snap::Off, 1234), 1234);
+        assert_eq!(snapped(Snap::Div(0), 1234), 1234);
+        assert_eq!(snapped(Snap::Div(7), 1234), 1234);
     }
 
     #[test]
@@ -623,8 +562,8 @@ mod tests {
         assert_eq!(steps(Snap::Triplet(8)), Some(320));
         assert_eq!(steps(Snap::Triplet(16)), Some(160));
         assert_eq!(steps(Snap::Triplet(32)), Some(80));
-        assert_eq!(Snap::Beat.step_ticks(Meter::new(6, 8)), Some(480));
-        assert_eq!(Snap::Bar.step_ticks(Meter::new(3, 4)), Some(2880));
+        assert_eq!(Snap::Beat.step_ticks(sig(6, 8)), Some(480));
+        assert_eq!(Snap::Bar.step_ticks(sig(3, 4)), Some(2880));
     }
 
     #[test]
@@ -632,22 +571,22 @@ mod tests {
         for snap in Snap::ALL.into_iter().filter(|s| *s != Snap::Off) {
             let step = snap.step_ticks(M44).unwrap_or(1);
             let base = 7 * step;
-            assert_eq!(snap.snap(base, M44), base, "{snap:?} exakt");
-            assert_eq!(snap.snap(base + 1, M44), base, "{snap:?} knapp darüber");
+            assert_eq!(snapped(snap, base), base, "{snap:?} exakt");
+            assert_eq!(snapped(snap, base + 1), base, "{snap:?} knapp darüber");
             assert_eq!(
-                snap.snap(base + step - 1, M44),
+                snapped(snap, base + step - 1),
                 base + step,
                 "{snap:?} knapp darunter"
             );
             // Mitte, nur bei geradem step exakt vorhanden.
             if step % 2 == 0 {
                 assert_eq!(
-                    snap.snap(base + step / 2 - 1, M44),
+                    snapped(snap, base + step / 2 - 1),
                     base,
                     "{snap:?} unter der Mitte"
                 );
                 assert_eq!(
-                    snap.snap(base + step / 2, M44),
+                    snapped(snap, base + step / 2),
                     base + step,
                     "{snap:?} Mitte"
                 );
@@ -659,10 +598,10 @@ mod tests {
     fn snap_does_not_overflow() {
         for snap in Snap::ALL {
             let step = snap.step_ticks(M44).unwrap_or(0);
-            assert!(snap.snap(u64::MAX, M44).abs_diff(u64::MAX) <= step);
-            assert!(snap.snap(u64::MAX - 1, M44) >= u64::MAX - 1 - step);
+            assert!(snapped(snap, u64::MAX).abs_diff(u64::MAX) <= step);
+            assert!(snapped(snap, u64::MAX - 1) >= u64::MAX - 1 - step);
         }
-        assert_eq!(Snap::Beat.snap(0, M44), 0);
+        assert_eq!(snapped(Snap::Beat, 0), 0);
     }
 
     #[test]
@@ -686,13 +625,13 @@ mod tests {
             .into_iter()
             .filter(|l| l.kind == GridKind::Bar)
             .collect();
-        assert_eq!(bars[0].tick, 0);
+        assert_eq!(bars[0].tick, t(0));
         assert_eq!(bars[0].bar, 1);
-        assert_eq!(bars[1].tick, 3840);
+        assert_eq!(bars[1].tick, t(3840));
         assert_eq!(bars[1].bar, 2);
         assert!(bars.iter().all(|l| l.labeled));
         // x passt zum Viewport.
-        assert!(near(bars[1].x, v.tick_to_x(3840)));
+        assert!(near(bars[1].x, v.tick_to_x(t(3840))));
         // Taktnummern laufen lückenlos aufwärts.
         for (i, l) in bars.iter().enumerate() {
             assert_eq!(l.bar as usize, i + 1);
@@ -701,17 +640,17 @@ mod tests {
 
     #[test]
     fn grid_bar_numbers_3_4() {
-        let m = Meter::new(3, 4);
+        let m = sig(3, 4);
         let v = vp(1000.0, 0.02, 0.0);
         let all = lines(&v, m, Snap::Beat);
         let bars: Vec<_> = all.iter().filter(|l| l.kind == GridKind::Bar).collect();
-        assert_eq!(bars[1].tick, 2880);
-        assert_eq!(bars[2].tick, 5760);
+        assert_eq!(bars[1].tick, t(2880));
+        assert_eq!(bars[2].tick, t(5760));
         assert_eq!(bars[2].bar, 3);
         // Beat Linien gehören zum Takt, in dem sie liegen: 960 ist Takt 1, 2880 ist Takt 2.
-        let beat = all.iter().find(|l| l.tick == 1920);
+        let beat = all.iter().find(|l| l.tick == t(1920));
         assert_eq!(beat.map(|l| (l.kind, l.bar)), Some((GridKind::Beat, 1)));
-        let next = all.iter().find(|l| l.tick == 3840);
+        let next = all.iter().find(|l| l.tick == t(3840));
         assert_eq!(next.map(|l| (l.kind, l.bar)), Some((GridKind::Beat, 2)));
     }
 
@@ -720,9 +659,9 @@ mod tests {
         let v = vp(1000.0, 0.1, 0.0);
         let all = lines(&v, M44, Snap::Div(16));
         assert_eq!(all[0].kind, GridKind::Bar);
-        assert_eq!(all[1].tick, 240);
+        assert_eq!(all[1].tick, t(240));
         assert_eq!(all[1].kind, GridKind::Subdivision);
-        assert_eq!(all[4].tick, 960);
+        assert_eq!(all[4].tick, t(960));
         assert_eq!(all[4].kind, GridKind::Beat);
         // Ohne feines Snap nur Schläge und Takte.
         assert!(
@@ -744,12 +683,12 @@ mod tests {
         let v = vp(1000.0, 0.02, 0.0);
         let a = lines(&v, M44, Snap::Div(16));
         assert!(a.iter().all(|l| l.kind != GridKind::Subdivision));
-        assert_eq!(a[1].tick, 960);
+        assert_eq!(a[1].tick, t(960));
         // Schlag 960 * 0,005 = 4,8 px, zu eng: nur Takte (19,2 px).
         let v = vp(1000.0, 0.005, 0.0);
         let b = lines(&v, M44, Snap::Beat);
         assert!(b.iter().all(|l| l.kind == GridKind::Bar));
-        assert_eq!(b[1].tick, 3840);
+        assert_eq!(b[1].tick, t(3840));
     }
 
     #[test]
@@ -772,7 +711,7 @@ mod tests {
     #[test]
     fn grid_labels_never_closer_than_minimum() {
         for ppt in [MIN_PX_PER_TICK, 0.001, 0.003, 0.0135, 0.05, MAX_PX_PER_TICK] {
-            for meter in [M44, Meter::new(3, 4), Meter::new(6, 8)] {
+            for meter in [M44, sig(3, 4), sig(6, 8)] {
                 let v = vp(1500.0, ppt, 0.0);
                 let xs: Vec<f64> = v
                     .grid_lines(meter, Snap::Div(16))
@@ -793,8 +732,8 @@ mod tests {
     fn grid_covers_only_visible_range_when_scrolled() {
         let v = vp(500.0, 0.1, 5000.0);
         let all = lines(&v, M44, Snap::Beat);
-        assert_eq!(all[0].tick, 5760);
-        assert!(near(all[0].x, v.tick_to_x(5760)));
+        assert_eq!(all[0].tick, t(5760));
+        assert!(near(all[0].x, v.tick_to_x(t(5760))));
         let last = all[all.len() - 1];
         assert!(last.tick <= v.visible_range().end);
         assert!(last.x <= 500.0);
