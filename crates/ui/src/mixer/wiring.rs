@@ -8,10 +8,11 @@ use rustdaw_model::Project;
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
-use crate::mixer::InsertChoice;
+use crate::mixer::full::rows::first_free_send;
+use crate::mixer::{InsertChoice, clamp_db};
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
-use crate::song::sends::SetSendEdit;
+use crate::song::sends::{self, SetSendEdit};
 use crate::song::track_ops::{RenameTrackEdit, rename_edit};
 
 /// Ein Edit aus dem Mixer.
@@ -73,10 +74,22 @@ impl MixerEdit {
             }
             // Das Effektfenster und die Auswahl sind Oberfläche, kein Projekt Edit.
             MixerEvent::OpenEffect { .. } | MixerEvent::Select { .. } => return None,
-            MixerEvent::Bypass { .. }
-            | MixerEvent::AddSend { .. }
-            | MixerEvent::SendLevel { .. }
-            | MixerEvent::RemoveSend { .. } => return None,
+            MixerEvent::Bypass { track, slot } => {
+                MixerEdit::Insert(inserts::bypass_edit(project, track, slot)?)
+            }
+            MixerEvent::AddSend { track, target } => {
+                let slot = first_free_send(project.track(track)?)?;
+                MixerEdit::Send(sends::add_send_edit(project, track, slot, target)?)
+            }
+            MixerEvent::SendLevel { track, slot, to } => {
+                let mut new = *project.track(track)?.sends.get(slot)?;
+                new.target?;
+                new.level_db = clamp_db(to);
+                MixerEdit::Send(sends::change_send_edit(project, track, slot, new)?)
+            }
+            MixerEvent::RemoveSend { track, slot } => {
+                MixerEdit::Send(sends::remove_send_edit(project, track, slot)?)
+            }
         };
         Some(edit)
     }
@@ -309,7 +322,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bypass_event_toggles_the_slot_like_the_song_page() {
         use rustdaw_model::Slot;
         let mut p = drums_and_room();
@@ -336,7 +348,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_send_takes_the_first_free_slot_and_undoes() {
         let mut p = drums_and_room();
         p.tracks[0].sends[0].target = Some(TrackId(1));
@@ -360,7 +371,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn add_send_refuses_buses_non_bus_targets_and_full_tracks() {
         let mut p = drums_and_room();
         let bus_to_bus = MixerEvent::AddSend {
@@ -384,7 +394,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_level_steps_merge_and_remove_clears_the_slot() {
         let mut p = drums_and_room();
         p.tracks[0].sends[2].target = Some(TrackId(1));
