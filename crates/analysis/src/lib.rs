@@ -43,10 +43,103 @@ pub fn detect_tempo(samples: &[f32], sample_rate: u32) -> Option<f64> {
 
 /// Findet Einsätze (Transienten) in Mono Samples und liefert ihre Positionen in Samples,
 /// aufsteigend sortiert. `sensitivity` liegt in 0 bis 1, höhere Werte finden mehr Einsätze.
-/// Bei Stille, zu kurzer Eingabe oder Abtastrate 0 ist das Ergebnis leer.
+/// Bei Stille, zu kurzer Eingabe oder Abtastrate 0 ist das Ergebnis leer. Ein Einsatz im ersten
+/// Fenster (die ersten 1024 Samples) wird nicht gefunden, weil ihm der Vorgänger fehlt.
 pub fn detect_onsets(samples: &[f32], sample_rate: u32, sensitivity: f32) -> Vec<usize> {
-    let _ = (samples, sample_rate, sensitivity);
-    Vec::new()
+    if sample_rate == 0 {
+        return Vec::new();
+    }
+    let Some(flux) = spectral_flux(samples) else {
+        return Vec::new();
+    };
+    let max_flux = flux.iter().cloned().fold(0.0, f64::max);
+    if max_flux <= ONSET_FLOOR {
+        return Vec::new();
+    }
+    let sensitivity = if sensitivity.is_nan() {
+        0.5
+    } else {
+        f64::from(sensitivity.clamp(0.0, 1.0))
+    };
+    // Abstand der Schwelle vom gleitenden Median, bezogen auf den größten Fluss.
+    let offset = max_flux * (0.02 + 0.5 * (1.0 - sensitivity));
+    let frames_per_second = f64::from(sample_rate) / HOP as f64;
+    let half_median = (MEDIAN_SECONDS * frames_per_second) as usize;
+    let min_distance = ((MIN_DISTANCE_SECONDS * frames_per_second).ceil() as usize).max(1);
+
+    let mut onsets = Vec::new();
+    for (i, &value) in flux.iter().enumerate() {
+        let from = i.saturating_sub(half_median);
+        let to = (i + half_median + 1).min(flux.len());
+        let threshold = (median(&flux[from..to]) + offset).max(ONSET_FLOOR);
+        if value <= threshold {
+            continue;
+        }
+        // Spitze nur, wenn sie im Mindestabstand die größte ist. Das hängt nicht von der
+        // Schwelle ab, deshalb findet höhere Empfindlichkeit nie weniger Einsätze.
+        let lo = i.saturating_sub(min_distance);
+        let hi = (i + min_distance + 1).min(flux.len());
+        let is_peak =
+            flux[lo..i].iter().all(|&v| v <= value) && flux[i + 1..hi].iter().all(|&v| v < value);
+        if is_peak {
+            onsets.push(backtrack(samples, i * HOP));
+        }
+    }
+    onsets.sort_unstable();
+    onsets.dedup();
+    onsets
+}
+
+/// Unter diesem Fluss gilt das Signal als still.
+const ONSET_FLOOR: f64 = 1e-3;
+/// Halbe Breite des Fensters für den gleitenden Median in Sekunden.
+const MEDIAN_SECONDS: f64 = 0.1;
+/// Mindestabstand zweier Einsätze in Sekunden.
+const MIN_DISTANCE_SECONDS: f64 = 0.05;
+/// Blockgröße in Samples, mit der die Hüllkurve beim Zurückverfolgen abgetastet wird.
+const BACKTRACK_BLOCK: usize = 16;
+/// Anteil des größten Betrags im Bereich, ab dem der Anstieg als Einsatz zählt.
+const BACKTRACK_RATIO: f32 = 0.1;
+
+/// Median einer nicht leeren Folge (Mittel der beiden mittleren Werte bei gerader Länge).
+fn median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable_by(f64::total_cmp);
+    let mid = sorted.len() / 2;
+    match sorted.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => sorted[mid],
+        _ => 0.5 * (sorted[mid - 1] + sorted[mid]),
+    }
+}
+
+/// Genaue Lage des Einsatzes zu einem Flussmaximum: Das Fenster ab `start` umfasst `WINDOW`
+/// Samples. Darin liegt der erste Block, dessen Betrag den Anteil `BACKTRACK_RATIO` des
+/// größten Betrags erreicht, und darin das erste Sample über dieser Schwelle.
+fn backtrack(samples: &[f32], start: usize) -> usize {
+    let end = (start + WINDOW).min(samples.len());
+    let start = start.min(end);
+    let level = |x: f32| if x.is_finite() { x.abs() } else { 0.0 };
+    let peak = samples[start..end]
+        .iter()
+        .map(|&x| level(x))
+        .fold(0.0, f32::max);
+    if peak <= 0.0 {
+        return start;
+    }
+    let threshold = peak * BACKTRACK_RATIO;
+    let mut block = start;
+    while block < end {
+        let block_end = (block + BACKTRACK_BLOCK).min(end);
+        if let Some(offset) = samples[block..block_end]
+            .iter()
+            .position(|&x| level(x) >= threshold)
+        {
+            return block + offset;
+        }
+        block = block_end;
+    }
+    start
 }
 
 /// Hüllkurve der Einsätze für die Tempo Erkennung: Spektralfluss, `None` bei Stille.
@@ -271,7 +364,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn onsets_land_on_known_positions() {
         for sample_rate in [44_100u32, 48_000] {
             let ms = |t: f64| (t * f64::from(sample_rate)) as usize;
@@ -290,15 +382,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn onsets_follow_a_click_track() {
         let sample_rate = 44_100;
         let samples = click_track(120.0, sample_rate, 6.0);
         let found = detect_onsets(&samples, sample_rate, 0.5);
         let beat = 0.5 * f64::from(sample_rate);
-        assert_eq!(found.len(), 12, "{found:?}");
+        // Ein Einsatz im allerersten Fenster hat keinen Vorgänger und wird nicht gefunden.
+        assert_eq!(found.len(), 11, "{found:?}");
         for (k, f) in found.iter().enumerate() {
-            let truth = (k as f64 * beat).round() as usize;
+            let truth = ((k + 1) as f64 * beat).round() as usize;
             assert!(f.abs_diff(truth) <= 221, "{f} statt {truth}");
         }
     }
@@ -322,7 +414,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_samples_count_as_silence_between_onsets() {
         let mut samples = bursts_at(&[13_000, 40_000], &[0.8, 0.8], 44_100, 2.0);
         samples[25_000] = f32::NAN;
@@ -331,7 +422,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn higher_sensitivity_never_finds_fewer_onsets() {
         let sample_rate = 44_100;
         let ms = |t: f64| (t * f64::from(sample_rate)) as usize;
