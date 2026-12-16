@@ -1,6 +1,12 @@
 //! Stereo Delay mit Tempo Sync, Ping Pong und Daempfung im Rueckkopplungspfad.
+//!
+//! Der Puffer wird im Konstruktor fuer die maximale Zeit bei der maximalen
+//! Abtastrate angelegt. Danach allokiert nichts mehr. Zeitaenderungen laufen
+//! ueber eine Glaettung mit interpolierter Lesestelle, damit es nicht knackt.
 
 use crate::effect::Effect;
+use crate::sanitize::sanitize;
+use std::f32::consts::TAU;
 
 /// Notenwert fuer die Tempo Synchronisation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,32 +27,211 @@ pub enum NoteDivision {
     TripletEighth,
 }
 
+impl NoteDivision {
+    /// Laenge in Schlaegen (Viertelnoten).
+    fn beats(self) -> f32 {
+        match self {
+            Self::Whole => 4.0,
+            Self::Half => 2.0,
+            Self::Quarter => 1.0,
+            Self::Eighth => 0.5,
+            Self::Sixteenth => 0.25,
+            Self::DottedEighth => 0.75,
+            Self::TripletEighth => 1.0 / 3.0,
+        }
+    }
+}
+
+/// Zeitkonstante der Zeitglaettung in Sekunden.
+const SMOOTH_SECONDS: f32 = 0.03;
+/// Obergrenze der Rueckkopplung, bleibt unter 1 damit die Fahne abklingt.
+const MAX_FEEDBACK: f32 = 0.95;
+
+/// Ersetzt NaN durch einen Standardwert und begrenzt auf den Bereich.
+fn clean(x: f32, default: f32, lo: f32, hi: f32) -> f32 {
+    if x.is_nan() { default } else { x.clamp(lo, hi) }
+}
+
 /// Stereo Delay.
-pub struct Delay {}
+pub struct Delay {
+    buf_l: Vec<f32>,
+    buf_r: Vec<f32>,
+    write: usize,
+    sample_rate: f32,
+    max_sample_rate: f32,
+    max_time_ms: f32,
+    time_ms: f32,
+    /// Aktuelle, geglaettete Verzoegerung in Samples.
+    current: f32,
+    /// Ziel der Glaettung in Samples.
+    target: f32,
+    /// Vor dem ersten Block springen Zeitaenderungen direkt.
+    primed: bool,
+    feedback: f32,
+    mix: f32,
+    ping_pong: bool,
+    damping_hz: f32,
+    damp_coef: f32,
+    smooth_coef: f32,
+    lp_l: f32,
+    lp_r: f32,
+}
 
 impl Delay {
     /// Legt den Puffer fuer `max_time_ms` bei `max_sample_rate` an.
-    pub fn new(_sample_rate: f32, _max_sample_rate: f32, _max_time_ms: f32) -> Self {
-        Self {}
+    pub fn new(sample_rate: f32, max_sample_rate: f32, max_time_ms: f32) -> Self {
+        let max_sample_rate = clean(max_sample_rate, 48_000.0, 8_000.0, 768_000.0);
+        let max_time_ms = clean(max_time_ms, 1000.0, 1.0, 60_000.0);
+        let len = (max_time_ms * max_sample_rate / 1000.0).ceil() as usize + 4;
+        let mut d = Self {
+            buf_l: vec![0.0; len],
+            buf_r: vec![0.0; len],
+            write: 0,
+            sample_rate: 48_000.0,
+            max_sample_rate,
+            max_time_ms,
+            time_ms: 250.0f32.min(max_time_ms),
+            current: 1.0,
+            target: 1.0,
+            primed: false,
+            feedback: 0.35,
+            mix: 0.3,
+            ping_pong: false,
+            damping_hz: 8_000.0,
+            damp_coef: 1.0,
+            smooth_coef: 0.0,
+            lp_l: 0.0,
+            lp_r: 0.0,
+        };
+        d.set_sample_rate(sample_rate);
+        d
     }
+
     /// Delayzeit in Millisekunden.
-    pub fn set_time_ms(&mut self, _ms: f32) {}
+    pub fn set_time_ms(&mut self, ms: f32) {
+        self.time_ms = clean(ms, self.time_ms, 0.0, self.max_time_ms);
+        self.update_target();
+    }
+
     /// Delayzeit als Notenwert bei gegebenem Tempo.
-    pub fn set_sync(&mut self, _division: NoteDivision, _bpm: f32) {}
+    pub fn set_sync(&mut self, division: NoteDivision, bpm: f32) {
+        let bpm = clean(bpm, 120.0, 20.0, 400.0);
+        self.set_time_ms(60_000.0 / bpm * division.beats());
+    }
+
     /// Rueckkopplung, 0 bis 0.95.
-    pub fn set_feedback(&mut self, _feedback: f32) {}
+    pub fn set_feedback(&mut self, feedback: f32) {
+        self.feedback = clean(feedback, self.feedback, 0.0, MAX_FEEDBACK);
+    }
+
     /// Mischung, 0 trocken bis 1 nur Effekt.
-    pub fn set_mix(&mut self, _mix: f32) {}
+    pub fn set_mix(&mut self, mix: f32) {
+        self.mix = clean(mix, self.mix, 0.0, 1.0);
+    }
+
     /// Schaltet Ping Pong ein oder aus.
-    pub fn set_ping_pong(&mut self, _on: bool) {}
+    pub fn set_ping_pong(&mut self, on: bool) {
+        self.ping_pong = on;
+    }
+
     /// Grenzfrequenz der Daempfung im Rueckkopplungspfad.
-    pub fn set_damping_hz(&mut self, _hz: f32) {}
+    pub fn set_damping_hz(&mut self, hz: f32) {
+        self.damping_hz = clean(hz, self.damping_hz, 100.0, 20_000.0);
+        self.update_coefs();
+    }
+
+    fn update_target(&mut self) {
+        let max = (self.buf_l.len() - 3) as f32;
+        self.target = (self.time_ms * self.sample_rate / 1000.0).clamp(1.0, max);
+        if !self.primed {
+            self.current = self.target;
+        }
+    }
+
+    fn update_coefs(&mut self) {
+        let nyquist_ish = self.sample_rate * 0.45;
+        let hz = self.damping_hz.min(nyquist_ish);
+        self.damp_coef = 1.0 - (-TAU * hz / self.sample_rate).exp();
+        self.smooth_coef = 1.0 - (-1.0 / (SMOOTH_SECONDS * self.sample_rate)).exp();
+    }
+
+    /// Liest `delay` Samples zurueck mit linearer Interpolation.
+    fn read(buf: &[f32], write: usize, delay: f32) -> f32 {
+        let len = buf.len();
+        let whole = delay as usize;
+        let frac = delay - whole as f32;
+        let a = buf
+            .get((write + len - whole % len) % len)
+            .copied()
+            .unwrap_or(0.0);
+        let b = buf
+            .get((write + len - (whole + 1) % len) % len)
+            .copied()
+            .unwrap_or(0.0);
+        a + (b - a) * frac
+    }
 }
 
 impl Effect for Delay {
-    fn reset(&mut self) {}
-    fn set_sample_rate(&mut self, _sr: f32) {}
-    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+    fn reset(&mut self) {
+        self.buf_l.fill(0.0);
+        self.buf_r.fill(0.0);
+        self.write = 0;
+        self.lp_l = 0.0;
+        self.lp_r = 0.0;
+        self.primed = false;
+        self.current = self.target;
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        self.sample_rate = clean(sr, 48_000.0, 8_000.0, self.max_sample_rate);
+        self.update_coefs();
+        self.update_target();
+        self.current = self.target;
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        let len = self.buf_l.len();
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let in_l = sanitize(*l);
+            let in_r = sanitize(*r);
+
+            let diff = self.target - self.current;
+            if diff.abs() < 0.01 {
+                self.current = self.target;
+            } else {
+                self.current += diff * self.smooth_coef;
+            }
+
+            let wet_l = Self::read(&self.buf_l, self.write, self.current);
+            let wet_r = Self::read(&self.buf_r, self.write, self.current);
+
+            self.lp_l = sanitize(self.lp_l + (wet_l - self.lp_l) * self.damp_coef);
+            self.lp_r = sanitize(self.lp_r + (wet_r - self.lp_r) * self.damp_coef);
+
+            let (feed_l, feed_r) = if self.ping_pong {
+                let mono = (in_l + in_r) * 0.5;
+                (mono + self.lp_r * self.feedback, self.lp_l * self.feedback)
+            } else {
+                (
+                    in_l + self.lp_l * self.feedback,
+                    in_r + self.lp_r * self.feedback,
+                )
+            };
+            if let Some(slot) = self.buf_l.get_mut(self.write) {
+                *slot = sanitize(feed_l);
+            }
+            if let Some(slot) = self.buf_r.get_mut(self.write) {
+                *slot = sanitize(feed_r);
+            }
+            self.write = (self.write + 1) % len;
+
+            let dry = 1.0 - self.mix;
+            *l = sanitize(in_l * dry + wet_l * self.mix);
+            *r = sanitize(in_r * dry + wet_r * self.mix);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -66,7 +251,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn impulse_appears_at_delay_offset() {
         let mut d = delay();
         d.set_time_ms(10.0);
@@ -83,7 +267,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn feedback_repeats_and_decays() {
         let mut d = delay();
         d.set_time_ms(10.0);
@@ -101,7 +284,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn long_run_decays_to_silence() {
         let mut d = delay();
         d.set_time_ms(5.0);
@@ -119,7 +301,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_zero_is_dry() {
         let mut d = delay();
         d.set_mix(0.0);
@@ -132,7 +313,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sync_quarter_note_at_120_bpm_is_500_ms() {
         let mut d = delay();
         d.set_sync(NoteDivision::Quarter, 120.0);
@@ -144,7 +324,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ping_pong_alternates_channels() {
         let mut d = delay();
         d.set_time_ms(10.0);
@@ -160,7 +339,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn damping_darkens_repeats() {
         let run = |hz: f32| {
             let mut d = delay();
@@ -176,7 +354,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn time_change_is_smooth() {
         let mut d = delay();
         d.set_time_ms(10.0);
@@ -208,7 +385,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extreme_values_never_panic_and_stay_finite() {
         let mut d = delay();
         d.set_time_ms(1.0e9);
@@ -222,7 +398,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_clears_tail() {
         let mut d = delay();
         d.set_time_ms(10.0);
