@@ -136,7 +136,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 27] = [
+    const DEFAULTS: [CommandInfo; 28] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -242,6 +242,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: AUDIO_SETTINGS,
             title: "Audio Einstellungen",
+            category: "Audio",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TOOLS_DETECT_TEMPO,
+            title: "Tempo erkennen",
             category: "Audio",
             default_keys: &[],
         },
@@ -645,13 +651,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_registry_has_detect_tempo_without_a_shortcut() {
         let r = default_registry();
         let info = r.get(TOOLS_DETECT_TEMPO).expect("Befehl fehlt");
         assert_eq!(info.id.as_str(), "tools.detect_tempo");
         assert_eq!(info.title, "Tempo erkennen");
-        assert_eq!(info.category, "Werkzeuge");
+        assert_eq!(info.category, "Audio");
         assert!(info.default_keys.is_empty());
         assert!(search(&r, "tempo").contains(&TOOLS_DETECT_TEMPO));
     }

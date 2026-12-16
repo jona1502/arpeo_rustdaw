@@ -6,10 +6,10 @@
 
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_THEME,
+    HELP_SHORTCUTS, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
 };
 
 /// Ein Menü der Titelleiste.
@@ -93,7 +93,7 @@ impl Menu {
                 Command(TRACK_EXPAND_ALL),
             ],
             Menu::Tools => &[
-                Disabled("Tempo erkennen"),
+                Command(TOOLS_DETECT_TEMPO),
                 Command(AUDIO_SETTINGS),
                 Separator,
                 Command(HELP_SHORTCUTS),
@@ -271,18 +271,12 @@ mod tests {
     }
 
     #[test]
-    fn tools_opens_the_audio_settings_and_keeps_the_other_placeholder() {
+    fn tools_opens_the_audio_settings() {
         use crate::commands::AUDIO_SETTINGS;
         assert!(
             Menu::Tools
                 .items()
                 .contains(&MenuItem::Command(AUDIO_SETTINGS))
-        );
-        assert!(
-            Menu::Tools
-                .items()
-                .iter()
-                .any(|i| matches!(i, MenuItem::Disabled(t) if t.contains("Tempo")))
         );
     }
 
@@ -298,7 +292,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tools_starts_with_the_enabled_tempo_detection() {
         use crate::commands::TOOLS_DETECT_TEMPO;
         let items = Menu::Tools.items();

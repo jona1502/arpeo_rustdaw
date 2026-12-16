@@ -37,7 +37,7 @@ use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
     AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, drop_log_line,
-    plan_import, probe_files, target_rejects_audio,
+    plan_import, probe_files, target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::new_track::new_track_edit;
@@ -410,6 +410,16 @@ impl SongPage {
     /// Der gewählte Clip mit seiner Spur, `None` ohne Auswahl.
     pub fn selected(&self) -> Option<(TrackId, ClipId)> {
         self.selected
+    }
+
+    /// Die Audio Datei für "Tempo erkennen": die des gewählten Clips, sonst die des ersten
+    /// Audio Clips mit Datei. `None`, wenn kein Clip eine Datei hat (etwa im Demo Projekt).
+    pub fn tempo_source(&self) -> Option<PathBuf> {
+        tempo_source_path(
+            &self.project,
+            &self.assets.borrow(),
+            self.selected.map(|(_, clip)| clip),
+        )
     }
 
     /// Senkrechte Scroll Position von Spurliste und Zeitleiste in Pixeln.
