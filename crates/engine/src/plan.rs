@@ -14,6 +14,7 @@
 //! Quelle. Freigegeben wird eine Quelle nur zusammen mit einem Plan, den die Engine ueber den
 //! Rueckgabe Ring zurueckschickt, also nie im Audio Thread.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Samples je Tick, wenn eine Tempo Tabelle ohne brauchbaren Abschnitt gebaut wird:
@@ -24,6 +25,9 @@ pub const DEFAULT_SAMPLES_PER_TICK: f64 = 25.0;
 pub const MAX_REGION_GAIN: f32 = 16.0;
 /// Groesster linearer Pegel einer Plan Spur (rund +12 dB).
 pub const MAX_TRACK_GAIN: f32 = 4.0;
+
+/// Hoechste Tonhoehe einer Note (MIDI).
+const MAX_PITCH: u8 = 127;
 
 /// Spielraum der Gleitkomma Rechnung beim Runden zwischen Tick und Sample.
 const EPS: f64 = 1e-6;
@@ -326,7 +330,11 @@ impl Plan {
     ///   `0..=MAX_TRACK_GAIN`, `0..=MAX_REGION_GAIN` und `-1..=1`.
     /// * Bereiche ohne Laenge oder mit unbekannter Spur fallen weg, ein Ende hinter `u64::MAX`
     ///   wird gekuerzt, danach stabil nach Beginn sortiert.
-    /// * Noten werden nach Sample sortiert, Anschlag auf `0..=1` begrenzt.
+    /// * Noten mit unbekannter Spur, Tonhoehe ueber 127 oder einem Ein bei `u64::MAX` fallen
+    ///   weg, der Anschlag wird auf `0..=1` begrenzt. Sortiert nach Sample, am selben Sample Aus
+    ///   vor Ein. Ein Ein auf eine klingende Note derselben Spur und Tonhoehe beendet sie dort,
+    ///   ein Aus ohne Ein faellt weg, ein Ein ohne Aus endet mit dem Inhalt des Plans (letztes
+    ///   Ende eines Bereichs oder letzte Note), mindestens ein Sample nach seinem Beginn.
     /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg.
     ///
     /// Die Tempo Tabelle ist schon durch ihren Bau stimmig.
@@ -344,11 +352,67 @@ impl Plan {
         }
         self.regions.retain(|r| r.len_samples > 0);
         self.regions.sort_by_key(|r| r.start_sample);
+        self.normalize_notes();
+        self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
+    }
+
+    /// Noten stimmig machen, damit die Engine nie eine haengende Note bekommt.
+    ///
+    /// Danach gilt fuer jede Spur und Tonhoehe: Ein und Aus wechseln sich ab, beginnend mit Ein,
+    /// und jedes Ein hat ein spaeteres Aus. Am selben Sample kommt Aus vor Ein.
+    fn normalize_notes(&mut self) {
+        let tracks = self.tracks.len();
+        self.notes.retain(|n| {
+            n.track < tracks && n.pitch <= MAX_PITCH && !(n.on && n.sample == u64::MAX)
+        });
         for n in &mut self.notes {
             n.velocity = finite_clamp(n.velocity, 0.0, 1.0);
         }
-        self.notes.sort_by_key(|n| n.sample);
-        self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
+        // Stabil, `false < true`: am selben Sample das Aus vor dem Ein.
+        self.notes.sort_by_key(|n| (n.sample, n.on));
+
+        let end = self
+            .regions
+            .iter()
+            .map(|r| r.start_sample.saturating_add(r.len_samples))
+            .chain(self.notes.iter().map(|n| n.sample))
+            .max()
+            .unwrap_or(0);
+        // Gehaltene Noten je Spur und Tonhoehe, mit dem Sample des Ein.
+        let mut held: BTreeMap<(usize, u8), u64> = BTreeMap::new();
+        let mut out = Vec::with_capacity(self.notes.len() + 16);
+        for n in self.notes.drain(..) {
+            let key = (n.track, n.pitch);
+            match (n.on, held.contains_key(&key)) {
+                // Ein auf eine klingende Note: die alte endet hier.
+                (true, true) => out.push(NoteEvent {
+                    on: false,
+                    velocity: 0.0,
+                    ..n
+                }),
+                // Aus ohne Ein: wirkungslos, faellt weg.
+                (false, false) => continue,
+                _ => {}
+            }
+            if n.on {
+                held.insert(key, n.sample);
+            } else {
+                held.remove(&key);
+            }
+            out.push(n);
+        }
+        // Ein ohne Aus endet mit dem Inhalt des Plans, mindestens ein Sample nach dem Beginn.
+        for ((track, pitch), start) in held {
+            out.push(NoteEvent {
+                sample: end.max(start + 1),
+                on: false,
+                pitch,
+                velocity: 0.0,
+                track,
+            });
+        }
+        out.sort_by_key(|n| (n.sample, n.on));
+        self.notes = out;
     }
 
     /// Ob der Plan Bereiche oder Noten hat. Nur ohne Inhalt spielt das Testmuster.
@@ -551,7 +615,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn normalize_pairs_every_note_on_with_a_note_off() {
         let mut p = Plan::new(1, 48_000);
         p.tracks = vec![PlanTrack::default(); 2];
