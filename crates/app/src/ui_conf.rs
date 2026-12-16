@@ -22,6 +22,8 @@ pub enum Answer {
 pub struct UiConf {
     /// Antwort auf "BPM automatisch erkennen?", `None` heißt immer fragen.
     pub bpm_answer: Option<Answer>,
+    /// Favoriten des Browsers (`favorite=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
+    pub favorites: Vec<PathBuf>,
 }
 
 /// Eine gelesene Konfiguration samt Warnungen über unbrauchbare Zeilen.
@@ -172,6 +174,7 @@ mod file_prefs {
                     BpmAnswer::Detect => Answer::Detect,
                     BpmAnswer::Skip => Answer::Skip,
                 }),
+                favorites: self.conf.borrow().favorites.clone(),
             };
             // Ein Schreibfehler ist kein Grund, die Arbeit zu stören: die Antwort gilt bis zum
             // Ende der Sitzung, die Meldung steht auf stderr.
@@ -203,6 +206,34 @@ mod file_prefs {
             assert_eq!(again.bpm_answer(), Some(BpmAnswer::Detect));
             again.set_bpm_answer(None);
             assert_eq!(FilePreferences::open(Some(path)).bpm_answer(), None);
+        }
+
+        #[test]
+        #[ignore = "implemented in next commit"]
+        fn favorites_and_the_answer_survive_each_others_writes() {
+            let dir = TempDir::new("prefs-both");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            prefs.set_favorites(&[PathBuf::from("/data/s"), PathBuf::from("/data/a")]);
+            prefs.set_bpm_answer(Some(BpmAnswer::Detect));
+            let again = FilePreferences::open(Some(path.clone()));
+            assert_eq!(again.bpm_answer(), Some(BpmAnswer::Detect));
+            assert_eq!(
+                again.favorites(),
+                [PathBuf::from("/data/s"), PathBuf::from("/data/a")]
+            );
+            again.set_favorites(&[]);
+            let last = FilePreferences::open(Some(path));
+            assert_eq!(last.bpm_answer(), Some(BpmAnswer::Detect));
+            assert!(last.favorites().is_empty());
+        }
+
+        #[test]
+        #[ignore = "implemented in next commit"]
+        fn favorites_without_a_path_stay_in_memory() {
+            let prefs = FilePreferences::open(None);
+            prefs.set_favorites(&[PathBuf::from("/x")]);
+            assert_eq!(prefs.favorites(), [PathBuf::from("/x")]);
         }
 
         #[test]
@@ -241,7 +272,10 @@ mod tests {
     }
 
     fn conf(answer: Option<Answer>) -> UiConf {
-        UiConf { bpm_answer: answer }
+        UiConf {
+            bpm_answer: answer,
+            favorites: Vec::new(),
+        }
     }
 
     #[test]
@@ -274,6 +308,50 @@ mod tests {
         let loaded = parse("bpm_answer=skip\nbpm_answer=\n");
         assert_eq!(loaded.conf.bpm_answer, None);
         assert!(loaded.warnings.is_empty());
+    }
+
+    fn favs(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn favorites_round_trip_in_order_next_to_the_answer() {
+        let original = UiConf {
+            bpm_answer: Some(Answer::Skip),
+            favorites: favs(&["/data/Mein Ordner", "/a=b/c", "/home/u/Müll #1"]),
+        };
+        let loaded = parse(&render(&original));
+        assert_eq!(loaded.conf, original);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn paths_that_a_line_cannot_hold_are_not_written() {
+        let conf = UiConf {
+            bpm_answer: None,
+            favorites: favs(&["/ok", "/zwei\nzeilen", "/cr\rhier", "relativ"]),
+        };
+        let text = render(&conf);
+        assert_eq!(text.matches("favorite=").count(), 1, "{text}");
+        assert_eq!(parse(&text).conf.favorites, favs(&["/ok"]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn favorites_ignore_empty_relative_and_duplicate_lines() {
+        let loaded = parse("favorite=/a\nfavorite=\nfavorite=rel\nfavorite=/b\nfavorite=/a\n");
+        assert_eq!(loaded.conf.favorites, favs(&["/a", "/b"]));
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_old_file_without_favorites_still_loads() {
+        let loaded = parse("bpm_answer=detect\n");
+        assert_eq!(loaded.conf.bpm_answer, Some(Answer::Detect));
+        assert!(loaded.conf.favorites.is_empty());
     }
 
     #[test]
