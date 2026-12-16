@@ -20,8 +20,7 @@ use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
 use crate::bpm_ask::BpmAnswer;
 use crate::design::{
-    FIELD_DOT, FIELD_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_TIME, FONT_TITLE, FONT_TRACK,
-    ICON_XL, TRANSPORT_BUTTON, TRANSPORT_H,
+    FONT_CHIP, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL, TRANSPORT_BUTTON, TRANSPORT_H,
 };
 use crate::dock::{DockLayout, DockSide};
 use crate::pages::{Page, switcher};
@@ -166,37 +165,6 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         }),
     );
 
-    // Nur Anzeige: Tempo Erkennung gibt es noch nicht. Der Punkt leuchtet, solange Auto BPM
-    // an ist. Ein Klick auf das Feld schaltet um, der Rechtsklick auf das Tempo öffnet das Popup.
-    let auto_on = chrome.auto_bpm;
-    let auto_bpm = div()
-        .id("tr-auto-bpm")
-        .cursor_pointer()
-        .on_click(cx.listener(|shell, _, _window, cx| {
-            shell.chrome.toggle_auto_bpm();
-            cx.notify();
-        }))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(FIELD_H))
-        .px(px(11.0))
-        .rounded(px(FIELD_RADIUS))
-        .bg(Hsla::from(t.control))
-        .border_1()
-        .border_color(Hsla::from(t.border))
-        .text_size(px(FONT_LABEL))
-        .child(
-            div()
-                .flex_none()
-                .size(px(FIELD_DOT))
-                .rounded_full()
-                .bg(Hsla::from(if auto_on { t.accent } else { t.text_muted })),
-        )
-        .text_color(Hsla::from(if auto_on { t.text } else { t.text_muted }))
-        .child("Auto BPM");
-
     // Rechtsklick auf die Taktart öffnet das Raster Popup. Daneben steht das Raster klein.
     let signature = div()
         .id("tr-signature")
@@ -302,8 +270,6 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .child(gap(36.0))
         .child(tempo)
         .child(gap(35.0))
-        .child(auto_bpm)
-        .child(gap(30.0))
         .child(signature)
         .child(gap(34.0))
         .child(volume)
