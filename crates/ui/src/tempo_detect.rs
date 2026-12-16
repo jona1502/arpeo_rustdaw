@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::transport::bpm_label;
+
 /// Erkennt das Tempo einer Audio Datei. Der Aufruf darf lange blockieren, die Oberfläche ruft
 /// ihn nur aus einem Hintergrund Task.
 pub trait TempoDetector: Send + Sync {
@@ -25,27 +27,34 @@ impl TempoDetector for NoDetector {
 
 /// Dateiname (mit Endung) jedes Pfads, für Meldungen und das Fenster der Frage.
 pub fn file_names(paths: &[PathBuf]) -> Vec<String> {
-    let _ = paths;
-    Vec::new()
+    paths
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .map_or_else(|| p.to_string_lossy(), |f| f.to_string_lossy())
+                .into_owned()
+        })
+        .collect()
 }
 
 /// Fragt der Reihe nach, bis eine Datei ein Tempo liefert. Gibt Tempo und Dateiname dieser Datei
 /// zurück, `None` wenn keine eins hat.
 pub fn detect_first(detector: &dyn TempoDetector, paths: &[PathBuf]) -> Option<(f64, String)> {
-    let _ = (detector, paths);
-    None
+    paths.iter().find_map(|path| {
+        let bpm = detector.detect(path).ok()?;
+        let name = file_names(std::slice::from_ref(path)).pop()?;
+        Some((bpm, name))
+    })
 }
 
 /// Meldung der Titelleiste nach erfolgreicher Erkennung, etwa "Tempo erkannt: 128 BPM (kick.wav)".
 pub fn detected_message(bpm: f64, name: &str) -> String {
-    let _ = (bpm, name);
-    String::new()
+    format!("Tempo erkannt: {} BPM ({name})", bpm_label(bpm as f32))
 }
 
 /// Meldung der Titelleiste, wenn keine Datei ein Tempo lieferte.
 pub fn missing_message(names: &[String]) -> String {
-    let _ = names;
-    String::new()
+    format!("Kein Tempo erkannt: {}", names.join(", "))
 }
 
 #[cfg(test)]
@@ -74,7 +83,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn file_names_keep_the_extension() {
         assert_eq!(
             file_names(&paths(&["kick.wav", "pad.mp3"])),
@@ -83,7 +91,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_first_file_with_a_tempo_wins() {
         let detector = Fixed {
             calls: AtomicUsize::new(0),
@@ -108,7 +115,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn messages_name_tempo_and_files() {
         assert_eq!(
             detected_message(128.0, "kick.wav"),

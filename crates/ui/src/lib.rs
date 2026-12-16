@@ -127,6 +127,29 @@ pub fn run_with_preferences(
     devices: Rc<dyn audio_settings::AudioDevices>,
     prefs: Rc<dyn prefs::Preferences>,
 ) {
+    run_with_detector(
+        link,
+        rows,
+        audio,
+        probe,
+        devices,
+        prefs,
+        Arc::new(tempo_detect::NoDetector),
+    );
+}
+
+/// Wie [`run_with_preferences`], mit einer Tempo Erkennung: `detector` bestimmt das Tempo
+/// importierter Dateien (siehe [`tempo_detect::TempoDetector`]). Die app setzt sie mit Dekoder
+/// und Analyse um, `ui` liest nie selbst Dateien. Ohne sie findet "Erkennen" kein Tempo.
+pub fn run_with_detector(
+    link: Box<dyn EngineLink>,
+    rows: Vec<TrackRow>,
+    audio: AudioInfo,
+    probe: Arc<dyn song::import::AudioProbe>,
+    devices: Rc<dyn audio_settings::AudioDevices>,
+    prefs: Rc<dyn prefs::Preferences>,
+    detector: Arc<dyn tempo_detect::TempoDetector>,
+) {
     application()
         .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -172,6 +195,7 @@ pub fn run_with_preferences(
                         shell.set_audio_probe(probe, cx);
                         shell.set_audio_devices(devices);
                         shell.set_preferences(prefs, cx);
+                        shell.set_tempo_detector(detector);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

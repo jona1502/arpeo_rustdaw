@@ -2,8 +2,7 @@
 //!
 //! Ist Auto BPM an, fragt die Shell nach einem Import, ob das Tempo erkannt werden soll. Die
 //! Antwort lässt sich merken, das Trait [`crate::prefs::Preferences`] speichert sie (die app setzt
-//! es um). Eine Tempo Erkennung selbst gibt es noch nicht (TECHSTACK, offene Frage 6), die Shell meldet
-//! nur [`DETECT_PENDING_MESSAGE`].
+//! es um). Die Erkennung selbst steht im Trait [`crate::tempo_detect::TempoDetector`].
 
 /// Die Antwort auf "BPM automatisch erkennen?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,9 +23,6 @@ pub enum Decision {
     /// Weder fragen noch erkennen.
     Skip,
 }
-
-/// Meldung der Titelleiste, solange es keine Tempo Erkennung gibt.
-pub const DETECT_PENDING_MESSAGE: &str = "Tempo Erkennung folgt noch";
 
 /// Entscheidet nach einem Import: bei ausgeschaltetem Auto BPM nie fragen und nie erkennen, sonst
 /// gilt die gemerkte Antwort, und ohne sie wird gefragt.

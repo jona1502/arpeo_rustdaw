@@ -91,8 +91,9 @@ impl TransportState {
 
     /// Befehl, der das Tempo auf `bpm` setzt, begrenzt auf [`BPM_MIN`] bis [`BPM_MAX`].
     pub fn set_bpm(&self, bpm: f32) -> Command {
-        let _ = bpm;
-        Command::SetTempo { bpm: self.bpm }
+        Command::SetTempo {
+            bpm: bpm.clamp(BPM_MIN, BPM_MAX),
+        }
     }
 }
 
@@ -228,7 +229,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_bpm_sends_the_tempo_clamped() {
         let s = state(false, 120.0);
         assert_eq!(s.set_bpm(128.4), tempo(128.4));
