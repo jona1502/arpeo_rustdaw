@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString};
+use gpui::{App, AssetSource, SharedString, Svg, svg};
 
 /// Ein Icon aus Lucide (ISC). Die Dateien liegen in `assets/icons`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,23 +102,131 @@ impl Icon {
     }
 }
 
+/// Name der eingebetteten Schriftfamilie.
+pub const FONT_FAMILY: &str = "Inter";
+
+/// Alle Icons mit Pfad und Inhalt.
+const ICON_FILES: &[(&str, &[u8])] = &[
+    (
+        "icons/skip-back.svg",
+        include_bytes!("../assets/icons/skip-back.svg"),
+    ),
+    ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
+    (
+        "icons/square.svg",
+        include_bytes!("../assets/icons/square.svg"),
+    ),
+    (
+        "icons/circle.svg",
+        include_bytes!("../assets/icons/circle.svg"),
+    ),
+    (
+        "icons/repeat.svg",
+        include_bytes!("../assets/icons/repeat.svg"),
+    ),
+    (
+        "icons/metronome.svg",
+        include_bytes!("../assets/icons/metronome.svg"),
+    ),
+    (
+        "icons/mouse-pointer-2.svg",
+        include_bytes!("../assets/icons/mouse-pointer-2.svg"),
+    ),
+    (
+        "icons/square-dashed.svg",
+        include_bytes!("../assets/icons/square-dashed.svg"),
+    ),
+    (
+        "icons/scissors.svg",
+        include_bytes!("../assets/icons/scissors.svg"),
+    ),
+    (
+        "icons/zoom-out.svg",
+        include_bytes!("../assets/icons/zoom-out.svg"),
+    ),
+    (
+        "icons/zoom-in.svg",
+        include_bytes!("../assets/icons/zoom-in.svg"),
+    ),
+    (
+        "icons/chevron-down.svg",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "icons/chevron-right.svg",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
+    (
+        "icons/folder.svg",
+        include_bytes!("../assets/icons/folder.svg"),
+    ),
+    (
+        "icons/activity.svg",
+        include_bytes!("../assets/icons/activity.svg"),
+    ),
+    (
+        "icons/sliders-vertical.svg",
+        include_bytes!("../assets/icons/sliders-vertical.svg"),
+    ),
+    (
+        "icons/minus.svg",
+        include_bytes!("../assets/icons/minus.svg"),
+    ),
+    ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
+    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+];
+
+/// Schriftschnitte von Inter: Regular, Medium, SemiBold, Bold.
+const FONT_FILES: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+];
+
 /// Die `AssetSource` der Oberfläche, alles per `include_bytes` eingebettet.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Assets;
 
 impl AssetSource for Assets {
-    fn load(&self, _path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(None)
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICON_FILES
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(_, data)| Cow::Borrowed(*data)))
     }
 
-    fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(Vec::new())
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let prefix = if path.is_empty() || path.ends_with('/') {
+            path.to_owned()
+        } else {
+            format!("{path}/")
+        };
+        Ok(ICON_FILES
+            .iter()
+            .filter(|(p, _)| p.starts_with(&prefix))
+            .map(|(p, _)| SharedString::from(*p))
+            .collect())
     }
 }
 
 /// Die eingebetteten Schriftdateien (Inter, OFL).
 pub fn font_data() -> Vec<Cow<'static, [u8]>> {
-    Vec::new()
+    FONT_FILES.iter().map(|f| Cow::Borrowed(*f)).collect()
+}
+
+/// Registriert die eingebetteten Schriften beim Textsystem. Ein Fehler wird nur geloggt, die
+/// Oberfläche fällt dann auf die Systemschrift zurück.
+pub fn install_fonts(cx: &App) {
+    if let Err(err) = cx.text_system().add_fonts(font_data()) {
+        eprintln!("rustdaw: Schrift Inter konnte nicht geladen werden: {err}");
+    }
+}
+
+/// Ein Icon als Svg Element. Größe und Farbe setzt der Aufrufer, etwa
+/// `icon(Icon::Play).size_4().text_color(farbe)`.
+pub fn icon(icon: Icon) -> Svg {
+    svg().path(icon.path())
 }
 
 #[cfg(test)]
@@ -126,7 +234,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_icon_is_found_and_is_an_svg() {
         for icon in Icon::ALL {
             let data = Assets.load(&icon.path()).ok().flatten();
@@ -142,7 +249,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn list_returns_all_icons() {
         let listed = Assets.list("icons").unwrap_or_default();
         assert_eq!(listed.len(), Icon::ALL.len());
@@ -161,7 +267,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fonts_are_truetype_files() {
         let fonts = font_data();
         assert!(fonts.len() >= 3);
