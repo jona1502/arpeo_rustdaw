@@ -22,6 +22,11 @@
 //! [`ReplaceClipEdit::reserve_ids`]) und zeichnet ihn in der Historie auf. Rechtsklick auf einen Clip öffnet
 //! sein Menü (Umbenennen, Duplizieren, Teilen, Löschen, Farbe). Die Kürzel gelten nur
 //! im Tastaturkontext der Zeitleiste ([`super::actions::KEY_CONTEXT`]).
+//!
+//! Der Edit Modus ([`EditMode`], Tasten 1 bis 4) bestimmt das Raster der Clip Züge (Slip ist
+//! frei), lässt im Modus Shuffle spätere Clips nachrücken ([`super::shuffle`]) und öffnet im
+//! Modus Spot nach einem Klick die Positionseingabe ([`super::spot`], auch Taste P). Strg+Alt
+//! und Ziehen im Inneren eines Audio Clips verschiebt dessen Inhalt ([`super::slip`]).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
