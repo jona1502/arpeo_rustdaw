@@ -276,6 +276,10 @@ pub struct Engine {
     gains: Vec<(f32, f32)>,
     /// Insert Kette je Spur (vor Gain und Pan), gleiche Reihenfolge wie `tracks`.
     inserts: Vec<InsertChain>,
+    /// Signal jeder Spur nach dem Sampler und vor den Inserts im aktuellen Stueck, der Schluessel
+    /// fuer Sidechains. Im Konstruktor angelegt, je `LIMITER_BLOCK` Frames.
+    key_l: Vec<Vec<f32>>,
+    key_r: Vec<Vec<f32>>,
     /// Insert Kette des Masters, hinter der Master Lautstaerke und vor dem Begrenzer.
     master_inserts: InsertChain,
     playhead: Arc<AtomicUsize>,
@@ -291,7 +295,8 @@ pub struct Engine {
 impl Engine {
     pub fn new(sample_rate: f32, rx: CommandReceiver, tracks: Vec<Track>) -> Self {
         let sample_rate = valid_rate(sample_rate);
-        let gains = vec![(0.0, 0.0); tracks.len()];
+        let n_tracks = tracks.len();
+        let gains = vec![(0.0, 0.0); n_tracks];
         let inserts = tracks
             .iter()
             .map(|_| InsertChain::new(sample_rate))
@@ -316,6 +321,8 @@ impl Engine {
             rx,
             gains,
             inserts,
+            key_l: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
+            key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             master_inserts: InsertChain::new(sample_rate),
             playhead: Arc::new(AtomicUsize::new(0)),
             limiter,
@@ -374,9 +381,13 @@ impl Engine {
         .and_then(|c| c.kind(slot))
     }
 
-    /// Schluesselquelle des Insert Platzes (Stub), `None` ohne Quelle oder bei unbekanntem Ziel.
-    pub fn insert_sidechain(&self, _target: InsertTarget, _slot: usize) -> Option<usize> {
-        todo!("implemented in next commit")
+    /// Schluesselquelle des Insert Platzes, `None` ohne Quelle oder bei unbekanntem Ziel.
+    pub fn insert_sidechain(&self, target: InsertTarget, slot: usize) -> Option<usize> {
+        match target {
+            InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Master => Some(&self.master_inserts),
+        }
+        .and_then(|c| c.sidechain(slot))
     }
 
     /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
@@ -475,8 +486,17 @@ impl Engine {
                         chain.set_bypass(slot, bypass);
                     }
                 }
-                // Stub, Umsetzung im naechsten Commit.
-                Command::SetInsertSidechain { .. } => {}
+                Command::SetInsertSidechain {
+                    target,
+                    slot,
+                    source,
+                } => {
+                    // Eine unbekannte Quellspur wird ignoriert, `None` loest die Quelle immer.
+                    let known = source.is_none_or(|src| src < self.tracks.len());
+                    if let Some(chain) = self.chain_mut(target).filter(|_| known) {
+                        chain.set_sidechain(slot, source);
+                    }
+                }
                 Command::SetInsertParam {
                     target,
                     slot,
@@ -560,17 +580,34 @@ impl Engine {
                 }
             }
 
-            bl.fill(0.0);
-            br.fill(0.0);
-            for ((sampler, &(gl, gr)), chain) in self
+            // Erst alle Sampler in die Schluesselpuffer: so liegt der Schluessel jeder Spur vor,
+            // bevor irgendeine Kette laeuft, egal in welcher Reihenfolge die Spuren stehen.
+            for ((sampler, kl), kr) in self
                 .samplers
                 .iter_mut()
-                .zip(self.gains.iter())
-                .zip(self.inserts.iter_mut())
+                .zip(self.key_l.iter_mut())
+                .zip(self.key_r.iter_mut())
             {
-                sampler.render(sl, sr);
+                if let (Some(kl), Some(kr)) = (kl.get_mut(..n), kr.get_mut(..n)) {
+                    sampler.render(kl, kr);
+                }
+            }
+            bl.fill(0.0);
+            br.fill(0.0);
+            for (((chain, &(gl, gr)), kl), kr) in self
+                .inserts
+                .iter_mut()
+                .zip(self.gains.iter())
+                .zip(self.key_l.iter())
+                .zip(self.key_r.iter())
+            {
+                let (Some(kl), Some(kr)) = (kl.get(..n), kr.get(..n)) else {
+                    break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK
+                };
+                sl.copy_from_slice(kl);
+                sr.copy_from_slice(kr);
                 // Pre Fader: die Inserts sehen das Signal vor Gain, Pan und Mute.
-                chain.process(sl, sr);
+                chain.process_keyed(sl, sr, &self.key_l, &self.key_r);
                 for (((dl, dr), &l), &r) in bl
                     .iter_mut()
                     .zip(br.iter_mut())
@@ -587,7 +624,8 @@ impl Engine {
                 *dr = sanitize(*dr * self.master);
             }
             // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
-            self.master_inserts.process(bl, br);
+            self.master_inserts
+                .process_keyed(bl, br, &self.key_l, &self.key_r);
             self.limiter.process(bl, br);
             // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
@@ -812,7 +850,7 @@ mod tests {
     fn loud_input_never_exceeds_the_ceiling() {
         let (mut e, mut tx) = loud_engine();
         tx.send(Command::Play).unwrap();
-        let mut buf = vec![0.0f32; 2 * 30_000];
+        let mut buf = vec![0.0f32; 2 * 36_000];
         // Blockgroessen, die nicht zur internen Stueckelung passen.
         for block in buf.chunks_mut(2 * 333) {
             e.render(block);
@@ -1166,7 +1204,7 @@ mod tests {
         e.render(&mut [0.0; 64]);
     }
 
-    /// Engine mit stummer Kick (nur als Schluessel) und einem Pad, das durchgehend klingt.
+    /// Engine mit unhoerbarer Kick (Gain 0, nur als Schluessel) und einem Pad, das durchgehend klingt.
     /// Die Kick schlaegt bei Step 4 an (Frame 22050 bei 120 BPM), das Pad bei Step 0.
     fn duck_engine(sidechain: Option<Option<usize>>) -> Engine {
         let (mut tx, rx) = command_queue(SR);
@@ -1181,9 +1219,11 @@ mod tests {
             Track::new("pad", pad, pattern(&[0])),
         ];
         let mut e = Engine::new(SR, rx, tracks);
-        tx.send(Command::SetMute {
+        // Gain 0 macht die Kick unhoerbar, der Schluessel liegt davor. Mute taete es nicht: eine
+        // stumme Spur feuert ihre Steps gar nicht erst.
+        tx.send(Command::SetGain {
             track: 0,
-            mute: true,
+            gain: 0.0,
         })
         .unwrap();
         if let Some(source) = sidechain {
@@ -1194,7 +1234,7 @@ mod tests {
                 kind: Some(InsertKind::Compressor),
             })
             .unwrap();
-            for (param, value) in [(0, -30.0), (1, 20.0), (3, 0.5), (4, 50.0)] {
+            for (param, value) in [(0, -30.0), (1, 20.0), (3, 0.5), (4, 30.0)] {
                 tx.send(Command::SetInsertParam {
                     target: t,
                     slot: 0,
@@ -1215,9 +1255,9 @@ mod tests {
         e
     }
 
-    /// Effektivwert der linken Seite in den Frames `from..to` eines Laufs von 30000 Frames.
+    /// Effektivwert der linken Seite in den Frames `from..to` eines Laufs von 36000 Frames.
     fn duck_rms(mut e: Engine, from: usize, to: usize) -> f32 {
-        let mut out = vec![0.0f32; 2 * 30_000];
+        let mut out = vec![0.0f32; 2 * 36_000];
         for block in out.chunks_mut(2 * 500) {
             e.render(block);
         }
@@ -1227,7 +1267,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn kick_ducks_the_pad_only_while_it_plays() {
         let plain = |from, to| duck_rms(duck_engine(None), from, to);
         let keyed = |from, to| duck_rms(duck_engine(Some(Some(0))), from, to);
@@ -1243,7 +1282,7 @@ mod tests {
             during_keyed < during_plain * 0.3,
             "Pad nicht abgesenkt: {during_keyed} gegen {during_plain}"
         );
-        let (after_plain, after_keyed) = (plain(28_000, 30_000), keyed(28_000, 30_000));
+        let (after_plain, after_keyed) = (plain(34_000, 36_000), keyed(34_000, 36_000));
         assert!(
             (after_keyed / after_plain - 1.0).abs() < 0.1,
             "Pad kommt nicht zurueck: {after_keyed} gegen {after_plain}"
@@ -1251,10 +1290,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_a_source_the_kick_does_not_duck_the_pad() {
         // Eigenes Signal als Schluessel: das Pad liegt gleichmaessig ueber der Schwelle,
-        // die Kick (stumm) aendert nichts daran.
+        // die Kick (Gain 0) aendert nichts daran.
         let own = |from, to| duck_rms(duck_engine(Some(None)), from, to);
         let before = own(12_000, 20_000);
         let during = own(22_300, 24_000);
@@ -1265,13 +1303,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_track_can_key_itself_without_a_cycle() {
         // Der Schluessel ist das Signal vor allen Inserts, ein Kreis ist nicht moeglich.
         // Eigene Spur an erster Stelle heisst: dasselbe Ergebnis wie ohne Quelle.
         let render = |source| {
             let mut e = duck_engine(Some(source));
-            let mut out = vec![0.0f32; 2 * 30_000];
+            let mut out = vec![0.0f32; 2 * 36_000];
             for block in out.chunks_mut(2 * 500) {
                 e.render(block);
             }
@@ -1288,7 +1325,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sidechain_command_validates_source_and_slot_kind() {
         let (mut e, mut tx) = demo_engine(SR);
         let t = InsertTarget::Track(0);

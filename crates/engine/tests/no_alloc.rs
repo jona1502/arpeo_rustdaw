@@ -186,7 +186,6 @@ fn render_with_inserts_and_kind_switches_does_not_allocate() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn render_with_sidechain_and_all_kinds_does_not_allocate() {
     use rustdaw_engine::{InsertKind, InsertTarget};
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

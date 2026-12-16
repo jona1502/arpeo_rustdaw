@@ -73,6 +73,16 @@
 //! | Bitcrusher | 1    | Ziel Abtastrate in Hz (100 bis 192000, Start 12000)    |
 //! | Bitcrusher | 2    | Mischung (0 bis 1, Start 1)                            |
 //!
+//! Sidechain: Ein Kompressor Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
+//! `SetInsertSidechain`). Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
+//! allen Inserts, vor Gain, Pan und Mute (Pre Fader), aus dem aktuellen Block. Weil er vor jedem
+//! Insert abgegriffen wird, haengt er nie von einer Insert Kette ab: es gibt keine Kreise, auch
+//! nicht, wenn eine Spur sich selbst oder zwei Spuren sich gegenseitig als Quelle nehmen. Gain
+//! und Pan der Quellspur aendern den Schluessel nicht, auch bei Gain 0 schluesselt sie weiter.
+//! Mute dagegen hindert die Spur, ihre Steps anzuschlagen, dann gibt es keinen neuen Schluessel. Die Engine rendert dafuer erst alle Sampler
+//! in feste Schluesselpuffer und fuehrt danach die Ketten aus. Auch der Master Kompressor kann
+//! eine Spur als Quelle nehmen. Eine neue Art im Platz loest die Quelle.
+//!
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
 //! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //! Der Limiter als Insert hat seine Vorausschau Latenz (1 ms), sie wird nicht ausgeglichen.
@@ -326,6 +336,8 @@ impl InsertFx {
 struct InsertSlot {
     fx: Option<Box<InsertFx>>,
     bypass: bool,
+    /// Spurindex der Schluesselquelle, nur fuer einen Kompressor.
+    sidechain: Option<usize>,
 }
 
 /// Feste Kette von `INSERT_SLOTS` Plaetzen. Die Plaetze sind leer angelegt, Instanzen kommen
@@ -342,6 +354,7 @@ impl InsertChain {
             slots: std::array::from_fn(|_| InsertSlot {
                 fx: None,
                 bypass: false,
+                sidechain: None,
             }),
             sample_rate,
         }
@@ -371,12 +384,36 @@ impl InsertChain {
         if s.fx.as_ref().is_some_and(|old| old.kind() == fx.kind()) {
             return Some(fx);
         }
+        // Eine neue Art ist eine frische Instanz, eine alte Quelle gilt nicht mehr.
+        s.sidechain = None;
         s.fx.replace(fx)
     }
 
     /// Leert den Platz und gibt die alte Instanz zurueck, `None` bei leerem Platz.
     pub fn clear(&mut self, slot: usize) -> Option<Box<InsertFx>> {
-        self.slots.get_mut(slot).and_then(|s| s.fx.take())
+        self.slots.get_mut(slot).and_then(|s| {
+            s.sidechain = None;
+            s.fx.take()
+        })
+    }
+
+    /// Setzt die Schluesselquelle eines Kompressor Platzes. `None` loest sie und gilt fuer jeden
+    /// bekannten Platz, eine Quelle nimmt nur ein Platz mit Kompressor an. Ob die Spur existiert,
+    /// prueft der Aufrufer. Liefert `true`, wenn der Wert gilt.
+    pub fn set_sidechain(&mut self, slot: usize, source: Option<usize>) -> bool {
+        if source.is_some() && self.kind(slot) != Some(InsertKind::Compressor) {
+            return false;
+        }
+        let Some(s) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        s.sidechain = source;
+        true
+    }
+
+    /// Schluesselquelle des Platzes, `None` ohne Quelle oder bei Index ausserhalb.
+    pub fn sidechain(&self, slot: usize) -> Option<usize> {
+        self.slots.get(slot).and_then(|s| s.sidechain)
     }
 
     /// Bequemer Weg fuer Offline Code und Tests: baut die Instanz selbst und gibt die alte
@@ -417,15 +454,37 @@ impl InsertChain {
     }
 
     /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht im Bypass
-    /// sind. Eine leere Kette fasst die Puffer nicht an.
+    /// sind. Eine leere Kette fasst die Puffer nicht an. Ein Kompressor hoert auf sein eigenes
+    /// Eingangssignal.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        for fx in self
-            .slots
-            .iter_mut()
-            .filter(|s| !s.bypass)
-            .filter_map(|s| s.fx.as_deref_mut())
-        {
-            fx.process(left, right);
+        self.process_keyed(left, right, &[], &[]);
+    }
+
+    /// Wie `process`, ein Kompressor mit Quelle hoert aber auf deren Schluessel: `key_l[i]` und
+    /// `key_r[i]` sind die Kanaele der Spur `i` im selben Block (mindestens so lang wie `left`).
+    /// Fehlt die Spur oder ist ihr Puffer zu kurz, hoert der Kompressor auf sich selbst.
+    pub fn process_keyed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key_l: &[Vec<f32>],
+        key_r: &[Vec<f32>],
+    ) {
+        let n = left.len().min(right.len());
+        for s in self.slots.iter_mut().filter(|s| !s.bypass) {
+            let Some(fx) = s.fx.as_deref_mut() else {
+                continue;
+            };
+            if let (InsertFx::Compressor(c), Some(src)) = (&mut *fx, s.sidechain)
+                && let (Some(kl), Some(kr)) = (
+                    key_l.get(src).and_then(|k| k.get(..n)),
+                    key_r.get(src).and_then(|k| k.get(..n)),
+                )
+            {
+                c.process_sidechain(left, right, kl, kr);
+            } else {
+                fx.process(left, right);
+            }
         }
     }
 }
