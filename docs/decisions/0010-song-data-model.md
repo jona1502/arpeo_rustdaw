@@ -89,3 +89,21 @@ Die Zeitleiste bearbeitet Clips mit dem Werkzeug Auswahl. Die Logik liegt ohne g
 * Die Engine bekommt noch keine Clips (Schnappschüsse kommen später), der Edit erzeugt wie `TrackFlagEdit` keine Befehle.
 * Die Kennungsvergabe aus der Kopie der Ansicht ist ein Behelf, solange das Projekt in der Song Seite liegt und die Ansicht nur einen `Arc` kennt. Gehört der Zähler später einer Stelle, kann `reserve_ids` entfallen.
 * Offen: Mehrfachauswahl, Rahmenauswahl und Schere (haben noch keine Logik), Kürzen oder Verdrängen überlappender Clips, Länge nach dem Ende des Materials begrenzen (braucht die Länge der Audio Datei im Modell), Alt als Snap Umgehung, Scrollen beim Ziehen an den Rand, Ziehen über die Grenzen der Zeitleiste hinaus (das Loslassen außerhalb schließt den Zug mit dem letzten Stand ab).
+
+## Nachtrag Inserts
+
+Die Insert Plätze der Spurliste sind bedienbar (nur Oberfläche und Projektdaten, die Effekte verarbeiten noch nichts, das DSP ist Aufgabe von Spur A).
+
+### Entscheidung
+
+* **Eingebaute Effekte als Konstante.** `song::inserts::EFFECTS` listet EQ, Comp, Sat, DeEss, Reverb, Delay, Gate und Limiter. Der Kurzname steht im Chip und wird als `Slot::Plugin { name, bypass: false }` gespeichert, der lange Name erscheint nur in der Auswahl. `model` bleibt unverändert, der Name ist weiter ein freier Text.
+* **Eingesetzt wird im angeklickten Platz.** Jeder freie Platz zeigt sein eigenes Plus Feld, der Platz ist also eindeutig. Ein Aufrücken auf den ersten freien Platz links davon wurde verworfen: Die Reihenfolge der Plätze ist die Reihenfolge der Signalkette, und Lücken sind gewollt (etwa ein Limiter in J).
+* **Chip Menü.** Linksklick oder Rechtsklick auf einen Chip öffnet ein kleines Menü: Bypass an oder aus (der Chip ist dann mit `text_dim` gedimmt), nach links, nach rechts, Entfernen. Verschieben tauscht mit dem Nachbarplatz (ein freier Nachbar ist ein Tausch mit `Slot::Empty`), an A nach links und an J nach rechts geht es nicht. Verschieben über die Fenstergrenze (E nach F) ist erlaubt, das Plugin verschwindet dann aus dem gezeigten Fenster.
+* **Zwei Edits.** `SetSlotEdit { track, name, slot, old, new }` deckt Einsetzen, Entfernen und Bypass ab, Zurücknehmen schreibt `old` zurück. `MoveSlotEdit { track, name, plugin, from, to }` tauscht zwei Plätze, Zurücknehmen tauscht noch einmal. Beide leben in `song/inserts.rs` (nicht in `history.rs`), implementieren `Edit` mit `apply_project` und `revert_project` und fassen nie zusammen. Eine fehlende Spur oder ein Platz außerhalb von 0 bis 9 lässt das Projekt unberührt.
+* **Aufzeichnung.** `SongPage` wendet den Edit sofort an und meldet `SongEvent::Insert(Box<InsertEdit>)`, die Shell legt ihn in die gemeinsame Historie. Undo und Redo laufen wie bei den Spurschaltern über `undo_in` und `redo_in`.
+* **Alle Spuren.** Es gibt keine Unterscheidung nach Art, die Logik gilt für A-E und F-J und für normale wie Send Spuren. Der Platz ergibt sich aus Fenster und Position (`slot_of_cell`, `cell_of_slot`).
+
+### Folgen
+
+* Das Menü schließt bei Klick daneben, nicht mit Escape (es gibt kein neues Tastenkürzel).
+* Spurschnappschüsse für die Engine (siehe oben) müssen später entscheiden, wie `name` auf einen echten Effekt abgebildet wird. Bis dahin ist der Name nur Anzeige.
