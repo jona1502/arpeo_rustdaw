@@ -1344,6 +1344,12 @@ impl TimelineView {
         }
     }
 
+    /// Übernimmt eine offene Eingabe (Namen, Position), etwa weil die Seite verschwindet. Ohne
+    /// Eingabe passiert nichts.
+    pub fn finish_editing(&mut self, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
+    }
+
     fn cancel_editing(&mut self, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
             cx.notify();

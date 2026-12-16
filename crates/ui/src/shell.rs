@@ -782,6 +782,10 @@ impl Shell {
     /// Zeigt die Seite im Hauptbereich.
     pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            if self.page == Page::Song {
+                self.song_page
+                    .update(cx, |song, cx| song.finish_timeline_input(cx));
+            }
             self.page = page;
             cx.notify();
         }
