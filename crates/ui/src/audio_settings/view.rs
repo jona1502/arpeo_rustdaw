@@ -10,7 +10,7 @@ use gpui::{
     Window, div, px,
 };
 
-use super::devices::{AudioSelection, DeviceList};
+use super::devices::{AudioSelection, DeviceList, StreamTiming};
 use super::model::{MessageKind, SettingsModel};
 use crate::assets::{Icon, icon};
 use crate::design::{
@@ -123,6 +123,13 @@ impl AudioSettings {
     pub fn failed(&mut self, text: String, cx: &mut Context<Self>) {
         self.model.apply_failed(text);
         cx.notify();
+    }
+
+    /// Setzt die Messung des laufenden Streams und zeichnet nur bei einer Änderung neu.
+    pub fn set_timing(&mut self, timing: Option<StreamTiming>, cx: &mut Context<Self>) {
+        if self.model.set_timing(timing) {
+            cx.notify();
+        }
     }
 
     /// Setzt den Zähler der Aussetzer und zeichnet nur bei einer Änderung neu.
@@ -367,6 +374,12 @@ impl Render for AudioSettings {
                         Some("aus Puffer und Rate"),
                         &t,
                         value(m.latency_text()),
+                    ))
+                    .child(row(
+                        "Gemessen",
+                        Some("Block und Ausgabe Latenz laut Treiber"),
+                        &t,
+                        value(m.timing_text()),
                     ))
                     .child(row("Aussetzer", None, &t, dropouts))
                     .child(div().min_h(px(16.0)).children(status))
