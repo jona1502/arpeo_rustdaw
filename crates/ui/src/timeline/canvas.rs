@@ -33,6 +33,7 @@ use gpui::{
 };
 use rustdaw_model::{Clip, ClipContent, ClipId, Project, Rgb, Tick, TimeSig, Track};
 
+use super::edit::Preview;
 use super::geometry::{
     Rect, clip_rect, row_top, rows_view_h, visible_chords, visible_clips, visible_columns,
     visible_rows, visible_sections,
@@ -77,6 +78,9 @@ pub struct TimelineInput {
     pub row_h: f32,
     /// Snap Raster, bestimmt die feinen Rasterlinien.
     pub snap: Snap,
+    /// Vorschau eines gezogenen Clips. Der Clip steht dann an seinem Ziel statt am alten Platz
+    /// (bei einer Kopie bleibt auch das Original stehen).
+    pub preview: Option<Preview>,
 }
 
 /// Taktart am linken Rand des Ausschnitts, sie bestimmt das Raster. Taktart Wechsel im
@@ -197,6 +201,7 @@ fn paint_rows(
         ));
     }
 
+    let ghost = input.preview.and_then(|pv| preview_clip(project, pv));
     let count = project.tracks.len() + input.extra_rows;
     let range = visible_rows(count, input.row_h, input.scroll_y, rows_h);
     for index in range {
@@ -209,7 +214,12 @@ fn paint_rows(
         let Some(track) = project.tracks.get(index) else {
             continue;
         };
+        let hidden = input.preview.filter(|pv| !pv.copy).map(|pv| pv.clip);
         for clip in visible_clips(track, viewport) {
+            // Ein gezogener Clip wird nur an seinem Ziel gezeichnet.
+            if hidden == Some(clip.id) {
+                continue;
+            }
             let rect = clip_rect(clip, viewport, top, input.row_h);
             if rect.w < 1.0 {
                 continue;
@@ -219,7 +229,34 @@ fn paint_rows(
                 clip, track, rect, selected, viewport, peaks, t, frame, window, cx,
             );
         }
+        // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
+        if let Some((_, clip)) = ghost.as_ref().filter(|(pv, _)| pv.track == track.id) {
+            let rect = clip_rect(clip, viewport, top, input.row_h);
+            if rect.w >= 1.0 {
+                paint_clip(
+                    clip, track, rect, true, viewport, peaks, t, frame, window, cx,
+                );
+            }
+        }
     }
+}
+
+/// Der gezogene Clip mit den Werten der Vorschau, `None` wenn es ihn nicht mehr gibt.
+fn preview_clip(project: &Project, pv: Preview) -> Option<(Preview, Clip)> {
+    let origin = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == pv.clip)?;
+    Some((
+        pv,
+        Clip {
+            start: pv.start,
+            length: pv.length,
+            offset: pv.offset,
+            ..origin.clone()
+        },
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]

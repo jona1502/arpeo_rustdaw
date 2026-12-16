@@ -33,6 +33,7 @@ use crate::pages::beat::BeatPage;
 use crate::pages::song::{SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::song::import::{AudioProbe, DropTarget};
+use crate::song::inserts::InsertEdit;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
 use crate::transport::{TogglePlay, TransportState};
@@ -270,6 +271,11 @@ impl Shell {
                 SongEvent::Status(text) => {
                     shell.status = Some((text.clone().into(), Instant::now()));
                 }
+                SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::Insert(edit) => match &**edit {
+                    InsertEdit::Set(e) => shell.state.record(e.clone()),
+                    InsertEdit::Move(e) => shell.state.record(e.clone()),
+                },
             }
             cx.notify();
         });

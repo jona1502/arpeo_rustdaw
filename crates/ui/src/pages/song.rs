@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use gpui::{
     AppContext, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollEvent, Styled, Subscription, Window, div, px,
+    ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Window, div, px,
 };
 use rustdaw_model::{ClipId, Project, TrackId};
 use rustdaw_protocol::Event;
@@ -33,12 +33,14 @@ use crate::song::import::{
     AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, plan_import,
     probe_files, target_rejects_audio,
 };
+use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::send_track::new_send_edit;
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::song::wiring::{
     SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
 };
 use crate::theme::Theme;
+use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
@@ -56,6 +58,24 @@ pub enum SongEvent {
     ImportAudio(Box<ImportAudioEdit>),
     /// Meldung für die Titelleiste, etwa das Ergebnis eines Imports.
     Status(String),
+    /// Die Seite hat einen Clip bearbeitet (verschoben, gekürzt, kopiert, gelöscht,
+    /// dupliziert). Der Edit ist schon angewendet.
+    ClipEdit(Box<ReplaceClipEdit>),
+    /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
+    /// Der Edit ist schon angewendet.
+    Insert(Box<InsertEdit>),
+}
+
+/// Das offene Menü an einem Insert Platz: Effektauswahl bei freiem, Chip Menü bei belegtem
+/// Platz. Welches von beiden, folgt dem Inhalt des Platzes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InsertMenu {
+    /// Spur des Platzes.
+    pub track: TrackId,
+    /// Platz in der Spur, 0 bis 9.
+    pub slot: usize,
+    /// Stelle im Fenster, an der das Menü erscheint (Klickposition).
+    pub at: Point<Pixels>,
 }
 
 /// Die Song Seite mit Spurliste.
@@ -71,6 +91,8 @@ pub struct SongPage {
     /// Die eine Quelle der senkrechten Scroll Position von Spurliste und Zeitleiste.
     scroll: SharedScroll,
     /// Der gewählte Clip der Zeitleiste mit seiner Spur.
+    /// Offenes Menü an einem Insert Platz.
+    insert_menu: Option<InsertMenu>,
     selected: Option<(TrackId, ClipId)>,
     /// Die Audio Dateien des Projekts: Pfad, Dauer und grobe Spitzenwerte je [`AssetId`].
     ///
@@ -122,6 +144,7 @@ impl SongPage {
             toolstrip,
             timeline,
             scroll: SharedScroll::default(),
+            insert_menu: None,
             selected: None,
             _subscriptions: subscriptions,
         }
@@ -304,6 +327,59 @@ impl SongPage {
         cx.notify();
     }
 
+    /// Öffnet das Menü am Insert Platz `slot` der Spur an der Stelle `at`.
+    pub fn open_insert_menu(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.insert_menu = Some(InsertMenu { track, slot, at });
+        cx.notify();
+    }
+
+    /// Schließt das Insert Menü.
+    pub fn close_insert_menu(&mut self, cx: &mut Context<Self>) {
+        if self.insert_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Setzt den Effekt `effect` (Index in [`EFFECTS`]) in den Platz des offenen Menüs.
+    ///
+    /// Der Platz ist der angeklickte: Plus Felder stehen an ihrem Platz, ein Aufrücken nach
+    /// links gäbe es nur auf Kosten der Reihenfolge der Kette.
+    pub fn pick_effect(&mut self, effect: usize, cx: &mut Context<Self>) {
+        let menu = self.insert_menu.take();
+        cx.notify();
+        let (Some(menu), Some(effect)) = (menu, EFFECTS.get(effect)) else {
+            return;
+        };
+        if let Some(edit) = inserts::insert_edit(&self.project, menu.track, menu.slot, effect) {
+            self.apply_insert(InsertEdit::Set(edit), cx);
+        }
+    }
+
+    /// Führt die Aktion `action` am Platz des offenen Menüs aus.
+    pub fn chip_action(&mut self, action: ChipAction, cx: &mut Context<Self>) {
+        let menu = self.insert_menu.take();
+        cx.notify();
+        let Some(menu) = menu else { return };
+        if let Some(edit) = inserts::action_edit(&self.project, menu.track, menu.slot, action) {
+            self.apply_insert(edit, cx);
+        }
+    }
+
+    /// Wendet einen Insert Edit an und meldet ihn.
+    fn apply_insert(&mut self, edit: InsertEdit, cx: &mut Context<Self>) {
+        self.edit_project(cx, |project| match &edit {
+            InsertEdit::Set(e) => e.apply_project(project),
+            InsertEdit::Move(e) => e.apply_project(project),
+        });
+        cx.emit(SongEvent::Insert(Box::new(edit)));
+    }
+
     /// Snap und Zoom der Werkzeugleiste gehören der Zeitleiste.
     fn on_toolstrip(&mut self, event: &ToolstripEvent, cx: &mut Context<Self>) {
         self.timeline
@@ -312,20 +388,28 @@ impl SongPage {
 
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
     fn on_timeline(&mut self, event: &TimelineEvent, cx: &mut Context<Self>) {
-        match *event {
+        match event {
             // Die Engine kennt noch kein Springen, der Kopf wandert nur in der Anzeige. Der
             // nächste Ereignis der Engine setzt ihn wieder.
             TimelineEvent::Seek(tick) => self
                 .timeline
-                .update(cx, |timeline, cx| timeline.set_playhead(tick, cx)),
-            TimelineEvent::Select(selection) => self.selected = selection,
+                .update(cx, |timeline, cx| timeline.set_playhead(*tick, cx)),
+            TimelineEvent::Select(selection) => self.selected = *selection,
             // Die Zeitleiste steht schon dort, nur die Spurliste muss folgen.
             TimelineEvent::ScrollYChanged(y) => {
-                if self.scroll.from_timeline(y) {
+                if self.scroll.from_timeline(*y) {
                     cx.notify();
                 }
             }
             TimelineEvent::ViewportChanged(_) => {}
+            // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
+            // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
+            TimelineEvent::Edit(edit) => {
+                edit.reserve_ids(&mut self.project);
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::ClipEdit(edit.clone()));
+                self.project_edited(cx);
+            }
         }
     }
 
@@ -407,12 +491,16 @@ impl Render for SongPage {
                     .child(separator(TRACK_NAME_W - 1.0))
                     .child(separator(TRACK_NAME_W + INSERTS_W - 1.0)),
             );
+        let menu = self
+            .insert_menu
+            .and_then(|m| track_list::insert_menu(&self.project, &m, &t, cx));
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(Hsla::from(t.background))
             // Werkzeugleiste über die ganze Breite.
+            .children(menu)
             .child(self.toolstrip.clone())
             .child(
                 div()
