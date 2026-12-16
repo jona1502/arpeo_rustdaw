@@ -650,8 +650,7 @@ impl Engine {
                 }
                 Command::Seek { tick } => self.playback.seek(tick, self.playing, &mut self.rx),
                 Command::SetLoop { on } => self.playback.set_loop(on),
-                // Stub, folgt im naechsten Commit.
-                Command::SetPlanTrack { .. } => {}
+                Command::SetPlanTrack { track, value } => self.playback.set_track(track, value),
             }
         }
     }

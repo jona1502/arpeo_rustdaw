@@ -92,7 +92,6 @@ fn max_step(out: &[[f32; 2]], ch: usize) -> f32 {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_fader_move_is_heard_within_the_ramp_without_a_plan_swap() {
     for block in [1usize, 37, 256, 1000] {
         let (mut e, mut tx, pos) = playing(plan(1, vec![left()], vec![dc(0, 0.4)]));
@@ -110,7 +109,6 @@ fn a_fader_move_is_heard_within_the_ramp_without_a_plan_swap() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn pan_moves_live() {
     let (mut e, mut tx, _) = playing(plan(1, vec![left()], vec![dc(0, 0.4)]));
     set(&mut tx, 0, PlanTrackValue::Pan(1.0));
@@ -122,7 +120,6 @@ fn pan_moves_live() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn mute_and_solo_apply_live_and_fade() {
     let (mut e, mut tx, _) = playing(plan(1, vec![left(), right()], vec![dc(0, 0.3), dc(1, 0.2)]));
     let lat = e.latency_samples();
@@ -151,7 +148,6 @@ fn mute_and_solo_apply_live_and_fade() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_track_muted_by_the_plan_can_be_unmuted_live() {
     let muted = PlanTrack {
         mute: true,
@@ -165,7 +161,6 @@ fn a_track_muted_by_the_plan_can_be_unmuted_live() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_new_plan_brings_its_own_start_values() {
     // Die app schickt jeden Plan mit den aktuellen Werten des Modells (sie traegt Live Werte
     // auch in einen noch wartenden Plan ein). Mit dem Tausch gelten deshalb die Werte des Plans.
@@ -200,7 +195,6 @@ fn a_new_plan_brings_its_own_start_values() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn live_values_reach_the_notes_of_a_track() {
     let mut p = plan(1, vec![left()], vec![]);
     p.notes = vec![
@@ -239,7 +233,6 @@ fn live_values_reach_the_notes_of_a_track() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn bad_values_and_unknown_tracks_change_nothing() {
     let (mut e, mut tx, _) = playing(plan(1, vec![left()], vec![dc(0, 0.4)]));
     set(&mut tx, 0, PlanTrackValue::Gain(f32::NAN));
@@ -255,7 +248,6 @@ fn bad_values_and_unknown_tracks_change_nothing() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn live_values_without_a_plan_do_nothing() {
     let (mut e, mut tx) = demo_engine(SR as f32);
     set(&mut tx, 0, PlanTrackValue::Gain(0.0));
@@ -266,7 +258,6 @@ fn live_values_without_a_plan_do_nothing() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn tracks_past_the_mixer_play_with_their_plan_values() {
     let n = PLAN_MIX_TRACKS + 1;
     let mut tracks = vec![PlanTrack::default(); n];

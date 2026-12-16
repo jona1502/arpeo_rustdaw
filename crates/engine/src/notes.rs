@@ -16,19 +16,19 @@
 //! jedes Ein ein Aus hat. Laeuft die Warteschlange eines Synths in einem Stueck voll, fallen Ein
 //! und Aus einer Note gemeinsam weg, und ein Aus, das nicht mehr passt, greift am Ende des Stuecks.
 //!
-//! **Mischung.** Jedes Instrument laeuft ueber Pegel, Pan, Mute und Solo seiner Plan Spur, als
-//! Rampe ueber [`PARAM_RAMP_MS`], in dieselbe Summe wie die Audio Bereiche. Die Ueberblendung der
-//! Bereiche (Schweif) gilt fuer Noten nicht, sie blenden ueber ihre Huellkurven.
+//! **Mischung.** Jedes Instrument spielt in den Bus seiner Plan Spur im [`PlanMixer`], dort laeuft
+//! es mit den Audio Bereichen der Spur ueber deren Fader (Pegel, Pan, Mute und Solo als Rampe ueber
+//! `PARAM_RAMP_MS`, live aenderbar). Die Ueberblendung der Bereiche (Schweif) gilt fuer Noten nicht,
+//! sie blenden ueber ihre Huellkurven.
 //!
 //! **Speicher.** Alles wird in [`NoteBank::new`] angelegt, `render` und die anderen Methoden
 //! allokieren nicht, sperren nicht und geben nichts frei.
 
-use crate::engine::{NOTE_RELEASE_SECONDS, PARAM_RAMP_MS, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS};
+use crate::engine::{NOTE_RELEASE_SECONDS, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS};
 use crate::plan::Plan;
-use crate::playback::pan_gains;
+use crate::plan_mix::{PLAN_MIX_TRACKS, PlanMixer};
 use rustdaw_dsp::envelope::AdsrParams;
 use rustdaw_dsp::osc::Waveform;
-use rustdaw_dsp::smooth::{Ramp, ramp_len};
 use rustdaw_dsp::svf::FilterMode;
 use rustdaw_dsp::synth::{Synth, SynthParams};
 use rustdaw_dsp::voices::{StealPolicy, VoiceMode};
@@ -69,12 +69,13 @@ fn instrument_params() -> SynthParams {
     }
 }
 
-/// Die Instrumente der Plan Spuren mit ihren Fadern.
+// Jedes Instrument braucht einen Bus im Mixer.
+const _: () = assert!(PLAN_NOTE_TRACKS <= PLAN_MIX_TRACKS);
+
+/// Die Instrumente der Plan Spuren.
 pub(crate) struct NoteBank {
     /// Ein Instrument je Plan Spur, Index wie `Plan::tracks`.
     instruments: Box<[Synth<NOTE_VOICES>]>,
-    /// Faktor links und rechts je Spur aus Pegel, Pan, Mute und Solo, als Rampe zum Ziel.
-    faders: Box<[(Ramp, Ramp)]>,
     /// Ob im laufenden Stueck Ereignisse fuer das Instrument eingeplant sind.
     pending: Box<[bool]>,
     /// Je Instrument die Tonhoehen (ein Bit je Tonhoehe 0 bis 255), deren Ein nicht mehr in die
@@ -97,11 +98,8 @@ impl NoteBank {
                 s
             })
             .collect();
-        let ramp = ramp_len(PARAM_RAMP_MS / 1000.0, sample_rate);
         Self {
             instruments,
-            faders: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_NOTE_TRACKS]
-                .into_boxed_slice(),
             pending: vec![false; PLAN_NOTE_TRACKS].into_boxed_slice(),
             dropped: vec![[0; 2]; PLAN_NOTE_TRACKS].into_boxed_slice(),
             scratch_l: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
@@ -119,41 +117,18 @@ impl NoteBank {
         self.dropped.fill([0; 2]);
     }
 
-    /// Uebernimmt Pegel, Pan, Mute und Solo der Spuren eines neuen Plans als Ziel der Fader.
-    /// Ein stilles Instrument springt auf das Ziel, ein klingendes faehrt die Rampe.
-    pub(crate) fn set_tracks(&mut self, plan: &Plan) {
-        let solo = plan.tracks.iter().any(|t| t.solo);
-        for (i, ((fl, fr), s)) in self
-            .faders
-            .iter_mut()
-            .zip(self.instruments.iter())
-            .enumerate()
-        {
-            let (gl, gr) = match plan.tracks.get(i) {
-                Some(t) if !t.mute && (!solo || t.solo) => pan_gains(t.pan, t.gain),
-                _ => (0.0, 0.0),
-            };
-            fl.set_target(gl);
-            fr.set_target(gr);
-            if s.active_voices() == 0 {
-                fl.snap();
-                fr.snap();
-            }
-        }
-    }
-
-    /// Plant die Noten von `plan` in `[pos, pos + frames)` ein (nur wenn `play`) und mischt alle
-    /// Instrumente additiv in `out_l` und `out_r`. Klingende Stimmen rechnen auch ohne `play`
-    /// weiter, damit sie ausklingen. Hoechstens [`NOTE_BLOCK`] Frames, der Rest bleibt unberuehrt.
+    /// Plant die Noten von `plan` in `[pos, pos + n)` ein (nur wenn `play`) und mischt jedes
+    /// klingende Instrument additiv in den Bus seiner Spur im `mixer`. Klingende Stimmen rechnen
+    /// auch ohne `play` weiter, damit sie ausklingen. Hoechstens [`NOTE_BLOCK`] Frames.
     pub(crate) fn render(
         &mut self,
         plan: &Plan,
         play: bool,
         pos: u64,
-        out_l: &mut [f32],
-        out_r: &mut [f32],
+        mixer: &mut PlanMixer,
+        n: usize,
     ) {
-        let n = out_l.len().min(out_r.len()).min(NOTE_BLOCK);
+        let n = n.min(NOTE_BLOCK);
         if play {
             self.schedule(plan, pos, n);
         }
@@ -161,28 +136,28 @@ impl NoteBank {
         else {
             return; // kann nicht vorkommen, n ist hoechstens NOTE_BLOCK
         };
-        for ((s, pending), (fl, fr)) in self
+        for (track, (s, pending)) in self
             .instruments
             .iter_mut()
             .zip(self.pending.iter_mut())
-            .zip(self.faders.iter_mut())
+            .enumerate()
         {
             if !*pending && s.active_voices() == 0 {
-                // Still: der Fader steht sofort auf dem Ziel, der Ausgang bleibt bitgleich.
-                fl.snap();
-                fr.snap();
                 continue;
             }
             *pending = false;
             s.render(sl, sr);
-            for (((dl, dr), &l), &r) in out_l
+            let Some((bl, br)) = mixer.bus(track, n) else {
+                continue; // kann nicht vorkommen, siehe die Pruefung oben
+            };
+            for (((dl, dr), &l), &r) in bl
                 .iter_mut()
-                .zip(out_r.iter_mut())
+                .zip(br.iter_mut())
                 .zip(sl.iter())
                 .zip(sr.iter())
             {
-                *dl += l * fl.tick();
-                *dr += r * fr.tick();
+                *dl += l;
+                *dr += r;
             }
         }
     }
@@ -280,12 +255,15 @@ mod tests {
 
     /// Rechnet `pieces` Stuecke ab `pos` und gibt die naechste Position zurueck.
     fn run(bank: &mut NoteBank, plan: &Plan, mut pos: u64, pieces: usize) -> u64 {
+        let mut mixer = PlanMixer::new(SR as f32);
         let mut l = [0.0f32; NOTE_BLOCK];
         let mut r = [0.0f32; NOTE_BLOCK];
         for _ in 0..pieces {
             l.fill(0.0);
             r.fill(0.0);
-            bank.render(plan, true, pos, &mut l, &mut r);
+            mixer.begin(plan);
+            bank.render(plan, true, pos, &mut mixer, NOTE_BLOCK);
+            mixer.finish(&mut l, &mut r);
             assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
             pos += NOTE_BLOCK as u64;
         }
@@ -296,7 +274,6 @@ mod tests {
     fn a_crowded_piece_leaves_no_hanging_note() {
         let plan = crowded_plan();
         let mut bank = NoteBank::new(SR as f32);
-        bank.set_tracks(&plan);
         let pos = run(&mut bank, &plan, 0, 1);
         assert!(bank.instruments[0].active_voices() > 0, "es klingt");
         // Release 0,15 s, danach ist alles still.
@@ -308,7 +285,6 @@ mod tests {
     fn the_off_of_a_dropped_note_on_is_dropped_too() {
         let plan = crowded_plan();
         let mut bank = NoteBank::new(SR as f32);
-        bank.set_tracks(&plan);
         let bit70 = [1u128 << 70, 0];
         let pos = run(&mut bank, &plan, 0, 1);
         assert_eq!(bank.dropped(0), bit70, "das Ein bei 250 passte nicht");
