@@ -4,7 +4,11 @@
 //! Wer die Engine tatsächlich betreibt (cpal Stream, Ringpuffer, Offline Render), steckt
 //! hinter [`EngineLink`] und wird von außen eingespeist, siehe [`crate::run`].
 
+use rustdaw_model::ParamId;
 use rustdaw_protocol::{Command, Event};
+
+/// Reserviert für die Master Lautstärke. value ist die lineare Verstärkung von 0.0 bis 2.0.
+pub const MASTER_VOLUME: ParamId = ParamId(u32::MAX - 1);
 
 /// Zweiseitiger Kanal zwischen Oberfläche und Engine.
 ///
