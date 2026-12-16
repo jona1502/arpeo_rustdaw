@@ -76,3 +76,12 @@ Der Nutzer legte mit "+ Spur" eine Spur an, zog eine MP3 darauf und bekam einen 
 * `model` und `protocol` bleiben unberührt, die Änderung liegt in `ui`.
 * Wer mehrere Dateien auf bestehende Spuren verteilen will, hält Alt.
 * Ob Alt beim Ablegen in jeder Plattform Umgebung ankommt (etwa Fenstermanager, die Alt Klicks für sich nehmen), ist von Hand zu prüfen.
+
+## Nachtrag: Feine Wellenform in jeder Zoomstufe
+
+* **Problem.** Die groben Spitzenwerte (`AudioInfo::peaks`, höchstens 65 536 Beträge) und die Spaltengrenze der Zeitleiste (`MAX_COLUMNS`) machten die Wellenform bei starkem Zoom grob und zeigten nur symmetrische Beträge.
+* **Daten.** Die Leseschichten der app (`audio_probe`, `decode_probe`) füttern beim Dekodieren zusätzlich `peak_detail::DetailBuilder`. Er hält keine Samples, nur Minimum und Maximum je 256 Frames über alle Kanäle (nicht ein Mittelwert der Kanäle, der sich auslöschen könnte), und baut daraus eine `PeakPyramid` aus `rustdaw-analysis` (`PeakPyramid::from_base`). Das Dekodieren bleibt im Hintergrund Task.
+* **Speichergrenze.** Ebene 0 hat höchstens 2^20 Blöcke zu 8 Bytes (8 MiB), alle Ebenen zusammen unter 16 MiB je Datei. Wird die Grenze erreicht (nach rund 2,7e8 Frames, etwa 100 Minuten bei 44,1 kHz), fasst der Sammler je zwei Blöcke zusammen und verdoppelt die Blockgröße. Minimum und Maximum bleiben erhalten, nur die feinste Auflösung wird gröber.
+* **Schichten.** `ui` kennt `analysis` nicht (TECHSTACK). `ui::song::peak_levels::PeakLevels` ist ein eigener kleiner Typ (Ebenen aus `(min, max)` je Block, Ebenenwahl, Abbildung auf Spalten), die app wandelt ihre Pyramide hinein. `AudioInfo::detail` und `AssetInfo::detail` sind `Option`, Demo Assets und einfache Leseschichten haben `None`.
+* **Zeichnen.** `PeakSource::detail` liefert Min/Max Spalten für den sichtbaren Ausschnitt eines Clips. Die Spalten (2 px) hängen an einem Raster ab Clip Beginn und flimmern beim Scrollen nicht. Die Ebene ist die gröbste, deren Blöcke nicht größer als eine Spalte sind. `offset` und `length` des Clips werden über `AssetInfo::nominal_ticks` auf Anteile der Datei abgebildet, Spalten hinter dem Dateiende sind still. Der Clip Gain skaliert beide Ränder (`gain::scale_range`), die Übersteuerungsmarke bleibt. Ohne Feindaten gilt weiter der Pfad mit dem `PeakCache` und dem Platzhalter.
+* **Offen.** Die groben `peaks` bleiben vorerst für die Rückfallebene und werden mit dem Pyramiden Pfad nicht mehr gebraucht, sobald Spur A die Peaks im Projekt speichert.
