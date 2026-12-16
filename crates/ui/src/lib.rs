@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod browser;
+pub mod chrome;
 pub mod commands;
 pub mod design;
 pub mod dnd;

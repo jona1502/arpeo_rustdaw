@@ -1,0 +1,169 @@
+//! Menüs der Titelleiste (File, Edit, View, Track, Tools) ohne gpui.
+//!
+//! Ein Eintrag verweist auf einen Befehl aus [`crate::commands::default_registry`] oder ist ein
+//! deaktivierter Platzhalter für Funktionen, die es noch nicht gibt. Die Shell führt Befehle
+//! über dieselbe Kennung aus wie die Befehlspalette.
+
+use crate::commands::CommandId;
+
+/// Ein Menü der Titelleiste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Menu {
+    /// Projekt Datei Funktionen.
+    File,
+    /// Bearbeiten.
+    Edit,
+    /// Ansicht.
+    View,
+    /// Spuren.
+    Track,
+    /// Werkzeuge.
+    Tools,
+}
+
+/// Ein Eintrag im Aufklappmenü.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    /// Führt den Befehl aus, Titel und Kürzel stehen im Befehlsregister.
+    Command(CommandId),
+    /// Platzhalter, grau und ohne Wirkung, bis es die Funktion gibt.
+    Disabled(&'static str),
+    /// Trennlinie zwischen Gruppen.
+    Separator,
+}
+
+impl Menu {
+    /// Alle Menüs in der Reihenfolge der Titelleiste.
+    pub const ALL: [Menu; 5] = [Menu::File, Menu::Edit, Menu::View, Menu::Track, Menu::Tools];
+
+    /// Name in der Titelleiste, wie im Entwurf englisch.
+    pub const fn label(self) -> &'static str {
+        ""
+    }
+
+    /// Die Einträge des Menüs von oben nach unten.
+    pub fn items(self) -> &'static [MenuItem] {
+        &[]
+    }
+}
+
+/// Kürzel im gpui Format als Text für das Menü, etwa `ctrl-shift-z` als "Strg+Umschalt+Z".
+pub fn shortcut_text(_keys: &str) -> String {
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{
+        EDIT_REDO, EDIT_UNDO, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
+        VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+        default_registry,
+    };
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn menus_are_named_like_the_design() {
+        let labels: Vec<&str> = Menu::ALL.iter().map(|m| m.label()).collect();
+        assert_eq!(labels, ["File", "Edit", "View", "Track", "Tools"]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_command_entry_exists_in_the_registry() {
+        let registry = default_registry();
+        for menu in Menu::ALL {
+            for item in menu.items() {
+                if let MenuItem::Command(id) = item {
+                    assert!(
+                        registry.get(*id).is_some(),
+                        "{menu:?} verweist auf unbekannten Befehl {}",
+                        id.as_str()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn edit_has_undo_and_redo_and_view_has_theme_docks_and_pages() {
+        let has = |menu: Menu, id: CommandId| menu.items().contains(&MenuItem::Command(id));
+        assert!(has(Menu::Edit, EDIT_UNDO));
+        assert!(has(Menu::Edit, EDIT_REDO));
+        for id in [
+            VIEW_TOGGLE_THEME,
+            VIEW_TOGGLE_LEFT_DOCK,
+            VIEW_TOGGLE_RIGHT_DOCK,
+            VIEW_TOGGLE_BOTTOM_DOCK,
+            VIEW_PAGE_SONG,
+            VIEW_PAGE_BEAT,
+            VIEW_TOGGLE_PAGE,
+        ] {
+            assert!(has(Menu::View, id), "View ohne {}", id.as_str());
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn file_track_and_tools_are_disabled_placeholders_for_now() {
+        for menu in [Menu::File, Menu::Track, Menu::Tools] {
+            assert!(!menu.items().is_empty(), "{menu:?} ist leer");
+            assert!(
+                menu.items()
+                    .iter()
+                    .all(|i| !matches!(i, MenuItem::Command(_))),
+                "{menu:?} hat einen aktiven Eintrag"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn no_menu_starts_or_ends_with_a_separator_or_repeats_one() {
+        for menu in Menu::ALL {
+            let items = menu.items();
+            assert_ne!(items.first(), Some(&MenuItem::Separator), "{menu:?}");
+            assert_ne!(items.last(), Some(&MenuItem::Separator), "{menu:?}");
+            assert!(
+                items
+                    .windows(2)
+                    .all(|w| w != [MenuItem::Separator, MenuItem::Separator]),
+                "{menu:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_command_appears_at_most_once_per_menu() {
+        for menu in Menu::ALL {
+            let ids: Vec<CommandId> = menu
+                .items()
+                .iter()
+                .filter_map(|i| match i {
+                    MenuItem::Command(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            for (i, id) in ids.iter().enumerate() {
+                assert!(
+                    !ids[i + 1..].contains(id),
+                    "{menu:?} doppelt {}",
+                    id.as_str()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn shortcuts_are_shown_in_german_with_plus() {
+        assert_eq!(shortcut_text("ctrl-z"), "Strg+Z");
+        assert_eq!(shortcut_text("ctrl-shift-z"), "Strg+Umschalt+Z");
+        assert_eq!(shortcut_text("space"), "Leertaste");
+        assert_eq!(shortcut_text("tab"), "Tab");
+        assert_eq!(shortcut_text("ctrl-b"), "Strg+B");
+        assert_eq!(shortcut_text(""), "");
+    }
+}

@@ -1,0 +1,10 @@
+//! Kopf der Oberfläche nach dem Entwurf: Titelleiste und Transportleiste.
+//!
+//! Die Logik (Zeitformat, Menüeinträge, Audio Anzeige) steht ohne gpui in eigenen Modulen
+//! und ist testbar, die Ansichten folgen in `titlebar` und `transport_bar`.
+
+pub mod audio_info;
+pub mod menu;
+pub mod time_display;
+
+pub use audio_info::AudioInfo;
