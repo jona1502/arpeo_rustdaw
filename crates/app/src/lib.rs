@@ -10,4 +10,6 @@ pub mod bridge;
 pub mod decode_probe;
 #[cfg(feature = "audio")]
 pub mod stream_host;
+#[cfg(feature = "gui")]
+pub mod tempo_decode;
 pub mod ui_conf;
