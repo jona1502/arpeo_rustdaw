@@ -34,21 +34,83 @@ pub struct Loaded {
 /// unbrauchbare Zeilen ergeben eine Warnung, der Rest bleibt gültig. Der letzte von mehreren
 /// gleichen Schlüsseln gilt.
 pub fn parse(text: &str) -> Loaded {
-    let _ = text;
-    Loaded::default()
+    let mut loaded = Loaded::default();
+    for (number, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            loaded.warnings.push(format!(
+                "audio.conf Zeile {}: kein Schlüssel=Wert, übergangen",
+                number + 1
+            ));
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let conf = &mut loaded.conf;
+        match key {
+            "output" => conf.output = text_value(value),
+            "input" => conf.input = text_value(value),
+            "sample_rate" | "buffer" => match number_value(value) {
+                Some(n) => {
+                    if key == "buffer" {
+                        conf.buffer = n;
+                    } else {
+                        conf.sample_rate = n;
+                    }
+                }
+                None => loaded.warnings.push(format!(
+                    "audio.conf Zeile {}: \"{key}\" braucht eine Zahl größer 0, übergangen",
+                    number + 1
+                )),
+            },
+            // Schlüssel späterer Versionen sind kein Fehler.
+            _ => {}
+        }
+    }
+    loaded
+}
+
+/// Ein Text Wert, leer heißt Standard.
+fn text_value(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Ein Zahlen Wert: leer heißt Standard (`Some(None)`), eine Zahl größer 0 ist gültig
+/// (`Some(Some(n))`), alles andere ist unbrauchbar (`None`).
+fn number_value(value: &str) -> Option<Option<u32>> {
+    if value.is_empty() {
+        return Some(None);
+    }
+    value.parse::<u32>().ok().filter(|&n| n > 0).map(Some)
 }
 
 /// Der Inhalt der Datei für `conf`. Zeilenumbrüche in Namen werden zu Leerzeichen.
 pub fn render(conf: &AudioConf) -> String {
-    let _ = conf;
-    String::new()
+    let mut out = String::from("# rustdaw Audio Auswahl, leer heißt Standard\n");
+    let mut line = |key: &str, value: Option<String>| {
+        out.push_str(key);
+        out.push('=');
+        out.push_str(&value.unwrap_or_default());
+        out.push('\n');
+    };
+    let one_line = |s: &String| s.replace(['\n', '\r'], " ");
+    line("output", conf.output.as_ref().map(one_line));
+    line("input", conf.input.as_ref().map(one_line));
+    line("sample_rate", conf.sample_rate.map(|n| n.to_string()));
+    line("buffer", conf.buffer.map(|n| n.to_string()));
+    out
 }
 
 /// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/audio.conf`, sonst `~/.config/rustdaw/audio.conf`.
 /// Ein relativer oder leerer `xdg` Wert gilt nicht (XDG Spezifikation). `None`, wenn beides fehlt.
 pub fn conf_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let _ = (xdg, home);
-    None
+    let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
+        Some(dir) => dir.to_path_buf(),
+        None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
+    };
+    Some(base.join("rustdaw").join("audio.conf"))
 }
 
 /// [`conf_path`] aus der Umgebung des Prozesses.
@@ -62,15 +124,32 @@ pub fn default_path() -> Option<PathBuf> {
 /// Liest die Datei. Fehlt sie, ist das die Voreinstellung ohne Warnung. Lässt sie sich nicht
 /// lesen oder ist sie kein Text, ist es die Voreinstellung mit einer Warnung.
 pub fn load(path: &Path) -> Loaded {
-    let _ = path;
-    Loaded::default()
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Loaded::default(),
+        Err(err) => Loaded {
+            conf: AudioConf::default(),
+            warnings: vec![format!(
+                "audio.conf ({}) nicht lesbar: {err}",
+                path.display()
+            )],
+        },
+    }
 }
 
 /// Schreibt die Datei und legt den Ordner an. Zuerst in eine Nachbardatei, dann umbenannt,
 /// damit ein Abbruch keine halbe Datei hinterlässt.
 pub fn save(path: &Path, conf: &AudioConf) -> std::io::Result<()> {
-    let _ = (path, conf);
-    Ok(())
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, render(conf))?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
@@ -106,7 +185,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn render_then_parse_gives_the_same_conf() {
         let loaded = parse(&render(&full()));
         assert_eq!(loaded.conf, full());
@@ -114,7 +192,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_conf_renders_only_comments_or_nothing_and_parses_back() {
         let loaded = parse(&render(&AudioConf::default()));
         assert_eq!(loaded.conf, AudioConf::default());
@@ -122,7 +199,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn values_may_contain_equals_signs_and_keep_inner_spaces() {
         let loaded = parse("output = a=b  c \ninput=\nbuffer=64\n");
         assert_eq!(loaded.conf.output.as_deref(), Some("a=b  c"));
@@ -131,7 +207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn comments_blank_lines_and_unknown_keys_are_ignored_quietly() {
         let loaded = parse("# Kommentar\n\nfarbe=rot\nsample_rate=48000\r\n");
         assert_eq!(loaded.conf.sample_rate, Some(48_000));
@@ -139,7 +214,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_lines_warn_and_the_rest_stays_valid() {
         let loaded = parse(
             "output=Intern\nkaputt ohne gleichheitszeichen\nsample_rate=viel\nbuffer=0\nbuffer=-5\ninput=Mikro\n",
@@ -152,14 +226,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_last_of_equal_keys_wins() {
         let loaded = parse("buffer=64\nbuffer=128\n");
         assert_eq!(loaded.conf.buffer, Some(128));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn newlines_in_names_cannot_inject_keys() {
         let evil = AudioConf {
             output: Some("Gerät\nbuffer=1".into()),
@@ -171,7 +243,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn path_prefers_an_absolute_xdg_dir_then_home() {
         let p = conf_path(Some(OsStr::new("/x/cfg")), Some(OsStr::new("/home/u")));
         assert_eq!(p, Some(PathBuf::from("/x/cfg/rustdaw/audio.conf")));
@@ -187,7 +258,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn save_creates_the_folder_and_load_reads_it_back() {
         let dir = TempDir::new("roundtrip");
         let path = dir.0.join("neu").join("rustdaw").join("audio.conf");
@@ -207,7 +277,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_file_is_the_default_without_a_warning() {
         let dir = TempDir::new("missing");
         let loaded = load(&dir.0.join("gibt-es-nicht.conf"));
@@ -215,7 +284,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_binary_file_is_the_default_with_a_warning() {
         let dir = TempDir::new("binary");
         let path = dir.0.join("audio.conf");
@@ -226,7 +294,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_directory_instead_of_a_file_is_the_default_with_a_warning() {
         let dir = TempDir::new("isdir");
         let loaded = load(&dir.0);
@@ -235,7 +302,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_half_broken_file_keeps_its_good_lines() {
         let dir = TempDir::new("half");
         let path = dir.0.join("audio.conf");
