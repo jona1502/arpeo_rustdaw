@@ -32,6 +32,10 @@ const _: () = {
 /// den Wert.
 pub const TRAILING_ROWS: usize = 1;
 
+/// Kennung der leeren Platzhalter Spur, die [`ordered_project`] an die Stelle der Zeile
+/// "+ Spur" legt. Echte Kennungen zählen von 0 hoch, sie erreichen den Höchstwert nie.
+pub const GAP_TRACK_ID: TrackId = TrackId(u32::MAX);
+
 /// Obere Kante der Zeile `index` in der Spurliste, von der Oberkante der Spalte gemessen.
 pub fn list_row_top(index: usize, row_h: f32, scroll_y: f32) -> f32 {
     LIST_ROWS_TOP + index as f32 * row_h - scroll_y
@@ -115,6 +119,7 @@ mod tests {
     use crate::design::TRACK_ROW_H;
     use crate::song::demo::demo_project;
     use crate::song::track_list::list_tracks;
+    use crate::song::track_list::{ListRow, list_rows};
     use crate::timeline::geometry::{max_scroll_y, row_top, rows_view_h};
     use rustdaw_model::{Rgb, Track, TrackKind};
 
@@ -173,6 +178,71 @@ mod tests {
         assert_eq!(timeline_bottom, total_h);
         // Ohne die reservierten Zeilen würde die Zeitleiste früher anhalten.
         assert!(max_scroll_y(p.tracks.len(), TRACK_ROW_H, view_h) < max);
+    }
+
+    /// Projekte für die Bündigkeit: leer, nur normale Spuren, nur Busse, gemischt, Demo.
+    fn layouts() -> Vec<Project> {
+        let mut only_buses = mixed();
+        only_buses.tracks.retain(|t| t.kind == TrackKind::Bus);
+        let mut only_normal = mixed();
+        only_normal.tracks.retain(|t| t.kind != TrackKind::Bus);
+        vec![
+            Project::new("leer"),
+            only_normal,
+            only_buses,
+            mixed(),
+            demo_project(),
+        ]
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_list_row_has_a_timeline_row_at_the_same_height_and_place() {
+        for p in layouts() {
+            let rows = list_rows(&p);
+            let ordered = ordered_project(&p);
+            // Die Zeitleiste hat so viele Zeilen wie die Spurliste.
+            assert_eq!(
+                ordered.tracks.len() + TRAILING_ROWS,
+                rows.len(),
+                "{}",
+                p.name
+            );
+            for scroll in [0.0, 13.0, 54.0, 200.0] {
+                for (i, row) in rows.iter().enumerate() {
+                    let list = list_row_top(i, TRACK_ROW_H, scroll);
+                    let timeline = HEADER_H + row_top(i, TRACK_ROW_H, scroll);
+                    assert_eq!(list, timeline, "{} Zeile {i}", p.name);
+                    // Und es ist die passende Zeile: Spur auf Spur, "+ Spur" auf der leeren
+                    // Platzhalter Zeile, "+ Send Spur" auf einer der reservierten Zeilen.
+                    match (row, ordered.tracks.get(i)) {
+                        (ListRow::Track(t), Some(o)) => assert_eq!(t.id, o.id),
+                        (ListRow::AddTrack, Some(o)) => {
+                            assert_eq!(o.id, GAP_TRACK_ID);
+                            assert!(o.clips.is_empty());
+                        }
+                        (ListRow::AddSend, None) => {}
+                        (row, o) => panic!("{} Zeile {i}: {row:?} gegen {o:?}", p.name),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_gap_row_has_no_clips_and_no_real_track_id() {
+        for p in layouts() {
+            let ordered = ordered_project(&p);
+            let gaps: Vec<_> = ordered
+                .tracks
+                .iter()
+                .filter(|t| t.id == GAP_TRACK_ID)
+                .collect();
+            assert_eq!(gaps.len(), 1, "{}", p.name);
+            assert!(gaps[0].clips.is_empty());
+            assert!(p.track(GAP_TRACK_ID).is_none());
+        }
     }
 
     // ---- Zeilenreihenfolge ----

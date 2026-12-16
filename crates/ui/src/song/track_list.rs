@@ -95,6 +95,24 @@ pub fn list_tracks(project: &Project) -> impl Iterator<Item = &Track> {
     normal.chain(buses)
 }
 
+/// Eine Zeile der Spurliste von oben nach unten (siehe [`list_rows`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ListRow<'a> {
+    /// Eine Spur, normal oder Bus.
+    Track(&'a Track),
+    /// Die Zeile "+ Spur" hinter der letzten normalen Spur.
+    AddTrack,
+    /// Die Zeile "+ Send Spur" ganz unten.
+    AddSend,
+}
+
+/// Alle Zeilen der Spurliste von oben nach unten: die normalen Spuren, "+ Spur", die Bus
+/// Spuren und "+ Send Spur". Die Ansicht und die Zeitleiste (siehe `song::wiring`) legen ihre
+/// Zeilen nach dieser einen Liste.
+pub fn list_rows(_project: &Project) -> Vec<ListRow<'_>> {
+    Vec::new()
+}
+
 /// Die Insert Plätze im Fenster: der Name des Plugins oder `None` für einen freien Platz.
 /// Immer [`VISIBLE_SLOTS`] Einträge.
 pub fn insert_cells(track: &Track, window: SlotWindow) -> Vec<Option<&str>> {
@@ -759,6 +777,43 @@ mod tests {
             }
         }
         p
+    }
+
+    fn row_names(p: &Project) -> Vec<String> {
+        list_rows(p)
+            .into_iter()
+            .map(|r| match r {
+                ListRow::Track(t) => t.name.clone(),
+                ListRow::AddTrack => "+Spur".to_string(),
+                ListRow::AddSend => "+Send".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_empty_project_lists_the_two_add_rows() {
+        assert_eq!(row_names(&Project::new("t")), ["+Spur", "+Send"]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn add_track_sits_between_the_normal_tracks_and_the_buses() {
+        let mut p = fixture();
+        assert_eq!(row_names(&p).iter().filter(|n| *n == "+Spur").count(), 1);
+        let names = row_names(&p);
+        let tail: Vec<&str> = names[names.len() - 6..]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tail, ["Strings", "+Spur", "Room", "Para", "Plate", "Delay"]);
+        assert_eq!(names.last().map(String::as_str), Some("+Send"));
+        // Nur Busse: "+ Spur" steht ganz oben.
+        p.tracks.retain(|t| t.kind == TrackKind::Bus);
+        assert_eq!(
+            row_names(&p),
+            ["+Spur", "Room", "Para", "Plate", "Delay", "+Send"]
+        );
     }
 
     #[test]
