@@ -119,6 +119,8 @@ pub const TRACK_DELETE: CommandId = CommandId("track.delete");
 pub const TRACK_ADD_AUDIO: CommandId = CommandId("track.add_audio");
 /// Kennung: MIDI Spur hinzufügen.
 pub const TRACK_ADD_MIDI: CommandId = CommandId("track.add_midi");
+/// Kennung: Übersicht der Tastenkürzel öffnen.
+pub const HELP_SHORTCUTS: CommandId = CommandId("help.shortcuts");
 /// Kennung: Demo Projekt laden.
 pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 

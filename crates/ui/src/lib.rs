@@ -22,6 +22,7 @@ pub mod palette;
 pub mod piano_roll;
 pub mod popup;
 pub mod shell;
+pub mod shortcuts;
 pub mod song;
 pub mod step_grid;
 pub mod theme;
