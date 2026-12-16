@@ -46,6 +46,10 @@ fn normalize(param: &FxParam, value: f32) -> f32 {
     match param.control {
         Control::Knob(spec) => spec.clamp(value),
         Control::Toggle { .. } => f32::from(u8::from(value >= 0.5)),
+        Control::Choice { values, .. } => values
+            .get(param.control.choice_index(value))
+            .copied()
+            .unwrap_or(value),
     }
 }
 
@@ -210,5 +214,18 @@ mod tests {
         assert!(!bands[1].enabled);
         assert!(bands[0].enabled);
         assert_eq!(eq_settings(&[]).len(), EQ_BANDS);
+    }
+
+    #[test]
+    fn choice_values_snap_to_the_nearest_option() {
+        let mut v = FxValues::default();
+        assert_eq!(v.values(A, FxKind::Phaser)[6], 4.0);
+        assert!(v.set(A, FxKind::Phaser, 6, 7.4));
+        assert_eq!(v.values(A, FxKind::Phaser)[6], 8.0);
+        assert!(v.set(A, FxKind::Saturation, 0, 2.0));
+        assert_eq!(v.values(A, FxKind::Saturation)[0], 2.0);
+        assert_eq!(defaults(FxKind::Compressor).len(), 12);
+        assert_eq!(defaults(FxKind::Compressor)[0], -18.0);
+        assert_eq!(defaults(FxKind::Chorus)[6], 3.0);
     }
 }

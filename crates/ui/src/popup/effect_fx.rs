@@ -1,25 +1,31 @@
 //! Regler der eingebauten Effekte im Effektfenster.
 //!
-//! Zu jedem Platz mit EQ, Delay, Reverb oder Limiter gibt es einen [`KnobSet`] mit je einem
-//! [`Knob`] pro Drehregler der Parametertabelle ([`crate::fx_params`]). Die Werte hält die
-//! [`FxValues`] der Fensterschicht, die Regler zeigen sie und melden Änderungen zurück.
-//! Schalter (Ping Pong, EQ Band an) sind Checkboxen, die direkt in die Werte schreiben.
+//! Zu jedem Platz mit eingebautem Effekt (EQ, Kompressor, Sättigung, Delay, Reverb, Limiter,
+//! Chorus, Flanger, Phaser, Bitcrusher) gibt es einen [`KnobSet`] mit je einem [`Knob`] pro
+//! Drehregler der Parametertabelle ([`crate::fx_params`]). Die Werte hält die [`FxValues`] der
+//! Fensterschicht, die Regler zeigen sie und melden Änderungen zurück. Schalter (Ping Pong,
+//! EQ Band an) sind Checkboxen und kleine Wahlen (Detektor, Kennlinie, Stimmen, Stufen)
+//! Segmentfelder, beide schreiben direkt in die Werte. Der Kompressor zeigt zusätzlich seine
+//! Kennlinie und einen Platzhalter für die Absenkung, die Sättigung ihre Kennlinie.
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla, IntoElement,
     ParentElement, Styled, Subscription, Window, canvas, div, fill, point, px, size,
 };
 
+use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::{FONT_SMALL, POPUP_RADIUS};
 use crate::eq_curve::{BandSetting, CURVE_MAX_HZ, CURVE_MIN_HZ, curve};
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
 use crate::popup::effect_logic::Key;
+use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
 use crate::widgets::field_bg;
 use crate::widgets::knob::{KNOB_W, Knob, KnobEvent};
+use crate::widgets::segmented::segmented_sized;
 
 /// Breite der EQ Kurve in Pixeln.
 const CURVE_W: f32 = 332.0;
@@ -29,6 +35,20 @@ const CURVE_H: f32 = 84.0;
 const CURVE_DB: f32 = 24.0;
 /// Stützpunkte der EQ Kurve.
 const CURVE_POINTS: usize = 96;
+/// Kantenlänge der Kompressor Kennlinie in Pixeln.
+const COMP_SIDE: f32 = 132.0;
+/// Höhe der Sättigungskurve in Pixeln.
+const SAT_H: f32 = 96.0;
+/// Pegel am oberen und unteren Rand der Sättigungskurve (plus und minus).
+const SAT_RANGE: f32 = 1.5;
+/// Stützpunkte der Kompressor und Sättigungskurve.
+const SHAPE_POINTS: usize = 121;
+/// Pixel je Zeichen und Rand für die Breite eines Schalters mit Beschriftung.
+const TOGGLE_CHAR_W: f32 = 6.5;
+const TOGGLE_PAD_W: f32 = 24.0;
+/// Pixel je Zeichen und Rand für ein Segment einer Wahl.
+const CHOICE_CHAR_W: f32 = 7.0;
+const CHOICE_PAD_W: f32 = 14.0;
 
 /// Die Regler eines Effektfensters samt ihren Abonnements.
 pub struct KnobSet {
@@ -114,14 +134,18 @@ pub fn fx_body(
     let kind = set.kind;
     let current = values.values(key, kind);
     let shell = cx.entity();
-    let toggle = move |index: usize| {
+    let setter = move |index: usize| {
         let shell = shell.clone();
-        move |on: bool, _: &mut Window, cx: &mut App| {
+        move |value: f32, _: &mut Window, cx: &mut App| {
             shell.update(cx, |shell, cx| {
-                shell
-                    .effects
-                    .set_param(key, kind, index, f32::from(u8::from(on)), cx);
+                shell.effects.set_param(key, kind, index, value, cx);
             });
+        }
+    };
+    let toggle = |index: usize| {
+        let set = setter(index);
+        move |on: bool, window: &mut Window, cx: &mut App| {
+            set(f32::from(u8::from(on)), window, cx);
         }
     };
     let cell = |index: usize| -> Option<AnyElement> {
@@ -132,15 +156,58 @@ pub fn fx_body(
                 .get(index)?
                 .as_ref()
                 .map(|k| k.clone().into_any_element()),
+            Control::Choice {
+                labels,
+                values,
+                default,
+            } => {
+                let at = current.get(index).copied().unwrap_or(values[default]);
+                let active = param.control.choice_index(at);
+                let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(1);
+                let seg_w = longest as f32 * CHOICE_CHAR_W + CHOICE_PAD_W;
+                let set = setter(index);
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(4.0))
+                        .min_w(px(KNOB_W))
+                        .h(px(56.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_SMALL))
+                                .text_color(Hsla::from(theme.text_muted))
+                                .child(param.name),
+                        )
+                        .child(segmented_sized(
+                            "fx-choice",
+                            labels,
+                            active,
+                            seg_w * labels.len() as f32,
+                            theme,
+                            move |i, window, cx| {
+                                if let Some(v) = values.get(i) {
+                                    set(*v, window, cx);
+                                }
+                            },
+                        ))
+                        .into_any_element(),
+                )
+            }
             Control::Toggle { .. } => {
                 let on = current.get(index).copied().unwrap_or(0.0) >= 0.5;
+                let cell_w =
+                    (param.name.chars().count() as f32 * TOGGLE_CHAR_W + TOGGLE_PAD_W).max(KNOB_W);
                 Some(
                     div()
                         .flex()
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .w(px(KNOB_W))
+                        .w(px(cell_w))
                         .h(px(56.0))
                         .child(checkbox("fx-toggle", param.name, on, theme, toggle(index)))
                         .into_any_element(),
@@ -181,18 +248,30 @@ pub fn fx_body(
             .child(columns)
             .into_any_element();
     }
-    (0..kind.param_count())
-        .filter_map(cell)
-        .fold(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_start()
-                .gap(px(4.0)),
-            |row, c| row.child(c),
-        )
-        .into_any_element()
+    let knobs = (0..kind.param_count()).filter_map(cell).fold(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_start()
+            .gap(px(4.0)),
+        |row, c| row.child(c),
+    );
+    let head = match kind {
+        FxKind::Compressor => Some(compressor_head(&current, theme)),
+        FxKind::Saturation => Some(saturation_curve(&current, theme)),
+        _ => None,
+    };
+    match head {
+        Some(head) => div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(head)
+            .child(knobs)
+            .into_any_element(),
+        None => knobs.into_any_element(),
+    }
 }
 
 /// Die Kurve des EQ: Fläche, Raster bei 100 Hz, 1 kHz und 10 kHz, 0 dB Linie und der
@@ -233,6 +312,158 @@ fn eq_curve(bands: Vec<BandSetting>, theme: &Theme) -> AnyElement {
     .flex_none()
     .w(px(CURVE_W))
     .h(px(CURVE_H))
+    .rounded(px(POPUP_RADIUS / 3.0))
+    .into_any_element()
+}
+
+/// Fläche, Raster und Linienfarben der Kurven.
+fn plot_colors(theme: &Theme) -> (Hsla, Hsla, Hsla) {
+    (
+        field_bg(theme),
+        Hsla::from(theme.border),
+        Hsla::from(theme.accent),
+    )
+}
+
+/// Streckenzug durch `points` (schon in Pixeln) in der Farbe `color`.
+fn paint_line(window: &mut Window, points: impl IntoIterator<Item = (f32, f32)>, color: Hsla) {
+    let mut path = gpui::PathBuilder::stroke(px(1.5));
+    for (i, (x, y)) in points.into_iter().enumerate() {
+        let p = point(px(x), px(y));
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Kopf des Kompressorfensters: links die Kennlinie, rechts ein Platzhalter für die Absenkung.
+fn compressor_head(values: &[f32], theme: &Theme) -> AnyElement {
+    let value = |i: usize| values.get(i).copied().unwrap_or(0.0);
+    let shape = CompShape {
+        threshold_db: value(0),
+        ratio: value(1),
+        knee_db: value(2),
+    };
+    let muted = Hsla::from(theme.text_muted);
+    let meter = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(FONT_SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child("Absenkung"),
+        )
+        .child(
+            div()
+                .h(px(12.0))
+                .rounded(px(POPUP_RADIUS / 3.0))
+                .bg(field_bg(theme)),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_SMALL))
+                .text_color(muted)
+                .child("GR folgt mit dem Protokoll"),
+        );
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(14.0))
+        .child(comp_curve_view(shape, theme))
+        .child(meter)
+        .into_any_element()
+}
+
+/// Kennlinie des Kompressors: Eingang waagerecht, Ausgang senkrecht, beide von -60 bis 0 dB,
+/// dazu die Diagonale (keine Wirkung), die Schwelle und die Kurve.
+fn comp_curve_view(shape: CompShape, theme: &Theme) -> AnyElement {
+    let (bg, grid, line) = plot_colors(theme);
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window: &mut Window, _| {
+            window.paint_quad(fill(bounds, bg));
+            let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let span = CURVE_MAX_DB - CURVE_MIN_DB;
+            let x_of =
+                |db: f32| x0 + w * (db.clamp(CURVE_MIN_DB, CURVE_MAX_DB) - CURVE_MIN_DB) / span;
+            let y_of = |db: f32| {
+                y0 + h * (1.0 - (db.clamp(CURVE_MIN_DB, CURVE_MAX_DB) - CURVE_MIN_DB) / span)
+            };
+            for db in [-40.0, -20.0] {
+                let v = Bounds::new(point(px(x_of(db)), px(y0)), size(px(1.0), px(h)));
+                let r = Bounds::new(point(px(x0), px(y_of(db))), size(px(w), px(1.0)));
+                window.paint_quad(fill(v, grid));
+                window.paint_quad(fill(r, grid));
+            }
+            let thr = Bounds::new(
+                point(px(x_of(shape.threshold_db)), px(y0)),
+                size(px(1.0), px(h)),
+            );
+            window.paint_quad(fill(thr, line.opacity(0.4)));
+            paint_line(
+                window,
+                [
+                    (x_of(CURVE_MIN_DB), y_of(CURVE_MIN_DB)),
+                    (x_of(CURVE_MAX_DB), y_of(CURVE_MAX_DB)),
+                ],
+                grid,
+            );
+            paint_line(
+                window,
+                comp_curve::curve(shape, SHAPE_POINTS)
+                    .into_iter()
+                    .map(|(i, o)| (x_of(i), y_of(o))),
+                line,
+            );
+        },
+    )
+    .flex_none()
+    .w(px(COMP_SIDE))
+    .h(px(COMP_SIDE))
+    .rounded(px(POPUP_RADIUS / 3.0))
+    .into_any_element()
+}
+
+/// Kennlinie der Sättigung: Eingang von -1 bis 1 mal Drive, Ausgang in der gewählten Form.
+fn saturation_curve(values: &[f32], theme: &Theme) -> AnyElement {
+    let value = |i: usize| values.get(i).copied().unwrap_or(0.0);
+    let shape = SatShape::from_value(value(0));
+    let drive = value(1);
+    let (bg, grid, line) = plot_colors(theme);
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window: &mut Window, _| {
+            window.paint_quad(fill(bounds, bg));
+            let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let x_of = |x: f32| x0 + w * (x + 1.0) / 2.0;
+            let y_of = |y: f32| y0 + h * (0.5 - y.clamp(-SAT_RANGE, SAT_RANGE) / (2.0 * SAT_RANGE));
+            let v = Bounds::new(point(px(x_of(0.0)), px(y0)), size(px(1.0), px(h)));
+            let r = Bounds::new(point(px(x0), px(y_of(0.0))), size(px(w), px(1.0)));
+            window.paint_quad(fill(v, grid));
+            window.paint_quad(fill(r, grid));
+            paint_line(
+                window,
+                sat_curve::curve(shape, drive, SHAPE_POINTS)
+                    .into_iter()
+                    .map(|(x, y)| (x_of(x), y_of(y))),
+                line,
+            );
+        },
+    )
+    .flex_none()
+    .w(px(CURVE_W))
+    .h(px(SAT_H))
     .rounded(px(POPUP_RADIUS / 3.0))
     .into_any_element()
 }

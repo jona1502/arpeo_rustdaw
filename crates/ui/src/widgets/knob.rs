@@ -129,6 +129,7 @@ impl KnobSpec {
     pub fn format(&self, value: f32) -> String {
         let v = self.clamp(value);
         match self.unit {
+            Unit::Hz if v > 0.0 && v < 10.0 => format!("{} Hz", decimal(v, 2, false)),
             Unit::Hz if v >= 1000.0 => format!("{} kHz", decimal(v / 1000.0, 1, true)),
             Unit::Hz => format!("{} Hz", decimal(v, 0, false)),
             Unit::Db => {
@@ -595,6 +596,17 @@ mod tests {
         let q = KnobSpec::new(0.1, 20.0, 1.0, Mapping::Log, Unit::None);
         assert_eq!(q.format(0.707), "0,71");
         assert_eq!(q.format(12.0), "12,0");
+    }
+
+    #[test]
+    fn format_shows_low_hertz_with_decimals() {
+        let rate = KnobSpec::new(0.05, 10.0, 0.8, Mapping::Log, Unit::Hz);
+        assert_eq!(rate.format(0.8), "0,80 Hz");
+        assert_eq!(rate.format(0.05), "0,05 Hz");
+        assert_eq!(rate.format(9.5), "9,50 Hz");
+        assert_eq!(rate.format(10.0), "10 Hz");
+        let hpf = KnobSpec::new(0.0, 2000.0, 0.0, Mapping::Log, Unit::Hz);
+        assert_eq!(hpf.format(0.0), "0 Hz");
     }
 
     #[test]
