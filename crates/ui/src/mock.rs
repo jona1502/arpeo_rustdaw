@@ -193,6 +193,12 @@ impl<C: Clock> MockEngine<C> {
         }
     }
 
+    /// Die zuletzt gesetzte Master Verstärkung (linear), 1.0 beim Start. Die Mock Engine
+    /// merkt sie sich nur, gehört wird nichts.
+    pub fn master_gain(&self) -> f32 {
+        self.master_gain
+    }
+
     /// Ob der Step der Spur aktiv ist. Unbekannte Spur oder Step ergeben `false`.
     pub fn step_active(&self, track: TrackId, step: u16) -> bool {
         self.tracks
@@ -363,6 +369,22 @@ mod tests {
         fn now(&self) -> Duration {
             self.0.get()
         }
+    }
+
+    #[test]
+    fn master_volume_is_remembered_and_other_params_are_ignored() {
+        let (mut m, _clock) = setup();
+        assert_eq!(m.master_gain(), 1.0);
+        m.send(Command::SetParam {
+            param: crate::link::MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(m.master_gain(), 0.5);
+        m.send(Command::SetParam {
+            param: rustdaw_model::ParamId(7),
+            value: 0.25,
+        });
+        assert_eq!(m.master_gain(), 0.5);
     }
 
     fn setup() -> (MockEngine<FakeClock>, FakeClock) {

@@ -7,7 +7,9 @@
 use rustdaw_model::ParamId;
 use rustdaw_protocol::{Command, Event};
 
-/// Reserviert für die Master Lautstärke. value ist die lineare Verstärkung von 0.0 bis 2.0.
+/// Reserviert für die Master Lautstärke: `Command::SetParam` mit diesem Parameter trägt als
+/// `value` die lineare Verstärkung von 0.0 (stumm) bis 2.0 (+6 dB). Das Protokoll hat noch
+/// keinen Master Parameter, die Anwendung im Audio Pfad folgt in der Bridge.
 pub const MASTER_VOLUME: ParamId = ParamId(u32::MAX - 1);
 
 /// Zweiseitiger Kanal zwischen Oberfläche und Engine.
