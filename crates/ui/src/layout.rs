@@ -9,6 +9,27 @@ pub const SIDEBAR_WIDTH: f32 = 240.0;
 /// Höhe der unteren Statusleiste.
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 
+/// Breite der Griffzone zwischen einem Dock und dem Hauptbereich.
+pub const DOCK_HANDLE_SIZE: f32 = 4.0;
+
+/// Kleinste Größe eines sichtbaren Docks (Breite links und rechts, Höhe unten).
+pub const DOCK_MIN_SIZE: f32 = 160.0;
+
+/// Größter Anteil der Fensterbreite bzw. -höhe, den ein einzelnes Dock einnehmen darf.
+pub const DOCK_MAX_FRACTION: f32 = 0.45;
+
+/// Mindestbreite des Hauptbereichs.
+pub const MAIN_MIN_WIDTH: f32 = 320.0;
+
+/// Mindesthöhe des Hauptbereichs.
+pub const MAIN_MIN_HEIGHT: f32 = 200.0;
+
+/// Standardbreite des rechten Docks.
+pub const RIGHT_DOCK_WIDTH: f32 = 280.0;
+
+/// Standardhöhe des unteren Docks.
+pub const BOTTOM_DOCK_HEIGHT: f32 = 200.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
