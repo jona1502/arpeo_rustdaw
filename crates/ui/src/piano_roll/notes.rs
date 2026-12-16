@@ -114,8 +114,12 @@ pub fn place_chord(
     grid: Grid,
     last_length: Option<Tick>,
 ) -> Vec<Note> {
-    let _ = (tick, root_pitch, intervals, grid, last_length);
-    notes.to_vec()
+    intervals
+        .iter()
+        .filter_map(|i| root_pitch.checked_add(*i).filter(|p| *p <= MAX_PITCH))
+        .fold(notes.to_vec(), |acc, pitch| {
+            place_note(&acc, tick, pitch, grid, last_length)
+        })
 }
 
 /// Die Noten an den (sortierten, gültigen) Indizes `idx`, zum Ändern.
@@ -469,7 +473,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_sets_every_tone_at_the_snapped_start() {
         let out = place_chord(&[], Tick(250), 60, &[0, 4, 7], grid(Snap::Div(16)), None);
         let pitches: Vec<u8> = out.iter().map(|n| n.pitch).collect();
@@ -482,7 +485,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_uses_the_last_length() {
         let out = place_chord(
             &[],
@@ -496,7 +498,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_drops_tones_above_127() {
         let out = place_chord(&[], Tick(0), 125, &[0, 4, 7], grid(Snap::Div(4)), None);
         let pitches: Vec<u8> = out.iter().map(|n| n.pitch).collect();
@@ -506,7 +507,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_does_not_double_existing_notes_and_keeps_order() {
         let existing = vec![n(0, 50, 64), n(480, 50, 40)];
         let out = place_chord(&existing, Tick(0), 60, &[0, 4, 7], grid(Snap::Div(4)), None);
@@ -525,7 +525,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chord_without_intervals_changes_nothing() {
         let existing = vec![n(0, 50, 64)];
         let out = place_chord(&existing, Tick(0), 60, &[], grid(Snap::Div(4)), None);

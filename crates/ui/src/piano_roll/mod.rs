@@ -32,6 +32,8 @@ pub struct NotesEdit {
 impl NotesEdit {
     /// Label für [`notes::place_note`].
     pub const PLACE: &'static str = "Note setzen";
+    /// Label für [`notes::place_chord`].
+    pub const PLACE_CHORD: &'static str = "Akkord setzen";
     /// Label für [`notes::move_notes`].
     pub const MOVE: &'static str = "Noten verschieben";
     /// Label für [`notes::resize_note`].
@@ -149,6 +151,12 @@ mod tests {
         let before = p.clone();
         edit(1, 7).apply_project(&mut p);
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn chord_label_is_german_and_differs_from_the_single_note() {
+        assert_eq!(NotesEdit::PLACE_CHORD, "Akkord setzen");
+        assert_ne!(NotesEdit::PLACE_CHORD, NotesEdit::PLACE);
     }
 
     #[test]

@@ -43,18 +43,42 @@ impl Chord {
 
     /// Deutscher Name für den Knopf.
     pub fn label(self) -> &'static str {
-        ""
+        match self {
+            Chord::Off => "Aus",
+            Chord::Major => "Dur",
+            Chord::Minor => "Moll",
+            Chord::Diminished => "Vermindert",
+            Chord::Augmented => "Übermäßig",
+            Chord::Sus2 => "Sus2",
+            Chord::Sus4 => "Sus4",
+            Chord::Major7 => "Dur7",
+            Chord::Minor7 => "Moll7",
+            Chord::Dominant7 => "Dominant7",
+        }
     }
 
     /// Halbtonabstände der Akkordtöne zum Grundton, aufsteigend, beginnend mit 0.
     /// Leer bei [`Chord::Off`].
     pub fn intervals(self) -> &'static [u8] {
-        &[0]
+        match self {
+            Chord::Off => &[],
+            Chord::Major => &[0, 4, 7],
+            Chord::Minor => &[0, 3, 7],
+            Chord::Diminished => &[0, 3, 6],
+            Chord::Augmented => &[0, 4, 8],
+            Chord::Sus2 => &[0, 2, 7],
+            Chord::Sus4 => &[0, 5, 7],
+            Chord::Major7 => &[0, 4, 7, 11],
+            Chord::Minor7 => &[0, 3, 7, 10],
+            Chord::Dominant7 => &[0, 4, 7, 10],
+        }
     }
 
     /// Der nächste Typ der Liste, nach dem letzten wieder der erste.
     pub fn next(self) -> Chord {
-        self
+        let all = Self::ALL;
+        let i = all.iter().position(|c| *c == self).unwrap_or(0);
+        all.get((i + 1) % all.len()).copied().unwrap_or(self)
     }
 }
 
@@ -63,7 +87,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn off_has_no_intervals_and_is_the_default() {
         assert_eq!(Chord::default(), Chord::Off);
         assert!(Chord::Off.intervals().is_empty());
@@ -71,7 +94,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn triads_and_sevenths_have_the_textbook_intervals() {
         assert_eq!(Chord::Major.intervals(), &[0, 4, 7]);
         assert_eq!(Chord::Minor.intervals(), &[0, 3, 7]);
@@ -85,7 +107,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn next_visits_every_type_once_and_wraps() {
         let mut c = Chord::Off;
         let mut seen = Vec::new();
@@ -98,7 +119,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn labels_are_distinct_and_not_empty() {
         let labels: Vec<&str> = Chord::ALL.iter().map(|c| c.label()).collect();
         assert!(labels.iter().all(|l| !l.is_empty()));

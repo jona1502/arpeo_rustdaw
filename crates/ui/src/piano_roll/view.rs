@@ -7,7 +7,8 @@
 //! [`PianoRollView::set_clip`] zurück, das die lokale Kopie überschreibt. Beim Ziehen (Verschieben,
 //! Länge, Velocity) ändert sich nur die lokale Vorschau, gemeldet wird einmal beim Loslassen.
 //!
-//! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note. Klick wählt (Umschalt fügt zur
+//! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
+//! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Klick wählt (Umschalt fügt zur
 //! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge. Entf und
 //! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. In der
 //! Velocity Spur setzt senkrechtes Ziehen die Velocity. Das Mausrad scrollt senkrecht, Umschalt
@@ -31,14 +32,15 @@ use gpui::{
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, Tick, TimeSig, TrackId};
 
 use super::NotesEdit;
+use super::chords::Chord;
 use super::geometry::{
     KEYS_W, ROW_H, clamp_scroll_y, edge_zone_ticks, indices_of, initial_scroll_y, note_rect,
     pitch_top, split_heights, velocity_bar_h, velocity_hit, visible_pitches, y_to_pitch,
     y_to_pitch_clamped, y_to_velocity,
 };
 use super::notes::{
-    Grid, NotePart, delete_notes, hit_test, move_notes, place_note, quantize, resize_note,
-    set_velocity, sort_notes,
+    Grid, NotePart, delete_notes, hit_test, move_notes, place_chord, place_note, quantize,
+    resize_note, set_velocity, sort_notes,
 };
 use super::scale::ScaleSetting;
 use crate::assets::FONT_FAMILY;
@@ -202,6 +204,8 @@ pub struct PianoRollView {
     grid: Grid,
     /// Grundton und Skala für die Zeilen Hervorhebung.
     scale: ScaleSetting,
+    /// Akkord Stempel: ist er nicht aus, setzt der Doppelklick den Akkord.
+    chord: Chord,
     track_color: Option<Rgb>,
     /// Länge, mit der eine neue Note entsteht: die zuletzt eingestellte.
     last_length: Option<Tick>,
@@ -230,6 +234,7 @@ impl PianoRollView {
                 meter: TimeSig::COMMON,
             },
             scale: ScaleSetting::default(),
+            chord: Chord::Off,
             track_color: None,
             last_length: None,
             drag: None,
@@ -461,12 +466,22 @@ impl PianoRollView {
             return;
         }
         let before = open.notes.clone();
-        let after = place_note(&before, tick, pitch, self.grid, self.last_length);
+        let (after, label) = if self.chord == Chord::Off {
+            let after = place_note(&before, tick, pitch, self.grid, self.last_length);
+            (after, NotesEdit::PLACE)
+        } else {
+            let intervals = self.chord.intervals();
+            let after = place_chord(&before, tick, pitch, intervals, self.grid, self.last_length);
+            (after, NotesEdit::PLACE_CHORD)
+        };
+        // Die neuen Noten sind die Auswahl.
         let sel = after
             .iter()
-            .position(|n| !before.contains(n))
-            .map_or_else(Vec::new, |i| vec![i]);
-        self.commit(before, after, sel, NotesEdit::PLACE, cx);
+            .enumerate()
+            .filter(|(_, n)| !before.contains(n))
+            .map(|(i, _)| i)
+            .collect();
+        self.commit(before, after, sel, label, cx);
     }
 
     /// Klick in der Velocity Spur. `x` ab dem linken Rand des Rasters, `y` ab der Spur.
@@ -700,6 +715,7 @@ impl PianoRollView {
         let t = self.theme;
         let root = format!("Grundton {}", self.scale.root_name());
         let scale = format!("Skala {}", self.scale.scale.label());
+        let chord = format!("Akkord {}", self.chord.label());
         div()
             .flex()
             .flex_row()
@@ -713,6 +729,7 @@ impl PianoRollView {
             .border_color(Hsla::from(t.border_strong))
             .child(self.header_button(root, cx, |v| v.scale = v.scale.next_root()))
             .child(self.header_button(scale, cx, |v| v.scale = v.scale.next_scale()))
+            .child(self.header_button(chord, cx, |v| v.chord = v.chord.next()))
     }
 
     /// Ein Knopf der Kopfleiste, `step` schaltet die Einstellung weiter.
