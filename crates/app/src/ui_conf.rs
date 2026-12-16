@@ -1,8 +1,11 @@
 //! Gemerkte Einstellungen der Oberfläche in `$XDG_CONFIG_HOME/rustdaw/ui.conf`.
 //!
 //! Eine einfache Schlüssel=Wert Datei nur mit `std`, wie `audio.conf` (siehe [`crate::audio_conf`]):
-//! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen") und `favorite=<Pfad>`, eine Zeile
-//! je Favorit des Browsers in ihrer Reihenfolge. Pfade mit Zeilenumbruch, relative und solche mit
+//! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen"), `favorite=<Pfad>` (eine Zeile
+//! je Favorit des Browsers in ihrer Reihenfolge) und die Einstellungen `theme` (`dark`, `light`),
+//! `auto_bpm` und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`).
+//! Fehlt ein Schlüssel oder ist er leer, gilt der Standard. Zeilen unbekannter Schlüssel bleiben
+//! beim Schreiben erhalten. Pfade mit Zeilenumbruch, relative und solche mit
 //! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
 //! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
 
@@ -51,12 +54,36 @@ impl GridSetting {
 
     /// Liest `bar`, `beat`, `1/16` oder `1/8t`. Alles andere ist `None`.
     pub fn parse(text: &str) -> Option<Self> {
-        todo!("implemented in next commit: {text}")
+        match text {
+            "bar" => return Some(Self::Bar),
+            "beat" => return Some(Self::Beat),
+            _ => {}
+        }
+        let rest = text.strip_prefix("1/")?;
+        let (digits, triplet) = match rest.strip_suffix(['t', 'T']) {
+            Some(digits) => (digits, true),
+            None => (rest, false),
+        };
+        // `parse` ließe auch ein führendes `+` zu, das gehört nicht in die Datei.
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u32 = digits.parse().ok()?;
+        if triplet {
+            Self::TRIPLETS.contains(&n).then_some(Self::Triplet(n))
+        } else {
+            Self::DIVS.contains(&n).then_some(Self::Div(n))
+        }
     }
 
     /// Der Text in der Datei, [`GridSetting::parse`] liest ihn zurück.
     pub fn render(self) -> String {
-        todo!("implemented in next commit")
+        match self {
+            Self::Bar => "bar".to_owned(),
+            Self::Beat => "beat".to_owned(),
+            Self::Div(n) => format!("1/{n}"),
+            Self::Triplet(n) => format!("1/{n}t"),
+        }
     }
 }
 
@@ -89,8 +116,9 @@ pub struct Loaded {
     pub warnings: Vec<String>,
 }
 
-/// Liest den Inhalt einer Datei. Unbekannte Schlüssel und Kommentare (`#`) werden übergangen,
-/// unbrauchbare Zeilen ergeben eine Warnung. Der letzte von mehreren gleichen Schlüsseln gilt.
+/// Liest den Inhalt einer Datei. Kommentare (`#`) werden übergangen, Zeilen mit unbekanntem
+/// Schlüssel landen in [`UiConf::extra`], unbrauchbare Zeilen ergeben eine Warnung. Der letzte von
+/// mehreren gleichen Schlüsseln gilt.
 pub fn parse(text: &str) -> Loaded {
     let mut loaded = Loaded::default();
     for (number, raw) in text.lines().enumerate() {
@@ -106,26 +134,57 @@ pub fn parse(text: &str) -> Loaded {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
+        let line_no = number + 1;
         match key {
-            "bpm_answer" => {}
-            "favorite" => {
-                parse_favorite(&mut loaded, number, value);
-                continue;
-            }
-            // Schlüssel späterer Versionen sind kein Fehler.
-            _ => continue,
-        }
-        match value {
-            "" => loaded.conf.bpm_answer = None,
-            "detect" => loaded.conf.bpm_answer = Some(Answer::Detect),
-            "skip" => loaded.conf.bpm_answer = Some(Answer::Skip),
-            _ => loaded.warnings.push(format!(
-                "ui.conf Zeile {}: \"bpm_answer\" ist detect, skip oder leer, übergangen",
-                number + 1
-            )),
+            "bpm_answer" => match value {
+                "" => loaded.conf.bpm_answer = None,
+                "detect" => loaded.conf.bpm_answer = Some(Answer::Detect),
+                "skip" => loaded.conf.bpm_answer = Some(Answer::Skip),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"bpm_answer\" ist detect, skip oder leer, übergangen"
+                )),
+            },
+            "favorite" => parse_favorite(&mut loaded, number, value),
+            "theme" => match value {
+                "" => loaded.conf.theme = None,
+                "dark" => loaded.conf.theme = Some(ThemeSetting::Dark),
+                "light" => loaded.conf.theme = Some(ThemeSetting::Light),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"theme\" ist dark, light oder leer, übergangen"
+                )),
+            },
+            "auto_bpm" => parse_switch(&mut loaded, line_no, key, value, |c| &mut c.auto_bpm),
+            "snap_on" => parse_switch(&mut loaded, line_no, key, value, |c| &mut c.snap_on),
+            "default_grid" => match (value, GridSetting::parse(value)) {
+                ("", _) => loaded.conf.grid = None,
+                (_, Some(grid)) => loaded.conf.grid = Some(grid),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"default_grid\" ist bar, beat, 1/N, 1/NT oder leer, übergangen"
+                )),
+            },
+            // Schlüssel späterer Versionen sind kein Fehler und bleiben beim Schreiben erhalten.
+            _ => loaded.conf.extra.push(line.to_owned()),
         }
     }
     loaded
+}
+
+/// Liest einen Schalter `on`, `off` oder leer in das Feld, das `field` aus der Konfiguration wählt.
+fn parse_switch(
+    loaded: &mut Loaded,
+    line_no: usize,
+    key: &str,
+    value: &str,
+    field: impl FnOnce(&mut UiConf) -> &mut Option<bool>,
+) {
+    match value {
+        "" => *field(&mut loaded.conf) = None,
+        "on" => *field(&mut loaded.conf) = Some(true),
+        "off" => *field(&mut loaded.conf) = Some(false),
+        _ => loaded.warnings.push(format!(
+            "ui.conf Zeile {line_no}: \"{key}\" ist on, off oder leer, übergangen"
+        )),
+    }
 }
 
 /// Nimmt einen Favoriten auf: leer wird übergangen, ein relativer Pfad ergibt eine Warnung,
@@ -162,6 +221,27 @@ pub fn render(conf: &UiConf) -> String {
     for text_path in conf.favorites.iter().filter_map(|p| storable(p)) {
         text.push_str("favorite=");
         text.push_str(text_path);
+        text.push('\n');
+    }
+    let switch = |on: bool| if on { "on" } else { "off" };
+    if let Some(theme) = conf.theme {
+        let name = match theme {
+            ThemeSetting::Dark => "dark",
+            ThemeSetting::Light => "light",
+        };
+        text.push_str(&format!("theme={name}\n"));
+    }
+    if let Some(on) = conf.auto_bpm {
+        text.push_str(&format!("auto_bpm={}\n", switch(on)));
+    }
+    if let Some(grid) = conf.grid {
+        text.push_str(&format!("default_grid={}\n", grid.render()));
+    }
+    if let Some(on) = conf.snap_on {
+        text.push_str(&format!("snap_on={}\n", switch(on)));
+    }
+    for line in &conf.extra {
+        text.push_str(line);
         text.push('\n');
     }
     text
@@ -459,7 +539,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_setting_round_trips() {
         let loaded = parse(&render(&full()));
         assert_eq!(loaded.conf, full());
@@ -467,7 +546,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unset_settings_write_no_line_and_read_back_as_none() {
         let text = render(&UiConf::default());
         for key in ["theme=", "auto_bpm=", "default_grid=", "snap_on="] {
@@ -477,7 +555,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_grid_value_round_trips_and_bad_ones_do_not_parse() {
         for g in [
             GridSetting::Bar,
@@ -496,7 +573,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_lines_survive_a_rewrite_in_order() {
         let text = "farbe=rot\nbpm_answer=skip\nlayout = breit\nfavorite=/a\n";
         let loaded = parse(text);
@@ -512,7 +588,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_values_of_the_new_keys_warn_and_keep_the_default() {
         let loaded = parse("theme=pink\nauto_bpm=vielleicht\ndefault_grid=1/3\nsnap_on=2\n");
         assert_eq!(loaded.warnings.len(), 4, "{:?}", loaded.warnings);
@@ -520,7 +595,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_keys_read_values_trimmed_and_the_last_wins() {
         let loaded =
             parse("theme = light \ntheme=dark\nauto_bpm=off\nsnap_on=on\ndefault_grid=1/8t\n");
