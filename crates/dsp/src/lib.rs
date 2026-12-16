@@ -28,6 +28,8 @@ pub mod lfo;
 pub mod limiter;
 /// Bandbegrenzte Oszillatoren (PolyBLEP), Sinus, Saege, Rechteck, Dreieck.
 pub mod osc;
+/// Phaser aus 4 bis 12 Allpass Stufen mit Rueckkopplung und LFO.
+pub mod phaser;
 /// Algorithmischer Stereo Hall.
 pub mod reverb;
 /// Sampler Instrument mit Tonhoehe, Huellkurve, One Shot, Gate und Loop.
