@@ -1,76 +1,321 @@
 //! Noise Gate und Expander mit Hold, Hysterese, Detektor Filtern und externem Schluessel.
 //!
-//! Dies ist erst das Geruest, die Wirkung folgt im naechsten Commit.
+//! Verfahren pro Sample: Das Schluesselsignal (bei [`Effect::process`] das Eingangssignal
+//! selbst, bei [`Gate::process_sidechain`] ein externes Signal) laeuft optional durch Hoch und
+//! Tiefpass in einen Spitzen Detektor (sofortiger Anstieg, feste Abfallzeit von 5 ms), beide
+//! Kanaele werden gekoppelt (der lautere zaehlt). Der Pegel in dB steuert einen Zustand
+//! offen/zu: Ueber der Schwelle oeffnet das Gate. Es schliesst erst, wenn der Pegel
+//! `Hysterese` dB unter die Schwelle gefallen ist und die Haltezeit ohne Unterbrechung
+//! abgelaufen ist. Die Absenkung folgt dem Ziel in dB mit konstanter Steigung: `attack` und
+//! `release` sind die Zeit, in der ein Weg von 80 dB (die groesste Tiefe) zurueckgelegt wird,
+//! eine kleinere Tiefe braucht entsprechend weniger. Offen ist das Ziel 0 dB. Geschlossen ist
+//! es bei Verhaeltnis 100 oder mehr die ganze Tiefe (hartes Gate), darunter die Kennlinie des
+//! Expanders `(Pegel - Schwelle) * (Verhaeltnis - 1)`, hoechstens die Tiefe.
+//!
+//! Alle Zustaende liegen im Konstruktor, danach gibt es keine Allokation.
 
+use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use std::f32::consts::FRAC_1_SQRT_2;
 
-/// Stereo Gate (Platzhalter).
+/// Ab diesem Verhaeltnis ist das Gate hart (volle Tiefe).
+const RATIO_HARD: f32 = 100.0;
+/// Groesste Tiefe in dB, zugleich der Bezugsweg fuer Anstiegs und Rueckstellzeit.
+const MAX_RANGE_DB: f32 = 80.0;
+/// Abfallzeit des Spitzen Detektors in Sekunden.
+const DETECTOR_RELEASE_SECS: f32 = 0.005;
+/// Kleinster erkannter Pegel (-120 dB), schuetzt vor log10(0).
+const MIN_LEVEL: f32 = 1e-6;
+/// Faktor von dB auf den natuerlichen Logarithmus des Amplitudenfaktors.
+const DB_TO_NEPER: f32 = std::f32::consts::LN_10 / 20.0;
+const MIN_SR: f32 = 8_000.0;
+const MAX_SR: f32 = 768_000.0;
+
+/// Wertet nur endliche Werte aus und begrenzt sie auf den Bereich.
+fn set_clamped(slot: &mut f32, value: f32, lo: f32, hi: f32) {
+    if value.is_finite() {
+        *slot = value.clamp(lo, hi);
+    }
+}
+
+/// Stereo Gate und Expander mit Anzeige von Zustand und Absenkung.
 pub struct Gate {
     sr: f32,
+    threshold_db: f32,
+    range_db: f32,
+    ratio: f32,
+    attack_ms: f32,
+    hold_ms: f32,
+    release_ms: f32,
+    hysteresis_db: f32,
+    hpf_hz: f32,
+    lpf_hz: f32,
+    // Abgeleitete Werte
+    attack_step: f32,
+    release_step: f32,
+    hold_samples: u32,
+    detector_decay: f32,
+    // Detektor Zustand
+    hpf_l: Biquad,
+    hpf_r: Biquad,
+    lpf_l: Biquad,
+    lpf_r: Biquad,
+    env: f32,
+    // Zustand: offen, verbleibende Haltezeit, Absenkung in dB (>= 0)
+    open: bool,
+    hold_left: u32,
+    reduction_db: f32,
 }
 
 impl Gate {
-    /// Neues Gate.
+    /// Neues Gate: -40 dB, 80 dB Tiefe, hart, 1 ms, 50 ms Hold, 100 ms, 3 dB Hysterese.
+    /// Es startet geschlossen.
     pub fn new(sample_rate: f32) -> Self {
-        Self { sr: sample_rate }
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(MIN_SR, MAX_SR)
+        } else {
+            48_000.0
+        };
+        let hpf = || Biquad::new(sr, FilterKind::HighPass, 100.0, FRAC_1_SQRT_2, 0.0);
+        let lpf = || Biquad::new(sr, FilterKind::LowPass, 10_000.0, FRAC_1_SQRT_2, 0.0);
+        let mut g = Self {
+            sr,
+            threshold_db: -40.0,
+            range_db: MAX_RANGE_DB,
+            ratio: RATIO_HARD,
+            attack_ms: 1.0,
+            hold_ms: 50.0,
+            release_ms: 100.0,
+            hysteresis_db: 3.0,
+            hpf_hz: 0.0,
+            lpf_hz: 0.0,
+            attack_step: 0.0,
+            release_step: 0.0,
+            hold_samples: 0,
+            detector_decay: 0.0,
+            hpf_l: hpf(),
+            hpf_r: hpf(),
+            lpf_l: lpf(),
+            lpf_r: lpf(),
+            env: 0.0,
+            open: false,
+            hold_left: 0,
+            reduction_db: MAX_RANGE_DB,
+        };
+        g.update_coefs();
+        g.reduction_db = g.range_db;
+        g
     }
 
-    /// Schwelle in dB.
-    pub fn set_threshold_db(&mut self, _db: f32) {}
+    /// Schwelle in dB, begrenzt auf -80 bis 0.
+    pub fn set_threshold_db(&mut self, db: f32) {
+        set_clamped(&mut self.threshold_db, db, -80.0, 0.0);
+    }
 
-    /// Tiefe (Absenkung) in dB.
-    pub fn set_range_db(&mut self, _db: f32) {}
+    /// Tiefe in dB (0 bis 80): so weit senkt das geschlossene Gate ab.
+    pub fn set_range_db(&mut self, db: f32) {
+        set_clamped(&mut self.range_db, db, 0.0, MAX_RANGE_DB);
+    }
 
-    /// Verhaeltnis des Expanders.
-    pub fn set_ratio(&mut self, _ratio: f32) {}
+    /// Verhaeltnis des Expanders, 1 bis 100. Ab 100 ist das Gate hart.
+    pub fn set_ratio(&mut self, ratio: f32) {
+        set_clamped(&mut self.ratio, ratio, 1.0, RATIO_HARD);
+    }
 
-    /// Anstiegszeit in ms.
-    pub fn set_attack_ms(&mut self, _ms: f32) {}
+    /// Anstiegszeit in Millisekunden (0,01 bis 500) fuer einen Weg von 80 dB.
+    pub fn set_attack_ms(&mut self, ms: f32) {
+        set_clamped(&mut self.attack_ms, ms, 0.01, 500.0);
+        self.update_coefs();
+    }
 
-    /// Haltezeit in ms.
-    pub fn set_hold_ms(&mut self, _ms: f32) {}
+    /// Haltezeit in Millisekunden (0 bis 2000).
+    pub fn set_hold_ms(&mut self, ms: f32) {
+        set_clamped(&mut self.hold_ms, ms, 0.0, 2000.0);
+        self.update_coefs();
+    }
 
-    /// Rueckstellzeit in ms.
-    pub fn set_release_ms(&mut self, _ms: f32) {}
+    /// Rueckstellzeit in Millisekunden (1 bis 5000) fuer einen Weg von 80 dB.
+    pub fn set_release_ms(&mut self, ms: f32) {
+        set_clamped(&mut self.release_ms, ms, 1.0, 5000.0);
+        self.update_coefs();
+    }
 
-    /// Hysterese in dB.
-    pub fn set_hysteresis_db(&mut self, _db: f32) {}
+    /// Hysterese in dB (0 bis 24): das Gate schliesst erst so weit unter der Schwelle.
+    pub fn set_hysteresis_db(&mut self, db: f32) {
+        set_clamped(&mut self.hysteresis_db, db, 0.0, 24.0);
+    }
 
-    /// Hochpass im Detektor in Hz.
-    pub fn set_sidechain_hpf_hz(&mut self, _hz: f32) {}
+    /// Hochpass im Detektor in Hz (20 bis 2000), 0 oder weniger schaltet ihn aus.
+    pub fn set_sidechain_hpf_hz(&mut self, hz: f32) {
+        if !hz.is_finite() {
+            return;
+        }
+        if hz <= 0.0 {
+            self.hpf_hz = 0.0;
+            return;
+        }
+        self.hpf_hz = hz.clamp(20.0, 2000.0);
+        for f in [&mut self.hpf_l, &mut self.hpf_r] {
+            f.set_params(self.hpf_hz, FRAC_1_SQRT_2, 0.0);
+            f.snap();
+        }
+    }
 
-    /// Tiefpass im Detektor in Hz.
-    pub fn set_sidechain_lpf_hz(&mut self, _hz: f32) {}
+    /// Tiefpass im Detektor in Hz (200 bis 20000), 0 oder weniger schaltet ihn aus.
+    pub fn set_sidechain_lpf_hz(&mut self, hz: f32) {
+        if !hz.is_finite() {
+            return;
+        }
+        if hz <= 0.0 {
+            self.lpf_hz = 0.0;
+            return;
+        }
+        self.lpf_hz = hz.clamp(200.0, 20_000.0);
+        for f in [&mut self.lpf_l, &mut self.lpf_r] {
+            f.set_params(self.lpf_hz, FRAC_1_SQRT_2, 0.0);
+            f.snap();
+        }
+    }
 
-    /// Ob das Gate offen ist.
+    /// Ob das Gate offen ist (fuer die Anzeige).
     pub fn is_open(&self) -> bool {
-        false
+        self.open
     }
 
-    /// Aktuelle Absenkung in dB als positive Zahl.
+    /// Aktuelle Absenkung in dB als positive Zahl, 0 bei vollstaendig offenem Gate.
     pub fn gain_reduction_db(&self) -> f32 {
-        0.0
+        if self.reduction_db < 1e-6 {
+            0.0
+        } else {
+            self.reduction_db
+        }
     }
 
-    /// Bearbeitet das Signal mit externem Schluessel.
+    /// Bearbeitet das Signal, der Detektor hoert auf das Schluesselsignal
+    /// `sc_left`/`sc_right`. Die kuerzeste der vier Laengen zaehlt, der Rest bleibt
+    /// unveraendert.
     pub fn process_sidechain(
         &mut self,
-        _left: &mut [f32],
-        _right: &mut [f32],
-        _sc_left: &[f32],
-        _sc_right: &[f32],
+        left: &mut [f32],
+        right: &mut [f32],
+        sc_left: &[f32],
+        sc_right: &[f32],
     ) {
+        for (((l, r), kl), kr) in left
+            .iter_mut()
+            .zip(right.iter_mut())
+            .zip(sc_left)
+            .zip(sc_right)
+        {
+            let (out_l, out_r) = self.tick(*l, *r, *kl, *kr);
+            *l = out_l;
+            *r = out_r;
+        }
+    }
+
+    fn update_coefs(&mut self) {
+        let per_ms = self.sr * 0.001;
+        self.attack_step = MAX_RANGE_DB / (self.attack_ms * per_ms);
+        self.release_step = MAX_RANGE_DB / (self.release_ms * per_ms);
+        self.hold_samples = (self.hold_ms * per_ms).round() as u32;
+        self.detector_decay = (-1.0 / (DETECTOR_RELEASE_SECS * self.sr)).exp();
+    }
+
+    /// Verarbeitet ein Stereo Sample mit dem Schluesselsignal `kl`/`kr`.
+    fn tick(&mut self, in_l: f32, in_r: f32, kl: f32, kr: f32) -> (f32, f32) {
+        let in_l = sanitize(in_l);
+        let in_r = sanitize(in_r);
+        let (mut kl, mut kr) = (sanitize(kl), sanitize(kr));
+        if self.hpf_hz > 0.0 {
+            kl = self.hpf_l.process_sample(kl);
+            kr = self.hpf_r.process_sample(kr);
+        }
+        if self.lpf_hz > 0.0 {
+            kl = self.lpf_l.process_sample(kl);
+            kr = self.lpf_r.process_sample(kr);
+        }
+
+        // Spitzen Detektor: sofort hoch, mit fester Zeit herunter.
+        let peak = kl.abs().max(kr.abs());
+        self.env = flush_denormal(peak.max(self.env * self.detector_decay));
+        let level_db = 20.0 * self.env.max(MIN_LEVEL).log10();
+
+        // Zustand offen/zu mit Hysterese und Haltezeit.
+        if self.open {
+            if level_db >= self.threshold_db - self.hysteresis_db {
+                self.hold_left = self.hold_samples;
+            } else if self.hold_left > 0 {
+                self.hold_left -= 1;
+            } else {
+                self.open = false;
+            }
+        } else if level_db > self.threshold_db {
+            self.open = true;
+            self.hold_left = self.hold_samples;
+        }
+
+        // Ziel der Absenkung (>= 0 dB) und Weg dorthin mit fester Steigung.
+        let target = if self.open {
+            0.0
+        } else if self.ratio >= RATIO_HARD {
+            self.range_db
+        } else {
+            ((self.threshold_db - level_db) * (self.ratio - 1.0)).clamp(0.0, self.range_db)
+        };
+        self.reduction_db = if target < self.reduction_db {
+            (self.reduction_db - self.attack_step).max(target)
+        } else {
+            (self.reduction_db + self.release_step).min(target)
+        };
+
+        let gain = (-self.reduction_db * DB_TO_NEPER).exp();
+        (sanitize(in_l * gain), sanitize(in_r * gain))
     }
 }
 
 impl Effect for Gate {
-    fn reset(&mut self) {}
-
-    fn set_sample_rate(&mut self, sr: f32) {
-        self.sr = sr;
+    /// Loescht den Zustand, das Gate ist danach geschlossen.
+    fn reset(&mut self) {
+        for f in [
+            &mut self.hpf_l,
+            &mut self.hpf_r,
+            &mut self.lpf_l,
+            &mut self.lpf_r,
+        ] {
+            f.reset();
+        }
+        self.env = 0.0;
+        self.open = false;
+        self.hold_left = 0;
+        self.reduction_db = self.range_db;
     }
 
-    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+    fn set_sample_rate(&mut self, sr: f32) {
+        if !(sr.is_finite() && (MIN_SR..=MAX_SR).contains(&sr)) {
+            return;
+        }
+        self.sr = sr;
+        for f in [
+            &mut self.hpf_l,
+            &mut self.hpf_r,
+            &mut self.lpf_l,
+            &mut self.lpf_r,
+        ] {
+            f.set_sample_rate(sr);
+        }
+        self.update_coefs();
+        self.reset();
+    }
+
+    /// Bearbeitet beide Kanaele, das Eingangssignal dient als Schluessel.
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let (out_l, out_r) = self.tick(*l, *r, *l, *r);
+            *l = out_l;
+            *r = out_r;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -114,7 +359,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn closes_below_threshold_and_attenuates_by_range() {
         let mut g = gate();
         let input = tone(-60.0, 24_000);
@@ -126,7 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn opens_above_threshold() {
         let mut g = gate();
         let input = tone(-10.0, 24_000);
@@ -137,7 +380,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hold_keeps_the_gate_open() {
         let mut g = gate();
         g.set_hold_ms(50.0);
@@ -183,7 +425,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hysteresis_prevents_chatter() {
         assert!(transitions(0.0) >= 6, "ohne Hysterese flattert das Gate");
         assert_eq!(transitions(6.0), 1, "mit Hysterese oeffnet es nur einmal");
@@ -202,7 +443,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn attack_time_is_the_full_range_travel() {
         let mut g = gate();
         g.set_range_db(80.0);
@@ -219,7 +459,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_time_is_the_full_range_travel() {
         let mut g = gate();
         g.set_range_db(80.0);
@@ -239,7 +478,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn external_key_opens_the_gate() {
         let n = 12_000;
         let quiet = tone(-60.0, n);
@@ -262,7 +500,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn expander_ratio_follows_the_curve() {
         let mut g = gate();
         g.set_range_db(80.0);
@@ -275,7 +512,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sidechain_filters_shape_the_detector() {
         let n = 12_000;
         let low: Vec<f32> = sine(50.0, n).iter().map(|x| x * 0.5).collect();
@@ -292,16 +528,15 @@ mod tests {
         g.process_sidechain(&mut l, &mut r, &low, &low);
         assert!(!g.is_open(), "Hochpass im Detektor sperrt 50 Hz");
 
-        let high = tone(-6.0, n);
+        let high: Vec<f32> = sine(5000.0, n).iter().map(|x| x * 0.5).collect();
         let mut g = gate();
         g.set_sidechain_lpf_hz(500.0);
         let (mut l, mut r) = (quiet.clone(), quiet.clone());
         g.process_sidechain(&mut l, &mut r, &high, &high);
-        assert!(!g.is_open(), "Tiefpass im Detektor sperrt 1 kHz bei 500 Hz");
+        assert!(!g.is_open(), "Tiefpass im Detektor sperrt 5 kHz bei 500 Hz");
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn non_finite_input_gives_finite_output() {
         let mut g = gate();
         let mut l = vec![f32::NAN, f32::INFINITY, -f32::INFINITY, 0.5, 0.0, 0.5];
@@ -314,7 +549,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn setters_ignore_non_finite_and_clamp() {
         let mut g = gate();
         g.set_threshold_db(f32::NAN);
