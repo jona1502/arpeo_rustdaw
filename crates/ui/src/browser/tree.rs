@@ -82,15 +82,13 @@ pub fn sort_entries(entries: &mut [Entry]) {
 
 /// Liest einen Ordner: Audio Dateien und Ordner, ohne versteckte, sortiert, auf [`MAX_ENTRIES`] begrenzt.
 ///
-/// Das Lesen hört nach [`MAX_ENTRIES`] Einträgen auf zu sammeln. Den Rest zählt es nur, ohne ihn
-/// zu speichern. Sortiert wird deshalb nur, was in Lesereihenfolge unter die ersten
-/// [`MAX_ENTRIES`] fiel (siehe ADR 0015).
+/// Es liest alle Einträge, sortiert sie und kürzt erst dann. So bleiben Ordner auch in sehr
+/// großen Ordnern oben sichtbar (siehe ADR 0015).
 pub fn read_listing(dir: &Path) -> Listing {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Listing::Unreadable;
     };
     let mut entries = Vec::new();
-    let mut more = 0;
     for item in read.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -111,13 +109,11 @@ pub fn read_listing(dir: &Path) -> Listing {
         } else {
             continue;
         };
-        if entries.len() >= MAX_ENTRIES {
-            more += 1;
-        } else {
-            entries.push(Entry { path, name, kind });
-        }
+        entries.push(Entry { path, name, kind });
     }
     sort_entries(&mut entries);
+    let more = entries.len().saturating_sub(MAX_ENTRIES);
+    entries.truncate(MAX_ENTRIES);
     Listing::Entries { entries, more }
 }
 
@@ -400,17 +396,13 @@ mod tests {
             Listing::Entries { entries, more } => {
                 assert_eq!(entries.len(), MAX_ENTRIES);
                 assert_eq!(more, 3);
-                // Die Auswahl hängt von der Lesereihenfolge ab, die Anzeige bleibt sortiert.
-                let mut sorted = entries.clone();
-                sort_entries(&mut sorted);
-                assert_eq!(entries, sorted);
+                assert_eq!(entries[0].name, "s0000.wav");
             }
             Listing::Unreadable => panic!("lesbar erwartet"),
         }
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn folders_stay_visible_in_folders_over_the_cap() {
         let t = TempDir::new("capdirs");
         for i in 0..MAX_ENTRIES + 5 {
