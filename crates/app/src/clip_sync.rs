@@ -1,0 +1,177 @@
+//! Hält den [`ClipLoader`] auf dem Stand der Quellen, die der Song benutzt (ADR 0019, Schritt 5
+//! vorbereitet).
+//!
+//! [`ClipSync::sync`] bekommt nach jedem neuen Song Stand die Liste der benutzten Quellen
+//! (`AssetId` und Pfad). Jede wird beim Lader verlangt, was nicht mehr vorkommt, entfernt
+//! [`ClipLoader::retain`]. Gescheiterte Ladevorgänge meldet [`ClipSync::poll`] je Quelle und Pfad
+//! nur einmal, auch wenn dieselbe Datei nach Undo und Redo wieder verlangt wird.
+//!
+//! Ohne gpui und ohne `ui`, damit es auch ohne das Feature `gui` getestet wird.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rustdaw_model::AssetId;
+
+use crate::clip_loader::ClipLoader;
+
+/// Der Lader und was zu ihm gehört: die Pfade des letzten Stands und die schon gemeldeten
+/// Fehler.
+pub struct ClipSync {
+    loader: ClipLoader,
+    /// Pfad je Quelle, für die Meldung eines Fehlers.
+    paths: HashMap<AssetId, PathBuf>,
+    /// Schon gemeldete Fehler.
+    reported: HashSet<(AssetId, PathBuf)>,
+}
+
+impl ClipSync {
+    /// Übernimmt den Lader.
+    pub fn new(loader: ClipLoader) -> Self {
+        Self {
+            loader,
+            paths: HashMap::new(),
+            reported: HashSet::new(),
+        }
+    }
+
+    /// Der Lader, etwa für [`ClipLoader::buffer`] und [`ClipLoader::generation`] beim Bau des
+    /// Plans.
+    pub fn loader(&self) -> &ClipLoader {
+        &self.loader
+    }
+
+    /// Gleicht den Lader mit den Quellen eines neuen Stands ab: verlangt jede (eine schon
+    /// bekannte mit demselben Pfad lädt nicht neu) und entfernt alle anderen. Gibt die Zahl der
+    /// neu gestarteten Ladevorgänge zurück.
+    pub fn sync<'a>(&mut self, sources: impl IntoIterator<Item = (AssetId, &'a Path)>) -> usize {
+        let _ = (sources.into_iter().count(), &self.paths, &self.reported);
+        0
+    }
+
+    /// Holt fertige Ergebnisse ab, ohne zu warten. Gibt die neuen Fehler als lesbare Zeilen
+    /// zurück ("Pfad: Grund"), jeden nur einmal.
+    pub fn poll(&mut self) -> Vec<String> {
+        let _ = self.loader.poll();
+        Vec::new()
+    }
+
+    /// Wie [`ClipSync::poll`], wartet aber, bis nichts mehr lädt oder `timeout` um ist. Für
+    /// Tests, nie im UI Thread.
+    pub fn wait_idle(&mut self, timeout: Duration) -> Vec<String> {
+        let _ = self.loader.wait_idle(timeout);
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::clip_loader::{DEFAULT_WORKERS, LoadState};
+    use rustdaw_io::{AudioBuffer, WavFormat, write_wav};
+
+    pub(crate) const WAIT: Duration = Duration::from_secs(20);
+
+    /// Eigener Ordner im Temp Ordner je Test, damit parallele Tests sich nicht stören.
+    pub(crate) fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rustdaw-clipsync-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Schreibt `frames` Frames Stereo Stille bei 48 kHz als WAV.
+    pub(crate) fn write_fixture(dir: &Path, name: &str, frames: usize) -> PathBuf {
+        let path = dir.join(name);
+        let buffer = AudioBuffer {
+            sample_rate: 48_000,
+            left: vec![0.25; frames],
+            right: vec![-0.25; frames],
+        };
+        write_wav(&path, &buffer, WavFormat::Float32).unwrap();
+        path
+    }
+
+    fn sync() -> ClipSync {
+        ClipSync::new(ClipLoader::new(48_000, DEFAULT_WORKERS).unwrap())
+    }
+
+    fn ready(s: &ClipSync, asset: AssetId) -> bool {
+        matches!(s.loader().state(asset), Some(LoadState::Ready(_)))
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_used_source_is_requested_and_loaded() {
+        let dir = temp_dir("request");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let b = write_fixture(&dir, "b.wav", 960);
+        let mut s = sync();
+        let started = s.sync([(AssetId(1), a.as_path()), (AssetId(2), b.as_path())]);
+        assert_eq!(started, 2);
+        assert!(s.wait_idle(WAIT).is_empty());
+        assert!(ready(&s, AssetId(1)));
+        assert!(ready(&s, AssetId(2)));
+        assert_eq!(s.loader().buffer(AssetId(2)).unwrap().left.len(), 960);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_same_sources_do_not_load_again() {
+        let dir = temp_dir("again");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut s = sync();
+        s.sync([(AssetId(1), a.as_path())]);
+        s.wait_idle(WAIT);
+        assert_eq!(s.sync([(AssetId(1), a.as_path())]), 0);
+        assert_eq!(s.loader().loads_started(), 1);
+        assert!(ready(&s, AssetId(1)));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn sources_no_longer_used_are_dropped() {
+        let dir = temp_dir("retain");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let b = write_fixture(&dir, "b.wav", 480);
+        let mut s = sync();
+        s.sync([(AssetId(1), a.as_path()), (AssetId(2), b.as_path())]);
+        s.wait_idle(WAIT);
+        s.sync([(AssetId(2), b.as_path())]);
+        assert!(s.loader().state(AssetId(1)).is_none());
+        assert!(ready(&s, AssetId(2)));
+        // Ein leerer Song lässt nichts übrig.
+        s.sync(std::iter::empty());
+        assert!(s.loader().state(AssetId(2)).is_none());
+        assert_eq!(s.loader().total_bytes(), 0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_failure_is_reported_once_per_source() {
+        let dir = temp_dir("fail");
+        let missing = dir.join("fehlt.wav");
+        let mut s = sync();
+        s.sync([(AssetId(3), missing.as_path())]);
+        let lines = s.wait_idle(WAIT);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with(&missing.display().to_string()),
+            "{lines:?}"
+        );
+        // Derselbe Stand noch einmal: kein neuer Versuch, keine neue Meldung.
+        s.sync([(AssetId(3), missing.as_path())]);
+        assert!(s.wait_idle(WAIT).is_empty());
+        // Undo entfernt die Quelle, Redo verlangt sie neu: sie scheitert wieder, gemeldet wird
+        // sie nicht noch einmal.
+        s.sync(std::iter::empty());
+        assert_eq!(s.sync([(AssetId(3), missing.as_path())]), 1);
+        assert!(s.wait_idle(WAIT).is_empty());
+        assert!(matches!(
+            s.loader().state(AssetId(3)),
+            Some(LoadState::Failed(_))
+        ));
+    }
+}
