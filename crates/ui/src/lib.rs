@@ -24,8 +24,8 @@ use transport::TogglePlay;
 ///
 /// `link` ist die Verbindung zur Engine, die der Aufrufer einspeist. Die Oberfläche kennt nur
 /// den Trait [`EngineLink`], nie die Engine selbst. `rows` sind die Spuren, die das Step Grid
-/// beim Start zeigt, der Aufrufer liest sie aus der Engine. Die Leertaste schaltet Play und Stop um, Strg+Z nimmt die letzte Änderung zurück,
-/// Strg+Umschalt+Z und Strg+Y wiederholen sie.
+/// beim Start zeigt, der Aufrufer liest sie aus der Engine. Die Leertaste schaltet Play und
+/// Stop um, Strg+Z nimmt die letzte Änderung zurück, Strg+Umschalt+Z und Strg+Y wiederholen sie.
 ///
 /// Die Wahl zwischen Wayland und X11 trifft gpui über die Umgebung: ist
 /// `WAYLAND_DISPLAY` gesetzt, gilt Wayland, sonst X11 über `DISPLAY`.
