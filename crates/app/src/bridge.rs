@@ -39,23 +39,38 @@ pub const MASTER_GAIN_MAX: f32 = 2.0;
 /// Dauer der Rampe zu einer neuen Master Verstärkung in Sekunden.
 pub const GAIN_RAMP_SECS: f32 = 0.015;
 
-/// Master Verstärkung, geteilt zwischen Oberfläche (schreibt) und Audio Callback (liest).
-pub struct MasterGain(());
+/// Längste Rampe in Frames, damit eine absurde Abtastrate die Rampe nicht endlos macht.
+const MAX_RAMP_FRAMES: u32 = 1 << 20;
+
+/// Master Verstärkung, geteilt zwischen Oberfläche und Audio Callback.
+///
+/// Ein `f32` als Bits in einem `AtomicU32` (Relaxed, der Wert steht für sich). Nur der
+/// Oberflächen Thread schreibt ([`BridgeCore::send`]), der Audio Callback liest. Das ist die
+/// Zielverstärkung, die Glättung gegen Zipper Geräusche macht [`GainSmoother`] im Callback.
+#[derive(Debug)]
+pub struct MasterGain(AtomicU32);
 
 impl MasterGain {
-    /// Verstärkung 1.0.
+    /// Verstärkung 1.0, also unverändert.
     pub fn new() -> Self {
-        unimplemented!()
+        Self(AtomicU32::new(1.0f32.to_bits()))
     }
 
-    /// Setzt die Verstärkung, geklemmt auf 0.0 bis 2.0. NaN wird ignoriert.
-    pub fn set(&self, _gain: f32) {
-        unimplemented!()
+    /// Setzt die Verstärkung, geklemmt auf [`MASTER_GAIN_MIN`] bis [`MASTER_GAIN_MAX`].
+    /// NaN wird ignoriert und lässt den alten Wert stehen.
+    pub fn set(&self, gain: f32) {
+        if gain.is_nan() {
+            return;
+        }
+        let gain = gain.clamp(MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+        self.0.store(gain.to_bits(), Ordering::Relaxed);
     }
 
-    /// Die aktuelle Zielverstärkung.
+    /// Die aktuelle Zielverstärkung, immer endlich und in 0.0 bis 2.0.
+    ///
+    /// Audio Thread: ein Atomic Load, nichts weiter.
     pub fn get(&self) -> f32 {
-        unimplemented!()
+        f32::from_bits(self.0.load(Ordering::Relaxed))
     }
 }
 
@@ -65,43 +80,122 @@ impl Default for MasterGain {
     }
 }
 
-/// Glättet Sprünge der Verstärkung mit einer linearen Rampe.
-pub struct GainSmoother(());
+/// Glättet Sprünge der Verstärkung mit einer linearen Rampe von [`GAIN_RAMP_SECS`].
+///
+/// Ein neues Ziel startet die Rampe beim aktuellen Wert, ein Ziel mitten in einer Rampe springt
+/// also nicht. Die Rampe endet genau auf dem Ziel, ohne Rest wie bei einem Tiefpass. Steht die
+/// Verstärkung auf 1.0 und ist nichts im Gang, bleibt der Block bitgenau unverändert.
+///
+/// Audio Thread: nur Arithmetik auf Feldern, keine Allokation, keine Sperre, kein Index.
+#[derive(Debug, Clone)]
+pub struct GainSmoother {
+    current: f32,
+    target: f32,
+    /// Wert bei Rampenbeginn.
+    start: f32,
+    /// Frames der Rampe, mindestens 1.
+    ramp_len: u32,
+    /// Kehrwert von `ramp_len`, vorab gerechnet, damit im Block nicht geteilt wird.
+    inv_ramp: f32,
+    /// Frames seit Rampenbeginn, `None` ohne laufende Rampe.
+    elapsed: Option<u32>,
+}
 
 impl GainSmoother {
     /// Glätter mit Verstärkung 1.0 für die gegebene Abtastrate.
-    pub fn new(_sample_rate: f32) -> Self {
-        unimplemented!()
+    ///
+    /// Eine unbrauchbare Abtastrate (0, negativ, NaN) ergibt eine Rampe von einem Frame.
+    pub fn new(sample_rate: f32) -> Self {
+        // Der Cast sättigt: NaN und Negatives werden 0, Unendliches u32::MAX.
+        let ramp_len = ((sample_rate * GAIN_RAMP_SECS) as u32).clamp(1, MAX_RAMP_FRAMES);
+        Self {
+            current: 1.0,
+            target: 1.0,
+            start: 1.0,
+            ramp_len,
+            inv_ramp: 1.0 / ramp_len as f32, // ramp_len ist mindestens 1
+            elapsed: None,
+        }
     }
 
-    /// Neues Ziel, die Rampe startet beim aktuellen Wert.
-    pub fn set_target(&mut self, _target: f32) {
-        unimplemented!()
+    /// Neues Ziel, die Rampe startet beim aktuellen Wert. Das gleiche Ziel ändert nichts, ein
+    /// nicht endliches wird ignoriert.
+    pub fn set_target(&mut self, target: f32) {
+        if !target.is_finite() || target == self.target {
+            return;
+        }
+        self.target = target;
+        self.start = self.current;
+        self.elapsed = Some(0);
     }
 
-    /// Der Wert, der als nächstes auf ein Frame wirkt.
+    /// Die Verstärkung, die auf das nächste Frame wirkt.
     pub fn current(&self) -> f32 {
-        unimplemented!()
+        self.current
     }
 
-    /// Wendet die Verstärkung auf interleaved Stereo an, ein Wert je Frame.
-    pub fn process(&mut self, _stereo: &mut [f32]) {
-        unimplemented!()
+    /// Schaltet um ein Frame weiter.
+    fn advance(&mut self) {
+        let Some(done) = self.elapsed else { return };
+        let done = done.saturating_add(1);
+        if done >= self.ramp_len {
+            self.current = self.target;
+            self.elapsed = None;
+        } else {
+            // Aus dem Start gerechnet statt aufsummiert, das sammelt keinen Rundungsfehler.
+            let t = done as f32 * self.inv_ramp;
+            self.current = self.start + (self.target - self.start) * t;
+            self.elapsed = Some(done);
+        }
+    }
+
+    /// Wendet die Verstärkung auf interleaved Stereo an, ein Wert je Frame für beide Kanäle.
+    /// Ein loses letztes Sample ohne Frame bleibt unberührt.
+    pub fn process(&mut self, stereo: &mut [f32]) {
+        let (frames, _rest) = stereo.as_chunks_mut::<2>();
+        if self.elapsed.is_none() {
+            // Konstante Verstärkung. Bei 1.0 nichts anfassen, auch kein `* 1.0`.
+            if self.current != 1.0 {
+                for frame in frames {
+                    frame[0] *= self.current;
+                    frame[1] *= self.current;
+                }
+            }
+            return;
+        }
+        for frame in frames {
+            frame[0] *= self.current;
+            frame[1] *= self.current;
+            self.advance();
+        }
     }
 }
 
 /// Master Stufe im Audio Callback: liest [`MasterGain`] und glättet.
-pub struct MasterStage(());
+///
+/// Der Glättungszustand gehört dem Callback. Das Ziel wird bei jedem Aufruf von
+/// [`MasterStage::apply`] gelesen, eine Änderung wirkt also ab dem nächsten Block.
+#[derive(Debug)]
+pub struct MasterStage {
+    gain: Arc<MasterGain>,
+    smoother: GainSmoother,
+}
 
 impl MasterStage {
-    /// Stufe für die gegebene Abtastrate.
-    pub fn new(_gain: Arc<MasterGain>, _sample_rate: f32) -> Self {
-        unimplemented!()
+    /// Stufe für die gegebene Abtastrate. Startet auf 1.0, wie [`MasterGain::new`].
+    pub fn new(gain: Arc<MasterGain>, sample_rate: f32) -> Self {
+        Self {
+            gain,
+            smoother: GainSmoother::new(sample_rate),
+        }
     }
 
     /// Wendet die aktuelle Master Verstärkung auf interleaved Stereo an.
-    pub fn apply(&mut self, _stereo: &mut [f32]) {
-        unimplemented!()
+    ///
+    /// Audio Thread: keine Allokation, keine Sperre, keine Ausgabe, kein Panic.
+    pub fn apply(&mut self, stereo: &mut [f32]) {
+        self.smoother.set_target(self.gain.get());
+        self.smoother.process(stereo);
     }
 }
 
@@ -125,6 +219,11 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
             track: track.0 as usize,
             step: usize::from(step),
         }),
+        // Die Master Lautstärke wirkt in der Brücke, nicht in der Engine, siehe `MasterGain`.
+        Command::SetParam {
+            param: MASTER_VOLUME,
+            ..
+        } => None,
         // Die Engine hat noch keine Parameter nach ParamId. Sobald Spur A auf das Protokoll
         // umstellt, entfällt diese Brücke ohnehin.
         Command::SetParam { .. } => None,
@@ -223,7 +322,12 @@ impl StreamHealth {
     }
 }
 
-/// Der Inhalt des Audio Callbacks: rendert `data` und misst den Pegel.
+/// Der Inhalt des Audio Callbacks: rendert `data`, wendet die Master Verstärkung an und misst
+/// den Pegel.
+///
+/// Die Verstärkung wirkt auf den Stereo Mix direkt nach `engine.render`. Der Pegel wird danach
+/// gemessen: Die Anzeige soll zeigen, was am Ausgang ankommt, wie bei einem Post Fader Meter.
+/// Bei Verstärkung 0 steht sie auf Null, über 1.0 zeigt sie auch ein Übersteuern.
 ///
 /// Die Engine rendert immer Stereo. Hat das Gerät mehr oder weniger Kanäle, geht das Ergebnis
 /// über `scratch` und wird verteilt: Kanal 0 links, Kanal 1 rechts, alle weiteren still. Der
@@ -238,10 +342,11 @@ pub fn render_block(
     data: &mut [f32],
     channels: usize,
     meter: &LevelMeter,
-    _master: &mut MasterStage,
+    master: &mut MasterStage,
 ) {
     if channels == 2 {
         engine.render(data);
+        master.apply(data);
         meter.publish(data);
         // Ein Rest ohne vollen Frame wird nicht gerendert, cpal hielte sonst alte Werte.
         data.as_chunks_mut::<2>().1.fill(0.0);
@@ -258,6 +363,7 @@ pub fn render_block(
             return; // kann nicht vorkommen, frames ist höchstens SCRATCH_FRAMES
         };
         engine.render(stereo);
+        master.apply(stereo);
         meter.publish(stereo);
         let (frames_in, _) = stereo.as_chunks::<2>();
         let mut frames_out = chunk.chunks_exact_mut(channels);
@@ -294,6 +400,7 @@ pub struct BridgeCore {
     tx: Sender<EngineCommand>,
     playhead: Arc<AtomicUsize>,
     meter: Arc<LevelMeter>,
+    master: Arc<MasterGain>,
     playing: bool,
     bpm: f32,
     last_playhead: usize,
@@ -321,6 +428,7 @@ impl BridgeCore {
             playhead: engine.playhead(),
             tx,
             meter: Arc::default(),
+            master: Arc::default(),
             playing: false,
             bpm: ENGINE_DEFAULT_BPM,
             last_playhead: 0,
@@ -337,12 +445,12 @@ impl BridgeCore {
 
     /// Die geteilte Master Verstärkung, die der Audio Callback liest.
     pub fn master_gain(&self) -> Arc<MasterGain> {
-        Arc::new(MasterGain(()))
+        Arc::clone(&self.master)
     }
 
-    /// Master Stufe für den Audio Callback.
-    pub fn master_stage(&self, _sample_rate: f32) -> MasterStage {
-        MasterStage(())
+    /// Master Stufe für den Audio Callback, liest die Verstärkung dieses Kerns.
+    pub fn master_stage(&self, sample_rate: f32) -> MasterStage {
+        MasterStage::new(self.master_gain(), sample_rate)
     }
 
     /// Der Pegelspeicher, den der Audio Callback füllt.
@@ -355,6 +463,14 @@ impl BridgeCore {
     /// Ist die Engine nicht mehr da, geht der Befehl verloren, der Zustand der Brücke und die
     /// Bestätigung gelten trotzdem, damit die Oberfläche bedienbar bleibt.
     pub fn send(&mut self, cmd: Command) {
+        if let Command::SetParam {
+            param: MASTER_VOLUME,
+            value,
+        } = cmd
+        {
+            // Der Oberflächen Thread ist der einzige Schreiber, der Callback liest nur.
+            self.master.set(value);
+        }
         if let Some(engine_cmd) = translate(cmd) {
             let _ = self.tx.send(engine_cmd);
         }
@@ -1005,14 +1121,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_gain_starts_at_unity() {
         assert_eq!(MasterGain::new().get(), 1.0);
         assert_eq!(MasterGain::default().get(), 1.0);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_gain_clamps_to_zero_and_two() {
         let g = MasterGain::new();
         for (asked, stored) in [
@@ -1031,7 +1145,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_gain_ignores_nan() {
         let g = MasterGain::new();
         g.set(0.25);
@@ -1040,7 +1153,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn smoother_reaches_the_target_exactly_after_the_ramp() {
         let mut sm = GainSmoother::new(SR);
         sm.set_target(0.0);
@@ -1065,7 +1177,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn smoother_steps_are_small_and_monotonic_so_nothing_jumps() {
         let mut sm = GainSmoother::new(SR);
         sm.set_target(2.0);
@@ -1083,7 +1194,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn retargeting_in_the_middle_of_a_ramp_continues_from_the_current_value() {
         let mut sm = GainSmoother::new(SR);
         sm.set_target(0.0);
@@ -1103,7 +1213,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn smoother_survives_degenerate_input() {
         for sr in [0.0, -1.0, f32::NAN, f32::INFINITY, 1.0] {
             let mut sm = GainSmoother::new(sr);
@@ -1119,7 +1228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unity_gain_leaves_the_block_bit_exact() {
         let gain = Arc::new(MasterGain::new());
         let mut stage = MasterStage::new(Arc::clone(&gain), SR);
@@ -1135,7 +1243,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_zero_gives_silence_once_the_ramp_is_done() {
         let gain = Arc::new(MasterGain::new());
         let mut stage = MasterStage::new(Arc::clone(&gain), SR);
@@ -1148,7 +1255,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stage_follows_the_shared_gain_and_scales_the_signal() {
         let gain = Arc::new(MasterGain::new());
         let mut stage = MasterStage::new(Arc::clone(&gain), SR);
@@ -1166,7 +1272,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_param_master_volume_sets_the_shared_gain_and_nothing_else() {
         let (mut core, _engine) = BridgeCore::demo(SR);
         let gain = core.master_gain();
@@ -1235,7 +1340,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn meter_measures_after_the_gain() {
         let (unity, _) = first_block_with_gain(1.0, 2);
         assert!(unity.peak_l > 0.1);
@@ -1248,7 +1352,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn render_block_with_gain_zero_is_silent_on_every_channel_layout() {
         for channels in [1, 2, 6] {
             let (level, block) = first_block_with_gain(0.0, channels);
@@ -1258,7 +1361,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn render_block_at_unity_matches_the_bare_engine_bit_for_bit() {
         let (mut bare_core, mut bare) = BridgeCore::demo(SR);
         bare_core.send(Command::Play);

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
-use crate::link::EngineLink;
+use crate::link::{EngineLink, MASTER_VOLUME};
 use crate::step_grid::TrackRow;
 
 /// Kleinstes Tempo, wie in der echten Engine.
@@ -90,6 +90,10 @@ pub fn demo_rows() -> Vec<TrackRow> {
 const MAX_CATCH_UP: Duration = Duration::from_secs(1);
 /// Abklingzeit des synthetischen Pegels, der Peak fällt je Zeitkonstante auf 1/e.
 const DECAY_TAU_SECS: f32 = 0.1;
+/// Kleinste Master Verstärkung, wie in der Bridge der app.
+const MASTER_GAIN_MIN: f32 = 0.0;
+/// Größte Master Verstärkung, wie in der Bridge der app (etwa +6 dB).
+const MASTER_GAIN_MAX: f32 = 2.0;
 /// Verhältnis von RMS zu Peak beim synthetischen Pegel.
 const RMS_FACTOR: f32 = 0.5;
 /// Der rechte Kanal ist etwas leiser, damit die Meter nicht deckungsgleich laufen.
@@ -123,6 +127,10 @@ impl MockTrack {
 /// Spur auf deren Spitze (kick 0,9, snare 0,65, hat 0,4, weitere 0,3), danach klingt er
 /// exponentiell ab. Der Master ist die Summe der Spuren, begrenzt auf 1.
 ///
+/// Die Master Lautstärke (`MASTER_VOLUME`, linear 0 bis 2, Start 1) skaliert nur die Pegel des
+/// Masters, wie die Bridge es nach der Summe tut. Die Spuren bleiben unberührt, und anders als
+/// im Audio Pfad gibt es keine Rampe, der Wert gilt ab dem nächsten Poll.
+///
 /// Nach `Stop` folgt mit dem nächsten Poll genau ein Satz Pegel mit Wert 0, damit die Anzeige
 /// zurückfällt. Danach kommen bis zum nächsten `Play` keine Pegel mehr.
 pub struct MockEngine<C: Clock = SystemClock> {
@@ -140,6 +148,8 @@ pub struct MockEngine<C: Clock = SystemClock> {
     reported: Option<u16>,
     /// Ob nach `Stop` noch der Satz Stille aussteht.
     silence_due: bool,
+    /// Master Verstärkung, linear.
+    master_gain: f32,
 }
 
 impl MockEngine<SystemClock> {
@@ -179,6 +189,7 @@ impl<C: Clock> MockEngine<C> {
             step: 0,
             reported: None,
             silence_due: false,
+            master_gain: 1.0,
         }
     }
 
@@ -241,7 +252,12 @@ impl<C: Clock> MockEngine<C> {
                 level: l,
             });
         }
-        let (peak, rms) = (peak.min(1.0), rms_sq.sqrt().min(1.0));
+        // Erst auf 1 begrenzen, dann verstärken: Über 1.0 darf der Master wie im Audio Pfad
+        // übersteuern, die Summe der Spuren ist dort ohnehin schon die Obergrenze.
+        let (peak, rms) = (
+            peak.min(1.0) * self.master_gain,
+            rms_sq.sqrt().min(1.0) * self.master_gain,
+        );
         sink(Event::Level {
             target: MeterTarget::Master,
             level: Level {
@@ -295,7 +311,16 @@ impl<C: Clock> EngineLink for MockEngine<C> {
                     *s = !*s;
                 }
             }
-            // Wie in der Bridge: Parameter kennt die Mock Engine nicht.
+            Command::SetParam {
+                param: MASTER_VOLUME,
+                value,
+            } => {
+                // Wie in der Bridge: NaN ignorieren, sonst klemmen.
+                if !value.is_nan() {
+                    self.master_gain = value.clamp(MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+                }
+            }
+            // Wie in der Bridge: andere Parameter kennt die Mock Engine nicht.
             Command::SetParam { .. } => {}
         }
     }
@@ -652,7 +677,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_volume_scales_the_master_level() {
         let unity = master_of(&first_levels(&[]));
         assert!(unity.peak_l > 0.1);
@@ -681,7 +705,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_volume_is_clamped_and_nan_is_ignored() {
         let two = master_of(&first_levels(&[master_gain(2.0)]));
         assert_eq!(master_of(&first_levels(&[master_gain(50.0)])), two);
@@ -696,7 +719,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_volume_is_remembered_across_stop_and_play() {
         let (mut m, clock) = setup();
         m.send(master_gain(0.5));
