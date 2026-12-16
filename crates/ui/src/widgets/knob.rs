@@ -3,7 +3,16 @@
 //! Die Logik in [`KnobSpec`] und [`KnobState`] kennt kein gpui. Der Regler wird senkrecht
 //! gezogen: nach oben wird der Wert größer. Der Wert liegt immer in seiner natürlichen
 //! Einheit (Hz, dB, ms, Anteil 0 bis 1), die Kennlinie bestimmt nur, wie er auf den Weg
-//! des Reglers verteilt wird.
+//! des Reglers verteilt wird. [`Knob`] ist die gpui Ansicht dazu.
+
+use gpui::{
+    Context, DispatchPhase, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Point, Render,
+    ScrollDelta, SharedString, Styled, Window, canvas, div, point, px,
+};
+
+use crate::design::{FONT_CHIP, FONT_SMALL};
+use crate::theme::Theme;
 
 /// Kennlinie vom Wert auf den Weg des Reglers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +282,232 @@ impl KnobState {
         let factor = if fine { FINE_FACTOR } else { 1.0 };
         let frac = (self.frac() + notches * WHEEL_STEP * factor).clamp(0.0, 1.0);
         self.store(self.spec.from_frac(frac))
+    }
+}
+
+/// Durchmesser des Reglers in Pixeln.
+const KNOB_SIZE: f32 = 38.0;
+/// Breite eines Reglers samt Beschriftung in Pixeln.
+pub const KNOB_W: f32 = 64.0;
+/// Strichstärke der Bögen in Pixeln.
+const ARC_WIDTH: f32 = 3.0;
+/// Beginn des Bogens in Grad (unten links, Uhrzeigersinn, Bildschirm y nach unten).
+const ARC_START_DEG: f32 = 135.0;
+/// Länge des Bogens in Grad.
+const ARC_SWEEP_DEG: f32 = 270.0;
+/// Pixel eines Rastschritts bei einem Mausrad mit genauem Weg (Touchpad).
+const WHEEL_PIXELS_PER_NOTCH: f32 = 20.0;
+
+/// Ereignis eines [`Knob`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KnobEvent {
+    /// Der Wert hat sich durch Ziehen, Mausrad oder Doppelklick geändert.
+    Changed(f32),
+}
+
+/// Drehregler als gpui Ansicht mit Wert und Beschriftung darunter.
+///
+/// Senkrecht ziehen ändert den Wert, Umschalt gedrückt macht es fein, ein Doppelklick setzt
+/// den Standard, das Mausrad stuft (mit Umschalt fein). Änderungen kommen als [`KnobEvent`].
+pub struct Knob {
+    state: KnobState,
+    label: SharedString,
+    theme: Theme,
+}
+
+impl Knob {
+    /// Neuer Regler auf dem Standardwert.
+    pub fn new(spec: KnobSpec, label: impl Into<SharedString>, theme: Theme) -> Self {
+        Self {
+            state: KnobState::new(spec),
+            label: label.into(),
+            theme,
+        }
+    }
+
+    /// Der aktuelle Wert.
+    pub fn value(&self) -> f32 {
+        self.state.value()
+    }
+
+    /// Setzt den Wert von außen und zeichnet bei Änderung neu. Meldet kein Ereignis.
+    pub fn set_value(&mut self, value: f32, cx: &mut Context<Self>) {
+        if self.state.set_value(value) {
+            cx.notify();
+        }
+    }
+
+    /// Wechselt das Theme.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    fn report(&self, changed: bool, cx: &mut Context<Self>) {
+        if changed {
+            cx.emit(KnobEvent::Changed(self.state.value()));
+        }
+        cx.notify();
+    }
+
+    fn on_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count >= 2 {
+            let changed = self.state.reset();
+            self.report(changed, cx);
+        } else {
+            self.state
+                .begin_drag(f32::from(event.position.y), event.modifiers.shift);
+            cx.notify();
+        }
+    }
+
+    fn on_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.state.is_dragging() {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // Die Taste wurde außerhalb des Fensters losgelassen.
+            self.state.end_drag();
+            cx.notify();
+            return;
+        }
+        let changed = self
+            .state
+            .drag_to(f32::from(event.position.y), event.modifiers.shift);
+        self.report(changed, cx);
+    }
+
+    fn on_up(&mut self, cx: &mut Context<Self>) {
+        if self.state.is_dragging() {
+            self.state.end_drag();
+            cx.notify();
+        }
+    }
+
+    fn on_scroll(&mut self, delta: ScrollDelta, fine: bool, cx: &mut Context<Self>) {
+        let notches = match delta {
+            ScrollDelta::Lines(l) => l.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_PIXELS_PER_NOTCH,
+        };
+        let changed = self.state.wheel(notches, fine);
+        self.report(changed, cx);
+    }
+}
+
+impl EventEmitter<KnobEvent> for Knob {}
+
+/// Punkt auf dem Kreis um `center` beim Winkel `deg` (Grad, Uhrzeigersinn, y nach unten).
+fn on_circle(center: Point<gpui::Pixels>, radius: f32, deg: f32) -> Point<gpui::Pixels> {
+    let rad = deg.to_radians();
+    point(
+        center.x + px(radius * rad.cos()),
+        center.y + px(radius * rad.sin()),
+    )
+}
+
+/// Zeichnet einen Bogen vom Anteil 0 bis `frac` der Bahn (`frac` über 0).
+fn paint_arc(
+    window: &mut Window,
+    center: Point<gpui::Pixels>,
+    radius: f32,
+    frac: f32,
+    color: Hsla,
+) {
+    if frac <= 0.0 {
+        return;
+    }
+    let steps = ((ARC_SWEEP_DEG * frac / 6.0).ceil() as usize).max(2);
+    let mut path = gpui::PathBuilder::stroke(px(ARC_WIDTH));
+    for i in 0..=steps {
+        let deg = ARC_START_DEG + ARC_SWEEP_DEG * frac * (i as f32 / steps as f32);
+        let p = on_circle(center, radius, deg);
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+impl Render for Knob {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let frac = self.state.frac();
+        let dragging = self.state.is_dragging();
+        let entity = cx.entity();
+        let track = Hsla::from(t.meter_bg);
+        let accent = Hsla::from(t.accent);
+        let pointer = Hsla::from(t.text);
+        let radius = (KNOB_SIZE - ARC_WIDTH) / 2.0;
+        let face = div().relative().flex_none().size(px(KNOB_SIZE)).child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let center = bounds.center();
+                    paint_arc(window, center, radius, 1.0, track);
+                    paint_arc(window, center, radius, frac, accent);
+                    // Zeiger vom Rand des inneren Kreises nach außen.
+                    let deg = ARC_START_DEG + ARC_SWEEP_DEG * frac;
+                    let mut line = gpui::PathBuilder::stroke(px(2.0));
+                    line.move_to(on_circle(center, radius * 0.35, deg));
+                    line.line_to(on_circle(center, radius * 0.8, deg));
+                    if let Ok(line) = line.build() {
+                        window.paint_path(line, pointer);
+                    }
+                    if !dragging {
+                        return;
+                    }
+                    // Solange gezogen wird, hört der Regler Bewegung und Loslassen im
+                    // ganzen Fenster ab, damit das Ziehen außerhalb weiterläuft.
+                    let moved = entity.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            moved.update(cx, |this, cx| this.on_move(event, cx));
+                        }
+                    });
+                    let released = entity.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            released.update(cx, |this, cx| this.on_up(cx));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap(px(2.0))
+            .w(px(KNOB_W))
+            .cursor_ns_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| this.on_down(event, cx)),
+            )
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                this.on_scroll(event.delta, event.modifiers.shift, cx);
+            }))
+            .child(face)
+            .child(
+                div()
+                    .text_size(px(FONT_CHIP))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(Hsla::from(t.text))
+                    .child(self.state.spec().format(self.state.value())),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_SMALL))
+                    .text_color(Hsla::from(t.text_muted))
+                    .child(self.label.clone()),
+            )
     }
 }
 
