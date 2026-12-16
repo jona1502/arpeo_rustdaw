@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
-use rustdaw_model::{Project, Slot, Track, TrackKind};
+use rustdaw_model::{Project, Slot, Track, TrackId, TrackKind};
+
+use crate::history::{TrackFlag, TrackFlagEdit};
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
 pub const VISIBLE_SLOTS: usize = 5;
@@ -102,6 +104,16 @@ pub fn send_chips(project: &Project, track: &Track, window: SlotWindow) -> Vec<S
             })
         })
         .collect()
+}
+
+/// Ob der Schalter der Spur gerade gesetzt ist.
+pub fn flag_value(_track: &Track, _flag: TrackFlag) -> bool {
+    false
+}
+
+/// Der Edit, der den Schalter der Spur umlegt, `None` wenn es die Spur nicht gibt.
+pub fn toggle_edit(_project: &Project, _track: TrackId, _flag: TrackFlag) -> Option<TrackFlagEdit> {
+    None
 }
 
 #[cfg(test)]
@@ -228,5 +240,48 @@ mod tests {
         let fj = send_chips(&p, &t, SlotWindow::FJ);
         assert_eq!(fj.len(), 1);
         assert_eq!((fj[0].slot, fj[0].name.as_str()), (7, "?"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn flag_value_reads_the_matching_field() {
+        let p = demo_project();
+        let vocal = p.tracks.iter().find(|t| t.name == "Lead Vocal");
+        let Some(vocal) = vocal else {
+            panic!("Lead Vocal fehlt")
+        };
+        assert!(flag_value(vocal, TrackFlag::RecArm));
+        assert!(!flag_value(vocal, TrackFlag::Mute));
+        assert!(!flag_value(vocal, TrackFlag::Solo));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggle_edit_sets_the_opposite_value_and_names_the_track() {
+        let p = demo_project();
+        let drums = drums(&p).id;
+        let edit = toggle_edit(&p, drums, TrackFlag::Mute);
+        assert_eq!(
+            edit,
+            Some(TrackFlagEdit {
+                track: drums,
+                name: "Drums".into(),
+                flag: TrackFlag::Mute,
+                value: true,
+            })
+        );
+        let vocal = p.tracks.iter().find(|t| t.rec_arm).map(|t| t.id);
+        let Some(vocal) = vocal else {
+            panic!("keine scharfe Spur")
+        };
+        let off = toggle_edit(&p, vocal, TrackFlag::RecArm);
+        assert_eq!(off.map(|e| e.value), Some(false));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggle_edit_for_a_missing_track_is_none() {
+        let p = demo_project();
+        assert_eq!(toggle_edit(&p, TrackId(999), TrackFlag::Solo), None);
     }
 }
