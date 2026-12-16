@@ -31,6 +31,7 @@ gui = ["dep:rustdaw-ui", "dep:rustdaw-analysis", "dep:symphonia", "audio"]
 [dependencies]
 rustdaw-analysis = { path = "../analysis", optional = true }
 rustdaw-engine = { path = "../engine" }
+rustdaw-io = { path = "../io" }
 rustdaw-model = { path = "../model" }
 rustdaw-protocol = { path = "../protocol" }
 rustdaw-ui = { path = "../ui", optional = true }
