@@ -126,7 +126,7 @@ Zuständig für alles, was man sieht und bedient.
 * [x] Eingabesystem mit Tastenkürzeln und Befehlspalette
 * [x] Undo und Redo Gerüst nach dem Command Muster
 * [x] Drag and Drop Grundlage für Dateien, Effekte und Clips
-* [ ] Mock Engine, damit die Oberfläche ohne Audio entwickelt werden kann
+* [x] Mock Engine, damit die Oberfläche ohne Audio entwickelt werden kann
 
 **Fertig, wenn** ein gpui Fenster Play und Stop an die echte Engine schickt, Pegel anzeigt und beide Spuren sich nicht mehr blockieren.
 
