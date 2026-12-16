@@ -69,13 +69,13 @@ impl StepInput {
 
     /// Ob diese Taste gerade gehalten wird (nach [`StepInput::key_down`] auch am Clipende).
     pub fn is_held(&self, key: &str) -> bool {
-        let _ = key;
-        false
+        self.keys.is_held(key)
     }
 
     /// Lässt alle Tasten los (Fokusverlust), der Cursor bleibt stehen.
     pub fn release_keys(&mut self) -> Vec<NoteOff> {
-        Vec::new()
+        self.placed = false;
+        self.keys.release_all()
     }
 
     /// Lässt alle Tasten los und setzt den Cursor an den Clipanfang. Oktave und Velocity bleiben.
@@ -293,7 +293,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn is_held_follows_the_key_even_at_the_clip_end() {
         let mut s = StepInput::new();
         assert!(!s.is_held("y"));
@@ -308,7 +307,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn release_keys_keeps_the_cursor() {
         let mut s = StepInput::new();
         s.step_forward(grid(), LEN);
