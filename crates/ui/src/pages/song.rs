@@ -4,14 +4,15 @@
 //! sofort an und meldet sie als [`SongEvent`], die Shell legt sie in ihre Historie.
 
 use gpui::{
-    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
+    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use rustdaw_model::{Project, TrackId};
 
 use crate::design::{INSERTS_W, RULER_H, TOOLSTRIP_H, TRACK_LIST_W, TRACK_NAME_W};
 use crate::history::{AddTrackEdit, Edit, TrackFlag, TrackFlagEdit};
 use crate::song::demo::demo_project;
+use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::send_track::new_send_edit;
 use crate::song::track_list::{self, SlotWindow, toggle_edit};
 use crate::theme::Theme;
@@ -24,6 +25,21 @@ pub enum SongEvent {
     Edit(TrackFlagEdit),
     /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
     AddTrack(Box<AddTrackEdit>),
+    /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
+    /// Der Edit ist schon angewendet.
+    Insert(Box<InsertEdit>),
+}
+
+/// Das offene Menü an einem Insert Platz: Effektauswahl bei freiem, Chip Menü bei belegtem
+/// Platz. Welches von beiden, folgt dem Inhalt des Platzes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InsertMenu {
+    /// Spur des Platzes.
+    pub track: TrackId,
+    /// Platz in der Spur, 0 bis 9.
+    pub slot: usize,
+    /// Stelle im Fenster, an der das Menü erscheint (Klickposition).
+    pub at: Point<Pixels>,
 }
 
 /// Die Song Seite mit Spurliste.
@@ -35,6 +51,8 @@ pub struct SongPage {
     /// Vertikaler Scroll Zustand der Spurliste. Die Zeitleiste teilt ihn später, damit beide
     /// Spalten zusammen laufen.
     scroll: ScrollHandle,
+    /// Offenes Menü an einem Insert Platz.
+    insert_menu: Option<InsertMenu>,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -53,6 +71,7 @@ impl SongPage {
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
             scroll: ScrollHandle::new(),
+            insert_menu: None,
         }
     }
 
@@ -113,6 +132,60 @@ impl SongPage {
         let edit = new_send_edit(&mut self.project, &self.theme);
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::AddTrack(Box::new(edit)));
+        cx.notify();
+    }
+
+    /// Öffnet das Menü am Insert Platz `slot` der Spur an der Stelle `at`.
+    pub fn open_insert_menu(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.insert_menu = Some(InsertMenu { track, slot, at });
+        cx.notify();
+    }
+
+    /// Schließt das Insert Menü.
+    pub fn close_insert_menu(&mut self, cx: &mut Context<Self>) {
+        if self.insert_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Setzt den Effekt `effect` (Index in [`EFFECTS`]) in den Platz des offenen Menüs.
+    ///
+    /// Der Platz ist der angeklickte: Plus Felder stehen an ihrem Platz, ein Aufrücken nach
+    /// links gäbe es nur auf Kosten der Reihenfolge der Kette.
+    pub fn pick_effect(&mut self, effect: usize, cx: &mut Context<Self>) {
+        let menu = self.insert_menu.take();
+        cx.notify();
+        let (Some(menu), Some(effect)) = (menu, EFFECTS.get(effect)) else {
+            return;
+        };
+        if let Some(edit) = inserts::insert_edit(&self.project, menu.track, menu.slot, effect) {
+            self.apply_insert(InsertEdit::Set(edit), cx);
+        }
+    }
+
+    /// Führt die Aktion `action` am Platz des offenen Menüs aus.
+    pub fn chip_action(&mut self, action: ChipAction, cx: &mut Context<Self>) {
+        let menu = self.insert_menu.take();
+        cx.notify();
+        let Some(menu) = menu else { return };
+        if let Some(edit) = inserts::action_edit(&self.project, menu.track, menu.slot, action) {
+            self.apply_insert(edit, cx);
+        }
+    }
+
+    /// Wendet einen Insert Edit an und meldet ihn.
+    fn apply_insert(&mut self, edit: InsertEdit, cx: &mut Context<Self>) {
+        match &edit {
+            InsertEdit::Set(e) => e.apply_project(&mut self.project),
+            InsertEdit::Move(e) => e.apply_project(&mut self.project),
+        }
+        cx.emit(SongEvent::Insert(Box::new(edit)));
         cx.notify();
     }
 
@@ -180,11 +253,15 @@ impl Render for SongPage {
                     .child(separator(TRACK_NAME_W - 1.0))
                     .child(separator(TRACK_NAME_W + INSERTS_W - 1.0)),
             );
+        let menu = self
+            .insert_menu
+            .and_then(|m| track_list::insert_menu(&self.project, &m, &t, cx));
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(Hsla::from(t.background))
+            .children(menu)
             // Platz der Werkzeugleiste über die ganze Breite, sie kommt mit einer späteren Aufgabe.
             .child(
                 div()
