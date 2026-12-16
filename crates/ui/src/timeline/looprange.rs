@@ -31,19 +31,18 @@ impl LoopRange {
     /// Bereich zwischen zwei Ticks in beliebiger Reihenfolge. Leer (gleiche Ticks) ergibt
     /// `None`.
     pub fn new(a: Tick, b: Tick) -> Option<Self> {
-        let _ = (a, b);
-        None
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        (start != end).then_some(Self { start, end })
     }
 
     /// Länge in Ticks.
     pub fn length(&self) -> u64 {
-        0
+        self.end.0 - self.start.0
     }
 
     /// Ob `tick` im Bereich liegt (Beginn inklusiv, Ende exklusiv).
     pub fn contains(&self, tick: Tick) -> bool {
-        let _ = tick;
-        false
+        self.start <= tick && tick < self.end
     }
 }
 
@@ -60,21 +59,34 @@ pub enum LoopGrab {
 
 /// Ob `y` (lokal zur Zeitleiste) im Streifen für den Schleifenbereich liegt.
 pub fn in_strip(y: f32) -> bool {
-    let _ = y;
-    false
+    (0.0..LOOP_STRIP_H).contains(&y)
 }
 
 /// Was bei `x` am Bereich liegt, oder `None` daneben. Die Randzonen sind höchstens ein Drittel
 /// der Breite, damit auch ein schmaler Bereich eine Mitte behält.
 pub fn loop_hit(range: LoopRange, viewport: &Viewport, x: f32) -> Option<LoopGrab> {
-    let _ = (range, viewport, x);
-    None
+    let xs = viewport.tick_to_x(range.start) as f32;
+    let xe = viewport.tick_to_x(range.end) as f32;
+    if !(x.is_finite() && xs.is_finite() && xe.is_finite()) {
+        return None;
+    }
+    let edge = LOOP_EDGE_PX.min((xe - xs) / 3.0);
+    if x < xs - LOOP_EDGE_SLOP_PX || x > xe + LOOP_EDGE_SLOP_PX {
+        None
+    } else if x < xs + edge {
+        Some(LoopGrab::Start)
+    } else if x >= xe - edge {
+        Some(LoopGrab::End)
+    } else {
+        Some(LoopGrab::Body)
+    }
 }
 
 /// Rastet `raw` auf `snap` ein, mit der Taktart an dieser Stelle.
 pub fn snap_tick(project: &Project, snap: Snap, raw: Tick) -> Tick {
-    let _ = (project, snap);
-    raw
+    let map = &project.tempo_map;
+    let meter = map.time_sig_at_bar(map.tick_to_barbeat(raw).bar);
+    snap.snap(raw, meter)
 }
 
 /// Ein laufender Zug im Streifen.
@@ -103,25 +115,57 @@ impl LoopDrag {
     /// Beginnt einen Zug bei `press`. Ohne Bereich oder neben ihm (`grab` ist `None`) entsteht
     /// ein neuer, sonst gilt der Griff.
     pub fn begin(range: Option<LoopRange>, grab: Option<LoopGrab>, press: Tick) -> Self {
-        let _ = (range, grab);
-        Self::Create { anchor: press }
+        match (range, grab) {
+            (Some(r), Some(LoopGrab::Start)) => Self::Resize { fixed: r.end },
+            (Some(r), Some(LoopGrab::End)) => Self::Resize { fixed: r.start },
+            (Some(r), Some(LoopGrab::Body)) => Self::Move {
+                offset: press.0.saturating_sub(r.start.0),
+                len: r.length(),
+            },
+            _ => Self::Create { anchor: press },
+        }
     }
 
     /// Der Bereich, wenn der Zeiger bei `raw` steht. `None`, wenn er leer wäre: der Aufrufer
     /// behält dann den letzten gültigen. Mit `Snap::Off` ist der Zug frei (Alt).
     pub fn update(&self, project: &Project, snap: Snap, raw: Tick) -> Option<LoopRange> {
-        let _ = (project, snap, raw);
-        None
+        match *self {
+            Self::Create { anchor } => LoopRange::new(
+                snap_tick(project, snap, anchor),
+                snap_tick(project, snap, raw),
+            ),
+            Self::Resize { fixed } => LoopRange::new(fixed, snap_tick(project, snap, raw)),
+            Self::Move { offset, len } => {
+                let start = snap_tick(project, snap, Tick(raw.0.saturating_sub(offset)));
+                LoopRange::new(start, Tick(start.0.saturating_add(len)))
+            }
+        }
     }
 }
 
 /// Der Bereich, wenn die Schleife eingeschaltet wird und noch keiner gesetzt ist: die Ausdehnung
 /// der gewählten Clips, sonst die ersten [`DEFAULT_LOOP_BARS`] Takte.
 pub fn default_range(project: &Project, selected: &[ClipId]) -> LoopRange {
-    let _ = selected;
+    let clips = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| selected.contains(&c.id));
+    let (start, end) = clips.fold((None::<Tick>, None::<Tick>), |(s, e), c| {
+        (
+            Some(s.map_or(c.start, |s| s.min(c.start))),
+            Some(e.map_or(c.end(), |e| e.max(c.end()))),
+        )
+    });
+    if let (Some(start), Some(end)) = (start, end)
+        && let Some(range) = LoopRange::new(start, end)
+    {
+        return range;
+    }
+    let map = &project.tempo_map;
     LoopRange {
-        start: project.tempo_map.bar_start_tick(1),
-        end: project.tempo_map.bar_start_tick(1),
+        start: map.bar_start_tick(1),
+        end: map.bar_start_tick(1 + DEFAULT_LOOP_BARS),
     }
 }
 
@@ -164,7 +208,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_range_is_ordered_and_never_empty() {
         let r = LoopRange::new(Tick(500), Tick(100)).expect("Bereich");
         assert_eq!((r.start, r.end), (Tick(100), Tick(500)));
@@ -173,7 +216,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn contains_includes_the_start_and_excludes_the_end() {
         let r = range(100, 200);
         assert!(r.contains(Tick(100)));
@@ -183,7 +225,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_strip_is_the_top_of_the_ruler() {
         assert!(in_strip(0.0));
         assert!(in_strip(LOOP_STRIP_H - 0.5));
@@ -193,7 +234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_finds_edges_and_body() {
         // Bereich 1 bis 3 Takte: x = 96 bis 288.
         let (r, vp) = (range(BAR, 3 * BAR), viewport());
@@ -212,7 +252,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hit_has_a_small_slop_outside_and_misses_far_away() {
         let (r, vp) = (range(BAR, 3 * BAR), viewport());
         assert_eq!(
@@ -229,7 +268,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_narrow_range_keeps_a_body() {
         // 12 Pixel breit: Rand höchstens ein Drittel, also 4 Pixel.
         let vp = viewport();
@@ -240,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snap_follows_the_grid_and_alt_is_free() {
         let p = project();
         assert_eq!(snap_tick(&p, Snap::Bar, Tick(BAR + 1000)), Tick(BAR));
@@ -250,7 +287,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_in_empty_space_creates_a_snapped_range() {
         let p = project();
         let drag = LoopDrag::begin(None, None, Tick(BAR + 100));
@@ -262,7 +298,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_range_without_extent_is_not_reported() {
         let p = project();
         let drag = LoopDrag::begin(None, None, Tick(BAR + 100));
@@ -275,7 +310,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_edge_resizes_and_may_cross_the_other_edge() {
         let p = project();
         let r = range(BAR, 3 * BAR);
@@ -297,7 +331,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_body_moves_the_range_and_keeps_its_length() {
         let p = project();
         let r = range(BAR, 3 * BAR);
@@ -315,7 +348,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_body_never_moves_before_the_song_start() {
         let p = project();
         let r = range(BAR, 3 * BAR);
@@ -324,14 +356,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_grab_without_a_range_creates_one() {
         let drag = LoopDrag::begin(None, Some(LoopGrab::Body), Tick(5));
         assert_eq!(drag, LoopDrag::Create { anchor: Tick(5) });
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_range_is_the_extent_of_the_selected_clips() {
         let p = project();
         // Clip 10 (1 bis 2 Takte) und Clip 20 (2 bis 4 Takte): Takt 1 bis 4 nach Null.
@@ -343,7 +373,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_range_without_selection_is_the_first_four_bars() {
         let p = project();
         assert_eq!(default_range(&p, &[]), range(0, 4 * BAR));
