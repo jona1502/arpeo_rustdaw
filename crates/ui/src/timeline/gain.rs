@@ -204,6 +204,14 @@ pub fn scale_peak(peak: f32, linear: f32) -> (f32, bool) {
     (scaled.min(1.0), scaled > 1.0)
 }
 
+/// Wie [`scale_peak`] für einen Min/Max Bereich `(lo, hi)` in `-1.0..=1.0`: beide Enden wachsen
+/// mit dem Faktor `linear`, werden auf `-1.0..=1.0` begrenzt, und das Flag sagt, ob eines davon
+/// übersteuert. Das Vorzeichen bleibt erhalten.
+pub fn scale_range(range: (f32, f32), linear: f32) -> ((f32, f32), bool) {
+    let _ = (range, linear);
+    todo!("implemented in next commit")
+}
+
 /// Edit, der `clip` auf `db` setzt. `None` bei MIDI, unbekanntem Clip oder gleichem Wert.
 pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClipEdit> {
     let before = placement_of(project, clip)?;
@@ -632,5 +640,22 @@ mod tests {
         };
         edit.apply_project(&mut p);
         assert_eq!(gain_of(&p, 1), Some(0.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn ranges_scale_both_ends_and_keep_their_sign() {
+        let ((lo, hi), clipped) = scale_range((-0.4, 0.5), 1.5);
+        assert!(close(lo, -0.6) && close(hi, 0.75) && !clipped);
+        let ((lo, hi), clipped) = scale_range((-0.4, 0.5), 4.0);
+        assert_eq!((lo, hi), (-1.0, 1.0));
+        assert!(clipped);
+        // Nur das untere Ende übersteuert.
+        let (_, clipped) = scale_range((-0.8, 0.1), 2.0);
+        assert!(clipped);
+        assert_eq!(scale_range((-0.5, 0.5), 2.0), ((-1.0, 1.0), false));
+        assert_eq!(scale_range((-0.5, 0.5), 1.0), ((-0.5, 0.5), false));
+        assert_eq!(scale_range((-0.5, 0.5), 0.0), ((0.0, 0.0), false));
+        assert_eq!(scale_range((f32::NAN, 0.5), 2.0).0, (0.0, 1.0));
     }
 }
