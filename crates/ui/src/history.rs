@@ -1,0 +1,546 @@
+//! Undo und Redo nach dem Command Muster, ohne gpui.
+//!
+//! Jede Änderung des Nutzers ist ein [`Edit`]: Er weiß, welche [`Command`] ihn anwenden und
+//! welche ihn zurücknehmen. [`History`] hält die Edits auf zwei Stapeln. Sie führt nichts
+//! selbst aus, sondern liefert die Befehle, und der Aufrufer schickt sie an die Engine und
+//! gleicht seine lokalen Spiegelzustände damit ab.
+
+use std::any::Any;
+use std::collections::VecDeque;
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use rustdaw_model::TrackId;
+use rustdaw_protocol::Command;
+
+/// Die Befehle, die ein Undo oder Redo erzeugt, in der Reihenfolge, in der sie gelten.
+pub type Commands = Vec<Command>;
+
+/// Größte Zahl an Schritten, die die Historie behält. Ältere fallen heraus.
+pub const DEFAULT_CAPACITY: usize = 500;
+
+/// Zeitspanne, in der aufeinanderfolgende gleichartige Edits zu einem Schritt werden.
+pub const DEFAULT_MERGE_WINDOW: Duration = Duration::from_millis(500);
+
+/// Eine rückgängig zu machende Änderung des Nutzers.
+pub trait Edit: fmt::Debug {
+    /// Hängt die Befehle an `out`, die die Änderung (erneut) anwenden.
+    fn apply(&self, out: &mut Commands);
+
+    /// Hängt die Befehle an `out`, die die Änderung zurücknehmen.
+    fn revert(&self, out: &mut Commands);
+
+    /// Beschreibung für Statusleiste und späteren Verlauf, auf Deutsch.
+    fn label(&self) -> String;
+
+    /// Versucht, `next` in diesen Edit aufzunehmen. Gelingt das, ersetzt dieser Edit beide
+    /// und `next` wird verworfen. Standard: nie zusammenfassen.
+    fn merge(&mut self, _next: &dyn Edit) -> bool {
+        false
+    }
+
+    /// Macht den Edit für [`Edit::merge`] zu einem konkreten Typ zugänglich. Nur Edits, die
+    /// zusammenfassen, brauchen das.
+    fn as_any(&self) -> Option<&dyn Any> {
+        None
+    }
+}
+
+/// Schaltet einen Step um. Anwenden und Zurücknehmen sind derselbe Befehl.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToggleStepEdit {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Index des Steps, von 0 an.
+    pub step: u16,
+}
+
+impl Edit for ToggleStepEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn label(&self) -> String {
+        String::new()
+    }
+}
+
+/// Ändert das Tempo von `from` auf `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SetTempoEdit {
+    /// Tempo vor der Änderung in BPM.
+    pub from: f32,
+    /// Tempo nach der Änderung in BPM.
+    pub to: f32,
+}
+
+impl Edit for SetTempoEdit {
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn label(&self) -> String {
+        String::new()
+    }
+}
+
+/// Zwei Stapel mit Edits: was sich rückgängig machen lässt und was sich wiederholen lässt.
+#[allow(dead_code)]
+pub struct History {
+    undo: VecDeque<Box<dyn Edit>>,
+    redo: Vec<Box<dyn Edit>>,
+    capacity: usize,
+    merge_window: Duration,
+    last_push: Option<Instant>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl History {
+    /// Leere Historie mit [`DEFAULT_CAPACITY`] und [`DEFAULT_MERGE_WINDOW`].
+    pub fn new() -> Self {
+        Self::with_limits(DEFAULT_CAPACITY, DEFAULT_MERGE_WINDOW)
+    }
+
+    /// Leere Historie mit eigener Obergrenze und Zusammenfassungs Zeitspanne.
+    pub fn with_limits(capacity: usize, merge_window: Duration) -> Self {
+        Self {
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            capacity,
+            merge_window,
+            last_push: None,
+        }
+    }
+
+    /// Zeichnet einen Edit zum jetzigen Zeitpunkt auf.
+    pub fn push(&mut self, edit: impl Edit + 'static) {
+        self.push_at(edit, Instant::now());
+    }
+
+    /// Zeichnet einen Edit zum Zeitpunkt `now` auf, leert den Redo Stapel und fasst ihn
+    /// wenn möglich mit dem letzten Edit zusammen.
+    pub fn push_at(&mut self, _edit: impl Edit + 'static, _now: Instant) {}
+
+    /// Nimmt den letzten Edit zurück und liefert seine Befehle, `None` bei leerem Stapel.
+    pub fn undo(&mut self) -> Option<Commands> {
+        None
+    }
+
+    /// Wendet den zuletzt zurückgenommenen Edit erneut an, `None` bei leerem Stapel.
+    pub fn redo(&mut self) -> Option<Commands> {
+        None
+    }
+
+    /// Ob es etwas rückgängig zu machen gibt.
+    pub fn can_undo(&self) -> bool {
+        false
+    }
+
+    /// Ob es etwas zu wiederholen gibt.
+    pub fn can_redo(&self) -> bool {
+        false
+    }
+
+    /// Beschreibung des Edits, den [`History::undo`] als Nächstes zurücknimmt.
+    pub fn undo_label(&self) -> Option<String> {
+        None
+    }
+
+    /// Beschreibung des Edits, den [`History::redo`] als Nächstes anwendet.
+    pub fn redo_label(&self) -> Option<String> {
+        None
+    }
+
+    /// Zahl der Schritte, die sich zurücknehmen lassen.
+    pub fn undo_len(&self) -> usize {
+        0
+    }
+
+    /// Zahl der Schritte, die sich wiederholen lassen.
+    pub fn redo_len(&self) -> usize {
+        0
+    }
+
+    /// Verwirft beide Stapel.
+    pub fn clear(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::step_grid::{StepGridState, TrackRow};
+
+    fn toggle_cmd(track: u32, step: u16) -> Command {
+        Command::ToggleStep {
+            track: TrackId(track),
+            step,
+        }
+    }
+
+    fn toggle(track: u32, step: u16) -> ToggleStepEdit {
+        ToggleStepEdit {
+            track: TrackId(track),
+            step,
+        }
+    }
+
+    fn tempo(from: f32, to: f32) -> SetTempoEdit {
+        SetTempoEdit { from, to }
+    }
+
+    fn set_tempo(bpm: f32) -> Command {
+        Command::SetTempo { bpm }
+    }
+
+    fn applied(edit: &dyn Edit) -> Commands {
+        let mut out = Vec::new();
+        edit.apply(&mut out);
+        out
+    }
+
+    fn reverted(edit: &dyn Edit) -> Commands {
+        let mut out = Vec::new();
+        edit.revert(&mut out);
+        out
+    }
+
+    /// Eine Historie mit der Standard Zeitspanne und ein Zeitpunkt, von dem aus gerechnet wird.
+    fn history() -> (History, Instant) {
+        (History::new(), Instant::now())
+    }
+
+    fn ms(base: Instant, millis: u64) -> Instant {
+        base + Duration::from_millis(millis)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggle_edit_applies_and_reverts_with_the_same_command() {
+        let e = toggle(3, 5);
+        assert_eq!(applied(&e), vec![toggle_cmd(3, 5)]);
+        assert_eq!(reverted(&e), vec![toggle_cmd(3, 5)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_edit_applies_to_and_reverts_to_from() {
+        let e = tempo(120.0, 125.0);
+        assert_eq!(applied(&e), vec![set_tempo(125.0)]);
+        assert_eq!(reverted(&e), vec![set_tempo(120.0)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn edits_apply_and_revert_append_to_the_buffer() {
+        let mut out = vec![Command::Play];
+        toggle(1, 2).apply(&mut out);
+        tempo(100.0, 110.0).revert(&mut out);
+        assert_eq!(out, vec![Command::Play, toggle_cmd(1, 2), set_tempo(100.0)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn labels_are_german_and_name_the_change() {
+        assert_eq!(toggle(3, 0).label(), "Step 1 auf Spur 3 umschalten");
+        assert_eq!(toggle(0, 15).label(), "Step 16 auf Spur 0 umschalten");
+        assert_eq!(tempo(120.0, 125.0).label(), "Tempo auf 125 BPM");
+        assert_eq!(tempo(120.0, 125.5).label(), "Tempo auf 125.5 BPM");
+    }
+
+    #[test]
+    fn new_history_is_empty() {
+        let h = History::new();
+        assert!(!h.can_undo());
+        assert!(!h.can_redo());
+        assert_eq!(h.undo_label(), None);
+        assert_eq!(h.redo_label(), None);
+        assert_eq!(h.undo_len(), 0);
+        assert_eq!(h.redo_len(), 0);
+    }
+
+    #[test]
+    fn undo_and_redo_on_empty_stacks_are_none() {
+        let mut h = History::new();
+        assert_eq!(h.undo(), None);
+        assert_eq!(h.redo(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn push_enables_undo_and_names_the_edit() {
+        let (mut h, t0) = history();
+        h.push_at(toggle(1, 4), t0);
+        assert!(h.can_undo());
+        assert!(!h.can_redo());
+        assert_eq!(
+            h.undo_label().as_deref(),
+            Some("Step 5 auf Spur 1 umschalten")
+        );
+        assert_eq!(h.redo_label(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn undo_runs_newest_first_and_redo_oldest_first() {
+        let (mut h, t0) = history();
+        h.push_at(toggle(0, 1), ms(t0, 0));
+        h.push_at(toggle(0, 2), ms(t0, 1000));
+        h.push_at(toggle(0, 3), ms(t0, 2000));
+
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 3)]));
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 2)]));
+        assert_eq!(
+            h.redo_label().as_deref(),
+            Some("Step 3 auf Spur 0 umschalten")
+        );
+        assert_eq!(h.redo(), Some(vec![toggle_cmd(0, 2)]));
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 2)]));
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 1)]));
+        assert_eq!(h.undo(), None);
+        assert_eq!(h.redo(), Some(vec![toggle_cmd(0, 1)]));
+        assert_eq!(h.redo(), Some(vec![toggle_cmd(0, 2)]));
+        assert_eq!(h.redo(), Some(vec![toggle_cmd(0, 3)]));
+        assert_eq!(h.redo(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn undo_moves_the_edit_to_redo_and_back() {
+        let (mut h, t0) = history();
+        h.push_at(toggle(0, 1), t0);
+        assert_eq!((h.undo_len(), h.redo_len()), (1, 0));
+        h.undo();
+        assert_eq!((h.undo_len(), h.redo_len()), (0, 1));
+        assert!(!h.can_undo() && h.can_redo());
+        h.redo();
+        assert_eq!((h.undo_len(), h.redo_len()), (1, 0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn push_clears_the_redo_stack() {
+        let (mut h, t0) = history();
+        h.push_at(toggle(0, 1), ms(t0, 0));
+        h.push_at(toggle(0, 2), ms(t0, 1000));
+        h.undo();
+        assert!(h.can_redo());
+        h.push_at(toggle(0, 9), ms(t0, 2000));
+        assert!(!h.can_redo());
+        assert_eq!(h.redo(), None);
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 9)]));
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 1)]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn capacity_drops_the_oldest_edit() {
+        let t0 = Instant::now();
+        let mut h = History::with_limits(3, DEFAULT_MERGE_WINDOW);
+        for step in 0..5 {
+            h.push_at(toggle(0, step), ms(t0, u64::from(step) * 1000));
+        }
+        assert_eq!(h.undo_len(), 3);
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 4)]));
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 3)]));
+        assert_eq!(h.undo(), Some(vec![toggle_cmd(0, 2)]));
+        assert_eq!(h.undo(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_capacity_is_500() {
+        let t0 = Instant::now();
+        let mut h = History::new();
+        for i in 0..600_u64 {
+            h.push_at(toggle(0, 0), ms(t0, i * 1000));
+        }
+        assert_eq!(h.undo_len(), DEFAULT_CAPACITY);
+        assert_eq!(DEFAULT_CAPACITY, 500);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_edits_inside_the_window_become_one_step() {
+        let (mut h, t0) = history();
+        h.push_at(tempo(120.0, 121.0), ms(t0, 0));
+        h.push_at(tempo(121.0, 122.0), ms(t0, 200));
+        h.push_at(tempo(122.0, 123.0), ms(t0, 400));
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.undo_label().as_deref(), Some("Tempo auf 123 BPM"));
+        assert_eq!(h.undo(), Some(vec![set_tempo(120.0)]));
+        assert_eq!(h.undo(), None);
+        assert_eq!(h.redo(), Some(vec![set_tempo(123.0)]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_edits_outside_the_window_stay_two_steps() {
+        let (mut h, t0) = history();
+        h.push_at(tempo(120.0, 121.0), ms(t0, 0));
+        h.push_at(tempo(121.0, 122.0), ms(t0, 501));
+        assert_eq!(h.undo_len(), 2);
+        assert_eq!(h.undo(), Some(vec![set_tempo(121.0)]));
+        assert_eq!(h.undo(), Some(vec![set_tempo(120.0)]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn window_runs_from_the_last_push_not_the_first() {
+        let (mut h, t0) = history();
+        h.push_at(tempo(120.0, 121.0), ms(t0, 0));
+        h.push_at(tempo(121.0, 122.0), ms(t0, 400));
+        h.push_at(tempo(122.0, 123.0), ms(t0, 800));
+        assert_eq!(h.undo_len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn window_is_inclusive_at_its_edge() {
+        let (mut h, t0) = history();
+        h.push_at(tempo(120.0, 121.0), ms(t0, 0));
+        h.push_at(tempo(121.0, 122.0), ms(t0, 500));
+        assert_eq!(h.undo_len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_edits_that_do_not_continue_each_other_stay_apart() {
+        let (mut h, t0) = history();
+        h.push_at(tempo(120.0, 121.0), ms(t0, 0));
+        h.push_at(tempo(150.0, 151.0), ms(t0, 100));
+        assert_eq!(h.undo_len(), 2);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn different_kinds_and_toggles_never_merge() {
+        let (mut h, t0) = history();
+        h.push_at(toggle(0, 1), ms(t0, 0));
+        h.push_at(toggle(0, 1), ms(t0, 10));
+        h.push_at(tempo(120.0, 121.0), ms(t0, 20));
+        h.push_at(toggle(0, 1), ms(t0, 30));
+        h.push_at(tempo(121.0, 122.0), ms(t0, 40));
+        assert_eq!(h.undo_len(), 5);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_push_after_undo_does_not_merge_into_older_edits() {
+        let (mut h, t0) = history();
+        h.push_at(tempo(120.0, 121.0), ms(t0, 0));
+        h.push_at(tempo(121.0, 130.0), ms(t0, 1000));
+        h.undo();
+        h.push_at(tempo(121.0, 125.0), ms(t0, 1010));
+        assert_eq!(h.undo_len(), 2);
+        assert_eq!(h.undo(), Some(vec![set_tempo(121.0)]));
+        assert_eq!(h.undo(), Some(vec![set_tempo(120.0)]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_merge_clears_the_redo_stack_too() {
+        let (mut h, t0) = history();
+        h.push_at(tempo(120.0, 121.0), ms(t0, 0));
+        h.push_at(toggle(0, 1), ms(t0, 1000));
+        h.undo();
+        assert!(h.can_redo());
+        h.push_at(tempo(121.0, 122.0), ms(t0, 1100));
+        assert!(!h.can_redo());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clear_empties_both_stacks() {
+        let (mut h, t0) = history();
+        h.push_at(toggle(0, 1), ms(t0, 0));
+        h.push_at(toggle(0, 2), ms(t0, 1000));
+        h.undo();
+        h.clear();
+        assert!(!h.can_undo());
+        assert!(!h.can_redo());
+        assert_eq!(h.undo(), None);
+        assert_eq!(h.redo(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn zero_capacity_keeps_nothing() {
+        let mut h = History::with_limits(0, DEFAULT_MERGE_WINDOW);
+        h.push_at(toggle(0, 1), Instant::now());
+        assert!(!h.can_undo());
+    }
+
+    fn grid() -> StepGridState {
+        StepGridState::new(vec![
+            TrackRow {
+                id: TrackId(7),
+                name: "kick".into(),
+                steps: vec![false; 16],
+            },
+            TrackRow {
+                id: TrackId(9),
+                name: "snare".into(),
+                steps: (0..16).map(|i| i % 4 == 0).collect(),
+            },
+        ])
+    }
+
+    /// Der Rundlauf einer Sitzung: mehrere gemischte Edits, alles zurück, alles wieder vor.
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn round_trip_restores_and_replays_the_grid_state() {
+        let t0 = Instant::now();
+        let mut h = History::new();
+        let mut g = grid();
+        let start = g.clone();
+
+        // Klickt einen Step und zeichnet ihn auf, wie es die Shell tut.
+        let click = |g: &mut StepGridState, h: &mut History, row: usize, ix: usize, at: u64| {
+            let Some(Command::ToggleStep { track, step }) = g.toggle(row, ix) else {
+                panic!("step must exist");
+            };
+            h.push_at(ToggleStepEdit { track, step }, ms(t0, at));
+        };
+
+        click(&mut g, &mut h, 0, 3, 1000);
+        click(&mut g, &mut h, 1, 4, 2000);
+        click(&mut g, &mut h, 0, 3, 3000);
+        click(&mut g, &mut h, 1, 0, 4000);
+        h.push_at(tempo(120.0, 130.0), ms(t0, 10_000));
+        h.push_at(tempo(130.0, 90.0), ms(t0, 20_000));
+        click(&mut g, &mut h, 0, 15, 30_000);
+        let end = g.clone();
+        assert_ne!(start, end);
+        assert_eq!(h.undo_len(), 7);
+
+        // Alles zurück: das Grid kehrt zurück, das Tempo geht auf den Ausgangswert.
+        let mut last_tempo = None;
+        while let Some(cmds) = h.undo() {
+            for cmd in &cmds {
+                g.apply_command(cmd);
+                if let Command::SetTempo { bpm } = *cmd {
+                    last_tempo = Some(bpm);
+                }
+            }
+        }
+        assert_eq!(g, start);
+        assert_eq!(last_tempo, Some(120.0));
+
+        // Alles wieder vor.
+        while let Some(cmds) = h.redo() {
+            for cmd in &cmds {
+                g.apply_command(cmd);
+                if let Command::SetTempo { bpm } = *cmd {
+                    last_tempo = Some(bpm);
+                }
+            }
+        }
+        assert_eq!(g, end);
+        assert_eq!(last_tempo, Some(90.0));
+    }
+}

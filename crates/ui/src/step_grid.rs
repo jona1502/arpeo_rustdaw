@@ -60,6 +60,17 @@ impl StepGridState {
         })
     }
 
+    /// Übernimmt einen Befehl so, als hätte der Nutzer ihn eben selbst ausgelöst.
+    ///
+    /// Das Grid ist ein lokaler Spiegel der Engine. Macht die Oberfläche etwas rückgängig,
+    /// schickt sie Befehle an die Engine und muss die Anzeige mit denselben Befehlen
+    /// nachziehen. [`Command::ToggleStep`] schaltet den Step der Spur mit dieser Kennung um.
+    /// Alle anderen Befehle gehören nicht zum Grid und werden ignoriert, ebenso unbekannte
+    /// Spuren und Steps außerhalb der Zeile. Liefert `true`, wenn sich ein Step geändert hat.
+    pub fn apply_command(&mut self, _cmd: &Command) -> bool {
+        false
+    }
+
     /// Übernimmt ein Ereignis der Engine. Nicht relevante Ereignisse werden ignoriert.
     ///
     /// Ein Playhead hinter dem Ende der längsten Zeile wird verworfen. Stoppt der
@@ -282,6 +293,62 @@ mod tests {
                 rms_r: 0.25,
             },
         });
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn apply_command_toggles_the_step_of_the_track_with_that_id() {
+        let mut s = state();
+        let cmd = Command::ToggleStep {
+            track: TrackId(9),
+            step: 5,
+        };
+        assert!(s.apply_command(&cmd));
+        assert!(s.rows()[1].steps[5]);
+        assert!(!s.rows()[0].steps[5]);
+        assert!(s.apply_command(&cmd));
+        assert!(!s.rows()[1].steps[5]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn apply_command_matches_the_command_from_toggle() {
+        let mut local = state();
+        let mut mirrored = state();
+        let cmd = local.toggle(1, 7).expect("valid step");
+        assert!(mirrored.apply_command(&cmd));
+        assert_eq!(local, mirrored);
+    }
+
+    #[test]
+    fn apply_command_ignores_unknown_tracks_and_steps() {
+        let mut s = state();
+        let before = s.clone();
+        let unknown_track = Command::ToggleStep {
+            track: TrackId(1),
+            step: 0,
+        };
+        let step_past_the_end = Command::ToggleStep {
+            track: TrackId(7),
+            step: 16,
+        };
+        assert!(!s.apply_command(&unknown_track));
+        assert!(!s.apply_command(&step_past_the_end));
+        assert!(!s.apply_command(&Command::ToggleStep {
+            track: TrackId(7),
+            step: u16::MAX
+        }));
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn apply_command_ignores_commands_that_are_not_for_the_grid() {
+        let mut s = state();
+        let before = s.clone();
+        assert!(!s.apply_command(&Command::Play));
+        assert!(!s.apply_command(&Command::Stop));
+        assert!(!s.apply_command(&Command::SetTempo { bpm: 90.0 }));
         assert_eq!(s, before);
     }
 }
