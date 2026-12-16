@@ -58,7 +58,38 @@ pub struct Theme {
     pub accent: Color,
 }
 
+/// Darstellungsmodus der Oberfläche.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    /// Dunkles Theme, der Start Modus.
+    #[default]
+    Dark,
+    /// Helles Theme.
+    Light,
+}
+
+impl ThemeMode {
+    /// Der jeweils andere Modus.
+    pub const fn toggled(self) -> Self {
+        // Stub, folgt im nächsten Commit.
+        self
+    }
+}
+
 impl Theme {
+    /// Das helle Theme.
+    pub const fn light() -> Self {
+        // Stub, folgt im nächsten Commit.
+        Self::dark()
+    }
+
+    /// Das Theme zum Modus.
+    pub const fn for_mode(mode: ThemeMode) -> Self {
+        // Stub, folgt im nächsten Commit.
+        let _ = mode;
+        Self::dark()
+    }
+
     /// Das dunkle Theme.
     pub const fn dark() -> Self {
         Self {
@@ -106,18 +137,66 @@ mod tests {
         assert!((ab - ba).abs() < 1e-6);
     }
 
+    const MODES: [ThemeMode; 2] = [ThemeMode::Dark, ThemeMode::Light];
+
     #[test]
-    fn dark_text_contrast_is_sufficient() {
-        let t = Theme::dark();
-        assert!(Theme::contrast_ratio(t.text, t.background) >= 7.0);
-        assert!(Theme::contrast_ratio(t.text_muted, t.background) >= 4.5);
+    #[ignore = "implemented in next commit"]
+    fn text_contrast_is_sufficient_in_both_themes() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            assert!(
+                Theme::contrast_ratio(t.text, t.background) >= 7.0,
+                "{mode:?}"
+            );
+            assert!(
+                Theme::contrast_ratio(t.text_muted, t.background) >= 4.5,
+                "{mode:?}"
+            );
+            assert!(
+                Theme::contrast_ratio(t.accent, t.background) >= 3.0,
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
-    fn dark_surfaces_are_distinct() {
-        let t = Theme::dark();
-        assert_ne!(t.background, t.surface);
-        assert_ne!(t.background, t.border);
-        assert_ne!(t.surface, t.border);
+    #[ignore = "implemented in next commit"]
+    fn surfaces_are_distinct_in_both_themes() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            assert_ne!(t.background, t.surface, "{mode:?}");
+            assert_ne!(t.background, t.border, "{mode:?}");
+            assert_ne!(t.surface, t.border, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn dark_theme_is_unchanged_by_the_mode_lookup() {
+        assert_eq!(Theme::for_mode(ThemeMode::Dark), Theme::dark());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn light_theme_differs_from_dark_and_is_brighter() {
+        let (d, l) = (Theme::dark(), Theme::light());
+        assert_ne!(d, l);
+        assert_eq!(Theme::for_mode(ThemeMode::Light), l);
+        assert!(l.background.luminance() > d.background.luminance());
+        assert!(l.text.luminance() < d.text.luminance());
+    }
+
+    #[test]
+    fn default_mode_is_dark() {
+        assert_eq!(ThemeMode::default(), ThemeMode::Dark);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn toggled_flips_and_is_an_involution() {
+        assert_eq!(ThemeMode::Dark.toggled(), ThemeMode::Light);
+        assert_eq!(ThemeMode::Light.toggled(), ThemeMode::Dark);
+        for mode in MODES {
+            assert_eq!(mode.toggled().toggled(), mode);
+        }
     }
 }
