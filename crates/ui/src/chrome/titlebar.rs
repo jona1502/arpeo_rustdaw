@@ -96,18 +96,15 @@ pub fn view(
             .child(text)
     });
 
-    div()
+    // Alles außer den Fensterknöpfen liegt in einem Bereich, der bei schmalem Fenster
+    // abschneidet. So schieben Logo, Menüs und Audiostatus die Knöpfe nie aus dem Bild.
+    let content = div()
         .flex()
-        .flex_none()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
         .items_center()
-        .h(px(TITLEBAR_H))
-        .w_full()
-        .pl(px(20.0))
-        .pr(px(if csd { 6.5 } else { 20.0 }))
-        .bg(Hsla::from(t.surface))
-        .border_b_1()
-        .border_color(Hsla::from(t.border))
-        .text_color(Hsla::from(t.text))
+        .h_full()
         .child(
             drag_area(csd, cx).child(
                 div()
@@ -135,7 +132,21 @@ pub fn view(
                 .px(px(20.0))
                 .children(status),
         )
-        .child(audio_status(&props.chrome.audio, props.meter, &t, cx))
+        .child(audio_status(&props.chrome.audio, props.meter, &t, cx));
+
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(TITLEBAR_H))
+        .w_full()
+        .pl(px(20.0))
+        .pr(px(if csd { 6.5 } else { 20.0 }))
+        .bg(Hsla::from(t.surface))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+        .text_color(Hsla::from(t.text))
+        .child(content)
         .when(csd, |bar| bar.child(window_buttons(&t)))
 }
 
