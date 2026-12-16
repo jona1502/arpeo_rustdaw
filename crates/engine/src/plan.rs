@@ -286,14 +286,22 @@ pub struct AudioRegion {
     pub audio: Arc<ClipAudio>,
 }
 
-/// Noten Ereignis, vorbereitet fuer MIDI Clips (ADR 0019 Schritt 6). Die Engine spielt Noten
-/// noch nicht, ein Plan mit Noten schaltet aber schon das Testmuster stumm.
+/// Noten Ereignis eines MIDI oder Pattern Clips (ADR 0019 Schritt 6), in Samples der Engine Rate.
+///
+/// Die Engine spielt es sample genau ueber das eingebaute Instrument der Plan Spur `track`
+/// (siehe `PLAN_NOTE_TRACKS`). Ein Plan mit Noten schaltet das Testmuster stumm.
+/// [`Plan::normalize`] macht Ein und Aus stimmig, ein Ein ohne Aus haengt also nie.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoteEvent {
+    /// Sample auf der Zeitleiste, an dem das Ereignis greift.
     pub sample: u64,
+    /// `true` Note an, `false` Note aus.
     pub on: bool,
+    /// MIDI Tonhoehe 0 bis 127, 60 ist das mittlere C.
     pub pitch: u8,
+    /// Anschlag 0 bis 1, beim Aus ohne Wirkung.
     pub velocity: f32,
+    /// Index in `Plan::tracks`.
     pub track: usize,
 }
 
@@ -308,7 +316,7 @@ pub struct Plan {
     pub tracks: Vec<PlanTrack>,
     /// Nach `start_sample` sortiert (sorgt [`Plan::normalize`] fuer).
     pub regions: Vec<AudioRegion>,
-    /// Nach `sample` sortiert, noch ohne Wirkung.
+    /// Nach `sample` sortiert, am selben Sample Aus vor Ein (sorgt [`Plan::normalize`] fuer).
     pub notes: Vec<NoteEvent>,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
     pub loop_range: Option<(u64, u64)>,

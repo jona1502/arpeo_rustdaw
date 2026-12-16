@@ -602,7 +602,6 @@ fn note_plan(id: u32) -> Box<rustdaw_engine::Plan> {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn render_with_plan_notes_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (mut engine, mut tx) = demo_engine(48_000.0);

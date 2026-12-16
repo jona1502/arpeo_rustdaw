@@ -101,7 +101,6 @@ fn max_step(out: &[[f32; 2]]) -> f32 {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_note_sounds_from_its_sample_and_ends_within_the_release() {
     let mut reference: Option<Vec<[f32; 2]>> = None;
     for block in [4096usize, 1, 37, 256, 300] {
@@ -147,7 +146,6 @@ fn a_note_sounds_from_its_sample_and_ends_within_the_release() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn notes_follow_gain_pan_mute_and_solo_of_their_track() {
     let notes = |track| vec![on(0, 60, track), off(20_000, 60, track)];
     let run = |tracks: Vec<PlanTrack>, notes: Vec<NoteEvent>| {
@@ -191,7 +189,6 @@ fn notes_follow_gain_pan_mute_and_solo_of_their_track() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn notes_and_regions_play_into_the_same_mix() {
     let region = AudioRegion {
         start_sample: 0,
@@ -225,7 +222,6 @@ fn notes_and_regions_play_into_the_same_mix() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn seek_releases_sounding_notes_quickly_without_a_click() {
     let p = plan(
         1,
@@ -258,7 +254,6 @@ fn seek_releases_sounding_notes_quickly_without_a_click() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn loop_wrap_releases_notes_and_plays_them_again_from_the_start() {
     for block in [37usize, 512, 4096] {
         // Die Note laeuft ueber das Ende der Schleife hinaus. Das Ende liegt so, dass die Welle
@@ -293,7 +288,6 @@ fn loop_wrap_releases_notes_and_plays_them_again_from_the_start() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn stop_releases_notes_and_play_does_not_restart_a_note_already_begun() {
     let p = plan(
         1,
@@ -315,7 +309,6 @@ fn stop_releases_notes_and_play_does_not_restart_a_note_already_begun() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn plan_swap_mid_note_leaves_no_hanging_note() {
     let note = || vec![on(0, 57, 0), off(100_000, 57, 0)];
     let (mut e, mut tx) = setup(plan(1, vec![PlanTrack::default()], note()));
@@ -351,7 +344,6 @@ fn plan_swap_mid_note_leaves_no_hanging_note() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_note_on_without_note_off_does_not_hang() {
     // Kein Aus: der Plan endet bei der Note, sie klingt mit ihrer Release aus.
     let (mut e, mut tx) = setup(plan(1, vec![PlanTrack::default()], vec![on(1000, 57, 0)]));
@@ -372,7 +364,6 @@ fn a_note_on_without_note_off_does_not_hang() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn unknown_tracks_other_rates_and_many_notes_stay_safe() {
     // Spur ausserhalb des Plans und ausserhalb der Instrumente: still, ohne Panic.
     let tracks = vec![PlanTrack::default(); PLAN_NOTE_TRACKS + 2];
