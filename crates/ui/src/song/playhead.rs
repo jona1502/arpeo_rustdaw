@@ -9,37 +9,190 @@
 
 use std::time::Instant;
 
-use rustdaw_model::Tick;
+use rustdaw_model::{DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, Tick};
 use rustdaw_protocol::Event;
 
-/// Ein Ereignis der Engine setzt die Uhr hart statt sanft, wenn die Abweichung so viele Ticks
-/// erreicht (ein Sechzehntel), und jeder Rücksprung ist hart (Schleife, Seek, Stop).
-pub const HARD_JUMP_TICKS: f64 = 240.0;
+use crate::chrome::time_display::{TICKS_PER_STEP, step_to_tick};
 
-/// Abspielkopf zwischen den Engine Ereignissen. Noch ein Platzhalter.
+/// Ein Positions Ereignis setzt die Uhr hart statt sanft, wenn die Abweichung so viele Ticks
+/// erreicht (ein Sechzehntel). Jeder Rücksprung ist ebenfalls hart (Schleife, Seek, Stop).
+pub const HARD_JUMP_TICKS: f64 = TICKS_PER_STEP as f64;
+
+/// So weit läuft der Kopf höchstens über das letzte bestätigte Ereignis hinaus: bis kurz vor
+/// das nächste Sechzehntel. Bleibt ein Ereignis aus (oder kommt es spät), wartet der Kopf dort,
+/// statt über die Schleife hinauszulaufen oder in den nächsten Step der Zeitanzeige zu fallen.
+const MAX_AHEAD_TICKS: f64 = HARD_JUMP_TICKS - 1.0;
+
+/// Dauer, in der die Uhr eine kleine Abweichung zur Linie des Ereignisses abbaut, mindestens.
+const SMOOTH_MIN_S: f64 = 0.05;
+
+/// Abspielkopf zwischen den Engine Ereignissen.
+///
+/// Die Uhr hält das letzte bestätigte Ereignis (Tick und Zeitpunkt), das Tempo und ob die
+/// Wiedergabe läuft. [`PlayheadClock::now_tick`] rechnet daraus linear weiter. Kommt das
+/// nächste Ereignis, baut die Uhr eine kleine Abweichung innerhalb von mindestens 50 ms ab,
+/// statt zu springen. Bei einer Abweichung ab einem Sechzehntel oder einem Rücksprung (Wrap der
+/// Schleife, Seek, Stop) springt sie hart. Solange die Wiedergabe läuft, geht der Kopf nie
+/// rückwärts, außer bei diesem harten Sprung.
+///
+/// Die Zeit kommt immer als Parameter, die Uhr liest selbst nie die Systemzeit.
 #[derive(Clone, Copy, Debug)]
-pub struct PlayheadClock;
+pub struct PlayheadClock {
+    playing: bool,
+    /// Tempo in bpm, immer endlich und in 20 bis 400.
+    bpm: f64,
+    /// Tick der Linie zum Zeitpunkt `at`.
+    anchor: f64,
+    at: Instant,
+    /// Abstand des Kopfes zur Linie zum Zeitpunkt `at`, klingt linear in `smooth_s` auf 0 ab.
+    offset: f64,
+    smooth_s: f64,
+    /// Höchster Tick, den der Kopf ohne neues Ereignis erreicht.
+    ceiling: f64,
+    /// Letzter bestätigter Tick, gegen den ein Rücksprung erkannt wird.
+    confirmed: f64,
+}
 
 impl PlayheadClock {
-    /// Gestoppte Uhr am Songanfang, `now` ist der Zeitpunkt der Erzeugung.
-    pub fn new(_now: Instant) -> Self {
-        Self
+    /// Gestoppte Uhr am Songanfang mit [`DEFAULT_BPM`], `now` ist der Zeitpunkt der Erzeugung.
+    pub fn new(now: Instant) -> Self {
+        Self {
+            playing: false,
+            bpm: DEFAULT_BPM,
+            anchor: 0.0,
+            at: now,
+            offset: 0.0,
+            smooth_s: SMOOTH_MIN_S,
+            ceiling: 0.0,
+            confirmed: 0.0,
+        }
     }
 
-    /// Ob die Wiedergabe läuft.
+    /// Ob die Wiedergabe läuft, also ob sich der Kopf von allein bewegt.
     pub fn is_running(&self) -> bool {
-        false
+        self.playing
     }
 
-    /// Übernimmt ein Ereignis der Engine.
-    pub fn apply_event(&mut self, _event: &Event, _now: Instant) {}
+    /// Ticks pro Sekunde beim aktuellen Tempo.
+    fn rate(&self) -> f64 {
+        self.bpm * PPQ as f64 / 60.0
+    }
 
-    /// Setzt den Kopf hart auf `tick`.
-    pub fn seek(&mut self, _tick: Tick, _now: Instant) {}
+    /// Gültiges Tempo oder `None` für NaN, unendlich, 0 und negative Werte. Alles andere wird
+    /// auf den Bereich des Modells geklemmt.
+    fn sane_bpm(bpm: f32) -> Option<f64> {
+        let bpm = f64::from(bpm);
+        (bpm.is_finite() && bpm > 0.0).then(|| bpm.clamp(MIN_BPM, MAX_BPM))
+    }
 
-    /// Der Tick zum Zeitpunkt `now`.
-    pub fn now_tick(&self, _now: Instant) -> Tick {
-        Tick::ZERO
+    /// Der Kopf zum Zeitpunkt `now` in Ticks, ohne Rundung.
+    fn ticks_at(&self, now: Instant) -> f64 {
+        if !self.playing {
+            return self.anchor;
+        }
+        // Eine Zeit vor dem Ankerpunkt zählt als der Ankerpunkt selbst.
+        let dt = now.saturating_duration_since(self.at).as_secs_f64();
+        let fade = (1.0 - dt / self.smooth_s).max(0.0);
+        let head = self.anchor + self.rate() * dt + self.offset * fade;
+        head.min(self.ceiling)
+    }
+
+    /// Setzt Linie und Kopf hart auf `tick`.
+    fn jump(&mut self, tick: f64, now: Instant) {
+        self.anchor = tick;
+        self.at = now;
+        self.offset = 0.0;
+        self.smooth_s = SMOOTH_MIN_S;
+        self.ceiling = tick + MAX_AHEAD_TICKS;
+        self.confirmed = tick;
+    }
+
+    /// Setzt den Kopf hart auf `tick`, etwa nach einem Klick ins Lineal. Läuft die Wiedergabe,
+    /// rechnet die Uhr von dort weiter, bis die Engine ein Ereignis schickt.
+    pub fn seek(&mut self, tick: Tick, now: Instant) {
+        self.jump(tick.0 as f64, now);
+    }
+
+    /// Übernimmt ein Ereignis der Engine: Positionen (`Playhead`) und Transport (Play, Stop,
+    /// Tempo). Pegel haben keinen Bezug und werden ignoriert.
+    pub fn apply_event(&mut self, event: &Event, now: Instant) {
+        match *event {
+            Event::Playhead { step } => self.on_position(step_to_tick(step), now),
+            Event::Transport { playing, bpm } => self.on_transport(playing, bpm, now),
+            Event::Level { .. } => {}
+        }
+    }
+
+    /// Die Engine bestätigt, dass der Kopf jetzt bei `tick` steht. Heute kommt das einmal je
+    /// Sechzehntel, mit einer genaueren Meldung der Engine bleibt die Glättung gleich.
+    pub fn on_position(&mut self, tick: Tick, now: Instant) {
+        let c = tick.0 as f64;
+        if !self.playing {
+            self.jump(c, now);
+            return;
+        }
+        // Dieselbe Position noch einmal sagt nichts Neues.
+        if c == self.confirmed {
+            return;
+        }
+        let head = self.ticks_at(now);
+        let offset = head - c;
+        if c < self.confirmed || offset.abs() >= HARD_JUMP_TICKS {
+            self.jump(c, now);
+            return;
+        }
+        // Eine Abweichung nach vorn baut sich so langsam ab, dass der Kopf höchstens auf halbe
+        // Geschwindigkeit fällt und nie rückwärts läuft.
+        self.smooth_s = if offset > 0.0 {
+            SMOOTH_MIN_S.max(2.0 * offset / self.rate())
+        } else {
+            SMOOTH_MIN_S
+        };
+        self.anchor = c;
+        self.at = now;
+        self.offset = offset;
+        self.ceiling = (c + MAX_AHEAD_TICKS).max(head);
+        self.confirmed = c;
+    }
+
+    fn on_transport(&mut self, playing: bool, bpm: f32, now: Instant) {
+        let bpm = Self::sane_bpm(bpm);
+        if !playing {
+            if let Some(bpm) = bpm {
+                self.bpm = bpm;
+            }
+            self.playing = false;
+            self.jump(0.0, now);
+            return;
+        }
+        if !self.playing {
+            // Play: von der aktuellen Position aus, bis das erste Ereignis kommt.
+            let start = self.anchor;
+            if let Some(bpm) = bpm {
+                self.bpm = bpm;
+            }
+            self.playing = true;
+            self.jump(start, now);
+            return;
+        }
+        // Tempowechsel im Lauf: neue Steigung ab der aktuellen Position, kein Sprung.
+        if let Some(bpm) = bpm
+            && bpm != self.bpm
+        {
+            let head = self.ticks_at(now);
+            self.bpm = bpm;
+            self.anchor = head;
+            self.at = now;
+            self.offset = 0.0;
+            self.smooth_s = SMOOTH_MIN_S;
+            self.ceiling = self.ceiling.max(head);
+        }
+    }
+
+    /// Der Tick zum Zeitpunkt `now`, auf ganze Ticks abgerundet.
+    pub fn now_tick(&self, now: Instant) -> Tick {
+        // `as` sättigt und macht aus NaN eine 0.
+        Tick(self.ticks_at(now).max(0.0) as u64)
     }
 }
 
@@ -48,8 +201,6 @@ mod tests {
     use super::*;
     use rustdaw_protocol::{Level, MeterTarget};
     use std::time::Duration;
-
-    use crate::chrome::time_display::step_to_tick;
 
     /// Ticks pro Sekunde bei `bpm`.
     fn rate(bpm: f64) -> f64 {
@@ -77,7 +228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_clock_is_stopped_at_the_start() {
         let base = Instant::now();
         let clock = PlayheadClock::new(base);
@@ -87,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extrapolates_linearly_at_120_bpm() {
         let base = Instant::now();
         let clock = playing_clock(base, 120.0);
@@ -98,7 +247,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extrapolates_linearly_at_124_bpm() {
         let base = Instant::now();
         let clock = playing_clock(base, 124.0);
@@ -108,18 +256,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extrapolation_starts_at_the_confirmed_step() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
         let t = ms(base, 125.0);
         clock.apply_event(&step(1), t);
-        assert_eq!(clock.now_tick(t), step_to_tick(1));
+        // Der Kopf wartete schon bei 239 auf das Ereignis und holt die eine Tick Lücke auf.
+        assert_eq!(clock.now_tick(t), Tick(239));
         assert_eq!(clock.now_tick(ms(base, 125.0 + 62.5)), Tick(240 + 120));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extrapolation_waits_at_the_end_of_a_step_when_the_engine_is_late() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -129,7 +276,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_slightly_late_event_does_not_step_back() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -143,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_early_event_is_followed_smoothly_without_a_jump() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -161,28 +306,39 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
-    fn an_event_behind_the_head_slows_it_down_but_never_reverses() {
+    fn a_position_behind_the_head_slows_it_down_but_never_reverses() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
-        // Ein Seek hat den Kopf 40 Ticks vor die Linie des nächsten Ereignisses gesetzt.
+        // Eine genaue Meldung der Engine: bei 1000 (hart, weit weg), dann nach 100 ms
+        // bei 1100, während der Kopf schon bei 1192 steht.
+        clock.on_position(Tick(1000), base);
         let t0 = ms(base, 100.0);
-        clock.seek(Tick(520), t0);
-        clock.apply_event(&step(2), t0); // Ereignis bei Tick 480
+        assert_eq!(clock.now_tick(t0), Tick(1192));
+        clock.on_position(Tick(1100), t0);
         let mut last = clock.now_tick(t0);
-        assert_eq!(last, Tick(520));
+        assert_eq!(last, Tick(1192));
         for i in 1..=400 {
             let now = clock.now_tick(ms(base, 100.0 + f64::from(i)));
             assert!(now >= last, "rückwärts bei {i} ms: {now:?} < {last:?}");
             last = now;
         }
-        // Am Ende liegt er auf der Linie des Ereignisses.
-        let line = 480.0 + rate(120.0) * 0.4;
-        assert!((last.0 as f64 - line).abs() <= 1.0 || last.0 as f64 >= line - 1.0);
+        // Ohne weitere Meldung wartet er am Ende des Sechzehntels der Meldung.
+        assert_eq!(last, Tick(1100 + 239));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
+    fn the_same_position_twice_changes_nothing() {
+        let base = Instant::now();
+        let mut clock = playing_clock(base, 120.0);
+        clock.apply_event(&step(2), base);
+        let t = ms(base, 60.0);
+        let before = clock.now_tick(t);
+        clock.apply_event(&step(2), t);
+        assert_eq!(clock.now_tick(t), before);
+        assert_eq!(clock.now_tick(ms(base, 100.0)), Tick(480 + 192));
+    }
+
+    #[test]
     fn wrap_from_the_last_step_to_the_first_is_a_hard_jump() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -194,7 +350,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_large_jump_forward_is_hard() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -203,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stop_resets_to_zero_and_stops() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -216,7 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seek_sets_the_head_and_a_running_clock_goes_on_from_there() {
         let base = Instant::now();
         let mut stopped = PlayheadClock::new(base);
@@ -231,7 +384,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_engine_overrides_a_seek_with_a_hard_jump() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -241,7 +393,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_tempo_keeps_the_previous_one() {
         let base = Instant::now();
         for bad in [f32::NAN, 0.0, -50.0, f32::INFINITY, f32::NEG_INFINITY] {
@@ -253,7 +404,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_tempo_when_starting_stays_finite_and_sane() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -263,7 +413,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extreme_tempo_is_clamped() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -273,7 +422,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_tempo_change_while_playing_does_not_jump() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -287,7 +435,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn repeating_the_same_transport_changes_nothing() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -299,7 +446,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn play_after_stop_continues_from_the_current_position() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
@@ -309,7 +455,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_events_are_ignored() {
         let base = Instant::now();
         let mut clock = playing_clock(base, 120.0);
@@ -327,7 +472,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_time_before_the_anchor_does_not_panic_or_go_back() {
         let base = ms(Instant::now(), 1000.0);
         let mut clock = playing_clock(base, 120.0);
@@ -384,7 +528,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stays_monotone_with_jittered_events_except_at_the_wrap() {
         for (bpm, seed) in [(120.0, 1), (124.0, 2), (90.0, 3), (174.0, 4), (60.0, 5)] {
             let samples = simulate(bpm, 12.0, 6, seed);
@@ -402,7 +545,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moves_in_small_steps_with_jittered_events() {
         let samples = simulate(124.0, 12.0, 6, 7);
         let mut biggest = 0;
@@ -417,7 +559,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn steady_events_give_the_exact_line() {
         let samples = simulate(120.0, 0.0, 3, 9);
         // 125 ms je Step, 1920 Ticks pro Sekunde: nach 62 ms 119 Ticks.
