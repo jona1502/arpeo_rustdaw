@@ -36,12 +36,30 @@ pub enum Command {
     Play,
     Stop,
     SetBpm(f32),
-    ToggleStep { track: usize, step: usize },
-    SetStep { track: usize, step: usize, on: bool },
-    SetGain { track: usize, gain: f32 },
-    SetPan { track: usize, pan: f32 },
-    SetMute { track: usize, mute: bool },
+    ToggleStep {
+        track: usize,
+        step: usize,
+    },
+    SetStep {
+        track: usize,
+        step: usize,
+        on: bool,
+    },
+    SetGain {
+        track: usize,
+        gain: f32,
+    },
+    SetPan {
+        track: usize,
+        pan: f32,
+    },
+    SetMute {
+        track: usize,
+        mute: bool,
+    },
     SetMaster(f32),
+    /// Swing von 0.0 (gerade) bis 1.0 (volle Triole), siehe `Engine::swing`.
+    SetSwing(f32),
 }
 
 /// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
@@ -147,6 +165,7 @@ pub struct Engine {
     bpm: f32,
     playing: bool,
     master: f32,
+    swing: f32,
     tracks: Vec<Track>,
     /// Ein Sampler je Spur, gleiche Reihenfolge wie `tracks`.
     samplers: Vec<Sampler<MAX_VOICES>>,
@@ -185,6 +204,7 @@ impl Engine {
             bpm: 120.0,
             playing: false,
             master: 0.8,
+            swing: 0.0,
             tracks,
             samplers,
             step: 0,
@@ -213,6 +233,11 @@ impl Engine {
     /// zeigt, was das Geraet bekommt.
     pub fn latency_samples(&self) -> usize {
         self.limiter.latency_samples()
+    }
+
+    /// Aktueller Swing, 0.0 bis 1.0.
+    pub fn swing(&self) -> f32 {
+        self.swing
     }
 
     /// Aktuelle Pegelabsenkung des Master Begrenzers in dB (positiv).
@@ -289,13 +314,31 @@ impl Engine {
                 | Command::SetGain { .. }
                 | Command::SetPan { .. }
                 | Command::SetMaster(_) => {}
+                Command::SetSwing(w) if w.is_finite() => self.swing = w.clamp(0.0, 1.0),
+                // NaN und inf beim Swing: ignorieren, der alte Wert bleibt.
+                Command::SetSwing(_) => {}
             }
         }
     }
 
+    /// Verzoegerung eines Steps in Frames durch den Swing. Nur ungerade 16tel rutschen nach
+    /// hinten, voller Swing (1.0) bis zur Triole: ein Drittel eines 16tels, das Paar teilt
+    /// sich dann 2:1 (66,7 %). Die gerade Lage ist 0.0 (50 %). Tempo, Step Zaehler und
+    /// Playhead bleiben im geraden Raster, nur der Anschlag im Sampler wird verschoben.
+    fn swing_delay(&self, step: usize) -> usize {
+        if step % 2 == 1 && self.swing > 0.0 {
+            (f64::from(self.swing) * self.step_frames() / 3.0).round() as usize
+        } else {
+            0
+        }
+    }
+
     /// Schlaegt alle Spuren an, deren Step aktiv ist. `offset` ist der Frame im aktuellen
-    /// Stueck, auf dem der Step beginnt, der Sampler startet die Stimme genau dort.
+    /// Stueck, auf dem der Step beginnt, der Sampler startet die Stimme genau dort. Mit Swing
+    /// liegt der Versatz dahinter, auch ueber das Stueck hinaus, der Sampler hebt Ereignisse
+    /// auf, bis ihr Frame kommt.
     fn fire_step(&mut self, offset: usize) {
+        let offset = offset + self.swing_delay(self.step);
         for (t, sampler) in self.tracks.iter().zip(self.samplers.iter_mut()) {
             if !t.mute && t.steps.get(self.step).copied().unwrap_or(false) {
                 sampler.note_on(STEP_NOTE, 1.0, offset);
@@ -686,15 +729,102 @@ mod tests {
     #[test]
     fn overlapping_hits_on_one_track_do_not_stack() {
         // Das Sample ist laenger als ein Step. Ein erneuter Anschlag derselben Note ersetzt
-        // die laufende Stimme (kurzes Ausblenden), er addiert sich nicht darauf.
+        // die laufende Stimme: sie blendet in 4 ms aus, waehrend die neue sofort einsetzt.
+        // Nur in diesem kurzen Fenster liegt der Pegel ueber dem einer Stimme.
         let (mut e, _tx) = plain_engine(vec![0.25; 20_000], &[0, 1, 2]);
         let mut out = vec![0.0f32; 2 * 20_000];
         for b in out.chunks_mut(2 * 512) {
             e.render(b);
         }
         let peak = out.chunks(2).fold(0.0f32, |m, f| m.max(f[0].abs()));
-        assert!(peak < 0.3, "Anschlaege stapeln sich: {peak}");
+        assert!(peak < 0.3 * 2.0, "Anschlaege stapeln sich: {peak}");
+        let above = out.chunks(2).filter(|f| f[0].abs() > 0.3).count();
+        assert!(above < 2 * 176, "Ueberlagerung dauert zu lange: {above}");
         assert!(peak > 0.2, "Anschlag fehlt: {peak}");
+    }
+
+    /// Eine Spur bei 48 kHz, nur Steps 0 bis 3, Sample kuerzer als ein Step.
+    fn swing_engine(swing: f32) -> (Engine, CommandSender) {
+        let (mut tx, rx) = command_queue();
+        let track = Track::new("t", vec![0.25; 1000], pattern(&[0, 1, 2, 3]));
+        let mut e = Engine::new(48_000.0, rx, vec![track]);
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.send(Command::SetSwing(swing)).unwrap();
+        tx.send(Command::Play).unwrap();
+        e.render(&mut []);
+        (e, tx)
+    }
+
+    /// Einsatzframes (ohne Begrenzer Latenz) bei der Blockgroesse `block`.
+    fn onsets_at(mut e: Engine, block: usize) -> Vec<usize> {
+        let latency = e.latency_samples();
+        let mut out = vec![0.0f32; 2 * 22_000];
+        for b in out.chunks_mut(2 * block) {
+            e.render(b);
+        }
+        (0..22_000)
+            .filter(|&i| out[2 * i].abs() > 0.01 && (i == 0 || out[2 * (i - 1)].abs() <= 0.01))
+            .map(|i| i - latency)
+            .collect()
+    }
+
+    #[test]
+    fn swing_delays_odd_steps_by_a_third_of_a_sixteenth() {
+        // 120 BPM bei 48 kHz: ein 16tel hat 6000 Frames, volle Triole verschiebt um 2000.
+        for block in [64usize, 333, 4096] {
+            for (swing, delay) in [(0.0f32, 0usize), (0.5, 1000), (1.0, 2000)] {
+                let (e, _tx) = swing_engine(swing);
+                let on = onsets_at(e, block);
+                let want = [0, 6000 + delay, 12_000, 18_000 + delay];
+                assert_eq!(on.len(), 4, "Blockgroesse {block}, Swing {swing}: {on:?}");
+                for (got, want) in on.iter().zip(want) {
+                    assert!(
+                        got.abs_diff(want) <= 1,
+                        "Blockgroesse {block}, Swing {swing}: {on:?} statt {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn swing_keeps_tempo_and_playhead() {
+        let (mut e, _tx) = swing_engine(1.0);
+        let head = e.playhead();
+        let mut buf = vec![0.0f32; 2 * 6001];
+        e.render(&mut buf);
+        // Der Zaehler laeuft im geraden Raster, nur der Anschlag ist verschoben.
+        assert_eq!(head.load(Ordering::Relaxed), 1);
+        let mut buf = vec![0.0f32; 2 * 6000];
+        e.render(&mut buf);
+        assert_eq!(head.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn swing_command_clamps_and_ignores_non_finite() {
+        let (mut e, mut tx) = demo_engine(SR);
+        assert_eq!(e.swing(), 0.0);
+        for (cmd, want) in [
+            (0.4f32, 0.4f32),
+            (f32::NAN, 0.4),
+            (f32::INFINITY, 0.4),
+            (5.0, 1.0),
+            (-2.0, 0.0),
+        ] {
+            tx.send(Command::SetSwing(cmd)).unwrap();
+            e.render(&mut []);
+            assert_eq!(e.swing(), want, "Eingabe {cmd}");
+        }
     }
 
     #[test]

@@ -9,6 +9,14 @@
 //! vorherige Sample zurueck, damit der Aufrufer es nicht im Audio Thread
 //! freigibt, sondern an einen Collector uebergibt (siehe TECHSTACK, basedrop).
 //! Stimmen, die das alte Sample spielen, werden dabei sofort gestoppt.
+//!
+//! Neustart, Klau und Choke: Die neue Note startet immer exakt auf ihrem Offset.
+//! Die verdraengte Stimme wird in einen kleinen, festen Pool von Ausblend
+//! Stimmen (`FADE_VOICES`) verschoben und blendet dort in 4 ms aus, waehrend
+//! ihr Platz sofort frei ist. Der Pool ist ein festes Array, es gibt keine
+//! Allokation. Ist er voll (mehr gleichzeitige Ausblendungen als Platz), wird
+//! die leiseste Ausblend Stimme abgeschnitten. Das passiert nur bei Choke mit
+//! sehr dichten Folgen und ist dann die am wenigsten hoerbare.
 
 use std::sync::Arc;
 
@@ -25,6 +33,11 @@ const MAX_SEMITONES: f64 = 120.0;
 
 /// Dauer des kurzen Ausblendens bei Choke, Klau und Neustart einer Stimme.
 const FADE_SECONDS: f32 = 0.004;
+
+/// Plaetze fuer ausblendende Stimmen. Gleich der groessten Stimmenzahl im
+/// Projekt (`MAX_VOICES` der Engine), damit ein Choke ueber alle Stimmen
+/// passt. Bei 4 ms Fade reicht das auch fuer 16tel bei Tempo 400.
+const FADE_VOICES: usize = 8;
 
 /// Sample Daten, planar. Die Puffer sind geteilt und werden nie veraendert.
 #[derive(Clone, Debug)]
@@ -203,8 +216,6 @@ struct Voice {
     fading: bool,
     fade_gain: f32,
     fade_step: f32,
-    /// Neue Note, die startet, sobald das Ausblenden fertig ist.
-    pending: Option<(u8, f32)>,
 }
 
 impl Voice {
@@ -218,7 +229,6 @@ impl Voice {
             fading: false,
             fade_gain: 1.0,
             fade_step: 0.0,
-            pending: None,
         }
     }
 
@@ -229,7 +239,6 @@ impl Voice {
         self.vel_gain = 1.0 - a + a * velocity;
         self.fading = false;
         self.fade_gain = 1.0;
-        self.pending = None;
         self.amp.reset();
         self.amp.gate_on();
         self.active = true;
@@ -243,15 +252,10 @@ impl Voice {
         }
     }
 
-    /// Ende der Stimme oder Start der wartenden Note.
-    fn finish(&mut self, cfg: &Cfg) {
-        match self.pending.take() {
-            Some((note, velocity)) => self.start(note, velocity, cfg),
-            None => {
-                self.active = false;
-                self.amp.reset();
-            }
-        }
+    /// Ende der Stimme.
+    fn finish(&mut self) {
+        self.active = false;
+        self.amp.reset();
     }
 
     /// Addiert die Stimme auf die Puffer.
@@ -263,7 +267,7 @@ impl Voice {
                 break;
             }
             if !cfg.looping && self.pos >= frames as f64 {
-                self.finish(cfg);
+                self.finish();
                 if !self.active {
                     break;
                 }
@@ -295,12 +299,11 @@ impl Voice {
             if self.fading {
                 self.fade_gain += self.fade_step;
                 if self.fade_gain <= 0.0 {
-                    self.finish(cfg);
+                    self.finish();
                 }
             }
             if self.active && !self.amp.is_active() {
                 self.active = false;
-                self.pending = None;
             }
         }
     }
@@ -313,6 +316,8 @@ pub struct Sampler<const N: usize> {
     params: SamplerParams,
     sample: Option<SampleData>,
     voices: [Voice; N],
+    /// Verdraengte Stimmen, die noch ausblenden (siehe Moduldoku).
+    fading: [Voice; FADE_VOICES],
     pool: VoicePool<N>,
     events: EventQueue<EventKind, EVENT_CAP>,
 }
@@ -331,6 +336,7 @@ impl<const N: usize> Sampler<N> {
             params,
             sample: None,
             voices: std::array::from_fn(|_| Voice::new(sample_rate)),
+            fading: std::array::from_fn(|_| Voice::new(sample_rate)),
             pool: VoicePool::new(VoiceMode::Poly, params.steal_policy),
             events: EventQueue::new(),
         };
@@ -348,7 +354,7 @@ impl<const N: usize> Sampler<N> {
         p.gain = finite_or(p.gain, 0.0).clamp(0.0, 4.0);
         self.params = p;
         self.pool.set_policy(p.steal_policy);
-        for v in self.voices.iter_mut() {
+        for v in self.voices.iter_mut().chain(self.fading.iter_mut()) {
             v.amp.set_params(p.amp_env);
         }
     }
@@ -363,9 +369,12 @@ impl<const N: usize> Sampler<N> {
         self.pool.all_notes_off();
         for (i, v) in self.voices.iter_mut().enumerate() {
             v.active = false;
-            v.pending = None;
             v.amp.reset();
             self.pool.mark_free(i);
+        }
+        for v in self.fading.iter_mut() {
+            v.active = false;
+            v.amp.reset();
         }
         std::mem::replace(&mut self.sample, sample)
     }
@@ -373,8 +382,8 @@ impl<const N: usize> Sampler<N> {
     /// Note an, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
     ///
     /// Ist die Warteschlange voll, wird die Note verworfen. Uebernimmt eine
-    /// belegte Stimme die Note (Klau, gleiche Note), blendet sie zuerst kurz aus
-    /// und die neue Note startet erst danach.
+    /// belegte Stimme die Note (Klau, gleiche Note), blendet diese parallel in
+    /// 4 ms aus, die neue Note startet trotzdem exakt auf `sample_offset`.
     pub fn note_on(&mut self, note: u8, velocity: f32, sample_offset: usize) {
         let velocity = finite_or(velocity, 0.0).clamp(0.0, 1.0);
         self.events
@@ -398,13 +407,12 @@ impl<const N: usize> Sampler<N> {
         let mask = self.pool.all_notes_off();
         for (i, v) in self.voices.iter_mut().enumerate() {
             if mask & (1u64 << i) != 0 {
-                v.pending = None;
                 v.amp.gate_off();
             }
         }
     }
 
-    /// Anzahl der klingenden Stimmen.
+    /// Anzahl der klingenden Stimmen, ohne die ausblendenden.
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count()
     }
@@ -447,24 +455,17 @@ impl<const N: usize> Sampler<N> {
             EventKind::NoteOn { note, velocity } => {
                 let Some(cfg) = self.cfg() else { return };
                 if self.params.choke {
+                    // Alle laufenden Stimmen ausblenden, ihre Plaetze sind sofort frei.
                     self.pool.all_notes_off();
-                }
-                let voice = self.pool.note_on(note).voice;
-                if self.params.choke {
-                    for (i, v) in self.voices.iter_mut().enumerate() {
-                        if i != voice && v.active {
-                            v.pending = None;
-                            v.begin_fade(cfg.fade_len);
-                        }
+                    for i in 0..N {
+                        self.retire(i, cfg.fade_len);
+                        self.pool.mark_free(i);
                     }
                 }
-                let Some(v) = self.voices.get_mut(voice) else {
-                    return;
-                };
-                if v.active {
-                    v.pending = Some((note, velocity));
-                    v.begin_fade(cfg.fade_len);
-                } else {
+                let voice = self.pool.note_on(note).voice;
+                // Eine belegte Stimme (Klau, gleiche Note) blendet aus, die neue startet jetzt.
+                self.retire(voice, cfg.fade_len);
+                if let Some(v) = self.voices.get_mut(voice) {
                     v.start(note, velocity, &cfg);
                 }
             }
@@ -473,12 +474,32 @@ impl<const N: usize> Sampler<N> {
                     let one_shot = self.params.mode == SamplerMode::OneShot;
                     let release = !one_shot || self.params.one_shot_release;
                     if let Some(v) = self.voices.get_mut(voice).filter(|_| release) {
-                        // Eine noch wartende Note waere schon wieder vorbei.
-                        v.pending = None;
                         v.amp.gate_off();
                     }
                 }
             }
+        }
+    }
+
+    /// Verschiebt die Stimme `i` (falls klingend) in den Ausblend Pool und macht
+    /// ihren Platz frei. Nimmt einen freien Platz, sonst den leisesten.
+    fn retire(&mut self, i: usize, fade_len: f32) {
+        let Some(v) = self.voices.get_mut(i).filter(|v| v.active) else {
+            return;
+        };
+        let mut old = v.clone();
+        old.begin_fade(fade_len);
+        v.finish();
+        let slot = self
+            .fading
+            .iter_mut()
+            .min_by(|a, b| match (a.active, b.active) {
+                (false, true) => std::cmp::Ordering::Less,
+                (true, false) => std::cmp::Ordering::Greater,
+                _ => a.fade_gain.total_cmp(&b.fade_gain),
+            });
+        if let Some(slot) = slot {
+            *slot = old;
         }
     }
 
@@ -532,6 +553,9 @@ impl<const N: usize> Sampler<N> {
             if !v.active {
                 self.pool.mark_free(i);
             }
+        }
+        for v in self.fading.iter_mut().filter(|v| v.active) {
+            v.render(&cfg, data, left, right);
         }
     }
 }
@@ -826,14 +850,83 @@ mod tests {
         let mut r = vec![0.0; 1000];
         s.render(&mut l, &mut r);
         assert_eq!(s.active_voices(), 2);
-        assert!(l.iter().all(|v| v.is_finite() && *v <= 2.0 + 1e-3));
-        // Die geklaute Stimme blendet aus und die dritte Note startet danach.
+        // Waehrend des Ausblendens klingen kurz drei Stimmen (zwei plus die geklaute).
+        assert!(l.iter().all(|v| v.is_finite() && *v <= 3.0 + 1e-3));
+        // Die geklaute Stimme blendet aus, die dritte Note startet sofort.
         assert!((l[999] - 2.0).abs() < 1e-3, "{}", l[999]);
         for n in 0..100u8 {
             s.note_on(n, 1.0, 0);
         }
         s.render(&mut l, &mut r);
         assert!(s.active_voices() <= 2);
+    }
+
+    #[test]
+    fn rehit_starts_exactly_at_offset_while_old_voice_fades() {
+        let mut s = sampler(mono(vec![1.0; 48_000], SR), SamplerMode::OneShot);
+        s.note_on(60, 1.0, 0);
+        block(&mut s, 100);
+        s.note_on(60, 1.0, 10);
+        let (l, _) = block(&mut s, 400);
+        // Vor dem Versatz klingt nur die alte Stimme in voller Lautstaerke.
+        assert!(l[..10].iter().all(|v| (*v - 1.0).abs() < 1e-3));
+        // Genau auf dem Versatz setzt die neue Stimme voll ein, die alte blendet parallel aus.
+        assert!(l[10] > 1.9, "{}", l[10]);
+        // Die alte Stimme ist nach etwa 4 ms (192 Frames) weg, es bleibt nur die neue.
+        assert!(l[10..202].windows(2).all(|w| w[1] <= w[0] + 1e-4));
+        assert!(l[206..].iter().all(|v| (*v - 1.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn rehit_fade_has_no_click() {
+        // Tiefe Sinuswelle: ihr Anstieg pro Sample ist klein, ein Sprung faellt sofort auf.
+        let wave = mono(sine(200.0, SR, 48_000), SR);
+        let mut s = sampler(wave, SamplerMode::OneShot);
+        s.note_on(60, 1.0, 0);
+        block(&mut s, 333);
+        s.note_on(60, 1.0, 17);
+        let (l, _) = block(&mut s, 600);
+        // Zwei Sinuswellen (je hoechstens 0.027 je Sample) plus die Fade Rampe (1/192).
+        assert!(max_step(&l) < 0.065, "{}", max_step(&l));
+    }
+
+    #[test]
+    fn steal_with_all_voices_busy_is_still_on_time() {
+        let mut s = sampler(mono(vec![1.0; 48_000], SR), SamplerMode::Gate);
+        for n in [60, 61, 62, 63] {
+            s.note_on(n, 1.0, 0);
+        }
+        block(&mut s, 100);
+        s.note_on(64, 1.0, 20);
+        let (l, _) = block(&mut s, 400);
+        assert!((l[19] - 4.0).abs() < 1e-3, "{}", l[19]);
+        // Fuenf Stimmen auf dem Versatz: vier alte (eine davon blendet aus) und die neue.
+        assert!(l[20] > 4.9, "{}", l[20]);
+        assert!((l[300] - 4.0).abs() < 1e-3, "{}", l[300]);
+        assert_eq!(s.active_voices(), 4);
+    }
+
+    #[test]
+    fn choke_with_many_voices_fades_all_and_new_note_is_on_time() {
+        let mut s: Sampler<4> = Sampler::new(SR);
+        s.set_params(&SamplerParams {
+            mode: SamplerMode::Gate,
+            amp_env: env(),
+            velocity_amount: 0.0,
+            choke: true,
+            ..SamplerParams::default()
+        });
+        drop(s.set_sample(Some(mono(vec![1.0; 48_000], SR))));
+        // Choke wirkt je Note, also bleibt nach jeder Note eine Stimme plus ihre Fades.
+        for (i, n) in [60, 61, 62, 63].into_iter().enumerate() {
+            s.note_on(n, 1.0, i * 10);
+        }
+        let mut l = vec![0.0; 600];
+        let mut r = vec![0.0; 600];
+        s.render(&mut l, &mut r);
+        assert_eq!(s.active_voices(), 1);
+        assert!(l[30] > 1.5, "{}", l[30]);
+        assert!(l[300..].iter().all(|v| (*v - 1.0).abs() < 1e-3));
     }
 
     #[test]

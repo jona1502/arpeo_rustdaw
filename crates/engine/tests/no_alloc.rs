@@ -74,3 +74,34 @@ fn render_with_firing_steps_does_not_allocate() {
     }
     assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
 }
+
+#[test]
+fn render_with_swing_does_not_allocate() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Alle Steps aktiv, volles Swing, langsames und schnelles Tempo, Versatz ueber Stuecke hinweg.
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    tx.send(Command::SetSwing(1.0)).unwrap();
+    for track in 0..3 {
+        for step in 0..16 {
+            tx.send(Command::SetStep {
+                track,
+                step,
+                on: true,
+            })
+            .unwrap();
+        }
+    }
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for i in 0..400 {
+        if i == 200 {
+            tx.send(Command::SetBpm(30.0)).unwrap();
+        }
+        engine.render(&mut small);
+        engine.render(&mut large);
+    }
+    assert_eq!(ALLOCS.load(Ordering::Relaxed), before);
+}
