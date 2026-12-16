@@ -6,6 +6,12 @@
 
 use std::path::Path;
 
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error;
+use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
 use rustdaw_ui::tempo_detect::TempoDetector;
 
 /// So viele Sekunden vom Anfang der Datei gehen in die Analyse.
@@ -14,8 +20,138 @@ pub const MAX_SECONDS: f64 = 60.0;
 /// Dekodiert die ersten `max_seconds` der Datei zu Mono (Mittel der Kanäle) und gibt die Samples
 /// mit der Abtastrate zurück.
 pub fn decode_mono(path: &Path, max_seconds: f64) -> Result<(Vec<f32>, u32), String> {
-    let _ = (path, max_seconds);
-    Err("noch nicht umgesetzt".to_string())
+    let is_wav = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if is_wav {
+        decode_wav(path, max_seconds)
+    } else {
+        decode_other(path, max_seconds)
+    }
+}
+
+/// Fasst verschränkte Samples frameweise zu Mono zusammen (Mittel der Kanäle). Ein angefangener
+/// Frame am Ende fällt weg.
+fn push_mono(out: &mut Vec<f32>, interleaved: &[f32], channels: usize, limit: usize) {
+    for frame in interleaved.chunks_exact(channels.max(1)) {
+        if out.len() >= limit {
+            return;
+        }
+        let sum: f32 = frame.iter().filter(|s| s.is_finite()).sum();
+        out.push(sum / frame.len() as f32);
+    }
+}
+
+/// Anzahl der Frames, die `max_seconds` bei `rate` ausmachen.
+fn frame_limit(max_seconds: f64, rate: u32) -> usize {
+    (max_seconds.max(0.0) * f64::from(rate)) as usize
+}
+
+fn decode_wav(path: &Path, max_seconds: f64) -> Result<(Vec<f32>, u32), String> {
+    let mut reader = hound::WavReader::open(path).map_err(|e| e.to_string())?;
+    let spec = reader.spec();
+    if spec.sample_rate == 0 {
+        return Err("Abtastrate 0".to_string());
+    }
+    let channels = usize::from(spec.channels.max(1));
+    let limit = frame_limit(max_seconds, spec.sample_rate);
+    let mut out = Vec::new();
+    // Je Kanalblock lesen, damit nicht die ganze Datei in den Speicher kommt.
+    let mut block: Vec<f32> = Vec::with_capacity(4096 * channels);
+    let push = |block: &mut Vec<f32>, out: &mut Vec<f32>| {
+        push_mono(out, block, channels, limit);
+        block.clear();
+    };
+    match spec.sample_format {
+        hound::SampleFormat::Float => {
+            for sample in reader.samples::<f32>() {
+                block.push(sample.map_err(|e| e.to_string())?);
+                if block.len() == 4096 * channels {
+                    push(&mut block, &mut out);
+                }
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        hound::SampleFormat::Int => {
+            let full = (1u64 << (u32::from(spec.bits_per_sample).clamp(1, 32) - 1)) as f32;
+            for sample in reader.samples::<i32>() {
+                block.push(sample.map_err(|e| e.to_string())? as f32 / full);
+                if block.len() == 4096 * channels {
+                    push(&mut block, &mut out);
+                }
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    push(&mut block, &mut out);
+    Ok((out, spec.sample_rate))
+}
+
+fn decode_other(path: &Path, max_seconds: f64) -> Result<(Vec<f32>, u32), String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|e| e.to_string())?;
+    let track = format.default_track(TrackType::Audio).ok_or("kein Audio")?;
+    let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or("kein Audio")?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    let mut rate = 0u32;
+    let mut limit = usize::MAX;
+    let mut interleaved: Vec<f32> = Vec::new();
+    while out.len() < limit {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            // Ende des Stroms, oder ein Fehler am Ende einer abgeschnittenen Datei: was bis
+            // hierher dekodiert ist, zählt.
+            Ok(None) => break,
+            Err(_) if rate != 0 => break,
+            Err(err) => return Err(err.to_string()),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(buf) => {
+                let spec = buf.spec();
+                if rate == 0 {
+                    rate = spec.rate();
+                    limit = frame_limit(max_seconds, rate);
+                }
+                buf.copy_to_vec_interleaved::<f32>(&mut interleaved);
+                push_mono(&mut out, &interleaved, spec.channels().count(), limit);
+            }
+            // Ein kaputtes Paket überspringen, der Rest der Datei bleibt brauchbar.
+            Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    if rate == 0 {
+        return Err("kein Audio".to_string());
+    }
+    Ok((out, rate))
 }
 
 /// Die Tempo Erkennung der Oberfläche: [`decode_mono`], dann [`rustdaw_analysis::detect_tempo`].
@@ -91,7 +227,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_stereo_wav_becomes_mono_at_its_rate() {
         let file = TempWav::new("stereo");
         write_clicks(&file, 120.0, 22_050, 2.0, 2);
@@ -102,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_the_first_seconds_are_decoded() {
         let file = TempWav::new("cap");
         write_clicks(&file, 120.0, 8_000, 5.0, 1);
@@ -112,7 +246,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn other_formats_decode_with_symphonia() {
         let (samples, rate) = decode_mono(&fixture("t.flac"), 60.0).unwrap();
         assert_eq!(rate, 8_000);
@@ -129,7 +262,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_detector_finds_the_tempo_of_a_wav_file() {
         let file = TempWav::new("detect");
         write_clicks(&file, 128.0, 44_100, 9.0, 2);
