@@ -71,6 +71,9 @@ pub struct TimelineInput {
     pub selected: Option<ClipId>,
     /// Senkrechte Scroll Position der Zeilen in Pixel.
     pub scroll_y: f32,
+    /// Leere Zeilen hinter der letzten Spur, nur mit Trennlinie (Gegenstück zu Zeilen der
+    /// Spurliste ohne Spur).
+    pub extra_rows: usize,
     /// Höhe einer Spurzeile.
     pub row_h: f32,
     /// Snap Raster, bestimmt die feinen Rasterlinien.
@@ -199,17 +202,18 @@ fn paint_rows(
     }
 
     let ghost = input.preview.and_then(|pv| preview_clip(project, pv));
-    let range = visible_rows(project.tracks.len(), input.row_h, input.scroll_y, rows_h);
+    let count = project.tracks.len() + input.extra_rows;
+    let range = visible_rows(count, input.row_h, input.scroll_y, rows_h);
     for index in range {
-        let Some(track) = project.tracks.get(index) else {
-            continue;
-        };
         let top = HEADER_H + row_top(index, input.row_h, input.scroll_y);
-        // Trennlinie am unteren Rand der Zeile.
+        // Trennlinie am unteren Rand der Zeile, auch bei leeren Zeilen hinter den Spuren.
         window.paint_quad(fill(
             frame.bounds(Rect::new(0.0, top + input.row_h - 1.0, frame.width, 1.0)),
             hsla(t.grid_bar),
         ));
+        let Some(track) = project.tracks.get(index) else {
+            continue;
+        };
         let hidden = input.preview.filter(|pv| !pv.copy).map(|pv| pv.clip);
         for clip in visible_clips(track, viewport) {
             // Ein gezogener Clip wird nur an seinem Ziel gezeichnet.
