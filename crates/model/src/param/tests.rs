@@ -28,7 +28,6 @@ fn assert_close(actual: f32, expected: f32, tolerance: f32) {
 // ---- new ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn new_sets_defaults() {
     let p = ParamDescriptor::new(ParamId(9), "Gain", -60.0, 12.0, 0.0).unwrap();
     assert_eq!(p.id(), ParamId(9));
@@ -43,14 +42,12 @@ fn new_sets_defaults() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn new_accepts_default_on_the_bounds() {
     assert!(ParamDescriptor::new(ParamId(1), "a", 0.0, 1.0, 0.0).is_ok());
     assert!(ParamDescriptor::new(ParamId(1), "a", 0.0, 1.0, 1.0).is_ok());
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn new_rejects_empty_name() {
     let err = ParamDescriptor::new(ParamId(1), "", 0.0, 1.0, 0.5).unwrap_err();
     assert_eq!(err, ParamError::EmptyName);
@@ -59,7 +56,6 @@ fn new_rejects_empty_name() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn new_rejects_non_finite_values() {
     for (min, max, default) in [
         (f32::NAN, 1.0, 0.5),
@@ -75,7 +71,6 @@ fn new_rejects_non_finite_values() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn new_rejects_min_not_below_max() {
     let equal = ParamDescriptor::new(ParamId(1), "a", 1.0, 1.0, 1.0).unwrap_err();
     assert_eq!(equal, ParamError::InvalidRange);
@@ -84,7 +79,6 @@ fn new_rejects_min_not_below_max() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn new_rejects_default_outside_range() {
     let below = ParamDescriptor::new(ParamId(1), "a", 0.0, 1.0, -0.1).unwrap_err();
     assert_eq!(below, ParamError::DefaultOutOfRange);
@@ -95,7 +89,6 @@ fn new_rejects_default_outside_range() {
 // ---- Builder ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn builders_set_their_fields() {
     let p = desc(0.0, 1.0, 0.5)
         .with_unit(Unit::Percent)
@@ -107,7 +100,6 @@ fn builders_set_their_fields() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn with_curve_rejects_exponential_with_non_positive_min() {
     for min in [0.0, -1.0] {
         let err = desc(min, 10.0, 5.0)
@@ -118,7 +110,6 @@ fn with_curve_rejects_exponential_with_non_positive_min() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn with_curve_accepts_exponential_with_positive_min() {
     let p = desc(0.001, 10.0, 1.0)
         .with_curve(Curve::Exponential)
@@ -127,7 +118,6 @@ fn with_curve_accepts_exponential_with_positive_min() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn with_curve_rejects_fewer_than_two_steps() {
     for steps in [0, 1] {
         let err = desc(0.0, 1.0, 0.0)
@@ -138,7 +128,6 @@ fn with_curve_rejects_fewer_than_two_steps() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn with_curve_accepts_two_steps() {
     let p = desc(0.0, 1.0, 0.0)
         .with_curve(Curve::Stepped { steps: 2 })
@@ -149,7 +138,6 @@ fn with_curve_accepts_two_steps() {
 // ---- Fehlertyp ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn errors_have_distinct_non_empty_messages() {
     let all = [
         ParamError::EmptyName,
@@ -175,7 +163,6 @@ fn param_error_is_a_std_error() {
 // ---- clamp ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn clamp_limits_to_range() {
     let p = desc(-1.0, 1.0, 0.25);
     assert_eq!(p.clamp(0.5), 0.5);
@@ -186,13 +173,11 @@ fn clamp_limits_to_range() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn clamp_maps_nan_to_default() {
     assert_eq!(desc(-1.0, 1.0, 0.25).clamp(f32::NAN), 0.25);
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn clamp_does_not_quantize_stepped_values() {
     assert_eq!(stepped().clamp(1.4), 1.4);
 }
@@ -200,7 +185,6 @@ fn clamp_does_not_quantize_stepped_values() {
 // ---- linear ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn linear_endpoints_are_exact() {
     let p = desc(-60.0, 12.0, 0.0);
     assert_eq!(p.normalize(-60.0), 0.0);
@@ -210,7 +194,6 @@ fn linear_endpoints_are_exact() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn linear_midpoint() {
     let p = desc(-1.0, 3.0, 0.0);
     assert_close(p.normalize(1.0), 0.5, 1e-6);
@@ -218,7 +201,6 @@ fn linear_midpoint() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn linear_round_trip() {
     let p = desc(-60.0, 12.0, 0.0);
     for i in 0..=20 {
@@ -228,7 +210,6 @@ fn linear_round_trip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn linear_survives_the_full_f32_range() {
     let p = desc(-f32::MAX, f32::MAX, 0.0);
     assert!(p.denormalize(0.5).is_finite());
@@ -239,7 +220,6 @@ fn linear_survives_the_full_f32_range() {
 // ---- exponential ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn exponential_endpoints_are_exact() {
     let p = freq();
     assert_eq!(p.normalize(20.0), 0.0);
@@ -249,7 +229,6 @@ fn exponential_endpoints_are_exact() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn exponential_midpoint_is_the_geometric_mean() {
     let p = freq();
     assert_close(p.denormalize(0.5), 632.455_5, 0.01);
@@ -257,7 +236,6 @@ fn exponential_midpoint_is_the_geometric_mean() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn exponential_round_trip() {
     let p = freq();
     for i in 0..=20 {
@@ -271,7 +249,6 @@ fn exponential_round_trip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn exponential_survives_extreme_ratios() {
     let p = desc(1e-30, 1e30, 1.0)
         .with_curve(Curve::Exponential)
@@ -283,7 +260,6 @@ fn exponential_survives_extreme_ratios() {
 // ---- stepped ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn stepped_denormalize_yields_only_the_steps() {
     let p = stepped();
     for i in 0..=1000 {
@@ -297,7 +273,6 @@ fn stepped_denormalize_yields_only_the_steps() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn stepped_normalize_snaps_to_the_nearest_step() {
     let p = stepped();
     assert_eq!(p.normalize(0.0), 0.0);
@@ -308,7 +283,6 @@ fn stepped_normalize_snaps_to_the_nearest_step() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn stepped_with_two_steps_is_a_switch() {
     let p = desc(0.0, 1.0, 0.0)
         .with_curve(Curve::Stepped { steps: 2 })
@@ -320,7 +294,6 @@ fn stepped_with_two_steps_is_a_switch() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn stepped_survives_a_huge_step_count() {
     let p = desc(0.0, 1.0, 0.0)
         .with_curve(Curve::Stepped { steps: u32::MAX })
@@ -332,7 +305,6 @@ fn stepped_survives_a_huge_step_count() {
 // ---- Randfälle ----
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn denormalize_clamps_outside_unit_range() {
     for p in [desc(-5.0, 5.0, 0.0), freq(), stepped()] {
         assert_eq!(p.denormalize(-0.5), p.min());
@@ -343,7 +315,6 @@ fn denormalize_clamps_outside_unit_range() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn normalize_clamps_outside_the_range() {
     for p in [desc(-5.0, 5.0, 0.0), freq(), stepped()] {
         assert_eq!(p.normalize(p.min() - 100.0), 0.0);
@@ -354,7 +325,6 @@ fn normalize_clamps_outside_the_range() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn nan_maps_to_the_default() {
     for p in [desc(-5.0, 5.0, 2.0), freq(), stepped()] {
         assert_eq!(p.denormalize(f32::NAN), p.default_value());
