@@ -682,4 +682,46 @@ mod tests {
         assert_eq!(p.notes.len(), 2);
         assert_eq!((p.notes[1].sample, p.notes[1].on), (1001, false));
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_note_without_length_lasts_one_sample() {
+        // Ein und Aus am selben Sample, in dieser Reihenfolge: eine Note ohne Laenge. Sie dauert
+        // ein Sample und haengt nicht bis zum Ende des Plans.
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default()];
+        p.regions = vec![region(0, 5000, 0, 1.0)];
+        p.notes = vec![note(100, true, 60, 0), note(100, false, 60, 0)];
+        p.normalize();
+        let got: Vec<(u64, bool)> = p.notes.iter().map(|n| (n.sample, n.on)).collect();
+        assert_eq!(got, [(100, true), (101, false)]);
+
+        // Aus vor Ein am selben Sample bleibt, wie es ist: das Aus beendet die vorige Note, das
+        // Ein beginnt die naechste.
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default()];
+        p.notes = vec![
+            note(0, true, 60, 0),
+            note(100, false, 60, 0),
+            note(100, true, 60, 0),
+            note(200, false, 60, 0),
+        ];
+        p.normalize();
+        let got: Vec<(u64, bool)> = p.notes.iter().map(|n| (n.sample, n.on)).collect();
+        assert_eq!(got, [(0, true), (100, false), (100, true), (200, false)]);
+
+        // Eine Note ohne Laenge mitten in einer gleich hohen Note: die laufende endet dort, die
+        // kurze dauert ein Sample, das spaetere Aus der langen ist ohne Ein und faellt weg.
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default()];
+        p.notes = vec![
+            note(0, true, 60, 0),
+            note(50, true, 60, 0),
+            note(50, false, 60, 0),
+            note(300, false, 60, 0),
+        ];
+        p.normalize();
+        let got: Vec<(u64, bool)> = p.notes.iter().map(|n| (n.sample, n.on)).collect();
+        assert_eq!(got, [(0, true), (50, false), (50, true), (51, false)]);
+    }
 }
