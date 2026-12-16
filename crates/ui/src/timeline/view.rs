@@ -22,14 +22,15 @@
 //! im Tastaturkontext der Zeitleiste ([`super::actions::KEY_CONTEXT`]).
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Bounds, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, ScrollEvent, Styled, Window, div, px,
+    Bounds, Context, EventEmitter, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, ScrollEvent, Styled, Window, div, px,
 };
 use rustdaw_model::{ClipId, Project, SectionId, Tick, TrackId};
 
@@ -46,11 +47,13 @@ use super::edit::{
 };
 use super::geometry::{clamp_scroll_y, row_at, rows_view_h_in, section_rect, visible_chords};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
-use super::peaks::{PeakCache, PlaceholderPeaks};
+use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::toolstrip::{Tool, ToolstripEvent, zoom_step};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport};
 use crate::design::{FONT_LABEL, SECTION_H, SECTION_TOP, TRACK_ROW_H};
+use crate::dnd::DragPayload;
 use crate::history::Edit;
+use crate::song::import::{DropTarget, drop_target_in};
 use crate::theme::Theme;
 
 /// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
@@ -87,6 +90,16 @@ pub enum TimelineEvent {
     /// die Historie. Bei Kopie und Duplikat folgt danach ein [`TimelineEvent::Select`] auf den
     /// neuen Clip, bei Löschen eines auf `None`.
     Edit(Box<ReplaceClipEdit>),
+}
+
+/// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
+/// Besitzer (die Song Seite) ruft damit `SongPage::import_files`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilesDropped {
+    /// Die abgelegten Pfade, unsortiert nach Art.
+    pub paths: Vec<PathBuf>,
+    /// Spur unter der Maus (oder keine) und gerasteter Tick.
+    pub target: DropTarget,
 }
 
 /// Was gerade gezogen wird.
@@ -255,6 +268,13 @@ impl TimelineView {
         cx.notify();
     }
 
+    /// Tauscht die Quelle der Wellenformen, etwa gegen die Spitzenwerte importierter Dateien.
+    /// Der Cache wird geleert.
+    pub fn set_peak_source(&mut self, source: Box<dyn PeakSource>, cx: &mut Context<Self>) {
+        *self.peaks.borrow_mut() = PeakCache::new(source);
+        cx.notify();
+    }
+
     /// Wechselt das Theme und zeichnet neu.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
@@ -362,6 +382,33 @@ impl TimelineView {
             (position.x - origin.x).as_f32(),
             (position.y - origin.y).as_f32(),
         )
+    }
+
+    /// Ablage von Dateien: meldet Spur und Tick unter der Maus (`position` im Fenster).
+    fn on_drop_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        position: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        // Ein laufender Clip Zug und eine Ablage schließen sich praktisch aus (beide halten die
+        // Maustaste), sicherheitshalber endet der Zug ohne Edit.
+        if self.drag.cancel() {
+            cx.notify();
+        }
+        self.sync_width();
+        let (x, y) = self.local(position);
+        let target = drop_target_in(
+            &self.project,
+            &self.viewport,
+            self.snap,
+            self.row_h,
+            self.scroll_y,
+            self.header_h(),
+            x,
+            y,
+        );
+        cx.emit(FilesDropped { paths, target });
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -865,6 +912,8 @@ impl TimelineView {
 
 impl EventEmitter<TimelineEvent> for TimelineView {}
 
+impl EventEmitter<FilesDropped> for TimelineView {}
+
 impl Render for TimelineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input = TimelineInput {
@@ -907,6 +956,14 @@ impl Render for TimelineView {
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.on_drop_files(paths.paths().to_vec(), window.mouse_position(), cx);
+            }))
+            .on_drop(cx.listener(|this, payload: &DragPayload, window, cx| {
+                if let DragPayload::Files(paths) = payload {
+                    this.on_drop_files(paths.clone(), window.mouse_position(), cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
