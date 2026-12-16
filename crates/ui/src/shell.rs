@@ -3,10 +3,12 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, div, px,
+    AppContext, Context, Entity, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 
+use crate::browser::{Browser, StatusMessage};
+use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
@@ -112,8 +114,13 @@ pub struct Shell {
     focus: FocusHandle,
     last_poll: Instant,
     grid: Entity<StepGrid>,
+    browser: Entity<Browser>,
+    /// Letzte Meldung in der Statusleiste, etwa nach einem Drop.
+    status: Option<SharedString>,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
+    /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
+    _browser_status: Subscription,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
     _poller: Task<()>,
 }
@@ -126,6 +133,11 @@ impl Shell {
         let grid_commands = cx.subscribe(&grid, |shell, _grid, cmd: &Command, cx| {
             shell.state.send_command(*cmd);
             shell.forward_events(cx);
+            cx.notify();
+        });
+        let browser = cx.new(|_| Browser::new());
+        let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
+            shell.status = Some(msg.0.clone().into());
             cx.notify();
         });
         let poller = cx.spawn(async move |this, cx| {
@@ -143,7 +155,10 @@ impl Shell {
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
             grid,
+            browser,
+            status: None,
             _grid_commands: grid_commands,
+            _browser_status: browser_status,
             _poller: poller,
         }
     }
@@ -178,6 +193,13 @@ impl Shell {
         });
     }
 
+    /// Ablage im Arrangement: noch ohne Wirkung, nur die Meldung in der Statusleiste.
+    fn drop_on_arrangement(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let dropped = paths.iter().filter(|p| is_audio_path(p)).count();
+        self.status = Some(drop_message(dropped, paths.len().saturating_sub(dropped)).into());
+        cx.notify();
+    }
+
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.state.play();
         self.forward_events(cx);
@@ -206,6 +228,8 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let accent = Hsla::from(t.accent);
+        let status = self.status.clone().unwrap_or_default();
         let transport = transport::view(&self.state.transport, &t, cx);
         let meter = meter::view(&self.state.meter, &t);
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
@@ -249,15 +273,38 @@ impl Render for Shell {
                             .bg(Hsla::from(t.surface))
                             .border_r_1()
                             .border_color(Hsla::from(t.border))
-                            .p_3()
-                            .child("Browser"),
+                            .child(self.browser.clone()),
                     )
                     .child(
                         div()
+                            .id("arrangement")
                             .flex_1()
                             .h_full()
                             .bg(Hsla::from(t.background))
                             .p_3()
+                            .border_2()
+                            .border_color(Hsla::from(t.background))
+                            .can_drop(|value, _window, _cx| {
+                                value
+                                    .downcast_ref::<DragPayload>()
+                                    .is_none_or(|p| accepts(DropZone::Arrangement, p))
+                            })
+                            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(accent))
+                            .drag_over::<DragPayload>(move |s, payload, _, _| {
+                                if accepts(DropZone::Arrangement, payload) {
+                                    s.border_color(accent)
+                                } else {
+                                    s
+                                }
+                            })
+                            .on_drop(cx.listener(|shell, paths: &ExternalPaths, _window, cx| {
+                                shell.drop_on_arrangement(paths.paths(), cx);
+                            }))
+                            .on_drop(cx.listener(|shell, payload: &DragPayload, _window, cx| {
+                                if let DragPayload::Files(paths) = payload {
+                                    shell.drop_on_arrangement(paths, cx);
+                                }
+                            }))
                             .child(self.grid.clone()),
                     ),
             )
@@ -269,7 +316,9 @@ impl Render for Shell {
                     .border_t_1()
                     .border_color(Hsla::from(t.border))
                     .text_xs()
-                    .text_color(Hsla::from(t.text_muted)),
+                    .text_color(Hsla::from(t.text_muted))
+                    .gap_4()
+                    .child(status),
             )
     }
 }
