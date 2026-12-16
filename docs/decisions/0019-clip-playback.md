@@ -1,6 +1,6 @@
 # 0019 Wiedergabe von Clips über den ganzen Song
 
-Status: Vorschlag. Braucht die Zustimmung beider Personen, weil `protocol` sich ändert und Spur A und Spur B an derselben Schnittstelle arbeiten. Baut auf dem Vorschlag 0016 auf, ist aber auch ohne ihn umsetzbar.
+Status: Angenommen am 16.12.2026, beide Personen haben zugestimmt. Die Antworten auf die offenen Fragen und die Abweichungen vom Vorschlag stehen im Nachtrag am Ende. Baut auf dem Vorschlag 0016 auf, ist aber auch ohne ihn umsetzbar.
 
 ## Kontext
 
@@ -143,3 +143,23 @@ Aufteilung nach Crate: `engine` und `io` gehören Spur A, `ui` Spur B, `app` (Pl
 * Die Zeitanzeige über Takt 1 hinaus und der Abspielkopf über die ganze Zeitleiste kommen mit der `Position` Meldung, die Übergangslösung in der Oberfläche schrumpft zur Glättung.
 * RAM Verbrauch wächst mit der Menge geladenen Audios, bis Streaming kommt. Das ist eine bewusste Grenze für M2.
 * Jede neue Abhängigkeit ist ein eigener, geprüfter Schritt. `rubato` und `symphonia` bringen die Lizenzen MIT/Apache und MPL 2.0 aus TECHSTACK.md, keine GPL.
+
+## Nachtrag: Annahme und Antworten (16.12.2026)
+
+Beide Personen haben zugestimmt. Seit dem Vorschlag hat sich der Code bewegt: `rtrb` ersetzt `mpsc` in der Engine (PR 100), `io::load_audio` dekodiert mit `symphonia` und wandelt mit `rubato` (PR 87), die Insert Ketten tauschen fertig gebaute Effekte über einen zweiten `rtrb` Ring und geben alte über einen dritten zurück (PR 107). Daraus folgen diese Antworten.
+
+1. **Tausch über Ringe statt `arc_swap` und `basedrop`.** Der Plan kommt als `Box` über einen eigenen `rtrb` Ring in die Engine, der alte Plan geht über einen Rückgabe Ring hinaus und wird außerhalb des Audio Threads freigegeben, genau wie bei den Insert Effekten. Geteilte Audio Puffer liegen in `Arc`, ein Plan hält sie, freigegeben werden sie nur mit dem zurückgegebenen Plan außerhalb. Damit kommt keine neue Abhängigkeit dazu.
+2. **Kein Dehnen.** Der Clip Beginn bleibt auf der Zeitleiste, das Material läuft in Originalgeschwindigkeit.
+3. **Position nur in Ticks.** Samples bleiben in Plan und Engine.
+4. **Rate Wechsel:** Quellen neu laden, bis dahin Stille in den Bereichen.
+5. **Streaming:** später mit M3.
+6. **Kein `PlanApplied`.** `plan` in `Position` reicht.
+7. **`SetTempo` bleibt**, bis die Oberfläche die Tempo Karte vollständig pflegt. Der Plan trägt die Tempo Tabelle aus der `TempoMap`.
+8. **Testmuster** wie vorgeschlagen: es spielt nur bei leerem Plan, sobald der Plan Bereiche oder Noten hat, ist es stumm.
+9. **Speicher:** keine Obergrenze in diesem Schritt, die Oberfläche zeigt Laden und Fehler.
+10. **Kanäle** wie vorgeschlagen: Mono gedoppelt, mehr als zwei auf Stereo gemischt (so macht es `io::load_audio` schon).
+11. **Solo und Mute** als Startwerte im Plan, live über die vorhandenen Befehle der Engine.
+
+**Abweichung beim Protokoll.** `PROTOCOL_VERSION` wird 2 mit `Command::Seek { tick }`, `Command::SetLoop { on }` und `Event::Position { tick, plan }`. `Event::Playhead { step }` bleibt für den Übergang stehen, solange die Beat Seite das Testmuster nutzt, und entfällt mit 0016.
+
+**Mischung in Schritt 1.** Die Bereiche des Plans laufen je Plan Spur über Lautstärke, Pan und Mute aus dem Plan in den Master, vor dessen Inserts und Begrenzer. Inserts und Meter je Plan Spur folgen in einem eigenen Schritt.
