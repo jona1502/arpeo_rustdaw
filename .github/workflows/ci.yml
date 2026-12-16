@@ -37,7 +37,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf
+        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2
       - uses: actions/checkout@v5
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
@@ -59,7 +59,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf cargo-nextest
+        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 cargo-nextest
       - uses: actions/checkout@v5
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
