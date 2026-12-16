@@ -574,3 +574,78 @@ fn plan_swaps_and_seeks_mid_fade_neither_allocate_nor_free() {
     std::hint::black_box(seen);
     unmeasured(|| tx.reclaim());
 }
+
+/// Wie `song_plan`, dazu Noten auf allen Spuren, auch ueber die Schleife hinweg.
+fn note_plan(id: u32) -> Box<rustdaw_engine::Plan> {
+    use rustdaw_engine::NoteEvent;
+    let mut p = song_plan(id, 30_000);
+    for i in 0..400u64 {
+        let track = (i % 3) as usize;
+        let pitch = 40 + (i % 37) as u8;
+        let sample = i * 97;
+        p.notes.push(NoteEvent {
+            sample,
+            on: true,
+            pitch,
+            velocity: 0.8,
+            track,
+        });
+        p.notes.push(NoteEvent {
+            sample: sample + 1500 + (i % 7) * 300,
+            on: false,
+            pitch,
+            velocity: 0.0,
+            track,
+        });
+    }
+    p
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn render_with_plan_notes_neither_allocates_nor_frees() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    unmeasured(|| tx.set_plan(note_plan(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut sum = 0.0f32;
+    for i in 0..400u32 {
+        // Noten mit Tausch, Seek, Schleife, Stop und Play, auch mitten in Ueberblendungen.
+        unmeasured(|| {
+            if i % 7 == 0 {
+                tx.set_plan(note_plan(i + 2)).unwrap();
+            }
+            if i % 5 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 131 % 3000),
+                })
+                .unwrap();
+            }
+            if i % 11 == 0 {
+                tx.send(Command::SetLoop { on: i % 22 == 0 }).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Stop).unwrap();
+            }
+            if i % 13 == 2 {
+                tx.send(Command::Play).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += large.iter().map(|s| s.abs()).sum::<f32>();
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(sum > 0.0, "die Noten klingen");
+    unmeasured(|| tx.reclaim());
+}

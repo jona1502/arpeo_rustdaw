@@ -539,4 +539,76 @@ mod tests {
         assert_eq!(p.loop_range, Some((10, 20)));
         assert!(!p.has_content());
     }
+
+    fn note(sample: u64, on: bool, pitch: u8, track: usize) -> NoteEvent {
+        NoteEvent {
+            sample,
+            on,
+            pitch,
+            velocity: 0.5,
+            track,
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn normalize_pairs_every_note_on_with_a_note_off() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); 2];
+        p.regions = vec![region(0, 5000, 0, 1.0)];
+        p.notes = vec![
+            // Ein und Aus derselben Tonhoehe am selben Sample: das Aus kommt zuerst.
+            note(100, true, 60, 0),
+            note(200, true, 60, 0),
+            note(200, false, 60, 0),
+            // Ueberlappend: das zweite Ein beendet das erste.
+            note(300, true, 62, 0),
+            note(400, true, 62, 0),
+            note(500, false, 62, 0),
+            // Aus ohne Ein faellt weg.
+            note(600, false, 64, 1),
+            // Gleiche Tonhoehe auf anderer Spur ist unabhaengig.
+            note(300, true, 62, 1),
+            note(450, false, 62, 1),
+            // Unbekannte Spur und Tonhoehe ausserhalb von MIDI fallen weg.
+            note(10, true, 60, 2),
+            note(10, true, 128, 0),
+            note(20, false, 128, 0),
+            // Ein ohne Aus endet mit dem Inhalt des Plans (Ende des Bereichs bei 5000).
+            note(700, true, 67, 1),
+            // Ein ganz am Ende des Zahlenbereichs kann nicht enden und faellt weg.
+            note(u64::MAX, true, 69, 0),
+        ];
+        p.normalize();
+        let got: Vec<(u64, bool, u8, usize)> = p
+            .notes
+            .iter()
+            .map(|n| (n.sample, n.on, n.pitch, n.track))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (100, true, 60, 0),
+                (200, false, 60, 0),
+                (200, true, 60, 0),
+                (300, true, 62, 0),
+                (300, true, 62, 1),
+                (400, false, 62, 0),
+                (400, true, 62, 0),
+                (450, false, 62, 1),
+                (500, false, 62, 0),
+                (700, true, 67, 1),
+                (5000, false, 60, 0),
+                (5000, false, 67, 1),
+            ]
+        );
+
+        // Ohne weiteren Inhalt endet eine offene Note ein Sample nach ihrem Beginn.
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default()];
+        p.notes = vec![note(1000, true, 60, 0)];
+        p.normalize();
+        assert_eq!(p.notes.len(), 2);
+        assert_eq!((p.notes[1].sample, p.notes[1].on), (1001, false));
+    }
 }
