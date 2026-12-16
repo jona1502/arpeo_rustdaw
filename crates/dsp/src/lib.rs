@@ -10,6 +10,7 @@ pub mod eq;
 pub mod gain;
 /// Klangquellen, vorab in Puffer gerechnet.
 pub mod envelope;
+pub mod lfo;
 pub mod osc;
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
