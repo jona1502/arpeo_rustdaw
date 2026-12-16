@@ -27,19 +27,53 @@ impl AssetPeaks {
 /// Rechnet den Ausschnitt `from..to` (Anteile der Datei, `0.0..=1.0`) der groben Spitzenwerte
 /// auf genau `columns` Spalten um, jede mit dem Maximum ihres Teilstücks. Jede Spalte deckt
 /// mindestens einen Wert ab. Bei leeren Werten oder `columns == 0` bleibt `out` leer.
-pub fn resample(_peaks: &[f32], _from: f64, _to: f64, _columns: usize, out: &mut Vec<f32>) {
+pub fn resample(peaks: &[f32], from: f64, to: f64, columns: usize, out: &mut Vec<f32>) {
     out.clear();
+    let n = peaks.len();
+    if n == 0 || columns == 0 {
+        return;
+    }
+    let unit = |v: f64, default: f64| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            default
+        }
+    };
+    let (a, b) = (unit(from, 0.0), unit(to, 1.0));
+    let (from, to) = if a <= b { (a, b) } else { (b, a) };
+    // `as usize` sättigt, `min` hält die Indizes im Bereich.
+    let first = ((from * n as f64).floor() as usize).min(n - 1);
+    let end = ((to * n as f64).ceil() as usize).clamp(first + 1, n);
+    let span = end - first;
+    out.reserve(columns);
+    for c in 0..columns {
+        // Ganzzahlen bleiben klein: höchstens MAX_COLUMNS mal MAX_ASSET_PEAKS.
+        let lo = (first + c * span / columns).min(n - 1);
+        let hi = (first + (c + 1) * span / columns).clamp(lo + 1, n);
+        let peak = peaks
+            .get(lo..hi)
+            .map_or(0.0, |part| part.iter().copied().fold(0.0, f32::max));
+        out.push(peak.clamp(0.0, 1.0));
+    }
 }
 
 impl PeakSource for AssetPeaks {
-    fn peaks(&self, _clip: &Clip, columns: usize, out: &mut Vec<f32>) {
-        let _ = (
-            &self.assets,
-            ClipContent::Midi { notes: Vec::new() },
-            PlaceholderPeaks,
-        );
-        out.clear();
-        out.resize(columns, 0.0);
+    fn peaks(&self, clip: &Clip, columns: usize, out: &mut Vec<f32>) {
+        if let ClipContent::Audio { asset, .. } = clip.content {
+            let assets = self.assets.borrow();
+            if let Some(info) = assets.get(asset)
+                && info.nominal_ticks.0 > 0
+                && !info.peaks.is_empty()
+            {
+                let total = info.nominal_ticks.0 as f64;
+                let from = clip.offset.0 as f64 / total;
+                let to = clip.offset.saturating_add(clip.length).0 as f64 / total;
+                resample(&info.peaks, from, to, columns, out);
+                return;
+            }
+        }
+        PlaceholderPeaks.peaks(clip, columns, out);
     }
 }
 
@@ -83,7 +117,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn whole_clip_shows_the_whole_file() {
         let (table, id) = table_with(&[0.0, 1.0], 1000);
         let source = AssetPeaks::new(table);
@@ -94,7 +127,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn trimmed_clip_shows_its_part() {
         let (table, id) = table_with(&[0.1, 0.2, 0.3, 0.4], 1000);
         let source = AssetPeaks::new(table);
@@ -105,7 +137,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_column_takes_the_maximum_of_its_values() {
         let (table, id) = table_with(&[0.1, 0.9, 0.2, 0.3], 1000);
         let source = AssetPeaks::new(table);
@@ -114,7 +145,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_clip_past_the_end_of_the_file_is_clamped() {
         let (table, id) = table_with(&[0.5, 0.5], 1000);
         let source = AssetPeaks::new(table);
@@ -124,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn more_columns_than_values_still_fills_every_column() {
         let (table, id) = table_with(&[0.25, 0.75], 1000);
         let source = AssetPeaks::new(table);
@@ -134,7 +163,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_assets_and_midi_clips_fall_back_to_the_placeholder() {
         let (table, _) = table_with(&[0.5], 1000);
         let source = AssetPeaks::new(table);
@@ -150,7 +178,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_columns_give_nothing() {
         let (table, id) = table_with(&[0.5], 1000);
         let source = AssetPeaks::new(table);
@@ -158,7 +185,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn resample_handles_empty_and_inverted_input() {
         let mut out = vec![1.0];
         resample(&[], 0.0, 1.0, 4, &mut out);
