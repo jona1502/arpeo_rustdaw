@@ -254,6 +254,8 @@ impl BridgeCore {
 /// Hält den cpal Stream am Leben, mit dem Drop endet der Ton.
 #[cfg(feature = "audio")]
 pub struct EngineBridge {
+    // Nur die `EngineLink` Impl hinter `gui` liest den Kern.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     core: BridgeCore,
     _stream: Option<cpal::Stream>,
 }
