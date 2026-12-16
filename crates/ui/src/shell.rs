@@ -2,18 +2,31 @@
 
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, div, px,
+    AppContext, Context, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Subscription,
+    Task, Window, actions, div, px,
 };
 
-use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::dock::{self, DockDrag, DockLayout, DockSide};
+use crate::layout::{STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::Theme;
 use crate::transport::{self, TogglePlay, TransportState};
 use rustdaw_protocol::{Command, Event};
+
+actions!(
+    shell,
+    [
+        /// Blendet die linke Seitenleiste ein oder aus.
+        ToggleLeftDock,
+        /// Blendet den unteren Bereich ein oder aus.
+        ToggleBottomDock,
+    ]
+);
 
 /// Zustand hinter der Shell ohne gpui: die Verbindung zur Engine, Transport und Pegel.
 ///
@@ -111,6 +124,9 @@ pub struct Shell {
     state: ShellState,
     focus: FocusHandle,
     last_poll: Instant,
+    docks: DockLayout,
+    /// Laufendes Ziehen an einem Dock Griff.
+    drag: Option<DockDrag>,
     grid: Entity<StepGrid>,
     /// Hält die Verbindung zum Step Grid am Leben: dessen Befehle laufen hier in den Link.
     _grid_commands: Subscription,
@@ -142,6 +158,8 @@ impl Shell {
             state: ShellState::new(link),
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
+            docks: DockLayout::default(),
+            drag: None,
             grid,
             _grid_commands: grid_commands,
             _poller: poller,
@@ -178,6 +196,33 @@ impl Shell {
         });
     }
 
+    /// Blendet das Dock der Seite ein oder aus.
+    pub(crate) fn toggle_dock(&mut self, side: DockSide, cx: &mut Context<Self>) {
+        self.docks.toggle(side);
+        cx.notify();
+    }
+
+    /// Fläche für Docks und Hauptbereich: das Fenster ohne obere Leiste und Statusleiste.
+    fn dock_area(window: &Window) -> (f32, f32) {
+        let size = window.viewport_size();
+        (
+            f32::from(size.width),
+            f32::from(size.height) - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT,
+        )
+    }
+
+    /// Maus gedrückt auf einem Griff: Doppelklick setzt die Größe zurück, sonst beginnt das Ziehen.
+    fn handle_down(&mut self, side: DockSide, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count >= 2 {
+            self.docks.reset_size(side);
+            self.drag = None;
+        } else {
+            let pos = (f32::from(event.position.x), f32::from(event.position.y));
+            self.drag = Some(DockDrag::new(side, pos, self.docks));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.state.play();
         self.forward_events(cx);
@@ -204,15 +249,51 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let transport = transport::view(&self.state.transport, &t, cx);
         let meter = meter::view(&self.state.meter, &t);
+        let area = Self::dock_area(window);
+        let left_w = self.docks.visible_size(DockSide::Left, area);
+        let right_w = self.docks.visible_size(DockSide::Right, area);
+        let bottom_h = self.docks.visible_size(DockSide::Bottom, area);
+        let handle = |side, cx: &mut Context<Self>| {
+            dock::handle(
+                side,
+                &t,
+                cx.listener(move |shell, event: &MouseDownEvent, _window, cx| {
+                    shell.handle_down(side, event, cx)
+                }),
+            )
+        };
         let bar = |label: &'static str| div().flex().flex_none().items_center().px_3().child(label);
         div()
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
+            .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
+                shell.toggle_dock(DockSide::Left, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleBottomDock, _window, cx| {
+                shell.toggle_dock(DockSide::Bottom, cx)
+            }))
+            .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
+                let Some(drag) = shell.drag else { return };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    // Die Taste wurde außerhalb des Fensters losgelassen.
+                    shell.drag = None;
+                    return;
+                }
+                let pos = (f32::from(event.position.x), f32::from(event.position.y));
+                let layout = drag.layout_at(pos, Self::dock_area(window));
+                if layout != shell.docks {
+                    shell.docks = layout;
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|shell, _: &MouseUpEvent, _window, _cx| {
+                shell.drag = None;
+            }))
             .flex()
             .flex_col()
             .size_full()
@@ -241,25 +322,57 @@ impl Render for Shell {
                     .flex_row()
                     .flex_1()
                     .min_h_0()
+                    .when(left_w > 0.0, |row| {
+                        row.child(
+                            div()
+                                .w(px(left_w))
+                                .h_full()
+                                .flex_none()
+                                .bg(Hsla::from(t.surface))
+                                .p_3()
+                                .child("Browser"),
+                        )
+                        .child(handle(DockSide::Left, cx))
+                    })
                     .child(
                         div()
-                            .w(px(SIDEBAR_WIDTH))
-                            .h_full()
-                            .flex_none()
-                            .bg(Hsla::from(t.surface))
-                            .border_r_1()
-                            .border_color(Hsla::from(t.border))
-                            .p_3()
-                            .child("Browser"),
-                    )
-                    .child(
-                        div()
+                            .flex()
+                            .flex_col()
                             .flex_1()
+                            .min_w_0()
                             .h_full()
-                            .bg(Hsla::from(t.background))
-                            .p_3()
-                            .child(self.grid.clone()),
-                    ),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .bg(Hsla::from(t.background))
+                                    .p_3()
+                                    .child(self.grid.clone()),
+                            )
+                            .when(bottom_h > 0.0, |col| {
+                                col.child(handle(DockSide::Bottom, cx)).child(
+                                    div()
+                                        .h(px(bottom_h))
+                                        .w_full()
+                                        .flex_none()
+                                        .bg(Hsla::from(t.surface))
+                                        .p_3()
+                                        .child("Editor"),
+                                )
+                            }),
+                    )
+                    .when(right_w > 0.0, |row| {
+                        row.child(handle(DockSide::Right, cx)).child(
+                            div()
+                                .w(px(right_w))
+                                .h_full()
+                                .flex_none()
+                                .bg(Hsla::from(t.surface))
+                                .p_3()
+                                .child("Inspektor"),
+                        )
+                    }),
             )
             .child(
                 bar(concat!("rustdaw ", env!("CARGO_PKG_VERSION")))

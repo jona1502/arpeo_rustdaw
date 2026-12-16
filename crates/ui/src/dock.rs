@@ -1,7 +1,7 @@
 //! Andockbereiche um den Hauptbereich: Zustand, Größengrenzen und Ziehen, ohne gpui.
 
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, Styled, Window, div,
+    App, Div, Hsla, InteractiveElement, MouseButton, MouseDownEvent, Stateful, Styled, Window, div,
     px,
 };
 
@@ -211,7 +211,7 @@ pub fn handle(
     side: DockSide,
     theme: &crate::theme::Theme,
     on_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let id = match side {
         DockSide::Left => "dock-handle-left",
         DockSide::Right => "dock-handle-right",
