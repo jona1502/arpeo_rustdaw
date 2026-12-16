@@ -39,6 +39,36 @@ pub enum Command {
     SetMaster(f32),
 }
 
+/// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
+pub const COMMAND_CAPACITY: usize = 1024;
+
+/// Die Warteschlange ist voll, der Befehl wurde nicht eingereiht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandQueueFull;
+
+/// Sendeseite der Befehlswarteschlange (Oberflaechen Thread).
+pub struct CommandSender;
+
+/// Empfangsseite der Befehlswarteschlange (Audio Thread).
+pub struct CommandReceiver;
+
+impl CommandSender {
+    pub fn send(&mut self, _cmd: Command) -> Result<(), CommandQueueFull> {
+        unimplemented!("implemented in next commit")
+    }
+}
+
+impl CommandReceiver {
+    pub fn try_recv(&mut self) -> Option<Command> {
+        unimplemented!("implemented in next commit")
+    }
+}
+
+/// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads.
+pub fn command_queue() -> (CommandSender, CommandReceiver) {
+    unimplemented!("implemented in next commit")
+}
+
 /// Eine Spur, ein Sample, 16 Steps, Lautstaerke und Panorama.
 pub struct Track {
     pub name: String,
@@ -550,5 +580,31 @@ mod tests {
             }
         }
         assert_eq!(hash, GOLDEN, "{hash:#018x}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn queue_keeps_order() {
+        let (mut tx, mut rx) = command_queue();
+        tx.send(Command::Play).unwrap();
+        tx.send(Command::SetBpm(90.0)).unwrap();
+        tx.send(Command::Stop).unwrap();
+        assert!(matches!(rx.try_recv(), Some(Command::Play)));
+        assert!(matches!(rx.try_recv(), Some(Command::SetBpm(b)) if b == 90.0));
+        assert!(matches!(rx.try_recv(), Some(Command::Stop)));
+        assert!(rx.try_recv().is_none());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn full_queue_returns_error_instead_of_blocking() {
+        let (mut tx, mut rx) = command_queue();
+        for _ in 0..COMMAND_CAPACITY {
+            tx.send(Command::Play).unwrap();
+        }
+        assert_eq!(tx.send(Command::Stop), Err(CommandQueueFull));
+        // Nach dem Lesen ist wieder Platz.
+        assert!(rx.try_recv().is_some());
+        assert_eq!(tx.send(Command::Stop), Ok(()));
     }
 }
