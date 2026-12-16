@@ -354,6 +354,7 @@ impl<C: Clock> EngineLink for MockEngine<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustdaw_model::Tick;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -525,7 +526,9 @@ mod tests {
     }
 
     #[test]
-    fn restart_begins_at_step_zero_again() {
+    #[ignore = "implemented in next commit"]
+    fn restart_resumes_at_the_stopped_step() {
+        // ADR 0019: Stop lässt die Position stehen, Play setzt dort fort.
         let (mut m, clock) = setup();
         m.send(Command::Play);
         poll(&mut m);
@@ -535,7 +538,262 @@ mod tests {
         poll(&mut m);
         clock.advance_ms(3000);
         m.send(Command::Play);
-        assert_eq!(playheads(&poll(&mut m)), [0]);
+        assert_eq!(playheads(&poll(&mut m)), [4]);
+    }
+
+    // --- Songposition (ADR 0019) ---
+
+    /// Ein Takt in 4/4 in Ticks.
+    const BAR: u64 = 3840;
+
+    fn positions(events: &[Event]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Position { tick, plan } => {
+                    // Die Mock Engine hat keinen Wiedergabeplan.
+                    assert_eq!(*plan, 0);
+                    Some(*tick)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Spielt `ms` Millisekunden in Polls zu 4 ms und gibt alle Positionen zurück.
+    fn run_ms(m: &mut MockEngine<FakeClock>, clock: &FakeClock, ms: u64) -> Vec<u64> {
+        let mut out = Vec::new();
+        for _ in 0..ms / 4 {
+            clock.advance_ms(4);
+            out.extend(positions(&poll(m)));
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn play_reports_the_position_at_once() {
+        let (mut m, _c) = setup();
+        m.send(Command::Play);
+        assert_eq!(positions(&poll(&mut m)), [0]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn position_comes_about_60_times_per_second_while_playing() {
+        let (mut m, clock) = setup();
+        m.send(Command::Play);
+        poll(&mut m);
+        clock.advance_ms(8);
+        assert!(positions(&poll(&mut m)).is_empty());
+        clock.advance_ms(8);
+        // 120 bpm sind 1920 Ticks pro Sekunde, 16 ms sind 30,72 Ticks.
+        assert_eq!(positions(&poll(&mut m)), [30]);
+        let count = run_ms(&mut m, &clock, 1000).len();
+        assert!(
+            (55..=65).contains(&count),
+            "{count} Meldungen in einer Sekunde"
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn position_runs_over_the_whole_song() {
+        let (mut m, clock) = setup();
+        m.send(Command::Play);
+        poll(&mut m);
+        let got = run_ms(&mut m, &clock, 4000);
+        assert!(
+            got.windows(2).all(|w| w[0] < w[1]),
+            "nie rückwärts: {got:?}"
+        );
+        // Vier Sekunden bei 120 bpm sind zwei Takte, weit über den ersten hinaus.
+        let last = *got.last().unwrap_or(&0);
+        assert!((2 * BAR - 40..=2 * BAR).contains(&last), "{last}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn no_position_while_stopped() {
+        let (mut m, clock) = setup();
+        m.send(Command::Play);
+        poll(&mut m);
+        m.send(Command::Stop);
+        poll(&mut m);
+        assert!(run_ms(&mut m, &clock, 500).is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stop_keeps_the_position_and_play_resumes_there() {
+        let (mut m, clock) = setup();
+        m.send(Command::Play);
+        poll(&mut m);
+        clock.advance_ms(500);
+        poll(&mut m);
+        m.send(Command::Stop);
+        assert_eq!(positions(&poll(&mut m)), [960]);
+        clock.advance_ms(3000);
+        m.send(Command::Play);
+        assert_eq!(positions(&poll(&mut m)), [960]);
+        clock.advance_ms(125);
+        assert_eq!(positions(&poll(&mut m)), [960 + 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn seek_while_stopped_is_answered_and_sets_the_next_start() {
+        let (mut m, _c) = setup();
+        m.send(Command::Seek { tick: 9600 });
+        let events = poll(&mut m);
+        assert_eq!(positions(&events), [9600]);
+        // Ein Seek bestätigt keinen Transport.
+        assert!(transports(&events).is_empty());
+        m.send(Command::Play);
+        let events = poll(&mut m);
+        assert_eq!(positions(&events), [9600]);
+        // 9600 Ticks sind 40 Sechzehntel, im Muster Step 8.
+        assert_eq!(playheads(&events), [8]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn seek_while_playing_goes_on_from_there() {
+        let (mut m, clock) = setup();
+        m.send(Command::Play);
+        poll(&mut m);
+        clock.advance_ms(100);
+        poll(&mut m);
+        m.send(Command::Seek { tick: 5 * BAR });
+        assert_eq!(positions(&poll(&mut m)), [5 * BAR]);
+        clock.advance_ms(125);
+        assert_eq!(positions(&poll(&mut m)), [5 * BAR + 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn seek_to_zero_goes_back_to_the_start() {
+        let (mut m, clock) = setup();
+        m.send(Command::Play);
+        poll(&mut m);
+        run_ms(&mut m, &clock, 3000);
+        m.send(Command::Seek { tick: 0 });
+        assert_eq!(positions(&poll(&mut m)), [0]);
+    }
+
+    /// Mock mit Schleife über den zweiten Takt, Kopf an deren Beginn, noch gestoppt.
+    fn looped(on: bool) -> (MockEngine<FakeClock>, FakeClock) {
+        let (mut m, clock) = setup();
+        m.set_loop_range(Some((Tick(BAR), Tick(2 * BAR))));
+        m.send(Command::SetLoop { on });
+        m.send(Command::Seek { tick: BAR });
+        poll(&mut m);
+        (m, clock)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_loop_wraps_from_its_end_to_its_start() {
+        let (mut m, clock) = looped(true);
+        m.send(Command::Play);
+        poll(&mut m);
+        // Zwei Sekunden sind ein Takt: genau am Ende zurück auf den Beginn.
+        assert_eq!(run_ms(&mut m, &clock, 2000).last(), Some(&BAR));
+        clock.advance_ms(125);
+        assert_eq!(positions(&poll(&mut m)), [BAR + 240]);
+        let got = run_ms(&mut m, &clock, 6000);
+        assert!(got.iter().all(|&t| (BAR..2 * BAR).contains(&t)), "{got:?}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_loop_keeps_the_overshoot_behind_its_end() {
+        let (mut m, clock) = looped(true);
+        m.send(Command::Play);
+        poll(&mut m);
+        run_ms(&mut m, &clock, 1992);
+        // 2062,5 ms nach dem Start sind 120 Ticks hinter dem Ende.
+        clock.0.set(clock.0.get() + Duration::from_micros(70_500));
+        assert_eq!(positions(&poll(&mut m)), [BAR + 120]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn with_the_loop_off_the_position_runs_through() {
+        let (mut m, clock) = looped(false);
+        m.send(Command::Play);
+        poll(&mut m);
+        run_ms(&mut m, &clock, 2000);
+        clock.advance_ms(125);
+        assert_eq!(positions(&poll(&mut m)), [2 * BAR + 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn set_loop_off_while_playing_lets_the_position_run_on() {
+        let (mut m, clock) = looped(true);
+        m.send(Command::Play);
+        poll(&mut m);
+        clock.advance_ms(1000);
+        poll(&mut m);
+        m.send(Command::SetLoop { on: false });
+        run_ms(&mut m, &clock, 1000);
+        clock.advance_ms(125);
+        assert_eq!(positions(&poll(&mut m)), [2 * BAR + 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn play_outside_the_loop_starts_at_its_beginning() {
+        let (mut m, _c) = looped(true);
+        m.send(Command::Seek { tick: 3 * BAR });
+        poll(&mut m);
+        m.send(Command::Play);
+        assert_eq!(positions(&poll(&mut m)), [BAR]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_seek_behind_the_loop_end_while_playing_does_not_wrap() {
+        let (mut m, clock) = looped(true);
+        m.send(Command::Play);
+        poll(&mut m);
+        m.send(Command::Seek { tick: 3 * BAR });
+        poll(&mut m);
+        clock.advance_ms(125);
+        assert_eq!(positions(&poll(&mut m)), [3 * BAR + 240]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_empty_or_cleared_loop_range_does_not_loop() {
+        for range in [
+            None,
+            Some((Tick(BAR), Tick(BAR))),
+            Some((Tick(2 * BAR), Tick(BAR))),
+        ] {
+            let (mut m, clock) = looped(true);
+            m.set_loop_range(range);
+            m.send(Command::Play);
+            poll(&mut m);
+            run_ms(&mut m, &clock, 2000);
+            clock.advance_ms(125);
+            assert_eq!(positions(&poll(&mut m)), [2 * BAR + 240], "{range:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_pattern_step_follows_the_song_position() {
+        let (mut m, clock) = setup();
+        m.send(Command::Seek {
+            tick: BAR + 3 * 240,
+        });
+        poll(&mut m);
+        m.send(Command::Play);
+        assert_eq!(playheads(&poll(&mut m)), [3]);
+        clock.advance_ms(125);
+        assert_eq!(playheads(&poll(&mut m)), [4]);
     }
 
     #[test]
