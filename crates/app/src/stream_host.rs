@@ -58,6 +58,7 @@ pub fn pick_format(
     default: Option<(u16, u32)>,
     plan: &StreamPlan,
 ) -> Result<Format, String> {
+    let buffer = floor_buffer(plan.buffer);
     let rate = match (plan.sample_rate, default) {
         (Some(rate), _) => rate,
         (None, Some((_, rate))) => rate,
@@ -75,7 +76,7 @@ pub fn pick_format(
     if by_rate.is_empty() {
         return Err(format!("{rate} Hz wird vom Gerät nicht unterstützt"));
     }
-    let fits_buffer = |r: &&ConfigRange| match (plan.buffer, r.buffer) {
+    let fits_buffer = |r: &&ConfigRange| match (buffer, r.buffer) {
         (Some(n), Some((lo, hi))) => (lo..=hi).contains(&n),
         _ => true,
     };
@@ -87,7 +88,7 @@ pub fn pick_format(
             .fold((u32::MAX, 0), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
         return Err(format!(
             "Puffer {} wird bei {rate} Hz nicht unterstützt, möglich sind {lo} bis {hi}",
-            plan.buffer.unwrap_or(0)
+            buffer.unwrap_or(0)
         ));
     }
     let preferred = |channels: u16| candidates.iter().find(|r| r.channels == channels);
@@ -299,7 +300,17 @@ pub struct Opened {
 /// nennt, sind Bereiche der Periode (siehe [`ranges_of`]). Ein halbierter Puffer hätte die
 /// Latenz von cpal 0.15 gehalten, Puffer 64 aber verstummen lassen.
 pub fn cpal_buffer(buffer: Option<u32>) -> cpal::BufferSize {
-    buffer.map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed)
+    floor_buffer(buffer).map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed)
+}
+
+/// Kleinster Puffer in Frames, der geöffnet wird (siehe [`cpal_buffer`]).
+pub const MIN_BUFFER: u32 = 64;
+
+/// Hebt einen festen Puffer unter [`MIN_BUFFER`] auf [`MIN_BUFFER`]. Das Fenster bietet nichts
+/// Kleineres an, aber `audio.conf` lässt sich von Hand ändern, und eine Periode unter 64 Frames
+/// verstummt über das ALSA Plugin von PipeWire ohne Fehler.
+pub fn floor_buffer(buffer: Option<u32>) -> Option<u32> {
+    buffer.map(|n| n.max(MIN_BUFFER))
 }
 
 /// Die Bereiche eines Geräts aus den cpal Typen. Der Bereich der Puffergröße ist unter ALSA
@@ -445,7 +456,7 @@ pub fn open_output<T>(
             .unwrap_or_else(|| device_name(&device).unwrap_or_default()),
         sample_rate: format.sample_rate,
         channels: format.channels,
-        buffer: plan.buffer,
+        buffer: floor_buffer(plan.buffer),
     };
     Ok((stream, opened, extra))
 }
