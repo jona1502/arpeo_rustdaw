@@ -2,6 +2,10 @@
 
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
+/// Bitcrusher mit Bittiefe, Abtastraten Reduktion und Mischung.
+pub mod bitcrusher;
+/// Stereo Chorus mit zwei oder drei modulierten Stimmen pro Seite.
+pub mod chorus;
 /// Stereo Kompressor mit weichem Knie, externem Sidechain und Parallelmix.
 pub mod compressor;
 /// Stereo Delay mit Tempo Sync und Ping Pong.
@@ -16,6 +20,8 @@ pub mod envelope;
 pub mod eq;
 /// Ereigniswarteschlange fester Groesse mit Sample Versatz.
 pub mod events;
+/// Flanger mit Rueckkopplung (auch negativ) und Tempo Sync der LFO Rate.
+pub mod flanger;
 /// Pegelregler in dB mit geglaettetem Uebergang.
 pub mod gain;
 /// Niederfrequenz Oszillator fuer Modulation, mit Tempo Sync.
@@ -24,6 +30,8 @@ pub mod lfo;
 pub mod limiter;
 /// Bandbegrenzte Oszillatoren (PolyBLEP), Sinus, Saege, Rechteck, Dreieck.
 pub mod osc;
+/// Phaser aus 4 bis 12 Allpass Stufen mit Rueckkopplung und LFO.
+pub mod phaser;
 /// Algorithmischer Stereo Hall.
 pub mod reverb;
 /// Sampler Instrument mit Tonhoehe, Huellkurve, One Shot, Gate und Loop.
@@ -32,6 +40,10 @@ pub mod sampler;
 pub mod samples;
 /// Absicherung gegen NaN, inf und Denormale.
 pub mod sanitize;
+/// Saettigung mit Soft, Hard, Tube und Foldback, Tone Filter und 2x Oversampling.
+pub mod saturation;
+/// Parameter Glaettung und Eingabepruefung fuer Modulationseffekte.
+pub mod smooth;
 /// Zustandsvariabler Filter (TPT) mit Tiefpass, Hochpass, Bandpass.
 pub mod svf;
 /// Subtraktiver Synth mit Stimmen, Filter, Huellkurven und LFO.

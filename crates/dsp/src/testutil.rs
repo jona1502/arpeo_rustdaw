@@ -29,3 +29,44 @@ pub fn gain_db_at(fx: &mut impl Effect, freq: f32) -> f32 {
     fx.process(&mut l, &mut r);
     to_db(rms(&l[n / 2..]) / rms(&input[n / 2..]))
 }
+
+/// Deterministisches weisses Rauschen von -1 bis 1 (xorshift).
+pub fn noise(len: usize, seed: u32) -> Vec<f32> {
+    let mut x = seed.max(1);
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 / u32::MAX as f32) * 2.0 - 1.0
+        })
+        .collect()
+}
+
+/// Leistung von `x` bei `freq` (Goertzel, ohne Fenster).
+pub fn power_at(x: &[f32], freq: f32) -> f32 {
+    let w = std::f64::consts::TAU * freq as f64 / SR as f64;
+    let coeff = 2.0 * w.cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &v in x {
+        let s0 = v as f64 + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    ((s1 * s1 + s2 * s2 - coeff * s1 * s2) / (x.len() as f64).powi(2)) as f32
+}
+
+/// Frequenz mit dem kleinsten Verhaeltnis Ausgang zu Eingang zwischen
+/// `lo` und `hi` (Suchschritt `step`), also die tiefste Kerbe.
+pub fn notch_freq(input: &[f32], output: &[f32], lo: f32, hi: f32, step: f32) -> f32 {
+    let mut best = (f32::MAX, lo);
+    let mut f = lo;
+    while f <= hi {
+        let ratio = power_at(output, f) / power_at(input, f).max(1e-12);
+        if ratio < best.0 {
+            best = (ratio, f);
+        }
+        f += step;
+    }
+    best.1
+}
