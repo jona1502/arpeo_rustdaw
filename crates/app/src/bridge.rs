@@ -319,11 +319,14 @@ pub struct DeviceInfo {
 
 /// Fasst Host Name und Stream Konfiguration zu [`DeviceInfo`] zusammen.
 #[cfg(feature = "audio")]
-pub fn device_info(_host: &str, _config: &cpal::StreamConfig) -> DeviceInfo {
+pub fn device_info(host: &str, config: &cpal::StreamConfig) -> DeviceInfo {
     DeviceInfo {
-        host: String::new(),
-        sample_rate: 0,
-        buffer: None,
+        host: host.to_owned(),
+        sample_rate: config.sample_rate.0,
+        buffer: match config.buffer_size {
+            cpal::BufferSize::Fixed(frames) => Some(frames),
+            cpal::BufferSize::Default => None,
+        },
     }
 }
 
@@ -342,6 +345,7 @@ pub struct EngineBridge {
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     error_reported: bool,
     _stream: Option<cpal::Stream>,
+    device: Option<DeviceInfo>,
 }
 
 #[cfg(feature = "audio")]
@@ -372,6 +376,11 @@ impl EngineBridge {
         self.core.initial_tracks()
     }
 
+    /// Angaben zum geöffneten Ausgabegerät, `None` bei der stummen Brücke.
+    pub fn device_info(&self) -> Option<&DeviceInfo> {
+        self.device.as_ref()
+    }
+
     /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
     /// Pegel bleibt 0.
     pub fn silent() -> Self {
@@ -382,6 +391,7 @@ impl EngineBridge {
             health: Arc::default(),
             error_reported: false,
             _stream: None,
+            device: None,
         }
     }
 
@@ -389,7 +399,9 @@ impl EngineBridge {
     fn open() -> Result<Self, Box<dyn std::error::Error>> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-        let device = cpal::default_host()
+        let host = cpal::default_host();
+        let host_name = host.id().name();
+        let device = host
             .default_output_device()
             .ok_or("kein Ausgabegeraet gefunden")?;
         let supported = device.default_output_config()?;
@@ -427,6 +439,7 @@ impl EngineBridge {
             health,
             error_reported: false,
             _stream: Some(stream),
+            device: Some(device_info(host_name, &config)),
         })
     }
 }
@@ -825,7 +838,6 @@ mod tests {
 
     #[cfg(feature = "audio")]
     #[test]
-    #[ignore = "implemented in next commit"]
     fn device_info_reports_host_rate_and_fixed_buffer() {
         let config = stream_config(48_000, cpal::BufferSize::Fixed(128));
         assert_eq!(
@@ -840,7 +852,6 @@ mod tests {
 
     #[cfg(feature = "audio")]
     #[test]
-    #[ignore = "implemented in next commit"]
     fn device_info_has_no_buffer_for_the_driver_default() {
         let config = stream_config(44_100, cpal::BufferSize::Default);
         let info = device_info("ALSA", &config);
