@@ -6,10 +6,12 @@
 //! über [`crate::run_with_devices`] herein.
 
 pub mod devices;
+pub mod host;
 pub mod logic;
 pub mod mock;
 pub mod model;
 pub mod view;
 
 pub use devices::{AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, NoDevices};
+pub use host::{AudioHost, HostUpdate};
 pub use view::{AudioSettings, AudioSettingsEvent};

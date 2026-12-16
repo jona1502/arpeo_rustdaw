@@ -742,6 +742,7 @@ pub struct EngineBridge {
     error_reported: bool,
     host: Option<Rc<StreamHost>>,
     device: Option<DeviceInfo>,
+    opened: Option<Opened>,
 }
 
 #[cfg(feature = "audio")]
@@ -798,6 +799,12 @@ impl EngineBridge {
         self.device.as_ref()
     }
 
+    /// Was beim Start geöffnet wurde (Gerät, Rate, Kanäle, Puffer), `None` bei der stummen
+    /// Brücke.
+    pub fn opened(&self) -> Option<&Opened> {
+        self.opened.as_ref()
+    }
+
     /// Die geteilten Bausteine für die Steuerung der Ausgabe. `None` bei der stummen Brücke,
     /// die keinen Stream hat.
     pub fn parts(&self) -> Option<BridgeParts> {
@@ -819,6 +826,7 @@ impl EngineBridge {
             error_reported: false,
             host: None,
             device: None,
+            opened: None,
         }
     }
 
@@ -845,10 +853,11 @@ impl EngineBridge {
             error_reported: false,
             host: Some(host),
             device: Some(DeviceInfo {
-                host: opened.host,
+                host: opened.host.clone(),
                 sample_rate: opened.sample_rate,
                 buffer: opened.buffer,
             }),
+            opened: Some(opened),
         })
     }
 }

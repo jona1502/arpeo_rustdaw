@@ -25,6 +25,7 @@ pub mod timeline;
 pub mod transport;
 pub mod widgets;
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrome::AudioInfo;
@@ -74,6 +75,26 @@ pub fn run_with_probe(
     audio: AudioInfo,
     probe: Arc<dyn song::import::AudioProbe>,
 ) {
+    run_with_devices(
+        link,
+        rows,
+        audio,
+        probe,
+        Rc::new(audio_settings::NoDevices::new()),
+    );
+}
+
+/// Wie [`run_with_probe`], mit der Verbindung zum Audio System für das Fenster Audio
+/// Einstellungen: `devices` fragt Geräte ab und startet die Ausgabe neu (siehe
+/// [`audio_settings::AudioDevices`]). Die app setzt sie mit cpal um, `ui` kennt cpal nie. Ohne sie
+/// meldet das Fenster, dass kein Audio System angebunden ist.
+pub fn run_with_devices(
+    link: Box<dyn EngineLink>,
+    rows: Vec<TrackRow>,
+    audio: AudioInfo,
+    probe: Arc<dyn song::import::AudioProbe>,
+    devices: Rc<dyn audio_settings::AudioDevices>,
+) {
     application()
         .with_assets(assets::Assets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -113,6 +134,7 @@ pub fn run_with_probe(
                         let mut shell = shell::Shell::new(link, rows, cx);
                         shell.set_audio_info(audio, cx);
                         shell.set_audio_probe(probe, cx);
+                        shell.set_audio_devices(devices);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

@@ -6,13 +6,22 @@
 //! * Startet das Audio Gerät oder der Stream nicht, fällt das Programm selbst darauf zurück
 //!   und meldet das auf stderr.
 //!
+//! Die gemerkte Audio Auswahl liegt in `$XDG_CONFIG_HOME/rustdaw/audio.conf` (siehe
+//! [`rustdaw_app::audio_conf`]). Fehlt das Gerät beim Start, nimmt das Programm das Standardgerät
+//! und meldet das auf stderr und in der Statusleiste. Das Fenster "Audio Einstellungen" wechselt
+//! Gerät, Rate und Puffer im Betrieb, mit der Mock Engine über Beispielgeräte.
+//!
 //! Die Mock Engine zeigt dieselben Zeilen wie die Demo der echten Engine (kick, snare, hat),
 //! siehe [`rustdaw_ui::mock::demo_rows`].
 
+use std::rc::Rc;
 use std::sync::Arc;
 
+use rustdaw_app::audio_conf;
+use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::audio_probe::HoundProbe;
 use rustdaw_app::bridge::EngineBridge;
+use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::mock::{MockEngine, demo_rows};
@@ -25,7 +34,12 @@ fn mock_requested() -> bool {
     flag || env
 }
 
-type Started = (Box<dyn EngineLink>, Vec<TrackRow>, AudioInfo);
+type Started = (
+    Box<dyn EngineLink>,
+    Vec<TrackRow>,
+    AudioInfo,
+    Rc<dyn AudioDevices>,
+);
 
 fn mock() -> Started {
     let rows = demo_rows();
@@ -33,6 +47,7 @@ fn mock() -> Started {
         Box::new(MockEngine::new(rows.clone())),
         rows,
         AudioInfo::mock(),
+        Rc::new(MockDevices::new()),
     )
 }
 
@@ -47,30 +62,50 @@ fn audio_info(bridge: &EngineBridge) -> AudioInfo {
         })
 }
 
+/// Startet die echte Engine mit der gemerkten Auswahl und baut die Steuerung dazu.
+fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::error::Error>> {
+    let loaded = conf_path
+        .as_deref()
+        .map(audio_conf::load)
+        .unwrap_or_default();
+    let (bridge, mut notices) = EngineBridge::try_start_with(&loaded.conf)?;
+    notices.splice(0..0, loaded.warnings);
+    for notice in &notices {
+        eprintln!("rustdaw: {notice}");
+    }
+    let rows = bridge
+        .initial_tracks()
+        .into_iter()
+        .map(|t| TrackRow {
+            id: t.id,
+            name: t.name,
+            steps: t.steps,
+        })
+        .collect();
+    let audio = audio_info(&bridge);
+    let devices: Rc<dyn AudioDevices> = match (bridge.parts(), bridge.opened()) {
+        (Some(parts), Some(opened)) => {
+            let controller = AudioController::new(parts, opened, &loaded.conf, conf_path, notices);
+            controller.check_saved_input();
+            Rc::new(controller)
+        }
+        _ => Rc::new(MockDevices::new()),
+    };
+    Ok((Box::new(bridge), rows, audio, devices))
+}
+
 fn main() {
-    let (link, rows, audio): Started = if mock_requested() {
+    let (link, rows, audio, devices): Started = if mock_requested() {
         eprintln!("rustdaw: Mock Engine (kein Audio), angefordert");
         mock()
     } else {
-        match EngineBridge::try_start() {
-            Ok(bridge) => {
-                let rows = bridge
-                    .initial_tracks()
-                    .into_iter()
-                    .map(|t| TrackRow {
-                        id: t.id,
-                        name: t.name,
-                        steps: t.steps,
-                    })
-                    .collect();
-                let audio = audio_info(&bridge);
-                (Box::new(bridge), rows, audio)
-            }
+        match real(audio_conf::default_path()) {
+            Ok(started) => started,
             Err(err) => {
                 eprintln!("rustdaw: kein Audio ({err}), die Oberflaeche nutzt die Mock Engine");
                 mock()
             }
         }
     };
-    rustdaw_ui::run_with_probe(link, rows, audio, Arc::new(HoundProbe));
+    rustdaw_ui::run_with_devices(link, rows, audio, Arc::new(HoundProbe), devices);
 }
