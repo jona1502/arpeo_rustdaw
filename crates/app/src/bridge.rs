@@ -1804,14 +1804,15 @@ mod tests {
 
         let (mut fresh, handle) = new_engine(96_000.0);
         core.adopt(handle);
-        let mut out = vec![0.0f32; 2];
+        // Der Master Begrenzer verspaetet den Ausgang um seine Latenz.
+        let mut out = vec![0.0f32; 2 * (fresh.latency_samples() + 64)];
         fresh.render(&mut out);
         let pattern = fresh.pattern_snapshot();
         assert!(pattern[1][0], "Snare auf Step 0 wurde eingeschaltet");
         assert!(pattern[0][4], "Kick auf Step 4 wurde eingeschaltet");
         assert!(!pattern[0][0], "das gelöschte Demo Muster bleibt gelöscht");
         assert!(
-            out[0].abs() > 0.0,
+            out.iter().any(|s| s.abs() > 0.0),
             "die Wiedergabe lief weiter, Step 0 klingt"
         );
     }
@@ -1850,8 +1851,9 @@ mod tests {
         // Ein gescheitertes Anwenden ruft `adopt` nie auf: alles bleibt beim alten.
         let (mut core, mut old) = audible_demo(SR);
         core.send(Command::Play);
-        let mut out = vec![0.0f32; 2];
+        // Der Master Begrenzer verspaetet den Ausgang um seine Latenz.
+        let mut out = vec![0.0f32; 2 * (old.latency_samples() + 64)];
         old.render(&mut out);
-        assert!(out[0].abs() > 0.1);
+        assert!(out.iter().any(|s| s.abs() > 0.1));
     }
 }
