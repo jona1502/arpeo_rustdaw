@@ -18,15 +18,26 @@ pub trait RowHeights: Copy {
     fn index_at(self, y: f32) -> usize;
 }
 
+/// Macht aus einer Länge einen brauchbaren Wert: endlich und nicht negativ, sonst 0.
+fn positive(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// Lauter gleich hohe Zeilen.
 impl RowHeights for f32 {
     fn height(self, _index: usize) -> f32 {
-        0.0
+        positive(self)
     }
-    fn top(self, _index: usize) -> f32 {
-        0.0
+    fn top(self, index: usize) -> f32 {
+        index as f32 * positive(self)
     }
-    fn index_at(self, _y: f32) -> usize {
-        0
+    fn index_at(self, y: f32) -> usize {
+        let h = positive(self);
+        if h == 0.0 || !y.is_finite() || y < 0.0 {
+            return 0;
+        }
+        // `as usize` sättigt.
+        (y / h).floor() as usize
     }
 }
 
@@ -47,10 +58,32 @@ impl Default for RowLayout {
 impl RowLayout {
     /// Zeilen mit den gegebenen Höhen. Unbrauchbare Höhen (nicht endlich, nicht positiv)
     /// werden `fallback`, der auch für alle Zeilen dahinter gilt.
-    pub fn new(_heights: Vec<f32>, fallback: f32) -> Self {
+    pub fn new(heights: Vec<f32>, fallback: f32) -> Self {
+        let fallback = if fallback.is_finite() && fallback > 0.0 {
+            fallback
+        } else {
+            TRACK_ROW_H
+        };
+        let heights: Vec<f32> = heights
+            .into_iter()
+            .map(|h| {
+                if h.is_finite() && h > 0.0 {
+                    h
+                } else {
+                    fallback
+                }
+            })
+            .collect();
+        let mut tops = Vec::with_capacity(heights.len() + 1);
+        let mut top = 0.0;
+        tops.push(top);
+        for h in &heights {
+            top += h;
+            tops.push(top);
+        }
         Self {
-            heights: Vec::new(),
-            tops: vec![0.0],
+            heights,
+            tops,
             fallback,
         }
     }
@@ -72,19 +105,30 @@ impl RowLayout {
 
     /// Gesamthöhe der Zeilen mit eigener Höhe.
     pub fn total(&self) -> f32 {
-        0.0
+        self.tops.last().copied().unwrap_or(0.0)
     }
 }
 
 impl RowHeights for &RowLayout {
-    fn height(self, _index: usize) -> f32 {
-        0.0
+    fn height(self, index: usize) -> f32 {
+        self.heights.get(index).copied().unwrap_or(self.fallback)
     }
-    fn top(self, _index: usize) -> f32 {
-        0.0
+    fn top(self, index: usize) -> f32 {
+        match self.tops.get(index) {
+            Some(top) => *top,
+            None => self.total() + (index - self.heights.len()) as f32 * self.fallback,
+        }
     }
-    fn index_at(self, _y: f32) -> usize {
-        0
+    fn index_at(self, y: f32) -> usize {
+        if !y.is_finite() || y < 0.0 {
+            return 0;
+        }
+        let total = self.total();
+        if y >= total {
+            return self.heights.len() + ((y - total) / self.fallback).floor() as usize;
+        }
+        // Die Oberkanten wachsen streng, die letzte ist `total` und liegt über `y`.
+        self.tops.partition_point(|top| *top <= y).saturating_sub(1)
     }
 }
 
@@ -98,7 +142,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tops_and_heights_follow_the_given_heights() {
         let l = mixed();
         assert_eq!(l.len(), 3);
@@ -111,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rows_behind_the_end_use_the_fallback_height() {
         let l = mixed();
         assert_eq!((&l).height(7), 54.0);
@@ -120,7 +162,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn index_at_maps_heights_to_rows_with_unequal_heights() {
         let l = mixed();
         assert_eq!((&l).index_at(0.0), 0);
@@ -135,7 +176,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_uniform_layout_matches_a_plain_height() {
         let l = RowLayout::uniform(8, 50.0);
         for i in 0..10 {
@@ -148,7 +188,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_heights_become_the_fallback() {
         let l = RowLayout::new(vec![f32::NAN, -3.0, 0.0, f32::INFINITY, 30.0], 40.0);
         assert_eq!((&l).height(0), 40.0);
@@ -160,7 +199,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_layout_still_answers() {
         let l = RowLayout::default();
         assert!(l.is_empty());

@@ -8,7 +8,8 @@ use std::collections::HashSet;
 
 use rustdaw_model::{Project, TrackId};
 
-use crate::design::{INSERTS_W, SENDS_W, TRACK_NAME_W};
+use super::track_list::{ListRow, list_rows};
+use crate::design::{INSERTS_W, SENDS_W, TRACK_NAME_W, TRACK_ROW_H};
 use crate::timeline::rows::RowLayout;
 
 /// Höhe einer eingeklappten Spurzeile: Pfeil, Farbe, Name und M, S, Rec bleiben sichtbar.
@@ -30,20 +31,32 @@ pub struct Collapsed(HashSet<TrackId>);
 
 impl Collapsed {
     /// Ob die Spur eingeklappt ist.
-    pub fn contains(&self, _track: TrackId) -> bool {
-        false
+    pub fn contains(&self, track: TrackId) -> bool {
+        self.0.contains(&track)
     }
 
     /// Klappt die Spur ein oder aus. Gibt zurück, ob sie danach eingeklappt ist.
-    pub fn toggle(&mut self, _track: TrackId) -> bool {
-        false
+    pub fn toggle(&mut self, track: TrackId) -> bool {
+        if self.0.remove(&track) {
+            false
+        } else {
+            self.0.insert(track);
+            true
+        }
     }
 
     /// Klappt alle Spuren des Projekts ein (`true`) oder aus (`false`).
-    pub fn set_all(&mut self, _project: &Project, _collapsed: bool) {}
+    pub fn set_all(&mut self, project: &Project, collapsed: bool) {
+        self.0.clear();
+        if collapsed {
+            self.0.extend(project.tracks.iter().map(|t| t.id));
+        }
+    }
 
     /// Vergisst Spuren, die es im Projekt nicht mehr gibt.
-    pub fn retain_existing(&mut self, _project: &Project) {}
+    pub fn retain_existing(&mut self, project: &Project) {
+        self.0.retain(|id| project.track(*id).is_some());
+    }
 
     /// Anzahl der eingeklappten Spuren.
     pub fn len(&self) -> usize {
@@ -59,8 +72,15 @@ impl Collapsed {
 /// Die Zeilenhöhen von Spurliste und Zeitleiste in der Reihenfolge der Spurliste: die
 /// normalen Spuren, "+ Spur", die Bus Spuren und "+ Send Spur". Eingeklappte Spuren sind
 /// [`COLLAPSED_ROW_H`] hoch, alles andere `TRACK_ROW_H`.
-pub fn row_layout(_project: &Project, _collapsed: &Collapsed) -> RowLayout {
-    RowLayout::default()
+pub fn row_layout(project: &Project, collapsed: &Collapsed) -> RowLayout {
+    let heights = list_rows(project)
+        .into_iter()
+        .map(|row| match row {
+            ListRow::Track(t) if collapsed.contains(t.id) => COLLAPSED_ROW_H,
+            _ => TRACK_ROW_H,
+        })
+        .collect();
+    RowLayout::new(heights, TRACK_ROW_H)
 }
 
 /// Eine Grenze, die man ziehen kann.
@@ -98,31 +118,93 @@ impl Default for ColumnWidths {
 impl ColumnWidths {
     /// Breite der ganzen Spurliste.
     pub fn total(&self) -> f32 {
-        0.0
+        self.track + self.inserts + self.sends
     }
 
     /// Hält jede Spalte über ihrer Mindestbreite und der Zeitleiste [`MIN_TIMELINE_W`], wenn
     /// das Fenster `avail` breit ist. Passt beides nicht, gewinnen die Mindestbreiten. Ein
-    /// unbekanntes Fenster (`avail` nicht positiv oder ungültig) klemmt nur nach unten.
-    pub fn clamped(self, _avail: f32) -> Self {
-        self
+    /// unbekanntes Fenster (`avail` nicht positiv oder ungültig) klemmt nur nach unten. Zu
+    /// breite Listen verlieren Breite von rechts: erst SENDS, dann INSERTS, zuletzt TRACK.
+    pub fn clamped(self, avail: f32) -> Self {
+        let fix = |w: f32, min: f32| if w.is_finite() { w.max(min) } else { min };
+        let mut w = Self {
+            track: fix(self.track, MIN_TRACK_W),
+            inserts: fix(self.inserts, MIN_INSERTS_W),
+            sends: fix(self.sends, MIN_SENDS_W),
+        };
+        if !(avail.is_finite() && avail > 0.0) {
+            return w;
+        }
+        let mut excess = w.total() - (avail - MIN_TIMELINE_W);
+        for (width, min) in [
+            (&mut w.sends, MIN_SENDS_W),
+            (&mut w.inserts, MIN_INSERTS_W),
+            (&mut w.track, MIN_TRACK_W),
+        ] {
+            if excess <= 0.0 {
+                break;
+            }
+            let cut = excess.min(*width - min);
+            *width -= cut;
+            excess -= cut;
+        }
+        w
     }
 
     /// Setzt die Spalte links der Grenze auf die Breite, bei der die Grenze `x` Pixel vom
     /// linken Rand der Spurliste steht, und klemmt (siehe [`ColumnWidths::clamped`]). Bei
     /// [`Border::ListEnd`] ändert sich die letzte Spalte, die Spalten davor bleiben stehen.
-    pub fn with_border_at(self, _border: Border, _x: f32, _avail: f32) -> Self {
-        self
+    pub fn with_border_at(self, border: Border, x: f32, avail: f32) -> Self {
+        if !x.is_finite() {
+            return self;
+        }
+        let mut w = self;
+        match border {
+            Border::TrackInserts => w.track = x,
+            Border::InsertsSends => w.inserts = x - self.track,
+            Border::ListEnd => w.sends = x - self.track - self.inserts,
+        }
+        // Die gezogene Spalte darf nur so breit werden, wie die Zeitleiste es zulässt: sonst
+        // würde `clamped` die Breite von rechts nehmen und die Grenze davonlaufen.
+        let others = self.total()
+            - match border {
+                Border::TrackInserts => self.track,
+                Border::InsertsSends => self.inserts,
+                Border::ListEnd => self.sends,
+            };
+        let (width, min) = match border {
+            Border::TrackInserts => (&mut w.track, MIN_TRACK_W),
+            Border::InsertsSends => (&mut w.inserts, MIN_INSERTS_W),
+            Border::ListEnd => (&mut w.sends, MIN_SENDS_W),
+        };
+        let max = if avail.is_finite() && avail > 0.0 {
+            (avail - MIN_TIMELINE_W - others).max(min)
+        } else {
+            f32::MAX
+        };
+        *width = width.clamp(min, max);
+        w.clamped(avail)
     }
 
     /// Setzt die Spalte der Grenze auf ihre Standardbreite zurück.
-    pub fn reset(self, _border: Border) -> Self {
-        self
+    pub fn reset(self, border: Border) -> Self {
+        let default = Self::default();
+        let mut w = self;
+        match border {
+            Border::TrackInserts => w.track = default.track,
+            Border::InsertsSends => w.inserts = default.inserts,
+            Border::ListEnd => w.sends = default.sends,
+        }
+        w
     }
 
     /// Abstand der Grenze vom linken Rand der Spurliste.
-    pub fn border_x(&self, _border: Border) -> f32 {
-        0.0
+    pub fn border_x(&self, border: Border) -> f32 {
+        match border {
+            Border::TrackInserts => self.track,
+            Border::InsertsSends => self.track + self.inserts,
+            Border::ListEnd => self.total(),
+        }
     }
 }
 
@@ -146,8 +228,12 @@ impl BorderDrag {
     }
 
     /// Die Breiten, wenn die Maus bei `mouse_x` steht (Fensterbreite `avail`).
-    pub fn widths_at(&self, _mouse_x: f32, _avail: f32) -> ColumnWidths {
-        self.start
+    pub fn widths_at(&self, mouse_x: f32, avail: f32) -> ColumnWidths {
+        if !mouse_x.is_finite() {
+            return self.start;
+        }
+        let x = self.start.border_x(self.border) + (mouse_x - self.start_mouse_x);
+        self.start.with_border_at(self.border, x, avail)
     }
 }
 
@@ -169,7 +255,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggle_flips_one_track_and_reports_the_new_state() {
         let mut c = Collapsed::default();
         assert!(!c.contains(TrackId(1)));
@@ -181,7 +266,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_all_collapses_and_expands_every_track() {
         let p = project(&[TrackKind::Audio, TrackKind::Midi, TrackKind::Bus]);
         let mut c = Collapsed::default();
@@ -192,7 +276,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn deleted_tracks_are_forgotten() {
         let mut p = project(&[TrackKind::Audio, TrackKind::Midi]);
         let mut c = Collapsed::default();
@@ -204,7 +287,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn row_layout_follows_list_order_and_collapse() {
         // Liste: Audio, Midi, "+ Spur", Bus, "+ Send Spur".
         let p = project(&[TrackKind::Audio, TrackKind::Bus, TrackKind::Midi]);
@@ -227,7 +309,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nothing_collapsed_gives_uniform_rows() {
         let p = project(&[TrackKind::Audio, TrackKind::Audio]);
         let l = row_layout(&p, &Collapsed::default());
@@ -235,7 +316,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_widths_match_the_design() {
         let w = ColumnWidths::default();
         assert_eq!(w.total(), TRACK_NAME_W + INSERTS_W + SENDS_W);
@@ -245,7 +325,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_a_column_border_changes_only_the_left_column() {
         let w = ColumnWidths::default().with_border_at(Border::TrackInserts, 300.0, 2000.0);
         assert_eq!(w.track, 300.0);
@@ -257,7 +336,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_the_list_end_changes_the_last_column() {
         let w = ColumnWidths::default().with_border_at(Border::ListEnd, 800.0, 2000.0);
         assert_eq!(w.total(), 800.0);
@@ -266,7 +344,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn columns_never_get_narrower_than_their_minimum() {
         let w = ColumnWidths::default().with_border_at(Border::TrackInserts, 5.0, 2000.0);
         assert_eq!(w.track, MIN_TRACK_W);
@@ -277,7 +354,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_timeline_keeps_its_minimum_width() {
         let avail = 1000.0;
         let w = ColumnWidths::default().with_border_at(Border::ListEnd, 5000.0, avail);
@@ -288,7 +364,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_small_window_lets_the_minimum_widths_win() {
         let w = ColumnWidths::default().clamped(100.0);
         assert_eq!(w.track, MIN_TRACK_W);
@@ -297,7 +372,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn shrinking_the_window_takes_the_width_from_the_right_first() {
         let wide = ColumnWidths {
             track: 300.0,
@@ -316,7 +390,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unknown_window_only_clamps_downwards() {
         let w = ColumnWidths {
             track: 10.0,
@@ -332,7 +405,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_restores_the_default_of_that_column() {
         let w = ColumnWidths {
             track: 300.0,
@@ -348,7 +420,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_follows_the_mouse_relative_to_where_it_started() {
         let start = ColumnWidths::default();
         let drag = BorderDrag::new(Border::TrackInserts, 500.0, start);
