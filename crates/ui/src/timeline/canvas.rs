@@ -37,13 +37,14 @@ use super::arrange::{ArrangePreview, HINT_X, section_hint};
 use super::edit::Preview;
 use super::gain::{
     HANDLE_W, clip_gain_db, db_to_linear, format_gain, handle_rect, handle_y, scale_peak,
+    scale_range,
 };
 use super::geometry::{
     Rect, clip_rect, row_top, rows_view_h_in, visible_clips, visible_columns, visible_rows,
     visible_sections,
 };
 use super::looprange::{LOOP_STRIP_H, LoopRange};
-use super::peaks::PeakCache;
+use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window};
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::Cut;
 use super::viewport::{GridKind, Snap, Viewport};
@@ -349,9 +350,17 @@ fn paint_clip(
     window.with_content_mask(Some(mask), |window| match &clip.content {
         ClipContent::Audio { .. } => {
             let mut cache = peaks.borrow_mut();
-            let columns = cache.get(clip, viewport.px_per_tick());
             let linear = gain.map_or(1.0, |g| db_to_linear(g.db));
-            paint_waveform(columns, rect, color, linear, t, viewport, frame, window);
+            // Mit Feindaten (importierte Datei) zeichnet der Clip echte Min/Max Spalten nur
+            // für den sichtbaren Ausschnitt, bei jedem Zoom. Sonst bleibt die grobe Hüllkurve.
+            let mut ranges = Vec::new();
+            let grid = detail_window(rect.x, rect.w, viewport.width_px() as f32);
+            if let Some(grid) = grid.filter(|g| cache.detail(clip, g, &mut ranges)) {
+                paint_range_waveform(&ranges, &grid, rect, color, linear, t, frame, window);
+            } else if grid.is_some() {
+                let columns = cache.get(clip, viewport.px_per_tick());
+                paint_waveform(columns, rect, color, linear, t, viewport, frame, window);
+            }
         }
         ClipContent::Midi { notes } => {
             paint_notes(notes, rect, color, viewport, frame, window);
@@ -430,6 +439,60 @@ fn paint_gain_handle(
             window,
             cx,
         );
+    }
+}
+
+/// Füllt den echten Verlauf aus Minimum und Maximum je Spalte als Polygon. Die Spalten liegen
+/// auf dem Raster von `grid`, der Clip Gain skaliert beide Ränder.
+#[allow(clippy::too_many_arguments)]
+fn paint_range_waveform(
+    ranges: &[(f32, f32)],
+    grid: &DetailWindow,
+    rect: Rect,
+    color: Color,
+    linear: f32,
+    t: &Theme,
+    frame: &Frame,
+    window: &mut Window,
+) {
+    if ranges.len() < 2 {
+        return;
+    }
+    let cy = rect.y + rect.h / 2.0;
+    let amp = (rect.h / 2.0 - WAVE_PAD).max(1.0);
+    let x_of = |i: usize| grid.x + (i as f32 + 0.5) * COLUMN_PX;
+    // Oberer und unterer Rand je Spalte, mindestens ein Pixel dick, damit Stille sichtbar bleibt.
+    let edges: Vec<(f32, f32, bool)> = ranges
+        .iter()
+        .map(|&r| {
+            let ((lo, hi), clipped) = scale_range(r, linear);
+            let (top, bottom) = (cy - hi * amp, cy - lo * amp);
+            let mid = (top + bottom) / 2.0;
+            let half = ((bottom - top) / 2.0).max(0.5);
+            (mid - half, mid + half, clipped)
+        })
+        .collect();
+    let mut path = PathBuilder::fill();
+    path.move_to(frame.pt(x_of(0), edges[0].0));
+    for (i, e) in edges.iter().enumerate().skip(1) {
+        path.line_to(frame.pt(x_of(i), e.0));
+    }
+    for (i, e) in edges.iter().enumerate().rev() {
+        path.line_to(frame.pt(x_of(i), e.1));
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, hsla(color));
+    }
+    if linear > 1.0 {
+        let mut warn = hsla(t.meter_clip);
+        warn.a = 0.7;
+        for (i, _) in edges.iter().enumerate().filter(|(_, e)| e.2) {
+            let x = x_of(i) - COLUMN_PX / 2.0;
+            for y in [cy - amp, cy + amp - 2.0] {
+                window.paint_quad(fill(frame.bounds(Rect::new(x, y, COLUMN_PX, 2.0)), warn));
+            }
+        }
     }
 }
 

@@ -32,6 +32,63 @@ pub trait PeakSource {
     /// (größter Betrag der Samples der Spalte, auf Vollaussteuerung 1 bezogen). `out` wird
     /// zuerst geleert. Bei `columns == 0` bleibt `out` leer.
     fn peaks(&self, clip: &Clip, columns: usize, out: &mut Vec<f32>);
+
+    /// Feine Min/Max Spalten für den Ausschnitt `from..to` des Clips (Anteile der Clip Länge,
+    /// darf über 1 hinausreichen), genau `columns` Stück in `-1.0..=1.0`, wahrer Verlauf statt
+    /// symmetrischer Spitzen. Gibt `false` zurück, wenn die Quelle für den Clip keine Feindaten
+    /// hat (Standard), dann bleibt `out` unberührt und der Aufrufer nimmt [`PeakSource::peaks`].
+    fn detail(
+        &self,
+        clip: &Clip,
+        from: f64,
+        to: f64,
+        columns: usize,
+        out: &mut Vec<(f32, f32)>,
+    ) -> bool {
+        let _ = (clip, from, to, columns, out);
+        false
+    }
+}
+
+/// Sichtbarer Ausschnitt eines Clips als Raster aus Spalten zu [`COLUMN_PX`] Pixeln, das am
+/// Clip Anfang verankert ist: beim Scrollen wandern die Spalten mit, statt zu flimmern.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetailWindow {
+    /// Beginn des Ausschnitts als Anteil der Clip Länge.
+    pub from: f64,
+    /// Ende des Ausschnitts als Anteil der Clip Länge, durch das Raster leicht über 1 möglich.
+    pub to: f64,
+    /// Zahl der Spalten, höchstens [`MAX_COLUMNS`].
+    pub columns: usize,
+    /// Linke Kante der ersten Spalte in Pixeln der Ansicht.
+    pub x: f32,
+}
+
+/// Sichtbarer Teil eines Clips, der bei `rect_x` mit Breite `rect_w` liegt, in einer Ansicht der
+/// Breite `view_w`. `None`, wenn nichts sichtbar ist oder die Maße ungültig sind.
+pub fn detail_window(rect_x: f32, rect_w: f32, view_w: f32) -> Option<DetailWindow> {
+    if !(rect_x.is_finite() && rect_w.is_finite() && view_w.is_finite())
+        || rect_w <= 0.0
+        || view_w <= 0.0
+    {
+        return None;
+    }
+    // Sichtbarer Bereich in Pixeln vom Clip Anfang aus.
+    let left = (-rect_x).max(0.0);
+    let right = rect_w.min(view_w - rect_x);
+    if right <= left {
+        return None;
+    }
+    let first = (left / COLUMN_PX).floor();
+    let last = (right / COLUMN_PX).ceil();
+    // `as usize` sättigt, `clamp` hält die Spaltenzahl in den Grenzen.
+    let columns = ((last - first) as usize).clamp(1, MAX_COLUMNS);
+    Some(DetailWindow {
+        from: f64::from(first * COLUMN_PX) / f64::from(rect_w),
+        to: f64::from((first + columns as f32) * COLUMN_PX) / f64::from(rect_w),
+        columns,
+        x: rect_x + first * COLUMN_PX,
+    })
 }
 
 /// Platzhalter ohne Audio: Rauschen mit Hüllkurve, bestimmt nur von der Clip Kennung.
@@ -148,6 +205,13 @@ impl PeakCache {
             source.peaks(clip, columns, &mut buffer);
             buffer
         })
+    }
+
+    /// Feine Min/Max Spalten der Quelle, siehe [`PeakSource::detail`]. Nicht gepuffert: die
+    /// Quelle rechnet nur den sichtbaren Ausschnitt aus der Pyramide, das ist billig.
+    pub fn detail(&self, clip: &Clip, window: &DetailWindow, out: &mut Vec<(f32, f32)>) -> bool {
+        self.source
+            .detail(clip, window.from, window.to, window.columns, out)
     }
 
     /// Wirft Einträge von Clips weg, die `keep` ablehnt, etwa nach einer Projektänderung.
@@ -328,5 +392,46 @@ mod tests {
         assert!(cache.get(&clip(1, 0), 0.0135).is_empty());
         assert_eq!(calls.get(), 0);
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn window_of_a_fully_visible_clip_covers_the_clip() {
+        let w = detail_window(100.0, 400.0, 1000.0).unwrap();
+        assert_eq!((w.from, w.columns, w.x), (0.0, 200, 100.0));
+        assert!((w.to - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn window_of_a_scrolled_clip_starts_on_the_clip_grid() {
+        // Clip beginnt 101 px links der Ansicht, die Ansicht ist 300 px breit.
+        let w = detail_window(-101.0, 1000.0, 300.0).unwrap();
+        // Spalte 50 beginnt bei Clip Pixel 100, Bildschirm Pixel -1.
+        assert_eq!(w.x, -1.0);
+        assert!((w.from - 0.1).abs() < 1e-9);
+        // Bis Clip Pixel 401 sind es 151 Spalten, das Raster endet bei 402.
+        assert_eq!(w.columns, 151);
+        assert!((w.to - 0.402).abs() < 1e-9);
+    }
+
+    #[test]
+    fn window_is_none_when_nothing_is_visible_or_input_is_bad() {
+        assert!(detail_window(1000.0, 50.0, 800.0).is_none());
+        assert!(detail_window(-60.0, 50.0, 800.0).is_none());
+        assert!(detail_window(0.0, 0.0, 800.0).is_none());
+        assert!(detail_window(f32::NAN, 50.0, 800.0).is_none());
+        assert!(detail_window(0.0, 50.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn window_columns_are_bounded() {
+        let w = detail_window(0.0, 1.0e9, 1.0e9).unwrap();
+        assert_eq!(w.columns, MAX_COLUMNS);
+    }
+
+    #[test]
+    fn sources_have_no_detail_by_default() {
+        let mut out = vec![(1.0, 1.0)];
+        assert!(!PlaceholderPeaks.detail(&clip(1, 3840), 0.0, 1.0, 4, &mut out));
+        assert_eq!(out, [(1.0, 1.0)]);
     }
 }

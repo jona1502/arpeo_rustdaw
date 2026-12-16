@@ -21,6 +21,7 @@ use crate::design::HEADER_H;
 use crate::dnd::is_audio_path;
 use crate::history::{Commands, Edit, insert_track_in_order};
 use crate::song::colors::free_color_among;
+use crate::song::peak_levels::PeakLevels;
 use crate::song::wiring::GAP_TRACK_ID;
 use crate::theme::Theme;
 use crate::timeline::geometry::row_at;
@@ -40,6 +41,9 @@ pub struct AudioInfo {
     /// Grobe Spitzenwerte über die ganze Datei, jeder in `0.0..=1.0`: der größte Betrag eines
     /// Blocks von Samples (alle Kanäle), von vorn nach hinten.
     pub peaks: Vec<f32>,
+    /// Feine Min/Max Wellenform in mehreren Auflösungen für den Zoom, falls die Leseschicht sie
+    /// liefert (Demo und einfache Leseschichten: `None`).
+    pub detail: Option<PeakLevels>,
 }
 
 /// Warum eine Datei nicht gelesen werden konnte.
@@ -104,6 +108,8 @@ pub struct AssetInfo {
     pub nominal_ticks: Tick,
     /// Grobe Spitzenwerte über die ganze Datei, höchstens [`MAX_ASSET_PEAKS`].
     pub peaks: Vec<f32>,
+    /// Feine Min/Max Wellenform, siehe [`AudioInfo::detail`].
+    pub detail: Option<PeakLevels>,
 }
 
 /// Zuordnung von [`AssetId`] zu Datei. Das Datenmodell hat nur die Kennung, die Tabelle liegt
@@ -626,6 +632,7 @@ pub fn plan_import(
             duration_seconds: info.duration_seconds,
             nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
             peaks: info.peaks,
+            detail: info.detail,
         });
         let clip = Clip {
             id: project.next_clip_id(),
@@ -679,10 +686,12 @@ mod tests {
                 Some("zero.wav") => Ok(AudioInfo {
                     duration_seconds: 0.0,
                     peaks: Vec::new(),
+                    detail: None,
                 }),
                 _ => Ok(AudioInfo {
                     duration_seconds: self.seconds,
                     peaks: self.peaks.clone(),
+                    detail: None,
                 }),
             }
         }
@@ -1403,6 +1412,7 @@ mod tests {
             duration_seconds: 1.0,
             nominal_ticks: Tick(1920),
             peaks: vec![0.5; peaks],
+            detail: None,
         }
     }
 

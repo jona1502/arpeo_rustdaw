@@ -265,8 +265,16 @@ impl PeakPyramid {
     /// Baut alle Ebenen bis hinauf zu einem einzigen Block. Leere Eingabe ergibt keine Ebene.
     pub fn new(samples: &[f32], base_bucket: usize) -> Self {
         let base_bucket = base_bucket.max(1);
+        Self::from_base(base_bucket, peaks(samples, base_bucket))
+    }
+
+    /// Baut die Ebenen über fertigen Blöcken der Ebene 0 (je `base_bucket` Samples), etwa aus
+    /// einem Strom, dessen Samples nicht komplett im Speicher liegen. Leere Blöcke ergeben keine
+    /// Ebene.
+    pub fn from_base(base_bucket: usize, base: Vec<(f32, f32)>) -> Self {
+        let base_bucket = base_bucket.max(1);
         let mut levels = Vec::new();
-        let mut current = peaks(samples, base_bucket);
+        let mut current = base;
         while !current.is_empty() {
             let next: Vec<(f32, f32)> = if current.len() > 1 {
                 current
@@ -781,5 +789,31 @@ mod tests {
             Some(pyramid.level_count() - 1)
         );
         assert_eq!(pyramid.level_for(0), Some(0));
+    }
+
+    #[test]
+    fn pyramid_from_base_equals_new() {
+        let samples: Vec<f32> = (0..777)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0)
+            .collect();
+        let direct = PeakPyramid::new(&samples, 5);
+        let from_base = PeakPyramid::from_base(5, peaks(&samples, 5));
+        assert_eq!(direct, from_base);
+    }
+
+    #[test]
+    fn pyramid_from_empty_base_has_no_levels() {
+        let pyramid = PeakPyramid::from_base(8, Vec::new());
+        assert_eq!(pyramid.level_count(), 0);
+        assert_eq!(pyramid.level_for(10), None);
+    }
+
+    #[test]
+    fn pyramid_from_base_keeps_extremes_in_the_top_level() {
+        let base = vec![(-0.2, 0.3), (-0.9, 0.1), (-0.1, 0.8)];
+        let pyramid = PeakPyramid::from_base(256, base);
+        assert_eq!(pyramid.bucket_size(1), 512);
+        let top = pyramid.level(pyramid.level_count() - 1).unwrap();
+        assert_eq!(top, &[(-0.9, 0.8)]);
     }
 }
