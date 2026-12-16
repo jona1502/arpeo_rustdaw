@@ -158,6 +158,9 @@ pub struct Synth<const N: usize> {
     pool: VoicePool<N>,
     lfo: Lfo,
     events: EventQueue<EventKind, EVENT_CAP>,
+    /// Note Aus, die nicht mehr in die Warteschlange passten, ein Bit je Tonhoehe 0 bis 255.
+    /// Sie greifen, sobald alles davor Eingereihte ausgefuehrt ist.
+    late_offs: [u128; 2],
 }
 
 impl<const N: usize> Synth<N> {
@@ -175,6 +178,7 @@ impl<const N: usize> Synth<N> {
             pool: VoicePool::new(params.voice_mode, params.steal_policy),
             lfo: Lfo::new(sample_rate),
             events: EventQueue::new(),
+            late_offs: [0; 2],
         };
         s.set_params(&params);
         s
@@ -225,20 +229,40 @@ impl<const N: usize> Synth<N> {
 
     /// Note an, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
     ///
-    /// Ist die Warteschlange voll, wird die Note verworfen.
-    pub fn note_on(&mut self, note: u8, velocity: f32, sample_offset: usize) {
+    /// Ist die Warteschlange voll, wird die Note verworfen und das Ergebnis ist `false`. Wer
+    /// Ein und Aus paarweise plant, laesst dann auch das passende Aus weg.
+    pub fn note_on(&mut self, note: u8, velocity: f32, sample_offset: usize) -> bool {
         let velocity = finite_or(velocity, 0.0).clamp(0.0, 1.0);
         self.events
-            .push(sample_offset, EventKind::NoteOn { note, velocity });
+            .push(sample_offset, EventKind::NoteOn { note, velocity })
     }
 
     /// Note aus, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
     ///
-    /// Ist die Warteschlange voll, greift das Ereignis sofort, damit keine Note haengt.
+    /// Ist die Warteschlange voll, greift das Aus erst am Ende des `render` Blocks, in dem alles
+    /// schon Eingereihte ausgefuehrt ist. So kommt es nie vor ein wartendes Ein derselben
+    /// Tonhoehe, und keine Note haengt.
     pub fn note_off(&mut self, note: u8, sample_offset: usize) {
         let kind = EventKind::NoteOff { note };
-        if !self.events.push(sample_offset, kind) {
-            self.apply(kind);
+        if !self.events.push(sample_offset, kind)
+            && let Some(bits) = self.late_offs.get_mut(usize::from(note >> 7))
+        {
+            *bits |= 1u128 << (note & 127);
+        }
+    }
+
+    /// Fuehrt die zurueckgestellten Note Aus aus.
+    fn apply_late_offs(&mut self) {
+        let late = std::mem::take(&mut self.late_offs);
+        for (half, mut bits) in (0u8..).zip(late) {
+            while bits != 0 {
+                // Kleiner als 128, passt in u8.
+                let low = bits.trailing_zeros() as u8;
+                bits &= bits - 1;
+                self.apply(EventKind::NoteOff {
+                    note: (half << 7) | low,
+                });
+            }
         }
     }
 
@@ -253,6 +277,7 @@ impl<const N: usize> Synth<N> {
     /// Laesst alle Noten sofort ausklingen und verwirft wartende Ereignisse.
     pub fn all_notes_off(&mut self) {
         self.events.clear();
+        self.late_offs = [0; 2];
         let mask = self.pool.all_notes_off();
         self.release_mask(mask);
     }
@@ -262,6 +287,7 @@ impl<const N: usize> Synth<N> {
     /// kurz genug, dass nichts nachhaengt, lang genug, dass nichts knackt.
     pub fn release_all_in(&mut self, seconds: f32) {
         self.events.clear();
+        self.late_offs = [0; 2];
         // Gehaltene Stimmen gelten jetzt als losgelassen, freigegeben werden sie wie sonst am
         // Ende ihrer Huellkurve in `render_chunk`.
         let _ = self.pool.all_notes_off();
@@ -366,6 +392,10 @@ impl<const N: usize> Synth<N> {
         }
         // Wartende Ereignisse ruecken in den naechsten Block.
         self.events.advance(len);
+        // Zurueckgestellte Aus greifen erst, wenn nichts mehr vor ihnen wartet.
+        if self.events.is_empty() && self.late_offs != [0; 2] {
+            self.apply_late_offs();
+        }
 
         for s in left.iter_mut().take(len).chain(right.iter_mut().take(len)) {
             if !s.is_finite() {
@@ -506,7 +536,9 @@ mod tests {
         let (mut lb, mut rb) = (Vec::new(), Vec::new());
         for i in 0..4 {
             match i {
-                0 => b.note_on(57, 0.8, 10),
+                0 => {
+                    b.note_on(57, 0.8, 10);
+                }
                 1 => {
                     b.note_off(57, 400 - 256);
                     b.note_on(64, 0.8, 500 - 256);
@@ -653,5 +685,43 @@ mod tests {
         }
         let (l, _) = block(&mut s, 512);
         assert!(l.iter().all(|v| v.is_finite()));
+    }
+
+    /// Fuellt die Warteschlange bis auf `free` Plaetze mit wirkungslosen Ereignissen.
+    fn fill_queue(s: &mut Synth<4>, free: usize) {
+        for _ in 0..EVENT_CAP - free {
+            s.sustain_pedal(false, 0);
+        }
+    }
+
+    #[test]
+    fn note_on_reports_whether_it_was_queued() {
+        let mut s = synth(quick());
+        fill_queue(&mut s, 1);
+        assert!(s.note_on(60, 1.0, 0), "der letzte Platz");
+        assert!(!s.note_on(62, 1.0, 0), "voll, verworfen");
+        let (l, _) = block(&mut s, 256);
+        assert!(energy(&l) > 0.0);
+        assert_eq!(s.active_voices(), 1, "nur die eingereihte Note klingt");
+        assert!(s.note_on(64, 1.0, 0), "nach dem Block ist wieder Platz");
+    }
+
+    #[test]
+    fn a_note_off_that_does_not_fit_still_ends_its_note() {
+        // Das Ein bekommt den letzten Platz, das Aus passt nicht mehr. Es darf nicht vor dem Ein
+        // greifen, sonst haengt die Note.
+        let mut s = synth(quick());
+        fill_queue(&mut s, 1);
+        assert!(s.note_on(60, 1.0, 10));
+        s.note_off(60, 20);
+        let (l, _) = block(&mut s, 256);
+        assert!(energy(&l[10..]) > 0.0, "die Note klingt");
+        // Release 50 ms: nach 0,2 s ist alles still.
+        for _ in 0..40 {
+            block(&mut s, 256);
+        }
+        assert_eq!(s.active_voices(), 0, "Note haengt");
+        let (l, _) = block(&mut s, 256);
+        assert_eq!(energy(&l), 0.0);
     }
 }
