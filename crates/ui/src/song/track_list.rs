@@ -6,22 +6,24 @@
 use std::ops::Range;
 
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, div, px,
+    Anchor, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled, anchored, deferred, div, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
 use crate::assets::{Icon, icon};
 use crate::design::{
-    CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
-    HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
-    ICON_S, INSERTS_PAD_L, INSERTS_W, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
+    CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
+    FONT_TRACK, HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R,
+    HEADER_TRACK_PAD_L, ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W,
+    INSERTS_PAD_L, INSERTS_W, PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H,
     SEND_CHIP_PAD_X, SENDS_PAD_L, SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
     TRACK_HEADER_H, TRACK_LIST_W, TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
     TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
-use crate::pages::song::SongPage;
+use crate::pages::song::{InsertMenu, SongPage};
+use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{Rect, can_have_sends, nth_free_slot};
 use crate::theme::Theme;
@@ -387,10 +389,20 @@ fn row(
         .h_full()
         .pl(px(INSERTS_PAD_L))
         .overflow_hidden();
-    for cell in insert_cells(track, inserts) {
-        insert_cell = match cell {
-            Some(name) => insert_cell.child(chip(name, &t)),
-            None => insert_cell.child(plus(&t)),
+    for (cell, name) in insert_cells(track, inserts).into_iter().enumerate() {
+        let Some(slot) = inserts::slot_of_cell(inserts, cell) else {
+            continue;
+        };
+        insert_cell = match name {
+            Some(name) => insert_cell.child(insert_chip(
+                id,
+                slot,
+                name,
+                is_bypassed(track, slot),
+                &t,
+                cx,
+            )),
+            None => insert_cell.child(insert_plus(id, slot, &t, cx)),
         };
     }
 
@@ -499,6 +511,136 @@ fn flag_button(
     button
         .hover(|s| s.border_color(Hsla::from(t.border_strong)))
         .on_click(cx.listener(move |page, _, _window, cx| page.toggle_flag(id, flag, cx)))
+}
+
+/// Ein anklickbarer Insert Chip: Linksklick und Rechtsklick öffnen das Chip Menü. Ein
+/// umgangenes Plugin (Bypass) ist gedimmt.
+fn insert_chip(
+    track: TrackId,
+    slot: usize,
+    name: &str,
+    bypassed: bool,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let tc = *t;
+    let mut c = chip(name, t)
+        .id(format!("insert-chip-{}-{slot}", track.0))
+        .cursor_pointer()
+        .hover(|s| s.border_color(Hsla::from(tc.border_strong)));
+    if bypassed {
+        c = c.text_color(Hsla::from(t.text_dim));
+    }
+    c.on_click(cx.listener(move |page, e: &gpui::ClickEvent, _window, cx| {
+        page.open_insert_menu(track, slot, e.position(), cx);
+    }))
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |page, e: &MouseDownEvent, _window, cx| {
+            page.open_insert_menu(track, slot, e.position, cx);
+        }),
+    )
+}
+
+/// Das anklickbare Plus Feld eines freien Insert Platzes, es öffnet die Effektauswahl.
+fn insert_plus(
+    track: TrackId,
+    slot: usize,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let tc = *t;
+    plus(t)
+        .id(format!("insert-plus-{}-{slot}", track.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(Hsla::from(tc.control)))
+        .on_click(cx.listener(move |page, e: &gpui::ClickEvent, _window, cx| {
+            page.open_insert_menu(track, slot, e.position(), cx);
+        }))
+}
+
+/// Das kleine Menü am Insert Platz: bei freiem Platz die Liste der Effekte, bei belegtem das
+/// Chip Menü. `None`, wenn Spur oder Platz nicht mehr passen (etwa nach einem Undo).
+pub fn insert_menu(
+    project: &Project,
+    menu: &InsertMenu,
+    theme: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Option<gpui::AnyElement> {
+    let t = *theme;
+    let track = project.track(menu.track)?;
+    let slot = menu.slot;
+    let row = |id: String, enabled: bool| {
+        let r = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(INSERT_MENU_ITEM_H))
+            .px(px(INSERT_MENU_PAD_X))
+            .text_size(px(FONT_CHIP));
+        if enabled {
+            r.cursor_pointer()
+                .text_color(Hsla::from(t.text))
+                .hover(|s| s.bg(Hsla::from(t.control)))
+        } else {
+            r.text_color(Hsla::from(t.text_dim))
+        }
+    };
+    let panel = div()
+        .flex()
+        .flex_col()
+        .w(px(INSERT_MENU_W))
+        .py_1()
+        .occlude()
+        .rounded(px(FIELD_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border_strong))
+        .bg(Hsla::from(t.panel))
+        .on_mouse_down_out(cx.listener(|page, _: &MouseDownEvent, _window, cx| {
+            page.close_insert_menu(cx);
+        }));
+    let panel = if matches!(track.inserts.get(slot), Some(Slot::Plugin { .. })) {
+        let mut p = panel;
+        for entry in chip_menu(track, slot) {
+            let action = entry.action;
+            let r = row(format!("insert-menu-{action:?}"), entry.enabled).child(entry.label);
+            p = p.child(if entry.enabled {
+                r.on_click(cx.listener(move |page, _, _window, cx| page.chip_action(action, cx)))
+                    .into_any_element()
+            } else {
+                r.into_any_element()
+            });
+        }
+        p
+    } else {
+        let mut p = panel;
+        for (i, effect) in EFFECTS.iter().enumerate() {
+            p = p.child(
+                row(format!("insert-menu-effect-{i}"), true)
+                    .child(effect.short)
+                    .child(
+                        div()
+                            .text_size(px(FONT_SMALL))
+                            .text_color(Hsla::from(t.text_muted))
+                            .child(effect.long),
+                    )
+                    .on_click(cx.listener(move |page, _, _window, cx| page.pick_effect(i, cx))),
+            );
+        }
+        p
+    };
+    Some(
+        deferred(
+            anchored()
+                .position(menu.at)
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(panel),
+        )
+        .with_priority(2)
+        .into_any_element(),
+    )
 }
 
 /// Ein Insert Chip mit dem Namen des Plugins.

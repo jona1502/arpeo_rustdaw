@@ -278,6 +278,12 @@ pub const PLUS_W: f32 = 34.0;
 pub const PLUS_MIN_W: f32 = 12.0;
 /// Eckenradius von Chips, Knöpfen und Farbquadrat.
 pub const CHIP_RADIUS: f32 = 4.0;
+/// Breite des kleinen Menüs an einem Insert Platz (Effektauswahl und Chip Menü).
+pub const INSERT_MENU_W: f32 = 190.0;
+/// Höhe einer Zeile im Insert Menü.
+pub const INSERT_MENU_ITEM_H: f32 = 26.0;
+/// Seitlicher Innenabstand einer Zeile im Insert Menü.
+pub const INSERT_MENU_PAD_X: f32 = 10.0;
 /// Höhe des Bereichs der Spaltenköpfe, in dem die Beschriftung mittig sitzt. Die Beschriftung
 /// liegt im Entwurf 23 Pixel unter der Oberkante der Kopfzeile.
 pub const HEADER_LABEL_H: f32 = 46.0;
