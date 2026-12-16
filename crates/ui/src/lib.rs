@@ -4,6 +4,7 @@
 pub mod browser;
 pub mod commands;
 pub mod dnd;
+pub mod dock;
 pub mod layout;
 pub mod link;
 pub mod meter;
@@ -45,6 +46,8 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>) {
                 KeyBinding::new("space", TogglePlay, Some("Shell")),
                 KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
                 KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
+                KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
+                KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
             ]);
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(

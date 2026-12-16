@@ -85,10 +85,16 @@ pub const TRANSPORT_STOP: CommandId = CommandId("transport.stop");
 pub const VIEW_COMMAND_PALETTE: CommandId = CommandId("view.command_palette");
 /// Wechselt zwischen hellem und dunklem Theme.
 pub const VIEW_TOGGLE_THEME: CommandId = CommandId("view.toggle_theme");
+/// Kennung: linke Seitenleiste ein oder aus.
+pub const VIEW_TOGGLE_LEFT_DOCK: CommandId = CommandId("view.toggle_left_dock");
+/// Kennung: rechte Seitenleiste ein oder aus.
+pub const VIEW_TOGGLE_RIGHT_DOCK: CommandId = CommandId("view.toggle_right_dock");
+/// Kennung: unteren Bereich ein oder aus.
+pub const VIEW_TOGGLE_BOTTOM_DOCK: CommandId = CommandId("view.toggle_bottom_dock");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 5] = [
+    const DEFAULTS: [CommandInfo; 8] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -118,6 +124,24 @@ pub fn default_registry() -> CommandRegistry {
             title: "Theme hell oder dunkel",
             category: "Ansicht",
             default_keys: &["ctrl-shift-t"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_LEFT_DOCK,
+            title: "Linke Seitenleiste ein oder aus",
+            category: "Ansicht",
+            default_keys: &["ctrl-b"],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_RIGHT_DOCK,
+            title: "Rechte Seitenleiste ein oder aus",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_BOTTOM_DOCK,
+            title: "Unteren Bereich ein oder aus",
+            category: "Ansicht",
+            default_keys: &["ctrl-j"],
         },
     ];
     let mut registry = CommandRegistry::new();
@@ -205,6 +229,20 @@ mod tests {
         let ids: Vec<_> = r.all().iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["c", "a", "b"]);
         assert!(r.get(CommandId("zzz")).is_none());
+    }
+
+    #[test]
+    fn default_registry_has_the_dock_toggles() {
+        let r = default_registry();
+        let keys = |id: &str| {
+            r.all()
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.default_keys)
+        };
+        assert_eq!(keys("view.toggle_left_dock"), Some(&["ctrl-b"][..]));
+        assert_eq!(keys("view.toggle_bottom_dock"), Some(&["ctrl-j"][..]));
+        assert_eq!(keys("view.toggle_right_dock"), Some(&[][..]));
     }
 
     #[test]

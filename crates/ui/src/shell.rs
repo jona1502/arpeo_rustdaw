@@ -2,19 +2,22 @@
 
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, actions, div, px,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    actions, div, px,
 };
 
 use crate::browser::{Browser, StatusMessage};
 use crate::commands::{
-    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_TOGGLE_THEME,
-    default_registry,
+    CommandId, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_PLAY, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
-use crate::layout::{SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::dock::{self, DockDrag, DockLayout, DockSide};
+use crate::layout::{STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::link::EngineLink;
 use crate::meter::{self, MeterState};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
@@ -28,6 +31,16 @@ actions!(
     [
         /// Schaltet zwischen hellem und dunklem Theme um (Strg+Umschalt+T).
         ToggleTheme
+    ]
+);
+
+actions!(
+    shell,
+    [
+        /// Blendet die linke Seitenleiste ein oder aus.
+        ToggleLeftDock,
+        /// Blendet den unteren Bereich ein oder aus.
+        ToggleBottomDock,
     ]
 );
 
@@ -128,6 +141,9 @@ pub struct Shell {
     state: ShellState,
     focus: FocusHandle,
     last_poll: Instant,
+    docks: DockLayout,
+    /// Laufendes Ziehen an einem Dock Griff.
+    drag: Option<DockDrag>,
     grid: Entity<StepGrid>,
     browser: Entity<Browser>,
     /// Letzte Meldung in der Statusleiste, etwa nach einem Drop.
@@ -172,6 +188,8 @@ impl Shell {
             state: ShellState::new(link),
             focus: cx.focus_handle(),
             last_poll: Instant::now(),
+            docks: DockLayout::default(),
+            drag: None,
             grid,
             browser,
             status: None,
@@ -273,8 +291,38 @@ impl Shell {
             TRANSPORT_PLAY => self.play(cx),
             TRANSPORT_STOP => self.stop(cx),
             VIEW_TOGGLE_THEME => self.toggle_theme(cx),
+            VIEW_TOGGLE_LEFT_DOCK => self.toggle_dock(DockSide::Left, cx),
+            VIEW_TOGGLE_RIGHT_DOCK => self.toggle_dock(DockSide::Right, cx),
+            VIEW_TOGGLE_BOTTOM_DOCK => self.toggle_dock(DockSide::Bottom, cx),
             _ => {}
         }
+    }
+
+    /// Blendet das Dock der Seite ein oder aus.
+    pub(crate) fn toggle_dock(&mut self, side: DockSide, cx: &mut Context<Self>) {
+        self.docks.toggle(side);
+        cx.notify();
+    }
+
+    /// Fläche für Docks und Hauptbereich: das Fenster ohne obere Leiste und Statusleiste.
+    fn dock_area(window: &Window) -> (f32, f32) {
+        let size = window.viewport_size();
+        (
+            f32::from(size.width),
+            f32::from(size.height) - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT,
+        )
+    }
+
+    /// Maus gedrückt auf einem Griff: Doppelklick setzt die Größe zurück, sonst beginnt das Ziehen.
+    fn handle_down(&mut self, side: DockSide, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count >= 2 {
+            self.docks.reset_size(side);
+            self.drag = None;
+        } else {
+            let pos = (f32::from(event.position.x), f32::from(event.position.y));
+            self.drag = Some(DockDrag::new(side, pos, self.docks));
+        }
+        cx.notify();
     }
 
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
@@ -303,8 +351,21 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let area = Self::dock_area(window);
+        let left_w = self.docks.visible_size(DockSide::Left, area);
+        let right_w = self.docks.visible_size(DockSide::Right, area);
+        let bottom_h = self.docks.visible_size(DockSide::Bottom, area);
+        let handle = |side, cx: &mut Context<Self>| {
+            dock::handle(
+                side,
+                &t,
+                cx.listener(move |shell, event: &MouseDownEvent, _window, cx| {
+                    shell.handle_down(side, event, cx)
+                }),
+            )
+        };
         let accent = Hsla::from(t.accent);
         let status = self.status.clone().unwrap_or_default();
         let transport = transport::view(&self.state.transport, &t, cx);
@@ -333,6 +394,29 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
+            .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
+                shell.toggle_dock(DockSide::Left, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleBottomDock, _window, cx| {
+                shell.toggle_dock(DockSide::Bottom, cx)
+            }))
+            .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
+                let Some(drag) = shell.drag else { return };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    // Die Taste wurde außerhalb des Fensters losgelassen.
+                    shell.drag = None;
+                    return;
+                }
+                let pos = (f32::from(event.position.x), f32::from(event.position.y));
+                let layout = drag.layout_at(pos, Self::dock_area(window));
+                if layout != shell.docks {
+                    shell.docks = layout;
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|shell, _: &MouseUpEvent, _window, _cx| {
+                shell.drag = None;
+            }))
             .on_action(cx.listener(|shell, _: &OpenCommandPalette, window, cx| {
                 shell.toggle_palette(window, cx)
             }))
@@ -364,48 +448,86 @@ impl Render for Shell {
                     .flex_row()
                     .flex_1()
                     .min_h_0()
+                    .when(left_w > 0.0, |row| {
+                        row.child(
+                            div()
+                                .w(px(left_w))
+                                .h_full()
+                                .flex_none()
+                                .bg(Hsla::from(t.surface))
+                                .child(self.browser.clone()),
+                        )
+                        .child(handle(DockSide::Left, cx))
+                    })
                     .child(
                         div()
-                            .w(px(SIDEBAR_WIDTH))
-                            .h_full()
-                            .flex_none()
-                            .bg(Hsla::from(t.surface))
-                            .border_r_1()
-                            .border_color(Hsla::from(t.border))
-                            .child(self.browser.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("arrangement")
+                            .flex()
+                            .flex_col()
                             .flex_1()
+                            .min_w_0()
                             .h_full()
-                            .bg(Hsla::from(t.background))
-                            .p_3()
-                            .border_2()
-                            .border_color(Hsla::from(t.background))
-                            .can_drop(|value, _window, _cx| {
-                                value
-                                    .downcast_ref::<DragPayload>()
-                                    .is_none_or(|p| accepts(DropZone::Arrangement, p))
-                            })
-                            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(accent))
-                            .drag_over::<DragPayload>(move |s, payload, _, _| {
-                                if accepts(DropZone::Arrangement, payload) {
-                                    s.border_color(accent)
-                                } else {
-                                    s
-                                }
-                            })
-                            .on_drop(cx.listener(|shell, paths: &ExternalPaths, _window, cx| {
-                                shell.drop_on_arrangement(paths.paths(), cx);
-                            }))
-                            .on_drop(cx.listener(|shell, payload: &DragPayload, _window, cx| {
-                                if let DragPayload::Files(paths) = payload {
-                                    shell.drop_on_arrangement(paths, cx);
-                                }
-                            }))
-                            .child(self.grid.clone()),
-                    ),
+                            .child(
+                                div()
+                                    .id("arrangement")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .bg(Hsla::from(t.background))
+                                    .p_3()
+                                    .border_2()
+                                    .border_color(Hsla::from(t.background))
+                                    .can_drop(|value, _window, _cx| {
+                                        value
+                                            .downcast_ref::<DragPayload>()
+                                            .is_none_or(|p| accepts(DropZone::Arrangement, p))
+                                    })
+                                    .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                                        s.border_color(accent)
+                                    })
+                                    .drag_over::<DragPayload>(move |s, payload, _, _| {
+                                        if accepts(DropZone::Arrangement, payload) {
+                                            s.border_color(accent)
+                                        } else {
+                                            s
+                                        }
+                                    })
+                                    .on_drop(cx.listener(
+                                        |shell, paths: &ExternalPaths, _window, cx| {
+                                            shell.drop_on_arrangement(paths.paths(), cx);
+                                        },
+                                    ))
+                                    .on_drop(cx.listener(
+                                        |shell, payload: &DragPayload, _window, cx| {
+                                            if let DragPayload::Files(paths) = payload {
+                                                shell.drop_on_arrangement(paths, cx);
+                                            }
+                                        },
+                                    ))
+                                    .child(self.grid.clone()),
+                            )
+                            .when(bottom_h > 0.0, |col| {
+                                col.child(handle(DockSide::Bottom, cx)).child(
+                                    div()
+                                        .h(px(bottom_h))
+                                        .w_full()
+                                        .flex_none()
+                                        .bg(Hsla::from(t.surface))
+                                        .p_3()
+                                        .child("Editor"),
+                                )
+                            }),
+                    )
+                    .when(right_w > 0.0, |row| {
+                        row.child(handle(DockSide::Right, cx)).child(
+                            div()
+                                .w(px(right_w))
+                                .h_full()
+                                .flex_none()
+                                .bg(Hsla::from(t.surface))
+                                .p_3()
+                                .child("Inspektor"),
+                        )
+                    }),
             )
             .child(
                 bar(concat!("rustdaw ", env!("CARGO_PKG_VERSION")))
