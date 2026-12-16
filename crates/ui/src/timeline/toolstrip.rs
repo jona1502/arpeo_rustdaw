@@ -96,7 +96,7 @@ impl Default for ToolstripState {
     fn default() -> Self {
         Self {
             tool: Tool::Select,
-            snap: Snap::Div(4),
+            snap: Snap::DEFAULT,
             menu_open: false,
         }
     }
@@ -168,7 +168,7 @@ pub struct Toolstrip {
 }
 
 impl Toolstrip {
-    /// Leiste mit den Vorgaben des Entwurfs (Auswahl, Snap 1/4).
+    /// Leiste mit den Vorgaben des Entwurfs (Auswahl, Snap 1/16).
     pub fn new(theme: Theme) -> Self {
         Self {
             theme,
@@ -402,7 +402,6 @@ mod tests {
     use crate::timeline::viewport::{MAX_PX_PER_TICK, MIN_PX_PER_TICK};
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn defaults_are_select_and_sixteenth_note_snap() {
         let s = ToolstripState::default();
         assert_eq!(s.tool(), Tool::Select);
