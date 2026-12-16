@@ -1,7 +1,11 @@
 //! Zustand des Fensters Audio Einstellungen ohne gpui: Entwurf der Auswahl, was gerade läuft,
 //! Listen für die Auswahlfelder und Meldungen.
 
-use super::devices::{AudioSelection, DeviceList};
+use super::devices::{AudioSelection, DeviceCaps, DeviceList};
+use super::logic::{
+    display_name, dropout_text, latency_text, offered_buffers, offered_rates, rate_text,
+    resolve_selection,
+};
 
 /// Art einer Meldung im Fenster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,11 +25,14 @@ pub struct Message {
     pub text: String,
 }
 
+/// Längste Anzeige eines Gerätenamens in den Auswahlfeldern, in Zeichen.
+const NAME_MAX: usize = 36;
+
 /// Was das Fenster weiß und anzeigt.
-#[allow(dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
 #[derive(Clone, Debug)]
 pub struct SettingsModel {
     list: Option<DeviceList>,
+    loading: bool,
     draft: AudioSelection,
     applied: AudioSelection,
     busy: bool,
@@ -38,6 +45,7 @@ impl SettingsModel {
     pub fn new(current: AudioSelection) -> Self {
         Self {
             list: None,
+            loading: true,
             draft: current.clone(),
             applied: current,
             busy: false,
@@ -46,79 +54,203 @@ impl SettingsModel {
         }
     }
 
-    /// Nimmt die Antwort auf die Geräteabfrage an.
+    fn info(&mut self, text: String) {
+        self.message = Some(Message {
+            kind: MessageKind::Info,
+            text,
+        });
+    }
+
+    fn output_caps(&self) -> Option<&DeviceCaps> {
+        let list = self.list.as_ref()?;
+        list.output(self.draft.output.as_deref()?)
+    }
+
+    /// Nimmt die Antwort auf die Geräteabfrage an. Der Entwurf wird an die Liste angepasst:
+    /// fehlt ein gemerktes Gerät, gilt das Standardgerät, mit einem Hinweis.
     pub fn set_devices(&mut self, result: Result<DeviceList, String>) {
-        let _ = result;
+        match result {
+            Ok(list) => {
+                let resolved = resolve_selection(&list, &self.draft);
+                self.draft = resolved.selection;
+                self.list = Some(list);
+                self.message = (!resolved.notes.is_empty()).then(|| Message {
+                    kind: MessageKind::Info,
+                    text: resolved.notes.join(". "),
+                });
+            }
+            Err(reason) => {
+                self.list = None;
+                self.message = Some(Message {
+                    kind: MessageKind::Error,
+                    text: format!("Geräte nicht abrufbar: {reason}"),
+                });
+            }
+        }
+        self.loading = false;
     }
 
     /// Ob die Liste noch aussteht.
     pub fn is_loading(&self) -> bool {
-        false
+        self.loading
     }
 
     /// Einträge des Feldes Ausgabegerät.
     pub fn output_items(&self) -> Vec<String> {
-        Vec::new()
+        self.list
+            .as_ref()
+            .map_or_else(Vec::new, |l| names(&l.outputs))
     }
 
     /// Gewählter Eintrag des Feldes Ausgabegerät.
     pub fn output_selected(&self) -> Option<usize> {
-        None
+        let name = self.draft.output.as_deref()?;
+        self.list
+            .as_ref()?
+            .outputs
+            .iter()
+            .position(|d| d.name == name)
     }
 
     /// Einträge des Feldes Eingabegerät.
     pub fn input_items(&self) -> Vec<String> {
-        Vec::new()
+        self.list
+            .as_ref()
+            .map_or_else(Vec::new, |l| names(&l.inputs))
     }
 
     /// Gewählter Eintrag des Feldes Eingabegerät.
     pub fn input_selected(&self) -> Option<usize> {
-        None
+        let name = self.draft.input.as_deref()?;
+        self.list
+            .as_ref()?
+            .inputs
+            .iter()
+            .position(|d| d.name == name)
     }
 
     /// Einträge des Feldes Sample Rate, nur die des gewählten Ausgabegeräts.
     pub fn rate_items(&self) -> Vec<String> {
-        Vec::new()
+        self.output_caps().map_or_else(Vec::new, |c| {
+            offered_rates(c).into_iter().map(rate_text).collect()
+        })
     }
 
     /// Gewählter Eintrag des Feldes Sample Rate.
     pub fn rate_selected(&self) -> Option<usize> {
-        None
+        let rate = self.draft.sample_rate?;
+        offered_rates(self.output_caps()?)
+            .iter()
+            .position(|&r| r == rate)
     }
 
     /// Einträge des Feldes Puffergröße: "Treiber Standard", dann die unterstützten Größen.
     pub fn buffer_items(&self) -> Vec<String> {
-        Vec::new()
+        let mut items = vec!["Treiber Standard".to_owned()];
+        if let Some(caps) = self.output_caps() {
+            items.extend(
+                offered_buffers(caps)
+                    .into_iter()
+                    .map(|n| format!("{n} samples")),
+            );
+        }
+        items
     }
 
     /// Gewählter Eintrag des Feldes Puffergröße.
     pub fn buffer_selected(&self) -> Option<usize> {
-        None
+        let Some(n) = self.draft.buffer else {
+            return Some(0);
+        };
+        let at = offered_buffers(self.output_caps()?)
+            .iter()
+            .position(|&b| b == n)?;
+        Some(at + 1)
     }
 
     /// Wählt das Ausgabegerät `index`. Rate und Puffer fallen auf den Standard zurück, wenn das
     /// neue Gerät sie nicht kann. Liefert, ob sich etwas geändert hat.
     pub fn choose_output(&mut self, index: usize) -> bool {
-        let _ = index;
-        false
+        let Some(list) = &self.list else {
+            return false;
+        };
+        let Some(name) = list.outputs.get(index).map(|d| d.name.clone()) else {
+            return false;
+        };
+        if self.draft.output.as_deref() == Some(name.as_str()) {
+            return false;
+        }
+        let resolved = resolve_selection(
+            list,
+            &AudioSelection {
+                output: Some(name),
+                input: None,
+                ..self.draft.clone()
+            },
+        );
+        self.draft.output = resolved.selection.output;
+        self.draft.sample_rate = resolved.selection.sample_rate;
+        self.draft.buffer = resolved.selection.buffer;
+        self.message = None;
+        if !resolved.notes.is_empty() {
+            self.info(resolved.notes.join(". "));
+        }
+        true
     }
 
     /// Wählt das Eingabegerät `index`.
     pub fn choose_input(&mut self, index: usize) -> bool {
-        let _ = index;
-        false
+        let Some(name) = self
+            .list
+            .as_ref()
+            .and_then(|l| l.inputs.get(index))
+            .map(|d| d.name.clone())
+        else {
+            return false;
+        };
+        if self.draft.input.as_deref() == Some(name.as_str()) {
+            return false;
+        }
+        self.draft.input = Some(name);
+        self.message = None;
+        true
     }
 
     /// Wählt die Rate `index` aus [`Self::rate_items`].
     pub fn choose_rate(&mut self, index: usize) -> bool {
-        let _ = index;
-        false
+        let Some(rate) = self
+            .output_caps()
+            .and_then(|c| offered_rates(c).get(index).copied())
+        else {
+            return false;
+        };
+        if self.draft.sample_rate == Some(rate) {
+            return false;
+        }
+        self.draft.sample_rate = Some(rate);
+        self.message = None;
+        true
     }
 
     /// Wählt die Puffergröße `index` aus [`Self::buffer_items`].
     pub fn choose_buffer(&mut self, index: usize) -> bool {
-        let _ = index;
-        false
+        let buffer = if index == 0 {
+            None
+        } else {
+            let Some(n) = self
+                .output_caps()
+                .and_then(|c| offered_buffers(c).get(index - 1).copied())
+            else {
+                return false;
+            };
+            Some(n)
+        };
+        if self.draft.buffer == buffer {
+            return false;
+        }
+        self.draft.buffer = buffer;
+        self.message = None;
+        true
     }
 
     /// Die Auswahl, die im Fenster steht, noch nicht angewendet.
@@ -133,50 +265,72 @@ impl SettingsModel {
 
     /// Latenz der Auswahl im Fenster als Text.
     pub fn latency_text(&self) -> String {
-        String::new()
+        latency_text(self.draft.buffer, self.draft.sample_rate)
     }
 
     /// Aussetzer als Text.
     pub fn dropout_text(&self) -> String {
-        String::new()
+        dropout_text(self.dropouts)
     }
 
     /// Setzt den Zähler der Aussetzer. Liefert `true`, wenn er sich geändert hat.
     pub fn set_dropouts(&mut self, dropouts: Option<u32>) -> bool {
-        let _ = dropouts;
-        false
+        std::mem::replace(&mut self.dropouts, dropouts) != dropouts
     }
 
     /// Ob "Anwenden" etwas tun würde.
     pub fn can_apply(&self) -> bool {
-        false
+        self.list.is_some()
+            && !self.busy
+            && self.draft.output.is_some()
+            && self.draft != self.applied
     }
 
     /// Ob gerade eine Anwendung läuft.
     pub fn is_busy(&self) -> bool {
-        false
+        self.busy
     }
 
     /// Beginnt das Anwenden: liefert die Auswahl, die an die app geht, und merkt sich, dass es
     /// läuft. `None`, wenn es nichts zu tun gibt oder schon etwas läuft.
     pub fn begin_apply(&mut self) -> Option<AudioSelection> {
-        None
+        if !self.can_apply() {
+            return None;
+        }
+        self.busy = true;
+        self.message = None;
+        Some(self.draft.clone())
     }
 
     /// Die app meldet: es läuft jetzt so. Entwurf und Stand werden gleich.
     pub fn applied_ok(&mut self, selection: AudioSelection) {
-        let _ = selection;
+        self.busy = false;
+        self.draft = selection.clone();
+        self.applied = selection;
+        self.info("Angewendet".to_owned());
     }
 
     /// Die app meldet einen Fehler. Der Stand bleibt wie er war, der Entwurf auch.
     pub fn apply_failed(&mut self, text: String) {
-        let _ = text;
+        self.busy = false;
+        self.message = Some(Message {
+            kind: MessageKind::Error,
+            text,
+        });
     }
 
     /// Die Zeile unter den Feldern.
     pub fn message(&self) -> Option<&Message> {
         self.message.as_ref()
     }
+}
+
+/// Anzeigenamen einer Geräteliste, das Standardgerät mit Zusatz.
+fn names(devices: &[DeviceCaps]) -> Vec<String> {
+    devices
+        .iter()
+        .map(|d| display_name(&d.name, d.is_default, NAME_MAX))
+        .collect()
 }
 
 #[cfg(test)]
@@ -225,7 +379,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_a_list_the_model_is_loading_and_cannot_apply() {
         let m = SettingsModel::new(running());
         assert!(m.is_loading());
@@ -235,7 +388,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_lists_show_the_running_selection() {
         let m = loaded();
         assert!(!m.is_loading());
@@ -261,7 +413,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_failed_query_shows_the_reason_and_stops_loading() {
         let mut m = SettingsModel::new(running());
         m.set_devices(Err("kein Host".into()));
@@ -273,7 +424,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nothing_changed_means_nothing_to_apply() {
         let mut m = loaded();
         assert!(!m.can_apply());
@@ -281,7 +431,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn choosing_rate_and_buffer_changes_the_draft_only() {
         let mut m = loaded();
         assert!(m.choose_rate(0));
@@ -295,7 +444,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn choosing_the_same_value_or_a_bad_index_is_no_change() {
         let mut m = loaded();
         assert!(!m.choose_rate(1));
@@ -309,7 +457,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn switching_to_a_device_without_the_rate_falls_back_and_says_so() {
         let mut m = SettingsModel::new(AudioSelection {
             sample_rate: Some(96_000),
@@ -336,7 +483,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_input_is_remembered_but_does_not_touch_rate_or_buffer() {
         let mut m = loaded();
         assert!(m.choose_input(1));
@@ -347,7 +493,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_saved_device_that_is_gone_falls_back_to_the_default_with_a_note() {
         let mut m = SettingsModel::new(AudioSelection {
             output: Some("Weg".into()),
@@ -363,7 +508,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn latency_follows_the_draft() {
         let mut m = loaded();
         assert_eq!(m.latency_text(), "128 samples \u{b7} 2,7 ms");
@@ -374,7 +518,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn applying_runs_once_and_success_makes_draft_and_state_equal() {
         let mut m = loaded();
         m.choose_buffer(3);
@@ -392,7 +535,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_failed_apply_leaves_the_old_state_and_the_draft() {
         let mut m = loaded();
         m.choose_output(1);
@@ -410,7 +552,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_next_choice_clears_an_old_error() {
         let mut m = loaded();
         m.choose_output(1);
@@ -421,7 +562,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dropouts_report_a_change_only_once() {
         let mut m = loaded();
         assert_eq!(m.dropout_text(), "\u{2013}");
