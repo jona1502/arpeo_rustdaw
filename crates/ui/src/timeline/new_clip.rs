@@ -72,8 +72,10 @@ pub fn create_clip_edit(
 
 /// Ob `clip` auf `track` ein MIDI Clip ist, den die Piano Roll öffnen kann.
 pub fn is_midi_clip(project: &Project, track: TrackId, clip: ClipId) -> bool {
-    let _ = (project, track, clip);
-    false
+    project
+        .track(track)
+        .and_then(|t| t.clips.iter().find(|c| c.id == clip))
+        .is_some_and(|c| matches!(c.content, ClipContent::Midi { .. }))
 }
 
 #[cfg(test)]
@@ -187,14 +189,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn midi_clip_opens_in_the_piano_roll() {
         let p = project();
         assert!(is_midi_clip(&p, TrackId(1), ClipId(10)));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn audio_or_missing_clips_do_not_open() {
         let mut p = project();
         let mut audio = clip(20, 0, 3840);

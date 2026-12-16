@@ -43,7 +43,8 @@ pub fn show_tab(docks: &mut DockLayout, current: &mut BottomTab, tab: BottomTab)
 /// Zeigt `tab` im unteren Dock, ohne je auszublenden: anders als [`show_tab`] bleibt ein schon
 /// sichtbarer Reiter sichtbar.
 pub fn ensure_tab(docks: &mut DockLayout, current: &mut BottomTab, tab: BottomTab) {
-    let _ = (docks, current, tab);
+    docks.bottom.visible = true;
+    *current = tab;
 }
 
 #[cfg(test)]
@@ -100,7 +101,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ensuring_a_tab_opens_the_hidden_dock() {
         let mut docks = hidden();
         let mut tab = BottomTab::Mixer;
@@ -110,7 +110,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ensuring_the_visible_tab_keeps_the_dock_open() {
         let mut docks = hidden();
         let mut tab = BottomTab::Mixer;
@@ -121,7 +120,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ensuring_another_tab_switches_it() {
         let mut docks = hidden();
         let mut tab = BottomTab::Mixer;
