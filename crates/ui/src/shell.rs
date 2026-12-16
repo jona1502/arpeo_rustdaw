@@ -71,7 +71,7 @@ use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
-use crate::step_grid::{StepGrid, TrackRow};
+use crate::step_grid::{StepGrid, ToggleStepsEdit, TrackRow};
 use crate::tempo_detect::{
     NoDetector, TempoDetector, detect_first, detected_message, file_names, missing_message,
 };
@@ -160,14 +160,25 @@ impl ShellState {
     }
 
     /// Schickt die Befehle einer Gruppe an die Engine und zeichnet sie als einen Schritt auf.
-    pub fn send_group(&mut self, _cmds: &[Command], _label: String) {
-        todo!("implemented in next commit")
+    pub fn send_group(&mut self, cmds: &[Command], label: String) {
+        self.record_group(cmds, label);
+        self.send_all(cmds);
     }
 
     /// Zeichnet eine Gruppe als einen Schritt auf, deren Befehle schon gesendet sind (etwa
     /// während eines Zeichenzugs).
-    pub fn record_group(&mut self, _cmds: &[Command], _label: String) {
-        todo!("implemented in next commit")
+    pub fn record_group(&mut self, cmds: &[Command], label: String) {
+        match cmds {
+            [] => {}
+            // Ein einzelner Step bleibt der bekannte Edit mit seinem eigenen Label.
+            [Command::ToggleStep { track, step }] => self.history.push(ToggleStepEdit {
+                track: *track,
+                step: *step,
+            }),
+            _ => self
+                .history
+                .push(ToggleStepsEdit::from_commands(cmds, label)),
+        }
     }
 
     /// Nimmt die letzte Änderung zurück. Die Befehle gehen an die Engine und kommen zurück,
@@ -1845,7 +1856,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_group_is_one_undo_step_and_goes_to_the_engine() {
         let (mut s, probe) = state();
         s.send_group(&[toggle_cmd(1, 0), toggle_cmd(1, 2)], "Muster".into());
@@ -1857,7 +1867,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_recorded_group_sends_nothing_itself() {
         let (mut s, probe) = state();
         s.record_group(&[toggle_cmd(1, 0), toggle_cmd(1, 2)], "Muster".into());
@@ -1866,7 +1875,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_group_of_one_toggle_is_a_plain_step_edit_and_an_empty_group_is_nothing() {
         let (mut s, _probe) = state();
         s.send_group(&[], "leer".into());
