@@ -21,6 +21,13 @@ impl Color {
         }
     }
 
+    /// Mischt `self` mit `other`, `percent` Anteile von `other` (0 bis 100, größere Werte
+    /// gelten als 100).
+    pub const fn mix(self, other: Self, percent: u8) -> Self {
+        let _ = (other, percent);
+        self
+    }
+
     /// Relative Luminanz nach WCAG 2 (0 schwarz, 1 weiß).
     fn luminance(self) -> f32 {
         fn linear(c: u8) -> f32 {
@@ -56,7 +63,52 @@ pub struct Theme {
     pub text_muted: Color,
     /// Hervorhebung.
     pub accent: Color,
+    /// Gedimmter Text, etwa für inaktive Beschriftungen.
+    pub text_dim: Color,
+    /// Text und Symbole auf Flächen in `accent`.
+    pub on_accent: Color,
+    /// Bedienelemente wie Chips und Knöpfe.
+    pub control: Color,
+    /// Schwebende Flächen wie Popups.
+    pub panel: Color,
+    /// Rahmen schwebender Flächen und stark abgesetzter Bereiche.
+    pub border_strong: Color,
+    /// Fläche des Lineals.
+    pub ruler: Color,
+    /// Taktlinien im Raster der Zeitleiste.
+    pub grid_bar: Color,
+    /// Schlaglinien im Raster der Zeitleiste.
+    pub grid_beat: Color,
+    /// Linie und Kopf des Abspielkopfs.
+    pub playhead: Color,
+    /// Kopfzeilen der Sektionen.
+    pub section_bg: Color,
+    /// Fläche der Akkordspur.
+    pub chord_bg: Color,
+    /// Farben der Spuren und ihrer Clips, in der Reihenfolge des Entwurfs.
+    pub track_palette: [Color; TRACK_PALETTE_LEN],
+    /// Mute, aktiv.
+    pub mute: Color,
+    /// Solo, aktiv.
+    pub solo: Color,
+    /// Aufnahme, Ring und Beschriftung.
+    pub rec: Color,
+    /// Aufnahme scharf, Füllung des Knopfs.
+    pub rec_armed: Color,
+    /// Pegelanzeige im normalen Bereich.
+    pub meter_ok: Color,
+    /// Pegelanzeige nahe der Übersteuerung.
+    pub meter_warn: Color,
+    /// Pegelanzeige bei Übersteuerung.
+    pub meter_clip: Color,
+    /// Hintergrund der Pegelanzeige und von Reglerbahnen.
+    pub meter_bg: Color,
+    /// Statusanzeige "in Ordnung", etwa Audio Gerät läuft.
+    pub status_ok: Color,
 }
+
+/// Anzahl der Farben in [`Theme::track_palette`].
+pub const TRACK_PALETTE_LEN: usize = 8;
 
 /// Darstellungsmodus der Oberfläche.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +140,27 @@ impl Theme {
             text: Color::hex(0x14171d),
             text_muted: Color::hex(0x4a5161),
             accent: Color::hex(0x2358d6),
+            text_dim: Color::hex(0),
+            on_accent: Color::hex(0),
+            control: Color::hex(0),
+            panel: Color::hex(0),
+            border_strong: Color::hex(0),
+            ruler: Color::hex(0),
+            grid_bar: Color::hex(0),
+            grid_beat: Color::hex(0),
+            playhead: Color::hex(0),
+            section_bg: Color::hex(0),
+            chord_bg: Color::hex(0),
+            track_palette: [Color::hex(0); TRACK_PALETTE_LEN],
+            mute: Color::hex(0),
+            solo: Color::hex(0),
+            rec: Color::hex(0),
+            rec_armed: Color::hex(0),
+            meter_ok: Color::hex(0),
+            meter_warn: Color::hex(0),
+            meter_clip: Color::hex(0),
+            meter_bg: Color::hex(0),
+            status_ok: Color::hex(0),
         }
     }
 
@@ -108,7 +181,34 @@ impl Theme {
             text: Color::hex(0xe6e8ee),
             text_muted: Color::hex(0xa0a6b4),
             accent: Color::hex(0x4f8cff),
+            text_dim: Color::hex(0),
+            on_accent: Color::hex(0),
+            control: Color::hex(0),
+            panel: Color::hex(0),
+            border_strong: Color::hex(0),
+            ruler: Color::hex(0),
+            grid_bar: Color::hex(0),
+            grid_beat: Color::hex(0),
+            playhead: Color::hex(0),
+            section_bg: Color::hex(0),
+            chord_bg: Color::hex(0),
+            track_palette: [Color::hex(0); TRACK_PALETTE_LEN],
+            mute: Color::hex(0),
+            solo: Color::hex(0),
+            rec: Color::hex(0),
+            rec_armed: Color::hex(0),
+            meter_ok: Color::hex(0),
+            meter_warn: Color::hex(0),
+            meter_clip: Color::hex(0),
+            meter_bg: Color::hex(0),
+            status_ok: Color::hex(0),
         }
+    }
+
+    /// Füllfarbe eines Clips: die Spurfarbe leicht über den Hintergrund gelegt.
+    pub const fn clip_fill(&self, track: Color) -> Color {
+        let _ = track;
+        self.background
     }
 
     /// Kontrastverhältnis zweier Farben nach WCAG 2, Werte von 1 bis 21.
@@ -202,6 +302,116 @@ mod tests {
         assert_eq!(ThemeMode::Light.toggled(), ThemeMode::Dark);
         for mode in MODES {
             assert_eq!(mode.toggled().toggled(), mode);
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mix_blends_by_percent() {
+        let (a, b) = (Color::hex(0x000000), Color::hex(0xffffff));
+        assert_eq!(a.mix(b, 0), a);
+        assert_eq!(a.mix(b, 100), b);
+        assert_eq!(a.mix(b, 200), b);
+        assert_eq!(a.mix(b, 50), Color::hex(0x808080));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clip_fill_is_a_faint_tint_of_the_track_colour() {
+        // Piano Clip im Entwurf: 0x232631 über Hintergrund 0x161a1e, Spurfarbe 0x9381c6.
+        let t = Theme::dark();
+        let fill = t.clip_fill(t.track_palette[2]);
+        assert_ne!(fill, t.background);
+        let d = |a: u8, b: u8| a.abs_diff(b);
+        assert!(d(fill.r, 0x23) <= 3 && d(fill.g, 0x26) <= 3 && d(fill.b, 0x31) <= 3);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn song_text_colours_are_readable_in_both_themes() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            assert!(Theme::contrast_ratio(t.text, t.surface) >= 7.0, "{mode:?}");
+            assert!(
+                Theme::contrast_ratio(t.text_muted, t.surface) >= 4.5,
+                "{mode:?}"
+            );
+            assert!(
+                Theme::contrast_ratio(t.text_dim, t.background) >= 3.0,
+                "{mode:?}"
+            );
+            assert!(Theme::contrast_ratio(t.text, t.control) >= 7.0, "{mode:?}");
+            assert!(
+                Theme::contrast_ratio(t.text, t.section_bg) >= 7.0,
+                "{mode:?}"
+            );
+            assert!(Theme::contrast_ratio(t.text, t.chord_bg) >= 7.0, "{mode:?}");
+            assert!(Theme::contrast_ratio(t.text, t.panel) >= 7.0, "{mode:?}");
+            assert!(
+                Theme::contrast_ratio(t.text_muted, t.ruler) >= 4.5,
+                "{mode:?}"
+            );
+            assert!(
+                Theme::contrast_ratio(t.on_accent, t.accent) >= 1.8,
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn signal_colours_are_visible_against_the_background() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            let signals = [
+                t.playhead,
+                t.mute,
+                t.solo,
+                t.rec,
+                t.meter_ok,
+                t.meter_warn,
+                t.meter_clip,
+                t.status_ok,
+            ];
+            for c in signals {
+                assert!(
+                    Theme::contrast_ratio(c, t.background) >= 3.0,
+                    "{mode:?} {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn track_palette_has_eight_distinct_visible_colours() {
+        const { assert!(TRACK_PALETTE_LEN == 8) };
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            assert_eq!(t.track_palette.len(), TRACK_PALETTE_LEN);
+            for (i, c) in t.track_palette.iter().enumerate() {
+                assert!(
+                    Theme::contrast_ratio(*c, t.background) >= 3.0,
+                    "{mode:?} {i}"
+                );
+                for d in &t.track_palette[i + 1..] {
+                    assert_ne!(c, d, "{mode:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn song_surfaces_are_distinct_from_the_background() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            assert_ne!(t.control, t.background, "{mode:?}");
+            assert_ne!(t.panel, t.background, "{mode:?}");
+            assert_ne!(t.section_bg, t.background, "{mode:?}");
+            assert_ne!(t.grid_bar, t.background, "{mode:?}");
+            assert_ne!(t.rec, t.accent, "{mode:?}");
+            assert_ne!(t.rec, t.rec_armed, "{mode:?}");
         }
     }
 }
