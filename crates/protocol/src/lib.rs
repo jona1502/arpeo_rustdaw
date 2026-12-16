@@ -32,11 +32,15 @@
 
 use rustdaw_model::{ParamId, TrackId};
 
-/// Version des Protokolls, hier Version 1.
+/// Version des Protokolls, hier Version 2.
 ///
 /// Neue Varianten in [`Command`] oder [`Event`] erhöhen den Wert. Siehe die Crate
 /// Dokumentation zur Versionierung.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// * Version 1: Transport, Tempo, Parameter, Steps, Playhead und Pegel (ADR 0002).
+/// * Version 2: [`Command::Seek`], [`Command::SetLoop`] und [`Event::Position`] für die
+///   Wiedergabe über den ganzen Song (ADR 0019). [`Event::Playhead`] bleibt für den Übergang.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Befehl von der Oberfläche an die Engine.
 ///
@@ -153,11 +157,6 @@ mod tests {
     fn assert_copy<T: Copy>() {}
 
     #[test]
-    fn protocol_version_is_1() {
-        assert_eq!(PROTOCOL_VERSION, 1);
-    }
-
-    #[test]
     fn all_protocol_types_are_copy() {
         assert_copy::<Command>();
         assert_copy::<Event>();
@@ -241,7 +240,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn protocol_version_is_2() {
         assert_eq!(PROTOCOL_VERSION, 2);
     }
