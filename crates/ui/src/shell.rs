@@ -8,7 +8,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions,
+    deferred, div, px,
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
@@ -1120,8 +1121,10 @@ impl Render for Shell {
             .size_full()
             .child(root)
             .children(effect_windows)
-            .children(palette)
-            .children(audio_window)
+            // Effektfenster sind verzögert gezeichnet (Priorität 3). Palette und Audio
+            // Einstellungen sind modal und liegen deshalb mit höherer Priorität darüber.
+            .children(palette.map(|p| deferred(p).with_priority(5)))
+            .children(audio_window.map(|w| deferred(w).with_priority(5)))
             .children(frame_overlay)
     }
 }
