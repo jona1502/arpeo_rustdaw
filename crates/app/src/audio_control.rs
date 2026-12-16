@@ -6,8 +6,6 @@
 //! Auswahl wird gespeichert. Scheitert es, bleiben Stream, Engine, Anzeige und Datei wie sie
 //! waren.
 
-#![allow(unused_imports, dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -40,26 +38,111 @@ pub fn caps_from_ranges(
     ranges: &[ConfigRange],
     output: bool,
 ) -> Option<DeviceCaps> {
-    let _ = (name, is_default, default_rate, ranges, output);
-    None
+    let used: Vec<&ConfigRange> = ranges.iter().filter(|r| r.f32 || !output).collect();
+    if used.is_empty() {
+        return None;
+    }
+    let mut channels: Vec<u16> = used.iter().map(|r| r.channels).collect();
+    channels.sort_unstable();
+    channels.dedup();
+    let mut sample_rates: Vec<u32> = STANDARD_RATES
+        .into_iter()
+        .filter(|rate| {
+            used.iter()
+                .any(|r| (r.min_rate..=r.max_rate).contains(rate))
+        })
+        .collect();
+    if let Some(rate) = default_rate.filter(|r| !sample_rates.contains(r)) {
+        sample_rates.push(rate);
+        sample_rates.sort_unstable();
+    }
+    let buffer = used
+        .iter()
+        .filter_map(|r| r.buffer)
+        .reduce(|(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+    Some(DeviceCaps {
+        name,
+        is_default,
+        channels,
+        sample_rates,
+        default_rate,
+        buffer,
+    })
+}
+
+/// Fragt Ausgabe- und Eingabegeräte des Standard Hosts ab. Läuft im Thread des Hosts, die
+/// Abfrage über ALSA kann lange dauern.
+fn enumerate() -> Result<DeviceList, String> {
+    use crate::stream_host::ranges_of;
+    use cpal::traits::{DeviceTrait, HostTrait};
+
+    let host = cpal::default_host();
+    let default_out = host.default_output_device().and_then(|d| d.name().ok());
+    let default_in = host.default_input_device().and_then(|d| d.name().ok());
+    let outputs = host
+        .output_devices()
+        .map_err(|e| e.to_string())?
+        .filter_map(|d| {
+            let name = d.name().ok()?;
+            let ranges = ranges_of(d.supported_output_configs().ok()?);
+            let default_rate = d.default_output_config().ok().map(|c| c.sample_rate().0);
+            let is_default = default_out.as_deref() == Some(name.as_str());
+            caps_from_ranges(name, is_default, default_rate, &ranges, true)
+        })
+        .collect();
+    let inputs = host
+        .input_devices()
+        .map(|devices| {
+            devices
+                .filter_map(|d| {
+                    let name = d.name().ok()?;
+                    let ranges = ranges_of(d.supported_input_configs().ok()?);
+                    let default_rate = d.default_input_config().ok().map(|c| c.sample_rate().0);
+                    let is_default = default_in.as_deref() == Some(name.as_str());
+                    caps_from_ranges(name, is_default, default_rate, &ranges, false)
+                })
+                .collect()
+        })
+        // Ohne Eingabegeräte ist die Liste leer, das ist kein Grund, die Ausgabe zu verweigern.
+        .unwrap_or_default();
+    Ok(DeviceList {
+        host: host.id().name().to_owned(),
+        outputs,
+        inputs,
+    })
+}
+
+/// Eine laufende Geräteabfrage. Eine stille meldet nur, was sie zur Prüfung der gemerkten
+/// Eingabe braucht, und erzeugt kein [`AudioEvent::Devices`].
+struct PendingDevices {
+    reply: Receiver<Result<DeviceList, String>>,
+    silent: bool,
+}
+
+/// Eine laufende Anwendung samt der Auswahl, die sie erreichen will.
+struct PendingApply {
+    reply: Receiver<Started>,
+    selection: AudioSelection,
+}
+
+struct State {
+    current: AudioSelection,
+    queue: VecDeque<AudioEvent>,
+    devices: Option<PendingDevices>,
+    apply: Option<PendingApply>,
 }
 
 /// Die Steuerung der Ausgabe, wie die Oberfläche sie sieht.
-#[allow(dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
 pub struct AudioController {
     parts: BridgeParts,
     conf_path: Option<PathBuf>,
     state: RefCell<State>,
 }
 
-#[allow(dead_code)] // Rumpf, die Umsetzung folgt im nächsten Commit
-struct State {
-    current: AudioSelection,
-    queue: VecDeque<AudioEvent>,
-}
-
 impl AudioController {
-    /// Neue Steuerung für die laufende Ausgabe `running`.
+    /// Neue Steuerung für die laufende Ausgabe `running`. `conf` ist die gemerkte Auswahl (von
+    /// ihr kommt das Eingabegerät, das nur gemerkt wird), `conf_path` der Ort zum Speichern,
+    /// `notices` sind Meldungen vom Start, die die Oberfläche zeigen soll.
     pub fn new(
         parts: BridgeParts,
         running: &Opened,
@@ -67,51 +150,189 @@ impl AudioController {
         conf_path: Option<PathBuf>,
         notices: Vec<String>,
     ) -> Self {
-        let _ = (running, conf, notices);
+        let state = State {
+            current: AudioSelection {
+                output: Some(running.device.clone()),
+                input: conf.input.clone(),
+                sample_rate: Some(running.sample_rate),
+                buffer: running.buffer,
+            },
+            queue: notices.into_iter().map(AudioEvent::Notice).collect(),
+            devices: None,
+            apply: None,
+        };
         Self {
             parts,
             conf_path,
-            state: RefCell::new(State {
-                current: AudioSelection::default(),
-                queue: VecDeque::new(),
-            }),
+            state: RefCell::new(state),
         }
     }
 
-    /// Prüft im Hintergrund, ob das gemerkte Eingabegerät noch da ist.
-    pub fn check_saved_input(&self) {}
-
-    fn finish_devices(state: &mut State, silent: bool, result: Result<DeviceList, String>) {
-        let _ = (state, silent, result);
+    /// Fragt die Geräte im Hintergrund ab und prüft, ob das gemerkte Eingabegerät noch da ist.
+    /// Fehlt es, gilt das Standardgerät und die Oberfläche bekommt eine Meldung.
+    pub fn check_saved_input(&self) {
+        self.start_devices(true);
     }
 
+    fn start_devices(&self, silent: bool) {
+        let mut state = self.state.borrow_mut();
+        if state.devices.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.parts.host.run(move |_| {
+            let _ = tx.send(enumerate());
+        });
+        state.devices = Some(PendingDevices { reply: rx, silent });
+    }
+
+    /// Verarbeitet eine fertige Geräteabfrage.
+    fn finish_devices(state: &mut State, silent: bool, result: Result<DeviceList, String>) {
+        if let (Ok(list), Some(wanted)) = (&result, state.current.input.clone())
+            && list.input(&wanted).is_none()
+            && let Some(fallback) = list.default_input()
+        {
+            state.queue.push_back(AudioEvent::Notice(format!(
+                "Eingabegerät \"{wanted}\" nicht gefunden, Standard \"{}\" gewählt",
+                fallback.name
+            )));
+            state.current.input = Some(fallback.name.clone());
+        }
+        if !silent {
+            state.queue.push_back(AudioEvent::Devices(result));
+        }
+    }
+
+    /// Schließt ein erfolgreiches Anwenden ab: neue Engine einhängen, Zähler zurücksetzen,
+    /// Auswahl merken und speichern, und der Oberfläche melden, was jetzt läuft.
     fn complete_apply(&self, wanted: AudioSelection, opened: Opened, handle: EngineHandle) {
-        let _ = (wanted, opened, handle);
+        self.parts.core.borrow_mut().adopt(handle);
+        self.parts.health.reset();
+        let selection = AudioSelection {
+            output: Some(opened.device.clone()),
+            input: wanted.input,
+            sample_rate: Some(opened.sample_rate),
+            buffer: opened.buffer,
+        };
+        let mut state = self.state.borrow_mut();
+        state.current = selection.clone();
+        if let Some(path) = &self.conf_path {
+            let conf = AudioConf {
+                output: selection.output.clone(),
+                input: selection.input.clone(),
+                sample_rate: selection.sample_rate,
+                buffer: selection.buffer,
+            };
+            if let Err(err) = audio_conf::save(path, &conf) {
+                state.queue.push_back(AudioEvent::Notice(format!(
+                    "Auswahl nicht gespeichert: {err}"
+                )));
+            }
+        }
+        state.queue.push_back(AudioEvent::Applied {
+            selection,
+            info: AudioInfo {
+                host: opened.host,
+                sample_rate: opened.sample_rate,
+                buffer: opened.buffer,
+            },
+        });
     }
 }
 
 impl AudioDevices for AudioController {
-    fn request_devices(&self) {}
+    fn request_devices(&self) {
+        self.start_devices(false);
+    }
 
     fn apply(&self, selection: &AudioSelection) {
-        let _ = (
-            selection,
-            start_output,
-            &Receiver::<Started>::try_recv,
-            TryRecvError::Empty,
+        let mut state = self.state.borrow_mut();
+        if state.apply.is_some() {
+            state.queue.push_back(AudioEvent::Failed(
+                "Die vorherige Änderung läuft noch".to_owned(),
+            ));
+            return;
+        }
+        let plan = StreamPlan {
+            output: selection.output.clone(),
+            sample_rate: selection.sample_rate,
+            buffer: selection.buffer,
+        };
+        let reply = start_output(
+            &self.parts.host,
+            plan,
+            &self.parts.core.borrow(),
+            &self.parts.health,
         );
+        state.apply = Some(PendingApply {
+            reply,
+            selection: selection.clone(),
+        });
     }
 
     fn poll(&self, sink: &mut dyn FnMut(AudioEvent)) {
-        let _ = sink;
+        let finished_devices = {
+            let state = self.state.borrow();
+            match state
+                .devices
+                .as_ref()
+                .map(|p| (p.reply.try_recv(), p.silent))
+            {
+                Some((Ok(result), silent)) => Some((result, silent)),
+                Some((Err(TryRecvError::Disconnected), silent)) => Some((
+                    Err("der Audio Thread ist nicht erreichbar".to_owned()),
+                    silent,
+                )),
+                _ => None,
+            }
+        };
+        if let Some((result, silent)) = finished_devices {
+            let mut state = self.state.borrow_mut();
+            state.devices = None;
+            Self::finish_devices(&mut state, silent, result);
+        }
+        let finished_apply = {
+            let state = self.state.borrow();
+            state.apply.as_ref().map(|p| p.reply.try_recv())
+        };
+        match finished_apply {
+            Some(Ok(Ok((opened, handle)))) => {
+                let wanted = self
+                    .state
+                    .borrow_mut()
+                    .apply
+                    .take()
+                    .map(|p| p.selection)
+                    .unwrap_or_default();
+                self.complete_apply(wanted, opened, handle);
+            }
+            Some(Ok(Err(message))) => {
+                let mut state = self.state.borrow_mut();
+                state.apply = None;
+                state.queue.push_back(AudioEvent::Failed(message));
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                let mut state = self.state.borrow_mut();
+                state.apply = None;
+                state.queue.push_back(AudioEvent::Failed(
+                    "der Audio Thread ist nicht erreichbar".to_owned(),
+                ));
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
+        // Erst herausnehmen, damit `sink` die Steuerung wieder aufrufen darf.
+        let events: Vec<AudioEvent> = self.state.borrow_mut().queue.drain(..).collect();
+        for event in events {
+            sink(event);
+        }
     }
 
     fn current(&self) -> AudioSelection {
-        AudioSelection::default()
+        self.state.borrow().current.clone()
     }
 
     fn dropouts(&self) -> Option<u32> {
-        None
+        Some(self.parts.health.dropouts())
     }
 }
 
@@ -145,7 +366,6 @@ mod tests {
     // Geräte aus Bereichen
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rates_are_the_standard_ones_inside_a_range_plus_the_default() {
         let r = [range(2, 44_100, 48_000, true, None)];
         let c = caps_from_ranges("X".into(), true, Some(48_000), &r, true).unwrap();
@@ -157,7 +377,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_output_without_f32_is_dropped_but_an_input_keeps_every_format() {
         let r = [range(2, 44_100, 48_000, false, None)];
         assert!(caps_from_ranges("X".into(), false, None, &r, true).is_none());
@@ -166,7 +385,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn channels_are_sorted_and_unique() {
         let r = [
             range(8, 48_000, 48_000, true, None),
@@ -179,7 +397,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_buffer_range_is_the_union_of_the_known_ranges() {
         let r = [
             range(2, 48_000, 48_000, true, Some((64, 512))),
@@ -268,7 +485,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_start_state_is_what_runs_plus_the_saved_input() {
         let (c, _core, _old) = controller(None);
         assert_eq!(
@@ -284,7 +500,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn start_notices_reach_the_window() {
         let (core, _old) = BridgeCore::demo(48_000.0);
         let parts = BridgeParts {
@@ -303,7 +518,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_failed_apply_keeps_the_stream_the_engine_the_state_and_the_file() {
         let dir = TempDir::new("fail");
         let path = dir.0.join("audio.conf");
@@ -332,7 +546,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_second_apply_while_one_runs_is_refused() {
         let (c, _core, _old) = controller(None);
         let wish = AudioSelection {
@@ -351,7 +564,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_finished_apply_swaps_the_engine_resets_the_counters_saves_and_reports() {
         let dir = TempDir::new("ok");
         let path = dir.0.join("sub").join("audio.conf");
@@ -403,7 +615,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_save_that_fails_is_reported_but_the_new_output_still_counts() {
         let dir = TempDir::new("nosave");
         // Unter einer Datei lässt sich kein Ordner anlegen.
@@ -443,7 +654,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_saved_input_that_is_gone_becomes_the_default_with_a_notice() {
         let (c, _core, _old) = controller(None);
         {
@@ -457,7 +667,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_saved_input_that_exists_is_kept_and_a_visible_query_reports_the_list() {
         let (c, _core, _old) = controller(None);
         {
