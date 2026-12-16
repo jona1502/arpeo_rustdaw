@@ -560,6 +560,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn timeline_lists_the_marker_keys_and_gestures() {
+        let groups = all_groups(&default_registry());
+        let timeline = rows_of(&groups, "Zeitleiste");
+        assert!(has_row(timeline, "M"));
+        assert!(has_row(timeline, ","));
+        assert!(has_row(timeline, "."));
+        let mouse = rows_of(&groups, "Maus");
+        assert!(has_row(mouse, "Klick auf einen Marker"));
+        assert!(has_row(mouse, "Ziehen eines Markers"));
+        assert!(has_row(mouse, "Doppelklick auf einen Marker"));
+        assert!(has_row(mouse, "Rechtsklick auf einen Marker"));
+    }
+
+    #[test]
     fn empty_filter_shows_everything() {
         let registry = default_registry();
         let state = ShortcutsState::new(&registry);

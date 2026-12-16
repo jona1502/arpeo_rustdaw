@@ -113,6 +113,12 @@ pub const VIEW_TOGGLE_FOLLOW: CommandId = CommandId("view.toggle_follow");
 pub const VIEW_FIT_ALL: CommandId = CommandId("view.fit_all");
 /// Kennung: die Zeitleiste auf die gewählten Clips zoomen.
 pub const VIEW_FIT_SELECTION: CommandId = CommandId("view.fit_selection");
+/// Kennung: einen Marker am Abspielkopf setzen.
+pub const MARKER_ADD: CommandId = CommandId("marker.add");
+/// Kennung: zum vorigen Marker springen.
+pub const MARKER_PREV: CommandId = CommandId("marker.prev");
+/// Kennung: zum nächsten Marker springen.
+pub const MARKER_NEXT: CommandId = CommandId("marker.next");
 /// Kennung: Fenster Audio Einstellungen öffnen.
 pub const AUDIO_SETTINGS: CommandId = CommandId("audio.settings");
 /// Kennung: Fenster Einstellungen öffnen (Theme, Auto BPM, Raster, Browser).
@@ -604,6 +610,25 @@ mod tests {
             // Die Tasten gelten nur im Kontext der Zeitleiste.
             assert!(info.default_keys.is_empty());
         }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_the_marker_commands_without_global_keys() {
+        let r = default_registry();
+        for (id, text, title) in [
+            (MARKER_ADD, "marker.add", "Marker setzen"),
+            (MARKER_PREV, "marker.prev", "Zum vorigen Marker springen"),
+            (MARKER_NEXT, "marker.next", "Zum nächsten Marker springen"),
+        ] {
+            let info = r.get(id).expect("Befehl fehlt");
+            assert_eq!(info.id.as_str(), text);
+            assert_eq!(info.title, title);
+            assert_eq!(info.category, "Marker");
+            // M, Komma und Punkt gelten nur im Kontext der Zeitleiste.
+            assert!(info.default_keys.is_empty());
+        }
+        assert!(search(&r, "marker").contains(&MARKER_ADD));
     }
 
     #[test]
