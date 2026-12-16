@@ -11,14 +11,16 @@ pub fn selected_clip(
     project: &Project,
     selected: Option<(TrackId, ClipId)>,
 ) -> Option<(TrackId, Clip, Rgb)> {
-    let _ = (project, selected);
-    None
+    let (track_id, clip_id) = selected?;
+    let track = project.track(track_id)?;
+    let clip = track.clips.iter().find(|c| c.id == clip_id)?;
+    Some((track_id, clip.clone(), track.color))
 }
 
 /// Taktart am Anfang des Clips, nach ihr rastet die Piano Roll.
 pub fn clip_meter(project: &Project, clip: &Clip) -> TimeSig {
-    let _ = clip;
-    project.tempo_map.time_sig_at_bar(1)
+    let map = &project.tempo_map;
+    map.time_sig_at_bar(map.tick_to_barbeat(clip.start).bar)
 }
 
 #[cfg(test)]
@@ -51,7 +53,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn selected_clip_comes_with_its_track_colour() {
         let p = project();
         let (track, clip, color) = selected_clip(&p, Some((TrackId(0), ClipId(7)))).expect("clip");
