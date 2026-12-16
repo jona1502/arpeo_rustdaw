@@ -7,46 +7,108 @@
 //! gedrückt). MIDI Clips haben keinen Inhalt in diesem Sinn (`offset` wirkt dort nicht), für sie
 //! gibt es keinen Zug.
 
-use rustdaw_model::{Clip, ClipId, Project, TrackId};
+use rustdaw_model::{Clip, ClipContent, ClipId, Project, Tick, TrackId};
 
-use super::edit::{Pointer, Preview, ReplaceClipEdit};
+use super::edit::{
+    ClipEditKind, ClipPlacement, DRAG_THRESHOLD_PX, Pointer, Preview, ReplaceClipEdit,
+};
 
 /// Ein laufender Zug am Inhalt eines Clips.
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Die Felder liest erst die Umsetzung im nächsten Commit.
 pub struct ContentSlip {
     track: TrackId,
     origin: Clip,
     grab_tick: f64,
     down_px: (f32, f32),
     active: bool,
-    offset: rustdaw_model::Tick,
+    index: usize,
+    offset: Tick,
 }
 
 impl ContentSlip {
     /// Beginnt den Zug an `clip` auf `track`. `None`, wenn es den Clip dort nicht gibt oder er
     /// kein Audio Clip ist.
     pub fn begin(
-        _project: &Project,
-        _track: TrackId,
-        _clip: ClipId,
-        _pointer: Pointer,
+        project: &Project,
+        track: TrackId,
+        clip: ClipId,
+        pointer: Pointer,
     ) -> Option<Self> {
-        None
+        let found = project.track(track)?;
+        let index = found.clips.iter().position(|c| c.id == clip)?;
+        let origin = found.clips.get(index)?.clone();
+        if !matches!(origin.content, ClipContent::Audio { .. }) {
+            return None;
+        }
+        Some(Self {
+            track,
+            offset: origin.offset,
+            origin,
+            index,
+            grab_tick: if pointer.tick.is_finite() {
+                pointer.tick
+            } else {
+                0.0
+            },
+            down_px: pointer.px,
+            active: false,
+        })
     }
 
     /// Führt den Offset zum Zeigerstand nach. Unterhalb der Zugschwelle passiert nichts.
-    pub fn update(&mut self, _pointer: Pointer) {}
+    pub fn update(&mut self, pointer: Pointer) {
+        if !pointer.tick.is_finite() {
+            return;
+        }
+        if !self.active {
+            let (dx, dy) = (pointer.px.0 - self.down_px.0, pointer.px.1 - self.down_px.1);
+            // NaN vergleicht falsch und bleibt unter der Schwelle.
+            if dx.hypot(dy) >= DRAG_THRESHOLD_PX {
+                self.active = true;
+            } else {
+                return;
+            }
+        }
+        // Nach rechts wandert der Inhalt mit, der Offset wird kleiner. `as` sättigt.
+        let delta = pointer.tick - self.grab_tick;
+        self.offset = Tick((self.origin.offset.0 as f64 - delta).round().max(0.0) as u64);
+    }
 
     /// Die Vorschau, erst wenn die Schwelle überschritten ist.
     pub fn preview(&self) -> Option<Preview> {
-        None
+        self.active.then_some(Preview {
+            clip: self.origin.id,
+            track: self.track,
+            start: self.origin.start,
+            length: self.origin.length,
+            offset: self.offset,
+            copy: false,
+        })
     }
 
     /// Beendet den Zug. Der Edit ersetzt den Clip an seinem Platz, `None` ohne echten Zug oder
     /// wenn der Offset gleich bleibt.
     pub fn finish(self) -> Option<ReplaceClipEdit> {
-        None
+        if !self.active || self.offset == self.origin.offset {
+            return None;
+        }
+        let before = ClipPlacement {
+            track: self.track,
+            index: self.index,
+            clip: self.origin.clone(),
+        };
+        Some(ReplaceClipEdit {
+            kind: ClipEditKind::Slip,
+            after: Some(ClipPlacement {
+                clip: Clip {
+                    offset: self.offset,
+                    ..self.origin
+                },
+                ..before.clone()
+            }),
+            before: Some(before),
+            also: None,
+        })
     }
 }
 
@@ -97,7 +159,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_audio_clips_slip() {
         let p = project();
         assert!(ContentSlip::begin(&p, TrackId(1), ClipId(1), ptr(2500.0)).is_some());
@@ -107,7 +168,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_right_moves_the_content_right_and_lowers_the_offset() {
         let p = project();
         let mut s = ContentSlip::begin(&p, TrackId(1), ClipId(1), ptr(2500.0)).expect("Zug");
@@ -129,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_offset_never_goes_below_zero() {
         let p = project();
         let mut s = ContentSlip::begin(&p, TrackId(1), ClipId(1), ptr(2500.0)).expect("Zug");
@@ -141,7 +200,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn finishing_writes_one_in_place_edit() {
         let p = project();
         let mut s = ContentSlip::begin(&p, TrackId(1), ClipId(1), ptr(2500.0)).expect("Zug");
@@ -160,7 +218,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_click_or_a_return_to_the_start_is_no_edit() {
         let p = project();
         let s = ContentSlip::begin(&p, TrackId(1), ClipId(1), ptr(2500.0)).expect("Zug");
