@@ -58,8 +58,17 @@ impl Control {
     /// Index des Segments einer Wahl, dessen Wert `value` am nächsten liegt. Bei anderen
     /// Bedienelementen und bei nicht endlichem Wert 0.
     pub fn choice_index(&self, value: f32) -> usize {
-        let _ = value;
-        0
+        let Self::Choice { values, .. } = self else {
+            return 0;
+        };
+        if !value.is_finite() {
+            return 0;
+        }
+        values
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1 - value).abs().total_cmp(&(b.1 - value).abs()))
+            .map_or(0, |(i, _)| i)
     }
 }
 
@@ -86,14 +95,20 @@ impl FxParam {
 }
 
 impl FxKind {
-    /// Die Art zum Effektnamen im Modell ("EQ", "Delay", "Reverb", "Limiter"), `None` für
-    /// alle anderen Namen.
+    /// Die Art zum Effektnamen im Modell ("EQ", "Comp", "Sat", "Delay", "Reverb", "Limiter",
+    /// "Chorus", "Flanger", "Phaser", "Bitcrusher"), `None` für alle anderen Namen (DeEss, Gate).
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "EQ" => Some(Self::Eq),
             "Delay" => Some(Self::Delay),
             "Reverb" => Some(Self::Reverb),
             "Limiter" => Some(Self::Limiter),
+            "Comp" => Some(Self::Compressor),
+            "Chorus" => Some(Self::Chorus),
+            "Flanger" => Some(Self::Flanger),
+            "Phaser" => Some(Self::Phaser),
+            "Sat" => Some(Self::Saturation),
+            "Bitcrusher" => Some(Self::Bitcrusher),
             _ => None,
         }
     }
@@ -104,12 +119,12 @@ impl FxKind {
             Self::Eq => EQ_BANDS * 4,
             Self::Delay | Self::Reverb => 5,
             Self::Limiter => 2,
-            Self::Compressor
-            | Self::Chorus
-            | Self::Flanger
-            | Self::Phaser
-            | Self::Saturation
-            | Self::Bitcrusher => 0,
+            Self::Compressor => COMPRESSOR.len(),
+            Self::Chorus => CHORUS.len(),
+            Self::Flanger => FLANGER.len(),
+            Self::Phaser => PHASER.len(),
+            Self::Saturation => SATURATION.len(),
+            Self::Bitcrusher => BITCRUSHER.len(),
         }
     }
 
@@ -120,12 +135,12 @@ impl FxKind {
             Self::Delay => DELAY.get(index).copied(),
             Self::Reverb => REVERB.get(index).copied(),
             Self::Limiter => LIMITER.get(index).copied(),
-            Self::Compressor
-            | Self::Chorus
-            | Self::Flanger
-            | Self::Phaser
-            | Self::Saturation
-            | Self::Bitcrusher => None,
+            Self::Compressor => COMPRESSOR.get(index).copied(),
+            Self::Chorus => CHORUS.get(index).copied(),
+            Self::Flanger => FLANGER.get(index).copied(),
+            Self::Phaser => PHASER.get(index).copied(),
+            Self::Saturation => SATURATION.get(index).copied(),
+            Self::Bitcrusher => BITCRUSHER.get(index).copied(),
         }
     }
 }
@@ -228,6 +243,161 @@ const LIMITER: [FxParam; 2] = [
         "Release",
         KnobSpec::new(1.0, 2000.0, 100.0, Mapping::Log, Unit::Ms),
     ),
+];
+
+/// Ein Schalter als Tabelleneintrag.
+const fn toggle(name: &'static str, default: bool) -> FxParam {
+    FxParam {
+        name,
+        control: Control::Toggle { default },
+    }
+}
+
+/// Eine Wahl als Tabelleneintrag.
+const fn choice(
+    name: &'static str,
+    labels: &'static [&'static str],
+    values: &'static [f32],
+    default: usize,
+) -> FxParam {
+    FxParam {
+        name,
+        control: Control::Choice {
+            labels,
+            values,
+            default,
+        },
+    }
+}
+
+/// Anteil von `-limit` bis `limit` als Prozent, mit Vorzeichen (Rückkopplung).
+const fn signed(default: f32, limit: f32) -> KnobSpec {
+    KnobSpec::new(-limit, limit, default, Mapping::Linear, Unit::Percent)
+}
+
+/// Kompressor: Schwelle, Verhältnis, Knie, Anstieg, Rückstellung, Ausgleich, Mischung,
+/// Auto Rückstellung, Auto Ausgleich, Detektor, Hochpass im Detektor (0 aus), Kanalkopplung.
+const COMPRESSOR: [FxParam; 12] = [
+    knob(
+        "Schwelle",
+        KnobSpec::new(-80.0, 0.0, -18.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Ratio",
+        KnobSpec::new(1.0, 100.0, 2.0, Mapping::Log, Unit::None),
+    ),
+    knob(
+        "Knie",
+        KnobSpec::new(0.0, 48.0, 6.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Attack",
+        KnobSpec::new(0.01, 500.0, 10.0, Mapping::Log, Unit::Ms),
+    ),
+    knob(
+        "Release",
+        KnobSpec::new(1.0, 5000.0, 100.0, Mapping::Log, Unit::Ms),
+    ),
+    knob(
+        "Makeup",
+        KnobSpec::new(-24.0, 36.0, 0.0, Mapping::Linear, Unit::Db),
+    ),
+    knob("Mix", percent(1.0, 1.0)),
+    toggle("Auto Release", false),
+    toggle("Auto Makeup", false),
+    choice("Detektor", &["Spitze", "RMS"], &[0.0, 1.0], 0),
+    knob(
+        "Hochpass",
+        KnobSpec::new(0.0, 2000.0, 0.0, Mapping::Log, Unit::Hz),
+    ),
+    knob("Link", percent(1.0, 1.0)),
+];
+
+/// Chorus: Rate, Tiefe, Verzögerung, Rückkopplung, Mischung, Breite, Stimmen.
+const CHORUS: [FxParam; 7] = [
+    knob(
+        "Rate",
+        KnobSpec::new(0.05, 10.0, 0.8, Mapping::Log, Unit::Hz),
+    ),
+    knob("Tiefe", percent(0.5, 1.0)),
+    knob(
+        "Delay",
+        KnobSpec::new(5.0, 30.0, 12.0, Mapping::Linear, Unit::Ms),
+    ),
+    knob("Feedback", signed(0.0, 0.8)),
+    knob("Mix", percent(0.5, 1.0)),
+    knob("Breite", percent(1.0, 1.0)),
+    choice("Stimmen", &["2", "3"], &[2.0, 3.0], 1),
+];
+
+/// Flanger: Rate, Tiefe, Verzögerung, Rückkopplung, Mischung, Stereo Versatz.
+const FLANGER: [FxParam; 6] = [
+    knob(
+        "Rate",
+        KnobSpec::new(0.01, 20.0, 0.3, Mapping::Log, Unit::Hz),
+    ),
+    knob("Tiefe", percent(0.7, 1.0)),
+    knob(
+        "Delay",
+        KnobSpec::new(0.2, 8.0, 2.0, Mapping::Log, Unit::Ms),
+    ),
+    knob("Feedback", signed(0.5, 0.95)),
+    knob("Mix", percent(0.5, 1.0)),
+    knob("Versatz", percent(0.5, 1.0)),
+];
+
+/// Phaser: Rate, Tiefe, Mittenfrequenz, Rückkopplung, Mischung, Stereo Versatz, Stufen.
+const PHASER: [FxParam; 7] = [
+    knob(
+        "Rate",
+        KnobSpec::new(0.01, 20.0, 0.4, Mapping::Log, Unit::Hz),
+    ),
+    knob("Tiefe", percent(0.7, 1.0)),
+    knob(
+        "Mitte",
+        KnobSpec::new(100.0, 8000.0, 1000.0, Mapping::Log, Unit::Hz),
+    ),
+    knob("Feedback", signed(0.3, 0.95)),
+    knob("Mix", percent(0.5, 1.0)),
+    knob("Versatz", percent(0.5, 1.0)),
+    choice("Stufen", &["4", "6", "8", "12"], &[4.0, 6.0, 8.0, 12.0], 0),
+];
+
+/// Sättigung: Kennlinie, Drive, Ausgangspegel, Mischung, Klang, 2x Oversampling.
+const SATURATION: [FxParam; 6] = [
+    choice(
+        "Kennlinie",
+        &["Weich", "Hart", "Röhre", "Faltung"],
+        &[0.0, 1.0, 2.0, 3.0],
+        0,
+    ),
+    knob(
+        "Drive",
+        KnobSpec::new(0.0, 40.0, 6.0, Mapping::Linear, Unit::Db),
+    ),
+    knob(
+        "Output",
+        KnobSpec::new(-24.0, 12.0, 0.0, Mapping::Linear, Unit::Db),
+    ),
+    knob("Mix", percent(1.0, 1.0)),
+    knob(
+        "Klang",
+        KnobSpec::new(200.0, 20_000.0, 20_000.0, Mapping::Log, Unit::Hz),
+    ),
+    toggle("2x Oversampling", true),
+];
+
+/// Bitcrusher: Bittiefe, Ziel Abtastrate, Mischung.
+const BITCRUSHER: [FxParam; 3] = [
+    knob(
+        "Bits",
+        KnobSpec::new(1.0, 24.0, 8.0, Mapping::Linear, Unit::None),
+    ),
+    knob(
+        "Rate",
+        KnobSpec::new(100.0, 192_000.0, 12_000.0, Mapping::Log, Unit::Hz),
+    ),
+    knob("Mix", percent(1.0, 1.0)),
 ];
 
 #[cfg(test)]
@@ -409,7 +579,6 @@ mod tests {
     ];
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_names_map_to_kinds() {
         for (name, kind) in [
             ("Comp", FxKind::Compressor),
@@ -424,7 +593,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_counts_match_the_engine_table() {
         let counts = [12, 7, 6, 7, 6, 3];
         for (kind, count) in NEW_KINDS.into_iter().zip(counts) {
@@ -435,7 +603,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn compressor_table_matches_the_engine() {
         let k = FxKind::Compressor;
         check(k, 0, (-80.0, 0.0, -18.0, Linear, Db));
@@ -453,7 +620,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chorus_table_matches_the_engine() {
         let k = FxKind::Chorus;
         check(k, 0, (0.05, 10.0, 0.8, Log, Hz));
@@ -466,7 +632,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flanger_table_matches_the_engine() {
         let k = FxKind::Flanger;
         check(k, 0, (0.01, 20.0, 0.3, Log, Hz));
@@ -478,7 +643,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn phaser_table_matches_the_engine() {
         let k = FxKind::Phaser;
         check(k, 0, (0.01, 20.0, 0.4, Log, Hz));
@@ -495,7 +659,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn saturation_table_matches_the_engine() {
         let k = FxKind::Saturation;
         let mode = choice(k, 0);
@@ -515,7 +678,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bitcrusher_table_matches_the_engine() {
         let k = FxKind::Bitcrusher;
         check(k, 0, (1.0, 24.0, 8.0, Linear, NoUnit));
@@ -524,7 +686,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_defaults_lie_inside_their_ranges() {
         for kind in NEW_KINDS {
             for i in 0..kind.param_count() {
@@ -550,7 +711,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn choice_index_picks_the_nearest_value() {
         let stages = FxKind::Phaser.param(6).expect("Stufen").control;
         assert_eq!(stages.choice_index(4.0), 0);

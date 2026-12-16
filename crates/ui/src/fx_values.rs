@@ -217,7 +217,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn choice_values_snap_to_the_nearest_option() {
         let mut v = FxValues::default();
         assert_eq!(v.values(A, FxKind::Phaser)[6], 4.0);
