@@ -28,6 +28,7 @@
 
 mod header;
 mod keys;
+mod mouse;
 mod paint;
 
 use std::cell::Cell;
@@ -45,18 +46,14 @@ use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, Tick, TimeSig, TrackId
 use super::NotesEdit;
 use super::chords::Chord;
 use super::geometry::{
-    KEYS_W, ROW_H, clamp_scroll_y, edge_zone_ticks, indices_of, initial_scroll_y, split_heights,
-    velocity_hit, y_to_pitch, y_to_pitch_clamped, y_to_velocity,
+    KEYS_W, ROW_H, clamp_scroll_y, indices_of, initial_scroll_y, split_heights, y_to_pitch_clamped,
+    y_to_velocity,
 };
-use super::notes::{
-    Grid, NotePart, hit_test, move_notes, place_chord, place_note, resize_note, set_velocity,
-    sort_notes,
-};
+use super::notes::{Grid, move_notes, resize_note, set_velocity, sort_notes};
 use super::scale::ScaleSetting;
 use super::step_input::StepInput;
 use crate::design::FONT_LABEL;
 use crate::theme::{Color, Theme};
-use crate::timeline::input::{WHEEL_LINE_PX, Wheel, wheel_action};
 use crate::timeline::viewport::{Snap, Viewport};
 
 /// Hinweis, solange kein MIDI Clip gezeigt wird.
@@ -398,229 +395,6 @@ impl PianoRollView {
             });
         }
         cx.notify();
-    }
-
-    fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        self.sync();
-        let Some(layout) = self.layout() else {
-            return;
-        };
-        let delta = event.delta.pixel_delta(px(WHEEL_LINE_PX));
-        let (x, _) = self.local(event.position);
-        let action = wheel_action(Wheel {
-            dx: delta.x.as_f32(),
-            dy: delta.y.as_f32(),
-            ctrl: event.modifiers.control,
-            shift: event.modifiers.shift,
-            x: x - KEYS_W,
-        });
-        if let Some((factor, anchor)) = action.zoom {
-            self.viewport.zoom_at(factor, f64::from(anchor));
-        }
-        self.viewport.scroll_by_px(f64::from(action.scroll_x));
-        self.scroll_y = clamp_scroll_y(self.scroll_y + action.scroll_y, ROW_H, layout.grid_h);
-        cx.notify();
-    }
-
-    fn on_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let focus = self.focus_handle(window, cx);
-        window.focus(&focus, cx);
-        self.sync();
-        let Some(layout) = self.layout() else {
-            return;
-        };
-        let (x, y) = self.local(event.position);
-        if x < KEYS_W || y < 0.0 || self.open.is_none() {
-            return;
-        }
-        if y < layout.grid_h {
-            self.grid_down(event, x - KEYS_W, y, cx);
-        } else {
-            self.lane_down(event, x - KEYS_W, y - layout.grid_h, layout, cx);
-        }
-    }
-
-    /// Klick im Notenraster. `x` ab dem linken Rand des Rasters, `y` ab dem oberen.
-    fn grid_down(&mut self, event: &MouseDownEvent, x: f32, y: f32, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_ref() else {
-            return;
-        };
-        let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x)).max(0.0) as u64);
-        let pitch = y_to_pitch(y, ROW_H, self.scroll_y);
-        let edge = edge_zone_ticks(&self.viewport);
-        let hit = pitch.and_then(|p| hit_test(&open.notes, tick, p, edge));
-        let shift = event.modifiers.shift;
-        let Some((hit, pitch)) = hit.zip(pitch) else {
-            if self.step_mode {
-                self.step.set_cursor(tick, self.grid, open.length);
-            }
-            if event.click_count >= 2 {
-                self.place(tick, pitch, cx);
-            } else if !shift {
-                self.selected.clear();
-            }
-            cx.notify();
-            return;
-        };
-        if !self.selected.contains(&hit.index) {
-            if !shift {
-                self.selected.clear();
-            }
-            self.selected.push(hit.index);
-            self.selected.sort_unstable();
-        }
-        let anchor = Pointer {
-            tick: self.viewport.x_to_tick_f64(f64::from(x)),
-            pitch,
-            velocity: 0,
-        };
-        self.drag = Some(match hit.part {
-            NotePart::Body => {
-                Drag::begin(DragKind::Move, &open.notes, self.selected.clone(), anchor)
-            }
-            NotePart::RightEdge => {
-                Drag::begin(DragKind::Resize, &open.notes, vec![hit.index], anchor)
-            }
-        });
-        cx.notify();
-    }
-
-    /// Setzt eine Note an der Stelle des Doppelklicks, innerhalb des Clips.
-    fn place(&mut self, tick: Tick, pitch: Option<u8>, cx: &mut Context<Self>) {
-        let (Some(open), Some(pitch)) = (self.open.as_ref(), pitch) else {
-            return;
-        };
-        if self.grid.snap(tick) >= open.length {
-            return;
-        }
-        let before = open.notes.clone();
-        let (after, label) = if self.chord == Chord::Off {
-            let after = place_note(&before, tick, pitch, self.grid, self.last_length);
-            (after, NotesEdit::PLACE)
-        } else {
-            let intervals = self.chord.intervals();
-            let after = place_chord(&before, tick, pitch, intervals, self.grid, self.last_length);
-            (after, NotesEdit::PLACE_CHORD)
-        };
-        // Die neuen Noten sind die Auswahl.
-        let sel = after
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| !before.contains(n))
-            .map(|(i, _)| i)
-            .collect();
-        self.commit(before, after, sel, label, cx);
-    }
-
-    /// Klick in der Velocity Spur. `x` ab dem linken Rand des Rasters, `y` ab der Spur.
-    fn lane_down(
-        &mut self,
-        event: &MouseDownEvent,
-        x: f32,
-        y: f32,
-        layout: Layout,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(open) = self.open.as_ref() else {
-            return;
-        };
-        let Some(index) = velocity_hit(&open.notes, &self.viewport, x, y, layout.lane_h) else {
-            if !event.modifiers.shift {
-                self.selected.clear();
-            }
-            cx.notify();
-            return;
-        };
-        if !self.selected.contains(&index) {
-            self.selected = vec![index];
-        }
-        let anchor = Pointer {
-            tick: 0.0,
-            pitch: 0,
-            velocity: y_to_velocity(y, layout.lane_h),
-        };
-        let drag = Drag::begin(
-            DragKind::Velocity,
-            &open.notes,
-            self.selected.clone(),
-            anchor,
-        );
-        self.drag = Some(drag);
-        self.drag_to(anchor, cx);
-    }
-
-    /// Führt die Vorschau des laufenden Zugs auf `pointer` nach.
-    fn drag_to(&mut self, pointer: Pointer, cx: &mut Context<Self>) {
-        let (Some(drag), Some(open)) = (self.drag.as_ref(), self.open.as_mut()) else {
-            return;
-        };
-        let (after, sel) = drag.preview(pointer, self.grid);
-        open.notes = after;
-        self.selected = sel;
-        cx.notify();
-    }
-
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        self.sync();
-        let Some(layout) = self.layout() else {
-            return;
-        };
-        if self.drag.is_some() {
-            if event.pressed_button == Some(MouseButton::Left) {
-                let pointer = self.pointer(event.position, layout);
-                self.drag_to(pointer, cx);
-            } else {
-                // Die Taste wurde außerhalb losgelassen, ohne dass wir es erfuhren.
-                self.finish_drag(cx);
-            }
-            return;
-        }
-        let (x, y) = self.local(event.position);
-        let edge = self.open.as_ref().is_some_and(|open| {
-            let tick = Tick(self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)).max(0.0) as u64);
-            x >= KEYS_W
-                && y < layout.grid_h
-                && y_to_pitch(y, ROW_H, self.scroll_y)
-                    .and_then(|p| hit_test(&open.notes, tick, p, edge_zone_ticks(&self.viewport)))
-                    .is_some_and(|h| h.part == NotePart::RightEdge)
-        });
-        if edge != self.hover_edge {
-            self.hover_edge = edge;
-            cx.notify();
-        }
-    }
-
-    /// Beendet den Zug und meldet die Änderung, falls es eine gibt.
-    fn finish_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag.take() else {
-            return;
-        };
-        let Some(open) = self.open.as_ref() else {
-            return;
-        };
-        if drag.kind == DragKind::Resize
-            && let Some(note) = drag.sel_idx.first().and_then(|i| open.notes.get(*i))
-        {
-            self.last_length = Some(note.length);
-        }
-        let (after, sel) = (open.notes.clone(), self.selected.clone());
-        self.commit(drag.base, after, sel, drag.kind.label(), cx);
-    }
-
-    /// Bricht den Zug ab und stellt die Noten vom Anfassen wieder her.
-    fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let (Some(drag), Some(open)) = (self.drag.take(), self.open.as_mut()) else {
-            return false;
-        };
-        self.selected = indices_of(&drag.base, &drag.sel_vals);
-        open.notes = drag.base;
-        cx.notify();
-        true
     }
 }
 
