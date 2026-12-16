@@ -25,6 +25,17 @@ impl TempoDetector for NoDetector {
     }
 }
 
+/// Erkennung mit festem Ergebnis für die Mock Engine: jede Datei hat dasselbe Tempo, ohne dass
+/// eine Datei gelesen wird.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedDetector(pub f64);
+
+impl TempoDetector for FixedDetector {
+    fn detect(&self, _path: &Path) -> Result<f64, String> {
+        Err("noch nicht umgesetzt".to_string())
+    }
+}
+
 /// Dateiname (mit Endung) jedes Pfads, für Meldungen und das Fenster der Frage.
 pub fn file_names(paths: &[PathBuf]) -> Vec<String> {
     paths
@@ -107,6 +118,13 @@ mod tests {
         };
         assert_eq!(detect_first(&detector, &paths(&["a.wav", "b.wav"])), None);
         assert_eq!(detect_first(&detector, &[]), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_fixed_detector_gives_its_tempo_for_every_file() {
+        let found = detect_first(&FixedDetector(128.0), &paths(&["a.wav", "b.wav"]));
+        assert_eq!(found, Some((128.0, "a.wav".to_string())));
     }
 
     #[test]
