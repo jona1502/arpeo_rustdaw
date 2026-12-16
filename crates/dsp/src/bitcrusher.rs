@@ -1,34 +1,108 @@
-//! Bitcrusher: Bittiefe und Abtastrate reduzieren.
+//! Bitcrusher: Bittiefe und Abtastrate reduzieren, mit Mischung.
 //!
-//! Platzhalter, die Umsetzung folgt im naechsten Commit.
+//! Die Bittiefe wird durch Runden auf `2^(bits-1)` Stufen pro Vorzeichen
+//! erzeugt (1 Bit ergibt -1, 0, 1). Die Abtastraten Reduktion halten den
+//! Wert, bis ein Phasenzaehler (Zielrate durch Abtastrate) einen Schritt
+//! voll hat, ohne Filter. Das erzeugt absichtlich Spiegelungen. Der Eingang
+//! wird auf +-1 begrenzt, damit die Quantisierung definiert bleibt.
+//!
+//! Bittiefe und Zielrate wirken sofort, nur die Mischung wird geglaettet.
+//! Es gibt keinen Puffer, nach der Konstruktion allokiert nichts.
 
 use crate::effect::Effect;
+use crate::sanitize::sanitize;
+use crate::smooth::{Smoothed, clamp_finite, coef};
+
+/// Zeitkonstante der Mischungs Glaettung in Sekunden.
+const SMOOTH_SECS: f32 = 0.005;
+const MIN_SR: f32 = 8_000.0;
+const MAX_SR: f32 = 768_000.0;
 
 /// Stereo Bitcrusher.
-#[allow(dead_code)]
 pub struct Bitcrusher {
     sample_rate: f32,
+    smooth_k: f32,
+    primed: bool,
+    bits: f32,
+    levels: f32,
+    rate_hz: f32,
+    phase: f32,
+    held_l: f32,
+    held_r: f32,
+    mix: Smoothed,
 }
 
-#[allow(unused_variables)]
 impl Bitcrusher {
-    /// Neuer Bitcrusher.
+    /// Neuer Bitcrusher: 8 Bit, 12 kHz, Mischung 1.
     pub fn new(sample_rate: f32) -> Self {
-        Self { sample_rate }
+        let sr = clamp_finite(48_000.0, sample_rate, MIN_SR, MAX_SR);
+        let mut fx = Self {
+            sample_rate: sr,
+            smooth_k: coef(SMOOTH_SECS, sr),
+            primed: false,
+            bits: 8.0,
+            levels: 128.0,
+            rate_hz: 12_000.0,
+            phase: 1.0,
+            held_l: 0.0,
+            held_r: 0.0,
+            mix: Smoothed::new(1.0),
+        };
+        fx.set_bits(8.0);
+        fx
     }
-    /// Bittiefe, 1 bis 24.
-    pub fn set_bits(&mut self, bits: f32) {}
-    /// Ziel Abtastrate in Hz.
-    pub fn set_rate_hz(&mut self, hz: f32) {}
+
+    /// Bittiefe, 1 bis 24 (auch gebrochene Werte).
+    pub fn set_bits(&mut self, bits: f32) {
+        self.bits = clamp_finite(self.bits, bits, 1.0, 24.0);
+        self.levels = (self.bits - 1.0).exp2();
+    }
+
+    /// Ziel Abtastrate in Hz, 100 bis 192000. Werte ueber der Abtastrate
+    /// lassen das Signal ungehalten durch.
+    pub fn set_rate_hz(&mut self, hz: f32) {
+        self.rate_hz = clamp_finite(self.rate_hz, hz, 100.0, 192_000.0);
+    }
+
     /// Mischung, 0 trocken bis 1 nur Effekt.
-    pub fn set_mix(&mut self, mix: f32) {}
+    pub fn set_mix(&mut self, mix: f32) {
+        self.mix.set(mix, 0.0, 1.0, !self.primed);
+    }
 }
 
-#[allow(unused_variables)]
 impl Effect for Bitcrusher {
-    fn reset(&mut self) {}
-    fn set_sample_rate(&mut self, sr: f32) {}
-    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {}
+    fn reset(&mut self) {
+        self.phase = 1.0;
+        self.held_l = 0.0;
+        self.held_r = 0.0;
+        self.primed = false;
+        self.mix.snap();
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        self.sample_rate = clamp_finite(self.sample_rate, sr, MIN_SR, MAX_SR);
+        self.smooth_k = coef(SMOOTH_SECS, self.sample_rate);
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        let step = (self.rate_hz / self.sample_rate).min(1.0);
+        let levels = self.levels;
+        let quantize = |x: f32| (x.clamp(-1.0, 1.0) * levels).round() / levels;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let in_l = sanitize(*l);
+            let in_r = sanitize(*r);
+            let mix = self.mix.next(self.smooth_k);
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+                self.held_l = quantize(in_l);
+                self.held_r = quantize(in_r);
+            }
+            self.phase += step;
+            *l = sanitize(in_l * (1.0 - mix) + self.held_l * mix);
+            *r = sanitize(in_r * (1.0 - mix) + self.held_r * mix);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -52,7 +126,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_zero_is_dry() {
         let mut fx = crusher(2.0, 1000.0);
         fx.set_mix(0.0);
@@ -63,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bit_depth_limits_the_number_of_levels() {
         let input: Vec<f32> = sine(100.0, 48_000).iter().map(|v| v * 0.9).collect();
         for bits in [2.0f32, 4.0, 8.0] {
@@ -82,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn high_resolution_and_full_rate_are_nearly_transparent() {
         let input = sine(440.0, 4800);
         let (l, r) = run(&mut crusher(24.0, 48_000.0), &input);
@@ -92,7 +163,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rate_reduction_holds_samples() {
         let input = noise(4800, 5);
         let (l, _) = run(&mut crusher(24.0, 12_000.0), &input);
@@ -104,7 +174,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn output_is_bounded_for_loud_input() {
         let loud: Vec<f32> = noise(4800, 9).iter().map(|v| v * 1000.0).collect();
         let (l, r) = run(&mut crusher(3.0, 8000.0), &loud);
@@ -112,7 +181,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_input_gives_finite_output() {
         let mut fx = crusher(4.0, 8000.0);
         let mut l = vec![f32::NAN; 256];
@@ -122,7 +190,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nan_params_are_ignored() {
         let input = noise(4800, 3);
         let mut a = Bitcrusher::new(SR);
@@ -135,7 +202,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_clears_the_held_sample() {
         let mut fx = crusher(8.0, 100.0);
         run(&mut fx, &[0.8; 480]);
