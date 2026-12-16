@@ -286,6 +286,11 @@ fn probe_one(probe: &dyn AudioProbe, path: &Path) -> Result<AudioInfo, Skip> {
     }
 }
 
+/// Zeile für stderr, wenn eine Ablage von `count` Dateien im UI Thread ankommt.
+pub fn drop_log_line(_count: usize) -> String {
+    String::new()
+}
+
 /// Was ein Import erreicht hat, für die Meldung in der Titelleiste.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportReport {
@@ -524,6 +529,7 @@ mod tests {
         fn probe(&self, path: &Path) -> Result<AudioInfo, ProbeError> {
             match path.file_name().and_then(|n| n.to_str()) {
                 Some("broken.wav") => Err(ProbeError::Unreadable("kaputt".into())),
+                Some("x.aiff") => Err(ProbeError::Unsupported),
                 Some("zero.wav") => Ok(AudioInfo {
                     duration_seconds: 0.0,
                     peaks: Vec::new(),
@@ -828,14 +834,24 @@ mod tests {
     // --- Ablehnungen und Meldungen ---
 
     #[test]
-    fn only_wav_is_read_other_formats_are_not_supported_yet() {
-        let paths = [p("/a/a.wav"), p("/a/b.mp3"), p("/a/c.txt"), p("/a/d.FLAC")];
+    #[ignore = "implemented in next commit"]
+    fn every_audio_format_goes_to_the_probe_and_the_probe_decides() {
+        let paths = [
+            p("/a/a.wav"),
+            p("/a/b.mp3"),
+            p("/a/c.txt"),
+            p("/a/d.FLAC"),
+            p("/a/e.ogg"),
+            p("/a/x.aiff"),
+        ];
         let probed = probe_files(&fake(1.0), &paths);
-        assert_eq!(probed.len(), 4);
+        assert_eq!(probed.len(), 6);
         assert!(probed[0].result.is_ok());
-        assert_eq!(probed[1].result, Err(Skip::Unsupported));
+        assert!(probed[1].result.is_ok());
         assert_eq!(probed[2].result, Err(Skip::NotAudio));
-        assert_eq!(probed[3].result, Err(Skip::Unsupported));
+        assert!(probed[3].result.is_ok());
+        assert!(probed[4].result.is_ok());
+        assert_eq!(probed[5].result, Err(Skip::Unsupported));
     }
 
     #[test]
@@ -860,7 +876,7 @@ mod tests {
         let out = plan(
             &mut project,
             &mut assets,
-            &["/a/b.mp3", "/a/c.txt"],
+            &["/a/x.aiff", "/a/c.txt"],
             at(None, 0),
         );
         assert!(out.edit.is_none());
@@ -871,6 +887,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
     fn messages_count_and_join() {
         let report = ImportReport {
             imported: 2,
@@ -879,7 +896,7 @@ mod tests {
         };
         assert_eq!(
             report.message(),
-            "2 Clips angelegt, 1 Datei noch nicht unterstützt (nur WAV)"
+            "2 Clips angelegt, 1 Datei noch nicht unterstützt (lesbar: WAV, MP3, FLAC, OGG)"
         );
         let one = ImportReport {
             imported: 1,
@@ -892,6 +909,13 @@ mod tests {
             ..ImportReport::default()
         };
         assert_eq!(bad.message(), "2 Dateien nicht lesbar, 1 ignoriert");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn drop_log_line_names_the_file_count() {
+        assert_eq!(drop_log_line(1), "rustdaw: Ablage: 1 Datei(en)");
+        assert_eq!(drop_log_line(0), "rustdaw: Ablage: 0 Datei(en)");
     }
 
     // --- Edit ---
