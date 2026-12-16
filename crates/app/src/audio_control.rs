@@ -386,7 +386,10 @@ impl AudioController {
             return;
         }
         let health = &self.parts.health;
-        if !state.watch.check(health.has_failed(), health.blocks(), now) {
+        if !state
+            .watch
+            .check(health.watch_armed(), health.blocks(), now)
+        {
             return;
         }
         let selection = state.current.clone();

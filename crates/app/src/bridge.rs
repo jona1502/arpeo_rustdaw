@@ -471,6 +471,15 @@ impl StreamHealth {
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
     }
+
+    /// Ob die [`StallWatch`] auf diesen Stream achten soll: nach einem Fehler seit dem Start
+    /// oder einem Unterlauf seit dem letzten [`StreamHealth::reset`]. cpal 0.18 kann nach einem
+    /// Unterlauf in "Xrun, prepare, Xrun" drehen, ohne den Audio Callback je wieder aufzurufen,
+    /// das Fehler Flag bliebe dann leer. Ein Neustart folgt trotzdem erst, wenn auch der
+    /// Blockzähler steht.
+    pub fn watch_armed(&self) -> bool {
+        self.has_failed() || self.xruns.load(Ordering::Relaxed) > 0
+    }
 }
 
 /// Erkennt einen Stream, der nach einem Fehler keine Blöcke mehr anfordert.
@@ -481,9 +490,10 @@ impl StreamHealth {
 /// steht dann, ohne Ton und ohne Fortschritt der Songposition. Die Wache sieht das an einem
 /// gemeldeten Fehler und einem Blockzähler, der [`STALL_TIMEOUT`] lang still steht.
 ///
-/// cpal 0.18 behebt `POLLERR` selbst und meldet Unterläufe als [`StreamIssue::Xrun`], die die
-/// Wache nicht scharf machen. Sie bleibt als Netz für Fehler, nach denen der Thread von cpal
-/// endet (Gerät weg) oder weiter nur Fehler meldet.
+/// cpal 0.18 behebt `POLLERR` selbst und meldet Unterläufe als [`StreamIssue::Xrun`]. Die
+/// Wache bleibt als Netz für Fehler, nach denen der Thread von cpal endet (Gerät weg) oder
+/// weiter nur Fehler oder Unterläufe meldet, ohne zu rendern (siehe
+/// [`StreamHealth::watch_armed`]).
 #[derive(Debug, Default)]
 pub struct StallWatch {
     /// Zuletzt gesehener Blockzähler und seit wann er so steht.
@@ -491,7 +501,7 @@ pub struct StallWatch {
 }
 
 impl StallWatch {
-    /// `true`, wenn der Stream als hängend gilt: `failed` ist gesetzt und `blocks` steht seit
+    /// `true`, wenn der Stream als hängend gilt: `failed` ist gesetzt (siehe [`StreamHealth::watch_armed`]) und `blocks` steht seit
     /// mindestens [`STALL_TIMEOUT`]. Danach beginnt die Wartezeit von vorn, ein weiterer
     /// Neustart folgt frühestens nach einer weiteren Frist.
     pub fn check(&mut self, failed: bool, blocks: u64, now: std::time::Instant) -> bool {
