@@ -170,8 +170,16 @@ impl AssetTable {
 /// Pfad der Audio Datei eines Clips, `None` bei MIDI, unbekanntem Clip oder einem Asset ohne
 /// Eintrag in der Tabelle (etwa im Demo Projekt).
 pub fn clip_audio_path(project: &Project, assets: &AssetTable, clip: ClipId) -> Option<PathBuf> {
-    let _ = (project, assets, clip);
-    None
+    let content = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| c.id == clip)
+        .map(|c| &c.content)?;
+    match content {
+        ClipContent::Audio { asset, .. } => assets.get(*asset).map(|info| info.path.clone()),
+        ClipContent::Midi { .. } => None,
+    }
 }
 
 /// Quelle für "Tempo erkennen": der gewählte Clip, wenn er eine Datei hat, sonst der erste
@@ -181,8 +189,15 @@ pub fn tempo_source_path(
     assets: &AssetTable,
     selected: Option<ClipId>,
 ) -> Option<PathBuf> {
-    let _ = (project, assets, selected);
-    None
+    selected
+        .and_then(|clip| clip_audio_path(project, assets, clip))
+        .or_else(|| {
+            project
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .find_map(|c| clip_audio_path(project, assets, c.id))
+        })
 }
 
 /// Bringt Spitzenwerte in `0.0..=1.0` (ungültige werden 0) und fasst sie auf höchstens `max`
@@ -1438,7 +1453,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clip_audio_path_follows_the_asset_table() {
         let (project, table) = tempo_fixture();
         assert_eq!(
@@ -1455,7 +1469,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tempo_source_prefers_the_selected_clip() {
         let (project, table) = tempo_fixture();
         assert_eq!(
@@ -1465,7 +1478,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tempo_source_falls_back_to_the_first_clip_with_a_file() {
         let (project, table) = tempo_fixture();
         // Ohne Auswahl und bei einer Auswahl ohne Datei: erster Clip mit Datei ist Clip 1.
@@ -1480,7 +1492,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tempo_source_is_none_without_any_file() {
         let (project, _) = tempo_fixture();
         assert_eq!(tempo_source_path(&project, &AssetTable::new(), None), None);
