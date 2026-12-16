@@ -11,9 +11,10 @@
 use std::any::Any;
 use std::ops::Range;
 
-use rustdaw_model::{Project, Rgb, Track, TrackId};
+use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
+use crate::song::track_list::list_tracks;
 use crate::theme::Theme;
 
 /// Wie weit die Maus bei gedrückter Taste wandern muss, bis aus einem Klick ein Ziehen wird.
@@ -24,8 +25,8 @@ pub const COPY_SUFFIX: &str = " Kopie";
 
 /// Der Name nach dem Eingeben: ohne Leerraum an den Enden. Ein leerer Name ist abgelehnt.
 pub fn normalize_name(raw: &str) -> Option<String> {
-    let _ = raw;
-    unimplemented!()
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// Texteingabe für den Namen: wie die Anfrage der Befehlspalette ein Text, an den Zeichen
@@ -38,24 +39,24 @@ pub struct NameInput {
 impl NameInput {
     /// Eingabe mit dem bisherigen Namen als Anfangswert.
     pub fn new(initial: &str) -> Self {
-        let _ = initial;
-        unimplemented!()
+        Self {
+            text: initial.to_string(),
+        }
     }
 
     /// Der Text, so wie er jetzt im Feld steht.
     pub fn text(&self) -> &str {
-        unimplemented!()
+        &self.text
     }
 
     /// Hängt Text an. Steuerzeichen (Zeilenumbruch, Tabulator) werden ignoriert.
     pub fn push_text(&mut self, text: &str) {
-        let _ = text;
-        unimplemented!()
+        self.text.extend(text.chars().filter(|c| !c.is_control()));
     }
 
     /// Löscht das letzte Zeichen, bei leerem Feld passiert nichts.
     pub fn backspace(&mut self) {
-        unimplemented!()
+        self.text.pop();
     }
 }
 
@@ -112,23 +113,45 @@ pub enum TrackManageEdit {
     Move(MoveTrackEdit),
 }
 
+/// Setzt die Spur an die Stelle `index` (hinter das Ende geklemmt), falls es ihre Kennung noch
+/// nicht gibt.
+fn insert_track(project: &mut Project, index: usize, track: &Track) {
+    if project.track(track.id).is_none() {
+        let at = index.min(project.tracks.len());
+        project.tracks.insert(at, track.clone());
+    }
+}
+
+/// Nimmt die Spur an Stelle `from` heraus und setzt sie an Stelle `to`. Liegt eine der Stellen
+/// außerhalb der Liste, passiert nichts.
+fn move_track(project: &mut Project, from: usize, to: usize) {
+    let len = project.tracks.len();
+    if from >= len || to >= len {
+        return;
+    }
+    let track = project.tracks.remove(from);
+    project.tracks.insert(to, track);
+}
+
 impl Edit for RenameTrackEdit {
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        if let Some(t) = project.track_mut(self.track) {
+            t.name.clone_from(&self.to);
+        }
     }
 
     fn revert_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        if let Some(t) = project.track_mut(self.track) {
+            t.name.clone_from(&self.from);
+        }
     }
 
     fn label(&self) -> String {
-        unimplemented!()
+        format!("Spur {} umbenennen", self.from)
     }
 }
 
@@ -138,17 +161,15 @@ impl Edit for DeleteTrackEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        project.tracks.retain(|t| t.id != self.track.id);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        insert_track(project, self.index, &self.track);
     }
 
     fn label(&self) -> String {
-        unimplemented!()
+        format!("Spur {} löschen", self.track.name)
     }
 }
 
@@ -158,17 +179,17 @@ impl Edit for DuplicateTrackEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        insert_track(project, self.index, &self.track);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        project.tracks.retain(|t| t.id != self.track.id);
     }
 
     fn label(&self) -> String {
-        unimplemented!()
+        let name = &self.track.name;
+        let original = name.strip_suffix(COPY_SUFFIX).unwrap_or(name);
+        format!("Spur {original} duplizieren")
     }
 }
 
@@ -178,17 +199,15 @@ impl Edit for MoveTrackEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        move_track(project, self.from, self.to);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        let _ = project;
-        unimplemented!()
+        move_track(project, self.to, self.from);
     }
 
     fn label(&self) -> String {
-        unimplemented!()
+        "Spur verschieben".to_string()
     }
 }
 
@@ -250,14 +269,20 @@ impl Edit for TrackManageEdit {
 /// Der Edit zum Umbenennen. `None`, wenn es die Spur nicht gibt, der neue Name leer ist oder
 /// nach dem Kürzen dem alten gleicht.
 pub fn rename_edit(project: &Project, track: TrackId, raw: &str) -> Option<RenameTrackEdit> {
-    let _ = (project, track, raw);
-    unimplemented!()
+    let current = project.track(track)?;
+    let to = normalize_name(raw)?;
+    (to != current.name).then(|| RenameTrackEdit {
+        track,
+        from: current.name.clone(),
+        to,
+    })
 }
 
 /// Der Edit zum Löschen, `None` ohne die Spur.
 pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit> {
-    let _ = (project, track);
-    unimplemented!()
+    let index = project.tracks.iter().position(|t| t.id == track)?;
+    let track = project.tracks.get(index)?.clone();
+    Some(DeleteTrackEdit { index, track })
 }
 
 /// Die erste Farbe der Palette, die keine Spur trägt. Sind alle vergeben, geht es reihum nach
@@ -266,14 +291,22 @@ pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit>
 /// VORLÄUFIG: die Aufgabe "track-colors" baut `next_free_color`. Beim Zusammenführen ersetzt
 /// deren Funktion diese hier.
 pub fn first_unused_color(project: &Project, palette: &[Rgb]) -> Rgb {
-    let _ = (project, palette);
-    unimplemented!()
+    let taken = |c: &Rgb| project.tracks.iter().any(|t| t.color == *c);
+    palette
+        .iter()
+        .find(|c| !taken(c))
+        .or_else(|| palette.get(project.tracks.len().checked_rem(palette.len())?))
+        .copied()
+        .unwrap_or(Rgb(0x8e, 0x94, 0x9a))
 }
 
 /// Die Palette des Themes als Modellfarben.
 pub fn theme_palette(theme: &Theme) -> Vec<Rgb> {
-    let _ = theme;
-    unimplemented!()
+    theme
+        .track_palette
+        .iter()
+        .map(|c| Rgb(c.r, c.g, c.b))
+        .collect()
 }
 
 /// Der Edit zum Duplizieren: die Kopie steht direkt hinter dem Original, heißt
@@ -285,49 +318,95 @@ pub fn duplicate_edit(
     track: TrackId,
     color: Rgb,
 ) -> Option<DuplicateTrackEdit> {
-    let _ = (project, track, color);
-    unimplemented!()
+    let index = project.tracks.iter().position(|t| t.id == track)?;
+    let mut copy = project.tracks.get(index)?.clone();
+    copy.id = project.next_track_id();
+    copy.name.push_str(COPY_SUFFIX);
+    copy.color = color;
+    copy.rec_arm = false;
+    for clip in &mut copy.clips {
+        clip.id = project.next_clip_id();
+    }
+    Some(DuplicateTrackEdit {
+        index: index.saturating_add(1),
+        track: copy,
+    })
 }
 
 /// Die Kennungen in der Reihenfolge der Spurliste (erst normale Spuren, dann Send Spuren).
 pub fn display_order(project: &Project) -> Vec<TrackId> {
-    let _ = project;
-    unimplemented!()
+    list_tracks(project).map(|t| t.id).collect()
 }
 
 /// Der Bereich der Spurliste, in dem die Spur stehen darf: alle normalen Spuren oder alle Send
 /// Spuren. `None` ohne die Spur.
 pub fn group_range(project: &Project, track: TrackId) -> Option<Range<usize>> {
-    let _ = (project, track);
-    unimplemented!()
+    let kind = project.track(track)?.kind;
+    let normal = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind != TrackKind::Bus)
+        .count();
+    Some(if kind == TrackKind::Bus {
+        normal..project.tracks.len()
+    } else {
+        0..normal
+    })
 }
 
 /// Die Lücke der Spurliste (0 vor der ersten Zeile bis `rows` hinter der letzten), die der
 /// Höhe `y` über dem Listenanfang am nächsten liegt. `y` und `row_h` dürfen beliebig sein.
 pub fn nearest_gap(y: f32, row_h: f32, rows: usize) -> usize {
-    let _ = (y, row_h, rows);
-    unimplemented!()
+    if !y.is_finite() || !row_h.is_finite() || row_h <= 0.0 {
+        return 0;
+    }
+    // Negative Werte werden beim Umwandeln zu 0, zu große sättigen.
+    ((y / row_h).round() as usize).min(rows)
 }
 
 /// Klemmt eine Lücke auf die Gruppe der Spur, damit normale Spuren nie zwischen Send Spuren
 /// landen und umgekehrt. `None` ohne die Spur.
 pub fn clamp_gap(project: &Project, track: TrackId, gap: usize) -> Option<usize> {
-    let _ = (project, track, gap);
-    unimplemented!()
+    let range = group_range(project, track)?;
+    Some(gap.clamp(range.start, range.end))
 }
 
 /// Der Edit, der die Spur in die Lücke `gap` der Spurliste setzt. `None`, wenn es die Spur nicht
 /// gibt oder sie dadurch an ihrem Platz bliebe. Die Lücke wird auf die Gruppe der Spur geklemmt.
 pub fn move_edit(project: &Project, track: TrackId, gap: usize) -> Option<MoveTrackEdit> {
-    let _ = (project, track, gap);
-    unimplemented!()
+    let order = display_order(project);
+    let pos = order.iter().position(|id| *id == track)?;
+    let range = group_range(project, track)?;
+    let gap = gap.clamp(range.start, range.end);
+    // Die Lücke zählt die Zeilen vor dem Einfügen, nach dem Herausnehmen rückt sie eins nach vorn.
+    let target = if gap > pos { gap - 1 } else { gap };
+    if target == pos {
+        return None;
+    }
+    // Die Plätze der Gruppe in `Project::tracks`, damit auch eine gemischte Liste stimmt.
+    let is_bus = |t: &Track| t.kind == TrackKind::Bus;
+    let own_bus = project.track(track).map(is_bus)?;
+    let slots: Vec<usize> = project
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| is_bus(t) == own_bus)
+        .map(|(i, _)| i)
+        .collect();
+    let from = *slots.get(pos - range.start)?;
+    let to = *slots.get(target - range.start)?;
+    Some(MoveTrackEdit { from, to })
 }
 
 /// Wen die Auswahl nach dem Löschen trifft: die nächste Spur der Spurliste, sonst die davor,
 /// sonst keine. Gelöscht wird nichts, die Funktion liest nur.
 pub fn selection_after_delete(project: &Project, deleted: TrackId) -> Option<TrackId> {
-    let _ = (project, deleted);
-    unimplemented!()
+    let order = display_order(project);
+    let pos = order.iter().position(|id| *id == deleted)?;
+    order
+        .get(pos + 1)
+        .or_else(|| pos.checked_sub(1).and_then(|p| order.get(p)))
+        .copied()
 }
 
 /// Ein Eintrag des Kontextmenüs eines Spurkopfs.
@@ -368,31 +447,45 @@ pub struct TrackDrag {
 impl TrackDrag {
     /// Beginnt ein Ziehen mit der Maus bei `y` (Fensterkoordinate). Es ist erst ein Klick.
     pub fn new(track: TrackId, y: f32) -> Self {
-        let _ = (track, y);
-        unimplemented!()
+        Self {
+            track,
+            start_y: y,
+            active: false,
+            gap: 0,
+        }
     }
 
     /// Ob die Maus weit genug gewandert ist: ab da gilt es als Ziehen.
     pub fn is_active(&self) -> bool {
-        unimplemented!()
+        self.active
     }
 
     /// Die Lücke, in die die Spur beim Loslassen fiele. Nur sinnvoll, wenn das Ziehen aktiv ist.
     pub fn gap(&self) -> usize {
-        unimplemented!()
+        self.gap
     }
 
     /// Die Maus hat sich nach `window_y` bewegt, `content_y` ist die Höhe über dem Anfang der
     /// Zeilen. Aktiviert das Ziehen ab [`DRAG_THRESHOLD`] und führt die Lücke nach.
     pub fn update(&mut self, project: &Project, window_y: f32, content_y: f32, row_h: f32) {
-        let _ = (project, window_y, content_y, row_h);
-        unimplemented!()
+        if !self.active && (window_y - self.start_y).abs() >= DRAG_THRESHOLD {
+            self.active = true;
+        }
+        if !self.active {
+            return;
+        }
+        let gap = nearest_gap(content_y, row_h, project.tracks.len());
+        if let Some(gap) = clamp_gap(project, self.track, gap) {
+            self.gap = gap;
+        }
     }
 
     /// Der Edit beim Loslassen, `None` bei einem bloßen Klick oder wenn nichts wandert.
     pub fn finish(&self, project: &Project) -> Option<MoveTrackEdit> {
-        let _ = project;
-        unimplemented!()
+        if !self.active {
+            return None;
+        }
+        move_edit(project, self.track, self.gap)
     }
 }
 
@@ -458,7 +551,6 @@ mod tests {
     // ---- Namen ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn names_are_trimmed_and_empty_ones_rejected() {
         assert_eq!(normalize_name("  Gitarre  ").as_deref(), Some("Gitarre"));
         assert_eq!(normalize_name("Ein  Name").as_deref(), Some("Ein  Name"));
@@ -467,7 +559,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn name_input_appends_filters_controls_and_backspaces() {
         let mut input = NameInput::new("Bass");
         assert_eq!(input.text(), "Bass");
@@ -487,7 +578,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_changes_the_name_and_reverts() {
         let mut p = mixed();
         let before = p.clone();
@@ -503,7 +593,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_rejects_empty_unchanged_and_missing() {
         let p = mixed();
         let bass = id(&p, "Bass");
@@ -515,7 +604,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rename_edit_label_and_missing_track() {
         let mut p = mixed();
         let Some(edit) = rename_edit(&p, id(&p, "Bass"), "Sub") else {
@@ -536,7 +624,6 @@ mod tests {
     // ---- Löschen ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delete_removes_the_track_with_clips_and_restores_it_in_place() {
         let mut p = mixed();
         let bass = id(&p, "Bass");
@@ -565,7 +652,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delete_restores_first_and_last_positions() {
         for name in ["Drums", "Delay"] {
             let mut p = mixed();
@@ -580,7 +666,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delete_keeps_sends_that_pointed_at_the_track() {
         let mut p = mixed();
         let room = id(&p, "Room");
@@ -598,7 +683,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn delete_edit_is_idempotent_and_label_names_the_track() {
         let mut p = mixed();
         let Some(edit) = delete_edit(&p, id(&p, "Piano")) else {
@@ -615,7 +699,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn restoring_with_a_too_large_index_appends() {
         let mut p = mixed();
         let Some(mut edit) = delete_edit(&p, id(&p, "Delay")) else {
@@ -630,7 +713,6 @@ mod tests {
     // ---- Duplizieren ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_sits_below_with_new_ids_name_and_color() {
         let mut p = mixed();
         let bass = id(&p, "Bass");
@@ -673,7 +755,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_reverts_exactly_and_redo_keeps_the_ids() {
         let mut p = mixed();
         let drums = id(&p, "Drums");
@@ -692,7 +773,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_of_a_bus_stays_in_the_bus_group() {
         let mut p = mixed();
         let room = id(&p, "Room");
@@ -708,7 +788,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn first_unused_color_skips_taken_ones_and_cycles_when_full() {
         let palette = [Rgb(1, 0, 0), Rgb(2, 0, 0), Rgb(3, 0, 0)];
         let mut p = Project::new("t");
@@ -728,7 +807,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn theme_palette_has_one_entry_per_theme_color() {
         let theme = Theme::dark();
         let palette = theme_palette(&theme);
@@ -740,7 +818,6 @@ mod tests {
     // ---- Verschieben ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn display_order_and_group_ranges() {
         let p = mixed();
         assert_eq!(display_order(&p).len(), 5);
@@ -752,7 +829,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn nearest_gap_rounds_and_clamps() {
         assert_eq!(nearest_gap(0.0, 54.0, 5), 0);
         assert_eq!(nearest_gap(26.0, 54.0, 5), 0);
@@ -766,7 +842,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamp_gap_keeps_the_gap_inside_the_group() {
         let p = mixed();
         let bass = id(&p, "Bass");
@@ -788,7 +863,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_down_and_up_inside_the_group() {
         let p = mixed();
         assert_eq!(
@@ -810,7 +884,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_into_the_same_place_makes_no_edit() {
         let p = mixed();
         let bass = id(&p, "Bass");
@@ -821,7 +894,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn groups_never_mix() {
         let p = mixed();
         // Eine normale Spur lässt sich nicht hinter die Send Spuren ziehen, sie bleibt am Ende
@@ -838,7 +910,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_works_when_kinds_are_interleaved_in_the_project_list() {
         let mut p = project(&[
             ("A", TrackKind::Audio),
@@ -866,7 +937,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_edit_reverts_and_ignores_out_of_range_positions() {
         let mut p = mixed();
         let before = p.clone();
@@ -884,7 +954,6 @@ mod tests {
     // ---- Auswahl ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn selection_after_delete_is_the_next_track_else_the_previous_else_none() {
         let p = mixed();
         assert_eq!(
@@ -919,7 +988,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_starts_only_after_the_threshold() {
         let p = mixed();
         let mut drag = TrackDrag::new(id(&p, "Drums"), 100.0);
@@ -932,7 +1000,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_tracks_the_gap_and_finishes_with_a_move() {
         let p = mixed();
         let mut drag = TrackDrag::new(id(&p, "Drums"), 20.0);
@@ -950,7 +1017,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_of_a_deleted_track_does_nothing() {
         let p = mixed();
         let mut drag = TrackDrag::new(TrackId(999), 0.0);
