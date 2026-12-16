@@ -4,11 +4,11 @@
 //! Lautstaerke Huellkurve. Ein globaler LFO moduliert Tonhoehe und Grenzfrequenz.
 //! Ereignisse tragen einen Sample Versatz und greifen sample genau im Block.
 
-use crate::envelope::AdsrParams;
-use crate::lfo::LfoShape;
-use crate::osc::Waveform;
-use crate::svf::FilterMode;
-use crate::voices::{StealPolicy, VoiceMode};
+use crate::envelope::{Adsr, AdsrParams};
+use crate::lfo::{Lfo, LfoShape};
+use crate::osc::{Oscillator, Waveform};
+use crate::svf::{FilterMode, Svf};
+use crate::voices::{AssignKind, NoteOff, StealPolicy, VoiceMode, VoicePool};
 
 /// Alle Klangparameter des Synths.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,49 +84,372 @@ impl Default for SynthParams {
     }
 }
 
+/// Kapazitaet der Ereigniswarteschlange pro Block.
+const EVENT_CAP: usize = 256;
+
+/// Groesse der Teilbloecke, in denen der LFO und die Stimmen rechnen.
+const CHUNK: usize = 64;
+
+/// Begrenzt Oktaven und Halbtonwerte, damit `exp2` nie ueberlaeuft.
+const MAX_OCTAVES: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug)]
+enum EventKind {
+    NoteOn { note: u8, velocity: f32 },
+    NoteOff { note: u8 },
+    Sustain(bool),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Event {
+    offset: usize,
+    kind: EventKind,
+}
+
+const NO_EVENT: Event = Event {
+    offset: 0,
+    kind: EventKind::Sustain(false),
+};
+
+/// Eine Stimme mit zwei Oszillatoren, Filter und zwei Huellkurven.
+#[derive(Clone, Debug)]
+struct Voice {
+    osc1: Oscillator,
+    osc2: Oscillator,
+    filter: Svf,
+    amp: Adsr,
+    fenv: Adsr,
+    /// Grundfrequenz der Note in Hz.
+    freq: f32,
+    vel_gain: f32,
+    pan_l: f32,
+    pan_r: f32,
+    active: bool,
+}
+
+impl Voice {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            osc1: Oscillator::new(sample_rate),
+            osc2: Oscillator::new(sample_rate),
+            filter: Svf::new(sample_rate),
+            amp: Adsr::new(sample_rate),
+            fenv: Adsr::new(sample_rate),
+            freq: 440.0,
+            vel_gain: 1.0,
+            pan_l: 1.0,
+            pan_r: 1.0,
+            active: false,
+        }
+    }
+}
+
+fn finite_or(v: f32, default: f32) -> f32 {
+    if v.is_finite() { v } else { default }
+}
+
+/// Frequenz einer MIDI Note in Hz.
+fn note_to_hz(note: u8) -> f32 {
+    440.0 * ((note as f32 - 69.0) / 12.0).exp2()
+}
+
+/// `2^x` mit begrenztem Exponenten.
+fn exp2_clamped(octaves: f32) -> f32 {
+    finite_or(octaves, 0.0)
+        .clamp(-MAX_OCTAVES, MAX_OCTAVES)
+        .exp2()
+}
+
 /// Subtraktiver Synth mit `N` Stimmen.
 #[derive(Clone, Debug)]
-pub struct Synth<const N: usize>;
+pub struct Synth<const N: usize> {
+    params: SynthParams,
+    voices: [Voice; N],
+    pool: VoicePool<N>,
+    lfo: Lfo,
+    events: [Event; EVENT_CAP],
+    event_count: usize,
+}
 
 impl<const N: usize> Synth<N> {
     /// Neuer Synth mit Standardklang.
-    pub fn new(_sample_rate: f32) -> Self {
-        Self
+    pub fn new(sample_rate: f32) -> Self {
+        let sample_rate = if sample_rate > 1.0 {
+            sample_rate
+        } else {
+            44_100.0
+        };
+        let params = SynthParams::default();
+        let mut s = Self {
+            params,
+            voices: std::array::from_fn(|_| Voice::new(sample_rate)),
+            pool: VoicePool::new(params.voice_mode, params.steal_policy),
+            lfo: Lfo::new(sample_rate),
+            events: [NO_EVENT; EVENT_CAP],
+            event_count: 0,
+        };
+        s.set_params(&params);
+        s
     }
 
     /// Uebernimmt neue Klangparameter.
-    pub fn set_params(&mut self, _params: &SynthParams) {
-        unimplemented!()
+    pub fn set_params(&mut self, params: &SynthParams) {
+        let mut p = *params;
+        p.pulse_width = finite_or(p.pulse_width, 0.5).clamp(0.01, 0.99);
+        p.osc_mix = finite_or(p.osc_mix, 0.5).clamp(0.0, 1.0);
+        p.resonance = finite_or(p.resonance, 0.0).clamp(0.0, 1.0);
+        p.velocity_amount = finite_or(p.velocity_amount, 0.0).clamp(0.0, 1.0);
+        p.stereo_spread = finite_or(p.stereo_spread, 0.0).clamp(0.0, 1.0);
+        p.gain = finite_or(p.gain, 0.0).clamp(0.0, 4.0);
+        p.cutoff_hz = finite_or(p.cutoff_hz, 1000.0).clamp(5.0, 20_000.0);
+        p.osc2_detune_cents = finite_or(p.osc2_detune_cents, 0.0);
+        p.osc2_semitones = finite_or(p.osc2_semitones, 0.0);
+        p.filter_env_amount = finite_or(p.filter_env_amount, 0.0);
+        p.lfo_to_pitch = finite_or(p.lfo_to_pitch, 0.0);
+        p.lfo_to_cutoff = finite_or(p.lfo_to_cutoff, 0.0);
+        self.params = p;
+
+        self.pool.set_mode(p.voice_mode);
+        self.pool.set_policy(p.steal_policy);
+        self.lfo.set_shape(p.lfo_shape);
+        self.lfo.set_rate_hz(p.lfo_rate_hz);
+
+        for (i, v) in self.voices.iter_mut().enumerate() {
+            v.osc1.set_waveform(p.osc1_wave);
+            v.osc2.set_waveform(p.osc2_wave);
+            v.osc1.set_pulse_width(p.pulse_width);
+            v.osc2.set_pulse_width(p.pulse_width);
+            v.filter.set_mode(p.filter_mode);
+            v.filter.set_params(p.cutoff_hz, p.resonance);
+            v.amp.set_params(p.amp_env);
+            v.fenv.set_params(p.filter_env);
+            // Stimmen gleichmaessig von links nach rechts verteilen, mittig bei Spread 0.
+            let pos = if N > 1 {
+                (i as f32 / (N - 1) as f32) * 2.0 - 1.0
+            } else {
+                0.0
+            };
+            let angle = (pos * p.stereo_spread + 1.0) * std::f32::consts::FRAC_PI_4;
+            v.pan_l = angle.cos() * std::f32::consts::SQRT_2;
+            v.pan_r = angle.sin() * std::f32::consts::SQRT_2;
+        }
+    }
+
+    fn push(&mut self, event: Event) -> bool {
+        match self.events.get_mut(self.event_count) {
+            Some(slot) => {
+                *slot = event;
+                self.event_count += 1;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Note an, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
-    pub fn note_on(&mut self, _note: u8, _velocity: f32, _sample_offset: usize) {
-        unimplemented!()
+    ///
+    /// Ist die Warteschlange voll, wird die Note verworfen.
+    pub fn note_on(&mut self, note: u8, velocity: f32, sample_offset: usize) {
+        let velocity = finite_or(velocity, 0.0).clamp(0.0, 1.0);
+        self.push(Event {
+            offset: sample_offset,
+            kind: EventKind::NoteOn { note, velocity },
+        });
     }
 
     /// Note aus, `sample_offset` zaehlt ab dem Anfang des naechsten `render` Blocks.
-    pub fn note_off(&mut self, _note: u8, _sample_offset: usize) {
-        unimplemented!()
+    ///
+    /// Ist die Warteschlange voll, greift das Ereignis sofort, damit keine Note haengt.
+    pub fn note_off(&mut self, note: u8, sample_offset: usize) {
+        let e = Event {
+            offset: sample_offset,
+            kind: EventKind::NoteOff { note },
+        };
+        if !self.push(e) {
+            self.apply(e.kind);
+        }
     }
 
     /// Sustain Pedal.
-    pub fn sustain_pedal(&mut self, _down: bool, _sample_offset: usize) {
-        unimplemented!()
+    pub fn sustain_pedal(&mut self, down: bool, sample_offset: usize) {
+        let e = Event {
+            offset: sample_offset,
+            kind: EventKind::Sustain(down),
+        };
+        if !self.push(e) {
+            self.apply(e.kind);
+        }
     }
 
     /// Laesst alle Noten sofort ausklingen und verwirft wartende Ereignisse.
     pub fn all_notes_off(&mut self) {
-        unimplemented!()
+        self.event_count = 0;
+        let mask = self.pool.all_notes_off();
+        self.release_mask(mask);
     }
 
     /// Anzahl der klingenden Stimmen.
     pub fn active_voices(&self) -> usize {
-        unimplemented!()
+        self.voices.iter().filter(|v| v.active).count()
+    }
+
+    fn release_mask(&mut self, mask: u64) {
+        for (i, v) in self.voices.iter_mut().enumerate() {
+            if mask & (1u64 << i) != 0 {
+                v.amp.gate_off();
+                v.fenv.gate_off();
+            }
+        }
+    }
+
+    /// Fuehrt ein Ereignis aus.
+    fn apply(&mut self, kind: EventKind) {
+        match kind {
+            EventKind::NoteOn { note, velocity } => {
+                if self.pool.active_count() == 0 {
+                    self.lfo.retrigger();
+                }
+                let a = self.pool.note_on(note);
+                let amount = self.params.velocity_amount;
+                let freq = note_to_hz(note);
+                let Some(v) = self.voices.get_mut(a.voice) else {
+                    return;
+                };
+                v.freq = freq;
+                match a.kind {
+                    AssignKind::Legato => {}
+                    kind => {
+                        v.vel_gain = 1.0 - amount + amount * velocity;
+                        if kind == AssignKind::Fresh {
+                            v.osc1.reset_phase(0.0);
+                            v.osc2.reset_phase(0.0);
+                            v.filter.reset();
+                        }
+                        v.amp.gate_on();
+                        v.fenv.gate_on();
+                        v.active = true;
+                    }
+                }
+            }
+            EventKind::NoteOff { note } => match self.pool.note_off(note) {
+                NoteOff::Release(voice) => self.release_mask(1u64 << voice),
+                NoteOff::Retarget { voice, note } => {
+                    let legato = self.params.voice_mode == VoiceMode::Legato;
+                    if let Some(v) = self.voices.get_mut(voice) {
+                        v.freq = note_to_hz(note);
+                        if !legato {
+                            v.amp.gate_on();
+                            v.fenv.gate_on();
+                        }
+                    }
+                }
+                NoteOff::Held(_) | NoteOff::Ignored => {}
+            },
+            EventKind::Sustain(down) => {
+                let mask = self.pool.sustain_pedal(down);
+                self.release_mask(mask);
+            }
+        }
+    }
+
+    /// Fuehrt alle Ereignisse aus, die bis `pos` faellig sind, in Eingangsreihenfolge.
+    fn apply_due(&mut self, pos: usize) {
+        let count = self.event_count;
+        let mut keep = 0;
+        for i in 0..count {
+            let Some(&e) = self.events.get(i) else { break };
+            if e.offset <= pos {
+                self.apply(e.kind);
+            } else {
+                if let Some(slot) = self.events.get_mut(keep) {
+                    *slot = e;
+                }
+                keep += 1;
+            }
+        }
+        // Waehrend `apply` kommen keine neuen Ereignisse dazu.
+        self.event_count = keep;
     }
 
     /// Rechnet einen Block und ueberschreibt die Puffer.
-    pub fn render(&mut self, _left: &mut [f32], _right: &mut [f32]) {
-        unimplemented!()
+    ///
+    /// Bei unterschiedlich langen Puffern zaehlt der kuerzere.
+    pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let len = left.len().min(right.len());
+        left.fill(0.0);
+        right.fill(0.0);
+
+        let mut pos = 0;
+        while pos < len {
+            self.apply_due(pos);
+            let next = self
+                .events
+                .iter()
+                .take(self.event_count)
+                .map(|e| e.offset)
+                .min()
+                .unwrap_or(len);
+            let end = next.clamp(pos + 1, len);
+            let mut s = pos;
+            while s < end {
+                let n = (end - s).min(CHUNK);
+                if let (Some(l), Some(r)) = (left.get_mut(s..s + n), right.get_mut(s..s + n)) {
+                    self.render_chunk(l, r);
+                }
+                s += n;
+            }
+            pos = end;
+        }
+        // Wartende Ereignisse ruecken in den naechsten Block.
+        for e in self.events.iter_mut().take(self.event_count) {
+            e.offset = e.offset.saturating_sub(len);
+        }
+
+        for s in left.iter_mut().take(len).chain(right.iter_mut().take(len)) {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
+        }
+    }
+
+    /// Rechnet bis zu `CHUNK` Samples fuer alle klingenden Stimmen.
+    fn render_chunk(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let n = left.len().min(right.len()).min(CHUNK);
+        let p = self.params;
+        let mut lfo = [0.0f32; CHUNK];
+        let mut pitch = [1.0f32; CHUNK];
+        for (m, f) in lfo.iter_mut().zip(pitch.iter_mut()).take(n) {
+            *m = self.lfo.next_sample();
+            *f = exp2_clamped(*m * p.lfo_to_pitch / 12.0);
+        }
+        let osc2_ratio = exp2_clamped((p.osc2_semitones * 100.0 + p.osc2_detune_cents) / 1200.0);
+
+        for (i, v) in self.voices.iter_mut().enumerate() {
+            if !v.active {
+                continue;
+            }
+            for k in 0..n {
+                let (m, pf) = (lfo[k], pitch[k]);
+                v.osc1.set_frequency(v.freq * pf);
+                v.osc2.set_frequency(v.freq * pf * osc2_ratio);
+                let x = v.osc1.next_sample() * (1.0 - p.osc_mix) + v.osc2.next_sample() * p.osc_mix;
+
+                let fe = v.fenv.next_sample();
+                let oct = fe * p.filter_env_amount + m * p.lfo_to_cutoff;
+                v.filter.set_cutoff(p.cutoff_hz * exp2_clamped(oct));
+                let y = v.filter.process(x) * v.amp.next_sample() * v.vel_gain * p.gain;
+
+                if let (Some(l), Some(r)) = (left.get_mut(k), right.get_mut(k)) {
+                    *l += y * v.pan_l;
+                    *r += y * v.pan_r;
+                }
+            }
+            self.pool.set_level(i, v.amp.level());
+            if !v.amp.is_active() {
+                v.active = false;
+                self.pool.mark_free(i);
+            }
+        }
     }
 }
 
@@ -171,7 +494,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn silent_without_notes() {
         let mut s = synth(quick());
         let (l, r) = block(&mut s, 512);
@@ -179,7 +501,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn note_on_produces_finite_sound_on_both_channels() {
         let mut s = synth(quick());
         s.note_on(60, 1.0, 0);
@@ -189,7 +510,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn note_at_sample_offset_starts_at_that_sample() {
         let mut s = synth(quick());
         s.note_on(60, 1.0, 100);
@@ -202,7 +522,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn offset_beyond_block_carries_into_next_block() {
         let mut s = synth(quick());
         s.note_on(60, 1.0, 300);
@@ -214,7 +533,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_split_gives_same_result_as_one_block() {
         let mut a = synth(quick());
         a.note_on(57, 0.8, 10);
@@ -243,7 +561,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn silent_after_release() {
         let mut s = synth(quick());
         for n in [48, 60, 64, 67] {
@@ -262,7 +579,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn note_off_releases_only_its_voice() {
         let mut s = synth(quick());
         s.note_on(60, 1.0, 0);
@@ -276,7 +592,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn more_notes_than_voices_stays_finite() {
         let mut s = synth(quick());
         for n in 40..70u8 {
@@ -288,7 +603,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_scales_amplitude() {
         let mut loud = synth(quick());
         let mut soft = synth(quick());
@@ -300,7 +614,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sustain_pedal_keeps_released_note() {
         let mut s = synth(quick());
         s.sustain_pedal(true, 0);
@@ -314,7 +627,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn extreme_params_never_produce_nan() {
         let p = SynthParams {
             cutoff_hz: f32::NAN,
@@ -335,7 +647,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mismatched_buffer_lengths_do_not_panic() {
         let mut s = synth(quick());
         s.note_on(60, 1.0, 0);
@@ -346,7 +657,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn event_queue_overflow_is_safe() {
         let mut s = synth(quick());
         for i in 0..1000usize {
