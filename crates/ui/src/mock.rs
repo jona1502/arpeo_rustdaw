@@ -622,4 +622,97 @@ mod tests {
         let events = poll(&mut m);
         assert!(playheads(&events).len() <= 1);
     }
+    // Master Lautstärke
+
+    use crate::link::MASTER_VOLUME;
+
+    fn master_gain(value: f32) -> Command {
+        Command::SetParam {
+            param: MASTER_VOLUME,
+            value,
+        }
+    }
+
+    /// Pegel nach dem ersten Play, einmal mit den gegebenen Master Befehlen vorab.
+    fn first_levels(before: &[Command]) -> Vec<(MeterTarget, Level)> {
+        let (mut m, _c) = setup();
+        for &cmd in before {
+            m.send(cmd);
+        }
+        m.send(Command::Play);
+        levels(&poll(&mut m))
+    }
+
+    fn master_of(levels: &[(MeterTarget, Level)]) -> Level {
+        levels
+            .iter()
+            .find(|(t, _)| *t == MeterTarget::Master)
+            .map(|(_, l)| *l)
+            .unwrap_or_else(|| panic!("kein Master"))
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_volume_scales_the_master_level() {
+        let unity = master_of(&first_levels(&[]));
+        assert!(unity.peak_l > 0.1);
+        for g in [0.0f32, 0.25, 0.5, 2.0] {
+            let got = master_of(&first_levels(&[master_gain(g)]));
+            for (a, b) in [
+                (got.peak_l, unity.peak_l),
+                (got.peak_r, unity.peak_r),
+                (got.rms_l, unity.rms_l),
+                (got.rms_r, unity.rms_r),
+            ] {
+                assert!((a - b * g).abs() < 1e-6, "{g}: {a} vs {}", b * g);
+            }
+        }
+    }
+
+    #[test]
+    fn master_volume_leaves_the_track_levels_alone() {
+        let track_levels = |before: &[Command]| -> Vec<(MeterTarget, Level)> {
+            first_levels(before)
+                .into_iter()
+                .filter(|(t, _)| *t != MeterTarget::Master)
+                .collect()
+        };
+        assert_eq!(track_levels(&[master_gain(0.3)]), track_levels(&[]));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_volume_is_clamped_and_nan_is_ignored() {
+        let two = master_of(&first_levels(&[master_gain(2.0)]));
+        assert_eq!(master_of(&first_levels(&[master_gain(50.0)])), two);
+        let zero = master_of(&first_levels(&[master_gain(0.0)]));
+        assert_eq!(master_of(&first_levels(&[master_gain(-3.0)])), zero);
+        assert_eq!(zero.peak_l, 0.0);
+        let half = master_of(&first_levels(&[master_gain(0.5)]));
+        assert_eq!(
+            master_of(&first_levels(&[master_gain(0.5), master_gain(f32::NAN)])),
+            half
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_volume_is_remembered_across_stop_and_play() {
+        let (mut m, clock) = setup();
+        m.send(master_gain(0.5));
+        m.send(Command::Play);
+        let first = master_of(&levels(&poll(&mut m)));
+        m.send(Command::Stop);
+        poll(&mut m);
+        clock.advance_ms(1000);
+        m.send(Command::Play);
+        assert_eq!(master_of(&levels(&poll(&mut m))), first);
+    }
+
+    #[test]
+    fn master_volume_produces_no_event_by_itself() {
+        let (mut m, _c) = setup();
+        m.send(master_gain(0.5));
+        assert_eq!(poll(&mut m), []);
+    }
 }

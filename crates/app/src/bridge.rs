@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
 use rustdaw_engine::{Command as EngineCommand, Engine, demo_engine};
-use rustdaw_model::TrackId;
+use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 /// Kleinstes Tempo, das die Engine annimmt.
@@ -26,6 +26,84 @@ pub const ENGINE_DEFAULT_BPM: f32 = 120.0;
 pub const SCRATCH_FRAMES: usize = 1024;
 /// Länge des Zwischenpuffers in Samples (Stereo).
 pub const SCRATCH_LEN: usize = 2 * SCRATCH_FRAMES;
+
+/// Reserviert für die Master Lautstärke, dieselbe Id wie `rustdaw_ui::link::MASTER_VOLUME`.
+///
+/// `app` kennt `ui` nur hinter dem Feature `gui`, deshalb steht die Id hier noch einmal. Ein
+/// Test hinter `gui` prüft, dass beide übereinstimmen.
+pub const MASTER_VOLUME: ParamId = ParamId(u32::MAX - 1);
+/// Kleinste Master Verstärkung (Stille).
+pub const MASTER_GAIN_MIN: f32 = 0.0;
+/// Größte Master Verstärkung, etwa +6 dB.
+pub const MASTER_GAIN_MAX: f32 = 2.0;
+/// Dauer der Rampe zu einer neuen Master Verstärkung in Sekunden.
+pub const GAIN_RAMP_SECS: f32 = 0.015;
+
+/// Master Verstärkung, geteilt zwischen Oberfläche (schreibt) und Audio Callback (liest).
+pub struct MasterGain(());
+
+impl MasterGain {
+    /// Verstärkung 1.0.
+    pub fn new() -> Self {
+        unimplemented!()
+    }
+
+    /// Setzt die Verstärkung, geklemmt auf 0.0 bis 2.0. NaN wird ignoriert.
+    pub fn set(&self, _gain: f32) {
+        unimplemented!()
+    }
+
+    /// Die aktuelle Zielverstärkung.
+    pub fn get(&self) -> f32 {
+        unimplemented!()
+    }
+}
+
+impl Default for MasterGain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Glättet Sprünge der Verstärkung mit einer linearen Rampe.
+pub struct GainSmoother(());
+
+impl GainSmoother {
+    /// Glätter mit Verstärkung 1.0 für die gegebene Abtastrate.
+    pub fn new(_sample_rate: f32) -> Self {
+        unimplemented!()
+    }
+
+    /// Neues Ziel, die Rampe startet beim aktuellen Wert.
+    pub fn set_target(&mut self, _target: f32) {
+        unimplemented!()
+    }
+
+    /// Der Wert, der als nächstes auf ein Frame wirkt.
+    pub fn current(&self) -> f32 {
+        unimplemented!()
+    }
+
+    /// Wendet die Verstärkung auf interleaved Stereo an, ein Wert je Frame.
+    pub fn process(&mut self, _stereo: &mut [f32]) {
+        unimplemented!()
+    }
+}
+
+/// Master Stufe im Audio Callback: liest [`MasterGain`] und glättet.
+pub struct MasterStage(());
+
+impl MasterStage {
+    /// Stufe für die gegebene Abtastrate.
+    pub fn new(_gain: Arc<MasterGain>, _sample_rate: f32) -> Self {
+        unimplemented!()
+    }
+
+    /// Wendet die aktuelle Master Verstärkung auf interleaved Stereo an.
+    pub fn apply(&mut self, _stereo: &mut [f32]) {
+        unimplemented!()
+    }
+}
 
 /// Begrenzt ein Tempo wie die Engine auf [`BPM_MIN`] bis [`BPM_MAX`].
 fn clamp_bpm(bpm: f32) -> f32 {
@@ -160,6 +238,7 @@ pub fn render_block(
     data: &mut [f32],
     channels: usize,
     meter: &LevelMeter,
+    _master: &mut MasterStage,
 ) {
     if channels == 2 {
         engine.render(data);
@@ -254,6 +333,16 @@ impl BridgeCore {
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
     pub fn initial_tracks(&self) -> Vec<InitialTrack> {
         self.initial.clone()
+    }
+
+    /// Die geteilte Master Verstärkung, die der Audio Callback liest.
+    pub fn master_gain(&self) -> Arc<MasterGain> {
+        Arc::new(MasterGain(()))
+    }
+
+    /// Master Stufe für den Audio Callback.
+    pub fn master_stage(&self, _sample_rate: f32) -> MasterStage {
+        MasterStage(())
     }
 
     /// Der Pegelspeicher, den der Audio Callback füllt.
@@ -383,13 +472,21 @@ impl EngineBridge {
 
         let (core, mut engine) = BridgeCore::demo(sample_rate);
         let meter = core.meter();
+        let mut master = core.master_stage(sample_rate);
         let mut scratch = [0.0f32; SCRATCH_LEN];
         let health = Arc::new(StreamHealth::default());
         let health_cb = Arc::clone(&health);
         let stream = device.build_output_stream(
             &config,
             move |data: &mut [f32], _| {
-                render_block(&mut engine, &mut scratch, data, channels, &meter);
+                render_block(
+                    &mut engine,
+                    &mut scratch,
+                    data,
+                    channels,
+                    &meter,
+                    &mut master,
+                );
             },
             // Läuft unter ALSA im Audio Thread: nur das Flag setzen, nicht ausgeben.
             move |_err| health_cb.mark_failed(),
@@ -689,11 +786,19 @@ mod tests {
     fn play_makes_the_first_block_audible_on_the_master_meter() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
+        let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let mut block = vec![0.0f32; 2 * 512];
 
         core.send(Command::Play);
-        render_block(&mut engine, &mut scratch, &mut block, 2, &meter);
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut block,
+            2,
+            &meter,
+            &mut master,
+        );
 
         let got = events(&mut core);
         let level = master_level(&got);
@@ -710,9 +815,17 @@ mod tests {
     fn a_stopped_engine_stays_silent() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
+        let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let mut block = vec![0.0f32; 2 * 512];
-        render_block(&mut engine, &mut scratch, &mut block, 2, &meter);
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut block,
+            2,
+            &meter,
+            &mut master,
+        );
         let level = master_level(&events(&mut core));
         assert_eq!(level.peak_l, 0.0);
         assert_eq!(level.rms_l, 0.0);
@@ -722,6 +835,7 @@ mod tests {
     fn toggle_step_reaches_the_engine() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
+        let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let mut block = vec![0.0f32; 2 * 64];
         assert!(!engine.pattern_snapshot()[0][1]);
@@ -729,7 +843,14 @@ mod tests {
             track: TrackId(0),
             step: 1,
         });
-        render_block(&mut engine, &mut scratch, &mut block, 2, &meter);
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut block,
+            2,
+            &meter,
+            &mut master,
+        );
         assert!(engine.pattern_snapshot()[0][1]);
     }
 
@@ -737,6 +858,7 @@ mod tests {
     fn more_channels_get_left_and_right_and_silence_and_are_measured_on_the_stereo_mix() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
+        let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         let channels = 6;
         // Mehr Frames als in den Zwischenpuffer passen, damit die Aufteilung laufen muss.
@@ -744,7 +866,14 @@ mod tests {
         let mut block = vec![9.0f32; channels * frames];
 
         core.send(Command::Play);
-        render_block(&mut engine, &mut scratch, &mut block, channels, &meter);
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut block,
+            channels,
+            &meter,
+            &mut master,
+        );
 
         let mut loudest = 0.0f32;
         for f in block.chunks_exact(channels) {
@@ -759,12 +888,34 @@ mod tests {
     fn degenerate_channel_counts_and_empty_blocks_do_not_panic() {
         let (core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
+        let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
-        render_block(&mut engine, &mut scratch, &mut [], 2, &meter);
-        render_block(&mut engine, &mut scratch, &mut [], 8, &meter);
-        render_block(&mut engine, &mut scratch, &mut [0.0; 16], 0, &meter);
-        render_block(&mut engine, &mut scratch, &mut [0.0; 16], 1, &meter);
-        render_block(&mut engine, &mut scratch, &mut [0.0; 7], 2, &meter);
+        render_block(&mut engine, &mut scratch, &mut [], 2, &meter, &mut master);
+        render_block(&mut engine, &mut scratch, &mut [], 8, &meter, &mut master);
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut [0.0; 16],
+            0,
+            &meter,
+            &mut master,
+        );
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut [0.0; 16],
+            1,
+            &meter,
+            &mut master,
+        );
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut [0.0; 7],
+            2,
+            &meter,
+            &mut master,
+        );
     }
 
     #[test]
@@ -781,14 +932,29 @@ mod tests {
     fn samples_past_the_last_full_frame_are_silenced() {
         let (core, mut engine) = BridgeCore::demo(SR);
         let meter = core.meter();
+        let mut master = core.master_stage(SR);
         let mut scratch = [0.0; SCRATCH_LEN];
         // Stereo mit ungerader Länge: das letzte Sample gehört zu keinem Frame.
         let mut stereo = [1.0f32; 7];
-        render_block(&mut engine, &mut scratch, &mut stereo, 2, &meter);
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut stereo,
+            2,
+            &meter,
+            &mut master,
+        );
         assert_eq!(stereo[6], 0.0);
         // Sechs Kanäle, 2 volle Frames plus 3 lose Samples.
         let mut surround = [1.0f32; 15];
-        render_block(&mut engine, &mut scratch, &mut surround, 6, &meter);
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut surround,
+            6,
+            &meter,
+            &mut master,
+        );
         assert!(surround[12..].iter().all(|&s| s == 0.0));
     }
 
@@ -803,5 +969,313 @@ mod tests {
             bpm: 120.0
         }));
         assert_eq!(master_level(&got).peak_l, 0.0);
+    }
+    // Master Lautstärke
+
+    /// Eine Rampe in Frames bei `SR`.
+    fn ramp_frames() -> usize {
+        (SR * GAIN_RAMP_SECS) as usize
+    }
+
+    /// Stereo Block mit konstantem Wert.
+    fn constant(frames: usize, v: f32) -> Vec<f32> {
+        vec![v; 2 * frames]
+    }
+
+    #[test]
+    fn master_volume_id_is_reserved_at_the_top_of_the_range() {
+        assert_eq!(MASTER_VOLUME, ParamId(u32::MAX - 1));
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn master_volume_matches_the_id_of_the_ui() {
+        assert_eq!(MASTER_VOLUME, rustdaw_ui::link::MASTER_VOLUME);
+    }
+
+    #[test]
+    fn translate_does_not_forward_master_volume_to_the_engine() {
+        for value in [0.0, 1.0, 2.0, f32::NAN] {
+            let cmd = Command::SetParam {
+                param: MASTER_VOLUME,
+                value,
+            };
+            assert!(translate(cmd).is_none(), "{value}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_gain_starts_at_unity() {
+        assert_eq!(MasterGain::new().get(), 1.0);
+        assert_eq!(MasterGain::default().get(), 1.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_gain_clamps_to_zero_and_two() {
+        let g = MasterGain::new();
+        for (asked, stored) in [
+            (0.5, 0.5),
+            (0.0, 0.0),
+            (2.0, 2.0),
+            (3.0, 2.0),
+            (1e30, 2.0),
+            (f32::INFINITY, 2.0),
+            (-0.5, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+        ] {
+            g.set(asked);
+            assert_eq!(g.get(), stored, "{asked}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_gain_ignores_nan() {
+        let g = MasterGain::new();
+        g.set(0.25);
+        g.set(f32::NAN);
+        assert_eq!(g.get(), 0.25);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn smoother_reaches_the_target_exactly_after_the_ramp() {
+        let mut sm = GainSmoother::new(SR);
+        sm.set_target(0.0);
+        let n = ramp_frames();
+        let mut block = constant(n, 1.0);
+        sm.process(&mut block);
+        // Das letzte Frame der Rampe trägt schon das Ziel, danach bleibt es dort.
+        assert_eq!(sm.current(), 0.0);
+        let mut more = constant(64, 1.0);
+        sm.process(&mut more);
+        assert!(more.iter().all(|&x| x == 0.0));
+        // Vorher war es noch nicht am Ziel.
+        let mut half = GainSmoother::new(SR);
+        half.set_target(0.0);
+        let mut part = constant(n / 2, 1.0);
+        half.process(&mut part);
+        assert!(
+            half.current() > 0.4 && half.current() < 0.6,
+            "{}",
+            half.current()
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn smoother_steps_are_small_and_monotonic_so_nothing_jumps() {
+        let mut sm = GainSmoother::new(SR);
+        sm.set_target(2.0);
+        let mut block = constant(ramp_frames() + 100, 1.0);
+        sm.process(&mut block);
+        let max_step = 1.0 / ramp_frames() as f32 * 1.01;
+        let mut prev = 1.0;
+        for f in block.as_chunks::<2>().0 {
+            assert_eq!(f[0], f[1], "both channels get the same gain");
+            assert!(f[0] >= prev, "monotonic up");
+            assert!(f[0] - prev <= max_step, "step {} to {}", prev, f[0]);
+            prev = f[0];
+        }
+        assert_eq!(prev, 2.0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn retargeting_in_the_middle_of_a_ramp_continues_from_the_current_value() {
+        let mut sm = GainSmoother::new(SR);
+        sm.set_target(0.0);
+        let mut a = constant(ramp_frames() / 3, 1.0);
+        sm.process(&mut a);
+        let before = sm.current();
+        sm.set_target(2.0);
+        assert_eq!(sm.current(), before, "no jump on retarget");
+        let mut b = constant(ramp_frames() + 10, 1.0);
+        sm.process(&mut b);
+        assert_eq!(sm.current(), 2.0);
+        let mut prev = a.as_chunks::<2>().0.last().map_or(1.0, |f| f[0]);
+        for f in b.as_chunks::<2>().0 {
+            assert!((f[0] - prev).abs() < 0.01, "{prev} -> {}", f[0]);
+            prev = f[0];
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn smoother_survives_degenerate_input() {
+        for sr in [0.0, -1.0, f32::NAN, f32::INFINITY, 1.0] {
+            let mut sm = GainSmoother::new(sr);
+            sm.set_target(0.5);
+            sm.set_target(f32::NAN);
+            let mut block = constant(8, 1.0);
+            sm.process(&mut block);
+            sm.process(&mut []);
+            sm.process(&mut [1.0]);
+            assert!(sm.current().is_finite());
+            assert!(block.iter().all(|x| x.is_finite()), "{sr}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn unity_gain_leaves_the_block_bit_exact() {
+        let gain = Arc::new(MasterGain::new());
+        let mut stage = MasterStage::new(Arc::clone(&gain), SR);
+        let original: Vec<f32> = (0..512).map(|i| (i as f32 * 0.37).sin() * 0.9).collect();
+        let mut block = original.clone();
+        stage.apply(&mut block);
+        assert!(
+            block
+                .iter()
+                .zip(&original)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn gain_zero_gives_silence_once_the_ramp_is_done() {
+        let gain = Arc::new(MasterGain::new());
+        let mut stage = MasterStage::new(Arc::clone(&gain), SR);
+        gain.set(0.0);
+        let mut ramp = constant(ramp_frames() + 1, 0.8);
+        stage.apply(&mut ramp);
+        let mut block = constant(256, 0.8);
+        stage.apply(&mut block);
+        assert!(block.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stage_follows_the_shared_gain_and_scales_the_signal() {
+        let gain = Arc::new(MasterGain::new());
+        let mut stage = MasterStage::new(Arc::clone(&gain), SR);
+        gain.set(0.5);
+        let mut settle = constant(ramp_frames() + 1, 1.0);
+        stage.apply(&mut settle);
+        let mut block = constant(64, 0.8);
+        stage.apply(&mut block);
+        assert!(block.iter().all(|&x| close(x, 0.4)), "{:?}", &block[..4]);
+        // Ein neuer Wert greift im nächsten Block, nicht schlagartig.
+        gain.set(2.0);
+        let mut next = constant(8, 0.1);
+        stage.apply(&mut next);
+        assert!(next[0] < 0.1 * 1.1, "ramp starts near the old gain");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn set_param_master_volume_sets_the_shared_gain_and_nothing_else() {
+        let (mut core, _engine) = BridgeCore::demo(SR);
+        let gain = core.master_gain();
+        assert_eq!(gain.get(), 1.0);
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(gain.get(), 0.5);
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 9.0,
+        });
+        assert_eq!(gain.get(), 2.0);
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: f32::NAN,
+        });
+        assert_eq!(gain.get(), 2.0);
+        core.send(Command::SetParam {
+            param: ParamId(0),
+            value: 0.0,
+        });
+        assert_eq!(gain.get(), 2.0, "other params leave the gain alone");
+        assert!(
+            events(&mut core)
+                .iter()
+                .all(|e| !matches!(e, Event::Transport { .. })),
+            "no transport event"
+        );
+    }
+
+    /// Spielt den ersten Block bei eingeschwungener Master Verstärkung und liefert den
+    /// Master Pegel und den Block.
+    fn first_block_with_gain(gain: f32, channels: usize) -> (Level, Vec<f32>) {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let meter = core.meter();
+        let mut master = core.master_stage(SR);
+        let mut scratch = [0.0; SCRATCH_LEN];
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: gain,
+        });
+        // Eine gestoppte Engine ist still, so schwingt die Rampe ein, ohne Signal zu ändern.
+        let mut settle = vec![0.0f32; channels * 2048];
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut settle,
+            channels,
+            &meter,
+            &mut master,
+        );
+        let _ = meter.take();
+        core.send(Command::Play);
+        let mut block = vec![0.0f32; channels * 512];
+        render_block(
+            &mut engine,
+            &mut scratch,
+            &mut block,
+            channels,
+            &meter,
+            &mut master,
+        );
+        (master_level(&events(&mut core)), block)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn meter_measures_after_the_gain() {
+        let (unity, _) = first_block_with_gain(1.0, 2);
+        assert!(unity.peak_l > 0.1);
+        for g in [0.0f32, 0.25, 0.5, 2.0] {
+            let (level, _) = first_block_with_gain(g, 2);
+            assert!(close(level.peak_l, unity.peak_l * g), "{g}: {level:?}");
+            assert!(close(level.peak_r, unity.peak_r * g), "{g}: {level:?}");
+            assert!(close(level.rms_l, unity.rms_l * g), "{g}: {level:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn render_block_with_gain_zero_is_silent_on_every_channel_layout() {
+        for channels in [1, 2, 6] {
+            let (level, block) = first_block_with_gain(0.0, channels);
+            assert!(block.iter().all(|&x| x == 0.0), "{channels} channels");
+            assert_eq!(level.peak_l, 0.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn render_block_at_unity_matches_the_bare_engine_bit_for_bit() {
+        let (mut bare_core, mut bare) = BridgeCore::demo(SR);
+        bare_core.send(Command::Play);
+        let mut expected = vec![0.0f32; 2 * 4096];
+        bare.render(&mut expected);
+
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let meter = core.meter();
+        let mut master = core.master_stage(SR);
+        let mut scratch = [0.0; SCRATCH_LEN];
+        core.send(Command::Play);
+        let mut got = vec![0.0f32; 2 * 4096];
+        render_block(&mut engine, &mut scratch, &mut got, 2, &meter, &mut master);
+        assert!(
+            got.iter()
+                .zip(&expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 }
