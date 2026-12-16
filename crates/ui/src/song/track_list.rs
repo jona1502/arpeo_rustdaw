@@ -102,6 +102,12 @@ pub fn insert_cells(track: &Track, window: SlotWindow) -> Vec<Option<&str>> {
         .collect()
 }
 
+/// Wie viele "+" Felder die Send Spalte zeigt. Ohne Chips ein Feld pro freiem Platz (fünf
+/// leere Felder wie bei den Inserts), mit Chips nur ein "+" am Ende, solange ein Platz frei ist.
+pub fn send_plus_count(_track: &Track, _window: SlotWindow) -> usize {
+    0
+}
+
 /// Die belegten Sends im Fenster in Platz Reihenfolge. Freie Plätze zeigt die Liste nicht,
 /// am Ende steht ein einziges "+".
 pub fn send_chips(project: &Project, track: &Track, window: SlotWindow) -> Vec<SendChip> {
@@ -516,6 +522,69 @@ mod tests {
     use crate::song::demo::demo_project;
     use rustdaw_model::{Rgb, Send, Slot, TrackId, TrackKind};
 
+    /// Das Demo Projekt mit den Effekten aus dem Entwurf: Inserts und Sends belegt, dazu die
+    /// vier Bus Spuren als Send Ziele. Das Demo selbst startet bewusst leer, die Chips müssen
+    /// aber weiter getestet sein.
+    fn fixture() -> Project {
+        let mut p = demo_project();
+        let buses: Vec<TrackId> = ["Room", "Para", "Plate", "Delay"]
+            .into_iter()
+            .map(|name| {
+                let id = p.next_track_id();
+                p.tracks
+                    .push(Track::new(id, name, Rgb(0x8e, 0x94, 0x9a), TrackKind::Bus));
+                id
+            })
+            .collect();
+        let (room, para, plate, delay) = (buses[0], buses[1], buses[2], buses[3]);
+        #[allow(clippy::type_complexity)]
+        let table: [(&str, &[&str], [(TrackId, f32); 2]); 8] = [
+            (
+                "Drums",
+                &["EQ", "Comp", "Sat"],
+                [(room, -14.0), (para, -18.0)],
+            ),
+            ("Bass", &["EQ", "Comp"], [(room, -16.0), (plate, -20.0)]),
+            ("Piano", &["EQ", "Reverb"], [(room, -18.0), (delay, -22.0)]),
+            (
+                "Guitar L",
+                &["EQ", "Comp", "Sat"],
+                [(room, -15.0), (plate, -19.0)],
+            ),
+            ("Guitar R", &["EQ", "Comp"], [(room, -15.0), (plate, -19.0)]),
+            (
+                "Lead Vocal",
+                &["EQ", "Comp", "DeEss", "Reverb"],
+                [(room, -12.0), (delay, -18.0)],
+            ),
+            (
+                "Harmony",
+                &["EQ", "Comp", "Reverb"],
+                [(room, -17.0), (plate, -20.0)],
+            ),
+            ("Strings", &["Reverb"], [(room, -20.0), (delay, -24.0)]),
+        ];
+        for (name, plugins, sends) in table {
+            let Some(t) = p.tracks.iter_mut().find(|t| t.name == name) else {
+                panic!("{name} fehlt")
+            };
+            for (slot, plugin) in t.inserts.iter_mut().zip(plugins) {
+                *slot = Slot::Plugin {
+                    name: (*plugin).to_string(),
+                    bypass: false,
+                };
+            }
+            for (slot, (target, level_db)) in t.sends.iter_mut().zip(sends) {
+                *slot = Send {
+                    target: Some(target),
+                    level_db,
+                    ..Send::default()
+                };
+            }
+        }
+        p
+    }
+
     #[test]
     fn windows_cover_slots_zero_to_five_and_five_to_ten() {
         assert_eq!(SlotWindow::AE.range(), 0..5);
@@ -552,7 +621,7 @@ mod tests {
 
     #[test]
     fn list_tracks_hides_buses() {
-        let p = demo_project();
+        let p = fixture();
         assert_eq!(list_tracks(&p).count(), 8);
         assert!(list_tracks(&p).all(|t| t.kind != TrackKind::Bus));
         assert_eq!(list_tracks(&Project::new("leer")).count(), 0);
@@ -567,7 +636,7 @@ mod tests {
 
     #[test]
     fn insert_cells_show_plugins_then_free_slots() {
-        let p = demo_project();
+        let p = fixture();
         assert_eq!(
             insert_cells(drums(&p), SlotWindow::AE),
             [Some("EQ"), Some("Comp"), Some("Sat"), None, None]
@@ -598,7 +667,7 @@ mod tests {
 
     #[test]
     fn send_chips_name_the_bus_and_format_the_level() {
-        let p = demo_project();
+        let p = fixture();
         let chips = send_chips(&p, drums(&p), SlotWindow::AE);
         assert_eq!(
             chips,
@@ -620,7 +689,7 @@ mod tests {
 
     #[test]
     fn send_chips_skip_free_slots_and_survive_a_missing_target() {
-        let p = demo_project();
+        let p = fixture();
         let mut t = drums(&p).clone();
         t.sends[0] = Send::default();
         t.sends[7] = Send {
@@ -638,7 +707,7 @@ mod tests {
 
     #[test]
     fn flag_value_reads_the_matching_field() {
-        let p = demo_project();
+        let p = fixture();
         let vocal = p.tracks.iter().find(|t| t.name == "Lead Vocal");
         let Some(vocal) = vocal else {
             panic!("Lead Vocal fehlt")
@@ -650,7 +719,7 @@ mod tests {
 
     #[test]
     fn toggle_edit_sets_the_opposite_value_and_names_the_track() {
-        let p = demo_project();
+        let p = fixture();
         let drums = drums(&p).id;
         let edit = toggle_edit(&p, drums, TrackFlag::Mute);
         assert_eq!(
@@ -672,7 +741,44 @@ mod tests {
 
     #[test]
     fn toggle_edit_for_a_missing_track_is_none() {
-        let p = demo_project();
+        let p = fixture();
         assert_eq!(toggle_edit(&p, TrackId(999), TrackFlag::Solo), None);
+    }
+
+    fn plus_count(p: &Project, name: &str, window: SlotWindow) -> usize {
+        let Some(t) = p.tracks.iter().find(|t| t.name == name) else {
+            panic!("{name} fehlt")
+        };
+        send_plus_count(t, window)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn empty_sends_show_five_plus_fields() {
+        let p = demo_project();
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 5);
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::FJ), 5);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn sends_with_chips_end_in_a_single_plus_while_a_slot_is_free() {
+        let p = fixture();
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 1);
+        // Im Fenster F-J ist nichts belegt: wieder fünf freie Felder.
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::FJ), 5);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_full_send_window_has_no_plus() {
+        let mut p = fixture();
+        let Some(t) = p.tracks.iter_mut().find(|t| t.name == "Drums") else {
+            panic!("Drums fehlt")
+        };
+        for send in &mut t.sends[..5] {
+            send.target = Some(TrackId(8));
+        }
+        assert_eq!(plus_count(&p, "Drums", SlotWindow::AE), 0);
     }
 }

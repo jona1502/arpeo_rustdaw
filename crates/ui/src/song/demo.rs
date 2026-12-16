@@ -247,7 +247,7 @@ mod tests {
     use super::*;
     use crate::song::track_list::list_tracks;
     use crate::theme::Theme;
-    use rustdaw_model::{ClipContent, PPQ, Rgb, Slot, Tick, TimeSig, Track, TrackKind};
+    use rustdaw_model::{ClipContent, PPQ, Rgb, Send, Slot, Tick, TimeSig, Track, TrackKind};
 
     fn track<'a>(project: &'a Project, name: &str) -> &'a Track {
         project
@@ -289,17 +289,11 @@ mod tests {
     }
 
     #[test]
-    fn buses_are_hidden_and_come_after_the_tracks() {
+    #[ignore = "implemented in next commit"]
+    fn demo_has_no_bus_tracks() {
         let p = demo_project();
-        let buses: Vec<&str> = p
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Bus)
-            .map(|t| t.name.as_str())
-            .collect();
-        assert_eq!(buses, ["Room", "Para", "Plate", "Delay"]);
-        assert_eq!(p.tracks.len(), 12);
-        assert!(p.tracks[8..].iter().all(|t| t.kind == TrackKind::Bus));
+        assert_eq!(p.tracks.len(), 8);
+        assert!(p.tracks.iter().all(|t| t.kind != TrackKind::Bus));
     }
 
     #[test]
@@ -333,63 +327,13 @@ mod tests {
         }
     }
 
-    fn inserts(t: &Track) -> Vec<&str> {
-        t.inserts
-            .iter()
-            .filter_map(|s| match s {
-                Slot::Plugin {
-                    name,
-                    bypass: false,
-                } => Some(name.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
-    fn inserts_are_filled_from_slot_a_without_gaps() {
+    #[ignore = "implemented in next commit"]
+    fn demo_starts_without_effects() {
         let p = demo_project();
-        let expect: [(&str, &[&str]); 8] = [
-            ("Drums", &["EQ", "Comp", "Sat"]),
-            ("Bass", &["EQ", "Comp"]),
-            ("Piano", &["EQ", "Reverb"]),
-            ("Guitar L", &["EQ", "Comp", "Sat"]),
-            ("Guitar R", &["EQ", "Comp"]),
-            ("Lead Vocal", &["EQ", "Comp", "DeEss", "Reverb"]),
-            ("Harmony", &["EQ", "Comp", "Reverb"]),
-            ("Strings", &["Reverb"]),
-        ];
-        for (name, plugins) in expect {
-            let t = track(&p, name);
-            assert_eq!(inserts(t), plugins, "{name}");
-            // Plätze hinter den Plugins sind frei.
-            assert!(t.inserts[plugins.len()..].iter().all(|s| *s == Slot::Empty));
-        }
-    }
-
-    #[test]
-    fn sends_have_bus_targets_and_the_levels_of_the_design() {
-        let p = demo_project();
-        let expect: [(&str, [(&str, f32); 2]); 8] = [
-            ("Drums", [("Room", -14.0), ("Para", -18.0)]),
-            ("Bass", [("Room", -16.0), ("Plate", -20.0)]),
-            ("Piano", [("Room", -18.0), ("Delay", -22.0)]),
-            ("Guitar L", [("Room", -15.0), ("Plate", -19.0)]),
-            ("Guitar R", [("Room", -15.0), ("Plate", -19.0)]),
-            ("Lead Vocal", [("Room", -12.0), ("Delay", -18.0)]),
-            ("Harmony", [("Room", -17.0), ("Plate", -20.0)]),
-            ("Strings", [("Room", -20.0), ("Delay", -24.0)]),
-        ];
-        for (name, sends) in expect {
-            let t = track(&p, name);
-            for (slot, (bus, db)) in sends.into_iter().enumerate() {
-                let send = t.sends[slot];
-                let target = send.target.and_then(|id| p.track(id));
-                assert_eq!(target.map(|b| b.name.as_str()), Some(bus), "{name} {slot}");
-                assert_eq!(target.map(|b| b.kind), Some(TrackKind::Bus));
-                assert_eq!(send.level_db, db, "{name} {slot}");
-            }
-            assert!(t.sends[2..].iter().all(|s| s.target.is_none()), "{name}");
+        for t in &p.tracks {
+            assert!(t.inserts.iter().all(|s| *s == Slot::Empty), "{}", t.name);
+            assert!(t.sends.iter().all(|s| *s == Send::default()), "{}", t.name);
         }
     }
 
