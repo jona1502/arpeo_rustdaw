@@ -282,6 +282,8 @@ impl Shell {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
                     InsertEdit::Move(e) => shell.state.record(e.clone()),
                 },
+                SongEvent::SetSend(edit) => shell.state.record(*edit),
+                SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
             }
             cx.notify();
         });
