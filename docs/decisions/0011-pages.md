@@ -53,6 +53,24 @@ Die Engine meldet `Event::Playhead { step }` nur einmal je Sechzehntel (Step 0 b
 
 Die Engine sollte die Position selbst liefern, mit Sample oder Tick Genauigkeit, also ein Ereignis wie `Event::Position { tick }` oder mit Sample Zähler, in kurzen Abständen, nicht je Sechzehntel. Das ist eine neue Variante und hebt `PROTOCOL_VERSION` auf 2 (siehe 0002), braucht die Zustimmung beider Personen und gehört zu Spur A. `PlayheadClock::on_position` nimmt solche Positionen schon heute an. Die Uhr bleibt dann als Glättung zwischen den Meldungen und gegen Jitter, die Extrapolation wird nur selten gebraucht.
 
+## Nachtrag Songposition
+
+Die Engine spielt nur ein Testmuster von 16 Steps (ein Takt) in einer Endlosschleife und meldet Step 0 bis 15. Der Abspielkopf sprang deshalb auf der Song Seite jeden Takt zurück auf Takt 1, erreichte die Audio Clips weiter rechts nie, und es sah aus, als stoppe die Wiedergabe. `engine` und `protocol` bleiben unverändert (Spur A, das Protokoll braucht die Zustimmung beider Personen). Die Oberfläche rollt die Takt Schleife der Engine deshalb als Übergang selbst auf, bis die Engine eine Songposition meldet.
+
+* **`SongPosition`.** Reiner Typ ohne gpui in `ui::song::playhead`. Ein Wrap von einem höheren auf einen niedrigeren Step, während die Wiedergabe läuft, zählt als ein Takt weiter. Aus (Wraps, Step) wird ein absoluter Tick, 16 Steps sind eine Runde zu `16 * TICKS_PER_STEP` Ticks. Im Stillstand zählen Ereignisse keine Wraps.
+* **Songlänge.** `song_length(&Project)`: Ende des letzten Clips über alle Spuren, aufgerundet auf einen ganzen Takt der Tempo Karte (die Taktart zählt), ohne Clips ein Takt, also das alte Verhalten. Die `TimelineView` reicht sie beim Anlegen und bei jedem `set_project` an die Uhr. Erreicht die Position das Songende, beginnt sie wieder bei 0, die ganze Song Schleife.
+* **`PlayheadClock`.** Sie rechnet Step Ereignisse über `SongPosition` um, bevor sie sie glättet. Ein Wrap der Engine ist dadurch ein kleiner Schritt nach vorn und löst keinen harten Sprung mehr aus. Hart springt die Uhr nur noch bei einem echten Rücksprung: Songende, Stop und Seek. Das löst die Aussage der Grenzen im Nachtrag flüssiger Abspielkopf ab, nach der die Länge der Schleife nicht in der Uhr steht.
+* **Play und Stop.** Stop setzt Position und Wrap Zähler auf 0 zurück. Play beginnt bei 0, weil die Engine ihr Muster bei Step 0 startet, sofern nicht vorher per Seek ein Ziel gesetzt wurde (siehe unten).
+* **Seek.** Die Engine kann nicht springen. Ein Klick ins Lineal setzt den Kopf wie bisher hart auf das Ziel und verschiebt zusätzlich die Zuordnung (`SongPosition::rebase`, auf das Sechzehntel abgerundet), sodass die weiteren Step Ereignisse von dort aus weiterlaufen, statt zum alten Takt zurückzuspringen. Im Stillstand legt der Seek den Start des nächsten Play fest. Ein Ziel hinter dem Songende fällt beim nächsten Ereignis in die Schleife zurück.
+* **Zeitanzeige.** Sie liest den Kopf der Uhr (`SongPage::playhead_at`) und zeigt damit ohne weitere Änderung die Songposition, in Takten oder als Uhrzeit. Das Step Grid der Beat Seite nutzt weiter den rohen Step der Engine.
+* **Taktart.** Das Muster der Engine ist immer 16 Steps lang. Die Songlänge richtet sich nach den Takten der Tempo Karte, die Runden der Engine laufen unabhängig davon durch die Länge. Nur in 4/4 fällt eine Runde auf einen Takt.
+
+### Grenzen
+
+* Die Clips bleiben stumm, denn die Engine kann sie noch nicht abspielen. Der Kopf läuft jetzt über sie, hörbar ist weiterhin nur das Testmuster, das sich in jedem Takt wiederholt.
+* Ein Wrap, der zwischen zwei Ereignissen ausfällt (die Runde würde ohne Ereignis durchlaufen), ist nicht erkennbar. Bei einer Meldung je Sechzehntel kommt das nur bei einem langen Stillstand der Oberfläche vor, danach springt die Uhr hart.
+* Sobald die Engine die Songposition selbst meldet (siehe Saubere Lösung), entfällt `SongPosition`. `PlayheadClock::on_position` und die Glättung bleiben.
+
 ## Nachtrag Spaltenbreiten und einklappbare Spuren
 
 Die Spurliste der Song Seite lässt sich in der Breite ziehen, und jede Spur lässt sich einklappen. Beides ist Zustand der Ansicht in der `SongPage`: es steht nicht in `model`, wird nicht gespeichert und hat keine Undo Schritte. `model` und `protocol` bleiben unverändert.
