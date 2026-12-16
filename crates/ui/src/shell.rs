@@ -35,6 +35,7 @@ use crate::commands::{
     VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
+use crate::focus_guard::{FocusIn, orphaned};
 
 /// Was die Piano Roll von der Song Seite braucht: Revision, gewählter Clip und Raster.
 type PianoKey = (u64, Option<(TrackId, ClipId)>, Snap);
@@ -1397,6 +1398,26 @@ impl Shell {
         self.mirror(&cmds, cx);
     }
 
+    /// Holt den Fokus zur Shell zurück, wenn er auf einem Element liegt, das nach einem Wechsel
+    /// von Seite oder Reiter nicht mehr gezeichnet wird. Ohne das fände gpui den Kontext "Shell"
+    /// nicht mehr, und Leertaste, Tab und Strg+Z täten nichts, bis man wieder klickt.
+    fn rescue_orphaned_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = FocusIn {
+            song: self.song_page.read(cx).has_focus(window, cx),
+            beat: self
+                .grid
+                .read(cx)
+                .focus_handle()
+                .contains_focused(window, cx),
+            piano: self.piano.read(cx).has_focus(window, cx),
+            history: self.history_focus.contains_focused(window, cx),
+        };
+        let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
+        if orphaned(self.page, bottom, held) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// Der Fokus des Verlaufs, damit ein Klick darauf die Pfeiltasten bekommt.
     pub(crate) fn history_focus(&self) -> FocusHandle {
         self.history_focus.clone()
@@ -1434,6 +1455,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        self.rescue_orphaned_focus(window, cx);
         if self.audio_settings.take_open_request() {
             self.audio_settings.open(t, window, cx);
         }

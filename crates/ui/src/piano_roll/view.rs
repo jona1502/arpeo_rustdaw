@@ -366,6 +366,13 @@ impl PianoRollView {
         cx.notify();
     }
 
+    /// Ob der Fokus in der Piano Roll liegt.
+    pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
+    }
+
     fn focus_handle(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
         if let Some(handle) = &self.focus {
             return handle.clone();

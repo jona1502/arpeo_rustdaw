@@ -25,8 +25,10 @@ pub struct FocusIn {
 /// Ob der Fokus auf einem Element liegt, das in diesem Bild nicht gezeichnet wird. `bottom` ist
 /// der sichtbare Reiter des unteren Docks, `None` bei verborgenem Dock.
 pub fn orphaned(page: Page, bottom: Option<BottomTab>, held: FocusIn) -> bool {
-    let _ = (page, bottom, held);
-    false
+    (held.song && page != Page::Song)
+        || (held.beat && page != Page::Beat)
+        || (held.piano && bottom != Some(BottomTab::PianoRoll))
+        || (held.history && bottom != Some(BottomTab::History))
 }
 
 #[cfg(test)]
