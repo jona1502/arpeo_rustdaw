@@ -19,11 +19,15 @@
 //!   `Project::tracks`.
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
 //!   Generation meldet, baut die app den Plan neu.
+//! * MIDI Clips (Schritt 6) werden zu Noten Ereignissen: Beginn des Clips plus Tick der Note,
+//!   Ein und Aus über dieselbe Tempo Tabelle. Noten werden am Clip Ende abgeschnitten, eine Note
+//!   ab dem Ende oder ohne Länge fällt weg. `offset` wirkt wie in Piano Roll und Ghost Notes
+//!   nicht, gehört wird, was gezeigt wird. Der Anschlag wird `velocity / 127`.
 
 use std::sync::Arc;
 
-use rustdaw_engine::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
-use rustdaw_model::{AssetId, ClipContent, PPQ, Project, Tick};
+use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent, Plan, PlanTrack, TempoTable};
+use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,8 +86,12 @@ pub fn build_plan(
         .collect();
     for (index, track) in project.tracks.iter().enumerate() {
         for clip in &track.clips {
-            let ClipContent::Audio { asset, gain_db } = clip.content else {
-                continue;
+            let (asset, gain_db) = match &clip.content {
+                ClipContent::Audio { asset, gain_db } => (*asset, *gain_db),
+                ClipContent::Midi { notes } => {
+                    push_notes(&mut plan, index, clip, notes);
+                    continue;
+                }
             };
             let Some(source) = audio(asset) else {
                 continue;
@@ -115,6 +123,38 @@ pub fn build_plan(
         )
     });
     plan
+}
+
+/// Hängt Ein und Aus jeder Note von `clip` an, am Clip Ende abgeschnitten.
+fn push_notes(plan: &mut Plan, track: usize, clip: &Clip, notes: &[Note]) {
+    for n in notes {
+        if n.start >= clip.length {
+            continue;
+        }
+        let end = n.start.saturating_add(n.length).min(clip.length);
+        if end <= n.start {
+            continue;
+        }
+        let on = plan
+            .tempo
+            .tick_to_sample(clip.start.saturating_add(n.start).0);
+        let off = plan.tempo.tick_to_sample(clip.start.saturating_add(end).0);
+        let velocity = (f32::from(n.velocity) / 127.0).min(1.0);
+        plan.notes.push(NoteEvent {
+            sample: on,
+            on: true,
+            pitch: n.pitch,
+            velocity,
+            track,
+        });
+        plan.notes.push(NoteEvent {
+            sample: off,
+            on: false,
+            pitch: n.pitch,
+            velocity: 0.0,
+            track,
+        });
+    }
 }
 
 /// Tempo Tabelle aus allen Tempo Punkten des Projekts.
@@ -409,7 +449,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn midi_notes_become_note_events_on_the_tempo_table() {
         let mut p = project(120.0);
         // Clip ab Tick 960 (24000 Samples), Note bei Tick 480 im Clip, 960 Ticks lang.
@@ -427,7 +466,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn velocity_becomes_a_share_of_127() {
         let mut p = project(120.0);
         add_midi_clip(&mut p, 0, (0, 3_840, 0), &[(0, 10, 60, 64), (0, 10, 62, 0)]);
@@ -444,7 +482,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn notes_are_cut_at_the_clip_end() {
         let mut p = project(120.0);
         // Clip 1920 Ticks lang ab 0: eine Note läuft über das Ende, eine beginnt genau am Ende,
@@ -468,7 +505,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_offset_is_ignored_like_in_the_piano_roll() {
         // Die Piano Roll und die Ghost Notes zeigen Noten ab dem Clipanfang, `offset` wirkt bei
         // MIDI nicht. Gehört wird, was gezeigt wird.
@@ -482,7 +518,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn note_times_follow_a_tempo_change() {
         let mut p = project(120.0);
         p.tempo_map.set_tempo(Tick(1_920), 60.0);
@@ -497,7 +532,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn midi_clips_land_on_their_track_next_to_audio() {
         let mut p = project(120.0);
         let id = p.next_track_id();
@@ -521,7 +555,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_midi_clip_sounds_at_the_right_sample_in_the_engine() {
         use crate::offline::render_aligned;
         use rustdaw_engine::{Command, NOTE_RELEASE_SECONDS, demo_engine};

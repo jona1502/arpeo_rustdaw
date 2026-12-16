@@ -408,7 +408,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_midi_clip_in_a_snapshot_sounds_in_the_engine() {
         use rustdaw_engine::{Command, demo_engine};
         // MIDI Clip ab Tick 960 (0,5 s bei 120 BPM), eine Note am Clipanfang, 0,25 s lang. Ohne
