@@ -211,6 +211,7 @@ mod tests {
             sample_rates: rates.to_vec(),
             default_rate: rates.first().copied(),
             buffer,
+            ..DeviceCaps::default()
         }
     }
 
@@ -226,6 +227,7 @@ mod tests {
                 caps("Mikro", true, &[48_000], None),
                 caps("Line", false, &[48_000], None),
             ],
+            notice: None,
         }
     }
 
@@ -439,6 +441,7 @@ mod tests {
             host: "ALSA".into(),
             outputs: Vec::new(),
             inputs: Vec::new(),
+            notice: None,
         };
         let wanted = AudioSelection {
             output: Some("Intern".into()),
@@ -448,5 +451,39 @@ mod tests {
         };
         let r = resolve_selection(&empty, &wanted);
         assert_eq!(r.selection, wanted);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn notes_name_the_device_by_its_label() {
+        let mut l = list();
+        l.outputs[1].label = "Volt 1 Analoges Stereo".into();
+        let wanted = AudioSelection {
+            output: Some("USB".into()),
+            input: None,
+            sample_rate: Some(96_000),
+            buffer: None,
+        };
+        let r = resolve_selection(&l, &wanted);
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("\"Volt 1 Analoges Stereo\"")),
+            "{:?}",
+            r.notes
+        );
+        let gone = AudioSelection {
+            output: Some("weg".into()),
+            ..AudioSelection::default()
+        };
+        l.outputs[0].label = "Systemstandard (Intern)".into();
+        let r = resolve_selection(&l, &gone);
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("\"Systemstandard (Intern)\"")),
+            "{:?}",
+            r.notes
+        );
     }
 }

@@ -39,6 +39,7 @@ pub struct SettingsModel {
     message: Option<Message>,
     dropouts: Option<u32>,
     timing: Option<StreamTiming>,
+    show_advanced: bool,
 }
 
 impl SettingsModel {
@@ -53,6 +54,7 @@ impl SettingsModel {
             message: None,
             dropouts: None,
             timing: None,
+            show_advanced: false,
         }
     }
 
@@ -335,6 +337,36 @@ impl SettingsModel {
     pub fn message(&self) -> Option<&Message> {
         self.message.as_ref()
     }
+
+    /// Ob die Liste technische Geräte für "Erweitert" enthält.
+    pub fn has_advanced(&self) -> bool {
+        false
+    }
+
+    /// Ob die technischen Geräte gerade eingeblendet sind.
+    pub fn shows_advanced(&self) -> bool {
+        self.show_advanced
+    }
+
+    /// Blendet die technischen Geräte ein oder aus. Liefert, ob sich etwas geändert hat.
+    pub fn set_show_advanced(&mut self, _on: bool) -> bool {
+        false
+    }
+
+    /// Die Zeile unter dem Ausgabegerät: auf welchem Gerät die laufende Ausgabe spielt.
+    pub fn playing_text(&self) -> Option<String> {
+        None
+    }
+
+    /// Die Zeile unter dem Eingabegerät: welches Gerät die Auswahl meint.
+    pub fn input_device_text(&self) -> Option<String> {
+        None
+    }
+
+    /// Beginnt eine neue Geräteabfrage. Liefert `false`, wenn schon eine läuft.
+    pub fn begin_refresh(&mut self) -> bool {
+        false
+    }
 }
 
 /// Anzeigenamen einer Geräteliste, das Standardgerät mit Zusatz.
@@ -358,6 +390,7 @@ mod tests {
             sample_rates: rates.to_vec(),
             default_rate: rates.first().copied(),
             buffer,
+            ..DeviceCaps::default()
         }
     }
 
@@ -372,6 +405,7 @@ mod tests {
                 caps("Mikro", true, &[48_000], None),
                 caps("Line", false, &[48_000], None),
             ],
+            notice: None,
         }
     }
 
@@ -382,6 +416,62 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: Some(128),
         }
+    }
+
+    fn system(name: &str, label: &str, hardware: Option<&str>, is_default: bool) -> DeviceCaps {
+        DeviceCaps {
+            label: label.to_owned(),
+            hardware: hardware.map(str::to_owned),
+            ..caps(name, is_default, &[44_100, 48_000], Some((64, 4096)))
+        }
+    }
+
+    fn alsa(name: &str) -> DeviceCaps {
+        DeviceCaps {
+            advanced: true,
+            ..caps(name, false, &[48_000], Some((64, 4096)))
+        }
+    }
+
+    /// Eine Liste wie auf einem Rechner mit PipeWire: Systemstandard, echte Geräte, ALSA.
+    fn friendly_list() -> DeviceList {
+        DeviceList {
+            host: "ALSA".into(),
+            outputs: vec![
+                system(
+                    "default",
+                    "Systemstandard (Volt 1 Analoges Stereo)",
+                    Some("Volt 1 Analoges Stereo"),
+                    true,
+                ),
+                system("pw-node:volt", "Volt 1 Analoges Stereo", None, false),
+                system("pw-node:hdmi", "HDMI Digitales Stereo", None, false),
+                alsa("hw:0,0"),
+                alsa("sysdefault:CARD=Generic"),
+            ],
+            inputs: vec![
+                system(
+                    "default",
+                    "Systemstandard (Volt 1 Analoges Stereo)",
+                    Some("Volt 1 Analoges Stereo"),
+                    true,
+                ),
+                system("pw-node:volt-in", "Volt 1 Analoges Stereo", None, false),
+                alsa("front:CARD=C960,DEV=0"),
+            ],
+            notice: None,
+        }
+    }
+
+    fn friendly(output: &str) -> SettingsModel {
+        let mut m = SettingsModel::new(AudioSelection {
+            output: Some(output.into()),
+            input: Some("default".into()),
+            sample_rate: Some(48_000),
+            buffer: Some(128),
+        });
+        m.set_devices(Ok(friendly_list()));
+        m
     }
 
     fn loaded() -> SettingsModel {
@@ -595,5 +685,139 @@ mod tests {
         assert!(!m.set_timing(Some(t)));
         assert_eq!(m.timing_text(), "Block 128");
         assert!(m.set_timing(None));
+    }
+
+    // Namen für Menschen und "Erweitert"
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_lists_show_friendly_names_and_hide_alsa_devices() {
+        let m = friendly("default");
+        assert_eq!(
+            m.output_items(),
+            [
+                "Systemstandard (Volt 1 Analoges Stereo)",
+                "Volt 1 Analoges Stereo",
+                "HDMI Digitales Stereo"
+            ]
+        );
+        assert_eq!(m.output_selected(), Some(0));
+        assert_eq!(
+            m.input_items(),
+            [
+                "Systemstandard (Volt 1 Analoges Stereo)",
+                "Volt 1 Analoges Stereo"
+            ]
+        );
+        assert!(m.has_advanced());
+        assert!(!m.shows_advanced());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn advanced_shows_alsa_devices_marked_and_indices_follow_the_visible_list() {
+        let mut m = friendly("default");
+        assert!(m.set_show_advanced(true));
+        assert!(!m.set_show_advanced(true));
+        assert_eq!(
+            m.output_items()[3..],
+            ["ALSA: hw:0,0", "ALSA: sysdefault:CARD=Generic"]
+        );
+        assert!(m.choose_output(3));
+        assert_eq!(m.draft().output.as_deref(), Some("hw:0,0"));
+        // Ausgeblendet bleibt die gewählte ALSA Ausgabe sichtbar und gewählt.
+        assert!(m.set_show_advanced(false));
+        assert_eq!(m.output_items().len(), 4);
+        assert_eq!(m.output_items()[3], "ALSA: hw:0,0");
+        assert_eq!(m.output_selected(), Some(3));
+        assert!(m.choose_output(2));
+        assert_eq!(m.draft().output.as_deref(), Some("pw-node:hdmi"));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_running_alsa_device_stays_visible_while_advanced_is_hidden() {
+        let m = friendly("sysdefault:CARD=Generic");
+        assert_eq!(m.output_items().len(), 4);
+        assert_eq!(m.output_selected(), Some(3));
+        assert_eq!(m.output_items()[3], "ALSA: sysdefault:CARD=Generic");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_list_with_only_alsa_devices_shows_them_all() {
+        let mut list = friendly_list();
+        list.outputs.retain(|d| d.advanced);
+        list.inputs.retain(|d| d.advanced);
+        let mut m = SettingsModel::new(AudioSelection::default());
+        m.set_devices(Ok(list));
+        assert_eq!(
+            m.output_items(),
+            ["ALSA: hw:0,0", "ALSA: sysdefault:CARD=Generic"]
+        );
+        assert_eq!(m.input_items(), ["ALSA: front:CARD=C960,DEV=0"]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_playing_line_names_the_device_behind_the_running_output() {
+        let mut m = friendly("default");
+        assert_eq!(
+            m.playing_text().as_deref(),
+            Some("Spielt auf: Volt 1 Analoges Stereo")
+        );
+        assert!(m.choose_output(2));
+        // Erst nach dem Anwenden spielt etwas anderes.
+        assert_eq!(
+            m.playing_text().as_deref(),
+            Some("Spielt auf: Volt 1 Analoges Stereo")
+        );
+        let selection = m.begin_apply().expect("Auswahl");
+        m.applied_ok(selection);
+        assert_eq!(
+            m.playing_text().as_deref(),
+            Some("Spielt auf: HDMI Digitales Stereo")
+        );
+        assert_eq!(
+            m.input_device_text().as_deref(),
+            Some("Gerät: Volt 1 Analoges Stereo")
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn without_a_list_there_is_no_playing_line() {
+        let m = SettingsModel::new(running());
+        assert_eq!(m.playing_text(), None);
+        assert_eq!(m.input_device_text(), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_notice_of_the_list_is_shown() {
+        let mut list = friendly_list();
+        list.notice = Some("PipeWire nicht erreichbar".into());
+        let mut m = SettingsModel::new(AudioSelection::default());
+        m.set_devices(Ok(list));
+        let msg = m.message().expect("Hinweis");
+        assert_eq!(msg.kind, MessageKind::Info);
+        assert!(
+            msg.text.contains("PipeWire nicht erreichbar"),
+            "{}",
+            msg.text
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn refresh_loads_again_and_keeps_a_draft_that_still_exists() {
+        let mut m = friendly("default");
+        assert!(m.choose_output(1));
+        assert!(m.begin_refresh());
+        assert!(m.is_loading());
+        assert!(!m.begin_refresh(), "eine Abfrage läuft schon");
+        m.set_devices(Ok(friendly_list()));
+        assert!(!m.is_loading());
+        assert_eq!(m.draft().output.as_deref(), Some("pw-node:volt"));
     }
 }

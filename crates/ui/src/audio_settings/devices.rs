@@ -7,12 +7,22 @@ use std::time::Duration;
 use crate::chrome::AudioInfo;
 
 /// Ein Audio Gerät mit dem, was es kann.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceCaps {
-    /// Name des Geräts, wie ihn der Host liefert. Er dient auch als Schlüssel der Auswahl.
+    /// Schlüssel der Auswahl, wie die app ihn versteht (etwa ein ALSA Name oder ein PipeWire
+    /// Knoten). Die Oberfläche zeigt ihn nur, wenn [`DeviceCaps::label`] leer ist.
     pub name: String,
+    /// Name für Menschen, etwa "Volt 1 Analoges Stereo" oder "Systemstandard (Volt 1 …)".
+    /// Leer heißt: [`DeviceCaps::name`] zeigen.
+    pub label: String,
+    /// Das Gerät, auf dem dieser Eintrag wirklich spielt oder aufnimmt, falls bekannt. Beim
+    /// Systemstandard ist das das Gerät, auf das er gerade zeigt.
+    pub hardware: Option<String>,
     /// Ob es das Standardgerät des Hosts ist.
     pub is_default: bool,
+    /// Ob es ein technisches Gerät für Fachleute ist (ALSA Namen wie `hw:` oder `dmix`). Das
+    /// Fenster blendet solche nur unter "Erweitert" ein.
+    pub advanced: bool,
     /// Unterstützte Kanalzahlen, aufsteigend.
     pub channels: Vec<u16>,
     /// Unterstützte Sample Raten in Hz, aufsteigend.
@@ -24,8 +34,26 @@ pub struct DeviceCaps {
     pub buffer: Option<(u32, u32)>,
 }
 
+impl DeviceCaps {
+    /// Was die Liste zeigt: [`DeviceCaps::label`], ohne Label der Name.
+    pub fn shown_name(&self) -> &str {
+        if self.label.is_empty() {
+            &self.name
+        } else {
+            &self.label
+        }
+    }
+
+    /// Das Gerät, auf dem der Eintrag spielt: [`DeviceCaps::hardware`], sonst der gezeigte Name.
+    pub fn hardware_name(&self) -> &str {
+        self.hardware
+            .as_deref()
+            .unwrap_or_else(|| self.shown_name())
+    }
+}
+
 /// Die Geräte eines Hosts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceList {
     /// Name des Hosts, etwa "ALSA".
     pub host: String,
@@ -33,6 +61,9 @@ pub struct DeviceList {
     pub outputs: Vec<DeviceCaps>,
     /// Eingabegeräte.
     pub inputs: Vec<DeviceCaps>,
+    /// Ein Hinweis zur Liste, etwa dass PipeWire nicht erreichbar war und nur ALSA Geräte da
+    /// sind.
+    pub notice: Option<String>,
 }
 
 impl DeviceList {

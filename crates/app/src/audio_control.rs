@@ -67,6 +67,7 @@ pub fn caps_from_ranges(
         sample_rates,
         default_rate,
         buffer,
+        ..DeviceCaps::default()
     })
 }
 
@@ -118,6 +119,7 @@ fn enumerate() -> Result<DeviceList, String> {
         host: host.id().name().to_owned(),
         outputs,
         inputs,
+        notice: None,
     })
 }
 
@@ -737,11 +739,13 @@ mod tests {
             sample_rates: vec![48_000],
             default_rate: Some(48_000),
             buffer: None,
+            ..DeviceCaps::default()
         };
         DeviceList {
             host: "ALSA".into(),
             outputs: vec![caps("Intern", true)],
             inputs: inputs.iter().map(|(n, d)| caps(n, *d)).collect(),
+            notice: None,
         }
     }
 

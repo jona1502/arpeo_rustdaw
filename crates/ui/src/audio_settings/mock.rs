@@ -34,6 +34,7 @@ fn caps(name: &str, is_default: bool, rates: &[u32], buffer: Option<(u32, u32)>)
             .then_some(48_000)
             .or(rates.first().copied()),
         buffer,
+        ..DeviceCaps::default()
     }
 }
 
@@ -56,6 +57,7 @@ pub fn example_list() -> DeviceList {
             caps("Mock Mikrofon", true, &[44_100, 48_000], None),
             caps("Mock Line In", false, &[48_000, 96_000], None),
         ],
+        notice: None,
     }
 }
 
@@ -154,6 +156,32 @@ mod tests {
         let mut got = Vec::new();
         devices.poll(&mut |e| got.push(e));
         got
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_list_shows_friendly_names_a_system_default_and_an_alsa_device() {
+        let list = example_list();
+        let default = list.default_output().expect("Standard");
+        assert!(
+            default.label.starts_with("Systemstandard"),
+            "{}",
+            default.label
+        );
+        assert!(default.hardware.is_some());
+        assert!(list.outputs.iter().any(|d| d.advanced));
+        assert!(
+            list.outputs
+                .iter()
+                .filter(|d| !d.advanced)
+                .all(|d| !d.label.is_empty())
+        );
+        assert!(
+            list.inputs
+                .iter()
+                .filter(|d| !d.advanced)
+                .all(|d| !d.label.is_empty())
+        );
     }
 
     #[test]
