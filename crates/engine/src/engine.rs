@@ -5,7 +5,7 @@
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
-use crate::insert::{InsertChain, InsertKind, InsertTarget};
+use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -101,33 +101,106 @@ impl std::fmt::Display for CommandQueueFull {
 
 impl std::error::Error for CommandQueueFull {}
 
+/// Plaetze im Ring der fertig gebauten Instanzen, eine je `SetInsertKind` mit Art.
+const FX_CAPACITY: usize = COMMAND_CAPACITY;
+/// Plaetze im Rueckgabe Ring. Hoechstens so viele Instanzen kommen zurueck, wie Befehle seit dem
+/// letzten Leeren durch den Sender verarbeitet wurden (hoechstens ein voller Befehlsring plus
+/// der eine Befehl, der dem Leeren folgte), dazu ein Platz Reserve.
+const BACK_CAPACITY: usize = COMMAND_CAPACITY + 2;
+
 /// Sendeseite der Befehlswarteschlange, gehoert genau einem Thread (Oberflaeche).
 ///
 /// Wartefrei (rtrb), `send` braucht `&mut self`. Wer sie zwischen Threads teilen muss, packt sie
 /// auf der Seite der Oberflaeche in einen Mutex, nie auf der Seite des Audio Threads.
-pub struct CommandSender(Producer<Command>);
+///
+/// Fuer `SetInsertKind` mit Art baut `send` die Effekt Instanz (allokiert, auf der Seite der
+/// Oberflaeche) und reicht sie ueber einen zweiten Ring vor dem Befehl weiter. Dieselbe Methode
+/// gibt die Instanzen frei, die die Engine zurueckschickt. Es muss also weiter gesendet werden,
+/// damit zurueckgegebene Instanzen verschwinden, was bei jedem Wechsel ohnehin geschieht.
+pub struct CommandSender {
+    cmds: Producer<Command>,
+    fx: Producer<Box<InsertFx>>,
+    back: Consumer<Box<InsertFx>>,
+    sample_rate: f32,
+}
 
 /// Empfangsseite der Befehlswarteschlange, gehoert der Engine (Audio Thread).
-pub struct CommandReceiver(Consumer<Command>);
+pub struct CommandReceiver {
+    cmds: Consumer<Command>,
+    fx: Consumer<Box<InsertFx>>,
+    back: Producer<Box<InsertFx>>,
+}
 
 impl CommandSender {
-    /// Reiht einen Befehl ein. Ist der Ring voll, kommt `Err` zurueck, der Befehl geht verloren.
+    /// Reiht einen Befehl ein. Ist ein Ring voll, kommt `Err` zurueck, der Befehl geht verloren.
     pub fn send(&mut self, cmd: Command) -> Result<(), CommandQueueFull> {
-        self.0.push(cmd).map_err(|_| CommandQueueFull)
+        // Zurueckgegebene Instanzen hier freigeben, nie im Audio Thread.
+        while let Ok(old) = self.back.pop() {
+            drop(old);
+        }
+        if let Command::SetInsertKind { kind: Some(k), .. } = cmd {
+            // Beide Ringe pruefen, bevor etwas gebaut wird: danach darf kein Push scheitern,
+            // sonst kaemen Instanzen und Befehle aus dem Takt.
+            if self.cmds.slots() == 0 || self.fx.slots() == 0 {
+                return Err(CommandQueueFull);
+            }
+            let fx = Box::new(InsertFx::new(k, self.sample_rate));
+            self.fx.push(fx).map_err(|_| CommandQueueFull)?;
+        }
+        self.cmds.push(cmd).map_err(|_| CommandQueueFull)
     }
 }
 
 impl CommandReceiver {
     /// Holt den naechsten Befehl, ohne Sperre und ohne Allokation.
     pub fn try_recv(&mut self) -> Option<Command> {
-        self.0.pop().ok()
+        self.cmds.pop().ok()
+    }
+
+    /// Holt die zu einem `SetInsertKind` gehoerende Instanz.
+    fn take_fx(&mut self) -> Option<Box<InsertFx>> {
+        self.fx.pop().ok()
+    }
+
+    /// Schickt eine nicht mehr gebrauchte Instanz zur Freigabe an die Sendeseite.
+    fn give_back(&mut self, fx: Box<InsertFx>) {
+        if let Err(rtrb::PushError::Full(fx)) = self.back.push(fx) {
+            // Kann nicht vorkommen (siehe `BACK_CAPACITY`). Freigeben im Audio Thread waere
+            // eine Allokation, also lieber verlieren.
+            std::mem::forget(fx);
+        }
     }
 }
 
-/// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads (der Ring wird hier allokiert).
-pub fn command_queue(_sample_rate: f32) -> (CommandSender, CommandReceiver) {
-    let (tx, rx) = RingBuffer::new(COMMAND_CAPACITY);
-    (CommandSender(tx), CommandReceiver(rx))
+/// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads (die Ringe werden hier
+/// allokiert). `sample_rate` ist die der Engine, mit ihr baut der Sender die Effekte.
+pub fn command_queue(sample_rate: f32) -> (CommandSender, CommandReceiver) {
+    let sample_rate = valid_rate(sample_rate);
+    let (cmds_tx, cmds_rx) = RingBuffer::new(COMMAND_CAPACITY);
+    let (fx_tx, fx_rx) = RingBuffer::new(FX_CAPACITY);
+    let (back_tx, back_rx) = RingBuffer::new(BACK_CAPACITY);
+    (
+        CommandSender {
+            cmds: cmds_tx,
+            fx: fx_tx,
+            back: back_rx,
+            sample_rate,
+        },
+        CommandReceiver {
+            cmds: cmds_rx,
+            fx: fx_rx,
+            back: back_tx,
+        },
+    )
+}
+
+/// Eine unbrauchbare Abtastrate wuerde die Steplaenge zu 0 oder NaN machen.
+fn valid_rate(sample_rate: f32) -> f32 {
+    if sample_rate.is_finite() && sample_rate > 0.0 {
+        sample_rate
+    } else {
+        48_000.0
+    }
 }
 
 /// Eine Spur, ein Sample, 16 Steps, Lautstaerke und Panorama.
@@ -209,12 +282,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(sample_rate: f32, rx: CommandReceiver, tracks: Vec<Track>) -> Self {
-        // Eine unbrauchbare Abtastrate wuerde die Steplaenge zu 0 oder NaN machen.
-        let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 {
-            sample_rate
-        } else {
-            48_000.0
-        };
+        let sample_rate = valid_rate(sample_rate);
         let gains = vec![(0.0, 0.0); tracks.len()];
         let inserts = tracks
             .iter()
@@ -372,8 +440,17 @@ impl Engine {
                 // NaN und inf beim Swing: ignorieren, der alte Wert bleibt.
                 Command::SetSwing(_) => {}
                 Command::SetInsertKind { target, slot, kind } => {
-                    if let Some(chain) = self.chain_mut(target) {
-                        chain.set_kind(slot, kind);
+                    // Jeder Befehl mit Art hat genau eine Instanz im zweiten Ring, auch bei
+                    // unbekanntem Ziel, sonst kaemen die Ringe aus dem Takt.
+                    let new = kind.and_then(|_| self.rx.take_fx());
+                    let old = match (self.chain_mut(target), new) {
+                        (Some(chain), Some(fx)) => chain.install(slot, fx),
+                        (Some(chain), None) if kind.is_none() => chain.clear(slot),
+                        (None, Some(fx)) => Some(fx),
+                        _ => None,
+                    };
+                    if let Some(old) = old {
+                        self.rx.give_back(old);
                     }
                 }
                 Command::SetInsertBypass {
@@ -1004,7 +1081,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn kind_commands_build_instances_on_the_sender_side() {
         let (mut e, mut tx) = demo_engine(SR);
         let t = InsertTarget::Track(0);
@@ -1029,7 +1105,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn kind_commands_for_unknown_targets_do_not_desync_the_queues() {
         let (mut e, mut tx) = demo_engine(SR);
         for (target, slot) in [
@@ -1059,7 +1134,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn many_kind_switches_never_fill_the_queues() {
         let (mut e, mut tx) = demo_engine(SR);
         let kinds = [InsertKind::Eq, InsertKind::Delay, InsertKind::Limiter];

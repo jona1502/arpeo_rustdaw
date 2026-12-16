@@ -1,13 +1,13 @@
 //! Insert Ketten fuer Spuren und Master.
 //!
-//! Jede Spur und der Master haben eine Kette mit `INSERT_SLOTS` Plaetzen. Jeder Platz haelt
-//! von jeder Effektart eine fertig gebaute Instanz (`ParametricEq`, `Delay`, `Reverb`,
-//! `Limiter`) und merkt sich nur, welche davon klingt (`kind`). Das Umschalten der Art ist
-//! deshalb ein Index Wechsel plus `reset` der neuen Instanz (Puffer mit Nullen fuellen), im
-//! Audio Thread wird weder allokiert noch ein `Box<dyn Effect>` gebaut. Der Preis ist
-//! Speicher: ein Delay mit 2 s Puffer und ein Hall liegen in jedem Platz bereit, bei der
-//! Demo (3 Spuren plus Master, je 4 Plaetze) rund 12 MB bei 48 kHz. Das ist beim Start
-//! einmalig und fuer eine DAW unkritisch.
+//! Jede Spur und der Master haben eine Kette mit `INSERT_SLOTS` Plaetzen. Ein Platz haelt
+//! hoechstens eine Instanz (`Box<InsertFx>`), nur die gewaehlte Art kostet Speicher. Die
+//! Instanz wird nie im Audio Thread gebaut oder freigegeben: die Sendeseite
+//! (`CommandSender`) baut sie und reicht sie ueber einen zweiten Ring an die Engine, die
+//! Engine tauscht nur Zeiger (`install`) und schickt die alte Instanz ueber einen
+//! Rueckgabe Ring zurueck, wo die Sendeseite sie freigibt. Die Abwaegung steht im ADR 0004
+//! (Nachtrag Effekte 2). Beim Wechsel der Art gehen die Parameter der alten Art verloren,
+//! die Oberflaeche kennt ihren Zustand und sendet ihn neu.
 //!
 //! Die Reihenfolge der Plaetze ist die Reihenfolge der Bearbeitung, leere Plaetze und
 //! uebersprungene (Bypass) Plaetze kosten nichts und lassen das Signal bitgleich.
@@ -33,8 +33,7 @@
 //! | Limiter | 1       | Rueckstellzeit in ms (1 bis 2000)                      |
 //!
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
-//! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die gerade gewaehlte Art,
-//! die anderen Instanzen im Platz behalten ihre Werte fuer den Fall, dass man zurueckschaltet.
+//! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //! Der Limiter als Insert hat seine Vorausschau Latenz (1 ms), sie wird nicht ausgeglichen.
 
 use rustdaw_dsp::delay::Delay;
@@ -77,131 +76,61 @@ pub enum InsertTarget {
     Master,
 }
 
-/// Eine fertig gebaute Effekt Instanz fuer einen Insert Platz (Stub, Umsetzung im naechsten Commit).
-pub struct InsertFx {
-    _private: (),
+/// Eine fertig gebaute Effekt Instanz fuer einen Insert Platz.
+///
+/// Bauen und Freigeben allokieren und gehoeren nicht in den Audio Thread, siehe Moduldoku.
+// Die Varianten sind verschieden gross (der EQ haelt seine Baender inline), die Instanz liegt ohnehin
+// einzeln auf dem Heap und der Unterschied ist klein gegen die Puffer von Delay und Hall.
+#[allow(clippy::large_enum_variant)]
+pub enum InsertFx {
+    Eq(ParametricEq),
+    Delay(Delay),
+    Reverb(Reverb),
+    Limiter(Limiter),
 }
 
 impl InsertFx {
     /// Baut eine Instanz der Art, hier wird allokiert (nicht im Audio Thread).
-    pub fn new(_kind: InsertKind, _sample_rate: f32) -> Self {
-        todo!("implemented in next commit")
+    pub fn new(kind: InsertKind, sample_rate: f32) -> Self {
+        match kind {
+            InsertKind::Eq => Self::Eq(ParametricEq::new(sample_rate)),
+            InsertKind::Delay => Self::Delay(Delay::new(sample_rate, sample_rate, DELAY_MAX_MS)),
+            InsertKind::Reverb => Self::Reverb(Reverb::new(sample_rate, sample_rate)),
+            InsertKind::Limiter => {
+                Self::Limiter(Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS))
+            }
+        }
     }
 
     /// Art der Instanz.
     pub fn kind(&self) -> InsertKind {
-        todo!("implemented in next commit")
-    }
-}
-
-/// Ein Platz: je eine Instanz jeder Art, `kind` waehlt die klingende.
-struct InsertSlot {
-    kind: Option<InsertKind>,
-    bypass: bool,
-    eq: ParametricEq,
-    delay: Delay,
-    reverb: Reverb,
-    limiter: Limiter,
-}
-
-impl InsertSlot {
-    fn new(sample_rate: f32) -> Self {
-        Self {
-            kind: None,
-            bypass: false,
-            eq: ParametricEq::new(sample_rate),
-            delay: Delay::new(sample_rate, sample_rate, DELAY_MAX_MS),
-            reverb: Reverb::new(sample_rate, sample_rate),
-            limiter: Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS),
+        match self {
+            Self::Eq(_) => InsertKind::Eq,
+            Self::Delay(_) => InsertKind::Delay,
+            Self::Reverb(_) => InsertKind::Reverb,
+            Self::Limiter(_) => InsertKind::Limiter,
         }
     }
 
-    /// Loescht den Zustand der klingenden Instanz (Fahnen, Filterspeicher).
-    fn reset_active(&mut self) {
-        match self.kind {
-            Some(InsertKind::Eq) => self.eq.reset(),
-            Some(InsertKind::Delay) => self.delay.reset(),
-            Some(InsertKind::Reverb) => self.reverb.reset(),
-            Some(InsertKind::Limiter) => self.limiter.reset(),
-            None => {}
-        }
-    }
-}
-
-/// Feste Kette von `INSERT_SLOTS` Plaetzen, komplett im Konstruktor angelegt.
-pub struct InsertChain {
-    slots: [InsertSlot; INSERT_SLOTS],
-}
-
-impl InsertChain {
-    /// Baut die Kette, hier wird allokiert (nicht im Audio Thread).
-    pub fn new(sample_rate: f32) -> Self {
-        Self {
-            slots: std::array::from_fn(|_| InsertSlot::new(sample_rate)),
+    /// Loescht den Zustand (Fahnen, Filterspeicher).
+    fn reset(&mut self) {
+        match self {
+            Self::Eq(fx) => fx.reset(),
+            Self::Delay(fx) => fx.reset(),
+            Self::Reverb(fx) => fx.reset(),
+            Self::Limiter(fx) => fx.reset(),
         }
     }
 
-    /// Art des Platzes, `None` bei leerem Platz oder Index ausserhalb.
-    pub fn kind(&self, slot: usize) -> Option<InsertKind> {
-        self.slots.get(slot).and_then(|s| s.kind)
-    }
-
-    /// Ob der Platz im Bypass steht.
-    pub fn bypassed(&self, slot: usize) -> bool {
-        self.slots.get(slot).is_some_and(|s| s.bypass)
-    }
-
-    /// Setzt eine fertig gebaute Instanz in den Platz (Stub). Gibt zurueck, was nicht mehr
-    /// gebraucht wird: die alte Instanz, oder die neue bei unbekanntem Platz und gleicher Art.
-    #[allow(clippy::boxed_local)] // Stub, wird im naechsten Commit umgesetzt
-    pub fn install(&mut self, _slot: usize, _fx: Box<InsertFx>) -> Option<Box<InsertFx>> {
-        todo!("implemented in next commit")
-    }
-
-    /// Leert den Platz (Stub) und gibt die alte Instanz zurueck.
-    pub fn clear(&mut self, _slot: usize) -> Option<Box<InsertFx>> {
-        todo!("implemented in next commit")
-    }
-
-    /// Waehlt die Art des Platzes, `None` leert ihn. Eine neue Art startet mit leerem
-    /// Zustand, dieselbe Art noch einmal aendert nichts. Der Bypass bleibt erhalten.
-    pub fn set_kind(&mut self, slot: usize, kind: Option<InsertKind>) {
-        if let Some(s) = self.slots.get_mut(slot).filter(|s| s.kind != kind) {
-            s.kind = kind;
-            s.reset_active();
-        }
-    }
-
-    /// Schaltet den Bypass. Beim Zurueckschalten startet der Effekt mit leerem Zustand,
-    /// damit keine alte Fahne wieder auftaucht.
-    pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
-        if let Some(s) = self.slots.get_mut(slot) {
-            if s.bypass && !bypass {
-                s.reset_active();
-            }
-            s.bypass = bypass;
-        }
-    }
-
-    /// Setzt einen Parameter der klingenden Art, siehe Tabelle in der Moduldoku. Liefert
-    /// `true`, wenn der Wert angenommen wurde.
-    pub fn set_param(&mut self, slot: usize, param: u8, value: f32) -> bool {
-        if !value.is_finite() {
-            return false;
-        }
-        let Some(s) = self.slots.get_mut(slot) else {
-            return false;
-        };
-        let Some(kind) = s.kind.filter(|k| param < k.param_count()) else {
-            return false;
-        };
-        match kind {
-            InsertKind::Eq => {
+    /// Setzt einen Parameter, `param` ist schon gegen `param_count` geprueft.
+    fn set_param(&mut self, param: u8, value: f32) -> bool {
+        match self {
+            Self::Eq(eq) => {
                 if let Some(band) = param.checked_sub(15) {
-                    s.eq.set_enabled(usize::from(band), value >= 0.5);
+                    eq.set_enabled(usize::from(band), value >= 0.5);
                 } else {
                     let index = usize::from(param / 3);
-                    let Some(mut b) = s.eq.band(index) else {
+                    let Some(mut b) = eq.band(index) else {
                         return false;
                     };
                     match param % 3 {
@@ -209,42 +138,145 @@ impl InsertChain {
                         1 => b.q = value,
                         _ => b.gain_db = value,
                     }
-                    s.eq.set_band(index, b);
+                    eq.set_band(index, b);
                 }
             }
-            InsertKind::Delay => match param {
-                0 => s.delay.set_time_ms(value),
-                1 => s.delay.set_feedback(value),
-                2 => s.delay.set_mix(value),
-                3 => s.delay.set_ping_pong(value >= 0.5),
-                _ => s.delay.set_damping_hz(value),
+            Self::Delay(d) => match param {
+                0 => d.set_time_ms(value),
+                1 => d.set_feedback(value),
+                2 => d.set_mix(value),
+                3 => d.set_ping_pong(value >= 0.5),
+                _ => d.set_damping_hz(value),
             },
-            InsertKind::Reverb => match param {
-                0 => s.reverb.set_room_size(value),
-                1 => s.reverb.set_damping(value),
-                2 => s.reverb.set_width(value),
-                3 => s.reverb.set_mix(value),
-                _ => s.reverb.set_predelay_ms(value),
+            Self::Reverb(r) => match param {
+                0 => r.set_room_size(value),
+                1 => r.set_damping(value),
+                2 => r.set_width(value),
+                3 => r.set_mix(value),
+                _ => r.set_predelay_ms(value),
             },
-            InsertKind::Limiter => match param {
-                0 => s.limiter.set_ceiling_db(value),
-                _ => s.limiter.set_release_ms(value),
+            Self::Limiter(l) => match param {
+                0 => l.set_ceiling_db(value),
+                _ => l.set_release_ms(value),
             },
         }
         true
     }
 
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        match self {
+            Self::Eq(fx) => fx.process(left, right),
+            Self::Delay(fx) => fx.process(left, right),
+            Self::Reverb(fx) => fx.process(left, right),
+            Self::Limiter(fx) => fx.process(left, right),
+        }
+    }
+}
+
+/// Ein Platz: keine oder eine Instanz.
+struct InsertSlot {
+    fx: Option<Box<InsertFx>>,
+    bypass: bool,
+}
+
+/// Feste Kette von `INSERT_SLOTS` Plaetzen. Die Plaetze sind leer angelegt, Instanzen kommen
+/// ueber `install`.
+pub struct InsertChain {
+    slots: [InsertSlot; INSERT_SLOTS],
+    sample_rate: f32,
+}
+
+impl InsertChain {
+    /// Baut eine leere Kette, hier wird nichts Grosses allokiert.
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            slots: std::array::from_fn(|_| InsertSlot {
+                fx: None,
+                bypass: false,
+            }),
+            sample_rate,
+        }
+    }
+
+    /// Art des Platzes, `None` bei leerem Platz oder Index ausserhalb.
+    pub fn kind(&self, slot: usize) -> Option<InsertKind> {
+        self.slots
+            .get(slot)
+            .and_then(|s| s.fx.as_deref())
+            .map(InsertFx::kind)
+    }
+
+    /// Ob der Platz im Bypass steht.
+    pub fn bypassed(&self, slot: usize) -> bool {
+        self.slots.get(slot).is_some_and(|s| s.bypass)
+    }
+
+    /// Setzt eine fertig gebaute Instanz in den Platz, nur ein Zeigertausch ohne Allokation.
+    /// Gibt zurueck, was nicht mehr gebraucht wird und ausserhalb des Audio Threads
+    /// freizugeben ist: die alte Instanz, oder die neue selbst bei unbekanntem Platz und bei
+    /// gleicher Art (dann bleibt die laufende Instanz mit ihren Parametern). Der Bypass bleibt.
+    pub fn install(&mut self, slot: usize, fx: Box<InsertFx>) -> Option<Box<InsertFx>> {
+        let Some(s) = self.slots.get_mut(slot) else {
+            return Some(fx);
+        };
+        if s.fx.as_ref().is_some_and(|old| old.kind() == fx.kind()) {
+            return Some(fx);
+        }
+        s.fx.replace(fx)
+    }
+
+    /// Leert den Platz und gibt die alte Instanz zurueck, `None` bei leerem Platz.
+    pub fn clear(&mut self, slot: usize) -> Option<Box<InsertFx>> {
+        self.slots.get_mut(slot).and_then(|s| s.fx.take())
+    }
+
+    /// Bequemer Weg fuer Offline Code und Tests: baut die Instanz selbst und gibt die alte
+    /// frei. Allokiert, also nicht im Audio Thread.
+    pub fn set_kind(&mut self, slot: usize, kind: Option<InsertKind>) {
+        let old = match kind {
+            Some(k) => self.install(slot, Box::new(InsertFx::new(k, self.sample_rate))),
+            None => self.clear(slot),
+        };
+        drop(old);
+    }
+
+    /// Schaltet den Bypass. Beim Zurueckschalten startet der Effekt mit leerem Zustand,
+    /// damit keine alte Fahne wieder auftaucht.
+    pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            if s.bypass
+                && !bypass
+                && let Some(fx) = s.fx.as_deref_mut()
+            {
+                fx.reset();
+            }
+            s.bypass = bypass;
+        }
+    }
+
+    /// Setzt einen Parameter der Instanz im Platz, siehe Tabelle in der Moduldoku. Liefert
+    /// `true`, wenn der Wert angenommen wurde.
+    pub fn set_param(&mut self, slot: usize, param: u8, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        self.slots
+            .get_mut(slot)
+            .and_then(|s| s.fx.as_deref_mut())
+            .filter(|fx| param < fx.kind().param_count())
+            .is_some_and(|fx| fx.set_param(param, value))
+    }
+
     /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht im Bypass
     /// sind. Eine leere Kette fasst die Puffer nicht an.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        for s in self.slots.iter_mut().filter(|s| !s.bypass) {
-            match s.kind {
-                Some(InsertKind::Eq) => s.eq.process(left, right),
-                Some(InsertKind::Delay) => s.delay.process(left, right),
-                Some(InsertKind::Reverb) => s.reverb.process(left, right),
-                Some(InsertKind::Limiter) => s.limiter.process(left, right),
-                None => {}
-            }
+        for fx in self
+            .slots
+            .iter_mut()
+            .filter(|s| !s.bypass)
+            .filter_map(|s| s.fx.as_deref_mut())
+        {
+            fx.process(left, right);
         }
     }
 }
@@ -409,7 +441,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn install_returns_the_replaced_instance() {
         let mut chain = InsertChain::new(SR);
         let delay = Box::new(InsertFx::new(InsertKind::Delay, SR));
@@ -421,7 +452,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn install_of_same_kind_keeps_the_old_instance() {
         let mut chain = InsertChain::new(SR);
         chain.install(0, Box::new(InsertFx::new(InsertKind::Delay, SR)));
@@ -436,7 +466,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn install_into_unknown_slot_hands_the_instance_back() {
         let mut chain = InsertChain::new(SR);
         let back = chain.install(INSERT_SLOTS, Box::new(InsertFx::new(InsertKind::Eq, SR)));
@@ -444,7 +473,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clear_empties_the_slot_and_returns_the_instance() {
         let mut chain = InsertChain::new(SR);
         assert!(chain.clear(0).is_none());
