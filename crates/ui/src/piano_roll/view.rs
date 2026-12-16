@@ -9,7 +9,11 @@
 //!
 //! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
 //! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
-//! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten. Klick wählt (Umschalt fügt zur
+//! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten und
+//! lassen sich nicht bearbeiten. Der Knopf "Ghost" (und der Befehl Strg+Umschalt+G) schaltet
+//! sie ein oder aus, der Knopf daneben wählt die Quelle, alle Spuren oder nur die eigene (Logik
+//! in [`super::ghosts`]). Strg+Klick auf eine Ghost Note meldet [`PianoRollEvent::OpenClip`],
+//! der Besitzer öffnet dann ihren Clip. Klick wählt (Umschalt fügt zur
 //! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge, beides
 //! gerastet. Alt beim Ziehen schaltet das Raster aus (Tick genau, [`super::notes::Grid::for_drag`]). Der Griff oben am Clipende (Streifen im Raster) ändert
 //! die Länge des Clips, gerastet, mindestens ein Rasterschritt ([`super::cliplen`], Meldung
