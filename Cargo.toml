@@ -15,7 +15,7 @@ realfft = "3.5.1"
 ebur128 = "0.1.11"
 rubato = "5.1.1"
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "id3v1", "id3v2"] }
-cpal = "0.15"
+cpal = "0.18.2"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 

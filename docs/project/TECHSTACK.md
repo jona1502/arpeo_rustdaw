@@ -62,7 +62,8 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 
 ### Audio Ein und Ausgabe
 * cpal 0.18.2, Apache 2.0, für Linux über ALSA, in der Praxis meist über PipeWire
-* Unser Grundgerüst nutzt noch cpal 0.15, die Umstellung auf 0.18 ist eine Aufgabe in M1
+* Seit dem 17.12.2026 nutzt das Grundgerüst cpal 0.18.2 ohne Zusatzfeatures, also nur den ALSA Host, Details in ADR 0013 Nachtrag cpal 0.18
+* cpal 0.18 bringt hinter den Features `pipewire` und `pulseaudio` eigene Hosts mit, `pipewire` zieht pipewire 0.10 und braucht libpipewire zum Bauen, das ist die direkte Anbindung unten und bleibt eine eigene Entscheidung
 * Optional später direkte Anbindung an PipeWire (pipewire 0.10.1) und JACK (jack 0.14.0), wenn die Messung zeigt, dass cpal zu viel Latenz hat
 * Status gewählt, direkte Backends offen
 
@@ -180,7 +181,7 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 
 ## Aufgaben aus dem bestehenden Grundgerüst
 
-* cpal von 0.15 auf 0.18 heben und die Stream Erzeugung anpassen
+* cpal von 0.15 auf 0.18 heben und die Stream Erzeugung anpassen, erledigt am 17.12.2026 (ADR 0013 Nachtrag cpal 0.18)
 * std Kanal durch rtrb ersetzen
 * Edition auf 2024 heben
 * Workspace in die Crates aus dem Überblick aufteilen

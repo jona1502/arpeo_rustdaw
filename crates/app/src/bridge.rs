@@ -331,12 +331,23 @@ impl StreamFault {
 const FAULT_DEVICE_GONE: u8 = 1;
 const FAULT_DRIVER: u8 = 2;
 
-/// Die Art eines cpal Fehlers. Audio Thread: nur ein Vergleich, keine Allokation.
+/// Was ein Fehler des cpal Streams bedeutet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamIssue {
+    /// Ein Unterlauf im Treiber. cpal 0.18 meldet ihn und behebt ihn selbst (unter ALSA mit
+    /// `prepare`), der Stream läuft weiter. Ein Aussetzer, aber kein Fehler.
+    Xrun,
+    /// Ein Fehler, nach dem der Stream womöglich nicht mehr rendert.
+    Fault(StreamFault),
+}
+
+/// Was ein cpal Fehler bedeutet. Audio Thread: nur ein Vergleich, keine Allokation.
 #[cfg(feature = "audio")]
-pub fn fault_of(err: &cpal::StreamError) -> StreamFault {
-    match err {
-        cpal::StreamError::DeviceNotAvailable => StreamFault::DeviceGone,
-        cpal::StreamError::BackendSpecific { .. } => StreamFault::Driver,
+pub fn issue_of(err: &cpal::Error) -> StreamIssue {
+    match err.kind() {
+        cpal::ErrorKind::Xrun => StreamIssue::Xrun,
+        cpal::ErrorKind::DeviceNotAvailable => StreamIssue::Fault(StreamFault::DeviceGone),
+        _ => StreamIssue::Fault(StreamFault::Driver),
     }
 }
 
@@ -352,6 +363,8 @@ pub struct StreamHealth {
     fault: std::sync::atomic::AtomicU8,
     errors: AtomicU32,
     overruns: AtomicU32,
+    /// Unterläufe, die der Treiber gemeldet und cpal behoben hat.
+    xruns: AtomicU32,
     /// Frames des letzten Blocks, 0 heißt unbekannt.
     block_frames: AtomicU32,
     /// Ausgabe Latenz des letzten Blocks in Nanosekunden, 0 heißt unbekannt.
@@ -395,12 +408,22 @@ impl StreamHealth {
         bump(&self.overruns);
     }
 
-    /// Anzahl der Aussetzer: Stream Fehler plus zu spät fertige Blöcke seit dem Start oder
-    /// dem letzten [`StreamHealth::reset`].
+    /// Audio Thread: verbucht einen Fehler des Streams. Ein Unterlauf zählt nur als Aussetzer,
+    /// ein Fehler wie [`StreamHealth::mark_fault`].
+    pub fn mark_issue(&self, issue: StreamIssue) {
+        match issue {
+            StreamIssue::Xrun => bump(&self.xruns),
+            StreamIssue::Fault(fault) => self.mark_fault(fault),
+        }
+    }
+
+    /// Anzahl der Aussetzer: Stream Fehler, gemeldete Unterläufe und zu spät fertige Blöcke
+    /// seit dem Start oder dem letzten [`StreamHealth::reset`].
     pub fn dropouts(&self) -> u32 {
         self.errors
             .load(Ordering::Relaxed)
             .saturating_add(self.overruns.load(Ordering::Relaxed))
+            .saturating_add(self.xruns.load(Ordering::Relaxed))
     }
 
     /// Setzt die Zähler und die Messung des Blocks auf 0, etwa nach dem Neustart der Ausgabe.
@@ -408,6 +431,7 @@ impl StreamHealth {
     pub fn reset(&self) {
         self.errors.store(0, Ordering::Relaxed);
         self.overruns.store(0, Ordering::Relaxed);
+        self.xruns.store(0, Ordering::Relaxed);
         self.block_frames.store(0, Ordering::Relaxed);
         self.delay_nanos.store(0, Ordering::Relaxed);
     }
@@ -447,6 +471,15 @@ impl StreamHealth {
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
     }
+
+    /// Ob die [`StallWatch`] auf diesen Stream achten soll: nach einem Fehler seit dem Start
+    /// oder einem Unterlauf seit dem letzten [`StreamHealth::reset`]. cpal 0.18 kann nach einem
+    /// Unterlauf in "Xrun, prepare, Xrun" drehen, ohne den Audio Callback je wieder aufzurufen,
+    /// das Fehler Flag bliebe dann leer. Ein Neustart folgt trotzdem erst, wenn auch der
+    /// Blockzähler steht.
+    pub fn watch_armed(&self) -> bool {
+        self.has_failed() || self.xruns.load(Ordering::Relaxed) > 0
+    }
 }
 
 /// Erkennt einen Stream, der nach einem Fehler keine Blöcke mehr anfordert.
@@ -456,6 +489,11 @@ impl StreamHealth {
 /// Streams nur noch im Fehler Callback und ruft den Audio Callback nie wieder auf. Die Engine
 /// steht dann, ohne Ton und ohne Fortschritt der Songposition. Die Wache sieht das an einem
 /// gemeldeten Fehler und einem Blockzähler, der [`STALL_TIMEOUT`] lang still steht.
+///
+/// cpal 0.18 behebt `POLLERR` selbst und meldet Unterläufe als [`StreamIssue::Xrun`]. Die
+/// Wache bleibt als Netz für Fehler, nach denen der Thread von cpal endet (Gerät weg) oder
+/// weiter nur Fehler oder Unterläufe meldet, ohne zu rendern (siehe
+/// [`StreamHealth::watch_armed`]).
 #[derive(Debug, Default)]
 pub struct StallWatch {
     /// Zuletzt gesehener Blockzähler und seit wann er so steht.
@@ -463,7 +501,7 @@ pub struct StallWatch {
 }
 
 impl StallWatch {
-    /// `true`, wenn der Stream als hängend gilt: `failed` ist gesetzt und `blocks` steht seit
+    /// `true`, wenn der Stream als hängend gilt: `failed` ist gesetzt (siehe [`StreamHealth::watch_armed`]) und `blocks` steht seit
     /// mindestens [`STALL_TIMEOUT`]. Danach beginnt die Wartezeit von vorn, ein weiterer
     /// Neustart folgt frühestens nach einer weiteren Frist.
     pub fn check(&mut self, failed: bool, blocks: u64, now: std::time::Instant) -> bool {
@@ -892,7 +930,7 @@ pub struct DeviceInfo {
 pub fn device_info(host: &str, config: &cpal::StreamConfig) -> DeviceInfo {
     DeviceInfo {
         host: host.to_owned(),
-        sample_rate: config.sample_rate.0,
+        sample_rate: config.sample_rate,
         buffer: match config.buffer_size {
             cpal::BufferSize::Fixed(frames) => Some(frames),
             cpal::BufferSize::Default => None,
@@ -959,7 +997,7 @@ pub fn start_output(
             (callback, handle)
         };
         // Läuft unter ALSA im Audio Thread: nur zählen, nicht ausgeben.
-        let on_error = move |err: cpal::StreamError| health_error.mark_fault(fault_of(&err));
+        let on_error = move |err: cpal::Error| health_error.mark_issue(issue_of(&err));
         let result = open_output(&plan, make, on_error).map(|(stream, opened, handle)| {
             slot.replace(stream);
             (opened, handle)
@@ -1466,7 +1504,7 @@ mod tests {
     fn stream_config(rate: u32, buffer: cpal::BufferSize) -> cpal::StreamConfig {
         cpal::StreamConfig {
             channels: 2,
-            sample_rate: cpal::SampleRate(rate),
+            sample_rate: rate,
             buffer_size: buffer,
         }
     }
@@ -2059,18 +2097,82 @@ mod tests {
     }
 
     #[test]
-    fn cpal_errors_map_to_their_fault() {
+    fn cpal_errors_map_to_their_issue() {
         assert_eq!(
-            fault_of(&cpal::StreamError::DeviceNotAvailable),
-            StreamFault::DeviceGone
+            issue_of(&cpal::ErrorKind::DeviceNotAvailable.into()),
+            StreamIssue::Fault(StreamFault::DeviceGone)
         );
-        let backend = cpal::StreamError::BackendSpecific {
-            err: cpal::BackendSpecificError {
-                description: "`alsa::poll()` returned POLLERR".into(),
-            },
-        };
-        assert_eq!(fault_of(&backend), StreamFault::Driver);
+        let backend = cpal::Error::with_message(cpal::ErrorKind::BackendError, "poll failed");
+        assert_eq!(issue_of(&backend), StreamIssue::Fault(StreamFault::Driver));
+        assert_eq!(
+            issue_of(&cpal::ErrorKind::StreamInvalidated.into()),
+            StreamIssue::Fault(StreamFault::Driver)
+        );
+        assert_eq!(issue_of(&cpal::ErrorKind::Xrun.into()), StreamIssue::Xrun);
         assert_ne!(StreamFault::DeviceGone.text(), StreamFault::Driver.text());
+    }
+
+    #[test]
+    fn an_xrun_counts_as_a_dropout_but_does_not_fail_the_stream() {
+        let health = StreamHealth::default();
+        health.mark_issue(StreamIssue::Xrun);
+        health.mark_issue(StreamIssue::Xrun);
+        assert_eq!(health.dropouts(), 2);
+        assert!(!health.has_failed(), "cpal behebt den Unterlauf selbst");
+        assert_eq!(health.last_fault(), None);
+        health.reset();
+        assert_eq!(health.dropouts(), 0);
+    }
+
+    #[test]
+    fn a_fault_issue_fails_the_stream_like_mark_fault() {
+        let health = StreamHealth::default();
+        health.mark_issue(StreamIssue::Fault(StreamFault::DeviceGone));
+        assert!(health.has_failed());
+        assert_eq!(health.last_fault(), Some(StreamFault::DeviceGone));
+        assert_eq!(health.dropouts(), 1);
+    }
+
+    #[test]
+    fn xruns_with_moving_blocks_never_trigger_the_stall_watch() {
+        let health = StreamHealth::default();
+        let mut watch = StallWatch::default();
+        let t0 = std::time::Instant::now();
+        health.mark_issue(StreamIssue::Xrun);
+        assert!(health.watch_armed(), "ein Unterlauf macht die Wache scharf");
+        assert!(!health.has_failed());
+        for n in 1..=4 {
+            health.note_block(64, None);
+            assert!(!watch.check(
+                health.watch_armed(),
+                health.blocks(),
+                t0 + STALL_TIMEOUT * n
+            ));
+        }
+    }
+
+    #[test]
+    fn xruns_with_a_stuck_block_counter_trigger_the_stall_watch() {
+        // cpal dreht in "Xrun, prepare, Xrun" und ruft den Audio Callback nie wieder auf.
+        let health = StreamHealth::default();
+        let mut watch = StallWatch::default();
+        let t0 = std::time::Instant::now();
+        health.note_block(64, None);
+        health.mark_issue(StreamIssue::Xrun);
+        assert!(!watch.check(health.watch_armed(), health.blocks(), t0));
+        assert!(watch.check(health.watch_armed(), health.blocks(), t0 + STALL_TIMEOUT));
+    }
+
+    #[test]
+    fn a_fresh_stream_does_not_arm_the_watch_and_reset_disarms_xruns() {
+        let health = StreamHealth::default();
+        assert!(!health.watch_armed());
+        health.mark_issue(StreamIssue::Xrun);
+        health.reset();
+        assert!(!health.watch_armed());
+        health.mark_fault(StreamFault::Driver);
+        health.reset();
+        assert!(health.watch_armed(), "das Fehler Flag bleibt über reset");
     }
 
     #[test]

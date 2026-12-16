@@ -89,8 +89,9 @@ pub fn input_check_needed(saved: Option<&str>, default_input: Option<&str>) -> b
 /// `default`), beschriftet mit dem Gerät, auf das er gerade zeigt. Dahinter die Geräte von
 /// PipeWire aus `system` mit ihren Namen, sie spielen über dasselbe ALSA Gerät und haben
 /// dessen Fähigkeiten. Zuletzt die ALSA Geräte als technische Einträge für "Erweitert", ohne
-/// `default`, `pipewire` und `pulse`, die nur weitere Namen des Systemstandards sind. Ohne
-/// PipeWire bleiben Systemstandard und ALSA Geräte, mit einem Hinweis.
+/// `default`, `pipewire` und `pulse`, die nur weitere Namen des Systemstandards sind, und ohne
+/// `null`, das alles verwirft (cpal 0.18 listet es, cpal 0.15 nicht). Ohne PipeWire bleiben
+/// Systemstandard und ALSA Geräte, mit einem Hinweis.
 pub fn build_list(
     host: String,
     default_output: Option<DeviceCaps>,
@@ -163,7 +164,7 @@ fn side(
     }
     out.extend(
         alsa.into_iter()
-            .filter(|d| !matches!(d.name.as_str(), "default" | "pipewire" | "pulse"))
+            .filter(|d| !matches!(d.name.as_str(), "default" | "pipewire" | "pulse" | "null"))
             .map(|d| DeviceCaps {
                 is_default: false,
                 advanced: true,
@@ -184,20 +185,20 @@ pub fn input_check_scans_alsa(saved: &str) -> bool {
 /// Hosts, beides kann dauern. Die Suche über alle ALSA Geräte öffnet jedes einmal, alsa-lib
 /// schreibt dabei für belegte Geräte "unable to open slave" auf stderr.
 fn enumerate(scan_alsa: bool) -> Result<DeviceList, String> {
-    use crate::stream_host::ranges_of;
+    use crate::stream_host::{device_name, is_numeric_card_alias, ranges_of};
     use cpal::traits::{DeviceTrait, HostTrait};
 
     let host = cpal::default_host();
     let output_caps = |d: &cpal::Device, is_default: bool| {
-        let name = d.name().ok()?;
+        let name = device_name(d).filter(|n| !is_numeric_card_alias(n))?;
         let ranges = ranges_of(d.supported_output_configs().ok()?);
-        let default_rate = d.default_output_config().ok().map(|c| c.sample_rate().0);
+        let default_rate = d.default_output_config().ok().map(|c| c.sample_rate());
         caps_from_ranges(name, is_default, default_rate, &ranges, true)
     };
     let input_caps = |d: &cpal::Device, is_default: bool| {
-        let name = d.name().ok()?;
+        let name = device_name(d).filter(|n| !is_numeric_card_alias(n))?;
         let ranges = ranges_of(d.supported_input_configs().ok()?);
-        let default_rate = d.default_input_config().ok().map(|c| c.sample_rate().0);
+        let default_rate = d.default_input_config().ok().map(|c| c.sample_rate());
         caps_from_ranges(name, is_default, default_rate, &ranges, false)
     };
     let default_output = host
@@ -311,10 +312,11 @@ impl AudioController {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.parts.host.run(move |_| {
-            use cpal::traits::{DeviceTrait, HostTrait};
+            use cpal::traits::HostTrait;
             let default_in = cpal::default_host()
                 .default_input_device()
-                .and_then(|d| d.name().ok());
+                .as_ref()
+                .and_then(crate::stream_host::device_name);
             if input_check_needed(Some(&saved), default_in.as_deref()) {
                 let _ = tx.send(enumerate(input_check_scans_alsa(&saved)));
             }
@@ -385,7 +387,10 @@ impl AudioController {
             return;
         }
         let health = &self.parts.health;
-        if !state.watch.check(health.has_failed(), health.blocks(), now) {
+        if !state
+            .watch
+            .check(health.watch_armed(), health.blocks(), now)
+        {
             return;
         }
         let selection = state.current.clone();
@@ -1168,6 +1173,44 @@ mod tests {
         };
         assert!(message.contains("Intern"), "{message}");
         assert_eq!(c.current().output.as_deref(), Some("Intern"));
+    }
+
+    #[test]
+    fn a_stream_stuck_in_xruns_is_restarted() {
+        let (c, _core, _old) = controller(None);
+        c.parts.health.mark_issue(crate::bridge::StreamIssue::Xrun);
+        let t0 = Instant::now();
+        let mut got = Vec::new();
+        c.poll_at(t0, &mut |e| got.push(e));
+        assert!(got.is_empty(), "noch keine Frist um");
+        c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
+        assert!(c.state.borrow().apply.is_some(), "Neustart unterwegs");
+        let events = wait(&c);
+        assert!(
+            matches!(events.as_slice(), [AudioEvent::Notice(m)] if m.contains("Intern")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn the_alsa_null_device_is_not_listed() {
+        let mut outputs = alsa_outputs();
+        outputs.push(caps_named("null", &[48_000]));
+        let list = build_list(
+            "ALSA".into(),
+            Some(caps_named("default", &[48_000])),
+            None,
+            Ok(nodes()),
+            outputs,
+            vec![caps_named("null", &[48_000])],
+        );
+        assert!(list.outputs.iter().all(|d| d.name != "null"));
+        assert!(list.inputs.iter().all(|d| d.name != "null"));
+        assert!(
+            list.outputs
+                .iter()
+                .any(|d| d.name == "sysdefault:CARD=Generic")
+        );
     }
 
     #[test]

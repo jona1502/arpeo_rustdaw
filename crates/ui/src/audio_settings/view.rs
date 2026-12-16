@@ -363,8 +363,8 @@ impl Render for AudioSettings {
                     .text_size(px(FONT_CHIP))
                     .text_color(Hsla::from(t.text_dim))
                     .child(
-                        "Zählt Stream Fehler und Blöcke, die länger dauerten als sie lang sind. \
-                         Xruns im Treiber meldet cpal 0.15 nicht.",
+                        "Zählt Stream Fehler, Unterläufe (Xruns) im Treiber und Blöcke, \
+                         die länger dauerten als sie lang sind.",
                     ),
             );
 
