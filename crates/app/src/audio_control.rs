@@ -722,6 +722,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_list_request_during_the_silent_check_is_answered_after_it() {
+        let (c, _core, _old) = controller(None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.state.borrow_mut().devices = Some(PendingDevices {
+            reply: rx,
+            silent: true,
+        });
+        c.request_devices();
+        // Die stille Prüfung endet ohne Antwort, wie beim Standardgerät.
+        drop(tx);
+        assert!(drain(&c).is_empty());
+        let state = c.state.borrow();
+        let pending = state
+            .devices
+            .as_ref()
+            .expect("die Liste wird jetzt abgefragt");
+        assert!(!pending.silent);
+    }
+
+    #[test]
     fn a_saved_input_that_exists_is_kept_and_a_visible_query_reports_the_list() {
         let (c, _core, _old) = controller(None);
         {
