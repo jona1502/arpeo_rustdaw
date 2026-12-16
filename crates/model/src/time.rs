@@ -30,14 +30,14 @@ impl Tick {
 
     /// Summe, die bei `u64::MAX` sättigt.
     #[must_use]
-    pub fn saturating_add(self, _other: Tick) -> Tick {
-        todo!()
+    pub fn saturating_add(self, other: Tick) -> Tick {
+        Tick(self.0.saturating_add(other.0))
     }
 
     /// Differenz, die bei 0 sättigt.
     #[must_use]
-    pub fn saturating_sub(self, _other: Tick) -> Tick {
-        todo!()
+    pub fn saturating_sub(self, other: Tick) -> Tick {
+        Tick(self.0.saturating_sub(other.0))
     }
 }
 
@@ -84,8 +84,15 @@ impl TimeSig {
     ///
     /// [`TimeSigError::ZeroNumerator`] bei Zähler 0, [`TimeSigError::InvalidDenominator`],
     /// wenn der Nenner keine Zweierpotenz von 1 bis 128 ist.
-    pub fn new(_num: u8, _den: u8) -> Result<Self, TimeSigError> {
-        todo!()
+    pub fn new(num: u8, den: u8) -> Result<Self, TimeSigError> {
+        if num == 0 {
+            return Err(TimeSigError::ZeroNumerator);
+        }
+        // Eine Zweierpotenz in u8 ist höchstens 128, 0 ist keine.
+        if !den.is_power_of_two() {
+            return Err(TimeSigError::InvalidDenominator);
+        }
+        Ok(Self { num, den })
     }
 
     /// Der Zähler: Zählzeiten pro Takt.
@@ -103,13 +110,14 @@ impl TimeSig {
     /// Ticks pro Zählzeit.
     #[must_use]
     pub fn ticks_per_beat(self) -> u64 {
-        todo!()
+        // Der Nenner ist 2^k, ein Viertel hat PPQ Ticks, ein ganzer Takt Schlag 4 * PPQ.
+        (4 * PPQ) >> self.den.trailing_zeros()
     }
 
     /// Ticks pro Takt.
     #[must_use]
     pub fn ticks_per_bar(self) -> u64 {
-        todo!()
+        u64::from(self.num) * self.ticks_per_beat()
     }
 }
 
@@ -150,6 +158,34 @@ pub struct TimeSigChange {
     pub sig: TimeSig,
 }
 
+/// Ein Abschnitt gleicher Taktart, abgeleitet aus [`TempoMap::time_sigs`].
+struct SigSegment {
+    /// Erster Takt des Abschnitts.
+    bar: u32,
+    /// Tick, an dem der erste Takt beginnt.
+    start: u64,
+    sig: TimeSig,
+    /// Erster Takt des nächsten Abschnitts, `None` beim letzten.
+    end_bar: Option<u32>,
+    /// Tick, an dem der nächste Abschnitt beginnt, `None` beim letzten.
+    end_tick: Option<u64>,
+}
+
+/// Begrenzt ein Tempo auf den erlaubten Bereich. Nicht endliche Werte werden zu
+/// [`DEFAULT_BPM`].
+fn sanitize_bpm(bpm: f64) -> f64 {
+    if bpm.is_finite() {
+        bpm.clamp(MIN_BPM, MAX_BPM)
+    } else {
+        DEFAULT_BPM
+    }
+}
+
+/// Sekunden pro Tick bei `bpm`, das zwischen [`MIN_BPM`] und [`MAX_BPM`] liegt.
+fn seconds_per_tick(bpm: f64) -> f64 {
+    60.0 / (bpm * PPQ as f64)
+}
+
 /// Tempo und Taktart über den Song.
 ///
 /// Immer vorhanden sind ein Tempo bei Tick 0 und eine Taktart ab Takt 1, beide Listen sind
@@ -171,8 +207,13 @@ impl TempoMap {
     /// Legt eine Karte mit einem Tempo und einer Taktart für den ganzen Song an.
     #[must_use]
     pub fn new(bpm: f64, sig: TimeSig) -> Self {
-        let _ = (bpm, sig);
-        todo!()
+        Self {
+            tempos: vec![TempoPoint {
+                tick: Tick::ZERO,
+                bpm: sanitize_bpm(bpm),
+            }],
+            sigs: vec![TimeSigChange { bar: 1, sig }],
+        }
     }
 
     /// Die Tempo Punkte, aufsteigend, der erste liegt bei Tick 0.
@@ -188,58 +229,171 @@ impl TempoMap {
     }
 
     /// Setzt das Tempo ab `tick`. Liegt dort schon ein Punkt, wird er ersetzt.
-    pub fn set_tempo(&mut self, _tick: Tick, _bpm: f64) {
-        todo!()
+    pub fn set_tempo(&mut self, tick: Tick, bpm: f64) {
+        let point = TempoPoint {
+            tick,
+            bpm: sanitize_bpm(bpm),
+        };
+        match self.tempos.binary_search_by_key(&tick, |p| p.tick) {
+            Ok(i) => self.tempos[i] = point,
+            Err(i) => self.tempos.insert(i, point),
+        }
     }
 
     /// Setzt die Taktart ab `bar` (ab 1, 0 zählt als 1). Liegt dort schon ein Wechsel, wird er
     /// ersetzt.
-    pub fn set_time_sig(&mut self, _bar: u32, _sig: TimeSig) {
-        todo!()
+    pub fn set_time_sig(&mut self, bar: u32, sig: TimeSig) {
+        let change = TimeSigChange {
+            bar: bar.max(1),
+            sig,
+        };
+        match self.sigs.binary_search_by_key(&change.bar, |c| c.bar) {
+            Ok(i) => self.sigs[i] = change,
+            Err(i) => self.sigs.insert(i, change),
+        }
     }
 
     /// Das Tempo, das bei `tick` gilt.
     #[must_use]
-    pub fn tempo_at(&self, _tick: Tick) -> f64 {
-        todo!()
+    pub fn tempo_at(&self, tick: Tick) -> f64 {
+        self.tempos
+            .iter()
+            .rev()
+            .find(|p| p.tick <= tick)
+            .map_or(DEFAULT_BPM, |p| p.bpm)
     }
 
     /// Die Taktart, die im Takt `bar` gilt (0 zählt als 1).
     #[must_use]
-    pub fn time_sig_at_bar(&self, _bar: u32) -> TimeSig {
-        todo!()
+    pub fn time_sig_at_bar(&self, bar: u32) -> TimeSig {
+        let bar = bar.max(1);
+        self.sigs
+            .iter()
+            .rev()
+            .find(|c| c.bar <= bar)
+            .map_or(TimeSig::COMMON, |c| c.sig)
     }
 
     /// Rechnet eine Position in Sekunden seit Songbeginn um.
     #[must_use]
-    pub fn tick_to_seconds(&self, _tick: Tick) -> f64 {
-        todo!()
+    pub fn tick_to_seconds(&self, tick: Tick) -> f64 {
+        let mut seconds = 0.0;
+        for (i, point) in self.tempos.iter().enumerate() {
+            let per_tick = seconds_per_tick(point.bpm);
+            match self.tempos.get(i + 1) {
+                Some(next) if tick >= next.tick => {
+                    seconds += next.tick.saturating_sub(point.tick).0 as f64 * per_tick;
+                }
+                _ => return seconds + tick.saturating_sub(point.tick).0 as f64 * per_tick,
+            }
+        }
+        seconds
     }
 
     /// Rechnet Sekunden seit Songbeginn in den nächsten Tick um. Negative und nicht endliche
     /// Werte ergeben Tick 0 (NaN, negativ) oder `u64::MAX` (unendlich).
     #[must_use]
-    pub fn seconds_to_tick(&self, _seconds: f64) -> Tick {
-        todo!()
+    pub fn seconds_to_tick(&self, seconds: f64) -> Tick {
+        if seconds.is_nan() || seconds <= 0.0 {
+            return Tick::ZERO;
+        }
+        let mut rest = seconds;
+        for (i, point) in self.tempos.iter().enumerate() {
+            let per_tick = seconds_per_tick(point.bpm);
+            // Die Umwandlung von f64 nach u64 sättigt (unendlich wird u64::MAX, negativ 0).
+            let ticks_here = (rest / per_tick).round();
+            match self.tempos.get(i + 1) {
+                Some(next) => {
+                    let span = next.tick.saturating_sub(point.tick).0 as f64;
+                    if ticks_here < span {
+                        return point.tick.saturating_add(Tick(ticks_here as u64));
+                    }
+                    rest -= span * per_tick;
+                }
+                None => return point.tick.saturating_add(Tick(ticks_here as u64)),
+            }
+        }
+        Tick::ZERO
     }
 
     /// Rechnet einen Tick in Takt und Zählzeit um. Der Takt sättigt bei `u32::MAX`.
     #[must_use]
-    pub fn tick_to_barbeat(&self, _tick: Tick) -> BarBeat {
-        todo!()
+    pub fn tick_to_barbeat(&self, tick: Tick) -> BarBeat {
+        let Some(seg) = self
+            .sig_segments()
+            .find(|s| s.end_tick.is_none_or(|end| tick.0 < end))
+        else {
+            return BarBeat {
+                bar: 1,
+                beat: 1,
+                tick: 0,
+            };
+        };
+        let per_bar = seg.sig.ticks_per_bar();
+        let per_beat = seg.sig.ticks_per_beat();
+        let rel = tick.0.saturating_sub(seg.start);
+        // Beide Teiler sind durch die Taktart größer als 0, `unwrap_or` greift nie.
+        let bars = rel.checked_div(per_bar).unwrap_or(0);
+        let in_bar = rel.checked_rem(per_bar).unwrap_or(0);
+        BarBeat {
+            bar: seg
+                .bar
+                .saturating_add(u32::try_from(bars).unwrap_or(u32::MAX)),
+            beat: u32::try_from(in_bar.checked_div(per_beat).unwrap_or(0)).unwrap_or(0) + 1,
+            tick: u32::try_from(in_bar.checked_rem(per_beat).unwrap_or(0)).unwrap_or(0),
+        }
     }
 
     /// Rechnet Takt und Zählzeit in einen Tick um. Der Takt (ab 1) und die Zählzeit (ab 1)
     /// werden auf den gültigen Bereich geklemmt, ebenso die Ticks auf die Zählzeit.
     #[must_use]
-    pub fn barbeat_to_tick(&self, _pos: BarBeat) -> Tick {
-        todo!()
+    pub fn barbeat_to_tick(&self, pos: BarBeat) -> Tick {
+        let bar = pos.bar.max(1);
+        let sig = self.time_sig_at_bar(bar);
+        let per_beat = sig.ticks_per_beat();
+        let beat = pos.beat.clamp(1, u32::from(sig.num()));
+        let tick = u64::from(pos.tick).min(per_beat.saturating_sub(1));
+        self.bar_start_tick(bar)
+            .saturating_add(Tick(u64::from(beat - 1) * per_beat))
+            .saturating_add(Tick(tick))
     }
 
     /// Der Tick, an dem der Takt `bar` beginnt (ab 1, 0 zählt als 1).
     #[must_use]
-    pub fn bar_start_tick(&self, _bar: u32) -> Tick {
-        todo!()
+    pub fn bar_start_tick(&self, bar: u32) -> Tick {
+        let bar = bar.max(1);
+        self.sig_segments()
+            .find(|s| s.end_bar.is_none_or(|end| bar < end))
+            .map_or(Tick::ZERO, |seg| {
+                let bars = u64::from(bar.saturating_sub(seg.bar));
+                Tick(
+                    seg.start
+                        .saturating_add(bars.saturating_mul(seg.sig.ticks_per_bar())),
+                )
+            })
+    }
+
+    /// Die Abschnitte gleicher Taktart mit ihrem Anfang und Ende in Takten und Ticks.
+    fn sig_segments(&self) -> impl Iterator<Item = SigSegment> + '_ {
+        let mut start = 0u64;
+        self.sigs.iter().enumerate().map(move |(i, change)| {
+            let end_bar = self.sigs.get(i + 1).map(|next| next.bar);
+            let end_tick = end_bar.map(|end| {
+                let bars = u64::from(end.saturating_sub(change.bar));
+                start.saturating_add(bars.saturating_mul(change.sig.ticks_per_bar()))
+            });
+            let segment = SigSegment {
+                bar: change.bar,
+                start,
+                sig: change.sig,
+                end_bar,
+                end_tick,
+            };
+            if let Some(end) = end_tick {
+                start = end;
+            }
+            segment
+        })
     }
 }
 
@@ -269,7 +423,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_saturates_instead_of_overflowing() {
         assert_eq!(Tick(u64::MAX).saturating_add(Tick(1)), Tick(u64::MAX));
         assert_eq!(Tick(5).saturating_sub(Tick(9)), Tick::ZERO);
@@ -277,13 +430,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn time_sig_rejects_zero_numerator() {
         assert_eq!(TimeSig::new(0, 4), Err(TimeSigError::ZeroNumerator));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn time_sig_rejects_denominator_that_is_not_a_power_of_two() {
         for den in [0, 3, 5, 6, 7, 9, 12, 100, 129, 255] {
             assert_eq!(
@@ -295,7 +446,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn time_sig_accepts_powers_of_two_up_to_128() {
         for den in [1, 2, 4, 8, 16, 32, 64, 128] {
             let sig = TimeSig::new(3, den).expect("valid");
@@ -304,7 +454,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn time_sig_ticks_per_beat_and_bar() {
         assert_eq!(sig(4, 4).ticks_per_beat(), 960);
         assert_eq!(sig(4, 4).ticks_per_bar(), 3840);
@@ -316,7 +465,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_map_is_120_bpm_in_4_4() {
         let map = TempoMap::default();
         assert_eq!(map.tempo_points().len(), 1);
@@ -325,7 +473,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tempo_is_clamped_and_never_not_finite() {
         let mut map = TempoMap::new(0.0, TimeSig::COMMON);
         assert_eq!(map.tempo_at(Tick::ZERO), MIN_BPM);
@@ -338,7 +485,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_tempo_keeps_points_sorted_and_replaces_equal_ticks() {
         let mut map = TempoMap::default();
         map.set_tempo(Tick(7680), 90.0);
@@ -357,7 +503,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn set_time_sig_keeps_changes_sorted_and_clamps_bar_zero() {
         let mut map = TempoMap::default();
         map.set_time_sig(6, sig(7, 8));
@@ -377,7 +522,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_to_barbeat_in_4_4() {
         let map = TempoMap::default();
         let at = |t| map.tick_to_barbeat(Tick(t));
@@ -424,7 +568,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn barbeat_round_trip_in_4_4() {
         let map = TempoMap::default();
         for t in (0..40_000).step_by(7) {
@@ -434,7 +577,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bar_start_tick_follows_time_signature_changes() {
         let map = mixed_map();
         let starts: Vec<_> = (1..=7).map(|b| map.bar_start_tick(b).0).collect();
@@ -444,7 +586,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_to_barbeat_at_time_signature_changes() {
         let map = mixed_map();
         let at = |t| map.tick_to_barbeat(Tick(t));
@@ -523,7 +664,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn barbeat_round_trip_across_time_signature_changes() {
         let map = mixed_map();
         for t in (0..60_000).step_by(13) {
@@ -533,7 +673,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn barbeat_to_tick_clamps_out_of_range_input() {
         let map = mixed_map();
         // Takt 0 und Zählzeit 0 zählen als 1.
@@ -564,7 +703,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_to_seconds_at_120_bpm() {
         let map = TempoMap::default();
         assert_close(map.tick_to_seconds(Tick::ZERO), 0.0);
@@ -574,7 +712,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_to_seconds_after_tempo_change() {
         let mut map = TempoMap::default();
         map.set_tempo(Tick(3840), 60.0);
@@ -588,7 +725,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seconds_to_tick_inverts_tick_to_seconds() {
         let mut map = TempoMap::new(133.3, TimeSig::COMMON);
         map.set_tempo(Tick(3840), 60.0);
@@ -601,7 +737,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seconds_to_tick_at_120_bpm_and_after_tempo_change() {
         let mut map = TempoMap::default();
         assert_eq!(map.seconds_to_tick(0.5), Tick(960));
@@ -611,7 +746,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn seconds_to_tick_handles_invalid_input() {
         let map = TempoMap::default();
         assert_eq!(map.seconds_to_tick(-1.0), Tick::ZERO);
@@ -622,7 +756,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn very_large_ticks_do_not_overflow() {
         let map = mixed_map();
         let max = Tick(u64::MAX);
@@ -636,7 +769,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tick_zero_is_the_start_of_everything() {
         let map = mixed_map();
         assert_eq!(map.tick_to_seconds(Tick::ZERO), 0.0);
