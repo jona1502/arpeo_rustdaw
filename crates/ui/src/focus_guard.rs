@@ -28,10 +28,13 @@ pub struct FocusIn {
 /// Ob der Fokus auf einem Element liegt, das in diesem Bild nicht gezeichnet wird. `bottom` ist
 /// der sichtbare Reiter des unteren Docks, `None` bei verborgenem Dock. `beat` ist der Reiter des
 /// Editors auf der Beat Seite, er zählt nur, solange die Beat Seite sichtbar ist.
-pub fn orphaned(page: Page, bottom: Option<BottomTab>, _beat: EditorTab, held: FocusIn) -> bool {
+pub fn orphaned(page: Page, bottom: Option<BottomTab>, beat: EditorTab, held: FocusIn) -> bool {
+    let beat_tab = (page == Page::Beat).then_some(beat);
+    let piano_drawn =
+        bottom == Some(BottomTab::PianoRoll) || beat_tab == Some(EditorTab::PianoRoll);
     (held.song && page != Page::Song)
-        || (held.beat && page != Page::Beat)
-        || (held.piano && bottom != Some(BottomTab::PianoRoll))
+        || (held.beat && beat_tab != Some(EditorTab::Steps))
+        || (held.piano && !piano_drawn)
         || (held.history && bottom != Some(BottomTab::History))
         || (held.mixer && bottom != Some(BottomTab::Mixer))
 }
@@ -207,7 +210,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn step_grid_focus_is_lost_when_the_beat_editor_leaves_steps() {
         let held = FocusIn { beat: true, ..NONE };
         assert!(!orphaned(Page::Beat, None, EditorTab::Steps, held));
@@ -215,7 +217,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn piano_focus_survives_in_the_beat_editor() {
         let held = FocusIn {
             piano: true,
