@@ -9,6 +9,7 @@
 //! * Der Rest ist Logik ohne gpui: [`viewport`], [`geometry`], [`input`], [`peaks`], [`edit`]
 //!   (Clips ziehen, kürzen, löschen, duplizieren).
 
+pub mod actions;
 pub mod canvas;
 pub mod edit;
 pub mod fixture;
