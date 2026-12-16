@@ -143,6 +143,14 @@ pub enum PianoRollEvent {
         /// Neue Länge, aufs Raster gerastet.
         length: Tick,
     },
+    /// Strg+Klick auf eine Ghost Note: die Piano Roll soll ihren Clip zeigen. Der Besitzer
+    /// wählt ihn wie die Zeitleiste und gibt ihn mit [`PianoRollView::set_clip`] zurück.
+    OpenClip {
+        /// Spur des Clips der Ghost Note.
+        track: TrackId,
+        /// Der Clip der Ghost Note.
+        clip: ClipId,
+    },
 }
 
 /// Der geöffnete MIDI Clip.

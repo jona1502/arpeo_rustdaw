@@ -1259,6 +1259,12 @@ impl Shell {
 
     /// Wendet eine Notenänderung der Piano Roll über die Song Seite an und zeichnet sie auf.
     fn apply_piano(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) {
+        if let PianoRollEvent::OpenClip { track, clip } = *event {
+            // Wie ein Klick in der Zeitleiste, die Piano Roll folgt über `sync_piano`.
+            return self
+                .song_page
+                .update(cx, |page, cx| page.select_clip(track, clip, cx));
+        }
         let PianoRollEvent::Notes {
             track,
             clip,

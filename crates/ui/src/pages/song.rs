@@ -432,6 +432,18 @@ impl SongPage {
         self.selected
     }
 
+    /// Wählt einen Clip von außen, wie ein Klick in der Zeitleiste (etwa Strg+Klick auf eine
+    /// Ghost Note der Piano Roll). Einen Clip, den es nicht gibt, ignoriert sie.
+    pub fn select_clip(&mut self, track: TrackId, clip: ClipId, cx: &mut Context<Self>) {
+        if !clip_exists(&self.project, track, clip) || self.selected == Some((track, clip)) {
+            return;
+        }
+        self.selected = Some((track, clip));
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_selected(Some(clip), cx));
+        cx.notify();
+    }
+
     /// Die Audio Datei für "Tempo erkennen": die des gewählten Clips, sonst die des ersten
     /// Audio Clips mit Datei. `None`, wenn kein Clip eine Datei hat (etwa im Demo Projekt).
     pub fn tempo_source(&self) -> Option<PathBuf> {
