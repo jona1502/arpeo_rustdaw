@@ -317,20 +317,27 @@ impl StreamHealth {
     /// Audio Thread: markiert den Stream als fehlerhaft, ohne Allokation, Sperre oder Ausgabe.
     pub fn mark_failed(&self) {
         self.failed.store(true, Ordering::Relaxed);
+        bump(&self.errors);
     }
 
     /// Audio Thread: ein Block war später fertig als seine Dauer, es gab einen Aussetzer.
-    pub fn mark_overrun(&self) {}
+    pub fn mark_overrun(&self) {
+        bump(&self.overruns);
+    }
 
     /// Anzahl der Aussetzer: Stream Fehler plus zu spät fertige Blöcke seit dem Start oder
     /// dem letzten [`StreamHealth::reset`].
     pub fn dropouts(&self) -> u32 {
-        let _ = (&self.errors, &self.overruns);
-        0
+        self.errors
+            .load(Ordering::Relaxed)
+            .saturating_add(self.overruns.load(Ordering::Relaxed))
     }
 
     /// Setzt die Zähler auf 0, etwa nach dem Neustart der Ausgabe. Das Flag bleibt.
-    pub fn reset(&self) {}
+    pub fn reset(&self) {
+        self.errors.store(0, Ordering::Relaxed);
+        self.overruns.store(0, Ordering::Relaxed);
+    }
 
     /// Ob seit dem Start ein Fehler gemeldet wurde.
     pub fn has_failed(&self) -> bool {
@@ -342,8 +349,21 @@ impl StreamHealth {
 ///
 /// Audio Thread: nur Ganzzahl Arithmetik, keine Division durch 0.
 pub fn deadline_missed(elapsed: std::time::Duration, frames: usize, rate: u32) -> bool {
-    let _ = (elapsed, frames, rate);
-    false
+    const NANOS: u64 = 1_000_000_000;
+    if rate == 0 || frames == 0 {
+        return false;
+    }
+    let frames = u64::try_from(frames).unwrap_or(u64::MAX);
+    let budget = frames.saturating_mul(NANOS) / u64::from(rate);
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX) > budget
+}
+
+/// Zählt einen Zähler um 1 hoch und hält bei `u32::MAX` an, statt überzulaufen.
+///
+/// Audio Thread: eine Schleife aus Vergleich und Tausch ohne Sperre. Sie dreht sich nur, wenn
+/// die Oberfläche gleichzeitig `reset` aufruft, und endet dann nach einer Runde.
+fn bump(counter: &AtomicU32) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
 }
 
 /// Der Inhalt des Audio Callbacks: rendert `data`, wendet die Master Verstärkung an und misst
@@ -1496,7 +1516,6 @@ mod tests {
     // Aussetzer zählen
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dropouts_count_errors_and_overruns_and_reset_clears_them() {
         let health = StreamHealth::default();
         assert_eq!(health.dropouts(), 0);
@@ -1511,7 +1530,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_counters_saturate_instead_of_wrapping() {
         let health = StreamHealth::default();
         health.errors.store(u32::MAX, Ordering::Relaxed);
@@ -1521,7 +1539,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_block_is_late_when_rendering_takes_longer_than_it_lasts() {
         use std::time::Duration;
         // 128 Frames bei 48 kHz dauern 2,666 ms.
@@ -1531,7 +1548,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_deadline_check_never_divides_by_zero_or_overflows() {
         use std::time::Duration;
         assert!(!deadline_missed(Duration::from_secs(9), 128, 0));
