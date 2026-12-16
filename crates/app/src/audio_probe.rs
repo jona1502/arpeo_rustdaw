@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use rustdaw_ui::song::import::{AudioInfo, AudioProbe, ProbeError};
+use rustdaw_ui::song::import::{AudioInfo, AudioProbe, MAX_ASSET_PEAKS, ProbeError};
 
 /// Frames je Spitzenwert, solange die Datei klein genug ist.
 pub const PEAK_FRAMES: usize = 256;
@@ -18,13 +18,77 @@ pub struct HoundProbe;
 
 /// Frames je Spitzenwert für eine Datei mit `frames` Frames: [`PEAK_FRAMES`], bei sehr langen
 /// Dateien mehr, damit höchstens `max_peaks` Werte entstehen.
-pub fn block_frames(_frames: usize, _max_peaks: usize) -> usize {
-    PEAK_FRAMES
+pub fn block_frames(frames: usize, max_peaks: usize) -> usize {
+    frames.div_ceil(max_peaks.max(1)).max(PEAK_FRAMES)
+}
+
+/// Übersetzt einen Fehler von `hound`: ein Format, das `hound` nicht kann, ist "nicht
+/// unterstützt", alles andere ist eine Datei, die sich nicht lesen lässt.
+fn map_error(err: hound::Error) -> ProbeError {
+    match err {
+        hound::Error::Unsupported => ProbeError::Unsupported,
+        other => ProbeError::Unreadable(other.to_string()),
+    }
+}
+
+/// Größter Betrag je Block von `block` Frames über alle Kanäle. Ein angefangener Block am Ende
+/// zählt mit. Nicht endliche Samples werden übergangen, Werte über 1 auf 1 begrenzt.
+fn block_peaks(
+    samples: impl Iterator<Item = Result<f32, hound::Error>>,
+    channels: usize,
+    block: usize,
+) -> Result<Vec<f32>, hound::Error> {
+    let mut peaks = Vec::new();
+    let (mut peak, mut in_frame, mut in_block) = (0.0f32, 0, 0);
+    for sample in samples {
+        let value = sample?.abs();
+        if value.is_finite() {
+            peak = peak.max(value);
+        }
+        in_frame += 1;
+        if in_frame == channels {
+            in_frame = 0;
+            in_block += 1;
+            if in_block == block {
+                peaks.push(peak.min(1.0));
+                peak = 0.0;
+                in_block = 0;
+            }
+        }
+    }
+    if in_block > 0 {
+        peaks.push(peak.min(1.0));
+    }
+    Ok(peaks)
 }
 
 impl AudioProbe for HoundProbe {
-    fn probe(&self, _path: &Path) -> Result<AudioInfo, ProbeError> {
-        Err(ProbeError::Unsupported)
+    fn probe(&self, path: &Path) -> Result<AudioInfo, ProbeError> {
+        let mut reader = hound::WavReader::open(path).map_err(map_error)?;
+        let spec = reader.spec();
+        if spec.sample_rate == 0 {
+            return Err(ProbeError::Unreadable("Abtastrate 0".to_string()));
+        }
+        let frames = reader.duration() as usize;
+        let channels = usize::from(spec.channels.max(1));
+        let block = block_frames(frames, MAX_ASSET_PEAKS);
+        let peaks = match spec.sample_format {
+            hound::SampleFormat::Float => block_peaks(reader.samples::<f32>(), channels, block),
+            hound::SampleFormat::Int => {
+                // Voller Ausschlag der Bit Tiefe, 16 Bit sind 32768.
+                let full = (1u64 << (u32::from(spec.bits_per_sample).clamp(1, 32) - 1)) as f32;
+                block_peaks(
+                    reader.samples::<i32>().map(|s| s.map(|v| v as f32 / full)),
+                    channels,
+                    block,
+                )
+            }
+        }
+        .map_err(map_error)?;
+        Ok(AudioInfo {
+            duration_seconds: frames as f64 / f64::from(spec.sample_rate),
+            peaks,
+        })
     }
 }
 
@@ -80,7 +144,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mono_duration_and_peaks() {
         let file = TempWav::new("mono");
         write_i16(&file, 8000, 16_000, &[16_384]);
@@ -95,7 +158,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stereo_peak_is_the_louder_channel() {
         let file = TempWav::new("stereo");
         write_i16(&file, 44_100, 1000, &[0, -8192]);
@@ -105,7 +167,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn float_files_are_read() {
         let file = TempWav::new("float");
         let mut w = WavWriter::create(&file.0, spec(1, 8000, 32, SampleFormat::Float)).unwrap();
@@ -121,7 +182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_file_has_no_duration() {
         let file = TempWav::new("empty");
         write_i16(&file, 8000, 0, &[0]);
@@ -131,7 +191,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn missing_and_broken_files_are_unreadable() {
         let missing = TempWav::new("missing");
         assert!(matches!(
@@ -147,7 +206,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn block_size_grows_for_very_long_files() {
         assert_eq!(block_frames(0, MAX_ASSET_PEAKS), PEAK_FRAMES);
         assert_eq!(block_frames(1_000_000, MAX_ASSET_PEAKS), PEAK_FRAMES);
@@ -159,7 +217,6 @@ mod tests {
 
     /// Von der Datei bis zur Länge in Ticks: zwei Sekunden bei 120 und bei 124 bpm.
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_two_second_file_becomes_ticks_through_the_tempo_map() {
         let file = TempWav::new("ticks");
         write_i16(&file, 8000, 16_000, &[1000]);
