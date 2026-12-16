@@ -346,6 +346,23 @@ pub fn nearest_gap(y: f32, row_h: f32, rows: usize) -> usize {
     ((y / row_h).round() as usize).min(rows)
 }
 
+/// Die Lücke der Spuren (Reihenfolge von [`display_order`]), die zur Linie `line` der Spurliste
+/// gehört. Die Liste hat zwischen den normalen Spuren und den Send Spuren die Zeile "+ Spur",
+/// die keine Spur ist: `normal` ist die Zahl der normalen Spuren, die Linien hinter der
+/// Zeile "+ Spur" zählen eine Zeile mehr als die Lücken.
+pub fn gap_for_line(normal: usize, line: usize) -> usize {
+    let _ = normal;
+    line
+}
+
+/// Die Linie der Spurliste, an der die Einfügemarke für die Lücke `gap` der Spur `track`
+/// steht. Für normale Spuren ist es die Lücke selbst, für Send Spuren eine Linie mehr
+/// (unter der Zeile "+ Spur"). Eine unbekannte Spur ergibt die Lücke selbst.
+pub fn line_for_gap(project: &Project, track: TrackId, gap: usize) -> usize {
+    let _ = (project, track);
+    gap
+}
+
 /// Klemmt eine Lücke auf die Gruppe der Spur, damit normale Spuren nie zwischen Send Spuren
 /// landen und umgekehrt. `None` ohne die Spur.
 pub fn clamp_gap(project: &Project, track: TrackId, gap: usize) -> Option<usize> {
@@ -1116,6 +1133,54 @@ mod tests {
         drag.update(&p, 0.0, 0.0, 54.0);
         assert_eq!(drag.gap(), 0);
         assert_eq!(drag.finish(&p), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn gap_and_line_skip_the_plus_track_row() {
+        // Drei normale Spuren: Linien 0 bis 3 sind Lücken 0 bis 3, Linie 3 liegt über der
+        // Zeile "+ Spur", Linie 4 unter ihr (noch Lücke 3), danach eine Linie mehr als Lücken.
+        let lines: Vec<usize> = (0..=7).map(|l| gap_for_line(3, l)).collect();
+        assert_eq!(lines, [0, 1, 2, 3, 3, 4, 5, 6]);
+        // Ohne normale Spuren liegt die Zeile "+ Spur" ganz oben.
+        assert_eq!(gap_for_line(0, 0), 0);
+        assert_eq!(gap_for_line(0, 1), 0);
+        assert_eq!(gap_for_line(0, 2), 1);
+
+        let p = mixed();
+        // Normale Spur: die Marke steht an der Lücke, auch an ihrem Ende über "+ Spur".
+        assert_eq!(line_for_gap(&p, id(&p, "Bass"), 0), 0);
+        assert_eq!(line_for_gap(&p, id(&p, "Bass"), 3), 3);
+        // Send Spur: unter der Zeile "+ Spur", also eine Linie tiefer.
+        assert_eq!(line_for_gap(&p, id(&p, "Delay"), 3), 4);
+        assert_eq!(line_for_gap(&p, id(&p, "Delay"), 5), 6);
+        assert_eq!(line_for_gap(&p, TrackId(999), 2), 2);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_drag_counts_the_plus_track_row_as_no_track() {
+        let p = mixed();
+        // Zeilen: 0 Drums, 1 Bass, 2 Piano, 3 "+ Spur", 4 Room, 5 Delay, 6 "+ Send Spur".
+        let mut drag = TrackDrag::new(id(&p, "Delay"), 0.0);
+        // Knapp über der Zeile Room (Linie 4): die Send Spur rückt vor Room.
+        drag.update(&p, 300.0, 4.0 * 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 4, to: 3 }));
+        // Über der Zeile "+ Spur" oder darüber bleibt sie an der Grenze der Gruppe.
+        drag.update(&p, 100.0, 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        // Eine normale Spur kann nicht hinter "+ Spur" und nicht auf sie fallen: sie bleibt vor ihr.
+        let mut drag = TrackDrag::new(id(&p, "Drums"), 0.0);
+        drag.update(&p, 300.0, 4.0 * 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        drag.update(&p, 400.0, 6.0 * 54.0, 54.0);
+        assert_eq!(drag.gap(), 3);
+        // Ganz unten klemmt eine Send Spur ans Ende der Spuren, nicht dahinter.
+        let mut drag = TrackDrag::new(id(&p, "Room"), 0.0);
+        drag.update(&p, 900.0, 900.0, 54.0);
+        assert_eq!(drag.gap(), 5);
+        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 3, to: 4 }));
     }
 
     #[test]

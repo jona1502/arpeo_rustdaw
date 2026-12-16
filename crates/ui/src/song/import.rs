@@ -1122,6 +1122,101 @@ mod tests {
         assert_eq!(t.track, None);
     }
 
+    /// Das Projekt wie die Zeitleiste es sieht: mit der Platzhalter Zeile "+ Spur".
+    fn timeline_view(project: &Project) -> Project {
+        crate::song::wiring::ordered_project(project)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_drop_on_the_plus_track_row_targets_no_track() {
+        use crate::design::{HEADER_H, TRACK_ROW_H};
+        let project = project_with(&[TrackKind::Audio, TrackKind::Audio, TrackKind::Bus]);
+        let seen = timeline_view(&project);
+        let viewport = Viewport::new(1000.0, 0.1);
+        let drop_at = |row: f32| {
+            drop_target(
+                &seen,
+                &viewport,
+                Snap::Div(4),
+                TRACK_ROW_H,
+                0.0,
+                100.0,
+                HEADER_H + TRACK_ROW_H * (row + 0.5),
+            )
+        };
+        assert_eq!(drop_at(1.0).track, Some(project.tracks[1].id));
+        // Zeile 2 ist "+ Spur".
+        assert_eq!(drop_at(2.0).track, None);
+        // Zeile 3 ist die Send Spur.
+        assert_eq!(drop_at(3.0).track, Some(project.tracks[2].id));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_drop_on_the_plus_track_row_creates_a_new_track_behind_the_normal_ones() {
+        use crate::design::{HEADER_H, TRACK_ROW_H};
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Bus]);
+        let seen = timeline_view(&project);
+        let viewport = Viewport::new(1000.0, 0.1);
+        let target = drop_target(
+            &seen,
+            &viewport,
+            Snap::Div(4),
+            TRACK_ROW_H,
+            0.0,
+            100.0,
+            HEADER_H + TRACK_ROW_H * 1.5,
+        );
+        let mut assets = AssetTable::new();
+        let paths = vec![p("/a/kick.wav")];
+        let probed = probe_files(&fake(2.0), &paths);
+        let out = plan_import(&mut project, &mut assets, &Theme::dark(), probed, target);
+        assert!(!out.report.wrong_track);
+        assert_eq!(out.report.new_tracks, 1);
+        let edit = out.edit.expect("edit");
+        edit.apply_project(&mut project);
+        let kinds: Vec<TrackKind> = project.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [TrackKind::Audio, TrackKind::Audio, TrackKind::Bus],
+            "die neue Spur steht vor der Send Spur"
+        );
+        edit.revert_project(&mut project);
+        assert_eq!(project.tracks.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn new_tracks_of_an_import_stay_in_front_of_the_send_tracks() {
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Bus, TrackKind::Bus]);
+        let mut assets = AssetTable::new();
+        let out = plan(
+            &mut project,
+            &mut assets,
+            &["/a/a.wav", "/a/b.wav"],
+            at(None, 0),
+        );
+        let edit = out.edit.expect("edit");
+        // Die erste Datei kommt auf die vorhandene Audio Spur nur bei Ziel, hier ohne: beide neu.
+        edit.apply_project(&mut project);
+        let kinds: Vec<TrackKind> = project.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                TrackKind::Audio,
+                TrackKind::Audio,
+                TrackKind::Audio,
+                TrackKind::Bus,
+                TrackKind::Bus
+            ]
+        );
+        let names: Vec<&str> = project.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(&names[1..3], ["a", "b"], "Reihenfolge der Dateien bleibt");
+        edit.revert_project(&mut project);
+        assert_eq!(project.tracks.len(), 3);
+    }
+
     #[test]
     fn drop_target_respects_vertical_scroll() {
         use crate::design::{HEADER_H, TRACK_ROW_H};
