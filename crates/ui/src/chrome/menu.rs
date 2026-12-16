@@ -6,9 +6,9 @@
 
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
-    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
+    HELP_SHORTCUTS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
+    TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
+    TRACK_RENAME, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_LEFT_DOCK,
     VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
 };
 
@@ -95,6 +95,7 @@ impl Menu {
             Menu::Tools => &[
                 Command(TOOLS_DETECT_TEMPO),
                 Command(AUDIO_SETTINGS),
+                Command(SETTINGS_OPEN),
                 Separator,
                 Command(HELP_SHORTCUTS),
             ],
@@ -278,6 +279,21 @@ mod tests {
                 .items()
                 .contains(&MenuItem::Command(AUDIO_SETTINGS))
         );
+    }
+
+    #[test]
+    fn tools_opens_the_settings_before_the_help_group() {
+        use crate::commands::{HELP_SHORTCUTS, SETTINGS_OPEN};
+        let items = Menu::Tools.items();
+        let at = items
+            .iter()
+            .position(|i| *i == MenuItem::Command(SETTINGS_OPEN))
+            .expect("Eintrag fehlt");
+        let help = items
+            .iter()
+            .position(|i| *i == MenuItem::Command(HELP_SHORTCUTS))
+            .expect("Eintrag fehlt");
+        assert!(at < help);
     }
 
     #[test]

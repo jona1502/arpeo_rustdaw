@@ -26,10 +26,10 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_REDO, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
-    HELP_SHORTCUTS, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
-    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_MIXER,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    HELP_SHORTCUTS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
+    TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
+    TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
+    VIEW_MIXER, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
     default_registry,
 };
@@ -60,6 +60,8 @@ use crate::piano_roll::wiring::{clip_meter, ghost_notes, selected_clip};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, Key};
 use crate::prefs::{MemoryPreferences, Preferences};
+use crate::settings::{Change, Settings};
+use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
@@ -100,6 +102,8 @@ actions!(
         TogglePage,
         /// Zeigt die Übersicht der Tastenkürzel oder schließt sie (F1).
         ShowShortcuts,
+        /// Öffnet das Einstellungsfenster oder schließt es (Strg+,).
+        OpenSettings,
     ]
 );
 
@@ -317,6 +321,10 @@ pub struct Shell {
     palette: Option<(Entity<Palette>, Subscription)>,
     /// Die offene Übersicht der Tastenkürzel samt Abo, `None` wenn geschlossen.
     shortcuts: Option<(Entity<ShortcutsOverlay>, Subscription)>,
+    /// Das offene Einstellungsfenster samt Abo auf seine Meldungen.
+    settings: Option<(Entity<SettingsWindow>, Subscription)>,
+    /// Ein Befehl will das Einstellungsfenster öffnen, geöffnet wird beim nächsten Zeichnen.
+    settings_requested: bool,
     /// Wo die Oberfläche Einstellungen merkt (die Antwort auf "BPM automatisch erkennen?").
     prefs: Rc<dyn Preferences>,
     /// Das offene Fenster "BPM automatisch erkennen?" samt Abo, `None` wenn geschlossen.
@@ -439,6 +447,8 @@ impl Shell {
             effects: EffectLayer::default(),
             palette: None,
             shortcuts: None,
+            settings: None,
+            settings_requested: false,
             shortcuts_requested: false,
             prefs: Rc::new(MemoryPreferences::default()),
             bpm_dialog: None,
@@ -518,6 +528,18 @@ impl Shell {
         self.browser
             .update(cx, |browser, cx| browser.set_preferences(prefs.clone(), cx));
         self.prefs = prefs;
+        self.apply_startup_settings(cx);
+    }
+
+    /// Wendet die gemerkten Einstellungen an: Theme, Auto BPM und das Raster der Zeitleiste.
+    fn apply_startup_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = Settings::load(&*self.prefs);
+        self.chrome.apply_settings(&settings);
+        self.set_theme_mode(settings.theme, cx);
+        let snap = settings.startup_snap();
+        self.song_page
+            .update(cx, |page, cx| page.set_snap(snap, cx));
+        cx.notify();
     }
 
     /// Reicht die Tempo Erkennung an die Shell weiter (siehe [`TempoDetector`]). Ohne sie findet
@@ -667,9 +689,16 @@ impl Shell {
         cx.notify();
     }
 
-    /// Schaltet das Theme um und gibt es an Step Grid und Browser weiter.
+    /// Schaltet das Theme um und merkt die Wahl für den nächsten Start.
     pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
-        self.mode = self.mode.toggled();
+        let mode = self.mode.toggled();
+        self.prefs.set_theme_mode(mode);
+        self.set_theme_mode(mode, cx);
+    }
+
+    /// Setzt das Theme und gibt es an Step Grid, Browser und die übrigen Ansichten weiter.
+    fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        self.mode = mode;
         self.theme = Theme::for_mode(self.mode);
         let theme = self.theme;
         self.grid.update(cx, |grid, cx| grid.set_theme(theme, cx));
@@ -680,6 +709,9 @@ impl Shell {
         self.beat_page
             .update(cx, |page, cx| page.set_theme(theme, cx));
         self.audio_settings.set_theme(theme, cx);
+        if let Some((window, _)) = &self.settings {
+            window.update(cx, |w, _| w.set_theme(theme));
+        }
         self.mixer
             .update(cx, |mixer, cx| mixer.set_theme(theme, cx));
         self.piano
@@ -805,6 +837,69 @@ impl Shell {
         cx.notify();
     }
 
+    /// Öffnet das Einstellungsfenster mit Fokus darin, oder schließt es, wenn es offen ist.
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+            return;
+        }
+        // Palette und Übersicht würden sonst unter dem Fenster offen bleiben.
+        self.close_palette(window, cx);
+        self.close_shortcuts(window, cx);
+        let (theme, prefs) = (self.theme, self.prefs.clone());
+        let view = cx.new(|cx| SettingsWindow::new(prefs, theme, cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            |shell, _view, event: &SettingsEvent, window, cx| match event {
+                SettingsEvent::Dismiss => shell.close_settings(window, cx),
+                SettingsEvent::Changed(change) => shell.on_setting_changed(change, cx),
+                SettingsEvent::OpenAudio => {
+                    shell.close_settings(window, cx);
+                    shell.run_command(AUDIO_SETTINGS, cx);
+                }
+            },
+        );
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.settings = Some((view, sub));
+        cx.notify();
+    }
+
+    /// Schließt das Einstellungsfenster und gibt den Fokus an die Shell zurück.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Wendet einen Wert aus dem Einstellungsfenster sofort an (gespeichert ist er schon).
+    fn on_setting_changed(&mut self, change: &Change, cx: &mut Context<Self>) {
+        match change {
+            Change::Theme(mode) => self.set_theme_mode(*mode, cx),
+            Change::AutoBpm(on) => self.chrome.auto_bpm = *on,
+            // Die gemerkte Antwort liest die Shell bei jedem Import aus dem Speicher.
+            Change::BpmAnswer(_) => {}
+            Change::Grid(grid) => {
+                if self.song_page.read(cx).snap(cx) == Snap::Off {
+                    self.chrome.remember_grid(*grid);
+                } else {
+                    self.pick_grid(*grid, cx);
+                }
+            }
+            Change::SnapOn(on) => {
+                if *on != (self.song_page.read(cx).snap(cx) != Snap::Off) {
+                    self.toggle_snap(cx);
+                }
+            }
+            Change::RemoveFavorite(_) => self
+                .browser
+                .update(cx, |browser, cx| browser.reload_favorites(cx)),
+        }
+        cx.notify();
+    }
+
     /// Schließt die Übersicht und gibt den Fokus an die Shell zurück.
     fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcuts.take().is_some() {
@@ -880,6 +975,11 @@ impl Shell {
             // Geöffnet wird beim nächsten Zeichnen, dort gibt es das Fenster für den Fokus.
             AUDIO_SETTINGS => {
                 self.audio_settings.request_open();
+                cx.notify();
+            }
+            // Geöffnet wird beim nächsten Zeichnen, dort gibt es das Fenster für den Fokus.
+            SETTINGS_OPEN => {
+                self.settings_requested = true;
                 cx.notify();
             }
             HELP_SHORTCUTS => {
@@ -1250,6 +1350,9 @@ impl Render for Shell {
         if std::mem::take(&mut self.shortcuts_requested) && self.shortcuts.is_none() {
             self.toggle_shortcuts(window, cx);
         }
+        if std::mem::take(&mut self.settings_requested) && self.settings.is_none() {
+            self.toggle_settings(window, cx);
+        }
         if let Some(paths) = self.bpm_request.take() {
             self.open_bpm_dialog(paths, window, cx);
         }
@@ -1306,6 +1409,7 @@ impl Render for Shell {
         };
         let palette = self.palette.as_ref().map(|(p, _)| p.clone());
         let shortcuts = self.shortcuts.as_ref().map(|(s, _)| s.clone());
+        let settings_window = self.settings.as_ref().map(|(w, _)| w.clone());
         let audio_window = self.audio_settings.view();
         let bpm_dialog = self.bpm_dialog.as_ref().map(|(d, _)| d.clone());
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
@@ -1351,6 +1455,11 @@ impl Render for Shell {
             .capture_any_mouse_up(cx.listener(|shell, _: &MouseUpEvent, _window, _cx| {
                 shell.drag = None;
             }))
+            .on_action(
+                cx.listener(|shell, _: &OpenSettings, window, cx| {
+                    shell.toggle_settings(window, cx)
+                }),
+            )
             .on_action(cx.listener(|shell, _: &ShowShortcuts, window, cx| {
                 shell.toggle_shortcuts(window, cx)
             }))
@@ -1452,6 +1561,7 @@ impl Render for Shell {
             // Audio Einstellungen sind modal und liegen deshalb mit höherer Priorität darüber.
             .children(palette.map(|p| deferred(p).with_priority(5)))
             .children(shortcuts.map(|s| deferred(s).with_priority(5)))
+            .children(settings_window.map(|w| deferred(w).with_priority(5)))
             .children(audio_window.map(|w| deferred(w).with_priority(5)))
             .children(bpm_dialog.map(|d| deferred(d).with_priority(5)))
             .children(frame_overlay)

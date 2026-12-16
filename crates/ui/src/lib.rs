@@ -24,6 +24,8 @@ pub mod palette;
 pub mod piano_roll;
 pub mod popup;
 pub mod prefs;
+pub mod settings;
+pub mod settings_view;
 pub mod shell;
 pub mod shortcuts;
 pub mod shortcuts_view;
@@ -163,6 +165,7 @@ pub fn run_with_detector(
                 KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Shell")),
                 KeyBinding::new("ctrl-shift-p", OpenCommandPalette, Some("Shell")),
                 KeyBinding::new("f1", shell::ShowShortcuts, Some("Shell")),
+                KeyBinding::new("ctrl-,", shell::OpenSettings, Some("Shell")),
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
                 KeyBinding::new("tab", shell::TogglePage, Some("Shell")),

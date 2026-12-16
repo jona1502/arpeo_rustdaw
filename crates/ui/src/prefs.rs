@@ -8,6 +8,8 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use crate::bpm_ask::BpmAnswer;
+use crate::theme::ThemeMode;
+use crate::timeline::viewport::Snap;
 
 /// Speicher für Einstellungen der Oberfläche. Die app setzt ihn mit einer Datei um. Der Aufruf
 /// läuft im Oberflächen Thread und darf kurz blockieren, nie im Audio Thread.
@@ -20,13 +22,46 @@ pub trait Preferences {
     fn favorites(&self) -> Vec<PathBuf>;
     /// Merkt die Favoriten, ersetzt die bisherigen.
     fn set_favorites(&self, favorites: &[PathBuf]);
+    /// Das Theme beim Start, ohne Angabe das dunkle.
+    fn theme_mode(&self) -> ThemeMode;
+    /// Merkt das Theme.
+    fn set_theme_mode(&self, mode: ThemeMode);
+    /// Auto BPM beim Start, ohne Angabe an.
+    fn auto_bpm(&self) -> bool;
+    /// Merkt, ob Auto BPM beim Start an ist.
+    fn set_auto_bpm(&self, on: bool);
+    /// Das Standard Raster neuer Sitzungen, nie [`Snap::Off`], ohne Angabe [`Snap::DEFAULT`].
+    fn default_grid(&self) -> Snap;
+    /// Merkt das Standard Raster. [`Snap::Off`] ist kein Raster und wird übergangen.
+    fn set_default_grid(&self, grid: Snap);
+    /// Ob das Einrasten in neuen Sitzungen an ist, ohne Angabe an.
+    fn default_snap_on(&self) -> bool;
+    /// Merkt, ob das Einrasten in neuen Sitzungen an ist.
+    fn set_default_snap_on(&self, on: bool);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MemoryPreferences {
     bpm: Cell<Option<BpmAnswer>>,
     favorites: RefCell<Vec<PathBuf>>,
+    theme: Cell<ThemeMode>,
+    auto_bpm: Cell<bool>,
+    grid: Cell<Snap>,
+    snap_on: Cell<bool>,
+}
+
+impl Default for MemoryPreferences {
+    fn default() -> Self {
+        Self {
+            bpm: Cell::new(None),
+            favorites: RefCell::new(Vec::new()),
+            theme: Cell::new(ThemeMode::default()),
+            auto_bpm: Cell::new(true),
+            grid: Cell::new(Snap::DEFAULT),
+            snap_on: Cell::new(true),
+        }
+    }
 }
 
 impl Preferences for MemoryPreferences {
@@ -45,11 +80,77 @@ impl Preferences for MemoryPreferences {
     fn set_favorites(&self, favorites: &[PathBuf]) {
         *self.favorites.borrow_mut() = favorites.to_vec();
     }
+
+    fn theme_mode(&self) -> ThemeMode {
+        self.theme.get()
+    }
+
+    fn set_theme_mode(&self, mode: ThemeMode) {
+        self.theme.set(mode);
+    }
+
+    fn auto_bpm(&self) -> bool {
+        self.auto_bpm.get()
+    }
+
+    fn set_auto_bpm(&self, on: bool) {
+        self.auto_bpm.set(on);
+    }
+
+    fn default_grid(&self) -> Snap {
+        self.grid.get()
+    }
+
+    fn set_default_grid(&self, grid: Snap) {
+        if grid != Snap::Off {
+            self.grid.set(grid);
+        }
+    }
+
+    fn default_snap_on(&self) -> bool {
+        self.snap_on.get()
+    }
+
+    fn set_default_snap_on(&self, on: bool) {
+        self.snap_on.set(on);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_preferences_start_with_the_defaults() {
+        let prefs = MemoryPreferences::default();
+        assert_eq!(prefs.theme_mode(), ThemeMode::Dark);
+        assert!(prefs.auto_bpm());
+        assert_eq!(prefs.default_grid(), Snap::DEFAULT);
+        assert!(prefs.default_snap_on());
+    }
+
+    #[test]
+    fn memory_preferences_keep_every_setting_apart() {
+        let prefs = MemoryPreferences::default();
+        prefs.set_theme_mode(ThemeMode::Light);
+        prefs.set_auto_bpm(false);
+        prefs.set_default_grid(Snap::Triplet(8));
+        prefs.set_default_snap_on(false);
+        prefs.set_bpm_answer(Some(BpmAnswer::Detect));
+        assert_eq!(prefs.theme_mode(), ThemeMode::Light);
+        assert!(!prefs.auto_bpm());
+        assert_eq!(prefs.default_grid(), Snap::Triplet(8));
+        assert!(!prefs.default_snap_on());
+        assert_eq!(prefs.bpm_answer(), Some(BpmAnswer::Detect));
+    }
+
+    #[test]
+    fn memory_preferences_ignore_snap_off_as_default_grid() {
+        let prefs = MemoryPreferences::default();
+        prefs.set_default_grid(Snap::Bar);
+        prefs.set_default_grid(Snap::Off);
+        assert_eq!(prefs.default_grid(), Snap::Bar);
+    }
 
     #[test]
     fn memory_preferences_store_and_forget() {

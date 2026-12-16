@@ -1,8 +1,11 @@
 //! Gemerkte Einstellungen der Oberfläche in `$XDG_CONFIG_HOME/rustdaw/ui.conf`.
 //!
 //! Eine einfache Schlüssel=Wert Datei nur mit `std`, wie `audio.conf` (siehe [`crate::audio_conf`]):
-//! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen") und `favorite=<Pfad>`, eine Zeile
-//! je Favorit des Browsers in ihrer Reihenfolge. Pfade mit Zeilenumbruch, relative und solche mit
+//! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen"), `favorite=<Pfad>` (eine Zeile
+//! je Favorit des Browsers in ihrer Reihenfolge) und die Einstellungen `theme` (`dark`, `light`),
+//! `auto_bpm` und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`).
+//! Fehlt ein Schlüssel oder ist er leer, gilt der Standard. Zeilen unbekannter Schlüssel bleiben
+//! beim Schreiben erhalten. Pfade mit Zeilenumbruch, relative und solche mit
 //! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
 //! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
 
@@ -19,6 +22,71 @@ pub enum Answer {
     Skip,
 }
 
+/// Theme in der Datei (`theme=dark` oder `theme=light`). Die Oberfläche kennt `ThemeMode`, hier steht
+/// aus demselben Grund wie bei [`Answer`] ein eigener Typ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeSetting {
+    /// `dark`: dunkles Theme.
+    Dark,
+    /// `light`: helles Theme.
+    Light,
+}
+
+/// Standard Raster in der Datei (`default_grid=`): `bar`, `beat`, `1/N` oder `1/NT` für Triolen.
+/// Gültig sind die Teiler, die die Oberfläche anbietet (siehe [`GridSetting::parse`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridSetting {
+    /// `bar`: auf Taktgrenzen.
+    Bar,
+    /// `beat`: auf Schläge.
+    Beat,
+    /// `1/N`: Teiler einer Ganzen Note.
+    Div(u32),
+    /// `1/NT`: Triole zu `1/N`.
+    Triplet(u32),
+}
+
+impl GridSetting {
+    /// Teiler für `1/N`.
+    const DIVS: [u32; 5] = [2, 4, 8, 16, 32];
+    /// Teiler für `1/NT`.
+    const TRIPLETS: [u32; 4] = [4, 8, 16, 32];
+
+    /// Liest `bar`, `beat`, `1/16` oder `1/8t`. Alles andere ist `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "bar" => return Some(Self::Bar),
+            "beat" => return Some(Self::Beat),
+            _ => {}
+        }
+        let rest = text.strip_prefix("1/")?;
+        let (digits, triplet) = match rest.strip_suffix(['t', 'T']) {
+            Some(digits) => (digits, true),
+            None => (rest, false),
+        };
+        // `parse` ließe auch ein führendes `+` zu, das gehört nicht in die Datei.
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u32 = digits.parse().ok()?;
+        if triplet {
+            Self::TRIPLETS.contains(&n).then_some(Self::Triplet(n))
+        } else {
+            Self::DIVS.contains(&n).then_some(Self::Div(n))
+        }
+    }
+
+    /// Der Text in der Datei, [`GridSetting::parse`] liest ihn zurück.
+    pub fn render(self) -> String {
+        match self {
+            Self::Bar => "bar".to_owned(),
+            Self::Beat => "beat".to_owned(),
+            Self::Div(n) => format!("1/{n}"),
+            Self::Triplet(n) => format!("1/{n}t"),
+        }
+    }
+}
+
 /// Die gemerkten Einstellungen. Leer heißt Standard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiConf {
@@ -26,6 +94,17 @@ pub struct UiConf {
     pub bpm_answer: Option<Answer>,
     /// Favoriten des Browsers (`favorite=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
     pub favorites: Vec<PathBuf>,
+    /// Theme beim Start (`theme=`), `None` heißt dunkel.
+    pub theme: Option<ThemeSetting>,
+    /// Auto BPM beim Start (`auto_bpm=on` oder `off`), `None` heißt an.
+    pub auto_bpm: Option<bool>,
+    /// Standard Raster (`default_grid=`), `None` heißt 1/16.
+    pub grid: Option<GridSetting>,
+    /// Einrasten beim Start (`snap_on=on` oder `off`), `None` heißt an.
+    pub snap_on: Option<bool>,
+    /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
+    /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
+    pub extra: Vec<String>,
 }
 
 /// Eine gelesene Konfiguration samt Warnungen über unbrauchbare Zeilen.
@@ -37,8 +116,9 @@ pub struct Loaded {
     pub warnings: Vec<String>,
 }
 
-/// Liest den Inhalt einer Datei. Unbekannte Schlüssel und Kommentare (`#`) werden übergangen,
-/// unbrauchbare Zeilen ergeben eine Warnung. Der letzte von mehreren gleichen Schlüsseln gilt.
+/// Liest den Inhalt einer Datei. Kommentare (`#`) werden übergangen, Zeilen mit unbekanntem
+/// Schlüssel landen in [`UiConf::extra`], unbrauchbare Zeilen ergeben eine Warnung. Der letzte von
+/// mehreren gleichen Schlüsseln gilt.
 pub fn parse(text: &str) -> Loaded {
     let mut loaded = Loaded::default();
     for (number, raw) in text.lines().enumerate() {
@@ -54,26 +134,57 @@ pub fn parse(text: &str) -> Loaded {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
+        let line_no = number + 1;
         match key {
-            "bpm_answer" => {}
-            "favorite" => {
-                parse_favorite(&mut loaded, number, value);
-                continue;
-            }
-            // Schlüssel späterer Versionen sind kein Fehler.
-            _ => continue,
-        }
-        match value {
-            "" => loaded.conf.bpm_answer = None,
-            "detect" => loaded.conf.bpm_answer = Some(Answer::Detect),
-            "skip" => loaded.conf.bpm_answer = Some(Answer::Skip),
-            _ => loaded.warnings.push(format!(
-                "ui.conf Zeile {}: \"bpm_answer\" ist detect, skip oder leer, übergangen",
-                number + 1
-            )),
+            "bpm_answer" => match value {
+                "" => loaded.conf.bpm_answer = None,
+                "detect" => loaded.conf.bpm_answer = Some(Answer::Detect),
+                "skip" => loaded.conf.bpm_answer = Some(Answer::Skip),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"bpm_answer\" ist detect, skip oder leer, übergangen"
+                )),
+            },
+            "favorite" => parse_favorite(&mut loaded, number, value),
+            "theme" => match value {
+                "" => loaded.conf.theme = None,
+                "dark" => loaded.conf.theme = Some(ThemeSetting::Dark),
+                "light" => loaded.conf.theme = Some(ThemeSetting::Light),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"theme\" ist dark, light oder leer, übergangen"
+                )),
+            },
+            "auto_bpm" => parse_switch(&mut loaded, line_no, key, value, |c| &mut c.auto_bpm),
+            "snap_on" => parse_switch(&mut loaded, line_no, key, value, |c| &mut c.snap_on),
+            "default_grid" => match (value, GridSetting::parse(value)) {
+                ("", _) => loaded.conf.grid = None,
+                (_, Some(grid)) => loaded.conf.grid = Some(grid),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"default_grid\" ist bar, beat, 1/N, 1/NT oder leer, übergangen"
+                )),
+            },
+            // Schlüssel späterer Versionen sind kein Fehler und bleiben beim Schreiben erhalten.
+            _ => loaded.conf.extra.push(line.to_owned()),
         }
     }
     loaded
+}
+
+/// Liest einen Schalter `on`, `off` oder leer in das Feld, das `field` aus der Konfiguration wählt.
+fn parse_switch(
+    loaded: &mut Loaded,
+    line_no: usize,
+    key: &str,
+    value: &str,
+    field: impl FnOnce(&mut UiConf) -> &mut Option<bool>,
+) {
+    match value {
+        "" => *field(&mut loaded.conf) = None,
+        "on" => *field(&mut loaded.conf) = Some(true),
+        "off" => *field(&mut loaded.conf) = Some(false),
+        _ => loaded.warnings.push(format!(
+            "ui.conf Zeile {line_no}: \"{key}\" ist on, off oder leer, übergangen"
+        )),
+    }
 }
 
 /// Nimmt einen Favoriten auf: leer wird übergangen, ein relativer Pfad ergibt eine Warnung,
@@ -110,6 +221,27 @@ pub fn render(conf: &UiConf) -> String {
     for text_path in conf.favorites.iter().filter_map(|p| storable(p)) {
         text.push_str("favorite=");
         text.push_str(text_path);
+        text.push('\n');
+    }
+    let switch = |on: bool| if on { "on" } else { "off" };
+    if let Some(theme) = conf.theme {
+        let name = match theme {
+            ThemeSetting::Dark => "dark",
+            ThemeSetting::Light => "light",
+        };
+        text.push_str(&format!("theme={name}\n"));
+    }
+    if let Some(on) = conf.auto_bpm {
+        text.push_str(&format!("auto_bpm={}\n", switch(on)));
+    }
+    if let Some(grid) = conf.grid {
+        text.push_str(&format!("default_grid={}\n", grid.render()));
+    }
+    if let Some(on) = conf.snap_on {
+        text.push_str(&format!("snap_on={}\n", switch(on)));
+    }
+    for line in &conf.extra {
+        text.push_str(line);
         text.push('\n');
     }
     text
@@ -167,8 +299,30 @@ mod file_prefs {
 
     use rustdaw_ui::bpm_ask::BpmAnswer;
     use rustdaw_ui::prefs::Preferences;
+    use rustdaw_ui::theme::ThemeMode;
+    use rustdaw_ui::timeline::viewport::Snap;
 
-    use super::{Answer, UiConf, load, save};
+    use super::{Answer, GridSetting, ThemeSetting, UiConf, load, save};
+
+    /// Das Raster der Oberfläche als Wert der Datei, `None` für [`Snap::Off`].
+    fn grid_to_conf(snap: Snap) -> Option<GridSetting> {
+        match snap {
+            Snap::Off => None,
+            Snap::Bar => Some(GridSetting::Bar),
+            Snap::Beat => Some(GridSetting::Beat),
+            Snap::Div(n) => Some(GridSetting::Div(n)),
+            Snap::Triplet(n) => Some(GridSetting::Triplet(n)),
+        }
+    }
+
+    fn grid_from_conf(grid: GridSetting) -> Snap {
+        match grid {
+            GridSetting::Bar => Snap::Bar,
+            GridSetting::Beat => Snap::Beat,
+            GridSetting::Div(n) => Snap::Div(n),
+            GridSetting::Triplet(n) => Snap::Triplet(n),
+        }
+    }
 
     /// [`Preferences`] über einer Datei. Ohne Pfad (kein `HOME`) bleibt alles im Arbeitsspeicher.
     pub struct FilePreferences {
@@ -233,6 +387,49 @@ mod file_prefs {
                 });
             });
         }
+
+        fn theme_mode(&self) -> ThemeMode {
+            match self.conf.borrow().theme {
+                Some(ThemeSetting::Light) => ThemeMode::Light,
+                Some(ThemeSetting::Dark) | None => ThemeMode::Dark,
+            }
+        }
+
+        fn set_theme_mode(&self, mode: ThemeMode) {
+            self.update(|conf| {
+                conf.theme = Some(match mode {
+                    ThemeMode::Dark => ThemeSetting::Dark,
+                    ThemeMode::Light => ThemeSetting::Light,
+                });
+            });
+        }
+
+        fn auto_bpm(&self) -> bool {
+            self.conf.borrow().auto_bpm.unwrap_or(true)
+        }
+
+        fn set_auto_bpm(&self, on: bool) {
+            self.update(|conf| conf.auto_bpm = Some(on));
+        }
+
+        fn default_grid(&self) -> Snap {
+            let grid = self.conf.borrow().grid;
+            grid.map_or(Snap::DEFAULT, grid_from_conf)
+        }
+
+        fn set_default_grid(&self, grid: Snap) {
+            if let Some(grid) = grid_to_conf(grid) {
+                self.update(|conf| conf.grid = Some(grid));
+            }
+        }
+
+        fn default_snap_on(&self) -> bool {
+            self.conf.borrow().snap_on.unwrap_or(true)
+        }
+
+        fn set_default_snap_on(&self, on: bool) {
+            self.update(|conf| conf.snap_on = Some(on));
+        }
     }
 
     #[cfg(test)]
@@ -270,6 +467,39 @@ mod file_prefs {
             let last = FilePreferences::open(Some(path));
             assert_eq!(last.bpm_answer(), Some(BpmAnswer::Detect));
             assert!(last.favorites().is_empty());
+        }
+
+        #[test]
+        fn settings_persist_across_a_restart_next_to_the_rest() {
+            use rustdaw_ui::theme::ThemeMode;
+            use rustdaw_ui::timeline::viewport::Snap;
+            let dir = TempDir::new("prefs-settings");
+            let path = dir.0.join("ui.conf");
+            std::fs::write(&path, "farbe=rot\nbpm_answer=skip\n").unwrap();
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert_eq!(prefs.theme_mode(), ThemeMode::Dark);
+            assert!(prefs.auto_bpm() && prefs.default_snap_on());
+            assert_eq!(prefs.default_grid(), Snap::DEFAULT);
+            prefs.set_theme_mode(ThemeMode::Light);
+            prefs.set_auto_bpm(false);
+            prefs.set_default_grid(Snap::Triplet(8));
+            prefs.set_default_snap_on(false);
+            prefs.set_default_grid(Snap::Off);
+            let again = FilePreferences::open(Some(path.clone()));
+            assert_eq!(again.theme_mode(), ThemeMode::Light);
+            assert!(!again.auto_bpm() && !again.default_snap_on());
+            assert_eq!(again.default_grid(), Snap::Triplet(8));
+            assert_eq!(again.bpm_answer(), Some(BpmAnswer::Skip));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("farbe=rot"), "{text}");
+        }
+
+        #[test]
+        fn grid_settings_without_a_path_stay_in_memory() {
+            use rustdaw_ui::timeline::viewport::Snap;
+            let prefs = FilePreferences::open(None);
+            prefs.set_default_grid(Snap::Bar);
+            assert_eq!(prefs.default_grid(), Snap::Bar);
         }
 
         #[test]
@@ -317,7 +547,7 @@ mod tests {
     fn conf(answer: Option<Answer>) -> UiConf {
         UiConf {
             bpm_answer: answer,
-            favorites: Vec::new(),
+            ..UiConf::default()
         }
     }
 
@@ -362,6 +592,7 @@ mod tests {
         let original = UiConf {
             bpm_answer: Some(Answer::Skip),
             favorites: favs(&["/data/Mein Ordner", "/a=b/c", "/home/u/Müll #1"]),
+            ..UiConf::default()
         };
         let loaded = parse(&render(&original));
         assert_eq!(loaded.conf, original);
@@ -371,8 +602,8 @@ mod tests {
     #[test]
     fn paths_that_a_line_cannot_hold_are_not_written() {
         let conf = UiConf {
-            bpm_answer: None,
             favorites: favs(&["/ok", "/zwei\nzeilen", "/cr\rhier", "relativ"]),
+            ..UiConf::default()
         };
         let text = render(&conf);
         assert_eq!(text.matches("favorite=").count(), 1, "{text}");
@@ -391,6 +622,87 @@ mod tests {
         let loaded = parse("bpm_answer=detect\n");
         assert_eq!(loaded.conf.bpm_answer, Some(Answer::Detect));
         assert!(loaded.conf.favorites.is_empty());
+    }
+
+    fn full() -> UiConf {
+        UiConf {
+            bpm_answer: Some(Answer::Detect),
+            favorites: favs(&["/data/s"]),
+            theme: Some(ThemeSetting::Light),
+            auto_bpm: Some(false),
+            grid: Some(GridSetting::Triplet(8)),
+            snap_on: Some(false),
+            extra: vec!["zukunft=1".to_owned()],
+        }
+    }
+
+    #[test]
+    fn every_setting_round_trips() {
+        let loaded = parse(&render(&full()));
+        assert_eq!(loaded.conf, full());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn unset_settings_write_no_line_and_read_back_as_none() {
+        let text = render(&UiConf::default());
+        for key in ["theme=", "auto_bpm=", "default_grid=", "snap_on="] {
+            assert!(!text.contains(key), "{text}");
+        }
+        assert_eq!(parse(&text).conf, UiConf::default());
+    }
+
+    #[test]
+    fn every_grid_value_round_trips_and_bad_ones_do_not_parse() {
+        for g in [
+            GridSetting::Bar,
+            GridSetting::Beat,
+            GridSetting::Div(2),
+            GridSetting::Div(32),
+            GridSetting::Triplet(4),
+            GridSetting::Triplet(32),
+        ] {
+            assert_eq!(GridSetting::parse(&g.render()), Some(g), "{g:?}");
+        }
+        assert_eq!(GridSetting::parse("1/16T"), Some(GridSetting::Triplet(16)));
+        for bad in ["", "1/3", "1/0", "1/2t", "0/4", "x", "1/", "1/16 t", "-1/4"] {
+            assert_eq!(GridSetting::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_lines_survive_a_rewrite_in_order() {
+        let text = "farbe=rot\nbpm_answer=skip\nlayout = breit\nfavorite=/a\n";
+        let loaded = parse(text);
+        assert_eq!(loaded.conf.extra, ["farbe=rot", "layout = breit"]);
+        assert!(loaded.warnings.is_empty());
+        let again = parse(&render(&loaded.conf));
+        assert_eq!(again.conf, loaded.conf);
+        let out = render(&loaded.conf);
+        assert!(
+            out.contains("farbe=rot\n") && out.contains("layout = breit\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn bad_values_of_the_new_keys_warn_and_keep_the_default() {
+        let loaded = parse("theme=pink\nauto_bpm=vielleicht\ndefault_grid=1/3\nsnap_on=2\n");
+        assert_eq!(loaded.warnings.len(), 4, "{:?}", loaded.warnings);
+        assert_eq!(loaded.conf, UiConf::default());
+    }
+
+    #[test]
+    fn new_keys_read_values_trimmed_and_the_last_wins() {
+        let loaded =
+            parse("theme = light \ntheme=dark\nauto_bpm=off\nsnap_on=on\ndefault_grid=1/8t\n");
+        assert_eq!(loaded.conf.theme, Some(ThemeSetting::Dark));
+        assert_eq!(loaded.conf.auto_bpm, Some(false));
+        assert_eq!(loaded.conf.snap_on, Some(true));
+        assert_eq!(loaded.conf.grid, Some(GridSetting::Triplet(8)));
+        assert!(loaded.warnings.is_empty());
+        // Leer heißt wieder Standard.
+        assert_eq!(parse("theme=light\ntheme=\n").conf.theme, None);
     }
 
     #[test]

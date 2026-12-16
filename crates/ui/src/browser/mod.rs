@@ -247,6 +247,14 @@ impl Browser {
         cx.notify();
     }
 
+    /// Liest die Favoriten neu aus dem Speicher, nachdem ein anderer Teil der Oberfläche (das
+    /// Einstellungsfenster) sie geändert hat.
+    pub fn reload_favorites(&mut self, cx: &mut Context<Self>) {
+        self.favorites = favorites::sanitize(self.prefs.favorites());
+        self.refresh_places();
+        cx.notify();
+    }
+
     /// Setzt Orte und fehlende Favoriten nach einer Änderung der Liste neu.
     fn refresh_places(&mut self) {
         self.tree
