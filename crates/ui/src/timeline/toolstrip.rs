@@ -139,8 +139,13 @@ impl ToolstripState {
     }
 
     /// Wählt einen Edit Modus und schließt die Liste. Das Ereignis kommt nur bei einer Änderung.
-    pub fn select_edit_mode(&mut self, _mode: EditMode) -> Option<ToolstripEvent> {
-        None
+    pub fn select_edit_mode(&mut self, mode: EditMode) -> Option<ToolstripEvent> {
+        self.menu_open = false;
+        if self.edit_mode == mode {
+            return None;
+        }
+        self.edit_mode = mode;
+        Some(ToolstripEvent::EditMode(mode))
     }
 
     /// Ob die Snap Auswahlliste offen ist.
@@ -489,7 +494,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn selecting_an_edit_mode_closes_the_menu_and_reports_changes() {
         let mut s = ToolstripState::default();
         s.toggle_menu();
