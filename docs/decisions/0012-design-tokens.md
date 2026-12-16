@@ -103,30 +103,29 @@ Schriftgrößen aus der Versalhöhe (Inter 0,727 em): Spurname "D" 12 Pixel glei
 
 ## Nachtrag Spurpalette
 
-Neue Spuren bekommen je eine eigene Farbe (siehe Nachtrag Spuren und Farben in [0010](0010-song-data-model.md)), die Palette hat deshalb 16 statt 8 Einträge (`TRACK_PALETTE_LEN`).
+Neue Spuren bekommen je eine eigene Farbe (siehe Nachtrag Spuren und Farben in [0010](0010-song-data-model.md)), die Palette hat deshalb 16 statt 8 Einträge (`TRACK_PALETTE_LEN`). Der erste Entwurf dieses Nachtrags hielt die acht gemessenen Farben vorn. Das hatte einen Nachteil: der Entwurf zeigt drei Paare fast gleicher Farben (Teal 1 und 8, Violett 3 und 7, Amber 4 und 5, CIE ΔE 1,9 bis 2,7), die vierte und fünfte neue Spur sahen also gleich aus. Deshalb gilt jetzt:
 
-* Die ersten acht sind die gemessenen Quadratfarben der Tabelle oben, in deren Reihenfolge. Das Demo Projekt nutzt sie unverändert.
-* Die weiteren acht sind abgeleitet: weitere Farbtöne neben und zwischen den fünf Farbfamilien des Entwurfs (Grün, Rosa, Limette, Cyan, Orchidee, Orange, Schiefer, Mint), mit ähnlicher Sättigung (HSL 0,26 bis 0,71, meist 0,4 bis 0,5) und Helligkeit (0,51 bis 0,65) wie die gemessenen. Jede ergänzte Farbe hat im RGB Raum mindestens 30 Abstand zu jeder anderen, in beiden Themes (Test `the_measured_colours_come_first_and_the_added_ones_stand_apart`).
-* Hell: gleiche Farbtöne, dunkler, damit sie auf `f4f5f8` lesbar bleiben (Kontrast mindestens 3 zu 1, Test `track_palette_has_sixteen_distinct_visible_colours`). Die helle Mint ist ein kräftigeres Grün (`1e8f44`), weil ein dunkles Mint zu nah an der hellen Grünen und am Teal läge.
-* Kontrast gegen den Hintergrund (WCAG 2) steht in der Tabelle.
+* **Mindestabstand.** Alle 16 Farben unterscheiden sich paarweise um mindestens ΔE 15 (CIE76, Lab D65) in beiden Themes (Test `all_palette_colours_are_clearly_different_from_each_other`). Etwa 2,3 ist gerade noch sichtbar, etwa 10 sind zwei Flächen nebeneinander klar verschieden. Die Quadrate sind nur 16 Pixel groß und stehen untereinander, dazu kommen die Clips, daher Reserve auf 15. Der tatsächlich kleinste Abstand ist 16,5 (dunkel) und 16,5 (hell).
+* **Anfang.** Die ersten fünf Einträge sind gemessene Quadratfarben: Teal (Drums), Blau (Bass), Violett (Piano), Amber (Guitar L) und das Rot der Lead Vocal. Die gemessenen Zweitfarben Amber 2 (Guitar R), Violett 2 (Harmony) und Teal 2 (Strings) sind nicht mehr in der Palette, sie lagen nur ΔE 2 bis 3 neben Amber, Violett und Teal. Die übrigen elf sind abgeleitet und gehen um den Farbkreis (Orange, Rosa, Orchidee, Cyan, Grün, Limette, Mint, Schiefer, Gold, Rosé, Braun) mit ähnlicher Sättigung (HSL meist 0,3 bis 0,6) und Helligkeit (0,46 bis 0,73) wie die gemessenen. Gesamteindruck bleibt: dunkler Grund, gedeckte, leicht entsättigte Töne.
+* **Das Demo nimmt die gemessenen Originalwerte** aus einer eigenen Liste (`TRACK_COLORS` in `song/demo.rs`, Tabelle oben), damit der Sichtvergleich mit dem Bild stimmt. Die Demo Spuren Guitar R, Harmony und Strings tragen dadurch Farben, die nicht in der Palette stehen, und die Palette hat andere Farben als das Demo.
+* **Hell:** gleiche Farbtöne, dunkler, damit sie auf `f4f5f8` lesbar bleiben (Kontrast mindestens 3 zu 1, Test `track_palette_has_sixteen_distinct_visible_colours`).
+* Kontrast (WCAG 2) gegen den Hintergrund und kleinster Abstand ΔE zu allen anderen Palettenfarben stehen in der Tabelle.
 
-| Nr. | Farbton | Herkunft | Dunkel | Kontrast | Hell | Kontrast |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | Teal | Drums | `549893` | 5.2 | `2f7a74` | 4.6 |
-| 2 | Blau | Bass | `5e8bc1` | 4.9 | `3b6ea8` | 4.8 |
-| 3 | Violett | Piano | `9381c6` | 5.2 | `6f5bb0` | 5.1 |
-| 4 | Amber | Guitar L | `cea159` | 7.4 | `9c6f1c` | 4.1 |
-| 5 | Amber 2 | Guitar R | `cd9f5b` | 7.3 | `8f6618` | 4.7 |
-| 6 | Rot | Lead Vocal | `d57767` | 5.6 | `b4452f` | 5.0 |
-| 7 | Violett 2 | Harmony | `917cc4` | 4.9 | `5e4aa3` | 6.5 |
-| 8 | Teal 2 | Strings | `569d98` | 5.6 | `2d7f78` | 4.4 |
-| 9 | Grün | abgeleitet | `6aa86b` | 6.2 | `4e7c4f` | 4.5 |
-| 10 | Rosa | abgeleitet | `c46f9f` | 5.1 | `915276` | 5.2 |
-| 11 | Limette | abgeleitet | `a5b052` | 7.4 | `7a823d` | 3.8 |
-| 12 | Cyan | abgeleitet | `4fb0c8` | 7.0 | `2595b1` | 3.2 |
-| 13 | Orchidee | abgeleitet | `b774c9` | 5.3 | `875695` | 5.1 |
-| 14 | Orange | abgeleitet | `e0884a` | 6.5 | `a66537` | 4.2 |
-| 15 | Schiefer | abgeleitet | `8a97a8` | 5.9 | `66707c` | 4.6 |
-| 16 | Mint | abgeleitet | `7fcfa8` | 9.5 | `1e8f44` | 3.8 |
-
-Die gemessenen Paare 1 und 8 (Teal), 3 und 7 (Violett) und 4 und 5 (Amber) unterscheiden sich um nur 2 bis 3 Stufen (CIE ΔE 1,9 bis 2,7), wie im Entwurf. Gemessene Werte bleiben, wie sie sind. Folge: die vierte und fünfte, die erste und achte sowie die dritte und siebte neue Spur sehen fast gleich aus. Wer das stört, vertauscht die Reihenfolge der Palette oder ersetzt Einträge (dann muss das Demo seine Farben aus einer eigenen Liste nehmen).
+| Nr. | Farbton | Herkunft | Dunkel | Kontrast | ΔE min | Hell | Kontrast | ΔE min |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Teal | Drums | `549893` | 5.2 | 18.9 | `2f7a74` | 4.6 | 22.6 |
+| 2 | Blau | Bass | `5e8bc1` | 4.9 | 21.7 | `3b6ea8` | 4.8 | 27.3 |
+| 3 | Violett | Piano | `9381c6` | 5.2 | 18.9 | `6f5bb0` | 5.1 | 16.5 |
+| 4 | Amber | Guitar L | `cea159` | 7.4 | 16.5 | `9c6f1c` | 4.1 | 17.4 |
+| 5 | Rot | Lead Vocal | `d57767` | 5.6 | 21.3 | `b4452f` | 5.0 | 22.4 |
+| 6 | Orange | abgeleitet | `e0884a` | 6.5 | 20.6 | `a66537` | 4.2 | 17.4 |
+| 7 | Rosa | abgeleitet | `c46f9f` | 5.1 | 19.2 | `915276` | 5.2 | 17.5 |
+| 8 | Orchidee | abgeleitet | `b774c9` | 5.3 | 18.9 | `875695` | 5.1 | 16.5 |
+| 9 | Cyan | abgeleitet | `4fb0c8` | 7.0 | 18.9 | `2595b1` | 3.2 | 22.6 |
+| 10 | Grün | abgeleitet | `6aa86b` | 6.2 | 19.4 | `4e7c4f` | 4.5 | 20.7 |
+| 11 | Limette | abgeleitet | `a5b052` | 7.4 | 17.3 | `7a823d` | 3.8 | 20.7 |
+| 12 | Mint | abgeleitet | `7fcfa8` | 9.5 | 19.4 | `1e8f44` | 3.8 | 25.0 |
+| 13 | Schiefer | abgeleitet | `8a97a8` | 5.9 | 23.0 | `66707c` | 4.6 | 23.8 |
+| 14 | Gold | abgeleitet | `d8c060` | 9.7 | 16.5 | `9c8b1c` | 3.1 | 18.7 |
+| 15 | Rosé | abgeleitet | `d9a0c8` | 8.2 | 19.2 | `c0589a` | 3.8 | 21.6 |
+| 16 | Braun | abgeleitet | `a8795a` | 4.6 | 21.3 | `7d5238` | 6.1 | 18.6 |
