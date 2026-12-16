@@ -1,5 +1,8 @@
 //! Geräteliste und die Schnittstelle zur app, ohne gpui.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
 use crate::chrome::AudioInfo;
 
 /// Ein Audio Gerät mit dem, was es kann.
@@ -116,22 +119,39 @@ pub trait AudioDevices {
 }
 
 /// Ohne Audio System: keine Geräte, Anwenden scheitert. Vorgabe von [`crate::run`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoDevices;
+#[derive(Debug, Default)]
+pub struct NoDevices {
+    queue: RefCell<VecDeque<AudioEvent>>,
+}
 
 impl NoDevices {
     /// Neues Objekt ohne Geräte.
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
+
+    const REASON: &'static str = "kein Audio System angebunden";
 }
 
 impl AudioDevices for NoDevices {
-    fn request_devices(&self) {}
+    fn request_devices(&self) {
+        self.queue
+            .borrow_mut()
+            .push_back(AudioEvent::Devices(Err(Self::REASON.to_owned())));
+    }
 
-    fn apply(&self, _selection: &AudioSelection) {}
+    fn apply(&self, _selection: &AudioSelection) {
+        self.queue
+            .borrow_mut()
+            .push_back(AudioEvent::Failed(Self::REASON.to_owned()));
+    }
 
-    fn poll(&self, _sink: &mut dyn FnMut(AudioEvent)) {}
+    fn poll(&self, sink: &mut dyn FnMut(AudioEvent)) {
+        let events: Vec<AudioEvent> = self.queue.borrow_mut().drain(..).collect();
+        for event in events {
+            sink(event);
+        }
+    }
 
     fn current(&self) -> AudioSelection {
         AudioSelection::default()

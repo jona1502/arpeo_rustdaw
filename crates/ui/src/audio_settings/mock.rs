@@ -1,11 +1,60 @@
 //! Feste Beispielgeräte für die Mock Engine, ohne Audio System.
 
-use super::devices::{AudioDevices, AudioEvent, AudioSelection};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+use super::devices::{AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList};
+use crate::chrome::AudioInfo;
 
 /// Geräte für die Oberfläche ohne Audio System. Die Liste ist fest, Anwenden gelingt immer,
 /// außer beim Gerät [`MockDevices::FAILING`], damit sich der Fehlerfall von Hand prüfen lässt.
-#[derive(Debug, Default)]
-pub struct MockDevices;
+#[derive(Debug)]
+pub struct MockDevices {
+    state: RefCell<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    current: AudioSelection,
+    queue: VecDeque<AudioEvent>,
+}
+
+/// Ein Beispielgerät.
+fn caps(name: &str, is_default: bool, rates: &[u32], buffer: Option<(u32, u32)>) -> DeviceCaps {
+    DeviceCaps {
+        name: name.to_owned(),
+        is_default,
+        channels: vec![2],
+        sample_rates: rates.to_vec(),
+        default_rate: rates
+            .contains(&48_000)
+            .then_some(48_000)
+            .or(rates.first().copied()),
+        buffer,
+    }
+}
+
+/// Die feste Liste der Beispielgeräte.
+pub fn example_list() -> DeviceList {
+    DeviceList {
+        host: "Mock".to_owned(),
+        outputs: vec![
+            caps(
+                "Mock Lautsprecher",
+                true,
+                &[44_100, 48_000, 96_000],
+                Some((32, 4096)),
+            ),
+            caps("Mock Kopfhörer", false, &[44_100, 48_000], Some((64, 1024))),
+            // Kennt weder Puffer Bereich noch mehr als eine Rate und lässt sich nie öffnen.
+            caps(MockDevices::FAILING, false, &[48_000], None),
+        ],
+        inputs: vec![
+            caps("Mock Mikrofon", true, &[44_100, 48_000], None),
+            caps("Mock Line In", false, &[48_000, 96_000], None),
+        ],
+    }
+}
 
 impl MockDevices {
     /// Name des Beispielgeräts, dessen Anwenden immer scheitert.
@@ -13,19 +62,65 @@ impl MockDevices {
 
     /// Neue Beispielgeräte, die Ausgabe steht auf dem Standardgerät.
     pub fn new() -> Self {
-        Self
+        Self {
+            state: RefCell::new(State {
+                current: AudioSelection {
+                    output: Some("Mock Lautsprecher".to_owned()),
+                    input: Some("Mock Mikrofon".to_owned()),
+                    sample_rate: Some(48_000),
+                    buffer: Some(128),
+                },
+                queue: VecDeque::new(),
+            }),
+        }
+    }
+}
+
+impl Default for MockDevices {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl AudioDevices for MockDevices {
-    fn request_devices(&self) {}
+    fn request_devices(&self) {
+        self.state
+            .borrow_mut()
+            .queue
+            .push_back(AudioEvent::Devices(Ok(example_list())));
+    }
 
-    fn apply(&self, _selection: &AudioSelection) {}
+    fn apply(&self, selection: &AudioSelection) {
+        let mut state = self.state.borrow_mut();
+        if selection.output.as_deref() == Some(Self::FAILING) {
+            state.queue.push_back(AudioEvent::Failed(format!(
+                "\"{}\" ist nicht verfügbar (Mock)",
+                Self::FAILING
+            )));
+            return;
+        }
+        state.current = selection.clone();
+        let info = AudioInfo {
+            host: "Mock".to_owned(),
+            sample_rate: selection.sample_rate.unwrap_or(0),
+            buffer: selection.buffer,
+        };
+        state.queue.push_back(AudioEvent::Applied {
+            selection: selection.clone(),
+            info,
+        });
+    }
 
-    fn poll(&self, _sink: &mut dyn FnMut(AudioEvent)) {}
+    fn poll(&self, sink: &mut dyn FnMut(AudioEvent)) {
+        // Erst herausnehmen, damit `sink` die Geräte wieder aufrufen darf.
+        let events: Vec<AudioEvent> = self.state.borrow_mut().queue.drain(..).collect();
+        for event in events {
+            sink(event);
+        }
+    }
 
     fn current(&self) -> AudioSelection {
-        AudioSelection::default()
+        self.state.borrow().current.clone()
     }
 
     fn dropouts(&self) -> Option<u32> {
@@ -44,7 +139,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_list_has_defaults_and_differing_capabilities() {
         let devices = MockDevices::new();
         devices.request_devices();
@@ -63,7 +157,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_current_selection_is_a_device_of_the_list() {
         let devices = MockDevices::new();
         devices.request_devices();
@@ -81,7 +174,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn apply_reports_the_new_state_and_current_follows() {
         let devices = MockDevices::new();
         let wanted = AudioSelection {
@@ -102,7 +194,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_failing_device_keeps_the_old_state() {
         let devices = MockDevices::new();
         let before = devices.current();
@@ -116,7 +207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn no_devices_answers_with_an_error_instead_of_waiting() {
         let none = crate::audio_settings::devices::NoDevices::new();
         none.request_devices();
