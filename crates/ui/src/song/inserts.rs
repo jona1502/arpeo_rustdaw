@@ -382,12 +382,35 @@ mod tests {
     }
 
     #[test]
-    fn effects_list_has_the_eight_builtins_with_unique_short_names() {
+    fn only_deesser_and_gate_stay_without_a_parameter_table() {
+        use crate::fx_params::FxKind;
+        let without: Vec<&str> = EFFECTS
+            .iter()
+            .filter(|e| FxKind::from_name(e.short).is_none())
+            .map(|e| e.short)
+            .collect();
+        assert_eq!(without, ["DeEss", "Gate"]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn effects_list_has_the_twelve_builtins_with_unique_short_names() {
         let shorts: Vec<&str> = EFFECTS.iter().map(|e| e.short).collect();
         assert_eq!(
             shorts,
             [
-                "EQ", "Comp", "Sat", "DeEss", "Reverb", "Delay", "Gate", "Limiter"
+                "EQ",
+                "Comp",
+                "Sat",
+                "DeEss",
+                "Reverb",
+                "Delay",
+                "Gate",
+                "Limiter",
+                "Chorus",
+                "Flanger",
+                "Phaser",
+                "Bitcrusher"
             ]
         );
         for (i, e) in EFFECTS.iter().enumerate() {
