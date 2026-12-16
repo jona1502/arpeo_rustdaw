@@ -5,6 +5,10 @@ use crate::timeline::toolstrip::ZoomDir;
 
 use super::layout;
 
+/// Name der einen Schleife, die die Engine heute spielt. Bis Patterns im Modell stehen (ADR
+/// 0016), ist sie das einzige Pattern im Pool.
+pub const LOOP_PATTERN: &str = "Pattern 1";
+
 /// Ein Reiter des Editors unten auf der Beat Seite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditorTab {
