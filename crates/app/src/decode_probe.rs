@@ -7,32 +7,186 @@
 
 use std::path::Path;
 
-use rustdaw_ui::song::import::{AudioInfo, AudioProbe, ProbeError};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error;
+use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
 
-/// Dekodiert MP3, FLAC und OGG Vorbis (und auch WAV) mit `symphonia`.
+use rustdaw_ui::song::import::{AudioInfo, AudioProbe, MAX_ASSET_PEAKS, ProbeError};
+
+use crate::audio_probe::{HoundProbe, PEAK_FRAMES};
+
+/// Dekodiert MP3, FLAC und OGG Vorbis mit `symphonia`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SymphoniaProbe;
 
-impl AudioProbe for SymphoniaProbe {
-    fn probe(&self, _path: &Path) -> Result<AudioInfo, ProbeError> {
-        Err(ProbeError::Unsupported)
+/// Sammelt Spitzenwerte in festen Blöcken von [`PEAK_FRAMES`] Frames. Die Gesamtlänge ist beim
+/// Dekodieren noch unbekannt (MP3 ohne Kopfzeile), deshalb wird erst am Ende zusammengefasst.
+struct PeakCollector {
+    channels: usize,
+    peaks: Vec<f32>,
+    peak: f32,
+    in_frame: usize,
+    in_block: usize,
+    frames: u64,
+}
+
+impl PeakCollector {
+    fn new(channels: usize) -> Self {
+        Self {
+            channels: channels.max(1),
+            peaks: Vec::new(),
+            peak: 0.0,
+            in_frame: 0,
+            in_block: 0,
+            frames: 0,
+        }
+    }
+
+    /// Nimmt verschränkte Samples auf. Nicht endliche Werte zählen nicht, Werte über 1 werden
+    /// auf 1 begrenzt.
+    fn push(&mut self, interleaved: &[f32]) {
+        for sample in interleaved {
+            let value = sample.abs();
+            if value.is_finite() {
+                self.peak = self.peak.max(value);
+            }
+            self.in_frame += 1;
+            if self.in_frame == self.channels {
+                self.in_frame = 0;
+                self.frames += 1;
+                self.in_block += 1;
+                if self.in_block == PEAK_FRAMES {
+                    self.peaks.push(self.peak.min(1.0));
+                    self.peak = 0.0;
+                    self.in_block = 0;
+                }
+            }
+        }
+    }
+
+    /// Schließt den letzten Block ab und fasst die Blöcke so zusammen, dass höchstens
+    /// `max_peaks` Werte bleiben (größter Wert je Gruppe).
+    fn finish(mut self, max_peaks: usize) -> (u64, Vec<f32>) {
+        if self.in_block > 0 {
+            self.peaks.push(self.peak.min(1.0));
+        }
+        let group = self.peaks.len().div_ceil(max_peaks.max(1)).max(1);
+        let peaks = if group == 1 {
+            self.peaks
+        } else {
+            self.peaks
+                .chunks(group)
+                .map(|c| c.iter().cloned().fold(0.0f32, f32::max))
+                .collect()
+        };
+        (self.frames, peaks)
     }
 }
 
-/// Die Leseschicht der Oberfläche: WAV über [`HoundProbe`], alles andere über [`SymphoniaProbe`].
+/// Übersetzt einen Fehler von `symphonia`: ein unbekanntes Format ist "nicht unterstützt", alles
+/// andere ist eine Datei, die sich nicht lesen lässt.
+fn map_error(err: Error) -> ProbeError {
+    match err {
+        Error::Unsupported(_) => ProbeError::Unsupported,
+        other => ProbeError::Unreadable(other.to_string()),
+    }
+}
+
+impl AudioProbe for SymphoniaProbe {
+    fn probe(&self, path: &Path) -> Result<AudioInfo, ProbeError> {
+        let file = std::fs::File::open(path).map_err(|e| ProbeError::Unreadable(e.to_string()))?;
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+        let mut format = symphonia::default::get_probe()
+            .probe(
+                &hint,
+                stream,
+                FormatOptions::default(),
+                MetadataOptions::default(),
+            )
+            .map_err(map_error)?;
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or(ProbeError::Unsupported)?;
+        let track_id = track.id;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .ok_or(ProbeError::Unsupported)?;
+        let mut decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())
+            .map_err(map_error)?;
+
+        let mut collector: Option<PeakCollector> = None;
+        let mut rate = 0u32;
+        let mut samples: Vec<f32> = Vec::new();
+        loop {
+            let packet = match format.next_packet() {
+                Ok(Some(packet)) => packet,
+                // Ende des Stroms, oder ein Fehler am Ende einer abgeschnittenen Datei: was bis
+                // hierher dekodiert ist, zählt.
+                Ok(None) => break,
+                Err(_) if collector.is_some() => break,
+                Err(err) => return Err(map_error(err)),
+            };
+            if packet.track_id != track_id {
+                continue;
+            }
+            match decoder.decode(&packet) {
+                Ok(buf) => {
+                    let spec = buf.spec();
+                    rate = spec.rate();
+                    let collector = collector
+                        .get_or_insert_with(|| PeakCollector::new(spec.channels().count()));
+                    buf.copy_to_vec_interleaved::<f32>(&mut samples);
+                    collector.push(&samples);
+                }
+                // Ein kaputtes Paket überspringen, der Rest der Datei bleibt brauchbar.
+                Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
+                Err(err) => return Err(map_error(err)),
+            }
+        }
+        let collector =
+            collector.ok_or_else(|| ProbeError::Unreadable("kein Audio".to_string()))?;
+        if rate == 0 {
+            return Err(ProbeError::Unreadable("Abtastrate 0".to_string()));
+        }
+        let (frames, peaks) = collector.finish(MAX_ASSET_PEAKS);
+        Ok(AudioInfo {
+            duration_seconds: frames as f64 / f64::from(rate),
+            peaks,
+        })
+    }
+}
+
+/// Die Leseschicht der Oberfläche: WAV über [`HoundProbe`] (geprüft, nimmt auch 24 und 32 Bit),
+/// alles andere über [`SymphoniaProbe`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnyProbe;
 
 impl AudioProbe for AnyProbe {
-    fn probe(&self, _path: &Path) -> Result<AudioInfo, ProbeError> {
-        Err(ProbeError::Unsupported)
+    fn probe(&self, path: &Path) -> Result<AudioInfo, ProbeError> {
+        let is_wav = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        if is_wav {
+            HoundProbe.probe(path)
+        } else {
+            SymphoniaProbe.probe(path)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_probe::PEAK_FRAMES;
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> PathBuf {
@@ -41,7 +195,7 @@ mod tests {
             .join(name)
     }
 
-    /// Die Fixtures sind eine Sekunde Sinus (440 Hz, Amplitude 0,5, 8 kHz, mono).
+    /// Die Fixtures sind eine Sekunde Sinus (440 Hz, Amplitude 0,0625, 8 kHz, mono).
     fn check_sine(info: &AudioInfo, tolerance_s: f64) {
         assert!(
             (info.duration_seconds - 1.0).abs() < tolerance_s,
@@ -50,12 +204,11 @@ mod tests {
         );
         assert!(!info.peaks.is_empty());
         let max = info.peaks.iter().cloned().fold(0.0f32, f32::max);
-        assert!((0.4..=0.6).contains(&max), "Spitze {max}");
+        assert!((0.05..=0.08).contains(&max), "Spitze {max}");
         assert!(info.peaks.iter().all(|p| (0.0..=1.0).contains(p)));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mp3_duration_and_peaks() {
         let info = SymphoniaProbe.probe(&fixture("t.mp3")).unwrap();
         // MP3 Rahmen und Encoder Verzögerung machen die Dauer etwas ungenau.
@@ -63,7 +216,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flac_duration_and_peaks() {
         let info = SymphoniaProbe.probe(&fixture("t.flac")).unwrap();
         check_sine(&info, 0.001);
@@ -71,14 +223,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ogg_duration_and_peaks() {
         let info = SymphoniaProbe.probe(&fixture("t.ogg")).unwrap();
         check_sine(&info, 0.15);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn text_with_an_audio_extension_is_not_readable() {
         let path = std::env::temp_dir().join(format!("rustdaw-fake-{}.mp3", std::process::id()));
         std::fs::write(&path, b"das ist kein MP3").unwrap();
@@ -88,14 +238,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_file_is_unreadable() {
         let result = SymphoniaProbe.probe(&fixture("gibt-es-nicht.mp3"));
         assert!(matches!(result, Err(ProbeError::Unreadable(_))));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn any_probe_routes_by_extension() {
         for name in ["t.mp3", "t.flac", "t.ogg"] {
             assert!(AnyProbe.probe(&fixture(name)).is_ok(), "{name}");
