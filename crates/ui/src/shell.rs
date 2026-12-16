@@ -71,7 +71,7 @@ use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
-use crate::step_grid::{StepGrid, TrackRow};
+use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
 use crate::tempo_detect::{
     NoDetector, TempoDetector, detect_first, detected_message, file_names, missing_message,
 };
@@ -157,6 +157,28 @@ impl ShellState {
             self.history.push(ToggleStepEdit { track, step });
         }
         self.send(cmd);
+    }
+
+    /// Schickt die Befehle einer Gruppe an die Engine und zeichnet sie als einen Schritt auf.
+    pub fn send_group(&mut self, cmds: &[Command], label: String) {
+        self.record_group(cmds, label);
+        self.send_all(cmds);
+    }
+
+    /// Zeichnet eine Gruppe als einen Schritt auf, deren Befehle schon gesendet sind (etwa
+    /// während eines Zeichenzugs).
+    pub fn record_group(&mut self, cmds: &[Command], label: String) {
+        match cmds {
+            [] => {}
+            // Ein einzelner Step bleibt der bekannte Edit mit seinem eigenen Label.
+            [Command::ToggleStep { track, step }] => self.history.push(ToggleStepEdit {
+                track: *track,
+                step: *step,
+            }),
+            _ => self
+                .history
+                .push(ToggleStepsEdit::from_commands(cmds, label)),
+        }
     }
 
     /// Nimmt die letzte Änderung zurück. Die Befehle gehen an die Engine und kommen zurück,
@@ -351,9 +373,15 @@ impl Shell {
     /// Erzeugt die Shell mit dem dunklen Theme (Start Modus) über der gegebenen Verbindung und startet den
     /// Timer, der sie abfragt. `rows` sind die Spuren, die das Step Grid zeigt.
     pub fn new(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, cx: &mut Context<Self>) -> Self {
-        let grid = cx.new(|_| StepGrid::new(rows));
-        let grid_commands = cx.subscribe(&grid, |shell, _grid, cmd: &Command, cx| {
-            shell.state.send_command(*cmd);
+        let grid = cx.new(|cx| StepGrid::new(rows, cx));
+        let grid_commands = cx.subscribe(&grid, |shell, _grid, event: &GridEvent, cx| {
+            match event {
+                GridEvent::Live(cmd) => shell.state.send(*cmd),
+                GridEvent::Record(edit) => {
+                    shell.state.record_group(&edit.cmds, edit.label.clone());
+                }
+                GridEvent::Apply(edit) => shell.state.send_group(&edit.cmds, edit.label.clone()),
+            }
             shell.forward_events(cx);
             cx.notify();
         });
@@ -1831,6 +1859,37 @@ mod tests {
         assert_eq!(s.history().undo_len(), 1);
         assert!(!s.history().can_redo());
         assert_eq!(probe.sent().len(), 3);
+    }
+
+    #[test]
+    fn a_group_is_one_undo_step_and_goes_to_the_engine() {
+        let (mut s, probe) = state();
+        s.send_group(&[toggle_cmd(1, 0), toggle_cmd(1, 2)], "Muster".into());
+        assert_eq!(probe.sent(), [toggle_cmd(1, 0), toggle_cmd(1, 2)]);
+        assert_eq!(s.history().undo_len(), 1);
+        assert_eq!(s.history().undo_label().as_deref(), Some("Muster"));
+        assert_eq!(s.undo(), vec![toggle_cmd(1, 2), toggle_cmd(1, 0)]);
+        assert_eq!(s.redo(), vec![toggle_cmd(1, 0), toggle_cmd(1, 2)]);
+    }
+
+    #[test]
+    fn a_recorded_group_sends_nothing_itself() {
+        let (mut s, probe) = state();
+        s.record_group(&[toggle_cmd(1, 0), toggle_cmd(1, 2)], "Muster".into());
+        assert!(probe.sent().is_empty());
+        assert_eq!(s.history().undo_len(), 1);
+    }
+
+    #[test]
+    fn a_group_of_one_toggle_is_a_plain_step_edit_and_an_empty_group_is_nothing() {
+        let (mut s, _probe) = state();
+        s.send_group(&[], "leer".into());
+        assert!(!s.history().can_undo());
+        s.send_group(&[toggle_cmd(1, 4)], "egal".into());
+        assert_eq!(
+            s.history().undo_label().as_deref(),
+            Some("Step 5 auf Spur 1 umschalten")
+        );
     }
 
     #[test]

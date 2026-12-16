@@ -1,13 +1,17 @@
 //! Step Grid: Zeilen pro Spur, ein Schalter pro Step und ein laufender Playhead.
 
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, Styled, Window, div, px,
+    AnyElement, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    Render, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event};
 
-use crate::theme::Theme;
+use crate::theme::{Color, Theme};
 
 /// Breite der Spalte mit dem Spurnamen in Pixeln.
 pub const NAME_WIDTH: f32 = 72.0;
@@ -15,6 +19,8 @@ pub const NAME_WIDTH: f32 = 72.0;
 pub const CELL_SIZE: f32 = 28.0;
 /// Abstand zwischen Zellen und zwischen Zeilen in Pixeln.
 pub const CELL_GAP: f32 = 4.0;
+/// Breite des Zeilenmenüs in Pixeln.
+pub const MENU_WIDTH: f32 = 180.0;
 /// Jede wievielte Zelle einen Taktschlag beginnt.
 pub const BEAT_STEPS: usize = 4;
 
@@ -30,10 +36,14 @@ pub struct TrackRow {
 }
 
 /// Zustand des Step Grids ohne gpui, damit er sich einfach testen lässt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StepGridState {
     rows: Vec<TrackRow>,
     playhead: Option<u16>,
+    /// Zelle des Tastaturcursors als (Zeile, Step).
+    cursor: (usize, usize),
+    /// Der laufende Zeichenzug mit der Maus, `None` ohne gedrückte Taste.
+    paint: Option<Paint>,
 }
 
 impl StepGridState {
@@ -42,6 +52,8 @@ impl StepGridState {
         Self {
             rows,
             playhead: None,
+            cursor: (0, 0),
+            paint: None,
         }
     }
 
@@ -109,22 +121,329 @@ impl StepGridState {
     }
 }
 
+/// Ein Zeichenzug mit der Maus: der Wert, den er setzt, und die Befehle bis jetzt.
+#[derive(Clone, Debug, PartialEq)]
+struct Paint {
+    row: usize,
+    value: bool,
+    cmds: Vec<Command>,
+}
+
+/// Eine Mustereinwirkung auf eine ganze Zeile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternOp {
+    /// Alle Steps ausschalten.
+    Clear,
+    /// Nur jeder n-te Step (ab Step 1) ist an, alle anderen aus.
+    Every(usize),
+    /// Jeden Step umkehren.
+    Invert,
+    /// Das Muster um n Steps nach rechts drehen, negativ nach links.
+    Rotate(isize),
+}
+
+/// Die Einträge des Zeilenmenüs in Anzeigereihenfolge.
+pub const ROW_MENU: &[PatternOp] = &[
+    PatternOp::Clear,
+    PatternOp::Every(2),
+    PatternOp::Every(4),
+    PatternOp::Invert,
+    PatternOp::Rotate(-1),
+    PatternOp::Rotate(1),
+];
+
+/// Dauer, in der ein ausgelöster Step aufleuchtet.
+pub const PULSE_MS: u128 = 150;
+
+impl PatternOp {
+    /// Beschriftung im Menü und im Verlauf.
+    pub fn label(self) -> String {
+        match self {
+            PatternOp::Clear => "Leeren".to_owned(),
+            PatternOp::Every(n) => format!("Jeder {n}. Step"),
+            PatternOp::Invert => "Umkehren".to_owned(),
+            PatternOp::Rotate(n) if n < 0 => "Verschieben \u{2190}".to_owned(),
+            PatternOp::Rotate(_) => "Verschieben \u{2192}".to_owned(),
+        }
+    }
+}
+
+/// Ergebnis von `op` auf `steps`, gleiche Länge wie die Eingabe.
+pub fn apply_op(steps: &[bool], op: PatternOp) -> Vec<bool> {
+    let len = steps.len();
+    match op {
+        PatternOp::Clear => vec![false; len],
+        // Ein Abstand von 0 ergibt kein Muster, dann bleibt alles wie es ist.
+        PatternOp::Every(0) => steps.to_vec(),
+        PatternOp::Every(n) => (0..len).map(|i| i % n == 0).collect(),
+        PatternOp::Invert => steps.iter().map(|on| !on).collect(),
+        PatternOp::Rotate(n) => {
+            let mut out = vec![false; len];
+            if len == 0 {
+                return out;
+            }
+            // Der Rest ist kleiner als len, passt also in isize und zurück.
+            let shift = n.rem_euclid(len as isize) as usize;
+            for (i, &on) in steps.iter().enumerate() {
+                out[(i + shift) % len] = on;
+            }
+            out
+        }
+    }
+}
+
+/// Die kleinste Liste an Umschaltbefehlen, die `old` in `new` überführt.
+pub fn diff_steps(track: TrackId, old: &[bool], new: &[bool]) -> Vec<Command> {
+    old.iter()
+        .zip(new)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .filter_map(|(i, _)| {
+            Some(Command::ToggleStep {
+                track,
+                step: u16::try_from(i).ok()?,
+            })
+        })
+        .collect()
+}
+
+/// Stärke des Aufleuchtens eines Steps in Prozent, `elapsed` nach dem Auslösen.
+pub fn pulse_percent(elapsed: std::time::Duration) -> u8 {
+    let ms = elapsed.as_millis();
+    if ms >= PULSE_MS {
+        return 0;
+    }
+    // ms < PULSE_MS, der Wert liegt zwischen 1 und 100.
+    (100 - ms * 100 / PULSE_MS) as u8
+}
+
+/// Füllfarbe einer Zelle: Steps in `accent`, leere Zellen wechseln je Taktschlag die Tönung,
+/// die Spalte des Playheads ist heller und ein eben ausgelöster Step leuchtet mit `pulse`
+/// Prozent auf.
+pub fn cell_fill(t: &Theme, on: bool, step: usize, playing: bool, pulse: u8) -> Color {
+    if on {
+        if playing {
+            t.accent
+                .mix(Color::hex(0xFF_FF_FF), pulse.min(100) / 10 * 4)
+        } else {
+            t.accent
+        }
+    } else {
+        let beat = if (step / BEAT_STEPS).is_multiple_of(2) {
+            t.surface.mix(t.text, 7)
+        } else {
+            t.surface
+        };
+        if playing {
+            beat.mix(t.accent, 30)
+        } else {
+            beat
+        }
+    }
+}
+
+/// Eine Änderung des Grids, die als ein Undo Schritt gilt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridEdit {
+    /// Die Umschaltbefehle in der Reihenfolge, in der sie galten.
+    pub cmds: Vec<Command>,
+    /// Beschreibung für den Verlauf, auf Deutsch.
+    pub label: String,
+}
+
+impl StepGridState {
+    /// Beginnt einen Zeichenzug. Der Wert ist das Gegenteil der Zelle, die Zelle wird sofort
+    /// geändert. Liefert den Befehl für die Engine, `None` außerhalb des Bereichs.
+    pub fn begin_paint(&mut self, row: usize, step: usize) -> Option<Command> {
+        let cmd = self.toggle(row, step)?;
+        self.cursor = (row, step);
+        self.paint = Some(Paint {
+            row,
+            value: self.rows[row].steps[step],
+            cmds: vec![cmd],
+        });
+        Some(cmd)
+    }
+
+    /// Zieht den Zeichenzug über eine Zelle. Nur die Zeile des Beginns zählt, Zellen mit dem
+    /// Wert bleiben unberührt.
+    pub fn paint_over(&mut self, row: usize, step: usize) -> Option<Command> {
+        let paint = self.paint.as_ref()?;
+        if paint.row != row || self.rows.get(row)?.steps.get(step) == Some(&paint.value) {
+            return None;
+        }
+        let cmd = self.toggle(row, step)?;
+        self.cursor = (row, step);
+        self.paint.as_mut()?.cmds.push(cmd);
+        Some(cmd)
+    }
+
+    /// Beendet den Zeichenzug und liefert ihn als einen Edit, `None` ohne Änderung.
+    pub fn end_paint(&mut self) -> Option<GridEdit> {
+        let paint = self.paint.take()?;
+        let name = &self.rows[paint.row].name;
+        let n = paint.cmds.len();
+        let label = match (paint.value, n) {
+            (true, 1) => format!("{name}: Step gesetzt"),
+            (false, 1) => format!("{name}: Step gelöscht"),
+            (true, n) => format!("{name}: {n} Steps gesetzt"),
+            (false, n) => format!("{name}: {n} Steps gelöscht"),
+        };
+        Some(GridEdit {
+            cmds: paint.cmds,
+            label,
+        })
+    }
+
+    /// Ob gerade ein Zeichenzug läuft.
+    pub fn is_painting(&self) -> bool {
+        self.paint.is_some()
+    }
+
+    /// Wendet `op` auf die Zeile an und liefert die Änderung als einen Edit.
+    pub fn run_op(&mut self, row: usize, op: PatternOp) -> Option<GridEdit> {
+        let r = self.rows.get_mut(row)?;
+        let new = apply_op(&r.steps, op);
+        let cmds = diff_steps(r.id, &r.steps, &new);
+        if cmds.is_empty() {
+            return None;
+        }
+        r.steps = new;
+        Some(GridEdit {
+            cmds,
+            label: format!("{}: {}", r.name, op.label()),
+        })
+    }
+
+    /// Die Zelle des Tastaturcursors als (Zeile, Step).
+    pub fn cursor(&self) -> (usize, usize) {
+        self.cursor
+    }
+
+    /// Bewegt den Cursor um Zeilen und Steps, geklemmt auf das Grid.
+    pub fn move_cursor(&mut self, d_row: isize, d_step: isize) {
+        let (row, step) = self.cursor;
+        let row = row.saturating_add_signed(d_row);
+        let row = row.min(self.rows.len().saturating_sub(1));
+        let len = self.rows.get(row).map_or(0, |r| r.steps.len());
+        let step = step
+            .saturating_add_signed(d_step)
+            .min(len.saturating_sub(1));
+        self.cursor = (row, step);
+    }
+
+    /// Setzt die Cursor Zeile (ab 0), falls es sie gibt. Die Spalte bleibt, soweit die
+    /// Zeile sie hat.
+    pub fn select_row(&mut self, row: usize) {
+        if row < self.rows.len() {
+            let len = self.rows[row].steps.len();
+            self.cursor = (row, self.cursor.1.min(len.saturating_sub(1)));
+        }
+    }
+
+    /// Setzt den Cursor auf eine Zelle, falls es sie gibt.
+    pub fn set_cursor(&mut self, row: usize, step: usize) {
+        if self.rows.get(row).is_some_and(|r| step < r.steps.len()) {
+            self.cursor = (row, step);
+        }
+    }
+
+    /// Schaltet den Step unter dem Cursor um.
+    pub fn toggle_cursor(&mut self) -> Option<GridEdit> {
+        let (row, step) = self.cursor;
+        let cmd = self.toggle(row, step)?;
+        let on = self.rows[row].steps[step];
+        let name = &self.rows[row].name;
+        Some(GridEdit {
+            cmds: vec![cmd],
+            label: format!("{name}: Step {}", if on { "gesetzt" } else { "gelöscht" }),
+        })
+    }
+}
+
+/// Mehrere Step Umschaltungen als ein Undo Schritt. Umschalten ist selbst die Umkehrung, das
+/// Zurücknehmen schickt dieselben Befehle in umgekehrter Reihenfolge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToggleStepsEdit {
+    /// Spur und Step jeder Umschaltung.
+    pub toggles: Vec<(TrackId, u16)>,
+    /// Beschreibung für den Verlauf.
+    pub label: String,
+}
+
+impl ToggleStepsEdit {
+    /// Der Edit zu den Befehlen, andere Befehle als `ToggleStep` zählen nicht.
+    pub fn from_commands(cmds: &[Command], label: String) -> Self {
+        let toggles = cmds
+            .iter()
+            .filter_map(|c| match *c {
+                Command::ToggleStep { track, step } => Some((track, step)),
+                _ => None,
+            })
+            .collect();
+        Self { toggles, label }
+    }
+}
+
+impl crate::history::Edit for ToggleStepsEdit {
+    fn apply(&self, out: &mut crate::history::Commands) {
+        out.extend(
+            self.toggles
+                .iter()
+                .map(|&(track, step)| Command::ToggleStep { track, step }),
+        );
+    }
+
+    fn revert(&self, out: &mut crate::history::Commands) {
+        out.extend(
+            self.toggles
+                .iter()
+                .rev()
+                .map(|&(track, step)| Command::ToggleStep { track, step }),
+        );
+    }
+
+    fn label(&self) -> String {
+        self.label.clone()
+    }
+}
+
+/// Was das Grid nach außen meldet. Wer das Grid besitzt, abonniert es mit `cx.subscribe`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GridEvent {
+    /// Ein Befehl für die Engine, der sofort klingen soll und nicht aufgezeichnet wird (ein
+    /// Schritt eines Zeichenzugs).
+    Live(Command),
+    /// Eine Änderung, deren Befehle schon gesendet sind und die nur noch in den Verlauf kommt.
+    Record(GridEdit),
+    /// Eine Änderung, die gesendet und aufgezeichnet werden muss.
+    Apply(GridEdit),
+}
+
 /// Gpui Ansicht des Step Grids.
 ///
-/// Ein Klick mit der linken Maustaste auf eine Zelle schaltet den Step um und sendet den
-/// Befehl als [`EventEmitter`] Ereignis. Wer das Grid besitzt, abonniert es mit
-/// `cx.subscribe` und leitet den Befehl weiter.
+/// Drücken auf eine Zelle beginnt einen Zeichenzug: Ziehen über die Zeile setzt oder löscht
+/// Steps, Loslassen schließt ihn als ein Undo Schritt ab. Rechtsklick auf den Spurnamen öffnet
+/// das Zeilenmenü, mit Fokus bewegen die Pfeiltasten den Cursor.
 pub struct StepGrid {
     state: StepGridState,
     theme: Theme,
+    focus: FocusHandle,
+    /// Offenes Zeilenmenü: Zeile und Ort des Klicks.
+    menu: Option<(usize, Point<Pixels>)>,
+    /// Zeitpunkt, an dem der Playhead zuletzt einen Step erreicht hat.
+    fired: Option<Instant>,
 }
 
 impl StepGrid {
     /// Erzeugt die Ansicht mit dem dunklen Theme.
-    pub fn new(rows: Vec<TrackRow>) -> Self {
+    pub fn new(rows: Vec<TrackRow>, cx: &mut Context<Self>) -> Self {
         Self {
             state: StepGridState::new(rows),
             theme: Theme::dark(),
+            focus: cx.focus_handle(),
+            menu: None,
+            fired: None,
         }
     }
 
@@ -139,6 +458,9 @@ impl StepGrid {
         let before = self.state.playhead();
         self.state.apply(event);
         if self.state.playhead() != before {
+            if self.state.playhead().is_some() {
+                self.fired = Some(Instant::now());
+            }
             cx.notify();
         }
     }
@@ -156,42 +478,166 @@ impl StepGrid {
     pub fn state(&self) -> &StepGridState {
         &self.state
     }
+
+    /// Der Fokus des Grids, damit die Shell ihn setzen kann.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Schließt einen laufenden Zeichenzug ab und meldet ihn als einen Schritt.
+    fn finish_paint(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.state.end_paint() {
+            cx.emit(GridEvent::Record(edit));
+        }
+        cx.notify();
+    }
+
+    /// Wendet eine Mustereinwirkung auf eine Zeile an und meldet sie.
+    fn run_op(&mut self, row: usize, op: PatternOp, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(edit) = self.state.run_op(row, op) {
+            cx.emit(GridEvent::Apply(edit));
+        }
+        cx.notify();
+    }
+
+    /// Tasten bei Fokus: Pfeile bewegen den Cursor, Eingabe und X schalten um, 1 bis 9 wählen
+    /// die Zeile. Die Leertaste bleibt beim Abspielen.
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = &k.modifiers;
+        if m.control || m.alt || m.platform {
+            return;
+        }
+        match k.key.as_str() {
+            "escape" if self.menu.take().is_some() => {}
+            "left" => self.state.move_cursor(0, -1),
+            "right" => self.state.move_cursor(0, 1),
+            "up" => self.state.move_cursor(-1, 0),
+            "down" => self.state.move_cursor(1, 0),
+            "enter" | "x" => {
+                if let Some(edit) = self.state.toggle_cursor() {
+                    cx.emit(GridEvent::Apply(edit));
+                }
+            }
+            key => {
+                let Some(digit) = key.parse::<usize>().ok().filter(|d| (1..=9).contains(d)) else {
+                    return;
+                };
+                self.state.select_row(digit - 1);
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Das Zeilenmenü als Overlay, `None` ohne offenes Menü.
+    fn menu_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (row, at) = self.menu?;
+        let t = self.theme;
+        let mut list = div()
+            .id("grid-menu")
+            .w(px(MENU_WIDTH))
+            .py_1()
+            .occlude()
+            .border_1()
+            .border_color(Hsla::from(t.border_strong))
+            .bg(Hsla::from(t.panel))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }));
+        for (ix, &op) in ROW_MENU.iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(("grid-menu-item", ix))
+                    .flex()
+                    .items_center()
+                    .h(px(26.0))
+                    .px_3()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(Hsla::from(t.text))
+                    .hover(|s| s.bg(Hsla::from(t.control)))
+                    .child(op.label())
+                    // Beim Drücken, nicht beim Loslassen: das Menü schließt sich schon beim Drücken.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.run_op(row, op, cx)),
+                    ),
+            );
+        }
+        Some(
+            deferred(anchored().position(at).snap_to_window().child(list))
+                .with_priority(2)
+                .into_any_element(),
+        )
+    }
 }
 
-impl EventEmitter<Command> for StepGrid {}
+impl EventEmitter<GridEvent> for StepGrid {}
 
 impl Render for StepGrid {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let playhead = self.state.playhead().map(usize::from);
+        let pulse = self.fired.map_or(0, |at| pulse_percent(at.elapsed()));
+        if pulse > 0 && playhead.is_some() {
+            window.request_animation_frame();
+        }
+        let focused = self.focus.is_focused(window);
+        let cursor = self.state.cursor();
         let mut grid = div().flex().flex_col().gap(px(CELL_GAP));
         for (row_ix, row) in self.state.rows().iter().enumerate() {
             let mut cells = div().flex().flex_row().gap(px(CELL_GAP));
             for (step_ix, &on) in row.steps.iter().enumerate() {
-                let border = if playhead == Some(step_ix) {
+                let playing = playhead == Some(step_ix);
+                let is_cursor = focused && cursor == (row_ix, step_ix);
+                let border = if is_cursor {
                     t.text
+                } else if playing {
+                    t.playhead
                 } else if step_ix % BEAT_STEPS == 0 {
                     t.text_muted
                 } else {
                     t.border
                 };
+                let fill = cell_fill(&t, on, step_ix, playing, pulse);
                 cells = cells.child(
                     div()
                         .w(px(CELL_SIZE))
                         .h(px(CELL_SIZE))
                         .flex_none()
+                        .when(step_ix > 0 && step_ix % BEAT_STEPS == 0, |c| {
+                            c.ml(px(CELL_GAP))
+                        })
                         .border_1()
+                        .when(is_cursor, |c| c.border_2())
                         .border_color(Hsla::from(border))
-                        .bg(Hsla::from(if on { t.accent } else { t.surface }))
+                        .bg(Hsla::from(fill))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(cmd) = this.state.toggle(row_ix, step_ix) {
-                                    cx.emit(cmd);
+                            cx.listener(move |this, _, window, cx| {
+                                window.focus(&this.focus, cx);
+                                this.menu = None;
+                                if let Some(cmd) = this.state.begin_paint(row_ix, step_ix) {
+                                    cx.emit(GridEvent::Live(cmd));
                                     cx.notify();
                                 }
                             }),
-                        ),
+                        )
+                        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                            if !this.state.is_painting() {
+                                return;
+                            }
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                // Die Taste wurde außerhalb losgelassen.
+                                this.finish_paint(cx);
+                            } else if let Some(cmd) = this.state.paint_over(row_ix, step_ix) {
+                                cx.emit(GridEvent::Live(cmd));
+                                cx.notify();
+                            }
+                        })),
                 );
             }
             grid = grid.child(
@@ -205,13 +651,40 @@ impl Render for StepGrid {
                             .w(px(NAME_WIDTH))
                             .flex_none()
                             .text_sm()
-                            .text_color(Hsla::from(t.text_muted))
-                            .child(row.name.clone()),
+                            .text_color(Hsla::from(if cursor.0 == row_ix {
+                                t.text
+                            } else {
+                                t.text_muted
+                            }))
+                            .child(row.name.clone())
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    window.focus(&this.focus, cx);
+                                    this.state.select_row(row_ix);
+                                    this.menu = Some((row_ix, event.position));
+                                    cx.notify();
+                                }),
+                            ),
                     )
                     .child(cells),
             );
         }
-        grid.p_3().bg(Hsla::from(t.background))
+        div()
+            .id("step-grid")
+            .key_context("StepGrid")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| this.on_key(event, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_paint(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_paint(cx)),
+            )
+            .child(grid.p_3().bg(Hsla::from(t.background)))
+            .children(self.menu_view(cx))
     }
 }
 
@@ -373,5 +846,333 @@ mod tests {
         assert!(!s.apply_command(&Command::Stop));
         assert!(!s.apply_command(&Command::SetTempo { bpm: 90.0 }));
         assert_eq!(s, before);
+    }
+
+    fn on_steps(s: &StepGridState, row: usize) -> Vec<usize> {
+        s.rows()[row]
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &on)| on.then_some(i))
+            .collect()
+    }
+
+    fn toggle(track: u32, step: u16) -> Command {
+        Command::ToggleStep {
+            track: TrackId(track),
+            step,
+        }
+    }
+
+    #[test]
+    fn paint_on_an_off_step_turns_on_every_step_dragged_over() {
+        let mut s = state();
+        assert_eq!(s.begin_paint(0, 2), Some(toggle(7, 2)));
+        assert_eq!(s.paint_over(0, 3), Some(toggle(7, 3)));
+        assert_eq!(s.paint_over(0, 4), Some(toggle(7, 4)));
+        assert_eq!(on_steps(&s, 0), [2, 3, 4]);
+        assert!(s.is_painting());
+    }
+
+    #[test]
+    fn paint_on_an_on_step_turns_off_and_leaves_off_steps_alone() {
+        let mut s = state();
+        s.toggle(0, 1);
+        s.toggle(0, 2);
+        assert_eq!(s.begin_paint(0, 1), Some(toggle(7, 1)));
+        // Step 3 ist schon aus, Step 2 geht aus.
+        assert_eq!(s.paint_over(0, 3), None);
+        assert_eq!(s.paint_over(0, 2), Some(toggle(7, 2)));
+        assert!(on_steps(&s, 0).is_empty());
+    }
+
+    #[test]
+    fn paint_ignores_other_rows_and_out_of_range_cells() {
+        let mut s = state();
+        s.begin_paint(0, 0);
+        assert_eq!(s.paint_over(1, 1), None);
+        assert_eq!(s.paint_over(0, 16), None);
+        assert_eq!(s.paint_over(5, 0), None);
+        assert_eq!(on_steps(&s, 0), [0]);
+        assert!(on_steps(&s, 1).is_empty());
+    }
+
+    #[test]
+    fn paint_over_without_a_drag_does_nothing() {
+        let mut s = state();
+        assert_eq!(s.paint_over(0, 0), None);
+        assert!(!s.is_painting());
+        assert_eq!(s.end_paint(), None);
+    }
+
+    #[test]
+    fn end_paint_returns_one_edit_with_all_toggles() {
+        let mut s = state();
+        s.begin_paint(1, 4);
+        s.paint_over(1, 5);
+        s.paint_over(1, 5);
+        s.paint_over(1, 6);
+        let edit = s.end_paint().expect("edit");
+        assert_eq!(edit.cmds, [toggle(9, 4), toggle(9, 5), toggle(9, 6)]);
+        assert!(!edit.label.is_empty());
+        assert!(!s.is_painting());
+        assert_eq!(s.end_paint(), None);
+    }
+
+    #[test]
+    fn begin_paint_out_of_range_starts_no_drag() {
+        let mut s = state();
+        assert_eq!(s.begin_paint(2, 0), None);
+        assert_eq!(s.begin_paint(0, 16), None);
+        assert!(!s.is_painting());
+    }
+
+    #[test]
+    fn undoing_a_paint_drag_restores_the_pattern_in_one_step() {
+        use crate::history::History;
+        let mut s = state();
+        let before = s.clone();
+        s.begin_paint(0, 0);
+        s.paint_over(0, 1);
+        s.paint_over(0, 2);
+        let edit = s.end_paint().expect("edit");
+        let mut h = History::new();
+        h.push(ToggleStepsEdit::from_commands(&edit.cmds, edit.label));
+        assert_eq!(h.undo_len(), 1);
+        for cmd in h.undo().expect("undo") {
+            s.apply_command(&cmd);
+        }
+        assert_eq!(s.rows(), before.rows());
+        for cmd in h.redo().expect("redo") {
+            s.apply_command(&cmd);
+        }
+        assert_eq!(on_steps(&s, 0), [0, 1, 2]);
+    }
+
+    #[test]
+    fn toggle_steps_edit_reverts_in_reverse_order() {
+        use crate::history::Edit;
+        let edit = ToggleStepsEdit::from_commands(&[toggle(1, 0), toggle(1, 3)], "x".into());
+        let (mut a, mut r) = (Vec::new(), Vec::new());
+        edit.apply(&mut a);
+        edit.revert(&mut r);
+        assert_eq!(a, [toggle(1, 0), toggle(1, 3)]);
+        assert_eq!(r, [toggle(1, 3), toggle(1, 0)]);
+        assert_eq!(edit.label(), "x");
+    }
+
+    #[test]
+    fn toggle_steps_edit_skips_other_commands() {
+        let edit = ToggleStepsEdit::from_commands(&[Command::Play, toggle(1, 2)], "x".into());
+        assert_eq!(edit.toggles, [(TrackId(1), 2)]);
+    }
+
+    fn bits(s: &str) -> Vec<bool> {
+        s.chars().map(|c| c == 'x').collect()
+    }
+
+    #[test]
+    fn clear_turns_everything_off() {
+        assert_eq!(
+            apply_op(&bits("x.x.x..x"), PatternOp::Clear),
+            bits("........")
+        );
+    }
+
+    #[test]
+    fn every_n_sets_a_regular_pattern_and_replaces_the_rest() {
+        let steps = bits("x.x.x..x........");
+        assert_eq!(
+            apply_op(&steps, PatternOp::Every(2)),
+            bits("x.x.x.x.x.x.x.x.")
+        );
+        assert_eq!(
+            apply_op(&steps, PatternOp::Every(4)),
+            bits("x...x...x...x...")
+        );
+        assert_eq!(apply_op(&steps, PatternOp::Every(0)), steps);
+    }
+
+    #[test]
+    fn invert_flips_every_step_and_twice_is_identity() {
+        let steps = bits("x..x.x..");
+        let once = apply_op(&steps, PatternOp::Invert);
+        assert_eq!(once, bits(".xx.x.xx"));
+        assert_eq!(apply_op(&once, PatternOp::Invert), steps);
+    }
+
+    #[test]
+    fn rotate_wraps_in_both_directions() {
+        let steps = bits("x..x....");
+        assert_eq!(apply_op(&steps, PatternOp::Rotate(1)), bits(".x..x..."));
+        assert_eq!(apply_op(&steps, PatternOp::Rotate(-1)), bits("..x....x"));
+        assert_eq!(apply_op(&steps, PatternOp::Rotate(8)), steps);
+        assert_eq!(
+            apply_op(&steps, PatternOp::Rotate(-9)),
+            apply_op(&steps, PatternOp::Rotate(-1))
+        );
+        assert_eq!(apply_op(&[], PatternOp::Rotate(3)), Vec::<bool>::new());
+    }
+
+    #[test]
+    fn diff_lists_only_the_changed_steps() {
+        let old = bits("x.x.");
+        let new = bits("xx..");
+        assert_eq!(
+            diff_steps(TrackId(3), &old, &new),
+            [toggle(3, 1), toggle(3, 2)]
+        );
+        assert!(diff_steps(TrackId(3), &old, &old).is_empty());
+    }
+
+    #[test]
+    fn run_op_changes_the_row_and_returns_the_minimal_edit() {
+        let mut s = state();
+        s.toggle(1, 0);
+        s.toggle(1, 4);
+        let edit = s.run_op(1, PatternOp::Every(4)).expect("edit");
+        // Step 0 und 4 stehen schon, es kommen nur 8 und 12 dazu.
+        assert_eq!(edit.cmds, [toggle(9, 8), toggle(9, 12)]);
+        assert_eq!(on_steps(&s, 1), [0, 4, 8, 12]);
+        assert!(edit.label.contains("snare"));
+        assert!(edit.label.contains("Jeder 4. Step"));
+    }
+
+    #[test]
+    fn run_op_without_change_or_row_returns_none() {
+        let mut s = state();
+        assert_eq!(s.run_op(0, PatternOp::Clear), None);
+        assert_eq!(s.run_op(5, PatternOp::Invert), None);
+    }
+
+    #[test]
+    fn run_op_edit_undoes_through_apply_command() {
+        let mut s = state();
+        s.toggle(0, 3);
+        let before = s.clone();
+        let edit = s.run_op(0, PatternOp::Rotate(2)).expect("edit");
+        assert_ne!(s, before);
+        for cmd in edit.cmds.iter().rev() {
+            s.apply_command(cmd);
+        }
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn pattern_op_labels_are_german() {
+        assert_eq!(PatternOp::Clear.label(), "Leeren");
+        assert_eq!(PatternOp::Every(2).label(), "Jeder 2. Step");
+        assert_eq!(PatternOp::Every(4).label(), "Jeder 4. Step");
+        assert_eq!(PatternOp::Invert.label(), "Umkehren");
+        assert_eq!(PatternOp::Rotate(-1).label(), "Verschieben \u{2190}");
+        assert_eq!(PatternOp::Rotate(1).label(), "Verschieben \u{2192}");
+    }
+
+    #[test]
+    fn row_menu_lists_the_operations_in_order() {
+        assert_eq!(
+            ROW_MENU,
+            [
+                PatternOp::Clear,
+                PatternOp::Every(2),
+                PatternOp::Every(4),
+                PatternOp::Invert,
+                PatternOp::Rotate(-1),
+                PatternOp::Rotate(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn cursor_starts_at_the_origin_and_is_clamped() {
+        let mut s = state();
+        assert_eq!(s.cursor(), (0, 0));
+        s.move_cursor(-1, -1);
+        assert_eq!(s.cursor(), (0, 0));
+        s.move_cursor(5, 40);
+        assert_eq!(s.cursor(), (1, 15));
+        s.move_cursor(-1, -3);
+        assert_eq!(s.cursor(), (0, 12));
+    }
+
+    #[test]
+    fn select_row_and_set_cursor_ignore_missing_cells() {
+        let mut s = state();
+        s.select_row(1);
+        assert_eq!(s.cursor(), (1, 0));
+        s.select_row(2);
+        assert_eq!(s.cursor(), (1, 0));
+        s.set_cursor(0, 9);
+        assert_eq!(s.cursor(), (0, 9));
+        s.set_cursor(0, 16);
+        assert_eq!(s.cursor(), (0, 9));
+    }
+
+    #[test]
+    fn select_row_keeps_the_step_column() {
+        let mut s = state();
+        s.set_cursor(0, 6);
+        s.select_row(1);
+        assert_eq!(s.cursor(), (1, 6));
+    }
+
+    #[test]
+    fn toggle_cursor_flips_the_cell_under_the_cursor() {
+        let mut s = state();
+        s.set_cursor(1, 5);
+        let edit = s.toggle_cursor().expect("edit");
+        assert_eq!(edit.cmds, [toggle(9, 5)]);
+        assert!(s.rows()[1].steps[5]);
+        s.toggle_cursor();
+        assert!(!s.rows()[1].steps[5]);
+    }
+
+    #[test]
+    fn pulse_is_full_at_the_hit_and_fades_to_zero() {
+        use std::time::Duration;
+        assert_eq!(pulse_percent(Duration::ZERO), 100);
+        let mid = pulse_percent(Duration::from_millis(60));
+        assert!(mid > 0 && mid < 100, "{mid}");
+        assert_eq!(pulse_percent(Duration::from_millis(500)), 0);
+    }
+
+    #[test]
+    fn an_idle_step_is_drawn_in_the_accent() {
+        let t = Theme::dark();
+        assert_eq!(cell_fill(&t, true, 3, false, 0), t.accent);
+        assert_eq!(cell_fill(&t, true, 9, false, 0), t.accent);
+    }
+
+    #[test]
+    fn a_firing_step_is_lighter_the_stronger_the_pulse() {
+        let t = Theme::dark();
+        let lum = |c: Color| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
+        let strong = cell_fill(&t, true, 4, true, 100);
+        let weak = cell_fill(&t, true, 4, true, 30);
+        let none = cell_fill(&t, true, 4, true, 0);
+        assert_eq!(none, t.accent);
+        assert!(lum(strong) > lum(weak) && lum(weak) > lum(none));
+    }
+
+    #[test]
+    fn empty_cells_alternate_the_tint_per_beat() {
+        let t = Theme::dark();
+        let first = cell_fill(&t, false, 0, false, 0);
+        assert_eq!(first, cell_fill(&t, false, 3, false, 0));
+        let second = cell_fill(&t, false, 4, false, 0);
+        assert_eq!(second, cell_fill(&t, false, 7, false, 0));
+        assert_ne!(first, second);
+        assert_eq!(first, cell_fill(&t, false, 8, false, 0));
+    }
+
+    #[test]
+    fn the_playing_column_stands_out_on_empty_cells_too() {
+        let t = Theme::dark();
+        for step in [0, 4] {
+            assert_ne!(
+                cell_fill(&t, false, step, true, 0),
+                cell_fill(&t, false, step, false, 0)
+            );
+        }
     }
 }

@@ -158,6 +158,22 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
         ],
     },
     ContextGroup {
+        title: "Beat",
+        rows: &[
+            (
+                "Ziehen über Steps",
+                "Steps setzen oder löschen (ein Undo Schritt)",
+            ),
+            (
+                "Rechtsklick auf einen Spurnamen",
+                "Menü: Leeren, Jeder 2. Step, Jeder 4. Step, Umkehren, Verschieben",
+            ),
+            ("Pfeiltasten", "Cursor im Grid bewegen"),
+            ("Eingabe / X", "Step unter dem Cursor umschalten"),
+            ("1 bis 9", "Zeile des Cursors wählen"),
+        ],
+    },
+    ContextGroup {
         title: "Browser",
         rows: &[
             ("Pfeil hoch / Pfeil runter", "Auswahl bewegen"),
@@ -506,6 +522,20 @@ mod tests {
             Some("Aufnahme der gewählten Spur scharf schalten")
         );
         assert_eq!(text("Strg+Umschalt+D"), Some("Gewählte Spur duplizieren"));
+    }
+
+    #[test]
+    fn the_beat_group_lists_grid_keys_and_gestures() {
+        let group = CONTEXT_GROUPS
+            .iter()
+            .find(|g| g.title == "Beat")
+            .expect("Beat");
+        let text = |keys: &str| group.rows.iter().find(|(k, _)| *k == keys).map(|(_, t)| *t);
+        assert!(text("Pfeiltasten").is_some());
+        assert!(text("Eingabe / X").is_some());
+        assert!(text("1 bis 9").is_some());
+        assert!(text("Ziehen über Steps").is_some());
+        assert!(text("Rechtsklick auf einen Spurnamen").is_some());
     }
 
     #[test]
