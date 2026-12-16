@@ -1,0 +1,468 @@
+//! Übergabe des Songs an die app für den Wiedergabeplan (ADR 0019, Schritt 3), ohne gpui.
+//!
+//! Die Oberfläche hält das Projekt, die app baut daraus den Plan. Das Trait [`SongSink`] setzt die
+//! app um, so wie [`crate::tempo_detect::TempoDetector`]. Die Shell fragt [`SongFeed`] in jedem
+//! Timer Takt, ob ein neuer Stand zu melden ist. Gemeldet wird ein unveränderlicher
+//! [`SongSnapshot`]: das Projekt mit dem Tempo der Transportleiste und dem Schleifenbereich der
+//! Zeitleiste, die Pfade der benutzten Audio Dateien und eine Revision, die mit jeder Meldung
+//! steigt.
+//!
+//! Gedrosselt: höchstens eine Meldung je [`SNAPSHOT_INTERVAL`], während eines Zugs mit der Maus
+//! keine. Was sich in der Zwischenzeit ändert, fällt zu einer Meldung zusammen, und der letzte
+//! Stand kommt immer an, sobald das Fenster um ist und nichts mehr gezogen wird.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustdaw_model::{AssetId, Project, Tick};
+
+use crate::song::import::AssetTable;
+
+/// Kürzester Abstand zwischen zwei Meldungen.
+pub const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Eine Audio Datei, die das Projekt benutzt, mit den Angaben aus der [`AssetTable`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetSource {
+    /// Kennung im Projekt.
+    pub id: AssetId,
+    /// Pfad der Datei.
+    pub path: PathBuf,
+    /// Dauer in Sekunden, wie beim Import gelesen.
+    pub duration_seconds: f64,
+    /// Länge in Ticks bei der Tempo Karte zum Zeitpunkt des Imports, ab Tick 0 gerechnet.
+    pub nominal_ticks: Tick,
+}
+
+/// Unveränderlicher Stand des Songs, wie die app ihn für den Plan braucht.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SongSnapshot {
+    /// Steigt mit jeder Meldung, beginnt bei 1.
+    pub revision: u64,
+    /// Das Projekt. Die Tempo Karte trägt bei Tick 0 das Tempo der Transportleiste, und
+    /// `loop_range` ist der Schleifenbereich der Zeitleiste (auch bei ausgeschalteter Schleife,
+    /// ein und aus schaltet die Engine selbst).
+    pub project: Arc<Project>,
+    /// Die Dateien der Audio Clips, nach Kennung sortiert, jede einmal. Kennungen ohne Eintrag
+    /// in der Tabelle (etwa im Demo Projekt) fehlen.
+    pub assets: Vec<AssetSource>,
+}
+
+impl SongSnapshot {
+    /// Der Pfad zu einer Kennung, `None` ohne Datei.
+    pub fn asset_path(&self, _id: AssetId) -> Option<&std::path::Path> {
+        None
+    }
+}
+
+/// Empfänger der Song Stände. Die app setzt ihn um und reicht den Stand an ihren Plan Bauer
+/// weiter. Der Aufruf läuft im UI Thread und muss sofort zurückkehren.
+pub trait SongSink {
+    /// Ein neuer Stand. Ältere Stände sind damit überholt.
+    fn publish(&self, snapshot: SongSnapshot);
+}
+
+/// Empfänger, der nichts tut. Vorgabe ohne app, für die Mock Engine und Tests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoSink;
+
+impl SongSink for NoSink {
+    fn publish(&self, _snapshot: SongSnapshot) {}
+}
+
+/// Was einen neuen Stand auslöst: Revision der Song Seite (jede übernommene Änderung, auch
+/// Undo, Redo und Import), Tempo und Schleifenbereich.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SongKey {
+    project_revision: u64,
+    bpm_bits: u32,
+    loop_range: Option<(Tick, Tick)>,
+}
+
+impl SongKey {
+    /// Schlüssel aus Revision der Song Seite, Tempo in BPM und Schleifenbereich.
+    pub fn new(project_revision: u64, bpm: f32, loop_range: Option<(Tick, Tick)>) -> Self {
+        Self {
+            project_revision,
+            // Über die Bits, damit ein kaputtes Tempo (NaN) nicht in jedem Takt neu meldet.
+            bpm_bits: bpm.to_bits(),
+            loop_range,
+        }
+    }
+}
+
+/// Drosselt und meldet die Stände an einen [`SongSink`].
+pub struct SongFeed {
+    sink: Rc<dyn SongSink>,
+    interval: Duration,
+    /// Schlüssel der letzten Meldung.
+    sent: Option<SongKey>,
+    /// Zeitpunkt der letzten Meldung.
+    last: Option<Instant>,
+    /// Revision der letzten Meldung.
+    revision: u64,
+}
+
+impl Default for SongFeed {
+    fn default() -> Self {
+        Self::new(Rc::new(NoSink))
+    }
+}
+
+impl SongFeed {
+    /// Meldet an `sink`, höchstens alle [`SNAPSHOT_INTERVAL`].
+    pub fn new(sink: Rc<dyn SongSink>) -> Self {
+        Self::with_interval(sink, SNAPSHOT_INTERVAL)
+    }
+
+    /// Meldet an `sink`, höchstens alle `interval`.
+    pub fn with_interval(sink: Rc<dyn SongSink>, interval: Duration) -> Self {
+        Self {
+            sink,
+            interval,
+            sent: None,
+            last: None,
+            revision: 0,
+        }
+    }
+
+    /// Wechselt den Empfänger. Der neue bekommt beim nächsten Takt den aktuellen Stand.
+    pub fn set_sink(&mut self, sink: Rc<dyn SongSink>) {
+        self.sink = sink;
+        self.sent = None;
+        self.last = None;
+    }
+
+    /// Revision der letzten Meldung, 0 vor der ersten.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Ein Takt: meldet den Stand, wenn sich `key` seit der letzten Meldung geändert hat, nichts
+    /// gezogen wird (`busy`) und das Fenster seit der letzten Meldung um ist. `build` baut den
+    /// Stand zur neuen Revision und läuft nur dann. Gibt die gemeldete Revision zurück.
+    pub fn poll(
+        &mut self,
+        key: SongKey,
+        busy: bool,
+        now: Instant,
+        build: impl FnOnce(u64) -> SongSnapshot,
+    ) -> Option<u64> {
+        let _ = (key, busy, now, build, &self.sink, self.interval);
+        let _ = (self.sent, self.last);
+        None
+    }
+}
+
+/// Baut den Stand aus dem Projekt der Song Seite, ihrer Datei Tabelle, dem Tempo der
+/// Transportleiste und dem Schleifenbereich der Zeitleiste.
+pub fn build_snapshot(
+    revision: u64,
+    project: &Project,
+    _assets: &AssetTable,
+    _bpm: f32,
+    _loop_range: Option<(Tick, Tick)>,
+) -> SongSnapshot {
+    SongSnapshot {
+        revision,
+        project: Arc::new(project.clone()),
+        assets: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    use rustdaw_model::{Clip, ClipContent, ClipId, Rgb, Track, TrackKind};
+
+    use crate::history::History;
+    use crate::song::import::{
+        AssetInfo, AudioInfo, AudioProbe, DropTarget, ProbeError, plan_import, probe_files,
+    };
+    use crate::theme::Theme;
+
+    /// Hält jede Meldung fest.
+    #[derive(Default)]
+    struct Recording(RefCell<Vec<SongSnapshot>>);
+
+    impl SongSink for Recording {
+        fn publish(&self, snapshot: SongSnapshot) {
+            self.0.borrow_mut().push(snapshot);
+        }
+    }
+
+    impl Recording {
+        fn names(&self) -> Vec<(u64, String)> {
+            self.0
+                .borrow()
+                .iter()
+                .map(|s| (s.revision, s.project.name.clone()))
+                .collect()
+        }
+    }
+
+    /// Leseschicht, die jede Datei mit zwei Sekunden annimmt.
+    struct TwoSeconds;
+
+    impl AudioProbe for TwoSeconds {
+        fn probe(&self, _path: &Path) -> Result<AudioInfo, ProbeError> {
+            Ok(AudioInfo {
+                duration_seconds: 2.0,
+                peaks: vec![0.5],
+                detail: None,
+            })
+        }
+    }
+
+    fn info(path: &str) -> AssetInfo {
+        AssetInfo {
+            path: PathBuf::from(path),
+            duration_seconds: 1.5,
+            nominal_ticks: Tick(1_440),
+            peaks: Vec::new(),
+            detail: None,
+        }
+    }
+
+    fn audio_clip(id: u32, asset: AssetId) -> Clip {
+        Clip {
+            id: ClipId(id),
+            start: Tick(0),
+            length: Tick(960),
+            offset: Tick(0),
+            name: format!("c{id}"),
+            color: None,
+            content: ClipContent::Audio {
+                asset,
+                gain_db: 0.0,
+            },
+        }
+    }
+
+    fn named(revision: u64, name: &str) -> SongSnapshot {
+        SongSnapshot {
+            revision,
+            project: Arc::new(Project::new(name)),
+            assets: Vec::new(),
+        }
+    }
+
+    fn feed(rec: &Rc<Recording>) -> SongFeed {
+        SongFeed::with_interval(rec.clone(), Duration::from_millis(50))
+    }
+
+    fn ms(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    fn key(rev: u64) -> SongKey {
+        SongKey::new(rev, 120.0, None)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn only_used_assets_are_listed_once_and_sorted() {
+        let mut assets = AssetTable::new();
+        let a = assets.register(info("/m/a.wav"));
+        let b = assets.register(info("/m/b.wav"));
+        let _unused = assets.register(info("/m/unused.wav"));
+        let mut project = Project::new("t");
+        let id = project.next_track_id();
+        let mut track = Track::new(id, "Audio", Rgb(1, 2, 3), TrackKind::Audio);
+        track.clips.push(audio_clip(1, b));
+        track.clips.push(audio_clip(2, a));
+        track.clips.push(audio_clip(3, b));
+        // Wie im Demo Projekt: eine Kennung ohne Datei.
+        track.clips.push(audio_clip(4, AssetId(99)));
+        project.tracks.push(track);
+
+        let snap = build_snapshot(7, &project, &assets, 120.0, None);
+
+        assert_eq!(snap.revision, 7);
+        let ids: Vec<AssetId> = snap.assets.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![a, b]);
+        assert_eq!(snap.asset_path(a), Some(Path::new("/m/a.wav")));
+        assert_eq!(snap.asset_path(b), Some(Path::new("/m/b.wav")));
+        assert_eq!(snap.asset_path(AssetId(99)), None);
+        assert_eq!(snap.assets[0].duration_seconds, 1.5);
+        assert_eq!(snap.assets[0].nominal_ticks, Tick(1_440));
+        assert_eq!(snap.project.tracks[0].clips.len(), 4);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn tempo_and_loop_range_go_into_the_project() {
+        let project = Project::new("t");
+        let range = Some((Tick(960), Tick(4 * 960)));
+        let snap = build_snapshot(1, &project, &AssetTable::new(), 133.0, range);
+        assert_eq!(snap.project.tempo_map.tempo_at(Tick::ZERO), 133.0);
+        assert_eq!(snap.project.tempo_map.tempo_points().len(), 1);
+        assert_eq!(snap.project.loop_range, range);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn import_undo_and_redo_change_the_listed_files() {
+        let mut project = Project::new("t");
+        let mut assets = AssetTable::new();
+        let mut history = History::new();
+        let paths = vec![PathBuf::from("/m/kick.wav"), PathBuf::from("/m/pad.wav")];
+        let plan = plan_import(
+            &mut project,
+            &mut assets,
+            &Theme::dark(),
+            probe_files(&TwoSeconds, &paths),
+            DropTarget::new_track(Tick(0)),
+        );
+        let edit = plan.edit.expect("Import plant einen Edit");
+        crate::history::Edit::apply_project(&edit, &mut project);
+        history.push(edit);
+
+        let files = |p: &Project| -> Vec<PathBuf> {
+            build_snapshot(1, p, &assets, 120.0, None)
+                .assets
+                .into_iter()
+                .map(|a| a.path)
+                .collect()
+        };
+        assert_eq!(files(&project), paths);
+        history.undo_in(&mut project);
+        assert!(files(&project).is_empty());
+        history.redo_in(&mut project);
+        assert_eq!(files(&project), paths);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_first_poll_publishes_and_an_unchanged_key_does_not() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        assert_eq!(feed.poll(key(0), false, t0, |r| named(r, "a")), Some(1));
+        assert_eq!(
+            feed.poll(key(0), false, ms(t0, 500), |r| named(r, "b")),
+            None
+        );
+        assert_eq!(rec.names(), vec![(1, "a".to_string())]);
+        assert_eq!(feed.revision(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn every_trigger_publishes_a_new_revision() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        let range = Some((Tick(0), Tick(960)));
+        feed.poll(SongKey::new(0, 120.0, None), false, t0, |r| {
+            named(r, "start")
+        });
+        // Edit, Undo und Import zählen die Revision der Seite hoch.
+        feed.poll(SongKey::new(1, 120.0, None), false, ms(t0, 100), |r| {
+            named(r, "edit")
+        });
+        feed.poll(SongKey::new(1, 125.0, None), false, ms(t0, 200), |r| {
+            named(r, "tempo")
+        });
+        feed.poll(SongKey::new(1, 125.0, range), false, ms(t0, 300), |r| {
+            named(r, "loop")
+        });
+        assert_eq!(
+            rec.names(),
+            vec![
+                (1, "start".to_string()),
+                (2, "edit".to_string()),
+                (3, "tempo".to_string()),
+                (4, "loop".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn changes_within_the_interval_coalesce_into_the_final_state() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        feed.poll(key(0), false, t0, |r| named(r, "0"));
+        // Drei schnelle Änderungen im Fenster: keine wird sofort gemeldet.
+        for (i, at) in [(1, 10), (2, 20), (3, 30)] {
+            assert_eq!(
+                feed.poll(key(i), false, ms(t0, at), |r| named(r, "zu früh")),
+                None
+            );
+        }
+        // Nach dem Fenster kommt nur der letzte Stand, einmal.
+        assert_eq!(
+            feed.poll(key(3), false, ms(t0, 50), |r| named(r, "3")),
+            Some(2)
+        );
+        assert_eq!(
+            feed.poll(key(3), false, ms(t0, 200), |r| named(r, "x")),
+            None
+        );
+        assert_eq!(
+            rec.names(),
+            vec![(1, "0".to_string()), (2, "3".to_string())]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn nothing_is_published_while_dragging() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        feed.poll(key(0), false, t0, |r| named(r, "0"));
+        // Ein langer Zug, der unterwegs die Revision ändert (etwa der Schleifenbereich).
+        for step in 1..20 {
+            assert_eq!(
+                feed.poll(key(step), true, ms(t0, 100 * step), |r| named(r, "zug")),
+                None
+            );
+        }
+        // Loslassen: der Endstand kommt sofort.
+        assert_eq!(
+            feed.poll(key(19), false, ms(t0, 2_000), |r| named(r, "los")),
+            Some(2)
+        );
+        assert_eq!(
+            rec.names(),
+            vec![(1, "0".to_string()), (2, "los".to_string())]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_broken_tempo_is_not_published_on_every_tick() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        let nan = SongKey::new(0, f32::NAN, None);
+        feed.poll(nan, false, t0, |r| named(r, "a"));
+        assert_eq!(feed.poll(nan, false, ms(t0, 500), |r| named(r, "b")), None);
+        assert_eq!(rec.0.borrow().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_sink_gets_the_current_state() {
+        let first = Rc::new(Recording::default());
+        let second = Rc::new(Recording::default());
+        let mut feed = feed(&first);
+        let t0 = Instant::now();
+        feed.poll(key(4), false, t0, |r| named(r, "a"));
+        feed.set_sink(second.clone());
+        assert_eq!(
+            feed.poll(key(4), false, ms(t0, 1), |r| named(r, "b")),
+            Some(2)
+        );
+        assert_eq!(first.names(), vec![(1, "a".to_string())]);
+        assert_eq!(second.names(), vec![(2, "b".to_string())]);
+    }
+}

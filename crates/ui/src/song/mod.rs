@@ -9,6 +9,7 @@ pub mod inserts;
 pub mod new_track;
 pub mod peak_levels;
 pub mod playhead;
+pub mod publish;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;
