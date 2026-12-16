@@ -2,8 +2,11 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::time::Duration;
 
-use super::devices::{AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList};
+use super::devices::{
+    AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, StreamTiming,
+};
 use crate::chrome::AudioInfo;
 
 /// Geräte für die Oberfläche ohne Audio System. Die Liste ist fest, Anwenden gelingt immer,
@@ -126,6 +129,21 @@ impl AudioDevices for MockDevices {
     fn dropouts(&self) -> Option<u32> {
         None
     }
+
+    /// Eine vorgeführte Messung: der gewählte Puffer, beim Treiber Standard 1024, und als
+    /// Latenz zwei Blöcke bei der gewählten Rate.
+    fn timing(&self) -> Option<StreamTiming> {
+        let current = &self.state.borrow().current;
+        let block = current.buffer.unwrap_or(1024);
+        let output_delay = current
+            .sample_rate
+            .filter(|&rate| rate > 0)
+            .map(|rate| Duration::from_secs_f64(2.0 * f64::from(block) / f64::from(rate)));
+        Some(StreamTiming {
+            block: Some(block),
+            output_delay,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -204,6 +222,22 @@ mod tests {
         let events = drain(&devices);
         assert!(matches!(events.as_slice(), [AudioEvent::Failed(m)] if !m.is_empty()));
         assert_eq!(devices.current(), before);
+    }
+
+    #[test]
+    fn the_mock_measures_its_buffer_and_twice_its_length_as_delay() {
+        let devices = MockDevices::new();
+        let t = devices.timing().expect("Messung");
+        assert_eq!(t.block, Some(128));
+        let delay = t.output_delay.expect("Latenz");
+        // 2 * 128 / 48000 s
+        assert_eq!(delay.as_micros(), 5_333);
+        devices.apply(&AudioSelection {
+            buffer: None,
+            ..devices.current()
+        });
+        assert_eq!(devices.timing().and_then(|t| t.block), Some(1024));
+        assert!(crate::audio_settings::NoDevices::new().timing().is_none());
     }
 
     #[test]

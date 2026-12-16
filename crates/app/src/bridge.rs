@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 #[cfg(feature = "audio")]
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use rustdaw_engine::{
     Command as EngineCommand, CommandSender, Engine, MeterReader, MeterReading, demo_engine,
@@ -272,6 +272,37 @@ fn level_of(r: MeterReading) -> Level {
     }
 }
 
+/// Art eines Fehlers, den der cpal Stream gemeldet hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamFault {
+    /// Das Gerät ist nicht mehr da, etwa ausgesteckt.
+    DeviceGone,
+    /// Ein anderer Fehler des Treibers, etwa ein Fehler beim Schreiben oder Warten.
+    Driver,
+}
+
+impl StreamFault {
+    /// Kurzer Text für die Meldung auf stderr.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::DeviceGone => "Gerät nicht mehr verfügbar",
+            Self::Driver => "Fehler des Treibers",
+        }
+    }
+}
+
+const FAULT_DEVICE_GONE: u8 = 1;
+const FAULT_DRIVER: u8 = 2;
+
+/// Die Art eines cpal Fehlers. Audio Thread: nur ein Vergleich, keine Allokation.
+#[cfg(feature = "audio")]
+pub fn fault_of(err: &cpal::StreamError) -> StreamFault {
+    match err {
+        cpal::StreamError::DeviceNotAvailable => StreamFault::DeviceGone,
+        cpal::StreamError::BackendSpecific { .. } => StreamFault::Driver,
+    }
+}
+
 /// Zählt Fehler des cpal Streams und Blöcke, die zu spät fertig wurden.
 ///
 /// Der Fehler Callback läuft unter ALSA im Audio Thread und darf dort weder ausgeben noch
@@ -280,8 +311,14 @@ fn level_of(r: MeterReading) -> Level {
 #[derive(Debug, Default)]
 pub struct StreamHealth {
     failed: std::sync::atomic::AtomicBool,
+    /// Art des letzten Fehlers, 0 heißt keiner (siehe [`StreamFault`]).
+    fault: std::sync::atomic::AtomicU8,
     errors: AtomicU32,
     overruns: AtomicU32,
+    /// Frames des letzten Blocks, 0 heißt unbekannt.
+    block_frames: AtomicU32,
+    /// Ausgabe Latenz des letzten Blocks in Nanosekunden, 0 heißt unbekannt.
+    delay_nanos: AtomicU64,
 }
 
 impl StreamHealth {
@@ -289,6 +326,27 @@ impl StreamHealth {
     pub fn mark_failed(&self) {
         self.failed.store(true, Ordering::Relaxed);
         bump(&self.errors);
+    }
+
+    /// Audio Thread: wie [`StreamHealth::mark_failed`] und merkt die Art des Fehlers, der
+    /// letzte gilt.
+    pub fn mark_fault(&self, fault: StreamFault) {
+        let code = match fault {
+            StreamFault::DeviceGone => FAULT_DEVICE_GONE,
+            StreamFault::Driver => FAULT_DRIVER,
+        };
+        self.fault.store(code, Ordering::Relaxed);
+        self.mark_failed();
+    }
+
+    /// Die Art des letzten Fehlers seit dem Start, `None` ohne Fehler. Wie das Flag bleibt sie
+    /// über [`StreamHealth::reset`] hinweg.
+    pub fn last_fault(&self) -> Option<StreamFault> {
+        match self.fault.load(Ordering::Relaxed) {
+            FAULT_DEVICE_GONE => Some(StreamFault::DeviceGone),
+            FAULT_DRIVER => Some(StreamFault::Driver),
+            _ => None,
+        }
     }
 
     /// Audio Thread: ein Block war später fertig als seine Dauer, es gab einen Aussetzer.
@@ -304,10 +362,37 @@ impl StreamHealth {
             .saturating_add(self.overruns.load(Ordering::Relaxed))
     }
 
-    /// Setzt die Zähler auf 0, etwa nach dem Neustart der Ausgabe. Das Flag bleibt.
+    /// Setzt die Zähler und die Messung des Blocks auf 0, etwa nach dem Neustart der Ausgabe.
+    /// Das Flag bleibt.
     pub fn reset(&self) {
         self.errors.store(0, Ordering::Relaxed);
         self.overruns.store(0, Ordering::Relaxed);
+        self.block_frames.store(0, Ordering::Relaxed);
+        self.delay_nanos.store(0, Ordering::Relaxed);
+    }
+
+    /// Audio Thread: merkt Frames und Ausgabe Latenz eines Blocks, wie der Treiber sie meldet.
+    /// `None` heißt, der Treiber nennt keine Latenz. Zu große Werte werden gekappt.
+    pub fn note_block(&self, frames: usize, delay: Option<std::time::Duration>) {
+        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        let nanos = delay.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        self.block_frames.store(frames, Ordering::Relaxed);
+        // Ein leerer Block sagt nichts über die Latenz.
+        let nanos = if frames == 0 { 0 } else { nanos };
+        self.delay_nanos.store(nanos, Ordering::Relaxed);
+    }
+
+    /// Frames je Block des laufenden Streams, `None` vor dem ersten Block.
+    pub fn block_frames(&self) -> Option<u32> {
+        Some(self.block_frames.load(Ordering::Relaxed)).filter(|&n| n > 0)
+    }
+
+    /// Ausgabe Latenz des letzten Blocks, `None` vor dem ersten Block oder ohne Angabe des
+    /// Treibers.
+    pub fn output_delay(&self) -> Option<std::time::Duration> {
+        Some(self.delay_nanos.load(Ordering::Relaxed))
+            .filter(|&n| n > 0)
+            .map(std::time::Duration::from_nanos)
     }
 
     /// Ob seit dem Start ein Fehler gemeldet wurde.
@@ -635,7 +720,8 @@ pub type Started = Result<(Opened, EngineHandle), String>;
 ///
 /// Die Engine bekommt die Master Verstärkung des Kerns, ihre Pegelbank kommt mit dem
 /// [`EngineHandle`] zurück. Der Audio Callback misst die
-/// Zeit je Block und zählt Blöcke, die länger dauerten als sie lang sind, als Aussetzer.
+/// Zeit je Block und zählt Blöcke, die länger dauerten als sie lang sind, als Aussetzer. Er
+/// merkt sich außerdem Frames und Ausgabe Latenz jedes Blocks ([`StreamHealth::note_block`]).
 #[cfg(feature = "audio")]
 pub fn start_output(
     host: &StreamHost,
@@ -654,7 +740,7 @@ pub fn start_output(
             let mut scratch = [0.0f32; SCRATCH_LEN];
             let channels = usize::from(channels);
             let mut denormals_off = false;
-            let callback: Callback = Box::new(move |data: &mut [f32]| {
+            let callback: Callback = Box::new(move |data: &mut [f32], delay| {
                 // Der Schalter gilt je Thread, also im Callback und nur beim ersten Aufruf.
                 if !denormals_off {
                     enable_ftz_daz();
@@ -666,11 +752,12 @@ pub fn start_output(
                 if deadline_missed(begin.elapsed(), frames, rate) {
                     health.mark_overrun();
                 }
+                health.note_block(frames, delay);
             });
             (callback, handle)
         };
         // Läuft unter ALSA im Audio Thread: nur zählen, nicht ausgeben.
-        let on_error = move |_err: cpal::StreamError| health_error.mark_failed();
+        let on_error = move |err: cpal::StreamError| health_error.mark_fault(fault_of(&err));
         let result = open_output(&plan, make, on_error).map(|(stream, opened, handle)| {
             slot.replace(stream);
             (opened, handle)
@@ -850,7 +937,10 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         // UI Thread: einen Stream Fehler genau einmal melden, nicht bei jedem Poll.
         if !self.error_reported && self.health.has_failed() {
             self.error_reported = true;
-            eprintln!("rustdaw: der Audio Stream hat einen Fehler gemeldet, der Ton kann fehlen");
+            let what = self.health.last_fault().map_or("", StreamFault::text);
+            eprintln!(
+                "rustdaw: der Audio Stream hat einen Fehler gemeldet ({what}), der Ton kann fehlen"
+            );
         }
         self.core.borrow_mut().poll(sink);
     }
@@ -1710,6 +1800,69 @@ mod tests {
         health.reset();
         assert_eq!(health.dropouts(), 0);
         assert!(health.has_failed(), "das Flag meldet nur den ersten Fehler");
+    }
+
+    #[test]
+    fn the_last_block_and_its_output_delay_are_kept_until_reset() {
+        use std::time::Duration;
+        let health = StreamHealth::default();
+        assert_eq!(health.block_frames(), None);
+        assert_eq!(health.output_delay(), None);
+        health.note_block(64, Some(Duration::from_micros(3_333)));
+        assert_eq!(health.block_frames(), Some(64));
+        assert_eq!(health.output_delay(), Some(Duration::from_micros(3_333)));
+        // Ein Block ohne Angabe des Treibers löscht die alte Latenz.
+        health.note_block(128, None);
+        assert_eq!(health.block_frames(), Some(128));
+        assert_eq!(health.output_delay(), None);
+        health.note_block(128, Some(Duration::from_millis(5)));
+        health.reset();
+        assert_eq!(health.block_frames(), None);
+        assert_eq!(health.output_delay(), None);
+    }
+
+    #[test]
+    fn block_and_delay_saturate_and_an_empty_block_is_unknown() {
+        use std::time::Duration;
+        let health = StreamHealth::default();
+        health.note_block(usize::MAX, Some(Duration::MAX));
+        assert_eq!(health.block_frames(), Some(u32::MAX));
+        assert_eq!(health.output_delay(), Some(Duration::from_nanos(u64::MAX)));
+        health.note_block(0, Some(Duration::ZERO));
+        assert_eq!(health.block_frames(), None);
+        assert_eq!(health.output_delay(), None);
+    }
+
+    #[test]
+    fn the_last_fault_is_kept_and_counts_as_a_dropout() {
+        let health = StreamHealth::default();
+        assert_eq!(health.last_fault(), None);
+        health.mark_fault(StreamFault::Driver);
+        health.mark_fault(StreamFault::DeviceGone);
+        assert_eq!(health.last_fault(), Some(StreamFault::DeviceGone));
+        assert_eq!(health.dropouts(), 2);
+        assert!(health.has_failed());
+        health.reset();
+        assert_eq!(
+            health.last_fault(),
+            Some(StreamFault::DeviceGone),
+            "wie das Flag bleibt die Art für die Meldung"
+        );
+    }
+
+    #[test]
+    fn cpal_errors_map_to_their_fault() {
+        assert_eq!(
+            fault_of(&cpal::StreamError::DeviceNotAvailable),
+            StreamFault::DeviceGone
+        );
+        let backend = cpal::StreamError::BackendSpecific {
+            err: cpal::BackendSpecificError {
+                description: "`alsa::poll()` returned POLLERR".into(),
+            },
+        };
+        assert_eq!(fault_of(&backend), StreamFault::Driver);
+        assert_ne!(StreamFault::DeviceGone.text(), StreamFault::Driver.text());
     }
 
     #[test]

@@ -74,7 +74,12 @@ impl AudioHost {
         }
         let current = self.devices.current();
         let dropouts = self.devices.dropouts();
-        let view = cx.new(|cx| AudioSettings::new(current, dropouts, theme, cx));
+        let timing = self.devices.timing();
+        let view = cx.new(|cx| {
+            let mut view = AudioSettings::new(current, dropouts, theme, cx);
+            view.set_timing(timing, cx);
+            view
+        });
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -116,7 +121,8 @@ impl AudioHost {
     }
 
     /// Fragt die app ab und verteilt die Antworten: ins offene Fenster, und was die Shell
-    /// übernehmen muss, in den Rückgabewert. Frischt auch den Zähler der Aussetzer auf.
+    /// übernehmen muss, in den Rückgabewert. Frischt auch den Zähler der Aussetzer und die
+    /// Messung des Streams auf.
     pub fn poll(&mut self, cx: &mut Context<Shell>) -> HostUpdate {
         let mut update = HostUpdate::default();
         let view = self.view();
@@ -143,7 +149,11 @@ impl AudioHost {
         });
         if let Some(view) = &view {
             let dropouts = self.devices.dropouts();
-            view.update(cx, |w, cx| w.set_dropouts(dropouts, cx));
+            let timing = self.devices.timing();
+            view.update(cx, |w, cx| {
+                w.set_dropouts(dropouts, cx);
+                w.set_timing(timing, cx);
+            });
         }
         update
     }

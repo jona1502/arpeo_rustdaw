@@ -12,6 +12,8 @@ pub mod mock;
 pub mod model;
 pub mod view;
 
-pub use devices::{AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, NoDevices};
+pub use devices::{
+    AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, NoDevices, StreamTiming,
+};
 pub use host::{AudioHost, HostUpdate};
 pub use view::{AudioSettings, AudioSettingsEvent};

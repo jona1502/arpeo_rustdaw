@@ -102,6 +102,19 @@ pub fn pick_format(
     })
 }
 
+/// Ob `wanted` das Standardgerät meint: kein Name oder der Name, den der Host für sein
+/// Standardgerät nennt (`default_name`).
+///
+/// Dann öffnet [`open_output`] das Standardgerät direkt. Die Suche nach Namen ginge über alle
+/// Geräte des Hosts, und ALSA öffnet dabei jedes einmal: das kostet Zeit und schreibt für
+/// Geräte, die PipeWire belegt hält, "unable to open slave" auf stderr.
+pub fn is_default_output(wanted: Option<&str>, default_name: Option<&str>) -> bool {
+    match wanted {
+        None => true,
+        Some(name) => default_name == Some(name),
+    }
+}
+
 /// Ein Auftrag für den Thread.
 type Job = Box<dyn FnOnce(&mut Slot) + Send>;
 
@@ -171,8 +184,9 @@ impl Slot {
     }
 }
 
-/// Der Audio Callback: füllt einen Block interleaved f32.
-pub type Callback = Box<dyn FnMut(&mut [f32]) + Send>;
+/// Der Audio Callback: füllt einen Block interleaved f32. Dazu kommt die Zeit vom Aufruf bis zur
+/// Wiedergabe des ersten Samples, wie der Treiber sie meldet, `None` ohne Angabe.
+pub type Callback = Box<dyn FnMut(&mut [f32], Option<std::time::Duration>) + Send>;
 
 /// Was tatsächlich geöffnet wurde.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,13 +221,17 @@ pub fn ranges_of(
         .collect()
 }
 
-/// Das Ausgabegerät mit diesem Namen, oder ohne Namen das Standardgerät.
+/// Das Ausgabegerät mit diesem Namen, oder ohne Namen das Standardgerät. Trägt das
+/// Standardgerät den Namen, wird nicht gesucht (siehe [`is_default_output`]).
 fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
     use cpal::traits::{DeviceTrait, HostTrait};
+    let default = host.default_output_device();
+    let default_name = default.as_ref().and_then(|d| d.name().ok());
+    if is_default_output(name, default_name.as_deref()) {
+        return default.ok_or_else(|| "kein Ausgabegerät gefunden".to_owned());
+    }
     let Some(name) = name else {
-        return host
-            .default_output_device()
-            .ok_or_else(|| "kein Ausgabegerät gefunden".to_owned());
+        return Err("kein Ausgabegerät gefunden".to_owned());
     };
     host.output_devices()
         .map_err(|e| format!("Geräte nicht abrufbar: {e}"))?
@@ -259,7 +277,11 @@ pub fn open_output<T>(
     let stream = device
         .build_output_stream(
             &config,
-            move |data: &mut [f32], _| callback(data),
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                // Unter ALSA ist das die Verzögerung im Puffer des Treibers (snd_pcm_delay).
+                let stamp = info.timestamp();
+                callback(data, stamp.playback.duration_since(&stamp.callback));
+            },
             on_error,
             None,
         )
@@ -327,6 +349,20 @@ mod tests {
             }
         }
         assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn no_name_or_the_default_name_means_the_default_device() {
+        assert!(is_default_output(None, Some("default")));
+        assert!(is_default_output(None, None));
+        assert!(is_default_output(Some("default"), Some("default")));
+    }
+
+    #[test]
+    fn another_name_or_an_unknown_default_means_a_search() {
+        assert!(!is_default_output(Some("pipewire"), Some("default")));
+        assert!(!is_default_output(Some("default"), None));
+        assert!(!is_default_output(Some("Default"), Some("default")));
     }
 
     fn range(channels: u16, min: u32, max: u32) -> ConfigRange {

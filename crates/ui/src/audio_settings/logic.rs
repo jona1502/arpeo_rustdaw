@@ -1,6 +1,6 @@
 //! Auswahl, Rückfall auf Standardwerte und Latenz der Audio Einstellungen, ohne gpui.
 
-use super::devices::{AudioSelection, DeviceCaps, DeviceList};
+use super::devices::{AudioSelection, DeviceCaps, DeviceList, StreamTiming};
 use crate::chrome::AudioInfo;
 
 /// Die Puffergrößen, die das Fenster anbietet, soweit das Gerät sie kann.
@@ -25,6 +25,22 @@ pub fn latency_text(buffer: Option<u32>, rate: Option<u32>) -> String {
         |ms| format!("{ms:.1} ms").replace('.', ","),
     );
     format!("{frames} samples \u{b7} {ms}")
+}
+
+/// Messung des laufenden Streams als Text, etwa "Block 64 · Ausgabe 3,3 ms". Fehlt ein Teil,
+/// steht nur der andere da, fehlt beides, ein Strich.
+pub fn timing_text(timing: Option<StreamTiming>) -> String {
+    let timing = timing.unwrap_or_default();
+    let block = timing.block.map(|frames| format!("Block {frames}"));
+    let delay = timing.output_delay.map(|d| {
+        let ms = d.as_secs_f64() * 1000.0;
+        format!("Ausgabe {ms:.1} ms").replace('.', ",")
+    });
+    match (block, delay) {
+        (Some(block), Some(delay)) => format!("{block} \u{b7} {delay}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "\u{2013}".to_owned(),
+    }
 }
 
 /// Zähler der Aussetzer als Text. `None` heißt: wird nicht gezählt.
@@ -253,6 +269,28 @@ mod tests {
             latency_text(Some(128), Some(0)),
             "128 samples \u{b7} \u{2013}"
         );
+    }
+
+    #[test]
+    fn timing_names_block_and_output_delay_with_a_decimal_comma() {
+        let t = StreamTiming {
+            block: Some(64),
+            output_delay: Some(std::time::Duration::from_micros(3_333)),
+        };
+        assert_eq!(timing_text(Some(t)), "Block 64 \u{b7} Ausgabe 3,3 ms");
+        let block_only = StreamTiming {
+            output_delay: None,
+            ..t
+        };
+        assert_eq!(timing_text(Some(block_only)), "Block 64");
+        let delay_only = StreamTiming { block: None, ..t };
+        assert_eq!(timing_text(Some(delay_only)), "Ausgabe 3,3 ms");
+    }
+
+    #[test]
+    fn no_timing_is_a_dash() {
+        assert_eq!(timing_text(None), "\u{2013}");
+        assert_eq!(timing_text(Some(StreamTiming::default())), "\u{2013}");
     }
 
     #[test]

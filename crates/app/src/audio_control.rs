@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use rustdaw_ui::audio_settings::{
-    AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList,
+    AudioDevices, AudioEvent, AudioSelection, DeviceCaps, DeviceList, StreamTiming,
 };
 use rustdaw_ui::chrome::AudioInfo;
 
@@ -68,6 +68,15 @@ pub fn caps_from_ranges(
         default_rate,
         buffer,
     })
+}
+
+/// Ob die gemerkte Eingabe `saved` beim Start gegen die Geräteliste geprüft werden muss.
+///
+/// Nicht nötig ohne gemerkte Eingabe oder wenn sie das Standardgerät `default_input` ist, das
+/// es immer gibt. Die Prüfung fragt alle Geräte ab, und ALSA öffnet dafür jedes einmal und
+/// schreibt für belegte "unable to open slave" auf stderr.
+pub fn input_check_needed(saved: Option<&str>, default_input: Option<&str>) -> bool {
+    saved.is_some_and(|name| default_input != Some(name))
 }
 
 /// Fragt Ausgabe- und Eingabegeräte des Standard Hosts ab. Läuft im Thread des Hosts, die
@@ -129,6 +138,8 @@ struct State {
     current: AudioSelection,
     queue: VecDeque<AudioEvent>,
     devices: Option<PendingDevices>,
+    /// Die Liste wurde verlangt, während die stille Prüfung lief. Sie folgt danach.
+    list_wanted: bool,
     apply: Option<PendingApply>,
 }
 
@@ -159,6 +170,7 @@ impl AudioController {
             },
             queue: notices.into_iter().map(AudioEvent::Notice).collect(),
             devices: None,
+            list_wanted: false,
             apply: None,
         };
         Self {
@@ -170,20 +182,51 @@ impl AudioController {
 
     /// Fragt die Geräte im Hintergrund ab und prüft, ob das gemerkte Eingabegerät noch da ist.
     /// Fehlt es, gilt das Standardgerät und die Oberfläche bekommt eine Meldung.
+    ///
+    /// Ohne gemerkte Eingabe oder mit dem Standardgerät unterbleibt die Abfrage (siehe
+    /// [`input_check_needed`]). Der Auftrag lässt dann seinen Antwortkanal fallen, das ist für
+    /// eine stille Abfrage kein Fehler.
     pub fn check_saved_input(&self) {
-        self.start_devices(true);
-    }
-
-    fn start_devices(&self, silent: bool) {
+        let Some(saved) = self.state.borrow().current.input.clone() else {
+            return;
+        };
         let mut state = self.state.borrow_mut();
         if state.devices.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.parts.host.run(move |_| {
+            use cpal::traits::{DeviceTrait, HostTrait};
+            let default_in = cpal::default_host()
+                .default_input_device()
+                .and_then(|d| d.name().ok());
+            if input_check_needed(Some(&saved), default_in.as_deref()) {
+                let _ = tx.send(enumerate());
+            }
+        });
+        state.devices = Some(PendingDevices {
+            reply: rx,
+            silent: true,
+        });
+    }
+
+    fn request_list(&self) {
+        let mut state = self.state.borrow_mut();
+        if let Some(pending) = &state.devices {
+            // Eine laufende stille Prüfung meldet keine Liste, also danach eine eigene Abfrage.
+            if pending.silent {
+                state.list_wanted = true;
+            }
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.parts.host.run(move |_| {
             let _ = tx.send(enumerate());
         });
-        state.devices = Some(PendingDevices { reply: rx, silent });
+        state.devices = Some(PendingDevices {
+            reply: rx,
+            silent: false,
+        });
     }
 
     /// Verarbeitet eine fertige Geräteabfrage.
@@ -242,7 +285,7 @@ impl AudioController {
 
 impl AudioDevices for AudioController {
     fn request_devices(&self) {
-        self.start_devices(false);
+        self.request_list();
     }
 
     fn apply(&self, selection: &AudioSelection) {
@@ -287,9 +330,15 @@ impl AudioDevices for AudioController {
             }
         };
         if let Some((result, silent)) = finished_devices {
-            let mut state = self.state.borrow_mut();
-            state.devices = None;
-            Self::finish_devices(&mut state, silent, result);
+            let list_wanted = {
+                let mut state = self.state.borrow_mut();
+                state.devices = None;
+                Self::finish_devices(&mut state, silent, result);
+                std::mem::take(&mut state.list_wanted)
+            };
+            if list_wanted {
+                self.request_list();
+            }
         }
         let finished_apply = {
             let state = self.state.borrow();
@@ -333,6 +382,14 @@ impl AudioDevices for AudioController {
 
     fn dropouts(&self) -> Option<u32> {
         Some(self.parts.health.dropouts())
+    }
+
+    fn timing(&self) -> Option<StreamTiming> {
+        let health = &self.parts.health;
+        Some(StreamTiming {
+            block: health.block_frames(),
+            output_delay: health.output_delay(),
+        })
     }
 }
 
@@ -408,6 +465,19 @@ mod tests {
         let unknown = [range(2, 48_000, 48_000, true, None)];
         let c = caps_from_ranges("X".into(), false, None, &unknown, true).unwrap();
         assert_eq!(c.buffer, None);
+    }
+
+    #[test]
+    fn no_saved_input_or_the_default_input_needs_no_check() {
+        assert!(!input_check_needed(None, Some("default")));
+        assert!(!input_check_needed(None, None));
+        assert!(!input_check_needed(Some("default"), Some("default")));
+    }
+
+    #[test]
+    fn another_saved_input_is_checked() {
+        assert!(input_check_needed(Some("pipewire"), Some("default")));
+        assert!(input_check_needed(Some("default"), None));
     }
 
     // Anwenden
@@ -502,6 +572,22 @@ mod tests {
             }
         );
         assert_eq!(c.dropouts(), Some(0));
+    }
+
+    #[test]
+    fn timing_reports_what_the_callback_measured() {
+        let (c, _core, _old) = controller(None);
+        assert_eq!(c.timing(), Some(StreamTiming::default()));
+        c.parts
+            .health
+            .note_block(256, Some(Duration::from_micros(6_890)));
+        assert_eq!(
+            c.timing(),
+            Some(StreamTiming {
+                block: Some(256),
+                output_delay: Some(Duration::from_micros(6_890)),
+            })
+        );
     }
 
     #[test]
@@ -670,6 +756,26 @@ mod tests {
         let events = drain(&c);
         assert_eq!(events.len(), 1, "eine stille Abfrage meldet keine Liste");
         assert!(matches!(&events[0], AudioEvent::Notice(m) if m.contains("Mikro")));
+    }
+
+    #[test]
+    fn a_list_request_during_the_silent_check_is_answered_after_it() {
+        let (c, _core, _old) = controller(None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.state.borrow_mut().devices = Some(PendingDevices {
+            reply: rx,
+            silent: true,
+        });
+        c.request_devices();
+        // Die stille Prüfung endet ohne Antwort, wie beim Standardgerät.
+        drop(tx);
+        assert!(drain(&c).is_empty());
+        let state = c.state.borrow();
+        let pending = state
+            .devices
+            .as_ref()
+            .expect("die Liste wird jetzt abgefragt");
+        assert!(!pending.silent);
     }
 
     #[test]
