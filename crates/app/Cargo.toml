@@ -26,7 +26,7 @@ required-features = ["gui"]
 [features]
 default = ["audio"]
 audio = ["dep:cpal"]
-gui = ["dep:rustdaw-ui", "audio"]
+gui = ["dep:rustdaw-ui", "dep:symphonia", "audio"]
 
 [dependencies]
 rustdaw-engine = { path = "../engine" }
@@ -34,4 +34,5 @@ rustdaw-model = { path = "../model" }
 rustdaw-protocol = { path = "../protocol" }
 rustdaw-ui = { path = "../ui", optional = true }
 hound.workspace = true
+symphonia = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }

@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use rustdaw_app::audio_conf;
 use rustdaw_app::audio_control::AudioController;
-use rustdaw_app::audio_probe::HoundProbe;
 use rustdaw_app::bridge::EngineBridge;
+use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
@@ -107,5 +107,5 @@ fn main() {
             }
         }
     };
-    rustdaw_ui::run_with_devices(link, rows, audio, Arc::new(HoundProbe), devices);
+    rustdaw_ui::run_with_devices(link, rows, audio, Arc::new(AnyProbe), devices);
 }

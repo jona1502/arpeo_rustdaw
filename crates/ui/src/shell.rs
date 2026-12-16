@@ -393,6 +393,7 @@ impl Shell {
             });
             return;
         }
+        eprintln!("{}", crate::song::import::drop_log_line(paths.len()));
         let dropped = paths.iter().filter(|p| is_audio_path(p)).count();
         self.status = Some((
             drop_message(dropped, paths.len().saturating_sub(dropped)).into(),

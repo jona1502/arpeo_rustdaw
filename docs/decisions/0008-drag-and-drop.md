@@ -39,3 +39,21 @@ Eine Audio Datei auf der Song Seite legt jetzt einen Clip an. Das gilt für Date
 * Die Song Seite abonniert `FilesDropped` der Zeitleiste und ruft `SongPage::import_files`. Die Zeitleiste bekommt `AssetPeaks` als Quelle der Wellenformen. Die Zeitleiste zeigt unter den Spuren Leerzeilen, eine Ablage dort zählt als leere Fläche.
 * Clips dürfen sich auf einer Spur überlagern, das Projekt prüft das nicht (ADR 0010).
 * Wer Formate über symphonia öffnet, setzt nur `AudioProbe` neu um, die Oberfläche bleibt gleich. Dann entfällt auch die Prüfung auf die WAV Endung in `probe_files`.
+
+## Nachtrag MP3, FLAC und OGG beim Drop
+
+Der Nutzer zog eine MP3 auf die Song Seite und sah nichts. Die Datei wurde nach der Endung als "nur WAV" abgelehnt, und die Meldung stand nur sechs Sekunden klein in der Titelleiste. Dieser Nachtrag ersetzt die Entscheidung "Nur WAV" oben.
+
+### Entscheidung
+
+* **symphonia in der app.** `rustdaw_app::decode_probe::SymphoniaProbe` setzt `AudioProbe` mit symphonia 0.6.1 um (MPL 2.0, reines Rust, Pflege aktiv, laut TECHSTACK erlaubt). Aktiviert sind nur die Features `mp3`, `flac`, `ogg`, `vorbis`, `id3v1` und `id3v2`, damit ID3 Tags am Dateianfang das Erkennen nicht stören. Die Abhängigkeit ist optional hinter dem Feature `gui`. Es kommt nichts unter GPL hinzu.
+* **hound bleibt für WAV.** `AnyProbe` nimmt WAV über `HoundProbe` (geprüft, 8 bis 32 Bit, Gleitkomma) und alle anderen Endungen über symphonia. symphonia würde WAV auch lesen, aber ein Wechsel brächte nur Risiko ohne Gewinn, und `hound` ist für den Render Pfad ohnehin da.
+* **Spitzenwerte.** Wie bei WAV ein Wert je 256 Frames. Die Gesamtlänge ist beim Dekodieren nicht bekannt (MP3 ohne Kopfzeile), deshalb werden die 256er Blöcke am Ende gruppenweise auf höchstens 65 536 Werte zusammengefasst (größter Wert je Gruppe). Die Dauer ist die Zahl der dekodierten Frames durch die Abtastrate, bei MP3 kann sie um Encoder Verzögerung und Auffüllung leicht abweichen. Ein kaputtes Paket wird übersprungen, ein Fehler am Ende einer abgeschnittenen Datei beendet das Lesen mit dem, was bis dahin dekodiert ist.
+* **ui entscheidet nicht mehr nach Endung.** `probe_one` prüft nur noch, ob die Endung eine Audio Endung ist. Ob das Format lesbar ist, sagt die Leseschicht (`ProbeError::Unsupported`, etwa für AIFF). Die Meldung lautet "noch nicht unterstützt (lesbar: WAV, MP3, FLAC, OGG)". `ui` bleibt frei von symphonia und `io`.
+* **Sichtbarkeit.** Jede Ablage schreibt eine Zeile `rustdaw: Ablage: N Datei(en)` auf stderr (UI Thread, nie im Audio Thread). Eine Ablage ohne Pfad meldet "Keine Datei abgelegt", statt still zurückzukehren.
+
+### Folgen
+
+* Importierte Clips werden angezeigt, aber noch nicht abgespielt. Die Wiedergabe gehört zu Spur A.
+* Gelesen wird weiter in einem Hintergrund Task der Oberfläche. Ein langer MP3 Import dekodiert die ganze Datei einmal, der Speicherbedarf bleibt klein, weil nur die Spitzenwerte gehalten werden.
+* AIFF bleibt "nicht unterstützt", bis jemand das symphonia Feature `aiff` zuschaltet.

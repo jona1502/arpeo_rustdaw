@@ -2,7 +2,7 @@
 //! Audio Spuren), als ein einziger Undo Schritt.
 //!
 //! Alles hier ist reine Logik ohne gpui und ohne Dateizugriff. Das Lesen der Dateien steht hinter
-//! dem Trait [`AudioProbe`], den die app mit `hound` (heute) oder `symphonia` (später) umsetzt:
+//! dem Trait [`AudioProbe`], den die app mit `hound` (WAV) und `symphonia` (MP3, FLAC, OGG) umsetzt:
 //! `ui` kennt laut TECHSTACK nur `protocol` und `model`, nie `io`. Der Ablauf:
 //!
 //! 1. [`drop_target`] macht aus der Mausposition ein [`DropTarget`] (Spur und gerasteter Tick).
@@ -72,7 +72,7 @@ impl AudioProbe for NoProbe {
 pub enum Skip {
     /// Keine Audio Endung.
     NotAudio,
-    /// Audio, aber nicht WAV: Dekodierung kommt später.
+    /// Audio Endung, aber ein Format, das die Leseschicht nicht kann.
     Unsupported,
     /// Nicht lesbar.
     Unreadable(String),
@@ -252,8 +252,8 @@ pub fn name_from_path(path: &Path) -> String {
         .unwrap_or_else(|| "Audio".to_string())
 }
 
-/// Liest die Dateien nacheinander. Dateien ohne Audio Endung und Audio Formate außer WAV
-/// werden gar nicht erst geöffnet.
+/// Liest die Dateien nacheinander. Dateien ohne Audio Endung werden gar nicht erst geöffnet,
+/// bei allen anderen entscheidet die Leseschicht, ob sie das Format kann.
 pub fn probe_files(probe: &dyn AudioProbe, paths: &[PathBuf]) -> Vec<Probed> {
     paths
         .iter()
@@ -264,19 +264,9 @@ pub fn probe_files(probe: &dyn AudioProbe, paths: &[PathBuf]) -> Vec<Probed> {
         .collect()
 }
 
-/// Ob die Endung WAV ist, ohne Beachtung der Groß und Kleinschreibung.
-fn is_wav_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
-}
-
 fn probe_one(probe: &dyn AudioProbe, path: &Path) -> Result<AudioInfo, Skip> {
     if !is_audio_path(path) {
         return Err(Skip::NotAudio);
-    }
-    if !is_wav_path(path) {
-        return Err(Skip::Unsupported);
     }
     match probe.probe(path) {
         Ok(info) if info.duration_seconds.is_finite() && info.duration_seconds > 0.0 => Ok(info),
@@ -284,6 +274,11 @@ fn probe_one(probe: &dyn AudioProbe, path: &Path) -> Result<AudioInfo, Skip> {
         Err(ProbeError::Unsupported) => Err(Skip::Unsupported),
         Err(ProbeError::Unreadable(msg)) => Err(Skip::Unreadable(msg)),
     }
+}
+
+/// Zeile für stderr, wenn eine Ablage von `count` Dateien im UI Thread ankommt.
+pub fn drop_log_line(count: usize) -> String {
+    format!("rustdaw: Ablage: {count} Datei(en)")
 }
 
 /// Was ein Import erreicht hat, für die Meldung in der Titelleiste.
@@ -295,7 +290,7 @@ pub struct ImportReport {
     pub new_tracks: usize,
     /// Dateien ohne Audio Endung.
     pub non_audio: usize,
-    /// Audio Formate, die noch nicht gelesen werden.
+    /// Audio Formate, die die Leseschicht nicht kann (etwa AIFF).
     pub unsupported: usize,
     /// Nicht lesbare Dateien.
     pub unreadable: usize,
@@ -319,7 +314,10 @@ impl ImportReport {
         }
         if self.unsupported > 0 {
             let n = self.unsupported;
-            parts.push(format!("{n} {} noch nicht unterstützt (nur WAV)", files(n)));
+            parts.push(format!(
+                "{n} {} noch nicht unterstützt (lesbar: WAV, MP3, FLAC, OGG)",
+                files(n)
+            ));
         }
         if self.unreadable > 0 {
             let n = self.unreadable;
@@ -524,6 +522,7 @@ mod tests {
         fn probe(&self, path: &Path) -> Result<AudioInfo, ProbeError> {
             match path.file_name().and_then(|n| n.to_str()) {
                 Some("broken.wav") => Err(ProbeError::Unreadable("kaputt".into())),
+                Some("x.aiff") => Err(ProbeError::Unsupported),
                 Some("zero.wav") => Ok(AudioInfo {
                     duration_seconds: 0.0,
                     peaks: Vec::new(),
@@ -828,14 +827,23 @@ mod tests {
     // --- Ablehnungen und Meldungen ---
 
     #[test]
-    fn only_wav_is_read_other_formats_are_not_supported_yet() {
-        let paths = [p("/a/a.wav"), p("/a/b.mp3"), p("/a/c.txt"), p("/a/d.FLAC")];
+    fn every_audio_format_goes_to_the_probe_and_the_probe_decides() {
+        let paths = [
+            p("/a/a.wav"),
+            p("/a/b.mp3"),
+            p("/a/c.txt"),
+            p("/a/d.FLAC"),
+            p("/a/e.ogg"),
+            p("/a/x.aiff"),
+        ];
         let probed = probe_files(&fake(1.0), &paths);
-        assert_eq!(probed.len(), 4);
+        assert_eq!(probed.len(), 6);
         assert!(probed[0].result.is_ok());
-        assert_eq!(probed[1].result, Err(Skip::Unsupported));
+        assert!(probed[1].result.is_ok());
         assert_eq!(probed[2].result, Err(Skip::NotAudio));
-        assert_eq!(probed[3].result, Err(Skip::Unsupported));
+        assert!(probed[3].result.is_ok());
+        assert!(probed[4].result.is_ok());
+        assert_eq!(probed[5].result, Err(Skip::Unsupported));
     }
 
     #[test]
@@ -860,7 +868,7 @@ mod tests {
         let out = plan(
             &mut project,
             &mut assets,
-            &["/a/b.mp3", "/a/c.txt"],
+            &["/a/x.aiff", "/a/c.txt"],
             at(None, 0),
         );
         assert!(out.edit.is_none());
@@ -879,7 +887,7 @@ mod tests {
         };
         assert_eq!(
             report.message(),
-            "2 Clips angelegt, 1 Datei noch nicht unterstützt (nur WAV)"
+            "2 Clips angelegt, 1 Datei noch nicht unterstützt (lesbar: WAV, MP3, FLAC, OGG)"
         );
         let one = ImportReport {
             imported: 1,
@@ -892,6 +900,12 @@ mod tests {
             ..ImportReport::default()
         };
         assert_eq!(bad.message(), "2 Dateien nicht lesbar, 1 ignoriert");
+    }
+
+    #[test]
+    fn drop_log_line_names_the_file_count() {
+        assert_eq!(drop_log_line(1), "rustdaw: Ablage: 1 Datei(en)");
+        assert_eq!(drop_log_line(0), "rustdaw: Ablage: 0 Datei(en)");
     }
 
     // --- Edit ---
