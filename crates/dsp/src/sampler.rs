@@ -837,6 +837,78 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn rehit_starts_exactly_at_offset_while_old_voice_fades() {
+        let mut s = sampler(mono(vec![1.0; 48_000], SR), SamplerMode::OneShot);
+        s.note_on(60, 1.0, 0);
+        block(&mut s, 100);
+        s.note_on(60, 1.0, 10);
+        let (l, _) = block(&mut s, 400);
+        // Vor dem Versatz klingt nur die alte Stimme in voller Lautstaerke.
+        assert!(l[..10].iter().all(|v| (*v - 1.0).abs() < 1e-3));
+        // Genau auf dem Versatz setzt die neue Stimme voll ein, die alte blendet parallel aus.
+        assert!(l[10] > 1.9, "{}", l[10]);
+        // Die alte Stimme ist nach etwa 4 ms (192 Frames) weg, es bleibt nur die neue.
+        assert!(l[10..202].windows(2).all(|w| w[1] <= w[0] + 1e-4));
+        assert!(l[206..].iter().all(|v| (*v - 1.0).abs() < 1e-3));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rehit_fade_has_no_click() {
+        // Tiefe Sinuswelle: ihr Anstieg pro Sample ist klein, ein Sprung faellt sofort auf.
+        let wave = mono(sine(200.0, SR, 48_000), SR);
+        let mut s = sampler(wave, SamplerMode::OneShot);
+        s.note_on(60, 1.0, 0);
+        block(&mut s, 333);
+        s.note_on(60, 1.0, 17);
+        let (l, _) = block(&mut s, 600);
+        // Zwei Sinuswellen (je hoechstens 0.027 je Sample) plus die Fade Rampe (1/192).
+        assert!(max_step(&l) < 0.065, "{}", max_step(&l));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn steal_with_all_voices_busy_is_still_on_time() {
+        let mut s = sampler(mono(vec![1.0; 48_000], SR), SamplerMode::Gate);
+        for n in [60, 61, 62, 63] {
+            s.note_on(n, 1.0, 0);
+        }
+        block(&mut s, 100);
+        s.note_on(64, 1.0, 20);
+        let (l, _) = block(&mut s, 400);
+        assert!((l[19] - 4.0).abs() < 1e-3, "{}", l[19]);
+        // Fuenf Stimmen auf dem Versatz: vier alte (eine davon blendet aus) und die neue.
+        assert!(l[20] > 4.9, "{}", l[20]);
+        assert!((l[300] - 4.0).abs() < 1e-3, "{}", l[300]);
+        assert_eq!(s.active_voices(), 4);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn choke_with_many_voices_fades_all_and_new_note_is_on_time() {
+        let mut s: Sampler<4> = Sampler::new(SR);
+        s.set_params(&SamplerParams {
+            mode: SamplerMode::Gate,
+            amp_env: env(),
+            velocity_amount: 0.0,
+            choke: true,
+            ..SamplerParams::default()
+        });
+        drop(s.set_sample(Some(mono(vec![1.0; 48_000], SR))));
+        // Choke wirkt je Note, also bleibt nach jeder Note eine Stimme plus ihre Fades.
+        for (i, n) in [60, 61, 62, 63].into_iter().enumerate() {
+            s.note_on(n, 1.0, i * 10);
+        }
+        let mut l = vec![0.0; 600];
+        let mut r = vec![0.0; 600];
+        s.render(&mut l, &mut r);
+        assert_eq!(s.active_voices(), 1);
+        assert!(l[30] > 1.5, "{}", l[30]);
+        assert!(l[300..].iter().all(|v| (*v - 1.0).abs() < 1e-3));
+    }
+
+    #[test]
     fn empty_or_missing_sample_is_silent_and_safe() {
         let mut s: Sampler<4> = Sampler::new(SR);
         s.note_on(60, 1.0, 0);
