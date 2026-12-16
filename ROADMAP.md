@@ -105,12 +105,12 @@ Zuständig für alles, was man sieht und bedient.
 **Ziel** Beide Spuren können unabhängig losarbeiten. Aufwand je Spur M.
 
 ### Zusammen
-* [ ] Workspace Umbau in model, protocol, engine, dsp, io, plugins, ui und app
-* [ ] Parameter System entwerfen, mit ID, Name, Bereich, Einheit, Kurve, Standardwert, Automatisierbarkeit und Gruppe
-* [ ] Protokoll Version 1 für Befehle und Ereignisse
-* [ ] CI mit fmt, clippy und Tests, Branch Schutz auf main, Squash abgeschaltet
+* [x] Workspace Umbau in model, protocol, engine, dsp, io, plugins, ui und app
+* [x] Parameter System entwerfen, mit ID, Name, Bereich, Einheit, Kurve, Standardwert, Automatisierbarkeit und Gruppe
+* [x] Protokoll Version 1 für Befehle und Ereignisse
+* [x] CI mit fmt, clippy und Tests, Branch Schutz auf main, Squash abgeschaltet
 * [ ] Test Kit mit Offline Rendering und Referenzdateien für Audio
-* [ ] CLAUDE.md, ORCHESTRA.md und Pull Request Vorlage im Repository
+* [x] CLAUDE.md, ORCHESTRA.md und Pull Request Vorlage im Repository
 
 ### Spur A
 * [ ] Lock freier Ringpuffer für Befehle statt std Kanal
@@ -121,11 +121,11 @@ Zuständig für alles, was man sieht und bedient.
 * [ ] Pegel Daten (Peak und RMS) für die Oberfläche über Atomics
 
 ### Spur B
-* [ ] gpui Fenster mit Einzelfenster Layout und andockbaren Bereichen
-* [ ] Theme System mit hell und dunkel
-* [ ] Eingabesystem mit Tastenkürzeln und Befehlspalette
-* [ ] Undo und Redo Gerüst nach dem Command Muster
-* [ ] Drag and Drop Grundlage für Dateien, Effekte und Clips
+* [x] gpui Fenster mit Einzelfenster Layout und andockbaren Bereichen
+* [x] Theme System mit hell und dunkel
+* [x] Eingabesystem mit Tastenkürzeln und Befehlspalette
+* [x] Undo und Redo Gerüst nach dem Command Muster
+* [x] Drag and Drop Grundlage für Dateien, Effekte und Clips
 * [ ] Mock Engine, damit die Oberfläche ohne Audio entwickelt werden kann
 
 **Fertig, wenn** ein gpui Fenster Play und Stop an die echte Engine schickt, Pegel anzeigt und beide Spuren sich nicht mehr blockieren.
