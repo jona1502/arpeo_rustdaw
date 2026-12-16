@@ -246,6 +246,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_registry_has_undo_and_redo() {
+        let r = default_registry();
+        let keys = |id: &str| {
+            r.all()
+                .iter()
+                .find(|c| c.id.as_str() == id)
+                .map(|c| c.default_keys)
+        };
+        assert_eq!(keys("edit.undo"), Some(&["ctrl-z"][..]));
+        assert_eq!(keys("edit.redo"), Some(&["ctrl-shift-z", "ctrl-y"][..]));
+    }
+
+    #[test]
     fn default_registry_has_the_theme_toggle() {
         let r = default_registry();
         let theme = r
