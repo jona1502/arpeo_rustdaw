@@ -46,6 +46,7 @@ const BOTTOM_TAB_H: f32 = 28.0;
 const NO_TEMPO_SOURCE: &str = "Kein Audio Clip mit Datei gewählt";
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
+use crate::fx_params::FxKind;
 use crate::history::{
     Commands, Edit, History, HistoryJump, HistoryNav, SetTempoEdit, ToggleStepEdit,
 };
@@ -1172,6 +1173,10 @@ impl Shell {
                 self.effects.open(key, window, cx);
             }
         }
+        let project = self.song_page.read(cx).project();
+        self.effects.prune(|key| {
+            effect_logic::info(project, key).and_then(|i| FxKind::from_name(&i.effect))
+        });
         let closed = self.effects.close_stale(self.song_page.read(cx).project());
         if !closed.is_empty() {
             let focus = self.focus.clone();
@@ -1486,6 +1491,7 @@ impl Render for Shell {
         );
         self.sync_effects(window, cx);
         let effect_infos = self.effect_infos(cx);
+        self.effects.prepare(&effect_infos, &t, cx);
         let effect_windows = self.effects.render(&effect_infos, &t, window, cx);
         let frame_overlay = frame::overlay(window, &t, cx);
         let page_view = match self.page {

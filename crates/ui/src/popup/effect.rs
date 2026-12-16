@@ -5,8 +5,11 @@
 //! damit auch der Mixer Fenster öffnen kann. Die Fenster ändern kein Projekt selbst: Bypass
 //! und Entfernen gehen als Edits über die Shell (`effect_bypass`, `effect_remove`).
 //!
-//! Die Regler sind Attrappen ohne Werte. Parameter gehören nicht ins Modell, Klang und
-//! Werte liefert erst die Engine (Spur A, siehe ADR 0017).
+//! EQ, Delay, Reverb und Limiter zeigen echte Drehregler ([`crate::popup::effect_fx`]) nach der
+//! Parametertabelle der Engine. Die Werte sind Zustand der Oberfläche je Platz
+//! ([`crate::fx_values`], nicht im Modell, nicht rückgängig zu machen) und erreichen die
+//! Engine erst, wenn das Protokoll sie trägt (ADR 0019). Andere Effekte zeigen weiter
+//! Attrappen.
 
 use std::collections::HashMap;
 
@@ -19,8 +22,11 @@ use rustdaw_model::Project;
 
 use crate::assets::{Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
+use crate::fx_params::FxKind;
+use crate::fx_values::FxValues;
+use crate::popup::effect_fx::{KnobSet, fx_body};
 use crate::popup::effect_logic::{
-    EFFECT_H, EFFECT_TITLE_H, EFFECT_W, EffectInfo, EffectWindows, Key, param_labels,
+    EFFECT_TITLE_H, EFFECT_W, EffectInfo, EffectWindows, Key, param_labels,
 };
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -47,6 +53,10 @@ pub struct EffectLayer {
     drag: Option<Drag>,
     /// Ein Öffnen, das die Shell beim nächsten Zeichnen ausführt (dort gibt es das Fenster).
     pending: Option<Key>,
+    /// Reglerwerte je Platz, nur für die Sitzung (siehe [`crate::fx_values`]).
+    values: FxValues,
+    /// Die Regler der Fenster mit eingebautem Effekt.
+    knobs: HashMap<Key, KnobSet>,
 }
 
 impl EffectLayer {
@@ -58,6 +68,59 @@ impl EffectLayer {
     /// Das vorgemerkte Öffnen, einmal.
     pub fn take_request(&mut self) -> Option<Key> {
         self.pending.take()
+    }
+
+    /// Legt für jedes Fenster mit eingebautem Effekt die Regler an, wenn sie fehlen oder zu
+    /// einer anderen Art gehören, und gleicht die Farben an. Fenster mit anderen Effekten
+    /// haben keine Regler.
+    pub fn prepare(&mut self, infos: &[(Key, EffectInfo)], theme: &Theme, cx: &mut Context<Shell>) {
+        for (key, info) in infos {
+            let Some(kind) = FxKind::from_name(&info.effect) else {
+                self.knobs.remove(key);
+                continue;
+            };
+            match self.knobs.get_mut(key) {
+                Some(set) if set.kind == kind => set.set_theme(theme, cx),
+                _ => {
+                    let values = self.values.values(*key, kind);
+                    let set = KnobSet::build(*key, kind, &values, theme, cx);
+                    self.knobs.insert(*key, set);
+                }
+            }
+        }
+    }
+
+    /// Ein Regler oder Schalter hat einen neuen Wert. Die Werte merken ihn, der EQ zeichnet
+    /// seine Kurve beim nächsten Mal daraus.
+    pub fn set_param(
+        &mut self,
+        key: Key,
+        kind: FxKind,
+        index: usize,
+        value: f32,
+        cx: &mut Context<Shell>,
+    ) {
+        if self.values.set(key, kind, index, value) {
+            cx.notify();
+        }
+    }
+
+    /// Setzt alle Regler des Fensters auf ihren Standard.
+    pub fn reset_params(&mut self, key: Key, cx: &mut Context<Shell>) {
+        let Some(set) = self.knobs.get(&key) else {
+            return;
+        };
+        self.values.reset(key, set.kind);
+        set.reset(cx);
+        cx.notify();
+    }
+
+    /// Vergisst Werte und Regler von Plätzen, die leer sind oder einen anderen Effekt tragen.
+    /// `kind_of` liefert die Art des Effekts im Platz.
+    pub fn prune(&mut self, kind_of: impl Fn(Key) -> Option<FxKind>) {
+        self.values.prune(&kind_of);
+        self.knobs
+            .retain(|&key, set| kind_of(key) == Some(set.kind));
     }
 
     /// Die offenen Fenster, von hinten nach vorn.
@@ -144,7 +207,8 @@ impl EffectLayer {
             let Some(focus) = self.focus.get(key) else {
                 continue;
             };
-            out.push(effect_window(*key, info, pos, focus, theme, cx));
+            let fx = self.knobs.get(key).map(|set| (set, &self.values));
+            out.push(effect_window(*key, info, pos, focus, fx, theme, cx));
         }
         if self.drag.is_some() {
             out.push(drag_surface(window, cx));
@@ -222,6 +286,7 @@ fn effect_window(
     info: &EffectInfo,
     pos: (f32, f32),
     focus: &FocusHandle,
+    fx: Option<(&KnobSet, &FxValues)>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -236,6 +301,45 @@ fn effect_window(
         let fallback = shell.focus_handle().clone();
         shell.effects.close(key, &fallback, window, cx);
     };
+    // Bypass und Zurücksetzen in der Titelleiste. Der Klick darauf soll das Fenster nicht
+    // ziehen, deshalb hält die Hülle ihn zurück.
+    let mut header_actions = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(checkbox(
+            "effect-bypass",
+            "Bypass",
+            info.bypass,
+            &t,
+            on_bypass,
+        ));
+    if fx.is_some() {
+        header_actions = header_actions.child(
+            div()
+                .id(format!("effect-reset-{}-{}", key.0.0, key.1))
+                .flex()
+                .items_center()
+                .h(px(22.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(Hsla::from(t.border))
+                .bg(Hsla::from(t.control))
+                .text_size(px(FONT_CHIP))
+                .cursor_pointer()
+                .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                        shell.effects.reset_params(key, cx);
+                    }),
+                )
+                .child("Zurücksetzen"),
+        );
+    }
     let title_bar = div()
         .id(format!("effect-title-{}-{}", key.0.0, key.1))
         .flex()
@@ -267,6 +371,7 @@ fn effect_window(
                 .font_weight(FontWeight::MEDIUM)
                 .child(info.title.clone()),
         )
+        .child(header_actions)
         .child(
             div()
                 .id(format!("effect-close-{}-{}", key.0.0, key.1))
@@ -283,80 +388,88 @@ fn effect_window(
                 )
                 .child(icon(Icon::Close).w(px(20.0)).h(px(20.0)).text_color(text)),
         );
-    let knobs = param_labels(&info.effect).iter().fold(
-        div().flex().flex_row().flex_wrap().gap(px(14.0)),
-        |row, label| {
-            row.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .size(px(KNOB))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(Hsla::from(t.border_strong))
-                            .bg(Hsla::from(t.control)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_SMALL))
-                            .text_color(muted)
-                            .child(*label),
-                    ),
-            )
-        },
-    );
+    let remove = div()
+        .id(format!("effect-remove-{}-{}", key.0.0, key.1))
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(24.0))
+        .px(px(10.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
+        .text_size(px(FONT_CHIP))
+        .cursor_pointer()
+        .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                shell.effect_remove(key, cx);
+            }),
+        )
+        .child("Entfernen");
+    let (content, hint) = match fx {
+        Some((set, values)) => (
+            fx_body(key, set, values, &t, cx),
+            "Werte gelten nur in dieser Sitzung und wirken noch nicht auf den Klang.",
+        ),
+        None => (
+            param_labels(&info.effect)
+                .iter()
+                .fold(
+                    div().flex().flex_row().flex_wrap().gap(px(14.0)),
+                    |row, label| {
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .size(px(KNOB))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(Hsla::from(t.border_strong))
+                                        .bg(Hsla::from(t.control)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SMALL))
+                                        .text_color(muted)
+                                        .child(*label),
+                                ),
+                        )
+                    },
+                )
+                .into_any_element(),
+            "Regler folgen, sobald die Engine den Effekt liefert (Spur A).",
+        ),
+    };
     let body = div()
         .flex()
         .flex_col()
         .flex_1()
         .gap(px(12.0))
         .p(px(BODY_PAD))
+        .child(content)
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(checkbox(
-                    "effect-bypass",
-                    "Bypass",
-                    info.bypass,
-                    &t,
-                    on_bypass,
-                ))
+                .gap(px(10.0))
                 .child(
                     div()
-                        .id(format!("effect-remove-{}-{}", key.0.0, key.1))
-                        .flex()
-                        .items_center()
-                        .h(px(24.0))
-                        .px(px(10.0))
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(Hsla::from(t.border))
-                        .bg(Hsla::from(t.control))
-                        .text_size(px(FONT_CHIP))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
-                                shell.effect_remove(key, cx);
-                            }),
-                        )
-                        .child("Entfernen"),
-                ),
-        )
-        .child(knobs)
-        .child(
-            div()
-                .text_size(px(FONT_SMALL))
-                .text_color(muted)
-                .child("Regler folgen, sobald die Engine den Effekt liefert (Spur A)."),
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(FONT_SMALL))
+                        .text_color(muted)
+                        .child(hint),
+                )
+                .child(remove),
         );
     let panel = div()
         .id(format!("effect-window-{}-{}", key.0.0, key.1))
@@ -366,7 +479,6 @@ fn effect_window(
         .flex()
         .flex_col()
         .w(px(EFFECT_W))
-        .h(px(EFFECT_H))
         .rounded(px(POPUP_RADIUS))
         .border_1()
         .border_color(Hsla::from(t.border_strong))

@@ -16,11 +16,9 @@ const CASCADE: f32 = 28.0;
 /// Obere Kante des ersten neuen Fensters in Pixeln.
 const DEFAULT_Y: f32 = 120.0;
 /// Breite eines Effektfensters in Pixeln.
-pub const EFFECT_W: f32 = 300.0;
+pub const EFFECT_W: f32 = 380.0;
 /// Höhe der Titelleiste in Pixeln.
 pub const EFFECT_TITLE_H: f32 = 30.0;
-/// Gesamthöhe eines Effektfensters in Pixeln.
-pub const EFFECT_H: f32 = 236.0;
 
 /// Was die Ansicht über den Effekt eines Platzes wissen muss.
 #[derive(Clone, Debug, PartialEq, Eq)]
