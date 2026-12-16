@@ -1,5 +1,6 @@
-//! Piano Roll v1, Spur B. Hier nur die Logik ohne gpui, die Ansicht folgt später.
+//! Piano Roll v1, Spur B: Notenlogik und Geometrie ohne gpui, dazu die Ansicht.
 
+pub mod geometry;
 pub mod notes;
 
 use rustdaw_model::{ClipContent, ClipId, Note, Project, TrackId};
