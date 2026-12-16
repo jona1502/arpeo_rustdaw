@@ -89,10 +89,14 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
     ContextGroup {
         title: "Zeitleiste",
         rows: &[
-            ("Entf / Rücktaste", "Gewählten Clip löschen"),
+            ("Entf / Rücktaste", "Gewählte Clips löschen"),
+            ("Strg+A", "Alle Clips wählen"),
             ("Strg+D", "Gewählten Clip direkt dahinter duplizieren"),
             ("S", "Gewählten Clip am Abspielkopf teilen"),
-            ("Esc", "Laufenden Zug oder offenes Clip Menü abbrechen"),
+            (
+                "Esc",
+                "Laufenden Zug oder offenes Clip Menü abbrechen, sonst Auswahl aufheben",
+            ),
             (
                 "Alt beim Ziehen",
                 "Clip oder Sektion frei verschieben oder kürzen, ohne Raster",
@@ -147,6 +151,22 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Tempo ändern (mit Umschalt schneller)",
             ),
             ("Doppelklick auf einen MIDI Clip", "Piano Roll öffnen"),
+            (
+                "Umschalt oder Strg und Klick auf einen Clip",
+                "Clip zur Auswahl hinzufügen oder aus ihr entfernen",
+            ),
+            (
+                "Ziehen auf leerer Fläche",
+                "Rahmen aufziehen und alle Clips darin wählen (mit Umschalt ergänzen)",
+            ),
+            (
+                "Ziehen mit dem Rahmenwerkzeug",
+                "Rahmen aufziehen, auch von einem Clip aus",
+            ),
+            (
+                "Klick mit der Schere",
+                "Clip an der Maus teilen, eingerastet (mit Alt frei)",
+            ),
             (
                 "Rechtsklick auf einen Clip",
                 "Menü: Umbenennen, Duplizieren, Teilen, Löschen, Farbe",
@@ -412,7 +432,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn timeline_lists_selection_marquee_and_scissors() {
         let groups = all_groups(&default_registry());
         let timeline = rows_of(&groups, "Zeitleiste");
