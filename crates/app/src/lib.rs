@@ -8,6 +8,7 @@ pub mod audio_probe;
 pub mod bridge;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
+pub mod offline;
 #[cfg(feature = "audio")]
 pub mod stream_host;
 #[cfg(feature = "gui")]
