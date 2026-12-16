@@ -13,24 +13,27 @@ pub const GROUP_GAP: f32 = 10.0;
 pub const STEPS_PER_BEAT: usize = 4;
 
 /// Nummer der Gruppe, zu der `step` gehört. Eine Gruppengröße 0 bildet keine Gruppen.
-pub fn group_of(_step: usize, _group: usize) -> usize {
-    0
+pub fn group_of(step: usize, group: usize) -> usize {
+    step.checked_div(group).unwrap_or(0)
 }
 
 /// Ob `step` eine neue Gruppe beginnt. Der erste Step beginnt nie eine neue Gruppe, er steht
 /// ohnehin am Anfang.
-pub fn starts_group(_step: usize, _group: usize) -> bool {
-    false
+pub fn starts_group(step: usize, group: usize) -> bool {
+    group > 0 && step > 0 && step.is_multiple_of(group)
 }
 
 /// Linke Kante des Pads `step`.
-pub fn pad_x(_step: usize, _group: usize) -> f32 {
-    0.0
+pub fn pad_x(step: usize, group: usize) -> f32 {
+    step as f32 * (PAD_W + PAD_GAP) + group_of(step, group) as f32 * GROUP_GAP
 }
 
 /// Breite aller `count` Pads samt Lücken, 0 ohne Pads.
-pub fn pads_width(_count: usize, _group: usize) -> f32 {
-    0.0
+pub fn pads_width(count: usize, group: usize) -> f32 {
+    match count {
+        0 => 0.0,
+        n => pad_x(n - 1, group) + PAD_W,
+    }
 }
 
 #[cfg(test)]
@@ -38,7 +41,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn steps_fall_into_groups_of_a_beat() {
         assert_eq!(group_of(0, 4), 0);
         assert_eq!(group_of(3, 4), 0);
@@ -48,7 +50,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_the_first_step_of_a_later_group_starts_one() {
         let starts: Vec<usize> = (0..16).filter(|&s| starts_group(s, 4)).collect();
         assert_eq!(starts, vec![4, 8, 12]);
@@ -56,7 +57,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pads_leave_a_gap_at_each_beat() {
         assert_eq!(pad_x(0, 4), 0.0);
         assert_eq!(pad_x(3, 4), 3.0 * (PAD_W + PAD_GAP));
@@ -66,7 +66,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn width_ends_at_the_last_pad() {
         assert_eq!(pads_width(0, 4), 0.0);
         assert_eq!(pads_width(1, 4), PAD_W);

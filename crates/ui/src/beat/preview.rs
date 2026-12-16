@@ -12,13 +12,24 @@ pub enum MarkStyle {
 
 /// Lage der aktiven Steps im Block als Anteil der Blockbreite, jeweils die Mitte des Steps,
 /// aufsteigend. Ohne Steps leer.
-pub fn step_marks(_steps: &[bool]) -> Vec<f32> {
-    Vec::new()
+pub fn step_marks(steps: &[bool]) -> Vec<f32> {
+    let len = steps.len() as f32;
+    steps
+        .iter()
+        .enumerate()
+        .filter(|(_, on)| **on)
+        .map(|(i, _)| (i as f32 + 0.5) / len)
+        .collect()
 }
 
 /// Zeichenart der Steps. Mehr als die Hälfte an ergibt Striche, sonst Punkte.
-pub fn mark_style(_steps: &[bool]) -> MarkStyle {
-    MarkStyle::Dots
+pub fn mark_style(steps: &[bool]) -> MarkStyle {
+    let on = steps.iter().filter(|on| **on).count();
+    if on * 2 > steps.len() {
+        MarkStyle::Ticks
+    } else {
+        MarkStyle::Dots
+    }
 }
 
 #[cfg(test)]
@@ -30,7 +41,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn marks_sit_in_the_middle_of_active_steps() {
         assert_eq!(
             step_marks(&steps(&[0, 4, 15], 16)),
@@ -41,7 +51,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dense_patterns_become_ticks() {
         assert_eq!(mark_style(&steps(&[0, 4, 8, 12], 16)), MarkStyle::Dots);
         assert_eq!(

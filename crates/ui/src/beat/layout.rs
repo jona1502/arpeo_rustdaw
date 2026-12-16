@@ -35,25 +35,48 @@ pub const ZOOM_FACTOR: f32 = 1.25;
 /// Die Anordnung ist so hoch wie Lineal und Zeilen, mindestens [`MIN_ARRANGE_H`] und höchstens
 /// [`MAX_ARRANGE_SHARE`] der Höhe, nie mehr als die ganze Höhe. Der Editor bekommt den Rest.
 /// Maximiert bekommt der Editor alles. Eine negative oder ungültige Höhe gilt als 0.
-pub fn split(_body_h: f32, _rows: usize, _maximized: bool) -> (f32, f32) {
-    (0.0, 0.0)
+pub fn split(body_h: f32, rows: usize, maximized: bool) -> (f32, f32) {
+    let body = if body_h.is_finite() {
+        body_h.max(0.0)
+    } else {
+        0.0
+    };
+    if maximized {
+        return (0.0, body);
+    }
+    let wanted = RULER_H + rows as f32 * ARRANGE_ROW_H;
+    let top = wanted
+        .min(body * MAX_ARRANGE_SHARE)
+        .max(MIN_ARRANGE_H)
+        .min(body);
+    (top, body - top)
 }
 
 /// Linke Kante des Takts `bar` (von 0 an) in der Anordnung.
-pub fn bar_x(_bar: usize, _bar_w: f32) -> f32 {
-    0.0
+pub fn bar_x(bar: usize, bar_w: f32) -> f32 {
+    bar as f32 * bar_w
 }
 
 /// Lage des Abspielkopfs in der Anordnung für den Step `step` einer Schleife mit
 /// `steps_per_bar` Steps im ersten Takt. Ohne Steps steht er am Anfang.
-pub fn playhead_x(_step: u16, _steps_per_bar: usize, _bar_w: f32) -> f32 {
-    0.0
+pub fn playhead_x(step: u16, steps_per_bar: usize, bar_w: f32) -> f32 {
+    if steps_per_bar == 0 {
+        return 0.0;
+    }
+    f32::from(step) * bar_w / steps_per_bar as f32
 }
 
 /// Taktbreite nach einem Zoom Klick, geklemmt auf [`BAR_W_MIN`] bis [`BAR_W_MAX`]. Eine
 /// ungültige Breite fällt auf [`BAR_W_DEFAULT`] zurück.
-pub fn zoom(_bar_w: f32, _dir: ZoomDir) -> f32 {
-    0.0
+pub fn zoom(bar_w: f32, dir: ZoomDir) -> f32 {
+    if !bar_w.is_finite() || bar_w <= 0.0 {
+        return BAR_W_DEFAULT;
+    }
+    let next = match dir {
+        ZoomDir::In => bar_w * ZOOM_FACTOR,
+        ZoomDir::Out => bar_w / ZOOM_FACTOR,
+    };
+    next.clamp(BAR_W_MIN, BAR_W_MAX)
 }
 
 #[cfg(test)]
@@ -61,7 +84,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn split_fits_the_arrangement_to_its_rows() {
         let (top, bottom) = split(800.0, 4, false);
         assert_eq!(top, RULER_H + 4.0 * ARRANGE_ROW_H);
@@ -69,7 +91,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn split_keeps_a_minimum_and_a_maximum_share() {
         let (top, _) = split(800.0, 0, false);
         assert_eq!(top, MIN_ARRANGE_H);
@@ -79,7 +100,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn split_never_exceeds_the_height() {
         let (top, bottom) = split(100.0, 6, false);
         assert!(top <= 100.0);
@@ -90,13 +110,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn maximized_editor_takes_everything() {
         assert_eq!(split(700.0, 6, true), (0.0, 700.0));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bars_and_playhead_follow_the_bar_width() {
         assert_eq!(bar_x(0, 80.0), 0.0);
         assert_eq!(bar_x(3, 80.0), 240.0);
@@ -107,7 +125,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_steps_and_clamps() {
         assert_eq!(zoom(80.0, ZoomDir::In), 100.0);
         assert_eq!(zoom(100.0, ZoomDir::Out), 80.0);

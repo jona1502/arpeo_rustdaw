@@ -40,7 +40,7 @@ impl EditorTab {
 
     /// Ob der Reiter schon Inhalt hat. Clips und Devices sind Platzhalter.
     pub fn available(self) -> bool {
-        false
+        matches!(self, EditorTab::Steps | EditorTab::PianoRoll)
     }
 }
 
@@ -99,7 +99,42 @@ impl Placeholder {
 
     /// Hinweis beim Überfahren: was fehlt und wo es entschieden wird.
     pub fn tip(self) -> &'static str {
-        ""
+        match self {
+            Placeholder::AddToSong => {
+                "Add to Song braucht Patterns im Modell und ClipContent::Pattern (ADR 0016)"
+            }
+            Placeholder::PatternChoice => {
+                "Heute gibt es nur die eine Schleife der Engine, Patterns kommen mit ADR 0016"
+            }
+            Placeholder::PatternAdd => "Neue Patterns brauchen Pattern im Modell (ADR 0016)",
+            Placeholder::StepCount => {
+                "Die Engine spielt fest 16 Steps, die Länge kommt mit Pattern::length (ADR 0016)"
+            }
+            Placeholder::Swing => "Swing ist offene Frage 5 in ADR 0016, gerechnet von Spur A",
+            Placeholder::Probability => {
+                "Wahrscheinlichkeit pro Step kennt weder Modell noch Engine (ADR 0016 Nachtrag)"
+            }
+            Placeholder::ChannelMuteSolo => {
+                "Stumm und Solo pro Channel kommen mit Channel im Modell (ADR 0016)"
+            }
+            Placeholder::RecordArm => {
+                "Aufnahme in eine Pattern Zeile gibt es noch nicht (ADR 0016 Nachtrag)"
+            }
+            Placeholder::SampleChoice => {
+                "Die Sample Wahl braucht ChannelSource::Sample im Modell (ADR 0016)"
+            }
+            Placeholder::ChannelVolume => {
+                "Die Lautstärke pro Channel kommt mit Channel::volume_db (ADR 0016)"
+            }
+            Placeholder::ChannelPan => "Das Panorama pro Channel kommt mit Channel::pan (ADR 0016)",
+            Placeholder::SampleEditor => {
+                "Start, Ende und Tonhöhe braucht der Sampler von Spur A und das Modell (ADR 0016 Nachtrag)"
+            }
+            Placeholder::ClipsTab => "Der Clip Launcher gehört zu M5 (ADR 0016 Nachtrag)",
+            Placeholder::DevicesTab => {
+                "Instrumente und Effekte pro Channel brauchen Channel::target (ADR 0016)"
+            }
+        }
     }
 }
 
@@ -131,8 +166,12 @@ impl BeatUi {
 
     /// Wechselt den Reiter. Platzhalter Reiter lassen sich nicht wählen. Liefert `true` bei
     /// einer Änderung.
-    pub fn select_tab(&mut self, _tab: EditorTab) -> bool {
-        false
+    pub fn select_tab(&mut self, tab: EditorTab) -> bool {
+        if !tab.available() || self.tab == tab {
+            return false;
+        }
+        self.tab = tab;
+        true
     }
 
     /// Ob der Editor die ganze Höhe bekommt.
@@ -141,7 +180,9 @@ impl BeatUi {
     }
 
     /// Maximiert den Editor oder stellt die Anordnung wieder her.
-    pub fn toggle_maximized(&mut self) {}
+    pub fn toggle_maximized(&mut self) {
+        self.maximized = !self.maximized;
+    }
 
     /// Ob der Ordner Samples in der Seitenleiste aufgeklappt ist.
     pub fn samples_open(&self) -> bool {
@@ -149,7 +190,9 @@ impl BeatUi {
     }
 
     /// Klappt den Ordner Samples auf oder zu.
-    pub fn toggle_samples(&mut self) {}
+    pub fn toggle_samples(&mut self) {
+        self.samples_open = !self.samples_open;
+    }
 
     /// Breite eines Takts in der Anordnung.
     pub fn bar_w(&self) -> f32 {
@@ -157,8 +200,11 @@ impl BeatUi {
     }
 
     /// Zoomt die Anordnung. Liefert `true`, wenn sich die Breite geändert hat.
-    pub fn zoom(&mut self, _dir: ZoomDir) -> bool {
-        false
+    pub fn zoom(&mut self, dir: ZoomDir) -> bool {
+        let next = layout::zoom(self.bar_w, dir);
+        let changed = next != self.bar_w;
+        self.bar_w = next;
+        changed
     }
 }
 
@@ -174,7 +220,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_steps_and_piano_roll_have_content() {
         assert!(EditorTab::Steps.available());
         assert!(EditorTab::PianoRoll.available());
@@ -183,7 +228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_placeholder_names_its_reason() {
         for p in Placeholder::ALL {
             let tip = p.tip();
@@ -196,7 +240,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tab_selection_skips_placeholders() {
         let mut ui = BeatUi::default();
         assert!(ui.select_tab(EditorTab::PianoRoll));
@@ -208,7 +251,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggles_flip_and_flip_back() {
         let mut ui = BeatUi::default();
         assert!(!ui.maximized());
@@ -222,7 +264,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_reports_only_real_changes() {
         let mut ui = BeatUi::default();
         assert!(ui.zoom(ZoomDir::In));
