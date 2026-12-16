@@ -20,3 +20,9 @@ Checkpoint 3 von M1: Ein gpui Fenster schickt Play und Stop an die echte Engine 
 * Zwischen zwei Polls ohne neuen Audio Block meldet die Bridge Peak 0, der gehaltene Wert der Anzeige fällt dann einfach weiter.
 * `run()` aus 0003 hat jetzt den Parameter `link`, und `ui` nutzt `model` und `protocol`.
 * Das Step Grid kann `EngineLink` über `ShellState` oder eine eigene Ansicht nutzen und `Command::ToggleStep` senden. Die Verdrahtung gehört nicht zu dieser Entscheidung.
+
+## Nachtrag Step Grid
+
+* Das Step Grid meldet Klicks als `Command` per gpui `EventEmitter`, die Shell abonniert es und schickt den Befehl über ihren einzigen `EngineLink`. Ereignisse aus dem Poll reicht die Shell an das Grid weiter.
+* Die Startdaten der Spuren liest app aus der Engine, bevor sie in den Audio Callback wandert, und übergibt sie `rustdaw_ui::run(link, rows)`. Die Oberfläche kennt die Engine weiterhin nicht.
+* Ändert die Engine ihr Muster später selbst, ist das Grid nicht synchron. Dafür fehlt noch ein Ereignis im Protokoll.
