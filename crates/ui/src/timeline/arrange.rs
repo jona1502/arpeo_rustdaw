@@ -524,6 +524,28 @@ fn label_span(x0: f32, x1: f32, name: &str) -> (f32, f32) {
     (start, start + width)
 }
 
+/// Sektionen und Akkorde, wie sie während des Ziehens aussehen sollen. Die Zeichnung nimmt
+/// sie statt der Listen des Projekts, das Projekt selbst ändert sich erst mit dem Edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrangePreview {
+    /// Die Sektionen mit dem gezogenen an der neuen Stelle.
+    pub sections: Vec<Section>,
+    /// Die Akkorde mit dem gezogenen an der neuen Stelle, sortiert.
+    pub chords: Vec<ChordMark>,
+}
+
+impl ArrangePreview {
+    /// Vorschau mit der Sektion `id` an Beginn und Länge `to`.
+    pub fn section(_project: &Project, _id: SectionId, _to: (Tick, Tick)) -> Self {
+        unimplemented!()
+    }
+
+    /// Vorschau mit dem Akkord bei `from` an der Stelle `to`.
+    pub fn chord(_project: &Project, _from: Tick, _to: Tick) -> Self {
+        unimplemented!()
+    }
+}
+
 /// Fügt `section` nach Beginn sortiert ein.
 fn insert_section(sections: &mut Vec<Section>, section: Section) {
     let at = sections.partition_point(|s| s.start <= section.start);
@@ -1135,6 +1157,25 @@ mod tests {
         del.revert_project(&mut p);
         assert_eq!(p.chords, base);
         assert!(!add.label().is_empty() && !moved.label().is_empty() && !del.label().is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn preview_moves_one_item_and_keeps_the_rest() {
+        let p = three();
+        let v = ArrangePreview::section(&p, SectionId(2), (Tick(5 * BAR), Tick(3 * BAR)));
+        assert_eq!(v.sections[1].start, Tick(5 * BAR));
+        assert_eq!(v.sections[1].length, Tick(3 * BAR));
+        assert_eq!(v.sections[1].name, "B");
+        assert_eq!(v.sections.len(), 3);
+        assert_eq!(v.chords, p.chords);
+
+        let c = project_with(vec![], vec![chord(0, "C"), chord(3840, "Am")]);
+        let v = ArrangePreview::chord(&c, Tick(0), Tick(7680));
+        assert_eq!(v.chords, vec![chord(3840, "Am"), chord(7680, "C")]);
+        assert_eq!(v.sections, c.sections);
+        // Unbekannter Akkord: unverändert.
+        assert_eq!(ArrangePreview::chord(&c, Tick(5), Tick(9)).chords, c.chords);
     }
 
     #[test]
