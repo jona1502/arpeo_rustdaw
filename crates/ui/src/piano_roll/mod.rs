@@ -2,6 +2,7 @@
 
 pub mod geometry;
 pub mod notes;
+pub mod scale;
 pub mod view;
 pub mod wiring;
 
