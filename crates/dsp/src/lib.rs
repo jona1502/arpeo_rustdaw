@@ -2,6 +2,8 @@
 
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
+/// Bitcrusher mit Bittiefe, Abtastraten Reduktion und Mischung.
+pub mod bitcrusher;
 /// Stereo Chorus mit zwei oder drei modulierten Stimmen pro Seite.
 pub mod chorus;
 /// Stereo Kompressor mit weichem Knie, externem Sidechain und Parallelmix.
