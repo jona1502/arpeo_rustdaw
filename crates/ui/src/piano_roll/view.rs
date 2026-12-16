@@ -26,6 +26,7 @@
 //! Pro Bild klont die Ansicht die Notenliste und die Auswahl für den Zeichner. Gezeichnet werden
 //! nur sichtbare Zeilen, Linien und Noten.
 
+mod drag;
 mod header;
 mod keys;
 mod mouse;
@@ -43,13 +44,14 @@ use gpui::{
 };
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, Tick, TimeSig, TrackId};
 
+use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
 use super::chords::Chord;
 use super::geometry::{
-    KEYS_W, ROW_H, clamp_scroll_y, indices_of, initial_scroll_y, split_heights, y_to_pitch_clamped,
+    KEYS_W, ROW_H, clamp_scroll_y, initial_scroll_y, split_heights, y_to_pitch_clamped,
     y_to_velocity,
 };
-use super::notes::{Grid, move_notes, resize_note, set_velocity, sort_notes};
+use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
 use super::step_input::StepInput;
 use crate::design::FONT_LABEL;
@@ -90,92 +92,6 @@ struct Open {
     color: Option<Rgb>,
     /// Aktuelle Noten, sortiert. Während eines Zugs die Vorschau.
     notes: Vec<Note>,
-}
-
-/// Was gezogen wird.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DragKind {
-    Move,
-    Resize,
-    Velocity,
-}
-
-impl DragKind {
-    fn label(self) -> &'static str {
-        match self {
-            DragKind::Move => NotesEdit::MOVE,
-            DragKind::Resize => NotesEdit::RESIZE,
-            DragKind::Velocity => NotesEdit::VELOCITY,
-        }
-    }
-}
-
-/// Zeigerstand eines Zugs in Noten Einheiten.
-#[derive(Clone, Copy, Debug)]
-struct Pointer {
-    /// Tick unter dem Zeiger, ungerundet.
-    tick: f64,
-    /// Tonhöhe der Zeile unter dem Zeiger, am Rand geklemmt.
-    pitch: u8,
-    /// Velocity zur Höhe in der Velocity Spur.
-    velocity: u8,
-}
-
-/// Ein laufender Zug. Rechnet die Vorschau aus dem Stand beim Anfassen, ohne Zustand zu ändern.
-struct Drag {
-    kind: DragKind,
-    /// Noten beim Anfassen.
-    base: Vec<Note>,
-    /// Gezogene Noten als Indizes in `base`, aufsteigend.
-    sel_idx: Vec<usize>,
-    /// Die gezogenen Noten als Werte, um sie nach dem Sortieren wiederzufinden.
-    sel_vals: Vec<Note>,
-    /// Zeiger beim Anfassen.
-    anchor: Pointer,
-}
-
-impl Drag {
-    fn begin(kind: DragKind, base: &[Note], sel_idx: Vec<usize>, anchor: Pointer) -> Self {
-        let sel_vals = sel_idx
-            .iter()
-            .filter_map(|i| base.get(*i).copied())
-            .collect();
-        Self {
-            kind,
-            base: base.to_vec(),
-            sel_idx,
-            sel_vals,
-            anchor,
-        }
-    }
-
-    /// Notenliste und Auswahl (Indizes in der neuen Liste) beim Zeigerstand `p`.
-    fn preview(&self, p: Pointer, grid: Grid) -> (Vec<Note>, Vec<usize>) {
-        match self.kind {
-            DragKind::Move => {
-                let dt = (p.tick - self.anchor.tick).round() as i64;
-                let dp = i32::from(p.pitch) - i32::from(self.anchor.pitch);
-                let after = move_notes(&self.base, &self.sel_idx, dt, dp, grid);
-                // Dieselbe Verschiebung allein auf den gewählten Noten gibt ihre neuen Werte.
-                let all: Vec<usize> = (0..self.sel_vals.len()).collect();
-                let moved = move_notes(&self.sel_vals, &all, dt, dp, grid);
-                let sel = indices_of(&after, &moved);
-                (after, sel)
-            }
-            DragKind::Resize => {
-                let end = Tick(p.tick.max(0.0).round() as u64);
-                let after = self.sel_idx.first().map_or_else(
-                    || self.base.clone(),
-                    |i| resize_note(&self.base, *i, end, grid),
-                );
-                (after, self.sel_idx.clone())
-            }
-            DragKind::Velocity => (
-                set_velocity(&self.base, &self.sel_idx, p.velocity),
-                self.sel_idx.clone(),
-            ),
-        }
-    }
 }
 
 /// Aufteilung der Fläche der Ansicht.
@@ -478,86 +394,5 @@ impl Render for PianoRollView {
                 .w_full()
                 .flex_1(),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn n(start: u64, length: u64, pitch: u8) -> Note {
-        Note {
-            start: Tick(start),
-            length: Tick(length),
-            pitch,
-            velocity: 80,
-        }
-    }
-
-    fn grid() -> Grid {
-        Grid {
-            snap: Snap::Div(4),
-            meter: TimeSig::COMMON,
-        }
-    }
-
-    fn at(tick: f64, pitch: u8, velocity: u8) -> Pointer {
-        Pointer {
-            tick,
-            pitch,
-            velocity,
-        }
-    }
-
-    #[test]
-    fn moving_follows_the_pointer_and_keeps_the_selection() {
-        let base = vec![n(0, 480, 60), n(960, 480, 64)];
-        let drag = Drag::begin(DragKind::Move, &base, vec![0], at(100.0, 60, 0));
-        let (after, sel) = drag.preview(at(1060.0, 62, 0), grid());
-        assert_eq!(after, vec![n(960, 480, 62), n(960, 480, 64)]);
-        assert_eq!(sel, vec![0]);
-        // Nach dem Sortieren steht die gezogene Note woanders, die Auswahl folgt ihr.
-        let (after, sel) = drag.preview(at(100.0 + 1920.0, 70, 0), grid());
-        assert_eq!(after, vec![n(960, 480, 64), n(1920, 480, 70)]);
-        assert_eq!(sel, vec![1]);
-    }
-
-    #[test]
-    fn moving_back_to_the_start_changes_nothing() {
-        let base = vec![n(0, 480, 60), n(960, 480, 64)];
-        let drag = Drag::begin(DragKind::Move, &base, vec![1], at(1000.0, 64, 0));
-        let (after, sel) = drag.preview(at(1000.0, 64, 0), grid());
-        assert_eq!(after, base);
-        assert_eq!(sel, vec![1]);
-    }
-
-    #[test]
-    fn resizing_moves_the_end_to_the_pointer() {
-        let base = vec![n(0, 480, 60), n(960, 480, 64)];
-        let drag = Drag::begin(DragKind::Resize, &base, vec![0], at(480.0, 60, 0));
-        let (after, sel) = drag.preview(at(1900.0, 60, 0), grid());
-        assert_eq!(after[0].length, Tick(1920));
-        assert_eq!(after[1], base[1]);
-        assert_eq!(sel, vec![0]);
-        // Nie kürzer als ein Rasterschritt.
-        let (after, _) = drag.preview(at(-50.0, 60, 0), grid());
-        assert_eq!(after[0].length, Tick(960));
-    }
-
-    #[test]
-    fn velocity_drag_sets_all_selected_notes() {
-        let base = vec![n(0, 480, 60), n(960, 480, 64), n(1920, 480, 67)];
-        let drag = Drag::begin(DragKind::Velocity, &base, vec![0, 2], at(0.0, 0, 90));
-        let (after, sel) = drag.preview(at(0.0, 0, 33), grid());
-        let vel: Vec<u8> = after.iter().map(|x| x.velocity).collect();
-        assert_eq!(vel, vec![33, 80, 33]);
-        assert_eq!(sel, vec![0, 2]);
-    }
-
-    #[test]
-    fn drag_labels_match_the_edit_labels() {
-        assert_eq!(DragKind::Move.label(), NotesEdit::MOVE);
-        assert_eq!(DragKind::Resize.label(), NotesEdit::RESIZE);
-        assert_eq!(DragKind::Velocity.label(), NotesEdit::VELOCITY);
     }
 }

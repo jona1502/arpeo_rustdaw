@@ -9,7 +9,8 @@ use super::super::geometry::{
     y_to_velocity,
 };
 use super::super::notes::{NotePart, hit_test, place_chord, place_note};
-use super::{Drag, DragKind, Layout, NotesEdit, PianoRollView, Pointer};
+use super::drag::{Drag, DragKind, Pointer};
+use super::{Layout, NotesEdit, PianoRollView};
 use crate::timeline::input::{WHEEL_LINE_PX, Wheel, wheel_action};
 
 impl PianoRollView {
