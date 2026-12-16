@@ -386,7 +386,7 @@ impl DragState {
         self.drag.take().is_some()
     }
 
-    /// Beendet den Zug. Liefert den Edit, wenn sich etwas geändert hat. Mit `copy` (Alt beim
+    /// Beendet den Zug. Liefert den Edit, wenn sich etwas geändert hat. Mit `copy` (Strg beim
     /// Loslassen) entsteht beim Verschieben eine Kopie mit der Kennung aus `new_id`, das
     /// Original bleibt. `new_id` wird nur aufgerufen, wenn wirklich eine Kopie entsteht.
     pub fn finish(
@@ -421,7 +421,7 @@ pub enum ClipEditKind {
     Delete,
     /// Direkt hinter dem Original dupliziert.
     Duplicate,
-    /// Mit Alt gezogen: Kopie an anderer Stelle.
+    /// Mit Strg gezogen: Kopie an anderer Stelle.
     Copy,
     /// Per Doppelklick neu angelegt (leerer MIDI Clip).
     Create,

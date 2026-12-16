@@ -13,7 +13,7 @@
 //!
 //! # Clips bearbeiten
 //!
-//! Mit dem Werkzeug Auswahl lassen sich Clips ziehen (verschieben, Alt beim Loslassen kopiert),
+//! Mit dem Werkzeug Auswahl lassen sich Clips ziehen (verschieben, Strg beim Loslassen kopiert),
 //! an den Rändern kürzen, mit Entf oder Rücktaste löschen und mit Strg+D duplizieren (siehe
 //! [`super::edit`]). Während des Ziehens ändert sich das Projekt nicht, die Ansicht zeichnet nur
 //! eine Vorschau. Beim Loslassen meldet sie genau ein [`TimelineEvent::Edit`]. Sie spiegelt den
@@ -500,7 +500,7 @@ impl TimelineView {
         self.sync_width();
         if self.drag.is_dragging() {
             if event.pressed_button == Some(MouseButton::Left) {
-                let pointer = self.pointer(event.position, event.modifiers.alt);
+                let pointer = self.pointer(event.position, event.modifiers.control);
                 self.drag.update(&self.project, self.snap, pointer);
             } else {
                 // Die Taste wurde ausserhalb losgelassen, ohne dass wir es erfuhren.
@@ -527,7 +527,7 @@ impl TimelineView {
         }
     }
 
-    /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Alt beim Loslassen
+    /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Strg beim Loslassen
     /// macht aus dem Verschieben eine Kopie.
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         if self.arrange_drag.is_some() {
@@ -538,7 +538,7 @@ impl TimelineView {
             return;
         }
         let project = &mut self.project;
-        let edit = self.drag.finish(event.modifiers.alt, || {
+        let edit = self.drag.finish(event.modifiers.control, || {
             Arc::make_mut(project).next_clip_id()
         });
         if let Some(edit) = edit {
@@ -651,7 +651,7 @@ impl TimelineView {
                         y,
                     )
                     .map_or(GrabZone::Body, |(_, _, zone)| zone);
-                    let pointer = self.pointer(event.position, event.modifiers.alt);
+                    let pointer = self.pointer(event.position, event.modifiers.control);
                     self.drag.begin(&self.project, track, clip, zone, pointer);
                 }
                 cx.notify();
