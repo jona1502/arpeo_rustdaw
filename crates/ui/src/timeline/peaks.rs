@@ -12,7 +12,9 @@
 
 use std::collections::HashMap;
 
-use rustdaw_model::{Clip, ClipId, Tick};
+use rustdaw_model::{Clip, ClipId, PPQ, Tick};
+
+use super::viewport::{MAX_PX_PER_TICK, MIN_PX_PER_TICK};
 
 /// Gewünschter Abstand der Spalten in Pixel, bei der gerundeten Zoomstufe.
 pub const COLUMN_PX: f32 = 2.0;
@@ -39,29 +41,75 @@ pub struct PlaceholderPeaks;
 impl PeakSource for PlaceholderPeaks {
     fn peaks(&self, clip: &Clip, columns: usize, out: &mut Vec<f32>) {
         out.clear();
-        let _ = (clip, columns);
+        if columns == 0 {
+            return;
+        }
+        out.reserve(columns);
+        let seed = u64::from(clip.id.0)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(1);
+        // Hüllkurve: eine Zelle je zwei Takte (4/4), mindestens zwei. Zwischen den Zellen
+        // wird weich übergeblendet, so entstehen Phrasen mit Pausen dazwischen.
+        let cells = (clip.length.0 / (PPQ * 8)).clamp(2, 4096);
+        let cells_f = cells as f32;
+        for i in 0..columns {
+            let t = (i as f32 + 0.5) / columns as f32;
+            let pos = t * cells_f;
+            let cell = pos.floor();
+            let frac = pos - cell;
+            let smooth = frac * frac * (3.0 - 2.0 * frac);
+            let k = cell as u64;
+            let a = unit(seed, k);
+            let b = unit(seed, k + 1);
+            let phrase = a + (b - a) * smooth;
+            let envelope = 0.1 + 0.9 * phrase.powf(1.4);
+            // Rauschen je Spalte: ein Spitzenwert schwankt, ohne je ganz zu verschwinden.
+            let grain = 0.4 + 0.6 * unit(seed ^ 0xa5a5_a5a5_a5a5_a5a5, i as u64);
+            out.push((envelope * grain).clamp(0.0, 1.0));
+        }
     }
+}
+
+/// SplitMix64: kleiner, guter Hash für Zahlen, ohne Abhängigkeit.
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Zufallszahl in `0.0..1.0`, bestimmt von Startwert und Index.
+fn unit(seed: u64, index: u64) -> f32 {
+    // Obere 24 Bit passen genau in die Mantisse eines f32.
+    (mix(seed ^ mix(index)) >> 40) as f32 / (1u64 << 24) as f32
 }
 
 /// Zoomstufe zu einem Maßstab: eine Stufe ist eine halbe Oktave. Größerer Maßstab, größere
 /// Stufe. Ungültige Werte (NaN, 0, negativ) ergeben die kleinste Stufe.
 pub fn zoom_level(px_per_tick: f64) -> i32 {
-    let _ = px_per_tick;
-    i32::MAX
+    let ppt = if px_per_tick.is_finite() && px_per_tick > 0.0 {
+        px_per_tick.clamp(MIN_PX_PER_TICK, MAX_PX_PER_TICK)
+    } else {
+        MIN_PX_PER_TICK
+    };
+    (ppt.log2() * 2.0).floor() as i32
 }
 
 /// Maßstab, für den die Puffer einer Stufe berechnet werden, Pixel pro Tick. Er liegt immer
 /// höchstens eine halbe Oktave unter dem Maßstab, der die Stufe ergab.
 pub fn level_px_per_tick(level: i32) -> f64 {
-    let _ = level;
-    0.0
+    2f64.powf(f64::from(level) / 2.0)
 }
 
 /// Zahl der Spalten für einen Clip dieser Länge auf der Stufe `level`, in `1..=MAX_COLUMNS`,
 /// bei Länge 0 gleich 0.
 pub fn column_count(length: Tick, level: i32) -> usize {
-    let _ = (length, level);
-    usize::MAX
+    if length == Tick::ZERO {
+        return 0;
+    }
+    let columns = length.0 as f64 * level_px_per_tick(level) / f64::from(COLUMN_PX);
+    // `as usize` sättigt.
+    (columns.ceil() as usize).clamp(1, MAX_COLUMNS)
 }
 
 /// Cache der Spitzenwerte je Clip, gültig für eine Zoomstufe.
@@ -85,18 +133,31 @@ impl PeakCache {
     /// Stufe wird gerechnet, danach nur gelesen. Wechselt die Stufe, wird der Cache geleert.
     /// Bei Clips ohne Länge ist das Ergebnis leer.
     pub fn get(&mut self, clip: &Clip, px_per_tick: f64) -> &[f32] {
-        let _ = (clip, px_per_tick, &self.source, &self.level, &self.entries);
-        &[]
+        let level = zoom_level(px_per_tick);
+        if self.level != Some(level) || self.entries.len() >= MAX_ENTRIES {
+            self.entries.clear();
+            self.level = Some(level);
+        }
+        let columns = column_count(clip.length, level);
+        if columns == 0 {
+            return &[];
+        }
+        let source = &self.source;
+        self.entries.entry((clip.id, columns)).or_insert_with(|| {
+            let mut buffer = Vec::new();
+            source.peaks(clip, columns, &mut buffer);
+            buffer
+        })
     }
 
     /// Wirft Einträge von Clips weg, die `keep` ablehnt, etwa nach einer Projektänderung.
     pub fn retain_clips(&mut self, keep: impl Fn(ClipId) -> bool) {
-        let _ = keep;
+        self.entries.retain(|(id, _), _| keep(*id));
     }
 
     /// Zahl der gespeicherten Puffer.
     pub fn len(&self) -> usize {
-        usize::MAX
+        self.entries.len()
     }
 
     /// Ob der Cache leer ist.
@@ -131,19 +192,16 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn placeholder_is_deterministic() {
         assert_eq!(peaks(7, 300), peaks(7, 300));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn placeholder_differs_between_clips() {
         assert_ne!(peaks(1, 300), peaks(2, 300));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn placeholder_has_the_requested_length_and_clears_the_buffer() {
         let mut out = vec![9.0; 5];
         PlaceholderPeaks.peaks(&clip(3, 3840), 40, &mut out);
@@ -153,7 +211,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn placeholder_stays_within_zero_and_one() {
         for id in [0, 1, 2, 17, 255, 65_535, u32::MAX] {
             for columns in [1, 2, 31, 500, MAX_COLUMNS] {
@@ -165,7 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn placeholder_looks_like_a_waveform_not_a_constant() {
         for id in 0..20 {
             let p = peaks(id, 400);
@@ -179,7 +235,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zoom_level_grows_with_scale_in_half_octaves() {
         let l = zoom_level(0.0135);
         assert_eq!(zoom_level(0.0135 * 2.0), l + 2);
@@ -189,7 +244,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn level_scale_is_at_most_half_an_octave_below_the_real_one() {
         for ppt in [0.001, 0.0135, 0.02, 0.1, 0.4] {
             let base = level_px_per_tick(zoom_level(ppt));
@@ -199,7 +253,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn column_count_follows_length_and_is_bounded() {
         let level = zoom_level(0.0135);
         let n = column_count(Tick(3840), level);
@@ -228,7 +281,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cache_computes_once_per_clip_and_level() {
         let (mut cache, calls) = counting_cache();
         let c = clip(1, 38_400);
@@ -243,7 +295,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cache_is_cleared_when_the_level_changes() {
         let (mut cache, calls) = counting_cache();
         let c = clip(1, 38_400);
@@ -254,7 +305,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cache_recomputes_when_the_clip_length_changes() {
         let (mut cache, calls) = counting_cache();
         cache.get(&clip(1, 38_400), 0.0135);
@@ -263,7 +313,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cache_retain_drops_removed_clips() {
         let (mut cache, _) = counting_cache();
         cache.get(&clip(1, 3840), 0.0135);
@@ -274,7 +323,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn empty_clip_gives_no_peaks_and_no_entry() {
         let (mut cache, calls) = counting_cache();
         assert!(cache.get(&clip(1, 0), 0.0135).is_empty());
