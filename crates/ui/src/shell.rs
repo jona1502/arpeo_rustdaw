@@ -115,6 +115,10 @@ actions!(
         OpenSettings,
         /// Schaltet die Ghost Notes der Piano Roll ein oder aus (Strg+Umschalt+G).
         ToggleGhostNotes,
+        /// Zeigt den Mixer im unteren Bereich oder blendet ihn aus (F9).
+        ShowMixer,
+        /// Zeigt die Piano Roll im unteren Bereich oder blendet sie aus (F7).
+        ShowPianoRoll,
     ]
 );
 
@@ -1629,6 +1633,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &ToggleGhostNotes, _window, cx| {
                 shell.run_command(VIEW_TOGGLE_GHOSTS, cx)
+            }))
+            .on_action(
+                cx.listener(|shell, _: &ShowMixer, _window, cx| shell.run_command(VIEW_MIXER, cx)),
+            )
+            .on_action(cx.listener(|shell, _: &ShowPianoRoll, _window, cx| {
+                shell.run_command(VIEW_PIANO_ROLL, cx)
             }))
             .on_action(cx.listener(|shell, _: &ToggleLeftDock, _window, cx| {
                 shell.toggle_dock(DockSide::Left, cx)

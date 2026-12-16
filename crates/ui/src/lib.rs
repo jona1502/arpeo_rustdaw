@@ -77,6 +77,8 @@ pub fn global_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
         KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
         KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
+        KeyBinding::new("f9", shell::ShowMixer, Some("Shell")),
+        KeyBinding::new("f7", shell::ShowPianoRoll, Some("Shell")),
         // Beim Tippen in der Zeitleiste (Sektionsnamen) bleiben Leertaste und Tab Text.
         KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
         KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
@@ -250,7 +252,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_registry_shortcut_is_bound_in_the_shell() {
         // Palette, Menü und Übersicht zeigen die Kürzel des Registers, also muss jedes wirken.
         let bindings = global_key_bindings();
