@@ -20,6 +20,7 @@ pub mod fx_values;
 pub mod history;
 pub mod history_panel;
 pub mod keys_piano;
+pub mod layer;
 pub mod layout;
 pub mod link;
 pub mod meter;
