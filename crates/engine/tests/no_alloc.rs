@@ -509,3 +509,68 @@ fn render_with_plan_seek_loop_and_swaps_neither_allocates_nor_frees() {
     std::hint::black_box(seen);
     unmeasured(|| tx.reclaim());
 }
+
+#[test]
+fn plan_swaps_and_seeks_mid_fade_neither_allocate_nor_free() {
+    use rustdaw_engine::PLAN_FADE_FRAMES;
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Bloecke kuerzer als die Ueberblendung, damit Tausch und Seek mitten in einer laufenden
+    // Ueberblendung ankommen. So laufen in `begin_fade` beide Zweige mit Schweif Plan (der
+    // laufende Strom ist lauter, der alte Schweif ist lauter) und in `take_plans` der Zweig, der
+    // mehrere Plaene in einem Block verwirft.
+    const SHORT: usize = 10;
+    const LATE: usize = 60;
+    const { assert!(SHORT < LATE && LATE < PLAN_FADE_FRAMES as usize) };
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let pos = engine.position();
+    unmeasured(|| tx.set_plan(song_plan(1, 30_000))).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut short = vec![0.0f32; 2 * SHORT];
+    let mut late = vec![0.0f32; 2 * LATE];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut large);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut seen = 0;
+    let mut id = 2;
+    let mut next_plan = || {
+        id += 1;
+        song_plan(id, 30_000)
+    };
+    let mut measure = |engine: &mut rustdaw_engine::Engine, buf: &mut [f32]| {
+        let (a, f) = (allocs(), frees());
+        engine.render(buf);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    };
+    for i in 0..200u64 {
+        // Tausch im eingeschwungenen Zustand, dann ein kurzer Block: die Ueberblendung laeuft.
+        unmeasured(|| tx.set_plan(next_plan())).unwrap();
+        measure(&mut engine, &mut short);
+        // Der alte Schweif ist lauter: der neue Tausch geht ungespielt zurueck, der Seek
+        // startet die Ueberblendung neu.
+        unmeasured(|| {
+            tx.set_plan(next_plan()).unwrap();
+            tx.send(Command::Seek {
+                tick: i * 97 % 3000,
+            })
+            .unwrap();
+        });
+        measure(&mut engine, &mut short);
+        // Tausch, dann fast bis zum Ende der Ueberblendung: der laufende Strom ist lauter und
+        // loest den alten Schweif samt Plan ab. Zwei Plaene im selben Block.
+        unmeasured(|| tx.set_plan(next_plan())).unwrap();
+        measure(&mut engine, &mut late);
+        unmeasured(|| {
+            tx.set_plan(next_plan()).unwrap();
+            tx.set_plan(next_plan()).unwrap();
+        });
+        measure(&mut engine, &mut short);
+        measure(&mut engine, &mut large);
+        seen ^= pos.read().tick;
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    std::hint::black_box(seen);
+    unmeasured(|| tx.reclaim());
+}
