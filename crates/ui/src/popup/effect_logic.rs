@@ -6,11 +6,15 @@
 
 use std::collections::HashMap;
 
-use rustdaw_model::{Project, TrackId};
+use rustdaw_model::{Project, Slot, TrackId};
 
 /// Ein Effektfenster gehört zu Spur und Insert Platz (0 bis 9).
 pub type Key = (TrackId, usize);
 
+/// Versatz neuer Fenster gegeneinander in Pixeln.
+const CASCADE: f32 = 28.0;
+/// Obere Kante des ersten neuen Fensters in Pixeln.
+const DEFAULT_Y: f32 = 120.0;
 /// Breite eines Effektfensters in Pixeln.
 pub const EFFECT_W: f32 = 300.0;
 /// Höhe der Titelleiste in Pixeln.
@@ -32,28 +36,49 @@ pub struct EffectInfo {
 /// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
 /// darüber hinaus steht "?".
 pub fn effect_title(track_name: &str, slot: usize, effect: &str) -> String {
-    let _ = (track_name, slot, effect);
-    todo!("implemented in next commit")
+    let letter = u8::try_from(slot)
+        .ok()
+        .filter(|&i| i < 10)
+        .map_or('?', |i| char::from(b'A' + i));
+    format!("{track_name} \u{b7} Insert {letter} \u{b7} {effect}")
 }
 
 /// Beschriftungen der Regler Attrappen für den Effekt `effect`. Unbekannte Effekte bekommen
 /// drei allgemeine. Werte gibt es nicht, sie liefert erst die Engine (Spur A).
 pub fn param_labels(effect: &str) -> &'static [&'static str] {
-    let _ = effect;
-    todo!("implemented in next commit")
+    match effect {
+        "EQ" => &["Low", "Mid", "High"],
+        "Comp" => &["Threshold", "Ratio", "Attack", "Release"],
+        "Sat" => &["Drive", "Tone", "Mix"],
+        "DeEss" => &["Freq", "Amount"],
+        "Reverb" => &["Size", "Decay", "Mix"],
+        "Delay" => &["Time", "Feedback", "Mix"],
+        "Gate" => &["Threshold", "Hold", "Release"],
+        "Limiter" => &["Ceiling", "Release"],
+        _ => &["Regler 1", "Regler 2", "Regler 3"],
+    }
 }
 
 /// Setzt die linke obere Ecke so, dass die Titelleiste ganz im Fenster `view` (Breite, Höhe)
 /// liegt. Der Rumpf darf unten herausragen. Ungültige Werte (NaN) landen bei 0.
 pub fn clamp_position(pos: (f32, f32), view: (f32, f32)) -> (f32, f32) {
-    let _ = (pos, view);
-    todo!("implemented in next commit")
+    let fix = |v: f32| if v.is_nan() { 0.0 } else { v };
+    let max_x = fix((view.0 - EFFECT_W).max(0.0));
+    let max_y = fix((view.1 - EFFECT_TITLE_H).max(0.0));
+    (fix(pos.0).clamp(0.0, max_x), fix(pos.1).clamp(0.0, max_y))
 }
 
 /// Die Angaben zum Effekt am Platz `key`, `None` bei fehlender Spur oder freiem Platz.
 pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
-    let _ = (project, key);
-    todo!("implemented in next commit")
+    let Slot::Plugin { name, bypass } = project.track(key.0)?.inserts.get(key.1)? else {
+        return None;
+    };
+    let track = project.track(key.0)?;
+    Some(EffectInfo {
+        title: effect_title(&track.name, key.1, name),
+        effect: name.clone(),
+        bypass: *bypass,
+    })
 }
 
 /// Die offenen Effektfenster, ihre Stapelreihenfolge und die gemerkten Positionen.
@@ -62,7 +87,6 @@ pub struct EffectWindows {
     /// Offene Fenster von hinten nach vorn, das letzte liegt oben.
     order: Vec<Key>,
     /// Zuletzt gewählte Position je Platz, auch von geschlossenen Fenstern.
-    #[allow(dead_code)] // Stub bis zum nächsten Commit.
     remembered: HashMap<Key, (f32, f32)>,
 }
 
@@ -71,31 +95,43 @@ impl EffectWindows {
     /// neues Fenster erscheint an seiner gemerkten Position, sonst versetzt zu den offenen.
     /// `view` ist die Größe des Hauptfensters.
     pub fn open(&mut self, key: Key, view: (f32, f32)) {
-        let _ = (key, view);
-        todo!("implemented in next commit")
+        let n = self.order.len() as f32;
+        let default = (
+            view.0 / 2.0 - EFFECT_W / 2.0 + CASCADE * n,
+            DEFAULT_Y + CASCADE * n,
+        );
+        self.order.retain(|k| *k != key);
+        self.order.push(key);
+        self.remembered
+            .entry(key)
+            .or_insert_with(|| clamp_position(default, view));
     }
 
     /// Holt ein offenes Fenster nach vorn. `false`, wenn es nicht offen ist.
     pub fn focus(&mut self, key: Key) -> bool {
-        let _ = key;
-        todo!("implemented in next commit")
+        let Some(ix) = self.order.iter().position(|k| *k == key) else {
+            return false;
+        };
+        let k = self.order.remove(ix);
+        self.order.push(k);
+        true
     }
 
     /// Schließt das Fenster, die Position bleibt gemerkt. `false`, wenn es nicht offen war.
     pub fn close(&mut self, key: Key) -> bool {
-        let _ = key;
-        todo!("implemented in next commit")
+        let before = self.order.len();
+        self.order.retain(|k| *k != key);
+        self.order.len() != before
     }
 
     /// Ob das Fenster offen ist.
     pub fn is_open(&self, key: Key) -> bool {
-        let _ = key;
-        todo!("implemented in next commit")
+        self.order.contains(&key)
     }
 
     /// Das oberste Fenster.
     pub fn top(&self) -> Option<Key> {
-        todo!("implemented in next commit")
+        self.order.last().copied()
     }
 
     /// Die offenen Fenster von hinten nach vorn, so wie sie gezeichnet werden.
@@ -106,28 +142,37 @@ impl EffectWindows {
     /// Die Position des Fensters im Hauptfenster `view`, `None` ohne Fenster. Sie ist
     /// geklemmt, auch wenn das Hauptfenster seit dem Verschieben kleiner wurde.
     pub fn position(&self, key: Key, view: (f32, f32)) -> Option<(f32, f32)> {
-        let _ = (key, view);
-        todo!("implemented in next commit")
+        if !self.is_open(key) {
+            return None;
+        }
+        self.remembered.get(&key).map(|&p| clamp_position(p, view))
     }
 
     /// Verschiebt das Fenster, die Position wird geklemmt und gemerkt.
     pub fn move_to(&mut self, key: Key, pos: (f32, f32), view: (f32, f32)) {
-        let _ = (key, pos, view);
-        todo!("implemented in next commit")
+        if self.is_open(key) {
+            self.remembered.insert(key, clamp_position(pos, view));
+        }
     }
 
     /// Schließt alle Fenster, deren Platz leer oder deren Spur weg ist (Entfernen, Undo,
     /// Spur gelöscht). Gibt die geschlossenen zurück.
     pub fn sync(&mut self, project: &Project) -> Vec<Key> {
-        let _ = project;
-        todo!("implemented in next commit")
+        let closed: Vec<Key> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&k| info(project, k).is_none())
+            .collect();
+        self.order.retain(|k| !closed.contains(k));
+        closed
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Rgb, Slot, Track, TrackKind};
+    use rustdaw_model::{Rgb, Track, TrackKind};
 
     const VIEW: (f32, f32) = (1280.0, 800.0);
     const A: Key = (TrackId(0), 2);
@@ -152,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn title_names_track_slot_and_effect() {
         assert_eq!(
             effect_title("Bass", 2, "EQ"),
@@ -166,7 +210,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn eq_mock_has_low_mid_high_and_unknown_gets_generic() {
         assert_eq!(param_labels("EQ"), ["Low", "Mid", "High"]);
         assert!(!param_labels("Comp").is_empty());
@@ -175,7 +218,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamp_keeps_the_title_bar_inside() {
         assert_eq!(clamp_position((100.0, 100.0), VIEW), (100.0, 100.0));
         assert_eq!(clamp_position((-50.0, -10.0), VIEW), (0.0, 0.0));
@@ -186,14 +228,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamp_survives_tiny_windows_and_nan() {
         assert_eq!(clamp_position((10.0, 10.0), (100.0, 10.0)), (0.0, 0.0));
         assert_eq!(clamp_position((f32::NAN, f32::NAN), VIEW), (0.0, 0.0));
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn info_reads_effect_and_bypass_from_the_project() {
         let p = project();
         let i = info(&p, A).expect("belegt");
@@ -207,7 +247,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn open_adds_on_top_and_reopening_brings_to_front() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
@@ -220,7 +259,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn focus_and_close() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
@@ -236,7 +274,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn new_windows_do_not_cover_each_other_exactly() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
@@ -245,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moved_position_is_clamped_and_remembered_after_close() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
@@ -261,7 +297,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn position_follows_a_shrunk_main_window() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
@@ -274,7 +309,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_of_a_closed_window_is_ignored() {
         let mut w = EffectWindows::default();
         w.move_to(A, (10.0, 10.0), VIEW);
@@ -283,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sync_closes_windows_of_emptied_slots_and_deleted_tracks() {
         let mut p = project();
         let mut w = EffectWindows::default();
