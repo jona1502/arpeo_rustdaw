@@ -296,8 +296,8 @@ pub fn ranges_of(
     configs
         .map(|c| ConfigRange {
             channels: c.channels(),
-            min_rate: c.min_sample_rate().0,
-            max_rate: c.max_sample_rate().0,
+            min_rate: c.min_sample_rate(),
+            max_rate: c.max_sample_rate(),
             f32: c.sample_format() == cpal::SampleFormat::F32,
             buffer: match c.buffer_size() {
                 cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
@@ -307,12 +307,22 @@ pub fn ranges_of(
         .collect()
 }
 
+/// Der Name eines Geräts, wie ALSA ihn kennt (`default`, `pipewire`, `hw:CARD=…`).
+///
+/// Seit cpal 0.18 gibt es `name()` nicht mehr. Die Kennung trägt unter ALSA den Namen des PCM
+/// Geräts, so wie ihn cpal 0.15 als Namen nannte, gespeicherte Namen bleiben damit gültig.
+/// `description()` wäre der lesbare Text aus den Hinweisen und nicht eindeutig.
+pub fn device_name(device: &cpal::Device) -> Option<String> {
+    use cpal::traits::DeviceTrait;
+    device.id().ok().map(|id| id.id().to_owned())
+}
+
 /// Das Ausgabegerät mit diesem Namen, oder ohne Namen das Standardgerät. Trägt das
 /// Standardgerät den Namen, wird nicht gesucht (siehe [`is_default_output`]).
 fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
-    use cpal::traits::{DeviceTrait, HostTrait};
+    use cpal::traits::HostTrait;
     let default = host.default_output_device();
-    let default_name = default.as_ref().and_then(|d| d.name().ok());
+    let default_name = default.as_ref().and_then(device_name);
     if is_default_output(name, default_name.as_deref()) {
         return default.ok_or_else(|| "kein Ausgabegerät gefunden".to_owned());
     }
@@ -321,8 +331,20 @@ fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, St
     };
     host.output_devices()
         .map_err(|e| format!("Geräte nicht abrufbar: {e}"))?
-        .find(|d| d.name().is_ok_and(|n| n == name))
+        .find(|d| device_name(d).is_some_and(|n| n == name))
         .ok_or_else(|| format!("Gerät \"{name}\" nicht gefunden"))
+}
+
+/// Der Text zu einem Fehler beim Bau des Streams. Die beiden häufigen Fälle bekommen einen
+/// deutschen Text, alle anderen den von cpal.
+pub fn build_error_text(err: &cpal::Error) -> String {
+    match err.kind() {
+        cpal::ErrorKind::DeviceNotAvailable => "Gerät nicht verfügbar".to_owned(),
+        cpal::ErrorKind::UnsupportedConfig => {
+            "das Gerät unterstützt diese Konfiguration nicht".to_owned()
+        }
+        _ => err.to_string(),
+    }
 }
 
 /// Öffnet und startet einen Ausgabestream für `plan`.
@@ -335,7 +357,7 @@ fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, St
 pub fn open_output<T>(
     plan: &StreamPlan,
     make: impl FnOnce(u32, u16) -> (Callback, T),
-    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<(cpal::Stream, Opened, T), String> {
     use cpal::traits::{DeviceTrait, StreamTrait};
 
@@ -360,11 +382,11 @@ pub fn open_output<T>(
         .default_output_config()
         .ok()
         .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
-        .map(|c| (c.channels(), c.sample_rate().0));
+        .map(|c| (c.channels(), c.sample_rate()));
     let format = pick_format(&ranges, default, plan)?;
     let config = cpal::StreamConfig {
         channels: format.channels,
-        sample_rate: cpal::SampleRate(format.sample_rate),
+        sample_rate: format.sample_rate,
         buffer_size: plan
             .buffer
             .map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed),
@@ -372,22 +394,16 @@ pub fn open_output<T>(
     let (mut callback, extra) = make(format.sample_rate, format.channels);
     let stream = device
         .build_output_stream(
-            &config,
+            config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 // Unter ALSA ist das die Verzögerung im Puffer des Treibers (snd_pcm_delay).
                 let stamp = info.timestamp();
-                callback(data, stamp.playback.duration_since(&stamp.callback));
+                callback(data, stamp.playback.checked_duration_since(stamp.callback));
             },
             on_error,
             None,
         )
-        .map_err(|e| match e {
-            cpal::BuildStreamError::DeviceNotAvailable => "Gerät nicht verfügbar".to_owned(),
-            cpal::BuildStreamError::StreamConfigNotSupported => {
-                "das Gerät unterstützt diese Konfiguration nicht".to_owned()
-            }
-            other => other.to_string(),
-        })?;
+        .map_err(|e| build_error_text(&e))?;
     stream
         .play()
         .map_err(|e| format!("Stream startet nicht: {e}"))?;
@@ -398,7 +414,7 @@ pub fn open_output<T>(
         device: plan
             .output
             .clone()
-            .unwrap_or_else(|| device.name().unwrap_or_default()),
+            .unwrap_or_else(|| device_name(&device).unwrap_or_default()),
         sample_rate: format.sample_rate,
         channels: format.channels,
         buffer: plan.buffer,

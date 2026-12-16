@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let config: cpal::StreamConfig = supported.config();
-    let sr = config.sample_rate.0 as f32;
+    let sr = config.sample_rate as f32;
     let channels = config.channels as usize;
 
     let (mut engine, mut tx) = demo_engine(sr);
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut scratch = [0.0f32; 2 * 1024];
     let mut denormals_off = false;
     let stream = device.build_output_stream(
-        &config,
+        config,
         move |data: &mut [f32], _| {
             // Der Schalter gilt je Thread, also im Callback und nur beim ersten Aufruf.
             if !denormals_off {
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!(
         "Ausgabe {} mit {} Hz, {} Kanaele",
-        device.name()?,
+        device.id()?.id(),
         sr,
         channels
     );

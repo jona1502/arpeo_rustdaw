@@ -333,10 +333,10 @@ const FAULT_DRIVER: u8 = 2;
 
 /// Die Art eines cpal Fehlers. Audio Thread: nur ein Vergleich, keine Allokation.
 #[cfg(feature = "audio")]
-pub fn fault_of(err: &cpal::StreamError) -> StreamFault {
-    match err {
-        cpal::StreamError::DeviceNotAvailable => StreamFault::DeviceGone,
-        cpal::StreamError::BackendSpecific { .. } => StreamFault::Driver,
+pub fn fault_of(err: &cpal::Error) -> StreamFault {
+    match err.kind() {
+        cpal::ErrorKind::DeviceNotAvailable => StreamFault::DeviceGone,
+        _ => StreamFault::Driver,
     }
 }
 
@@ -892,7 +892,7 @@ pub struct DeviceInfo {
 pub fn device_info(host: &str, config: &cpal::StreamConfig) -> DeviceInfo {
     DeviceInfo {
         host: host.to_owned(),
-        sample_rate: config.sample_rate.0,
+        sample_rate: config.sample_rate,
         buffer: match config.buffer_size {
             cpal::BufferSize::Fixed(frames) => Some(frames),
             cpal::BufferSize::Default => None,
@@ -959,7 +959,7 @@ pub fn start_output(
             (callback, handle)
         };
         // Läuft unter ALSA im Audio Thread: nur zählen, nicht ausgeben.
-        let on_error = move |err: cpal::StreamError| health_error.mark_fault(fault_of(&err));
+        let on_error = move |err: cpal::Error| health_error.mark_fault(fault_of(&err));
         let result = open_output(&plan, make, on_error).map(|(stream, opened, handle)| {
             slot.replace(stream);
             (opened, handle)
@@ -1466,7 +1466,7 @@ mod tests {
     fn stream_config(rate: u32, buffer: cpal::BufferSize) -> cpal::StreamConfig {
         cpal::StreamConfig {
             channels: 2,
-            sample_rate: cpal::SampleRate(rate),
+            sample_rate: rate,
             buffer_size: buffer,
         }
     }
@@ -2061,14 +2061,10 @@ mod tests {
     #[test]
     fn cpal_errors_map_to_their_fault() {
         assert_eq!(
-            fault_of(&cpal::StreamError::DeviceNotAvailable),
+            fault_of(&cpal::ErrorKind::DeviceNotAvailable.into()),
             StreamFault::DeviceGone
         );
-        let backend = cpal::StreamError::BackendSpecific {
-            err: cpal::BackendSpecificError {
-                description: "`alsa::poll()` returned POLLERR".into(),
-            },
-        };
+        let backend = cpal::Error::with_message(cpal::ErrorKind::BackendError, "poll failed");
         assert_eq!(fault_of(&backend), StreamFault::Driver);
         assert_ne!(StreamFault::DeviceGone.text(), StreamFault::Driver.text());
     }
