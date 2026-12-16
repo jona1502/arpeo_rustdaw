@@ -92,6 +92,9 @@ pub enum SongEvent {
     SetSend(SetSendEdit),
     /// Die Seite hat eine Send Spur samt Send angelegt, ein Schritt. Schon angewendet.
     AddSendTrack(Box<AddSendTrackEdit>),
+    /// Doppelklick auf einen MIDI Clip: die Shell zeigt die Piano Roll. Der Clip ist schon
+    /// gewählt ([`SongPage::selected`]).
+    OpenPianoRoll,
 }
 
 /// Fokus und Rückgabe der offenen Farbauswahl. Dass sie offen ist und für welche Spur, steht
@@ -841,6 +844,7 @@ impl SongPage {
                 cx.notify();
             }
             // Die Zeitleiste steht schon dort, nur die Spurliste muss folgen.
+            TimelineEvent::OpenClip { .. } => cx.emit(SongEvent::OpenPianoRoll),
             TimelineEvent::ScrollYChanged(y) => {
                 if self.scroll.from_timeline(*y) {
                     cx.notify();

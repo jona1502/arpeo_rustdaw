@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
-use crate::bottom_panel::{BottomTab, show_tab};
+use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
 use crate::browser::{Browser, StatusMessage};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::state::status_visible;
@@ -314,6 +314,7 @@ impl Shell {
                 },
                 SongEvent::SetSend(edit) => shell.state.record(*edit),
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
+                SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
             }
             cx.notify();
         });
@@ -626,6 +627,12 @@ impl Shell {
     fn show_bottom_tab(&mut self, tab: BottomTab, cx: &mut Context<Self>) {
         show_tab(&mut self.docks, &mut self.bottom_tab, tab);
         cx.notify();
+    }
+
+    /// Zeigt die Piano Roll im unteren Dock (nie ausblenden) und gibt ihr den Tastaturfokus.
+    fn open_piano_roll(&mut self, cx: &mut Context<Self>) {
+        ensure_tab(&mut self.docks, &mut self.bottom_tab, BottomTab::PianoRoll);
+        self.piano.update(cx, |piano, cx| piano.request_focus(cx));
     }
 
     /// Gibt dem Mixer den Stand der Song Seite, aber nur, wenn sich das Projekt geändert hat.

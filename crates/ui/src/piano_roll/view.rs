@@ -141,6 +141,8 @@ pub struct PianoRollView {
     hover_edge: bool,
     /// Fokus der Ansicht, legt die erste Darstellung an (`new` hat kein `cx`).
     focus: Option<FocusHandle>,
+    /// Die Ansicht soll beim nächsten Zeichnen den Fokus nehmen.
+    focus_pending: bool,
     /// Hört auf den Fokusverlust der Ansicht, lässt dann alle Tasten der Schritteingabe los.
     blur: Option<Subscription>,
     /// Ob die Schritteingabe mit der Computer Tastatur an ist.
@@ -179,6 +181,7 @@ impl PianoRollView {
             drag: None,
             hover_edge: false,
             focus: None,
+            focus_pending: false,
             blur: None,
             step_mode: false,
             step: StepInput::new(),
@@ -246,6 +249,12 @@ impl PianoRollView {
     /// Wechselt das Theme und zeichnet neu.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        cx.notify();
+    }
+
+    /// Nimmt beim nächsten Zeichnen den Tastaturfokus, auch wenn die Ansicht erst dann sichtbar wird.
+    pub fn request_focus(&mut self, cx: &mut Context<Self>) {
+        self.focus_pending = true;
         cx.notify();
     }
 
@@ -344,6 +353,9 @@ impl Render for PianoRollView {
         }
         let t = self.theme;
         let focus = self.focus_handle(window, cx);
+        if std::mem::take(&mut self.focus_pending) {
+            window.focus(&focus, cx);
+        }
         let root = div()
             .relative()
             .size_full()
