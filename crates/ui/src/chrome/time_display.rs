@@ -19,6 +19,47 @@ pub fn format_position(tick: Tick, map: &TempoMap) -> String {
     format!("{:03}.{}.{:02}", pos.bar, pos.beat, sixteenth)
 }
 
+/// Wie die Transportleiste die Position zeigt. Ein Klick auf die Zeitanzeige schaltet weiter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimeFormat {
+    /// Takt, Zählzeit und Sechzehntel, etwa "003.2.01".
+    #[default]
+    BarBeat,
+    /// Minuten, Sekunden und Millisekunden, etwa "01:05.250".
+    Clock,
+}
+
+impl TimeFormat {
+    /// Das nächste Format beim Klick.
+    pub fn next(self) -> Self {
+        match self {
+            TimeFormat::BarBeat => TimeFormat::Clock,
+            TimeFormat::Clock => TimeFormat::BarBeat,
+        }
+    }
+}
+
+/// Position als "01:05.250": Minuten (mindestens zweistellig), Sekunden und Millisekunden.
+/// Die Zeit kommt aus der Tempo Karte, Tempowechsel zählen also mit.
+pub fn format_clock(tick: Tick, map: &TempoMap) -> String {
+    let seconds = map.tick_to_seconds(tick);
+    // Nicht endliche oder negative Zeiten gibt die Tempo Karte nicht her, sicher ist sicher.
+    let ms = if seconds.is_finite() && seconds > 0.0 {
+        (seconds * 1000.0).round() as u64
+    } else {
+        0
+    };
+    format!("{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
+/// Position im gewählten Format.
+pub fn format_time(tick: Tick, map: &TempoMap, format: TimeFormat) -> String {
+    match format {
+        TimeFormat::BarBeat => format_position(tick, map),
+        TimeFormat::Clock => format_clock(tick, map),
+    }
+}
+
 /// Tempo als "124.00", immer mit zwei Nachkommastellen. Nicht endliche Werte zeigen "–".
 pub fn bpm_text(bpm: f32) -> String {
     if bpm.is_finite() {
@@ -111,5 +152,33 @@ mod tests {
     fn signature_is_num_slash_den() {
         assert_eq!(sig_text(TimeSig::COMMON), "4/4");
         assert_eq!(sig_text(three_four()), "3/4");
+    }
+
+    #[test]
+    fn format_toggles_between_bar_beat_and_clock() {
+        assert_eq!(TimeFormat::default(), TimeFormat::BarBeat);
+        assert_eq!(TimeFormat::BarBeat.next(), TimeFormat::Clock);
+        assert_eq!(TimeFormat::Clock.next(), TimeFormat::BarBeat);
+    }
+
+    #[test]
+    fn clock_shows_minutes_seconds_and_milliseconds() {
+        // 120 BPM: eine Viertel ist eine halbe Sekunde.
+        let map = TempoMap::new(120.0, TimeSig::COMMON);
+        assert_eq!(format_clock(Tick::ZERO, &map), "00:00.000");
+        assert_eq!(format_clock(Tick(PPQ), &map), "00:00.500");
+        assert_eq!(format_clock(Tick(PPQ * 3), &map), "00:01.500");
+        // 130 Viertel sind 65 Sekunden.
+        assert_eq!(format_clock(Tick(PPQ * 130), &map), "01:05.000");
+        // 100 Minuten bleiben lesbar.
+        assert_eq!(format_clock(Tick(PPQ * 12_000), &map), "100:00.000");
+    }
+
+    #[test]
+    fn format_time_picks_the_format() {
+        let map = TempoMap::new(120.0, TimeSig::COMMON);
+        let tick = Tick(PPQ * 5);
+        assert_eq!(format_time(tick, &map, TimeFormat::BarBeat), "002.2.01");
+        assert_eq!(format_time(tick, &map, TimeFormat::Clock), "00:02.500");
     }
 }
