@@ -89,8 +89,9 @@ pub fn input_check_needed(saved: Option<&str>, default_input: Option<&str>) -> b
 /// `default`), beschriftet mit dem Gerät, auf das er gerade zeigt. Dahinter die Geräte von
 /// PipeWire aus `system` mit ihren Namen, sie spielen über dasselbe ALSA Gerät und haben
 /// dessen Fähigkeiten. Zuletzt die ALSA Geräte als technische Einträge für "Erweitert", ohne
-/// `default`, `pipewire` und `pulse`, die nur weitere Namen des Systemstandards sind. Ohne
-/// PipeWire bleiben Systemstandard und ALSA Geräte, mit einem Hinweis.
+/// `default`, `pipewire` und `pulse`, die nur weitere Namen des Systemstandards sind, und ohne
+/// `null`, das alles verwirft (cpal 0.18 listet es, cpal 0.15 nicht). Ohne PipeWire bleiben
+/// Systemstandard und ALSA Geräte, mit einem Hinweis.
 pub fn build_list(
     host: String,
     default_output: Option<DeviceCaps>,
@@ -163,7 +164,7 @@ fn side(
     }
     out.extend(
         alsa.into_iter()
-            .filter(|d| !matches!(d.name.as_str(), "default" | "pipewire" | "pulse"))
+            .filter(|d| !matches!(d.name.as_str(), "default" | "pipewire" | "pulse" | "null"))
             .map(|d| DeviceCaps {
                 is_default: false,
                 advanced: true,
