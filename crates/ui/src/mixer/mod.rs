@@ -4,6 +4,7 @@
 
 pub mod layout;
 pub mod strip;
+pub mod view;
 
 use crate::widgets::slider::{MAX_DB, Scale};
 
