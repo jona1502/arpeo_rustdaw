@@ -4,6 +4,8 @@
 pub mod biquad;
 /// Stereo Delay mit Tempo Sync und Ping Pong.
 pub mod delay;
+/// Denormale im Audio Thread abschalten (FTZ und DAZ).
+pub mod denormal;
 /// Gemeinsame Schnittstelle `Effect` fuer Stereo Effekte.
 pub mod effect;
 /// ADSR Huellkurve, auch fuer andere Instrumente wiederverwendbar.

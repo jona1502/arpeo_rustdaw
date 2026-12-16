@@ -5,7 +5,10 @@
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
+use rustdaw_dsp::effect::Effect;
+use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::samples;
+use rustdaw_dsp::sanitize::sanitize;
 use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,6 +17,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 pub const STEPS: usize = 16;
 pub const MAX_VOICES: usize = 8;
 const INACTIVE: usize = usize::MAX;
+
+/// Obergrenze des Master Begrenzers in dBFS.
+const LIMITER_CEILING_DB: f32 = -0.3;
+/// Vorausschau des Master Begrenzers in Millisekunden, zugleich seine Latenz.
+const LIMITER_LOOKAHEAD_MS: f32 = 2.0;
+/// Frames, die `render` auf einmal durch den Begrenzer schickt.
+const LIMITER_BLOCK: usize = 256;
 
 /// Alles was die Oberflaeche der Engine sagen kann.
 #[derive(Debug, Clone)]
@@ -73,11 +83,24 @@ pub struct Engine {
     rx: Receiver<Command>,
     gains: Vec<(f32, f32)>,
     playhead: Arc<AtomicUsize>,
+    limiter: Limiter,
+    // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
+    buf_l: Vec<f32>,
+    buf_r: Vec<f32>,
 }
 
 impl Engine {
     pub fn new(sample_rate: f32, rx: Receiver<Command>, tracks: Vec<Track>) -> Self {
+        // Eine unbrauchbare Abtastrate wuerde die Steplaenge zu 0 oder NaN machen.
+        let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
         let gains = vec![(0.0, 0.0); tracks.len()];
+        // Der Begrenzer legt seine Puffer jetzt an, `render` allokiert nicht.
+        let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
+        limiter.set_ceiling_db(LIMITER_CEILING_DB);
         Self {
             sample_rate,
             bpm: 120.0,
@@ -89,12 +112,30 @@ impl Engine {
             rx,
             gains,
             playhead: Arc::new(AtomicUsize::new(0)),
+            limiter,
+            buf_l: vec![0.0; LIMITER_BLOCK],
+            buf_r: vec![0.0; LIMITER_BLOCK],
         }
     }
 
     /// Zuletzt gespielter Step, fuer die Anzeige in der Oberflaeche.
     pub fn playhead(&self) -> Arc<AtomicUsize> {
         Arc::clone(&self.playhead)
+    }
+
+    /// Latenz des Master Begrenzers in Frames.
+    ///
+    /// Der ganze Ausgang ist um diese Zahl verspaetet, ein Step klingt also
+    /// so viele Frames nach dem Wechsel des Playheads. Bei 44.1 kHz und 2 ms
+    /// sind das 88 Frames. Die Pegelanzeige liest den begrenzten Ausgang und
+    /// zeigt, was das Geraet bekommt.
+    pub fn latency_samples(&self) -> usize {
+        self.limiter.latency_samples()
+    }
+
+    /// Aktuelle Pegelabsenkung des Master Begrenzers in dB (positiv).
+    pub fn limiter_reduction_db(&self) -> f32 {
+        self.limiter.gain_reduction_db()
     }
 
     pub fn track_names(&self) -> Vec<String> {
@@ -122,7 +163,7 @@ impl Engine {
                     }
                 }
                 Command::Stop => self.playing = false,
-                Command::SetBpm(b) => self.bpm = b.clamp(20.0, 400.0),
+                Command::SetBpm(b) if b.is_finite() => self.bpm = b.clamp(20.0, 400.0),
                 Command::ToggleStep { track, step } => {
                     if let Some(s) = self
                         .tracks
@@ -141,12 +182,12 @@ impl Engine {
                         *s = on;
                     }
                 }
-                Command::SetGain { track, gain } => {
+                Command::SetGain { track, gain } if gain.is_finite() => {
                     if let Some(t) = self.tracks.get_mut(track) {
                         t.gain = gain.clamp(0.0, 2.0);
                     }
                 }
-                Command::SetPan { track, pan } => {
+                Command::SetPan { track, pan } if pan.is_finite() => {
                     if let Some(t) = self.tracks.get_mut(track) {
                         t.pan = pan.clamp(-1.0, 1.0);
                     }
@@ -156,7 +197,12 @@ impl Engine {
                         t.mute = mute;
                     }
                 }
-                Command::SetMaster(m) => self.master = m.clamp(0.0, 1.5),
+                Command::SetMaster(m) if m.is_finite() => self.master = m.clamp(0.0, 1.5),
+                // NaN und inf bei Tempo, Gain, Pan und Master: ignorieren, der alte Wert bleibt.
+                Command::SetBpm(_)
+                | Command::SetGain { .. }
+                | Command::SetPan { .. }
+                | Command::SetMaster(_) => {}
             }
         }
     }
@@ -182,33 +228,54 @@ impl Engine {
             *g = (angle.cos() * amp, angle.sin() * amp);
         }
 
-        for frame in out.as_chunks_mut::<2>().0 {
-            if self.playing {
-                if self.countdown <= 0.0 {
-                    self.fire_step();
-                    self.countdown += self.step_frames();
+        let (frames, rest) = out.as_chunks_mut::<2>();
+        // Ein loses Sample ohne Frame bekommt Stille statt alter Pufferwerte.
+        rest.fill(0.0);
+        // Buffer voruebergehend aus self nehmen, damit `fire_step` frei bleibt.
+        // `take` ersetzt durch einen leeren Vec, das allokiert nicht.
+        let mut buf_l = std::mem::take(&mut self.buf_l);
+        let mut buf_r = std::mem::take(&mut self.buf_r);
+        for chunk in frames.chunks_mut(LIMITER_BLOCK) {
+            let n = chunk.len();
+            let (Some(bl), Some(br)) = (buf_l.get_mut(..n), buf_r.get_mut(..n)) else {
+                break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK
+            };
+            for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
+                if self.playing {
+                    if self.countdown <= 0.0 {
+                        self.fire_step();
+                        self.countdown += self.step_frames();
+                    }
+                    self.countdown -= 1.0;
                 }
-                self.countdown -= 1.0;
-            }
 
-            let (mut l, mut r) = (0.0f32, 0.0f32);
-            for (t, &(gl, gr)) in self.tracks.iter_mut().zip(self.gains.iter()) {
-                for v in t.voices.iter_mut() {
-                    if *v != INACTIVE {
-                        let s = t.sample[*v];
-                        l += s * gl;
-                        r += s * gr;
-                        *v += 1;
-                        if *v >= t.sample.len() {
-                            *v = INACTIVE;
+                let (mut l, mut r) = (0.0f32, 0.0f32);
+                for (t, &(gl, gr)) in self.tracks.iter_mut().zip(self.gains.iter()) {
+                    for v in t.voices.iter_mut() {
+                        if *v != INACTIVE {
+                            // `get` statt Index: ein leeres Sample beendet die Stimme sofort.
+                            if let Some(&s) = t.sample.get(*v) {
+                                l += s * gl;
+                                r += s * gr;
+                                *v += 1;
+                            } else {
+                                *v = INACTIVE;
+                            }
                         }
                     }
                 }
+                // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
+                *dl = sanitize(l * self.master);
+                *dr = sanitize(r * self.master);
             }
-            // tanh als weicher Begrenzer, damit nichts hart uebersteuert.
-            frame[0] = (l * self.master).tanh();
-            frame[1] = (r * self.master).tanh();
+            self.limiter.process(bl, br);
+            // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
+            for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
+                *frame = [sanitize(l), sanitize(r)];
+            }
         }
+        self.buf_l = buf_l;
+        self.buf_r = buf_r;
     }
 }
 
@@ -253,9 +320,15 @@ mod tests {
     fn first_step_fires_immediately() {
         let (mut e, tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
-        let mut buf = vec![0.0f32; 2];
+        // Der Begrenzer verspaetet den Ausgang um seine Latenz, davor ist es still.
+        let latency = e.latency_samples();
+        let mut buf = vec![0.0f32; 2 * (latency + 64)];
         e.render(&mut buf);
-        assert!(buf[0].abs() > 0.1, "Kick auf Step 0 muss sofort klingen");
+        assert!(buf[..2 * latency].iter().all(|&s| s == 0.0));
+        assert!(
+            buf[2 * latency..].iter().any(|s| s.abs() > 0.1),
+            "Kick auf Step 0 muss nach der Latenz klingen"
+        );
     }
 
     #[test]
@@ -318,9 +391,151 @@ mod tests {
         e.render(&mut buf);
     }
 
+    fn one_track_engine(sample: Vec<f32>) -> (Engine, Sender<Command>) {
+        let (tx, rx) = channel();
+        let track = Track::new("t", sample, pattern(&[0, 1, 2, 3]));
+        (Engine::new(SR, rx, vec![track]), tx)
+    }
+
+    #[test]
+    fn empty_sample_does_not_panic() {
+        let (mut e, tx) = one_track_engine(Vec::new());
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 4096];
+        e.render(&mut buf);
+        assert!(buf.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn non_finite_commands_are_ignored() {
+        let (mut e, tx) = one_track_engine(vec![0.5; 64]);
+        tx.send(Command::SetBpm(f32::NAN)).unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: f32::NAN,
+        })
+        .unwrap();
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: f32::NAN,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(f32::NAN)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 4096];
+        e.render(&mut buf);
+        assert_eq!(e.bpm, 120.0);
+        assert_eq!(e.tracks[0].gain, 0.8);
+        assert_eq!(e.tracks[0].pan, 0.0);
+        assert_eq!(e.master, 0.8);
+        // Das Tempo bleibt benutzbar: der naechste Step kommt.
+        assert!(buf.iter().any(|&s| s.abs() > 0.1));
+    }
+
+    #[test]
+    fn invalid_sample_rate_and_odd_buffers_do_not_panic() {
+        for sr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let (tx, rx) = channel();
+            let track = Track::new("t", vec![0.5; 16], pattern(&[0]));
+            let mut e = Engine::new(sr, rx, vec![track]);
+            tx.send(Command::Play).unwrap();
+            let mut buf = vec![1.0f32; 2 * 64 + 1];
+            e.render(&mut buf);
+            assert!(buf.iter().all(|s| s.is_finite()));
+            // Ein loses letztes Sample ohne Frame bekommt Stille.
+            assert_eq!(buf[buf.len() - 1], 0.0);
+        }
+        let (mut e, _tx) = demo_engine(SR);
+        e.render(&mut []);
+        e.render(&mut [1.0]);
+    }
+
+    /// Obergrenze des Master Begrenzers: -0.3 dBFS.
+    const CEILING: f32 = 0.966_051;
+
+    fn loud_engine() -> (Engine, Sender<Command>) {
+        let (e, tx) = one_track_engine(vec![4.0; 20_000]);
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 2.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.5)).unwrap();
+        (e, tx)
+    }
+
+    #[test]
+    fn nan_in_a_track_sample_never_reaches_the_output() {
+        let mut sample = vec![0.3f32; 2000];
+        sample[10] = f32::NAN;
+        sample[20] = f32::INFINITY;
+        sample[30] = f32::NEG_INFINITY;
+        let (mut e, tx) = one_track_engine(sample);
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 8192];
+        for block in buf.chunks_mut(512) {
+            e.render(block);
+        }
+        assert!(buf.iter().all(|s| s.is_finite()));
+        assert!(buf.iter().any(|s| s.abs() > 0.1), "der Rest bleibt hoerbar");
+    }
+
+    #[test]
+    fn loud_input_never_exceeds_the_ceiling() {
+        let (mut e, tx) = loud_engine();
+        tx.send(Command::Play).unwrap();
+        let mut buf = vec![0.0f32; 2 * 30_000];
+        // Blockgroessen, die nicht zur internen Stueckelung passen.
+        for block in buf.chunks_mut(2 * 333) {
+            e.render(block);
+        }
+        let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= CEILING + 1e-6, "{peak}");
+        assert!(
+            peak > 0.9,
+            "laute Signale werden begrenzt, nicht leise: {peak}"
+        );
+    }
+
+    #[test]
+    fn quiet_input_passes_unchanged_after_the_latency() {
+        let (mut e, tx) = one_track_engine(vec![0.1; 4000]);
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let latency = e.latency_samples();
+        assert!(latency > 0 && latency <= (0.005 * SR) as usize, "{latency}");
+        let mut buf = vec![0.0f32; 2 * 3000];
+        for block in buf.chunks_mut(2 * 500) {
+            e.render(block);
+        }
+        for (i, f) in buf.as_chunks::<2>().0.iter().enumerate() {
+            if i < latency {
+                assert_eq!(f[0], 0.0, "Frame {i} vor der Latenz");
+            } else {
+                assert!((f[0] - 0.1).abs() < 1e-3, "Frame {i}: {}", f[0]);
+            }
+            assert_eq!(f[1], 0.0);
+        }
+    }
+
     #[test]
     fn render_matches_golden_hash() {
-        const GOLDEN: u64 = 0xc445_7b97_d4fd_df35;
+        const GOLDEN: u64 = 0xbcfa_64b5_fd05_d92d;
         let (mut e, tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         let mut out = vec![0.0f32; 2 * 88200];

@@ -2,7 +2,7 @@
 //! Gesteuert wird ueber das Terminal, siehe `help`.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rustdaw_engine::{Command, STEPS, demo_engine};
+use rustdaw_engine::{Command, STEPS, demo_engine, enable_ftz_daz};
 use std::io::{self, BufRead, Write};
 use std::sync::atomic::Ordering;
 
@@ -39,9 +39,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pattern = engine.pattern_snapshot();
 
     let mut scratch = [0.0f32; 2 * 1024];
+    let mut denormals_off = false;
     let stream = device.build_output_stream(
         &config,
         move |data: &mut [f32], _| {
+            // Der Schalter gilt je Thread, also im Callback und nur beim ersten Aufruf.
+            if !denormals_off {
+                enable_ftz_daz();
+                denormals_off = true;
+            }
             if channels == 2 {
                 engine.render(data);
                 return;

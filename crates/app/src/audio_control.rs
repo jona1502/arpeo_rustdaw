@@ -542,9 +542,10 @@ mod tests {
         assert!(!path.exists(), "gescheitert wird nichts gespeichert");
         // Die alte Engine bekommt weiter die Befehle der Oberfläche.
         core.borrow_mut().send(Command::Play);
-        let mut out = vec![0.0f32; 2];
+        // Der Master Begrenzer verspaetet den Ausgang um seine Latenz.
+        let mut out = vec![0.0f32; 2 * (old.latency_samples() + 64)];
         old.render(&mut out);
-        assert!(out[0].abs() > 0.1);
+        assert!(out.iter().any(|s| s.abs() > 0.1));
         // Und das nächste Anwenden ist wieder möglich.
         c.apply(&before);
         assert!(!wait(&c).is_empty());
