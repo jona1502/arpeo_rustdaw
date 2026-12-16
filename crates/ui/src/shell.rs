@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::audio_settings::{AudioDevices, AudioHost};
+use crate::beat::editor::EditorTab;
 use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
 use crate::bpm_ask::{BpmAnswer, Decision, answer_to_store, decide};
 use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
@@ -1600,7 +1601,8 @@ impl Shell {
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
         match self.prev_focus.take() {
             Some((handle, held))
-                if restore_target(self.page, bottom, held) == Restore::Previous =>
+                if restore_target(self.page, bottom, EditorTab::default(), held)
+                    == Restore::Previous =>
             {
                 window.focus(&handle, cx);
             }
@@ -1614,7 +1616,7 @@ impl Shell {
     fn rescue_orphaned_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.focus_in(window, cx);
         let bottom = self.docks.bottom.visible.then_some(self.bottom_tab);
-        if orphaned(self.page, bottom, held) {
+        if orphaned(self.page, bottom, EditorTab::default(), held) {
             window.focus(&self.focus, cx);
         }
     }
