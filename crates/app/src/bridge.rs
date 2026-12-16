@@ -257,8 +257,35 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
 /// wie die Startzeilen. Eine Id ohne Platz in der Bank wird übergangen. Liest mit `take`, setzt
 /// also Spitzen und Clip zurück: Es darf nur einen Aufrufer geben, den Poll der Oberfläche.
 pub fn meter_events(reader: &MeterReader, tracks: &[TrackId], sink: &mut dyn FnMut(Event)) {
+    meter_events_with_plan(reader, tracks, &[], sink);
+}
+
+/// Wie [`meter_events`], dazu nach den Spuren des Testmusters die Pegel der Clip Spuren:
+/// `plan_tracks[i]` ist die Id der Plan Spur `i` (Projekt Spur in der Reihenfolge des Plan
+/// Bauers), gemessen nach ihrem Fader. Plan Spuren ohne Meter (ab `PLAN_MIX_TRACKS`) fehlen.
+///
+/// Projekt Spuren zählen ab 0 wie die Spuren des Testmusters. Hat eine Spur des Testmusters
+/// dieselbe Id wie eine Clip Spur, gilt nur der Pegel der Clip Spur, je Id kommt also höchstens
+/// ein Pegel.
+pub fn meter_events_with_plan(
+    reader: &MeterReader,
+    tracks: &[TrackId],
+    plan_tracks: &[TrackId],
+    sink: &mut dyn FnMut(Event),
+) {
     for (i, &id) in tracks.iter().enumerate() {
+        if plan_tracks.contains(&id) {
+            continue;
+        }
         if let Some(reading) = reader.take_track(i) {
+            sink(Event::Level {
+                target: MeterTarget::Track(id),
+                level: level_of(reading),
+            });
+        }
+    }
+    for (i, &id) in plan_tracks.iter().enumerate() {
+        if let Some(reading) = reader.take_plan_track(i) {
             sink(Event::Level {
                 target: MeterTarget::Track(id),
                 level: level_of(reading),
@@ -814,7 +841,8 @@ impl BridgeCore {
                 step: u16::try_from(head).unwrap_or(u16::MAX),
             });
         }
-        meter_events(&self.meters, &self.meter_tracks, sink);
+        let plan_tracks = self.plans.as_ref().map_or(&[][..], PlanInbox::tracks);
+        meter_events_with_plan(&self.meters, &self.meter_tracks, plan_tracks, sink);
     }
 }
 
@@ -2391,5 +2419,75 @@ mod tests {
             SongPosition { tick: 101, plan: 2 },
             "weiter ab Tick 100, nicht ab 0, und die Wiedergabe läuft"
         );
+    }
+
+    /// Kern mit Plan Kanal, Wiedergabe läuft. Der Plan hat `n` Spuren mit den Ids `ids`, eine
+    /// Gleichspannung 0.3 liegt auf Spur `on`.
+    fn clip_tracks(
+        ids: Vec<TrackId>,
+        on: usize,
+    ) -> (BridgeCore, Engine, crate::plan_link::PlanOutbox) {
+        let (mut core, engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.3; 96_000]));
+        let mut plan = clip_plan(1, SR as u32, &audio);
+        plan.tracks = vec![rustdaw_engine::PlanTrack::default(); ids.len()];
+        plan.regions[0].track = on;
+        out.send_plan(plan, ids);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        (core, engine, out)
+    }
+
+    fn peak_of(levels: &[(MeterTarget, Level)], target: MeterTarget) -> Vec<f32> {
+        levels
+            .iter()
+            .filter(|(t, _)| *t == target)
+            .map(|(_, l)| l.peak_l.max(l.peak_r))
+            .collect()
+    }
+
+    #[test]
+    fn clip_track_levels_are_reported_with_their_track_ids() {
+        let (mut core, mut engine, _out) = clip_tracks(vec![TrackId(10), TrackId(11)], 1);
+        render_past_latency(&mut engine);
+        let levels = level_events(&events(&mut core));
+        let sounding = peak_of(&levels, MeterTarget::Track(TrackId(11)));
+        assert_eq!(sounding.len(), 1);
+        assert!(sounding[0] > 0.1, "{sounding:?}");
+        assert_eq!(peak_of(&levels, MeterTarget::Track(TrackId(10))), vec![0.0]);
+        // Die Spuren des Testmusters und der Master bleiben.
+        for id in 0..3 {
+            assert_eq!(peak_of(&levels, MeterTarget::Track(TrackId(id))).len(), 1);
+        }
+        assert_eq!(peak_of(&levels, MeterTarget::Master).len(), 1);
+    }
+
+    #[test]
+    fn a_clip_track_shadows_a_pattern_track_with_the_same_id() {
+        // Projekt Spuren zählen ab 0 wie die Spuren des Testmusters. Die Clip Spur gewinnt, sonst
+        // käme für eine Id zweimal ein Pegel.
+        let (mut core, mut engine, _out) = clip_tracks(vec![TrackId(1)], 0);
+        render_past_latency(&mut engine);
+        let levels = level_events(&events(&mut core));
+        let one = peak_of(&levels, MeterTarget::Track(TrackId(1)));
+        assert_eq!(one.len(), 1, "{levels:?}");
+        assert!(one[0] > 0.1, "der Pegel der Clip Spur: {one:?}");
+        assert_eq!(peak_of(&levels, MeterTarget::Track(TrackId(0))).len(), 1);
+    }
+
+    #[test]
+    fn live_values_from_the_song_are_heard_without_a_new_plan() {
+        let (mut core, mut engine, out) = clip_tracks(vec![TrackId(4)], 0);
+        render_past_latency(&mut engine);
+        out.send_live(vec![(0, rustdaw_engine::PlanTrackValue::Gain(0.0))]);
+        let _ = events(&mut core);
+        // Rampe von 10 ms und Latenz des Begrenzers.
+        let mut buf = vec![0.0f32; 2 * (engine.latency_samples() + 1_000)];
+        engine.render(&mut buf);
+        let tail = &buf[buf.len() - 64..];
+        assert!(tail.iter().all(|s| s.abs() < 1e-6), "{tail:?}");
+        assert_eq!(engine.position().read().plan, 1, "kein neuer Plan");
     }
 }

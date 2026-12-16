@@ -648,3 +648,67 @@ fn render_with_plan_notes_neither_allocates_nor_frees() {
     assert!(sum > 0.0, "die Noten klingen");
     unmeasured(|| tx.reclaim());
 }
+
+#[test]
+fn live_plan_track_values_neither_allocate_nor_free() {
+    use rustdaw_engine::{PLAN_MIX_TRACKS, PlanTrack, PlanTrackValue};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let meters = engine.meters();
+    // Mehr Spuren als der Mixer fasst, damit auch der Weg ohne Fader laeuft.
+    let wide = |id: u32| {
+        let mut p = note_plan(id);
+        p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS + 2];
+        for (i, r) in p.regions.iter_mut().enumerate() {
+            r.track = [0, 1, 2, PLAN_MIX_TRACKS + 1][i % 4];
+        }
+        p
+    };
+    unmeasured(|| tx.set_plan(wide(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut seen = 0.0f32;
+    for i in 0..300u32 {
+        // Pegel, Pan, Mute und Solo live auf allen Spuren, auch unbekannten, mit Tausch.
+        unmeasured(|| {
+            let track = (i % 5) as usize;
+            let x = (i % 17) as f32 / 16.0;
+            let value = match i % 4 {
+                0 => PlanTrackValue::Gain(2.0 * x),
+                1 => PlanTrackValue::Pan(2.0 * x - 1.0),
+                2 => PlanTrackValue::Mute(i % 8 == 2),
+                _ => PlanTrackValue::Solo(i % 12 == 3),
+            };
+            tx.send(Command::SetPlanTrack { track, value }).unwrap();
+            tx.send(Command::SetPlanTrack {
+                track: PLAN_MIX_TRACKS + 1,
+                value,
+            })
+            .unwrap();
+            if i % 9 == 0 {
+                tx.set_plan(wide(i + 2)).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 131 % 3000),
+                })
+                .unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        seen += meters.plan_track(0).map_or(0.0, |m| m.rms_l);
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    std::hint::black_box(seen);
+    unmeasured(|| tx.reclaim());
+}

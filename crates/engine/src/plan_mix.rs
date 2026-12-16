@@ -1,0 +1,201 @@
+//! Live Werte der Plan Spuren (ADR 0019, Nachtrag "Live Mixer der Plan Spuren").
+//!
+//! Pegel, Pan, Mute und Solo einer Plan Spur kommen als Startwerte mit dem Plan. Der Befehl
+//! `Command::SetPlanTrack` aendert sie live, ohne neuen Plan, mit den Rampen aus
+//! `PARAM_RAMP_MS`.
+//!
+//! **Regel beim Tausch.** Live Werte schreibt die Engine in die Spuren des aktuellen Plans. Ein
+//! neuer Plan bringt seine eigenen Startwerte mit und ersetzt sie, die Fader fahren per Rampe
+//! dorthin. Das Modell bleibt so die einzige Wahrheit: die app baut jeden Plan aus dem aktuellen
+//! Modell und traegt Live Werte auch in einen Plan ein, der noch auf die Engine wartet.
+//!
+//! **Mischung.** Jede Plan Spur bis [`PLAN_MIX_TRACKS`] hat einen Bus. Ihre Bereiche (mit Pegel
+//! des Bereichs und Ueberblendung) und ihr Instrument mischen dort hinein, der Bus laeuft ueber den
+//! Fader der Spur (Pegel, Pan mit gleicher Leistung, Mute, Solo) in die Summe vor dem Master. Nach
+//! dem Fader misst das Meter der Spur. Spuren dahinter mischen wie vorher mit den festen Werten
+//! ihres Plans direkt in die Summe, ohne Meter.
+
+use crate::engine::PARAM_RAMP_MS;
+use crate::meter::{ChunkStats, MeterWriter};
+use crate::notes::NOTE_BLOCK;
+use crate::plan::{MAX_TRACK_GAIN, Plan, PlanTrack};
+use crate::playback::pan_gains;
+use rustdaw_dsp::smooth::{Ramp, ramp_len};
+
+/// Plan Spuren mit eigenem Fader und Meter. Spuren ab diesem Index spielen mit den festen
+/// Werten ihres Plans, ohne Rampe und ohne Meter.
+pub const PLAN_MIX_TRACKS: usize = 64;
+
+/// Ein Live Wert fuer eine Plan Spur, siehe `Command::SetPlanTrack`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlanTrackValue {
+    /// Pegel linear, begrenzt auf `0..=MAX_TRACK_GAIN`. Nicht endlich wird ignoriert.
+    Gain(f32),
+    /// Pan von -1.0 links bis 1.0 rechts. Nicht endlich wird ignoriert.
+    Pan(f32),
+    /// Stumm.
+    Mute(bool),
+    /// Solo.
+    Solo(bool),
+}
+
+/// Bus, Fader und Messwerte je Plan Spur, gehoert der Wiedergabe (Audio Thread).
+///
+/// Je Stueck (hoechstens `NOTE_BLOCK` Frames) setzt [`PlanMixer::begin`] die Ziele der Fader aus
+/// den Spuren des aktuellen Plans, Bereiche und Instrumente mischen in den Bus ihrer Spur
+/// ([`PlanMixer::bus`]), und [`PlanMixer::finish`] fuehrt jeden benutzten Bus ueber seinen Fader
+/// in die Summe. Alles wird in [`PlanMixer::new`] angelegt, die anderen Methoden allokieren
+/// nicht, sperren nicht und geben nichts frei.
+pub(crate) struct PlanMixer {
+    /// `PLAN_MIX_TRACKS` Busse zu je `NOTE_BLOCK` Frames hintereinander.
+    bus_l: Box<[f32]>,
+    bus_r: Box<[f32]>,
+    /// Ob der Bus im laufenden Stueck Signal bekommen hat (und damit geleert ist).
+    used: Box<[bool]>,
+    /// Ob die Spur im laufenden Stueck Inhalt hatte, auch wenn er bei stehendem Fader auf 0 nicht
+    /// gemischt wurde ([`PlanMixer::mark_content`]).
+    content: Box<[bool]>,
+    /// Faktor links und rechts je Spur aus Pegel, Pan, Mute und Solo, als Rampe zum Ziel.
+    faders: Box<[(Ramp, Ramp)]>,
+    /// Werte nach dem Fader fuer die Meter seit dem letzten [`PlanMixer::commit_meters`].
+    stats: Box<[ChunkStats]>,
+}
+
+impl PlanMixer {
+    /// Legt Busse, Fader und Messwerte an, ausserhalb des Audio Threads.
+    pub(crate) fn new(sample_rate: f32) -> Self {
+        let ramp = ramp_len(PARAM_RAMP_MS / 1000.0, sample_rate);
+        Self {
+            bus_l: vec![0.0; PLAN_MIX_TRACKS * NOTE_BLOCK].into_boxed_slice(),
+            bus_r: vec![0.0; PLAN_MIX_TRACKS * NOTE_BLOCK].into_boxed_slice(),
+            used: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            content: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            faders: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
+                .into_boxed_slice(),
+            stats: vec![ChunkStats::default(); PLAN_MIX_TRACKS].into_boxed_slice(),
+        }
+    }
+
+    /// Beginnt ein Stueck: die Fader zielen auf die Werte der Spuren von `plan` (Startwerte des
+    /// Plans mit allen Live Werten seither), Spuren, die der Plan nicht kennt, auf 0. Ein Fader,
+    /// dessen Spur im letzten Stueck keinen Inhalt hatte, springt auf das Ziel, so beginnt ein
+    /// Bereich oder eine Note sofort mit dem vollen Pegel. Lief Inhalt nur ungemischt (Fader auf
+    /// 0, etwa stumm), faehrt die Rampe, das Einschalten knackt nicht. Danach gelten alle Busse
+    /// als leer.
+    pub(crate) fn begin(&mut self, plan: &Plan) {
+        let solo = plan.tracks.iter().any(|t| t.solo);
+        for (i, ((fl, fr), &had_content)) in
+            self.faders.iter_mut().zip(self.content.iter()).enumerate()
+        {
+            let (gl, gr) = match plan.tracks.get(i) {
+                Some(t) if audible(t, solo) => pan_gains(t.pan, t.gain),
+                _ => (0.0, 0.0),
+            };
+            fl.set_target(gl);
+            fr.set_target(gr);
+            if !had_content {
+                fl.snap();
+                fr.snap();
+            }
+        }
+        self.used.fill(false);
+        self.content.fill(false);
+    }
+
+    /// Merkt, dass die Spur im laufenden Stueck Inhalt hat, ohne in ihren Bus zu mischen (der
+    /// Fader steht auf 0, siehe [`PlanMixer::is_silent`]).
+    pub(crate) fn mark_content(&mut self, track: usize) {
+        if let Some(c) = self.content.get_mut(track) {
+            *c = true;
+        }
+    }
+
+    /// Ob die Spur sicher still ist: ihr Fader steht ohne Rampe auf 0. Dann braucht niemand in
+    /// ihren Bus zu mischen.
+    pub(crate) fn is_silent(&self, track: usize) -> bool {
+        self.faders.get(track).is_none_or(|(l, r)| {
+            l.is_settled() && r.is_settled() && l.get() == 0.0 && r.get() == 0.0
+        })
+    }
+
+    /// Bus der Spur fuer `n` Frames (hoechstens `NOTE_BLOCK`), beim ersten Zugriff im Stueck
+    /// geleert. `None` fuer Spuren ab `PLAN_MIX_TRACKS`.
+    pub(crate) fn bus(&mut self, track: usize, n: usize) -> Option<(&mut [f32], &mut [f32])> {
+        let n = n.min(NOTE_BLOCK);
+        let used = self.used.get_mut(track)?;
+        let at = track.checked_mul(NOTE_BLOCK)?;
+        let l = self.bus_l.get_mut(at..at + n)?;
+        let r = self.bus_r.get_mut(at..at + n)?;
+        if !*used {
+            l.fill(0.0);
+            r.fill(0.0);
+            *used = true;
+        }
+        if let Some(c) = self.content.get_mut(track) {
+            *c = true;
+        }
+        Some((l, r))
+    }
+
+    /// Fuehrt jeden benutzten Bus ueber seinen Fader additiv in `out_l` und `out_r` und sammelt
+    /// die Werte nach dem Fader fuer die Meter. Ein Bus ohne Signal laesst seinen Fader auf das
+    /// Ziel springen, hoerbar ist das nicht.
+    pub(crate) fn finish(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let n = out_l.len().min(out_r.len()).min(NOTE_BLOCK);
+        for (i, ((&used, (fl, fr)), stats)) in self
+            .used
+            .iter()
+            .zip(self.faders.iter_mut())
+            .zip(self.stats.iter_mut())
+            .enumerate()
+        {
+            if !used {
+                fl.snap();
+                fr.snap();
+                continue;
+            }
+            let at = i * NOTE_BLOCK;
+            let (Some(bl), Some(br)) = (self.bus_l.get(at..at + n), self.bus_r.get(at..at + n))
+            else {
+                continue; // kann nicht vorkommen, die Busse fassen `NOTE_BLOCK` Frames
+            };
+            for (((dl, dr), &l), &r) in out_l
+                .iter_mut()
+                .zip(out_r.iter_mut())
+                .zip(bl.iter())
+                .zip(br.iter())
+            {
+                let (l, r) = (l * fl.tick(), r * fr.tick());
+                *dl += l;
+                *dr += r;
+                stats.add(l, r);
+            }
+        }
+    }
+
+    /// Schreibt die seit dem letzten Aufruf gesammelten Werte in die Meter der Plan Spuren, als
+    /// ein Stueck von `frames` Frames. Spuren ohne Signal messen Stille.
+    pub(crate) fn commit_meters(&mut self, meters: &mut MeterWriter, frames: usize) {
+        for (i, stats) in self.stats.iter_mut().enumerate() {
+            meters.commit_plan(i, stats, frames);
+            *stats = ChunkStats::default();
+        }
+    }
+}
+
+/// Ob eine Spur zu hoeren ist: nicht stumm und, wenn irgendeine Spur Solo hat, selbst Solo.
+pub(crate) fn audible(track: &PlanTrack, any_solo: bool) -> bool {
+    !track.mute && (!any_solo || track.solo)
+}
+
+/// Setzt einen Live Wert in `track`, begrenzt wie `Plan::normalize`. Nicht endliche Werte
+/// aendern nichts.
+pub(crate) fn apply(track: &mut PlanTrack, value: PlanTrackValue) {
+    match value {
+        PlanTrackValue::Gain(g) if g.is_finite() => track.gain = g.clamp(0.0, MAX_TRACK_GAIN),
+        PlanTrackValue::Pan(p) if p.is_finite() => track.pan = p.clamp(-1.0, 1.0),
+        PlanTrackValue::Gain(_) | PlanTrackValue::Pan(_) => {}
+        PlanTrackValue::Mute(m) => track.mute = m,
+        PlanTrackValue::Solo(s) => track.solo = s,
+    }
+}

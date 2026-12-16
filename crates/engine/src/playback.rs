@@ -3,7 +3,8 @@
 //! Die Songposition ist ein `u64` Zaehler in Samples ab Songanfang und die einzige Wahrheit fuer
 //! die Zeit, solange ein Plan da ist. Je Block spielt [`Playback::render`] alle Bereiche, die
 //! `[pos, pos + frames)` ueberlappen, sample genau in den Master Bus (vor Master Lautstaerke,
-//! Master Inserts und Begrenzer). Jede Plan Spur wirkt mit Pegel, Pan, Mute und Solo aus dem Plan.
+//! Master Inserts und Begrenzer). Jede Plan Spur wirkt mit Pegel, Pan, Mute und Solo aus dem Plan,
+//! live aenderbar ueber `Command::SetPlanTrack` (siehe [`crate::plan_mix`]).
 //!
 //! **Ueberblendung.** Seek, Schleifenende, Plan Tausch, Play und Stop springen nicht hart: der
 //! bisherige Strom (Plan und Position) laeuft als "Schweif" weiter und blendet in
@@ -19,8 +20,10 @@
 //! mehr braucht.
 
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
+use crate::meter::MeterWriter;
 use crate::notes::{NOTE_BLOCK, NoteBank};
 use crate::plan::Plan;
+use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
 use crate::position::SongPosition;
 use std::f32::consts::FRAC_PI_4;
 
@@ -45,6 +48,8 @@ pub(crate) struct Playback {
     rate: u32,
     /// Instrumente der Plan Spuren fuer die Noten.
     notes: NoteBank,
+    /// Busse und Fader der Plan Spuren.
+    mixer: PlanMixer,
 }
 
 impl Playback {
@@ -57,6 +62,7 @@ impl Playback {
             tail: None,
             rate: sample_rate.round() as u32,
             notes: NoteBank::new(sample_rate),
+            mixer: PlanMixer::new(sample_rate),
         }
     }
 
@@ -98,9 +104,9 @@ impl Playback {
             self.pos = new.tempo.tick_to_sample(old.tempo.sample_to_tick(old_pos));
         }
         let gain = self.stream_gain(playing);
-        // Klingende Noten des alten Plans enden, die Fader folgen den Spuren des neuen.
+        // Klingende Noten des alten Plans enden, die Fader folgen ab dem naechsten Stueck den
+        // Spuren des neuen (seine Startwerte ersetzen alle Live Werte, siehe `plan_mix`).
         self.notes.release_all();
-        self.notes.set_tracks(&new);
         let old = self.plan.replace(new);
         self.begin_fade(gain, old, old_pos, rx);
         !had_content && self.has_content()
@@ -135,6 +141,23 @@ impl Playback {
 
     pub(crate) fn set_loop(&mut self, on: bool) {
         self.loop_on = on;
+    }
+
+    /// Schreibt die Pegel der Plan Spuren seit dem letzten Aufruf in die Meter, fuer ein Stueck
+    /// von `frames` Frames. Ohne Plan messen alle Plan Spuren Stille.
+    pub(crate) fn commit_meters(&mut self, meters: &mut MeterWriter, frames: usize) {
+        self.mixer.commit_meters(meters, frames);
+    }
+
+    /// `SetPlanTrack`: setzt einen Live Wert in die Spur des aktuellen Plans. Ohne Plan, fuer
+    /// unbekannte Spuren und fuer Spuren ohne Fader (ab `PLAN_MIX_TRACKS`) wirkungslos.
+    pub(crate) fn set_track(&mut self, track: usize, value: PlanTrackValue) {
+        if track >= PLAN_MIX_TRACKS {
+            return;
+        }
+        if let Some(t) = self.plan.as_mut().and_then(|p| p.tracks.get_mut(track)) {
+            plan_mix::apply(t, value);
+        }
     }
 
     /// Pegel des aktuellen Stroms im zuletzt gerenderten Frame.
@@ -231,6 +254,9 @@ impl Playback {
             };
 
             let start = self.pos;
+            if let Some(plan) = self.plan.as_deref() {
+                self.mixer.begin(plan);
+            }
             if playing {
                 let (g0, dg) = if self.fade_left > 0 {
                     (
@@ -241,7 +267,7 @@ impl Playback {
                     (1.0, 0.0)
                 };
                 if let Some(plan) = self.plan.as_deref() {
-                    mix(plan, self.rate, self.pos, sl, sr, g0, dg);
+                    mix(plan, self.rate, self.pos, sl, sr, &mut self.mixer, g0, dg);
                 }
                 self.pos = self.pos.saturating_add(len as u64);
             }
@@ -250,7 +276,7 @@ impl Playback {
                     let g0 = t.gain * (self.fade_left - 1) as f32 / fade;
                     let dg = -t.gain / fade;
                     if let Some(plan) = t.plan.as_deref().or(self.plan.as_deref()) {
-                        mix(plan, self.rate, t.pos, sl, sr, g0, dg);
+                        mix(plan, self.rate, t.pos, sl, sr, &mut self.mixer, g0, dg);
                     }
                     t.pos = t.pos.saturating_add(len as u64);
                 }
@@ -265,8 +291,10 @@ impl Playback {
             // Huellkurven. Bei fremder Rate schweigen sie wie die Bereiche.
             if let Some(plan) = self.plan.as_deref() {
                 let play = playing && plan.sample_rate == self.rate;
-                self.notes.render(plan, play, start, sl, sr);
+                self.notes.render(plan, play, start, &mut self.mixer, len);
             }
+            // Alle Busse ueber ihre Fader in die Summe.
+            self.mixer.finish(sl, sr);
             off += len;
 
             if let Some((start, end)) = loop_range
@@ -287,12 +315,26 @@ pub(crate) fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
     (angle.cos() * gain, angle.sin() * gain)
 }
 
-/// Mischt alle Bereiche von `plan`, die `[pos, pos + len)` ueberlappen, additiv in `out_l` und
-/// `out_r`. Der Pegel des Stroms ist `g0 + dg * i` im Frame `i` (ohne Ueberblendung genau 1).
+/// Mischt alle Bereiche von `plan`, die `[pos, pos + len)` ueberlappen. Der Pegel des Stroms ist
+/// `g0 + dg * i` im Frame `i` (ohne Ueberblendung genau 1).
+///
+/// Bereiche auf Spuren bis `PLAN_MIX_TRACKS` gehen mit dem Pegel des Bereichs in den Bus ihrer Spur,
+/// Fader, Mute und Solo wirken dort. Spuren dahinter mischen mit den festen Werten des Plans
+/// direkt in `out_l` und `out_r`.
 ///
 /// Die Bereiche sind nach Beginn sortiert, eine Binaersuche schneidet alle ab, die erst nach dem
 /// Stueck beginnen. Die davor werden einzeln geprueft, fuer M2 reicht das (Hunderte Bereiche).
-fn mix(plan: &Plan, rate: u32, pos: u64, out_l: &mut [f32], out_r: &mut [f32], g0: f32, dg: f32) {
+#[allow(clippy::too_many_arguments)]
+fn mix(
+    plan: &Plan,
+    rate: u32,
+    pos: u64,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+    mixer: &mut PlanMixer,
+    g0: f32,
+    dg: f32,
+) {
     if plan.sample_rate != rate {
         return;
     }
@@ -308,11 +350,6 @@ fn mix(plan: &Plan, rate: u32, pos: u64, out_l: &mut [f32], out_r: &mut [f32], g
         let Some(track) = plan.tracks.get(region.track) else {
             continue;
         };
-        if track.mute || (solo && !track.solo) {
-            continue;
-        }
-        let (pl, pr) = pan_gains(track.pan, track.gain);
-        let (gl, gr) = (region.gain * pl, region.gain * pr);
         let from = region.start_sample.max(pos);
         let to = r_end.min(end);
         let src = region
@@ -332,8 +369,23 @@ fn mix(plan: &Plan, rate: u32, pos: u64, out_l: &mut [f32], out_r: &mut [f32], g
         ) else {
             continue;
         };
-        let (Some(dl), Some(dr)) = (out_l.get_mut(o..o + count), out_r.get_mut(o..o + count))
-        else {
+        let (dl, dr, gl, gr) = if region.track < PLAN_MIX_TRACKS {
+            if mixer.is_silent(region.track) {
+                mixer.mark_content(region.track);
+                continue;
+            }
+            let Some((bl, br)) = mixer.bus(region.track, len) else {
+                continue;
+            };
+            (bl, br, region.gain, region.gain)
+        } else {
+            if !plan_mix::audible(track, solo) {
+                continue;
+            }
+            let (pl, pr) = pan_gains(track.pan, track.gain);
+            (&mut *out_l, &mut *out_r, region.gain * pl, region.gain * pr)
+        };
+        let (Some(dl), Some(dr)) = (dl.get_mut(o..o + count), dr.get_mut(o..o + count)) else {
             continue;
         };
         for (i, (((dl, dr), &a), &b)) in dl
