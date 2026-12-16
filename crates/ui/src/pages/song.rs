@@ -75,8 +75,8 @@ pub enum SongEvent {
     SetColor(Box<SetTrackColorEdit>),
     /// Die Seite hat das ganze Projekt ersetzt (Demo laden). Der Edit ist schon angewendet.
     ReplaceProject(Box<ReplaceProjectEdit>),
-    /// Die Seite hat ein neues, leeres Projekt angelegt. Das ist kein Edit: die Shell verwirft
-    /// die Historie, weil sie sich auf das alte Projekt bezieht.
+    /// Die Seite hat ein neues, leeres Projekt angelegt (der Edit kam schon als
+    /// [`SongEvent::ReplaceProject`]). Die Shell setzt den Projektnamen zurück.
     NewProject,
     /// Die Seite hat Audio Dateien als Clips (und neue Spuren) angelegt. Der Edit ist schon
     /// angewendet, es ist ein einziger Schritt für die ganze Ablage.
@@ -518,14 +518,20 @@ impl SongPage {
         self.project_edited(cx);
     }
 
-    /// Ersetzt das Projekt durch ein leeres (Befehl `file.new_project`). Anders als
-    /// [`SongPage::load_demo`] ohne Edit: die Shell verwirft die Historie ([`SongEvent::NewProject`]).
+    /// Ersetzt das Projekt durch ein leeres (Befehl `file.new_project`). Wie
+    /// [`SongPage::load_demo`] ein Edit, damit ein Fehlklick rückgängig zu machen ist, solange
+    /// es kein Speichern gibt. [`SongEvent::NewProject`] setzt danach den Titel zurück.
     pub fn new_project(&mut self, cx: &mut Context<Self>) {
         self.menu.take_color();
         self.drop_picker();
-        self.project = empty_project();
+        let edit = ReplaceProjectEdit {
+            label: "Neues Projekt".to_string(),
+            old: Box::new(self.project.clone()),
+            new: Box::new(empty_project()),
+        };
+        edit.apply_project(&mut self.project);
         self.track_sel = None;
-        *self.assets.borrow_mut() = AssetTable::seeded_from(&self.project);
+        cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
         cx.emit(SongEvent::NewProject);
         self.project_edited(cx);
     }
