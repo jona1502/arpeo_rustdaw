@@ -682,8 +682,8 @@ fn flag_button(
         .on_click(cx.listener(move |page, _, _window, cx| page.toggle_flag(id, flag, cx)))
 }
 
-/// Ein anklickbarer Insert Chip: Linksklick und Rechtsklick öffnen das Chip Menü. Ein
-/// umgangenes Plugin (Bypass) ist gedimmt.
+/// Ein anklickbarer Insert Chip: Linksklick öffnet das Effektfenster, Rechtsklick das Chip
+/// Menü (Bypass, Verschieben, Entfernen). Ein umgangenes Plugin (Bypass) ist gedimmt.
 fn insert_chip(
     track: TrackId,
     slot: usize,
@@ -700,8 +700,8 @@ fn insert_chip(
     if bypassed {
         c = c.text_color(Hsla::from(t.text_dim));
     }
-    c.on_click(cx.listener(move |page, e: &gpui::ClickEvent, _window, cx| {
-        page.open_insert_menu(track, slot, e.position(), cx);
+    c.on_click(cx.listener(move |page, _: &gpui::ClickEvent, _window, cx| {
+        page.open_effect(track, slot, cx);
     }))
     .on_mouse_down(
         MouseButton::Right,

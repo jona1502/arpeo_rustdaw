@@ -47,8 +47,10 @@ use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
 use crate::piano_roll::wiring::{clip_meter, ghost_notes, selected_clip};
+use crate::popup::effect::EffectLayer;
+use crate::popup::effect_logic::{self, EffectInfo, Key};
 use crate::song::import::{AudioProbe, DropTarget};
-use crate::song::inserts::InsertEdit;
+use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::track_manage_view::RenameTrack;
 use crate::step_grid::{StepGrid, TrackRow};
 use crate::theme::{Theme, ThemeMode};
@@ -278,6 +280,8 @@ pub struct Shell {
     _bottom_subscriptions: [Subscription; 3],
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
+    /// Die offenen Effektfenster der Insert Plätze.
+    pub(crate) effects: EffectLayer,
     /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
     palette: Option<(Entity<Palette>, Subscription)>,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
@@ -316,6 +320,7 @@ impl Shell {
                 SongEvent::SetSend(edit) => shell.state.record(*edit),
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
+                SongEvent::OpenEffect { track, slot } => shell.effects.request((*track, *slot)),
             }
             cx.notify();
         });
@@ -373,6 +378,7 @@ impl Shell {
             piano_key: None,
             _bottom_subscriptions: bottom_subscriptions,
             _browser_status: browser_status,
+            effects: EffectLayer::default(),
             palette: None,
             _poller: poller,
         }
@@ -651,6 +657,12 @@ impl Shell {
 
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
     fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
+        if let MixerEvent::OpenEffect { track, slot } = *event {
+            // Das Fenster entsteht beim nächsten Zeichnen, dort gibt es das gpui Fenster.
+            self.effects.request((track, slot));
+            cx.notify();
+            return;
+        }
         let Some(edit) = MixerEdit::from_event(self.song_page.read(cx).project(), event) else {
             return;
         };
@@ -664,6 +676,57 @@ impl Shell {
             MixerEdit::Insert(e) => self.state.record(e),
         }
         cx.notify();
+    }
+
+    /// Legt den Bypass des Effekts im Platz `key` um, ein Undo Schritt wie in der Spurliste.
+    pub(crate) fn effect_bypass(&mut self, key: Key, cx: &mut Context<Self>) {
+        let edit = inserts::bypass_edit(self.song_page.read(cx).project(), key.0, key.1);
+        if let Some(edit) = edit {
+            self.apply_slot_edit(edit, cx);
+        }
+    }
+
+    /// Entfernt den Effekt im Platz `key`, ein Undo Schritt. Das Fenster schließt beim nächsten
+    /// Zeichnen, weil der Platz dann leer ist.
+    pub(crate) fn effect_remove(&mut self, key: Key, cx: &mut Context<Self>) {
+        let edit = inserts::remove_edit(self.song_page.read(cx).project(), key.0, key.1);
+        if let Some(edit) = edit {
+            self.apply_slot_edit(edit, cx);
+        }
+    }
+
+    /// Wendet einen Platz Edit über die Song Seite an und zeichnet ihn auf.
+    fn apply_slot_edit(&mut self, edit: SetSlotEdit, cx: &mut Context<Self>) {
+        self.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| edit.apply_project(p))
+        });
+        self.state.record(edit);
+        cx.notify();
+    }
+
+    /// Öffnet vorgemerkte Effektfenster und schließt die, deren Platz leer wurde.
+    fn sync_effects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.effects.take_request() {
+            let filled = effect_logic::info(self.song_page.read(cx).project(), key).is_some();
+            if filled {
+                self.effects.open(key, window, cx);
+            }
+        }
+        let closed = self.effects.close_stale(self.song_page.read(cx).project());
+        if !closed.is_empty() {
+            let focus = self.focus.clone();
+            self.effects.after_close(&closed, &focus, window, cx);
+        }
+    }
+
+    /// Die Angaben zu den offenen Effektfenstern, in Zeichenreihenfolge.
+    fn effect_infos(&self, cx: &Context<Self>) -> Vec<(Key, EffectInfo)> {
+        let project = self.song_page.read(cx).project();
+        self.effects
+            .keys()
+            .iter()
+            .filter_map(|&k| effect_logic::info(project, k).map(|i| (k, i)))
+            .collect()
     }
 
     /// Gibt der Piano Roll den gewählten Clip, seine Spurfarbe, das Raster und die Ghost Notes,
@@ -917,6 +980,9 @@ impl Render for Shell {
             },
             cx,
         );
+        self.sync_effects(window, cx);
+        let effect_infos = self.effect_infos(cx);
+        let effect_windows = self.effects.render(&effect_infos, &t, window, cx);
         let frame_overlay = frame::overlay(window, &t, cx);
         let page_view = match self.page {
             Page::Song => self.song_page.clone().into_any_element(),
@@ -1053,6 +1119,7 @@ impl Render for Shell {
         div()
             .size_full()
             .child(root)
+            .children(effect_windows)
             .children(palette)
             .children(audio_window)
             .children(frame_overlay)
