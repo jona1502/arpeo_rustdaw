@@ -1,10 +1,11 @@
 //! Die Audio Engine. Sie kennt weder Soundkarte noch Oberflaeche.
-//! Sie bekommt Befehle ueber einen Kanal und fuellt auf Anfrage einen Puffer.
+//! Sie bekommt Befehle ueber eine wartefreie Warteschlange (rtrb) und fuellt auf Anfrage einen Puffer.
 //! Dadurch laesst sie sich offline rendern und sauber testen.
 //!
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
+use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::samples;
@@ -12,7 +13,6 @@ use rustdaw_dsp::sanitize::sanitize;
 use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub const STEPS: usize = 16;
 pub const MAX_VOICES: usize = 8;
@@ -26,7 +26,7 @@ const LIMITER_LOOKAHEAD_MS: f32 = 2.0;
 const LIMITER_BLOCK: usize = 256;
 
 /// Alles was die Oberflaeche der Engine sagen kann.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum Command {
     Play,
     Stop,
@@ -37,6 +37,54 @@ pub enum Command {
     SetPan { track: usize, pan: f32 },
     SetMute { track: usize, mute: bool },
     SetMaster(f32),
+}
+
+/// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
+pub const COMMAND_CAPACITY: usize = 1024;
+
+/// Die Warteschlange ist voll, der Befehl wurde nicht eingereiht.
+///
+/// Der Sender blockiert nie. Die Oberflaeche verwirft den Befehl und macht weiter, die Engine
+/// leert die Warteschlange mit jedem Block, ein voller Ring heisst also, dass der Audio Thread
+/// steht oder ueber 1000 Befehle in einem Block kamen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandQueueFull;
+
+impl std::fmt::Display for CommandQueueFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Befehlswarteschlange der Engine ist voll")
+    }
+}
+
+impl std::error::Error for CommandQueueFull {}
+
+/// Sendeseite der Befehlswarteschlange, gehoert genau einem Thread (Oberflaeche).
+///
+/// Wartefrei (rtrb), `send` braucht `&mut self`. Wer sie zwischen Threads teilen muss, packt sie
+/// auf der Seite der Oberflaeche in einen Mutex, nie auf der Seite des Audio Threads.
+pub struct CommandSender(Producer<Command>);
+
+/// Empfangsseite der Befehlswarteschlange, gehoert der Engine (Audio Thread).
+pub struct CommandReceiver(Consumer<Command>);
+
+impl CommandSender {
+    /// Reiht einen Befehl ein. Ist der Ring voll, kommt `Err` zurueck, der Befehl geht verloren.
+    pub fn send(&mut self, cmd: Command) -> Result<(), CommandQueueFull> {
+        self.0.push(cmd).map_err(|_| CommandQueueFull)
+    }
+}
+
+impl CommandReceiver {
+    /// Holt den naechsten Befehl, ohne Sperre und ohne Allokation.
+    pub fn try_recv(&mut self) -> Option<Command> {
+        self.0.pop().ok()
+    }
+}
+
+/// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads (der Ring wird hier allokiert).
+pub fn command_queue() -> (CommandSender, CommandReceiver) {
+    let (tx, rx) = RingBuffer::new(COMMAND_CAPACITY);
+    (CommandSender(tx), CommandReceiver(rx))
 }
 
 /// Eine Spur, ein Sample, 16 Steps, Lautstaerke und Panorama.
@@ -80,7 +128,7 @@ pub struct Engine {
     tracks: Vec<Track>,
     step: usize,
     countdown: f64,
-    rx: Receiver<Command>,
+    rx: CommandReceiver,
     gains: Vec<(f32, f32)>,
     playhead: Arc<AtomicUsize>,
     limiter: Limiter,
@@ -90,7 +138,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(sample_rate: f32, rx: Receiver<Command>, tracks: Vec<Track>) -> Self {
+    pub fn new(sample_rate: f32, rx: CommandReceiver, tracks: Vec<Track>) -> Self {
         // Eine unbrauchbare Abtastrate wuerde die Steplaenge zu 0 oder NaN machen.
         let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 {
             sample_rate
@@ -153,7 +201,11 @@ impl Engine {
     }
 
     fn drain_commands(&mut self) {
-        while let Ok(cmd) = self.rx.try_recv() {
+        // Hoechstens eine Ringlaenge je Block, damit ein schneller Sender den Block nicht dehnt.
+        for _ in 0..COMMAND_CAPACITY {
+            let Some(cmd) = self.rx.try_recv() else {
+                break;
+            };
             match cmd {
                 Command::Play => {
                     if !self.playing {
@@ -288,8 +340,8 @@ fn pattern(on: &[usize]) -> [bool; STEPS] {
 }
 
 /// Ein kleiner Demo Beat mit Kick, Snare und Hi Hat.
-pub fn demo_engine(sample_rate: f32) -> (Engine, Sender<Command>) {
-    let (tx, rx) = channel();
+pub fn demo_engine(sample_rate: f32) -> (Engine, CommandSender) {
+    let (tx, rx) = command_queue();
     let tracks = vec![
         Track::new("kick", samples::kick(sample_rate), pattern(&[0, 4, 8, 12])),
         Track::new("snare", samples::snare(sample_rate), pattern(&[4, 12])),
@@ -318,7 +370,7 @@ mod tests {
 
     #[test]
     fn first_step_fires_immediately() {
-        let (mut e, tx) = demo_engine(SR);
+        let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         // Der Begrenzer verspaetet den Ausgang um seine Latenz, davor ist es still.
         let latency = e.latency_samples();
@@ -334,7 +386,7 @@ mod tests {
     #[test]
     fn step_timing_at_120_bpm() {
         // Ein 16tel bei 120 BPM sind 5512.5 Frames.
-        let (mut e, tx) = demo_engine(SR);
+        let (mut e, mut tx) = demo_engine(SR);
         let head = e.playhead();
         tx.send(Command::Play).unwrap();
         let mut buf = vec![0.0f32; 2 * 5000];
@@ -347,7 +399,7 @@ mod tests {
 
     #[test]
     fn output_is_finite_and_bounded() {
-        let (mut e, tx) = demo_engine(SR);
+        let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         let mut buf = vec![0.0f32; 2 * 88200];
         for chunk in buf.chunks_mut(512) {
@@ -359,7 +411,7 @@ mod tests {
 
     #[test]
     fn commands_change_state() {
-        let (mut e, tx) = demo_engine(SR);
+        let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::ToggleStep { track: 0, step: 1 }).unwrap();
         tx.send(Command::SetMute {
             track: 2,
@@ -376,7 +428,7 @@ mod tests {
 
     #[test]
     fn bad_indices_do_not_panic() {
-        let (mut e, tx) = demo_engine(SR);
+        let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::ToggleStep {
             track: 99,
             step: 99,
@@ -391,15 +443,15 @@ mod tests {
         e.render(&mut buf);
     }
 
-    fn one_track_engine(sample: Vec<f32>) -> (Engine, Sender<Command>) {
-        let (tx, rx) = channel();
+    fn one_track_engine(sample: Vec<f32>) -> (Engine, CommandSender) {
+        let (tx, rx) = command_queue();
         let track = Track::new("t", sample, pattern(&[0, 1, 2, 3]));
         (Engine::new(SR, rx, vec![track]), tx)
     }
 
     #[test]
     fn empty_sample_does_not_panic() {
-        let (mut e, tx) = one_track_engine(Vec::new());
+        let (mut e, mut tx) = one_track_engine(Vec::new());
         tx.send(Command::Play).unwrap();
         let mut buf = vec![0.0f32; 2 * 4096];
         e.render(&mut buf);
@@ -408,7 +460,7 @@ mod tests {
 
     #[test]
     fn non_finite_commands_are_ignored() {
-        let (mut e, tx) = one_track_engine(vec![0.5; 64]);
+        let (mut e, mut tx) = one_track_engine(vec![0.5; 64]);
         tx.send(Command::SetBpm(f32::NAN)).unwrap();
         tx.send(Command::SetGain {
             track: 0,
@@ -435,7 +487,7 @@ mod tests {
     #[test]
     fn invalid_sample_rate_and_odd_buffers_do_not_panic() {
         for sr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            let (tx, rx) = channel();
+            let (mut tx, rx) = command_queue();
             let track = Track::new("t", vec![0.5; 16], pattern(&[0]));
             let mut e = Engine::new(sr, rx, vec![track]);
             tx.send(Command::Play).unwrap();
@@ -453,8 +505,8 @@ mod tests {
     /// Obergrenze des Master Begrenzers: -0.3 dBFS.
     const CEILING: f32 = 0.966_051;
 
-    fn loud_engine() -> (Engine, Sender<Command>) {
-        let (e, tx) = one_track_engine(vec![4.0; 20_000]);
+    fn loud_engine() -> (Engine, CommandSender) {
+        let (e, mut tx) = one_track_engine(vec![4.0; 20_000]);
         tx.send(Command::SetPan {
             track: 0,
             pan: -1.0,
@@ -475,7 +527,7 @@ mod tests {
         sample[10] = f32::NAN;
         sample[20] = f32::INFINITY;
         sample[30] = f32::NEG_INFINITY;
-        let (mut e, tx) = one_track_engine(sample);
+        let (mut e, mut tx) = one_track_engine(sample);
         tx.send(Command::Play).unwrap();
         let mut buf = vec![0.0f32; 2 * 8192];
         for block in buf.chunks_mut(512) {
@@ -487,7 +539,7 @@ mod tests {
 
     #[test]
     fn loud_input_never_exceeds_the_ceiling() {
-        let (mut e, tx) = loud_engine();
+        let (mut e, mut tx) = loud_engine();
         tx.send(Command::Play).unwrap();
         let mut buf = vec![0.0f32; 2 * 30_000];
         // Blockgroessen, die nicht zur internen Stueckelung passen.
@@ -504,7 +556,7 @@ mod tests {
 
     #[test]
     fn quiet_input_passes_unchanged_after_the_latency() {
-        let (mut e, tx) = one_track_engine(vec![0.1; 4000]);
+        let (mut e, mut tx) = one_track_engine(vec![0.1; 4000]);
         tx.send(Command::SetPan {
             track: 0,
             pan: -1.0,
@@ -536,7 +588,7 @@ mod tests {
     #[test]
     fn render_matches_golden_hash() {
         const GOLDEN: u64 = 0xbcfa_64b5_fd05_d92d;
-        let (mut e, tx) = demo_engine(SR);
+        let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         let mut out = vec![0.0f32; 2 * 88200];
         for block in out.chunks_mut(512) {
@@ -550,5 +602,40 @@ mod tests {
             }
         }
         assert_eq!(hash, GOLDEN, "{hash:#018x}");
+    }
+
+    #[test]
+    fn queue_keeps_order() {
+        let (mut tx, mut rx) = command_queue();
+        tx.send(Command::Play).unwrap();
+        tx.send(Command::SetBpm(90.0)).unwrap();
+        tx.send(Command::Stop).unwrap();
+        assert!(matches!(rx.try_recv(), Some(Command::Play)));
+        assert!(matches!(rx.try_recv(), Some(Command::SetBpm(b)) if b == 90.0));
+        assert!(matches!(rx.try_recv(), Some(Command::Stop)));
+        assert!(rx.try_recv().is_none());
+    }
+
+    #[test]
+    fn full_queue_returns_error_instead_of_blocking() {
+        let (mut tx, mut rx) = command_queue();
+        for _ in 0..COMMAND_CAPACITY {
+            tx.send(Command::Play).unwrap();
+        }
+        assert_eq!(tx.send(Command::Stop), Err(CommandQueueFull));
+        // Nach dem Lesen ist wieder Platz.
+        assert!(rx.try_recv().is_some());
+        assert_eq!(tx.send(Command::Stop), Ok(()));
+    }
+
+    #[test]
+    fn engine_applies_queued_commands_in_order() {
+        let (mut e, mut tx) = demo_engine(SR);
+        tx.send(Command::SetBpm(100.0)).unwrap();
+        tx.send(Command::SetBpm(200.0)).unwrap();
+        tx.send(Command::SetMaster(0.5)).unwrap();
+        e.render(&mut [0.0; 16]);
+        assert_eq!(e.bpm, 200.0);
+        assert_eq!(e.master, 0.5);
     }
 }

@@ -9,6 +9,7 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+rtrb = "0.4.1"
 hound = "3.5"
 realfft = "3.5.1"
 ebur128 = "0.1.11"

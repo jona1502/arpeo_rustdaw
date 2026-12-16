@@ -1,7 +1,7 @@
 //! Brücke zwischen den Protokolltypen der Oberfläche und der heutigen Engine.
 //!
-//! Die Engine spricht noch ihr eigenes `engine::Command` über `std::sync::mpsc` und liefert
-//! keine Pegel. Bis Spur A sie auf `rustdaw-protocol` und rtrb umstellt, übersetzt dieses
+//! Die Engine spricht ihr eigenes `engine::Command` über eine rtrb Warteschlange und liefert
+//! keine Pegel. Bis Spur A sie auf `rustdaw-protocol` umstellt, übersetzt dieses
 //! Modul in beide Richtungen und misst die Pegel selbst im Audio Callback.
 //!
 //! Der Kern (`translate`, `block_levels`, `render_block`, [`BridgeCore`]) braucht weder cpal
@@ -14,9 +14,10 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::mpsc::Sender;
 
-use rustdaw_engine::{Command as EngineCommand, Engine, demo_engine, enable_ftz_daz};
+use rustdaw_engine::{
+    Command as EngineCommand, CommandSender, Engine, demo_engine, enable_ftz_daz,
+};
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
@@ -436,7 +437,7 @@ pub fn render_block(
 
 /// Der Zugang zu einer Engine: Befehlskanal und Abspielposition.
 pub struct EngineHandle {
-    tx: Sender<EngineCommand>,
+    tx: CommandSender,
     playhead: Arc<AtomicUsize>,
 }
 
@@ -464,7 +465,7 @@ pub struct InitialTrack {
 /// Führt den Transport selbst, weil die Engine ihn nicht meldet, und bestätigt jeden
 /// Transport Befehl der Oberfläche als [`Event::Transport`].
 pub struct BridgeCore {
-    tx: Sender<EngineCommand>,
+    tx: CommandSender,
     playhead: Arc<AtomicUsize>,
     meter: Arc<LevelMeter>,
     master: Arc<MasterGain>,
@@ -483,7 +484,7 @@ impl BridgeCore {
     /// Die Demo Engine bringt ein Beispiel Muster mit. Der Kern löscht es, damit ein leeres
     /// Projekt beim Abspielen still bleibt: die Spuren bleiben, alle Steps sind aus.
     pub fn demo(sample_rate: f32) -> (Self, Engine) {
-        let (engine, tx) = demo_engine(sample_rate);
+        let (engine, mut tx) = demo_engine(sample_rate);
         // Jetzt lesen: danach gehört die Engine dem Audio Thread.
         let initial: Vec<InitialTrack> = engine
             .track_names()
@@ -530,9 +531,9 @@ impl BridgeCore {
         self.playhead = handle.playhead;
         // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
         self.last_playhead = 0;
-        let tx = &self.tx;
-        // Fehlschläge sind hier ohne Folge: ist die neue Engine schon weg, geht auch der
-        // nächste Befehl ins Leere, wie bei jedem anderen Befehl.
+        let tx = &mut self.tx;
+        // Fehlschläge sind hier ohne Folge: die neue Warteschlange ist leer und fasst weit mehr
+        // als diese Befehle, und ist die Engine schon weg, geht auch der nächste Befehl ins Leere.
         let _ = tx.send(EngineCommand::SetBpm(self.bpm));
         for (track, steps) in self.steps.iter().enumerate() {
             for (step, &on) in steps.iter().enumerate() {
@@ -566,8 +567,9 @@ impl BridgeCore {
 
     /// Nimmt einen Befehl der Oberfläche entgegen.
     ///
-    /// Ist die Engine nicht mehr da, geht der Befehl verloren, der Zustand der Brücke und die
-    /// Bestätigung gelten trotzdem, damit die Oberfläche bedienbar bleibt.
+    /// Ist die Engine nicht mehr da oder die Warteschlange voll, geht der Befehl verloren (der
+    /// Oberflächen Thread blockiert nie und der Audio Thread wartet nie), der Zustand der Brücke
+    /// und die Bestätigung gelten trotzdem, damit die Oberfläche bedienbar bleibt.
     pub fn send(&mut self, cmd: Command) {
         if let Command::SetParam {
             param: MASTER_VOLUME,
