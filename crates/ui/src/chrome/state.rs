@@ -107,6 +107,11 @@ impl ChromeState {
         self.auto_bpm = !self.auto_bpm;
     }
 
+    /// Ob das Projekt noch keinen eigenen Namen hat, also nie gespeichert wurde.
+    pub fn is_untitled(&self) -> bool {
+        todo!()
+    }
+
     /// Die Taktart zu Beginn des Songs.
     pub fn time_sig(&self) -> TimeSig {
         self.tempo_map.time_sig_at_bar(1)
@@ -167,6 +172,16 @@ mod tests {
 
     fn state() -> ChromeState {
         ChromeState::new(AudioInfo::mock())
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn starts_untitled_until_the_project_has_a_name() {
+        let mut s = state();
+        assert_eq!(s.project_name, "Unbenannt");
+        assert!(s.is_untitled());
+        s.project_name = "Night Drive".to_owned();
+        assert!(!s.is_untitled());
     }
 
     #[test]
