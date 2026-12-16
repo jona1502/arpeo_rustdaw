@@ -21,6 +21,12 @@
 //! setzt ihn. `q` ist dann eine Note und quantisiert nicht. Es klingt nichts, die Noten landen
 //! nur im Clip.
 //!
+//! # Aufbau
+//!
+//! Diese Datei hält den Zustand, die öffentliche Schnittstelle und `Render`. Die Untermodule
+//! trennen die Zuständigkeiten: `mouse` (Klicken, Ziehen, Rad), `keys` (Tastatur und
+//! Schritteingabe), `drag` (Zustand eines Zugs), `header` (Kopfleiste), `paint` (Zeichnen).
+//!
 //! # Leistung
 //!
 //! Pro Bild klont die Ansicht die Notenliste und die Auswahl für den Zeichner. Gezeichnet werden
