@@ -585,6 +585,72 @@ mod tests {
         }
     }
 
+    /// Eine Spur, nur links, Gain 1, Master 1: Ausgang entspricht dem Sample.
+    fn plain_engine(sample: Vec<f32>, steps: &[usize]) -> (Engine, CommandSender) {
+        let (tx, rx) = command_queue();
+        let track = Track::new("t", sample, pattern(steps));
+        let mut e = Engine::new(SR, rx, vec![track]);
+        let mut tx = tx;
+        tx.send(Command::SetPan {
+            track: 0,
+            pan: -1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetGain {
+            track: 0,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.send(Command::Play).unwrap();
+        // Befehle uebernehmen, ohne dass schon ein Step Ton liefert.
+        e.render(&mut []);
+        (e, tx)
+    }
+
+    #[test]
+    fn step_onset_is_frame_accurate_across_block_sizes() {
+        // Bei 120 BPM feuert Step 1 auf Frame 5513 (Step 0 auf Frame 0, 5512.5 Frames je Step).
+        // Das Sample ist kuerzer als ein Step, davor und danach ist es still.
+        for block in [1usize, 64, 333, 512, 4096, 20_000] {
+            let (mut e, _tx) = plain_engine(vec![0.25; 3000], &[0, 1]);
+            let latency = e.latency_samples();
+            let mut out = vec![0.0f32; 2 * 12_000];
+            for b in out.chunks_mut(2 * block) {
+                e.render(b);
+            }
+            let onsets: Vec<usize> = out
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|&(i, f)| f[0].abs() > 0.01 && (i == 0 || out[2 * (i - 1)].abs() <= 0.01))
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(onsets.len(), 2, "Blockgroesse {block}: {onsets:?}");
+            let second = onsets[1] - latency;
+            assert!(
+                (5513..=5514).contains(&second),
+                "Blockgroesse {block}: zweiter Einsatz bei {second}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn overlapping_hits_on_one_track_do_not_stack() {
+        // Das Sample ist laenger als ein Step. Ein erneuter Anschlag derselben Note ersetzt
+        // die laufende Stimme (kurzes Ausblenden), er addiert sich nicht darauf.
+        let (mut e, _tx) = plain_engine(vec![0.25; 20_000], &[0, 1, 2]);
+        let mut out = vec![0.0f32; 2 * 20_000];
+        for b in out.chunks_mut(2 * 512) {
+            e.render(b);
+        }
+        let peak = out.chunks(2).fold(0.0f32, |m, f| m.max(f[0].abs()));
+        assert!(peak < 0.3, "Anschlaege stapeln sich: {peak}");
+        assert!(peak > 0.2, "Anschlag fehlt: {peak}");
+    }
+
     #[test]
     fn render_matches_golden_hash() {
         const GOLDEN: u64 = 0xbcfa_64b5_fd05_d92d;
