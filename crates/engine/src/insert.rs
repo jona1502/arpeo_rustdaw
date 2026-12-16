@@ -1049,4 +1049,134 @@ mod tests {
         assert!(gain(300.0, 0.0) > 0.95, "300 Hz bleibt");
         assert!(gain(300.0, 1.0) < 0.05, "Hoermodus gibt nur das Band aus");
     }
+
+    fn max_step(x: &[f32]) -> f32 {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Verarbeitet `input` (beide Kanaele gleich) in Bloecken von hoechstens `block` Frames,
+    /// schaltet vor Frame `f` den Bypass von Platz 0 auf `bypass` und liefert links. Der
+    /// Schluessel `key` liegt als Spur 1 an.
+    fn run_switching(
+        chain: &mut InsertChain,
+        input: &[f32],
+        key: &[f32],
+        switches: &[(usize, bool)],
+        block: usize,
+    ) -> Vec<f32> {
+        let (mut l, mut r) = (input.to_vec(), input.to_vec());
+        let mut pos = 0;
+        let mut next = switches.iter().peekable();
+        while pos < input.len() {
+            while let Some(&(_, bypass)) = next.next_if(|(f, _)| *f <= pos) {
+                chain.set_bypass(0, bypass);
+            }
+            let until = next.peek().map_or(input.len(), |(f, _)| *f);
+            let end = until.min(pos + block).min(input.len());
+            let keys = [vec![0.0; end - pos], key[pos..end].to_vec()];
+            chain.process_keyed(&mut l[pos..end], &mut r[pos..end], &keys, &keys);
+            pos = end;
+        }
+        l
+    }
+
+    /// Saettigung mit +12 dB Ausgang: das Effektsignal ist rund viermal so laut wie das
+    /// trockene, beide sind glatt. Ein harter Bypass springt um bis zu 0.15.
+    fn loud_saturation() -> InsertChain {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Saturation));
+        for (param, value) in [(0, 0.0), (1, 0.0), (2, 12.0), (3, 1.0), (5, 0.0)] {
+            assert!(chain.set_param(0, param, value));
+        }
+        chain
+    }
+
+    /// Frames der Bypass Ueberblendung bei `SR`.
+    const FADE: usize = (crate::engine::PARAM_RAMP_MS * SR / 1000.0) as usize;
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bypass_crossfades_without_a_jump_at_any_block_size() {
+        // 50 Hz: Spitzen bei 240 + k * 960, dort ist der Unterschied am groessten.
+        let input = scaled_sine(50.0, 0.05, 14_400);
+        let silent = vec![0.0; input.len()];
+        for block in [64usize, 256, 1000, 4096] {
+            let mut chain = loud_saturation();
+            let out = run_switching(
+                &mut chain,
+                &input,
+                &silent,
+                &[(5040, true), (9840, false)],
+                block,
+            );
+            let step = max_step(&out);
+            assert!(step < 0.003, "Block {block}: Sprung {step}");
+            // Nach der Ueberblendung ist der Bypass bitgleich trocken.
+            let dry = 5040 + FADE..9840;
+            assert!(
+                out[dry.clone()]
+                    .iter()
+                    .zip(&input[dry])
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "Block {block}: nicht trocken"
+            );
+            // Und danach wieder voll im Effekt.
+            let wet = rms(&out[9840 + FADE + 960..]) / rms(&input[9840 + FADE + 960..]);
+            assert!(wet > 3.5, "Block {block}: Effekt fehlt ({wet})");
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bypass_toggled_back_mid_fade_does_not_jump() {
+        let input = scaled_sine(50.0, 0.05, 9600);
+        let silent = vec![0.0; input.len()];
+        let mut chain = loud_saturation();
+        let out = run_switching(
+            &mut chain,
+            &input,
+            &silent,
+            &[(5040, true), (5040 + FADE / 3, false)],
+            256,
+        );
+        let step = max_step(&out);
+        assert!(step < 0.003, "Sprung {step}");
+    }
+
+    #[test]
+    fn keyed_bypass_fade_does_not_depend_on_block_size() {
+        // Ein Kompressor mit Schluessel aus Spur 1: die Ueberblendung muss den Schluessel an
+        // derselben Stelle lesen wie das Signal, auch wenn ein Block laenger ist als ihr Puffer.
+        let input = scaled_sine(220.0, 0.3, 14_400);
+        let key: Vec<f32> = (0..input.len())
+            .map(|i| if (i / 2000) % 2 == 1 { 0.9 } else { 0.0 })
+            .collect();
+        let run = |block| {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(InsertKind::Compressor));
+            for (param, value) in [(0, -30.0), (1, 20.0), (3, 0.5), (4, 30.0)] {
+                assert!(chain.set_param(0, param, value));
+            }
+            assert!(chain.set_sidechain(0, Some(1)));
+            run_switching(
+                &mut chain,
+                &input,
+                &key,
+                &[(1000, true), (3000, false), (5900, true), (6100, false)],
+                block,
+            )
+        };
+        let base = run(16);
+        for block in [256usize, 4096] {
+            let out = run(block);
+            for (i, (a, b)) in out.iter().zip(&base).enumerate() {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "Block {block}, Frame {i}: {a} statt {b}"
+                );
+            }
+        }
+    }
 }
