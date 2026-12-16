@@ -163,14 +163,77 @@ pub struct Loudness {
 /// Misst die Lautheit von linkem und rechtem Kanal. Bei ungleicher Länge zählt die kürzere,
 /// `NaN` und unendliche Werte zählen als 0.
 pub fn loudness(left: &[f32], right: &[f32], sample_rate: u32) -> Loudness {
-    let _ = (left, right, sample_rate);
-    Loudness {
-        integrated_lufs: f64::NEG_INFINITY,
-        short_term_max_lufs: f64::NEG_INFINITY,
-        loudness_range: 0.0,
-        true_peak_dbtp: f64::NEG_INFINITY,
-        sample_peak_dbfs: f64::NEG_INFINITY,
+    measure_loudness(left, right, sample_rate).unwrap_or(NO_LOUDNESS)
+}
+
+/// Ergebnis ohne Messung.
+const NO_LOUDNESS: Loudness = Loudness {
+    integrated_lufs: f64::NEG_INFINITY,
+    short_term_max_lufs: f64::NEG_INFINITY,
+    loudness_range: 0.0,
+    true_peak_dbtp: f64::NEG_INFINITY,
+    sample_peak_dbfs: f64::NEG_INFINITY,
+};
+
+/// Länge eines Blocks in Sekunden, nach dem die Kurzzeit Lautheit abgelesen wird.
+const LOUDNESS_STEP_SECONDS: f64 = 0.1;
+/// Länge des Kurzzeit Fensters in Sekunden.
+const SHORT_TERM_SECONDS: f64 = 3.0;
+
+/// Wie `loudness`, aber `None` bei Fehlern der Bibliothek oder ungültiger Abtastrate.
+fn measure_loudness(left: &[f32], right: &[f32], sample_rate: u32) -> Option<Loudness> {
+    use ebur128::{EbuR128, Mode};
+
+    let len = left.len().min(right.len());
+    if len == 0 || sample_rate == 0 {
+        return None;
     }
+    let clean = |x: f32| if x.is_finite() { x } else { 0.0 };
+    let left: Vec<f32> = left[..len].iter().map(|&x| clean(x)).collect();
+    let right: Vec<f32> = right[..len].iter().map(|&x| clean(x)).collect();
+
+    let mode = Mode::I | Mode::S | Mode::LRA | Mode::TRUE_PEAK | Mode::SAMPLE_PEAK;
+    let mut meter = EbuR128::new(2, sample_rate, mode).ok()?;
+    let step = ((LOUDNESS_STEP_SECONDS * f64::from(sample_rate)) as usize).max(1);
+    let short_term_len = (SHORT_TERM_SECONDS * f64::from(sample_rate)) as usize;
+    let mut short_term_max = f64::NEG_INFINITY;
+    let mut fed = 0;
+    while fed < len {
+        let end = (fed + step).min(len);
+        meter
+            .add_frames_planar_f32(&[&left[fed..end], &right[fed..end]])
+            .ok()?;
+        fed = end;
+        if fed >= short_term_len
+            && let Ok(value) = meter.loudness_shortterm()
+        {
+            short_term_max = short_term_max.max(value);
+        }
+    }
+
+    let integrated_lufs = meter.loudness_global().ok()?;
+    let loudness_range = meter.loudness_range().ok()?;
+    let to_db = |linear: f64| {
+        if linear > 0.0 {
+            20.0 * linear.log10()
+        } else {
+            f64::NEG_INFINITY
+        }
+    };
+    let peak = |f: &dyn Fn(u32) -> Result<f64, ebur128::Error>| {
+        (0..2).filter_map(|c| f(c).ok()).fold(0.0, f64::max)
+    };
+    Some(Loudness {
+        integrated_lufs,
+        short_term_max_lufs: short_term_max,
+        loudness_range: if loudness_range.is_finite() {
+            loudness_range
+        } else {
+            0.0
+        },
+        true_peak_dbtp: to_db(peak(&|c| meter.true_peak(c))),
+        sample_peak_dbfs: to_db(peak(&|c| meter.sample_peak(c))),
+    })
 }
 
 /// Hüllkurve der Einsätze für die Tempo Erkennung: Spektralfluss, `None` bei Stille.
@@ -478,7 +541,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn stereo_sine_at_minus_20_dbfs_measures_minus_20_lufs() {
         for sample_rate in [44_100u32, 48_000] {
             let ch = sine(997.0, -20.0, sample_rate, 8.0);
@@ -492,7 +554,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn full_scale_sine_on_one_channel_is_about_minus_3_lufs() {
         let ch = sine(997.0, 0.0, 48_000, 6.0);
         let silent = vec![0.0; ch.len()];
@@ -501,7 +562,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn full_scale_sine_peaks_near_zero_dbtp() {
         let ch = sine(997.0, 0.0, 48_000, 4.0);
         let l = loudness(&ch, &ch, 48_000);
@@ -514,7 +574,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn true_peak_is_not_below_sample_peak() {
         // Ein Ton bei einem Viertel der Abtastrate mit Phase 45 Grad trifft nie den Scheitel.
         let sample_rate = 48_000;
@@ -529,7 +588,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn loudness_range_reflects_quiet_and_loud_sections() {
         let mut ch = sine(997.0, -40.0, 48_000, 12.0);
         ch.extend(sine(997.0, -20.0, 48_000, 12.0));
@@ -561,7 +619,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unequal_channel_lengths_use_the_shorter() {
         let long = sine(997.0, -20.0, 48_000, 6.0);
         let short = &long[..48_000 * 4];
