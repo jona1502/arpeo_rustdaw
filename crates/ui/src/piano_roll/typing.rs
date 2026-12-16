@@ -51,6 +51,12 @@ pub fn is_recording(typing: bool, playing: bool, armed: bool, clip_open: bool) -
     typing && playing && armed && clip_open
 }
 
+/// Hinweistext der Kopfleiste bei eingeschaltetem Tastaturklavier.
+pub fn hint_text(playing: bool, armed: bool, recording: bool, ignored: bool) -> String {
+    let _ = (playing, armed, recording, ignored);
+    String::new()
+}
+
 /// Position im Clip in Ticks, `None` vor dem Clipanfang oder ab dem Clipende.
 pub fn clip_local(playhead: Tick, clip_start: Tick, clip_len: Tick) -> Option<Tick> {
     let local = playhead.0.checked_sub(clip_start.0)?;
@@ -266,6 +272,19 @@ mod tests {
         assert!(!is_recording(true, false, true, true));
         assert!(!is_recording(true, true, false, true));
         assert!(!is_recording(true, true, true, false));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn hint_says_no_sound_and_names_the_recording_state() {
+        let idle = hint_text(false, false, false, false);
+        assert!(idle.contains("Ton folgt, sobald die Engine Noten spielt"));
+        assert!(!idle.contains("Aufnahme"));
+        assert!(hint_text(true, true, true, false).contains("Aufnahme läuft"));
+        assert!(hint_text(true, false, false, false).contains("scharf"));
+        // Scharf, aber Wiedergabe steht: kein Hinweis auf eine laufende Aufnahme.
+        assert!(!hint_text(false, true, false, false).contains("läuft"));
+        assert!(hint_text(true, true, true, true).contains("außerhalb des Clips ignoriert"));
     }
 
     #[test]
