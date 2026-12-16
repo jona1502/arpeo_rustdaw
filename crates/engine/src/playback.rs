@@ -1,0 +1,330 @@
+//! Wiedergabe des Plans im Audio Thread (ADR 0019 Schritt 2).
+//!
+//! Die Songposition ist ein `u64` Zaehler in Samples ab Songanfang und die einzige Wahrheit fuer
+//! die Zeit, solange ein Plan da ist. Je Block spielt [`Playback::render`] alle Bereiche, die
+//! `[pos, pos + frames)` ueberlappen, sample genau in den Master Bus (vor Master Lautstaerke,
+//! Master Inserts und Begrenzer). Jede Plan Spur wirkt mit Pegel, Pan, Mute und Solo aus dem Plan.
+//!
+//! **Ueberblendung.** Seek, Schleifenende, Plan Tausch, Play und Stop springen nicht hart: der
+//! bisherige Strom (Plan und Position) laeuft als "Schweif" weiter und blendet in
+//! [`PLAN_FADE_FRAMES`] Frames linear aus, waehrend der neue linear einblendet. Kommt waehrend
+//! einer Ueberblendung das naechste Ereignis, bleibt von den beiden auslaufenden Stroemen nur der
+//! lautere, der andere bricht ab (hoechstens mit dem Pegel, auf den er schon gesunken war).
+//!
+//! **Speicher.** Hier wird nichts angelegt und nichts freigegeben. Ein ersetzter Plan (und mit
+//! ihm seine Quellen) geht ueber den Rueckgabe Ring an die Sendeseite, sobald der Schweif ihn nicht
+//! mehr braucht.
+
+use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
+use crate::plan::Plan;
+use crate::position::SongPosition;
+use std::f32::consts::FRAC_PI_4;
+
+/// Ein auslaufender Strom.
+struct Tail {
+    /// Der Plan des Schweifs, `None` heisst: der aktuelle Plan (Seek, Schleife, Stop).
+    plan: Option<Box<Plan>>,
+    /// Position des Schweifs, laeuft mit.
+    pos: u64,
+    /// Pegel zu Beginn der Ausblendung, faellt linear auf 0.
+    gain: f32,
+}
+
+pub(crate) struct Playback {
+    plan: Option<Box<Plan>>,
+    pos: u64,
+    loop_on: bool,
+    /// Frames, die die laufende Ueberblendung noch dauert, 0 ohne Ueberblendung.
+    fade_left: u32,
+    tail: Option<Tail>,
+    /// Rate der Engine in Hz, ein Plan fuer eine andere Rate spielt Stille.
+    rate: u32,
+}
+
+impl Playback {
+    pub(crate) fn new(sample_rate: f32) -> Self {
+        Self {
+            plan: None,
+            pos: 0,
+            loop_on: false,
+            fade_left: 0,
+            tail: None,
+            rate: sample_rate.round() as u32,
+        }
+    }
+
+    /// Ob ein Plan mit Bereichen oder Noten da ist. Dann schweigt das Testmuster.
+    pub(crate) fn has_content(&self) -> bool {
+        self.plan.as_ref().is_some_and(|p| p.has_content())
+    }
+
+    /// Position in Ticks des aktuellen Plans, ohne Plan `(0, 0)`.
+    pub(crate) fn position(&self) -> SongPosition {
+        self.plan
+            .as_ref()
+            .map_or(SongPosition::default(), |p| SongPosition {
+                tick: p.tempo.sample_to_tick(self.pos),
+                plan: p.id,
+            })
+    }
+
+    /// Uebernimmt den neuesten Plan aus dem Ring, aeltere gehen ungespielt zurueck.
+    ///
+    /// Aendert sich die Tempo Tabelle, bleibt der Tick stehen und die Sample Position folgt, sonst
+    /// bleibt die Sample Position. Liefert `true`, wenn damit Inhalt dazukommt, wo vorher keiner
+    /// war (dann blendet die Engine die Stimmen des Testmusters aus).
+    pub(crate) fn take_plans(&mut self, rx: &mut CommandReceiver, playing: bool) -> bool {
+        let mut newest = None;
+        while let Some(plan) = rx.take_plan() {
+            if let Some(older) = newest.replace(plan) {
+                rx.give_back_plan(older);
+            }
+        }
+        let Some(new) = newest else {
+            return false;
+        };
+        let had_content = self.has_content();
+        let old_pos = self.pos;
+        if let Some(old) = &self.plan
+            && old.tempo != new.tempo
+        {
+            self.pos = new.tempo.tick_to_sample(old.tempo.sample_to_tick(old_pos));
+        }
+        let gain = self.stream_gain(playing);
+        let old = self.plan.replace(new);
+        self.begin_fade(gain, old, old_pos, rx);
+        !had_content && self.has_content()
+    }
+
+    /// `Play`: blendet ab der stehenden Position ein.
+    pub(crate) fn play(&mut self, was_playing: bool, rx: &mut CommandReceiver) {
+        if !was_playing {
+            self.begin_fade(0.0, None, self.pos, rx);
+        }
+    }
+
+    /// `Stop`: blendet aus, die Position bleibt stehen.
+    pub(crate) fn stop(&mut self, was_playing: bool, rx: &mut CommandReceiver) {
+        if was_playing {
+            let gain = self.stream_gain(true);
+            self.begin_fade(gain, None, self.pos, rx);
+        }
+    }
+
+    /// `Seek`: springt mit der Tempo Tabelle des Plans an `tick`. Ohne Plan wirkungslos.
+    pub(crate) fn seek(&mut self, tick: u64, playing: bool, rx: &mut CommandReceiver) {
+        let Some(target) = self.plan.as_ref().map(|p| p.tempo.tick_to_sample(tick)) else {
+            return;
+        };
+        let gain = self.stream_gain(playing);
+        self.begin_fade(gain, None, self.pos, rx);
+        self.pos = target;
+    }
+
+    pub(crate) fn set_loop(&mut self, on: bool) {
+        self.loop_on = on;
+    }
+
+    /// Pegel des aktuellen Stroms im zuletzt gerenderten Frame.
+    fn stream_gain(&self, playing: bool) -> f32 {
+        if !playing || self.plan.is_none() {
+            0.0
+        } else if self.fade_left > 0 {
+            (PLAN_FADE_FRAMES - self.fade_left) as f32 / PLAN_FADE_FRAMES as f32
+        } else {
+            1.0
+        }
+    }
+
+    /// Startet eine Ueberblendung. Der bisherige Strom (`plan`, `pos`, Pegel `gain`) wird zum
+    /// Schweif, der aktuelle blendet von 0 ein. Laeuft schon ein Schweif, bleibt der lautere.
+    fn begin_fade(
+        &mut self,
+        gain: f32,
+        plan: Option<Box<Plan>>,
+        pos: u64,
+        rx: &mut CommandReceiver,
+    ) {
+        let left = self.fade_left.min(PLAN_FADE_FRAMES);
+        let old = self.tail.take();
+        let old_gain = old.as_ref().map_or(0.0, |t| {
+            if left > 0 {
+                t.gain * left as f32 / PLAN_FADE_FRAMES as f32
+            } else {
+                0.0
+            }
+        });
+        self.tail = match old {
+            // Der bisherige Strom ist lauter als der alte Schweif: er wird der neue Schweif.
+            old if gain > 0.0 && gain >= old_gain => {
+                if let Some(p) = old.and_then(|t| t.plan) {
+                    rx.give_back_plan(p);
+                }
+                Some(Tail { plan, pos, gain })
+            }
+            // Der alte Schweif ist lauter und laeuft mit seinem Pegel neu aus.
+            Some(mut t) if old_gain > 0.0 => {
+                t.gain = old_gain;
+                match (&t.plan, plan) {
+                    // Der Schweif spielte den aktuellen Plan, und der wird gerade ersetzt.
+                    (None, Some(p)) => t.plan = Some(p),
+                    (_, Some(p)) => rx.give_back_plan(p),
+                    (_, None) => {}
+                }
+                Some(t)
+            }
+            // Beide sind still.
+            old => {
+                for p in [plan, old.and_then(|t| t.plan)].into_iter().flatten() {
+                    rx.give_back_plan(p);
+                }
+                None
+            }
+        };
+        self.fade_left = PLAN_FADE_FRAMES;
+    }
+
+    /// Mischt den Plan fuer `l.len()` Frames in `l` und `r` (additiv) und schiebt die Position.
+    pub(crate) fn render(
+        &mut self,
+        playing: bool,
+        l: &mut [f32],
+        r: &mut [f32],
+        rx: &mut CommandReceiver,
+    ) {
+        if self.plan.is_none() {
+            return;
+        }
+        let n = l.len().min(r.len());
+        let fade = PLAN_FADE_FRAMES as f32;
+        let mut off = 0;
+        while off < n {
+            let mut len = n - off;
+            // Die Schleife greift nur beim Ueberqueren ihres Endes, nicht dahinter.
+            let loop_range = self
+                .plan
+                .as_ref()
+                .and_then(|p| p.loop_range)
+                .filter(|&(start, end)| playing && self.loop_on && start < end && self.pos < end);
+            if let Some((_, end)) = loop_range {
+                len = len.min(usize::try_from(end - self.pos).unwrap_or(usize::MAX));
+            }
+            if self.fade_left > 0 {
+                len = len.min(self.fade_left as usize);
+            }
+            let (Some(sl), Some(sr)) = (l.get_mut(off..off + len), r.get_mut(off..off + len))
+            else {
+                break; // kann nicht vorkommen, off + len ist hoechstens n
+            };
+
+            if playing {
+                let (g0, dg) = if self.fade_left > 0 {
+                    (
+                        (PLAN_FADE_FRAMES - self.fade_left + 1) as f32 / fade,
+                        1.0 / fade,
+                    )
+                } else {
+                    (1.0, 0.0)
+                };
+                if let Some(plan) = self.plan.as_deref() {
+                    mix(plan, self.rate, self.pos, sl, sr, g0, dg);
+                }
+                self.pos = self.pos.saturating_add(len as u64);
+            }
+            if self.fade_left > 0 {
+                if let Some(t) = &mut self.tail {
+                    let g0 = t.gain * (self.fade_left - 1) as f32 / fade;
+                    let dg = -t.gain / fade;
+                    if let Some(plan) = t.plan.as_deref().or(self.plan.as_deref()) {
+                        mix(plan, self.rate, t.pos, sl, sr, g0, dg);
+                    }
+                    t.pos = t.pos.saturating_add(len as u64);
+                }
+                self.fade_left -= len as u32;
+                if self.fade_left == 0
+                    && let Some(p) = self.tail.take().and_then(|t| t.plan)
+                {
+                    rx.give_back_plan(p);
+                }
+            }
+            off += len;
+
+            if let Some((start, end)) = loop_range
+                && self.pos >= end
+            {
+                let gain = self.stream_gain(playing);
+                self.begin_fade(gain, None, self.pos, rx);
+                self.pos = start;
+            }
+        }
+    }
+}
+
+/// Faktor links und rechts einer Spur: Pan mit gleicher Leistung mal Pegel, wie beim Testmuster.
+fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
+    let angle = (pan + 1.0) * FRAC_PI_4;
+    (angle.cos() * gain, angle.sin() * gain)
+}
+
+/// Mischt alle Bereiche von `plan`, die `[pos, pos + len)` ueberlappen, additiv in `out_l` und
+/// `out_r`. Der Pegel des Stroms ist `g0 + dg * i` im Frame `i` (ohne Ueberblendung genau 1).
+///
+/// Die Bereiche sind nach Beginn sortiert, eine Binaersuche schneidet alle ab, die erst nach dem
+/// Stueck beginnen. Die davor werden einzeln geprueft, fuer M2 reicht das (Hunderte Bereiche).
+fn mix(plan: &Plan, rate: u32, pos: u64, out_l: &mut [f32], out_r: &mut [f32], g0: f32, dg: f32) {
+    if plan.sample_rate != rate {
+        return;
+    }
+    let len = out_l.len().min(out_r.len());
+    let end = pos.saturating_add(len as u64);
+    let solo = plan.tracks.iter().any(|t| t.solo);
+    let cut = plan.regions.partition_point(|r| r.start_sample < end);
+    for region in plan.regions.get(..cut).unwrap_or_default() {
+        let r_end = region.start_sample.saturating_add(region.len_samples);
+        if r_end <= pos {
+            continue;
+        }
+        let Some(track) = plan.tracks.get(region.track) else {
+            continue;
+        };
+        if track.mute || (solo && !track.solo) {
+            continue;
+        }
+        let (pl, pr) = pan_gains(track.pan, track.gain);
+        let (gl, gr) = (region.gain * pl, region.gain * pr);
+        let from = region.start_sample.max(pos);
+        let to = r_end.min(end);
+        let src = region
+            .source_offset_samples
+            .saturating_add(from - region.start_sample);
+        let audio_len = region.audio.len() as u64;
+        if src >= audio_len {
+            continue;
+        }
+        // Beides ist hoechstens `len`, passt also in usize.
+        let count = (to - from).min(audio_len - src) as usize;
+        let o = (from - pos) as usize;
+        let s = src as usize;
+        let (Some(al), Some(ar)) = (
+            region.audio.left().get(s..s + count),
+            region.audio.right().get(s..s + count),
+        ) else {
+            continue;
+        };
+        let (Some(dl), Some(dr)) = (out_l.get_mut(o..o + count), out_r.get_mut(o..o + count))
+        else {
+            continue;
+        };
+        for (i, (((dl, dr), &a), &b)) in dl
+            .iter_mut()
+            .zip(dr.iter_mut())
+            .zip(al.iter())
+            .zip(ar.iter())
+            .enumerate()
+        {
+            let g = g0 + dg * (o + i) as f32;
+            *dl += a * gl * g;
+            *dr += b * gr * g;
+        }
+    }
+}

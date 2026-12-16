@@ -13,6 +13,8 @@ struct Counting;
 thread_local! {
     /// Allokationen dieses Threads.
     static ALLOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Freigaben dieses Threads. Der Audio Thread darf auch nichts freigeben (Plaene, Quellen).
+    static FREES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Solange gesetzt, zaehlt der Allokator nicht: die Sendeseite (Oberflaeche) darf allokieren,
     /// sie baut die Effekt Instanzen. Gemessen wird nur, was `render` tut.
     static UNMEASURED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -32,6 +34,17 @@ fn count() {
     }
 }
 
+fn count_free() {
+    if !UNMEASURED.with(std::cell::Cell::get) {
+        FREES.with(|a| a.set(a.get() + 1));
+    }
+}
+
+/// Bisherige Freigaben des aufrufenden Threads.
+fn frees() -> usize {
+    FREES.with(std::cell::Cell::get)
+}
+
 /// Bisherige Allokationen des aufrufenden Threads.
 fn allocs() -> usize {
     ALLOCS.with(std::cell::Cell::get)
@@ -43,6 +56,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count_free();
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -419,4 +433,79 @@ fn render_with_fader_ramps_and_bypass_fades_does_not_allocate() {
         engine.render(&mut large);
     }
     assert_eq!(allocs(), before);
+}
+
+/// Plan mit einem Bereich je Spur ueber die ganze Laenge, Schleife ueber `loop_range`.
+fn song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
+    use rustdaw_engine::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+    use std::sync::Arc;
+    let audio = Arc::new(ClipAudio::new(
+        (0..len).map(|i| (i % 100) as f32 * 0.002).collect(),
+        (0..len).map(|i| (i % 77) as f32 * 0.002).collect(),
+    ));
+    let mut p = Plan::new(id, 48_000);
+    p.tempo = TempoTable::from_bpm(48_000, 960, &[(0, 120.0), (1920, 90.0)]);
+    p.tracks = vec![PlanTrack::default(); 3];
+    p.regions = (0..12)
+        .map(|i| AudioRegion {
+            start_sample: i as u64 * 3000,
+            len_samples: 20_000,
+            source_offset_samples: i as u64 * 17,
+            gain: 0.3,
+            track: i % 3,
+            audio: Arc::clone(&audio),
+        })
+        .collect();
+    p.loop_range = Some((2000, 9000));
+    Box::new(p)
+}
+
+#[test]
+fn render_with_plan_seek_loop_and_swaps_neither_allocates_nor_frees() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let pos = engine.position();
+    unmeasured(|| tx.set_plan(song_plan(1, 30_000))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut seen = 0;
+    for i in 0..400u32 {
+        // Plan Tausch (der alte kommt ueber den Rueckgabe Ring), Seek, Schleife an und aus,
+        // Stop und Play, auch mitten in laufenden Ueberblendungen.
+        unmeasured(|| {
+            if i % 7 == 0 {
+                tx.set_plan(song_plan(i + 2, 30_000)).unwrap();
+            }
+            if i % 5 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 131 % 3000),
+                })
+                .unwrap();
+            }
+            if i % 11 == 0 {
+                tx.send(Command::SetLoop { on: i % 22 == 0 }).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Stop).unwrap();
+            }
+            if i % 13 == 2 {
+                tx.send(Command::Play).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        seen ^= pos.read().tick;
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    std::hint::black_box(seen);
+    unmeasured(|| tx.reclaim());
 }

@@ -7,6 +7,9 @@
 
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
+use crate::plan::Plan;
+use crate::playback::Playback;
+use crate::position::{PositionReader, PositionWriter};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -40,6 +43,15 @@ const LIMITER_BLOCK: usize = 256;
 /// durch `PARAM_RAMP_MS * Abtastrate / 1000` Frames. Alles, was vor dem ersten gerenderten Frame
 /// eintrifft, gilt sofort, ein geladenes Projekt blendet also nicht ein.
 pub const PARAM_RAMP_MS: f32 = 10.0;
+
+/// Laenge der Ueberblendung in Frames bei Seek, Schleifenende, Plan Tausch, Play und Stop.
+///
+/// 64 Frames sind 1,3 ms bei 48 kHz und 1,5 ms bei 44,1 kHz: kurz genug, dass ein Sprung
+/// unmittelbar klingt, lang genug, dass er nicht knackt (ADR 0019, Wert nach Hoertest anpassen).
+pub const PLAN_FADE_FRAMES: u32 = 64;
+
+/// Plaetze im Ring der Plaene zur Engine. Die Engine nimmt je Block nur den neuesten.
+pub const PLAN_CAPACITY: usize = 4;
 
 /// Alles was die Oberflaeche der Engine sagen kann.
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +110,15 @@ pub enum Command {
         param: u8,
         value: f32,
     },
+    /// Springt an einen Tick, umgerechnet mit der Tempo Tabelle des aktuellen Plans.
+    /// Ohne Plan wirkungslos.
+    Seek {
+        tick: u64,
+    },
+    /// Schaltet die Schleife des Plans (`Plan::loop_range`) ein oder aus.
+    SetLoop {
+        on: bool,
+    },
 }
 
 /// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
@@ -125,6 +146,10 @@ const FX_CAPACITY: usize = COMMAND_CAPACITY;
 /// letzten Leeren durch den Sender verarbeitet wurden (hoechstens ein voller Befehlsring plus
 /// der eine Befehl, der dem Leeren folgte), dazu ein Platz Reserve.
 const BACK_CAPACITY: usize = COMMAND_CAPACITY + 2;
+/// Plaetze im Rueckgabe Ring der Plaene. Zwischen zwei Leerungen durch den Sender (jedes
+/// `set_plan`, `send` und `reclaim`) leben hoechstens die Plaene im Ring, der aktuelle und der
+/// ausblendende, alle koennen zurueckkommen. Dazu ein Platz Reserve.
+const PLAN_BACK_CAPACITY: usize = PLAN_CAPACITY + 3;
 
 /// Sendeseite der Befehlswarteschlange, gehoert genau einem Thread (Oberflaeche).
 ///
@@ -135,10 +160,17 @@ const BACK_CAPACITY: usize = COMMAND_CAPACITY + 2;
 /// Oberflaeche) und reicht sie ueber einen zweiten Ring vor dem Befehl weiter. Dieselbe Methode
 /// gibt die Instanzen frei, die die Engine zurueckschickt. Es muss also weiter gesendet werden,
 /// damit zurueckgegebene Instanzen verschwinden, was bei jedem Wechsel ohnehin geschieht.
+///
+/// Plaene (ADR 0019) gehen mit `set_plan` ueber einen eigenen Ring, alte kommen ueber einen
+/// Rueckgabe Ring zurueck und werden hier freigegeben, mit ihnen die Quellen, die nur sie hielten.
+/// Wer laenger nichts sendet, ruft `reclaim` regelmaessig (etwa im Poll der Position), sonst
+/// bleibt ein ersetzter Plan samt Audio im Speicher, bis zum naechsten Senden.
 pub struct CommandSender {
     cmds: Producer<Command>,
     fx: Producer<Box<InsertFx>>,
     back: Consumer<Box<InsertFx>>,
+    plans: Producer<Box<Plan>>,
+    plan_back: Consumer<Box<Plan>>,
     sample_rate: f32,
 }
 
@@ -147,15 +179,14 @@ pub struct CommandReceiver {
     cmds: Consumer<Command>,
     fx: Consumer<Box<InsertFx>>,
     back: Producer<Box<InsertFx>>,
+    plans: Consumer<Box<Plan>>,
+    plan_back: Producer<Box<Plan>>,
 }
 
 impl CommandSender {
     /// Reiht einen Befehl ein. Ist ein Ring voll, kommt `Err` zurueck, der Befehl geht verloren.
     pub fn send(&mut self, cmd: Command) -> Result<(), CommandQueueFull> {
-        // Zurueckgegebene Instanzen hier freigeben, nie im Audio Thread.
-        while let Ok(old) = self.back.pop() {
-            drop(old);
-        }
+        self.reclaim();
         if let Command::SetInsertKind { kind: Some(k), .. } = cmd {
             // Beide Ringe pruefen, bevor etwas gebaut wird: danach darf kein Push scheitern,
             // sonst kaemen Instanzen und Befehle aus dem Takt.
@@ -166,6 +197,29 @@ impl CommandSender {
             self.fx.push(fx).map_err(|_| CommandQueueFull)?;
         }
         self.cmds.push(cmd).map_err(|_| CommandQueueFull)
+    }
+
+    /// Reicht einen neuen Wiedergabeplan an die Engine. Der Plan wird vorher normalisiert
+    /// (`Plan::normalize`). Ist der Ring voll, kommt der Plan unveraendert zurueck.
+    ///
+    /// Die Engine uebernimmt am Anfang des naechsten Blocks den neuesten Plan im Ring, aeltere
+    /// kommen ungespielt zurueck. Laeuft die Wiedergabe, blendet sie in `PLAN_FADE_FRAMES`
+    /// Frames vom alten zum neuen Plan ueber.
+    pub fn set_plan(&mut self, mut plan: Box<Plan>) -> Result<(), Box<Plan>> {
+        self.reclaim();
+        plan.normalize();
+        self.plans.push(plan).map_err(|rtrb::PushError::Full(p)| p)
+    }
+
+    /// Gibt Plaene und Effekt Instanzen frei, die die Engine zurueckgeschickt hat, hier und nie
+    /// im Audio Thread. `send` und `set_plan` tun das von selbst.
+    pub fn reclaim(&mut self) {
+        while let Ok(old) = self.back.pop() {
+            drop(old);
+        }
+        while let Ok(old) = self.plan_back.pop() {
+            drop(old);
+        }
     }
 }
 
@@ -188,6 +242,20 @@ impl CommandReceiver {
             std::mem::forget(fx);
         }
     }
+
+    /// Holt den naechsten Plan aus dem Ring.
+    pub(crate) fn take_plan(&mut self) -> Option<Box<Plan>> {
+        self.plans.pop().ok()
+    }
+
+    /// Schickt einen nicht mehr gebrauchten Plan zur Freigabe an die Sendeseite.
+    pub(crate) fn give_back_plan(&mut self, plan: Box<Plan>) {
+        if let Err(rtrb::PushError::Full(plan)) = self.plan_back.push(plan) {
+            // Kann nicht vorkommen (siehe `PLAN_BACK_CAPACITY`). Freigeben im Audio Thread ist
+            // verboten, also lieber verlieren.
+            std::mem::forget(plan);
+        }
+    }
 }
 
 /// Legt die Befehlswarteschlange an, ausserhalb des Audio Threads (die Ringe werden hier
@@ -197,17 +265,23 @@ pub fn command_queue(sample_rate: f32) -> (CommandSender, CommandReceiver) {
     let (cmds_tx, cmds_rx) = RingBuffer::new(COMMAND_CAPACITY);
     let (fx_tx, fx_rx) = RingBuffer::new(FX_CAPACITY);
     let (back_tx, back_rx) = RingBuffer::new(BACK_CAPACITY);
+    let (plans_tx, plans_rx) = RingBuffer::new(PLAN_CAPACITY);
+    let (plan_back_tx, plan_back_rx) = RingBuffer::new(PLAN_BACK_CAPACITY);
     (
         CommandSender {
             cmds: cmds_tx,
             fx: fx_tx,
             back: back_rx,
+            plans: plans_tx,
+            plan_back: plan_back_rx,
             sample_rate,
         },
         CommandReceiver {
             cmds: cmds_rx,
             fx: fx_rx,
             back: back_tx,
+            plans: plans_rx,
+            plan_back: plan_back_tx,
         },
     )
 }
@@ -298,6 +372,10 @@ pub struct Engine {
     /// Insert Kette des Masters, hinter der Master Lautstaerke und vor dem Begrenzer.
     master_inserts: InsertChain,
     playhead: Arc<AtomicUsize>,
+    /// Songposition fuer die Oberflaeche.
+    position: PositionWriter,
+    /// Plan, Songposition in Samples, Schleife und Ueberblendung (ADR 0019).
+    playback: Playback,
     /// Pegel je Spur (Post Fader) und Master (nach dem Begrenzer), im Konstruktor angelegt.
     meters: MeterWriter,
     limiter: Limiter,
@@ -352,6 +430,8 @@ impl Engine {
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             master_inserts: InsertChain::new(sample_rate),
             playhead: Arc::new(AtomicUsize::new(0)),
+            position: PositionWriter::default(),
+            playback: Playback::new(sample_rate),
             meters: MeterWriter::new(n_tracks, sample_rate),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
@@ -359,6 +439,12 @@ impl Engine {
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
         }
+    }
+
+    /// Songposition in Ticks mit der Kennung des Plans, lesbar aus jedem Thread.
+    /// Wie `meters` vor dem Verschieben der Engine in den Audio Callback holen.
+    pub fn position(&self) -> PositionReader {
+        self.position.reader()
     }
 
     /// Zuletzt gespielter Step, fuer die Anzeige in der Oberflaeche.
@@ -442,6 +528,7 @@ impl Engine {
             };
             match cmd {
                 Command::Play => {
+                    self.playback.play(self.playing, &mut self.rx);
                     if !self.playing {
                         self.playing = true;
                         self.step = 0;
@@ -449,6 +536,7 @@ impl Engine {
                     }
                 }
                 Command::Stop => {
+                    self.playback.stop(self.playing, &mut self.rx);
                     self.playing = false;
                     // Wartende Anschlaege (etwa vom Swing verzoegert) fallen weg, klingende
                     // Stimmen blenden kurz aus, statt abzureissen oder weiterzuspielen.
@@ -544,6 +632,8 @@ impl Engine {
                         chain.set_param(slot, param, value);
                     }
                 }
+                Command::Seek { tick } => self.playback.seek(tick, self.playing, &mut self.rx),
+                Command::SetLoop { on } => self.playback.set_loop(on),
             }
         }
     }
@@ -577,6 +667,13 @@ impl Engine {
 
     /// Fuellt `out` mit Stereo Frames (links, rechts, links, rechts ...).
     pub fn render(&mut self, out: &mut [f32]) {
+        // Erst der neue Plan, damit ein Seek im selben Block schon dessen Tempo Tabelle nutzt.
+        if self.playback.take_plans(&mut self.rx, self.playing) {
+            // Ab jetzt schweigt das Testmuster, klingende Stimmen blenden kurz aus.
+            for sampler in &mut self.samplers {
+                sampler.stop_all();
+            }
+        }
         self.drain_commands();
 
         // Ziele einmal pro Block, die Rampen laufen je Sample darauf zu. Ein Ziel, das sich nicht
@@ -618,7 +715,8 @@ impl Engine {
 
             // Steps im Stueck suchen. Der Zaehler laeuft wie zuvor je Frame, nur die Stimme
             // startet jetzt ueber den Versatz im Sampler statt ueber den Aufruf im Frame.
-            if self.playing {
+            // Hat der Plan Bereiche oder Noten, schweigt das Testmuster (ADR 0019).
+            if self.playing && !self.playback.has_content() {
                 for offset in 0..n {
                     if self.countdown <= 0.0 {
                         self.fire_step(offset);
@@ -673,6 +771,8 @@ impl Engine {
                 }
                 self.meters.commit(t, &stats, n);
             }
+            // Bereiche des Plans in den Master Bus, vor Master Lautstaerke, Inserts und Begrenzer.
+            self.playback.render(self.playing, bl, br, &mut self.rx);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
             for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
                 let master = self.master_ramp.tick();
@@ -698,6 +798,7 @@ impl Engine {
         self.buf_r = buf_r;
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
+        self.position.write(self.playback.position());
     }
 }
 
