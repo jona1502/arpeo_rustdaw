@@ -239,8 +239,18 @@ fn measure_loudness(left: &[f32], right: &[f32], sample_rate: u32) -> Option<Lou
 /// Minimum und Maximum je Block von `bucket` Samples (der letzte Block darf kürzer sein).
 /// `NaN` und unendliche Werte zählen als 0, `bucket` 0 gilt als 1.
 pub fn peaks(samples: &[f32], bucket: usize) -> Vec<(f32, f32)> {
-    let _ = (samples, bucket);
-    Vec::new()
+    let clean = |x: f32| if x.is_finite() { x } else { 0.0 };
+    samples
+        .chunks(bucket.max(1))
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|&x| clean(x))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+                    (lo.min(x), hi.max(x))
+                })
+        })
+        .collect()
 }
 
 /// Peak Zwischenspeicher mit mehreren Auflösungen für die Wellenform: Ebene 0 hat Blöcke von
@@ -254,10 +264,29 @@ pub struct PeakPyramid {
 impl PeakPyramid {
     /// Baut alle Ebenen bis hinauf zu einem einzigen Block. Leere Eingabe ergibt keine Ebene.
     pub fn new(samples: &[f32], base_bucket: usize) -> Self {
-        let _ = (samples, base_bucket);
+        let base_bucket = base_bucket.max(1);
+        let mut levels = Vec::new();
+        let mut current = peaks(samples, base_bucket);
+        while !current.is_empty() {
+            let next: Vec<(f32, f32)> = if current.len() > 1 {
+                current
+                    .chunks(2)
+                    .map(|pair| {
+                        pair.iter()
+                            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &(a, b)| {
+                                (lo.min(a), hi.max(b))
+                            })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            levels.push(current);
+            current = next;
+        }
         Self {
-            base_bucket: 1,
-            levels: Vec::new(),
+            base_bucket,
+            levels,
         }
     }
 
@@ -279,8 +308,13 @@ impl PeakPyramid {
     /// Gröbste Ebene, deren Blöcke höchstens `samples_per_pixel` Samples umfassen, sonst
     /// Ebene 0. `None` ohne Ebenen.
     pub fn level_for(&self, samples_per_pixel: usize) -> Option<usize> {
-        let _ = samples_per_pixel;
-        None
+        if self.levels.is_empty() {
+            return None;
+        }
+        let level = (0..self.levels.len())
+            .rev()
+            .find(|&level| self.bucket_size(level) <= samples_per_pixel);
+        Some(level.unwrap_or(0))
     }
 }
 
@@ -677,7 +711,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn peaks_are_exact_min_and_max_per_bucket() {
         let samples = [0.1, -0.5, 0.3, 0.9, -0.2, 0.0, 0.4, 0.4, -1.0, 0.25];
         assert_eq!(
@@ -690,7 +723,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn peaks_treat_nan_as_zero_and_bucket_zero_as_one() {
         let samples = [f32::NAN, 0.5, f32::INFINITY, -0.5];
         assert_eq!(peaks(&samples, 2), vec![(0.0, 0.5), (-0.5, 0.0)]);
@@ -705,7 +737,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pyramid_levels_halve_in_size() {
         let samples: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.01).sin()).collect();
         let pyramid = PeakPyramid::new(&samples, 10);
@@ -722,7 +753,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pyramid_levels_match_direct_peaks() {
         let samples: Vec<f32> = (0..777)
             .map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0)
@@ -738,7 +768,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pyramid_picks_level_by_zoom() {
         let samples = vec![0.5f32; 4096];
         let pyramid = PeakPyramid::new(&samples, 16);
