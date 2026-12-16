@@ -18,8 +18,8 @@ use crate::design::{
     HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
     ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, INSERTS_W,
     PLUS_MIN_W, PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H, SEND_CHIP_PAD_X, SENDS_PAD_L,
-    SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_HEADER_H, TRACK_LIST_W,
-    TRACK_NAME_GAP, TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
+    SENDS_W, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_LIST_W, TRACK_NAME_GAP,
+    TRACK_NAME_W, TRACK_PAD_L, TRACK_ROW_H,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::{InsertMenu, SongPage};
@@ -170,6 +170,7 @@ pub fn toggle_edit(project: &Project, track: TrackId, flag: TrackFlag) -> Option
 /// F-J schaltet das Fenster der Spalte in der Seite um.
 pub fn header(
     theme: &Theme,
+    height: f32,
     inserts: SlotWindow,
     sends: SlotWindow,
     cx: &mut Context<SongPage>,
@@ -189,7 +190,7 @@ pub fn header(
         div()
             .flex()
             .items_center()
-            .h(px(HEADER_LABEL_H))
+            .h(px(HEADER_LABEL_H.min(height)))
             .pl(px(pad_l))
             .whitespace_nowrap()
             .child(text)
@@ -198,7 +199,7 @@ pub fn header(
         .flex()
         .flex_none()
         .w(px(TRACK_LIST_W))
-        .h(px(TRACK_HEADER_H))
+        .h(px(height))
         .bg(Hsla::from(t.surface))
         .border_b_1()
         .border_color(Hsla::from(t.border))
@@ -210,6 +211,7 @@ pub fn header(
                     "inserts-window",
                     inserts,
                     HEADER_INSERTS_TOGGLE_PAD_R,
+                    HEADER_LABEL_H.min(height),
                     &t,
                     cx,
                     SongPage::set_insert_window,
@@ -222,6 +224,7 @@ pub fn header(
                     "sends-window",
                     sends,
                     HEADER_SENDS_TOGGLE_PAD_R,
+                    HEADER_LABEL_H.min(height),
                     &t,
                     cx,
                     SongPage::set_send_window,
@@ -235,6 +238,7 @@ fn window_toggle(
     id: &'static str,
     active: SlotWindow,
     pad_r: f32,
+    row_h: f32,
     t: &Theme,
     cx: &mut Context<SongPage>,
     pick: fn(&mut SongPage, SlotWindow, &mut Context<SongPage>),
@@ -246,7 +250,7 @@ fn window_toggle(
         .right(px(pad_r))
         .flex()
         .items_center()
-        .h(px(HEADER_LABEL_H))
+        .h(px(row_h))
         .gap(px(8.0));
     for (i, window) in SlotWindow::ALL.into_iter().enumerate() {
         if i > 0 {

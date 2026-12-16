@@ -40,6 +40,7 @@ use crate::song::wiring::{
     SharedScroll, TRAILING_ROWS, clip_exists, ordered_project, playhead_from_event,
 };
 use crate::theme::Theme;
+use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
 use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
@@ -53,6 +54,9 @@ pub enum SongEvent {
     Edit(TrackFlagEdit),
     /// Die Seite hat eine Spur angelegt (Send Spur). Der Edit ist schon angewendet.
     AddTrack(Box<AddTrackEdit>),
+    /// Die Seite hat eine Sektion oder einen Akkord angelegt, geändert oder gelöscht (Zeitleiste).
+    /// Der Edit ist schon angewendet.
+    Arrange(ArrangeEdit),
     /// Die Seite hat eine Spur umbenannt, gelöscht, dupliziert oder verschoben. Der Edit ist
     /// schon angewendet.
     Manage(Box<TrackManageEdit>),
@@ -560,9 +564,11 @@ impl SongPage {
         match event {
             // Die Engine kennt noch kein Springen, der Kopf wandert nur in der Anzeige. Der
             // nächste Ereignis der Engine setzt ihn wieder.
-            TimelineEvent::Seek(tick) => self
-                .timeline
-                .update(cx, |timeline, cx| timeline.set_playhead(*tick, cx)),
+            TimelineEvent::Seek(tick) => {
+                let tick = *tick;
+                self.timeline
+                    .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
+            }
             TimelineEvent::Select(selection) => self.selected = *selection,
             // Die Zeitleiste steht schon dort, nur die Spurliste muss folgen.
             TimelineEvent::ScrollYChanged(y) => {
@@ -571,6 +577,9 @@ impl SongPage {
                 }
             }
             TimelineEvent::ViewportChanged(_) => {}
+            TimelineEvent::Arrange(request) => self.apply_arrange(request.clone(), cx),
+            // Die Kopfzeile der Spurliste liest ihre Höhe beim Zeichnen aus der Zeitleiste.
+            TimelineEvent::ChordsToggled(_) => cx.notify(),
             // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
             // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
             TimelineEvent::Edit(edit) => {
@@ -580,6 +589,15 @@ impl SongPage {
                 self.project_edited(cx);
             }
         }
+    }
+
+    /// Sektion oder Akkord der Zeitleiste: macht aus der Absicht einen Edit, wendet ihn an und
+    /// meldet ihn der Shell für die Historie.
+    fn apply_arrange(&mut self, request: ArrangeRequest, cx: &mut Context<Self>) {
+        let edit = request.into_edit(&mut self.project);
+        edit.apply_project(&mut self.project);
+        cx.emit(SongEvent::Arrange(edit));
+        self.project_edited(cx);
     }
 
     /// Mausrad über der Spurliste: scrollt beide Spalten. Die Zeitleiste klemmt, sie kennt die
@@ -616,7 +634,8 @@ impl Render for SongPage {
         }
         let t = self.theme;
         let border = Hsla::from(t.border);
-        let header = track_list::header(&t, self.insert_window, self.send_window, cx);
+        let header_h = self.timeline.read(cx).track_header_h();
+        let header = track_list::header(&t, header_h, self.insert_window, self.send_window, cx);
         let ui = RowUi {
             selected: self.selected_track(),
             rename: self

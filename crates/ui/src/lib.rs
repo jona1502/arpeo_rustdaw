@@ -74,6 +74,9 @@ pub fn run(link: Box<dyn EngineLink>, rows: Vec<TrackRow>, audio: AudioInfo) {
                 KeyBinding::new("ctrl-b", shell::ToggleLeftDock, Some("Shell")),
                 KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
                 KeyBinding::new("tab", shell::TogglePage, Some("Shell")),
+                // Beim Tippen in der Zeitleiste (Sektions und Akkordnamen) bleiben Leertaste und Tab Text.
+                KeyBinding::new("space", gpui::NoAction, Some("ArrangeInput")),
+                KeyBinding::new("tab", gpui::NoAction, Some("ArrangeInput")),
                 KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
             ]);
             timeline::actions::bind_keys(cx);
