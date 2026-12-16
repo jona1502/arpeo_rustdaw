@@ -8,7 +8,8 @@
 //! Länge, Velocity) ändert sich nur die lokale Vorschau, gemeldet wird einmal beim Loslassen.
 //!
 //! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
-//! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Klick wählt (Umschalt fügt zur
+//! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
+//! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten. Klick wählt (Umschalt fügt zur
 //! Auswahl hinzu), Ziehen am Körper verschiebt, Ziehen am rechten Rand ändert die Länge. Entf und
 //! Rücktaste löschen die Auswahl, `q` quantisiert sie, Escape bricht ein Ziehen ab. In der
 //! Velocity Spur setzt senkrechtes Ziehen die Velocity. Das Mausrad scrollt senkrecht, Umschalt
@@ -61,6 +62,10 @@ const BAR_W: f32 = 3.0;
 const BLACK_KEY_FRAC: f32 = 0.62;
 /// Anfangsmaßstab, bis die Breite bekannt ist (Pixel pro Tick).
 const INITIAL_PX_PER_TICK: f64 = 0.05;
+/// Deckkraft der Füllung einer Ghost Note.
+const GHOST_FILL_ALPHA: f32 = 0.10;
+/// Deckkraft des Umrisses einer Ghost Note.
+const GHOST_BORDER_ALPHA: f32 = 0.45;
 /// Höhe der Kopfleiste mit den Auswahlknöpfen.
 const HEADER_H: f32 = 26.0;
 /// Anteil in Prozent, mit dem Zeilen außerhalb der Skala abgedunkelt werden.
@@ -204,6 +209,8 @@ pub struct PianoRollView {
     grid: Grid,
     /// Grundton und Skala für die Zeilen Hervorhebung.
     scale: ScaleSetting,
+    /// Noten anderer Clips, blass hinter den echten Noten, nicht anklickbar.
+    ghosts: Vec<Note>,
     /// Akkord Stempel: ist er nicht aus, setzt der Doppelklick den Akkord.
     chord: Chord,
     track_color: Option<Rgb>,
@@ -235,6 +242,7 @@ impl PianoRollView {
             },
             scale: ScaleSetting::default(),
             chord: Chord::Off,
+            ghosts: Vec::new(),
             track_color: None,
             last_length: None,
             drag: None,
@@ -272,6 +280,15 @@ impl PianoRollView {
             self.pending_fit = midi.is_some();
         }
         self.open = midi;
+        cx.notify();
+    }
+
+    /// Setzt die Ghost Notes: Noten anderer Clips mit Anfängen relativ zum Clipanfang, wie sie
+    /// [`super::wiring::ghost_notes`] liefert. Sie erscheinen als blasse Umrisse unter den echten
+    /// Noten und reagieren auf keine Maus. [`PianoRollView::set_clip`] lässt sie stehen, der
+    /// Besitzer setzt sie bei jedem Clipwechsel neu (leer löscht sie).
+    pub fn set_ghost_notes(&mut self, ghosts: Vec<Note>, cx: &mut Context<Self>) {
+        self.ghosts = ghosts;
         cx.notify();
     }
 
@@ -657,6 +674,7 @@ impl Render for PianoRollView {
         };
         let input = PaintInput {
             notes: open.notes.clone(),
+            ghosts: self.ghosts.clone(),
             selected: self.selected.clone(),
             viewport: self.viewport,
             theme: t,
@@ -767,6 +785,7 @@ impl PianoRollView {
 /// Alles, was zum Zeichnen nötig ist.
 struct PaintInput {
     notes: Vec<Note>,
+    ghosts: Vec<Note>,
     selected: Vec<usize>,
     viewport: Viewport,
     theme: Theme,
@@ -931,6 +950,27 @@ fn paint_grid(
         };
         let x = end.max(0.0);
         window.paint_quad(fill(frame.rect(KEYS_W + x, 0.0, grid_w - x, grid_h), shade));
+    }
+    for note in &input.ghosts {
+        let r = note_rect(note, viewport, ROW_H, input.scroll_y);
+        if r.right() < 0.0 || r.x > grid_w || r.bottom() < 0.0 || r.y > grid_h {
+            continue;
+        }
+        let base = hsla(input.color);
+        window.paint_quad(quad(
+            frame.rect(KEYS_W + r.x, r.y + 1.0, r.w.max(2.0), r.h - 2.0),
+            Corners::all(px(2.0)),
+            Hsla {
+                a: GHOST_FILL_ALPHA,
+                ..base
+            },
+            Edges::all(px(1.0)),
+            Hsla {
+                a: GHOST_BORDER_ALPHA,
+                ..base
+            },
+            BorderStyle::Solid,
+        ));
     }
     for (i, note) in input.notes.iter().enumerate() {
         let r = note_rect(note, viewport, ROW_H, input.scroll_y);
