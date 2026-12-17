@@ -360,7 +360,7 @@ pub enum OverlayKind {
 /// offen sind.
 pub fn overlays_to_close(newest: OverlayKind, menu_open: bool, send_open: bool) -> (bool, bool) {
     match newest {
-        OverlayKind::Menu => (false, send_open),
+        OverlayKind::Menu => (false, menu_open && send_open),
         OverlayKind::Send => (menu_open, false),
     }
 }
@@ -1020,5 +1020,13 @@ mod tests {
         assert_eq!(overlays_to_close(Menu, true, false), (false, false));
         assert_eq!(overlays_to_close(Send, false, true), (false, false));
         assert_eq!(overlays_to_close(Send, false, false), (false, false));
+    }
+
+    #[test]
+    fn a_freshly_opened_send_overlay_survives_the_sync_before_its_first_draw() {
+        use OverlayKind::Menu;
+        // Kein Menü der Seite offen, das Send Overlay gerade geöffnet: nichts schließt.
+        assert_eq!(overlays_to_close(Menu, false, true), (false, false));
+        assert_eq!(overlays_to_close(Menu, false, false), (false, false));
     }
 }
