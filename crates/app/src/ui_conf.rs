@@ -5,7 +5,8 @@
 //! je Favorit des Browsers in ihrer Reihenfolge) und die Einstellungen `theme` (`dark`, `light`),
 //! `auto_bpm` und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`), dazu
 //! die Ansicht der Spurliste mit `track_inserts` und `track_sends` (`on`, `off`) und `track_view`
-//! (`columns`, `sidebar`), sowie `mixer_inspector` (`on`, `off`) für den Inspektor im Vollbild Mixer.
+//! (`columns`, `sidebar`), sowie `mixer_inspector` (`on`, `off`) für den Inspektor im Vollbild Mixer und `audio_log`
+//! (Minuten des Audio Loggers, `0` oder leer ist aus).
 //! Fehlt ein Schlüssel oder ist er leer, gilt der Standard. Zeilen unbekannter Schlüssel bleiben
 //! beim Schreiben erhalten. Pfade mit Zeilenumbruch, relative und solche mit
 //! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
@@ -137,6 +138,8 @@ pub struct UiConf {
     pub click_count_in: Option<u8>,
     /// Übersichtsleiste unter der Zeitleiste (`overview_strip=on` oder `off`), `None` heißt an.
     pub overview_strip: Option<bool>,
+    /// Minuten des Audio Loggers (`audio_log=5`), `None` und 0 heißen aus.
+    pub audio_log: Option<u32>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
     /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
     pub extra: Vec<String>,
@@ -223,6 +226,13 @@ pub fn parse(text: &str) -> Loaded {
                 }
                 _ => loaded.warnings.push(format!(
                     "ui.conf Zeile {line_no}: \"click_db\" ist -12, -6, 0, 6 oder leer, übergangen"
+                )),
+            },
+            "audio_log" => match (value, value.parse::<u32>()) {
+                ("", _) => loaded.conf.audio_log = None,
+                (_, Ok(minutes)) => loaded.conf.audio_log = Some(minutes),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"audio_log\" ist eine Zahl oder leer, übergangen"
                 )),
             },
             "track_view" => match value {
@@ -345,6 +355,9 @@ pub fn render(conf: &UiConf) -> String {
     }
     if let Some(on) = conf.overview_strip {
         text.push_str(&format!("overview_strip={}\n", switch(on)));
+    }
+    if let Some(minutes) = conf.audio_log {
+        text.push_str(&format!("audio_log={minutes}\n"));
     }
     for line in &conf.extra {
         text.push_str(line);
@@ -596,6 +609,14 @@ mod file_prefs {
 
         fn set_overview_strip(&self, on: bool) {
             self.update(|conf| conf.overview_strip = Some(on));
+        }
+
+        fn audio_log_minutes(&self) -> u32 {
+            self.conf.borrow().audio_log.unwrap_or(0)
+        }
+
+        fn set_audio_log_minutes(&self, minutes: u32) {
+            self.update(|conf| conf.audio_log = Some(minutes));
         }
     }
 
@@ -888,6 +909,19 @@ mod tests {
         assert_eq!(parse("click_count_in=\n").conf.click_count_in, None);
         assert_eq!(parse("click_count_in=3\n").warnings.len(), 1);
         assert_eq!(parse("click_count_in=3\n").conf.click_count_in, None);
+    }
+
+    #[test]
+    fn the_audio_log_round_trips_and_a_bad_value_warns() {
+        let conf = UiConf {
+            audio_log: Some(5),
+            ..UiConf::default()
+        };
+        let text = render(&conf);
+        assert!(text.contains("audio_log=5\n"), "{text}");
+        assert_eq!(parse(&text).conf, conf);
+        assert_eq!(parse("audio_log=\n").conf.audio_log, None);
+        assert_eq!(parse("audio_log=viel\n").warnings.len(), 1);
     }
 
     #[test]
