@@ -44,6 +44,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0040 | Automation (Vorschlag, braucht Spur A) | [0040-automation.md](0040-automation.md) |
 | 0041 | Tempo Spur und Original Tempo pro Clip (Vorschlag, braucht Spur A) | [0041-tempo-spur-und-original-tempo.md](0041-tempo-spur-und-original-tempo.md) |
 | 0042 | Akkord Spur (Vorschlag, braucht Spur A) | [0042-akkord-spur.md](0042-akkord-spur.md) |
+| 0044 | MIDI erfassen (Vorschlag) | [0044-midi-erfassen.md](0044-midi-erfassen.md) |
 
 ## Vorlage
 
