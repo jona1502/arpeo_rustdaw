@@ -687,6 +687,10 @@ pub struct BridgeCore {
     loudness_worker: Option<LoudnessWorker>,
     /// Abgriff der aktuellen Engine, solange kein Messthread ihn hat.
     loudness_tap: Option<MasterTap>,
+    /// Gewähltes Eingabegerät für die Aufnahme (ADR 0027), `None` ist der Systemstandard.
+    record_input: Option<String>,
+    /// Rate der laufenden Engine in Hz.
+    sample_rate: u32,
 }
 
 impl BridgeCore {
@@ -741,6 +745,8 @@ impl BridgeCore {
             steps: initial.iter().map(|t| t.steps.clone()).collect(),
             initial,
             plans: None,
+            record_input: None,
+            sample_rate: 48_000,
         };
         (core, engine)
     }
@@ -752,6 +758,7 @@ impl BridgeCore {
         self.playhead = handle.playhead;
         self.meters = handle.meters;
         self.position = handle.position;
+        self.sample_rate = handle.sample_rate;
         // Neue Engine, neue Rate: die Lautheit beginnt von vorn.
         self.loudness.request_reset();
         match (&self.loudness_worker, handle.tap) {
@@ -796,6 +803,26 @@ impl BridgeCore {
             .or(self.resume);
         self.adopt(handle);
         self.resume = resume;
+    }
+
+    /// Wählt das Eingabegerät der Aufnahme, `None` ist der Systemstandard.
+    pub fn set_record_input(&mut self, input: Option<String>) {
+        self.record_input = input;
+    }
+
+    /// Das gewählte Eingabegerät der Aufnahme.
+    pub fn record_input(&self) -> Option<&str> {
+        self.record_input.as_deref()
+    }
+
+    /// Rate der laufenden Engine in Hz.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Die Songposition der Engine in Ticks, jetzt.
+    pub fn position_tick(&self) -> u64 {
+        self.position.read().tick
     }
 
     /// Schließt den Weg der Pläne aus dem Thread des Songs an. Ab jetzt reicht [`Self::poll`]
@@ -1135,6 +1162,9 @@ pub struct EngineBridge {
     host: Option<Rc<StreamHost>>,
     device: Option<DeviceInfo>,
     opened: Option<Opened>,
+    // Nur die `EngineLink` Impl hinter `gui` nimmt auf.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    record: crate::record_port::RecordPort,
 }
 
 #[cfg(feature = "audio")]
@@ -1169,7 +1199,13 @@ impl EngineBridge {
         let mut last = String::from("keine Versuche");
         for plan in fallback_plans(conf) {
             match Self::open(&plan) {
-                Ok(bridge) => return Ok((bridge, notices)),
+                Ok(bridge) => {
+                    bridge
+                        .core
+                        .borrow_mut()
+                        .set_record_input(conf.input.clone());
+                    return Ok((bridge, notices));
+                }
                 Err(err) => {
                     let what = plan.output.as_deref().unwrap_or("Standardgerät");
                     notices.push(format!("Ausgabe \"{what}\" nicht möglich ({err})"));
@@ -1239,6 +1275,7 @@ impl EngineBridge {
             host: None,
             device: None,
             opened: None,
+            record: crate::record_port::RecordPort::default(),
         }
     }
 
@@ -1270,6 +1307,7 @@ impl EngineBridge {
                 buffer: opened.buffer,
             }),
             opened: Some(opened),
+            record: crate::record_port::RecordPort::default(),
         })
     }
 }
@@ -1278,6 +1316,37 @@ impl EngineBridge {
 impl rustdaw_ui::link::EngineLink for EngineBridge {
     fn send(&mut self, cmd: Command) {
         self.core.borrow_mut().send(cmd);
+    }
+
+    fn start_recording(&mut self) {
+        let Some(host) = self.host.as_deref() else {
+            return;
+        };
+        let core = self.core.borrow();
+        self.record.start(
+            host,
+            core.record_input().map(str::to_owned),
+            core.sample_rate(),
+            core.position_tick(),
+        );
+    }
+
+    fn stop_recording(&mut self) {
+        if let Some(host) = self.host.as_deref() {
+            self.record.stop(host);
+        }
+    }
+
+    fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
+        self.record
+            .take()
+            .into_iter()
+            .map(|t| rustdaw_ui::link::Recorded {
+                path: t.path,
+                start: rustdaw_model::Tick(t.start_tick),
+                note: t.note,
+            })
+            .collect()
     }
 
     fn poll(&mut self, sink: &mut dyn FnMut(Event)) {

@@ -33,6 +33,8 @@ pub mod plan_live;
 pub mod plugin_catalog;
 pub mod record;
 #[cfg(feature = "audio")]
+pub mod record_port;
+#[cfg(feature = "audio")]
 pub mod rt_priority;
 #[cfg(feature = "gui")]
 pub mod song_port;
