@@ -57,7 +57,13 @@ pub fn strip_menu(kind: StripKind) -> &'static [StripAction] {
 /// Master hat keine.
 pub fn full_strip_menu(kind: StripKind) -> &'static [StripAction] {
     match kind {
-        StripKind::Track | StripKind::Master => &[],
+        StripKind::Track => &[
+            StripAction::Rename,
+            StripAction::Colors,
+            StripAction::Duplicate,
+            StripAction::Delete,
+        ],
+        StripKind::Master => &[],
     }
 }
 
@@ -105,7 +111,8 @@ pub fn action_event(track: &Track, action: StripAction) -> Option<MixerEvent> {
                 to: FADER_RESET_DB,
             })
         }
-        StripAction::Duplicate | StripAction::Delete => None,
+        StripAction::Duplicate => Some(MixerEvent::Duplicate { track: id }),
+        StripAction::Delete => Some(MixerEvent::Delete { track: id }),
         StripAction::ResetPan => (track.pan != PAN_RESET).then_some(MixerEvent::Pan {
             track: id,
             from: track.pan,
