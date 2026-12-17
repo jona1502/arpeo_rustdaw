@@ -1,6 +1,6 @@
 # 0030 Audio Logger und Resampling (Vorschlag)
 
-Status: Vorschlag, M4 "Audio Logger, der dauernd die letzten Minuten mitschneidet". Nur Spur A (`app`, `engine` Abgriff) und die Oberfläche, `model` und `protocol` bleiben unberührt. Baut auf dem Master Abgriff aus [0024-graph-in-callback.md](0024-graph-in-callback.md) und der Lautheitsmessung sowie auf [0027-recording.md](0027-recording.md) (Ordner, Clip Anlage) auf.
+Status: Vorschlag, M5 "Resampling" (Abschnitt unten) und M4 "Audio Logger, der dauernd die letzten Minuten mitschneidet". Nur Spur A (`app`, `engine` Abgriff) und die Oberfläche, `model` und `protocol` bleiben unberührt. Baut auf dem Master Abgriff aus [0024-graph-in-callback.md](0024-graph-in-callback.md) und der Lautheitsmessung sowie auf [0027-recording.md](0027-recording.md) (Ordner, Clip Anlage) auf.
 
 ## Entscheidung
 
@@ -19,3 +19,15 @@ Gegenüber der Lautheit kommt auf dem Audio Thread nur ein zweiter `push_partial
 * **Ausrichtung:** Der Mitschnitt endet am Tick beim Sichern. Latenz der Ausgabe und der Weg durch den Abgriff (bis zu 50 ms) sind nicht ausgeglichen.
 * **Mitschnitt über Sprünge:** Der Mitschnitt zeichnet den Ausgang, nicht die Zeitleiste. Hat die Wiedergabe zwischendurch gesprungen, steht der Clip trotzdem als ein durchgehender Block.
 * **Dateiformat, 24 Bit und Aufräumen** alter `log-*.wav` Dateien, ein Tastenkürzel, Mitschnitt einzelner Spuren (es gibt keinen Abgriff je Spur).
+
+## Resampling: "Master aufnehmen"
+
+M5 "Resampling, also Aufnahme von Spuren oder Master in neue Spuren". Dieser Schritt deckt den Master ab.
+
+* **Quelle:** Der Befehl "Master aufnehmen (Resampling) ein oder aus" (`record.master_toggle`, Befehlspalette und Menü Tools) schaltet, was die Aufnahme Taste aufnimmt: den Master statt des Eingangs. Der Schalter gilt für die Sitzung und wirkt ab der nächsten Aufnahme. Mit ihm braucht es keine scharfe Spur.
+* **Weg:** Der Thread des Loggers nimmt denselben zweiten Abgriff (`take_capture_tap`) wie der Audio Logger. `CaptureCore::start_take` legt über `record::start` denselben Schreiber an wie die Aufnahme vom Eingang (Datei `resample-<sekunden>.wav`, `rustdaw-record` Thread, Ring mit zwei Sekunden), und `step` reicht die Frames des Abgriffs zusätzlich an dessen `InputSink`. Logger und Aufnahme laufen unabhängig, der Logger darf aus sein. Der Thread startet dafür bei Bedarf.
+* **Clip:** Nach dem Stopp (Transport Stopp beendet auch diese Aufnahme, wie bei 0027) legt die Oberfläche die Datei über `plan_new_track_clip` (ein Undo Schritt) auf eine neue Audio Spur "Resample", der Clip beginnt an der Startposition der Aufnahme.
+* **Latenz:** Der Abgriff liegt am Ausgang der Engine (nach Begrenzer), auf der Zeitleiste der Engine. Eine Ein oder Ausgabe Latenz gibt es auf diesem Weg nicht, es wird nichts ausgeglichen (`lead_micros` ist 0).
+* **Audio Thread:** unverändert zum Logger. Der Audio Thread schreibt nur in den zweiten Ring, die WAV schreibt `rustdaw-record`.
+* **Spuren als Quelle:** Es gibt keinen Abgriff je Spur, nur Pegel (`MeterWriter`). Ein Abgriff je Spur bräuchte je Spur einen Ring in der Engine und eine Wahl der Quelle, das bleibt für später. Bis dahin: Spur solo schalten und den Master aufnehmen.
+* **Offen:** Wechselt die Engine während der Aufnahme (andere Rate), läuft die Datei mit der alten Rate weiter. Der Schalter ist nicht in der Transportleiste sichtbar, nur die Statuszeile meldet ihn.
