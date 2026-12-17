@@ -17,9 +17,30 @@ Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring feste
 
 ## Offen
 
-* **Monitoring** ist da, mit Grenzen: "I" im Mixer (nur an scharfen Spuren, reiner Oberflächen Zustand, kein Modell, kein Undo, nicht gespeichert) legt den Eingang in den Bus der Plan Spur, also durch Inserts und Fader. Er läuft über einen zweiten `rtrb` Ring (`engine::monitor`), Drift verwirft die ältesten Frames, ein leerer Ring hält das letzte Frame, alles gezählt (`MonitorControl::stats`, noch nicht angezeigt). Ein Eingabestream läuft solange, wie eine Spur mitgehört wird (auch ohne Aufnahme), er geht beim Start der Aufnahme in deren Stream über. Offen: Eingang nur in Stereo (Kanal 1 und 2, Mono auf beide Seiten), keine Kanalwahl je Spur, kein Mithören, wenn die Rate des Eingabegeräts von der der Engine abweicht, Anzeige der Zähler, und die Latenz ist die der beiden Puffer, nicht kleiner.
+* **Monitoring** ist da, mit Grenzen: "I" im Mixer (nur an scharfen Spuren, reiner Oberflächen Zustand, kein Modell, kein Undo, nicht gespeichert) legt den Eingang in den Bus der Plan Spur, also durch Inserts und Fader. Er läuft über einen zweiten `rtrb` Ring (`engine::monitor`), Drift verwirft die ältesten Frames, ein leerer Ring hält das letzte Frame, alles gezählt (`MonitorControl::stats`, noch nicht angezeigt). Ein Eingabestream läuft solange, wie eine Spur mitgehört wird (auch ohne Aufnahme), er geht beim Start der Aufnahme in deren Stream über. Offen: keine Kanalwahl je Spur (die globale Wahl steht im Nachtrag unten), kein Mithören, wenn die Rate des Eingabegeräts von der der Engine abweicht, Anzeige der Zähler, und die Latenz ist die der beiden Puffer, nicht kleiner.
 * **Latenzausgleich** ist da, aber ohne Messung am Gerät: Eingabe Latenz ist die Zeit zwischen Erfassen und Callback laut cpal Zeitstempel (`None` zählt 0), Ausgabe Latenz ist der Puffer des Ausgabestreams plus Begrenzer der Engine. Der Clip beginnt um die Summe früher (nicht vor Tick 0). Offen bleibt eine echte Schleifenmessung (Loopback) für Treiber, die falsche Zeitstempel melden.
 * **Punch In und Out**, Takes, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
 * **Fehler des Eingabestreams** setzen im Fehler Callback nur ein Flag. Die Aufnahme meldet es in der Statuszeile, sobald sie fertig ist (zusammen mit verlorenen Samples). Eine Meldung noch während der Aufnahme fehlt.
 * **Aufnahme in ein Projekt Verzeichnis** und Aufräumen alter Dateien.
 * **24 Bit Ausgabe** und Dateiformat Wahl, **Neustart nach Geräte Wechsel** während der Aufnahme.
+
+## Nachtrag: Kanalwahl des Eingangs
+
+**Problem.** Die Aufnahme schrieb alle Kanäle des Geräts. Ein USB Interface mit Mikro nur auf Eingang 1 ergab einen Stereo Clip mit stummer Seite, das Mithören kam nur auf einer Seite an.
+
+**Entscheidung.**
+
+* **Wahl:** global, nicht im Modell, in `audio.conf` unter `input_channels` (`mono1`, `mono2`, …, `stereo1`, `stereo3`, …, eins basiert, leer heißt Voreinstellung). Das Fenster Audio Einstellungen bietet "Mono Eingang n" für jeden Kanal und Stereo Paare (1+2, 3+4, …) und zeigt, wie viele Eingänge das Gerät hat. Voreinstellung: Mono 1 bei genau einem Kanal, sonst Stereo 1+2. Eine Wahl, die das Gerät nicht hat, fällt auf die Voreinstellung. Wechselt das Eingabegerät, wird die Wahl zurückgesetzt.
+* **Datei:** Mono wird als 1 Kanal WAV geschrieben und läuft mittig (der Lader verdoppelt Mono auf beide Seiten), Stereo als 2 Kanal WAV. Ring und Datei haben die Kanäle der Wahl, nicht die des Geräts.
+* **Mithören:** derselbe Auszug geht an den Monitor Eingang, mit 1 oder 2 Kanälen. `MonitorInput::push` legt einen Kanal schon auf beide Seiten, die Engine ist unverändert.
+* **Gerät:** `open_input` öffnet das Gerät mit genug Kanälen für die Wahl (kleinste ausreichende Kanalzahl, `widen_format`), auch wenn die Voreinstellung des Treibers weniger hat.
+
+**Warum im Eingabe Callback und nicht im Schreiber.** Der Auszug läuft im Callback, in einem vorab angelegten Puffer (`Extractor`, 4096 Frames, größere Blöcke gehen in Stücken, passt die Wahl ohne Umordnen auf das Gerät, geht der Block unverändert durch). Das kostet je Block eine Kopie von höchstens zwei Kanälen, ohne Allokation, Sperre oder Panic (alle Zugriffe geprüft). Gründe:
+
+1. Der Ring hat zwei Verbraucher, den Schreiber und den Monitor. Der Monitor läuft im Callback und braucht die Auswahl dort ohnehin, ein Auszug im Schreiber ließe ihn doppelt arbeiten oder an alle Kanäle binden.
+2. Der Ring ist kleiner: bei einem 8 Kanal Interface und Mono Wahl landet ein Achtel der Samples im Ring. Ein Rückstau im Schreiber kostet so später Samples, und der Speicher des Rings (2 Sekunden) bleibt klein.
+3. Der Schreiber bleibt ein einfacher Dateischreiber mit fester Kanalzahl, ohne Wissen über das Gerät.
+
+Der Nachteil ist etwas mehr Arbeit im Callback, bei zwei Kanälen aus einem Stereo Gerät (der Normalfall) entfällt sie ganz.
+
+**Offen.** Ein bereits laufender Stream nur zum Mithören übernimmt eine neue Wahl erst beim nächsten Ein und Ausschalten des Mithörens oder der nächsten Aufnahme.
