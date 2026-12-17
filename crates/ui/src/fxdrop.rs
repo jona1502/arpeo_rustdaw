@@ -90,8 +90,77 @@ pub fn plan_drop(
     target: FxTarget,
     ctrl: bool,
 ) -> Vec<MixerEvent> {
-    let _ = (project, drag, target, ctrl, InsertChoice::Remove);
-    Vec::new()
+    let Some(kind) = effect_index(project, drag.source) else {
+        return Vec::new();
+    };
+    let same_owner = match (drag.source, target) {
+        (
+            FxSource::Slot {
+                owner: FxOwner::Track(a),
+                ..
+            },
+            FxTarget::Track(b) | FxTarget::Slot(b, _),
+        ) => a == b,
+        (
+            FxSource::Slot {
+                owner: FxOwner::Master,
+                ..
+            },
+            FxTarget::Master | FxTarget::MasterSlot(_),
+        ) => true,
+        _ => false,
+    };
+    if ctrl && same_owner {
+        return match (drag.source, target) {
+            (
+                FxSource::Slot {
+                    owner: FxOwner::Track(track),
+                    slot: from,
+                },
+                FxTarget::Slot(_, to),
+            ) if from != to => vec![MixerEvent::MoveInsert { track, from, to }],
+            _ => Vec::new(),
+        };
+    }
+    let choice = InsertChoice::Effect(kind);
+    let (slots, wanted, owner) = match target {
+        FxTarget::Track(t) => (project.track(t).map(|t| &t.inserts), None, Some(t)),
+        FxTarget::Slot(t, s) => (project.track(t).map(|t| &t.inserts), Some(s), Some(t)),
+        FxTarget::Master => (Some(&project.master_inserts), None, None),
+        FxTarget::MasterSlot(s) => (Some(&project.master_inserts), Some(s), None),
+    };
+    let Some(slots) = slots else {
+        return Vec::new();
+    };
+    let slot = match wanted {
+        Some(s) if matches!(slots.get(s), Some(Slot::Empty)) => s,
+        _ => match first_free_slot(slots) {
+            Some(s) => s,
+            None => return Vec::new(),
+        },
+    };
+    let mut plan = vec![match owner {
+        Some(track) => MixerEvent::Insert {
+            track,
+            slot,
+            choice,
+        },
+        None => MixerEvent::MasterInsert { slot, choice },
+    }];
+    if let (true, FxSource::Slot { owner, slot }) = (ctrl, drag.source) {
+        plan.push(match owner {
+            FxOwner::Track(track) => MixerEvent::Insert {
+                track,
+                slot,
+                choice: InsertChoice::Remove,
+            },
+            FxOwner::Master => MixerEvent::MasterInsert {
+                slot,
+                choice: InsertChoice::Remove,
+            },
+        });
+    }
+    plan
 }
 
 #[cfg(test)]
