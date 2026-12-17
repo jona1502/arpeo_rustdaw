@@ -1,0 +1,259 @@
+//! Metronom im Wiedergabeplan (ADR 0019, Nachtrag "Metronom").
+//!
+//! Der Schalter der Transportleiste ist reiner Zustand der Oberfläche, das Protokoll kennt kein
+//! Metronom. Er reist deshalb im Song Stand (`SongSnapshot`) zum
+//! Thread des Songs, und der Plan Bauer hängt bei eingeschaltetem Metronom die Klicks an den
+//! Plan: [`add_clicks`] setzt `Plan::clicks`, eine sortierte Liste kurzer Audio Bereiche auf den
+//! Schlägen der Tempo Karte und der Taktart des Modells (nur gelesen). Ein Umschalten ist ein
+//! neuer Plan über den vorhandenen Weg.
+//!
+//! Die zwei Klick Puffer (Akzent und normal) werden hier einmal synthetisiert, im Thread des
+//! Songs. Die Engine kopiert sie nur sample genau in die Summe vor dem Master (ohne Spur, Fader,
+//! Mute, Solo und Inserts), im Audio Thread entsteht nichts.
+//!
+//! Die Klicks reichen bis zum Songende (oder Ende der Schleife), ohne Clips
+//! [`DEFAULT_SECONDS`], und sind auf [`MAX_CLICKS`] begrenzt.
+
+use std::f32::consts::TAU;
+use std::sync::Arc;
+
+use rustdaw_engine::{AudioRegion, ClipAudio, Plan};
+use rustdaw_model::{Project, Tick};
+
+/// Pegel des Akzents, -12 dBFS.
+pub const ACCENT_GAIN: f32 = 0.251_188_64;
+/// Pegel der anderen Schläge, etwa -15 dBFS.
+pub const BEAT_GAIN: f32 = ACCENT_GAIN * 0.7;
+/// Tonhöhe des Akzents in Hz.
+pub const ACCENT_HZ: f32 = 1_500.0;
+/// Tonhöhe der anderen Schläge in Hz.
+pub const BEAT_HZ: f32 = 1_000.0;
+/// Länge eines Klicks in Sekunden.
+pub const CLICK_SECONDS: f32 = 0.030;
+/// Abklingzeit der Hüllkurve in Sekunden.
+const DECAY_SECONDS: f32 = 0.006;
+/// Auslauf am Ende, damit der Klick genau auf 0 endet.
+const FADE_OUT_SECONDS: f32 = 0.003;
+/// Wie weit ohne Songende geklickt wird.
+pub const DEFAULT_SECONDS: u64 = 600;
+/// Obergrenze der Klicks je Plan.
+pub const MAX_CLICKS: usize = 20_000;
+
+/// Ein Klick: Sinus mit Frequenz `hz`, Spitze 1, schnell abklingend.
+fn click(sample_rate: u32, hz: f32) -> Arc<ClipAudio> {
+    let rate = sample_rate as f32;
+    let frames = (CLICK_SECONDS * rate).round().max(1.0) as usize;
+    let fade = ((FADE_OUT_SECONDS * rate) as usize).clamp(1, frames);
+    let samples = (0..frames)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let tail = (frames - i) as f32 / fade as f32;
+            (TAU * hz * t).sin() * (-t / DECAY_SECONDS).exp() * tail.min(1.0)
+        })
+        .collect();
+    Arc::new(ClipAudio::mono(samples))
+}
+
+/// Hängt die Klicks des Metronoms an `plan` (`Plan::clicks`).
+///
+/// Ein Schlag liegt auf jeder Zählzeit der Taktart des Projekts, der erste jedes Takts ist der
+/// Akzent. Die Lage in Samples kommt aus der Tempo Tabelle des Plans (gleiche Rundung wie bei den
+/// Clips), `plan.tempo` muss also schon aus demselben Projekt gebaut sein. Ein Plan mit Rate 0
+/// bekommt keine Klicks.
+pub fn add_clicks(plan: &mut Plan, project: &Project) {
+    plan.clicks.clear();
+    if plan.sample_rate == 0 {
+        return;
+    }
+    let accent = click(plan.sample_rate, ACCENT_HZ);
+    let beat = click(plan.sample_rate, BEAT_HZ);
+    let horizon = [plan.song_end, plan.loop_range.map(|(_, end)| end)]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or_else(|| u64::from(plan.sample_rate) * DEFAULT_SECONDS);
+    let map = &project.tempo_map;
+    let mut bar = 1u32;
+    'bars: while bar < u32::MAX {
+        let sig = map.time_sig_at_bar(bar);
+        let start = map.bar_start_tick(bar);
+        for i in 0..u64::from(sig.num()) {
+            let tick = start.saturating_add(Tick(i * sig.ticks_per_beat())).0;
+            let sample = plan.tempo.tick_to_sample(tick);
+            if sample >= horizon || plan.clicks.len() >= MAX_CLICKS {
+                break 'bars;
+            }
+            let (audio, gain) = if i == 0 {
+                (&accent, ACCENT_GAIN)
+            } else {
+                (&beat, BEAT_GAIN)
+            };
+            plan.clicks.push(AudioRegion {
+                start_sample: sample,
+                len_samples: audio.len() as u64,
+                source_offset_samples: 0,
+                gain,
+                track: 0,
+                audio: Arc::clone(audio),
+            });
+        }
+        bar += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan_build::build_plan;
+    use rustdaw_engine::{AudioRegion, ClipAudio, Command, PlanTrack, demo_engine};
+    use rustdaw_model::{Tick, TimeSig};
+    use std::sync::Arc;
+
+    const SR: u32 = 48_000;
+
+    fn project(bpm: f64) -> Project {
+        let mut p = Project::new("t");
+        p.tempo_map.set_tempo(Tick::ZERO, bpm);
+        p
+    }
+
+    /// Plan mit Tempo Karte des Projekts, einer Spur und einem stummen Bereich (damit der Plan
+    /// Inhalt hat und das Testmuster schweigt), Klicks nur mit `metronome`.
+    fn plan(project: &Project, metronome: bool) -> Box<Plan> {
+        let mut plan = build_plan(1, SR, project, &[], |_| None);
+        plan.tracks = vec![PlanTrack::default()];
+        plan.regions.push(AudioRegion {
+            start_sample: 0,
+            len_samples: 10,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(vec![0.0; 10])),
+        });
+        if metronome {
+            add_clicks(&mut plan, project);
+        }
+        Box::new(plan)
+    }
+
+    fn starts(plan: &Plan, n: usize) -> Vec<u64> {
+        plan.clicks.iter().take(n).map(|c| c.start_sample).collect()
+    }
+
+    /// Rendert `frames` Frames ab Play, Latenz des Begrenzers abgezogen, nur links.
+    fn render(plan: Box<Plan>, frames: usize) -> Vec<f32> {
+        let (mut engine, mut tx) = demo_engine(SR as f32);
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.set_plan(plan).unwrap();
+        tx.send(Command::Play).unwrap();
+        let latency = engine.latency_samples();
+        let mut out = vec![0.0f32; 2 * (frames + latency)];
+        for block in out.chunks_mut(2 * 256) {
+            engine.render(block);
+        }
+        out.chunks(2).skip(latency).map(|f| f[0]).collect()
+    }
+
+    fn peak(out: &[f32], from: usize, len: usize) -> f32 {
+        out[from..from + len]
+            .iter()
+            .fold(0.0, |m, x| m.max(x.abs()))
+    }
+
+    #[test]
+    fn clicks_sit_on_every_beat_at_120_bpm() {
+        let p = plan(&project(120.0), true);
+        // 120 BPM bei 48 kHz: 24 000 Samples je Viertel.
+        assert_eq!(
+            starts(&p, 9),
+            (0..9).map(|i| i * 24_000).collect::<Vec<u64>>()
+        );
+    }
+
+    #[test]
+    fn the_first_beat_of_a_bar_is_louder() {
+        let p = plan(&project(120.0), true);
+        let gains: Vec<f32> = p.clicks.iter().take(9).map(|c| c.gain).collect();
+        for (i, g) in gains.iter().enumerate() {
+            if i % 4 == 0 {
+                assert!(*g > gains[1], "Schlag {i} ist der Akzent");
+                assert_eq!(*g, gains[0]);
+            } else {
+                assert_eq!(*g, gains[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn rendered_clicks_start_exactly_on_the_beat() {
+        let out = render(plan(&project(120.0), true), 3 * 24_000 + 2_000);
+        for beat in 0..4usize {
+            let at = beat * 24_000;
+            if at > 0 {
+                assert_eq!(out[at - 1], 0.0, "vor Schlag {beat}");
+            }
+            assert!(
+                out[at + 1].abs() > 0.0,
+                "Schlag {beat} beginnt auf dem Sample"
+            );
+        }
+        let accent = peak(&out, 0, 2_000);
+        let normal = peak(&out, 24_000, 2_000);
+        assert!(accent > normal && normal > 0.01, "{accent} gegen {normal}");
+        assert!(accent <= 0.26, "etwa -12 dBFS: {accent}");
+    }
+
+    #[test]
+    fn off_is_silence() {
+        let p = plan(&project(120.0), false);
+        assert!(p.clicks.is_empty());
+        assert!(render(p, 30_000).iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn a_tempo_change_moves_the_clicks() {
+        let mut project = project(120.0);
+        // Ab Takt 2 (Tick 3840) halb so schnell: 48 000 Samples je Viertel.
+        project.tempo_map.set_tempo(Tick(3840), 60.0);
+        let p = plan(&project, true);
+        assert_eq!(
+            starts(&p, 7),
+            vec![0, 24_000, 48_000, 72_000, 96_000, 144_000, 192_000]
+        );
+    }
+
+    #[test]
+    fn the_time_signature_sets_the_accent_and_the_beat_length() {
+        let mut project = project(120.0);
+        project
+            .tempo_map
+            .set_time_sig(1, TimeSig::new(3, 4).unwrap());
+        // Ab Takt 3 7/8: Achtel, 12 000 Samples, Akzent alle 7 Schläge.
+        project
+            .tempo_map
+            .set_time_sig(3, TimeSig::new(7, 8).unwrap());
+        let p = plan(&project, true);
+        let loud = p.clicks[0].gain;
+        let accents: Vec<usize> = p
+            .clicks
+            .iter()
+            .take(20)
+            .enumerate()
+            .filter(|(_, c)| c.gain == loud)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(accents, vec![0, 3, 6, 13]);
+        assert_eq!(starts(&p, 9)[6..], [144_000, 156_000, 168_000]);
+    }
+
+    #[test]
+    fn clicks_cover_the_song_to_its_end_and_stay_bounded() {
+        let mut plan = build_plan(1, SR, &project(120.0), &[], |_| None);
+        plan.song_end = Some(5 * 24_000);
+        add_clicks(&mut plan, &project(120.0));
+        assert_eq!(plan.clicks.len(), 5);
+        let mut fast = build_plan(1, SR, &project(999.0), &[], |_| None);
+        add_clicks(&mut fast, &project(999.0));
+        assert!(!fast.clicks.is_empty() && fast.clicks.len() <= 20_000);
+    }
+}

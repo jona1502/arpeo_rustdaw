@@ -31,7 +31,7 @@
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
 use crate::meter::MeterWriter;
 use crate::notes::{NOTE_BLOCK, NoteBank};
-use crate::plan::Plan;
+use crate::plan::{MAX_CLICK_FRAMES, Plan};
 use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
 use crate::position::SongPosition;
 use std::f32::consts::FRAC_PI_4;
@@ -445,6 +445,49 @@ fn mix(
             let g = g0 + dg * (o + i) as f32;
             *dl += a * gl * g;
             *dr += b * gr * g;
+        }
+    }
+    // Klicks des Metronoms: direkt in die Summe, an Fadern, Mute, Solo und Inserts vorbei.
+    // Ein Klick ist hoechstens `MAX_CLICK_FRAMES` lang, so faellt alles weit davor weg.
+    let first = plan
+        .clicks
+        .partition_point(|r| r.start_sample < pos.saturating_sub(MAX_CLICK_FRAMES));
+    let cut = plan.clicks.partition_point(|r| r.start_sample < end);
+    for click in plan.clicks.get(first..cut).unwrap_or_default() {
+        let c_end = click.start_sample.saturating_add(click.len_samples);
+        if c_end <= pos {
+            continue;
+        }
+        let from = click.start_sample.max(pos);
+        let to = c_end.min(end);
+        let src = click
+            .source_offset_samples
+            .saturating_add(from - click.start_sample);
+        let audio_len = click.audio.len() as u64;
+        if src >= audio_len {
+            continue;
+        }
+        let count = (to - from).min(audio_len - src) as usize;
+        let o = (from - pos) as usize;
+        let s = src as usize;
+        let (Some(al), Some(ar), Some(dl), Some(dr)) = (
+            click.audio.left().get(s..s + count),
+            click.audio.right().get(s..s + count),
+            out_l.get_mut(o..o + count),
+            out_r.get_mut(o..o + count),
+        ) else {
+            continue;
+        };
+        for (i, (((dl, dr), &a), &b)) in dl
+            .iter_mut()
+            .zip(dr.iter_mut())
+            .zip(al.iter())
+            .zip(ar.iter())
+            .enumerate()
+        {
+            let g = click.gain * (g0 + dg * (o + i) as f32);
+            *dl += a * g;
+            *dr += b * g;
         }
     }
 }

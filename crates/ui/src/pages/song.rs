@@ -530,14 +530,23 @@ impl SongPage {
 
     /// Der Stand des Songs für die app (ADR 0019, Schritt 3), mit dem Tempo `bpm` der
     /// Transportleiste.
-    pub fn song_snapshot(&self, revision: u64, bpm: f32, cx: &App) -> SongSnapshot {
-        build_snapshot(
-            revision,
-            &self.project,
-            &self.assets.borrow(),
-            bpm,
-            self.loop_range(cx),
-        )
+    pub fn song_snapshot(
+        &self,
+        revision: u64,
+        bpm: f32,
+        metronome: bool,
+        cx: &App,
+    ) -> SongSnapshot {
+        SongSnapshot {
+            metronome,
+            ..build_snapshot(
+                revision,
+                &self.project,
+                &self.assets.borrow(),
+                bpm,
+                self.loop_range(cx),
+            )
+        }
     }
 
     /// Der gewählte Clip mit seiner Spur, `None` ohne Auswahl.

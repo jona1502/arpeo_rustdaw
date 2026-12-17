@@ -1067,3 +1067,37 @@ fn inserts_on_plan_tracks_neither_allocate_nor_free() {
     assert_eq!(freed, 0);
     unmeasured(|| tx.reclaim());
 }
+
+#[test]
+fn render_with_metronome_clicks_does_not_allocate() {
+    use rustdaw_engine::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+    use std::sync::Arc;
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let click = Arc::new(ClipAudio::mono(vec![0.5; 1_440]));
+    let mut plan = Plan::new(1, 48_000);
+    plan.tempo = TempoTable::constant(25.0);
+    plan.tracks = vec![PlanTrack::default()];
+    // Klicks dicht gesetzt, damit jeder Block welche trifft.
+    plan.clicks = (0..400)
+        .map(|i| AudioRegion {
+            start_sample: i * 1_000,
+            len_samples: 1_440,
+            source_offset_samples: 0,
+            gain: 0.25,
+            track: 0,
+            audio: Arc::clone(&click),
+        })
+        .collect();
+    tx.set_plan(Box::new(plan)).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let before = allocs();
+    for _ in 0..400 {
+        engine.render(&mut small);
+        engine.render(&mut large);
+    }
+    assert_eq!(allocs(), before);
+}

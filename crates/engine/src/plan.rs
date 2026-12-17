@@ -29,6 +29,10 @@ pub const MAX_REGION_GAIN: f32 = 16.0;
 /// Groesster linearer Pegel einer Plan Spur (rund +12 dB).
 pub const MAX_TRACK_GAIN: f32 = 4.0;
 
+/// Laengster Klick des Metronoms in Frames (eine Sekunde bei 48 kHz). [`Plan::normalize`] kuerzt
+/// laengere, damit die Engine nur nahe Klicks pruefen muss.
+pub const MAX_CLICK_FRAMES: u64 = 48_000;
+
 /// Hoechste Tonhoehe einer Note (MIDI).
 const MAX_PITCH: u8 = 127;
 
@@ -332,6 +336,11 @@ pub struct Plan {
     pub regions: Vec<AudioRegion>,
     /// Nach `sample` sortiert, am selben Sample Aus vor Ein (sorgt [`Plan::normalize`] fuer).
     pub notes: Vec<NoteEvent>,
+    /// Klicks des Metronoms, nach `start_sample` sortiert (sorgt [`Plan::normalize`] fuer).
+    /// Sie gehen ohne Spur, Fader, Mute, Solo und Inserts direkt in die Summe vor dem Master,
+    /// `AudioRegion::track` ist ohne Wirkung. Die Quellen sind die kurzen Klick Puffer, die die
+    /// app einmal baut und die sich alle Klicks teilen.
+    pub clicks: Vec<AudioRegion>,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
     pub loop_range: Option<(u64, u64)>,
     /// Songende in Samples: das Ende des letzten Clips ueber alle Spuren. Laeuft die Wiedergabe
@@ -401,6 +410,13 @@ impl Plan {
         }
         self.regions.retain(|r| r.len_samples > 0);
         self.regions.sort_by_key(|r| r.start_sample);
+        // Klicks haben keine Spur, sonst gilt dasselbe wie fuer Bereiche.
+        for c in &mut self.clicks {
+            c.len_samples = c.len_samples.min(MAX_CLICK_FRAMES);
+            c.gain = finite_clamp(c.gain, 0.0, MAX_REGION_GAIN);
+        }
+        self.clicks.retain(|c| c.len_samples > 0);
+        self.clicks.sort_by_key(|c| c.start_sample);
         self.normalize_notes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
         self.song_end = self.song_end.filter(|&end| end > 0);
@@ -531,9 +547,9 @@ impl Plan {
         self.notes = out;
     }
 
-    /// Ob der Plan Bereiche oder Noten hat. Nur ohne Inhalt spielt das Testmuster.
+    /// Ob der Plan Bereiche, Noten oder Klicks hat. Nur ohne Inhalt spielt das Testmuster.
     pub fn has_content(&self) -> bool {
-        !self.regions.is_empty() || !self.notes.is_empty()
+        !self.regions.is_empty() || !self.notes.is_empty() || !self.clicks.is_empty()
     }
 }
 
