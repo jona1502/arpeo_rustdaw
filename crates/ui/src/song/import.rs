@@ -660,22 +660,74 @@ pub fn plan_import(
 }
 
 /// Die Spuren, die eine Aufnahme bekommen: Audio Spuren mit `rec_arm`, in Spurreihenfolge.
-pub fn armed_audio_tracks(_project: &Project) -> Vec<TrackId> {
-    Vec::new()
+pub fn armed_audio_tracks(project: &Project) -> Vec<TrackId> {
+    project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio && t.rec_arm && t.id != GAP_TRACK_ID)
+        .map(|t| t.id)
+        .collect()
 }
 
 /// Plant den Clip einer Aufnahme (ADR 0027): `probed` ist die aufgenommene Datei, auf jeder
 /// scharfen Audio Spur entsteht ein Clip ab `start`. Es gibt weder neue Spuren noch
 /// Umbenennungen. Ohne scharfe Spur oder mit unlesbarer Datei ist der Edit leer.
 pub fn plan_recording(
-    _project: &mut Project,
-    _assets: &mut AssetTable,
-    _probed: Probed,
-    _start: Tick,
+    project: &mut Project,
+    assets: &mut AssetTable,
+    probed: Probed,
+    start: Tick,
 ) -> ImportPlan {
+    let mut report = ImportReport::default();
+    let armed = armed_audio_tracks(project);
+    let info = match probed.result {
+        Ok(info) if !armed.is_empty() => info,
+        Ok(_) => return ImportPlan { edit: None, report },
+        Err(skip) => {
+            match skip {
+                Skip::NotAudio => report.non_audio += 1,
+                Skip::Unsupported => report.unsupported += 1,
+                Skip::Unreadable(_) => report.unreadable += 1,
+                Skip::Empty => report.empty += 1,
+            }
+            return ImportPlan { edit: None, report };
+        }
+    };
+    let name = name_from_path(&probed.path);
+    report.file_paths.push(probed.path.clone());
+    let asset = assets.register(AssetInfo {
+        path: probed.path,
+        duration_seconds: info.duration_seconds,
+        nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
+        peaks: info.peaks,
+        detail: info.detail,
+    });
+    let length = length_in_ticks(project, start, info.duration_seconds);
+    let mut entries = Vec::new();
+    for track in armed {
+        entries.push(ImportEntry {
+            new_track: None,
+            insert_after: None,
+            rename: None,
+            track,
+            clip: Clip {
+                id: project.next_clip_id(),
+                start,
+                length,
+                offset: Tick::ZERO,
+                name: name.clone(),
+                color: None,
+                content: ClipContent::Audio {
+                    asset,
+                    gain_db: 0.0,
+                },
+            },
+        });
+        report.imported += 1;
+    }
     ImportPlan {
-        edit: None,
-        report: ImportReport::default(),
+        edit: Some(ImportAudioEdit { entries }),
+        report,
     }
 }
 

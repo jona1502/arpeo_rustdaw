@@ -389,14 +389,18 @@ impl ShellState {
     }
 
     /// Beginnt die Aufnahme (ADR 0027).
-    pub fn record_start(&mut self) {}
+    pub fn record_start(&mut self) {
+        self.link.start_recording();
+    }
 
     /// Beendet die Aufnahme.
-    pub fn record_stop(&mut self) {}
+    pub fn record_stop(&mut self) {
+        self.link.stop_recording();
+    }
 
     /// Die seit dem letzten Aufruf beendeten Aufnahmen.
     pub fn take_recordings(&mut self) -> Vec<crate::link::Recorded> {
-        Vec::new()
+        self.link.take_recordings()
     }
 
     /// Schickt Befehle der Reihe nach, ohne etwas aufzuzeichnen.
