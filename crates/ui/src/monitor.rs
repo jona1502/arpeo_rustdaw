@@ -2,12 +2,13 @@
 //! Mithören geschaltet hat, und was davon die Engine hören soll.
 //!
 //! Der Schalter ist reiner Oberflächen Zustand (das Modell kennt ihn nicht, er wird nicht
-//! gespeichert und hat kein Undo). Gehört wird nur, wenn die Spur auch scharf ist: nimmt jemand
-//! die Aufnahme Taste weg, verstummt das Monitoring, ohne dass der Schalter fällt.
+//! gespeichert und hat kein Undo). Gehört wird jede Spur mit "I", unabhängig von der
+//! Aufnahme Taste (wie in anderen DAWs, Nachtrag in ADR 0027). Der Schalter sitzt auf jeder
+//! Audio Spur im Spurkopf, im Dock Mixer und im Voll Mixer, alle lesen denselben Zustand.
 
 use std::collections::HashSet;
 
-use rustdaw_model::{Project, Track, TrackId};
+use rustdaw_model::{Project, Track, TrackId, TrackKind};
 
 /// Schalter und zuletzt an die Engine gemeldeter Stand.
 #[derive(Debug, Default)]
@@ -30,7 +31,7 @@ impl MonitorState {
         }
     }
 
-    /// Ob "I" der Spur an ist, auch wenn sie nicht scharf ist.
+    /// Ob "I" der Spur an ist.
     pub fn is_on(&self, track: TrackId) -> bool {
         self.on.contains(&track)
     }
@@ -41,7 +42,7 @@ impl MonitorState {
     }
 
     /// Die Änderungen `(Index der Plan Spur, an)`, die die Engine für `project` noch braucht.
-    /// Gehört wird eine Spur mit "I" und `rec_arm`. Spuren, die es nicht mehr gibt, fallen aus
+    /// Gehört wird jede Spur mit "I", ob scharf oder nicht. Spuren, die es nicht mehr gibt, fallen aus
     /// dem Schalter.
     pub fn changes(&mut self, project: &Project) -> Vec<(usize, bool)> {
         self.on
@@ -50,7 +51,7 @@ impl MonitorState {
             .tracks
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.rec_arm && self.on.contains(&t.id))
+            .filter(|(_, t)| self.on.contains(&t.id))
             .map(|(i, _)| i)
             .collect();
         let mut changes: Vec<(usize, bool)> = self
@@ -71,15 +72,18 @@ impl MonitorState {
     }
 }
 
+/// Tooltip des "I" Knopfs in allen drei Ansichten.
+pub const MONITOR_TIP: &str = "Eingang mithören";
+
 /// Ob die Spur einen "I" Knopf bekommt (Spurkopf, Dock Mixer, Voll Mixer).
-pub fn has_monitor_button(_track: &Track) -> bool {
-    false
+pub fn has_monitor_button(track: &Track) -> bool {
+    track.kind == TrackKind::Audio
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Project, Rgb, Track, TrackKind};
+    use rustdaw_model::{Project, Rgb};
 
     fn project(armed: &[bool]) -> Project {
         let mut p = Project::new("t");
