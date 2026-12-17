@@ -1877,6 +1877,69 @@ mod tests {
         assert_eq!(onset_frame(true), clip);
     }
 
+    /// Plan mit einem Ton ab Sample 0 und einem Vorzaehler aus zwei Klicks (Sample 0 und 2000 des
+    /// Vorzaehlers, 4000 Frames lang).
+    fn counted_plan() -> Box<crate::plan::Plan> {
+        use crate::plan::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+        use std::sync::Arc;
+        let mut plan = Plan::new(1, SR as u32);
+        plan.tempo = TempoTable::constant(120.0);
+        plan.tracks = vec![PlanTrack::default()];
+        let region = |start, len, v: f32| AudioRegion {
+            fade: Default::default(),
+            start_sample: start,
+            len_samples: len,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(vec![v; len as usize])),
+        };
+        plan.regions = vec![region(0, 10_000, 0.3)];
+        plan.count_in = vec![region(0, 500, 0.5), region(2_000, 500, 0.5)];
+        plan.count_in_frames = 4_000;
+        Box::new(plan)
+    }
+
+    #[test]
+    fn the_count_in_plays_only_clicks_before_the_song_and_holds_the_position() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let position = e.position();
+        tx.set_plan(counted_plan()).unwrap();
+        tx.send(Command::Play).unwrap();
+        let latency = e.latency_samples();
+        let mut out = vec![0.0f32; 2 * (6_000 + latency)];
+        let (first, rest) = out.split_at_mut(2 * 3_000);
+        e.render(first);
+        // Mitten im Vorzaehler (3000 von 4000 Frames) steht der Tick noch am Anfang.
+        assert_eq!(position.read().tick, 0);
+        e.render(rest);
+        assert!(position.read().tick > 0, "danach laeuft der Song");
+        let left: Vec<f32> = out.chunks(2).skip(latency).map(|f| f[0]).collect();
+        // Klicks auf 0 und 2000, dazwischen und danach (bis 4000) nichts, dann der Ton.
+        assert!(left[10] > 0.4 && left[2_010] > 0.4, "Klicks hoerbar");
+        assert!(left[1_000].abs() < 1e-6 && left[3_000].abs() < 1e-6);
+        assert!(left[3_990].abs() < 1e-6, "kein Ton vor dem Ende");
+        assert!(left[4_100] > 0.25, "der Ton beginnt nach 4000 Frames");
+    }
+
+    #[test]
+    fn stopping_cancels_the_count_in_and_play_counts_in_again() {
+        let (mut e, mut tx) = demo_engine(SR);
+        tx.set_plan(counted_plan()).unwrap();
+        tx.send(Command::Play).unwrap();
+        let latency = e.latency_samples();
+        let mut block = vec![0.0f32; 2 * 1_000];
+        e.render(&mut block);
+        tx.send(Command::Stop).unwrap();
+        e.render(&mut block);
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * (3_000 + latency)];
+        e.render(&mut out);
+        let left: Vec<f32> = out.chunks(2).skip(latency).map(|f| f[0]).collect();
+        assert!(left[10] > 0.4, "der Vorzaehler beginnt von vorn");
+        assert!(left[1_000].abs() < 1e-6);
+    }
+
     #[test]
     fn metronome_clicks_are_heard_but_not_measured() {
         let (off_out, off_tap) = render_with_clicks(false);
