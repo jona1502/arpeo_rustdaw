@@ -136,7 +136,7 @@ mod tests {
         // Berührt Note 0 (Ende 100 liegt vor `from`? nein: 100 ist exklusiv) und Note 1.
         assert_eq!(in_rect(&notes, rect(50, 150, 60, 62)), vec![0, 1]);
         // Nur die Zeile 64 weit rechts.
-        assert_eq!(in_rect(&notes, rect(250, 260, 64, 64)), vec![2]);
+        assert_eq!(in_rect(&notes, rect(250, 350, 64, 64)), vec![2]);
         // Zeile und Zeit müssen beide passen.
         assert!(in_rect(&notes, rect(0, 50, 70, 75)).is_empty());
         assert!(in_rect(&notes, rect(500, 600, 60, 80)).is_empty());
