@@ -33,7 +33,8 @@ use crate::commands::{
     TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
     VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
     VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -829,6 +830,9 @@ impl Shell {
             page.set_snap(snap, cx);
             page.set_track_view(view, cx);
         });
+        let overview = self.prefs.overview_strip();
+        self.song_page
+            .update(cx, |page, cx| page.set_overview(overview, cx));
         let inspector = self.prefs.mixer_inspector();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_inspector_open(inspector, cx));
@@ -1407,6 +1411,12 @@ impl Shell {
                 self.song_page.update(cx, |page, cx| page.spot_selected(cx))
             }
             VIEW_TOGGLE_FOLLOW => self.song_page.update(cx, |page, cx| page.toggle_follow(cx)),
+            VIEW_TOGGLE_OVERVIEW => {
+                let on = !self.song_page.read(cx).overview_on();
+                self.prefs.set_overview_strip(on);
+                self.song_page
+                    .update(cx, |page, cx| page.set_overview(on, cx));
+            }
             VIEW_FIT_ALL => self.song_page.update(cx, |page, cx| page.zoom_fit_all(cx)),
             VIEW_FIT_SELECTION => self
                 .song_page

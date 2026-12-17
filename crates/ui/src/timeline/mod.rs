@@ -27,6 +27,8 @@ pub mod loading;
 pub mod looprange;
 pub mod markers;
 pub mod new_clip;
+pub mod overview;
+pub mod overview_strip;
 pub mod peaks;
 pub mod rows;
 pub mod scissors;

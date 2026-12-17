@@ -125,6 +125,8 @@ pub const VIEW_PAGE_BEAT: CommandId = CommandId("view.page_beat");
 pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
 /// Kennung: Mitlaufen der Zeitleiste mit dem Abspielkopf ein oder aus.
 pub const VIEW_TOGGLE_FOLLOW: CommandId = CommandId("view.toggle_follow");
+/// Kennung: Übersichtsleiste unter der Zeitleiste zeigen oder ausblenden.
+pub const VIEW_TOGGLE_OVERVIEW: CommandId = CommandId("view.toggle_overview");
 /// Kennung: die Zeitleiste auf den ganzen Song zoomen.
 pub const VIEW_FIT_ALL: CommandId = CommandId("view.fit_all");
 /// Kennung: die Zeitleiste auf die gewählten Clips zoomen.
@@ -171,7 +173,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 45] = [
+    const DEFAULTS: [CommandInfo; 46] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -277,6 +279,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: VIEW_TOGGLE_FOLLOW,
             title: "Mitlaufen ein oder aus",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_OVERVIEW,
+            title: "Übersichtsleiste zeigen oder ausblenden",
             category: "Ansicht",
             default_keys: &[],
         },

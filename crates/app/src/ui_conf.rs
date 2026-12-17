@@ -123,6 +123,8 @@ pub struct UiConf {
     pub track_mode: Option<TrackModeSetting>,
     /// Inspektor im Vollbild Mixer aufgeklappt (`mixer_inspector=on` oder `off`), `None` heißt an.
     pub mixer_inspector: Option<bool>,
+    /// Übersichtsleiste unter der Zeitleiste (`overview_strip=on` oder `off`), `None` heißt an.
+    pub overview_strip: Option<bool>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
     /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
     pub extra: Vec<String>,
@@ -186,6 +188,9 @@ pub fn parse(text: &str) -> Loaded {
                 parse_switch(&mut loaded, line_no, key, value, |c| {
                     &mut c.mixer_inspector
                 });
+            }
+            "overview_strip" => {
+                parse_switch(&mut loaded, line_no, key, value, |c| &mut c.overview_strip);
             }
             "track_view" => match value {
                 "" => loaded.conf.track_mode = None,
@@ -295,6 +300,9 @@ pub fn render(conf: &UiConf) -> String {
     }
     if let Some(on) = conf.mixer_inspector {
         text.push_str(&format!("mixer_inspector={}\n", switch(on)));
+    }
+    if let Some(on) = conf.overview_strip {
+        text.push_str(&format!("overview_strip={}\n", switch(on)));
     }
     for line in &conf.extra {
         text.push_str(line);
@@ -519,6 +527,14 @@ mod file_prefs {
 
         fn set_mixer_inspector(&self, open: bool) {
             self.update(|conf| conf.mixer_inspector = Some(open));
+        }
+
+        fn overview_strip(&self) -> bool {
+            self.conf.borrow().overview_strip.unwrap_or(true)
+        }
+
+        fn set_overview_strip(&self, on: bool) {
+            self.update(|conf| conf.overview_strip = Some(on));
         }
     }
 

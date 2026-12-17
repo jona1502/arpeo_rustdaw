@@ -78,6 +78,7 @@ use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::editmode::EditMode;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
+use crate::timeline::overview_strip::{OverviewEvent, OverviewStrip};
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
 use crate::timeline::viewport::Snap;
@@ -191,6 +192,10 @@ pub struct SongPage {
     send_window: SlotWindow,
     /// Werkzeugleiste über der ganzen Seite.
     toolstrip: Entity<Toolstrip>,
+    /// Übersichtsleiste unter der Zeitleiste.
+    overview: Entity<OverviewStrip>,
+    /// Ob die Übersichtsleiste sichtbar ist.
+    overview_on: bool,
     /// Zeitleiste rechts neben der Spurliste.
     timeline: Entity<TimelineView>,
     /// Die eine Quelle der senkrechten Scroll Position von Spurliste und Zeitleiste.
@@ -238,7 +243,7 @@ pub struct SongPage {
     /// Größe der Seite vom letzten Zeichnen, daran hängt, wie breit die Spurliste sein darf.
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Halten die Abos auf Werkzeugleiste und Zeitleiste am Leben.
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
     /// Menüs und Send Fenster an den Send Feldern der Spurliste.
     pub(crate) sends: SendsView,
     /// Zählt jede Projektänderung, damit andere Ansichten (Mixer) nur dann eine Kopie holen.
@@ -282,7 +287,11 @@ impl SongPage {
             view.set_peak_source(Box::new(AssetPeaks::new(assets.clone())), cx);
             view
         });
+        let overview = cx.new(|_| OverviewStrip::new(timeline.clone(), theme));
         let subscriptions = [
+            cx.subscribe(&overview, |page, _strip, event: &OverviewEvent, cx| {
+                page.on_overview(event, cx)
+            }),
             cx.subscribe(&toolstrip, |page, _strip, event: &ToolstripEvent, cx| {
                 page.on_toolstrip(event, cx)
             }),
@@ -301,6 +310,8 @@ impl SongPage {
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
             toolstrip,
+            overview,
+            overview_on: true,
             timeline,
             scroll: SharedScroll::default(),
             selected: None,
@@ -749,6 +760,8 @@ impl SongPage {
             .update(cx, |strip, cx| strip.set_theme(theme, cx));
         self.timeline
             .update(cx, |timeline, cx| timeline.set_theme(theme, cx));
+        self.overview
+            .update(cx, |strip, cx| strip.set_theme(theme, cx));
         cx.notify();
     }
 
@@ -1452,6 +1465,32 @@ impl SongPage {
         cx.notify();
     }
 
+    /// Zeigt die Übersichtsleiste oder blendet sie aus.
+    pub fn set_overview(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.overview_on != on {
+            self.overview_on = on;
+            cx.notify();
+        }
+    }
+
+    /// Ob die Übersichtsleiste sichtbar ist.
+    pub fn overview_on(&self) -> bool {
+        self.overview_on
+    }
+
+    fn on_overview(&mut self, event: &OverviewEvent, cx: &mut Context<Self>) {
+        match *event {
+            OverviewEvent::Scroll(t) => self.timeline.update(cx, |tl, cx| tl.scroll_to_tick(t, cx)),
+            OverviewEvent::Show(lo, hi) => {
+                self.timeline.update(cx, |tl, cx| tl.show_ticks(lo, hi, cx))
+            }
+            OverviewEvent::Seek(tick) => {
+                self.timeline.update(cx, |tl, cx| tl.set_playhead(tick, cx));
+                cx.emit(SongEvent::Seek(tick));
+            }
+        }
+    }
+
     /// Schaltet das Mitlaufen der Zeitleiste um (Befehl "Mitlaufen ein oder aus").
     pub fn toggle_follow(&mut self, cx: &mut Context<Self>) {
         self.timeline
@@ -1872,7 +1911,10 @@ impl Render for SongPage {
                             .min_w_0()
                             .h_full()
                             .bg(Hsla::from(t.background))
-                            .child(self.timeline.clone()),
+                            .flex()
+                            .flex_col()
+                            .child(div().flex_1().min_h_0().child(self.timeline.clone()))
+                            .when(self.overview_on, |d| d.child(self.overview.clone())),
                     ),
             )
             .children(track_menu)
