@@ -393,6 +393,7 @@ impl SlotHost for FullMixerView {
         &mut self,
         _track: TrackId,
         _slot: usize,
+        _at: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {

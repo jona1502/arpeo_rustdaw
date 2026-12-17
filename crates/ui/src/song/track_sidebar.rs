@@ -111,10 +111,17 @@ impl SlotHost for SongPage {
         &mut self,
         track: TrackId,
         slot: usize,
+        at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_send_menu(track, slot, window, cx);
+        let at = Rect {
+            x: f32::from(at.x),
+            y: f32::from(at.y),
+            w: 0.0,
+            h: 0.0,
+        };
+        self.open_send_menu(track, slot, at, window, cx);
     }
 
     fn remove_send(&mut self, track: TrackId, slot: usize, cx: &mut Context<Self>) {

@@ -26,8 +26,8 @@ use crate::pages::song::{SongEvent, SongPage};
 use crate::popup::send::{SendPopup, SendPopupEvent, SendTarget};
 use crate::song::sends::{
     AddSendTrackEdit, MenuEntry, OverlayKind, Rect, SetSendEdit, add_menu_entries, add_send_edit,
-    add_send_with_new_track_edit, change_send_edit, chip_menu_entries, overlays_to_close,
-    popup_position, remove_send_edit, send_targets,
+    add_send_with_new_track_edit, change_send_edit, chip_menu_entries, menu_anchor,
+    overlays_to_close, popup_position, remove_send_edit, send_targets,
 };
 use crate::theme::Theme;
 
@@ -344,17 +344,17 @@ fn menu(entries: &[MenuEntry], t: &Theme, cx: &mut Context<SongPage>) -> impl In
 }
 
 impl SongPage {
-    /// Öffnet das Menü hinter dem "+" auf dem freien Platz `slot` der Spur.
+    /// Öffnet das Menü hinter dem "+" auf dem freien Platz `slot` der Spur, unter dem Feld des
+    /// Platzes, ohne dessen Bounds an der Klickstelle `at` (Fensterkoordinaten).
     pub(crate) fn open_send_menu(
         &mut self,
         track: TrackId,
         slot: usize,
+        at: Rect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(anchor) = self.sends.bounds.get(track, slot) else {
-            return;
-        };
+        let anchor = menu_anchor(self.sends.bounds.get(track, slot), at);
         if add_menu_entries(&self.project, track).is_empty() {
             return;
         }

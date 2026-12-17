@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::stream::StreamCell;
 
-use crate::graph::{Edge, Graph, NodeId, Ports};
+use crate::graph::{Edge, Graph, GraphError, NodeId, Ports};
 use crate::plan_mix::PLAN_MIX_TRACKS;
 
 /// Samples je Tick, wenn eine Tempo Tabelle ohne brauchbaren Abschnitt gebaut wird:
@@ -308,6 +308,22 @@ impl Default for TempoTable {
     }
 }
 
+/// Send Plaetze je Plan Spur, wie `rustdaw_model::SEND_SLOTS` (A bis J).
+pub const MAX_SENDS: usize = 10;
+
+/// Ein Send einer Plan Spur: ein Teil ihres Signals geht zusaetzlich in den Bus einer anderen
+/// Spur (ADR 0046).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanSend {
+    /// Index der Plan Spur, in deren Bus der Send mischt. [`Plan::normalize`] verwirft Ziele,
+    /// die es nicht gibt, die Spur selbst, Kreise und alles ab `PLAN_MIX_TRACKS`.
+    pub target: usize,
+    /// Sendepegel linear, 0 fuer einen stummen Send. Begrenzt auf `0..=MAX_TRACK_GAIN`.
+    pub level: f32,
+    /// Abgriff nach den Inserts, aber vor Pegel, Pan, Mute und Solo der Spur. Sonst dahinter.
+    pub pre_fader: bool,
+}
+
 /// Startwerte einer Plan Spur.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanTrack {
@@ -326,6 +342,9 @@ pub struct PlanTrack {
     /// (eines Busses), in deren Bus das Signal geht. [`Plan::normalize`] verwirft Ziele, die es
     /// nicht gibt, die Spur selbst, Kreise und alles ab `PLAN_MIX_TRACKS`. Siehe `plan_mix`.
     pub output: Option<usize>,
+    /// Sends der Spur, Platz wie im Modell (A bis J), `None` fuer einen freien Platz. Sie
+    /// mischen zusaetzlich zum Ausgang in andere Busse, siehe [`PlanSend`] und `plan_mix`.
+    pub sends: [Option<PlanSend>; MAX_SENDS],
 }
 
 impl Default for PlanTrack {
@@ -337,6 +356,7 @@ impl Default for PlanTrack {
             solo: false,
             inserts: None,
             output: None,
+            sends: [None; MAX_SENDS],
         }
     }
 }
@@ -580,6 +600,16 @@ impl Plan {
         let mixed = self.tracks.len().min(PLAN_MIX_TRACKS);
         for (i, t) in self.tracks.iter_mut().enumerate() {
             t.output = t.output.filter(|&b| i < mixed && b < mixed && b != i);
+            // Sends: Ziel muss eine andere Spur im Mixer sein, der Pegel wird begrenzt. Kreise
+            // bricht `graph_order`.
+            for slot in &mut t.sends {
+                *slot = slot
+                    .map(|s| PlanSend {
+                        level: finite_clamp(s.level, 0.0, MAX_TRACK_GAIN),
+                        ..s
+                    })
+                    .filter(|s| i < mixed && s.target < mixed && s.target != i);
+            }
         }
         // Kreise brechen: folgt man den Ausgaengen ab dem Ziel und kommt wieder an, faellt der
         // Ausgang dieser Spur weg. Mehr Schritte als Spuren gibt es nur in einem Kreis, der die
@@ -607,7 +637,7 @@ impl Plan {
     /// Reihenfolge der ersten `mixed` Spuren aus dem Routing Graphen. `None`, wenn der Graph
     /// nicht entsteht (kann nicht vorkommen, die Kreise sind gebrochen). Dann bleibt `mix_order`
     /// leer, die Engine mischt nach Index und ohne Ausgaenge, statt etwas Falsches zu tun.
-    fn graph_order(&self, mixed: usize) -> Option<Vec<usize>> {
+    fn graph_order(&mut self, mixed: usize) -> Option<Vec<usize>> {
         let mut graph = Graph::new();
         let ids: Vec<NodeId> = (0..mixed)
             .map(|_| graph.add_node(Ports::EFFECT))
@@ -618,6 +648,28 @@ impl Plan {
                 graph
                     .add_edge(Edge::main(*ids.get(i)?, *ids.get(b)?))
                     .ok()?;
+            }
+        }
+        // Send Kanten (ADR 0046): jede Quelle vor ihrem Ziel. Sie kommen nach den Ausgaengen, ein
+        // Send, der einen Kreis schliessen wuerde (Ziel erreicht die Quelle ueber Ausgaenge oder
+        // frueher aufgenommene Sends), faellt weg. Mit "nur Audio und MIDI senden an Busse, Busse
+        // senden nie" (so baut es die app) kommt das nicht vor, die Engine verlaesst sich aber
+        // nicht darauf. Eine doppelte Kante (zweiter Send auf dasselbe Ziel, Send auf den Ausgang)
+        // ist kein Fehler, der Send bleibt.
+        for (i, t) in self.tracks.iter_mut().take(mixed).enumerate() {
+            let Some(&from) = ids.get(i) else { continue };
+            for slot in &mut t.sends {
+                let Some(s) = *slot else { continue };
+                let Some(&to) = ids.get(s.target) else {
+                    *slot = None;
+                    continue;
+                };
+                if matches!(
+                    graph.add_edge(Edge::main(from, to)),
+                    Err(GraphError::Cycle { .. } | GraphError::UnknownNode(_))
+                ) {
+                    *slot = None;
+                }
             }
         }
         let order = graph.topological_order().ok()?;
@@ -986,6 +1038,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn send(target: usize, level: f32) -> Option<PlanSend> {
+        Some(PlanSend {
+            target,
+            level,
+            pre_fader: false,
+        })
+    }
+
+    #[test]
+    fn normalize_drops_sends_to_self_missing_far_and_cyclic_targets_and_clamps_levels() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS + 2];
+        p.tracks[0].sends[0] = send(0, 1.0); // auf sich selbst
+        p.tracks[0].sends[1] = send(PLAN_MIX_TRACKS, 1.0); // hinter dem Mixer
+        p.tracks[0].sends[2] = send(999, 1.0); // fehlt
+        p.tracks[0].sends[3] = send(1, 99.0); // gut, Pegel begrenzt
+        p.tracks[0].sends[4] = send(1, f32::NAN); // gut, Pegel 0
+        p.tracks[0].sends[5] = send(1, 0.5); // zweiter Send auf dasselbe Ziel
+        p.tracks[PLAN_MIX_TRACKS + 1].sends[0] = send(1, 1.0); // Spur ohne Bus
+        p.tracks[2].sends[0] = send(3, 1.0);
+        p.tracks[3].output = Some(2); // 3 gibt in 2 aus: Send 2 -> 3 schliesst einen Kreis
+        p.normalize();
+        let s = |i: usize| p.tracks[i].sends.map(|s| s.map(|s| (s.target, s.level)));
+        assert_eq!(s(0)[..3], [None, None, None]);
+        assert_eq!(s(0)[3], Some((1, MAX_TRACK_GAIN)));
+        assert_eq!(s(0)[4], Some((1, 0.0)));
+        assert_eq!(s(0)[5], Some((1, 0.5)));
+        assert_eq!(s(PLAN_MIX_TRACKS + 1)[0], None);
+        assert_eq!(s(2)[0], None, "Kreis");
+    }
+
+    #[test]
+    fn mix_order_puts_every_track_before_its_send_targets() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); 5];
+        p.tracks[0].sends[0] = send(3, 1.0);
+        p.tracks[1].sends[0] = send(0, 1.0); // 1 -> 0 -> 3
+        p.tracks[3].output = Some(2); // 3 -> 2
+        p.tracks[4].sends[0] = send(2, 1.0);
+        p.normalize();
+        let pos = |t: usize| p.mix_order.iter().position(|&x| x == t).unwrap();
+        assert_eq!(p.mix_order.len(), 5);
+        assert!(pos(1) < pos(0) && pos(0) < pos(3) && pos(3) < pos(2) && pos(4) < pos(2));
+        assert_eq!(p.mix_order, vec![1, 0, 3, 4, 2]);
     }
 
     #[test]

@@ -651,6 +651,55 @@ mod tests {
     }
 
     #[test]
+    fn a_new_send_builds_a_plan_and_its_level_goes_live() {
+        use rustdaw_model::{Rgb, Send, Track, TrackKind};
+        let dir = temp_dir("sends");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        let bus = |p: &mut Project| {
+            let id = p.next_track_id();
+            p.tracks
+                .push(Track::new(id, "Hall", Rgb(1, 2, 3), TrackKind::Bus));
+            id
+        };
+        let with_send = |p: &mut Project, db: f32| {
+            let id = p
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Bus)
+                .unwrap()
+                .id;
+            p.tracks[0].sends[0] = Send {
+                target: Some(id),
+                level_db: db,
+                ..Send::default()
+            };
+        };
+        o.receive(edited(1, &a, |p| {
+            bus(p);
+        }));
+        o.wait_idle(WAIT);
+        let _ = planned(o.next_update());
+        // Der Send entsteht: Plan Tausch, der Plan trägt ihn (die Edits selbst melden nichts).
+        o.receive(edited(2, &a, |p| {
+            bus(p);
+            with_send(p, -6.0);
+        }));
+        let (plan, _) = planned(o.next_update());
+        assert!(plan.tracks[0].sends[0].is_some());
+        // Nur der Pegel: ein Live Wert.
+        o.receive(edited(3, &a, |p| {
+            bus(p);
+            with_send(p, -12.0);
+        }));
+        let values = live(o.next_update());
+        assert!(matches!(
+            values.as_slice(),
+            [(0, PlanTrackValue::SendLevel(0, l))] if (*l - 0.251).abs() < 0.01
+        ));
+    }
+
+    #[test]
     fn a_mixer_change_goes_live_and_every_other_edit_builds_a_plan() {
         let dir = temp_dir("live");
         let a = write_fixture(&dir, "a.wav", 480);

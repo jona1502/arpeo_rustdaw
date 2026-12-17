@@ -24,7 +24,7 @@ pub use monitor::{MonitorControl, MonitorInput, MonitorStats};
 pub use notes::NOTE_VOICES;
 pub use plan::{
     AudioRegion, ClipAudio, FadeShape, FrameSource, MAX_CLICK_FRAMES, MAX_COUNT_IN_SECONDS,
-    NoteEvent, Plan, PlanTrack, RegionFade, TempoSegment, TempoTable,
+    MAX_SENDS, NoteEvent, Plan, PlanSend, PlanTrack, RegionFade, TempoSegment, TempoTable,
 };
 pub use plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 pub use position::{PositionReader, SongPosition};

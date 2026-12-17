@@ -18,6 +18,10 @@
 //! * Spuren in der Reihenfolge des Projekts, der Index im Plan ist der Index in
 //!   `Project::tracks`. Der Ausgang einer Spur (`Track::output`) wird zum Index ihres Busses im
 //!   Plan, ein Ausgang, den `Project::check_output` ablehnt, geht auf den Master.
+//! * Sends (`Track::sends`) werden zu `PlanTrack::sends`, Platz für Platz ([`plan_sends`]): nur
+//!   von Audio und MIDI Spuren, nur auf Bus Spuren, die es gibt (nie auf die Spur selbst). Alles
+//!   andere fällt weg. Ein stummer Send bleibt mit Pegel 0 im Plan, so ist Mute ein Live Wert.
+//!   Das Panorama des Sends gibt es in der Engine nicht (ADR 0046).
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
 //!   Generation meldet, baut die app den Plan neu.
 //! * MIDI Clips (Schritt 6) werden zu Noten Ereignissen: Beginn des Clips plus Tick der Note,
@@ -29,8 +33,10 @@
 //!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
 use crate::clip_loader::Source;
-use rustdaw_engine::{AudioRegion, FadeShape, NoteEvent, Plan, PlanTrack, RegionFade, TempoTable};
-use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track};
+use rustdaw_engine::{
+    AudioRegion, FadeShape, MAX_SENDS, NoteEvent, Plan, PlanSend, PlanTrack, RegionFade, TempoTable,
+};
+use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track, TrackKind};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +94,7 @@ pub fn build_plan(
             // Die Kette vergibt die Brücke je `TrackId` (`insert_sync`).
             inserts: None,
             output: plan_output(project, t),
+            sends: plan_sends(project, t),
         })
         .collect();
     plan.loop_range = project.loop_range.map(|(a, b)| {
@@ -212,6 +219,38 @@ fn plan_output(project: &Project, track: &Track) -> Option<usize> {
     let target = track.output?;
     project.check_output(track.id, Some(target)).ok()?;
     project.tracks.iter().position(|t| t.id == target)
+}
+
+/// Die Sends der Spur als Plan Sends, Platz wie im Modell. Nur Audio und MIDI Spuren senden, nur
+/// auf eine andere Spur der Art Bus. Ein Bus sendet nie (so kann kein Send einen Kreis schließen,
+/// `Plan::normalize` prüft es trotzdem). Der Pegel ist 0 für einen stummen Send.
+pub fn plan_sends(project: &Project, track: &Track) -> [Option<PlanSend>; MAX_SENDS] {
+    let mut out = [None; MAX_SENDS];
+    if track.kind == TrackKind::Bus {
+        return out;
+    }
+    for (slot, send) in out.iter_mut().zip(&track.sends) {
+        let Some(target) = send.target.filter(|&t| t != track.id) else {
+            continue;
+        };
+        let Some(index) = project
+            .tracks
+            .iter()
+            .position(|t| t.id == target && t.kind == TrackKind::Bus)
+        else {
+            continue;
+        };
+        *slot = Some(PlanSend {
+            target: index,
+            level: if send.mute {
+                0.0
+            } else {
+                db_to_gain(send.level_db)
+            },
+            pre_fader: send.pre_fader,
+        });
+    }
+    out
 }
 
 /// Hängt Ein und Aus jeder Note von `clip` an, am Clip Ende abgeschnitten.
@@ -865,6 +904,81 @@ pub(crate) mod tests {
         let plan = build_plan(2, SR, &p, &[], |_| None);
         assert_eq!(plan.tracks[0].output, Some(2), "Hall rückt auf Index 2");
         assert_eq!(plan.tracks[2].output, None, "Room fehlt");
+    }
+
+    #[test]
+    fn sends_become_plan_sends_by_slot_and_bad_ones_are_dropped() {
+        let mut p = project(120.0);
+        let mut add = |name: &str, kind| {
+            let id = p.next_track_id();
+            p.tracks.push(Track::new(id, name, Rgb(1, 2, 3), kind));
+            id
+        };
+        let hall = add("Hall", TrackKind::Bus);
+        let keys = add("Keys", TrackKind::Midi);
+        let room = add("Room", TrackKind::Bus);
+        let send = |target: Option<rustdaw_model::TrackId>, db, pre, mute| rustdaw_model::Send {
+            target,
+            level_db: db,
+            pan: 0.0,
+            mute,
+            pre_fader: pre,
+        };
+        let me = p.tracks[0].id;
+        p.tracks[0].sends[0] = send(Some(hall), -6.0, false, false);
+        p.tracks[0].sends[2] = send(Some(room), 0.0, true, true); // stumm: Pegel 0
+        p.tracks[0].sends[3] = send(Some(keys), 0.0, false, false); // kein Bus
+        p.tracks[0].sends[4] = send(Some(me), 0.0, false, false); // auf sich selbst
+        p.tracks[0].sends[5] = send(Some(rustdaw_model::TrackId(999)), 0.0, false, false);
+        p.tracks[1].sends[1] = send(Some(room), 0.0, false, false); // ein Bus sendet nie
+        p.tracks[2].sends[0] = send(Some(hall), 0.0, false, false); // Hall ist ein Bus
+        let plan = build_plan(1, SR, &p, &[], |_| None);
+        let s = |i: usize| plan.tracks[i].sends;
+        let first = s(0)[0].expect("Send A");
+        assert_eq!(first.target, 1, "Hall liegt auf Index 1");
+        assert!((first.level - db_to_gain(-6.0)).abs() < 1e-6 && !first.pre_fader);
+        assert_eq!(s(0)[1], None);
+        let muted = s(0)[2].expect("stumm bleibt");
+        assert_eq!((muted.target, muted.level, muted.pre_fader), (3, 0.0, true));
+        assert!(s(0)[3..].iter().all(Option::is_none));
+        assert!(s(1).iter().all(Option::is_none), "ein Bus sendet nie");
+        assert!(s(2)[0].is_some(), "die Midi Spur Keys sendet");
+        // Das Ziel verschwindet: der Send auch.
+        p.tracks.remove(1);
+        let plan = build_plan(2, SR, &p, &[], |_| None);
+        assert!(plan.tracks[0].sends[0].is_none());
+    }
+
+    #[test]
+    fn an_audio_send_is_audible_through_the_bus_in_the_engine() {
+        use crate::offline::render_aligned;
+        use rustdaw_engine::{Command, demo_engine};
+        let render = |level_db: f32| {
+            let mut p = project(120.0);
+            p.tracks[0].kind = TrackKind::Midi;
+            p.tracks[0].volume_db = f32::NEG_INFINITY; // Fader zu, nur der Send vor dem Fader
+            let id = p.next_track_id();
+            p.tracks
+                .push(Track::new(id, "Bus", Rgb(1, 2, 3), TrackKind::Bus));
+            p.tracks[0].sends[0] = rustdaw_model::Send {
+                target: Some(id),
+                level_db,
+                pre_fader: true,
+                ..rustdaw_model::Send::default()
+            };
+            add_midi_clip(&mut p, 0, (0, 1_920, 0), &[(0, 960, 60, 127)]);
+            let plan = build_plan(1, SR, &p, &[], |_| None);
+            let (mut engine, mut tx) = demo_engine(SR as f32);
+            tx.set_plan(Box::new(plan)).unwrap();
+            tx.send(Command::Play).unwrap();
+            let out = render_aligned(&mut engine, SR, 12_000);
+            out.left.iter().map(|s| s * s).sum::<f32>()
+        };
+        let unity = render(0.0);
+        assert!(unity > 1.0, "der Send klingt: {unity}");
+        let ratio = render(-6.0) / unity;
+        assert!((ratio - 0.251).abs() < 0.01, "{ratio}");
+        assert_eq!(render(f32::NEG_INFINITY), 0.0);
     }
 
     #[test]
