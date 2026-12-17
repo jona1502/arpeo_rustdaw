@@ -32,12 +32,13 @@ use crate::commands::{
     FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS,
     RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO,
     TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
-    TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
-    TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION,
-    VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW,
-    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
+    TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -163,6 +164,8 @@ pub struct ShellState {
     loop_range: Option<Option<(Tick, Tick)>>,
     /// Ein Play, das auf ladende Audio Quellen wartet (siehe [`PlayWait`]).
     play_wait: PlayWait,
+    /// Die Wiedergabe ist mit Pause angehalten, der Kopf steht und der Start bleibt gemerkt.
+    paused: bool,
     /// Letzte Position, die die Engine gemeldet hat oder zu der die Oberfläche sprang.
     position: Tick,
     /// Position, an der die laufende Wiedergabe aus dem Stillstand begann.
@@ -184,6 +187,7 @@ impl ShellState {
             history: History::new(),
             loop_range: None,
             play_wait: PlayWait::default(),
+            paused: false,
             position: Tick::ZERO,
             play_start: None,
             return_to_start: true,
@@ -374,8 +378,10 @@ impl ShellState {
 
     /// Schickt Play und holt die Antwort sofort ab.
     pub fn play(&mut self) {
+        // Nach einer Pause setzt Play fort und behält den Start.
+        let resume = std::mem::take(&mut self.paused);
         // Läuft die Wiedergabe schon, bleibt der gemerkte Start.
-        if !self.transport.playing {
+        if !self.transport.playing && !resume {
             self.play_start = Some(self.position);
         }
         let cmd = self.transport.play();
@@ -386,6 +392,7 @@ impl ShellState {
     /// Danach springt der Kopf dorthin zurück, wo die Wiedergabe begann.
     pub fn stop(&mut self) {
         self.play_wait.cancel();
+        self.paused = false;
         let cmd = self.transport.stop();
         self.send(cmd);
         if let Some(start) = self.play_start.take()
@@ -394,6 +401,32 @@ impl ShellState {
             self.seek_to(start);
             self.returned = Some(start);
         }
+    }
+
+    /// Hält die Wiedergabe an, ohne den Kopf zu bewegen und ohne den gemerkten Start zu ändern.
+    /// Der Transport kennt nur Stop, die Engine lässt den Kopf dabei stehen (ADR 0019). Ein
+    /// wartendes Play ist abgebrochen. Steht der Transport, geschieht sonst nichts.
+    pub fn pause(&mut self) {
+        self.play_wait.cancel();
+        if !self.transport.playing {
+            return;
+        }
+        self.paused = true;
+        let cmd = self.transport.stop();
+        self.send(cmd);
+    }
+
+    /// Wie [`ShellState::pause`], beendet vorher aber eine laufende Aufnahme (`take`).
+    pub fn pause_with_take(&mut self, take: bool) {
+        if take && self.transport.playing {
+            self.record_stop();
+        }
+        self.pause();
+    }
+
+    /// Ob die Wiedergabe angehalten ist (Pause), nicht gestoppt.
+    pub fn paused(&self) -> bool {
+        self.paused && !self.transport.playing
     }
 
     /// Wie [`ShellState::stop`], beendet vorher aber eine laufende Aufnahme (`take`), damit die
@@ -1773,6 +1806,7 @@ impl Shell {
         match id {
             TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
             TRANSPORT_PLAY => self.play(cx),
+            TRANSPORT_PAUSE => self.pause(cx),
             TRANSPORT_STOP => self.stop(cx),
             TRANSPORT_TOGGLE_LOOP => self.toggle_looping(cx),
             TRANSPORT_TOGGLE_PUNCH => self.toggle_punch(cx),
@@ -2584,6 +2618,17 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
+        let take = self.capturing && self.state.transport.playing;
+        if take {
+            self.capturing = false;
+            self.chrome.recording = false;
+        }
+        self.state.pause_with_take(take);
+        self.forward_events(cx);
+        cx.notify();
+    }
+
     /// Schickt einen Sprung an die Engine. Die Zeitleiste zeigt den Kopf schon dort.
     pub(crate) fn seek(&mut self, tick: Tick, cx: &mut Context<Self>) {
         self.state.seek(tick);
@@ -2837,6 +2882,7 @@ impl Render for Shell {
                 theme: &t,
                 transport: &self.state.transport,
                 play_waiting: self.state.play_waiting(),
+                paused: self.state.paused(),
                 playhead: self.song_page.read(cx).playhead_at(Instant::now(), cx),
                 page: self.page,
                 docks: self.docks,
