@@ -152,6 +152,16 @@ pub enum MixerEvent {
         /// Neue Farbe.
         color: rustdaw_model::Rgb,
     },
+    /// Die Spur duplizieren, die Shell nutzt den Befehl der Song Seite.
+    Duplicate {
+        /// Die Spur.
+        track: TrackId,
+    },
+    /// Die Spur löschen, die Shell nutzt den Befehl der Song Seite.
+    Delete {
+        /// Die Spur.
+        track: TrackId,
+    },
     /// Klick auf einen Kanalzug: die Song Seite wählt diese Spur. Kein Edit.
     Select {
         /// Die Spur.
