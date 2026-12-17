@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::timeline::edit::Preview;
+use crate::timeline::eraser::{Eraser, erase_edit};
 use crate::timeline::geometry::Rect;
 use crate::timeline::group::{
     group_duplicate_edit, group_move_edit, group_previews, group_resize_edit, group_resize_previews,
@@ -48,6 +49,7 @@ impl TimelineView {
             || self.drag.cancel()
             || self.content_slip.take().is_some()
             || self.marquee.take().is_some()
+            || self.eraser.take().is_some()
             || self.gain_drag.take().is_some()
             || self.fade_drag.take().is_some();
         if cancelled {
@@ -338,5 +340,67 @@ impl TimelineView {
             self.cut = None;
             self.split_clip(cut.clip, cut.tick, cx);
         }
+    }
+
+    /// Mausdruck mit dem Radierer: beginnt den Zug und berührt den Clip darunter.
+    pub(super) fn eraser_down(&mut self, x: f32, y: f32) {
+        self.eraser = Some(Eraser::begin(
+            &self.project,
+            &self.viewport,
+            self.header_h(),
+            &*self.rows,
+            self.scroll_y,
+            x,
+            y,
+        ));
+    }
+
+    /// Die Clips, die der laufende Radierzug bisher berührt hat, für die Hervorhebung.
+    pub(super) fn erasing(&self) -> Vec<ClipId> {
+        self.eraser
+            .as_ref()
+            .map_or_else(Vec::new, |e| e.touched().to_vec())
+    }
+
+    /// Mausbewegung bei laufendem Radierzug. Ist die Taste schon los, endet er hier.
+    pub(super) fn on_eraser_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_eraser(cx);
+            return;
+        }
+        let (x, y) = self.local(event.position);
+        let header_h = self.header_h();
+        if let Some(eraser) = self.eraser.as_mut() {
+            eraser.move_to(
+                &self.project,
+                &self.viewport,
+                header_h,
+                &*self.rows,
+                self.scroll_y,
+                x,
+                y,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Loslassen: löscht alle berührten Clips als ein Undo Schritt. Ein einzelner Clip geht den
+    /// Weg des normalen Löschens, mit dem Label des Clips.
+    pub(super) fn finish_eraser(&mut self, cx: &mut Context<Self>) {
+        let Some(eraser) = self.eraser.take() else {
+            return;
+        };
+        match eraser.touched() {
+            [] => {}
+            [one] => self.delete_clip(*one, cx),
+            many => {
+                if let Some(edit) = erase_edit(&self.project, many, self.edit_mode.ripples()) {
+                    self.emit_group_edit(edit, cx);
+                    self.selection.retain_existing(&self.project);
+                    self.emit_primary(cx);
+                }
+            }
+        }
+        cx.notify();
     }
 }

@@ -27,6 +27,8 @@ pub enum Icon {
     BoxSelect,
     /// Schneiden.
     Scissors,
+    /// Radieren.
+    Eraser,
     /// Verkleinern.
     ZoomOut,
     /// Vergrößern.
@@ -57,7 +59,7 @@ pub enum Icon {
 
 impl Icon {
     /// Alle Icons, in der Reihenfolge der Deklaration.
-    pub const ALL: [Icon; 23] = [
+    pub const ALL: [Icon; 24] = [
         Icon::SkipBack,
         Icon::Play,
         Icon::PlayFilled,
@@ -68,6 +70,7 @@ impl Icon {
         Icon::Pointer,
         Icon::BoxSelect,
         Icon::Scissors,
+        Icon::Eraser,
         Icon::ZoomOut,
         Icon::ZoomIn,
         Icon::ChevronDown,
@@ -96,6 +99,7 @@ impl Icon {
             Icon::Pointer => "mouse-pointer-2",
             Icon::BoxSelect => "square-dashed",
             Icon::Scissors => "scissors",
+            Icon::Eraser => "eraser",
             Icon::ZoomOut => "zoom-out",
             Icon::ZoomIn => "zoom-in",
             Icon::ChevronDown => "chevron-down",
@@ -159,6 +163,10 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     (
         "icons/scissors.svg",
         include_bytes!("../assets/icons/scissors.svg"),
+    ),
+    (
+        "icons/eraser.svg",
+        include_bytes!("../assets/icons/eraser.svg"),
     ),
     (
         "icons/zoom-out.svg",

@@ -33,11 +33,13 @@ pub enum Tool {
     Marquee,
     /// Schere.
     Scissors,
+    /// Radierer.
+    Eraser,
 }
 
 impl Tool {
     /// Alle Werkzeuge in der Reihenfolge der Leiste.
-    pub const ALL: [Tool; 3] = [Tool::Select, Tool::Marquee, Tool::Scissors];
+    pub const ALL: [Tool; 4] = [Tool::Select, Tool::Marquee, Tool::Scissors, Tool::Eraser];
 
     /// Icon des Werkzeugs.
     pub fn icon(self) -> Icon {
@@ -45,6 +47,7 @@ impl Tool {
             Tool::Select => Icon::Pointer,
             Tool::Marquee => Icon::BoxSelect,
             Tool::Scissors => Icon::Scissors,
+            Tool::Eraser => Icon::Eraser,
         }
     }
 
@@ -54,6 +57,7 @@ impl Tool {
             Tool::Select => "Auswahl",
             Tool::Marquee => "Rahmenauswahl",
             Tool::Scissors => "Schere",
+            Tool::Eraser => "Radierer",
         }
     }
 }
@@ -605,7 +609,10 @@ mod tests {
     #[test]
     fn tools_have_distinct_icons_and_labels() {
         let icons: Vec<Icon> = Tool::ALL.iter().map(|t| t.icon()).collect();
-        assert_eq!(icons, vec![Icon::Pointer, Icon::BoxSelect, Icon::Scissors]);
+        assert_eq!(
+            icons,
+            vec![Icon::Pointer, Icon::BoxSelect, Icon::Scissors, Icon::Eraser]
+        );
         for t in Tool::ALL {
             assert!(!t.label().is_empty());
         }
@@ -687,5 +694,21 @@ mod tests {
         // Breite 0: kein Panic.
         let mut vp = Viewport::new(0.0, 0.0135);
         zoom_step(&mut vp, ZoomDir::In);
+    }
+
+    #[test]
+    fn the_eraser_is_a_tool_in_the_strip() {
+        assert!(Tool::ALL.contains(&Tool::Eraser));
+        assert_eq!(Tool::Eraser.label(), "Radierer");
+        let mut s = ToolstripState::default();
+        assert_eq!(
+            s.select_tool(Tool::Eraser),
+            Some(ToolstripEvent::Tool(Tool::Eraser))
+        );
+        assert_eq!(s.select_tool(Tool::Eraser), None);
+        assert_eq!(
+            s.select_tool(Tool::Select),
+            Some(ToolstripEvent::Tool(Tool::Select))
+        );
     }
 }

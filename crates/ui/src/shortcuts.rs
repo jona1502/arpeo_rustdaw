@@ -132,6 +132,7 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Gewählte Clips direkt hinter der Auswahl duplizieren",
             ),
             ("S", "Gewählten Clip am Abspielkopf teilen"),
+            ("E", "Radierer wählen"),
             ("L", "Schleife ein oder aus"),
             ("F", "Mitlaufen mit dem Abspielkopf ein oder aus"),
             ("Z", "Gewählte Clips zeigen"),
@@ -327,6 +328,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             (
                 "Ziehen mit dem Rahmenwerkzeug",
                 "Rahmen aufziehen, auch von einem Clip aus",
+            ),
+            (
+                "Klick oder Ziehen mit dem Radierer",
+                "Berührte Clips löschen, ein Undo Schritt (Escape beim Ziehen bricht ab)",
             ),
             (
                 "Klick auf einen Clip im Modus Spot",

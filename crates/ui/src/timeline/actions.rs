@@ -48,7 +48,9 @@ actions!(
         /// Edit Modus Spot (4).
         EditModeSpot,
         /// Fragt nach der Startposition des gewählten Clips (P).
-        SpotClip
+        SpotClip,
+        /// Wählt den Radierer (E).
+        EraserTool
     ]
 );
 
@@ -73,5 +75,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("3", EditModeShuffle, Some(KEY_CONTEXT)),
         KeyBinding::new("4", EditModeSpot, Some(KEY_CONTEXT)),
         KeyBinding::new("p", SpotClip, Some(KEY_CONTEXT)),
+        KeyBinding::new("e", EraserTool, Some(KEY_CONTEXT)),
     ]);
 }
