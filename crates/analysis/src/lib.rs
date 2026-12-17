@@ -5,10 +5,12 @@
 
 use realfft::RealFftPlanner;
 
+pub mod chords;
 pub mod live_loudness;
 pub mod peak_cache;
 pub mod transients;
 
+pub use chords::{Chord, ChordAnalysis, ChordSegment, Key, Mode, Quality, analyze_chords};
 pub use live_loudness::{LiveLoudness, LiveReading};
 pub use transients::{Transient, detect_transients, estimate_tempo};
 
