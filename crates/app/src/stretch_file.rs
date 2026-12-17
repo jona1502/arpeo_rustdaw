@@ -330,7 +330,9 @@ mod tests {
     #[test]
     fn bad_input_is_an_error() {
         let dir = scratch("bad");
-        assert!(stretch_to_file(&dir.join("no.wav"), 0.5, Algo::Wsola, &dir, "o.wav", None).is_err());
+        assert!(
+            stretch_to_file(&dir.join("no.wav"), 0.5, Algo::Wsola, &dir, "o.wav", None).is_err()
+        );
         let src = dir.join("in.wav");
         write_tone(&src, 48_000, 1.0);
         assert!(stretch_to_file(&src, 0.0, Algo::Wsola, &dir, "o.wav", None).is_err());
