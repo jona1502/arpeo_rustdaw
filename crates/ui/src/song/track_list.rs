@@ -14,19 +14,20 @@ use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
 use crate::assets::{Icon, icon};
 use crate::design::{
-    CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
+    CHIP_GAP, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
     HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
     ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, PICKER_CELL,
-    PICKER_COLUMNS, PICKER_DOT, PICKER_GAP, PICKER_OFFSET, PICKER_PAD, PICKER_RING, PLUS_MIN_W,
-    PLUS_W, REC_RING, SEND_CHIP_GAP, SEND_CHIP_H, SEND_CHIP_PAD_X, SENDS_PAD_L, TRACK_BUTTON,
-    TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP, TRACK_PAD_L, TRACK_ROW_H, TRACK_SWATCH,
+    PICKER_COLUMNS, PICKER_DOT, PICKER_GAP, PICKER_OFFSET, PICKER_PAD, PICKER_RING, REC_RING,
+    SENDS_PAD_L, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP, TRACK_PAD_L,
+    TRACK_ROW_H, TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::pages::song::{InsertMenu, SongPage};
 use crate::song::colors::swatches;
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
 use crate::song::send_overlay::SendUi;
-use crate::song::sends::{Rect, can_have_sends, nth_free_slot};
+use crate::song::sends::{can_have_sends, nth_free_slot};
+use crate::song::slot_widgets;
 use crate::song::track_layout::{COLLAPSED_ROW_H, ColumnWidths};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_volume;
@@ -163,18 +164,21 @@ pub fn send_plus_count(track: &Track, window: SlotWindow) -> usize {
 pub fn send_chips(project: &Project, track: &Track, window: SlotWindow) -> Vec<SendChip> {
     window
         .range()
-        .filter_map(|slot| {
-            let send = track.sends.get(slot)?;
-            let target = send.target?;
-            Some(SendChip {
-                slot,
-                name: project
-                    .track(target)
-                    .map_or_else(|| "?".to_string(), |t| t.name.clone()),
-                level: db_label(send.level_db),
-            })
-        })
+        .filter_map(|slot| send_chip_at(project, track, slot))
         .collect()
+}
+
+/// Der Chip des Sends auf `slot`, `None` für einen freien oder fehlenden Platz.
+pub fn send_chip_at(project: &Project, track: &Track, slot: usize) -> Option<SendChip> {
+    let send = track.sends.get(slot)?;
+    let target = send.target?;
+    Some(SendChip {
+        slot,
+        name: project
+            .track(target)
+            .map_or_else(|| "?".to_string(), |t| t.name.clone()),
+        level: db_label(send.level_db),
+    })
 }
 
 /// Ob der Schalter der Spur gerade gesetzt ist.
@@ -240,38 +244,43 @@ pub fn header(
         .border_b_1()
         .border_color(Hsla::from(t.border))
         .child(column(cols.track).child(label("TRACK".to_string(), HEADER_TRACK_PAD_L)))
-        .child(
-            column(cols.inserts)
-                .children(
-                    header_label("INSERTS", "INS", inserts, cols.inserts)
-                        .map(|text| label(text, INSERTS_PAD_L)),
-                )
-                .child(window_toggle(
-                    "inserts-window",
-                    inserts,
-                    HEADER_INSERTS_TOGGLE_PAD_R,
-                    HEADER_LABEL_H.min(height),
-                    &t,
-                    cx,
-                    SongPage::set_insert_window,
-                )),
-        )
-        .child(
-            column(cols.sends)
-                .children(
-                    header_label("SENDS", "SND", sends, cols.sends)
-                        .map(|text| label(text, SENDS_PAD_L)),
-                )
-                .child(window_toggle(
-                    "sends-window",
-                    sends,
-                    HEADER_SENDS_TOGGLE_PAD_R,
-                    HEADER_LABEL_H.min(height),
-                    &t,
-                    cx,
-                    SongPage::set_send_window,
-                )),
-        )
+        // Ausgeblendete Spalten (0 breit) bekommen keinen Kopf.
+        .when(cols.inserts > 0.0, |d| {
+            d.child(
+                column(cols.inserts)
+                    .children(
+                        header_label("INSERTS", "INS", inserts, cols.inserts)
+                            .map(|text| label(text, INSERTS_PAD_L)),
+                    )
+                    .child(window_toggle(
+                        "inserts-window",
+                        inserts,
+                        HEADER_INSERTS_TOGGLE_PAD_R,
+                        HEADER_LABEL_H.min(height),
+                        &t,
+                        cx,
+                        SongPage::set_insert_window,
+                    )),
+            )
+        })
+        .when(cols.sends > 0.0, |d| {
+            d.child(
+                column(cols.sends)
+                    .children(
+                        header_label("SENDS", "SND", sends, cols.sends)
+                            .map(|text| label(text, SENDS_PAD_L)),
+                    )
+                    .child(window_toggle(
+                        "sends-window",
+                        sends,
+                        HEADER_SENDS_TOGGLE_PAD_R,
+                        HEADER_LABEL_H.min(height),
+                        &t,
+                        cx,
+                        SongPage::set_send_window,
+                    )),
+            )
+        })
 }
 
 /// Der Umschalter "A-E | F-J": das aktive Fenster in Akzentfarbe und unterstrichen, das
@@ -414,6 +423,11 @@ fn swatch(
     let id = track.id;
     let square = track_manage_view::swatch(track, cx)
         .relative()
+        // Farbquadrat und Farbauswahl öffnen und schließen die Seitenleiste nicht.
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|page, _, _, _| page.mark_row_control()),
+        )
         .on_click(cx.listener(move |page, _, window, cx| {
             page.toggle_color_picker(id, window, cx);
         }));
@@ -606,7 +620,9 @@ fn row(
         .h_full()
         .pl(px(INSERTS_PAD_L))
         .overflow_hidden();
-    if collapsed {
+    if cols.inserts <= 0.0 {
+        // Ausgeblendete Spalte: nichts bauen, was niemand sieht.
+    } else if collapsed {
         // Eingeklappt zählt die Spalte nur noch, statt die Chips zu zeigen.
         let used = track
             .inserts
@@ -620,7 +636,7 @@ fn row(
                 continue;
             };
             insert_cell = match name {
-                Some(name) => insert_cell.child(insert_chip(
+                Some(name) => insert_cell.child(slot_widgets::insert_chip(
                     id,
                     slot,
                     name,
@@ -628,7 +644,7 @@ fn row(
                     &t,
                     cx,
                 )),
-                None => insert_cell.child(insert_plus(id, slot, &t, cx)),
+                None => insert_cell.child(slot_widgets::insert_plus(id, slot, &t, cx)),
             };
         }
     }
@@ -642,7 +658,9 @@ fn row(
         .h_full()
         .pl(px(SENDS_PAD_L))
         .overflow_hidden();
-    if collapsed {
+    if cols.sends <= 0.0 {
+        // Ausgeblendete Spalte: nichts bauen, was niemand sieht.
+    } else if collapsed {
         // Send Spuren haben keine Sends, dort bleibt die Spalte leer.
         if can_have_sends(track) {
             let used = track.sends.iter().filter(|s| s.target.is_some()).count();
@@ -652,14 +670,22 @@ fn row(
         let chips = send_chips(project, track, sends);
         for send in chips {
             let selected = send_ui.open == Some((id, send.slot));
-            send_cell = send_cell.child(send_chip(id, &send, selected, send_ui, &t, cx));
+            send_cell = send_cell.child(slot_widgets::send_chip(
+                id,
+                &send,
+                selected,
+                &send_ui.bounds,
+                &t,
+                cx,
+            ));
         }
         // Send Spuren haben keine Sends (keine Schleifen), also auch kein "+".
         if can_have_sends(track) {
             for n in 0..send_plus_count(track, sends) {
                 send_cell = send_cell.child(match nth_free_slot(track, sends, n) {
-                    Some(slot) => send_plus(id, slot, send_ui, &t, cx).into_any_element(),
-                    None => plus(&t).into_any_element(),
+                    Some(slot) => slot_widgets::send_plus(id, slot, &send_ui.bounds, &t, cx)
+                        .into_any_element(),
+                    None => slot_widgets::plus(&t).into_any_element(),
                 });
             }
         }
@@ -682,8 +708,9 @@ fn row(
             d.bg(track_manage_view::selected_bg(&t))
         })
         .child(name_cell)
-        .child(insert_cell)
-        .child(send_cell);
+        // Ausgeblendete Spalten fehlen ganz: ihr Innenabstand würde sonst Breite nehmen.
+        .when(cols.inserts > 0.0, |d| d.child(insert_cell))
+        .when(cols.sends > 0.0, |d| d.child(send_cell));
     track_manage_view::row_handlers(row, id, cx)
 }
 
@@ -742,6 +769,10 @@ fn chevron(
             })
             .size(px(ICON_S))
             .text_color(Hsla::from(t.text_muted)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|page, _, _, _| page.mark_row_control()),
         )
         .on_click(cx.listener(move |page, _, _window, cx| page.toggle_collapsed(track, cx)))
 }
@@ -822,53 +853,11 @@ fn flag_button(
     };
     button
         .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|page, _, _, _| page.mark_row_control()),
+        )
         .on_click(cx.listener(move |page, _, _window, cx| page.toggle_flag(id, flag, cx)))
-}
-
-/// Ein anklickbarer Insert Chip: Linksklick öffnet das Effektfenster, Rechtsklick das Chip
-/// Menü (Bypass, Verschieben, Entfernen). Ein umgangenes Plugin (Bypass) ist gedimmt.
-fn insert_chip(
-    track: TrackId,
-    slot: usize,
-    name: &str,
-    bypassed: bool,
-    t: &Theme,
-    cx: &mut Context<SongPage>,
-) -> Stateful<Div> {
-    let tc = *t;
-    let mut c = chip(name, t)
-        .id(format!("insert-chip-{}-{slot}", track.0))
-        .cursor_pointer()
-        .hover(|s| s.border_color(Hsla::from(tc.border_strong)));
-    if bypassed {
-        c = c.text_color(Hsla::from(t.text_dim));
-    }
-    c.on_click(cx.listener(move |page, _: &gpui::ClickEvent, _window, cx| {
-        page.open_effect(track, slot, cx);
-    }))
-    .on_mouse_down(
-        MouseButton::Right,
-        cx.listener(move |page, e: &MouseDownEvent, _window, cx| {
-            page.open_insert_menu(track, slot, e.position, cx);
-        }),
-    )
-}
-
-/// Das anklickbare Plus Feld eines freien Insert Platzes, es öffnet die Effektauswahl.
-fn insert_plus(
-    track: TrackId,
-    slot: usize,
-    t: &Theme,
-    cx: &mut Context<SongPage>,
-) -> Stateful<Div> {
-    let tc = *t;
-    plus(t)
-        .id(format!("insert-plus-{}-{slot}", track.0))
-        .cursor_pointer()
-        .hover(|s| s.bg(Hsla::from(tc.control)))
-        .on_click(cx.listener(move |page, e: &gpui::ClickEvent, _window, cx| {
-            page.open_insert_menu(track, slot, e.position(), cx);
-        }))
 }
 
 /// Das kleine Menü am Insert Platz: bei freiem Platz die Liste der Effekte, bei belegtem das
@@ -953,131 +942,6 @@ pub fn insert_menu(
         .with_priority(4)
         .into_any_element(),
     )
-}
-
-/// Kleinste Breite eines Insert Chips, schmale Spalten kürzen den Namen darauf.
-const CHIP_MIN_W: f32 = 28.0;
-
-/// Ein Insert Chip mit dem Namen des Plugins.
-fn chip(name: &str, t: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_shrink_1()
-        .min_w(px(CHIP_MIN_W))
-        .overflow_hidden()
-        .items_center()
-        .h(px(CHIP_H))
-        .px(px(CHIP_PAD_X))
-        .rounded(px(CHIP_RADIUS))
-        .border_1()
-        .border_color(Hsla::from(t.border))
-        .bg(Hsla::from(t.control))
-        .text_size(px(FONT_CHIP))
-        .text_color(Hsla::from(t.text))
-        .child(div().min_w_0().truncate().child(name.to_string()))
-}
-
-/// Kleinste Breite eines Send Chips in einer schmalen Spalte.
-const SEND_CHIP_MIN_W: f32 = 44.0;
-
-/// Ein Send Chip: Name des Ziels und der Pegel in kleiner Schrift. Ein Klick öffnet das Send
-/// Fenster, ein Rechtsklick das Menü zum Entfernen. Solange das Fenster offen ist, hat der
-/// Chip einen Akzentrahmen (`selected`).
-fn send_chip(
-    track: TrackId,
-    send: &SendChip,
-    selected: bool,
-    ui: &SendUi,
-    t: &Theme,
-    cx: &mut Context<SongPage>,
-) -> Stateful<Div> {
-    let slot = send.slot;
-    div()
-        .id(format!("send-chip-{}-{slot}", track.0))
-        .relative()
-        .flex()
-        .flex_shrink_1()
-        .min_w(px(SEND_CHIP_MIN_W))
-        .overflow_hidden()
-        .items_center()
-        .gap(px(SEND_CHIP_GAP))
-        .h(px(SEND_CHIP_H))
-        .px(px(SEND_CHIP_PAD_X))
-        .rounded(px(CHIP_RADIUS))
-        .border_1()
-        .border_color(Hsla::from(if selected { t.accent } else { t.border }))
-        .bg(Hsla::from(t.control))
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(FONT_CHIP))
-                .text_color(Hsla::from(t.text))
-                .child(send.name.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(FONT_SMALL))
-                .text_color(Hsla::from(t.text_muted))
-                .child(send.level.clone()),
-        )
-        .child(ui.bounds.measure(track, slot))
-        .on_click(cx.listener(move |page, _, window, cx| {
-            page.open_send_popup(track, slot, window, cx);
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |page, event: &MouseDownEvent, window, cx| {
-                let at = Rect {
-                    x: f32::from(event.position.x),
-                    y: f32::from(event.position.y),
-                    w: 0.0,
-                    h: 0.0,
-                };
-                page.open_send_chip_menu(track, slot, at, window, cx);
-            }),
-        )
-}
-
-/// Das "+" eines freien Send Platzes: ein Klick öffnet die Auswahl der Send Spuren.
-fn send_plus(
-    track: TrackId,
-    slot: usize,
-    ui: &SendUi,
-    t: &Theme,
-    cx: &mut Context<SongPage>,
-) -> Stateful<Div> {
-    let t = *t;
-    plus(&t)
-        .id(format!("send-plus-{}-{slot}", track.0))
-        .relative()
-        .cursor_pointer()
-        .hover(|s| s.bg(Hsla::from(t.control)))
-        .child(ui.bounds.measure(track, slot))
-        .on_click(cx.listener(move |page, _, window, cx| {
-            page.open_send_menu(track, slot, window, cx);
-        }))
-}
-
-/// Das Plus Feld für einen freien Platz. Es schrumpft, wenn die Chips den Platz brauchen.
-fn plus(t: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_shrink_1()
-        .items_center()
-        .justify_center()
-        .w(px(PLUS_W))
-        .min_w(px(PLUS_MIN_W))
-        .h(px(CHIP_H))
-        .overflow_hidden()
-        .child(
-            icon(Icon::Plus)
-                .size(px(ICON_S))
-                .flex_none()
-                .text_color(Hsla::from(t.text_muted)),
-        )
 }
 
 /// Eine Modellfarbe als gpui Farbe.

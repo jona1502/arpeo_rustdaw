@@ -57,7 +57,7 @@ use crate::song::track_keys::{
     Fold, MoveDir, Step, fold_change, move_step, reveal_scroll, row_index,
 };
 use crate::song::track_layout::{
-    BORDER_HIT_W, Border, BorderDrag, Collapsed, ColumnWidths, row_layout,
+    BORDER_HIT_W, Border, BorderDrag, Collapsed, ColumnWidths, borders, row_layout,
 };
 use crate::song::track_list::{self, SlotWindow, has_rec_button, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
@@ -65,6 +65,8 @@ use crate::song::track_ops::{
     NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
     display_order, duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
 };
+use crate::song::track_sidebar;
+use crate::song::track_view::{Sidebar, TrackView, TrackViewMode, list_avail};
 use crate::song::track_volume::{volume_edit, wheel_db};
 use crate::song::track_volume_view::VolumeBounds;
 use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_project};
@@ -144,6 +146,9 @@ pub enum SongEvent {
     /// Der Nutzer hat den Abspielkopf versetzt (Klick ins Lineal, Marker, Sektion). Die
     /// Zeitleiste zeigt ihn schon dort, die Shell schickt den Sprung an die Engine.
     Seek(Tick),
+    /// Der Nutzer hat die Ansicht der Spurliste geändert (Spalten Inserts und Sends, Spalten
+    /// oder Seitenleiste). Schon angewendet, die Shell merkt sie in den Einstellungen.
+    TrackView(TrackView),
 }
 
 /// Fokus und Rückgabe der offenen Farbauswahl. Dass sie offen ist und für welche Spur, steht
@@ -243,6 +248,15 @@ pub struct SongPage {
     volume_hover: Option<TrackId>,
     /// Lage der Lautstärke Regler im Fenster, vom letzten Zeichnen gemessen.
     volume_bounds: VolumeBounds,
+    /// Ansicht der Spurliste: sichtbare Spalten, Spalten oder Seitenleiste.
+    view: TrackView,
+    /// Die Seitenleiste mit Inserts und Sends einer Spur.
+    sidebar: Sidebar,
+    /// Der laufende Mausdruck traf einen Knopf der Spurzeile (M, S, Rec, Pfeil, Regler). Die
+    /// Knöpfe setzen es vor dem Druck auf die Zeile, die Zeile liest und löscht es.
+    row_control: bool,
+    /// Der laufende Druck auf eine Spurzeile und ob er einen Knopf traf, bis zum Klick.
+    row_press: Option<(TrackId, bool)>,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -310,6 +324,10 @@ impl SongPage {
             volume_drag: None,
             volume_hover: None,
             volume_bounds: VolumeBounds::default(),
+            view: TrackView::default(),
+            sidebar: Sidebar::default(),
+            row_control: false,
+            row_press: None,
         }
     }
 
@@ -415,6 +433,7 @@ impl SongPage {
         self.timeline
             .update(cx, |timeline, cx| timeline.set_project(snapshot, cx));
         self.collapsed.retain_existing(&self.project);
+        self.sidebar.retain_existing(&self.project);
         self.sync_rows(cx);
         // Weniger Spuren können die Scroll Position der Zeitleiste verkleinert haben.
         let y = self.timeline.read(cx).scroll_y();
@@ -587,6 +606,7 @@ impl SongPage {
         fine: bool,
         cx: &mut Context<Self>,
     ) {
+        self.row_control = true;
         if clicks >= 2 {
             self.volume_drag = None;
             self.set_track_volume(track, FADER_RESET_DB, cx);
@@ -829,6 +849,121 @@ impl SongPage {
     pub fn select_track(&mut self, track: Option<TrackId>, cx: &mut Context<Self>) {
         if self.track_sel != track {
             self.track_sel = track;
+            self.sidebar.follow_selection(track);
+            cx.notify();
+        }
+    }
+
+    /// Linker Mausdruck auf eine Spurzeile: Fokus in die Spurliste und die Spur wählen. Die
+    /// Seitenleiste folgt erst dem Klick ([`SongPage::row_click`]), damit ein Zug am Namen sie
+    /// nicht schließt.
+    pub(crate) fn row_down(&mut self, track: TrackId, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_list(window, cx);
+        self.row_press = Some((track, std::mem::take(&mut self.row_control)));
+        if self.track_sel != Some(track) {
+            self.track_sel = Some(track);
+            cx.notify();
+        }
+    }
+
+    /// Linker Klick auf eine Spurzeile (Druck und Loslassen auf derselben Zeile): Seitenleiste
+    /// öffnen, wechseln oder schließen (siehe [`Sidebar::click`]). Ein Knopf der Zeile wechselt
+    /// nur den Inhalt einer offenen Leiste.
+    pub(crate) fn row_click(&mut self, track: TrackId, click_count: usize, cx: &mut Context<Self>) {
+        let Some((pressed, on_control)) = self.row_press.take() else {
+            return;
+        };
+        if pressed != track {
+            return;
+        }
+        let clicked = self
+            .sidebar
+            .click(self.view.mode, track, on_control, click_count);
+        if clicked | self.sidebar.follow_selection(Some(track)) {
+            cx.notify();
+        }
+    }
+
+    /// Ein Knopf der Spurzeile wird gedrückt: der folgende Druck auf die Zeile öffnet oder
+    /// schließt die Seitenleiste nicht.
+    pub(crate) fn mark_row_control(&mut self) {
+        self.row_control = true;
+    }
+
+    /// Die Ansicht der Spurliste.
+    pub fn track_view(&self) -> TrackView {
+        self.view
+    }
+
+    /// Setzt die Ansicht der Spurliste (gemerkte Einstellung beim Start), ohne Meldung.
+    pub fn set_track_view(&mut self, view: TrackView, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.view = view;
+            self.sidebar.set_mode(view.mode);
+            cx.notify();
+        }
+    }
+
+    /// Ändert die Ansicht der Spurliste auf Wunsch des Nutzers und meldet sie der Shell.
+    pub(crate) fn change_track_view(&mut self, view: TrackView, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.set_track_view(view, cx);
+            cx.emit(SongEvent::TrackView(view));
+        }
+    }
+
+    /// Schaltet die Spalte INSERTS ein oder aus. In der Seitenleiste wirkt der Schalter nicht.
+    pub fn toggle_inserts_column(&mut self, cx: &mut Context<Self>) {
+        if self.view.toggles_active() {
+            let view = TrackView {
+                inserts: !self.view.inserts,
+                ..self.view
+            };
+            self.change_track_view(view, cx);
+        }
+    }
+
+    /// Schaltet die Spalte SENDS ein oder aus. In der Seitenleiste wirkt der Schalter nicht.
+    pub fn toggle_sends_column(&mut self, cx: &mut Context<Self>) {
+        if self.view.toggles_active() {
+            let view = TrackView {
+                sends: !self.view.sends,
+                ..self.view
+            };
+            self.change_track_view(view, cx);
+        }
+    }
+
+    /// Wählt Spalten oder Seitenleiste.
+    pub fn set_track_view_mode(&mut self, mode: TrackViewMode, cx: &mut Context<Self>) {
+        let view = TrackView { mode, ..self.view };
+        self.change_track_view(view, cx);
+    }
+
+    /// Die Spur der offenen Seitenleiste.
+    pub fn sidebar_track(&self) -> Option<TrackId> {
+        self.sidebar
+            .track()
+            .filter(|id| self.project.track(*id).is_some())
+    }
+
+    /// Schließt die Seitenleiste (Kreuz in ihrem Kopf).
+    pub(crate) fn close_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar.track().is_some() {
+            self.sidebar = Sidebar::default();
+            cx.notify();
+        }
+    }
+
+    /// Escape in der Spurliste: schließt die Seitenleiste, wenn die Liste selbst den Fokus hat
+    /// und kein Menü offen ist.
+    fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        let focused = self.list_focus.is_focused(window);
+        if self.sidebar.escape(self.menu.is_open(), focused) {
+            cx.stop_propagation();
             cx.notify();
         }
     }
@@ -1125,14 +1260,25 @@ impl SongPage {
         }
     }
 
-    /// Breite der Seite vom letzten Zeichnen, 0 vor dem ersten.
+    /// Breite für Spurliste und Zeitleiste vom letzten Zeichnen, ohne eine offene
+    /// Seitenleiste, 0 vor dem ersten.
     fn avail_w(&self) -> f32 {
-        self.page_bounds.get().size.width.as_f32()
+        list_avail(
+            self.page_bounds.get().size.width.as_f32(),
+            self.sidebar_track().is_some(),
+        )
     }
 
-    /// Die Spaltenbreiten, wie sie jetzt gelten: die gezogenen, auf die Seite geklemmt.
+    /// Die gemerkten Spaltenbreiten, auf die Seite geklemmt. Ausgeblendete Spalten behalten
+    /// ihre Breite.
+    fn stored_widths(&self) -> ColumnWidths {
+        self.cols.clamped_shown(self.view.shown(), self.avail_w())
+    }
+
+    /// Die Spaltenbreiten, wie sie jetzt gezeichnet werden: die gezogenen, auf die Seite
+    /// geklemmt, ausgeblendete Spalten 0 breit.
     pub fn column_widths(&self) -> ColumnWidths {
-        self.cols.clamped(self.avail_w())
+        self.stored_widths().visible(self.view.shown())
     }
 
     /// Gibt der Zeitleiste die Zeilenhöhen, die zu den eingeklappten Spuren passen, und
@@ -1170,16 +1316,20 @@ impl SongPage {
     /// Mausdruck auf einer Spaltengrenze: ein Doppelklick setzt die Breite zurück, sonst
     /// beginnt das Ziehen.
     fn border_down(&mut self, border: Border, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        let current = self.column_widths();
+        let current = self.stored_widths();
+        let shown = self.view.shown();
         if event.click_count >= 2 {
             self.col_drag = None;
-            self.cols = current.reset(border).clamped(self.avail_w());
+            self.cols = current
+                .reset_shown(shown, border)
+                .clamped_shown(shown, self.avail_w());
         } else {
             self.cols = current;
-            self.col_drag = Some(BorderDrag::new(
+            self.col_drag = Some(BorderDrag::with_shown(
                 border,
                 f32::from(event.position.x),
                 current,
+                shown,
             ));
         }
         cx.notify();
@@ -1231,7 +1381,7 @@ impl SongPage {
     }
 
     /// Wendet einen Insert Edit an und meldet ihn.
-    fn apply_insert(&mut self, edit: InsertEdit, cx: &mut Context<Self>) {
+    pub(crate) fn apply_insert(&mut self, edit: InsertEdit, cx: &mut Context<Self>) {
         self.edit_project(cx, |project| match &edit {
             InsertEdit::Set(e) => e.apply_project(project),
             InsertEdit::Move(e) => e.apply_project(project),
@@ -1477,11 +1627,16 @@ impl Render for SongPage {
         let accent = Hsla::from(t.accent);
         let dragging = self.col_drag.map(|d| d.border);
         let mut handles = Vec::new();
-        for (border, id) in [
-            (Border::TrackInserts, "track-col-handle-1"),
-            (Border::InsertsSends, "track-col-handle-2"),
-            (Border::ListEnd, "track-col-handle-end"),
-        ] {
+        let mut separators = Vec::new();
+        for &border in borders(self.view.shown()) {
+            let id = match border {
+                Border::TrackInserts => "track-col-handle-1",
+                Border::InsertsSends => "track-col-handle-2",
+                Border::ListEnd => "track-col-handle-end",
+            };
+            if border != Border::ListEnd {
+                separators.push(separator(cols.border_x(border) - 1.0));
+            }
             let x = cols.border_x(border);
             let left_x = if border == Border::ListEnd {
                 x - BORDER_HIT_W
@@ -1528,18 +1683,19 @@ impl Render for SongPage {
             )
             .border_r_1()
             .border_color(Hsla::from(t.border_strong))
+            .on_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
+                page.on_list_key(event, window, cx)
+            }))
             .on_scroll(
                 cx.listener(|page, event: &ScrollEvent, _window, cx| page.on_list_wheel(event, cx)),
             )
-            // Neben dem Lineal der Zeitleiste bleibt die Spurliste leer.
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(RULER_H))
-                    .bg(Hsla::from(t.ruler))
-                    .border_b_1()
-                    .border_color(border),
-            )
+            // Neben dem Lineal der Zeitleiste: die Schalter der Ansicht.
+            .child(track_sidebar::view_controls(
+                &t,
+                self.view,
+                cols.total(),
+                cx,
+            ))
             .child(header)
             // Die Zeilen liegen in einem Rahmen, der sie abschneidet. Die Scroll Position kommt
             // aus der Seite und nicht aus gpui, damit die Zeitleiste dieselbe nutzt.
@@ -1576,14 +1732,16 @@ impl Render for SongPage {
                     .bottom_0()
                     .left_0()
                     .w(px(cols.total()))
-                    .child(separator(cols.track - 1.0))
-                    .child(separator(cols.track + cols.inserts - 1.0))
+                    .children(separators)
                     .children(handles),
             );
         let menu = match self.menu {
             OpenMenu::Insert(m) => track_list::insert_menu(&self.project, &m, &t, cx),
             _ => None,
         };
+        let sidebar = self
+            .sidebar_track()
+            .and_then(|id| track_sidebar::sidebar(self, id, &send_ui, cx));
         div()
             .flex()
             .flex_col()
@@ -1642,6 +1800,7 @@ impl Render for SongPage {
                             .absolute()
                             .size_full()
                     })
+                    .children(sidebar)
                     .child(left)
                     // Die Zeitleiste füllt den Rest. Ihre Zeilen beginnen auf derselben Höhe wie
                     // die der Spurliste, siehe `song::wiring::LIST_ROWS_TOP`.

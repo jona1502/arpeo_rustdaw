@@ -492,6 +492,13 @@ impl SongPage {
         self.project_edited(cx);
     }
 
+    /// Entfernt den Send auf `slot` der Spur ohne Menü (Knopf in der Seitenleiste).
+    pub(crate) fn remove_send_slot(&mut self, track: TrackId, slot: usize, cx: &mut Context<Self>) {
+        if let Some(edit) = remove_send_edit(&self.project, track, slot) {
+            self.record_send(edit, cx);
+        }
+    }
+
     /// Schließt das Send Overlay sofort und gibt den Fokus zurück.
     pub(crate) fn close_send_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sends.close(window, cx, true);

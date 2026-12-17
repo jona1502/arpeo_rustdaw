@@ -476,6 +476,7 @@ impl Shell {
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
                 SongEvent::OpenEffect { track, slot } => shell.effects.request((*track, *slot)),
                 SongEvent::Seek(tick) => shell.seek(*tick, cx),
+                SongEvent::TrackView(view) => shell.prefs.set_track_view(*view),
             }
             cx.notify();
         });
@@ -655,14 +656,18 @@ impl Shell {
         self.apply_startup_settings(cx);
     }
 
-    /// Wendet die gemerkten Einstellungen an: Theme, Auto BPM und das Raster der Zeitleiste.
+    /// Wendet die gemerkten Einstellungen an: Theme, Auto BPM, das Raster der Zeitleiste und
+    /// die Ansicht der Spurliste.
     fn apply_startup_settings(&mut self, cx: &mut Context<Self>) {
         let settings = Settings::load(&*self.prefs);
         self.chrome.apply_settings(&settings);
         self.set_theme_mode(settings.theme, cx);
         let snap = settings.startup_snap();
-        self.song_page
-            .update(cx, |page, cx| page.set_snap(snap, cx));
+        let view = self.prefs.track_view();
+        self.song_page.update(cx, |page, cx| {
+            page.set_snap(snap, cx);
+            page.set_track_view(view, cx);
+        });
         cx.notify();
     }
 
