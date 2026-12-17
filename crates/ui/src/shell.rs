@@ -27,14 +27,14 @@ use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT,
     EDIT_REDO, EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
-    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
-    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
-    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
+    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL,
+    VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
+    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -395,6 +395,11 @@ impl ShellState {
         self.link.start_recording();
     }
 
+    /// Beginnt die Aufnahme des Masters statt des Eingangs (ADR 0030).
+    pub fn record_start_master(&mut self) {
+        self.link.start_master_recording();
+    }
+
     /// Beendet die Aufnahme.
     pub fn record_stop(&mut self) {
         self.link.stop_recording();
@@ -442,6 +447,8 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
 pub struct Shell {
     /// Ob die Engine gerade vom Eingang aufnimmt (ADR 0027).
     capturing: bool,
+    /// Die Aufnahme nimmt den Master statt des Eingangs auf (Resampling, ADR 0030).
+    record_master: bool,
     mode: ThemeMode,
     theme: Theme,
     state: ShellState,
@@ -666,6 +673,7 @@ impl Shell {
         });
         Self {
             capturing: false,
+            record_master: false,
             mode: ThemeMode::default(),
             theme,
             state: ShellState::new(link),
@@ -1514,6 +1522,7 @@ impl Shell {
                 .update(cx, |page, cx| page.seek_next_marker(cx)),
             TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
             TOOLS_SAVE_AUDIO_LOG => self.save_audio_log(cx),
+            RECORD_MASTER_TOGGLE => self.toggle_record_master(cx),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
@@ -1989,11 +1998,18 @@ impl Shell {
     /// Play des Nutzers. Laden noch Audio Quellen, wartet es mit "Lädt…" darauf (siehe
     /// [`ShellState::request_play`]), ein zweites Play bricht das Warten ab.
     /// Schaltet die Aufnahme. Ist mindestens eine Audio Spur scharf, nimmt die Engine vom
-    /// Eingang auf (ADR 0027) und die Wiedergabe startet, wenn sie nicht läuft. Beim Ausschalten
+    /// Eingang auf (ADR 0027), mit dem Schalter "Master aufnehmen" (ADR 0030) stattdessen den
+    /// Master, auch ohne scharfe Spur. Die Wiedergabe startet, wenn sie nicht läuft. Beim Ausschalten
     /// bleibt die Wiedergabe, die fertige Datei wird in [`Self::collect_recordings`] zum Clip.
     pub(crate) fn toggle_recording(&mut self, cx: &mut Context<Self>) {
         self.chrome.recording = !self.chrome.recording;
-        if self.chrome.recording {
+        if self.chrome.recording && self.record_master {
+            self.capturing = true;
+            self.state.record_start_master();
+            if !self.state.transport.playing {
+                self.play(cx);
+            }
+        } else if self.chrome.recording {
             if armed_audio_tracks(self.song_page.read(cx).project()).is_empty() {
                 self.status = Some((
                     "Keine Audio Spur scharf, es wird nichts aufgenommen".into(),
@@ -2010,6 +2026,19 @@ impl Shell {
             self.capturing = false;
             self.state.record_stop();
         }
+        cx.notify();
+    }
+
+    /// Schaltet um, ob die Aufnahme den Master statt des Eingangs aufnimmt. Wirkt ab der
+    /// nächsten Aufnahme, eine laufende bleibt, wie sie ist.
+    fn toggle_record_master(&mut self, cx: &mut Context<Self>) {
+        self.record_master = !self.record_master;
+        let text = if self.record_master {
+            "Aufnahme nimmt den Master auf, Clip auf neuer Spur \"Resample\""
+        } else {
+            "Aufnahme nimmt wieder vom Eingang auf"
+        };
+        self.status = Some((text.into(), Instant::now()));
         cx.notify();
     }
 
@@ -2034,6 +2063,9 @@ impl Shell {
                     match take.landing {
                         Landing::Armed => self.song_page.update(cx, |page, cx| {
                             page.import_recording(path, take.start, take.lead_micros, cx)
+                        }),
+                        Landing::NewTrackStarting(name) => self.song_page.update(cx, |page, cx| {
+                            page.import_on_new_track(path, Anchor::Starts(take.start), name, cx);
                         }),
                         Landing::NewTrackEnding(name) => self.song_page.update(cx, |page, cx| {
                             page.import_on_new_track(path, Anchor::Ends(take.start), name, cx);
@@ -2604,6 +2636,14 @@ mod tests {
         assert_eq!(s.take_recordings(), [take]);
         assert!(s.take_recordings().is_empty());
         assert!(!s.history().can_undo(), "the clip edit comes later");
+    }
+
+    #[test]
+    fn a_master_recording_start_reaches_the_link_and_stop_is_shared() {
+        let (mut s, probe) = state();
+        s.record_start_master();
+        s.record_stop();
+        assert_eq!(probe.record_calls(), ["start_master", "stop"]);
     }
 
     #[test]
