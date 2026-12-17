@@ -1114,3 +1114,42 @@ fn render_with_metronome_clicks_does_not_allocate() {
     }
     assert_eq!(allocs(), before);
 }
+
+#[test]
+fn input_monitoring_neither_allocates_nor_frees_in_push_or_render() {
+    use rustdaw_engine::{Plan, PlanTrack, TempoTable};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let (mut input, ctl) = engine.take_monitor().unwrap();
+    let mut plan = Plan::new(1, 48_000);
+    plan.tempo = TempoTable::constant(1.0);
+    plan.tracks = vec![PlanTrack::default(), PlanTrack::default()];
+    tx.set_plan(Box::new(plan)).unwrap();
+    ctl.set_track(1, true);
+    let block = vec![0.2f32; 2 * 300];
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let (before, freed) = (allocs(), frees());
+    // Mal zu viel, mal zu wenig Eingang: Ueberlauf, Drift Verwerfen und Halten kommen vor.
+    for i in 0..300 {
+        input.push(&block, 2);
+        if i % 3 == 0 {
+            input.push(&block, 2);
+            input.push(&block, 1);
+        }
+        engine.render(&mut small);
+        if i % 5 == 0 {
+            engine.render(&mut large);
+        }
+    }
+    ctl.set_track(1, false);
+    engine.render(&mut large);
+    assert_eq!(allocs(), before);
+    assert_eq!(frees(), freed);
+    let stats = ctl.stats();
+    assert!(
+        stats.overflow + stats.underrun + stats.dropped > 0,
+        "{stats:?}"
+    );
+}

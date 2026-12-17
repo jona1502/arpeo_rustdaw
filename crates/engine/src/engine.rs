@@ -7,9 +7,10 @@
 
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
+use crate::monitor::{MonitorControl, MonitorInput, MonitorReader, monitor_pair};
 use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
-use crate::playback::Playback;
+use crate::playback::{MonitorBlock, Playback};
 use crate::position::{PositionReader, PositionWriter};
 use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -400,6 +401,10 @@ pub struct Engine {
     tap: TapWriter,
     /// Leseseite des Abgriffs, bis `take_master_tap` sie abholt.
     master_tap: Option<MasterTap>,
+    /// Eingang des Monitorings, bis `take_monitor` ihn abholt (ADR 0027).
+    monitor_handles: Option<(MonitorInput, MonitorControl)>,
+    /// Leseseite des Monitorings.
+    monitor: MonitorReader,
     limiter: Limiter,
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
     buf_l: Vec<f32>,
@@ -407,6 +412,9 @@ pub struct Engine {
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    // Eingang des Monitorings fuer ein Stueck, ebenfalls im Konstruktor angelegt.
+    mon_l: Vec<f32>,
+    mon_r: Vec<f32>,
 }
 
 impl Engine {
@@ -434,6 +442,7 @@ impl Engine {
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
         let (tap, reader) = master_tap(sample_rate, TAP_FRAMES);
+        let (mon_in, mon_ctl, mon_reader) = monitor_pair();
         Self {
             sample_rate,
             bpm: 120.0,
@@ -458,11 +467,15 @@ impl Engine {
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             tap,
             master_tap: Some(reader),
+            monitor_handles: Some((mon_in, mon_ctl)),
+            monitor: mon_reader,
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
+            mon_l: vec![0.0; LIMITER_BLOCK],
+            mon_r: vec![0.0; LIMITER_BLOCK],
         }
     }
 
@@ -483,6 +496,12 @@ impl Engine {
     /// Engine in den Audio Callback verschiebt, holt sich den Leser vorher, wie `playhead`.
     pub fn meters(&self) -> MeterReader {
         self.meters.reader()
+    }
+
+    /// Schreibseite und Schalter des Eingangs Monitorings (siehe `monitor`), genau einmal. Wie
+    /// `meters` vor dem Verschieben der Engine in den Audio Callback holen.
+    pub fn take_monitor(&mut self) -> Option<(MonitorInput, MonitorControl)> {
+        self.monitor_handles.take()
     }
 
     /// Abgriff des Master Ausgangs fuer die Lautheitsmessung (siehe `tap`), genau einmal.
@@ -823,7 +842,15 @@ impl Engine {
                 self.meters.commit(t, &stats, n);
             }
             // Bereiche des Plans in den Master Bus, vor Master Lautstaerke, Inserts und Begrenzer.
-            self.playback.render(self.playing, bl, br, &mut self.rx);
+            // Der Eingang des Monitorings fuer dieses Stueck, leert den Ring auch ohne Plan.
+            let (ml, mr) = (
+                self.mon_l.get_mut(..n).unwrap_or_default(),
+                self.mon_r.get_mut(..n).unwrap_or_default(),
+            );
+            let mask = self.monitor.pull(ml, mr);
+            let monitor = MonitorBlock { mask, l: ml, r: mr };
+            self.playback
+                .render(self.playing, bl, br, monitor, &mut self.rx);
             // Die Plan Spuren messen nach ihrem Fader, je Stueck wie die Spuren.
             self.playback.commit_meters(&mut self.meters, n);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
