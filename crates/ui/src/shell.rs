@@ -535,6 +535,11 @@ impl ShellState {
         self.link.save_audio_log();
     }
 
+    /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
+    pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
+        self.link.poll_live_take()
+    }
+
     /// Die seit dem letzten Aufruf beendeten Aufnahmen.
     pub fn take_recordings(&mut self) -> Vec<crate::link::Recorded> {
         self.link.take_recordings()
@@ -920,6 +925,7 @@ impl Shell {
         self.sync_chords(cx);
         self.sync_typing(cx);
         self.sync_midi(cx);
+        self.sync_live_take(cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         let expired = self
@@ -2516,6 +2522,9 @@ impl Shell {
                 ));
             } else {
                 self.capturing = true;
+                // Ein Rest der letzten Aufnahme würde sonst mit der neuen verwachsen.
+                self.song_page
+                    .update(cx, |page, cx| page.clear_live_take(cx));
                 self.punch_take = self
                     .chrome
                     .punch
@@ -2559,6 +2568,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// Holt die neuen Spitzen der laufenden Aufnahme vom Eingang und zeigt sie als wachsenden
+    /// Clip. Nur solange die Aufnahme läuft und vom Eingang kommt, der Master (ADR 0030) legt
+    /// seine Spur erst am Ende an. Nach dem Stopp bleibt der letzte Stand stehen, bis der echte
+    /// Clip da ist (siehe `SongPage::finish_recording`) oder die Aufnahme scheitert.
+    fn sync_live_take(&mut self, cx: &mut Context<Self>) {
+        if !self.capturing || self.record_master {
+            return;
+        }
+        let Some(batch) = self.state.poll_live_take() else {
+            return;
+        };
+        let punch = self.punch_take;
+        self.song_page
+            .update(cx, |page, cx| page.apply_live_take(&batch, punch, cx));
+    }
+
     /// Legt beendete Aufnahmen als Clips an oder meldet, warum es keine gibt.
     fn collect_recordings(&mut self, cx: &mut Context<Self>) {
         for take in self.state.take_recordings() {
@@ -2590,6 +2615,9 @@ impl Shell {
                     }
                 }
                 None => {
+                    // Ohne Datei kommt kein Clip, der wachsende bliebe sonst stehen.
+                    self.song_page
+                        .update(cx, |page, cx| page.clear_live_take(cx));
                     let why = take.note.unwrap_or_default();
                     self.status = Some((
                         format!("Aufnahme fehlgeschlagen: {why}").into(),
@@ -3194,6 +3222,24 @@ mod tests {
         assert_eq!(s.take_recordings(), [take]);
         assert!(s.take_recordings().is_empty());
         assert!(!s.history().can_undo(), "the clip edit comes later");
+    }
+
+    #[test]
+    fn live_peaks_reach_the_shell_once_and_change_no_history() {
+        let (mut s, probe) = state();
+        assert_eq!(s.poll_live_take(), None);
+        let live = crate::link::LiveTake {
+            start: Tick(0),
+            lead_micros: 0,
+            sample_rate: 48_000,
+            frames_per_peak: 256,
+            peaks: vec![(-0.5, 0.5)],
+            lost: 0,
+        };
+        probe.push_live_take(live.clone());
+        assert_eq!(s.poll_live_take(), Some(live));
+        assert_eq!(s.poll_live_take(), None);
+        assert!(!s.history().can_undo(), "nothing enters the undo history");
     }
 
     #[test]

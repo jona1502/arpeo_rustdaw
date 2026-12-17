@@ -69,6 +69,7 @@ use super::geometry::{
 };
 use super::group::{GroupClipEdit, group_delete_edit, group_recolor_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
+use super::livetake::LiveFeed;
 use super::loading::load_phase;
 use super::looprange::LoopRange;
 use super::markers::{MarkerId, Markers};
@@ -343,6 +344,9 @@ pub struct TimelineView {
     /// Punch In und Out ist an: der Schleifenbereich gilt auch als Punch Bereich und wird im
     /// Lineal in der Farbe der Aufnahme gezeigt.
     punch: bool,
+    /// Der wachsende Clip einer laufenden Aufnahme, nur Anzeige (ADR 0027, Nachtrag Live Clip).
+    /// Geteilt mit dem Zeichner, damit ein langes Take nicht pro Bild kopiert wird.
+    live: LiveFeed,
     /// Laufender Zug im Streifen des Lineals.
     loop_drag: Option<looping::LoopDragState>,
     /// Mitlaufen mit dem Abspielkopf, siehe [`Follow`].
@@ -380,6 +384,31 @@ pub struct TimelineView {
 }
 
 impl TimelineView {
+    /// Füttert den wachsenden Clip der laufenden Aufnahme mit neuen Spitzen. Der erste Stapel
+    /// legt ihn an, `punch` ist der Bereich beim Start der Aufnahme. Das Projekt bleibt
+    /// unberührt.
+    pub fn apply_live_take(
+        &mut self,
+        batch: &crate::link::LiveTake,
+        punch: Option<(Tick, Tick)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.live.apply(batch, punch);
+        cx.notify();
+    }
+
+    /// Nimmt den wachsenden Clip weg (der echte Clip ist da oder die Aufnahme ist gescheitert).
+    pub fn clear_live(&mut self, cx: &mut Context<Self>) {
+        if self.live.clear() {
+            cx.notify();
+        }
+    }
+
+    /// Ob gerade der Clip einer Aufnahme gezeigt wird.
+    pub fn has_live(&self) -> bool {
+        self.live.is_active()
+    }
+
     /// Übernimmt den Ladezustand der Audio Quellen und zeichnet neu, auch wenn er gleich ist:
     /// die Shell ruft das während des Ladens für die Animation regelmäßig auf.
     pub fn set_clip_loads(&mut self, loads: Arc<ClipLoads>, cx: &mut Context<Self>) {
@@ -439,6 +468,7 @@ impl TimelineView {
             loop_range: None,
             looping: false,
             punch: false,
+            live: LiveFeed::default(),
             loop_drag: None,
             follow: Follow::new(),
             markers: Markers::new(),
@@ -1866,6 +1896,7 @@ impl Render for TimelineView {
             loop_range: self.loop_range,
             looping: self.looping,
             punch: self.punch,
+            live: self.live.clone(),
             markers: self.markers.all().to_vec(),
             loads: self.clip_loads.clone(),
             load_phase: load_phase(self.load_epoch.elapsed()),

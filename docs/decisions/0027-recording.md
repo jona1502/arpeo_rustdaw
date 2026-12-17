@@ -62,3 +62,17 @@ Der Knopf "I" sitzt jetzt an jeder Audio Spur (nicht an MIDI und Bussen): im Spu
 Der Schalter bleibt reiner Zustand der Oberfläche (nicht im Projekt, nicht gespeichert, kein Undo). `model` und `protocol` bleiben unverändert.
 
 **Folge.** Ohne scharfe Spur gibt es keinen Eingangsstrom nur wegen "I": der Eingang läuft wie bisher nur, wenn mitgehört oder aufgenommen wird, ein Mithören ohne Aufnahme öffnet also das Eingabegerät. Rückkopplung bei Lautsprechern liegt wie vorher beim Nutzer.
+
+## Nachtrag: Live Clip während der Aufnahme
+
+**Problem.** Der Clip der Aufnahme erschien erst nach dem Stopp. Wer aufnimmt, will sofort sehen, dass etwas ankommt und wie weit es ist.
+
+**Entscheidung.** Während der Aufnahme zeigt die Zeitleiste auf jeder scharfen Audio Spur einen wachsenden Clip "Aufnahme…" in der Farbe der Aufnahme, mit einer Wellenform, die mit dem Ton wächst. Das ist reiner Zustand der Oberfläche (`LiveFeed` in `timeline/livetake.rs`): nichts davon steht im Projekt, im Undo Verlauf oder in der Datei, `model` und `protocol` bleiben unberührt.
+
+* **Beginn und Ende:** der Beginn ist der um den Latenzausgleich verschobene Start (`shift_earlier`, dieselbe Rechnung wie `finish_recording`), das Ende folgt aus den bisher geschriebenen Frames über die Tempo Karte, nicht aus dem Abspielkopf. So ist der Clip genau so lang wie der echte nach dem Stopp, und beim Wechsel springt nichts (der Test `the_rect_matches_the_rect_of_a_real_clip_at_the_same_place` hält das fest).
+* **Punch:** mit Punch zeigt die Anzeige die ganze wachsende Fläche blass und den Teil im Punch Bereich (er bleibt nach dem Stopp, `plan_recording` kürzt den Rest) kräftig. Der Bereich gilt vom Start der Aufnahme an.
+* **Daten:** der Schreiber Thread (nicht der Audio Thread) reduziert die gewählten Kanäle auf Minimum und Maximum je 256 Frames (`live_peaks::PeakReducer`) und legt die Paare in einen vorab angelegten `rtrb` Ring (4096 Paare, rund 22 s bei 48 kHz). Der Eingabe Callback bleibt unverändert, ohne Allokation, Sperre oder Ausgabe. Die Oberfläche leert den Ring im Takt der Shell (`EngineLink::poll_live_take`). Ist sie zu langsam, fallen Paare weg und werden gezählt, die Anzeige füllt sie mit Stille, damit der Rest an seinem Platz bleibt. Nichts blockiert.
+* **Speicher:** 8 Byte je Paar, bei 48 kHz 187,5 Paare je Sekunde, also etwa 1,5 kB je Sekunde und 5,4 MB je Stunde. Das Zeichnen fasst die Paare je 2 Pixel Spalte zusammen und läuft nur über den sichtbaren Ausschnitt.
+* **Ende:** der wachsende Clip bleibt nach dem Stopp stehen, bis der echte Clip angelegt ist (oder die Aufnahme scheitert, oder die Datei nicht lesbar ist), dann verschwindet er im selben Schritt. Eine neue Aufnahme räumt einen Rest weg. Master Aufnahme (ADR 0030) zeigt keinen Live Clip, ihre Spur entsteht erst am Ende.
+
+**Offen.** Spitzen, die zwischen dem letzten Abruf und dem Stopp noch im Schreiber liegen, fehlen dem Live Clip (höchstens ein Takt der Shell), der echte Clip hat sie. Kein Live Clip für Aufnahmen mit anderer Rate des Geräts als der Engine, die Anzeige nimmt die Rate der Datei.

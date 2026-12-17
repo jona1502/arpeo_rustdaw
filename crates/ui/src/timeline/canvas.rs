@@ -51,6 +51,7 @@ use super::geometry::{
     Rect, clip_rect, row_top, rows_view_h_in, visible_clips, visible_columns, visible_rows,
     visible_sections,
 };
+use super::livetake::{LiveFeed, LiveRecording, live_rect};
 use super::loading::{LOADING_LABEL, failed_label, load_bar};
 use super::looprange::{LOOP_STRIP_H, LoopRange};
 use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
@@ -68,6 +69,7 @@ use crate::design::{
     SECTION_TEXT_X, SECTION_TOP, SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
 };
 use crate::song::clip_load::{ClipLoad, ClipLoads};
+use crate::song::import::armed_audio_tracks;
 use crate::theme::{Color, Theme};
 
 /// Abstand der Wellenform vom oberen und unteren Clip Rand in Pixel.
@@ -125,6 +127,8 @@ pub struct TimelineInput {
     pub looping: bool,
     /// Punch In und Out ist an: der Schleifenbereich wird zusätzlich als Punch Bereich gezeigt.
     pub punch: bool,
+    /// Der wachsende Clip einer laufenden Aufnahme, er liegt auf jeder scharfen Audio Spur.
+    pub live: LiveFeed,
     /// Marker, nach Tick sortiert.
     pub markers: Vec<Marker>,
     /// Ladezustand der Audio Quellen: ladende Clips liegen gedämpft mit Balken, gescheiterte
@@ -315,6 +319,11 @@ fn paint_rows(
     // Der Grund eines gescheiterten Clips unter dem Zeiger, zuletzt gezeichnet, damit kein
     // späterer Clip ihn verdeckt.
     let mut tooltip = None;
+    let armed = if input.live.is_active() {
+        armed_audio_tracks(project)
+    } else {
+        Vec::new()
+    };
     for index in range {
         let top = header_h + row_top(index, rows, input.scroll_y);
         let row_h = rows.height(index);
@@ -355,6 +364,9 @@ fn paint_rows(
                 paint_frozen(rect, t, frame, window, cx);
             }
         }
+        if let Some(live) = input.live.get().filter(|_| armed.contains(&track.id)) {
+            paint_live_clip(&live, project, viewport, (top, row_h), t, frame, window, cx);
+        }
         // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
         for (_, clip) in ghosts.iter().filter(|(pv, _)| pv.track == track.id) {
             let rect = clip_rect(clip, viewport, top, row_h);
@@ -369,6 +381,115 @@ fn paint_rows(
     }
     if let Some((text, at)) = tooltip {
         paint_tooltip(&text, t, at, window, cx);
+    }
+}
+
+/// Beschriftung des wachsenden Clips.
+const LIVE_LABEL: &str = "Aufnahme…";
+/// Deckkraft des Teils der Aufnahme außerhalb des Punch Bereichs.
+const LIVE_FAINT: f32 = 0.35;
+/// Breite einer Spalte der Live Wellenform in Pixel.
+const LIVE_COLUMN_PX: f32 = 2.0;
+
+/// Zeichnet den wachsenden Clip einer laufenden Aufnahme auf eine Zeile: Fläche und Rand in der
+/// Farbe der Aufnahme, die Wellenform aus den Spitzen, die bisher ankamen, und die Beschriftung.
+/// Mit Punch ist alles blass, nur der Teil im Bereich (er bleibt nach dem Stopp) kräftig.
+#[allow(clippy::too_many_arguments)]
+fn paint_live_clip(
+    live: &LiveRecording,
+    project: &Project,
+    viewport: &Viewport,
+    (top, row_h): (f32, f32),
+    t: &Theme,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let span = live.span(project);
+    let rect = live_rect(span, viewport, top, row_h);
+    if rect.w < 1.0 || rect.x > frame.width || rect.x + rect.w < 0.0 {
+        return;
+    }
+    let color = t.rec;
+    let punch_part = live.punch_part(project);
+    let strong = |r: Rect| (r, 1.0);
+    // Teile mit Deckkraft: mit Punch erst alles blass, dann der Punch Teil kräftig.
+    let mut parts = vec![(
+        rect,
+        if live.punch.is_some() {
+            LIVE_FAINT
+        } else {
+            1.0
+        },
+    )];
+    if let Some(part) = punch_part {
+        parts.push(strong(live_rect(part, viewport, top, row_h)));
+    }
+    let columns = live.columns(
+        project,
+        viewport,
+        (rect.x.max(0.0), (rect.x + rect.w).min(frame.width)),
+        LIVE_COLUMN_PX,
+    );
+    let cy = rect.y + rect.h / 2.0;
+    let amp = (rect.h / 2.0 - WAVE_PAD).max(1.0);
+    for (part, alpha) in parts {
+        let bounds = frame.bounds(part);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(quad(
+                frame.bounds(rect),
+                Corners::all(px(CLIP_RADIUS)),
+                hsla(t.clip_fill(color)).opacity(alpha),
+                Edges::all(px(1.0)),
+                hsla(t.clip_border(color)).opacity(alpha),
+                BorderStyle::Solid,
+            ));
+            paint_live_columns(&columns, cy, amp, hsla(color).opacity(alpha), frame, window);
+            paint_text(
+                &SharedString::from(LIVE_LABEL),
+                FONT_LABEL,
+                FontWeight::MEDIUM,
+                hsla(t.text).opacity(alpha),
+                frame.pt(rect.x + 8.0, rect.y + 10.0),
+                window,
+                cx,
+            );
+        });
+    }
+}
+
+/// Füllt die Spalten der Live Wellenform als Polygon, jede mindestens ein Pixel dick.
+fn paint_live_columns(
+    columns: &[(f32, f32, f32)],
+    cy: f32,
+    amp: f32,
+    color: Hsla,
+    frame: &Frame,
+    window: &mut Window,
+) {
+    if columns.len() < 2 {
+        return;
+    }
+    let edges: Vec<(f32, f32, f32)> = columns
+        .iter()
+        .map(|&(x, lo, hi)| {
+            let (top, bottom) = (cy - hi.min(1.0) * amp, cy - lo.max(-1.0) * amp);
+            let mid = (top + bottom) / 2.0;
+            let half = ((bottom - top) / 2.0).max(0.5);
+            (x + LIVE_COLUMN_PX / 2.0, mid - half, mid + half)
+        })
+        .collect();
+    let mut path = PathBuilder::fill();
+    path.move_to(frame.pt(edges[0].0, edges[0].1));
+    for e in edges.iter().skip(1) {
+        path.line_to(frame.pt(e.0, e.1));
+    }
+    for e in edges.iter().rev() {
+        path.line_to(frame.pt(e.0, e.2));
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 

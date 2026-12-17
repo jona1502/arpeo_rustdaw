@@ -25,6 +25,7 @@ pub mod gain;
 pub mod geometry;
 pub mod group;
 pub mod input;
+pub mod livetake;
 pub mod loading;
 pub mod looprange;
 pub mod markers;

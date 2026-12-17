@@ -16,6 +16,8 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::live_peaks::{self, FRAMES_PER_PEAK, Peak, PeakReducer, PeakRx, PeakTx, RING_PEAKS};
+
 /// Format der Aufnahme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
@@ -69,6 +71,11 @@ impl StartMark {
         self.set.store(true, Ordering::Release);
     }
 
+    /// Ob der erste Callback Position und Latenz schon abgelegt hat.
+    pub fn is_set(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+
     /// Der Tick des ersten Callbacks, `None` solange er nicht gelesen werden konnte.
     pub fn tick(&self) -> Option<u64> {
         if !self.set.load(Ordering::Acquire) {
@@ -91,6 +98,8 @@ pub struct Recording {
     path: PathBuf,
     stop: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
+    format: Format,
+    peaks: PeakRx,
     thread: JoinHandle<Result<u64, String>>,
 }
 
@@ -128,11 +137,12 @@ pub fn start(
     let dropped = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let channels = usize::from(format.channels.max(1));
+    let (peak_tx, peaks) = live_peaks::channel(RING_PEAKS);
     let thread = {
         let stop = Arc::clone(&stop);
         std::thread::Builder::new()
             .name("rustdaw-record".to_owned())
-            .spawn(move || drain(consumer, writer, &stop, channels))
+            .spawn(move || drain(consumer, writer, &stop, channels, peak_tx))
             .map_err(|e| format!("Schreiber startet nicht: {e}"))?
     };
     Ok((
@@ -144,6 +154,8 @@ pub fn start(
             path: path.to_owned(),
             stop,
             dropped,
+            format,
+            peaks,
             thread,
         },
     ))
@@ -156,7 +168,9 @@ fn drain(
     mut writer: hound::WavWriter<BufWriter<File>>,
     stop: &AtomicBool,
     channels: usize,
+    mut peak_tx: PeakTx,
 ) -> Result<u64, String> {
+    let mut reducer = PeakReducer::new(channels, FRAMES_PER_PEAK);
     let mut samples = 0u64;
     let mut failure: Option<String> = None;
     loop {
@@ -168,6 +182,13 @@ fn drain(
         {
             if failure.is_none() {
                 let (a, b) = chunk.as_slices();
+                // Die Anzeige sieht, was ankam, auch wenn das Schreiben scheitert.
+                reducer.feed(a, |p| {
+                    peak_tx.push(p);
+                });
+                reducer.feed(b, |p| {
+                    peak_tx.push(p);
+                });
                 for &s in a.iter().chain(b) {
                     if let Err(e) = writer.write_sample(s) {
                         failure = Some(e.to_string());
@@ -191,6 +212,17 @@ fn drain(
 }
 
 impl Recording {
+    /// Das Format der Datei (Kanäle der Wahl, Rate des Streams).
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
+    /// Hängt die seit dem letzten Aufruf berechneten Spitzenpaare ([`FRAMES_PER_PEAK`] Frames je
+    /// Paar) an `out` und liefert, wie viele Paare verloren gingen, weil niemand sie abholte.
+    pub fn drain_peaks(&mut self, out: &mut Vec<Peak>) -> u64 {
+        self.peaks.drain_into(out)
+    }
+
     /// Bisher verlorene Samples.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
@@ -272,6 +304,8 @@ mod tests {
         let unread = StartMark::default();
         unread.set_once(None, 4_000);
         assert_eq!((unread.tick(), unread.input_micros()), (None, 4_000));
+        assert!(!StartMark::default().is_set());
+        assert!(mark.is_set() && unread.is_set());
     }
 
     #[test]
@@ -374,6 +408,49 @@ mod tests {
         let (_, got) = read(&path);
         assert_eq!(got.len() as u64, done.frames);
         assert!(got.iter().all(|s| *s == 0.5));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_writer_publishes_peaks_for_the_live_view() {
+        use crate::live_peaks::{FRAMES_PER_PEAK, Peak};
+        let dir = tmp("peaks");
+        let path = dir.join("p.wav");
+        let fmt = Format {
+            channels: 1,
+            sample_rate: 48_000,
+        };
+        let (mut sink, mut rec) = start(&path, fmt, 1 << 16).unwrap();
+        assert_eq!(rec.format(), fmt);
+        // Zwei volle Fenster: erst leise, dann laut, dazu ein angebrochenes.
+        let mut data = vec![0.25; FRAMES_PER_PEAK];
+        data.extend(std::iter::repeat_n(-0.75, FRAMES_PER_PEAK));
+        data.extend([0.9; 10]);
+        sink.push(&data);
+        let mut got = Vec::new();
+        let mut lost = 0;
+        for _ in 0..400 {
+            lost += rec.drain_peaks(&mut got);
+            if got.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(lost, 0);
+        assert_eq!(
+            got,
+            [
+                Peak {
+                    min: 0.25,
+                    max: 0.25
+                },
+                Peak {
+                    min: -0.75,
+                    max: -0.75
+                }
+            ]
+        );
+        rec.finish().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
