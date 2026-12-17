@@ -4,6 +4,7 @@
 //! auf Dateien zu, so wie bei [`crate::song::import::AudioProbe`]. Die Shell ruft es aus einem
 //! Hintergrund Task und setzt das Ergebnis als Tempo Edit.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rustdaw_model::ClipId;
@@ -135,8 +136,26 @@ pub fn beats_for_clips(
     beats_per_bar: u32,
     known: Option<(&Path, f64, Option<BeatInfo>)>,
 ) -> Vec<ClipBeats> {
-    let _ = (detector, targets, bpm, beats_per_bar, known);
-    Vec::new()
+    let mut seen: HashMap<&Path, (Option<BeatInfo>, Option<f64>)> = HashMap::new();
+    if let Some((path, own, beats)) = known {
+        seen.insert(path, (beats, Some(own)));
+    }
+    targets
+        .iter()
+        .map(|(clip, path)| {
+            let (beats, own_bpm) = *seen.entry(path.as_path()).or_insert_with(|| {
+                (
+                    detector.beats(path, bpm, beats_per_bar).ok(),
+                    detector.detect(path).ok(),
+                )
+            });
+            ClipBeats {
+                clip: *clip,
+                beats,
+                own_bpm,
+            }
+        })
+        .collect()
 }
 
 /// Meldung der Titelleiste nach erfolgreicher Erkennung, etwa "Tempo erkannt: 128 BPM (kick.wav)".

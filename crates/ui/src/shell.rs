@@ -88,6 +88,7 @@ use crate::prefs::{MemoryPreferences, Preferences};
 use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
+use crate::song::align::TempoAlignEdit;
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
@@ -480,7 +481,16 @@ impl ShellState {
     /// Wie [`ShellState::set_bpm`], dazu die Ausrichtung der Clips (schon am Projekt angewendet)
     /// als derselbe Schritt der Historie. Bleibt das Tempo gleich, ist es nur die Ausrichtung.
     pub fn set_bpm_and_align(&mut self, bpm: f32, clips: GroupClipEdit) {
-        let _ = (bpm, clips);
+        let from = self.transport.bpm;
+        let cmd = self.transport.set_bpm(bpm);
+        match cmd {
+            Command::SetTempo { bpm: to } if to != from => self.history.push(TempoAlignEdit {
+                tempo: SetTempoEdit { from, to },
+                clips,
+            }),
+            _ => self.history.push(clips),
+        }
+        self.send(cmd);
     }
 
     /// Lässt den Pegel um `dt` Sekunden fallen und liest alle neuen Ereignisse der Engine.

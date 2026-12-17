@@ -12,11 +12,14 @@ use crate::song::import::AssetInfo;
 use crate::tempo_detect::BeatInfo;
 use crate::timeline::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit};
 use crate::timeline::group::GroupClipEdit;
+use crate::transport::bpm_label;
 
 /// Liegt der Taktanfang näher als so viele Sekunden an der Taktlinie, ist nichts zu tun.
 pub const SKIP_SECONDS: f64 = 0.005;
 /// Hörbares Material vor dem Taktanfang, das mindestens so lang ist, gilt als Auftakt und bleibt.
 pub const PICKUP_SECONDS: f64 = 0.03;
+/// Ab dieser Abweichung (Verhältnis) gilt das Tempo einer Datei als anders als das des Projekts.
+const DIFFERS_RATIO: f64 = 0.02;
 /// Darunter gilt die Erkennung der Schläge als unsicher, der Clip bleibt.
 pub const MIN_CONFIDENCE: f32 = 0.5;
 
@@ -78,16 +81,41 @@ pub fn nearest_bar_tick(map: &TempoMap, tick: Tick) -> Tick {
 /// Ob das Tempo `own` einer Datei merklich (über 2 %) vom Projekt Tempo abweicht. Das halbe und
 /// das doppelte Tempo gelten als gleich, die Erkennung wählt oft die andere Oktave.
 pub fn tempo_differs(own: f64, project: f64) -> bool {
-    let _ = (own, project);
-    false
+    if !(own.is_finite() && project.is_finite() && own > 0.0 && project > 0.0) {
+        return false;
+    }
+    ![0.5, 1.0, 2.0]
+        .iter()
+        .any(|octave| (own / (project * octave) - 1.0).abs() <= DIFFERS_RATIO)
 }
 
 /// Meldung der Statusleiste nach dem Ausrichten: wie viele Clips verschoben wurden, wie viele
 /// unsicher blieben und der Hinweis auf "Clip an Projekt Tempo anpassen", wenn die Datei ein
 /// anderes Tempo hat (`differing`: die Tempi dieser Dateien).
 pub fn align_status(aligned: usize, unsure: usize, differing: &[f64], project_bpm: f64) -> String {
-    let _ = (aligned, unsure, differing, project_bpm);
-    String::new()
+    let clips = |n: usize| {
+        if n == 1 {
+            "1 Clip".to_owned()
+        } else {
+            format!("{n} Clips")
+        }
+    };
+    let mut text = match (aligned, unsure) {
+        (0, 0) => "Schon auf dem Takt".to_owned(),
+        (0, n) => format!("Takt nicht sicher erkannt, {} bleiben", clips(n)),
+        (n, _) => format!("{} auf Takt ausgerichtet", clips(n)),
+    };
+    if unsure > 0 && aligned > 0 {
+        text.push_str(&format!(", {} unsicher", clips(unsure)));
+    }
+    if let Some(own) = differing.first() {
+        text.push_str(&format!(
+            ". Tempo der Datei {} BPM, Projekt {} BPM: \"Clip an Projekt Tempo anpassen\" lässt sie passen",
+            bpm_label(*own as f32),
+            bpm_label(project_bpm as f32)
+        ));
+    }
+    text
 }
 
 /// Edit, der den ersten Taktanfang von `clip` auf eine Taktlinie legt: Beginn, Offset und Länge
