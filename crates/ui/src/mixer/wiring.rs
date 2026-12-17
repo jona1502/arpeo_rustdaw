@@ -3,14 +3,14 @@
 //! Die Ansicht meldet nur Spur und Werte. Hier entsteht daraus der passende Edit mit dem
 //! Spurnamen für das Label. Die Shell wendet ihn über die Song Seite an und zeichnet ihn auf.
 
-use rustdaw_model::Project;
+use rustdaw_model::{Project, TrackId};
 
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
-use crate::mixer::full::insert_move::ReorderSlotEdit;
+use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
-use crate::mixer::{InsertChoice, clamp_db};
+use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
 use crate::song::sends::{self, SetSendEdit};
@@ -93,10 +93,18 @@ impl MixerEdit {
             MixerEvent::RemoveSend { track, slot } => {
                 MixerEdit::Send(sends::remove_send_edit(project, track, slot)?)
             }
-            MixerEvent::MoveInsert { .. }
-            | MixerEvent::SendPrePost { .. }
-            | MixerEvent::SendPan { .. }
-            | MixerEvent::SendMute { .. } => return None,
+            MixerEvent::MoveInsert { track, from, to } => {
+                MixerEdit::Reorder(reorder_edit(project, track, from, to)?)
+            }
+            MixerEvent::SendPrePost { track, slot, pre } => {
+                change_send(project, track, slot, |s| s.pre_fader = pre)?
+            }
+            MixerEvent::SendPan { track, slot, to } => {
+                change_send(project, track, slot, |s| s.pan = clamp_pan(to))?
+            }
+            MixerEvent::SendMute { track, slot, mute } => {
+                change_send(project, track, slot, |s| s.mute = mute)?
+            }
         };
         Some(edit)
     }
@@ -118,6 +126,22 @@ impl MixerEdit {
             MixerEdit::Reorder(e) => e,
         }
     }
+}
+
+/// Der Send Edit, der einen belegten Send mit `change` ändert. `None` bei freiem Platz, fehlender
+/// Spur oder ohne Änderung.
+fn change_send(
+    project: &Project,
+    track: TrackId,
+    slot: usize,
+    change: impl FnOnce(&mut rustdaw_model::Send),
+) -> Option<MixerEdit> {
+    let mut new = *project.track(track)?.sends.get(slot)?;
+    new.target?;
+    change(&mut new);
+    Some(MixerEdit::Send(sends::change_send_edit(
+        project, track, slot, new,
+    )?))
 }
 
 #[cfg(test)]
@@ -457,7 +481,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_insert_event_reorders_the_stack_and_undoes() {
         use rustdaw_model::Slot;
         let mut p = drums_and_room();
@@ -492,7 +515,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn pre_post_event_becomes_a_send_edit_and_undoes() {
         let mut p = drums_and_room();
         p.tracks[0].sends[0].target = Some(TrackId(1));
@@ -521,7 +543,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_pan_and_mute_events_become_send_edits() {
         let mut p = drums_and_room();
         p.tracks[0].sends[1].target = Some(TrackId(1));

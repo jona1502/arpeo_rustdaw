@@ -141,7 +141,9 @@ impl Preferences for MemoryPreferences {
         self.inspector.get()
     }
 
-    fn set_mixer_inspector(&self, _open: bool) {}
+    fn set_mixer_inspector(&self, open: bool) {
+        self.inspector.set(open);
+    }
 }
 
 #[cfg(test)]
@@ -188,7 +190,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn memory_preferences_keep_the_mixer_inspector() {
         let prefs = MemoryPreferences::default();
         assert!(prefs.mixer_inspector());

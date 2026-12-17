@@ -48,8 +48,18 @@ pub fn effect_tabs(track: &Track) -> impl Iterator<Item = (usize, &str)> {
 impl InspectorNav {
     /// Folgt der gewählten Spur. Wechselt die Spur, öffnet der erste Effekt Reiter. Wird der
     /// offene Platz leer, rückt der erste belegte nach. Liefert `true` bei einer Änderung.
-    pub fn follow(&mut self, _track: Option<&Track>) -> bool {
-        false
+    pub fn follow(&mut self, track: Option<&Track>) -> bool {
+        let before = (self.track, self.tab);
+        let id = track.map(|t| t.id);
+        if id != self.track {
+            self.track = id;
+            self.tab = track.and_then(first_effect);
+        } else if let Some(t) = track
+            && !self.tab.is_some_and(|slot| occupied(t, slot))
+        {
+            self.tab = first_effect(t);
+        }
+        (self.track, self.tab) != before
     }
 
     /// Die Spur, der der Inspektor gerade folgt.
@@ -63,25 +73,61 @@ impl InspectorNav {
     }
 
     /// Öffnet den Reiter des Platzes `slot`, nur bei belegtem Platz der gefolgten Spur.
-    pub fn select_tab(&mut self, _track: &Track, _slot: usize) -> bool {
-        false
+    pub fn select_tab(&mut self, track: &Track, slot: usize) -> bool {
+        if self.track != Some(track.id) || !occupied(track, slot) || self.tab == Some(slot) {
+            return false;
+        }
+        self.tab = Some(slot);
+        true
     }
 
     /// Ein Insert wurde von `from` nach `to` gezogen (die Plätze dazwischen rücken nach,
     /// siehe [`crate::mixer::full::insert_move`]): der offene Reiter wandert mit seinem Effekt.
-    pub fn moved(&mut self, _from: usize, _to: usize) {}
+    pub fn moved(&mut self, from: usize, to: usize) {
+        let Some(tab) = self.tab else {
+            return;
+        };
+        self.tab = Some(if tab == from {
+            to
+        } else if from < to && tab > from && tab <= to {
+            tab - 1
+        } else if to < from && tab >= to && tab < from {
+            tab + 1
+        } else {
+            tab
+        });
+    }
 
     /// Klappt auf oder ein, liefert den neuen Zustand.
     pub fn toggle(&mut self) -> bool {
+        self.open = !self.open;
         self.open
     }
+}
+
+/// Ob der Platz `slot` der Spur belegt ist.
+fn occupied(track: &Track, slot: usize) -> bool {
+    matches!(track.inserts.get(slot), Some(Slot::Plugin { .. }))
+}
+
+/// Der erste belegte Platz der Spur.
+fn first_effect(track: &Track) -> Option<usize> {
+    effect_tabs(track).next().map(|(slot, _)| slot)
 }
 
 /// Die Engine Indizes der Regler, die ein Effekt Reiter zeigt: beim EQ die Gains der fünf
 /// Bänder, sonst die ersten Drehregler der Tabelle, höchstens [`MAIN_CONTROLS`].
 pub fn main_params(kind: FxKind) -> impl Iterator<Item = usize> {
-    let _ = (Control::Toggle { default: false }, EQ_BANDS);
-    (0..kind.param_count()).take(0)
+    (0..kind.param_count())
+        .filter(move |&i| {
+            if kind == FxKind::Eq {
+                i < EQ_BANDS * 3 && i % 3 == 2
+            } else {
+                kind.param(i)
+                    .is_some_and(|p| matches!(p.control, Control::Knob(_)))
+            }
+        })
+        .take(MAIN_CONTROLS)
 }
 
 /// Reglerwerte der eingebauten Effekte einer Spur, wie die Shell sie dem Mixer gibt. Die Werte
@@ -96,17 +142,44 @@ pub struct FxSnapshot {
 
 impl FxSnapshot {
     /// Die Werte des Platzes `slot`, wenn dort ein Effekt der Art `kind` liegt.
-    pub fn values(&self, _slot: usize, _kind: FxKind) -> Option<&[f32]> {
-        None
+    pub fn values(&self, slot: usize, kind: FxKind) -> Option<&[f32]> {
+        self.slots
+            .iter()
+            .find(|(s, k, _)| *s == slot && *k == kind)
+            .map(|(_, _, v)| v.as_slice())
     }
 
     /// Die Kopie für `track` aus den Werten der Effektfenster.
-    pub fn of_track(_track: Option<&Track>, _values: &FxValues) -> Self {
-        Self::default()
+    pub fn of_track(track: Option<&Track>, values: &FxValues) -> Self {
+        let Some(track) = track else {
+            return Self::default();
+        };
+        let slots = effect_tabs(track)
+            .filter_map(|(slot, name)| {
+                let kind = FxKind::from_name(name)?;
+                Some((slot, kind, values.values((track.id, slot), kind)))
+            })
+            .collect();
+        Self {
+            track: Some(track.id),
+            slots,
+        }
     }
 
     /// Setzt einen Wert in der Kopie, damit der Regler nicht auf die Antwort der Shell wartet.
-    pub fn set(&mut self, _key: Key, _index: usize, _value: f32) {}
+    pub fn set(&mut self, key: Key, index: usize, value: f32) {
+        if self.track != Some(key.0) {
+            return;
+        }
+        if let Some(v) = self
+            .slots
+            .iter_mut()
+            .find(|(s, _, _)| *s == key.1)
+            .and_then(|(_, _, v)| v.get_mut(index))
+        {
+            *v = value;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -130,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn switching_the_track_opens_its_first_effect_tab() {
         let lead = track(0, &[(1, "EQ"), (3, "Comp")]);
         let bass = track(1, &[(4, "Sat")]);
@@ -150,7 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn emptied_tab_falls_back_to_the_first_effect() {
         let mut lead = track(0, &[(1, "EQ"), (3, "Comp")]);
         let mut nav = InspectorNav::default();
@@ -168,7 +239,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_open_tab_follows_its_effect_when_dragged() {
         let lead = track(0, &[(0, "EQ"), (1, "Comp"), (2, "DeEss")]);
         let mut nav = InspectorNav::default();
@@ -185,7 +255,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn collapsing_toggles_and_starts_open() {
         let mut nav = InspectorNav::default();
         assert!(nav.open);
@@ -195,7 +264,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn main_controls_are_eq_gains_or_the_first_knobs() {
         assert_eq!(
             main_params(FxKind::Eq).collect::<Vec<_>>(),
@@ -217,7 +285,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn snapshot_holds_the_builtin_effects_of_the_track() {
         let lead = track(0, &[(0, "EQ"), (2, "Fremd"), (3, "Delay")]);
         let mut values = FxValues::default();

@@ -5,7 +5,7 @@
 //! je Favorit des Browsers in ihrer Reihenfolge) und die Einstellungen `theme` (`dark`, `light`),
 //! `auto_bpm` und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`), dazu
 //! die Ansicht der Spurliste mit `track_inserts` und `track_sends` (`on`, `off`) und `track_view`
-//! (`columns`, `sidebar`).
+//! (`columns`, `sidebar`), sowie `mixer_inspector` (`on`, `off`) für den Inspektor im Vollbild Mixer.
 //! Fehlt ein Schlüssel oder ist er leer, gilt der Standard. Zeilen unbekannter Schlüssel bleiben
 //! beim Schreiben erhalten. Pfade mit Zeilenumbruch, relative und solche mit
 //! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
@@ -182,6 +182,11 @@ pub fn parse(text: &str) -> Loaded {
             "track_sends" => {
                 parse_switch(&mut loaded, line_no, key, value, |c| &mut c.track_sends);
             }
+            "mixer_inspector" => {
+                parse_switch(&mut loaded, line_no, key, value, |c| {
+                    &mut c.mixer_inspector
+                });
+            }
             "track_view" => match value {
                 "" => loaded.conf.track_mode = None,
                 "columns" => loaded.conf.track_mode = Some(TrackModeSetting::Columns),
@@ -287,6 +292,9 @@ pub fn render(conf: &UiConf) -> String {
             TrackModeSetting::Sidebar => "sidebar",
         };
         text.push_str(&format!("track_view={name}\n"));
+    }
+    if let Some(on) = conf.mixer_inspector {
+        text.push_str(&format!("mixer_inspector={}\n", switch(on)));
     }
     for line in &conf.extra {
         text.push_str(line);
@@ -506,10 +514,12 @@ mod file_prefs {
         }
 
         fn mixer_inspector(&self) -> bool {
-            true
+            self.conf.borrow().mixer_inspector.unwrap_or(true)
         }
 
-        fn set_mixer_inspector(&self, _open: bool) {}
+        fn set_mixer_inspector(&self, open: bool) {
+            self.update(|conf| conf.mixer_inspector = Some(open));
+        }
     }
 
     #[cfg(test)]
@@ -594,7 +604,6 @@ mod file_prefs {
         }
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn the_mixer_inspector_persists_across_a_restart() {
             let dir = TempDir::new("prefs-inspector");
             let path = dir.0.join("ui.conf");
@@ -762,7 +771,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_mixer_inspector_round_trips() {
         let conf = UiConf {
             mixer_inspector: Some(false),

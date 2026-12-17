@@ -4,7 +4,7 @@
 //! [`EqPlot`] hält die Kurve in einem Puffer fester Größe und rechnet sie nur neu, wenn sich die
 //! Bandeinstellungen geändert haben. Beim Zeichnen wird nichts gerechnet und nichts angelegt.
 
-use crate::eq_curve::{BandKind, BandSetting, CURVE_MAX_HZ, CURVE_MIN_HZ};
+use crate::eq_curve::{BandKind, BandSetting, CURVE_MAX_HZ, CURVE_MIN_HZ, response_db};
 use crate::fx_params::{EQ_BANDS, FxKind};
 
 /// Stützpunkte der Kurve.
@@ -53,19 +53,23 @@ pub fn bands_from_values(values: &[f32]) -> [BandSetting; EQ_BANDS] {
 }
 
 /// Frequenz des Stützpunkts `i`, logarithmisch von 20 Hz bis 20 kHz.
-pub fn plot_freq(_i: usize) -> f32 {
-    CURVE_MIN_HZ
+pub fn plot_freq(i: usize) -> f32 {
+    let ratio = (CURVE_MAX_HZ / CURVE_MIN_HZ).ln();
+    CURVE_MIN_HZ * (ratio * i as f32 / (PLOT_POINTS - 1) as f32).exp()
 }
 
 /// Lage der Frequenz `hz` von links, 0 bis 1.
 pub fn x_frac(hz: f32) -> f32 {
-    let _ = (hz, CURVE_MAX_HZ);
-    0.0
+    if !hz.is_finite() || hz <= CURVE_MIN_HZ {
+        return 0.0;
+    }
+    ((hz / CURVE_MIN_HZ).ln() / (CURVE_MAX_HZ / CURVE_MIN_HZ).ln()).min(1.0)
 }
 
 /// Lage des Pegels `db` von oben, 0 bis 1, geklemmt auf [`PLOT_DB`].
-pub fn y_frac(_db: f32) -> f32 {
-    0.5
+pub fn y_frac(db: f32) -> f32 {
+    let db = if db.is_nan() { 0.0 } else { db };
+    0.5 - db.clamp(-PLOT_DB, PLOT_DB) / (2.0 * PLOT_DB)
 }
 
 /// Die zwischengespeicherte Kurve eines EQ.
@@ -92,8 +96,22 @@ impl Default for EqPlot {
 impl EqPlot {
     /// Übernimmt die EQ Werte. Rechnet nur, wenn sich die Bänder geändert haben, und liefert
     /// dann `true`.
-    pub fn update(&mut self, _values: &[f32]) -> bool {
-        false
+    pub fn update(&mut self, values: &[f32]) -> bool {
+        let bands = bands_from_values(values);
+        if self.bands == Some(bands) {
+            return false;
+        }
+        for (i, point) in self.points.iter_mut().enumerate() {
+            let hz = plot_freq(i);
+            *point = (hz, response_db(&bands, hz));
+        }
+        for (marker, band) in self.markers.iter_mut().zip(&bands) {
+            *marker = band
+                .enabled
+                .then(|| (band.freq, response_db(&bands, band.freq)));
+        }
+        self.bands = Some(bands);
+        true
     }
 
     /// Die Stützpunkte.
@@ -107,9 +125,8 @@ impl EqPlot {
     }
 
     /// Pegel der ganzen Kurve bei `hz` in dB, 0 vor der ersten Rechnung.
-    pub fn db_at(&self, _hz: f32) -> f32 {
-        let _ = &self.bands;
-        0.0
+    pub fn db_at(&self, hz: f32) -> f32 {
+        self.bands.as_ref().map_or(0.0, |b| response_db(b, hz))
     }
 }
 
@@ -125,7 +142,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn flat_eq_is_a_zero_line_from_20_hz_to_20_khz() {
         let mut plot = EqPlot::default();
         assert!(plot.update(&values(|_| {})));
@@ -137,7 +153,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn peak_band_matches_the_rbj_reference() {
         // Peak 2: 1 kHz, Q 1, +6 dB. Referenz aus dem Audio EQ Cookbook bei 48 kHz.
         let mut plot = EqPlot::default();
@@ -154,7 +169,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn low_shelf_matches_the_rbj_reference() {
         // Low Shelf: 100 Hz, Q 0,707, +12 dB.
         let mut plot = EqPlot::default();
@@ -169,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn points_match_the_effect_window_curve() {
         let v = values(|v| {
             v[2] = -4.0;
@@ -185,7 +198,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unchanged_bands_are_not_recomputed_and_disabled_bands_have_no_marker() {
         let mut plot = EqPlot::default();
         let mut v = values(|v| v[8] = 6.0);
@@ -198,7 +210,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn plot_coordinates_span_the_range() {
         assert!(x_frac(20.0).abs() < 1e-6);
         assert!((x_frac(20_000.0) - 1.0).abs() < 1e-6);

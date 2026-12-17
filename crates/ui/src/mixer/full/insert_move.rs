@@ -28,7 +28,16 @@ pub struct ReorderSlotEdit {
 
 /// Nimmt den Platz `from` heraus und setzt ihn bei `to` ein. Plätze außerhalb lassen alles
 /// unberührt.
-pub fn move_slot(_inserts: &mut [Slot], _from: usize, _to: usize) {}
+pub fn move_slot(inserts: &mut [Slot], from: usize, to: usize) {
+    if from >= inserts.len() || to >= inserts.len() {
+        return;
+    }
+    if from < to {
+        inserts[from..=to].rotate_left(1);
+    } else {
+        inserts[to..=from].rotate_right(1);
+    }
+}
 
 impl Edit for ReorderSlotEdit {
     fn apply(&self, _out: &mut Commands) {}
@@ -55,13 +64,25 @@ impl Edit for ReorderSlotEdit {
 /// Der Edit, der das Plugin im Platz `from` nach `to` verschiebt. `None` bei fehlender Spur,
 /// leerem Platz `from`, Plätzen außerhalb von 0 bis 9 oder `from == to`.
 pub fn reorder_edit(
-    _project: &Project,
-    _track: TrackId,
-    _from: usize,
-    _to: usize,
+    project: &Project,
+    track: TrackId,
+    from: usize,
+    to: usize,
 ) -> Option<ReorderSlotEdit> {
-    let _ = INSERT_SLOTS;
-    None
+    if from == to || to >= INSERT_SLOTS {
+        return None;
+    }
+    let t = project.track(track)?;
+    let Slot::Plugin { name, .. } = t.inserts.get(from)? else {
+        return None;
+    };
+    Some(ReorderSlotEdit {
+        track,
+        name: t.name.clone(),
+        plugin: name.clone(),
+        from,
+        to,
+    })
 }
 
 #[cfg(test)]
@@ -103,7 +124,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_down_shifts_the_slots_between_up_and_undoes() {
         let mut p = lead();
         let edit = reorder_edit(&p, T, 0, 2).expect("edit");
@@ -115,7 +135,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_up_shifts_the_slots_between_down_and_undoes() {
         let mut p = lead();
         let edit = reorder_edit(&p, T, 3, 0).expect("edit");
@@ -126,7 +145,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn moving_onto_a_free_slot_keeps_the_bypass() {
         let mut p = lead();
         p.tracks[0].inserts[1] = Slot::Plugin {
@@ -147,7 +165,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn impossible_moves_give_no_edit() {
         let p = lead();
         assert_eq!(reorder_edit(&p, T, 1, 1), None);
@@ -158,7 +175,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_slot_ignores_out_of_range() {
         let mut slots = [plugin("A"), plugin("B"), Slot::Empty];
         move_slot(&mut slots, 0, 3);
