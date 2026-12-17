@@ -288,6 +288,8 @@ enum Msg {
     Attach(MasterTap),
     Minutes(u32),
     Save(PathBuf),
+    StartTake(PathBuf),
+    StopTake,
 }
 
 /// Der Thread des Audio Loggers. Mit dem Drop endet er (Drop wartet höchstens eine Runde).
@@ -295,6 +297,7 @@ enum Msg {
 pub struct CaptureWorker {
     tx: Option<Sender<Msg>>,
     done: Receiver<Result<Saved, String>>,
+    takes: Receiver<Result<record::Finished, String>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -303,6 +306,7 @@ impl CaptureWorker {
     pub fn spawn(minutes: u32, tap: Option<MasterTap>) -> std::io::Result<Self> {
         let (tx, rx) = channel::<Msg>();
         let (done_tx, done) = channel();
+        let (takes_tx, takes) = channel();
         let mut core = CaptureCore::new();
         core.set_minutes(minutes);
         if let Some(tap) = tap {
@@ -318,6 +322,16 @@ impl CaptureWorker {
                         Ok(Msg::Save(dir)) => {
                             let _ = done_tx.send(save_in(&mut core, &dir));
                         }
+                        Ok(Msg::StartTake(dir)) => {
+                            if let Err(why) = start_take_in(&mut core, &dir) {
+                                let _ = takes_tx.send(Err(why));
+                            }
+                        }
+                        Ok(Msg::StopTake) => {
+                            if core.taking() {
+                                let _ = takes_tx.send(core.finish_take());
+                            }
+                        }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
@@ -327,6 +341,7 @@ impl CaptureWorker {
         Ok(Self {
             tx: Some(tx),
             done,
+            takes,
             thread: Some(thread),
         })
     }
@@ -352,6 +367,22 @@ impl CaptureWorker {
         self.send(Msg::Save(dir));
     }
 
+    /// Beginnt eine Aufnahme des Masters in eine neue WAV im Ordner `dir`. Ein Fehler kommt über
+    /// [`Self::take_takes`].
+    pub fn start_take(&self, dir: PathBuf) {
+        self.send(Msg::StartTake(dir));
+    }
+
+    /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_takes`].
+    pub fn stop_take(&self) {
+        self.send(Msg::StopTake);
+    }
+
+    /// Die seit dem letzten Aufruf beendeten Aufnahmen des Masters (oder ihre Fehler).
+    pub fn take_takes(&self) -> Vec<Result<record::Finished, String>> {
+        self.takes.try_iter().collect()
+    }
+
     /// Die seit dem letzten Aufruf fertigen Sicherungen, in Reihenfolge der Bitten.
     pub fn take_saved(&self) -> Vec<Result<Saved, String>> {
         self.done.try_iter().collect()
@@ -365,6 +396,14 @@ impl Drop for CaptureWorker {
             let _ = thread.join();
         }
     }
+}
+
+fn start_take_in(core: &mut CaptureCore, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    core.start_take(&record::unique_path_named(dir, "resample", secs))
 }
 
 fn save_in(core: &mut CaptureCore, dir: &Path) -> Result<Saved, String> {
@@ -632,6 +671,43 @@ mod tests {
         let frames = core.frames();
         assert!(frames > 0);
         assert_eq!(core.finish_take().unwrap().frames as usize, frames);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_worker_records_a_take_between_start_and_stop() {
+        let (mut e, tap) = busy_engine();
+        let worker = CaptureWorker::spawn(0, Some(tap)).unwrap();
+        let dir = tmp("wtake");
+        worker.start_take(dir.clone());
+        std::thread::sleep(Duration::from_millis(150));
+        render(&mut e, 0.3);
+        std::thread::sleep(Duration::from_millis(150));
+        worker.stop_take();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            if let Some(r) = worker.take_takes().into_iter().next() {
+                break r;
+            }
+            assert!(std::time::Instant::now() < until, "Zeit abgelaufen");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let done = done.unwrap();
+        assert_eq!(done.frames, (0.3 * 48_000.0) as u64);
+        assert!(done.path.starts_with(&dir));
+        assert!(
+            done.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("resample-")
+        );
+        // Zweimal stoppen ist harmlos, ein Start ohne Ordner meldet den Fehler.
+        worker.stop_take();
+        worker.start_take(PathBuf::from("/proc/no/such/dir"));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(matches!(worker.take_takes().as_slice(), [Err(_)]));
+        drop(worker);
         let _ = std::fs::remove_dir_all(dir);
     }
 
