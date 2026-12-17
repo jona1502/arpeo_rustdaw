@@ -56,6 +56,13 @@ pub trait EngineLink: 'static {
     ) {
         let _ = (track, slot, kind, index, value);
     }
+
+    /// Wie [`Self::set_insert_param`] für einen Master Platz (ADR 0019, Nachtrag "Master
+    /// Inserts"). Das Effektfenster öffnet noch keine Master Plätze, bis dahin ruft es niemand.
+    /// Wer keine Effekte hat, ignoriert es (Voreinstellung).
+    fn set_master_insert_param(&mut self, slot: usize, kind: FxKind, index: usize, value: f32) {
+        let _ = (slot, kind, index, value);
+    }
 }
 
 #[cfg(test)]

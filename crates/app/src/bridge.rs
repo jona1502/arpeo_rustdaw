@@ -915,6 +915,19 @@ impl BridgeCore {
         }
     }
 
+    /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.
+    pub fn set_master_insert_param(
+        &mut self,
+        slot: usize,
+        kind: InsertKind,
+        param: u8,
+        value: f32,
+    ) {
+        if let Some(plans) = &mut self.plans {
+            plans.set_master_insert_param(&mut self.tx, slot, kind, param, value);
+        }
+    }
+
     /// Reicht einen neuen Plan an die Engine und gibt zurückgekommene Pläne frei (außerhalb des
     /// Audio Threads). Übergibt dann anstehende Ereignisse, die Songposition (siehe
     /// [`Self::position_event`]), Playhead bei Änderung und die Pegel jeder Spur und des Masters
@@ -1290,6 +1303,24 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         };
         self.core.borrow_mut().set_insert_param(
             track,
+            slot,
+            crate::insert_model::insert_kind(kind),
+            param,
+            value,
+        );
+    }
+
+    fn set_master_insert_param(
+        &mut self,
+        slot: usize,
+        kind: rustdaw_ui::fx_params::FxKind,
+        index: usize,
+        value: f32,
+    ) {
+        let Ok(param) = u8::try_from(index) else {
+            return;
+        };
+        self.core.borrow_mut().set_master_insert_param(
             slot,
             crate::insert_model::insert_kind(kind),
             param,
