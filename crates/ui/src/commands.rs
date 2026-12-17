@@ -119,6 +119,8 @@ pub const VIEW_TOGGLE_GHOSTS: CommandId = CommandId("view.toggle_ghosts");
 pub const VIEW_HISTORY: CommandId = CommandId("view.history");
 /// Metering Panel im unteren Dock öffnen.
 pub const VIEW_METERING: CommandId = CommandId("view.metering");
+/// Akkord Panel im unteren Dock öffnen.
+pub const VIEW_CHORDS: CommandId = CommandId("view.chords");
 /// Kennung: zur Song Seite wechseln.
 pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
 /// Kennung: zur Beat Seite wechseln.
@@ -179,7 +181,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 49] = [
+    const DEFAULTS: [CommandInfo; 50] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -267,6 +269,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: VIEW_METERING,
             title: "Metering anzeigen",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_CHORDS,
+            title: "Akkorde anzeigen",
             category: "Ansicht",
             default_keys: &[],
         },

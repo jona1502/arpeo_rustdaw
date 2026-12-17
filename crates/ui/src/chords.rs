@@ -137,7 +137,7 @@ pub fn chord_request(
         len_sec = len_sec.min(info.duration_seconds - src_start_sec);
     }
     // Auch NaN fällt hier heraus.
-    if !(len_sec > 0.0) {
+    if len_sec.is_nan() || len_sec <= 0.0 {
         return None;
     }
     Some(ChordRequest {
