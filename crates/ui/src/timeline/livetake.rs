@@ -17,6 +17,10 @@ use crate::design::CLIP_INSET_Y;
 use crate::link::LiveTake;
 use crate::song::import::shift_earlier;
 
+/// Obergrenze für das Auffüllen verlorener Paare in einem Stapel (eine Stunde bei 48 kHz), damit
+/// ein fehlerhafter Wert den Speicher nicht sprengt.
+const MAX_FILL: usize = 700_000;
+
 /// Eine Spalte der Anzeige: linke Kante in Pixeln, Minimum, Maximum.
 pub type Column = (f32, f32, f32);
 
@@ -35,15 +39,27 @@ pub struct LiveRecording {
 impl LiveRecording {
     /// Beginnt mit dem ersten Stapel.
     pub fn new(first: &LiveTake, punch: Option<(Tick, Tick)>) -> Self {
-        let _ = (first, punch);
-        todo!()
+        let mut live = Self {
+            raw_start: first.start,
+            lead_micros: first.lead_micros,
+            sample_rate: first.sample_rate.max(1),
+            frames_per_peak: first.frames_per_peak.max(1),
+            peaks: Vec::new(),
+            punch,
+        };
+        live.apply(first);
+        live
     }
 
     /// Hängt einen Stapel an. Verlorene Paare werden mit Stille aufgefüllt, damit der Rest an
     /// seinem Platz bleibt.
     pub fn apply(&mut self, batch: &LiveTake) {
-        let _ = batch;
-        todo!()
+        let lost = usize::try_from(batch.lost).unwrap_or(usize::MAX);
+        self.peaks.resize(
+            self.peaks.len().saturating_add(lost.min(MAX_FILL)),
+            (0.0, 0.0),
+        );
+        self.peaks.extend_from_slice(&batch.peaks);
     }
 
     /// Zahl der Paare.
@@ -59,14 +75,23 @@ impl LiveRecording {
     /// Beginn und Ende des Clips auf der Zeitleiste: der um den Latenzausgleich verschobene
     /// Beginn (wie in `finish_recording`) und das Ende der bisher aufgenommenen Frames.
     pub fn span(&self, project: &Project) -> (Tick, Tick) {
-        let _ = project;
-        todo!()
+        let map = &project.tempo_map;
+        let start = shift_earlier(project, self.raw_start, self.lead_micros as f64 / 1e6);
+        let end_s = map.tick_to_seconds(start) + self.seconds(self.peaks.len() as f64);
+        (start, map.seconds_to_tick(end_s).max(start))
     }
 
     /// Der Teil von [`Self::span`] im Punch Bereich, `None` ohne Punch oder ohne Überschneidung.
     pub fn punch_part(&self, project: &Project) -> Option<(Tick, Tick)> {
-        let _ = project;
-        todo!()
+        let (punch_in, punch_out) = self.punch?;
+        let (start, end) = self.span(project);
+        let (from, to) = (start.max(punch_in), end.min(punch_out));
+        (to > from).then_some((from, to))
+    }
+
+    /// Dauer von `peaks` Paaren in Sekunden.
+    fn seconds(&self, peaks: f64) -> f64 {
+        peaks * f64::from(self.frames_per_peak) / f64::from(self.sample_rate)
     }
 
     /// Spalten von `from_x` bis `to_x` (Pixel der Zeitleiste) im Raster `col_px`, nur dort, wo
@@ -78,15 +103,47 @@ impl LiveRecording {
         (from_x, to_x): (f32, f32),
         col_px: f32,
     ) -> Vec<Column> {
-        let _ = (project, viewport, from_x, to_x, col_px);
-        todo!()
+        let col_px = col_px.max(0.5);
+        let map = &project.tempo_map;
+        let (start, end) = self.span(project);
+        let start_s = map.tick_to_seconds(start);
+        let pair_s = self.seconds(1.0);
+        let n = self.peaks.len();
+        let x_end = viewport.tick_to_x(end) as f32;
+        let x_start = viewport.tick_to_x(start) as f32;
+        let mut x = from_x.max(x_start).max(0.0);
+        // Auf das Raster legen, damit die Spalten beim Scrollen nicht flimmern.
+        x = (x / col_px).floor() * col_px;
+        let mut out = Vec::new();
+        while x < to_x && x < x_end {
+            let t0 = map.tick_to_seconds(viewport.x_to_tick(f64::from(x)));
+            let t1 = map.tick_to_seconds(viewport.x_to_tick(f64::from(x + col_px)));
+            let first = (((t0 - start_s) / pair_s).floor().max(0.0) as usize).min(n);
+            let last = (((t1 - start_s) / pair_s).ceil().max(0.0) as usize)
+                .max(first + 1)
+                .min(n);
+            if let Some(window) = self.peaks.get(first..last).filter(|w| !w.is_empty()) {
+                let (lo, hi) = window
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                        (lo.min(p.0), hi.max(p.1))
+                    });
+                out.push((x, lo, hi));
+            }
+            x += col_px;
+        }
+        out
     }
 }
 
 /// Rechteck des Clips einer Zeile, wie `clip_rect` für einen echten Clip.
 pub fn live_rect(span: (Tick, Tick), viewport: &Viewport, row_top: f32, row_h: f32) -> Rect {
-    let _ = (span, viewport, row_top, row_h, CLIP_INSET_Y);
-    todo!()
+    Rect::new(
+        viewport.tick_to_x(span.0) as f32,
+        row_top + CLIP_INSET_Y,
+        (span.1.0.saturating_sub(span.0.0) as f64 * viewport.px_per_tick()) as f32,
+        row_h - 2.0 * CLIP_INSET_Y,
+    )
 }
 
 #[cfg(test)]
@@ -148,7 +205,7 @@ mod tests {
         live.apply(&batch(0, 0, vec![(-0.5, 0.5)], 2));
         assert_eq!(live.len(), 4);
         let p = project();
-        let cols = live.columns(&p, &Viewport::new(800.0, 0.05), (0.0, 800.0), 1.0);
+        let cols = live.columns(&p, &Viewport::new(800.0, 5.0), (0.0, 800.0), 1.0);
         let all: Vec<(f32, f32)> = cols.iter().map(|c| (c.1, c.2)).collect();
         assert!(all.contains(&(-1.0, 1.0)) && all.contains(&(-0.5, 0.5)));
         assert!(all.contains(&(0.0, 0.0)), "the lost pairs are silence");
