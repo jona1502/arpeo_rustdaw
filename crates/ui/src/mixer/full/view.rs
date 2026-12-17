@@ -50,6 +50,7 @@ use crate::mixer::output::{output_label, output_options};
 use crate::mixer::slot_menu;
 use crate::mixer::strip::is_audible;
 use crate::mixer::view::MixerEvent;
+use crate::mixer::view::NameTip;
 use crate::mixer::{
     FADER_RESET_DB, InsertChoice, PAN_RESET, choice_label, clamp_db, clamp_pan, slot_menu_of,
 };
@@ -1428,7 +1429,7 @@ impl FullMixerView {
             .child(text)
     }
 
-    /// "I" neben dem Aufnahme Knopf: den Eingang der scharfen Spur mithören (ADR 0027).
+    /// "I" neben dem Aufnahme Knopf: den Eingang der Audio Spur mithören (ADR 0027).
     fn monitor_button(&self, id: TrackId, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let on = self.monitored.contains(&id);
@@ -1450,8 +1451,8 @@ impl FullMixerView {
             }));
         let button = if on {
             button
-                .bg(Hsla::from(t.rec))
-                .border_color(Hsla::from(t.rec))
+                .bg(Hsla::from(t.status_ok))
+                .border_color(Hsla::from(t.status_ok))
                 .text_color(Hsla::from(t.background))
         } else {
             button
@@ -1461,6 +1462,10 @@ impl FullMixerView {
         };
         button
             .child("I")
+            .tooltip(move |_, cx| {
+                cx.new(|_| NameTip(crate::monitor::MONITOR_TIP.into(), t))
+                    .into()
+            })
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
             .into_any_element()
     }
@@ -1581,12 +1586,18 @@ impl FullMixerView {
                 div()
                     .flex()
                     .flex_none()
-                    .gap(px(if track.rec_arm { 4.0 } else { 8.0 }))
+                    .gap(px(if crate::monitor::has_monitor_button(track) {
+                        4.0
+                    } else {
+                        8.0
+                    }))
                     .h(px(BUTTONS_H))
                     .child(self.flag_button(track, TrackFlag::Mute, cx))
                     .child(self.flag_button(track, TrackFlag::Solo, cx))
                     .child(self.flag_button(track, TrackFlag::RecArm, cx))
-                    .when(track.rec_arm, |row| row.child(self.monitor_button(id, cx))),
+                    .when(crate::monitor::has_monitor_button(track), |row| {
+                        row.child(self.monitor_button(id, cx))
+                    }),
             )
     }
 

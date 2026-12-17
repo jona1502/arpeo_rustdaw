@@ -60,9 +60,16 @@ pub struct RowUi<'a> {
     pub volume_bounds: Option<&'a VolumeBounds>,
     /// Die eingefrorenen Spuren (ADR 0043), `None` heißt: keine.
     pub frozen: Option<&'a std::collections::HashSet<TrackId>>,
+    /// Die Spuren mit "I" (Eingang mithören), `None` heißt: keine.
+    pub monitored: Option<&'a std::collections::HashSet<TrackId>>,
 }
 
 impl RowUi<'_> {
+    /// Ob "I" der Spur an ist.
+    pub fn is_monitored(&self, track: TrackId) -> bool {
+        self.monitored.is_some_and(|m| m.contains(&track))
+    }
+
     /// Ob die Spur eingefroren ist.
     pub fn is_frozen(&self, track: TrackId) -> bool {
         self.frozen.is_some_and(|f| f.contains(&track))

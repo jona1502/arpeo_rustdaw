@@ -82,7 +82,8 @@ impl MixerEdit {
                 MixerEdit::Color(set_color_edit(project, track, color)?)
             }
             // Das Effektfenster und die Auswahl sind Oberfläche, kein Projekt Edit.
-            MixerEvent::OpenEffect { .. }
+            MixerEvent::ToggleMonitor { .. }
+            | MixerEvent::OpenEffect { .. }
             | MixerEvent::FxDrop { .. }
             | MixerEvent::OpenMasterEffect { .. }
             | MixerEvent::Select { .. }

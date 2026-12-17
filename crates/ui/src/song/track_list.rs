@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use gpui::{
-    Anchor, AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
-    Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    Anchor, AnyElement, AppContext, Context, Div, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
 
@@ -22,7 +22,9 @@ use crate::design::{
     TRACK_ROW_H, TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
-use crate::pages::song::{InsertMenu, SongPage};
+use crate::mixer::view::NameTip;
+use crate::monitor::{MONITOR_TIP, has_monitor_button};
+use crate::pages::song::{InsertMenu, SongEvent, SongPage};
 use crate::song::colors::swatches;
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
 use crate::song::send_overlay::SendUi;
@@ -610,6 +612,11 @@ fn row(
                 } else {
                     // Leeres Feld, damit M und S bei Bussen an derselben Stelle bleiben.
                     div().size(px(TRACK_BUTTON)).into_any_element()
+                })
+                .child(if has_monitor_button(track) {
+                    monitor_button(track, ui.is_monitored(id), &t, cx).into_any_element()
+                } else {
+                    div().size(px(TRACK_BUTTON)).into_any_element()
                 }),
         );
 
@@ -875,6 +882,44 @@ fn flag_button(
             cx.listener(|page, _, _, _| page.mark_row_control()),
         )
         .on_click(cx.listener(move |page, _, _window, cx| page.toggle_flag(id, flag, cx)))
+}
+
+/// "I" neben der Aufnahme Taste: den Eingang der Spur mithören. Gesetzt ist der Knopf in der
+/// Farbe `monitor`, anders als der rote Rec Knopf. Ein Klick meldet [`SongEvent::ToggleMonitor`].
+fn monitor_button(track: &Track, on: bool, t: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
+    let t = *t;
+    let id = track.id;
+    let button = div()
+        .id(format!("track-monitor-{}", id.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TRACK_BUTTON))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .cursor_pointer()
+        .text_size(px(FONT_LABEL))
+        .child("I");
+    let button = if on {
+        button
+            .bg(Hsla::from(t.status_ok))
+            .border_color(Hsla::from(t.status_ok))
+            .text_color(Hsla::from(t.background))
+    } else {
+        button
+            .bg(Hsla::from(t.control))
+            .border_color(Hsla::from(t.border))
+            .text_color(Hsla::from(t.text))
+    };
+    button
+        .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+        .tooltip(move |_, cx| cx.new(|_| NameTip(MONITOR_TIP.into(), t)).into())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|page, _, _, _| page.mark_row_control()),
+        )
+        .on_click(cx.listener(move |_, _, _window, cx| cx.emit(SongEvent::ToggleMonitor(id))))
 }
 
 /// Das kleine Menü am Insert Platz: bei freiem Platz die Liste der Effekte, bei belegtem das

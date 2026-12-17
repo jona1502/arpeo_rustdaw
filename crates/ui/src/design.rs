@@ -21,8 +21,8 @@ pub const TRACK_ROW_H: f32 = 54.0;
 /// Höhe der aufgeklappten Spur (Lead Vocal mit Hüllkurven Zeile).
 pub const TRACK_ROW_EXPANDED_H: f32 = 86.0;
 
-/// Breite des Spurnamen Bereichs mit Farbe, Name, M, S und Rec.
-pub const TRACK_NAME_W: f32 = 211.0;
+/// Breite des Spurnamen Bereichs mit Farbe, Name, M, S, Rec und I.
+pub const TRACK_NAME_W: f32 = 239.0;
 /// Breite des Insert Bereichs.
 pub const INSERTS_W: f32 = 234.0;
 /// Breite des Send Bereichs.
@@ -314,7 +314,7 @@ pub const PICKER_OFFSET: f32 = 6.0;
 const _: () = {
     assert!(SEND_CHIP_H > CHIP_H && SEND_CHIP_H < TRACK_ROW_H);
     assert!(PLUS_MIN_W < PLUS_W);
-    assert!(TRACK_LIST_W == 656.0);
+    assert!(TRACK_LIST_W == 684.0);
     assert!(TRACK_ROW_EXPANDED_H > TRACK_ROW_H);
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
     assert!(FONT_LABEL < FONT_TRACK && FONT_TRACK < FONT_TITLE && FONT_TITLE < FONT_TIME);
