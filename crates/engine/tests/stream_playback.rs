@@ -335,3 +335,110 @@ fn plan_swap_mid_region_hands_the_running_stream_over_without_a_gap() {
         "frischer Strom blieb ungenutzt"
     );
 }
+
+/// Wie `strm`, dazu der Kopf der Quelle `[head_from, head_from + head_len)` im Speicher.
+fn strm_head(
+    start: u64,
+    ack: u32,
+    probe: &Arc<Probe>,
+    len: u64,
+    head: (usize, usize),
+) -> (AudioRegion, Vec<StreamCell>) {
+    let (r, mut cells) = strm(start, ack, probe, len, RegionFade::NONE);
+    let (l, rr) = data();
+    let (from, n) = head;
+    cells[0].set_head(
+        from as u64,
+        l[from..from + n].to_vec(),
+        rr[from..from + n].to_vec(),
+    );
+    (r, cells)
+}
+
+#[test]
+#[ignore = "ADR 0031: Vorab Sprung, folgt im naechsten Commit"]
+fn seek_while_stopped_positions_the_stream_before_play() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm(0, 3, &probe, len, RegionFade::NONE), None);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Seek { tick: 40_000 }).unwrap();
+    }
+    let _ = (render(&mut a, 2_000, 256), render(&mut b, 2_000, 256));
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let x = render(&mut a, 6_000, 256);
+    let y = render(&mut b, 6_000, 256);
+    // Ohne Vorab Suche waere der Bereich rund 100 ms (4 800 Frames) still.
+    let cut = 2 * 500;
+    assert!(energy(&y[cut..]) > 100.0);
+    assert_eq!(x[cut..], y[cut..]);
+}
+
+#[test]
+#[ignore = "ADR 0031: Vorab Sprung, folgt im naechsten Commit"]
+fn seek_while_playing_resumes_within_a_few_blocks() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm(0, 3, &probe, len, RegionFade::NONE), None);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let _ = (render(&mut a, 3_000, 256), render(&mut b, 3_000, 256));
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Seek { tick: 40_000 }).unwrap();
+    }
+    let x = render(&mut a, 8_000, 256);
+    let y = render(&mut b, 8_000, 256);
+    let cut = 2 * 2_000;
+    assert!(energy(&y[cut..]) > 100.0);
+    assert_eq!(x[cut..], y[cut..]);
+}
+
+#[test]
+#[ignore = "ADR 0031: Schleifen Kopf, folgt im naechsten Commit"]
+fn loop_wrap_plays_from_the_head_cache_while_the_stream_refills() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let lp = Some((1_000, 31_000));
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), lp);
+    // Kopf: die ersten 12 000 Frames ab dem Schleifenanfang (Quelle ab 0).
+    let (mut b, mut tb) = setup(strm_head(0, 2, &probe, len, (0, 12_000)), lp);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let x = render(&mut a, 100_000, 256);
+    let y = render(&mut b, 100_000, 256);
+    // Ohne Kopf fehlen nach jedem Wechsel rund 4 800 Frames, mit Kopf nur die Ueberblendung.
+    for wrap in [31_000usize, 61_000, 91_000] {
+        let (from, to) = (2 * (wrap + 300), 2 * (wrap + 11_000));
+        assert!(energy(&y[from..to]) > 100.0, "Wechsel bei {wrap}");
+        assert_eq!(x[from..to], y[from..to], "Wechsel bei {wrap}");
+    }
+    // Hinter dem Kopf uebernimmt der Strom ohne Luecke, nach der Suche auf sein Ende.
+    let to = 2 * 31_000 + 2 * 29_000;
+    assert_eq!(x[2 * 43_000..to], y[2 * 43_000..to]);
+}
+
+#[test]
+#[ignore = "ADR 0031: Schleifen Kopf, folgt im naechsten Commit"]
+fn head_cache_covers_a_starved_stream_until_it_ends() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let lp = Some((1_000, 31_000));
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), lp);
+    let (mut b, mut tb) = setup(strm_head(0, 2, &probe, len, (0, 12_000)), lp);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let mut x = render(&mut a, 31_000 + 500, 256);
+    let mut y = render(&mut b, 31_000 + 500, 256);
+    probe.starved.store(true, Ordering::Relaxed);
+    x.extend(render(&mut a, 8_000, 256));
+    y.extend(render(&mut b, 8_000, 256));
+    let (from, to) = (2 * (31_000 + 500), 2 * (31_000 + 8_500));
+    assert_eq!(x[from..to], y[from..to]);
+}

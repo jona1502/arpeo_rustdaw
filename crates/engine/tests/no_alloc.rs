@@ -1276,6 +1276,14 @@ fn streamed_song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
         );
     }
     p.regions.sort_by_key(|r| r.start_sample);
+    // Schleife mit Kopf im Speicher (ADR 0031): Bereich 0 enthaelt den Schleifenanfang, die
+    // anderen beginnen dahinter.
+    p.loop_range = Some((2_000, 12_000));
+    for (k, cell) in p.streams.iter_mut().enumerate() {
+        let from = if k == 0 { 2_123 } else { 123 };
+        let head: Vec<f32> = (0..6_000).map(|i| (i % 53) as f32 * 0.004).collect();
+        cell.set_head(from, head.clone(), head);
+    }
     p
 }
 
