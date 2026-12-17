@@ -4,10 +4,12 @@ use std::fmt;
 use std::path::Path;
 
 mod diskstream;
+mod streamresample;
 mod symstream;
 mod write;
 
-pub use diskstream::{DiskStream, StreamReader, read_span};
+pub use diskstream::{DiskStream, StreamReader, read_span, read_span_resampled};
+pub use streamresample::resampled_frames;
 pub use write::{WavFormat, WriteError, WriteOptions, write_wav, write_wav_with};
 
 /// Laedt eine WAV Datei und mischt sie auf Mono herunter.
