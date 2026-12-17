@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rustdaw_engine::{MonitorInput, PositionReader};
 
+use crate::input_channels::{Extractor, InputChannels};
 use crate::record::{self, Format, Recording, StartMark};
 use crate::stream_host::{InputCallback, StreamHost, open_input};
 
@@ -25,6 +26,10 @@ pub struct Take {
     /// Fehlertext, oder Hinweis auf verlorene Samples.
     pub note: Option<String>,
 }
+
+/// Frames, die der Extraktor im Callback auf einmal bearbeitet (der Puffer entsteht vorab,
+/// größere Blöcke gehen in Stücken).
+const EXTRACT_FRAMES: usize = 4096;
 
 /// Größe des Rings in Samples: zwei Sekunden, genug für einen blockierten Schreiber.
 pub fn ring_capacity(rate: u32, channels: u16) -> usize {
@@ -200,6 +205,7 @@ impl RecordPort {
         &mut self,
         host: &StreamHost,
         input: Option<String>,
+        channels: Option<InputChannels>,
         rate: u32,
         wanted: bool,
     ) {
@@ -214,19 +220,26 @@ impl RecordPort {
                 let monitor = Arc::clone(&self.monitor);
                 host.run(move |slot| {
                     slot.stop_input();
-                    let make = |actual: u32, channels: u16| {
+                    let make = |actual: u32, device_channels: u16, sel: InputChannels| {
                         let loan = (actual == rate)
-                            .then(|| MonitorLoan::take(&monitor, channels))
+                            .then(|| MonitorLoan::take(&monitor, sel.out_channels()))
                             .flatten();
                         let callback: InputCallback = match loan {
-                            Some(mut loan) => Box::new(move |data, _| loan.push(data)),
+                            Some(mut loan) => {
+                                let mut extract =
+                                    Extractor::new(sel, device_channels, EXTRACT_FRAMES);
+                                Box::new(move |data, _| {
+                                    extract.for_each_block(data, |block| loan.push(block));
+                                })
+                            }
                             None => Box::new(|_, _| {}),
                         };
                         (callback, ())
                     };
                     // Ein Fehler beim Öffnen lässt das Mithören still: es gibt keine Datei, die
                     // scheitern könnte, und der nächste Schalter versucht es erneut.
-                    if let Ok((stream, ())) = open_input(input.as_deref(), Some(rate), make, |_| {})
+                    if let Ok((stream, ())) =
+                        open_input(input.as_deref(), Some(rate), channels, make, |_| {})
                     {
                         slot.set_input(stream);
                     }
@@ -245,6 +258,7 @@ impl RecordPort {
         &mut self,
         host: &StreamHost,
         input: Option<String>,
+        channels: Option<InputChannels>,
         rate: u32,
         (start_tick, position): (u64, PositionReader),
         output_frames: u32,
@@ -277,16 +291,20 @@ impl RecordPort {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let path = record::unique_path(&dir, secs);
-            let make = |actual_rate: u32, channels: u16| {
+            let make = |actual_rate: u32, device_channels: u16, sel: InputChannels| {
+                // Die Datei und der Ring haben die Kanäle der Wahl, nicht die des Geräts.
+                let out_channels = sel.out_channels();
                 let format = Format {
-                    channels,
+                    channels: out_channels,
                     sample_rate: actual_rate,
                 };
-                match record::start(&path, format, ring_capacity(actual_rate, channels)) {
+                let capacity = ring_capacity(actual_rate, out_channels);
+                match record::start(&path, format, capacity) {
                     Ok((mut sink, recording)) => {
                         let mut loan = (actual_rate == rate)
-                            .then(|| MonitorLoan::take(&monitor, channels))
+                            .then(|| MonitorLoan::take(&monitor, out_channels))
                             .flatten();
+                        let mut extract = Extractor::new(sel, device_channels, EXTRACT_FRAMES);
                         let mut first = true;
                         // Audio Thread: ein Atomic Lesen und Schreiben, nichts weiter.
                         let callback: InputCallback = Box::new(move |data, latency| {
@@ -295,10 +313,12 @@ impl RecordPort {
                                 let micros = latency.map_or(0, |d| d.as_micros() as u64);
                                 mark.set_once(position.try_read().map(|p| p.tick), micros);
                             }
-                            sink.push(data);
-                            if let Some(loan) = &mut loan {
-                                loan.push(data);
-                            }
+                            extract.for_each_block(data, |block| {
+                                sink.push(block);
+                                if let Some(loan) = &mut loan {
+                                    loan.push(block);
+                                }
+                            });
                         });
                         (callback, Some(recording))
                     }
@@ -308,7 +328,7 @@ impl RecordPort {
             // Der Fehler Callback setzt nur ein Flag (kein Text, keine Sperre). Die Oberfläche
             // meldet es mit der fertigen Aufnahme, die Datei enthält, was ankam.
             let on_error = move |_err: cpal::Error| failed.store(true, Ordering::Relaxed);
-            match open_input(input.as_deref(), Some(rate), make, on_error) {
+            match open_input(input.as_deref(), Some(rate), channels, make, on_error) {
                 Ok((stream, Some(recording))) => {
                     slot.set_input(stream);
                     if let Ok(mut guard) = shared.lock() {

@@ -27,6 +27,7 @@ use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 #[cfg(feature = "audio")]
 use crate::audio_conf::AudioConf;
 use crate::capture::{CaptureWorker, Saved};
+use crate::input_channels::InputChannels;
 use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::plan_link::PlanInbox;
 #[cfg(feature = "audio")]
@@ -740,6 +741,7 @@ pub struct BridgeCore {
     audio_log_failed: Vec<AudioLog>,
     /// Gewähltes Eingabegerät für die Aufnahme (ADR 0027), `None` ist der Systemstandard.
     record_input: Option<String>,
+    record_channels: Option<InputChannels>,
     /// Rate der laufenden Engine in Hz.
     sample_rate: u32,
     /// Puffer des Ausgabestreams in Frames (0 unbekannt) und Latenz des Begrenzers, zusammen
@@ -815,6 +817,7 @@ impl BridgeCore {
             initial,
             plans: None,
             record_input: None,
+            record_channels: None,
             output_buffer: 0,
             engine_latency: 0,
             monitor_slot: Arc::default(),
@@ -900,6 +903,16 @@ impl BridgeCore {
     /// Wählt das Eingabegerät der Aufnahme, `None` ist der Systemstandard.
     pub fn set_record_input(&mut self, input: Option<String>) {
         self.record_input = input;
+    }
+
+    /// Wählt die Eingangskanäle für Aufnahme und Mithören, `None` ist die Voreinstellung.
+    pub fn set_record_channels(&mut self, channels: Option<InputChannels>) {
+        self.record_channels = channels;
+    }
+
+    /// Die gewählten Eingangskanäle.
+    pub fn record_channels(&self) -> Option<InputChannels> {
+        self.record_channels
     }
 
     /// Das gewählte Eingabegerät der Aufnahme.
@@ -1445,6 +1458,10 @@ impl EngineBridge {
                         .core
                         .borrow_mut()
                         .set_record_input(conf.input.clone());
+                    bridge
+                        .core
+                        .borrow_mut()
+                        .set_record_channels(conf.input_channels);
                     return Ok((bridge, notices));
                 }
                 Err(err) => {
@@ -1566,6 +1583,7 @@ impl EngineBridge {
         self.record.sync_monitor(
             host,
             core.record_input().map(str::to_owned),
+            core.record_channels(),
             core.sample_rate(),
             core.any_monitored(),
         );
@@ -1586,6 +1604,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         self.record.start(
             host,
             core.record_input().map(str::to_owned),
+            core.record_channels(),
             core.sample_rate(),
             (core.position_tick(), core.position_reader()),
             core.output_latency_frames(),
