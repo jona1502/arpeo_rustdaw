@@ -629,7 +629,7 @@ pub struct EngineHandle {
     position: PositionReader,
     tap: Option<MasterTap>,
     capture_tap: Option<MasterTap>,
-    /// Abgriff für die Spektrum Anzeige des EQ Fensters (ADR 0049).
+    /// Abgriff für die Spektrum Anzeige des EQ Fensters (ADR 0050).
     analysis: Option<AnalysisTap>,
     sample_rate: u32,
     /// Verzögerung des Master Begrenzers in Frames.
@@ -752,7 +752,7 @@ pub struct BridgeCore {
     capture_worker: Option<CaptureWorker>,
     /// Zweiter Abgriff der aktuellen Engine, solange kein Logger ihn hat.
     capture_tap: Option<MasterTap>,
-    /// Spektrum des Platzes, den ein EQ Fenster anzeigt (ADR 0049).
+    /// Spektrum des Platzes, den ein EQ Fenster anzeigt (ADR 0050).
     spectrum: Option<SpectrumPort>,
     /// Der gewünschte Platz: Spur (`None` ist der Master) und Platz. Die Kette der Spur kann
     /// sich mit jedem Plan ändern, deshalb wird sie bei jedem Abruf neu aufgelöst.
@@ -1302,7 +1302,7 @@ impl BridgeCore {
     }
 
     /// Wählt den Insert Platz, dessen Spektrum das EQ Fenster zeigt: Spur (`None` ist der Master)
-    /// und Platz, `None` schaltet den Abgriff der Engine aus (ADR 0049).
+    /// und Platz, `None` schaltet den Abgriff der Engine aus (ADR 0050).
     pub fn set_analyzer(&mut self, target: Option<(Option<TrackId>, usize)>) {
         self.analyzer = target;
         self.apply_analyzer();

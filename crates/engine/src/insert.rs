@@ -477,7 +477,7 @@ pub struct InsertChain {
     dry_r: [f32; FADE_BLOCK],
     /// Ob schon ein Frame verarbeitet wurde. Bis dahin schaltet der Bypass ohne Ueberblendung.
     primed: bool,
-    /// Die Analyse Sonde, wenn ein Fenster einen Platz dieser Kette anfordert (ADR 0049).
+    /// Die Analyse Sonde, wenn ein Fenster einen Platz dieser Kette anfordert (ADR 0050).
     probe: Option<Box<Probe>>,
 }
 

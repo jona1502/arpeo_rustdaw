@@ -48,7 +48,7 @@ const DEFAULT_Y: f32 = 120.0;
 pub const EFFECT_W: f32 = 380.0;
 /// Höhe der Titelleiste in Pixeln.
 pub const EFFECT_TITLE_H: f32 = 30.0;
-/// Breite des EQ Fensters in Pixeln: Platz für Kurve, Spektrum und Beschriftung (ADR 0049).
+/// Breite des EQ Fensters in Pixeln: Platz für Kurve, Spektrum und Beschriftung (ADR 0050).
 pub const EQ_WINDOW_W: f32 = 704.0;
 /// Höhe des EQ Fensters in Pixeln, geschätzt, damit es ganz auf den Bildschirm passt.
 pub const EQ_WINDOW_H: f32 = 690.0;

@@ -1,4 +1,4 @@
-//! Die Kurve des EQ Fensters mit Live Spektrum und greifbaren Knoten (ADR 0049).
+//! Die Kurve des EQ Fensters mit Live Spektrum und greifbaren Knoten (ADR 0050).
 //!
 //! [`EqPlot`] ist eine eigene Ansicht: hinten das Spektrum des Platzes (Nachher gefüllt, auf
 //! Wunsch Vorher als Linie, dazu eine Spitzenlinie), davor die Summenkurve des EQ und schwach

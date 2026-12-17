@@ -66,7 +66,7 @@ pub struct LiveTake {
     pub lost: u64,
 }
 
-/// Ein Bild der Spektrum Anzeige eines Insert Platzes (ADR 0049). Nur Anzeige: nichts davon
+/// Ein Bild der Spektrum Anzeige eines Insert Platzes (ADR 0050). Nur Anzeige: nichts davon
 /// gelangt ins Projekt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpectrumFrame {

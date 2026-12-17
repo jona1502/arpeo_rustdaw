@@ -1,4 +1,4 @@
-//! Spektrum des angeforderten Insert Platzes fuer das EQ Fenster (ADR 0049).
+//! Spektrum des angeforderten Insert Platzes fuer das EQ Fenster (ADR 0050).
 //!
 //! Der [`SpectrumPort`] besitzt die Leseseite des Analyse Abgriffs der Engine
 //! ([`rustdaw_engine::AnalysisTap`]) und liegt im Thread der Oberflaeche. Bei jedem Abruf leert

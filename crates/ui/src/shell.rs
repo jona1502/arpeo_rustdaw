@@ -2279,7 +2279,7 @@ impl Shell {
 
     /// Gleicht den Abgriff der Engine mit dem obersten offenen EQ Fenster ab und gibt dessen
     /// Kurve das neue Spektrum. Ohne offenes EQ Fenster ist der Abgriff aus und nichts rechnet
-    /// (ADR 0049).
+    /// (ADR 0050).
     fn sync_spectrum(&mut self, dt: f32, cx: &mut Context<Self>) {
         let wanted = self.effects.spectrum_key();
         if wanted != self.analyzed {

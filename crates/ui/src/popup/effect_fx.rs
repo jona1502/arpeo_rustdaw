@@ -50,7 +50,7 @@ pub struct KnobSet {
     theme: Theme,
     /// Je Engine Index ein Regler, bei Schaltern `None`.
     knobs: Vec<Option<Entity<Knob>>>,
-    /// Beim EQ die Kurve mit Spektrum und Knoten (ADR 0049).
+    /// Beim EQ die Kurve mit Spektrum und Knoten (ADR 0050).
     pub(crate) plot: Option<Entity<EqPlot>>,
     _subscriptions: Vec<Subscription>,
 }

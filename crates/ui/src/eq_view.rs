@@ -1,4 +1,4 @@
-//! Rechnung zur interaktiven EQ Kurve mit Spektrum, ohne gpui (ADR 0049).
+//! Rechnung zur interaktiven EQ Kurve mit Spektrum, ohne gpui (ADR 0050).
 //!
 //! Die Achsen: waagerecht die Frequenz logarithmisch von [`CURVE_MIN_HZ`] bis [`CURVE_MAX_HZ`],
 //! senkrecht der EQ Gain von `+DB_VIEW` oben bis `-DB_VIEW` unten. Das Spektrum liegt mit eigener

@@ -1,4 +1,4 @@
-//! Analyse Abgriff eines Insert Platzes (ADR 0049): Eingang und Ausgang eines Platzes fuer die
+//! Analyse Abgriff eines Insert Platzes (ADR 0050): Eingang und Ausgang eines Platzes fuer die
 //! Spektrum Anzeige im Effektfenster, ausserhalb des Audio Threads gerechnet.
 //!
 //! Die Engine besitzt genau eine Sonde ([`Probe`]), im Konstruktor angelegt. Sie sitzt in der

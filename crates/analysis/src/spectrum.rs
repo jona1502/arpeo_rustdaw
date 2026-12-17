@@ -1,4 +1,4 @@
-//! Spektrum fuer die Anzeige im EQ Fenster (ADR 0049).
+//! Spektrum fuer die Anzeige im EQ Fenster (ADR 0050).
 //!
 //! Ein [`SpectrumAnalyzer`] sammelt einen Strom Mono Samples, haelt die letzten [`FFT_SIZE`]
 //! davon und rechnet nach jedem [`HOP`] neuen Samples auf Wunsch ein Spektrum: Hann Fenster,

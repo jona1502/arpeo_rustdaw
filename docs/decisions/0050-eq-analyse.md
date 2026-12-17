@@ -1,4 +1,4 @@
-# 0049 EQ Analyse: Live Spektrum und greifbare Kurve (Vorschlag)
+# 0050 EQ Analyse: Live Spektrum und greifbare Kurve (Vorschlag)
 
 Status: Vorschlag. Ändert `engine` (Spur A: neuer Abgriff, kleiner Eingriff in `InsertChain`), `analysis`, `app` und `ui`, aber weder `model` noch `protocol`. Der Abgriff in der Engine geht am Protokoll vorbei und braucht wie der Master Abgriff (ADR 0004, Nachtrag Abgriff), das Monitoring (ADR 0027) und die Live Noten (ADR 0045) die Zustimmung von Spur A. Baut auf [0019-clip-playback.md](0019-clip-playback.md) (Inserts der Plan Spuren, Nachträge Inserts und Master Inserts) auf.
 
