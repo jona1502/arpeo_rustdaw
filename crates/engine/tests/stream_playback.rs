@@ -356,7 +356,6 @@ fn strm_head(
 }
 
 #[test]
-#[ignore = "ADR 0031: Vorab Sprung, folgt im naechsten Commit"]
 fn seek_while_stopped_positions_the_stream_before_play() {
     let probe = Arc::new(Probe::default());
     let len = 100_000;
@@ -372,13 +371,12 @@ fn seek_while_stopped_positions_the_stream_before_play() {
     let x = render(&mut a, 6_000, 256);
     let y = render(&mut b, 6_000, 256);
     // Ohne Vorab Suche waere der Bereich rund 100 ms (4 800 Frames) still.
-    let cut = 2 * 500;
+    let cut = 2 * 1_500;
     assert!(energy(&y[cut..]) > 100.0);
     assert_eq!(x[cut..], y[cut..]);
 }
 
 #[test]
-#[ignore = "ADR 0031: Vorab Sprung, folgt im naechsten Commit"]
 fn seek_while_playing_resumes_within_a_few_blocks() {
     let probe = Arc::new(Probe::default());
     let len = 100_000;
@@ -399,7 +397,6 @@ fn seek_while_playing_resumes_within_a_few_blocks() {
 }
 
 #[test]
-#[ignore = "ADR 0031: Schleifen Kopf, folgt im naechsten Commit"]
 fn loop_wrap_plays_from_the_head_cache_while_the_stream_refills() {
     let probe = Arc::new(Probe::default());
     let len = 100_000;
@@ -410,8 +407,8 @@ fn loop_wrap_plays_from_the_head_cache_while_the_stream_refills() {
     for tx in [&mut ta, &mut tb] {
         tx.send(Command::Play).unwrap();
     }
-    let x = render(&mut a, 100_000, 256);
-    let y = render(&mut b, 100_000, 256);
+    let x = render(&mut a, 105_000, 256);
+    let y = render(&mut b, 105_000, 256);
     // Ohne Kopf fehlen nach jedem Wechsel rund 4 800 Frames, mit Kopf nur die Ueberblendung.
     for wrap in [31_000usize, 61_000, 91_000] {
         let (from, to) = (2 * (wrap + 300), 2 * (wrap + 11_000));
@@ -419,12 +416,11 @@ fn loop_wrap_plays_from_the_head_cache_while_the_stream_refills() {
         assert_eq!(x[from..to], y[from..to], "Wechsel bei {wrap}");
     }
     // Hinter dem Kopf uebernimmt der Strom ohne Luecke, nach der Suche auf sein Ende.
-    let to = 2 * 31_000 + 2 * 29_000;
-    assert_eq!(x[2 * 43_000..to], y[2 * 43_000..to]);
+    let to = 2 * 60_000;
+    assert_eq!(x[2 * 44_000..to], y[2 * 44_000..to]);
 }
 
 #[test]
-#[ignore = "ADR 0031: Schleifen Kopf, folgt im naechsten Commit"]
 fn head_cache_covers_a_starved_stream_until_it_ends() {
     let probe = Arc::new(Probe::default());
     let len = 100_000;

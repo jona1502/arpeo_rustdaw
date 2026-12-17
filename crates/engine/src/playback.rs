@@ -57,6 +57,10 @@ pub(crate) struct Playback {
     /// Frames des Vorzaehlers, die schon gespielt sind.
     count_in_done: u64,
     tail: Option<Tail>,
+    /// Seek, Schleife oder Sprung an den Anfang: die Stroeme der gestreamten Bereiche sollen
+    /// vorab auf die neue Position (ADR 0031). Wartet das Ende der Ueberblendung ab, denn der
+    /// Schweif liest noch vom alten Platz.
+    preseek_due: bool,
     /// Rate der Engine in Hz, ein Plan fuer eine andere Rate spielt Stille.
     rate: u32,
     /// Instrumente der Plan Spuren fuer die Noten.
@@ -75,6 +79,7 @@ impl Playback {
             count_in_left: 0,
             count_in_done: 0,
             tail: None,
+            preseek_due: false,
             rate: sample_rate.round() as u32,
             notes: NoteBank::new(sample_rate),
             mixer: PlanMixer::new(sample_rate),
@@ -166,10 +171,40 @@ impl Playback {
         self.begin_fade(gain, None, self.pos, rx);
         self.notes.release_all();
         self.pos = target;
+        self.preseek_due = true;
     }
 
     pub(crate) fn set_loop(&mut self, on: bool) {
         self.loop_on = on;
+        // Mit Schleife stehen die Stroeme auf dem Schleifenanfang bereit, sobald es soweit ist.
+        self.preseek_due |= on;
+    }
+
+    /// Stellt die Stroeme aller gestreamten Bereiche auf die aktuelle Position (siehe
+    /// [`StreamCell::preseek`]): ein Bereich unter der Position auf den Frame der Quelle dort,
+    /// einer, der erst beginnt, auf seinen Anfang. Bereiche dahinter bleiben, wie sie sind.
+    fn preseek_streams(&mut self) {
+        self.preseek_due = false;
+        let pos = self.pos;
+        let Some(plan) = self.plan.as_deref_mut() else {
+            return;
+        };
+        let Plan {
+            regions, streams, ..
+        } = plan;
+        for region in regions.iter() {
+            let Some(id) = region.audio.stream_id() else {
+                continue;
+            };
+            let end = region.start_sample.saturating_add(region.len_samples);
+            if pos >= end {
+                continue;
+            }
+            let src = region.source_offset_samples + pos.saturating_sub(region.start_sample);
+            if let Some(cell) = streams.iter_mut().find(|c| c.id() == id) {
+                cell.preseek(src);
+            }
+        }
     }
 
     /// Schreibt die Pegel der Plan Spuren seit dem letzten Aufruf in die Meter, fuer ein Stueck
@@ -206,6 +241,7 @@ impl Playback {
         self.begin_fade(gain, None, self.pos, rx);
         self.notes.release_all();
         self.pos = start;
+        self.preseek_due = true;
     }
 
     /// Insert Kette der Plan Spuren mit der Nummer `chain` (siehe `plan_mix`).
@@ -303,6 +339,9 @@ impl Playback {
         let mut off = 0;
         while off < n {
             let mut len = n - off;
+            if self.preseek_due && self.fade_left == 0 {
+                self.preseek_streams();
+            }
             // Vorzaehler: nur seine Klicks, die Position steht, Bereiche und Noten schweigen.
             if self.count_in_left > 0 {
                 len = len.min(usize::try_from(self.count_in_left).unwrap_or(usize::MAX));
