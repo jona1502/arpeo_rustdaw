@@ -360,7 +360,7 @@ pub enum OverlayKind {
 /// offen sind.
 pub fn overlays_to_close(newest: OverlayKind, menu_open: bool, send_open: bool) -> (bool, bool) {
     match newest {
-        OverlayKind::Menu => (false, send_open),
+        OverlayKind::Menu => (false, menu_open && send_open),
         OverlayKind::Send => (menu_open, false),
     }
 }
