@@ -12,9 +12,9 @@ use crate::commands::{
     TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
     TRACK_EXPAND_ALL, TRACK_RENAME, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
     VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    VIEW_TOGGLE_TRANSIENTS,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
 };
 
 /// Ein Menü der Titelleiste.
@@ -106,6 +106,7 @@ impl Menu {
                 Command(VIEW_TOGGLE_FOLLOW),
                 Command(VIEW_TOGGLE_OVERVIEW),
                 Command(VIEW_TOGGLE_TRANSIENTS),
+                Command(VIEW_TOGGLE_CHORD_TRACK),
                 Command(VIEW_FIT_ALL),
                 Command(VIEW_FIT_SELECTION),
                 Separator,
@@ -220,6 +221,16 @@ mod tests {
         assert_eq!(
             pos(VIEW_TOGGLE_TRANSIENTS),
             pos(VIEW_TOGGLE_OVERVIEW).map(|p| p + 1)
+        );
+    }
+
+    #[test]
+    fn view_menu_offers_the_chord_track_toggle_after_the_transients() {
+        let items = Menu::View.items();
+        let pos = |id: CommandId| items.iter().position(|i| *i == MenuItem::Command(id));
+        assert_eq!(
+            pos(VIEW_TOGGLE_CHORD_TRACK),
+            pos(VIEW_TOGGLE_TRANSIENTS).map(|p| p + 1)
         );
     }
 

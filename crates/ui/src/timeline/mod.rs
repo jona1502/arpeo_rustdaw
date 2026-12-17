@@ -13,6 +13,7 @@
 pub mod actions;
 pub mod arrange;
 pub mod canvas;
+pub mod chordlane;
 pub mod edit;
 pub mod editmode;
 pub mod eraser;

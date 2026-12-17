@@ -332,7 +332,7 @@ pub fn run_with_ports(
                         shell.set_song_sink(song);
                         shell.set_master_loudness(loudness, cx);
                         shell.set_clip_load_port(clip_loads);
-                        shell.set_chord_analyzer(chords);
+                        shell.set_chord_analyzer(chords, cx);
                         shell.set_clip_stretcher(stretcher, cx);
                         shell
                     });

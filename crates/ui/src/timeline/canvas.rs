@@ -57,11 +57,12 @@ use super::scissors::Cut;
 use super::transients::TransientMap;
 use super::viewport::{GridKind, Snap, Viewport};
 use crate::assets::FONT_FAMILY;
+use crate::chords::ChordBlock;
 use crate::design::{
-    CLIP_RADIUS, CLIP_SELECTED_BORDER, FONT_LABEL, FONT_RULER, MARKER_LANE_H, MARKER_LANE_TOP,
-    NOTE_H, PLAYHEAD_TRI_H, PLAYHEAD_TRI_TOP, PLAYHEAD_TRI_W, PLAYHEAD_W, RULER_H, RULER_LABEL_CY,
-    RULER_TICK_H, RULER_TICK_TOP, SECTION_H, SECTION_RADIUS, SECTION_TEXT_X, SECTION_TOP,
-    SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
+    CHORD_LANE_H, CLIP_RADIUS, CLIP_SELECTED_BORDER, FONT_LABEL, FONT_RULER, FONT_SMALL, HEADER_H,
+    MARKER_LANE_H, MARKER_LANE_TOP, NOTE_H, PLAYHEAD_TRI_H, PLAYHEAD_TRI_TOP, PLAYHEAD_TRI_W,
+    PLAYHEAD_W, RULER_H, RULER_LABEL_CY, RULER_TICK_H, RULER_TICK_TOP, SECTION_H, SECTION_RADIUS,
+    SECTION_TEXT_X, SECTION_TOP, SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
 };
 use crate::song::clip_load::{ClipLoad, ClipLoads};
 use crate::theme::{Color, Theme};
@@ -130,6 +131,19 @@ pub struct TimelineInput {
     pub load_phase: f32,
     /// Einsätze der Clips auf der Zeitleiste, wenn die Anzeige an ist.
     pub transients: Option<Arc<TransientMap>>,
+    /// Die Akkord Spur, wenn sie an ist.
+    pub chords: Option<ChordLaneInput>,
+}
+
+/// Was die Akkord Spur zum Zeichnen braucht.
+#[derive(Clone)]
+pub struct ChordLaneInput {
+    /// Die erkannten Blöcke, nach Beginn sortiert.
+    pub blocks: Arc<Vec<ChordBlock>>,
+    /// Name der Bezugsspur, `None` ohne Audio Spur.
+    pub reference: Option<String>,
+    /// Der Block unter dem Zeiger.
+    pub hover: Option<usize>,
 }
 
 /// Was beim Zeichnen eines Audio Clips zum Gain gehört.
@@ -989,6 +1003,102 @@ fn paint_header(
     if let Some(hint) = section_hint(sections) {
         paint_hint(hint, cy, frame, hsla(t.text_muted), window, cx);
     }
+
+    if let Some(chords) = &input.chords {
+        paint_chord_lane(chords, input, viewport, frame, window, cx);
+    }
+}
+
+/// Höhe der Schrift der Akkordnamen.
+const CHORD_FONT: f32 = 12.0;
+/// Waagrechter Innenabstand des Namens im Block.
+const CHORD_PAD_X: f32 = 5.0;
+/// Kleinste Deckkraft der Schrift bei Zuverlässigkeit 0.
+const CHORD_MIN_ALPHA: f32 = 0.45;
+
+/// Die Akkord Spur unter den Sektionen: Blöcke mit Namen, gedämpft nach Zuverlässigkeit, dazu
+/// die Beschriftung "erkannt", damit niemand die Spur für bearbeitbar hält. Sie liegt in den
+/// unteren [`CHORD_LANE_H`] Pixeln des Kopfbereichs.
+fn paint_chord_lane(
+    chords: &ChordLaneInput,
+    input: &TimelineInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = &input.theme;
+    let top = HEADER_H;
+    let cy = top + CHORD_LANE_H / 2.0;
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(0.0, top, frame.width, CHORD_LANE_H)),
+        hsla(t.ruler),
+    ));
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(0.0, top + CHORD_LANE_H - 1.0, frame.width, 1.0)),
+        hsla(t.border),
+    ));
+    for (ix, block) in chords.blocks.iter().enumerate() {
+        let x0 = viewport.tick_to_x(block.start) as f32;
+        let x1 = viewport.tick_to_x(block.end) as f32;
+        if !(x0.is_finite() && x1.is_finite()) || x1 < 0.0 || x0 > frame.width {
+            continue;
+        }
+        let (x0, x1) = (x0.round(), x1.round());
+        let rect = frame.bounds(Rect::new(
+            x0,
+            top + 2.0,
+            (x1 - x0 - 1.0).max(1.0),
+            CHORD_LANE_H - 4.0,
+        ));
+        let fill_color = if chords.hover == Some(ix) {
+            hsla(t.accent).opacity(0.45)
+        } else {
+            hsla(t.control)
+        };
+        window.paint_quad(quad(
+            rect,
+            Corners::all(px(3.0)),
+            fill_color,
+            Edges::all(px(1.0)),
+            hsla(t.border_strong),
+            BorderStyle::Solid,
+        ));
+        if let Some(label) = &block.label {
+            let alpha =
+                CHORD_MIN_ALPHA + (1.0 - CHORD_MIN_ALPHA) * block.confidence.clamp(0.0, 1.0);
+            window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
+                paint_text(
+                    &SharedString::from(label.clone()),
+                    CHORD_FONT,
+                    FontWeight::MEDIUM,
+                    hsla(t.text).opacity(alpha),
+                    frame.pt((x0.max(0.0)) + CHORD_PAD_X, cy),
+                    window,
+                    cx,
+                );
+            });
+        }
+    }
+    // Beschriftung links über den Blöcken, mit eigenem Grund.
+    let text = match &chords.reference {
+        Some(name) => format!("Akkord Spur \u{b7} erkannt \u{b7} {name}"),
+        None => "Akkord Spur \u{b7} erkannt \u{b7} keine Audio Spur".to_string(),
+    };
+    let w = (text.chars().count() as f32 * 6.0 + 12.0).min(frame.width);
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(0.0, top + 1.0, w, CHORD_LANE_H - 2.0)),
+        hsla(t.ruler).opacity(0.9),
+    ));
+    paint_text(
+        &SharedString::from(text),
+        FONT_SMALL,
+        FontWeight::NORMAL,
+        hsla(t.text_muted),
+        frame.pt(6.0, cy),
+        window,
+        cx,
+    );
 }
 
 /// Marker in ihrer Spur: eine Stange und ein Fähnchen mit dem Namen. Ein Fähnchen endet vor dem

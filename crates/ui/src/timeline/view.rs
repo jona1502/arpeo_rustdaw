@@ -88,7 +88,7 @@ use super::transients::{
     DEFAULT_STRENGTH, Magnets, STRENGTH_STEP, TransientMap, magnet_radius, menu_extras,
 };
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
-use crate::design::{FONT_LABEL, FONT_SMALL, HEADER_H};
+use crate::design::{CHORD_LANE_H, FONT_LABEL, FONT_SMALL, HEADER_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::clip_load::ClipLoads;
@@ -97,6 +97,7 @@ use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
 
+mod chordlane;
 mod fade;
 mod gain;
 mod looping;
@@ -170,6 +171,14 @@ pub enum TimelineEvent {
         /// Empfindlichkeit zwischen 0 und 1.
         sensitivity: f32,
     },
+    /// Die Akkord Spur oder ihre Bezugsspur hat sich geändert. Der Besitzer besorgt die Blöcke
+    /// (aus dem Zwischenspeicher oder per Erkennung) und ruft [`TimelineView::set_chord_blocks`].
+    ChordLaneChanged {
+        /// Die Spur ist an.
+        on: bool,
+        /// Die gewählte Bezugsspur, `None` heißt die erste Audio Spur.
+        choice: Option<TrackId>,
+    },
     /// Mitlaufen wurde ein oder aus geschaltet (Kürzel oder Aufruf von außen). Die Werkzeugleiste
     /// zeigt den Zustand, der Besitzer gibt ihn dorthin weiter.
     FollowChanged(bool),
@@ -236,6 +245,8 @@ enum MenuTarget {
     Section(SectionId),
     /// Ein Marker.
     Marker(MarkerId),
+    /// Die Akkord Spur: Wahl der Bezugsspur.
+    ChordLane,
     /// Ein Clip. `playhead` und `split` (gerasteter Tick unter dem Zeiger) gelten für den
     /// Moment des Rechtsklicks, damit das Menü beim Zeichnen nicht springt.
     Clip {
@@ -352,6 +363,16 @@ pub struct TimelineView {
     transient_map: Arc<TransientMap>,
     /// Stärke des Quantisierens in Prozent.
     quantize_pct: u8,
+    /// Die Akkord Spur ist an.
+    chord_on: bool,
+    /// Gewählte Bezugsspur (Sitzungszustand), `None` heißt die erste Audio Spur.
+    chord_choice: Option<TrackId>,
+    /// Name der Bezugsspur für die Beschriftung.
+    chord_reference: Option<String>,
+    /// Erkannte Blöcke, von der Song Seite gerechnet.
+    chord_blocks: Arc<Vec<crate::chords::ChordBlock>>,
+    /// Block unter dem Zeiger und dessen x für den Hinweis.
+    chord_hover: Option<(usize, f32)>,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -414,6 +435,11 @@ impl TimelineView {
             transient_step: DEFAULT_STEP,
             transient_map: Arc::new(TransientMap::default()),
             quantize_pct: DEFAULT_STRENGTH,
+            chord_on: false,
+            chord_choice: None,
+            chord_reference: None,
+            chord_blocks: Arc::new(Vec::new()),
+            chord_hover: None,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -455,11 +481,13 @@ impl TimelineView {
         self.snap
     }
 
-    /// Höhe des Kopfbereichs (Lineal, Sektionen) über den Zeilen: [`HEADER_H`].
+    /// Höhe des Kopfbereichs (Lineal, Sektionen, bei eingeschalteter Akkord Spur diese) über den
+    /// Zeilen: [`HEADER_H`] plus [`CHORD_LANE_H`].
     ///
     /// [`HEADER_H`]: crate::design::HEADER_H
+    /// [`CHORD_LANE_H`]: crate::design::CHORD_LANE_H
     pub fn header_h(&self) -> f32 {
-        HEADER_H
+        HEADER_H + if self.chord_on { CHORD_LANE_H } else { 0.0 }
     }
 
     /// Tauscht das Projekt, etwa nach einem Edit. Cache Einträge entfernter Clips verfallen,
@@ -986,7 +1014,8 @@ impl TimelineView {
             || self.loop_edge_at(x, y);
         let gain_hover = self.update_gain_hover(x, y);
         let fade_hover = self.update_fade_hover(x, y);
-        if edge != self.hover_edge || gain_hover || fade_hover {
+        let chord_hover = self.update_chord_hover(x, y);
+        if edge != self.hover_edge || gain_hover || fade_hover || chord_hover {
             self.hover_edge = edge;
             cx.notify();
         }
@@ -1176,6 +1205,13 @@ impl TimelineView {
         // Der obere Streifen des Lineals gehört dem Schleifenbereich, der Rest setzt den Kopf.
         if self.is_loop_strip(y) && x.is_finite() {
             self.on_loop_down(x, event.click_count, cx);
+            cx.notify();
+            return;
+        }
+        // Die Akkord Spur ist nur zum Ansehen: ein Klick setzt den Kopf, ein Doppelklick wählt
+        // den Bereich des Akkords.
+        if self.is_chord_lane(y) && x.is_finite() {
+            self.on_chord_down(x, event.click_count, event.modifiers.alt, cx);
             cx.notify();
             return;
         }
@@ -1391,6 +1427,14 @@ impl TimelineView {
             window.focus(focus, cx);
         }
         let (x, y) = self.local(event.position);
+        if self.is_chord_lane(y) {
+            self.menu = Some(Menu {
+                at: event.position,
+                target: MenuTarget::ChordLane,
+            });
+            cx.notify();
+            return;
+        }
         if let Some(id) = self.marker_at(x, y) {
             self.menu = Some(Menu {
                 at: event.position,
@@ -1811,6 +1855,7 @@ impl Render for TimelineView {
             loads: self.clip_loads.clone(),
             load_phase: load_phase(self.load_epoch.elapsed()),
             transients: self.transient_on.then(|| self.transient_map.clone()),
+            chords: self.chord_input(),
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
@@ -1876,8 +1921,13 @@ impl Render for TimelineView {
             ))
             // Verlässt der Zeiger die Zeitleiste, verschwindet der Gain Griff des Clips darunter.
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered && (this.hover_clip.is_some() || this.hover_handle || this.hover_fade)
+                if !*hovered
+                    && (this.hover_clip.is_some()
+                        || this.hover_handle
+                        || this.hover_fade
+                        || this.chord_hover.is_some())
                 {
+                    this.chord_hover = None;
                     this.hover_clip = None;
                     this.hover_handle = false;
                     this.hover_fade = false;
@@ -1978,8 +2028,12 @@ impl Render for TimelineView {
                 }
             }
         }
+        if let Some(tip) = self.render_chord_tip() {
+            root = root.child(tip);
+        }
         if let Some(menu) = &self.menu {
             root = match menu.target {
+                MenuTarget::ChordLane => root.child(self.render_chord_menu(menu.at, cx)),
                 MenuTarget::Section(_) => root.child(self.render_menu(menu.at, cx)),
                 MenuTarget::Marker(_) => root.child(self.render_marker_menu(menu.at, cx)),
                 MenuTarget::Clip {

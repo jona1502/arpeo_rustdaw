@@ -35,9 +35,9 @@ use crate::commands::{
     TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
     TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
     VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    VIEW_TOGGLE_TRANSIENTS, default_registry,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -967,7 +967,9 @@ impl Shell {
 
     /// Reicht die Akkord Erkennung an die Shell weiter (siehe [`ChordAnalyzer`]). Ohne sie
     /// meldet das Panel, dass nichts angeschlossen ist.
-    pub fn set_chord_analyzer(&mut self, analyzer: Arc<dyn ChordAnalyzer>) {
+    pub fn set_chord_analyzer(&mut self, analyzer: Arc<dyn ChordAnalyzer>, cx: &mut Context<Self>) {
+        self.song_page
+            .update(cx, |page, _| page.set_chord_analyzer(analyzer.clone()));
         self.chord_analyzer = analyzer;
     }
 
@@ -1713,6 +1715,9 @@ impl Shell {
             VIEW_TOGGLE_TRANSIENTS if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.toggle_transients(cx)),
+            VIEW_TOGGLE_CHORD_TRACK if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.toggle_chord_lane(cx)),
             EDIT_SPLIT_TRANSIENTS if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.split_at_transients(cx)),

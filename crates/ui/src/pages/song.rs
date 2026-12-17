@@ -28,7 +28,7 @@ use gpui::{
 use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
-use crate::design::{RULER_H, TRACK_HEADER_H};
+use crate::design::{CHORD_LANE_H, RULER_H, TRACK_HEADER_H};
 use crate::history::{
     AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
 };
@@ -90,6 +90,7 @@ use crate::transients::{
 };
 use crate::widgets::slider::{Scale, SliderState};
 
+mod chords;
 mod transients;
 
 /// Ereignis der Song Seite an die Shell.
@@ -304,6 +305,14 @@ pub struct SongPage {
     transient_on: bool,
     /// Empfindlichkeit der Erkennung (Spiegel der Zeitleiste).
     transient_sensitivity: f32,
+    /// Erkennt die Akkorde der Bezugsspur, dieselbe Erkennung wie das Akkord Panel.
+    chord_analyzer: Arc<dyn crate::chords::ChordAnalyzer>,
+    /// Zwischenspeicher und Buchführung der Analysen der Akkord Spur.
+    chord_jobs: Rc<RefCell<crate::song::chord_feed::LaneJobs>>,
+    /// Die Akkord Spur ist an (Spiegel der Zeitleiste).
+    chord_on: bool,
+    /// Gewählte Bezugsspur (Spiegel der Zeitleiste), `None` heißt die erste Audio Spur.
+    chord_choice: Option<TrackId>,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -386,6 +395,10 @@ impl SongPage {
             transient_detector: Arc::new(NoTransientDetector),
             transient_cache: Rc::new(RefCell::new(TransientCache::default())),
             transient_on: false,
+            chord_analyzer: Arc::new(crate::chords::NoAnalyzer),
+            chord_jobs: Rc::new(RefCell::new(crate::song::chord_feed::LaneJobs::new())),
+            chord_on: false,
+            chord_choice: None,
             transient_sensitivity: sensitivity_of(DEFAULT_STEP),
         }
     }
@@ -695,6 +708,8 @@ impl SongPage {
         // Neue Clips können neue Dateien bringen, geänderte stehen an anderen Stellen.
         self.start_transient_jobs(cx);
         self.refresh_transient_map(cx);
+        self.start_chord_jobs(cx);
+        self.refresh_chord_lane(cx);
         let snapshot = Arc::new(ordered_project(&self.project));
         self.timeline
             .update(cx, |timeline, cx| timeline.set_project(snapshot, cx));
@@ -1808,6 +1823,9 @@ impl SongPage {
                     .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
                 cx.emit(SongEvent::Seek(tick));
             }
+            TimelineEvent::ChordLaneChanged { on, choice } => {
+                self.request_chord_lane(*on, *choice, cx)
+            }
             TimelineEvent::TransientsChanged { on, sensitivity } => {
                 self.request_transients(*on, *sensitivity, cx)
             }
@@ -1929,7 +1947,9 @@ impl Render for SongPage {
         }
         let t = self.theme;
         let border = Hsla::from(t.border);
-        let header_h = TRACK_HEADER_H;
+        // Bei eingeschalteter Akkord Spur ist der Kopf der Zeitleiste um sie höher, die Zeilen der
+        // Spurliste rücken mit.
+        let header_h = TRACK_HEADER_H + if self.chord_on { CHORD_LANE_H } else { 0.0 };
         let cols = self.column_widths();
         let header =
             track_list::header(&t, header_h, self.insert_window, self.send_window, cols, cx);

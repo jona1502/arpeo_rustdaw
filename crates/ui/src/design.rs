@@ -44,6 +44,9 @@ pub const MARKER_LANE_H: f32 = 14.0;
 /// hoch wie der Kopf der Spurliste samt Lineal Platz, damit die Zeilen beider Seiten auf einer
 /// Höhe beginnen.
 pub const HEADER_H: f32 = SECTION_TOP + SECTION_H;
+/// Höhe der Akkord Spur (erkannte Akkorde der Bezugsspur) unter den Sektionen. Sie vergrößert
+/// den Kopfbereich der Zeitleiste und der Spurliste nur, solange sie eingeschaltet ist.
+pub const CHORD_LANE_H: f32 = 20.0;
 /// Lücke zwischen zwei Sektionsblöcken (Entwurf: Block endet bei x=864, nächster beginnt 866).
 pub const SECTION_GAP: f32 = 2.0;
 /// Eckenradius der Sektionsblöcke.
