@@ -95,13 +95,16 @@ pub struct Track {
     pub inserts: [Slot; INSERT_SLOTS],
     /// Send Plätze A bis J.
     pub sends: [Send; SEND_SLOTS],
+    /// Ausgang nach dem Fader: `None` für den Master, sonst eine Bus Spur. Erlaubte Ziele prüft
+    /// `Project::check_output`. Ein älterer Stand ohne diese Angabe geht auf den Master.
+    pub output: Option<TrackId>,
     /// Clips in der Reihenfolge, in der sie angelegt wurden, nicht nach Zeit sortiert.
     pub clips: Vec<Clip>,
 }
 
 impl Track {
     /// Legt eine Spur an: nicht stumm, nicht solo, nicht scharf, 0 dB, Mitte, alle Plätze
-    /// frei, ohne Clips.
+    /// frei, Ausgang auf den Master, ohne Clips.
     #[must_use]
     pub fn new(id: TrackId, name: impl Into<String>, color: Rgb, kind: TrackKind) -> Self {
         Self {
@@ -116,6 +119,7 @@ impl Track {
             pan: 0.0,
             inserts: std::array::from_fn(|_| Slot::Empty),
             sends: [Send::default(); SEND_SLOTS],
+            output: None,
             clips: Vec::new(),
         }
     }
@@ -178,6 +182,7 @@ mod tests {
         assert_eq!(track.sends.len(), 10);
         assert!(track.sends.iter().all(|s| *s == Send::default()));
         assert!(track.sends.iter().all(|s| s.target.is_none()));
+        assert_eq!(track.output, None, "auf den Master");
         assert!(track.clips.is_empty());
     }
 
