@@ -29,6 +29,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0023 | Plugin Prozess Modell (Vorschlag) | [0023-plugin-process-model.md](0023-plugin-process-model.md) |
 | 0024 | Audio Graph im Callback (Vorschlag) | [0024-graph-in-callback.md](0024-graph-in-callback.md) |
 | 0025 | Zeit Dehnung (Vorschlag) | [0025-time-stretch.md](0025-time-stretch.md) |
+| 0026 | Disk Streaming | [0026-disk-streaming.md](0026-disk-streaming.md) |
 
 ## Vorlage
 
