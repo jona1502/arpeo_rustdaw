@@ -89,6 +89,7 @@ pub fn add_clicks(plan: &mut Plan, project: &Project) {
                 (&beat, BEAT_GAIN)
             };
             plan.clicks.push(AudioRegion {
+                fade: Default::default(),
                 start_sample: sample,
                 len_samples: audio.len() as u64,
                 source_offset_samples: 0,
@@ -123,6 +124,7 @@ mod tests {
         let mut plan = build_plan(1, SR, project, &[], |_| None);
         plan.tracks = vec![PlanTrack::default()];
         plan.regions.push(AudioRegion {
+            fade: Default::default(),
             start_sample: 0,
             len_samples: 10,
             source_offset_samples: 0,

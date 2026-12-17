@@ -17,6 +17,7 @@ const LONG: u64 = 400_000;
 
 fn dc(track: usize, level: f32) -> AudioRegion {
     AudioRegion {
+        fade: Default::default(),
         start_sample: 0,
         len_samples: LONG,
         source_offset_samples: 0,

@@ -114,6 +114,7 @@ pub fn build_plan(
                 continue;
             }
             plan.regions.push(AudioRegion {
+                fade: Default::default(),
                 start_sample: start,
                 len_samples: len,
                 source_offset_samples: offset,
@@ -334,6 +335,36 @@ pub(crate) mod tests {
         assert_eq!(r.source_offset_samples, 0);
         assert_eq!(r.track, 0);
         assert!((r.gain - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fades_become_samples_relative_to_the_region_and_the_clip_end() {
+        let mut p = project(120.0);
+        // 960 Ticks = 24000 Samples bei 120 BPM. Clip 1920 Ticks lang.
+        add_clip(&mut p, 0, 1, (960, 1920, 0), 0.0);
+        p.tracks[0].clips[0].content = ClipContent::Audio {
+            asset: AssetId(1),
+            gain_db: 0.0,
+            fades: rustdaw_model::Fades {
+                fade_in: Tick(96),
+                fade_out: Tick(480),
+                curve: rustdaw_model::FadeCurve::EqualPower,
+            },
+        };
+        let plan = plan_with(&p, &[], 96_000);
+        let f = one_region(&plan).fade;
+        assert_eq!(f.in_len, 2400);
+        assert_eq!(f.out_len, 12_000);
+        assert_eq!(f.out_from, 48_000 - 12_000);
+        assert_eq!(f.shape, rustdaw_engine::FadeShape::EqualPower);
+    }
+
+    #[test]
+    fn a_clip_without_fades_has_no_region_fade() {
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 1, (0, 1920, 0), 0.0);
+        let plan = plan_with(&p, &[], 96_000);
+        assert!(one_region(&plan).fade.is_none());
     }
 
     #[test]
