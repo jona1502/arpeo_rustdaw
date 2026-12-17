@@ -27,21 +27,45 @@ pub const LOAD_SEGMENT: f32 = 0.3;
 
 /// Stelle der Animation zwischen 0 (einschließlich) und 1 (ausschließlich) nach `elapsed`.
 pub fn load_phase(elapsed: Duration) -> f32 {
-    let _ = elapsed;
-    0.0
+    let period = LOAD_PERIOD.as_millis();
+    let within = elapsed.as_millis() % period;
+    (within as f64 / period as f64) as f32
 }
 
 /// Balken und laufendes Stück im Clip `clip` bei `phase`, `None` wenn der Clip zu klein ist.
 /// Das Stück läuft von links hinein und rechts hinaus und bleibt im Balken.
 pub fn load_bar(clip: Rect, phase: f32) -> Option<(Rect, Rect)> {
-    let _ = (clip, phase);
-    None
+    let width = clip.w - 2.0 * LOAD_BAR_INSET;
+    if width < 4.0 || clip.h < LOAD_BAR_H + 2.0 * LOAD_BAR_INSET + 2.0 {
+        return None;
+    }
+    let bar = Rect::new(
+        clip.x + LOAD_BAR_INSET,
+        clip.y + clip.h - LOAD_BAR_INSET - LOAD_BAR_H,
+        width,
+        LOAD_BAR_H,
+    );
+    // Die rechte Kante des Stücks läuft von der linken Kante des Balkens bis eine Stückbreite
+    // hinter die rechte, dort abgeschnitten.
+    let segment = width * LOAD_SEGMENT;
+    let phase = if phase.is_finite() {
+        phase.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let right = bar.x + phase * (width + segment);
+    let left = (right - segment).max(bar.x);
+    let right = right.min(bar.x + width);
+    Some((bar, Rect::new(left, bar.y, right - left, LOAD_BAR_H)))
 }
 
 /// Beschriftung eines gescheiterten Clips, unter dem Zeiger mit Grund.
 pub fn failed_label(reason: &str, hovered: bool) -> String {
-    let _ = (reason, hovered);
-    String::new()
+    if hovered && !reason.is_empty() {
+        format!("{FAILED_LABEL}: {reason}")
+    } else {
+        FAILED_LABEL.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -49,7 +73,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_phase_wraps_every_period() {
         assert_eq!(load_phase(Duration::ZERO), 0.0);
         assert!((load_phase(LOAD_PERIOD / 2) - 0.5).abs() < 1e-6);
@@ -63,7 +86,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_bar_sits_at_the_bottom_and_the_segment_stays_inside() {
         let clip = Rect::new(100.0, 20.0, 200.0, 60.0);
         let (bar, _) = load_bar(clip, 0.0).expect("groß genug");
@@ -87,14 +109,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn tiny_clips_get_no_bar() {
         assert!(load_bar(Rect::new(0.0, 0.0, 10.0, 60.0), 0.5).is_none());
         assert!(load_bar(Rect::new(0.0, 0.0, 200.0, 8.0), 0.5).is_none());
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_failed_clip_names_its_reason_under_the_pointer() {
         assert_eq!(failed_label("Datei fehlt", false), FAILED_LABEL);
         assert_eq!(failed_label("Datei fehlt", true), "Fehler: Datei fehlt");

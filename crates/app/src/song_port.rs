@@ -241,8 +241,13 @@ pub fn spawn_with_status(
     plans: PlanOutbox,
     status: LoadStatus,
 ) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
-    let _ = status;
-    spawn(sample_rate, plans)
+    let loader = ClipLoader::new(sample_rate, DEFAULT_WORKERS)?;
+    let (sink, rx) = ChannelSink::channel();
+    let mut owner = SongOwner::new(loader);
+    let thread = std::thread::Builder::new()
+        .name("rustdaw-song".to_string())
+        .spawn(move || run(&mut owner, &rx, &plans, &status))?;
+    Ok((sink, thread))
 }
 
 /// Startet den Besitzer in einem eigenen Thread mit einem Lader für die Engine Rate
@@ -252,18 +257,13 @@ pub fn spawn(
     sample_rate: u32,
     plans: PlanOutbox,
 ) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
-    let loader = ClipLoader::new(sample_rate, DEFAULT_WORKERS)?;
-    let (sink, rx) = ChannelSink::channel();
-    let mut owner = SongOwner::new(loader);
-    let thread = std::thread::Builder::new()
-        .name("rustdaw-song".to_string())
-        .spawn(move || run(&mut owner, &rx, &plans))?;
-    Ok((sink, thread))
+    spawn_with_status(sample_rate, plans, LoadStatus::new())
 }
 
 /// Schleife des Threads: wartet auf Nachrichten, schaut nach Ladevorgängen, solange etwas lädt,
-/// schickt einen neuen Plan, sobald er fällig ist, und endet, wenn alle Sender weg sind.
-fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox) {
+/// schickt einen neuen Plan, sobald er fällig ist, meldet danach den Ladezustand und endet, wenn
+/// alle Sender weg sind.
+fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox, status: &LoadStatus) {
     loop {
         let message = if owner.sync().loader().is_idle() {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -306,6 +306,10 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox) {
             }
             None => {}
         }
+        // Erst nach dem Senden: "nichts lädt" heißt für die Oberfläche, der Plan mit allen
+        // Clips ist schon unterwegs.
+        let revision = owner.latest().map_or(0, |s| s.revision);
+        status.publish(revision, owner.sync().loader());
     }
 }
 
@@ -501,7 +505,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_status_reports_loading_until_the_plan_with_the_clip_is_sent() {
         use rustdaw_ui::song::clip_load::{ClipLoad, ClipLoadPort};
         let dir = temp_dir("statusthread");

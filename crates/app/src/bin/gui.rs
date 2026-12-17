@@ -15,7 +15,9 @@
 //! ([`rustdaw_app::song_port`]), der die benutzten Audio Dateien auf die Rate der Engine lädt,
 //! daraus den Wiedergabeplan baut und ihn über die Brücke an die Engine schickt
 //! ([`rustdaw_app::plan_link`]). Eine neue Rate in den Audio Einstellungen lädt neu. Fehler beim
-//! Laden stehen einmal auf stderr. Die Mock Engine lädt nichts.
+//! Laden stehen einmal auf stderr. Den Ladezustand meldet der Thread an die Oberfläche
+//! ([`rustdaw_app::clip_status`]): ladende Clips sind gekennzeichnet, Play wartet auf sie. Die
+//! Mock Engine lädt nichts.
 //!
 //! Die Mock Engine zeigt dieselben Zeilen wie die Demo der echten Engine (kick, snare, hat),
 //! siehe [`rustdaw_ui::mock::demo_rows`].
@@ -27,6 +29,7 @@ use rustdaw_app::audio_conf;
 use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::cached_probe::CachedProbe;
+use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::song_port;
@@ -39,6 +42,7 @@ use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::master_loudness::{MasterLoudness, NoLoudness};
 use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
+use rustdaw_ui::song::clip_load::{ClipLoadPort, NoLoads};
 use rustdaw_ui::song::import::AudioProbe;
 use rustdaw_ui::song::publish::{NoSink, SongSink};
 use rustdaw_ui::step_grid::TrackRow;
@@ -56,9 +60,17 @@ type Started = (
     Vec<TrackRow>,
     AudioInfo,
     Rc<dyn AudioDevices>,
-    Rc<dyn SongSink>,
+    Song,
     Rc<dyn MasterLoudness>,
 );
+
+/// Empfänger für den Stand des Songs und der Ladezustand seiner Audio Dateien.
+type Song = (Rc<dyn SongSink>, Rc<dyn ClipLoadPort>);
+
+/// Ohne Clip Lader: nichts wird geladen, Play wartet nie.
+fn no_song() -> Song {
+    (Rc::new(NoSink), Rc::new(NoLoads))
+}
 
 fn mock() -> Started {
     let rows = demo_rows();
@@ -67,29 +79,30 @@ fn mock() -> Started {
         rows,
         AudioInfo::mock(),
         Rc::new(MockDevices::new()),
-        Rc::new(NoSink),
+        no_song(),
         Rc::new(NoLoudness),
     )
 }
 
 /// Empfänger für den Stand des Songs: ein eigener Thread mit dem Clip Lader für die Rate der
-/// Engine, der den Plan baut und über die Brücke an die Engine schickt. Ohne Gerät (Rate 0)
-/// oder wenn er nicht startet, lädt die app nichts.
-fn song_sink(bridge: &EngineBridge, sample_rate: u32) -> Rc<dyn SongSink> {
+/// Engine, der den Plan baut und über die Brücke an die Engine schickt, dazu sein Ladezustand
+/// für die Oberfläche. Ohne Gerät (Rate 0) oder wenn er nicht startet, lädt die app nichts.
+fn song_sink(bridge: &EngineBridge, sample_rate: u32) -> Song {
     if sample_rate == 0 {
-        return Rc::new(NoSink);
+        return no_song();
     }
     let (outbox, mut inbox) = plan_channel();
-    match song_port::spawn(sample_rate, outbox) {
+    let status = LoadStatus::new();
+    match song_port::spawn_with_status(sample_rate, outbox, status.clone()) {
         // Der Thread endet von selbst, wenn Oberfläche und Brücke ihre Sender fallen lassen.
         Ok((sink, _thread)) => {
             inbox.on_engine_rate(sink.rate_notifier());
             bridge.connect_plans(inbox);
-            Rc::new(sink)
+            (Rc::new(sink), Rc::new(status))
         }
         Err(err) => {
             eprintln!("rustdaw: kein Clip Lader ({err}), Audio Clips werden nicht geladen");
-            Rc::new(NoSink)
+            no_song()
         }
     }
 }
@@ -145,7 +158,7 @@ fn main() {
     // Vor jedem weiteren Thread: das Ziel für PipeWire anlegen, das der Stream Thread später
     // beim Wechsel des Geräts setzt.
     rustdaw_app::stream_host::prepare_target();
-    let (link, rows, audio, devices, song, loudness): Started = if mock_requested() {
+    let (link, rows, audio, devices, (song, clip_loads), loudness): Started = if mock_requested() {
         eprintln!("rustdaw: Mock Engine (kein Audio), angefordert");
         mock()
     } else {
@@ -188,6 +201,7 @@ fn main() {
             detector,
             song,
             loudness,
+            clip_loads,
         },
     );
 }

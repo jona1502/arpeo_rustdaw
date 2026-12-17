@@ -20,7 +20,8 @@ use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
 use crate::bpm_ask::BpmAnswer;
 use crate::design::{
-    FONT_CHIP, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL, TRANSPORT_BUTTON, TRANSPORT_H,
+    FONT_CHIP, FONT_SMALL, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL, TRANSPORT_BUTTON,
+    TRANSPORT_H,
 };
 use crate::dock::{DockLayout, DockSide};
 use crate::pages::{Page, switcher};
@@ -28,6 +29,9 @@ use crate::shell::Shell;
 use crate::theme::{Color, Theme};
 use crate::timeline::viewport::Snap;
 use crate::transport::{BPM_STEP, BPM_STEP_FAST, TransportState};
+
+/// Beschriftung unter Play, solange es auf ladende Audio Quellen wartet.
+pub const PLAY_WAITING_LABEL: &str = "Lädt…";
 
 /// Was die Transportleiste pro Bild braucht, aus der Shell zusammengestellt.
 pub struct TransportBarProps<'a> {
@@ -37,6 +41,8 @@ pub struct TransportBarProps<'a> {
     pub theme: &'a Theme,
     /// Play und Tempo, wie die Engine sie bestätigt hat.
     pub transport: &'a TransportState,
+    /// Play wartet auf ladende Audio Quellen, der Knopf zeigt "Lädt…".
+    pub play_waiting: bool,
     /// Position des Abspielkopfs, derselbe Tick, den die Zeitleiste zeichnet.
     pub playhead: Tick,
     /// Aktive Seite für den Umschalter.
@@ -64,8 +70,30 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         // Zum Anfang: ein Sprung auf Tick 0 (`Command::Seek`), die Wiedergabe läuft weiter.
         cx.listener(|shell, _, _window, cx| shell.go_to_start(cx)),
     );
-    let play = icon_button("tr-play", Icon::PlayFilled, t.accent, playing, &t)
-        .on_click(cx.listener(|shell, _, _window, cx| shell.play(cx)));
+    let waiting = props.play_waiting;
+    let play = icon_button(
+        "tr-play",
+        Icon::PlayFilled,
+        t.accent,
+        playing || waiting,
+        &t,
+    )
+    .relative()
+    .when(waiting, |b| {
+        b.child(
+            div()
+                .absolute()
+                .left(px(-8.0))
+                .w(px(TRANSPORT_BUTTON + 16.0))
+                .top(px(TRANSPORT_BUTTON - 4.0))
+                .flex()
+                .justify_center()
+                .text_size(px(FONT_SMALL))
+                .text_color(Hsla::from(t.accent))
+                .child(PLAY_WAITING_LABEL),
+        )
+    })
+    .on_click(cx.listener(|shell, _, _window, cx| shell.play(cx)));
     let stop = icon_button("tr-stop", Icon::Square, t.text, false, &t)
         .on_click(cx.listener(|shell, _, _window, cx| shell.stop(cx)));
     let record = icon_button("tr-rec", Icon::Circle, t.rec, chrome.recording, &t)

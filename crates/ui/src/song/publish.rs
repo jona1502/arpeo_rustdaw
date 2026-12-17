@@ -146,8 +146,7 @@ impl SongFeed {
 
     /// Ob der Stand zu `key` schon gemeldet ist, also nichts Neueres mehr aussteht.
     pub fn is_current(&self, key: SongKey) -> bool {
-        let _ = key;
-        true
+        self.sent == Some(key)
     }
 
     /// Ein Takt: meldet den Stand, wenn sich `key` seit der letzten Meldung geändert hat, nichts
@@ -382,7 +381,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_key_is_current_only_once_it_is_published() {
         let rec = Rc::new(Recording::default());
         let mut feed = feed(&rec);

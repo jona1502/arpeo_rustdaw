@@ -47,13 +47,17 @@ pub struct ClipLoads {
 impl ClipLoads {
     /// Zustand der Quelle `asset`, `None` wenn sie bereit (oder unbekannt) ist.
     pub fn state(&self, asset: AssetId) -> Option<&ClipLoad> {
-        let _ = asset;
-        None
+        self.entries
+            .binary_search_by_key(&asset, |(id, _)| *id)
+            .ok()
+            .map(|i| &self.entries[i].1)
     }
 
     /// Ob irgendeine Quelle noch lädt.
     pub fn any_loading(&self) -> bool {
-        false
+        self.entries
+            .iter()
+            .any(|(_, state)| matches!(state, ClipLoad::Loading))
     }
 }
 
@@ -111,7 +115,15 @@ impl ClipLoadFeed {
 
     /// Liest die Meldung neu, wenn sich die Version geändert hat. `true`, wenn neu gelesen.
     pub fn refresh(&mut self) -> bool {
-        false
+        let version = self.port.version();
+        if self.seen == Some(version) {
+            return false;
+        }
+        self.seen = Some(version);
+        // Hält die Zeitleiste noch die alte Meldung, legt das eine neue an, sonst wird die
+        // vorhandene wiederverwendet. Beides nur bei neuer Version, nie in jedem Takt.
+        self.port.read(Arc::make_mut(&mut self.loads));
+        true
     }
 
     /// Die zuletzt gelesene Meldung. Der `Arc` ist billig weiterzugeben.
@@ -127,8 +139,7 @@ impl ClipLoadFeed {
 /// Bewusst einfach: jede ladende Quelle des Songs hält Play auf, nicht nur Clips nahe am
 /// Abspielkopf.
 pub fn play_ready(loads: &ClipLoads, published: u64, song_current: bool) -> bool {
-    let _ = (loads, published, song_current);
-    true
+    !loads.tracking || (song_current && loads.revision >= published && !loads.any_loading())
 }
 
 /// Ein zurückgehaltenes Play.
@@ -161,19 +172,29 @@ impl PlayWait {
 
     /// Play ist gedrückt. `true`: sofort spielen, sonst wartet es ab jetzt.
     pub fn request(&mut self, now: Instant, ready: bool) -> bool {
-        let _ = (now, ready);
-        true
+        if ready {
+            self.since = None;
+            return true;
+        }
+        self.since = Some(now);
+        false
     }
 
     /// Bricht das Warten ab (Stop, Play noch einmal). `true`, wenn etwas wartete.
     pub fn cancel(&mut self) -> bool {
-        false
+        self.since.take().is_some()
     }
 
     /// Ein Takt: `true`, wenn das wartende Play jetzt losgehen soll, weil alles bereit ist
     /// oder die Wartezeit um ist. Danach wartet nichts mehr.
     pub fn poll(&mut self, now: Instant, ready: bool) -> bool {
-        let _ = (now, ready, self.timeout);
+        let Some(since) = self.since else {
+            return false;
+        };
+        if ready || now.saturating_duration_since(since) >= self.timeout {
+            self.since = None;
+            return true;
+        }
         false
     }
 }
@@ -218,7 +239,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn state_finds_loading_and_failed_sources() {
         let l = loads(1, vec![(2, ClipLoad::Loading), (5, failed("kaputt"))]);
         assert_eq!(l.state(AssetId(2)), Some(&ClipLoad::Loading));
@@ -230,7 +250,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_feed_reads_only_on_a_new_version() {
         let port = Rc::new(Port::default());
         let mut feed = ClipLoadFeed::new(port.clone());
@@ -260,7 +279,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn play_waits_for_the_app_and_for_loading_sources() {
         // Die app hat den gemeldeten Stand noch nicht verarbeitet.
         assert!(!play_ready(&loads(1, vec![]), 2, true));
@@ -279,7 +297,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_ready_song_plays_at_once() {
         let mut w = PlayWait::default();
         assert!(w.request(Instant::now(), true));
@@ -287,7 +304,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_waiting_play_starts_once_everything_is_ready() {
         let t0 = Instant::now();
         let mut w = PlayWait::new(Duration::from_secs(10));
@@ -301,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_waiting_play_starts_after_the_timeout() {
         let t0 = Instant::now();
         let mut w = PlayWait::new(Duration::from_secs(10));
@@ -312,7 +327,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cancel_ends_the_wait() {
         let t0 = Instant::now();
         let mut w = PlayWait::default();

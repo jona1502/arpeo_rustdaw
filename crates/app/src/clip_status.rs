@@ -17,9 +17,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rustdaw_ui::song::clip_load::{ClipLoadPort, ClipLoads};
+use rustdaw_model::AssetId;
+use rustdaw_ui::song::clip_load::{ClipLoad, ClipLoadPort, ClipLoads};
 
-use crate::clip_loader::ClipLoader;
+use crate::clip_loader::{ClipLoader, LoadState};
 
 #[derive(Debug)]
 struct Board {
@@ -58,7 +59,28 @@ impl LoadStatus {
     /// Schreibt den Stand des Laders und die verarbeitete Revision `revision` auf. Der Zähler
     /// steigt nur, wenn sich etwas geändert hat. Thread des Songs, nie im UI Thread.
     pub fn publish(&self, revision: u64, loader: &ClipLoader) {
-        let _ = (revision, loader);
+        let mut entries: Vec<(AssetId, ClipLoad)> = loader
+            .states()
+            .filter_map(|(asset, state)| match state {
+                LoadState::Loading => Some((asset, ClipLoad::Loading)),
+                LoadState::Failed(reason) => Some((asset, ClipLoad::Failed(Arc::from(&**reason)))),
+                LoadState::Ready(_) => None,
+            })
+            .collect();
+        entries.sort_unstable_by_key(|(asset, _)| *asset);
+        let mut loads = self
+            .board
+            .loads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if loads.revision == revision && loads.entries == entries {
+            return;
+        }
+        loads.revision = revision;
+        loads.entries = entries;
+        // Unter der Sperre erhöht: wer die neue Version sieht, liest danach mindestens diesen
+        // Stand.
+        self.board.version.fetch_add(1, Ordering::Release);
     }
 
     /// Die aktuelle Meldung, für Tests.
@@ -87,9 +109,6 @@ impl ClipLoadPort for LoadStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::AssetId;
-    use rustdaw_ui::song::clip_load::ClipLoad;
-
     use crate::clip_loader::DEFAULT_WORKERS;
     use crate::clip_sync::tests::{WAIT, temp_dir, write_fixture};
 
@@ -107,7 +126,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn loading_then_ready_sources_are_reported_and_the_version_moves_only_on_change() {
         let dir = temp_dir("loadstatus");
         let a = write_fixture(&dir, "a.wav", 480);
@@ -136,7 +154,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn failed_sources_carry_their_reason_and_entries_are_sorted() {
         let dir = temp_dir("loadstatusfail");
         let a = write_fixture(&dir, "a.wav", 480);

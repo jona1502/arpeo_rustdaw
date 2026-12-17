@@ -211,6 +211,7 @@ pub fn run_with_detector(
             detector,
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
+            clip_loads: Rc::new(song::clip_load::NoLoads),
         },
     );
 }
@@ -231,11 +232,15 @@ pub struct Ports {
     /// Lautheit des Masters für den Vollbild Mixer (siehe
     /// [`master_loudness::MasterLoudness`]). Gelesen wird nur, solange er offen ist.
     pub loudness: Rc<dyn master_loudness::MasterLoudness>,
+    /// Ladezustand der Audio Quellen, für die Ladeanzeige der Clips und ein Play, das darauf
+    /// wartet (siehe [`song::clip_load::ClipLoadPort`]).
+    pub clip_loads: Rc<dyn song::clip_load::ClipLoadPort>,
 }
 
 impl Default for Ports {
     /// Nichts angebunden: liest keine Dateien, kein Audio System, Einstellungen nur im
-    /// Arbeitsspeicher, keine Tempo Erkennung, kein Empfänger für den Song, keine Lautheit.
+    /// Arbeitsspeicher, keine Tempo Erkennung, kein Empfänger für den Song, keine Lautheit,
+    /// kein Ladezustand.
     fn default() -> Self {
         Self {
             probe: Arc::new(song::import::NoProbe),
@@ -244,6 +249,7 @@ impl Default for Ports {
             detector: Arc::new(tempo_detect::NoDetector),
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
+            clip_loads: Rc::new(song::clip_load::NoLoads),
         }
     }
 }
@@ -264,6 +270,7 @@ pub fn run_with_ports(
         detector,
         song,
         loudness,
+        clip_loads,
     } = ports;
     application()
         .with_assets(assets::Assets)
@@ -296,6 +303,7 @@ pub fn run_with_ports(
                         shell.set_tempo_detector(detector);
                         shell.set_song_sink(song);
                         shell.set_master_loudness(loudness, cx);
+                        shell.set_clip_load_port(clip_loads);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

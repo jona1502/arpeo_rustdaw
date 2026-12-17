@@ -238,6 +238,11 @@ impl ClipLoader {
         self.entries.get(&asset).map(|e| &e.state)
     }
 
+    /// Alle Einträge mit ihrem Zustand, in beliebiger Reihenfolge.
+    pub fn states(&self) -> impl Iterator<Item = (AssetId, &LoadState)> {
+        self.entries.iter().map(|(asset, e)| (*asset, &e.state))
+    }
+
     /// Der Puffer, falls die Quelle bereit ist. Ein Klon des `Arc`, für den Plan.
     pub fn buffer(&self, asset: AssetId) -> Option<Arc<ClipAudio>> {
         match self.state(asset)? {

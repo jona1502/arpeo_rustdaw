@@ -35,6 +35,7 @@ use crate::history::{
 use crate::mixer::FADER_RESET_DB;
 use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
+use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
@@ -1465,6 +1466,13 @@ impl SongPage {
     pub fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
         self.timeline
             .update(cx, |timeline, cx| timeline.set_looping(on, cx));
+    }
+
+    /// Gibt den Ladezustand der Audio Quellen an die Zeitleiste, die ladende und gescheiterte
+    /// Clips kennzeichnet. Zeichnet sie neu (auch für die Ladeanimation).
+    pub fn set_clip_loads(&mut self, loads: Arc<ClipLoads>, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_clip_loads(loads, cx));
     }
 
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
