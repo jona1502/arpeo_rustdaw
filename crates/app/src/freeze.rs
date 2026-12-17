@@ -15,9 +15,7 @@
 //! ein Strom braucht den Lese Thread und die Rechenzeit ist hier egal) und schreibt eine
 //! 32 Bit Float WAV Datei in `~/.local/share/rustdaw/frozen/`.
 
-use rustdaw_engine::{
-    Command, Engine, INSERT_SLOTS, InsertKind, InsertTarget, Plan, command_queue,
-};
+use rustdaw_engine::{Command, Engine, INSERT_SLOTS, InsertKind, InsertTarget, command_queue};
 use rustdaw_io::AudioBuffer;
 use rustdaw_model::{AssetId, Project, Slot, TrackId};
 
@@ -50,27 +48,26 @@ pub struct InsertSetting {
     pub values: Vec<f32>,
 }
 
-/// Die Insert Plätze der Spur aus dem Modell, mit den Werten aus `values_of(Platz, Art)`
-/// (Standardwerte, wo die Oberfläche keine kennt). Fehlt zu einem Namen der eingebaute Effekt,
-/// ist es ein Fehler: die Spur ließe sich nicht so rendern, wie sie klingt.
+/// Die Insert Plätze der Spur aus dem Modell. `resolve(Platz, Name)` liefert die Art der Engine
+/// und die Reglerwerte (Standardwerte, wo die Oberfläche keine kennt). Fehlt zu einem Namen der
+/// eingebaute Effekt, ist es ein Fehler: die Spur ließe sich nicht so rendern, wie sie klingt.
 pub fn insert_settings(
     project: &Project,
     track: TrackId,
-    kind_of: impl Fn(&str) -> Option<InsertKind>,
-    values_of: impl Fn(usize, InsertKind) -> Vec<f32>,
+    resolve: impl Fn(usize, &str) -> Option<(InsertKind, Vec<f32>)>,
 ) -> Result<Vec<InsertSetting>, String> {
     let t = project.track(track).ok_or("Spur nicht gefunden")?;
     let mut out = Vec::new();
     for (slot, s) in t.inserts.iter().enumerate().take(INSERT_SLOTS) {
         if let Slot::Plugin { name, bypass } = s {
-            let kind = kind_of(name).ok_or_else(|| {
+            let (kind, values) = resolve(slot, name).ok_or_else(|| {
                 format!("Plugin „{name}“ wird offline nicht gerendert, daher nicht einfrierbar")
             })?;
             out.push(InsertSetting {
                 slot,
                 kind,
                 bypass: *bypass,
-                values: values_of(slot, kind),
+                values,
             });
         }
     }
@@ -91,24 +88,246 @@ pub fn render_track(
     audio: impl FnMut(AssetId) -> Option<Source>,
     progress: &dyn Fn(f32),
 ) -> Result<AudioBuffer, String> {
-    let _ = (
-        project,
-        track,
+    let source = project.track(track).ok_or("Spur nicht gefunden")?;
+    // Ein Projekt aus zwei Kopien der Spur: Pan ganz links und ganz rechts (siehe Moduldoku).
+    // Alles, was hinter der Spur liegt, entfällt, ihre Werte setzt der Plan unten.
+    let mut left = source.clone();
+    left.output = None;
+    left.sends = Default::default();
+    left.mute = false;
+    left.solo = false;
+    let mut right = left.clone();
+    right.id = TrackId(left.id.0.wrapping_add(1));
+    let mut sub = project.clone();
+    sub.tracks = vec![left, right];
+    sub.master_inserts = std::array::from_fn(|_| Slot::Empty);
+    sub.loop_range = None;
+    let mut plan = build_plan(1, sample_rate, &sub, assets, audio);
+    if !plan.has_content() {
+        return Err("Die Spur hat nichts zu rendern".to_owned());
+    }
+    for (i, (pan, t)) in [-1.0f32, 1.0].into_iter().zip(&mut plan.tracks).enumerate() {
+        t.gain = RENDER_GAIN;
+        t.pan = pan;
+        t.inserts = Some(i);
+    }
+    let song_end = plan.song_end.unwrap_or(0) as usize;
+    let tail = MAX_TAIL_SECONDS * sample_rate as usize;
+    // Die Wiedergabe springt am Songende an den Anfang, der Ausklang braucht also Platz dahinter.
+    plan.song_end = Some((song_end + tail) as u64);
+
+    let rate = sample_rate as f32;
+    let (mut tx, rx) = command_queue(rate);
+    let mut engine = Engine::new(rate, rx, Vec::new());
+    tx.set_plan(Box::new(plan))
+        .map_err(|_| "Plan Warteschlange voll".to_owned())?;
+    let full = |_| "Befehlswarteschlange voll".to_owned();
+    for chain in 0..2 {
+        let target = InsertTarget::Plan(chain);
+        for i in inserts {
+            tx.send(Command::SetInsertKind {
+                target,
+                slot: i.slot,
+                kind: Some(i.kind),
+            })
+            .map_err(full)?;
+            for (param, value) in i.values.iter().enumerate() {
+                tx.send(Command::SetInsertParam {
+                    target,
+                    slot: i.slot,
+                    param: param as u8,
+                    value: *value,
+                })
+                .map_err(full)?;
+            }
+            tx.send(Command::SetInsertBypass {
+                target,
+                slot: i.slot,
+                bypass: i.bypass,
+            })
+            .map_err(full)?;
+        }
+    }
+    // Der Master steht sonst auf 0,8. Vor dem ersten Block gesetzt springt er ohne Rampe.
+    tx.send(Command::SetMaster(1.0)).map_err(full)?;
+    tx.send(Command::Play).map_err(full)?;
+
+    let latency = engine.latency_samples();
+    let silence = (SILENCE_SECONDS * rate) as usize;
+    let mut out_l: Vec<f32> = Vec::with_capacity(song_end + silence);
+    let mut out_r: Vec<f32> = Vec::with_capacity(song_end + silence);
+    let mut block = vec![0.0f32; 2 * BLOCK_FRAMES];
+    let mut rendered = 0usize;
+    // Frame der letzten hörbaren Stelle, bei dem der Ausklang endet.
+    let mut last_audible = 0usize;
+    let limit = song_end + tail + latency;
+    while rendered < limit {
+        let n = (limit - rendered).min(BLOCK_FRAMES);
+        let slice = &mut block[..n * 2];
+        engine.render(slice);
+        for i in 0..n {
+            // Die ersten `latency` Frames sind Stille des Begrenzers.
+            if rendered + i < latency {
+                continue;
+            }
+            let (l, r) = (slice[2 * i] * RENDER_SCALE, slice[2 * i + 1] * RENDER_SCALE);
+            if l.abs().max(r.abs()) > AUDIBLE {
+                last_audible = out_l.len();
+            }
+            out_l.push(l);
+            out_r.push(r);
+        }
+        rendered += n;
+        let pos = out_l.len();
+        progress((pos as f32 / song_end.max(1) as f32).min(0.99));
+        if pos >= song_end && pos - song_end.max(last_audible) >= silence {
+            break;
+        }
+    }
+    // Hinter dem letzten hörbaren Frame ist nur Stille, aber mindestens bis zum Ende der Clips.
+    let keep = (last_audible + 1).max(song_end).min(out_l.len());
+    out_l.truncate(keep);
+    out_r.truncate(keep);
+    progress(1.0);
+    Ok(AudioBuffer {
         sample_rate,
-        assets,
-        inserts,
-        audio,
-        progress,
-        RENDER_GAIN,
-        RENDER_SCALE,
-        BLOCK_FRAMES,
-        MAX_TAIL_SECONDS,
-        SILENCE_SECONDS,
-        AUDIBLE,
-    );
-    let _: fn(&mut Engine, &Plan) = |_, _| {};
-    let _ = (Command::Play, InsertTarget::Master, command_queue);
-    Err("nicht umgesetzt".to_owned())
+        left: out_l,
+        right: out_r,
+    })
+}
+
+/// Ordner der eingefrorenen Dateien: `$XDG_DATA_HOME/rustdaw/frozen`, sonst
+/// `~/.local/share/rustdaw/frozen`.
+pub fn frozen_dir(
+    xdg: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    let absolute =
+        |v: Option<&std::ffi::OsStr>| v.map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+    let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
+    Some(base.join("rustdaw").join("frozen"))
+}
+
+/// [`frozen_dir`] aus der Umgebung.
+pub fn default_dir() -> Option<std::path::PathBuf> {
+    frozen_dir(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+#[cfg(feature = "gui")]
+pub use port::FileFreezer;
+
+/// Die Anbindung an die Oberfläche: lädt die Dateien der Spur, rendert und schreibt die WAV.
+#[cfg(feature = "gui")]
+mod port {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use rustdaw_io::{WavFormat, write_wav};
+    use rustdaw_ui::fx_params::FxKind;
+    use rustdaw_ui::fx_values::defaults;
+    use rustdaw_ui::song::freeze::{FreezeProgress, FreezeRequest, FrozenFile, TrackFreezer};
+
+    use super::{default_dir, insert_settings, render_track};
+    use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
+    use crate::insert_model::insert_kind;
+    use crate::plan_build::AssetTiming;
+    use crate::stretch_file::{FALLBACK_RATE, engine_rate};
+
+    /// So lange wartet das Einfrieren auf das Laden der Dateien einer Spur.
+    const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+    /// Einfrieren der Oberfläche: schreibt in den Ordner `dir` (siehe [`super::frozen_dir`]).
+    #[derive(Clone, Debug)]
+    pub struct FileFreezer {
+        dir: PathBuf,
+    }
+
+    impl FileFreezer {
+        /// Einfrieren mit Ausgabeordner `dir`.
+        pub fn new(dir: PathBuf) -> Self {
+            Self { dir }
+        }
+
+        /// Im Standardordner, `None` ohne `HOME` und `XDG_DATA_HOME`.
+        pub fn for_user() -> Option<Self> {
+            default_dir().map(Self::new)
+        }
+    }
+
+    impl TrackFreezer for FileFreezer {
+        fn freeze(
+            &self,
+            request: &FreezeRequest,
+            progress: &FreezeProgress,
+        ) -> Result<FrozenFile, String> {
+            let rate = engine_rate().unwrap_or(FALLBACK_RATE);
+            let project = &*request.project;
+            let track = project.track(request.track).ok_or("Spur nicht gefunden")?;
+            let inserts = insert_settings(project, request.track, |slot, name| {
+                let kind = FxKind::from_name(name)?;
+                let values = request
+                    .params
+                    .iter()
+                    .find(|p| p.slot == slot && p.kind == kind)
+                    .map_or_else(|| defaults(kind), |p| p.values.clone());
+                Some((insert_kind(kind), values))
+            })?;
+
+            // Alle Dateien der Spur ganz in den Speicher, auf die Rate der Engine.
+            let mut loader = ClipLoader::new(rate, DEFAULT_WORKERS).map_err(|e| e.to_string())?;
+            loader.set_stream_threshold(f64::INFINITY);
+            for clip in &track.clips {
+                if let rustdaw_model::ClipContent::Audio { asset, .. } = clip.content {
+                    let source = request
+                        .assets
+                        .iter()
+                        .find(|a| a.id == asset)
+                        .ok_or_else(|| format!("Clip „{}“ hat keine Datei", clip.name))?;
+                    loader.request(asset, &source.path);
+                }
+            }
+            loader.wait_idle(LOAD_TIMEOUT);
+            for (asset, state) in loader.states() {
+                match state {
+                    LoadState::Failed(why) => {
+                        return Err(format!("Datei {} nicht lesbar: {why}", asset.0));
+                    }
+                    s if !s.is_ready() => return Err("Dateien laden zu lange".to_owned()),
+                    _ => {}
+                }
+            }
+
+            let timings: Vec<AssetTiming> = request
+                .assets
+                .iter()
+                .map(|a| AssetTiming {
+                    id: a.id,
+                    duration_seconds: a.duration_seconds,
+                    nominal_ticks: a.nominal_ticks,
+                })
+                .collect();
+            let buffer = render_track(
+                project,
+                request.track,
+                rate,
+                &timings,
+                &inserts,
+                |a| loader.source(a),
+                &|f| progress.set(f),
+            )?;
+            std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+            let path = self.dir.join(&request.file_name);
+            write_wav(&path, &buffer, WavFormat::Float32).map_err(|e| e.to_string())?;
+            Ok(FrozenFile {
+                path,
+                frames: buffer.left.len() as u64,
+                sample_rate: rate,
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -116,7 +335,7 @@ mod tests {
     use super::*;
     use crate::offline::render_aligned;
     use crate::plan_build::tests::{add_clip, add_midi_clip, project};
-    use rustdaw_engine::ClipAudio;
+    use rustdaw_engine::{ClipAudio, Plan};
     use std::sync::Arc;
 
     const SR: u32 = 48_000;
@@ -196,6 +415,7 @@ mod tests {
         let mut engine = Engine::new(SR as f32, rx, Vec::new());
         tx.set_plan(Box::new(plan)).unwrap();
         send_inserts(&mut tx, 0, ins);
+        tx.send(Command::SetMaster(1.0)).unwrap();
         tx.send(Command::Play).unwrap();
         render_aligned(&mut engine, SR, frames)
     }
@@ -253,9 +473,10 @@ mod tests {
         let p = song();
         let ins = delay_and_eq();
         // Live: das ganze Projekt wie die Engine es spielt, mit Fader -6 dB und Pan 0,25.
-        let frames = 5 * SR as usize;
+        // Das Songende liegt bei 4 s (Ende des MIDI Clips), danach springt die Wiedergabe zurück.
+        let frames = 4 * SR as usize;
         let live = play_live(build_plan(1, SR, &p, &timing(), source), &ins, frames);
-        assert!(peak(&live) > 0.05, "der Test braucht Signal");
+        assert!(peak(&live) > 0.02, "der Test braucht Signal");
 
         // Eingefroren: Datei rendern, dann nur die Datei durch dieselben Fader und Pan.
         let rendered =
@@ -277,7 +498,7 @@ mod tests {
         assert_eq!(plan.regions.len(), 1, "genau ein Bereich");
         let frozen = play_live(plan, &[], frames);
         let diff = max_diff(&live, &frozen);
-        assert!(diff < 1e-4, "eingefroren weicht um {diff} ab");
+        assert!(diff < 1e-6, "eingefroren weicht um {diff} ab");
     }
 
     #[test]
@@ -295,7 +516,7 @@ mod tests {
             out.left[..at].iter().all(|s| s.abs() < 1e-7),
             "vorher still"
         );
-        for i in [0usize, 1, 100, 4_000, 50_000, 90_000] {
+        for i in [0usize, 1, 2, 3, 100, 4_000, 50_000, 90_000] {
             let want_l = src.left()[i] * gain;
             let want_r = src.right()[i] * gain;
             assert!((out.left[at + i] - want_l).abs() < 1e-5, "links {i}");
@@ -357,13 +578,12 @@ mod tests {
     #[test]
     fn insert_settings_read_the_slots_and_reject_unknown_plugins() {
         let mut p = song();
-        let kind_of = |n: &str| match n {
-            "Delay" => Some(InsertKind::Delay),
-            "Chorus" => Some(InsertKind::Chorus),
+        let resolve = |slot: usize, n: &str| match n {
+            "Delay" => Some((InsertKind::Delay, vec![slot as f32])),
+            "Chorus" => Some((InsertKind::Chorus, vec![slot as f32])),
             _ => None,
         };
-        let values = |slot: usize, _k: InsertKind| vec![slot as f32];
-        let ins = insert_settings(&p, TrackId(0), kind_of, values).unwrap();
+        let ins = insert_settings(&p, TrackId(0), resolve).unwrap();
         assert_eq!(ins.len(), 2);
         assert_eq!((ins[0].slot, ins[0].kind), (0, InsertKind::Delay));
         assert_eq!(ins[1].values, vec![3.0]);
@@ -371,8 +591,264 @@ mod tests {
             name: "Surge".into(),
             bypass: true,
         };
-        let err = insert_settings(&p, TrackId(0), kind_of, values).unwrap_err();
+        let err = insert_settings(&p, TrackId(0), resolve).unwrap_err();
         assert!(err.contains("Surge"));
-        assert!(insert_settings(&p, TrackId(9), kind_of, values).is_err());
+        assert!(insert_settings(&p, TrackId(9), resolve).is_err());
+    }
+}
+
+/// Die Tests mit der Oberfläche: Ersetzen im Plan und der ganze Weg bis zur Datei.
+#[cfg(all(test, feature = "gui"))]
+mod ui_tests {
+    use super::*;
+    use crate::plan_build::tests::{add_clip, project};
+    use rustdaw_engine::{ClipAudio, Plan};
+    use rustdaw_model::{Rgb, Tick, Track, TrackKind};
+    use rustdaw_ui::song::freeze::{
+        FreezeProgress, FreezeRequest, FrozenTrack, FrozenTracks, SlotValues, TrackFreezer, apply,
+        frozen_file_name, track_hash,
+    };
+    use rustdaw_ui::song::publish::AssetSource;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    const SR: u32 = 48_000;
+
+    /// Zwei Spuren: die erste mit Fader, Pan, Send, Ausgang, Insert und zwei Clips.
+    fn song() -> Project {
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 1, (0, 1_920, 0), 0.0);
+        add_clip(&mut p, 0, 1, (3_840, 960, 0), -3.0);
+        let bus = p.next_track_id();
+        p.tracks
+            .push(Track::new(bus, "bus", Rgb(1, 2, 3), TrackKind::Bus));
+        let t = &mut p.tracks[0];
+        t.volume_db = -4.5;
+        t.pan = -0.3;
+        t.solo = true;
+        t.output = Some(bus);
+        t.sends[0].target = Some(bus);
+        t.sends[0].level_db = -9.0;
+        t.inserts[2] = Slot::Plugin {
+            name: "Reverb".into(),
+            bypass: false,
+        };
+        p
+    }
+
+    fn frozen_of(p: &Project) -> FrozenTracks {
+        let mut f = FrozenTracks::new();
+        f.insert(
+            TrackId(0),
+            FrozenTrack {
+                path: PathBuf::from("/x/f.wav"),
+                hash: track_hash(p, TrackId(0)).unwrap(),
+                frames: 3 * SR as u64,
+                sample_rate: SR,
+            },
+        );
+        f
+    }
+
+    fn source(asset: AssetId) -> Option<Source> {
+        let frames = 3 * SR as usize;
+        let audio = Arc::new(ClipAudio::new(vec![0.1; frames], vec![0.2; frames]));
+        // Dieselbe Quelle für das Original und die eingefrorene Datei.
+        matches!(asset.0, 1 | 3).then(|| Source::Memory(audio))
+    }
+
+    fn timings() -> Vec<AssetTiming> {
+        [1, 3]
+            .into_iter()
+            .map(|id| AssetTiming {
+                id: AssetId(id),
+                duration_seconds: 3.0,
+                nominal_ticks: Tick(6 * 960),
+            })
+            .collect()
+    }
+
+    fn sources() -> Vec<AssetSource> {
+        timings()
+            .iter()
+            .map(|t| AssetSource {
+                id: t.id,
+                path: PathBuf::from(format!("/x/{}.wav", t.id.0)),
+                duration_seconds: t.duration_seconds,
+                nominal_ticks: t.nominal_ticks,
+            })
+            .collect()
+    }
+
+    fn frozen_plan(p: &Project, frozen: &FrozenTracks) -> (Project, Plan) {
+        let mut q = p.clone();
+        let mut assets = vec![sources()[0].clone()];
+        apply(&mut q, &mut assets, frozen);
+        let mut timing = timings();
+        for a in &assets {
+            if a.id.0 > 3 {
+                timing.push(AssetTiming {
+                    id: a.id,
+                    duration_seconds: a.duration_seconds,
+                    nominal_ticks: a.nominal_ticks,
+                });
+            }
+        }
+        let frozen_asset = assets.last().unwrap().id;
+        let plan = build_plan(1, SR, &q, &timing, |a| {
+            if a == frozen_asset {
+                let frames = 3 * SR as usize;
+                Some(Source::Memory(Arc::new(ClipAudio::new(
+                    vec![0.3; frames],
+                    vec![0.3; frames],
+                ))))
+            } else {
+                source(a)
+            }
+        });
+        (q, plan)
+    }
+
+    #[test]
+    fn a_frozen_track_plans_one_region_and_no_inserts() {
+        let p = song();
+        let live = build_plan(1, SR, &p, &timings(), source);
+        assert_eq!(live.regions.len(), 2);
+        let (q, plan) = frozen_plan(&p, &frozen_of(&p));
+        assert_eq!(plan.regions.len(), 1, "ein Bereich statt zwei");
+        assert_eq!(plan.regions[0].track, 0);
+        assert_eq!(plan.regions[0].start_sample, 0);
+        assert!(plan.tracks.iter().all(|t| t.inserts.is_none()));
+        assert!(q.tracks[0].inserts.iter().all(|s| *s == Slot::Empty));
+        // Fader, Pan, Solo und Ausgang kommen unverändert in den Plan.
+        assert_eq!(plan.tracks, live.tracks);
+        // Die Sends der Spur bleiben im Modell, sie hängen am eingefrorenen Signal.
+        assert_eq!(q.tracks[0].sends, p.tracks[0].sends);
+        assert_eq!(plan.tracks[0].output, Some(1));
+    }
+
+    #[test]
+    fn unfreezing_restores_the_live_plan() {
+        let p = song();
+        let mut frozen = frozen_of(&p);
+        let (_, during) = frozen_plan(&p, &frozen);
+        assert_eq!(during.regions.len(), 1);
+        frozen.remove(TrackId(0));
+        let (q, after) = frozen_plan(&p, &frozen);
+        let live = build_plan(1, SR, &p, &timings(), source);
+        assert_eq!(q, p);
+        assert_eq!(after.regions.len(), live.regions.len());
+        let spans = |plan: &Plan| {
+            plan.regions
+                .iter()
+                .map(|r| (r.start_sample, r.len_samples, r.gain, r.track))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(&after), spans(&live));
+        assert_eq!(after.tracks, live.tracks);
+        assert_eq!(after.song_end, live.song_end);
+    }
+
+    #[test]
+    fn an_edited_track_plays_live_again_until_the_edit_is_undone() {
+        let p = song();
+        let frozen = frozen_of(&p);
+        let mut edited = p.clone();
+        edited.tracks[0].clips[0].length = Tick(1_000);
+        let (_, stale) = frozen_plan(&edited, &frozen);
+        assert_eq!(stale.regions.len(), 2, "die Bearbeitung läuft live");
+        let (_, undone) = frozen_plan(&p, &frozen);
+        assert_eq!(undone.regions.len(), 1, "Undo friert wieder ein");
+    }
+
+    /// Schreibt eine kurze Stereo WAV Datei.
+    fn write_fixture(path: &std::path::Path, frames: u32) {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: SR,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..frames {
+            let s = (i as f32 * 0.05).sin() * 0.5;
+            w.write_sample(s).unwrap();
+            w.write_sample(-s).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    #[test]
+    fn the_file_freezer_writes_a_float_wav_and_reports_progress() {
+        let dir = std::env::temp_dir().join(format!("rustdaw-freeze-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("in.wav");
+        write_fixture(&wav, SR);
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 1, (0, 1_920, 0), 0.0);
+        p.tracks[0].inserts[0] = Slot::Plugin {
+            name: "Delay".into(),
+            bypass: false,
+        };
+        let request = FreezeRequest {
+            project: Arc::new(p.clone()),
+            assets: vec![AssetSource {
+                id: AssetId(1),
+                path: wav,
+                duration_seconds: 1.0,
+                nominal_ticks: Tick(1_920),
+            }],
+            track: TrackId(0),
+            params: vec![SlotValues {
+                slot: 0,
+                kind: rustdaw_ui::fx_params::FxKind::Delay,
+                values: vec![100.0, 0.3, 0.5, 0.0, 8_000.0],
+            }],
+            file_name: frozen_file_name(TrackId(0), 7),
+        };
+        let progress = FreezeProgress::new();
+        let freezer = FileFreezer::new(dir.join("frozen"));
+        let file = freezer.freeze(&request, &progress).expect("eingefroren");
+        assert_eq!(
+            file.path,
+            dir.join("frozen").join("spur-0-0000000000000007.wav")
+        );
+        assert!(progress.get() >= 1.0 - 1e-6);
+        let reader = hound::WavReader::open(&file.path).unwrap();
+        let spec = reader.spec();
+        assert_eq!(spec.sample_format, hound::SampleFormat::Float);
+        assert_eq!(spec.bits_per_sample, 32);
+        assert_eq!(spec.channels, 2);
+        assert_eq!(u64::from(reader.duration()), file.frames);
+        // Eine Sekunde Clip, dazu der Ausklang des Echos.
+        assert!(file.frames > u64::from(file.sample_rate), "Ausklang dabei");
+        // Ein Plugin ohne eingebauten Effekt lässt sich nicht einfrieren.
+        let mut q = p.clone();
+        q.tracks[0].inserts[1] = Slot::Plugin {
+            name: "Surge XT".into(),
+            bypass: false,
+        };
+        let bad = FreezeRequest {
+            project: Arc::new(q),
+            ..request
+        };
+        let err = freezer.freeze(&bad, &FreezeProgress::new()).unwrap_err();
+        assert!(err.contains("Surge XT"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_frozen_dir_follows_xdg_then_home() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            frozen_dir(Some(OsStr::new("/data")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/data/rustdaw/frozen"))
+        );
+        assert_eq!(
+            frozen_dir(None, Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/home/u/.local/share/rustdaw/frozen"))
+        );
+        assert_eq!(frozen_dir(Some(OsStr::new("rel")), None), None);
     }
 }
