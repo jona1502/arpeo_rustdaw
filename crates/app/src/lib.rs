@@ -41,6 +41,7 @@ pub mod plan_build;
 pub mod plan_link;
 pub mod plan_live;
 pub mod plugin_catalog;
+pub mod proc_load;
 pub mod record;
 #[cfg(feature = "audio")]
 pub mod record_port;

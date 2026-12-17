@@ -96,6 +96,7 @@ use crate::song::publish::{SongFeed, SongKey, SongSink};
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
+use crate::system_load::{LoadPoll, SystemLoad};
 use crate::tempo_detect::{
     ClipBeats, Detected, NoDetector, TempoDetector, beats_for_clips, detect_with_beats,
     detected_message, file_names, missing_message,
@@ -682,6 +683,8 @@ pub struct Shell {
     _full_mixer_events: Subscription,
     /// Lautheit des Masters für den Vollbild Mixer, gelesen nur, solange er offen ist.
     loudness: LoudnessPoll,
+    /// CPU und RAM des Prozesses für die Titelleiste.
+    load: LoadPoll,
     /// Piano Roll im unteren Dock.
     piano: Entity<PianoRollView>,
     /// Stand der Song Seite (Revision, Auswahl, Raster), den die Piano Roll zuletzt bekam.
@@ -923,6 +926,7 @@ impl Shell {
             monitor: crate::monitor::MonitorState::default(),
             _full_mixer_events: full_mixer_events,
             loudness: LoudnessPoll::default(),
+            load: LoadPoll::default(),
             metering,
             chords,
             chord_flow: ChordFlow::new(),
@@ -980,6 +984,7 @@ impl Shell {
         if self.loudness.tick(self.full_mixer_open || metering, dt) {
             self.show_loudness(cx);
         }
+        let load_changed = self.load.tick(dt);
         self.sync_chords(cx);
         self.sync_typing(cx);
         self.sync_midi(cx);
@@ -994,7 +999,7 @@ impl Shell {
         if expired {
             self.status = None;
         }
-        if changed || expired || waiting_changed {
+        if changed || expired || waiting_changed || load_changed {
             cx.notify();
         }
     }
@@ -1241,6 +1246,11 @@ impl Shell {
     ) {
         self.song_page
             .update(cx, |page, _| page.set_transient_detector(detector));
+    }
+
+    /// Setzt die Messung von CPU und RAM für die Titelleiste (siehe [`SystemLoad`]).
+    pub fn set_system_load(&mut self, port: Rc<dyn SystemLoad>) {
+        self.load = LoadPoll::new(port);
     }
 
     /// Setzt die Lautheit des Masters (siehe [`MasterLoudness`]). Der Vollbild Mixer liest sie
@@ -3074,6 +3084,7 @@ impl Render for Shell {
                 theme: &t,
                 status: self.status.as_ref().map(|(text, _)| text.clone()),
                 meter: &self.state.meter,
+                load: self.load.shown(),
                 history,
             },
             window,
