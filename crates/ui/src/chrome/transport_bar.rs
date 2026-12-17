@@ -13,7 +13,7 @@ use rustdaw_model::Tick;
 
 use super::parts::{divider, gap, spacer, tabular_nums};
 use super::popup::{TransportPopup, grid_label};
-use super::popup_view::{anchored_below, auto_bpm_panel, grid_panel, panel_if};
+use super::popup_view::{anchored_below, auto_bpm_panel, click_panel, grid_panel, panel_if};
 use super::state::ChromeState;
 use super::time_display::{bpm_text, format_time, sig_text};
 use super::volume_slider::{self, VolumeProps};
@@ -132,7 +132,20 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
     .on_click(cx.listener(|shell, _, _window, cx| {
         shell.chrome.metronome = !shell.chrome.metronome;
         cx.notify();
-    }));
+    }))
+    // Rechtsklick: Lautstärke und Akzent.
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(|shell, _: &MouseDownEvent, window, cx| {
+            shell.open_popup(TransportPopup::Click, window, cx);
+        }),
+    );
+    let metronome = anchored_below(
+        metronome,
+        panel_if(chrome.popup, TransportPopup::Click, || {
+            click_panel(chrome.click, &t, cx)
+        }),
+    );
 
     // Ein Klick schaltet zwischen Takt und Minuten, Sekunden, Millisekunden um.
     let time = div()

@@ -133,6 +133,20 @@ impl ChromeState {
         self.popup = Some(popup);
     }
 
+    /// Stellt die Lautstärke des Metronoms ein. Werte außerhalb der Stufen gelten nicht.
+    pub fn set_click_volume(&mut self, db: i8) -> bool {
+        let known = ClickSettings::VOLUMES.contains(&db);
+        if known {
+            self.click.volume_db = db;
+        }
+        known
+    }
+
+    /// Schaltet den Akzent des Metronoms um.
+    pub fn toggle_click_accent(&mut self) {
+        self.click.accent = !self.click.accent;
+    }
+
     /// Schließt das Popup der Transportleiste.
     pub fn close_popup(&mut self) {
         self.popup = None;
@@ -223,6 +237,18 @@ mod tests {
 
     fn state() -> ChromeState {
         ChromeState::new(AudioInfo::mock())
+    }
+
+    #[test]
+    fn the_click_settings_change_only_to_known_steps() {
+        let mut s = ChromeState::new(AudioInfo::mock());
+        assert_eq!(s.click, ClickSettings::default());
+        assert!(s.set_click_volume(-6));
+        assert_eq!(s.click.volume_db, -6);
+        assert!(!s.set_click_volume(3));
+        assert_eq!(s.click.volume_db, -6);
+        s.toggle_click_accent();
+        assert!(!s.click.accent);
     }
 
     #[test]

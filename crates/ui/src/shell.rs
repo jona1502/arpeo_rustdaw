@@ -848,6 +848,7 @@ impl Shell {
     fn apply_startup_settings(&mut self, cx: &mut Context<Self>) {
         let settings = Settings::load(&*self.prefs);
         self.chrome.apply_settings(&settings);
+        self.chrome.click = self.prefs.click_settings();
         self.set_theme_mode(settings.theme, cx);
         let snap = settings.startup_snap();
         let view = self.prefs.track_view();
@@ -1135,6 +1136,21 @@ impl Shell {
         let snap = self.chrome.pick_grid(snap);
         self.song_page
             .update(cx, |page, cx| page.set_snap(snap, cx));
+        cx.notify();
+    }
+
+    /// Wählt im Metronom Popup eine Lautstärke und merkt sie. Der Song Stand trägt sie zum Plan.
+    pub(crate) fn pick_click_volume(&mut self, db: i8, cx: &mut Context<Self>) {
+        if self.chrome.set_click_volume(db) {
+            self.prefs.set_click_settings(self.chrome.click);
+        }
+        cx.notify();
+    }
+
+    /// Schaltet den Akzent des Metronoms um und merkt ihn.
+    pub(crate) fn toggle_click_accent(&mut self, cx: &mut Context<Self>) {
+        self.chrome.toggle_click_accent();
+        self.prefs.set_click_settings(self.chrome.click);
         cx.notify();
     }
 
