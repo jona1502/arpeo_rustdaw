@@ -1,6 +1,5 @@
 //! Piano Roll v1, Spur B: Notenlogik und Geometrie ohne gpui, dazu die Ansicht.
 
-pub mod chords;
 pub mod clipboard;
 pub mod cliplen;
 pub mod geometry;
@@ -79,6 +78,8 @@ impl NotesEdit {
     pub const ARP: &'static str = "Arpeggio";
     /// Label für [`tools::strum::strum`].
     pub const STRUM: &'static str = "Strum";
+    /// Label für "An Skala anpassen" (`PianoRollView::snap_to_scale`).
+    pub const SCALE_SNAP: &'static str = "An Skala anpassen";
 
     /// Label für Strg+X ([`clipboard::copy_selection`] mit [`notes::delete_notes`]).
     pub const CUT: &'static str = "Noten ausschneiden";

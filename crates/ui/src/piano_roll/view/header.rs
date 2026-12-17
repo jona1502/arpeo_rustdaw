@@ -22,7 +22,7 @@ impl PianoRollView {
         let t = self.theme;
         let root = format!("Grundton {}", self.scale.root_name());
         let scale = format!("Skala {}", self.scale.scale.label());
-        let chord = format!("Akkord {}", self.chord.label());
+        let chord = format!("Akkord {}", self.stamp.label());
         div()
             .flex()
             .flex_row()
@@ -36,7 +36,14 @@ impl PianoRollView {
             .border_color(Hsla::from(t.border_strong))
             .child(self.header_button(root, cx, |v, _| v.scale = v.scale.next_root()))
             .child(self.header_button(scale, cx, |v, _| v.scale = v.scale.next_scale()))
-            .child(self.header_button(chord, cx, |v, _| v.chord = v.chord.next()))
+            .child(self.header_button(chord, cx, |v, _| v.stamp = v.stamp.next()))
+            .child(self.styled_button(
+                "Sperre".to_owned(),
+                self.scale_lock,
+                cx,
+                Self::toggle_scale_lock_button,
+            ))
+            .child(self.header_button("An Skala".to_owned(), cx, Self::snap_to_scale))
             .child(self.styled_button(
                 "Ghost".to_owned(),
                 self.ghost.visible,

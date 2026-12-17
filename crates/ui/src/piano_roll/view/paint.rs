@@ -13,6 +13,7 @@ use super::super::geometry::{
 use super::super::look::{label_fits, text_on, velocity_strength};
 use super::super::notes::{Grid, is_black_key, pitch_name};
 use super::super::scale::ScaleSetting;
+use super::super::selection::NoteRect;
 use super::drag::VelocityLine;
 use crate::assets::FONT_FAMILY;
 use crate::design::FONT_SMALL;
@@ -60,6 +61,10 @@ pub(super) struct PaintInput {
     pub(super) show_names: bool,
     /// Tonhöhen der gehaltenen Tasten des Tastaturklaviers, auf der Klaviatur hervorgehoben.
     pub(super) pressed: Vec<u8>,
+    /// Indizes der Noten außerhalb der Skala, nur bei eingeschalteter Skalen Sperre.
+    pub(super) out_of_scale: Vec<usize>,
+    /// Rechteck des laufenden Gummibands.
+    pub(super) band: Option<NoteRect>,
     /// Vorschaulinie des laufenden Alt Zugs in der Velocity Spur.
     pub(super) velocity_line: Option<VelocityLine>,
 }
@@ -294,9 +299,15 @@ fn paint_grid(
             hsla(border),
             BorderStyle::Solid,
         ));
+        if input.out_of_scale.binary_search(&i).is_ok() {
+            paint_out_of_scale_mark(input, &r, frame, window);
+        }
         if input.show_names && label_fits(r.w, input.row_h) {
             paint_note_name(note, &r, fill_c, input, frame, window, cx);
         }
+    }
+    if let Some(rect) = input.band {
+        paint_band(input, rect, viewport, frame, window);
     }
     if let Some(tick) = input.step_cursor {
         let x = viewport.tick_to_x(tick) as f32;
@@ -307,6 +318,40 @@ fn paint_grid(
             ));
         }
     }
+}
+
+/// Kleine Markierung am linken Rand einer Note außerhalb der Skala: ein dünner Streifen in der
+/// Warnfarbe, leise genug, um die Note nicht zu übertönen.
+fn paint_out_of_scale_mark(input: &PaintInput, r: &Rect, frame: &Frame, window: &mut Window) {
+    let t = &input.theme;
+    let h = (r.h - 4.0).max(2.0);
+    window.paint_quad(fill(
+        frame.rect(KEYS_W + r.x + 1.0, r.y + 2.0, 3.0_f32.min(r.w), h),
+        hsla(t.meter_warn),
+    ));
+}
+
+/// Gummiband: halbtransparente Fläche mit Umriss in der Akzentfarbe.
+fn paint_band(
+    input: &PaintInput,
+    rect: NoteRect,
+    viewport: &Viewport,
+    frame: &Frame,
+    window: &mut Window,
+) {
+    let x0 = viewport.tick_to_x(rect.from) as f32;
+    let x1 = viewport.tick_to_x(rect.to) as f32;
+    let top = pitch_top(rect.high, input.row_h, input.scroll_y);
+    let bottom = pitch_top(rect.low, input.row_h, input.scroll_y) + input.row_h;
+    let base = hsla(input.theme.accent);
+    window.paint_quad(quad(
+        frame.rect(KEYS_W + x0, top, (x1 - x0).max(1.0), bottom - top),
+        Corners::all(px(0.0)),
+        Hsla { a: 0.15, ..base },
+        Edges::all(px(1.0)),
+        base,
+        BorderStyle::Solid,
+    ));
 }
 
 /// Name der Note links in ihrem Rechteck, auf die Note beschnitten, Farbe nach Kontrast.

@@ -4,7 +4,9 @@ use rustdaw_model::{Note, Tick};
 
 use super::super::NotesEdit;
 use super::super::geometry::indices_of;
-use super::super::notes::{Grid, move_notes, resize_selection, set_velocity};
+use super::super::lock::move_notes_locked;
+use super::super::notes::{Grid, resize_selection, set_velocity};
+use super::super::scale::ScaleSetting;
 use super::super::tools::velocity::{RampPoint, notes_between, ramp_velocity};
 
 /// Was gezogen wird.
@@ -98,24 +100,32 @@ impl Drag {
     }
 
     /// Notenliste und Auswahl (Indizes in der neuen Liste) beim Zeigerstand `p`.
-    pub(super) fn preview(&self, p: Pointer, grid: Grid) -> (Vec<Note>, Vec<usize>) {
+    pub(super) fn preview(
+        &self,
+        p: Pointer,
+        grid: Grid,
+        lock: Option<ScaleSetting>,
+    ) -> (Vec<Note>, Vec<usize>) {
         match self.kind {
             DragKind::Move => {
                 let dt = (p.tick - self.anchor.tick).round() as i64;
                 let dp = i32::from(p.pitch) - i32::from(self.anchor.pitch);
-                let after = move_notes(&self.base, &self.sel_idx, dt, dp, grid);
+                let after = move_notes_locked(&self.base, &self.sel_idx, dt, dp, grid, lock);
                 // Dieselbe Verschiebung allein auf den gewählten Noten gibt ihre neuen Werte.
                 let all: Vec<usize> = (0..self.sel_vals.len()).collect();
-                let moved = move_notes(&self.sel_vals, &all, dt, dp, grid);
+                let moved = move_notes_locked(&self.sel_vals, &all, dt, dp, grid, lock);
                 let sel = indices_of(&after, &moved);
                 (after, sel)
             }
             DragKind::Resize => {
                 let end = Tick(p.tick.max(0.0).round() as u64);
-                let after = self.focus.or_else(|| self.sel_idx.first().copied()).map_or_else(
-                    || self.base.clone(),
-                    |i| resize_selection(&self.base, &self.sel_idx, i, end, grid),
-                );
+                let after = self
+                    .focus
+                    .or_else(|| self.sel_idx.first().copied())
+                    .map_or_else(
+                        || self.base.clone(),
+                        |i| resize_selection(&self.base, &self.sel_idx, i, end, grid),
+                    );
                 (after, self.sel_idx.clone())
             }
             DragKind::Velocity => (
@@ -173,11 +183,11 @@ mod tests {
     fn moving_follows_the_pointer_and_keeps_the_selection() {
         let base = vec![n(0, 480, 60), n(960, 480, 64)];
         let drag = Drag::begin(DragKind::Move, &base, vec![0], at(100.0, 60, 0));
-        let (after, sel) = drag.preview(at(1060.0, 62, 0), grid());
+        let (after, sel) = drag.preview(at(1060.0, 62, 0), grid(), None);
         assert_eq!(after, vec![n(960, 480, 62), n(960, 480, 64)]);
         assert_eq!(sel, vec![0]);
         // Nach dem Sortieren steht die gezogene Note woanders, die Auswahl folgt ihr.
-        let (after, sel) = drag.preview(at(100.0 + 1920.0, 70, 0), grid());
+        let (after, sel) = drag.preview(at(100.0 + 1920.0, 70, 0), grid(), None);
         assert_eq!(after, vec![n(960, 480, 64), n(1920, 480, 70)]);
         assert_eq!(sel, vec![1]);
     }
@@ -186,7 +196,7 @@ mod tests {
     fn moving_back_to_the_start_changes_nothing() {
         let base = vec![n(0, 480, 60), n(960, 480, 64)];
         let drag = Drag::begin(DragKind::Move, &base, vec![1], at(1000.0, 64, 0));
-        let (after, sel) = drag.preview(at(1000.0, 64, 0), grid());
+        let (after, sel) = drag.preview(at(1000.0, 64, 0), grid(), None);
         assert_eq!(after, base);
         assert_eq!(sel, vec![1]);
     }
@@ -195,12 +205,12 @@ mod tests {
     fn resizing_moves_the_end_to_the_pointer() {
         let base = vec![n(0, 480, 60), n(960, 480, 64)];
         let drag = Drag::begin(DragKind::Resize, &base, vec![0], at(480.0, 60, 0));
-        let (after, sel) = drag.preview(at(1900.0, 60, 0), grid());
+        let (after, sel) = drag.preview(at(1900.0, 60, 0), grid(), None);
         assert_eq!(after[0].length, Tick(1920));
         assert_eq!(after[1], base[1]);
         assert_eq!(sel, vec![0]);
         // Nie kürzer als ein Rasterschritt.
-        let (after, _) = drag.preview(at(-50.0, 60, 0), grid());
+        let (after, _) = drag.preview(at(-50.0, 60, 0), grid(), None);
         assert_eq!(after[0].length, Tick(960));
     }
 
@@ -208,7 +218,7 @@ mod tests {
     fn resizing_a_selection_moves_all_ends_by_the_same_amount() {
         let base = vec![n(0, 480, 60), n(0, 960, 64), n(1920, 480, 67)];
         let drag = Drag::begin(DragKind::Resize, &base, vec![0, 1], at(480.0, 60, 0)).with_focus(0);
-        let (after, sel) = drag.preview(at(1920.0, 60, 0), grid());
+        let (after, sel) = drag.preview(at(1920.0, 60, 0), grid(), None);
         assert_eq!(after[0].length, Tick(1920));
         assert_eq!(after[1].length, Tick(2400));
         assert_eq!(after[2], base[2]);
@@ -216,10 +226,29 @@ mod tests {
     }
 
     #[test]
+    fn moving_with_the_scale_lock_snaps_the_dragged_notes() {
+        use crate::piano_roll::scale::Scale;
+        let c_major = Some(ScaleSetting {
+            root: 0,
+            scale: Scale::Major,
+        });
+        let base = vec![n(0, 480, 60), n(960, 480, 64)];
+        let drag = Drag::begin(DragKind::Move, &base, vec![0], at(100.0, 60, 0));
+        // Einen Halbton hoch wäre Cis, die Sperre macht daraus D.
+        let (after, sel) = drag.preview(at(100.0, 61, 0), grid(), c_major);
+        assert_eq!(after[0].pitch, 62);
+        assert_eq!(after[1], base[1]);
+        assert_eq!(sel, vec![0]);
+        // Ohne Sperre bleibt es beim Halbton.
+        let (free, _) = drag.preview(at(100.0, 61, 0), grid(), None);
+        assert_eq!(free[0].pitch, 61);
+    }
+
+    #[test]
     fn velocity_drag_sets_all_selected_notes() {
         let base = vec![n(0, 480, 60), n(960, 480, 64), n(1920, 480, 67)];
         let drag = Drag::begin(DragKind::Velocity, &base, vec![0, 2], at(0.0, 0, 90));
-        let (after, sel) = drag.preview(at(0.0, 0, 33), grid());
+        let (after, sel) = drag.preview(at(0.0, 0, 33), grid(), None);
         let vel: Vec<u8> = after.iter().map(|x| x.velocity).collect();
         assert_eq!(vel, vec![33, 80, 33]);
         assert_eq!(sel, vec![0, 2]);
@@ -234,13 +263,13 @@ mod tests {
             n(1920, 480, 60),
         ];
         let drag = Drag::begin(DragKind::VelocityLine, &base, vec![3], at(0.0, 0, 20));
-        let (after, sel) = drag.preview(at(960.0, 0, 120), grid());
+        let (after, sel) = drag.preview(at(960.0, 0, 120), grid(), None);
         let vel: Vec<u8> = after.iter().map(|x| x.velocity).collect();
         assert_eq!(vel, vec![20, 70, 120, 80]);
         assert_eq!(sel, vec![3]);
         // Nach links gezogen ist es dieselbe Linie rückwärts.
         let drag = Drag::begin(DragKind::VelocityLine, &base, vec![], at(960.0, 0, 120));
-        let (after, _) = drag.preview(at(0.0, 0, 20), grid());
+        let (after, _) = drag.preview(at(0.0, 0, 20), grid(), None);
         let vel: Vec<u8> = after.iter().map(|x| x.velocity).collect();
         assert_eq!(vel, vec![20, 70, 120, 80]);
     }
@@ -249,7 +278,7 @@ mod tests {
     fn velocity_line_with_no_note_under_it_changes_nothing() {
         let base = vec![n(0, 480, 60), n(1920, 480, 60)];
         let drag = Drag::begin(DragKind::VelocityLine, &base, vec![], at(500.0, 0, 20));
-        let (after, _) = drag.preview(at(900.0, 0, 120), grid());
+        let (after, _) = drag.preview(at(900.0, 0, 120), grid(), None);
         assert_eq!(after, base);
     }
 
@@ -269,11 +298,11 @@ mod tests {
     fn alt_moves_by_single_ticks() {
         let base = vec![n(0, 480, 60), n(960, 480, 64)];
         let drag = Drag::begin(DragKind::Move, &base, vec![0], at(100.0, 60, 0));
-        let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(true));
+        let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(true), None);
         // Die gezogene Note sortiert sich hinter die Note bei 960.
         assert_eq!(after[1], n(967, 480, 60));
         // Ohne Alt rastet derselbe Zug auf 960.
-        let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(false));
+        let (after, _) = drag.preview(at(1067.0, 60, 0), grid().for_drag(false), None);
         assert_eq!(after[0], n(960, 480, 60));
     }
 
@@ -282,9 +311,9 @@ mod tests {
         let base = vec![n(0, 480, 60)];
         let drag = Drag::begin(DragKind::Resize, &base, vec![0], at(480.0, 60, 0));
         let free = grid().for_drag(true);
-        let (after, _) = drag.preview(at(1900.0, 60, 0), free);
+        let (after, _) = drag.preview(at(1900.0, 60, 0), free, None);
         assert_eq!(after[0].length, Tick(1900));
-        let (after, _) = drag.preview(at(-50.0, 60, 0), free);
+        let (after, _) = drag.preview(at(-50.0, 60, 0), free, None);
         assert_eq!(after[0].length, Tick(1));
     }
 
