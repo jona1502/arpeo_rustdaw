@@ -7,7 +7,7 @@
 
 use rustdaw_model::{AssetId, Clip, ClipContent, ClipId, Project, Tick};
 
-use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of};
+use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, edge_fade_ticks, placement_of};
 
 fn scaled(ticks: Tick, ratio: f64) -> Tick {
     Tick((ticks.0 as f64 * ratio).round() as u64)
@@ -15,7 +15,9 @@ fn scaled(ticks: Tick, ratio: f64) -> Tick {
 
 /// Edit, der `clip` auf das Asset `new_asset` umstellt und Länge, Offset und Blenden mit
 /// `ratio` (neue Dauer durch alte Dauer) skaliert. `None` bei MIDI, unbekanntem Clip oder einem
-/// Verhältnis, das nicht endlich und positiv ist.
+/// Verhältnis, das nicht endlich und positiv ist. Würde der gedehnte Clip in den nächsten Clip
+/// derselben Spur ragen, wird er am Beginn des nächsten gekürzt (zerstörungsfrei, der Offset
+/// bleibt) und bekommt dort eine kurze Ausblendung, im selben Undo Schritt.
 pub fn stretch_edit(
     project: &Project,
     clip: ClipId,
@@ -32,9 +34,25 @@ pub fn stretch_edit(
     else {
         return None;
     };
-    let length = Tick(scaled(before.clip.length, ratio).0.max(1));
+    let mut length = Tick(scaled(before.clip.length, ratio).0.max(1));
     fades.fade_in = scaled(fades.fade_in, ratio);
     fades.fade_out = scaled(fades.fade_out, ratio);
+    let next_start = project
+        .track(before.track)
+        .into_iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| c.id != clip && c.start > before.clip.start)
+        .map(|c| c.start)
+        .min();
+    if let Some(next) = next_start
+        && before.clip.start.0 + length.0 > next.0
+    {
+        length = Tick(next.0 - before.clip.start.0);
+        // Die alte Ausblendung gehörte zum abgeschnittenen Ende, an seine Stelle tritt die kurze.
+        let short = edge_fade_ticks(project, next).min(length);
+        fades.fade_in = fades.fade_in.min(Tick(length.0 - short.0));
+        fades.fade_out = short;
+    }
     let after = ClipPlacement {
         clip: Clip {
             length,
