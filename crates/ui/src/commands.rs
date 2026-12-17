@@ -135,6 +135,9 @@ pub const VIEW_TOGGLE_FOLLOW: CommandId = CommandId("view.toggle_follow");
 pub const VIEW_TOGGLE_OVERVIEW: CommandId = CommandId("view.toggle_overview");
 /// Kennung: Transienten der Audio Clips in der Zeitleiste zeigen oder ausblenden.
 pub const VIEW_TOGGLE_TRANSIENTS: CommandId = CommandId("view.toggle_transients");
+/// Kennung: die Akkord Spur (erkannte Akkorde der Bezugsspur) in der Zeitleiste zeigen oder
+/// ausblenden.
+pub const VIEW_TOGGLE_CHORD_TRACK: CommandId = CommandId("view.toggle_chord_track");
 /// Kennung: die gewählten Audio Clips an ihren Transienten teilen.
 pub const EDIT_SPLIT_TRANSIENTS: CommandId = CommandId("edit.split_at_transients");
 /// Kennung: die gewählten Audio Clips auf das Raster quantisieren.
@@ -191,7 +194,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 55] = [
+    const DEFAULTS: [CommandInfo; 56] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -840,6 +843,17 @@ mod tests {
             assert!(info.default_keys.is_empty());
         }
         assert!(search(&r, "shuffle").contains(&EDIT_MODE_SHUFFLE));
+    }
+
+    #[test]
+    fn default_registry_has_the_chord_track_toggle_without_keys() {
+        let r = default_registry();
+        let info = r.get(VIEW_TOGGLE_CHORD_TRACK).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "view.toggle_chord_track");
+        assert_eq!(info.title, "Akkord Spur anzeigen");
+        assert_eq!(info.category, "Ansicht");
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "akkord spur").contains(&VIEW_TOGGLE_CHORD_TRACK));
     }
 
     #[test]
