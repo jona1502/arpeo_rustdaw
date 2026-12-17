@@ -10,7 +10,7 @@ use super::view::MixerEvent;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
-use crate::mixer::master::SetMasterSlotEdit;
+use crate::mixer::master::{self, SetMasterSlotEdit};
 use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
@@ -108,7 +108,15 @@ impl MixerEdit {
             MixerEvent::SendMute { track, slot, mute } => {
                 change_send(project, track, slot, |s| s.mute = mute)?
             }
-            MixerEvent::MasterInsert { .. } | MixerEvent::MasterBypass { .. } => return None,
+            MixerEvent::MasterInsert { slot, choice } => MixerEdit::Master(match choice {
+                InsertChoice::Effect(i) => {
+                    master::master_insert_edit(project, slot, EFFECTS.get(i)?)?
+                }
+                InsertChoice::Remove => master::master_remove_edit(project, slot)?,
+            }),
+            MixerEvent::MasterBypass { slot } => {
+                MixerEdit::Master(master::master_bypass_edit(project, slot)?)
+            }
         };
         Some(edit)
     }
@@ -264,7 +272,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_insert_and_bypass_events_become_master_slot_edits() {
         use rustdaw_model::Slot;
         let mut p = drums();

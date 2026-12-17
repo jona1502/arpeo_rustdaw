@@ -18,7 +18,7 @@ use gpui::{
     Point, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Window, anchored, canvas, deferred, div, point, px,
 };
-use rustdaw_model::{Project, Track, TrackId};
+use rustdaw_model::{Project, Slot, Track, TrackId};
 use rustdaw_protocol::Event;
 
 use crate::assets::{Icon, icon};
@@ -41,14 +41,16 @@ use crate::mixer::full::layout::{
     SUBBAR_H, area_height, fader_height, fader_ticks, fixed_height, list_height,
 };
 use crate::mixer::full::rows::{
-    InsertRow, SendLine, db_label, insert_rows, lufs_text, pan_label, send_lines, true_peak_text,
+    InsertRow, SendLine, db_label, insert_rows_of, lufs_text, pan_label, send_lines, true_peak_text,
 };
 use crate::mixer::layout::{fader_pixel, strip_opacity, thumb_top};
 use crate::mixer::meters::{ChannelMeter, MixerMeters, StripMeter};
 use crate::mixer::slot_menu;
 use crate::mixer::strip::is_audible;
 use crate::mixer::view::MixerEvent;
-use crate::mixer::{FADER_RESET_DB, InsertChoice, PAN_RESET, choice_label, clamp_db, clamp_pan};
+use crate::mixer::{
+    FADER_RESET_DB, InsertChoice, PAN_RESET, choice_label, clamp_db, clamp_pan, slot_menu_of,
+};
 use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::theme::Theme;
@@ -131,10 +133,45 @@ enum MenuKind {
     Bus,
     /// Insert Platz einer Spur: Effekte oder Entfernen.
     Insert { track: TrackId, slot: usize },
+    /// Insert Platz des Masters: Effekte oder Entfernen.
+    MasterInsert { slot: usize },
     /// "+" der Send Liste: die Send Spuren.
     AddSend { track: TrackId },
     /// Ein Send: Entfernen.
     Send { track: TrackId, slot: usize },
+}
+
+/// Wem eine Insert Liste gehört: einer Spur oder dem Master.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotOwner {
+    Track(TrackId),
+    Master,
+}
+
+impl SlotOwner {
+    /// Teil der Element Kennungen, eindeutig je Besitzer.
+    fn key(self) -> String {
+        match self {
+            SlotOwner::Track(id) => id.0.to_string(),
+            SlotOwner::Master => "master".to_string(),
+        }
+    }
+
+    /// Das Menü des Platzes `slot`.
+    fn menu(self, slot: usize) -> MenuKind {
+        match self {
+            SlotOwner::Track(track) => MenuKind::Insert { track, slot },
+            SlotOwner::Master => MenuKind::MasterInsert { slot },
+        }
+    }
+
+    /// Das Ereignis für den Ring des Platzes `slot`.
+    fn bypass(self, slot: usize) -> MixerEvent {
+        match self {
+            SlotOwner::Track(track) => MixerEvent::Bypass { track, slot },
+            SlotOwner::Master => MixerEvent::MasterBypass { slot },
+        }
+    }
 }
 
 /// Das offene Menü an der Stelle `at`.
@@ -525,6 +562,9 @@ impl FullMixerView {
                     cx,
                 );
             }
+            (MenuPick::Insert(choice), MenuKind::MasterInsert { slot }) => {
+                self.emit_mixer(MixerEvent::MasterInsert { slot, choice }, cx);
+            }
             (MenuPick::AddSend(target), MenuKind::AddSend { track }) => {
                 self.emit_mixer(MixerEvent::AddSend { track, target }, cx);
             }
@@ -552,6 +592,10 @@ impl FullMixerView {
                 .track(track)
                 .map(|t| slot_menu(t, slot))
                 .unwrap_or_default()
+                .into_iter()
+                .map(|c| (MenuPick::Insert(c), choice_label(c), false))
+                .collect(),
+            MenuKind::MasterInsert { slot } => slot_menu_of(&p.master_inserts, slot)
                 .into_iter()
                 .map(|c| (MenuPick::Insert(c), choice_label(c), false))
                 .collect(),
@@ -1079,10 +1123,18 @@ impl FullMixerView {
         }
     }
 
-    fn insert_list(&self, track: &Track, rows: Rows, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Insert Liste einer Spur oder des Masters. Linksklick auf ein Plugin einer Spur öffnet das
+    /// Effektfenster, beim Master (das Fenster kennt nur Spuren) das Menü mit "Entfernen".
+    fn insert_list(
+        &self,
+        owner: SlotOwner,
+        slots: &[Slot],
+        rows: Rows,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = self.theme;
-        let id = track.id;
-        let items = insert_rows(track, rows).into_iter().map(|row| {
+        let key = owner.key();
+        let items = insert_rows_of(slots, rows).into_iter().map(|row| {
             let base = |key: String| {
                 div()
                     .id(SharedString::from(key))
@@ -1098,7 +1150,7 @@ impl FullMixerView {
                     .cursor_pointer()
             };
             match row {
-                InsertRow::Plugin { slot, name, bypass } => base(format!("fm-ins-{}-{slot}", id.0))
+                InsertRow::Plugin { slot, name, bypass } => base(format!("fm-ins-{key}-{slot}"))
                     .bg(Hsla::from(t.control))
                     .hover(|s| s.bg(Hsla::from(t.border)))
                     .child(
@@ -1111,35 +1163,40 @@ impl FullMixerView {
                     )
                     .child(
                         self.ring(!bypass, None)
-                            .id(SharedString::from(format!("fm-ring-{}-{slot}", id.0)))
+                            .id(SharedString::from(format!("fm-ring-{key}-{slot}")))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.emit_mixer(MixerEvent::Bypass { track: id, slot }, cx);
+                                this.emit_mixer(owner.bypass(slot), cx);
                             })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.emit_mixer(MixerEvent::OpenEffect { track: id, slot }, cx);
-                        cx.notify();
-                    }))
+                    .on_click(
+                        cx.listener(move |this, e: &gpui::ClickEvent, _, cx| match owner {
+                            SlotOwner::Track(track) => {
+                                this.menu = None;
+                                this.emit_mixer(MixerEvent::OpenEffect { track, slot }, cx);
+                                cx.notify();
+                            }
+                            SlotOwner::Master => this.open_menu(owner.menu(slot), e.position(), cx),
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.open_menu(MenuKind::Insert { track: id, slot }, e.position, cx);
+                            this.open_menu(owner.menu(slot), e.position, cx);
                         }),
                     )
                     .into_any_element(),
-                InsertRow::Add { slot } => base(format!("fm-ins-{}-{slot}", id.0))
+                InsertRow::Add { slot } => base(format!("fm-ins-{key}-{slot}"))
                     .justify_center()
                     .text_color(Hsla::from(t.text_muted))
                     .hover(|s| s.bg(Hsla::from(t.control)))
                     .child("+")
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                        this.open_menu(MenuKind::Insert { track: id, slot }, e.position(), cx);
+                        this.open_menu(owner.menu(slot), e.position(), cx);
                     }))
                     .into_any_element(),
-                InsertRow::More(n) => base(format!("fm-ins-more-{}", id.0))
+                InsertRow::More(n) => base(format!("fm-ins-more-{key}"))
                     .justify_center()
                     .text_color(Hsla::from(t.text_muted))
                     .hover(|s| s.text_color(Hsla::from(t.text)))
@@ -1372,7 +1429,7 @@ impl FullMixerView {
             .child(self.header(Some(rgb_hsla(track.color)), name))
             .child(self.output_box(Some("Main")))
             .when(sec.inserts != Rows::Hidden, |s| {
-                s.child(self.insert_list(track, sec.inserts, cx))
+                s.child(self.insert_list(SlotOwner::Track(id), &track.inserts, sec.inserts, cx))
             })
             .when(sec.sends != Rows::Hidden, |s| {
                 s.child(self.send_list(track, sec, cx))
@@ -1454,21 +1511,12 @@ impl FullMixerView {
             ))
     }
 
-    /// Der Master: keine Inserts im Modell, LUFS und True Peak, Fader der Master Lautstärke.
+    /// Der Master: Insert Liste wie bei Spuren (aus `Project::master_inserts`), LUFS und True
+    /// Peak an der Stelle der Sends, Fader der Master Lautstärke. Im Reiter Inserts füllt die
+    /// Liste den Platz, LUFS und True Peak fehlen dort.
     fn master_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let sec = sections(self.tab);
-        let hint = |h: f32| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .h(px(h))
-                .text_size(px(FONT_SMALL))
-                .text_color(Hsla::from(t.text_dim))
-                .child("Keine Inserts")
-        };
         let dim_button = |label: &'static str| {
             div()
                 .flex()
@@ -1487,31 +1535,17 @@ impl FullMixerView {
             .strip_frame(false)
             .child(self.header(None, SharedString::from("Master")))
             .child(self.output_box(None));
-        match (sec.inserts, sec.sends) {
-            (Rows::Hidden, sends) => {
-                strip = strip.child(
-                    div()
-                        .flex_none()
-                        .h(px(SECTION_LABEL_H + list_height(sends, SEND_ROW_H)))
-                        .child(self.loudness(cx)),
-                );
-            }
-            (inserts, Rows::Hidden) => {
-                strip = strip.child(
-                    div()
-                        .flex_none()
-                        .h(px(list_height(inserts, INSERT_ROW_H)))
-                        .child(self.loudness(cx)),
-                );
-            }
-            (inserts, sends) => {
-                strip = strip.child(hint(list_height(inserts, INSERT_ROW_H))).child(
-                    div()
-                        .flex_none()
-                        .h(px(SECTION_LABEL_H + list_height(sends, SEND_ROW_H)))
-                        .child(self.loudness(cx)),
-                );
-            }
+        if sec.inserts != Rows::Hidden {
+            let slots = &self.project.master_inserts;
+            strip = strip.child(self.insert_list(SlotOwner::Master, slots, sec.inserts, cx));
+        }
+        if sec.sends != Rows::Hidden {
+            strip = strip.child(
+                div()
+                    .flex_none()
+                    .h(px(SECTION_LABEL_H + list_height(sec.sends, SEND_ROW_H)))
+                    .child(self.loudness(cx)),
+            );
         }
         strip
             .child(div().flex_none().h(px(PAN_BLOCK_H)))

@@ -81,10 +81,15 @@ pub struct SlotRow {
 
 /// Die Zeilen der Insert Spalte für das Fenster `window`, immer fünf, von oben nach unten.
 pub fn slot_rows(track: &Track, window: SlotWindow) -> Vec<SlotRow> {
+    slot_rows_of(&track.inserts, window)
+}
+
+/// Wie [`slot_rows`], für beliebige Plätze (etwa die des Masters).
+pub fn slot_rows_of(slots: &[Slot], window: SlotWindow) -> Vec<SlotRow> {
     window
         .range()
         .map(|slot| {
-            let (plugin, bypass) = match track.inserts.get(slot) {
+            let (plugin, bypass) = match slots.get(slot) {
                 Some(Slot::Plugin { name, bypass }) => (Some(name.clone()), *bypass),
                 _ => (None, false),
             };
