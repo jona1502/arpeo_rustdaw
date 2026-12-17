@@ -108,6 +108,27 @@ impl EffectLayer {
         self.values.values(key, kind).get(index).copied()
     }
 
+    /// Ein Regler im Inspektor des Vollbild Mixers hat einen neuen Wert: wie [`Self::set_param`],
+    /// dazu folgt der Regler eines offenen Fensters, damit beide dasselbe zeigen.
+    pub fn set_param_from_inspector(
+        &mut self,
+        key: Key,
+        kind: FxKind,
+        index: usize,
+        value: f32,
+        cx: &mut Context<Shell>,
+    ) -> Option<f32> {
+        if let Some(set) = self.knobs.get(&key).filter(|set| set.kind == kind) {
+            set.set_knob(index, value, cx);
+        }
+        self.set_param(key, kind, index, value, cx)
+    }
+
+    /// Die Reglerwerte aller Plätze, für den Inspektor.
+    pub fn values(&self) -> &FxValues {
+        &self.values
+    }
+
     /// Setzt alle Regler des Fensters auf ihren Standard. Liefert die Art, wenn das Fenster
     /// Regler hat.
     pub fn reset_params(&mut self, key: Key, cx: &mut Context<Shell>) -> Option<FxKind> {

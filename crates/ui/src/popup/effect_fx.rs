@@ -111,6 +111,13 @@ impl KnobSet {
         }
     }
 
+    /// Setzt den Regler mit dem Engine Index `index` von außen, ohne Ereignis.
+    pub fn set_knob(&self, index: usize, value: f32, cx: &mut Context<Shell>) {
+        if let Some(Some(knob)) = self.knobs.get(index) {
+            knob.update(cx, |k, cx| k.set_value(value, cx));
+        }
+    }
+
     /// Setzt alle Regler auf ihren Standard.
     pub fn reset(&self, cx: &mut Context<Shell>) {
         for (index, knob) in self.knobs.iter().enumerate() {
