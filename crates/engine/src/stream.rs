@@ -38,6 +38,18 @@ pub struct StreamCell {
     id: u64,
     key: StreamKey,
     inner: Box<Inner>,
+    /// Kopf der Quelle im Speicher (ADR 0031). Bleibt bei der Zelle, wandert also beim Plan
+    /// Tausch nicht mit dem Strom (er gehoert zur Schleife des jeweiligen Plans).
+    #[allow(dead_code)]
+    head: Option<Head>,
+}
+
+/// Vorgeladene Frames der Quelle ab `start` (Frame der Quelle), getrennte Kanaele.
+#[allow(dead_code)]
+struct Head {
+    start: u64,
+    left: Box<[f32]>,
+    right: Box<[f32]>,
 }
 
 impl std::fmt::Debug for StreamCell {
@@ -62,6 +74,7 @@ impl StreamCell {
         Some(Self {
             id: audio.stream_id()?,
             key,
+            head: None,
             inner: Box::new(Inner {
                 source,
                 keep_alive,
@@ -70,6 +83,21 @@ impl StreamCell {
                 right: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             }),
         })
+    }
+
+    /// Legt den Kopf der Quelle ab: die Frames `[start, start + left.len())` der Quelle, vorab
+    /// dekodiert (Steuerseite, vor dem Senden des Plans). Der Audio Thread spielt sie ohne Lesen
+    /// des Stroms, solange dieser nicht auf der Position steht (ADR 0031). Der kuerzere Kanal
+    /// bestimmt die Laenge.
+    pub fn set_head(&mut self, start: u64, mut left: Vec<f32>, mut right: Vec<f32>) {
+        let len = left.len().min(right.len());
+        left.truncate(len);
+        right.truncate(len);
+        self.head = (len > 0).then(|| Head {
+            start,
+            left: left.into_boxed_slice(),
+            right: right.into_boxed_slice(),
+        });
     }
 
     pub(crate) fn id(&self) -> u64 {
