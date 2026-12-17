@@ -8,7 +8,7 @@
 //! [`await_and_promote`]. Das D-Bus Gespräch läuft also nie im Audio Thread.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 /// Größe der Thread Kennung von `audio_thread_priority` in Bytes.
@@ -17,8 +17,6 @@ pub const INFO_BYTES: usize = 32;
 /// Die Kennung eines Threads, als Bytes.
 pub type Info = [u8; INFO_BYTES];
 
-// Stub, die Felder werden im nächsten Commit gelesen.
-#[allow(dead_code)]
 /// Ablage vom Callback zum Kontroll Thread. Wird vor dem Stream angelegt.
 pub struct Slot {
     ready: AtomicBool,
@@ -60,21 +58,91 @@ impl<C: FnMut() -> Option<Info>> Publisher<C> {
         }
     }
 
-    /// Im Callback aufrufen. Nur der erste Aufruf tut etwas.
-    pub fn tick(&mut self, _frames: u32) {
-        let _ = (&self.slot, &mut self.capture, self.done);
+    /// Im Callback aufrufen. Nur der erste Aufruf tut etwas: Kennung lesen und ablegen, ohne
+    /// Allokation, Sperre oder Ausgabe. Danach ist es ein Vergleich eines bool.
+    pub fn tick(&mut self, frames: u32) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        if let Some(info) = (self.capture)() {
+            self.slot.frames.store(frames, Ordering::Relaxed);
+            for (dst, src) in self.slot.info.iter().zip(info) {
+                dst.store(src, Ordering::Relaxed);
+            }
+            self.slot.ready.store(true, Ordering::Release);
+        }
     }
 }
 
 /// Kontroll Thread: wartet, bis der Callback seine Kennung abgelegt hat, und befördert ihn.
 /// `None`, wenn der Callback verschwand, ohne etwas abzulegen.
 pub fn await_and_promote<P: Promoter>(
-    _slot: &Arc<Slot>,
-    _promoter: &mut P,
-    _sample_rate: u32,
-    _poll: Duration,
+    slot: &Arc<Slot>,
+    promoter: &mut P,
+    sample_rate: u32,
+    poll: Duration,
 ) -> Option<Result<(), String>> {
-    None
+    loop {
+        if slot.ready.load(Ordering::Acquire) {
+            let info: Info = std::array::from_fn(|i| slot.info[i].load(Ordering::Relaxed));
+            let frames = slot.frames.load(Ordering::Relaxed);
+            return Some(promoter.promote(info, sample_rate, frames));
+        }
+        // Außer uns hält niemand mehr den Slot: der Callback ist weg.
+        if Arc::strong_count(slot) == 1 {
+            return None;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Kennung des aktuellen Threads über `audio_thread_priority`. Im Erfolgsfall nur
+/// `gettid`, `getpid` und `pthread_getschedparam`, keine Allokation (Quelle der Crate
+/// geprüft, der Fehlerpfad allokiert und wird bei uns nie erreicht, `None` genügt).
+pub fn capture_current() -> Option<Info> {
+    audio_thread_priority::get_current_thread_info()
+        .ok()
+        .map(audio_thread_priority::thread_info_serialize)
+        .and_then(|b| <Info>::try_from(b.as_slice()).ok())
+}
+
+/// Beförderung über rtkit (D-Bus `org.freedesktop.RealtimeKit1`).
+pub struct Rtkit;
+
+impl Promoter for Rtkit {
+    fn promote(&mut self, info: Info, sample_rate: u32, frames: u32) -> Result<(), String> {
+        let info = audio_thread_priority::thread_info_deserialize(
+            info.as_slice()
+                .try_into()
+                .map_err(|_| "Kennung hat falsche Größe".to_owned())?,
+        );
+        // Das Handle gibt die Beförderung beim Drop nicht zurück, der Thread endet mit dem
+        // Stream, deshalb lassen wir es bewusst liegen.
+        audio_thread_priority::promote_thread_to_real_time(info, frames, sample_rate)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Baut die Callback Seite für einen neuen Stream und startet den Kontroll Thread, der
+/// befördert und einen Fehler einmal ausgibt. Aufruf außerhalb des Audio Threads.
+pub fn guard(sample_rate: u32) -> Publisher<fn() -> Option<Info>> {
+    let slot = Slot::new();
+    let control = slot.clone();
+    let _ = std::thread::Builder::new()
+        .name("rtkit".into())
+        .spawn(move || {
+            let mut rtkit = Rtkit;
+            if let Some(Err(why)) =
+                await_and_promote(&control, &mut rtkit, sample_rate, Duration::from_millis(10))
+            {
+                eprintln!(
+                    "rustdaw: keine Echtzeit Priorität für den Audio Thread ({why}), läuft mit normaler Priorität"
+                );
+            }
+        });
+    Publisher::new(slot, capture_current as fn() -> Option<Info>)
 }
 
 #[cfg(test)]
@@ -186,5 +254,16 @@ mod tests {
         drop(p);
         let mut fake = Fake::default();
         assert_eq!(await_and_promote(&slot, &mut fake, 48000, POLL), None);
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn info_size_matches_the_crate() {
+        assert_eq!(
+            std::mem::size_of::<audio_thread_priority::RtPriorityThreadInfo>(),
+            super::INFO_BYTES
+        );
     }
 }
