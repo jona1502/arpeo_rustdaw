@@ -23,7 +23,9 @@ use gpui::{
 
 use crate::assets::{Icon, icon};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
+use crate::fxdrop::{self, FxDrag, FxSource};
 use crate::prefs::{MemoryPreferences, Preferences};
+use crate::song::inserts::{EFFECTS, Effect};
 use crate::theme::Theme;
 
 /// Ergebnis eines Hinzufügens von Dateien zum Browser.
@@ -142,6 +144,32 @@ fn section_title(label: &'static str, t: Theme) -> impl IntoElement {
         .text_xs()
         .text_color(Hsla::from(t.text_muted))
         .child(label)
+}
+
+/// Ob der Effekt zum Filtertext passt (klein geschrieben), leer passt auf alle.
+fn effect_matches(effect: &Effect, needle: &str) -> bool {
+    needle.is_empty()
+        || effect.short.to_lowercase().contains(needle)
+        || effect.long.to_lowercase().contains(needle)
+}
+
+/// Ein ziehbarer eingebauter Effekt: auf Spurkopf, Kanalzug, Master oder Insert Platz ablegen.
+fn effect_row(index: usize, t: Theme) -> impl IntoElement {
+    let effect = EFFECTS[index];
+    let drag = FxDrag {
+        source: FxSource::Kind(index),
+        label: effect.short.to_string(),
+    };
+    let row = div()
+        .id(("browser-effect", index))
+        .px_1()
+        .pl(px(INDENT))
+        .text_sm()
+        .truncate()
+        .cursor_grab()
+        .hover(|s| s.bg(Hsla::from(t.background)))
+        .child(format!("{} ({})", effect.long, effect.short));
+    fxdrop::drag_source(row, drag, t)
 }
 
 /// Eine ziehbare Audio Datei: gleiche Nutzlast, ob aus „Abgelegt“ oder aus dem Baum.
@@ -633,7 +661,18 @@ impl Render for Browser {
                 }
             }
         }
-        if filtering && !any_placed && !any_tree {
+        let needle = self.filter.to_lowercase();
+        let effects: Vec<usize> = (0..EFFECTS.len())
+            .filter(|&i| effect_matches(&EFFECTS[i], &needle))
+            .collect();
+        let any_effect = !effects.is_empty();
+        if any_effect {
+            list = list.child(div().mt_2().child(section_title("Effekte", t)));
+            for i in effects {
+                list = list.child(effect_row(i, t));
+            }
+        }
+        if filtering && !any_placed && !any_tree && !any_effect {
             list = list.child(
                 div()
                     .text_sm()
@@ -712,6 +751,15 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn effect_filter_matches_short_and_long_names_without_case() {
+        let reverb = EFFECTS[4];
+        assert!(effect_matches(&reverb, ""));
+        assert!(effect_matches(&reverb, "rev"));
+        assert!(effect_matches(&reverb, "hall"));
+        assert!(!effect_matches(&reverb, "kompr"));
     }
 
     #[test]
