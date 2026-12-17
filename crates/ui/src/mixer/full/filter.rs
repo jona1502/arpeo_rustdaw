@@ -88,6 +88,24 @@ pub fn sections(tab: MixerTab) -> Sections {
     }
 }
 
+/// Wo der Master LUFS und True Peak zeigt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoudnessSlot {
+    /// Groß an der Stelle der Sends.
+    SendsArea,
+    /// Klein im Platz des Pan Reglers, wenn die Sends fehlen (Reiter Inserts).
+    PanBlock,
+}
+
+/// Der Platz für LUFS und True Peak am Master bei diesen Abschnitten.
+pub fn loudness_slot(sections: Sections) -> LoudnessSlot {
+    if sections.sends == Rows::Hidden {
+        LoudnessSlot::PanBlock
+    } else {
+        LoudnessSlot::SendsArea
+    }
+}
+
 /// Der Filter "Output" der oberen Leiste.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OutputFilter {
