@@ -1622,6 +1622,9 @@ impl TimelineView {
             }
             ClipMenuItem::ResetGain => self.reset_gain_of(clip, cx),
             ClipMenuItem::Crossfade => self.crossfade_clip(clip, cx),
+            ClipMenuItem::ToggleTransients
+            | ClipMenuItem::SplitAtTransients
+            | ClipMenuItem::Quantize => {}
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
         }
         cx.notify();

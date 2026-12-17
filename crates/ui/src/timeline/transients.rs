@@ -21,7 +21,7 @@ use rustdaw_model::{Clip, ClipContent, ClipId, Project, Tick};
 
 use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
 use super::group::GroupClipEdit;
-use super::split::split_edit;
+use super::split::{ClipMenuItem, split_edit};
 use super::viewport::Snap;
 use crate::history::Edit;
 
@@ -210,6 +210,26 @@ pub fn split_at_transients_edit(
         kind: ClipEditKind::Split,
         edits,
     })
+}
+
+/// Edit zum Teilen aller Audio Clips aus `clips` an ihren Einsätzen aus `map`, ein Schritt.
+/// Die Clips werden der Reihe nach auf dem Stand nach den vorigen geteilt, so stimmt auch das
+/// Zurücknehmen für Clips auf derselben Spur. `None`, wenn nichts zu teilen ist.
+pub fn split_selected_edit(
+    project: &Project,
+    clips: &[ClipId],
+    map: &TransientMap,
+    new_id: impl FnMut() -> ClipId,
+) -> Option<GroupClipEdit> {
+    let _ = (project, clips, map, new_id);
+    todo!()
+}
+
+/// Zusätzliche Einträge des Clip Menüs eines Audio Clips für die Transienten: Anzeige umschalten
+/// immer, Teilen nur wenn `splittable`, Quantisieren nur wenn `quantizable`.
+pub fn menu_extras(on: bool, splittable: bool, quantizable: bool) -> Vec<ClipMenuItem> {
+    let _ = (on, splittable, quantizable);
+    todo!()
 }
 
 /// Ein Teil mit Beginn und Länge, Eingabe und Ergebnis von [`quantize_slices`].

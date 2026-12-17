@@ -445,3 +445,67 @@ fn a_single_quantized_clip_is_labelled_by_name() {
     let edit = quantize_edit(&p, &[ClipId(10)], Snap::Div(4), 100).expect("Edit");
     assert_eq!(edit.label(), "Clip Take 10 quantisieren");
 }
+
+// Teilen mehrerer Clips, Menü
+
+fn map_of(entries: &[(u32, &[u64])]) -> TransientMap {
+    TransientMap::from_clips(
+        entries
+            .iter()
+            .map(|(id, t)| (ClipId(*id), ticks(t)))
+            .collect(),
+    )
+}
+
+#[test]
+fn splitting_several_clips_of_one_track_undoes_in_one_step() {
+    let mut p = project_with(vec![(
+        TrackKind::Audio,
+        vec![audio(1, 0, 1000, 0), audio(2, 2000, 1000, 0)],
+    )]);
+    let before = p.clone();
+    let map = map_of(&[(1, &[400, 700]), (2, &[2500])]);
+    let mut next = 50;
+    let edit = split_selected_edit(&p, &[ClipId(1), ClipId(2)], &map, || {
+        next += 1;
+        ClipId(next)
+    })
+    .expect("Edit");
+    edit.reserve_ids(&mut p);
+    edit.apply_project(&mut p);
+    let starts: Vec<u64> = p.tracks[0].clips.iter().map(|c| c.start.0).collect();
+    assert_eq!(starts, vec![0, 400, 700, 2000, 2500]);
+    assert_eq!(edit.new_clip_ids().len(), 3);
+    edit.revert_project(&mut p);
+    assert_eq!(p.tracks, before.tracks);
+}
+
+#[test]
+fn splitting_skips_midi_and_clips_without_inner_transients() {
+    let p = project_with(vec![
+        (TrackKind::Audio, vec![audio(1, 0, 1000, 0)]),
+        (TrackKind::Midi, vec![midi(2, 0, 1000)]),
+    ]);
+    let map = map_of(&[(1, &[0]), (2, &[500])]);
+    let id = || ClipId(70);
+    assert!(split_selected_edit(&p, &[ClipId(1), ClipId(2)], &map, id).is_none());
+    assert!(split_selected_edit(&p, &[], &map, id).is_none());
+}
+
+#[test]
+fn the_menu_extras_follow_what_is_possible() {
+    use ClipMenuItem::*;
+    assert_eq!(menu_extras(false, false, false), vec![ToggleTransients]);
+    assert_eq!(
+        menu_extras(true, true, true),
+        vec![ToggleTransients, SplitAtTransients, Quantize]
+    );
+    assert_eq!(
+        menu_extras(true, false, true),
+        vec![ToggleTransients, Quantize]
+    );
+    assert_eq!(
+        menu_extras(true, true, false),
+        vec![ToggleTransients, SplitAtTransients]
+    );
+}
