@@ -289,6 +289,12 @@ impl MixerMeters {
         changed
     }
 
+    /// Zustand der Zahlenanzeigen und Clip Lampen, `None` ist der Master. Gleicher Wert vor und
+    /// nach einem Takt heißt: außer den Balken muss nichts neu gezeichnet werden.
+    pub fn readout_state(&self) -> HashMap<Option<TrackId>, (bool, String)> {
+        HashMap::new()
+    }
+
     /// Der Meter einer Spur, `None` solange noch kein Pegel kam.
     pub fn track(&self, id: TrackId) -> Option<&StripMeter> {
         self.tracks.get(&id)
@@ -410,6 +416,24 @@ mod tests {
             assert!(pair[0].1 < pair[1].1, "{pair:?}");
         }
         assert!(ticks.iter().all(|t| (0.0..=180.0).contains(&t.1)));
+    }
+
+    #[test]
+    fn readout_state_ignores_bar_only_changes() {
+        let mut m = MixerMeters::new();
+        m.apply(&Event::Level {
+            target: MeterTarget::Master,
+            level: lvl(0.5),
+        });
+        let before = m.readout_state();
+        assert_eq!(before.len(), 1);
+        m.tick(0.01);
+        assert_eq!(m.readout_state(), before);
+        m.apply(&Event::Level {
+            target: MeterTarget::Master,
+            level: lvl(1.5),
+        });
+        assert_ne!(m.readout_state(), before);
     }
 
     // --- Peak Hold ---
