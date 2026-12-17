@@ -1,6 +1,6 @@
 # Website und Accounts
 
-Analyse und Plan für die Website von rustdaw. Stand Dezember 2026. Das ist ein Vorschlag, keine Entscheidung. Offene Punkte stehen am Ende und brauchen die Zustimmung beider Personen.
+Analyse und Plan für die Website von rustdaw. Stand Dezember 2026. Die Technik ist entschieden: Next.js, TypeScript, Tailwind, React. Alles andere ist ein Vorschlag. Offene Punkte stehen am Ende und brauchen die Zustimmung beider Personen.
 
 Aufwand wird wie in der [ROADMAP.md](ROADMAP.md) in S, M und L angegeben. S ist ein Abend bis ein Wochenende, M ist ein bis zwei Wochen, L ist mehrere Wochen.
 
@@ -64,14 +64,15 @@ Sitemap, in Klammern die Phase aus Abschnitt 7.
 * Community und Support (0): Issues auf GitHub, später Forum oder Chat (Matrix oder Discord, noch offen)
 * Entwickler (0): Link zum Repository, Entscheidungen (ADRs), Beitragen
 * Rechtliches (0): Impressum, Datenschutzerklärung, Lizenz und Drittlizenzen
-* Account Bereich (2): Login, Registrierung, Profil, Downloads, Geräte, Daten, Löschen
+* Shop (2): Produkte, Preise, Kauf über Merchant of Record, nur falls es ein Geschäftsmodell gibt
+* Account Bereich (2): Login, Registrierung, Profil, Lizenzen, Rechnungen, Downloads, Geräte, Daten, Löschen
 
 ## 3. Accounts
 
 ### Wofür man einen Account bräuchte
 Nur Zusätze, nie Pflicht (Annahmen, je nach Geschäftsmodell):
 
-* Lizenz und Kauf, falls rustdaw oder Teile kommerziell werden. Hängt an der offenen Lizenzfrage
+* Lizenz und Kauf im Shop, falls rustdaw oder Teile kommerziell werden. Hängt an der offenen Lizenzfrage
 * Download Verlauf und Rechnungen
 * Beta Zugang, falls die Beta nicht öffentlich ist
 * Cloud Presets und Projekt Backups, siehe "Danach" in der ROADMAP. Selbst gehostet oder eigener Speicher bleibt Vorrang
@@ -104,7 +105,7 @@ Erweitert (Phase 1 bis 2):
 ### Anmeldung in der DAW (später, Phase 2)
 
 * Nur optional. Ohne Login läuft alles wie bisher. Offline Betrieb darf nie an einem Token hängen
-* Ablauf: OAuth 2.0 Device Authorization Grant (RFC 8628) oder Authorization Code mit PKCE (RFC 7636) über einen Loopback Redirect auf `127.0.0.1`. Die App öffnet den Browser, Passwort und Passkey bleiben im Browser, die App sieht sie nie
+* Server Seite ist das Next.js Backend (Better Auth mit OAuth Provider Plugin oder eigene Routen, Auswahl in Phase 2). Ablauf: OAuth 2.0 Device Authorization Grant (RFC 8628) oder Authorization Code mit PKCE (RFC 7636) über einen Loopback Redirect auf `127.0.0.1`. Die App öffnet den Browser, Passwort und Passkey bleiben im Browser, die App sieht sie nie
 * Device Flow ist robuster ohne Browser auf demselben Rechner, PKCE Loopback ist bequemer. Empfehlung: PKCE Loopback zuerst, Device Flow als Rückfall
 * Token Speicher: Secret Service (libsecret, GNOME Keyring oder KWallet) über eine Rust Crate wie `keyring`. Lizenz und Pflege vor Aufnahme nach TECHSTACK.md prüfen. Kein Klartext in Konfig Dateien
 * Kurzlebige Access Tokens, Refresh Token widerrufbar im Account Bereich
@@ -112,72 +113,99 @@ Erweitert (Phase 1 bis 2):
 * Ist der Server nicht erreichbar, läuft die DAW ohne Meldungsflut weiter. Lizenzprüfung, falls es sie gibt, hat eine großzügige Offline Frist
 * Berührt `protocol` und `model` nur, wenn Account Zustand ins Projekt soll. Das vermeiden. Account Zustand gehört in `app`, nicht in das Projekt. Falls doch nötig: Zustimmung beider
 
-## 4. Technikoptionen
+## 4. Technik
 
-### Öffentliche Seiten
+Entschieden: Die Website wird mit Next.js, TypeScript, Tailwind und React gebaut, weil sie neben den öffentlichen Seiten Shop, Login und Kontoverwaltung bekommt. Ein statischer Generator reicht dafür nicht. Alle Versionen, Lizenzen und Preise hier sind vor der Entscheidung zu prüfen.
 
-Empfehlung: statischer Generator **Zola** (Rust, MIT). Gründe:
-* Passt zur Sprache des Projekts, ein Binary, schnell, kein Node
-* Statische Dateien sind billig, sicher und überall hostbar
-* Markdown Inhalt, Handbuch und Changelog liegen im Repository und gehen durch Pull Requests wie Code
-* Roadmap, Entscheidungen und Status lassen sich aus `docs` übernehmen
+### Stack
 
-Alternativen: mdBook (MIT oder Apache 2.0) nur für das Handbuch, gut als Teil der Zola Seite verlinkt. Astro oder Hugo sind möglich, bringen aber Node oder eine zweite Toolchain.
+| Bereich | Wahl | Hinweis |
+| --- | --- | --- |
+| Framework | Next.js, App Router, React Server Components | MIT. Öffentliche Seiten statisch erzeugt, Konto und Shop dynamisch |
+| Sprache | TypeScript mit `strict`, ESLint, Prettier | Kein `any` ohne Grund |
+| Styling | Tailwind CSS | MIT. Design Tokens aus der DAW (Inter lokal, Lucide, dunkel und hell) |
+| UI Bausteine | shadcn/ui auf Radix UI | MIT. Code wird ins Repository kopiert, kein Lock in |
+| Inhalte | MDX mit **content-collections** | siehe unten |
+| Validierung | Zod | MIT. Formulare, API Eingaben, Webhook Nutzlasten, Umgebungsvariablen |
+| Datenbank | PostgreSQL mit **Drizzle ORM** | siehe unten |
+| Auth | **Better Auth** | siehe unten |
+| E-Mail | EU Transaktionsanbieter, Vorlagen mit React Email | Anbieter offen, siehe Hosting |
+| Shop | Merchant of Record (Paddle oder Lemon Squeezy) | siehe Shop |
+| Tests | Vitest (Einheit), Playwright (Ende zu Ende) | |
 
-### Accounts
+### Inhalte: MDX
 
-| Option | Aufwand Betrieb | Kosten | Datenschutz, EU | Lock in | Lizenz (zu prüfen) |
-| --- | --- | --- | --- | --- | --- |
-| A Eigenes Backend in Rust (Axum, SQLx, PostgreSQL) | hoch beim Bauen und Pflegen, volle Kontrolle | nur Server | voll in EU, eigene Daten | keins | Crates meist MIT oder Apache 2.0 |
-| B Ory Kratos selbst gehostet | mittel, Go Dienst plus PostgreSQL, eigene Oberfläche nötig | nur Server | voll in EU | gering | Apache 2.0 |
-| C Keycloak selbst gehostet | mittel bis hoch, Java, schwergewichtig | nur Server | voll in EU | gering | Apache 2.0 |
-| D Zitadel oder Authentik selbst gehostet | mittel, fertige Oberfläche und OIDC | nur Server | voll in EU | gering | Zitadel AGPL 3.0 in neueren Versionen, Authentik MIT mit Enterprise Teilen (prüfen) |
-| E Verwaltet (Supabase, Clerk, Auth0) | niedrig | pro aktivem Nutzer, steigt mit Erfolg | meist US Anbieter, AV Vertrag und Drittland Übermittlung prüfen, EU Regionen teils möglich | hoch bei Nutzerdaten und Passwort Hashes | proprietär oder Dienst |
+* Docs, News und Changelog liegen als MDX Dateien im Repository und gehen durch Pull Requests wie Code
+* Empfehlung: **content-collections**. Gründe: Zod Schemas für Frontmatter, typsichere Abfragen, leicht, kein Eingriff in den Next.js Build, wird gepflegt. Contentlayer gilt als verwaist und fällt aus
+* Alternative: `next-mdx-remote` oder `@next/mdx`. Weniger Schema Prüfung, dafür weniger Bausteine. Reicht, wenn die Inhaltsmenge klein bleibt
+* Roadmap, Entscheidungen und Status werden aus `docs` in Markdown übernommen, nicht doppelt gepflegt (siehe Repository)
 
-Zur GPL Familie (AGPL, GPL): Die Lizenz greift bei Weitergabe oder, bei der AGPL, bei Bereitstellung eines **geänderten** Dienstes über das Netz. Wer einen unveränderten Dienst wie Zitadel nur betreibt und nicht ändert, muss nichts offenlegen. Die Regel "keine GPL Abhängigkeit" aus CLAUDE.md gilt für den Code der DAW, der ausgeliefert wird. Für einen getrennt laufenden Dienst ist sie nicht automatisch betroffen, sollte aber trotzdem bewusst entschieden werden. Im Zweifel Ory Kratos (Apache 2.0) vorziehen.
+### Datenbank: Drizzle oder Prisma
 
-### Empfehlung
+* Empfehlung: **Drizzle ORM** (Apache 2.0). Gründe: SQL nah und typsicher, kein Binary und keine Rust Engine, schnelle Kaltstarts, Migrationen als lesbares SQL, passt gut zu Better Auth (Adapter vorhanden)
+* Prisma (Apache 2.0): ausgereiftes Werkzeug, gute Studio Oberfläche, größerer Schema Komfort. Nachteil: eigene Schema Sprache und mehr Laufzeit Gewicht. Auch gut, wenn das Team es schon kennt
+* Beide gehen mit Self Hosting. Entscheidung offen, Vorschlag Drizzle
 
-* Phase 0: Zola, kein Backend, kein Login
-* Phase 1 und 2: **Option A, kleines Rust Backend** (Axum, SQLx, PostgreSQL), solange der Umfang klein bleibt (Registrierung, Login, Passkeys, Sitzungen, Löschen, Export). Gründe: ein Sprachstack, volle Datenhoheit in der EU, keine laufenden Kosten pro Nutzer, kein Lock in, wenige Abhängigkeiten
-* Gegenvorschlag, falls niemand Sicherheitsaufwand tragen will: **Option B, Ory Kratos selbst gehostet**. Bringt Registrierung, Recovery, Passkeys, 2FA und Sitzungen fertig mit, Apache 2.0, EU Hosting. Eigene Oberfläche bleibt nötig
-* Eigene Authentifizierung ist der riskanteste Teil. Wenn Option A, dann nur mit gut geprüften Bausteinen und einem Sicherheitsreview vor dem Start. Entscheidung offen
-* Verwaltete Dienste (E) nur, wenn Zeit knapper ist als Datenschutz und Budget. Nicht empfohlen wegen Lock in und Drittland Übermittlung
+### Auth: Better Auth oder Auth.js
 
-### Sicherheit (gilt für jede Option)
-* Passwörter mit argon2id, mit Parametern nach aktueller OWASP Empfehlung
-* Rate Limiting und Sperre pro Konto und pro IP bei Login, Recovery und Registrierung
-* CSRF Schutz für alle zustandsändernden Formulare
-* Cookies: `Secure`, `HttpOnly`, `SameSite=Lax` oder `Strict`, kurze Lebensdauer, serverseitige Sitzungen
-* Einmal Tokens für Mail Links, nur als Hash gespeichert, kurze Frist
-* Keine Auskunft, ob eine E-Mail existiert (gleiche Antwort bei Recovery)
-* Prüfung gegen bekannte geleakte Passwörter, zum Beispiel Have I Been Pwned mit k Anonymität
-* TLS überall, HSTS, strenge Content Security Policy
-* Protokollierung ohne Passwörter und Tokens, kurze Aufbewahrung
-* Geheimnisse nie im Repository
-* Abhängigkeiten in der CI prüfen (`cargo deny`, `cargo audit`), wie es TECHSTACK.md schon für die DAW vorsieht
+* Empfehlung: **Better Auth** (MIT). Bringt aus einer Hand: E-Mail und Passwort, E-Mail Bestätigung, Passwort Reset, Passkeys (WebAuthn), TOTP 2FA mit Wiederherstellungscodes, Sitzungsverwaltung (Liste, einzeln beenden), OAuth (GitHub, optional Google), Plugins für Rate Limiting und OAuth Provider. Sitzungen liegen in der eigenen Datenbank, Daten bleiben in der EU
+* Auth.js (früher NextAuth, ISC bzw. MIT): weit verbreitet, aber auf OAuth und Sitzungen ausgerichtet. Passkeys sind experimentell, 2FA und Passwort Konten muss man selbst bauen. Das Projekt hängt inzwischen organisatorisch am Better Auth Team (Stand zu prüfen). Für neue Projekte nicht erste Wahl
+* Eigenbau der Authentifizierung ist nicht vorgesehen. Der Sicherheitsaufwand lohnt nicht
+* Verwaltete Dienste (Clerk, Auth0, Supabase Auth) nur als Notlösung: Lock in, Kosten pro aktivem Nutzer, meist US Anbieter und Drittland Übermittlung
 
-### Bezahlung (Ausblick)
-Nur relevant, wenn rustdaw kommerziell wird. Hängt vollständig an der Lizenz und am Geschäftsmodell.
-* Merchant of Record (Paddle, Lemon Squeezy): der Anbieter verkauft im eigenen Namen und führt Umsatzsteuer in der EU und weltweit ab. Weniger Steueraufwand für zwei Privatpersonen, höhere Gebühr
-* Stripe: günstiger je Zahlung, aber Umsatzsteuer, Rechnungen und Meldepflichten (OSS) liegen bei uns
-* Empfehlung für den Ausblick: Merchant of Record, solange keine eigene Buchhaltung besteht. Anbieter, Gebühren und Lage vorher prüfen
-* Gewerbe, Steuer und Kleinunternehmerregel sind eine Frage für Steuerberatung, nicht für dieses Dokument
+### Shop
+
+* Merchant of Record: Paddle oder Lemon Squeezy. Der Anbieter verkauft im eigenen Namen und führt Umsatzsteuer in der EU und weltweit ab, stellt Rechnungen aus und kann Lizenzschlüssel ausgeben. Weniger Steueraufwand für zwei Privatpersonen, dafür höhere Gebühr
+* Vergleich vor der Entscheidung: Gebühren, Auszahlung, Lizenzschlüssel, Kundenportal, Zugang für Privatpersonen oder Kleingewerbe, Sitz und Datenschutz des Anbieters. Paddle ist auf Software ausgerichtet, Lemon Squeezy hat einen einfachen Einstieg und gehört inzwischen zu Stripe (Stand zu prüfen). Stripe selbst bedeutet Umsatzsteuer und Rechnungen in eigener Hand und ist nur mit eigener Buchhaltung sinnvoll
+* Ablauf: Checkout liegt beim Anbieter (gehosteter Checkout oder Overlay). Die Seite zeigt Produkte und Preise, verkauft aber nicht selbst
+* Webhooks des Anbieters (Zahlung, Erstattung, Abo Änderung) landen in einer Route Handler Funktion. Signatur prüfen, Nutzlast mit Zod validieren, idempotent verarbeiten, Ereignis speichern
+* Daraus entsteht die Tabelle `entitlements` (Konto, Produkt, Status, Gültigkeit, Anbieter ID, optional Lizenzschlüssel). Die Seite fragt nur diese Tabelle, nie den Anbieter bei jedem Aufruf
+* Kundenportal: Rechnungen, Zahlungsart und Kündigung beim Anbieter, verlinkt aus dem Account Bereich
+* Download Bereich: freie Downloads bleiben öffentlich und ohne Login. Nur bezahlte Inhalte liegen hinter einer Prüfung der `entitlements` und werden über kurzlebige, signierte Links ausgeliefert
+* Die DAW selbst bleibt ohne Account nutzbar. Ob und was ein Kauf freischaltet, hängt an Lizenz und Geschäftsmodell (offen)
+
+### Sicherheit
+
+* Better Auth übernimmt CSRF Schutz, sichere Cookies (`Secure`, `HttpOnly`, `SameSite`) und das Passwort Hashing mit scrypt (Standard) oder argon2 (konfigurierbar, Parameter nach OWASP prüfen)
+* Rate Limiting für Login, Registrierung, Recovery und Webhooks. Ohne Dienst Dritter: Zähler in PostgreSQL oder Redis (selbst gehostet), die Better Auth Funktion nutzt dieselbe Datenbank
+* Strenge Content Security Policy mit Nonces über die Next.js Middleware, dazu HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`
+* Einmal Tokens für Mail Links, nur gehasht gespeichert, kurze Frist. Keine Auskunft, ob eine E-Mail existiert
+* Prüfung gegen geleakte Passwörter (Have I Been Pwned, k Anonymität)
+* Eingaben immer mit Zod prüfen, auch in Server Actions und Route Handlern. Autorisierung serverseitig bei jeder Aktion, nicht nur in der Oberfläche
+* Geheimnisse nur in Umgebungsvariablen oder Secret Store, nie im Repository. Umgebungsvariablen beim Start mit Zod prüfen. Kein Geheimnis in `NEXT_PUBLIC_` Variablen
+* Abhängigkeiten: Renovate oder Dependabot, `npm audit` oder `pnpm audit` in der CI, Lockfile einchecken, Pakete fest auf Versionen
+* Protokolle ohne Passwörter und Tokens, kurze Aufbewahrung
+* Sicherheitsreview vor dem Start von Phase 1, insbesondere für Auth Einstellungen und Webhooks
+
+### Lizenzen
+
+* Next.js, React, Tailwind CSS, shadcn/ui, Radix, Zod, Better Auth: MIT. Drizzle: Apache 2.0. Alles vor der Aufnahme prüfen
+* Die Website wird nicht ausgeliefert, sondern betrieben. Die GPL Regel aus CLAUDE.md gilt für den DAW Code. Trotzdem nur permissive Lizenzen (MIT, Apache 2.0, BSD, ISC) wählen. Ein `license-checker` Lauf in der CI hält das fest
+* TECHSTACK.md regelt nur Rust. Der Web Stack braucht einen eigenen Abschnitt dort (oder eine eigene Datei), vorher von beiden Personen bestätigt. Bis dahin ist dieses Dokument nur ein Vorschlag
+
+### Repository: eigenes Repo oder `web/`
+
+* Empfehlung: **eigenes Repository** (zum Beispiel `rustdaw-web`)
+* Folgen eigenes Repo: Node Toolchain, Abhängigkeits Updates und Deploy Geheimnisse bleiben vom Rust Workspace getrennt. Eigene CI und eigener Release Takt. Bei einem privaten Shop Teil lässt sich der Zugriff getrennt regeln. Nachteil: Roadmap, ADRs und Status aus `docs` müssen beim Build geholt werden (Git Submodul oder Abruf der Dateien aus dem Hauptrepository), und Änderungen über beide Repositories brauchen zwei Pull Requests
+* Folgen `web/` Ordner im Monorepo: Docs und Seite liegen zusammen, ein Pull Request kann beides ändern, kein Abruf nötig. Rust CI bleibt unberührt, wenn sie nur auf Rust Pfade und die Web CI nur auf `web/**` läuft (Pfadfilter in GitHub Actions). Nachteil: Node Update Lärm im Hauptrepository, Deploy Geheimnisse und Bezahl Code im selben Repository, `cargo` und `npm` Befehle im selben Baum
+* Entscheidung offen, beide Wege sind machbar. CLAUDE.md und ORCHESTRA.md (ein Branch pro Aufgabe, Pull Requests, Conventional Commits) gelten in beiden Fällen sinngemäß
 
 ## 5. Hosting und Betrieb
 
 Kosten sind Größenordnungen aus allgemeinem Wissen und vor der Entscheidung zu prüfen.
 
-* Statische Seite (Phase 0): GitHub Pages oder ein kleiner EU Webspace. Kosten fast null, Domain etwa 10 bis 20 Euro im Jahr. Bei GitHub Pages sieht GitHub IP Adressen der Besucher, das kommt in die Datenschutzerklärung
-* Ab Phase 1: ein VPS in der EU (Hetzner oder ähnlich, Standort Deutschland), etwa 5 bis 15 Euro im Monat. Docker Compose oder Systemd, PostgreSQL auf demselben Server oder verwaltet
+* Empfehlung: **Selbst hosten in der EU.** Next.js mit `output: "standalone"` im Docker Container (`next start`), auf einem VPS (Hetzner oder ähnlich, Standort Deutschland), davor Caddy oder Traefik mit automatischem TLS (Let's Encrypt). Etwa 5 bis 15 Euro im Monat
+* Gründe: volle Datenhoheit, AV Vertrag nur mit dem Hoster, keine Drittland Übermittlung, planbare Kosten, kein Lock in
+* PostgreSQL: auf demselben VPS im Container (billig, mehr Betriebsaufwand) oder verwaltet bei einem EU Anbieter (teurer, weniger Aufwand). Anfang: selbst gehostet mit Backups. Bei Wachstum verwaltet
+* Alternative: **Vercel mit EU Region.** Einfacher Einstieg, Vorschauen pro Pull Request. Nachteile: US Unternehmen, Datenübermittlung und AV Vertrag prüfen (Standardvertragsklauseln, Data Privacy Framework), Funktionen und Datenbank müssen ebenfalls in der EU liegen, Kosten steigen mit Last, Lock in bei Plattform Funktionen. Nur, wenn Zeit knapper ist als Datenschutz und Budget. Nicht empfohlen
 * Domain und DNS: eigene Domain (Name offen), DNSSEC wenn der Registrar es kann
-* TLS: Let's Encrypt über Caddy oder Traefik, automatische Erneuerung
-* Backups: tägliche verschlüsselte Datenbank Sicherung auf einen anderen Anbieter oder Standort in der EU (Restic, Borg). Wiederherstellung einmal testen, nicht nur sichern
-* Monitoring: Erreichbarkeitsprüfung von außen (Uptime Kuma selbst gehostet), Logs mit kurzer Aufbewahrung, Warnung bei Zertifikatsablauf
+* Backups: tägliche verschlüsselte Datenbank Sicherung auf einen anderen Anbieter oder Standort in der EU (Restic, Borg, `pg_dump` oder WAL Archivierung). Wiederherstellung einmal testen, nicht nur sichern
+* Monitoring: Erreichbarkeitsprüfung von außen (Uptime Kuma selbst gehostet), Logs mit kurzer Aufbewahrung, Warnung bei Zertifikatsablauf, Fehlerberichte ohne personenbezogene Daten
 * E-Mail Versand: Transaktionsanbieter mit EU Rechenzentrum (zum Beispiel Brevo, Mailjet, Postmark oder ein deutscher Anbieter, Auswahl offen). SPF, DKIM und DMARC einrichten. Etwa 0 bis 20 Euro im Monat bei kleinem Volumen. Eigener Mailserver ist kein Ziel
-* CI/CD: GitHub Actions. Zola Build bei jedem Pull Request als Prüfung, Deploy bei Merge auf `main`. Backend: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo deny`, danach Container bauen und per SSH oder Registry ausrollen. Gleiche Qualitätstore wie in CLAUDE.md
+* CI/CD mit GitHub Actions: Lint (ESLint), Typprüfung (`tsc --noEmit`), Vitest, Playwright gegen einen Testbuild, `next build`. Bei Merge auf `main` Container bauen, in eine Registry schieben und per SSH oder Watchtower ausrollen. Migrationen als eigener, kontrollierter Schritt vor dem Start
+* Statische Phase 0 ist ebenfalls mit Next.js möglich (`output: "export"` oder normaler Server ohne Datenbank). Das erspart einen späteren Wechsel des Werkzeugs
 * Release Dateien: GitHub Releases mit Checksummen, Website verlinkt darauf
-* Gesamtschätzung: Phase 0 unter 30 Euro im Jahr, Phase 1 bis 2 etwa 10 bis 40 Euro im Monat plus Domain. Zahlungsgebühren kommen dazu, falls es Verkauf gibt
+* Gesamtschätzung: Phase 0 unter 30 Euro im Jahr bei Static Export auf Webspace oder GitHub Pages, sonst etwa 5 bis 15 Euro im Monat. Phase 1 bis 2 etwa 10 bis 40 Euro im Monat plus Domain. Zahlungsgebühren kommen dazu
 
 Wer betreibt: ungeklärt. Ein Server bedeutet Bereitschaft für Ausfälle und Sicherheitsupdates. Eine Person muss das verantworten (siehe Offene Entscheidungen).
 
@@ -199,51 +227,55 @@ Deutsches und EU Recht gelten (Annahme: Betreiber sitzen in Deutschland). Das is
 
 ## 7. Phasenplan
 
-### Phase 0, jetzt: statische Seite ohne Login
+### Phase 0, jetzt: öffentliche Seiten ohne Login
 Ziel: Auffindbar sein, Stand zeigen, nichts verwalten.
-* Zola Projekt im Repository (eigener Ordner oder eigenes Repo, offen), Theme minimal und im Stil der DAW (Inter, Lucide, dunkel und hell)
+* Next.js Projekt mit TypeScript, Tailwind, shadcn/ui und MDX (eigenes Repo oder `web/`, offen). Gerüst für CI, Lint, Typprüfung, Tests
+* Theme im Stil der DAW (Inter lokal, Lucide, dunkel und hell)
 * Seiten: Start, Features, Roadmap, News, Entwickler, Download Hinweis ("noch nicht verfügbar"), Impressum, Datenschutz
 * Roadmap Seite aus `docs/project/ROADMAP.md` erzeugen
-* Hosting: GitHub Pages oder Webspace, Domain, TLS
+* Hosting: erst statisch oder kleiner Container, Domain, TLS
 * CI Build und Deploy
 * Ohne Cookies, ohne Tracker
-* Braucht: Domain, Impressumsdaten, Entscheidung zu Name und Lizenz mindestens als Platzhalter
+* Braucht: Domain, Impressumsdaten, Entscheidung zu Name und Lizenz mindestens als Platzhalter, Zustimmung zum Web Stack
 * Aufwand: M
 
 ### Phase 1: Beta Seite und minimale Accounts
 Ziel: Download und Doku sauber, Accounts nur wenn ein Grund da ist.
 * Download Seite mit AUR Anleitung, Releases, Checksummen und Signatur (hängt an M7)
-* Changelog aus Releases erzeugen
-* Handbuch Gerüst und Erste Schritte (hängt an M7 Doku)
-* Entscheidung zu Auth Option (A oder B), VPS, Mail Anbieter
-* Accounts minimal: Registrierung, E-Mail Bestätigung, Login, Passwort zurücksetzen, Profil, E-Mail ändern, Löschen, Export
-* Rate Limiting, CSRF, argon2id, Backups, Monitoring
+* Changelog aus Releases erzeugen, Handbuch Gerüst und Erste Schritte (hängt an M7 Doku)
+* VPS, PostgreSQL, Drizzle Migrationen, Mail Anbieter
+* Better Auth: Registrierung, E-Mail Bestätigung, Login, Passwort zurücksetzen, Profil, E-Mail ändern, Sitzungen, Löschen, Export
+* Rate Limiting, CSP, Backups, Monitoring, Playwright Tests für die Konto Abläufe
 * Datenschutzerklärung erweitern, AV Verträge, Verzeichnis der Verarbeitungen
 * Aufwand: L (Seite M, Accounts L), Sicherheitsreview vorher einplanen
 * Nur starten, wenn es einen echten Zweck gibt (Beta Zugang, Forum, Newsletter). Sonst Phase 1 auf Download und Doku beschränken
 
-### Phase 2: App Login, Lizenz und Inhalte
-Ziel: Optionale Anbindung der DAW.
-* Passkeys, 2FA, OAuth (GitHub), Sitzungen und Geräteverwaltung
-* OAuth Server Seite für die App: PKCE Loopback und Device Flow
+### Phase 2: Shop, App Login und Inhalte
+Ziel: Verkauf, falls gewünscht, und optionale Anbindung der DAW.
+* Passkeys, TOTP 2FA, OAuth (GitHub), Geräteverwaltung
+* Shop: Merchant of Record anbinden, Produkte und Preise, Webhooks, Tabelle `entitlements`, Kundenportal, Lizenzschlüssel, geschützter Download Bereich. Nur falls das Geschäftsmodell es verlangt. Aufwand: L
+* Rechtstexte für den Verkauf: AGB, Widerruf, Preisangaben
+* OAuth Server Seite für die App: PKCE Loopback und Device Flow gegen das Next.js Backend
 * In der App: Anmelden, Abmelden, Token im Secret Service, Statusanzeige im Einstellungsfenster
-* Lizenz und Aktivierungen und Bezahlung nur falls Geschäftsmodell es verlangt (Merchant of Record)
 * Inhalte (Presets, Sounds) oder Cloud Sicherung nur nach eigener Entscheidung und eigenem Entwurf
-* Aufwand: L, App Teil zusätzlich M in Spur B (`app`, Einstellungen). Berührt weder `engine` noch `dsp`
+* Aufwand: L für Web, App Teil zusätzlich M in Spur B (`app`, Einstellungen). Berührt weder `engine` noch `dsp`
 * Braucht: Geschäftsmodell, Lizenz, Zustimmung beider zum Offline Grundsatz
 
 ## 8. Offene Entscheidungen für beide Personen
 
 1. **Account Pflicht**: nein (Vorschlag, passt zu ROADMAP und BESTOF.md) oder ja für bestimmte Zusätze. Gilt als Grundsatz, wenn beide zustimmen
-2. **Lizenz und Geschäftsmodell**: offen, frei, kommerziell oder gemischt. Bestimmt, ob Bezahlung, Lizenzschlüssel und Aktivierungen überhaupt nötig sind
+2. **Lizenz und Geschäftsmodell**: offen, frei, kommerziell oder gemischt. Bestimmt, ob Shop, Lizenzschlüssel und Aktivierungen überhaupt nötig sind
 3. **Name und Domain**: Domain registrieren, Projektname final?
-4. **Hosting Budget**: Rahmen pro Monat, EU Anbieter, GitHub Pages für Phase 0 ok?
-5. **Auth Selbstbetrieb oder verwaltet**: Vorschlag Rust Backend oder Ory Kratos selbst gehostet, nicht verwaltet
-6. **Wer betreibt**: wer trägt Server, Updates, Backups und Datenschutzanfragen, wer ist im Impressum
-7. **Repository**: Website im Hauptrepository oder in einem eigenen
-8. **Download Wege**: nur AUR oder auch AppImage und Flatpak
-9. **Community Kanal**: GitHub Discussions, Forum oder Chat
-10. **Statistik**: keine oder Plausible oder Umami
-11. **Zeitpunkt für Phase 1**: erst nach M7, oder Doku und Download früher
+4. **Hosting Budget**: Rahmen pro Monat, EU Anbieter, Selbst Hosting auf VPS (Vorschlag) oder Vercel EU
+5. **Wer betreibt**: wer trägt Server, Updates, Backups und Datenschutzanfragen, wer ist im Impressum
+6. **Paddle oder Lemon Squeezy**: Gebühren, Lizenzschlüssel, Zugang für Privatpersonen, Lage vor der Wahl prüfen
+7. **Drizzle oder Prisma**: Vorschlag Drizzle
+8. **Eigenes Repo oder `web/` Ordner**: Vorschlag eigenes Repo. Dazu der Web Abschnitt in TECHSTACK.md, von beiden bestätigt
+9. **Download Wege**: nur AUR oder auch AppImage und Flatpak
+10. **Community Kanal**: GitHub Discussions, Forum oder Chat
+11. **Statistik**: keine oder Plausible oder Umami
+12. **Zeitpunkt für Phase 1**: erst nach M7, oder Doku und Download früher
+
+Entschieden (Dezember 2026): Website Technik ist Next.js, TypeScript, Tailwind und React.
 
 Entscheidungen mit Gewicht werden danach als ADR unter `docs/decisions` festgehalten.
