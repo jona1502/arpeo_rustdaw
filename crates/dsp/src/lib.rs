@@ -54,6 +54,8 @@ pub mod svf;
 pub mod synth;
 /// Zeit Dehnung (WSOLA), offline, ohne Tonhoehen Aenderung.
 pub mod timestretch;
+/// Zeit Dehnung Version 2, Phasen Vocoder mit Phase Locking und Einsatz Erhalt.
+pub mod timestretch_pv;
 /// Stimmen Verwaltung mit fester Groesse und Stimmen Klau.
 pub mod voices;
 
