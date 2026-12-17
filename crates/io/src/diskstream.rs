@@ -117,6 +117,15 @@ impl DiskStream {
         Ok((stream, reader))
     }
 
+    /// Liest nur den Kopf einer WAV Datei: Rate und Länge in Frames. `None`, wenn sie sich
+    /// nicht als WAV öffnen lässt (dann streamt nichts, die Datei wird ganz geladen).
+    pub fn probe(path: impl AsRef<Path>) -> Option<(u32, u64)> {
+        let wav = hound::WavReader::open(path).ok()?;
+        let spec = wav.spec();
+        (spec.sample_rate != 0 && spec.channels != 0)
+            .then(|| (spec.sample_rate, u64::from(wav.duration())))
+    }
+
     /// Springt zu `frame`. Daten davor werden verworfen, bis der Lese Thread am Ziel ist.
     pub fn seek(&self, frame: u64) {
         self.shared.want_pos.store(frame, Ordering::Relaxed);
