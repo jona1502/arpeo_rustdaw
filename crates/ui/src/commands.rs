@@ -189,7 +189,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 51] = [
+    const DEFAULTS: [CommandInfo; 54] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -323,6 +323,12 @@ pub fn default_registry() -> CommandRegistry {
             default_keys: &[],
         },
         CommandInfo {
+            id: VIEW_TOGGLE_TRANSIENTS,
+            title: "Transienten anzeigen",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
             id: VIEW_FIT_ALL,
             title: "Alles zeigen",
             category: "Ansicht",
@@ -391,6 +397,18 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: EDIT_SPOT_CLIP,
             title: "Clip an Position setzen",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_SPLIT_TRANSIENTS,
+            title: "An Transienten teilen",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_QUANTIZE_AUDIO,
+            title: "Quantisieren an Raster",
             category: "Bearbeiten",
             default_keys: &[],
         },

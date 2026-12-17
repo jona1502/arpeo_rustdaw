@@ -54,6 +54,7 @@ use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
 use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window};
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::Cut;
+use super::transients::TransientMap;
 use super::viewport::{GridKind, Snap, Viewport};
 use crate::assets::FONT_FAMILY;
 use crate::design::{
@@ -125,6 +126,8 @@ pub struct TimelineInput {
     pub loads: Arc<ClipLoads>,
     /// Stelle der Ladeanimation zwischen 0 und 1, siehe [`load_phase`](super::loading::load_phase).
     pub load_phase: f32,
+    /// Einsätze der Clips auf der Zeitleiste, wenn die Anzeige an ist.
+    pub transients: Option<Arc<TransientMap>>,
 }
 
 /// Was beim Zeichnen eines Audio Clips zum Gain gehört.
@@ -320,6 +323,9 @@ fn paint_rows(
             paint_clip(
                 clip, track, rect, selected, gain, viewport, peaks, t, frame, window, cx,
             );
+            if let Some(map) = &input.transients {
+                paint_transients(map.clip(clip.id), rect, viewport, t, frame, window);
+            }
             tooltip = paint_load_state(input, clip, rect, frame, window, cx).or(tooltip);
         }
         // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
@@ -423,6 +429,39 @@ fn paint_clip(
             paint_gain_handle(rect, gain, t, frame, window, cx);
         });
     }
+}
+
+/// Breite einer Transienten Marke in Pixel.
+const TRANSIENT_W: f32 = 1.0;
+/// Deckkraft der Transienten Marken.
+const TRANSIENT_ALPHA: f32 = 0.8;
+
+/// Zeichnet dünne senkrechte Marken an den Einsätzen `ticks` über die Höhe des Clips `rect`.
+fn paint_transients(
+    ticks: &[Tick],
+    rect: Rect,
+    viewport: &Viewport,
+    t: &Theme,
+    frame: &Frame,
+    window: &mut Window,
+) {
+    let mut color = hsla(t.accent);
+    color.a = TRANSIENT_ALPHA;
+    let mask = ContentMask {
+        bounds: frame.bounds(rect),
+    };
+    window.with_content_mask(Some(mask), |window| {
+        for tick in ticks {
+            let x = (viewport.tick_to_x(*tick) as f32).round();
+            if x + TRANSIENT_W < rect.x || x > rect.right() || x > frame.width {
+                continue;
+            }
+            window.paint_quad(fill(
+                frame.bounds(Rect::new(x, rect.y + 1.0, TRANSIENT_W, rect.h - 2.0)),
+                color,
+            ));
+        }
+    });
 }
 
 /// Deckkraft der Abdeckung über einem ladenden Clip.

@@ -82,6 +82,9 @@ impl Menu {
                 Command(EDIT_MODE_SPOT),
                 Separator,
                 Command(EDIT_SPOT_CLIP),
+                Separator,
+                Command(EDIT_SPLIT_TRANSIENTS),
+                Command(EDIT_QUANTIZE_AUDIO),
             ],
             Menu::View => &[
                 Command(VIEW_TOGGLE_THEME),
@@ -99,6 +102,7 @@ impl Menu {
                 Separator,
                 Command(VIEW_TOGGLE_FOLLOW),
                 Command(VIEW_TOGGLE_OVERVIEW),
+                Command(VIEW_TOGGLE_TRANSIENTS),
                 Command(VIEW_FIT_ALL),
                 Command(VIEW_FIT_SELECTION),
                 Separator,
