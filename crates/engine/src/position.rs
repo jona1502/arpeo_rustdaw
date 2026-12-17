@@ -40,7 +40,15 @@ impl PositionReader {
     /// Ein einziger Leseversuch ohne Warten, für Audio Threads. `None`, wenn der Schreiber
     /// gerade mitten im Schreiben ist.
     pub fn try_read(&self) -> Option<SongPosition> {
-        None
+        let c = &*self.cell;
+        let before = c.seq.load(Ordering::Acquire);
+        if before % 2 == 1 {
+            return None;
+        }
+        let tick = c.tick.load(Ordering::Relaxed);
+        let plan = c.plan.load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        (c.seq.load(Ordering::Relaxed) == before).then_some(SongPosition { tick, plan })
     }
 
     /// Liest Tick und Plan als zusammengehoeriges Paar.

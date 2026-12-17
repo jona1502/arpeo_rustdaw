@@ -9,7 +9,7 @@ Status: Vorschlag, erster Schritt von M3 "Aufnahme mit Eingangswahl". Nur Spur A
 * **Schreiber:** Ein eigener Thread (`rustdaw-record`) leert den Ring und schreibt eine WAV mit 32 Bit Float (`hound`). Bei leerem Ring schläft er 5 ms. Nach einem Schreibfehler leert er weiter und verwirft, der Fehler kommt beim Beenden. `Recording::finish` setzt das Stopp Flag, der Schreiber leert den Rest und schließt die Datei.
 * **Ort:** `$XDG_DATA_HOME/rustdaw/recordings/`, sonst `~/.local/share/rustdaw/recordings/`, Name `rec-<unix sekunden>.wav` (bei Kollision `-2`, `-3`). Ein Projekt Ordner ist noch nicht gewählt, es gibt keine Projektdatei, an die sich die Aufnahme binden ließe. Das ist beim Speichern von Projekten neu zu entscheiden.
 * **Ablauf:** Die Aufnahme Taste der Transportleiste schaltet über `EngineLink::start_recording` und `stop_recording`. Sie nimmt nur auf, wenn mindestens eine Audio Spur scharf ist (`rec_arm`, Knopf "r" im Mixer), und startet die Wiedergabe, wenn sie steht. Die Engine Brücke (`record_port`) führt Öffnen, Stoppen und Schließen im Thread des Stream Hosts aus, die Oberfläche holt fertige Aufnahmen mit `take_recordings` ab. Transport Stop beendet auch die Aufnahme.
-* **Startposition:** Der Tick aus dem `PositionReader` im Moment des Starts. Nach dem Stopp legt die Oberfläche auf jeder Spur mit `rec_arm` über dieselbe Bearbeitung wie beim Ablegen einer WAV (ein Undo Schritt) einen Clip an diesem Tick an. `rec_arm` wird nur gelesen.
+* **Startposition:** Der Tick aus dem `PositionReader`, gelesen vom ersten Eingabe Callback (`PositionReader::try_read`, ein Versuch ohne Warten, nur Atomics, Ergebnis in `StartMark`). Gelingt das Lesen nicht, gilt der Tick beim Start Auftrag. Nach dem Stopp legt die Oberfläche auf jeder Spur mit `rec_arm` über dieselbe Bearbeitung wie beim Ablegen einer WAV (ein Undo Schritt) einen Clip an diesem Tick an. `rec_arm` wird nur gelesen.
 
 ## Warum der Audio Thread sicher bleibt
 
@@ -18,7 +18,7 @@ Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring feste
 ## Offen
 
 * **Monitoring** (Eingang hörbar durch die Engine): braucht einen zweiten Ring in die Engine und eine Latenz Entscheidung.
-* **Latenzausgleich:** Der Clip liegt an der Startposition, die Aufnahme ist um Ein plus Ausgabe Latenz versetzt. Messen und verschieben kommt später.
+* **Latenzausgleich** ist da, aber ohne Messung am Gerät: Eingabe Latenz ist die Zeit zwischen Erfassen und Callback laut cpal Zeitstempel (`None` zählt 0), Ausgabe Latenz ist der Puffer des Ausgabestreams plus Begrenzer der Engine. Der Clip beginnt um die Summe früher (nicht vor Tick 0). Offen bleibt eine echte Schleifenmessung (Loopback) für Treiber, die falsche Zeitstempel melden.
 * **Punch In und Out**, Takes, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
 * **Fehler des Eingabestreams** setzen im Fehler Callback nur ein Flag. Die Aufnahme meldet es in der Statuszeile, sobald sie fertig ist (zusammen mit verlorenen Samples). Eine Meldung noch während der Aufnahme fehlt.
 * **Aufnahme in ein Projekt Verzeichnis** und Aufräumen alter Dateien.

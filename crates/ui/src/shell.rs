@@ -1892,8 +1892,9 @@ impl Shell {
         for take in self.state.take_recordings() {
             match take.path {
                 Some(path) => {
-                    self.song_page
-                        .update(cx, |page, cx| page.import_recording(path, take.start, cx));
+                    self.song_page.update(cx, |page, cx| {
+                        page.import_recording(path, take.start, take.lead_micros, cx)
+                    });
                     if let Some(note) = take.note {
                         self.status = Some((note.into(), Instant::now()));
                     }

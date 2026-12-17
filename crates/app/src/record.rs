@@ -61,17 +61,28 @@ pub struct StartMark {
 impl StartMark {
     /// Legt Songposition und Eingabe Latenz (Mikrosekunden) ab, nur beim ersten Mal.
     pub fn set_once(&self, tick: Option<u64>, input_micros: u64) {
-        let _ = (tick, input_micros);
+        if self.set.load(Ordering::Acquire) {
+            return;
+        }
+        self.input_micros.store(input_micros, Ordering::Relaxed);
+        self.tick.store(tick.unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.set.store(true, Ordering::Release);
     }
 
     /// Der Tick des ersten Callbacks, `None` solange er nicht gelesen werden konnte.
     pub fn tick(&self) -> Option<u64> {
-        None
+        if !self.set.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(self.tick.load(Ordering::Relaxed)).filter(|&t| t != u64::MAX)
     }
 
     /// Eingabe Latenz in Mikrosekunden, 0 ohne Angabe.
     pub fn input_micros(&self) -> u64 {
-        0
+        if !self.set.load(Ordering::Acquire) {
+            return 0;
+        }
+        self.input_micros.load(Ordering::Relaxed)
     }
 }
 

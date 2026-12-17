@@ -736,8 +736,8 @@ pub fn plan_recording(
 /// `start` um `lead_seconds` nach vorn geschoben (Latenzausgleich einer Aufnahme), über die
 /// Tempo Karte, nicht vor Tick 0.
 pub fn shift_earlier(project: &Project, start: Tick, lead_seconds: f64) -> Tick {
-    let _ = (project, lead_seconds);
-    start
+    let map = &project.tempo_map;
+    map.seconds_to_tick((map.tick_to_seconds(start) - lead_seconds).max(0.0))
 }
 
 /// Länge einer Datei der Dauer `seconds` ab `start` in Ticks, über die Tempo Karte (Ende in
