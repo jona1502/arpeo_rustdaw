@@ -1,7 +1,7 @@
 //! Gemerkte Audio Auswahl in `$XDG_CONFIG_HOME/rustdaw/audio.conf`.
 //!
 //! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate`,
-//! `buffer` und `input_channels` (`mono1`, `stereo1`, …). Sie enthält nur Gerätenamen und
+//! `buffer`, `input_channels` (`mono1`, `stereo1`, …) und `midi_input` (Name des MIDI Eingangs). Sie enthält nur Gerätenamen und
 //! Zahlen. Gelesen wird beim Start, geschrieben nach einem erfolgreichen Anwenden, beides im Oberflächen Thread und nie im Audio Thread.
 //! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
 
@@ -59,6 +59,7 @@ pub fn parse(text: &str) -> Loaded {
         match key {
             "output" => conf.output = device_value(value),
             "input" => conf.input = device_value(value),
+            "midi_input" => conf.midi_input = (!value.is_empty()).then(|| value.to_owned()),
             "sample_rate" | "buffer" => match number_value(value) {
                 Some(n) => {
                     if key == "buffer" {
@@ -130,6 +131,7 @@ pub fn render(conf: &AudioConf) -> String {
     line("sample_rate", conf.sample_rate.map(|n| n.to_string()));
     line("buffer", conf.buffer.map(|n| n.to_string()));
     line("input_channels", conf.input_channels.map(|c| c.key()));
+    line("midi_input", conf.midi_input.as_ref().map(one_line));
     out
 }
 
