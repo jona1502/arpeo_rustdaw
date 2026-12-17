@@ -58,8 +58,8 @@ impl StrumCurve {
     fn shape(self, f: f64) -> f64 {
         match self {
             StrumCurve::Linear => f,
-            StrumCurve::EaseIn => f,
-            StrumCurve::EaseOut => f,
+            StrumCurve::EaseIn => f * f,
+            StrumCurve::EaseOut => 1.0 - (1.0 - f) * (1.0 - f),
         }
     }
 }

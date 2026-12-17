@@ -53,8 +53,8 @@ impl Rng {
 
 /// Die Länge um `percent` Prozent (auch negativ) geändert, mindestens ein Tick.
 fn scaled_length(length: Tick, percent: i64) -> Tick {
-    let _ = percent;
-    length
+    let scaled = i128::from(length.0) * i128::from(100 + percent) / 100;
+    Tick(u64::try_from(scaled.max(1)).unwrap_or(length.0))
 }
 
 /// Humanisiert die Noten an `targets`, `selected` bleibt die Auswahl.
