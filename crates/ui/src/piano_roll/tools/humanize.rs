@@ -41,13 +41,16 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// Ganze Zahl in `-max..=max`, bei `max == 0` immer 0.
+    /// Ganze Zahl in `-max..=max`, bei `max == 0` immer 0, und zieht immer genau eine Zahl.
     pub fn offset(&mut self, max: u32) -> i64 {
+        // Die Zahl wird auch bei `max == 0` gezogen, damit die Folge nicht davon abhängt,
+        // welche Einstellung null ist.
+        let raw = self.next_u64();
         if max == 0 {
             return 0;
         }
         let span = u64::from(max) * 2 + 1;
-        i64::try_from(self.next_u64() % span).unwrap_or(0) - i64::from(max)
+        i64::try_from(raw % span).unwrap_or(0) - i64::from(max)
     }
 }
 
