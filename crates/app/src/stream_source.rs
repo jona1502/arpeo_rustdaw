@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn loader_streams_only_long_wav_in_the_engine_rate() {
+    fn loader_streams_only_long_wav_above_the_threshold() {
         let dir = temp_dir("threshold");
         let long = write_fixture(&dir, "long.wav", SR, FRAMES);
         let l = loaded(&long, 1.0);
@@ -135,10 +135,16 @@ mod tests {
             loaded(&long, 10.0).state(AssetId(1)),
             Some(LoadState::Ready(_))
         ));
-        // Andere Rate: Resampling im Speicher, nie gestreamt.
+        // Andere Rate: gestreamt und im Lese Thread gewandelt, Länge wie im Speicher.
         let other = write_fixture(&dir, "other.wav", 44_100, FRAMES);
+        let Some(LoadState::Streamed(info)) = loaded(&other, 1.0).state(AssetId(1)) else {
+            panic!("expected a stream for a 44.1 kHz file");
+        };
+        let mem = rustdaw_io::load_audio(&other, SR).unwrap();
+        assert_eq!(info.frames, mem.left.len() as u64);
+        // Die Schwelle zählt in Sekunden der Engine Rate: darunter bleibt es im Speicher.
         assert!(matches!(
-            loaded(&other, 0.0).state(AssetId(1)),
+            loaded(&other, 10.0).state(AssetId(1)),
             Some(LoadState::Ready(_))
         ));
         std::fs::remove_dir_all(dir).ok();
@@ -228,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn loader_streams_long_flac_mp3_and_ogg_in_the_engine_rate_only() {
+    fn loader_streams_long_flac_mp3_and_ogg_also_in_another_rate() {
         for name in ["s.flac", "s.mp3", "s.ogg"] {
             let path = io_fixture(name);
             let mut l = ClipLoader::new(44_100, 1).unwrap();
@@ -248,15 +254,16 @@ mod tests {
                 matches!(l.state(AssetId(2)), Some(LoadState::Ready(_))),
                 "{name}"
             );
-            // Andere Rate: Resampling im Speicher, nie gestreamt.
+            // Andere Rate: gestreamt, Länge in Frames der Engine Rate wie im Speicher.
             let mut other = ClipLoader::new(48_000, 1).unwrap();
-            other.set_stream_threshold(0.0);
+            other.set_stream_threshold(1.0);
             other.request(AssetId(1), &path);
             other.wait_idle(Duration::from_secs(20));
-            assert!(
-                matches!(other.state(AssetId(1)), Some(LoadState::Ready(_))),
-                "{name}"
-            );
+            let Some(LoadState::Streamed(info)) = other.state(AssetId(1)) else {
+                panic!("{name}: expected a stream, got {:?}", other.state(AssetId(1)));
+            };
+            let mem = rustdaw_io::load_audio(&path, 48_000).unwrap();
+            assert_eq!(info.frames, mem.left.len() as u64, "{name} @ 48 kHz");
         }
     }
 
@@ -296,6 +303,49 @@ mod tests {
     }
 
     #[test]
+    fn streamed_plans_in_another_rate_render_identical_to_the_memory_plan() {
+        const RATE: u32 = 48_000;
+        let dir = temp_dir("otherrate");
+        let wav = write_fixture(&dir, "long44.wav", 44_100, 4 * 44_100);
+        for path in [io_fixture("s.flac"), io_fixture("s.ogg"), wav] {
+            let mut p = project(120.0);
+            // Clip mit Offset und Schleife über dem Wechsel (Kopf aus `read_span`).
+            add_clip(&mut p, 0, 1, (0, 3840, 480), 0.0);
+            p.loop_range = Some((rustdaw_model::Tick(960), rustdaw_model::Tick(1920)));
+            let render = |threshold: f64| {
+                let mut l = ClipLoader::new(RATE, 1).unwrap();
+                l.set_stream_threshold(threshold);
+                l.request(AssetId(1), &path);
+                l.wait_idle(Duration::from_secs(20));
+                let plan = build_plan(1, RATE, &p, &[], |a| l.source(a));
+                assert_eq!(plan.regions.len(), 1);
+                assert_eq!(plan.regions[0].audio.is_streamed(), threshold < 10.0);
+                let (mut e, mut tx) = demo_engine(RATE as f32);
+                tx.send(Command::SetMaster(1.0)).unwrap();
+                tx.set_plan(Box::new(plan)).unwrap();
+                tx.send(Command::SetLoop { on: true }).unwrap();
+                e.render(&mut [0.0; 2]);
+                std::thread::sleep(Duration::from_millis(300));
+                tx.send(Command::Play).unwrap();
+                let mut out = vec![0.0f32; 2 * 110_000];
+                for b in out.chunks_mut(2 * 256) {
+                    e.render(b);
+                }
+                out
+            };
+            let mem = render(100.0);
+            let streamed = render(1.0);
+            assert!(mem.iter().map(|v| v.abs()).sum::<f32>() > 100.0);
+            // Bis zum ersten Wechsel (Frame 48 000) gleich, nach der Überblendung auch der
+            // Schleifenanfang aus dem Kopf.
+            assert_eq!(mem[..2 * 47_900], streamed[..2 * 47_900], "{path:?}");
+            let (from, to) = (2 * (48_000 + 300), 2 * (48_000 + 11_000));
+            assert_eq!(mem[from..to], streamed[from..to], "{path:?}: Schleifenkopf");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn source_open_shares_buffers_and_opens_streams_per_region() {
         let dir = temp_dir("open");
         let path = write_fixture(&dir, "long.wav", SR, FRAMES);
@@ -308,6 +358,7 @@ mod tests {
         let st = Source::Stream(StreamInfo {
             path: path.clone(),
             frames: FRAMES as u64,
+            rate: SR,
         });
         let ((x, cx), (y, cy)) = (st.open(0).unwrap(), st.open(0).unwrap());
         assert!(cx.is_some() && cy.is_some());
@@ -316,6 +367,7 @@ mod tests {
         let gone = Source::Stream(StreamInfo {
             path: dir.join("missing.wav"),
             frames: 10,
+            rate: SR,
         });
         assert!(gone.open(0).is_none());
         std::fs::remove_dir_all(dir).ok();
