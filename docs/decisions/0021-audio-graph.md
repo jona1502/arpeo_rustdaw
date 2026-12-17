@@ -24,3 +24,11 @@ M1 Spur A verlangt ein "Audio Graph Grundgerüst mit Knoten, Kanten und Reihenfo
 * **Sidechain im Graphen.** Mit dem Sidechain Eingang wird die heutige Regel "Schlüssel vor allen Inserts" zu einer echten Kante, Kreise lehnt `add_edge` ab statt sie per Konstruktion auszuschließen. Das ist die Grundlage für "Sidechain Routing im Graph" in M2.
 * **Offen.** Latenzausgleich zwischen Pfaden, Beschneiden von Knoten ohne Weg zum Ausgang, Mono oder Mehrkanal Ports, parallele Ausführung, Knoten mit mehreren Ausgängen (etwa Sends vor und nach dem Fader).
 * `model` und `protocol` sind unverändert.
+
+## Nachtrag: Graph im Plan (Reihenfolge der Busse)
+
+Erster Schritt der Verdrahtung. `Plan::normalize` baut auf der Sendeseite (nie im Audio Thread) einen `Graph` mit einem Knoten je Spur bis `PLAN_MIX_TRACKS` und einer Kante von jeder Spur in den Bus ihres Ausgangs (ADR 0019, Nachtrag "Ausgang je Spur"). `Graph::topological_order` liefert `Plan::mix_order`. Die frühere Tiefensortierung entfällt, es gibt nur noch eine Reihenfolge Berechnung. Bei Gleichstand gilt die kleinere Kennung, also der kleinere Spurindex, das Ergebnis ist bitgleich zu vorher (`tests/graph_run.rs` mit fester Prüfsumme einer Szene aus Kette von Bussen, Insert Ketten und Master Insert).
+
+Der Audio Thread geht nur die fertige Liste durch (`PlanMixer::begin` kopiert sie in feste Puffer), keine Allokation, keine Sperre, kein Zugriff, der paniert. `model` und `protocol` bleiben unverändert.
+
+Offen: Sampler, Insert Ketten, Fader und Meter laufen weiter im `PlanMixer` und nicht als `Node` im `GraphProcessor`. Sie als Knoten abzubilden (mit Puffern aus `Schedule` und Austausch des fertigen `GraphProcessor` als Schnappschuss) ist der nächste Schritt.
