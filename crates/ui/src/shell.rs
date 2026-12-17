@@ -32,12 +32,13 @@ use crate::commands::{
     FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS,
     RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO,
     TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
-    TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
-    TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION,
-    VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW,
-    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
+    TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -163,6 +164,16 @@ pub struct ShellState {
     loop_range: Option<Option<(Tick, Tick)>>,
     /// Ein Play, das auf ladende Audio Quellen wartet (siehe [`PlayWait`]).
     play_wait: PlayWait,
+    /// Die Wiedergabe ist mit Pause angehalten, der Kopf steht und der Start bleibt gemerkt.
+    paused: bool,
+    /// Letzte Position, die die Engine gemeldet hat oder zu der die Oberfläche sprang.
+    position: Tick,
+    /// Position, an der die laufende Wiedergabe aus dem Stillstand begann.
+    play_start: Option<Tick>,
+    /// Ob Stop den Kopf an `play_start` zurückholt. Ein Schalter für eine spätere Einstellung.
+    return_to_start: bool,
+    /// Zurückgesetzter Kopf, den die Shell noch in die Zeitleiste übernehmen muss.
+    returned: Option<Tick>,
 }
 
 impl ShellState {
@@ -176,7 +187,22 @@ impl ShellState {
             history: History::new(),
             loop_range: None,
             play_wait: PlayWait::default(),
+            paused: false,
+            position: Tick::ZERO,
+            play_start: None,
+            return_to_start: true,
+            returned: None,
         }
+    }
+
+    /// Schaltet um, ob Stop den Kopf dorthin zurückholt, wo die Wiedergabe begann.
+    pub fn set_return_to_start(&mut self, on: bool) {
+        self.return_to_start = on;
+    }
+
+    /// Der Kopf, auf den Stop zurückgesprungen ist, einmalig. Die Shell setzt damit die Zeitleiste.
+    pub fn take_returned_playhead(&mut self) -> Option<Tick> {
+        self.returned.take()
     }
 
     /// Ob ein Play auf ladende Audio Quellen wartet (Anzeige "Lädt…").
@@ -220,7 +246,16 @@ impl ShellState {
     /// Springt mit der Engine an `tick` (Klick ins Lineal, Zum Anfang) und holt die Antwort
     /// sofort ab. Wird nicht aufgezeichnet.
     pub fn seek(&mut self, tick: Tick) {
+        self.seek_to(tick);
+        // Ein Sprung während der Wiedergabe ist ein neuer Start.
+        if self.transport.playing {
+            self.play_start = Some(tick);
+        }
+    }
+
+    fn seek_to(&mut self, tick: Tick) {
         self.send(Command::Seek { tick: tick.0 });
+        self.position = tick;
     }
 
     /// Schaltet die Schleife der Engine an oder aus und holt die Antwort sofort ab.
@@ -343,15 +378,64 @@ impl ShellState {
 
     /// Schickt Play und holt die Antwort sofort ab.
     pub fn play(&mut self) {
+        // Nach einer Pause setzt Play fort und behält den Start.
+        let resume = std::mem::take(&mut self.paused);
+        // Läuft die Wiedergabe schon, bleibt der gemerkte Start.
+        if !self.transport.playing && !resume {
+            self.play_start = Some(self.position);
+        }
         let cmd = self.transport.play();
         self.send(cmd);
     }
 
     /// Schickt Stop und holt die Antwort sofort ab. Ein wartendes Play ist damit abgebrochen.
+    /// Danach springt der Kopf dorthin zurück, wo die Wiedergabe begann.
     pub fn stop(&mut self) {
         self.play_wait.cancel();
+        self.paused = false;
         let cmd = self.transport.stop();
         self.send(cmd);
+        if let Some(start) = self.play_start.take()
+            && self.return_to_start
+        {
+            self.seek_to(start);
+            self.returned = Some(start);
+        }
+    }
+
+    /// Hält die Wiedergabe an, ohne den Kopf zu bewegen und ohne den gemerkten Start zu ändern.
+    /// Der Transport kennt nur Stop, die Engine lässt den Kopf dabei stehen (ADR 0019). Ein
+    /// wartendes Play ist abgebrochen. Steht der Transport, geschieht sonst nichts.
+    pub fn pause(&mut self) {
+        self.play_wait.cancel();
+        if !self.transport.playing {
+            return;
+        }
+        self.paused = true;
+        let cmd = self.transport.stop();
+        self.send(cmd);
+    }
+
+    /// Wie [`ShellState::pause`], beendet vorher aber eine laufende Aufnahme (`take`).
+    pub fn pause_with_take(&mut self, take: bool) {
+        if take && self.transport.playing {
+            self.record_stop();
+        }
+        self.pause();
+    }
+
+    /// Ob die Wiedergabe angehalten ist (Pause), nicht gestoppt.
+    pub fn paused(&self) -> bool {
+        self.paused && !self.transport.playing
+    }
+
+    /// Wie [`ShellState::stop`], beendet vorher aber eine laufende Aufnahme (`take`), damit die
+    /// Datei fertig ist, bevor der Kopf zurückspringt.
+    pub fn stop_with_take(&mut self, take: bool) {
+        if take {
+            self.record_stop();
+        }
+        self.stop();
     }
 
     /// Verschiebt das Tempo um `delta` BPM und holt die Antwort sofort ab.
@@ -392,9 +476,13 @@ impl ShellState {
             transport,
             meter,
             events,
+            position,
             ..
         } = self;
         link.poll(&mut |event| {
+            if let Event::Position { tick, .. } = event {
+                *position = Tick(tick);
+            }
             transport.apply(event);
             meter.apply(event);
             events.push(event);
@@ -905,6 +993,11 @@ impl Shell {
 
     /// Reicht alle gelesenen Ereignisse an das Step Grid weiter.
     fn forward_events(&mut self, cx: &mut Context<Self>) {
+        // Stop hat den Kopf zurückgeholt, die Zeitleiste zieht nach.
+        if let Some(tick) = self.state.take_returned_playhead() {
+            self.song_page
+                .update(cx, |page, cx| page.set_playhead(tick, cx));
+        }
         let events = self.state.take_events();
         if events.is_empty() {
             return;
@@ -1713,6 +1806,7 @@ impl Shell {
         match id {
             TRANSPORT_TOGGLE_PLAY => self.toggle_play(cx),
             TRANSPORT_PLAY => self.play(cx),
+            TRANSPORT_PAUSE => self.pause(cx),
             TRANSPORT_STOP => self.stop(cx),
             TRANSPORT_TOGGLE_LOOP => self.toggle_looping(cx),
             TRANSPORT_TOGGLE_PUNCH => self.toggle_punch(cx),
@@ -2515,12 +2609,22 @@ impl Shell {
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.capturing {
+        let take = std::mem::take(&mut self.capturing);
+        if take {
+            self.chrome.recording = false;
+        }
+        self.state.stop_with_take(take);
+        self.forward_events(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
+        let take = self.capturing && self.state.transport.playing;
+        if take {
             self.capturing = false;
             self.chrome.recording = false;
-            self.state.record_stop();
         }
-        self.state.stop();
+        self.state.pause_with_take(take);
         self.forward_events(cx);
         cx.notify();
     }
@@ -2778,6 +2882,7 @@ impl Render for Shell {
                 theme: &t,
                 transport: &self.state.transport,
                 play_waiting: self.state.play_waiting(),
+                paused: self.state.paused(),
                 playhead: self.song_page.read(cx).playhead_at(Instant::now(), cx),
                 page: self.page,
                 docks: self.docks,
@@ -3327,7 +3432,243 @@ mod tests {
         });
         s.poll(0.0);
         s.request_toggle(t0, false);
-        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
+        assert_eq!(
+            probe.sent(),
+            vec![Command::Play, Command::Stop, Command::Seek { tick: 0 }]
+        );
+    }
+
+    fn confirm(probe: &RecordingLink, s: &mut ShellState, playing: bool) {
+        probe.push_event(Event::Transport {
+            playing,
+            bpm: 120.0,
+        });
+        s.poll(0.0);
+    }
+
+    fn at(probe: &RecordingLink, s: &mut ShellState, tick: u64) {
+        probe.push_event(Event::Position {
+            tick,
+            plan: Default::default(),
+        });
+        s.poll(0.0);
+    }
+
+    #[test]
+    fn stop_returns_to_where_play_started() {
+        let (mut s, probe) = state();
+        s.seek(Tick(9600));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 20000);
+        s.stop();
+        assert_eq!(
+            probe.sent(),
+            vec![
+                Command::Seek { tick: 9600 },
+                Command::Play,
+                Command::Stop,
+                Command::Seek { tick: 9600 }
+            ]
+        );
+        assert_eq!(s.take_returned_playhead(), Some(Tick(9600)));
+        assert_eq!(s.take_returned_playhead(), None);
+    }
+
+    #[test]
+    fn stop_without_a_play_does_not_seek() {
+        let (mut s, probe) = state();
+        s.stop();
+        assert_eq!(probe.sent(), vec![Command::Stop]);
+        assert_eq!(s.take_returned_playhead(), None);
+    }
+
+    #[test]
+    fn space_bar_stop_and_delayed_play_return_too() {
+        let (mut s, probe) = state();
+        let t0 = Instant::now();
+        s.seek(Tick(480));
+        s.request_toggle(t0, true);
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 5000);
+        s.request_toggle(t0, true);
+        assert_eq!(probe.sent().last(), Some(&Command::Seek { tick: 480 }));
+        assert_eq!(s.take_returned_playhead(), Some(Tick(480)));
+        // Ein wartendes Play merkt sich die Position, an der es dann wirklich startet.
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        s.seek(Tick(960));
+        assert!(s.poll_play_wait(t0 + Duration::from_millis(16), true));
+        confirm(&probe, &mut s, true);
+        s.stop();
+        assert_eq!(probe.sent().last(), Some(&Command::Seek { tick: 960 }));
+    }
+
+    #[test]
+    fn a_new_position_while_stopped_becomes_the_next_start() {
+        let (mut s, probe) = state();
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 3000);
+        s.stop();
+        confirm(&probe, &mut s, false);
+        s.take_returned_playhead();
+        s.seek(Tick(1920));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 4000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(1920)));
+    }
+
+    #[test]
+    fn a_seek_while_playing_is_the_new_start() {
+        let (mut s, probe) = state();
+        s.play();
+        confirm(&probe, &mut s, true);
+        s.seek(Tick(7680));
+        at(&probe, &mut s, 9000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(7680)));
+    }
+
+    #[test]
+    fn loop_wraps_do_not_change_the_start() {
+        let (mut s, probe) = state();
+        s.seek(Tick(100));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 3800);
+        at(&probe, &mut s, 1000);
+        at(&probe, &mut s, 1500);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(100)));
+    }
+
+    #[test]
+    fn a_second_play_while_running_keeps_the_start() {
+        let (mut s, probe) = state();
+        s.seek(Tick(100));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 5000);
+        s.play();
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(100)));
+    }
+
+    #[test]
+    fn the_return_can_be_switched_off() {
+        let (mut s, probe) = state();
+        s.set_return_to_start(false);
+        s.seek(Tick(100));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 5000);
+        s.stop();
+        assert_eq!(probe.sent().last(), Some(&Command::Stop));
+        assert_eq!(s.take_returned_playhead(), None);
+    }
+
+    #[test]
+    fn a_recording_is_finalized_before_the_playhead_returns() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 9000);
+        s.stop_with_take(true);
+        assert_eq!(
+            probe.order(),
+            vec![
+                "Seek { tick: 480 }",
+                "Play",
+                "stop_recording",
+                "Stop",
+                "Seek { tick: 480 }"
+            ]
+        );
+    }
+
+    #[test]
+    fn pause_halts_without_moving_the_playhead() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 6000);
+        assert!(!s.paused());
+        s.pause();
+        confirm(&probe, &mut s, false);
+        assert!(s.paused());
+        assert_eq!(probe.sent().last(), Some(&Command::Stop));
+        assert_eq!(s.take_returned_playhead(), None);
+        // Play setzt fort, ohne den gemerkten Start zu ersetzen.
+        s.play();
+        confirm(&probe, &mut s, true);
+        assert!(!s.paused());
+        at(&probe, &mut s, 9000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(480)));
+    }
+
+    #[test]
+    fn stop_after_a_pause_returns_to_the_start() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 6000);
+        s.pause();
+        confirm(&probe, &mut s, false);
+        s.stop();
+        assert_eq!(probe.sent().last(), Some(&Command::Seek { tick: 480 }));
+        assert_eq!(s.take_returned_playhead(), Some(Tick(480)));
+        assert!(!s.paused());
+    }
+
+    #[test]
+    fn play_from_a_full_stop_remembers_the_new_position() {
+        let (mut s, probe) = state();
+        s.play();
+        confirm(&probe, &mut s, true);
+        s.pause();
+        confirm(&probe, &mut s, false);
+        s.stop();
+        confirm(&probe, &mut s, false);
+        s.take_returned_playhead();
+        s.seek(Tick(1920));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 4000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(1920)));
+    }
+
+    #[test]
+    fn pause_while_stopped_does_nothing_and_cancels_a_wait() {
+        let (mut s, probe) = state();
+        s.pause();
+        assert!(probe.sent().is_empty());
+        assert!(!s.paused());
+        s.request_play(Instant::now(), false);
+        s.pause();
+        assert!(!s.play_waiting());
+        assert!(probe.sent().is_empty());
+    }
+
+    #[test]
+    fn pausing_a_recording_finalizes_the_take_and_keeps_the_playhead() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 9000);
+        s.pause_with_take(true);
+        assert_eq!(
+            probe.order(),
+            vec!["Seek { tick: 480 }", "Play", "stop_recording", "Stop"]
+        );
     }
 
     #[test]
@@ -3335,7 +3676,10 @@ mod tests {
         let (mut s, probe) = state();
         s.play();
         s.stop();
-        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
+        assert_eq!(
+            probe.sent(),
+            vec![Command::Play, Command::Stop, Command::Seek { tick: 0 }]
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Transportleiste: Zum Anfang, Play, Stop, Aufnahme, Schleife, Metronom, Zeit, Tempo,
+//! Transportleiste: Zum Anfang, Play, Pause, Stop, Aufnahme, Schleife, Metronom, Zeit, Tempo,
 //! Taktart, Umschalter SONG und BEAT und die Dock Knöpfe.
 //!
 //! Zeile 2 des Entwurfs. Die Abstände stehen als dehnbare Lücken mit den Werten des Bildes
@@ -6,8 +6,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, ScrollEvent, Stateful, StatefulInteractiveElement, Styled, div, px,
+    AppContext, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Render, ScrollEvent, Stateful, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 use rustdaw_model::Tick;
 
@@ -43,6 +44,8 @@ pub struct TransportBarProps<'a> {
     pub transport: &'a TransportState,
     /// Play wartet auf ladende Audio Quellen, der Knopf zeigt "Lädt…".
     pub play_waiting: bool,
+    /// Die Wiedergabe ist angehalten, der Pause Knopf leuchtet.
+    pub paused: bool,
     /// Position des Abspielkopfs, derselbe Tick, den die Zeitleiste zeichnet.
     pub playhead: Tick,
     /// Aktive Seite für den Umschalter.
@@ -94,6 +97,9 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         )
     })
     .on_click(cx.listener(|shell, _, _window, cx| shell.play(cx)));
+    let pause = icon_button("tr-pause", Icon::Pause, t.text, props.paused, &t)
+        .tooltip(move |_, cx| cx.new(|_| PauseTip(t)).into())
+        .on_click(cx.listener(|shell, _, _window, cx| shell.pause(cx)));
     let stop = icon_button("tr-stop", Icon::Square, t.text, false, &t)
         .on_click(cx.listener(|shell, _, _window, cx| shell.stop(cx)));
     let record = icon_button("tr-rec", Icon::Circle, t.rec, chrome.recording, &t)
@@ -302,6 +308,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .child(gap(19.4))
         .child(play)
         .child(gap(19.4))
+        .child(pause)
         .child(stop)
         .child(gap(19.4))
         .child(record)
@@ -335,6 +342,25 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .child(editor)
         .child(gap(24.5))
         .child(mixer)
+}
+
+/// Hinweis "Pause" beim Überfahren des Pause Knopfs.
+struct PauseTip(Theme);
+
+impl Render for PauseTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.0;
+        div()
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .bg(Hsla::from(t.surface))
+            .text_size(px(FONT_CHIP))
+            .text_color(Hsla::from(t.text))
+            .child("Pause")
+    }
 }
 
 /// Ein Transportknopf mit Icon. `active` hinterlegt ihn mit der Bedienelement Farbe.

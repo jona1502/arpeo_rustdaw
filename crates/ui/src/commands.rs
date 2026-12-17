@@ -80,6 +80,9 @@ pub const TRANSPORT_TOGGLE_PLAY: CommandId = CommandId("transport.toggle_play");
 /// Kennung: Wiedergabe starten.
 pub const TRANSPORT_PLAY: CommandId = CommandId("transport.play");
 /// Kennung: Wiedergabe stoppen.
+/// Kennung: Wiedergabe anhalten, der Kopf bleibt stehen.
+pub const TRANSPORT_PAUSE: CommandId = CommandId("transport.pause");
+/// Kennung: Wiedergabe stoppen, der Kopf springt zum Start zurück.
 pub const TRANSPORT_STOP: CommandId = CommandId("transport.stop");
 /// Kennung: Schleife ein oder aus.
 pub const TRANSPORT_TOGGLE_LOOP: CommandId = CommandId("transport.toggle_loop");
@@ -198,7 +201,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 58] = [
+    const DEFAULTS: [CommandInfo; 59] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -208,6 +211,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TRANSPORT_PLAY,
             title: "Wiedergabe starten",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRANSPORT_PAUSE,
+            title: "Wiedergabe anhalten",
             category: "Transport",
             default_keys: &[],
         },
@@ -974,6 +983,7 @@ mod tests {
         for id in [
             TRANSPORT_TOGGLE_PLAY,
             TRANSPORT_PLAY,
+            TRANSPORT_PAUSE,
             TRANSPORT_STOP,
             VIEW_COMMAND_PALETTE,
         ] {

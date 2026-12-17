@@ -203,6 +203,7 @@ mod recording {
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
         record_calls: Vec<&'static str>,
+        order: Vec<String>,
         audio_log: Vec<u32>,
         audio_log_saves: usize,
         recorded: Vec<Recorded>,
@@ -267,6 +268,11 @@ mod recording {
             self.0.borrow().record_calls.clone()
         }
 
+        /// Befehle und `stop_recording` in der Reihenfolge, in der sie ankamen.
+        pub(crate) fn order(&self) -> Vec<String> {
+            self.0.borrow().order.clone()
+        }
+
         /// Die mitgeteilten Längen des Audio Loggers in Reihenfolge.
         pub(crate) fn audio_log(&self) -> Vec<u32> {
             self.0.borrow().audio_log.clone()
@@ -290,7 +296,9 @@ mod recording {
 
     impl EngineLink for RecordingLink {
         fn send(&mut self, cmd: Command) {
-            self.0.borrow_mut().sent.push(cmd);
+            let mut inner = self.0.borrow_mut();
+            inner.order.push(format!("{cmd:?}"));
+            inner.sent.push(cmd);
         }
 
         fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
@@ -322,7 +330,9 @@ mod recording {
         }
 
         fn stop_recording(&mut self) {
-            self.0.borrow_mut().record_calls.push("stop");
+            let mut inner = self.0.borrow_mut();
+            inner.order.push("stop_recording".into());
+            inner.record_calls.push("stop");
         }
 
         fn take_recordings(&mut self) -> Vec<Recorded> {
