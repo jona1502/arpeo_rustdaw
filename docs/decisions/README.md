@@ -26,6 +26,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0020 | Einstellungsfenster | [0020-settings-window.md](0020-settings-window.md) |
 | 0021 | Audio Graph Grundgerüst (Vorschlag) | [0021-audio-graph.md](0021-audio-graph.md) |
 | 0022 | Wellenform Cache auf der Platte | [0022-peak-cache.md](0022-peak-cache.md) |
+| 0023 | Plugin Prozess Modell (Vorschlag) | [0023-plugin-process-model.md](0023-plugin-process-model.md) |
 
 ## Vorlage
 

@@ -124,11 +124,15 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 
 ### Plugins
 * CLAP über clack host 0.2.0 für das Hosting, bei eigenen Plugins clack plugin 0.2.0, beide MIT oder Apache 2.0
+* clack extensions 0.2.0, MIT oder Apache 2.0, Hüllen für die Standard Erweiterungen von CLAP wie Audio Ports, Parameter, Zustand und Latenz, Aufnahme vom Nutzer am 2026-12-17 freigegeben
+* rustix 1.1.6, Apache 2.0 mit LLVM Ausnahme oder Apache 2.0 oder MIT, sichere Hüllen für Linux Systemaufrufe, heute für Prozessgruppen und `PR_SET_PDEATHSIG` beim Plugin Scan, später für geteilten Speicher (`memfd_create`, `mmap`) und `futex` zwischen Engine und Plugin Prozess, Aufnahme vom Nutzer am 2026-12-17 freigegeben
+* clack host zieht libloading mit der Lizenz ISC
 * VST3 über die Crate vst3 0.3.0, MIT oder Apache 2.0. Die Lizenz des zugrunde liegenden SDK vor Einsatz prüfen
 * LV2 über livi 0.9.0 für das Hosting, lv2 0.6.0 für eigene Plugins, beide MIT
 * Windows Plugins laufen über yabridge und Wine als eigener Prozess, die GPL von yabridge betrifft uns nicht, solange wir es nicht einbinden
 * Plugins laufen in eigenen Prozessen, Audio über geteilten Speicher, Steuerung über einen eigenen Kanal
 * Plugin Fenster werden in eigene Fenster eingebettet, unter Wayland und X11 getrennt zu lösen, die schwierigste Stelle im ganzen Stack
+* Prozess Modell, Scan und Sperrliste siehe ADR 0023
 * Status CLAP gewählt, VST3 und LV2 Kandidaten
 
 ### Austausch
@@ -160,7 +164,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 Drei Gruppen.
 
 ### Unkritisch
-MIT, Apache 2.0, BSD und Zlib. Das gilt für gpui, cpal, rtrb, arc swap, rubato, midir, clack, slotmap, uuid, serde, zip, fundsp, dasp, realfft, rustfft, ebur128, tracing, criterion, proptest, insta und dawproject.
+MIT, Apache 2.0, BSD, ISC und Zlib. Das gilt für gpui, cpal, rtrb, arc swap, rubato, midir, clack, rustix, libloading, slotmap, uuid, serde, zip, fundsp, dasp, realfft, rustfft, ebur128, tracing, criterion, proptest, insta und dawproject.
 
 ### Mit Auflagen
 * symphonia, MPL 2.0, Dateiebene Copyleft
@@ -196,7 +200,7 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 4. Projektformat als Ordner oder als einzelne Datei
 5. Zeit Dehnung, Bibliothek oder eigener Algorithmus
 6. Tempo Erkennung selbst bauen oder lokales Modell, und welche Modelle mit welcher Lizenz erlaubt sind
-7. Plugin Prozess Modell, ein Prozess pro Plugin oder pro Gruppe, und wie Fenster eingebettet werden
+7. Plugin Prozess Modell, beantwortet durch ADR 0023 (Vorschlag): ein Prozess pro Instanz, Scan in eigenem Prozess. Offen bleibt, wie Fenster eingebettet werden
 8. Encoder für MP3, FLAC und OGG
 9. Welche Bibliothek für Standard MIDI Dateien
 
@@ -205,3 +209,4 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 * 16.12.2026 Rust, gpui, cpal, rtrb, symphonia, rubato, midir, clack als Grundlage gewählt, Begründung siehe oben
 * 16.12.2026 Flatpak nicht geplant, Auslieferung über AUR und Tarball
 * 16.12.2026 Toolchain auf Rust 1.100.1 statt 1.97 festgelegt, weil das die installierte stabile Version ist und es keinen Grund gibt, älter zu bauen
+* 17.12.2026 clack extensions 0.2.0 und rustix 1.1.6 aufgenommen, vom Nutzer freigegeben, für den Plugin Scan und den Plugin Prozess (ADR 0023)

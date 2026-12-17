@@ -18,6 +18,8 @@ symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "f
 cpal = "0.18.2"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+clack-host = "0.2.0"
+rustix = { version = "1.1.6", features = ["process"] }
 
 [profile.release]
 opt-level = 3

@@ -33,6 +33,7 @@ rustdaw-analysis = { path = "../analysis" }
 rustdaw-engine = { path = "../engine" }
 rustdaw-io = { path = "../io" }
 rustdaw-model = { path = "../model" }
+rustdaw-plugins = { path = "../plugins" }
 rustdaw-protocol = { path = "../protocol" }
 rustdaw-ui = { path = "../ui", optional = true }
 hound.workspace = true
