@@ -69,7 +69,6 @@ fn all_close(out: &[[f32; 2]], l: f32, r: f32) -> bool {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_track_routed_to_a_bus_passes_through_the_bus_fader() {
     for block in [1usize, 37, 256, 1000] {
         // Spur 0 (0.4) geht in den Bus 1 (Pegel 0.5), nichts geht direkt auf den Master.
@@ -85,7 +84,6 @@ fn a_track_routed_to_a_bus_passes_through_the_bus_fader() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn chained_buses_run_in_dependency_order_without_a_block_of_delay() {
     for block in [1usize, 37, 256, 1000] {
         // Spur 0 -> Bus 2 -> Bus 1 -> Master: der Index steht gegen die Reihenfolge des
@@ -102,7 +100,6 @@ fn chained_buses_run_in_dependency_order_without_a_block_of_delay() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_bus_sums_all_its_inputs_and_its_own_content_before_its_fader() {
     // Spuren 0 (0.1) und 2 (0.2) in den Bus 1, der selbst 0.05 spielt, Bus Pegel 0.5. Spur 3
     // geht direkt auf den Master (0.03).
@@ -122,7 +119,6 @@ fn a_bus_sums_all_its_inputs_and_its_own_content_before_its_fader() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn muting_the_bus_silences_its_inputs_and_a_solo_on_an_input_keeps_the_bus() {
     let p = plan(
         1,
@@ -174,7 +170,6 @@ fn muting_the_bus_silences_its_inputs_and_a_solo_on_an_input_keeps_the_bus() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_meter_of_a_bus_measures_its_routed_inputs_after_its_fader() {
     let p = plan(
         1,
@@ -192,7 +187,6 @@ fn the_meter_of_a_bus_measures_its_routed_inputs_after_its_fader() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_new_plan_can_change_the_routing() {
     let routed = plan(
         1,

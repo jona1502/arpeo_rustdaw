@@ -789,7 +789,6 @@ fn live_plan_track_values_neither_allocate_nor_free() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn routed_buses_and_master_inserts_neither_allocate_nor_free() {
     use rustdaw_engine::{InsertKind, InsertTarget, PLAN_MIX_TRACKS, PlanTrack, PlanTrackValue};
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

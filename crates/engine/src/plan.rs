@@ -14,9 +14,10 @@
 //! Quelle. Freigegeben wird eine Quelle nur zusammen mit einem Plan, den die Engine ueber den
 //! Rueckgabe Ring zurueckschickt, also nie im Audio Thread.
 
-use crate::plan_mix::PLAN_MIX_TRACKS;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use crate::plan_mix::PLAN_MIX_TRACKS;
 
 /// Samples je Tick, wenn eine Tempo Tabelle ohne brauchbaren Abschnitt gebaut wird:
 /// 120 BPM bei 960 Ticks je Viertel und 48 kHz.
@@ -368,6 +369,11 @@ impl Plan {
     /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg, ebenso ein Songende bei 0.
     /// * Eine Insert Kette ab `PLAN_MIX_TRACKS` faellt weg, ebenso jede Kette, die schon eine
     ///   Spur davor nimmt, und jede Kette einer Spur ab Index `PLAN_MIX_TRACKS` (ohne Bus).
+    /// * Ein Ausgang auf die Spur selbst, auf eine unbekannte Spur, auf eine Spur ab
+    ///   `PLAN_MIX_TRACKS` und jeder Ausgang einer Spur ab `PLAN_MIX_TRACKS` faellt weg (die Spur
+    ///   geht in die Summe). Ein Kreis bricht an der ersten Spur (nach Index), die ihn schliesst.
+    ///   Danach steht in `mix_order` jede Spur bis `PLAN_MIX_TRACKS` vor dem Bus, in den sie
+    ///   ausgibt, bei gleicher Tiefe nach Index.
     ///
     /// Die Tempo Tabelle ist schon durch ihren Bau stimmig.
     pub fn normalize(&mut self) {
@@ -384,6 +390,7 @@ impl Plan {
                         .is_some_and(|seen| !std::mem::replace(seen, true))
             });
         }
+        self.normalize_routes();
         let tracks = self.tracks.len();
         self.regions
             .retain(|r| r.len_samples > 0 && r.track < tracks);
@@ -396,6 +403,49 @@ impl Plan {
         self.normalize_notes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
         self.song_end = self.song_end.filter(|&end| end > 0);
+    }
+
+    /// Ausgaenge stimmig machen und die Reihenfolge der Busse berechnen, siehe
+    /// [`Plan::normalize`].
+    fn normalize_routes(&mut self) {
+        let mixed = self.tracks.len().min(PLAN_MIX_TRACKS);
+        for (i, t) in self.tracks.iter_mut().enumerate() {
+            t.output = t.output.filter(|&b| i < mixed && b < mixed && b != i);
+        }
+        // Kreise brechen: folgt man den Ausgaengen ab dem Ziel und kommt wieder an, faellt der
+        // Ausgang dieser Spur weg. Mehr Schritte als Spuren gibt es nur in einem Kreis, der die
+        // Spur nicht enthaelt, er bricht, wenn seine erste Spur an der Reihe ist.
+        for i in 0..mixed {
+            let mut next = self.tracks.get(i).and_then(|t| t.output);
+            for _ in 0..mixed {
+                let Some(b) = next else { break };
+                if b == i {
+                    if let Some(t) = self.tracks.get_mut(i) {
+                        t.output = None;
+                    }
+                    break;
+                }
+                next = self.tracks.get(b).and_then(|t| t.output);
+            }
+        }
+        // Tiefe: Zahl der Busse bis zur Summe. Tiefere Spuren laufen zuerst, so liegt jede Spur
+        // vor ihrem Bus (dessen Tiefe ist um eins kleiner). Ohne Kreise endet jeder Weg.
+        let depth = |i: usize| {
+            let mut d = 0usize;
+            let mut next = self.tracks.get(i).and_then(|t| t.output);
+            while let Some(b) = next {
+                d += 1;
+                if d > mixed {
+                    break; // kann nicht vorkommen, die Kreise sind oben gebrochen
+                }
+                next = self.tracks.get(b).and_then(|t| t.output);
+            }
+            d
+        };
+        let depths: Vec<usize> = (0..mixed).map(depth).collect();
+        let mut order: Vec<usize> = (0..mixed).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(depths.get(i).copied().unwrap_or(0)));
+        self.mix_order = order;
     }
 
     /// Noten stimmig machen, damit die Engine nie eine haengende Note bekommt.
@@ -620,9 +670,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn normalize_keeps_valid_outputs_and_drops_self_unknown_far_and_cyclic_ones() {
-        use crate::plan_mix::PLAN_MIX_TRACKS;
         let mut p = Plan::new(1, 48_000);
         let to = |o: Option<usize>| PlanTrack {
             output: o,
@@ -650,9 +698,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn mix_order_puts_every_track_before_its_bus() {
-        use crate::plan_mix::PLAN_MIX_TRACKS;
         let mut p = Plan::new(1, 48_000);
         let to = |o: Option<usize>| PlanTrack {
             output: o,

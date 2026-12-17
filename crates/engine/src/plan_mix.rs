@@ -39,6 +39,15 @@
 //! Kette vorher aufwacht. Waehrend eine Fahne ohne Signal im Bus
 //! laeuft, zaehlt die Spur als Inhalt, ein Mute in der Fahne faehrt also die Rampe. Instanzen kommen wie bei allen Ketten ueber `InsertTarget::Plan`
 //! und den Instanzring.
+//!
+//! **Ausgang.** Hat eine Spur einen Ausgang (`PlanTrack::output`, ein Bus), geht ihr Signal nach
+//! dem Fader nicht in die Summe, sondern in den Bus des Ziels. Die Busse laufen in
+//! `Plan::mix_order`, jede Spur vor ihrem Ziel, so summiert ein Bus alle Eingaenge (und seinen
+//! eigenen Inhalt), bevor er selbst durch seine Insert Kette und ueber seinen Fader geht, ohne einen Block Verzoegerung. Die
+//! Reihenfolge rechnet `Plan::normalize` auf der Sendeseite, [`PlanMixer::begin`] kopiert sie
+//! nur in feste Puffer. Solo folgt dem Weg: eine Spur ist auch hoerbar, wenn ein Solo auf einer
+//! Spur liegt, die in sie ausgibt (der Bus einer Solo Spur), oder auf einem Bus, in den sie
+//! ausgibt (die Quellen eines Solo Busses). Mute eines Busses macht alle seine Eingaenge stumm.
 
 use crate::engine::PARAM_RAMP_MS;
 use crate::insert::InsertChain;
@@ -107,6 +116,17 @@ pub(crate) struct PlanMixer {
     stale: Box<[bool]>,
     /// Frames je Millisekunde, fuer die Haltezeit.
     frames_per_ms: f32,
+    /// Reihenfolge der Busse im laufenden Stueck, aus `Plan::mix_order`, danach die uebrigen
+    /// Busse nach Index. Immer eine Anordnung von `0..PLAN_MIX_TRACKS`.
+    order: Box<[usize]>,
+    /// Ausgang je Spur im laufenden Stueck, `None` in die Summe.
+    output: Box<[Option<usize>]>,
+    /// Ob die Spur selbst Solo hat oder eine Solo Spur in sie ausgibt (Puffer fuer
+    /// [`PlanMixer::begin`]).
+    soloed: Box<[bool]>,
+    /// Ob die Spur selbst Solo hat oder in einen Solo Bus ausgibt (Puffer fuer
+    /// [`PlanMixer::begin`]).
+    feeds_solo: Box<[bool]>,
 }
 
 impl PlanMixer {
@@ -135,6 +155,76 @@ impl PlanMixer {
             } else {
                 48.0
             },
+            order: (0..PLAN_MIX_TRACKS).collect(),
+            output: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
+            soloed: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            feeds_solo: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+        }
+    }
+
+    /// Uebernimmt Reihenfolge und Ausgaenge aus `plan` und markiert, welche Spuren ueber ihren
+    /// Weg an einem Solo haengen. Ein Plan, dessen `mix_order` nicht zu seinen Spuren passt
+    /// (nicht normalisiert), laeuft nach Index und ohne Ausgaenge.
+    fn wire(&mut self, plan: &Plan) {
+        let mixed = plan.tracks.len().min(PLAN_MIX_TRACKS);
+        let valid = plan.mix_order.len() == mixed;
+        for (i, out) in self.output.iter_mut().enumerate() {
+            *out = plan
+                .tracks
+                .get(i)
+                .and_then(|t| t.output)
+                .filter(|&b| valid && b < PLAN_MIX_TRACKS);
+        }
+        let mut n = 0;
+        if valid {
+            for (slot, &i) in self.order.iter_mut().zip(&plan.mix_order) {
+                *slot = i;
+                n += 1;
+            }
+        } else {
+            for (slot, i) in self.order.iter_mut().zip(0..mixed) {
+                *slot = i;
+                n += 1;
+            }
+        }
+        for (slot, i) in self.order.iter_mut().skip(n).zip(mixed..PLAN_MIX_TRACKS) {
+            *slot = i;
+        }
+        // Solo entlang des Weges. Vorwaerts (jede Spur vor ihrem Ziel): der Bus einer Solo Spur
+        // haengt am Solo. Rueckwaerts (jeder Bus vor seinen Quellen): die Quellen eines Solo
+        // Busses haengen am Solo. Zwei Puffer, damit ein Bus mit einer Solo Quelle nicht auch
+        // seine anderen Quellen hoerbar macht.
+        for (i, (up, down)) in self
+            .soloed
+            .iter_mut()
+            .zip(self.feeds_solo.iter_mut())
+            .enumerate()
+        {
+            let solo = plan.tracks.get(i).is_some_and(|t| t.solo);
+            *up = solo;
+            *down = solo;
+        }
+        for k in 0..PLAN_MIX_TRACKS {
+            let Some(&i) = self.order.get(k) else { break };
+            if let (Some(true), Some(Some(b))) =
+                (self.soloed.get(i).copied(), self.output.get(i).copied())
+                && let Some(up) = self.soloed.get_mut(b)
+            {
+                *up = true;
+            }
+        }
+        for k in (0..PLAN_MIX_TRACKS).rev() {
+            let Some(&i) = self.order.get(k) else {
+                continue;
+            };
+            let Some(Some(b)) = self.output.get(i).copied() else {
+                continue;
+            };
+            if self.feeds_solo.get(b).copied() == Some(true)
+                && let Some(down) = self.feeds_solo.get_mut(i)
+            {
+                *down = true;
+            }
         }
     }
 
@@ -178,11 +268,14 @@ impl PlanMixer {
         for (i, route) in self.route.iter_mut().enumerate() {
             *route = plan.tracks.get(i).and_then(|t| t.inserts);
         }
+        self.wire(plan);
         for (i, ((fl, fr), &had_content)) in
             self.faders.iter_mut().zip(self.content.iter()).enumerate()
         {
+            let on_solo_path = self.soloed.get(i).copied() == Some(true)
+                || self.feeds_solo.get(i).copied() == Some(true);
             let (gl, gr) = match plan.tracks.get(i) {
-                Some(t) if audible(t, solo) => pan_gains(t.pan, t.gain),
+                Some(t) if !t.mute && (!solo || on_solo_path) => pan_gains(t.pan, t.gain),
                 _ => (0.0, 0.0),
             };
             fl.set_target(gl);
@@ -231,10 +324,12 @@ impl PlanMixer {
         Some((l, r))
     }
 
-    /// Fuehrt jeden benutzten Bus durch seine Insert Kette und ueber seinen Fader additiv in
-    /// `out_l` und `out_r` und sammelt die Werte nach dem Fader fuer die Meter. Ein Bus ohne
-    /// Signal laesst seinen Fader auf das Ziel springen, hoerbar ist das nicht. Hat seine Spur
-    /// eine arbeitende Kette, laeuft der Bus trotzdem mit Stille durch, damit Fahnen ausklingen.
+    /// Fuehrt jeden benutzten Bus durch seine Insert Kette und ueber seinen Fader, in der
+    /// Reihenfolge aus [`PlanMixer::begin`], und sammelt die Werte nach dem Fader fuer die Meter.
+    /// Ohne Ausgang geht das Signal additiv in `out_l` und `out_r`, sonst in den Bus des Ziels,
+    /// der danach an der Reihe ist. Ein Bus ohne Signal laesst seinen Fader auf das Ziel
+    /// springen, hoerbar ist das nicht. Hat seine Spur eine arbeitende Kette, laeuft der Bus
+    /// trotzdem mit Stille durch, damit Fahnen ausklingen.
     pub(crate) fn finish(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let n = out_l.len().min(out_r.len()).min(NOTE_BLOCK);
         let Self {
@@ -250,19 +345,25 @@ impl PlanMixer {
             asleep,
             stale,
             frames_per_ms,
+            order,
+            output,
+            soloed: _,
+            feeds_solo: _,
         } = self;
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
-        for (i, ((((&used, content), (fl, fr)), stats), &route)) in used
-            .iter()
-            .zip(content.iter_mut())
-            .zip(faders.iter_mut())
-            .zip(stats.iter_mut())
-            .zip(route.iter())
-            .enumerate()
-        {
+        for &i in order.iter() {
+            let (Some(&is_used), Some(&chain_no), Some(&target), Some((fl, fr)), Some(stats)) = (
+                used.get(i),
+                route.get(i),
+                output.get(i),
+                faders.get_mut(i),
+                stats.get_mut(i),
+            ) else {
+                continue; // kann nicht vorkommen, `order` haelt nur Indizes unter PLAN_MIX_TRACKS
+            };
             let mut chain = None;
-            if let Some(c) = route
+            if let Some(c) = chain_no
                 && let (Some(ch), Some(quiet), Some(asleep), Some(stale)) = (
                     chains.get_mut(c),
                     quiet.get_mut(c),
@@ -273,34 +374,74 @@ impl PlanMixer {
                 if n > 0 {
                     ch.prime();
                 }
-                if used {
+                if is_used {
                     wake(ch, asleep, quiet, stale);
                 }
                 if !ch.is_idle() && !*asleep {
                     chain = Some((ch, quiet, asleep, stale));
                 }
             }
-            if !used && chain.is_none() {
+            if !is_used && chain.is_none() {
                 fl.snap();
                 fr.snap();
                 continue;
             }
             let at = i * NOTE_BLOCK;
-            let (Some(bl), Some(br)) = (bus_l.get_mut(at..at + n), bus_r.get_mut(at..at + n))
-            else {
-                continue; // kann nicht vorkommen, die Busse fassen `NOTE_BLOCK` Frames
-            };
-            if !used {
-                bl.fill(0.0);
-                br.fill(0.0);
+            if !is_used {
+                // Reine Fahne: der Bus bekam im Stueck nichts, die Kette laeuft mit Stille, und
+                // die Spur hat Inhalt (ein Mute faehrt die Rampe).
+                if let Some(l) = bus_l.get_mut(at..at + n) {
+                    l.fill(0.0);
+                }
+                if let Some(r) = bus_r.get_mut(at..at + n) {
+                    r.fill(0.0);
+                }
+                if let Some(c) = content.get_mut(i) {
+                    *c = true;
+                }
             }
-            // Pre Fader: die Kette sieht den Bus vor Pegel, Pan, Mute und Solo.
+            if let Some(b) = target {
+                // Das Ziel beim ersten Zugriff im Stueck leeren, wie `bus`.
+                if let Some(u) = used.get_mut(b)
+                    && !*u
+                {
+                    *u = true;
+                    let at = b * NOTE_BLOCK;
+                    if let Some(l) = bus_l.get_mut(at..at + NOTE_BLOCK) {
+                        l.fill(0.0);
+                    }
+                    if let Some(r) = bus_r.get_mut(at..at + NOTE_BLOCK) {
+                        r.fill(0.0);
+                    }
+                }
+                if let Some(c) = content.get_mut(b) {
+                    *c = true;
+                }
+            }
+            let (bl, br, dst) = match target {
+                None => {
+                    let (Some(bl), Some(br)) =
+                        (bus_l.get_mut(at..at + n), bus_r.get_mut(at..at + n))
+                    else {
+                        continue; // kann nicht vorkommen, die Busse fassen `NOTE_BLOCK` Frames
+                    };
+                    (bl, br, None)
+                }
+                Some(b) => {
+                    let (Some((sl, dl)), Some((sr, dr))) =
+                        (split_pair(bus_l, i, b, n), split_pair(bus_r, i, b, n))
+                    else {
+                        continue; // kann nicht vorkommen, `normalize` verwirft `b == i`
+                    };
+                    (sl, sr, Some((dl, dr)))
+                }
+            };
+            // Pre Fader: die Kette sieht den Bus mit allen Eingaengen vor Pegel, Pan, Mute und
+            // Solo.
             if let Some((chain, quiet, asleep, stale)) = chain {
                 chain.process(bl, br);
-                if !used {
-                    // Reine Fahne: die Spur hat Inhalt (ein Mute faehrt die Rampe), und ist sie
-                    // lange genug verklungen, schlaeft die Kette.
-                    *content = true;
+                if !is_used {
+                    // Ist die Fahne lange genug verklungen, schlaeft die Kette.
                     let loud = bl.iter().chain(br.iter()).any(|s| s.abs() > TAIL_FLOOR);
                     if loud {
                         *quiet = 0;
@@ -318,16 +459,9 @@ impl PlanMixer {
                     }
                 }
             }
-            for (((dl, dr), &l), &r) in out_l
-                .iter_mut()
-                .zip(out_r.iter_mut())
-                .zip(bl.iter())
-                .zip(br.iter())
-            {
-                let (l, r) = (l * fl.tick(), r * fr.tick());
-                *dl += l;
-                *dr += r;
-                stats.add(l, r);
+            match dst {
+                None => fade_into(bl, br, out_l, out_r, fl, fr, stats),
+                Some((dl, dr)) => fade_into(bl, br, dl, dr, fl, fr, stats),
             }
         }
         // Puffer eingeschlafener Ketten nach und nach loeschen, nie alle in einem Stueck.
@@ -369,6 +503,49 @@ fn wake(chain: &mut InsertChain, asleep: &mut bool, quiet: &mut u32, stale: &mut
 fn hold_frames(ms: f32, frames_per_ms: f32) -> u32 {
     // `as` saettigt, beide Werte sind endlich und nicht negativ.
     (ms * frames_per_ms).ceil() as u32
+}
+
+/// Fuehrt `src` ueber die Fader additiv in `dst` und sammelt die Werte nach dem Fader.
+fn fade_into(
+    src_l: &[f32],
+    src_r: &[f32],
+    dst_l: &mut [f32],
+    dst_r: &mut [f32],
+    fl: &mut Ramp,
+    fr: &mut Ramp,
+    stats: &mut ChunkStats,
+) {
+    for (((dl, dr), &l), &r) in dst_l
+        .iter_mut()
+        .zip(dst_r.iter_mut())
+        .zip(src_l.iter())
+        .zip(src_r.iter())
+    {
+        let (l, r) = (l * fl.tick(), r * fr.tick());
+        *dl += l;
+        *dr += r;
+        stats.add(l, r);
+    }
+}
+
+/// Bus `src` und Bus `dst` getrennt veraenderlich aus einem Puffer mit `NOTE_BLOCK` Frames je Bus,
+/// je `n` Frames. `None`, wenn beide gleich sind oder ausserhalb liegen.
+fn split_pair(
+    buf: &mut [f32],
+    src: usize,
+    dst: usize,
+    n: usize,
+) -> Option<(&mut [f32], &mut [f32])> {
+    let (s, d) = (src.checked_mul(NOTE_BLOCK)?, dst.checked_mul(NOTE_BLOCK)?);
+    if src < dst {
+        let (lo, hi) = buf.split_at_mut_checked(d)?;
+        Some((lo.get_mut(s..s + n)?, hi.get_mut(..n)?))
+    } else if dst < src {
+        let (lo, hi) = buf.split_at_mut_checked(s)?;
+        Some((hi.get_mut(..n)?, lo.get_mut(d..d + n)?))
+    } else {
+        None
+    }
 }
 
 /// Ob eine Spur zu hoeren ist: nicht stumm und, wenn irgendeine Spur Solo hat, selbst Solo.
