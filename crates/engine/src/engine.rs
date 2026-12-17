@@ -409,6 +409,14 @@ pub struct Engine {
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
     buf_l: Vec<f32>,
     buf_r: Vec<f32>,
+    // Klicks des Metronoms, hinter dem Master Abgriff auf den Ausgang gelegt.
+    click_l: Vec<f32>,
+    click_r: Vec<f32>,
+    // Verzoegerung der Klicks um die Latenz des Begrenzers, damit sie auf dem Ausgang genau mit der
+    // Musik zusammenfallen (Ring, Laenge = Latenz, im Konstruktor angelegt).
+    click_delay_l: Vec<f32>,
+    click_delay_r: Vec<f32>,
+    click_delay_at: usize,
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
@@ -441,6 +449,7 @@ impl Engine {
         // Der Begrenzer legt seine Puffer jetzt an, `render` allokiert nicht.
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
+        let latency = limiter.latency_samples();
         let (tap, reader) = master_tap(sample_rate, TAP_FRAMES);
         let (mon_in, mon_ctl, mon_reader) = monitor_pair();
         Self {
@@ -472,6 +481,11 @@ impl Engine {
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
+            click_l: vec![0.0; LIMITER_BLOCK],
+            click_r: vec![0.0; LIMITER_BLOCK],
+            click_delay_l: vec![0.0; latency],
+            click_delay_r: vec![0.0; latency],
+            click_delay_at: 0,
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
             mon_l: vec![0.0; LIMITER_BLOCK],
@@ -772,6 +786,8 @@ impl Engine {
         // `take` ersetzt durch einen leeren Vec, das allokiert nicht.
         let mut buf_l = std::mem::take(&mut self.buf_l);
         let mut buf_r = std::mem::take(&mut self.buf_r);
+        let mut click_l = std::mem::take(&mut self.click_l);
+        let mut click_r = std::mem::take(&mut self.click_r);
         let mut scratch_l = std::mem::take(&mut self.scratch_l);
         let mut scratch_r = std::mem::take(&mut self.scratch_r);
         for chunk in frames.chunks_mut(LIMITER_BLOCK) {
@@ -782,6 +798,11 @@ impl Engine {
             let (Some(sl), Some(sr)) = (scratch_l.get_mut(..n), scratch_r.get_mut(..n)) else {
                 break; // wie oben
             };
+            let (Some(cl), Some(cr)) = (click_l.get_mut(..n), click_r.get_mut(..n)) else {
+                break; // wie oben
+            };
+            cl.fill(0.0);
+            cr.fill(0.0);
 
             // Steps im Stueck suchen. Der Zaehler laeuft wie zuvor je Frame, nur die Stimme
             // startet jetzt ueber den Versatz im Sampler statt ueber den Aufruf im Frame.
@@ -849,8 +870,14 @@ impl Engine {
             );
             let mask = self.monitor.pull(ml, mr);
             let monitor = MonitorBlock { mask, l: ml, r: mr };
-            self.playback
-                .render(self.playing, bl, br, monitor, &mut self.rx);
+            self.playback.render(
+                self.playing,
+                bl,
+                br,
+                monitor,
+                (&mut *cl, &mut *cr),
+                &mut self.rx,
+            );
             // Die Plan Spuren messen nach ihrem Fader, je Stueck wie die Spuren.
             self.playback.commit_meters(&mut self.meters, n);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
@@ -863,21 +890,46 @@ impl Engine {
             self.master_inserts
                 .process_keyed(bl, br, &self.key_l, &self.key_r);
             self.limiter.process(bl, br);
-            // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet. Das Meter des
-            // Masters misst genau diesen Ausgang.
-            let mut stats = ChunkStats::default();
+            // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
-                let (l, r) = (sanitize(l), sanitize(r));
-                *frame = [l, r];
-                stats.add(l, r);
+                *frame = [sanitize(l), sanitize(r)];
+            }
+            // Dieselben Frames gehen in den Abgriff fuer LUFS und True Peak, noch ohne die Klicks
+            // des Metronoms: sie sind nur zum Hoeren da und zaehlen nicht in die Lautheit.
+            self.tap.write(chunk);
+            // Klicks hinter Master Kette und Abgriff, auf Vollaussteuerung begrenzt. Ein Sample
+            // ohne Klick bleibt bitgleich. Das Meter des Masters misst genau diesen Ausgang.
+            let (dl, dr) = (&mut self.click_delay_l, &mut self.click_delay_r);
+            let mut stats = ChunkStats::default();
+            for ((frame, kl), kr) in chunk.iter_mut().zip(cl.iter_mut()).zip(cr.iter_mut()) {
+                // Durch den Ring um die Latenz des Begrenzers verzoegert, wie die Musik.
+                if let (Some(a), Some(b)) = (
+                    dl.get_mut(self.click_delay_at),
+                    dr.get_mut(self.click_delay_at),
+                ) {
+                    std::mem::swap(a, kl);
+                    std::mem::swap(b, kr);
+                    self.click_delay_at += 1;
+                    if self.click_delay_at >= dl.len() {
+                        self.click_delay_at = 0;
+                    }
+                }
+                let (kl, kr) = (*kl, *kr);
+                if kl != 0.0 {
+                    frame[0] = sanitize(frame[0] + kl).clamp(-1.0, 1.0);
+                }
+                if kr != 0.0 {
+                    frame[1] = sanitize(frame[1] + kr).clamp(-1.0, 1.0);
+                }
+                stats.add(frame[0], frame[1]);
             }
             let master = self.meters.master();
             self.meters.commit(master, &stats, n);
-            // Dieselben Frames gehen in den Abgriff fuer LUFS und True Peak.
-            self.tap.write(chunk);
         }
         self.buf_l = buf_l;
         self.buf_r = buf_r;
+        self.click_l = click_l;
+        self.click_r = click_r;
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
         self.position.write(self.playback.position());
@@ -1733,6 +1785,111 @@ mod tests {
         );
         assert_eq!(tap.dropped_frames(), 0);
         assert_eq!(tap.sample_rate(), SR);
+    }
+
+    /// Rendert eine Szene mit Bereich (und optional Klicks) und gibt Ausgang und Abgriff zurueck.
+    fn render_with_clicks(clicks: bool) -> (Vec<f32>, Vec<f32>) {
+        use crate::plan::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+        use std::sync::Arc;
+        let (mut e, mut tx) = demo_engine(SR);
+        let mut tap = e.take_master_tap().unwrap();
+        let tone: Vec<f32> = (0..40_000).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
+        let mut plan = Plan::new(1, SR as u32);
+        plan.tempo = TempoTable::constant(120.0);
+        plan.tracks = vec![PlanTrack::default()];
+        plan.regions = vec![AudioRegion {
+            fade: Default::default(),
+            start_sample: 0,
+            len_samples: 40_000,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(tone)),
+        }];
+        if clicks {
+            let click = Arc::new(ClipAudio::mono(vec![0.9; 1_000]));
+            plan.clicks = (0..20)
+                .map(|i| AudioRegion {
+                    fade: Default::default(),
+                    start_sample: i * 2_000,
+                    len_samples: 1_000,
+                    source_offset_samples: 0,
+                    gain: 1.0,
+                    track: 0,
+                    audio: Arc::clone(&click),
+                })
+                .collect();
+        }
+        tx.set_plan(Box::new(plan)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 30_000];
+        e.render(&mut out);
+        let mut tapped = vec![0.0f32; 2 * TAP_FRAMES];
+        let n = tap.read(&mut tapped);
+        tapped.truncate(2 * n);
+        (out, tapped)
+    }
+
+    /// Erster Frame mit Ausschlag, wenn bei Song Position 5000 ein Bereich (`click` aus) oder
+    /// ein Klick (`click` an) einsetzt.
+    fn onset_frame(click: bool) -> usize {
+        use crate::plan::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+        use std::sync::Arc;
+        let (mut e, mut tx) = demo_engine(SR);
+        let mut plan = Plan::new(1, SR as u32);
+        plan.tempo = TempoTable::constant(120.0);
+        plan.tracks = vec![PlanTrack::default()];
+        let region = AudioRegion {
+            fade: Default::default(),
+            start_sample: 5_000,
+            len_samples: 3_000,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(vec![0.3; 3_000])),
+        };
+        if click {
+            plan.clicks = vec![region];
+            // Ein Bereich weit weg, damit der Plan Inhalt hat.
+            plan.regions = vec![AudioRegion {
+                fade: Default::default(),
+                start_sample: 100_000,
+                len_samples: 10,
+                audio: Arc::new(ClipAudio::mono(vec![0.0; 10])),
+                ..plan.clicks[0].clone()
+            }];
+        } else {
+            plan.regions = vec![region];
+        }
+        tx.set_plan(Box::new(plan)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 12_000];
+        for block in out.chunks_mut(2 * 256) {
+            e.render(block);
+        }
+        out.chunks(2).position(|f| f[0].abs() > 0.01).unwrap()
+    }
+
+    #[test]
+    fn a_click_lands_on_the_same_output_frame_as_a_clip_at_the_same_position() {
+        let clip = onset_frame(false);
+        assert!(clip >= 5_000, "der Begrenzer verzoegert die Musik: {clip}");
+        assert_eq!(onset_frame(true), clip);
+    }
+
+    #[test]
+    fn metronome_clicks_are_heard_but_not_measured() {
+        let (off_out, off_tap) = render_with_clicks(false);
+        let (on_out, on_tap) = render_with_clicks(true);
+        assert_ne!(off_out, on_out, "die Klicks sind im Ausgang");
+        assert_eq!(off_tap.len(), on_tap.len());
+        assert!(
+            off_tap
+                .iter()
+                .zip(&on_tap)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "der Abgriff (Lautheit) kennt die Klicks nicht"
+        );
     }
 
     #[test]

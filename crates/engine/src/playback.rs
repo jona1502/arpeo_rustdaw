@@ -264,12 +264,15 @@ impl Playback {
 
     /// Mischt den Plan fuer `l.len()` Frames in `l` und `r` (additiv) und schiebt die Position.
     /// `monitor` ist der Eingang des Monitorings fuer dieselben Frames (siehe `monitor`).
+    /// Die Klicks des Metronoms gehen nicht dorthin, sondern in `cl` und `cr` (additiv): die
+    /// Engine legt sie erst hinter dem Master Abgriff dazu, damit die Lautheit sie nicht misst.
     pub(crate) fn render(
         &mut self,
         playing: bool,
         l: &mut [f32],
         r: &mut [f32],
         monitor: MonitorBlock<'_>,
+        (cl, cr): (&mut [f32], &mut [f32]),
         rx: &mut CommandReceiver,
     ) {
         if self.plan.is_none() {
@@ -304,6 +307,10 @@ impl Playback {
             else {
                 break; // kann nicht vorkommen, off + len ist hoechstens n
             };
+            let (Some(kl), Some(kr)) = (cl.get_mut(off..off + len), cr.get_mut(off..off + len))
+            else {
+                break; // wie oben, die Klick Puffer haben dieselbe Laenge
+            };
 
             let start = self.pos;
             if let Some(plan) = self.plan.as_deref() {
@@ -320,6 +327,7 @@ impl Playback {
                 };
                 if let Some(plan) = self.plan.as_deref() {
                     mix(plan, self.rate, self.pos, sl, sr, &mut self.mixer, g0, dg);
+                    mix_clicks(plan, self.rate, self.pos, kl, kr, g0, dg);
                 }
                 self.pos = self.pos.saturating_add(len as u64);
             }
@@ -329,6 +337,7 @@ impl Playback {
                     let dg = -t.gain / fade;
                     if let Some(plan) = t.plan.as_deref().or(self.plan.as_deref()) {
                         mix(plan, self.rate, t.pos, sl, sr, &mut self.mixer, g0, dg);
+                        mix_clicks(plan, self.rate, t.pos, kl, kr, g0, dg);
                     }
                     t.pos = t.pos.saturating_add(len as u64);
                 }
@@ -469,7 +478,25 @@ fn mix(
             *dr += b * gr * g;
         }
     }
-    // Klicks des Metronoms: direkt in die Summe, an Fadern, Mute, Solo und Inserts vorbei.
+}
+
+/// Mischt die Klicks des Metronoms von `plan`, die `[pos, pos + out_l.len())` treffen, in `out_l`
+/// und `out_r`, mit demselben Pegel der Ueberblendung wie `mix`. Fader, Mute, Solo, Inserts und
+/// Master Kette sehen sie nicht, die Engine legt den Puffer hinter dem Master Abgriff auf den Ausgang.
+fn mix_clicks(
+    plan: &Plan,
+    rate: u32,
+    pos: u64,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+    g0: f32,
+    dg: f32,
+) {
+    if plan.sample_rate != rate {
+        return;
+    }
+    let len = out_l.len().min(out_r.len());
+    let end = pos.saturating_add(len as u64);
     // Ein Klick ist hoechstens `MAX_CLICK_FRAMES` lang, so faellt alles weit davor weg.
     let first = plan
         .clicks

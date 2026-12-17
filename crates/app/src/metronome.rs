@@ -8,8 +8,8 @@
 //! neuer Plan über den vorhandenen Weg.
 //!
 //! Die zwei Klick Puffer (Akzent und normal) werden hier einmal synthetisiert, im Thread des
-//! Songs. Die Engine kopiert sie nur sample genau in die Summe vor dem Master (ohne Spur, Fader,
-//! Mute, Solo und Inserts), im Audio Thread entsteht nichts.
+//! Songs. Die Engine kopiert sie nur sample genau hinter Master Kette und Master Abgriff auf den
+//! Ausgang (ohne Spur, Fader, Mute, Solo, Inserts und Lautheit), im Audio Thread entsteht nichts.
 //!
 //! Die Klicks reichen bis zum Songende (oder Ende der Schleife), ohne Clips
 //! [`DEFAULT_SECONDS`], und sind auf [`MAX_CLICKS`] begrenzt.

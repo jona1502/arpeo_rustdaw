@@ -412,8 +412,8 @@ pub struct Plan {
     /// Nach `sample` sortiert, am selben Sample Aus vor Ein (sorgt [`Plan::normalize`] fuer).
     pub notes: Vec<NoteEvent>,
     /// Klicks des Metronoms, nach `start_sample` sortiert (sorgt [`Plan::normalize`] fuer).
-    /// Sie gehen ohne Spur, Fader, Mute, Solo und Inserts direkt in die Summe vor dem Master,
-    /// `AudioRegion::track` ist ohne Wirkung. Die Quellen sind die kurzen Klick Puffer, die die
+    /// Sie gehen ohne Spur, Fader, Mute, Solo und Inserts hinter Master Kette und Master Abgriff
+    /// direkt auf den Ausgang (die Lautheit misst sie nicht), `AudioRegion::track` ist ohne Wirkung. Die Quellen sind die kurzen Klick Puffer, die die
     /// app einmal baut und die sich alle Klicks teilen.
     pub clicks: Vec<AudioRegion>,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
