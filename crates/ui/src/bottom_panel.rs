@@ -18,15 +18,18 @@ pub enum BottomTab {
     History,
     /// Metering mit Master Pegeln, Lautheit und Überblick über alle Spuren.
     Metering,
+    /// Erkannte Tonart und Akkorde des gewählten Audio Clips.
+    Chords,
 }
 
 impl BottomTab {
     /// Alle Reiter in der Reihenfolge der Reiterleiste.
-    pub const ALL: [BottomTab; 4] = [
+    pub const ALL: [BottomTab; 5] = [
         BottomTab::Mixer,
         BottomTab::PianoRoll,
         BottomTab::History,
         BottomTab::Metering,
+        BottomTab::Chords,
     ];
 
     /// Beschriftung in der Reiterleiste.
@@ -36,6 +39,7 @@ impl BottomTab {
             BottomTab::PianoRoll => "Piano Roll",
             BottomTab::History => "Verlauf",
             BottomTab::Metering => "Metering",
+            BottomTab::Chords => "Akkorde",
         }
     }
 }
@@ -135,8 +139,11 @@ mod tests {
     }
 
     #[test]
-    fn titles_are_mixer_piano_roll_verlauf_and_metering() {
+    fn titles_are_mixer_piano_roll_verlauf_metering_and_akkorde() {
         let titles: Vec<_> = BottomTab::ALL.iter().map(|t| t.title()).collect();
-        assert_eq!(titles, ["Mixer", "Piano Roll", "Verlauf", "Metering"]);
+        assert_eq!(
+            titles,
+            ["Mixer", "Piano Roll", "Verlauf", "Metering", "Akkorde"]
+        );
     }
 }

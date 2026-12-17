@@ -662,6 +662,16 @@ impl SongPage {
         )
     }
 
+    /// Die Anfrage für das Akkord Panel: Datei und Bereich des gewählten Audio Clips, `None` ohne
+    /// Audio Clip in der Auswahl (siehe [`crate::chords::chord_request`]).
+    pub fn chord_request(&self) -> Option<crate::chords::ChordRequest> {
+        crate::chords::chord_request(
+            &self.project,
+            &self.assets.borrow(),
+            self.selected.map(|(_, clip)| clip),
+        )
+    }
+
     /// Senkrechte Scroll Position von Spurliste und Zeitleiste in Pixeln.
     pub fn scroll_y(&self) -> f32 {
         self.scroll.y()

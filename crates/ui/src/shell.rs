@@ -30,9 +30,9 @@ use crate::commands::{
     MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
     TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
     TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL,
-    VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT,
-    VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_CHORDS,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
     VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
     VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
 };
@@ -48,6 +48,8 @@ const BOTTOM_TAB_H: f32 = 28.0;
 
 /// Meldung, wenn "Tempo erkennen" keinen Audio Clip mit Datei findet.
 const NO_TEMPO_SOURCE: &str = "Kein Audio Clip mit Datei gewählt";
+use crate::chords::{ChordAnalyzer, ChordFlow, NoAnalyzer};
+use crate::chords_view::{ChordsEvent, ChordsView};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::fx_params::FxKind;
@@ -498,6 +500,13 @@ pub struct Shell {
     full_mixer: Entity<FullMixerView>,
     /// Metering Panel im unteren Dock.
     metering: Entity<MeteringView>,
+    /// Akkord Panel im unteren Dock.
+    chords: Entity<ChordsView>,
+    /// Ablauf der Akkord Analyse des gewählten Clips (Zwischenspeicher, Wartezustand).
+    chord_flow: ChordFlow,
+    /// Erkennt Tonart und Akkorde (die app setzt es um, siehe [`ChordAnalyzer`]).
+    chord_analyzer: Arc<dyn ChordAnalyzer>,
+    _chords_events: Subscription,
     /// Ob der Vollbild Mixer offen ist. Die Seite darunter bleibt gewählt, Schließen kehrt zu
     /// ihr zurück.
     full_mixer_open: bool,
@@ -637,6 +646,14 @@ impl Shell {
             let project = Arc::new(song_page.read(cx).project().clone());
             cx.new(|cx| MeteringView::new(theme, project, cx))
         };
+        let chords = cx.new(|_| ChordsView::new(theme));
+        let chords_events = cx.subscribe(&chords, |shell, _view, event: &ChordsEvent, cx| {
+            let ChordsEvent::Seek(tick) = *event;
+            shell
+                .song_page
+                .update(cx, |page, cx| page.set_playhead(tick, cx));
+            shell.seek(tick, cx);
+        });
         let full_mixer_events = cx.subscribe(
             &full_mixer,
             |shell, _mixer, event: &FullMixerEvent, cx| match event {
@@ -706,6 +723,10 @@ impl Shell {
             _full_mixer_events: full_mixer_events,
             loudness: LoudnessPoll::default(),
             metering,
+            chords,
+            chord_flow: ChordFlow::new(),
+            chord_analyzer: Arc::new(NoAnalyzer),
+            _chords_events: chords_events,
             piano,
             piano_key: None,
             _bottom_subscriptions: bottom_subscriptions,
@@ -755,6 +776,7 @@ impl Shell {
         if self.loudness.tick(self.full_mixer_open || metering, dt) {
             self.show_loudness(cx);
         }
+        self.sync_chords(cx);
         self.sync_typing(cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
@@ -901,6 +923,59 @@ impl Shell {
     /// "Erkennen" nie ein Tempo.
     pub fn set_tempo_detector(&mut self, detector: Arc<dyn TempoDetector>) {
         self.detector = detector;
+    }
+
+    /// Reicht die Akkord Erkennung an die Shell weiter (siehe [`ChordAnalyzer`]). Ohne sie
+    /// meldet das Panel, dass nichts angeschlossen ist.
+    pub fn set_chord_analyzer(&mut self, analyzer: Arc<dyn ChordAnalyzer>) {
+        self.chord_analyzer = analyzer;
+    }
+
+    /// Ob das Akkord Panel gerade zu sehen ist.
+    fn chords_visible(&self) -> bool {
+        self.visible_bottom_tab() == Some(BottomTab::Chords)
+    }
+
+    /// Gleicht das Akkord Panel mit dem gewählten Clip ab, nur solange es zu sehen ist. Eine neue
+    /// Anfrage startet die Analyse in einem Hintergrund Task (Dekodieren und Rechnen dauern, die
+    /// Oberfläche bleibt frei), das Ergebnis kommt über [`Shell::finish_chords`] zurück.
+    fn sync_chords(&mut self, cx: &mut Context<Self>) {
+        if !self.chords_visible() {
+            return;
+        }
+        let page = self.song_page.read(cx);
+        let request = page.chord_request();
+        let tempo = page.project().tempo_map.clone();
+        if let (Some(key), Some(req)) = (self.chord_flow.update(request.as_ref()), &request) {
+            let analyzer = self.chord_analyzer.clone();
+            let (path, start, len) = (req.path.clone(), req.src_start_sec, req.len_sec);
+            let work = cx.background_spawn(async move {
+                analyzer.analyze(&path, start, len).map(std::sync::Arc::new)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                // Schlägt das fehl, ist die Shell weg und es gibt nichts mehr zu zeigen.
+                this.update(cx, |shell, cx| shell.finish_chords(key, result, cx))
+                    .ok();
+            })
+            .detach();
+        }
+        let panel = self.chord_flow.panel().clone();
+        self.chords.update(cx, |view, cx| {
+            view.set_state(&panel, request.as_ref(), &tempo, cx)
+        });
+    }
+
+    /// Zweiter Teil von [`Shell::sync_chords`] im UI Thread: nimmt das Ergebnis an.
+    fn finish_chords(
+        &mut self,
+        key: crate::chords::AnalysisKey,
+        result: Result<std::sync::Arc<crate::chords::ChordReport>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chord_flow.finish(key, result) {
+            self.sync_chords(cx);
+        }
     }
 
     /// Setzt die Lautheit des Masters (siehe [`MasterLoudness`]). Der Vollbild Mixer liest sie
@@ -1132,6 +1207,8 @@ impl Shell {
             .update(cx, |piano, cx| piano.set_theme(theme, cx));
         self.metering
             .update(cx, |metering, cx| metering.set_theme(theme, cx));
+        self.chords
+            .update(cx, |chords, cx| chords.set_theme(theme, cx));
         cx.notify();
     }
 
@@ -1549,6 +1626,11 @@ impl Shell {
                 ensure_tab(&mut self.docks, &mut self.bottom_tab, BottomTab::Metering);
                 cx.notify();
             }
+            VIEW_CHORDS => {
+                ensure_tab(&mut self.docks, &mut self.bottom_tab, BottomTab::Chords);
+                self.sync_chords(cx);
+                cx.notify();
+            }
             VIEW_TOGGLE_GHOSTS => self.piano.update(cx, |piano, cx| piano.toggle_ghosts(cx)),
             _ => {}
         }
@@ -1940,6 +2022,11 @@ impl Shell {
                 .flex_1()
                 .min_h_0()
                 .child(self.metering.clone()),
+            BottomTab::Chords => div()
+                .id("bottom-chords")
+                .flex_1()
+                .min_h_0()
+                .child(self.chords.clone()),
             BottomTab::History => {
                 let list = self.state.history().list();
                 // Nur beim Wechsel der aktuellen Zeile, damit Scrollen mit dem Rad möglich bleibt.

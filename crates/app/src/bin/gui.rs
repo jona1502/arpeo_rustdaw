@@ -29,6 +29,7 @@ use rustdaw_app::audio_conf;
 use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::cached_probe::CachedProbe;
+use rustdaw_app::chord_decode::AnalysisChords;
 use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::plan_link::plan_channel;
@@ -37,6 +38,7 @@ use rustdaw_app::tempo_decode::AnalysisDetector;
 use rustdaw_app::ui_conf::{self, FilePreferences};
 use rustdaw_ui::Ports;
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
+use rustdaw_ui::chords::{ChordAnalyzer, NoAnalyzer};
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::master_loudness::{MasterLoudness, NoLoudness};
@@ -190,6 +192,12 @@ fn main() {
     } else {
         Arc::new(CachedProbe::for_user(AnyProbe))
     };
+    // Die Mock Engine dekodiert keine Dateien, das Panel meldet dann, dass nichts angeschlossen ist.
+    let chords: Arc<dyn ChordAnalyzer> = if mock_requested() {
+        Arc::new(NoAnalyzer)
+    } else {
+        Arc::new(AnalysisChords)
+    };
     rustdaw_ui::run_with_ports(
         link,
         rows,
@@ -202,6 +210,7 @@ fn main() {
             song,
             loudness,
             clip_loads,
+            chords,
         },
     );
 }

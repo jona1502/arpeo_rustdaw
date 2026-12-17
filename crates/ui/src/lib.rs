@@ -8,6 +8,8 @@ pub mod bottom_panel;
 pub mod bpm_ask;
 pub mod bpm_dialog;
 pub mod browser;
+pub mod chords;
+pub mod chords_view;
 pub mod chrome;
 pub mod commands;
 pub mod comp_curve;
@@ -216,6 +218,7 @@ pub fn run_with_detector(
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
             clip_loads: Rc::new(song::clip_load::NoLoads),
+            chords: Arc::new(chords::NoAnalyzer),
         },
     );
 }
@@ -239,6 +242,8 @@ pub struct Ports {
     /// Ladezustand der Audio Quellen, für die Ladeanzeige der Clips und ein Play, das darauf
     /// wartet (siehe [`song::clip_load::ClipLoadPort`]).
     pub clip_loads: Rc<dyn song::clip_load::ClipLoadPort>,
+    /// Akkord Erkennung für das Akkord Panel (siehe [`chords::ChordAnalyzer`]).
+    pub chords: Arc<dyn chords::ChordAnalyzer>,
 }
 
 impl Default for Ports {
@@ -254,6 +259,7 @@ impl Default for Ports {
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
             clip_loads: Rc::new(song::clip_load::NoLoads),
+            chords: Arc::new(chords::NoAnalyzer),
         }
     }
 }
@@ -275,6 +281,7 @@ pub fn run_with_ports(
         song,
         loudness,
         clip_loads,
+        chords,
     } = ports;
     application()
         .with_assets(assets::Assets)
@@ -308,6 +315,7 @@ pub fn run_with_ports(
                         shell.set_song_sink(song);
                         shell.set_master_loudness(loudness, cx);
                         shell.set_clip_load_port(clip_loads);
+                        shell.set_chord_analyzer(chords);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

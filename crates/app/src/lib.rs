@@ -9,6 +9,8 @@ pub mod bridge;
 #[cfg(feature = "gui")]
 pub mod cached_probe;
 pub mod capture;
+#[cfg(feature = "gui")]
+pub mod chord_decode;
 pub mod clip_loader;
 #[cfg(feature = "gui")]
 pub mod clip_status;
