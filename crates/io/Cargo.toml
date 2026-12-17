@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 hound.workspace = true
+rtrb.workspace = true
 rubato.workspace = true
 symphonia.workspace = true

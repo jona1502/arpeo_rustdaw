@@ -1,45 +1,314 @@
 //! Streaming von langen Dateien: ein Hintergrund Thread dekodiert voraus in einen Ringpuffer.
+//!
+//! Der Lese Thread (`DiskStream`) öffnet die Datei, dekodiert Blöcke und schiebt sie als
+//! verschränktes Stereo (`f32`, wie `load_audio` bitgleich) in einen `rtrb` Ring. Der Audio
+//! Thread hält nur den `StreamReader`, der aus dem Ring liest und sonst nichts tut.
+//!
+//! Suchen: die Steuerseite setzt Ziel und erhöht die Generation. Der Lese Thread springt, merkt
+//! sich, wie viele Samples er bis dahin geschoben hat (alles davor ist veraltet), und
+//! veröffentlicht Generation, Ziel und diese Marke in einem Seqlock. Der Leser verwirft die
+//! veralteten Samples und liefert bis dahin nichts.
+//!
+//! Nicht enthalten: Resampling (die Datei muss die Rate der Engine haben, siehe `sample_rate`)
+//! und andere Formate als WAV.
 
+use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::LoadError;
 
-/// Steuerseite eines Datenstroms. Beim Verwerfen endet der Lese Thread.
-pub struct DiskStream;
+/// Frames je Dekodierschritt.
+const BLOCK: usize = 2048;
+/// Wartezeit des Lese Threads, wenn der Ring voll ist. Der Leser weckt ihn nicht (kein Syscall
+/// im Audio Thread), der Vorrat reicht für viele Wartezeiten.
+const IDLE: Duration = Duration::from_millis(5);
 
-/// Audio Thread Seite: holt nur fertige Frames aus dem Ring.
-pub struct StreamReader;
+#[derive(Default)]
+struct Shared {
+    stop: AtomicBool,
+    paused: AtomicBool,
+    /// Gewünschte Position und Generation (Steuerseite schreibt).
+    want_pos: AtomicU64,
+    want_gen: AtomicU64,
+    /// Seqlock: ungerade, solange der Lese Thread die Felder darunter schreibt.
+    seq: AtomicU64,
+    ack_gen: AtomicU64,
+    ack_pos: AtomicU64,
+    /// Samples, die beim Quittieren schon im Ring lagen und veraltet sind.
+    stale_end: AtomicU64,
+    eof: AtomicBool,
+    underruns: AtomicU64,
+}
+
+/// Steuerseite eines Datenstroms. Beim Verwerfen endet der Lese Thread.
+pub struct DiskStream {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    rate: u32,
+    frames: u64,
+}
+
+/// Audio Thread Seite: holt nur fertige Frames aus dem Ring, ohne Allokation oder Sperre.
+pub struct StreamReader {
+    shared: Arc<Shared>,
+    ring: Consumer<f32>,
+    generation: u64,
+    popped: u64,
+    pos: u64,
+}
+
+type Wav = hound::WavReader<BufReader<File>>;
 
 impl DiskStream {
+    /// Öffnet eine WAV Datei und startet den Lese Thread. `prefetch_secs` bestimmt die Größe des
+    /// Rings.
     pub fn open(
-        _path: impl AsRef<Path>,
-        _prefetch_secs: f32,
+        path: impl AsRef<Path>,
+        prefetch_secs: f32,
     ) -> Result<(Self, StreamReader), LoadError> {
-        unimplemented!()
+        let wav = hound::WavReader::open(path).map_err(|e| match e {
+            hound::Error::IoError(e) => LoadError::Io(e),
+            hound::Error::FormatError(_) => LoadError::Unsupported,
+            other => LoadError::Decode(other.to_string()),
+        })?;
+        let spec = wav.spec();
+        if spec.sample_rate == 0 || spec.channels == 0 {
+            return Err(LoadError::InvalidRate);
+        }
+        let frames = u64::from(wav.duration());
+        let rate = spec.sample_rate;
+        let ring_frames = ((prefetch_secs.max(0.0) * rate as f32) as usize).max(2 * BLOCK);
+        let (producer, consumer) = RingBuffer::new(ring_frames * 2);
+        let shared = Arc::new(Shared::default());
+        let worker = Worker {
+            shared: Arc::clone(&shared),
+            wav,
+            ring: producer,
+            pos: 0,
+            pushed: 0,
+            gen_seen: 0,
+            at_end: false,
+            raw: Vec::new(),
+        };
+        let thread = thread::Builder::new()
+            .name("rustdaw-diskstream".into())
+            .spawn(move || worker.run())
+            .map_err(LoadError::Io)?;
+        let reader = StreamReader {
+            shared: Arc::clone(&shared),
+            ring: consumer,
+            generation: 0,
+            popped: 0,
+            pos: 0,
+        };
+        let stream = Self {
+            shared,
+            thread: Some(thread),
+            rate,
+            frames,
+        };
+        Ok((stream, reader))
     }
-    pub fn seek(&self, _frame: u64) {
-        unimplemented!()
+
+    /// Springt zu `frame`. Daten davor werden verworfen, bis der Lese Thread am Ziel ist.
+    pub fn seek(&self, frame: u64) {
+        self.shared.want_pos.store(frame, Ordering::Relaxed);
+        self.shared.want_gen.fetch_add(1, Ordering::Release);
+        self.wake();
     }
-    pub fn set_paused(&self, _paused: bool) {
-        unimplemented!()
+
+    /// Hält den Lese Thread an oder lässt ihn weiterlaufen (für Tests und Leerlauf).
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Ordering::Release);
+        self.wake();
     }
+
     pub fn sample_rate(&self) -> u32 {
-        unimplemented!()
+        self.rate
     }
+
+    /// Länge der Datei in Frames.
     pub fn frames(&self) -> u64 {
-        unimplemented!()
+        self.frames
+    }
+
+    /// Unterläufe seit dem Öffnen.
+    pub fn underruns(&self) -> u64 {
+        self.shared.underruns.load(Ordering::Relaxed)
+    }
+
+    fn wake(&self) {
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
+    }
+}
+
+impl Drop for DiskStream {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+            t.join().ok();
+        }
     }
 }
 
 impl StreamReader {
-    pub fn read(&mut self, _out: &mut [f32]) -> usize {
-        unimplemented!()
+    /// Füllt `out` mit verschränkten Stereo Samples und liefert die Zahl der Frames. Weniger als
+    /// gefragt heißt Unterlauf (gezählt) oder Dateiende (nicht gezählt). Nur Atomics und Ring.
+    pub fn read(&mut self, out: &mut [f32]) -> usize {
+        let sh = &*self.shared;
+        let s1 = sh.seq.load(Ordering::Acquire);
+        let acked = sh.ack_gen.load(Ordering::Relaxed);
+        let ack_pos = sh.ack_pos.load(Ordering::Relaxed);
+        let stale_end = sh.stale_end.load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        if s1 & 1 == 1 || sh.seq.load(Ordering::Relaxed) != s1 {
+            return self.underrun();
+        }
+        if acked != self.generation {
+            let skip = stale_end.saturating_sub(self.popped) as usize;
+            if skip > 0 {
+                let n = skip.min(self.ring.slots());
+                if let Ok(chunk) = self.ring.read_chunk(n) {
+                    chunk.commit_all();
+                }
+                self.popped += n as u64;
+                if n < skip {
+                    return self.underrun();
+                }
+            }
+            self.generation = acked;
+            self.pos = ack_pos;
+        }
+        if sh.want_gen.load(Ordering::Acquire) != self.generation {
+            return self.underrun();
+        }
+        let eof = sh.eof.load(Ordering::Acquire);
+        let want = out.len() / 2 * 2;
+        let n = want.min(self.ring.slots());
+        if n > 0 {
+            if let Ok(chunk) = self.ring.read_chunk(n) {
+                let (a, b) = chunk.as_slices();
+                out[..a.len()].copy_from_slice(a);
+                out[a.len()..a.len() + b.len()].copy_from_slice(b);
+                chunk.commit_all();
+            }
+            self.popped += n as u64;
+            self.pos += (n / 2) as u64;
+        }
+        if n < want && !eof {
+            sh.underruns.fetch_add(1, Ordering::Relaxed);
+        }
+        n / 2
     }
+
+    fn underrun(&self) -> usize {
+        self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+        0
+    }
+
+    /// Unterläufe seit dem Öffnen.
     pub fn underruns(&self) -> u64 {
-        unimplemented!()
+        self.shared.underruns.load(Ordering::Relaxed)
     }
+
+    /// Position des nächsten Frames in der Datei.
     pub fn position(&self) -> u64 {
-        unimplemented!()
+        self.pos
+    }
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    wav: Wav,
+    ring: Producer<f32>,
+    pos: u64,
+    /// Samples, die in den Ring geschoben wurden.
+    pushed: u64,
+    gen_seen: u64,
+    at_end: bool,
+    raw: Vec<f32>,
+}
+
+impl Worker {
+    fn run(mut self) {
+        let sh = Arc::clone(&self.shared);
+        while !sh.stop.load(Ordering::Acquire) {
+            if sh.paused.load(Ordering::Acquire) {
+                thread::park_timeout(IDLE);
+                continue;
+            }
+            let want = sh.want_gen.load(Ordering::Acquire);
+            if want != self.gen_seen {
+                self.seek(want, sh.want_pos.load(Ordering::Relaxed));
+                continue;
+            }
+            if self.at_end || self.ring.slots() < BLOCK * 2 {
+                thread::park_timeout(IDLE);
+                continue;
+            }
+            self.fill_block();
+        }
+    }
+
+    fn seek(&mut self, generation: u64, target: u64) {
+        let total = u64::from(self.wav.duration());
+        self.pos = target.min(total);
+        // Fehler lassen die Position stehen; der nächste Block meldet dann das Ende.
+        self.at_end = self.wav.seek(self.pos as u32).is_err() || self.pos >= total;
+        self.gen_seen = generation;
+        let sh = &self.shared;
+        let s = sh.seq.load(Ordering::Relaxed);
+        sh.seq.store(s + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        sh.ack_gen.store(generation, Ordering::Relaxed);
+        sh.ack_pos.store(self.pos, Ordering::Relaxed);
+        sh.stale_end.store(self.pushed, Ordering::Relaxed);
+        sh.eof.store(self.at_end, Ordering::Relaxed);
+        sh.seq.store(s + 2, Ordering::Release);
+    }
+
+    fn fill_block(&mut self) {
+        let spec = self.wav.spec();
+        let ch = spec.channels as usize;
+        let left = (u64::from(self.wav.duration()) - self.pos) as usize;
+        let want = BLOCK.min(left) * ch;
+        self.raw.clear();
+        let ok = match spec.sample_format {
+            hound::SampleFormat::Float => self
+                .wav
+                .samples::<f32>()
+                .take(want)
+                .try_for_each(|s| s.map(|v| self.raw.push(v))),
+            hound::SampleFormat::Int => {
+                let max = (1i64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
+                self.wav
+                    .samples::<i32>()
+                    .take(want)
+                    .try_for_each(|s| s.map(|v| self.raw.push(v as f32 / max)))
+            }
+        };
+        let frames = self.raw.len() / ch;
+        let (l, r) = crate::to_stereo(&self.raw[..frames * ch], ch);
+        let stereo: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
+        // Platz wurde vor dem Aufruf geprüft, nur dieser Thread schreibt.
+        if self.ring.push_entire_slice(&stereo).is_ok() {
+            self.pushed += stereo.len() as u64;
+            self.pos += frames as u64;
+        }
+        if ok.is_err() || frames < want / ch || self.pos >= u64::from(self.wav.duration()) {
+            self.at_end = true;
+            self.shared.eof.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -154,6 +423,7 @@ mod tests {
         let before = r.underruns();
         assert_eq!(r.read(&mut [0.0; 64]), 0);
         assert!(r.underruns() > before);
+        assert_eq!(s.underruns(), r.underruns());
         s.set_paused(false);
         assert_eq!(read_frames(&mut r, 10).len(), 20);
         std::fs::remove_file(path).ok();
