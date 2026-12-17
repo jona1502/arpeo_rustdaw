@@ -13,7 +13,7 @@ Die technische Grundlage von rustdaw. Versionen und Lizenzen wurden am 16.12.202
 
 ## Überblick über die Schichten
 
-* ui zeichnet die Oberfläche mit gpui und kennt nur protocol und model
+* ui zeichnet die Oberfläche mit gpui und kennt nur protocol und model, dazu das reine Theorie Modul `analysis::theory` (Skalen und Akkorde, ohne Audio und ohne Abhängigkeiten, ADR 0034)
 * app startet alles, verbindet Oberfläche und Engine, öffnet das Audio Gerät und lädt Projekte
 * protocol enthält Befehle von der Oberfläche zur Engine und Ereignisse zurück
 * model enthält Projektdaten, Parameter und IDs und ist das gemeinsame Gedächtnis von Oberfläche und Engine
