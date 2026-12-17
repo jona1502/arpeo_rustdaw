@@ -287,6 +287,9 @@ impl Slot {
 /// Wiedergabe des ersten Samples, wie der Treiber sie meldet, `None` ohne Angabe.
 pub type Callback = Box<dyn FnMut(&mut [f32], Option<std::time::Duration>) + Send>;
 
+/// Der Eingabe Callback: bekommt einen Block interleaved f32.
+pub type InputCallback = Box<dyn FnMut(&[f32]) + Send>;
+
 /// Was tatsächlich geöffnet wurde.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
@@ -511,7 +514,7 @@ pub fn open_output<T>(
 pub fn open_input<T>(
     input: Option<&str>,
     rate: Option<u32>,
-    make: impl FnOnce(u32, u16) -> (Box<dyn FnMut(&[f32]) + Send>, T),
+    make: impl FnOnce(u32, u16) -> (InputCallback, T),
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<(cpal::Stream, T), String> {
     use cpal::traits::{DeviceTrait, StreamTrait};

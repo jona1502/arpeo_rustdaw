@@ -1,0 +1,192 @@
+//! Die Aufnahme zwischen Oberfläche, Stream Host und Schreiber (ADR 0027).
+//!
+//! Alles Blockierende (Gerät öffnen, Stream beenden, Datei schließen) läuft im Thread des
+//! [`StreamHost`]. Die Oberfläche stößt nur an und holt später die fertigen Aufnahmen ab.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use crate::record::{self, Format, Recording};
+use crate::stream_host::{InputCallback, StreamHost, open_input};
+
+/// Eine beendete Aufnahme oder ihr Fehler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Take {
+    /// Die Datei, `None` bei einem Fehler.
+    pub path: Option<PathBuf>,
+    /// Songposition beim Start in Ticks.
+    pub start_tick: u64,
+    /// Fehlertext, oder Hinweis auf verlorene Samples.
+    pub note: Option<String>,
+}
+
+/// Größe des Rings in Samples: zwei Sekunden, genug für einen blockierten Schreiber.
+pub fn ring_capacity(rate: u32, channels: u16) -> usize {
+    (rate as usize).saturating_mul(usize::from(channels.max(1))) * 2
+}
+
+/// Die [`Take`] zu einem Ergebnis des Schreibers.
+pub fn take_of(result: Result<record::Finished, String>, start_tick: u64) -> Take {
+    match result {
+        Ok(done) => Take {
+            path: Some(done.path),
+            start_tick,
+            note: (done.dropped > 0).then(|| {
+                format!(
+                    "Aufnahme: {} Samples verloren (Schreiber zu langsam)",
+                    done.dropped
+                )
+            }),
+        },
+        Err(err) => Take {
+            path: None,
+            start_tick,
+            note: Some(err),
+        },
+    }
+}
+
+/// Zustand der Aufnahme auf der Seite der Oberfläche.
+pub struct RecordPort {
+    /// Startposition der laufenden Aufnahme.
+    active: Option<u64>,
+    /// Die laufende Aufnahme, vom Start Auftrag gefüllt, vom Stopp Auftrag geleert.
+    shared: Arc<Mutex<Option<Recording>>>,
+    done_tx: Sender<Take>,
+    done: Receiver<Take>,
+}
+
+impl Default for RecordPort {
+    fn default() -> Self {
+        let (done_tx, done) = channel();
+        Self {
+            active: None,
+            shared: Arc::default(),
+            done_tx,
+            done,
+        }
+    }
+}
+
+impl RecordPort {
+    /// Beginnt eine Aufnahme vom Gerät `input` (`None` ist der Standard). Läuft schon eine,
+    /// passiert nichts.
+    pub fn start(&mut self, host: &StreamHost, input: Option<String>, rate: u32, start_tick: u64) {
+        if self.active.is_some() {
+            return;
+        }
+        self.active = Some(start_tick);
+        let shared = Arc::clone(&self.shared);
+        let done = self.done_tx.clone();
+        host.run(move |slot| {
+            let fail = |why: String| {
+                let _ = done.send(take_of(Err(why), start_tick));
+            };
+            let Some(dir) = record::default_dir() else {
+                return fail("kein Ordner für Aufnahmen (HOME fehlt)".to_owned());
+            };
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                return fail(format!("{}: {e}", dir.display()));
+            }
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let path = record::unique_path(&dir, secs);
+            let make = |rate: u32, channels: u16| {
+                let format = Format {
+                    channels,
+                    sample_rate: rate,
+                };
+                match record::start(&path, format, ring_capacity(rate, channels)) {
+                    Ok((mut sink, recording)) => {
+                        let callback: InputCallback = Box::new(move |data| {
+                            sink.push(data);
+                        });
+                        (callback, Some(recording))
+                    }
+                    Err(_) => (
+                        Box::new(|_: &[f32]| {}) as Box<dyn FnMut(&[f32]) + Send>,
+                        None,
+                    ),
+                }
+            };
+            // Im Audio Thread nur zählen wäre Sache der Gesundheit des Ausgangs, hier genügt
+            // es, den Fehler nicht zu verschlucken: er endet den Stream, die Datei bleibt.
+            match open_input(input.as_deref(), Some(rate), make, |_err| {}) {
+                Ok((stream, Some(recording))) => {
+                    slot.set_input(stream);
+                    if let Ok(mut guard) = shared.lock() {
+                        *guard = Some(recording);
+                    }
+                }
+                Ok((_, None)) => fail(format!("{}: Datei nicht anlegbar", path.display())),
+                Err(why) => fail(why),
+            }
+        });
+    }
+
+    /// Beendet die laufende Aufnahme. Das Ergebnis kommt über [`Self::take`].
+    pub fn stop(&mut self, host: &StreamHost) {
+        let Some(start_tick) = self.active.take() else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        let done = self.done_tx.clone();
+        host.run(move |slot| {
+            // Erst der Stream, dann der Schreiber: kein Block geht nach dem Abschluss verloren.
+            slot.stop_input();
+            let recording = shared.lock().ok().and_then(|mut g| g.take());
+            if let Some(recording) = recording {
+                let _ = done.send(take_of(recording.finish(), start_tick));
+            }
+        });
+    }
+
+    /// Die seit dem letzten Aufruf beendeten Aufnahmen.
+    pub fn take(&mut self) -> Vec<Take> {
+        self.done.try_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ring_holds_two_seconds() {
+        assert_eq!(ring_capacity(48_000, 2), 192_000);
+        assert_eq!(ring_capacity(44_100, 0), 88_200);
+    }
+
+    #[test]
+    fn a_finished_take_notes_lost_samples_and_a_failure_has_no_path() {
+        let ok = record::Finished {
+            path: "/r/a.wav".into(),
+            frames: 10,
+            dropped: 0,
+        };
+        let take = take_of(Ok(ok), 960);
+        assert_eq!(take.path, Some(PathBuf::from("/r/a.wav")));
+        assert_eq!((take.start_tick, take.note), (960, None));
+        let lossy = record::Finished {
+            path: "/r/b.wav".into(),
+            frames: 10,
+            dropped: 5,
+        };
+        assert!(take_of(Ok(lossy), 0).note.unwrap().contains('5'));
+        let failed = take_of(Err("kaputt".into()), 7);
+        assert_eq!(
+            (failed.path, failed.note.as_deref()),
+            (None, Some("kaputt"))
+        );
+    }
+
+    #[test]
+    fn stop_without_start_does_nothing() {
+        let host = StreamHost::spawn();
+        let mut port = RecordPort::default();
+        port.stop(&host);
+        assert!(port.take().is_empty());
+    }
+}

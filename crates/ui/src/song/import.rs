@@ -659,6 +659,78 @@ pub fn plan_import(
     ImportPlan { edit, report }
 }
 
+/// Die Spuren, die eine Aufnahme bekommen: Audio Spuren mit `rec_arm`, in Spurreihenfolge.
+pub fn armed_audio_tracks(project: &Project) -> Vec<TrackId> {
+    project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio && t.rec_arm && t.id != GAP_TRACK_ID)
+        .map(|t| t.id)
+        .collect()
+}
+
+/// Plant den Clip einer Aufnahme (ADR 0027): `probed` ist die aufgenommene Datei, auf jeder
+/// scharfen Audio Spur entsteht ein Clip ab `start`. Es gibt weder neue Spuren noch
+/// Umbenennungen. Ohne scharfe Spur oder mit unlesbarer Datei ist der Edit leer.
+pub fn plan_recording(
+    project: &mut Project,
+    assets: &mut AssetTable,
+    probed: Probed,
+    start: Tick,
+) -> ImportPlan {
+    let mut report = ImportReport::default();
+    let armed = armed_audio_tracks(project);
+    let info = match probed.result {
+        Ok(info) if !armed.is_empty() => info,
+        Ok(_) => return ImportPlan { edit: None, report },
+        Err(skip) => {
+            match skip {
+                Skip::NotAudio => report.non_audio += 1,
+                Skip::Unsupported => report.unsupported += 1,
+                Skip::Unreadable(_) => report.unreadable += 1,
+                Skip::Empty => report.empty += 1,
+            }
+            return ImportPlan { edit: None, report };
+        }
+    };
+    let name = name_from_path(&probed.path);
+    report.file_paths.push(probed.path.clone());
+    let asset = assets.register(AssetInfo {
+        path: probed.path,
+        duration_seconds: info.duration_seconds,
+        nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
+        peaks: info.peaks,
+        detail: info.detail,
+    });
+    let length = length_in_ticks(project, start, info.duration_seconds);
+    let mut entries = Vec::new();
+    for track in armed {
+        entries.push(ImportEntry {
+            new_track: None,
+            insert_after: None,
+            rename: None,
+            track,
+            clip: Clip {
+                id: project.next_clip_id(),
+                start,
+                length,
+                offset: Tick::ZERO,
+                name: name.clone(),
+                color: None,
+                content: ClipContent::Audio {
+                    asset,
+                    gain_db: 0.0,
+                },
+            },
+        });
+        report.imported += 1;
+    }
+    ImportPlan {
+        edit: Some(ImportAudioEdit { entries }),
+        report,
+    }
+}
+
 /// Länge einer Datei der Dauer `seconds` ab `start` in Ticks, über die Tempo Karte (Ende in
 /// Ticks minus Beginn). Mindestens ein Tick.
 pub fn length_in_ticks(project: &Project, start: Tick, seconds: f64) -> Tick {
@@ -1718,5 +1790,60 @@ mod tests {
         );
         assert_eq!(t.track, Some(project.tracks[1].id));
         assert_eq!(t.tick, Tick::ZERO);
+    }
+
+    fn armed(project: &mut Project, index: usize) {
+        project.tracks[index].rec_arm = true;
+    }
+
+    fn recorded(project: &mut Project, assets: &mut AssetTable, start: u64) -> ImportPlan {
+        let probed = probe_files(&fake(2.0), &[p("/r/rec-1.wav")]).remove(0);
+        plan_recording(project, assets, probed, Tick(start))
+    }
+
+    #[test]
+    fn a_recording_becomes_a_clip_on_each_armed_audio_track_at_the_start_tick() {
+        let mut project = project_with(&[
+            TrackKind::Audio,
+            TrackKind::Audio,
+            TrackKind::Audio,
+            TrackKind::Midi,
+        ]);
+        armed(&mut project, 0);
+        armed(&mut project, 2);
+        armed(&mut project, 3);
+        let ids: Vec<TrackId> = project.tracks.iter().map(|t| t.id).collect();
+        assert_eq!(armed_audio_tracks(&project), [ids[0], ids[2]]);
+        let mut assets = AssetTable::new();
+        let out = recorded(&mut project, &mut assets, 3840);
+        let edit = out.edit.expect("armed tracks get clips");
+        let tracks: Vec<TrackId> = edit.entries.iter().map(|e| e.track).collect();
+        assert_eq!(tracks, [ids[0], ids[2]]);
+        for entry in &edit.entries {
+            assert_eq!(entry.clip.start, Tick(3840));
+            assert!(entry.new_track.is_none() && entry.rename.is_none());
+            assert!(matches!(entry.clip.content, ClipContent::Audio { .. }));
+        }
+        assert_ne!(edit.entries[0].clip.id, edit.entries[1].clip.id);
+        assert_eq!(assets.len(), 1, "one file, one asset");
+        edit.apply_project(&mut project);
+        assert_eq!(project.tracks[0].clips.len(), 1);
+        assert!(project.tracks[1].clips.is_empty());
+        assert_eq!(project.tracks[2].clips.len(), 1);
+        assert!(project.tracks[3].clips.is_empty());
+        edit.revert_project(&mut project);
+        assert!(project.tracks.iter().all(|t| t.clips.is_empty()));
+    }
+
+    #[test]
+    fn a_recording_without_an_armed_track_or_a_readable_file_makes_no_edit() {
+        let mut project = project_with(&[TrackKind::Audio]);
+        let mut assets = AssetTable::new();
+        assert!(recorded(&mut project, &mut assets, 0).edit.is_none());
+        armed(&mut project, 0);
+        let broken = probe_files(&fake(2.0), &[p("/r/broken.wav")]).remove(0);
+        let out = plan_recording(&mut project, &mut assets, broken, Tick(0));
+        assert!(out.edit.is_none());
+        assert!(assets.is_empty());
     }
 }

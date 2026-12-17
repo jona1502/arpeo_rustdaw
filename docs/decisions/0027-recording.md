@@ -8,6 +8,7 @@ Status: Vorschlag, erster Schritt von M3 "Aufnahme mit Eingangswahl". Nur Spur A
 * **Audio Thread:** Der Eingabe Callback ruft nur `InputSink::push`. Das schreibt in einen vorab angelegten `rtrb` Ring (`f32`, interleaved), ohne Allokation, Sperre, Datei, Ausgabe oder Panic. Passt ein Block nicht mehr hinein, wird der Rest verworfen und in einem `AtomicU64` gezählt. Der Callback wartet nie.
 * **Schreiber:** Ein eigener Thread (`rustdaw-record`) leert den Ring und schreibt eine WAV mit 32 Bit Float (`hound`). Bei leerem Ring schläft er 5 ms. Nach einem Schreibfehler leert er weiter und verwirft, der Fehler kommt beim Beenden. `Recording::finish` setzt das Stopp Flag, der Schreiber leert den Rest und schließt die Datei.
 * **Ort:** `$XDG_DATA_HOME/rustdaw/recordings/`, sonst `~/.local/share/rustdaw/recordings/`, Name `rec-<unix sekunden>.wav` (bei Kollision `-2`, `-3`). Ein Projekt Ordner ist noch nicht gewählt, es gibt keine Projektdatei, an die sich die Aufnahme binden ließe. Das ist beim Speichern von Projekten neu zu entscheiden.
+* **Ablauf:** Die Aufnahme Taste der Transportleiste schaltet über `EngineLink::start_recording` und `stop_recording`. Sie nimmt nur auf, wenn mindestens eine Audio Spur scharf ist (`rec_arm`, Knopf "r" im Mixer), und startet die Wiedergabe, wenn sie steht. Die Engine Brücke (`record_port`) führt Öffnen, Stoppen und Schließen im Thread des Stream Hosts aus, die Oberfläche holt fertige Aufnahmen mit `take_recordings` ab. Transport Stop beendet auch die Aufnahme.
 * **Startposition:** Der Tick aus dem `PositionReader` im Moment des Starts. Nach dem Stopp legt die Oberfläche auf jeder Spur mit `rec_arm` über dieselbe Bearbeitung wie beim Ablegen einer WAV (ein Undo Schritt) einen Clip an diesem Tick an. `rec_arm` wird nur gelesen.
 
 ## Warum der Audio Thread sicher bleibt
@@ -19,5 +20,6 @@ Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring feste
 * **Monitoring** (Eingang hörbar durch die Engine): braucht einen zweiten Ring in die Engine und eine Latenz Entscheidung.
 * **Latenzausgleich:** Der Clip liegt an der Startposition, die Aufnahme ist um Ein plus Ausgabe Latenz versetzt. Messen und verschieben kommt später.
 * **Punch In und Out**, Takes, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
+* **Fehler des Eingabestreams** während der Aufnahme werden noch nicht gemeldet (der Fehler Callback ist leer), die Datei enthält dann, was ankam.
 * **Aufnahme in ein Projekt Verzeichnis** und Aufräumen alter Dateien.
 * **24 Bit Ausgabe** und Dateiformat Wahl, **Neustart nach Geräte Wechsel** während der Aufnahme.

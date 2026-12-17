@@ -77,7 +77,7 @@ use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
-use crate::song::import::{AudioProbe, DropTarget};
+use crate::song::import::{AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::publish::{SongFeed, SongKey, SongSink};
 use crate::song::track_manage_view::RenameTrack;
@@ -388,6 +388,21 @@ impl ShellState {
         before != (self.transport, self.meter)
     }
 
+    /// Beginnt die Aufnahme (ADR 0027).
+    pub fn record_start(&mut self) {
+        self.link.start_recording();
+    }
+
+    /// Beendet die Aufnahme.
+    pub fn record_stop(&mut self) {
+        self.link.stop_recording();
+    }
+
+    /// Die seit dem letzten Aufruf beendeten Aufnahmen.
+    pub fn take_recordings(&mut self) -> Vec<crate::link::Recorded> {
+        self.link.take_recordings()
+    }
+
     /// Schickt Befehle der Reihe nach, ohne etwas aufzuzeichnen.
     fn send_all(&mut self, cmds: &[Command]) {
         for cmd in cmds {
@@ -408,6 +423,8 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Wurzelansicht des Fensters: obere Leiste mit Transport und Pegel, Step Grid im Hauptbereich.
 pub struct Shell {
+    /// Ob die Engine gerade vom Eingang aufnimmt (ADR 0027).
+    capturing: bool,
     mode: ThemeMode,
     theme: Theme,
     state: ShellState,
@@ -610,6 +627,7 @@ impl Shell {
             }
         });
         Self {
+            capturing: false,
             mode: ThemeMode::default(),
             theme,
             state: ShellState::new(link),
@@ -686,6 +704,7 @@ impl Shell {
             self.show_loudness(cx);
         }
         self.sync_typing(cx);
+        self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         let expired = self
             .status
@@ -1841,6 +1860,53 @@ impl Shell {
 
     /// Play des Nutzers. Laden noch Audio Quellen, wartet es mit "Lädt…" darauf (siehe
     /// [`ShellState::request_play`]), ein zweites Play bricht das Warten ab.
+    /// Schaltet die Aufnahme. Ist mindestens eine Audio Spur scharf, nimmt die Engine vom
+    /// Eingang auf (ADR 0027) und die Wiedergabe startet, wenn sie nicht läuft. Beim Ausschalten
+    /// bleibt die Wiedergabe, die fertige Datei wird in [`Self::collect_recordings`] zum Clip.
+    pub(crate) fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        self.chrome.recording = !self.chrome.recording;
+        if self.chrome.recording {
+            if armed_audio_tracks(self.song_page.read(cx).project()).is_empty() {
+                self.status = Some((
+                    "Keine Audio Spur scharf, es wird nichts aufgenommen".into(),
+                    Instant::now(),
+                ));
+            } else {
+                self.capturing = true;
+                self.state.record_start();
+                if !self.state.transport.playing {
+                    self.play(cx);
+                }
+            }
+        } else if self.capturing {
+            self.capturing = false;
+            self.state.record_stop();
+        }
+        cx.notify();
+    }
+
+    /// Legt beendete Aufnahmen als Clips an oder meldet, warum es keine gibt.
+    fn collect_recordings(&mut self, cx: &mut Context<Self>) {
+        for take in self.state.take_recordings() {
+            match take.path {
+                Some(path) => {
+                    self.song_page
+                        .update(cx, |page, cx| page.import_recording(path, take.start, cx));
+                    if let Some(note) = take.note {
+                        self.status = Some((note.into(), Instant::now()));
+                    }
+                }
+                None => {
+                    let why = take.note.unwrap_or_default();
+                    self.status = Some((
+                        format!("Aufnahme fehlgeschlagen: {why}").into(),
+                        Instant::now(),
+                    ));
+                }
+            }
+        }
+    }
+
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.clip_loads.refresh();
         let ready = self.play_ready(cx);
@@ -1850,6 +1916,11 @@ impl Shell {
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.capturing {
+            self.capturing = false;
+            self.chrome.recording = false;
+            self.state.record_stop();
+        }
         self.state.stop();
         self.forward_events(cx);
         cx.notify();
@@ -2354,6 +2425,23 @@ mod tests {
             name: "kick".into(),
             steps: vec![false; 16],
         }])
+    }
+
+    #[test]
+    fn recording_calls_reach_the_link_and_finished_takes_come_back_once() {
+        let (mut s, probe) = state();
+        s.record_start();
+        s.record_stop();
+        assert_eq!(probe.record_calls(), ["start", "stop"]);
+        let take = crate::link::Recorded {
+            path: Some("/r/rec-1.wav".into()),
+            start: Tick(960),
+            note: None,
+        };
+        probe.push_recorded(take.clone());
+        assert_eq!(s.take_recordings(), [take]);
+        assert!(s.take_recordings().is_empty());
+        assert!(!s.history().can_undo(), "the clip edit comes later");
     }
 
     #[test]
