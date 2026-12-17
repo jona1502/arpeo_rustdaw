@@ -686,9 +686,9 @@ impl AudioController {
                     self.complete_restart(opened, handle);
                 } else {
                     self.complete_apply(wanted, opened, handle);
-                    if let (Some(failed), Some(now_open)) =
-                        (fallback_from, self.state.borrow().current.buffer)
-                    {
+                    // Erst kopieren: eine Leihe im `if let` hielte bis zum Ende des Blocks.
+                    let now_open = self.state.borrow().current.buffer;
+                    if let (Some(failed), Some(now_open)) = (fallback_from, now_open) {
                         self.state
                             .borrow_mut()
                             .queue
