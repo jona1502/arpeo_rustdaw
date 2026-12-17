@@ -61,21 +61,63 @@ pub struct SongTime<'a> {
 }
 
 /// Versatz der `k`-ten Note eines Akkords, der bei `chord_start` im Song liegt, in Ticks.
-pub fn offset_ticks(_k: u32, _opts: StrumOptions, _chord_start: Tick, _tempo: &TempoMap) -> u64 {
-    0
+///
+/// Millisekunden laufen über die Tempo Karte ab dem Akkord, ein Tempowechsel während des
+/// Anschlags zählt also mit.
+pub fn offset_ticks(k: u32, opts: StrumOptions, chord_start: Tick, tempo: &TempoMap) -> u64 {
+    let steps = u64::from(k) * u64::from(opts.amount);
+    match opts.unit {
+        StrumUnit::Ticks => steps,
+        StrumUnit::Millis => {
+            let from = tempo.tick_to_seconds(chord_start);
+            let to = tempo.seconds_to_tick(from + steps as f64 / 1000.0);
+            to.saturating_sub(chord_start).0
+        }
+    }
 }
 
 /// Fächert jeden Akkord unter `targets` auf, `selected` bleibt die Auswahl.
 pub fn strum(
     notes: &[Note],
-    _targets: &[usize],
+    targets: &[usize],
     selected: &[usize],
-    _opts: StrumOptions,
-    _time: SongTime<'_>,
-    _clip_len: Tick,
+    opts: StrumOptions,
+    time: SongTime<'_>,
+    clip_len: Tick,
 ) -> Edited {
-    let _ = chords;
-    super::rebuild(notes, &[], selected)
+    let last_start = clip_len.0.saturating_sub(1);
+    let mut replace: Vec<(usize, Note)> = Vec::new();
+    for mut group in chords(notes, targets) {
+        group.sort_by_key(|i| notes.get(*i).map(|n| n.pitch));
+        if opts.direction == StrumDirection::Down {
+            group.reverse();
+        }
+        for (k, index) in (0u32..).zip(group) {
+            let Some(note) = notes.get(index).copied() else {
+                continue;
+            };
+            let chord_at = time.clip_start.saturating_add(note.start);
+            let shift = offset_ticks(k, opts, chord_at, time.tempo);
+            let end = note.start.0.saturating_add(note.length.0);
+            let start = note
+                .start
+                .0
+                .saturating_add(shift)
+                .min(last_start.max(note.start.0));
+            let dv = i64::from(k) * i64::from(opts.velocity_slope);
+            let velocity = (i64::from(note.velocity) + dv).clamp(1, 127);
+            replace.push((
+                index,
+                Note {
+                    start: Tick(start),
+                    length: Tick(end.saturating_sub(start).max(1)),
+                    velocity: u8::try_from(velocity).unwrap_or(note.velocity),
+                    ..note
+                },
+            ));
+        }
+    }
+    super::rebuild(notes, &replace, selected)
 }
 
 #[cfg(test)]
@@ -141,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn ticks_offset_each_step_by_the_amount() {
         let map = at_120();
         let o = ticks(StrumDirection::Up, 30, 0);
@@ -152,7 +193,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn millis_follow_the_tempo_at_the_chord() {
         // 120 BPM: 25 ms sind 48 Ticks. Ab Takt 3 gilt 60 BPM: 25 ms sind 24 Ticks.
         let mut map = at_120();
@@ -165,7 +205,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn millis_use_the_song_position_of_the_clip() {
         let mut map = at_120();
         map.set_tempo(Tick(PPQ * 8), 60.0);
@@ -180,7 +219,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn up_starts_low_down_starts_high_and_ends_stay() {
         let map = at_120();
         let notes = triad(960);
@@ -210,7 +248,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_velocity_slope_changes_per_step_within_midi_range() {
         let map = at_120();
         let notes = vec![n(0, 960, 60, 120), n(0, 960, 64, 120), n(0, 960, 67, 120)];
@@ -240,7 +277,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn lengths_never_drop_to_zero_and_starts_stay_in_the_clip() {
         let map = at_120();
         let notes = vec![
@@ -263,7 +299,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn single_notes_and_non_targets_stay_and_the_selection_is_kept() {
         let map = at_120();
         let mut notes = triad(0);
@@ -292,7 +327,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_amount_and_zero_slope_change_nothing() {
         let map = at_120();
         let notes = triad(0);

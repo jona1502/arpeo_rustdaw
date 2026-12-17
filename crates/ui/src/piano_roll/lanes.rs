@@ -43,12 +43,12 @@ impl LaneTab {
 
     /// Ob sich der Reiter wählen lässt.
     pub fn enabled(self) -> bool {
-        true
+        self == LaneTab::Velocity
     }
 
     /// Hinweis beim Überfahren, `None` bei wählbaren Reitern.
     pub fn tooltip(self) -> Option<&'static str> {
-        None
+        (!self.enabled()).then_some(NEEDS_MODEL)
     }
 }
 
@@ -65,7 +65,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_velocity_is_enabled_the_others_explain_why() {
         assert!(LaneTab::Velocity.enabled());
         assert_eq!(LaneTab::Velocity.tooltip(), None);

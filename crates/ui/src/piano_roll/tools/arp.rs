@@ -115,14 +115,75 @@ pub struct ArpOptions {
     pub seed: u64,
 }
 
-/// Die Leiter eines Akkords: Tonhöhe und Velocity, aufsteigend, über `octaves` Oktaven.
-pub fn ladder(_chord: &[Note], _octaves: u8) -> Vec<(u8, u8)> {
-    Vec::new()
+/// Die Leiter eines Akkords: Tonhöhe und Velocity, aufsteigend, über `octaves` Oktaven
+/// (0 zählt als 1, höchstens [`MAX_OCTAVES`]). Tonhöhen über 127 fallen weg.
+pub fn ladder(chord: &[Note], octaves: u8) -> Vec<(u8, u8)> {
+    let mut base: Vec<(u8, u8)> = chord.iter().map(|n| (n.pitch, n.velocity)).collect();
+    base.sort_unstable();
+    let mut out = Vec::with_capacity(base.len() * usize::from(MAX_OCTAVES));
+    for octave in 0..octaves.clamp(1, MAX_OCTAVES) {
+        for (pitch, velocity) in &base {
+            let up = u16::from(*pitch) + u16::from(octave) * 12;
+            if let Ok(p) = u8::try_from(up)
+                && p <= 127
+            {
+                out.push((p, *velocity));
+            }
+        }
+    }
+    out
 }
 
-/// Die ersten `steps` Stufen des Musters als Positionen in einer Leiter der Länge `len`.
-pub fn pattern_indices(_pattern: ArpPattern, _len: usize, _steps: usize, _seed: u64) -> Vec<usize> {
-    Vec::new()
+/// Die ersten `steps` Stufen des Musters als Positionen in einer Leiter der Länge `len`, leer
+/// bei `len == 0`.
+pub fn pattern_indices(pattern: ArpPattern, len: usize, steps: usize, seed: u64) -> Vec<usize> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut rng = Rng::new(seed);
+    // Auf und ab: 0 1 2 1, dann von vorn. Die Enden kommen nur einmal pro Runde.
+    let cycle = if len > 1 { 2 * len - 2 } else { 1 };
+    (0..steps)
+        .map(|k| match pattern {
+            ArpPattern::Up => k % len,
+            ArpPattern::Down => len - 1 - k % len,
+            ArpPattern::UpDown => {
+                let at = k % cycle;
+                if at < len { at } else { cycle - at }
+            }
+            ArpPattern::Random => {
+                let len64 = u64::try_from(len).unwrap_or(u64::MAX);
+                usize::try_from(rng.next_u64() % len64).unwrap_or(0)
+            }
+        })
+        .collect()
+}
+
+/// Die Noten des Arpeggios für einen Akkord.
+fn arp_notes(chord: &[Note], opts: ArpOptions) -> Vec<Note> {
+    let Some(start) = chord.first().map(|n| n.start) else {
+        return Vec::new();
+    };
+    let span = chord.iter().map(|n| n.length.0).max().unwrap_or(0);
+    let rate = opts.rate.ticks().max(1);
+    let gate = u64::from(opts.gate.clamp(MIN_GATE, MAX_GATE));
+    let on = (rate * gate / 100).max(1);
+    let steps = usize::try_from(span.div_ceil(rate)).unwrap_or(0);
+    let rungs = ladder(chord, opts.octaves);
+    pattern_indices(opts.pattern, rungs.len(), steps, opts.seed)
+        .into_iter()
+        .zip(0u64..)
+        .filter_map(|(index, k)| {
+            let (pitch, velocity) = *rungs.get(index)?;
+            let at = k * rate;
+            Some(Note {
+                start: start.saturating_add(Tick(at)),
+                length: Tick(on.min(span - at).max(1)),
+                pitch,
+                velocity,
+            })
+        })
+        .collect()
 }
 
 /// Macht aus jedem Akkord unter `targets` ein Arpeggio, `selected` ist die Auswahl.
@@ -131,12 +192,48 @@ pub fn pattern_indices(_pattern: ArpPattern, _len: usize, _steps: usize, _seed: 
 /// seiner Noten gewählt war, die übrige Auswahl bleibt.
 pub fn arpeggiate(
     notes: &[Note],
-    _targets: &[usize],
+    targets: &[usize],
     selected: &[usize],
-    _opts: ArpOptions,
+    opts: ArpOptions,
 ) -> Edited {
-    let _ = (chords, Rng::new(0), Tick::ZERO);
-    super::rebuild(notes, &[], selected)
+    let groups = chords(notes, targets);
+    let mut removed = vec![false; notes.len()];
+    let mut added: Vec<(Note, bool)> = Vec::new();
+    for (round, group) in (0u64..).zip(&groups) {
+        let chord: Vec<Note> = group
+            .iter()
+            .filter_map(|i| notes.get(*i).copied())
+            .collect();
+        let chosen = group.iter().any(|i| selected.contains(i));
+        // Jeder Akkord würfelt mit einem eigenen Startwert, sonst klängen alle gleich.
+        let opts = ArpOptions {
+            seed: opts.seed.wrapping_add(round.wrapping_mul(0x9E37_79B9)),
+            ..opts
+        };
+        added.extend(arp_notes(&chord, opts).into_iter().map(|n| (n, chosen)));
+        for i in group {
+            if let Some(slot) = removed.get_mut(*i) {
+                *slot = true;
+            }
+        }
+    }
+    let mut tagged: Vec<(Note, bool)> = notes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !removed.get(*i).copied().unwrap_or(false))
+        .map(|(i, n)| (*n, selected.contains(&i)))
+        .chain(added)
+        .collect();
+    tagged.sort_by_key(|(n, _)| (n.start, n.pitch));
+    Edited {
+        selected: tagged
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, chosen))| *chosen)
+            .map(|(i, _)| i)
+            .collect(),
+        notes: tagged.into_iter().map(|(n, _)| n).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -176,7 +273,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rates_have_their_tick_lengths() {
         let ticks: Vec<u64> = ArpRate::ALL.iter().map(|r| r.ticks()).collect();
         assert_eq!(ticks, vec![480, 240, 120, 320, 160]);
@@ -184,7 +280,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_ladder_is_sorted_and_spans_the_octaves_up_to_127() {
         let chord = vec![n(0, 10, 67, 70), n(0, 10, 60, 90), n(0, 10, 64, 80)];
         assert_eq!(ladder(&chord, 1), vec![(60, 90), (64, 80), (67, 70)]);
@@ -199,7 +294,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn patterns_walk_the_ladder() {
         assert_eq!(
             pattern_indices(ArpPattern::Up, 3, 7, 0),
@@ -222,7 +316,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn random_is_seeded_in_range_and_deterministic() {
         let a = pattern_indices(ArpPattern::Random, 5, 64, 42);
         let b = pattern_indices(ArpPattern::Random, 5, 64, 42);
@@ -236,7 +329,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_triad_becomes_sixteenths_up_over_its_length() {
         let notes = triad();
         let out = arpeggiate(
@@ -258,7 +350,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gate_shortens_and_the_last_step_ends_with_the_chord() {
         // Die Akkordlänge 1000 ist kein Vielfaches der Rate: die letzte Note endet bei 1000.
         let notes = vec![n(0, 1000, 60, 90), n(0, 700, 64, 80)];
@@ -281,7 +372,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn octaves_down_and_triplets_combine() {
         let notes = vec![n(960, 960, 60, 100), n(960, 960, 67, 100)];
         let o = ArpOptions {
@@ -295,7 +385,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn single_notes_and_non_targets_stay() {
         let mut notes = triad();
         notes.push(n(960, 480, 72, 100));
@@ -320,7 +409,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_new_notes_inherit_the_selection_of_their_chord() {
         let mut notes = triad();
         notes.push(n(2000, 100, 50, 100));
@@ -336,7 +424,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn random_arps_are_deterministic_per_seed() {
         let notes = vec![
             n(0, 3840, 60, 90),

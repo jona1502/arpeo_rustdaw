@@ -229,8 +229,10 @@ pub fn split_heights(total_h: f32) -> (f32, f32) {
 /// `(raster, reiter, spur)`. Die Spur wie bei [`split_heights`], die Reiterzeile hat höchstens
 /// [`LANE_TABS_H`] und nie mehr als ein Sechstel der Höhe.
 pub fn split_rows(total_h: f32) -> (f32, f32, f32) {
-    let (grid, lane) = split_heights(total_h);
-    (grid, 0.0, lane)
+    let total = positive(total_h);
+    let lane = VELOCITY_LANE_H.min(total / 3.0);
+    let tabs = LANE_TABS_H.min(total / 6.0);
+    ((total - lane - tabs).max(0.0), tabs, lane)
 }
 
 /// Rechteck einer Note im Raster.
@@ -442,7 +444,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rows_put_the_tabs_between_grid_and_lane() {
         assert_eq!(
             split_rows(300.0),

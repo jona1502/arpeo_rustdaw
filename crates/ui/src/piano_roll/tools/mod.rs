@@ -68,8 +68,23 @@ pub fn targets(notes: &[Note], selected: &[usize], only_selected: bool) -> Vec<u
 
 /// Die Akkorde unter `targets`: Gruppen aus mindestens zwei Noten mit gleichem Anfang, nach
 /// Anfang geordnet, jede Gruppe aufsteigend nach Index. Ungültige Indizes fallen weg.
-pub fn chords(_notes: &[Note], _targets: &[usize]) -> Vec<Vec<usize>> {
-    Vec::new()
+pub fn chords(notes: &[Note], targets: &[usize]) -> Vec<Vec<usize>> {
+    let mut chosen = valid(notes, targets);
+    chosen.sort_by_key(|i| (notes.get(*i).map(|n| n.start), *i));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in chosen {
+        let start = notes.get(i).map(|n| n.start);
+        let same = groups
+            .last()
+            .and_then(|g| g.first())
+            .is_some_and(|first| notes.get(*first).map(|n| n.start) == start);
+        match groups.last_mut() {
+            Some(group) if same => group.push(i),
+            _ => groups.push(vec![i]),
+        }
+    }
+    groups.retain(|g| g.len() >= 2);
+    groups
 }
 
 #[cfg(test)]
@@ -124,7 +139,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chords_group_targets_with_the_same_start() {
         let notes = vec![
             n(0, 60, 80),
