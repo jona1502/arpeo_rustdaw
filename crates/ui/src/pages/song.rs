@@ -93,6 +93,7 @@ use crate::transients::{
 };
 use crate::widgets::slider::{Scale, SliderState};
 
+mod align;
 mod chords;
 mod freeze;
 mod master;
@@ -186,6 +187,9 @@ pub enum SongEvent {
     /// Clip Menü "Tempo aus Clip erkennen": die Datei des Clips, `None` ohne Datei (etwa im Demo
     /// Projekt). Die Shell erkennt oder meldet das.
     DetectTempo(Option<PathBuf>),
+    /// Clip Menü oder Befehl "Auf Takt ausrichten": die Clips. Die Shell fragt die Schläge im
+    /// Hintergrund und richtet danach aus (siehe [`SongPage::apply_alignment`]).
+    AlignRequest(Vec<ClipId>),
     /// Clip Menü "Clip an Projekt Tempo anpassen": Clip, Name und Datei (`None` ohne Datei). Die
     /// Shell fragt Tempo und Verfahren und ruft danach [`SongPage::start_stretch`].
     StretchRequest {
@@ -291,6 +295,8 @@ pub struct SongPage {
     freezing: HashSet<TrackId>,
     /// Tempo der Transportleiste, wie es die Shell zuletzt gemeldet hat.
     tempo_bpm: f32,
+    /// Die Clips des letzten Audio Imports, für die Ausrichtung nach der Tempo Erkennung.
+    imported: Vec<ClipId>,
     /// Die gewählte Spur (Klick auf den Spurkopf).
     track_sel: Option<TrackId>,
     /// Die Spur, deren Name gerade geändert wird.
@@ -408,6 +414,7 @@ impl SongPage {
             monitored: HashSet::new(),
             freezing: HashSet::new(),
             tempo_bpm: 120.0,
+            imported: Vec::new(),
             project,
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
@@ -752,6 +759,7 @@ impl SongPage {
             target,
         );
         if let Some(edit) = plan.edit {
+            self.imported = edit.entries.iter().map(|e| e.clip.id).collect();
             edit.apply_project(&mut self.project);
             cx.emit(SongEvent::ImportAudio(Box::new(edit)));
         }
@@ -1956,6 +1964,7 @@ impl SongPage {
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 cx.emit(SongEvent::DetectTempo(path));
             }
+            TimelineEvent::AlignClips { clips } => cx.emit(SongEvent::AlignRequest(clips.clone())),
             TimelineEvent::StretchClip { clip } => {
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 let name = self

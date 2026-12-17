@@ -9,7 +9,7 @@ use rustdaw_model::{Clip, ClipContent, ClipId, PPQ, Project, TempoMap, Tick, Tim
 
 use crate::history::{Commands, Edit, SetTempoEdit};
 use crate::song::import::AssetInfo;
-use crate::tempo_detect::BeatInfo;
+use crate::tempo_detect::{BeatInfo, ClipBeats};
 use crate::timeline::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit};
 use crate::timeline::group::GroupClipEdit;
 use crate::transport::bpm_label;
@@ -87,6 +87,18 @@ pub fn tempo_differs(own: f64, project: f64) -> bool {
     ![0.5, 1.0, 2.0]
         .iter()
         .any(|octave| (own / (project * octave) - 1.0).abs() <= DIFFERS_RATIO)
+}
+
+/// Die Tempi der Dateien in `found`, die merklich vom Projekt Tempo abweichen, ohne
+/// Wiederholungen.
+pub fn differing_tempi(found: &[ClipBeats], project_bpm: f64) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    for own in found.iter().filter_map(|c| c.own_bpm) {
+        if tempo_differs(own, project_bpm) && !out.contains(&own) {
+            out.push(own);
+        }
+    }
+    out
 }
 
 /// Meldung der Statusleiste nach dem Ausrichten: wie viele Clips verschoben wurden, wie viele
@@ -456,6 +468,24 @@ mod tests {
         assert!(!tempo_differs(60.0, 120.0));
         assert!(!tempo_differs(240.5, 120.0));
         assert!(!tempo_differs(f64::NAN, 120.0));
+    }
+
+    #[test]
+    fn differing_tempi_lists_each_off_tempo_once() {
+        let item = |clip: u32, own_bpm| ClipBeats {
+            clip: ClipId(clip),
+            beats: None,
+            own_bpm,
+        };
+        let found = [
+            item(1, Some(120.0)),
+            item(2, Some(98.0)),
+            item(3, Some(98.0)),
+            item(4, None),
+            item(5, Some(60.0)),
+        ];
+        assert_eq!(differing_tempi(&found, 120.0), vec![98.0]);
+        assert!(differing_tempi(&[], 120.0).is_empty());
     }
 
     #[test]

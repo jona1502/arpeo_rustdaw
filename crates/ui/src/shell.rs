@@ -26,16 +26,16 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_CAPTURE_MIDI, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE,
-    EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE,
-    EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP, EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_LOAD_DEMO,
-    FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS,
-    RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO,
-    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
-    TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS,
-    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_MODE_GRID,
+    EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_QUANTIZE_AUDIO, EDIT_REDO,
+    EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP, EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO,
+    FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV,
+    MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
+    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PAUSE, TRANSPORT_PLAY,
+    TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH,
+    VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER,
+    VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
     VIEW_TOGGLE_MASTER_TRACK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
     VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
@@ -88,7 +88,7 @@ use crate::prefs::{MemoryPreferences, Preferences};
 use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
-use crate::song::align::TempoAlignEdit;
+use crate::song::align::{TempoAlignEdit, align_status, differing_tempi};
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
@@ -97,7 +97,8 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
 use crate::tempo_detect::{
-    NoDetector, TempoDetector, detect_first, detected_message, file_names, missing_message,
+    ClipBeats, Detected, NoDetector, TempoDetector, beats_for_clips, detect_with_beats,
+    detected_message, file_names, missing_message,
 };
 use crate::theme::{Theme, ThemeMode};
 use crate::timeline::edit::resize_edit;
@@ -783,8 +784,10 @@ impl Shell {
                 }
                 SongEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
                 SongEvent::DetectTempo(Some(path)) => {
-                    shell.detect_tempo(std::slice::from_ref(path), cx)
+                    let targets = shell.song_page.read(cx).tempo_target_clips(path);
+                    shell.detect_tempo(std::slice::from_ref(path), targets, cx)
                 }
+                SongEvent::AlignRequest(clips) => shell.begin_align(clips, cx),
                 SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
                 SongEvent::StretchRequest {
                     clip,
@@ -1290,7 +1293,10 @@ impl Shell {
     fn on_audio_imported(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         match decide(self.chrome.auto_bpm, self.prefs.bpm_answer()) {
             Decision::Ask => self.bpm_request = Some(paths.to_vec()),
-            Decision::Detect => self.detect_tempo(paths, cx),
+            Decision::Detect => {
+                let targets = self.song_page.read(cx).imported_clips();
+                self.detect_tempo(paths, targets, cx)
+            }
             Decision::Skip => {}
         }
         cx.notify();
@@ -1298,8 +1304,9 @@ impl Shell {
 
     /// Erkennt das Tempo der gerade importierten Dateien in einem Hintergrund Task (Dekodieren
     /// und Analyse dauern, die Oberfläche bleibt frei). Die erste Datei mit Tempo gewinnt, das
-    /// Tempo wird danach als ein Edit gesetzt (siehe [`Shell::finish_detect`]).
-    fn detect_tempo(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    /// Tempo wird danach als ein Edit gesetzt, zusammen mit der Ausrichtung der Clips `targets`
+    /// auf den Takt (siehe [`Shell::finish_detect`]).
+    fn detect_tempo(&mut self, paths: &[PathBuf], targets: Vec<ClipId>, cx: &mut Context<Self>) {
         let names = file_names(paths);
         self.status = Some((
             format!("Tempo wird erkannt: {}", names.join(", ")).into(),
@@ -1307,7 +1314,19 @@ impl Shell {
         ));
         let detector = self.detector.clone();
         let paths = paths.to_vec();
-        let work = cx.background_spawn(async move { detect_first(detector.as_ref(), &paths) });
+        let page = self.song_page.read(cx);
+        let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(&targets));
+        let work = cx.background_spawn(async move {
+            let found = detect_with_beats(detector.as_ref(), &paths, beats_per_bar)?;
+            let clips = beats_for_clips(
+                detector.as_ref(),
+                &jobs,
+                found.bpm,
+                beats_per_bar,
+                Some((&found.path, found.bpm, found.beats)),
+            );
+            Some((found, clips))
+        });
         cx.spawn(async move |this, cx| {
             let found = work.await;
             // Schlägt das fehl, ist die Shell weg und es gibt nichts mehr zu setzen.
@@ -1322,7 +1341,10 @@ impl Shell {
     /// die des ersten Audio Clips mit Datei. Gibt es keine, meldet die Statusleiste das.
     fn detect_tempo_of_selection(&mut self, cx: &mut Context<Self>) {
         match self.song_page.read(cx).tempo_source() {
-            Some(path) => self.detect_tempo(&[path], cx),
+            Some(path) => {
+                let targets = self.song_page.read(cx).tempo_target_clips(&path);
+                self.detect_tempo(&[path], targets, cx)
+            }
             None => self.report_no_tempo_source(cx),
         }
     }
@@ -1392,18 +1414,81 @@ impl Shell {
     /// machbar) und meldet, oder meldet, dass keine Datei ein Tempo hatte.
     fn finish_detect(
         &mut self,
-        found: Option<(f64, String)>,
+        found: Option<(Detected, Vec<ClipBeats>)>,
         names: &[String],
         cx: &mut Context<Self>,
     ) {
         let message = match found {
-            Some((bpm, name)) => {
-                self.state.set_bpm(bpm as f32);
+            Some((detected, clips)) => {
+                let bpm = detected.bpm;
+                let outcome = self
+                    .song_page
+                    .update(cx, |page, cx| page.apply_alignment(bpm, &clips, cx));
+                match outcome.edit.clone() {
+                    Some(edit) => self.state.set_bpm_and_align(bpm as f32, edit),
+                    None => self.state.set_bpm(bpm as f32),
+                }
                 self.forward_events(cx);
-                detected_message(bpm, &name)
+                let mut message = detected_message(bpm, &detected.name);
+                if !clips.is_empty() {
+                    let differing = differing_tempi(&clips, bpm);
+                    message.push_str(". ");
+                    message.push_str(&align_status(
+                        outcome.aligned,
+                        outcome.unsure,
+                        &differing,
+                        bpm,
+                    ));
+                }
+                message
             }
             None => missing_message(names),
         };
+        self.status = Some((message.into(), Instant::now()));
+        cx.notify();
+    }
+
+    /// Befehl und Clip Menü "Auf Takt ausrichten": fragt die Schläge der Dateien bei dem Tempo
+    /// der Transportleiste in einem Hintergrund Task und richtet danach aus (siehe
+    /// [`Shell::finish_align`]).
+    fn begin_align(&mut self, clips: &[ClipId], cx: &mut Context<Self>) {
+        let page = self.song_page.read(cx);
+        let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(clips));
+        if jobs.is_empty() {
+            self.status = Some((NO_TEMPO_SOURCE.into(), Instant::now()));
+            cx.notify();
+            return;
+        }
+        self.status = Some(("Takt wird erkannt…".into(), Instant::now()));
+        let bpm = f64::from(self.state.transport.bpm);
+        let detector = self.detector.clone();
+        let work = cx.background_spawn(async move {
+            beats_for_clips(detector.as_ref(), &jobs, bpm, beats_per_bar, None)
+        });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            this.update(cx, |shell, cx| shell.finish_align(bpm, &found, cx))
+                .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Zweiter Teil von [`Shell::begin_align`] im UI Thread: richtet aus (ein Undo Schritt) und
+    /// meldet, auch den Hinweis auf "Clip an Projekt Tempo anpassen" bei anderem Tempo.
+    fn finish_align(&mut self, bpm: f64, found: &[ClipBeats], cx: &mut Context<Self>) {
+        let outcome = self
+            .song_page
+            .update(cx, |page, cx| page.apply_alignment(bpm, found, cx));
+        if let Some(edit) = outcome.edit {
+            self.state.record(edit);
+        }
+        let message = align_status(
+            outcome.aligned,
+            outcome.unsure,
+            &differing_tempi(found, bpm),
+            bpm,
+        );
         self.status = Some((message.into(), Instant::now()));
         cx.notify();
     }
@@ -1451,7 +1536,8 @@ impl Shell {
             self.restore_focus(window, cx);
         }
         if answer == BpmAnswer::Detect {
-            self.detect_tempo(paths, cx);
+            let targets = self.song_page.read(cx).imported_clips();
+            self.detect_tempo(paths, targets, cx);
         }
         cx.notify();
     }
@@ -1940,6 +2026,9 @@ impl Shell {
             MARKER_NEXT => self
                 .song_page
                 .update(cx, |page, cx| page.seek_next_marker(cx)),
+            EDIT_ALIGN_TO_BEAT if self.page == Page::Song => {
+                self.song_page.update(cx, |page, cx| page.align_to_beat(cx))
+            }
             TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
             TOOLS_SAVE_AUDIO_LOG => self.save_audio_log(cx),
             EDIT_CAPTURE_MIDI => self.capture_midi(cx),
