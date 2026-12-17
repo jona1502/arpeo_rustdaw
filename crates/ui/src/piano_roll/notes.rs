@@ -169,6 +169,19 @@ pub fn move_notes(
     delta_pitch: i32,
     grid: Grid,
 ) -> Vec<Note> {
+    move_with(notes, selected, delta_tick, delta_pitch, grid, |p| p)
+}
+
+/// Wie [`move_notes`], danach läuft jede verschobene Tonhöhe durch `fix` (zum Beispiel die
+/// Skalen Sperre). Das Ergebnis bleibt in 0..=127, `fix` sieht nur gültige Tonhöhen.
+pub fn move_with(
+    notes: &[Note],
+    selected: &[usize],
+    delta_tick: i64,
+    delta_pitch: i32,
+    grid: Grid,
+    fix: impl Fn(u8) -> u8,
+) -> Vec<Note> {
     let idx = valid(notes, selected);
     let chosen: Vec<Note> = idx.iter().filter_map(|i| notes.get(*i).copied()).collect();
     let Some(first) = chosen.iter().map(|n| n.start.0).min() else {
@@ -184,7 +197,7 @@ pub fn move_notes(
         let start = (i128::from(note.start.0) + dt).clamp(0, i128::from(u64::MAX));
         note.start = Tick(u64::try_from(start).unwrap_or(0));
         let pitch = (i32::from(note.pitch) + dp).clamp(0, i32::from(MAX_PITCH));
-        note.pitch = u8::try_from(pitch).unwrap_or(note.pitch);
+        note.pitch = fix(u8::try_from(pitch).unwrap_or(note.pitch)).min(MAX_PITCH);
     }
     sorted(out)
 }
