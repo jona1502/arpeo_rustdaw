@@ -161,7 +161,7 @@ mod tests {
         for ratio in [0.5, 0.8, 1.25, 2.0] {
             let out = stretch(&input, 2, SR, ratio);
             let frames = out.len() / 2;
-            let want = (48_000.0 * ratio) as f32;
+            let want = 48_000.0 * ratio;
             assert!((frames as f32 - want).abs() <= 2_000.0, "{ratio}: {frames}");
         }
     }
