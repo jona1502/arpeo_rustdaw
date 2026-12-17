@@ -375,8 +375,17 @@ mod tests {
         assert_eq!(lufs_text(Some(-16.14)), "-16.1");
         assert_eq!(lufs_text(None), "—");
         assert_eq!(lufs_text(Some(f32::NEG_INFINITY)), "—");
-        assert_eq!(true_peak_text(Some(-1.0)), "-1.0 dB");
         assert_eq!(true_peak_text(None), "—");
         assert_eq!(true_peak_text(Some(f32::NAN)), "—");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn true_peak_field_names_dbtp_with_one_decimal() {
+        assert_eq!(true_peak_text(Some(-1.0)), "-1.0 dBTP");
+        assert_eq!(true_peak_text(Some(-0.04)), "0.0 dBTP");
+        assert_eq!(true_peak_text(Some(0.56)), "0.6 dBTP");
+        assert_eq!(true_peak_text(Some(f32::NEG_INFINITY)), "—");
+        assert_eq!(lufs_text(Some(-0.04)), "0.0");
     }
 }

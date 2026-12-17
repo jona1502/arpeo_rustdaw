@@ -1,0 +1,136 @@
+//! Port der Oberfläche für die Master Lautheit ([`rustdaw_ui::master_loudness::MasterLoudness`]).
+//!
+//! [`UiLoudness`] reicht den [`LoudnessReader`] des [`BridgeCore`] an den Master Kanal des
+//! Vollbild Mixers. Der Messthread startet erst beim ersten [`MasterLoudness::read`], also erst,
+//! wenn der Vollbild Mixer zum ersten Mal offen ist: ohne ihn misst niemand. Danach liest der
+//! Port nur noch den Leser (lock frei, ohne den Kern zu leihen). Der Leser bleibt über einen
+//! Wechsel der Engine gültig, denn `BridgeCore::adopt` hängt den Abgriff der neuen Engine an
+//! denselben Messthread und Leser.
+
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
+
+use rustdaw_ui::master_loudness::{LoudnessView, MasterLoudness};
+
+use crate::bridge::BridgeCore;
+use crate::loudness::{LoudnessReader, LoudnessReading};
+
+/// Die Werte der Messung für die Oberfläche: Werte ohne Messung (`-inf`, NaN) werden `None`.
+pub fn view_of(_reading: LoudnessReading) -> LoudnessView {
+    LoudnessView::NONE
+}
+
+/// Port der Master Lautheit über dem Kern der Brücke.
+pub struct UiLoudness {
+    core: Rc<RefCell<BridgeCore>>,
+    /// Der Leser, sobald der Messthread läuft.
+    reader: OnceCell<LoudnessReader>,
+}
+
+impl UiLoudness {
+    /// Port über `core`, ohne den Messthread schon zu starten.
+    pub fn new(core: Rc<RefCell<BridgeCore>>) -> Self {
+        Self {
+            core,
+            reader: OnceCell::new(),
+        }
+    }
+}
+
+impl MasterLoudness for UiLoudness {
+    fn read(&self) -> LoudnessView {
+        let _ = (&self.core, &self.reader);
+        LoudnessView::NONE
+    }
+
+    fn reset(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::new_engine;
+
+    fn port() -> (UiLoudness, Rc<RefCell<BridgeCore>>) {
+        let (core, _engine) = BridgeCore::demo(48_000.0);
+        let core = Rc::new(RefCell::new(core));
+        (UiLoudness::new(Rc::clone(&core)), core)
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn readings_map_to_the_view_and_unmeasured_values_become_none() {
+        let reading = LoudnessReading {
+            integrated_lufs: -14.25,
+            short_term_lufs: -12.0,
+            momentary_lufs: -11.0,
+            true_peak_dbtp: -0.5,
+            dropped_frames: 3,
+        };
+        assert_eq!(
+            view_of(reading),
+            LoudnessView {
+                integrated_lufs: Some(-14.25),
+                true_peak_dbtp: Some(-0.5),
+            }
+        );
+        assert_eq!(view_of(LoudnessReading::NONE), LoudnessView::NONE);
+        let odd = LoudnessReading {
+            integrated_lufs: f64::NAN,
+            true_peak_dbtp: f64::INFINITY,
+            ..reading
+        };
+        assert_eq!(view_of(odd), LoudnessView::NONE);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_measuring_thread_starts_on_the_first_read() {
+        let (port, core) = port();
+        assert!(!core.borrow().loudness_running());
+        assert_eq!(port.read(), LoudnessView::NONE);
+        assert!(core.borrow().loudness_running());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn reset_requests_a_reset_on_the_reader() {
+        let (port, core) = port();
+        port.read();
+        let reader = core.borrow_mut().loudness();
+        let before = reader.resets();
+        port.reset();
+        assert_eq!(reader.resets(), before + 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn reset_before_any_read_starts_nothing() {
+        let (port, core) = port();
+        port.reset();
+        assert!(!core.borrow().loudness_running());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_port_survives_a_new_engine() {
+        let (port, core) = port();
+        port.read();
+        let (_fresh, handle) = new_engine(96_000.0);
+        core.borrow_mut().adopt(handle);
+        // Derselbe Leser: der Rückstellwunsch des Ports kommt beim Kern an.
+        let reader = core.borrow_mut().loudness();
+        let before = reader.resets();
+        port.reset();
+        assert_eq!(reader.resets(), before + 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_borrowed_core_does_not_panic() {
+        let (port, core) = port();
+        let _held = core.borrow_mut();
+        assert_eq!(port.read(), LoudnessView::NONE);
+        port.reset();
+    }
+}

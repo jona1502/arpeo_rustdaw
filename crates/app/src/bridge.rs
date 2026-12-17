@@ -822,6 +822,12 @@ impl BridgeCore {
         self.loudness.clone()
     }
 
+    /// Ob der Messthread der Lautheit läuft.
+    #[cfg(all(test, feature = "gui"))]
+    pub(crate) fn loudness_running(&self) -> bool {
+        self.loudness_worker.is_some()
+    }
+
     /// Die geteilte Master Verstärkung, die der Audio Callback liest.
     pub fn master_gain(&self) -> Arc<MasterGain> {
         Arc::clone(&self.master)
