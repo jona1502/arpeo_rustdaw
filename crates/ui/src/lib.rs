@@ -18,6 +18,7 @@ pub mod eq_curve;
 pub mod focus_guard;
 pub mod fx_params;
 pub mod fx_values;
+pub mod fxdrop;
 pub mod history;
 pub mod history_panel;
 pub mod keys_piano;
