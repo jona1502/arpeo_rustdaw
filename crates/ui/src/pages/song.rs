@@ -501,6 +501,7 @@ impl SongPage {
             &mut self.assets.borrow_mut(),
             file,
             start,
+            None,
         );
         let text = match plan.edit {
             Some(edit) => {
