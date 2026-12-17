@@ -24,8 +24,9 @@ pub fn stretched_dir(
     xdg: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
 ) -> Option<PathBuf> {
-    let _ = (xdg, home);
-    None
+    let absolute = |v: Option<&std::ffi::OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
+    Some(base.join("rustdaw").join("stretched"))
 }
 
 /// [`stretched_dir`] aus der Umgebung.
@@ -45,8 +46,89 @@ pub fn stretch_to_file(
     dir: &Path,
     file_name: &str,
 ) -> Result<PathBuf, String> {
-    let _ = (source, ratio, algo, dir, file_name);
-    Err("nicht umgesetzt".to_owned())
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return Err("ungültiges Dehnungsverhältnis".to_owned());
+    }
+    let audio = rustdaw_io::load_audio(source, RATE).map_err(|e| e.to_string())?;
+    let mut interleaved = Vec::with_capacity(audio.left.len() * 2);
+    for (l, r) in audio.left.iter().zip(&audio.right) {
+        interleaved.push(*l);
+        interleaved.push(*r);
+    }
+    let rate = RATE as f32;
+    let ratio = ratio as f32;
+    let out = match algo {
+        Algo::Wsola => rustdaw_dsp::timestretch::stretch(&interleaved, 2, rate, ratio),
+        Algo::PhaseVocoder => rustdaw_dsp::timestretch_pv::stretch(&interleaved, 2, rate, ratio),
+    };
+    let buffer = rustdaw_io::AudioBuffer {
+        sample_rate: RATE,
+        left: out.iter().step_by(2).copied().collect(),
+        right: out.iter().skip(1).step_by(2).copied().collect(),
+    };
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = free_path(dir, file_name);
+    rustdaw_io::write_wav(&path, &buffer, rustdaw_io::WavFormat::Float32)
+        .map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// `dir/name`, bei Kollision `dir/<stamm>-2.<endung>`, `-3` und so weiter.
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(name);
+    let stem = p
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2u32..)
+        .map(|n| dir.join(format!("{stem}-{n}{ext}")))
+        .find(|c| !c.exists())
+        .unwrap_or(first)
+}
+
+/// Die Dehnung der Oberfläche: schreibt in den Ordner `dir` (siehe [`stretched_dir`]).
+#[cfg(feature = "gui")]
+#[derive(Clone, Debug)]
+pub struct FileStretcher {
+    dir: PathBuf,
+}
+
+#[cfg(feature = "gui")]
+impl FileStretcher {
+    /// Dehnung mit Ausgabeordner `dir`.
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Dehnung im Standardordner, `None` ohne `HOME` und `XDG_DATA_HOME`.
+    pub fn for_user() -> Option<Self> {
+        default_dir().map(Self::new)
+    }
+}
+
+#[cfg(feature = "gui")]
+impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
+    fn stretch(
+        &self,
+        source: &Path,
+        ratio: f64,
+        algo: rustdaw_ui::song::stretch::StretchAlgo,
+        file_name: &str,
+    ) -> Result<PathBuf, String> {
+        use rustdaw_ui::song::stretch::StretchAlgo;
+        let algo = match algo {
+            StretchAlgo::Beats => Algo::Wsola,
+            StretchAlgo::Tonal => Algo::PhaseVocoder,
+        };
+        stretch_to_file(source, ratio, algo, &self.dir, file_name)
+    }
 }
 
 #[cfg(test)]
@@ -79,7 +161,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn the_dir_is_below_xdg_data_or_home() {
         assert_eq!(
             stretched_dir(Some(OsStr::new("/x/data")), Some(OsStr::new("/h"))),
@@ -93,7 +174,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn the_output_is_float32_with_the_stretched_length_and_the_original_is_untouched() {
         let dir = scratch("len");
         let src = dir.join("in.wav");
@@ -117,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn an_existing_name_is_never_overwritten() {
         let dir = scratch("uniq");
         let src = dir.join("in.wav");
@@ -130,7 +209,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn bad_input_is_an_error() {
         let dir = scratch("bad");
         assert!(stretch_to_file(&dir.join("no.wav"), 0.5, Algo::Wsola, &dir, "o.wav").is_err());
