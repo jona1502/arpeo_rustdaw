@@ -433,6 +433,29 @@ impl SettingsModel {
         self.input_caps().map(|d| channels_text(input_count(d)))
     }
 
+    /// Einträge des Feldes MIDI Eingang: "Kein MIDI Eingang", die Ports der Liste und ein
+    /// gewählter, aber nicht angeschlossener Port.
+    pub fn midi_items(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Gewählter Eintrag des Feldes MIDI Eingang.
+    pub fn midi_selected(&self) -> Option<usize> {
+        None
+    }
+
+    /// Wählt den MIDI Eingang `index` aus [`Self::midi_items`]. Liefert, ob sich etwas geändert
+    /// hat.
+    pub fn choose_midi(&mut self, index: usize) -> bool {
+        let _ = index;
+        false
+    }
+
+    /// Die Zeile unter dem Feld MIDI Eingang.
+    pub fn midi_text(&self) -> Option<String> {
+        None
+    }
+
     /// Beginnt eine neue Geräteabfrage. Liefert `false`, wenn schon eine läuft.
     pub fn begin_refresh(&mut self) -> bool {
         !std::mem::replace(&mut self.loading, true)
@@ -499,6 +522,7 @@ mod tests {
                 caps("Mikro", true, &[48_000], None),
                 caps("Line", false, &[48_000], None),
             ],
+            midi_inputs: Vec::new(),
             notice: None,
         }
     }
@@ -510,6 +534,7 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: Some(128),
             input_channels: None,
+            midi_input: None,
         }
     }
 
@@ -554,6 +579,7 @@ mod tests {
                 system("pw-node:volt-in", "Volt 1 Analoges Stereo", None, false),
                 alsa("front:CARD=C960,DEV=0"),
             ],
+            midi_inputs: Vec::new(),
             notice: None,
         }
     }
@@ -565,6 +591,7 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: Some(128),
             input_channels: None,
+            midi_input: None,
         });
         m.set_devices(Ok(friendly_list()));
         m
@@ -650,6 +677,82 @@ mod tests {
         assert_eq!(sent.input_channels.as_deref(), Some("mono1"));
         m.applied_ok(sent);
         assert_eq!(m.channel_selected(), Some(0));
+        assert!(!m.can_apply());
+    }
+
+    fn with_midi(ports: &[&str], chosen: Option<&str>) -> SettingsModel {
+        let mut m = SettingsModel::new(AudioSelection {
+            midi_input: chosen.map(str::to_owned),
+            ..running()
+        });
+        m.set_devices(Ok(DeviceList {
+            midi_inputs: ports.iter().map(|p| (*p).to_owned()).collect(),
+            ..list()
+        }));
+        m
+    }
+
+    #[test]
+    fn the_midi_field_offers_none_and_every_port() {
+        let m = with_midi(&["Keys", "Pad"], None);
+        assert_eq!(m.midi_items(), ["Kein MIDI Eingang", "Keys", "Pad"]);
+        assert_eq!(m.midi_selected(), Some(0));
+        assert_eq!(m.midi_text(), None);
+    }
+
+    #[test]
+    fn choosing_a_midi_port_changes_the_draft_and_allows_apply() {
+        let mut m = with_midi(&["Keys", "Pad"], None);
+        assert!(!m.can_apply());
+        assert!(m.choose_midi(2));
+        assert_eq!(m.draft().midi_input.as_deref(), Some("Pad"));
+        assert_eq!(m.midi_selected(), Some(2));
+        assert!(m.can_apply());
+        assert!(!m.choose_midi(2), "gleiche Wahl ändert nichts");
+        assert!(!m.choose_midi(9), "unbekannter Eintrag");
+        assert!(m.choose_midi(0));
+        assert_eq!(m.draft().midi_input, None);
+        assert!(!m.can_apply());
+        assert_eq!(m.begin_apply(), None);
+    }
+
+    #[test]
+    fn a_chosen_port_that_is_gone_stays_visible_and_selected() {
+        let mut m = with_midi(&["Pad"], Some("Keys"));
+        assert_eq!(
+            m.midi_items(),
+            ["Kein MIDI Eingang", "Pad", "Keys (nicht angeschlossen)"]
+        );
+        assert_eq!(m.midi_selected(), Some(2));
+        assert_eq!(
+            m.draft().midi_input.as_deref(),
+            Some("Keys"),
+            "bleibt gewählt"
+        );
+        assert!(m.midi_text().unwrap().contains("nicht angeschlossen"));
+        // Wieder abwählen: der Eintrag verschwindet.
+        assert!(m.choose_midi(0));
+        assert_eq!(m.midi_items(), ["Kein MIDI Eingang", "Pad"]);
+    }
+
+    #[test]
+    fn without_any_port_the_field_says_so() {
+        let m = with_midi(&[], None);
+        assert_eq!(m.midi_items(), ["Kein MIDI Eingang"]);
+        assert_eq!(m.midi_text().as_deref(), Some("Kein MIDI Gerät gefunden"));
+        // Ohne Liste (noch unterwegs) kein Text.
+        let loading = SettingsModel::new(running());
+        assert_eq!(loading.midi_text(), None);
+    }
+
+    #[test]
+    fn an_applied_midi_input_comes_back_into_the_model() {
+        let mut m = with_midi(&["Keys"], None);
+        m.choose_midi(1);
+        let sent = m.begin_apply().unwrap();
+        assert_eq!(sent.midi_input.as_deref(), Some("Keys"));
+        m.applied_ok(sent);
+        assert_eq!(m.midi_selected(), Some(1));
         assert!(!m.can_apply());
     }
 

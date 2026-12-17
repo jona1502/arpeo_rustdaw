@@ -126,6 +126,7 @@ pub fn build_list(
         host,
         outputs,
         inputs,
+        midi_inputs: Vec::new(),
         notice,
     }
 }
@@ -223,14 +224,16 @@ fn enumerate(scan_alsa: bool) -> Result<DeviceList, String> {
     } else {
         (Vec::new(), Vec::new())
     };
-    Ok(build_list(
+    let mut list = build_list(
         host.id().name().to_owned(),
         default_output,
         default_input,
         system_audio::query().map_err(|e| e.to_string()),
         alsa_outputs,
         alsa_inputs,
-    ))
+    );
+    list.midi_inputs = crate::midi_input::system_ports();
+    Ok(list)
 }
 
 /// Eine laufende Geräteabfrage. Eine stille meldet nur, was sie zur Prüfung der gemerkten
@@ -286,6 +289,7 @@ impl AudioController {
                 sample_rate: Some(running.sample_rate),
                 buffer: running.buffer,
                 input_channels: conf.input_channels.map(|c| c.key()),
+                midi_input: conf.midi_input.clone(),
             },
             queue: notices.into_iter().map(AudioEvent::Notice).collect(),
             devices: None,
@@ -432,6 +436,7 @@ impl AudioController {
             sample_rate: Some(opened.sample_rate),
             buffer: opened.buffer,
             input_channels: wanted.input_channels,
+            midi_input: wanted.midi_input,
         };
         self.parts
             .core
@@ -807,6 +812,7 @@ mod tests {
                 sample_rate: Some(48_000),
                 buffer: Some(128),
                 input_channels: Some("stereo3".into()),
+                midi_input: None,
             }
         );
         assert_eq!(c.dropouts(), Some(0));
@@ -913,6 +919,7 @@ mod tests {
             sample_rate: Some(96_000),
             buffer: Some(256),
             input_channels: Some("mono2".into()),
+            midi_input: None,
         };
         c.complete_apply(wanted.clone(), opened, handle);
 
@@ -957,6 +964,7 @@ mod tests {
         let wanted = AudioSelection {
             input: Some("Line".into()),
             input_channels: Some("mono2".into()),
+            midi_input: None,
             ..before.clone()
         };
         c.apply(&wanted);
@@ -1188,6 +1196,7 @@ mod tests {
             host: "ALSA".into(),
             outputs: vec![caps("Intern", true)],
             inputs: inputs.iter().map(|(n, d)| caps(n, *d)).collect(),
+            midi_inputs: Vec::new(),
             notice: None,
         }
     }
