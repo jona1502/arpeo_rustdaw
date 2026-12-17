@@ -30,11 +30,12 @@ use crate::commands::{
     MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
     TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
     TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_CHORDS,
-    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
-    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, default_registry,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
+    TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
+    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -451,6 +452,8 @@ pub struct Shell {
     capturing: bool,
     /// Die Aufnahme nimmt den Master statt des Eingangs auf (Resampling, ADR 0030).
     record_master: bool,
+    /// Punch Bereich der laufenden Aufnahme, beim Start festgehalten.
+    punch_take: Option<(Tick, Tick)>,
     mode: ThemeMode,
     theme: Theme,
     state: ShellState,
@@ -691,6 +694,7 @@ impl Shell {
         Self {
             capturing: false,
             record_master: false,
+            punch_take: None,
             mode: ThemeMode::default(),
             theme,
             state: ShellState::new(link),
@@ -1277,6 +1281,23 @@ impl Shell {
         self.set_looping(on, cx);
     }
 
+    /// Schaltet Punch In und Out um. Der Bereich ist der Schleifenbereich der Zeitleiste, sie
+    /// zeigt ihn dann in der Farbe der Aufnahme. Nur Zustand der Oberfläche, nicht im Projekt.
+    pub(crate) fn toggle_punch(&mut self, cx: &mut Context<Self>) {
+        self.chrome.punch = !self.chrome.punch;
+        let on = self.chrome.punch;
+        self.song_page.update(cx, |page, cx| page.set_punch(on, cx));
+        // Beim Einschalten ohne Bereich ist der Standardbereich eben entstanden.
+        self.sync_loop_range(cx);
+        let text = if on {
+            "Punch an: die Aufnahme läuft durch, der Clip gilt nur im Schleifenbereich"
+        } else {
+            "Punch aus"
+        };
+        self.status = Some((text.into(), Instant::now()));
+        cx.notify();
+    }
+
     /// Setzt die Schleife und gibt sie an die Zeitleiste weiter, die beim Einschalten ohne
     /// Bereich den Standardbereich anlegt.
     pub(crate) fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1533,6 +1554,7 @@ impl Shell {
             TRANSPORT_PLAY => self.play(cx),
             TRANSPORT_STOP => self.stop(cx),
             TRANSPORT_TOGGLE_LOOP => self.toggle_looping(cx),
+            TRANSPORT_TOGGLE_PUNCH => self.toggle_punch(cx),
             VIEW_TOGGLE_THEME => self.toggle_theme(cx),
             VIEW_PAGE_SONG => self.set_page(Page::Song, cx),
             VIEW_PAGE_BEAT => self.set_page(Page::Beat, cx),
@@ -2104,6 +2126,11 @@ impl Shell {
                 ));
             } else {
                 self.capturing = true;
+                self.punch_take = self
+                    .chrome
+                    .punch
+                    .then(|| self.song_page.read(cx).loop_range(cx))
+                    .flatten();
                 self.state.record_start();
                 if !self.state.transport.playing {
                     self.play(cx);
@@ -2145,11 +2172,16 @@ impl Shell {
     /// Legt beendete Aufnahmen als Clips an oder meldet, warum es keine gibt.
     fn collect_recordings(&mut self, cx: &mut Context<Self>) {
         for take in self.state.take_recordings() {
+            let punch = if take.landing == Landing::Armed {
+                self.punch_take.take()
+            } else {
+                None
+            };
             match take.path {
                 Some(path) => {
                     match take.landing {
                         Landing::Armed => self.song_page.update(cx, |page, cx| {
-                            page.import_recording(path, take.start, take.lead_micros, cx)
+                            page.import_recording(path, take.start, take.lead_micros, punch, cx)
                         }),
                         Landing::NewTrackStarting(name) => self.song_page.update(cx, |page, cx| {
                             page.import_on_new_track(path, Anchor::Starts(take.start), name, cx);

@@ -73,6 +73,9 @@ pub struct ChromeState {
     pub recording: bool,
     /// Schleife an. Nur Anzeige, das Protokoll kennt noch keine Schleife.
     pub looping: bool,
+    /// Punch In und Out an: die Aufnahme wird auf den Schleifenbereich gekürzt. Zustand der
+    /// Oberfläche, nicht im Projekt.
+    pub punch: bool,
     /// Metronom an. Nur Anzeige, das Protokoll kennt noch kein Metronom.
     pub metronome: bool,
     /// Lautstärke und Akzent des Metronoms, gemerkt in den Einstellungen.
@@ -104,6 +107,7 @@ impl ChromeState {
             tempo_map: TempoMap::default(),
             recording: false,
             looping: false,
+            punch: false,
             metronome: false,
             click: ClickSettings::default(),
             master_db: 0.0,
@@ -330,7 +334,7 @@ mod tests {
         let s = state();
         assert_eq!(s.open_menu, None);
         assert_eq!(s.time_sig(), TimeSig::COMMON);
-        assert!(!s.recording && !s.looping && !s.metronome);
+        assert!(!s.recording && !s.looping && !s.punch && !s.metronome);
         assert_eq!(s.master_db, 0.0);
         assert!(!s.volume_dragging);
     }

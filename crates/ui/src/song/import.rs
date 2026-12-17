@@ -670,14 +670,62 @@ pub fn armed_audio_tracks(project: &Project) -> Vec<TrackId> {
         .collect()
 }
 
+/// Wo der Clip einer Aufnahme nach dem Punch liegt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PunchTrim {
+    /// Beginn auf der Zeitleiste.
+    pub start: Tick,
+    /// Länge auf der Zeitleiste.
+    pub length: Tick,
+    /// Wie weit der Clip in die Datei hineinreicht.
+    pub offset: Tick,
+}
+
+/// Kürzt eine Aufnahme zerstörungsfrei auf den Punch Bereich `[punch_in, punch_out)`.
+///
+/// `file_start` ist der Beginn der Datei auf der Zeitleiste, schon um die Latenz nach vorn
+/// geschoben (so liegt jedes Sample dort, wo es erklang). Gerechnet wird über die Tempo Karte in
+/// Sekunden, der `offset` wie im Plan Bauer als Anteil der nominalen Ticks der Datei. `None`,
+/// wenn die Datei den Bereich nicht berührt (sie endet vor dem Punch In oder beginnt nach dem
+/// Punch Out).
+pub fn punch_trim(
+    project: &Project,
+    file_start: Tick,
+    duration_seconds: f64,
+    (punch_in, punch_out): (Tick, Tick),
+) -> Option<PunchTrim> {
+    let map = &project.tempo_map;
+    let file_s = map.tick_to_seconds(file_start);
+    let keep_from = map.tick_to_seconds(punch_in).max(file_s);
+    let keep_to = map
+        .tick_to_seconds(punch_out)
+        .min(file_s + duration_seconds);
+    let touches = keep_to > keep_from && duration_seconds > 0.0;
+    if !touches {
+        return None;
+    }
+    let start = map.seconds_to_tick(keep_from).max(file_start);
+    let end = map.seconds_to_tick(keep_to);
+    let nominal = length_in_ticks(project, Tick::ZERO, duration_seconds);
+    let offset = ((keep_from - file_s) / duration_seconds * nominal.0 as f64).round();
+    Some(PunchTrim {
+        start,
+        length: Tick(end.saturating_sub(start).0.max(1)),
+        offset: Tick(offset.max(0.0) as u64),
+    })
+}
+
 /// Plant den Clip einer Aufnahme (ADR 0027): `probed` ist die aufgenommene Datei, auf jeder
-/// scharfen Audio Spur entsteht ein Clip ab `start`. Es gibt weder neue Spuren noch
+/// scharfen Audio Spur entsteht ein Clip ab `start`. Mit `punch` (Punch In und Out) wird er auf
+/// den Bereich gekürzt, die Datei bleibt ganz, und berührt sie den Bereich nicht, gibt es keinen
+/// Clip. Es gibt weder neue Spuren noch
 /// Umbenennungen. Ohne scharfe Spur oder mit unlesbarer Datei ist der Edit leer.
 pub fn plan_recording(
     project: &mut Project,
     assets: &mut AssetTable,
     probed: Probed,
     start: Tick,
+    punch: Option<(Tick, Tick)>,
 ) -> ImportPlan {
     let mut report = ImportReport::default();
     let armed = armed_audio_tracks(project);
@@ -694,6 +742,23 @@ pub fn plan_recording(
             return ImportPlan { edit: None, report };
         }
     };
+    let whole = PunchTrim {
+        start,
+        length: length_in_ticks(project, start, info.duration_seconds),
+        offset: Tick::ZERO,
+    };
+    let trim = match punch {
+        Some(range) => punch_trim(project, start, info.duration_seconds, range),
+        None => Some(whole),
+    };
+    let Some(PunchTrim {
+        start,
+        length,
+        offset,
+    }) = trim
+    else {
+        return ImportPlan { edit: None, report };
+    };
     let name = name_from_path(&probed.path);
     report.file_paths.push(probed.path.clone());
     let asset = assets.register(AssetInfo {
@@ -703,7 +768,6 @@ pub fn plan_recording(
         peaks: info.peaks,
         detail: info.detail,
     });
-    let length = length_in_ticks(project, start, info.duration_seconds);
     let mut entries = Vec::new();
     for track in armed {
         entries.push(ImportEntry {
@@ -715,7 +779,7 @@ pub fn plan_recording(
                 id: project.next_clip_id(),
                 start,
                 length,
-                offset: Tick::ZERO,
+                offset,
                 name: name.clone(),
                 color: None,
                 content: ClipContent::Audio {
@@ -1908,7 +1972,7 @@ mod tests {
 
     fn recorded(project: &mut Project, assets: &mut AssetTable, start: u64) -> ImportPlan {
         let probed = probe_files(&fake(2.0), &[p("/r/rec-1.wav")]).remove(0);
-        plan_recording(project, assets, probed, Tick(start))
+        plan_recording(project, assets, probed, Tick(start), None)
     }
 
     #[test]
@@ -1952,9 +2016,117 @@ mod tests {
         assert!(recorded(&mut project, &mut assets, 0).edit.is_none());
         armed(&mut project, 0);
         let broken = probe_files(&fake(2.0), &[p("/r/broken.wav")]).remove(0);
-        let out = plan_recording(&mut project, &mut assets, broken, Tick(0));
+        let out = plan_recording(&mut project, &mut assets, broken, Tick(0), None);
         assert!(out.edit.is_none());
         assert!(assets.is_empty());
+    }
+
+    /// Eine Aufnahme von 2 s (bei 120 BPM vier Viertel) auf zwei scharfen Spuren, der Clip
+    /// beginnt bei `start` (schon um die Latenz verschoben), mit dem Punch Bereich `punch`.
+    fn punched(start: u64, punch: (u64, u64)) -> (Project, ImportPlan) {
+        let mut project = project_with(&[TrackKind::Audio, TrackKind::Audio]);
+        armed(&mut project, 0);
+        armed(&mut project, 1);
+        let mut assets = AssetTable::new();
+        let probed = probe_files(&fake(2.0), &[p("/r/rec-1.wav")]).remove(0);
+        let plan = plan_recording(
+            &mut project,
+            &mut assets,
+            probed,
+            Tick(start),
+            Some((Tick(punch.0), Tick(punch.1))),
+        );
+        (project, plan)
+    }
+
+    fn placed(plan: &ImportPlan) -> Vec<(u64, u64, u64)> {
+        plan.edit
+            .as_ref()
+            .map(|e| {
+                e.entries
+                    .iter()
+                    .map(|e| (e.clip.start.0, e.clip.length.0, e.clip.offset.0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_punch_range_inside_the_recording_trims_start_length_and_offset() {
+        let q = PPQ;
+        let (_, plan) = punched(0, (q, 3 * q));
+        assert_eq!(placed(&plan), [(q, 2 * q, q), (q, 2 * q, q)]);
+    }
+
+    #[test]
+    fn the_latency_shift_moves_the_offset_but_not_the_punch_range() {
+        let q = PPQ;
+        // Die Datei beginnt eine halbe Zählzeit (0,25 s) vor 4q, der Bereich liegt auf 4q bis 6q.
+        let (_, plan) = punched(4 * q - q / 2, (4 * q, 6 * q));
+        assert_eq!(
+            placed(&plan),
+            [(4 * q, 2 * q, q / 2), (4 * q, 2 * q, q / 2)]
+        );
+    }
+
+    #[test]
+    fn a_recording_that_ends_inside_the_range_keeps_what_there_is() {
+        let q = PPQ;
+        let (_, plan) = punched(0, (2 * q, 8 * q));
+        assert_eq!(
+            placed(&plan),
+            [(2 * q, 2 * q, 2 * q), (2 * q, 2 * q, 2 * q)]
+        );
+    }
+
+    #[test]
+    fn a_recording_that_starts_inside_the_range_keeps_its_start() {
+        let q = PPQ;
+        let (_, plan) = punched(3 * q, (2 * q, 8 * q));
+        assert_eq!(placed(&plan), [(3 * q, 4 * q, 0), (3 * q, 4 * q, 0)]);
+    }
+
+    #[test]
+    fn a_recording_that_does_not_reach_punch_in_makes_no_clip() {
+        let q = PPQ;
+        // Die Datei endet genau auf 4q, der Bereich beginnt dort.
+        let (_, plan) = punched(0, (4 * q, 6 * q));
+        assert!(plan.edit.is_none());
+        let (_, plan) = punched(0, (5 * q, 6 * q));
+        assert!(plan.edit.is_none());
+        // Eine Aufnahme, die nach dem Bereich beginnt, auch nicht.
+        let (_, plan) = punched(10 * q, (4 * q, 6 * q));
+        assert!(plan.edit.is_none());
+    }
+
+    #[test]
+    fn a_punched_recording_is_one_undo_step_and_keeps_the_whole_file() {
+        let q = PPQ;
+        let (mut project, plan) = punched(0, (q, 3 * q));
+        let edit = plan.edit.expect("edit");
+        edit.apply_project(&mut project);
+        assert!(project.tracks.iter().all(|t| t.clips.len() == 1));
+        let ClipContent::Audio { asset, .. } = project.tracks[0].clips[0].content else {
+            panic!("Audio");
+        };
+        // Beide Spuren teilen die ganze Datei, nur der Ausschnitt ist gekürzt.
+        assert!(matches!(
+            project.tracks[1].clips[0].content,
+            ClipContent::Audio { asset: other, .. } if other == asset
+        ));
+        edit.revert_project(&mut project);
+        assert!(project.tracks.iter().all(|t| t.clips.is_empty()));
+    }
+
+    #[test]
+    fn no_punch_range_places_the_whole_file() {
+        let q = PPQ;
+        let mut project = project_with(&[TrackKind::Audio]);
+        armed(&mut project, 0);
+        let mut assets = AssetTable::new();
+        let probed = probe_files(&fake(2.0), &[p("/r/rec-1.wav")]).remove(0);
+        let plan = plan_recording(&mut project, &mut assets, probed, Tick(q), None);
+        assert_eq!(placed(&plan), [(q, 4 * q, 0)]);
     }
 
     fn on_new_track(project: &mut Project, assets: &mut AssetTable, anchor: Anchor) -> ImportPlan {
