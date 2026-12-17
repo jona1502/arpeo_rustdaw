@@ -19,7 +19,7 @@ Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring feste
 
 * **Monitoring** ist da, mit Grenzen: "I" im Mixer (nur an scharfen Spuren, reiner Oberflächen Zustand, kein Modell, kein Undo, nicht gespeichert) legt den Eingang in den Bus der Plan Spur, also durch Inserts und Fader. Er läuft über einen zweiten `rtrb` Ring (`engine::monitor`), Drift verwirft die ältesten Frames, ein leerer Ring hält das letzte Frame, alles gezählt (`MonitorControl::stats`, noch nicht angezeigt). Ein Eingabestream läuft solange, wie eine Spur mitgehört wird (auch ohne Aufnahme), er geht beim Start der Aufnahme in deren Stream über. Offen: keine Kanalwahl je Spur (die globale Wahl steht im Nachtrag unten), kein Mithören, wenn die Rate des Eingabegeräts von der der Engine abweicht, Anzeige der Zähler, und die Latenz ist die der beiden Puffer, nicht kleiner.
 * **Latenzausgleich** ist da, aber ohne Messung am Gerät: Eingabe Latenz ist die Zeit zwischen Erfassen und Callback laut cpal Zeitstempel (`None` zählt 0), Ausgabe Latenz ist der Puffer des Ausgabestreams plus Begrenzer der Engine. Der Clip beginnt um die Summe früher (nicht vor Tick 0). Offen bleibt eine echte Schleifenmessung (Loopback) für Treiber, die falsche Zeitstempel melden.
-* **Punch In und Out**, Takes, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
+* **Takes**, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
 * **Fehler des Eingabestreams** setzen im Fehler Callback nur ein Flag. Die Aufnahme meldet es in der Statuszeile, sobald sie fertig ist (zusammen mit verlorenen Samples). Eine Meldung noch während der Aufnahme fehlt.
 * **Aufnahme in ein Projekt Verzeichnis** und Aufräumen alter Dateien.
 * **24 Bit Ausgabe** und Dateiformat Wahl, **Neustart nach Geräte Wechsel** während der Aufnahme.
@@ -44,3 +44,11 @@ Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring feste
 Der Nachteil ist etwas mehr Arbeit im Callback, bei zwei Kanälen aus einem Stereo Gerät (der Normalfall) entfällt sie ganz.
 
 **Offen.** Ein bereits laufender Stream nur zum Mithören übernimmt eine neue Wahl erst beim nächsten Ein und Ausschalten des Mithörens oder der nächsten Aufnahme.
+
+## Nachtrag: Punch In und Out
+
+**Entscheidung.** Der Schalter "Punch" (Befehl `transport.toggle_punch`, Knopf neben der Aufnahme Taste) ist reiner Zustand der Oberfläche (`ChromeState::punch`), nicht im Projekt und nicht gespeichert. Der Punch Bereich ist der Schleifenbereich der Zeitleiste, beim Einschalten ohne Bereich entsteht der Standardbereich. Das Lineal zeigt ihn als Band in der Farbe der Aufnahme unter dem Streifen der Schleife.
+
+Die Aufnahme läuft unverändert von Anfang an durch (Vorlauf hörbar, Mithören geht), die Datei behält alles. Beim Start hält die Shell den Bereich fest. Nach dem Stopp kürzt `plan_recording` den Clip jeder scharfen Spur zerstörungsfrei: Beginn, Länge und `offset` kommen über die Tempo Karte aus dem schon um die Latenz verschobenen Dateibeginn (`punch_trim`), es bleibt ein Undo Schritt. Beginnt die Datei im Bereich, bleibt ihr Beginn, endet sie darin, bleibt ihr Ende. Erreicht sie den Punch In nicht (oder beginnt sie nach dem Punch Out), entsteht kein Clip, die Datei bleibt auf der Platte.
+
+**Offen.** Kein automatisches Ein und Ausblenden am Rand, kein Punch mit mehreren Takes.
