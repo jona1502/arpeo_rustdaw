@@ -25,12 +25,21 @@ pub const LANE_CACHE_CAPACITY: usize = 64;
 /// Die Anfragen aller Audio Clips der Spur `reference`, nach Beginn sortiert. Clips ohne Eintrag
 /// in der Dateitabelle fehlen.
 pub fn lane_requests(
-    _project: &Project,
-    _assets: &AssetTable,
-    _reference: Option<TrackId>,
+    project: &Project,
+    assets: &AssetTable,
+    reference: Option<TrackId>,
 ) -> Vec<ChordRequest> {
-    let _ = (ClipContent::Midi { notes: Vec::new() }, chord_request);
-    Vec::new()
+    let Some(track) = reference.and_then(|id| project.track(id)) else {
+        return Vec::new();
+    };
+    let mut requests: Vec<ChordRequest> = track
+        .clips
+        .iter()
+        .filter(|c| matches!(c.content, ClipContent::Audio { .. }))
+        .filter_map(|c| chord_request(project, assets, Some(c.id)))
+        .collect();
+    requests.sort_by_key(|r| r.clip_start);
+    requests
 }
 
 /// Zwischenspeicher und Buchführung der Analysen der Spur.
@@ -59,17 +68,39 @@ impl LaneJobs {
 
     /// Die Anfragen aus `requests`, die noch keine Analyse haben, laufen oder gescheitert sind,
     /// je Schlüssel eine. Sie gelten danach als laufend.
-    pub fn start(&mut self, _requests: &[ChordRequest]) -> Vec<(AnalysisKey, ChordRequest)> {
-        Vec::new()
+    pub fn start(&mut self, requests: &[ChordRequest]) -> Vec<(AnalysisKey, ChordRequest)> {
+        let mut started = Vec::new();
+        for request in requests {
+            let key = request.key();
+            if self.cache.get(&key).is_some()
+                || self.pending.contains(&key)
+                || self.failed.contains(&key)
+            {
+                continue;
+            }
+            self.pending.insert(key.clone());
+            started.push((key, request.clone()));
+        }
+        started
     }
 
     /// Nimmt ein Ergebnis an. Gescheiterte Anfragen werden nicht erneut versucht.
-    pub fn finish(&mut self, _key: AnalysisKey, _result: Result<Arc<ChordReport>, String>) {}
+    pub fn finish(&mut self, key: AnalysisKey, result: Result<Arc<ChordReport>, String>) {
+        self.pending.remove(&key);
+        match result {
+            Ok(report) => self.cache.insert(key, report),
+            Err(_) => {
+                self.failed.insert(key);
+            }
+        }
+    }
 
     /// Die fertigen Ergebnisse zu `requests`, Anfragen ohne Ergebnis fehlen.
-    pub fn parts(&self, _requests: &[ChordRequest]) -> Vec<(ChordRequest, Arc<ChordReport>)> {
-        let _ = (&self.cache, &self.pending, &self.failed);
-        Vec::new()
+    pub fn parts(&self, requests: &[ChordRequest]) -> Vec<(ChordRequest, Arc<ChordReport>)> {
+        requests
+            .iter()
+            .filter_map(|r| self.cache.get(&r.key()).map(|report| (r.clone(), report)))
+            .collect()
     }
 }
 
