@@ -43,7 +43,7 @@ use rustdaw_model::AssetId;
 /// Anzahl der Lader Threads, wenn die app nichts anderes wählt.
 pub const DEFAULT_WORKERS: usize = 2;
 
-/// Ab dieser Länge in Sekunden wird eine Datei (WAV, FLAC, MP3, OGG) in der Engine Rate gestreamt
+/// Ab dieser Länge in Sekunden wird eine Datei (WAV, FLAC, MP3, OGG) gestreamt
 /// statt ganz dekodiert (ADR 0026, Nachträge).
 pub const DEFAULT_STREAM_SECONDS: f64 = 60.0;
 
@@ -107,7 +107,9 @@ impl Source {
     pub fn read_head(&self, from: u64, frames: usize) -> Option<(Vec<f32>, Vec<f32>)> {
         match self {
             Self::Memory(_) => None,
-            Self::Stream(info) => rustdaw_io::read_span(&info.path, from, frames).ok(),
+            Self::Stream(info) => {
+                rustdaw_io::read_span_resampled(&info.path, info.rate, from, frames).ok()
+            }
         }
     }
 }
@@ -210,7 +212,7 @@ impl ClipLoader {
         })
     }
 
-    /// Länge in Sekunden, ab der eine WAV Datei in der Engine Rate gestreamt wird. Gilt für
+    /// Länge in Sekunden, ab der eine Datei gestreamt wird. Gilt für
     /// Aufträge ab jetzt. `0` streamt jede solche Datei, ein sehr großer Wert schaltet es ab.
     pub fn set_stream_threshold(&mut self, seconds: f64) {
         self.stream_seconds = if seconds.is_nan() {
@@ -470,17 +472,19 @@ fn worker(jobs: &Mutex<Receiver<Job>>, done: &Sender<Done>, rate: &AtomicU32) {
 /// Dekodiert eine Datei. Eine Panik im Dekoder wird zum Fehler, damit der Eintrag nicht ewig
 /// wartet und der Thread weiterläuft.
 fn decode(path: &Path, rate: u32, stream_above: u64) -> Result<Loaded, String> {
-    // Lange Dateien in der Engine Rate bleiben auf der Platte (kein Resampling im Strom). Eine
-    // Panik im Dekoder beim Lesen des Kopfes zählt wie eine Datei, die nicht streamt.
-    if let Some((file_rate, frames)) = catch_unwind(AssertUnwindSafe(|| DiskStream::probe(path)))
-        .ok()
-        .flatten()
-        && file_rate == rate
+    // Lange Dateien bleiben auf der Platte, auch mit anderer Rate (der Strom wandelt im Lese
+    // Thread). Die Länge zählt in Frames der Engine Rate. Eine Panik im Dekoder beim Lesen des
+    // Kopfes zählt wie eine Datei, die nicht streamt.
+    if let Some((_, frames)) =
+        catch_unwind(AssertUnwindSafe(|| DiskStream::probe_resampled(path, rate)))
+            .ok()
+            .flatten()
         && frames > stream_above
     {
         return Ok(Loaded::Stream(StreamInfo {
             path: path.to_path_buf(),
             frames,
+            rate,
         }));
     }
     let loaded = catch_unwind(AssertUnwindSafe(|| load_audio(path, rate)))

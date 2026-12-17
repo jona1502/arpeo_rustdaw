@@ -15,11 +15,14 @@ use rustdaw_io::{DiskStream, StreamReader};
 /// Ring Länge je Strom in Sekunden.
 pub const PREFETCH_SECONDS: f32 = 2.0;
 
-/// Eine Datei, die gestreamt wird: Pfad und Länge in Frames (Engine Rate).
+/// Eine Datei, die gestreamt wird: Pfad, Länge in Frames der Engine Rate und diese Rate. Hat die
+/// Datei eine andere Rate, wandelt der Lese Thread des Stroms (ADR 0026, Nachtrag "Resampling im
+/// Strom").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamInfo {
     pub path: std::path::PathBuf,
     pub frames: u64,
+    pub rate: u32,
 }
 
 /// Adapter vom `StreamReader` der io auf die Schnittstelle der Engine.
@@ -52,7 +55,8 @@ struct KeepAlive(DiskStream);
 /// Beginn des Bereichs bereit steht. Liefert das Audio für den Bereich und den Strom für
 /// `Plan::streams`. `None`, wenn die Datei sich nicht öffnen lässt.
 pub fn open_region(info: &StreamInfo, offset: u64) -> Option<(Arc<ClipAudio>, StreamCell)> {
-    let (stream, reader) = DiskStream::open(&info.path, PREFETCH_SECONDS).ok()?;
+    let (stream, reader) =
+        DiskStream::open_resampled(&info.path, PREFETCH_SECONDS, info.rate).ok()?;
     if offset > 0 {
         stream.seek(offset);
     }
@@ -137,7 +141,8 @@ mod tests {
         ));
         // Andere Rate: gestreamt und im Lese Thread gewandelt, Länge wie im Speicher.
         let other = write_fixture(&dir, "other.wav", 44_100, FRAMES);
-        let Some(LoadState::Streamed(info)) = loaded(&other, 1.0).state(AssetId(1)) else {
+        let l = loaded(&other, 1.0);
+        let Some(LoadState::Streamed(info)) = l.state(AssetId(1)) else {
             panic!("expected a stream for a 44.1 kHz file");
         };
         let mem = rustdaw_io::load_audio(&other, SR).unwrap();
@@ -260,7 +265,10 @@ mod tests {
             other.request(AssetId(1), &path);
             other.wait_idle(Duration::from_secs(20));
             let Some(LoadState::Streamed(info)) = other.state(AssetId(1)) else {
-                panic!("{name}: expected a stream, got {:?}", other.state(AssetId(1)));
+                panic!(
+                    "{name}: expected a stream, got {:?}",
+                    other.state(AssetId(1))
+                );
             };
             let mem = rustdaw_io::load_audio(&path, 48_000).unwrap();
             assert_eq!(info.frames, mem.left.len() as u64, "{name} @ 48 kHz");
