@@ -208,12 +208,13 @@ pub fn frozen_dir(
     Some(base.join("rustdaw").join("frozen"))
 }
 
-/// [`frozen_dir`] aus der Umgebung.
+/// Zielordner: `Audio Files` der Sitzung (ADR 0051, [`crate::project_dirs`]), ohne Sitzung der
+/// alte globale Ordner [`frozen_dir`] aus der Umgebung.
 pub fn default_dir() -> Option<std::path::PathBuf> {
-    frozen_dir(
+    crate::project_dirs::audio_dir_or(frozen_dir(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
-    )
+    ))
 }
 
 #[cfg(feature = "gui")]
