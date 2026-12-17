@@ -16,14 +16,15 @@ pub const DEFAULT_STEP: u8 = 10;
 
 /// Stufe der Empfindlichkeit `sensitivity` (0 bis 1, NaN gilt als Mitte), gerundet.
 pub fn step_of(sensitivity: f32) -> u8 {
-    let _ = sensitivity;
-    todo!()
+    if sensitivity.is_nan() {
+        return DEFAULT_STEP;
+    }
+    (sensitivity.clamp(0.0, 1.0) * f32::from(SENSITIVITY_STEPS)).round() as u8
 }
 
 /// Empfindlichkeit (0 bis 1) der Stufe `step`, größere Stufen werden auf die letzte begrenzt.
 pub fn sensitivity_of(step: u8) -> f32 {
-    let _ = step;
-    todo!()
+    f32::from(step.min(SENSITIVITY_STEPS)) / f32::from(SENSITIVITY_STEPS)
 }
 
 /// Schlüssel im Cache: Datei und Empfindlichkeitsstufe. Ungefähr gleiche Empfindlichkeiten
@@ -39,8 +40,10 @@ pub struct TransientKey {
 impl TransientKey {
     /// Schlüssel für `path` bei `sensitivity`.
     pub fn new(path: &Path, sensitivity: f32) -> Self {
-        let _ = (path, sensitivity);
-        todo!()
+        Self {
+            path: path.to_path_buf(),
+            step: step_of(sensitivity),
+        }
     }
 }
 
@@ -89,27 +92,34 @@ impl TransientCache {
     /// Meldet einen Auftrag an. `true`, wenn der Aufrufer die Erkennung starten soll (der
     /// Schlüssel war unbekannt, er gilt danach als laufend), `false`, wenn es ihn schon gibt.
     pub fn request(&mut self, key: &TransientKey) -> bool {
-        let _ = key;
-        todo!()
+        if self.entries.contains_key(key) {
+            return false;
+        }
+        self.entries.insert(key.clone(), Entry::Pending);
+        true
     }
 
     /// Legt das Ergebnis eines Auftrags ab. Ein Fehler merkt sich den Schlüssel als gescheitert
     /// (kein erneuter Versuch).
     pub fn finish(&mut self, key: &TransientKey, result: Result<TransientSet, String>) {
-        let _ = (key, result);
-        todo!()
+        let entry = match result {
+            Ok(set) => Entry::Ready(Arc::new(set)),
+            Err(_) => Entry::Failed,
+        };
+        self.entries.insert(key.clone(), entry);
     }
 
     /// Das fertige Ergebnis zu `key`.
     pub fn get(&self, key: &TransientKey) -> Option<Arc<TransientSet>> {
-        let _ = key;
-        todo!()
+        match self.entries.get(key) {
+            Some(Entry::Ready(set)) => Some(set.clone()),
+            _ => None,
+        }
     }
 
     /// Ob für `key` noch gerechnet wird.
     pub fn is_pending(&self, key: &TransientKey) -> bool {
-        let _ = key;
-        todo!()
+        matches!(self.entries.get(key), Some(Entry::Pending))
     }
 }
 

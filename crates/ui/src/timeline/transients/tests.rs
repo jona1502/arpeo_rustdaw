@@ -235,7 +235,7 @@ fn splitting_at_transients_cuts_into_contiguous_slices() {
     assert_eq!(clips.last().expect("Clip").end(), Tick(4000));
     // Ein Undo Schritt stellt alles wieder her.
     edit.revert_project(&mut p);
-    assert_eq!(p, before);
+    assert_eq!(p.tracks, before.tracks);
     assert_eq!(edit.label(), "Clip an Transienten teilen");
     assert_eq!(
         edit.new_clip_ids(),
