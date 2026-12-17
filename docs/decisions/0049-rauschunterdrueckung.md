@@ -1,4 +1,4 @@
-# 0047 Rauschunterdrückung als eingebauter Insert
+# 0049 Rauschunterdrückung als eingebauter Insert
 
 Status: angenommen. Berührt weder `model` noch `protocol`. Neue Art `Denoise` in `engine` (`InsertKind`) und Baustein in `dsp` (Spur A), Eintrag und Parametertabelle in `ui` und `app`.
 
