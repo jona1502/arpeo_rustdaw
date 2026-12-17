@@ -102,7 +102,20 @@ impl FadeDrag {
 
     /// Neuer Zeigerstand als Tick (Bruchteil erlaubt), gerastet mit `snap`.
     pub fn update(&mut self, project: &Project, snap: Snap, pointer_tick: f64) {
-        let _ = (project, snap, pointer_tick);
+        if !pointer_tick.is_finite() {
+            return;
+        }
+        // `as` sättigt, negative Werte werden 0.
+        let at = snap_at(project, snap, Tick(pointer_tick.round().max(0.0) as u64));
+        let end = self.start.saturating_add(self.length);
+        self.current = match self.edge {
+            FadeEdge::In => self
+                .origin
+                .with_fade_in(self.length, Tick(at.0.saturating_sub(self.start.0))),
+            FadeEdge::Out => self
+                .origin
+                .with_fade_out(self.length, Tick(end.0.saturating_sub(at.0))),
+        };
     }
 
     /// Die Blenden, wie der Zug sie gerade setzt.
