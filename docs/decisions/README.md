@@ -52,6 +52,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0048 | Takt Ausrichtung (Vorschlag) | [0048-takt-ausrichtung.md](0048-takt-ausrichtung.md) |
 | 0049 | Rauschunterdrückung als eingebauter Insert | [0049-rauschunterdrueckung.md](0049-rauschunterdrueckung.md) |
 | 0050 | EQ Analyse: Live Spektrum und greifbare Kurve (Vorschlag, braucht Spur A) | [0050-eq-analyse.md](0050-eq-analyse.md) |
+| 0051 | Projekt Ordner mit Audio Files, Backup und Bounced Files (Vorschlag, braucht beide) | [0051-projekt-ordner.md](0051-projekt-ordner.md) |
 
 ## Vorlage
 
