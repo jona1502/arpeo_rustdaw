@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Bounds, Context, DispatchPhase, EventEmitter, Hsla, InteractiveElement,
+    AnyElement, AppContext, Bounds, Context, DispatchPhase, EventEmitter, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Point, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Window, anchored, canvas, deferred, div, point, px,
@@ -29,6 +29,7 @@ use crate::design::{
     INSERT_MENU_PAD_X, INSERT_MENU_W, MINI_METER_BAR_W, MINI_METER_GAP,
 };
 use crate::history::TrackFlag;
+use crate::master_loudness::{LoudnessView, true_peak_over};
 use crate::mixer::full::filter::{
     MixerTab, OutputFilter, Rows, Sections, bus_label, buses, filter_label, filter_options,
     resolve_bus, resolve_filter, sections, visible_strips,
@@ -96,6 +97,8 @@ pub enum FullMixerEvent {
     Mixer(MixerEvent),
     /// Neuer Wert der Master Lautstärke in dB (Fader am Master).
     MasterVolume(f32),
+    /// Klick auf LUFS oder True Peak am Master: die Messung zurücksetzen.
+    ResetLoudness,
 }
 
 /// Welcher Fader: der einer Spur oder der Master.
@@ -137,6 +140,28 @@ enum MenuPick {
     RemoveSend,
 }
 
+/// Hinweis an LUFS und True Peak am Master.
+pub const LOUDNESS_TIP: &str = "Klick setzt LUFS (I) und True Peak zurück";
+
+/// Hinweis beim Überfahren von LUFS und True Peak.
+struct LoudnessTip(Theme);
+
+impl Render for LoudnessTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.0;
+        div()
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(CHIP_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.border))
+            .bg(Hsla::from(t.surface))
+            .text_size(px(FONT_CHIP))
+            .text_color(Hsla::from(t.text))
+            .child(LOUDNESS_TIP)
+    }
+}
+
 /// Der Mixer im Vollbild.
 pub struct FullMixerView {
     project: Arc<Project>,
@@ -146,6 +171,8 @@ pub struct FullMixerView {
     selected: Option<TrackId>,
     /// Master Lautstärke der Transportleiste in dB.
     master_db: f32,
+    /// Lautheit des Masters, wie die Shell sie zuletzt gelesen hat.
+    loudness: LoudnessView,
     tab: MixerTab,
     filter: OutputFilter,
     bus: Option<TrackId>,
@@ -176,6 +203,7 @@ impl FullMixerView {
             meters: MixerMeters::new(),
             selected: None,
             master_db: 0.0,
+            loudness: LoudnessView::NONE,
             tab: MixerTab::default(),
             filter: OutputFilter::default(),
             bus: None,
@@ -268,6 +296,14 @@ impl FullMixerView {
             state.set_value(db);
         }
         cx.notify();
+    }
+
+    /// Setzt die Lautheit des Masters (LUFS, True Peak) und zeichnet nur bei Änderung neu.
+    pub fn set_loudness(&mut self, loudness: LoudnessView, cx: &mut Context<Self>) {
+        if self.loudness != loudness {
+            self.loudness = loudness;
+            cx.notify();
+        }
     }
 
     /// Wechselt das Farbschema.
@@ -1298,10 +1334,18 @@ impl FullMixerView {
             )
     }
 
-    /// Feld mit Titel und Wert am Master (LUFS, True Peak).
-    fn master_field(&self, title: &'static str, value: String) -> impl IntoElement {
+    /// Feld mit Titel und Wert am Master (LUFS, True Peak). Ein Klick setzt die Messung zurück.
+    fn master_field(
+        &self,
+        title: &'static str,
+        value: String,
+        alarm: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = self.theme;
+        let value_color = if alarm { t.meter_clip } else { t.text };
         div()
+            .id(title)
             .flex()
             .flex_col()
             .flex_none()
@@ -1321,24 +1365,35 @@ impl FullMixerView {
             .child(
                 div()
                     .text_size(px(FONT_LABEL))
-                    .text_color(Hsla::from(t.text))
+                    .text_color(Hsla::from(value_color))
                     .child(value),
             )
+            .cursor_pointer()
+            .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+            .tooltip(move |_, cx| cx.new(|_| LoudnessTip(t)).into())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(FullMixerEvent::ResetLoudness)))
     }
 
-    /// LUFS (I) und True Peak. Die app liefert noch keine Lautheit in Echtzeit
-    /// (`crates/analysis` misst nur offline), deshalb zeigen beide Felder "—".
-    fn loudness(&self) -> impl IntoElement {
-        // TODO: Werte einsetzen, sobald die Engine Lautheit und True Peak meldet.
-        let (lufs, true_peak): (Option<f32>, Option<f32>) = (None, None);
+    /// LUFS (I) und True Peak aus [`Self::set_loudness`], "—" ohne Messung, True Peak rot über
+    /// -1 dBTP.
+    fn loudness(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let LoudnessView {
+            integrated_lufs: lufs,
+            true_peak_dbtp: true_peak,
+        } = self.loudness;
         div()
             .flex()
             .flex_col()
             .flex_none()
             .items_center()
             .gap(px(ROW_GAP))
-            .child(self.master_field("LUFS (I)", lufs_text(lufs)))
-            .child(self.master_field("True Peak", true_peak_text(true_peak)))
+            .child(self.master_field("LUFS (I)", lufs_text(lufs), false, cx))
+            .child(self.master_field(
+                "True Peak",
+                true_peak_text(true_peak),
+                true_peak_over(true_peak),
+                cx,
+            ))
     }
 
     /// Der Master: keine Inserts im Modell, LUFS und True Peak, Fader der Master Lautstärke.
@@ -1380,7 +1435,7 @@ impl FullMixerView {
                     div()
                         .flex_none()
                         .h(px(SECTION_LABEL_H + list_height(sends, SEND_ROW_H)))
-                        .child(self.loudness()),
+                        .child(self.loudness(cx)),
                 );
             }
             (inserts, Rows::Hidden) => {
@@ -1388,7 +1443,7 @@ impl FullMixerView {
                     div()
                         .flex_none()
                         .h(px(list_height(inserts, INSERT_ROW_H)))
-                        .child(self.loudness()),
+                        .child(self.loudness(cx)),
                 );
             }
             (inserts, sends) => {
@@ -1396,7 +1451,7 @@ impl FullMixerView {
                     div()
                         .flex_none()
                         .h(px(SECTION_LABEL_H + list_height(sends, SEND_ROW_H)))
-                        .child(self.loudness()),
+                        .child(self.loudness(cx)),
                 );
             }
         }

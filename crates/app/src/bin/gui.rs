@@ -36,6 +36,7 @@ use rustdaw_ui::Ports;
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
 use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
+use rustdaw_ui::master_loudness::{MasterLoudness, NoLoudness};
 use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::song::import::AudioProbe;
@@ -56,6 +57,7 @@ type Started = (
     AudioInfo,
     Rc<dyn AudioDevices>,
     Rc<dyn SongSink>,
+    Rc<dyn MasterLoudness>,
 );
 
 fn mock() -> Started {
@@ -66,6 +68,7 @@ fn mock() -> Started {
         AudioInfo::mock(),
         Rc::new(MockDevices::new()),
         Rc::new(NoSink),
+        Rc::new(NoLoudness),
     )
 }
 
@@ -132,14 +135,17 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
         }
         _ => Rc::new(MockDevices::new()),
     };
-    Ok((Box::new(bridge), rows, audio, devices, song))
+    // Misst erst, wenn der Vollbild Mixer offen ist, und bleibt über einen Neustart der
+    // Ausgabe gültig (derselbe Kern).
+    let loudness: Rc<dyn MasterLoudness> = Rc::new(bridge.loudness_port());
+    Ok((Box::new(bridge), rows, audio, devices, song, loudness))
 }
 
 fn main() {
     // Vor jedem weiteren Thread: das Ziel für PipeWire anlegen, das der Stream Thread später
     // beim Wechsel des Geräts setzt.
     rustdaw_app::stream_host::prepare_target();
-    let (link, rows, audio, devices, song): Started = if mock_requested() {
+    let (link, rows, audio, devices, song, loudness): Started = if mock_requested() {
         eprintln!("rustdaw: Mock Engine (kein Audio), angefordert");
         mock()
     } else {
@@ -181,6 +187,7 @@ fn main() {
             prefs,
             detector,
             song,
+            loudness,
         },
     );
 }

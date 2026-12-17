@@ -21,9 +21,9 @@
 //! * **Ein Schreiber.** Werte veroeffentlicht nur der eine [`LoudnessCore`] je Leser, deshalb
 //!   kann ihn nur die app anlegen. Lesen ist lock frei, kann aber kurz kreisen oder die
 //!   Zeitscheibe abgeben, wenn es in einen Schreibvorgang geraet.
-//! * **Entwurf fuer die Oberflaeche.** [`MasterLoudnessPort`] ist der Port, ueber den der
-//!   Master Kanal im Vollbild Mixer die Werte lesen soll. Er ist noch nicht verdrahtet (siehe
-//!   ADR 0004, Nachtrag Master Lautheit).
+//! * **Oberflaeche.** Der Master Kanal im Vollbild Mixer liest die Werte ueber den Port
+//!   `rustdaw_ui::master_loudness::MasterLoudness`, den `loudness_port::UiLoudness` (Feature
+//!   `gui`) mit einem [`LoudnessReader`] umsetzt (siehe ADR 0004, Nachtrag Master Lautheit).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -76,20 +76,6 @@ impl LoudnessReading {
         true_peak_dbtp: f64::NEG_INFINITY,
         dropped_frames: 0,
     };
-}
-
-/// Entwurf: Port der Oberflaeche fuer LUFS und True Peak im Master Kanal des Mixers.
-///
-/// TODO(ui): Der Mixer (`crates/ui/src/mixer`) kennt diesen Port noch nicht. Verdrahten
-/// entweder als eigener UI Port wie `AudioDevices` (Trait in `ui`, Umsetzung hier) oder ueber
-/// ein neues Protokoll Ereignis (Aenderung an `protocol`, braucht beide Personen). Siehe ADR
-/// 0004, Nachtrag Master Lautheit.
-pub trait MasterLoudnessPort {
-    /// Die aktuellen Werte, lock frei (kann kurz kreisen oder die Zeitscheibe abgeben).
-    fn master_loudness(&self) -> LoudnessReading;
-
-    /// Setzt integrierte Lautheit und True Peak zurueck, etwa per Klick auf die Anzeige.
-    fn reset_master_loudness(&self);
 }
 
 /// Die geteilten Werte: ein Seqlock ueber die Messwerte und der Zaehler der Rueckstellwuensche.
@@ -179,16 +165,6 @@ impl LoudnessReader {
     /// Anzahl der Rueckstellwuensche seit dem Anlegen.
     pub fn resets(&self) -> u64 {
         self.shared.resets.load(Ordering::Acquire)
-    }
-}
-
-impl MasterLoudnessPort for LoudnessReader {
-    fn master_loudness(&self) -> LoudnessReading {
-        self.read()
-    }
-
-    fn reset_master_loudness(&self) {
-        self.request_reset();
     }
 }
 
@@ -417,7 +393,6 @@ mod tests {
         let r = LoudnessReader::new();
         assert_eq!(r.read(), LoudnessReading::NONE);
         assert!(r.read().is_unmeasured());
-        assert_eq!(r.master_loudness(), LoudnessReading::NONE);
         assert_eq!(LoudnessReader::default().resets(), 0);
     }
 
@@ -445,7 +420,7 @@ mod tests {
         assert!(got.short_term_lufs.is_finite() && got.momentary_lufs.is_finite());
         assert_eq!(got.dropped_frames, 0);
         // Ein Leser kann die Werte auch ueber den Port lesen.
-        assert_eq!(reader.clone().master_loudness(), got);
+        assert_eq!(reader.clone().read(), got);
     }
 
     #[test]
@@ -469,8 +444,8 @@ mod tests {
             "{got:?} {want:?}"
         );
         assert!((got.true_peak_dbtp - want.true_peak_dbtp).abs() <= 0.05);
-        // Ein zweiter Wunsch durch den Port.
-        reader.reset_master_loudness();
+        // Ein zweiter Wunsch.
+        reader.request_reset();
         assert_eq!(reader.resets(), 2);
     }
 

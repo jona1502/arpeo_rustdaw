@@ -14,6 +14,8 @@ pub mod clip_sync;
 pub mod decode_probe;
 pub mod json;
 pub mod loudness;
+#[cfg(feature = "gui")]
+pub mod loudness_port;
 pub mod offline;
 #[cfg(feature = "gui")]
 pub mod peak_detail;

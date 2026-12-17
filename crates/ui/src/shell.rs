@@ -55,6 +55,7 @@ use crate::history::{
 };
 use crate::history_panel::{history_panel, reveal_current};
 use crate::link::EngineLink;
+use crate::master_loudness::{LoudnessPoll, MasterLoudness};
 use crate::meter::MeterState;
 use crate::mixer::full::view::{FullMixerEvent, FullMixerView};
 use crate::mixer::view::{MixerEvent, MixerView};
@@ -389,6 +390,8 @@ pub struct Shell {
     full_mixer_open: bool,
     /// Hält das Abo auf die Ereignisse des Vollbild Mixers am Leben.
     _full_mixer_events: Subscription,
+    /// Lautheit des Masters für den Vollbild Mixer, gelesen nur, solange er offen ist.
+    loudness: LoudnessPoll,
     /// Piano Roll im unteren Dock.
     piano: Entity<PianoRollView>,
     /// Stand der Song Seite (Revision, Auswahl, Raster), den die Piano Roll zuletzt bekam.
@@ -504,6 +507,7 @@ impl Shell {
             |shell, _mixer, event: &FullMixerEvent, cx| match event {
                 FullMixerEvent::Mixer(event) => shell.apply_mixer(event, cx),
                 FullMixerEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
+                FullMixerEvent::ResetLoudness => shell.reset_loudness(cx),
             },
         );
         let beat_page = cx.new(|cx| BeatPage::new(grid.clone(), piano.clone(), theme, cx));
@@ -550,6 +554,7 @@ impl Shell {
             full_mixer,
             full_mixer_open: false,
             _full_mixer_events: full_mixer_events,
+            loudness: LoudnessPoll::default(),
             piano,
             piano_key: None,
             _bottom_subscriptions: bottom_subscriptions,
@@ -588,6 +593,9 @@ impl Shell {
         if self.full_mixer_open {
             self.full_mixer
                 .update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
+        }
+        if self.loudness.tick(self.full_mixer_open, dt) {
+            self.show_loudness(cx);
         }
         self.sync_typing(cx);
         self.poll_audio_settings(cx);
@@ -675,6 +683,27 @@ impl Shell {
     /// "Erkennen" nie ein Tempo.
     pub fn set_tempo_detector(&mut self, detector: Arc<dyn TempoDetector>) {
         self.detector = detector;
+    }
+
+    /// Setzt die Lautheit des Masters (siehe [`MasterLoudness`]). Der Vollbild Mixer liest sie
+    /// nur, solange er offen ist. Ohne sie zeigt er "—".
+    pub fn set_master_loudness(&mut self, port: Rc<dyn MasterLoudness>, cx: &mut Context<Self>) {
+        self.loudness.set_port(port);
+        self.show_loudness(cx);
+    }
+
+    /// Klick auf LUFS oder True Peak im Vollbild Mixer.
+    fn reset_loudness(&mut self, cx: &mut Context<Self>) {
+        if self.loudness.reset() {
+            self.show_loudness(cx);
+        }
+    }
+
+    /// Reicht den zuletzt gelesenen Stand der Lautheit an den Vollbild Mixer.
+    fn show_loudness(&mut self, cx: &mut Context<Self>) {
+        let shown = self.loudness.shown();
+        self.full_mixer
+            .update(cx, |mixer, cx| mixer.set_loudness(shown, cx));
     }
 
     /// Setzt den Empfänger für den Stand des Songs (siehe [`SongSink`]). Die app baut daraus

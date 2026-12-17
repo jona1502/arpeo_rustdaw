@@ -24,6 +24,7 @@ pub mod keys_piano;
 pub mod layer;
 pub mod layout;
 pub mod link;
+pub mod master_loudness;
 pub mod meter;
 pub mod mixer;
 pub mod mock;
@@ -209,6 +210,7 @@ pub fn run_with_detector(
             prefs,
             detector,
             song: Rc::new(song::publish::NoSink),
+            loudness: Rc::new(master_loudness::NoLoudness),
         },
     );
 }
@@ -226,11 +228,14 @@ pub struct Ports {
     /// Empfänger für den Stand des Songs, aus dem die app den Wiedergabeplan baut (siehe
     /// [`song::publish::SongSink`]).
     pub song: Rc<dyn song::publish::SongSink>,
+    /// Lautheit des Masters für den Vollbild Mixer (siehe
+    /// [`master_loudness::MasterLoudness`]). Gelesen wird nur, solange er offen ist.
+    pub loudness: Rc<dyn master_loudness::MasterLoudness>,
 }
 
 impl Default for Ports {
     /// Nichts angebunden: liest keine Dateien, kein Audio System, Einstellungen nur im
-    /// Arbeitsspeicher, keine Tempo Erkennung, kein Empfänger für den Song.
+    /// Arbeitsspeicher, keine Tempo Erkennung, kein Empfänger für den Song, keine Lautheit.
     fn default() -> Self {
         Self {
             probe: Arc::new(song::import::NoProbe),
@@ -238,6 +243,7 @@ impl Default for Ports {
             prefs: Rc::new(prefs::MemoryPreferences::default()),
             detector: Arc::new(tempo_detect::NoDetector),
             song: Rc::new(song::publish::NoSink),
+            loudness: Rc::new(master_loudness::NoLoudness),
         }
     }
 }
@@ -257,6 +263,7 @@ pub fn run_with_ports(
         prefs,
         detector,
         song,
+        loudness,
     } = ports;
     application()
         .with_assets(assets::Assets)
@@ -288,6 +295,7 @@ pub fn run_with_ports(
                         shell.set_preferences(prefs, cx);
                         shell.set_tempo_detector(detector);
                         shell.set_song_sink(song);
+                        shell.set_master_loudness(loudness, cx);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

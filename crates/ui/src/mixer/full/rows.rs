@@ -163,18 +163,23 @@ pub fn db_label(db: f32) -> String {
     }
 }
 
+/// Auf eine Nachkommastelle gerundet, ohne "-0.0" für Werte knapp unter null.
+fn one_decimal(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0 + 0.0
+}
+
 /// Lautheit (LUFS integriert) für das Feld am Master, "—" ohne Messwert.
 pub fn lufs_text(lufs: Option<f32>) -> String {
     match lufs.filter(|v| v.is_finite()) {
-        Some(v) => format!("{:.1}", v + 0.0),
+        Some(v) => format!("{:.1}", one_decimal(v)),
         None => "—".to_string(),
     }
 }
 
-/// True Peak für das Feld am Master: "-1.0 dB", "—" ohne Messwert.
+/// True Peak für das Feld am Master: "-1.0 dBTP", "—" ohne Messwert.
 pub fn true_peak_text(db: Option<f32>) -> String {
     match db.filter(|v| v.is_finite()) {
-        Some(v) => format!("{:.1} dB", v + 0.0),
+        Some(v) => format!("{:.1} dBTP", one_decimal(v)),
         None => "—".to_string(),
     }
 }
@@ -375,8 +380,16 @@ mod tests {
         assert_eq!(lufs_text(Some(-16.14)), "-16.1");
         assert_eq!(lufs_text(None), "—");
         assert_eq!(lufs_text(Some(f32::NEG_INFINITY)), "—");
-        assert_eq!(true_peak_text(Some(-1.0)), "-1.0 dB");
         assert_eq!(true_peak_text(None), "—");
         assert_eq!(true_peak_text(Some(f32::NAN)), "—");
+    }
+
+    #[test]
+    fn true_peak_field_names_dbtp_with_one_decimal() {
+        assert_eq!(true_peak_text(Some(-1.0)), "-1.0 dBTP");
+        assert_eq!(true_peak_text(Some(-0.04)), "0.0 dBTP");
+        assert_eq!(true_peak_text(Some(0.56)), "0.6 dBTP");
+        assert_eq!(true_peak_text(Some(f32::NEG_INFINITY)), "—");
+        assert_eq!(lufs_text(Some(-0.04)), "0.0");
     }
 }
