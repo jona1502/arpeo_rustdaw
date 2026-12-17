@@ -135,8 +135,8 @@ mod tests {
     }
 
     #[test]
-    fn titles_are_mixer_piano_roll_and_verlauf() {
+    fn titles_are_mixer_piano_roll_verlauf_and_metering() {
         let titles: Vec<_> = BottomTab::ALL.iter().map(|t| t.title()).collect();
-        assert_eq!(titles, ["Mixer", "Piano Roll", "Verlauf"]);
+        assert_eq!(titles, ["Mixer", "Piano Roll", "Verlauf", "Metering"]);
     }
 }
