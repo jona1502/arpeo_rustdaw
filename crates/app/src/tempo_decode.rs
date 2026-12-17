@@ -12,7 +12,7 @@ use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-use rustdaw_ui::tempo_detect::TempoDetector;
+use rustdaw_ui::tempo_detect::{BeatInfo, TempoDetector};
 use rustdaw_ui::transients::{TransientDetector, TransientSet};
 
 /// So viele Sekunden vom Anfang der Datei gehen in die Analyse.
@@ -163,6 +163,19 @@ impl TempoDetector for AnalysisDetector {
     fn detect(&self, path: &Path) -> Result<f64, String> {
         let (samples, rate) = decode_mono(path, MAX_SECONDS)?;
         rustdaw_analysis::detect_tempo(&samples, rate).ok_or_else(|| "kein Tempo".to_string())
+    }
+
+    fn beats(&self, path: &Path, bpm: f64, beats_per_bar: u32) -> Result<BeatInfo, String> {
+        let (samples, rate) = decode_mono(path, MAX_SECONDS)?;
+        let grid = rustdaw_analysis::track_beats(&samples, rate, bpm, beats_per_bar)
+            .ok_or_else(|| "keine Schläge".to_string())?;
+        Ok(BeatInfo {
+            first_downbeat: grid.first_downbeat,
+            first_audible: grid.first_audible,
+            bar_seconds: grid.beat_period * f64::from(beats_per_bar.max(1)),
+            confidence: grid.confidence,
+            downbeat_confidence: grid.downbeat_confidence,
+        })
     }
 }
 
@@ -321,6 +334,44 @@ mod tests {
         write_clicks(&file, 128.0, 44_100, 9.0, 2);
         let bpm = AnalysisDetector.detect(&file.0).unwrap();
         assert!((bpm - 128.0).abs() <= 1.0, "{bpm}");
+    }
+
+    #[test]
+    fn the_detector_finds_the_downbeat_after_a_lead_in() {
+        let file = TempWav::new("beats");
+        let rate = 44_100u32;
+        let lead = 0.37;
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let mut writer = WavWriter::create(&file.0, spec).unwrap();
+        let total = (12.0 * f64::from(rate)) as usize;
+        let mut samples = vec![0.0f32; total];
+        for k in 0..20 {
+            let at = ((lead + k as f64 * 0.5) * f64::from(rate)) as usize;
+            for i in 0..400 {
+                if let Some(s) = samples.get_mut(at + i) {
+                    let t = i as f32 / rate as f32;
+                    *s += (std::f32::consts::TAU * 3000.0 * t).sin() * (-t * 900.0).exp();
+                }
+            }
+        }
+        for s in samples {
+            writer.write_sample((s * 20_000.0) as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        let info = AnalysisDetector.beats(&file.0, 120.0, 4).unwrap();
+        assert!((info.first_downbeat - lead).abs() < 0.005, "{info:?}");
+        assert!((info.bar_seconds - 2.0).abs() < 1e-9);
+        assert!(info.confidence > 0.8, "{info:?}");
+        assert!(
+            AnalysisDetector
+                .beats(&fixture("gibt-es-nicht.wav"), 120.0, 4)
+                .is_err()
+        );
     }
 
     #[test]
