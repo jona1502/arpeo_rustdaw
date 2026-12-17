@@ -437,7 +437,9 @@ fn render_with_fader_ramps_and_bypass_fades_does_not_allocate() {
 
 /// Plan mit einem Bereich je Spur ueber die ganze Laenge, Schleife ueber `loop_range`.
 fn song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
-    use rustdaw_engine::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+    use rustdaw_engine::{
+        AudioRegion, ClipAudio, FadeShape, Plan, PlanTrack, RegionFade, TempoTable,
+    };
     use std::sync::Arc;
     let audio = Arc::new(ClipAudio::new(
         (0..len).map(|i| (i % 100) as f32 * 0.002).collect(),
@@ -448,6 +450,16 @@ fn song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
     p.tracks = vec![PlanTrack::default(); 3];
     p.regions = (0..12)
         .map(|i| AudioRegion {
+            fade: RegionFade {
+                in_len: 500,
+                out_len: 700,
+                out_from: 19_300,
+                shape: if i % 2 == 0 {
+                    FadeShape::Linear
+                } else {
+                    FadeShape::EqualPower
+                },
+            },
             start_sample: i as u64 * 3000,
             len_samples: 20_000,
             source_offset_samples: i as u64 * 17,
@@ -1081,6 +1093,7 @@ fn render_with_metronome_clicks_does_not_allocate() {
     // Klicks dicht gesetzt, damit jeder Block welche trifft.
     plan.clicks = (0..400)
         .map(|i| AudioRegion {
+            fade: Default::default(),
             start_sample: i * 1_000,
             len_samples: 1_440,
             source_offset_samples: 0,

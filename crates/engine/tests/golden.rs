@@ -186,6 +186,7 @@ fn plan_clip_and_notes() {
         },
     ];
     p.regions = vec![AudioRegion {
+        fade: Default::default(),
         start_sample: 2_000,
         len_samples: 24_000,
         source_offset_samples: 0,

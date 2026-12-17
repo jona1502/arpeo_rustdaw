@@ -329,6 +329,7 @@ mod tests {
         p.tempo = TempoTable::constant(1.0);
         p.tracks = vec![PlanTrack::default()];
         p.regions = vec![AudioRegion {
+            fade: Default::default(),
             start_sample: 0,
             len_samples: LEN,
             source_offset_samples: 0,

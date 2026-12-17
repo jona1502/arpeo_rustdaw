@@ -18,6 +18,7 @@ fn dc_plan(level: f32) -> Box<Plan> {
     p.tempo = TempoTable::constant(1.0);
     p.tracks = vec![PlanTrack::default()];
     p.regions = vec![AudioRegion {
+        fade: Default::default(),
         start_sample: 0,
         len_samples: LONG,
         source_offset_samples: 0,

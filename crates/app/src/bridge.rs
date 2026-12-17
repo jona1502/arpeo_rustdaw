@@ -2495,6 +2495,7 @@ mod tests {
         let mut plan = rustdaw_engine::Plan::new(id, rate);
         plan.tracks = vec![rustdaw_engine::PlanTrack::default()];
         plan.regions = vec![rustdaw_engine::AudioRegion {
+            fade: Default::default(),
             start_sample: 0,
             len_samples: audio.len() as u64,
             source_offset_samples: 0,
