@@ -21,6 +21,9 @@ pub mod json;
 pub mod loudness;
 #[cfg(feature = "gui")]
 pub mod loudness_port;
+#[cfg(feature = "gui")]
+pub mod master_model;
+pub mod master_sync;
 pub mod offline;
 #[cfg(feature = "gui")]
 pub mod peak_detail;

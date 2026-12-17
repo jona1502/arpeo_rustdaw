@@ -28,6 +28,7 @@ use rustdaw_engine::{Command, CommandSender, Plan, PlanTrack, PlanTrackValue};
 use rustdaw_model::TrackId;
 
 use crate::insert_sync::{InsertMirror, TrackInserts};
+use crate::master_sync::MasterSlots;
 use rustdaw_engine::InsertKind;
 
 /// Eine Nachricht vom Thread des Songs an die Brücke, in der Reihenfolge des Sendens.
@@ -71,6 +72,12 @@ impl PlanOutbox {
     /// Spuren, die fehlen, haben leere Plätze. `false`, wenn die Brücke weg ist.
     pub fn send_inserts(&self, tracks: Vec<TrackInserts>) -> bool {
         self.tx.send(Message::Inserts(tracks)).is_ok()
+    }
+
+    /// Schickt Art und Bypass der Master Plätze, wie das Modell sie gerade trägt. `false`, wenn
+    /// die Brücke weg ist.
+    pub fn send_master(&self, _slots: MasterSlots) -> bool {
+        false
     }
 }
 
@@ -359,6 +366,32 @@ mod tests {
         out.send_plan(plan_with_tracks(3, 1), vec![TrackId(6)]);
         assert_eq!(inbox.deliver(&mut tx), Some(3));
         assert_eq!(inbox.tracks(), &[TrackId(6)], "die Ids des neuesten Plans");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_slots_reach_the_engine_with_the_next_delivery() {
+        use rustdaw_engine::{INSERT_SLOTS, InsertKind, InsertTarget, demo_engine};
+        let (out, mut inbox) = plan_channel();
+        let (mut engine, mut tx) = demo_engine(48_000.0);
+        let mut slots = [None; INSERT_SLOTS];
+        slots[9] = Some((InsertKind::Limiter, false));
+        assert!(out.send_master(slots));
+        assert_eq!(inbox.deliver(&mut tx), None, "kein Plan");
+        engine.render(&mut [0.0; 128]);
+        assert_eq!(
+            engine.insert_kind(InsertTarget::Master, 9),
+            Some(InsertKind::Limiter)
+        );
+        // Eine neue Engine bekommt die Kette beim nächsten Abgleich wieder.
+        let (mut fresh, mut tx) = demo_engine(48_000.0);
+        inbox.engine_changed(48_000);
+        inbox.deliver(&mut tx);
+        fresh.render(&mut [0.0; 128]);
+        assert_eq!(
+            fresh.insert_kind(InsertTarget::Master, 9),
+            Some(InsertKind::Limiter)
+        );
     }
 
     #[test]

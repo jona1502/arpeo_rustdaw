@@ -169,4 +169,23 @@ mod tests {
             assert_eq!(mix_changes(&old, &new), None, "{what}");
         }
     }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_inserts_alone_need_neither_a_plan_nor_live_values() {
+        // Die Master Plätze gehen eigene Wege (`master_sync`), ein neuer Plan wäre nur ein
+        // Tausch ohne Grund.
+        let old = project();
+        let mut new = old.clone();
+        new.master_inserts[0] = rustdaw_model::Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+        new.tracks[1].pan = 0.5;
+        assert_eq!(
+            mix_changes(&old, &new),
+            Some(vec![(1, PlanTrackValue::Pan(0.5))])
+        );
+    }
 }
