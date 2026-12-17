@@ -263,6 +263,10 @@ pub struct PlanTrack {
     /// ihre Effekte samt Zustand, auch wenn ein neuer Plan sie an einen anderen Index legt.
     /// Siehe `plan_mix`.
     pub inserts: Option<usize>,
+    /// Ausgang nach dem Fader: `None` in die Summe vor dem Master, sonst der Index der Plan Spur
+    /// (eines Busses), in deren Bus das Signal geht. [`Plan::normalize`] verwirft Ziele, die es
+    /// nicht gibt, die Spur selbst, Kreise und alles ab `PLAN_MIX_TRACKS`. Siehe `plan_mix`.
+    pub output: Option<usize>,
 }
 
 impl Default for PlanTrack {
@@ -273,6 +277,7 @@ impl Default for PlanTrack {
             mute: false,
             solo: false,
             inserts: None,
+            output: None,
         }
     }
 }
@@ -331,6 +336,10 @@ pub struct Plan {
     /// ohne Schleife darueber, springt sie an den Songanfang und spielt weiter. `None` (leerer
     /// Song) laesst die Position weiterlaufen.
     pub song_end: Option<u64>,
+    /// Reihenfolge, in der die Busse der Spuren bis `PLAN_MIX_TRACKS` ueber ihre Fader laufen:
+    /// jede Spur vor dem Bus, in den sie ausgibt, sonst nach Index. Berechnet
+    /// [`Plan::normalize`] auf der Sendeseite, die Engine rechnet nichts davon im Audio Thread.
+    pub mix_order: Vec<usize>,
 }
 
 impl Plan {
@@ -608,6 +617,59 @@ mod tests {
         let got: Vec<_> = p.tracks.iter().map(|t| t.inserts).collect();
         assert_eq!(got[..5], [Some(3), None, None, None, Some(0)]);
         assert_eq!(got[PLAN_MIX_TRACKS], None, "ohne Bus keine Kette");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn normalize_keeps_valid_outputs_and_drops_self_unknown_far_and_cyclic_ones() {
+        use crate::plan_mix::PLAN_MIX_TRACKS;
+        let mut p = Plan::new(1, 48_000);
+        let to = |o: Option<usize>| PlanTrack {
+            output: o,
+            ..PlanTrack::default()
+        };
+        p.tracks = vec![
+            to(Some(3)),               // 0 in den Bus 3
+            to(Some(1)),               // 1 auf sich selbst
+            to(Some(99)),              // 2 Ziel fehlt
+            to(None),                  // 3 Bus auf den Master
+            to(Some(5)),               // 4 Kreis mit 5
+            to(Some(4)),               // 5 Kreis mit 4
+            to(Some(PLAN_MIX_TRACKS)), // 6 Ziel hinter dem Mixer
+        ];
+        p.tracks.resize(PLAN_MIX_TRACKS + 1, PlanTrack::default());
+        p.tracks[PLAN_MIX_TRACKS].output = Some(3); // Spur hinter dem Mixer
+        p.normalize();
+        let got: Vec<_> = p.tracks.iter().map(|t| t.output).collect();
+        assert_eq!(got[0], Some(3));
+        assert_eq!(got[1..4], [None, None, None]);
+        // Der Kreis bricht an der ersten Spur, die ihn schliesst, die andere Kante bleibt.
+        assert_eq!(got[4..6], [None, Some(4)]);
+        assert_eq!(got[6], None);
+        assert_eq!(got[PLAN_MIX_TRACKS], None, "ohne Bus kein Ausgang");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn mix_order_puts_every_track_before_its_bus() {
+        use crate::plan_mix::PLAN_MIX_TRACKS;
+        let mut p = Plan::new(1, 48_000);
+        let to = |o: Option<usize>| PlanTrack {
+            output: o,
+            ..PlanTrack::default()
+        };
+        // 0 -> 2 -> 1 -> Master, 3 -> 1, 4 direkt.
+        p.tracks = vec![to(Some(2)), to(None), to(Some(1)), to(Some(1)), to(None)];
+        p.normalize();
+        assert_eq!(p.mix_order, vec![0, 2, 3, 1, 4]);
+        // Ohne Ausgaenge ist es die Reihenfolge der Spuren, hoechstens bis zum Mixer.
+        let mut flat = Plan::new(2, 48_000);
+        flat.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS + 3];
+        flat.normalize();
+        assert_eq!(flat.mix_order, (0..PLAN_MIX_TRACKS).collect::<Vec<_>>());
+        let mut empty = Plan::new(3, 48_000);
+        empty.normalize();
+        assert!(empty.mix_order.is_empty());
     }
 
     #[test]
