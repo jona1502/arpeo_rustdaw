@@ -103,6 +103,7 @@ impl MockDevices {
                     input: Some(Self::SYSTEM.to_owned()),
                     sample_rate: Some(48_000),
                     buffer: Some(128),
+                    input_channels: None,
                 },
                 queue: VecDeque::new(),
             }),
@@ -255,6 +256,7 @@ mod tests {
             input: Some("Mock Line In".into()),
             sample_rate: Some(44_100),
             buffer: Some(256),
+            input_channels: None,
         };
         devices.apply(&wanted);
         let events = drain(&devices);

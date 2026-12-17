@@ -100,12 +100,16 @@ impl DeviceList {
 pub struct AudioSelection {
     /// Ausgabegerät.
     pub output: Option<String>,
-    /// Eingabegerät. Es wird nur gemerkt, aufgenommen wird noch nicht.
+    /// Eingabegerät für Aufnahme und Mithören.
     pub input: Option<String>,
     /// Sample Rate in Hz.
     pub sample_rate: Option<u32>,
     /// Feste Puffergröße in Samples.
     pub buffer: Option<u32>,
+    /// Gewählte Eingangskanäle als Schlüssel (`mono1`, `mono2`, `stereo1`, …, eins basiert),
+    /// `None` für die Voreinstellung (Mono 1 bei einem Kanal, sonst Stereo 1+2). Das Format
+    /// gehört der app (`audio.conf`), das Fenster reicht den Schlüssel nur durch.
+    pub input_channels: Option<String>,
 }
 
 /// Was der laufende Stream misst. Beides kann fehlen, solange noch kein Block lief oder der

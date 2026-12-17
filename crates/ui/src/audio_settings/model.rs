@@ -376,6 +376,33 @@ impl SettingsModel {
         Some(format!("Gerät: {}", device.hardware_name()))
     }
 
+    /// Wie viele Eingänge das gewählte Eingabegerät hat (die größte Kanalzahl), 0 unbekannt.
+    pub fn input_channel_count(&self) -> u16 {
+        0
+    }
+
+    /// Einträge des Feldes Eingangskanäle.
+    pub fn channel_items(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Gewählter Eintrag des Feldes Eingangskanäle, ohne Wahl die Voreinstellung.
+    pub fn channel_selected(&self) -> Option<usize> {
+        None
+    }
+
+    /// Wählt die Eingangskanäle `index` aus [`Self::channel_items`]. Liefert, ob sich etwas
+    /// geändert hat.
+    pub fn choose_channels(&mut self, index: usize) -> bool {
+        let _ = index;
+        false
+    }
+
+    /// Die Zeile unter dem Feld Eingangskanäle: wie viele Eingänge das Gerät hat.
+    pub fn input_channels_text(&self) -> Option<String> {
+        None
+    }
+
     /// Beginnt eine neue Geräteabfrage. Liefert `false`, wenn schon eine läuft.
     pub fn begin_refresh(&mut self) -> bool {
         !std::mem::replace(&mut self.loading, true)
@@ -452,6 +479,7 @@ mod tests {
             input: Some("Mikro".into()),
             sample_rate: Some(48_000),
             buffer: Some(128),
+            input_channels: None,
         }
     }
 
@@ -506,9 +534,93 @@ mod tests {
             input: Some("default".into()),
             sample_rate: Some(48_000),
             buffer: Some(128),
+            input_channels: None,
         });
         m.set_devices(Ok(friendly_list()));
         m
+    }
+
+    /// Liste mit einem Interface (4 Eingänge) und einem Mikro mit einem Eingang.
+    fn interface_list() -> DeviceList {
+        let mut l = list();
+        l.inputs[0].channels = vec![1, 2, 4];
+        l.inputs[0].name = "Interface".into();
+        l.inputs[1].channels = vec![1];
+        l.inputs[1].name = "Mikro".into();
+        l
+    }
+
+    fn with_interface() -> SettingsModel {
+        let mut m = SettingsModel::new(AudioSelection {
+            input: Some("Interface".into()),
+            ..running()
+        });
+        m.set_devices(Ok(interface_list()));
+        m
+    }
+
+    #[test]
+    fn the_channel_field_lists_the_choices_of_the_input_device() {
+        let m = with_interface();
+        assert_eq!(m.input_channel_count(), 4);
+        let items = m.channel_items();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0], "Mono Eingang 1");
+        assert_eq!(items[5], "Stereo 3+4");
+        assert_eq!(m.channel_selected(), Some(4), "Voreinstellung Stereo 1+2");
+        assert_eq!(
+            m.input_channels_text().as_deref(),
+            Some("Das Gerät hat 4 Eingänge")
+        );
+    }
+
+    #[test]
+    fn a_one_input_device_defaults_to_mono_1() {
+        let mut m = SettingsModel::new(AudioSelection {
+            input: Some("Mikro".into()),
+            ..running()
+        });
+        m.set_devices(Ok(interface_list()));
+        assert_eq!(m.channel_items(), ["Mono Eingang 1"]);
+        assert_eq!(m.channel_selected(), Some(0));
+    }
+
+    #[test]
+    fn choosing_channels_changes_the_draft_and_allows_apply() {
+        let mut m = with_interface();
+        assert!(!m.can_apply());
+        assert!(m.choose_channels(1));
+        assert_eq!(m.draft().input_channels.as_deref(), Some("mono2"));
+        assert_eq!(m.channel_selected(), Some(1));
+        assert!(m.can_apply());
+        assert!(!m.choose_channels(1), "gleiche Wahl ändert nichts");
+        assert!(!m.choose_channels(99), "unbekannter Eintrag");
+        // Die Voreinstellung wird als "keine Wahl" gemerkt.
+        assert!(m.choose_channels(4));
+        assert_eq!(m.draft().input_channels, None);
+        assert!(!m.can_apply());
+    }
+
+    #[test]
+    fn a_new_input_device_resets_the_channel_choice() {
+        let mut m = with_interface();
+        m.choose_channels(3);
+        assert_eq!(m.draft().input_channels.as_deref(), Some("mono4"));
+        let at = m.input_items().iter().position(|n| n == "Mikro").unwrap();
+        assert!(m.choose_input(at));
+        assert_eq!(m.draft().input_channels, None);
+        assert_eq!(m.input_channel_count(), 1);
+    }
+
+    #[test]
+    fn applied_channels_come_back_into_the_model() {
+        let mut m = with_interface();
+        m.choose_channels(0);
+        let sent = m.begin_apply().unwrap();
+        assert_eq!(sent.input_channels.as_deref(), Some("mono1"));
+        m.applied_ok(sent);
+        assert_eq!(m.channel_selected(), Some(0));
+        assert!(!m.can_apply());
     }
 
     fn loaded() -> SettingsModel {

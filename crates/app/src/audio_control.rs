@@ -282,6 +282,7 @@ impl AudioController {
                 input: conf.input.clone(),
                 sample_rate: Some(running.sample_rate),
                 buffer: running.buffer,
+                input_channels: None,
             },
             queue: notices.into_iter().map(AudioEvent::Notice).collect(),
             devices: None,
@@ -422,6 +423,7 @@ impl AudioController {
             input: wanted.input,
             sample_rate: Some(opened.sample_rate),
             buffer: opened.buffer,
+            input_channels: None,
         };
         let mut state = self.state.borrow_mut();
         state.current = selection.clone();
@@ -734,6 +736,7 @@ mod tests {
         };
         let conf = AudioConf {
             input: Some("Mikro".into()),
+            input_channels: Some(crate::input_channels::InputChannels::Stereo(2)),
             ..AudioConf::default()
         };
         (
@@ -771,6 +774,7 @@ mod tests {
                 input: Some("Mikro".into()),
                 sample_rate: Some(48_000),
                 buffer: Some(128),
+                input_channels: Some("stereo3".into()),
             }
         );
         assert_eq!(c.dropouts(), Some(0));
@@ -876,6 +880,7 @@ mod tests {
             input: Some("Line".into()),
             sample_rate: Some(96_000),
             buffer: Some(256),
+            input_channels: Some("mono2".into()),
         };
         c.complete_apply(wanted.clone(), opened, handle);
 
@@ -896,6 +901,9 @@ mod tests {
         assert_eq!(saved.conf.input.as_deref(), Some("Line"));
         assert_eq!(saved.conf.sample_rate, Some(96_000));
         assert_eq!(saved.conf.buffer, Some(256));
+        let mono2 = Some(crate::input_channels::InputChannels::Mono(1));
+        assert_eq!(saved.conf.input_channels, mono2);
+        assert_eq!(core.borrow().record_channels(), mono2);
         // Befehle gehen jetzt an die neue Engine, nicht mehr an die alte.
         core.borrow_mut().send(Command::ToggleStep {
             track: TrackId(2),
