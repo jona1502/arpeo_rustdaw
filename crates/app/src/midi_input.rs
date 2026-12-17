@@ -11,7 +11,7 @@
 //! [`MidiBackend`], Tests nehmen einen falschen Port und öffnen nie ein echtes Gerät.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,15 +50,38 @@ pub enum MidiMsg {
 /// Liest eine MIDI Nachricht. Alles außer Note Ein und Aus und "alle Noten aus" ist `None`,
 /// ebenso kaputte oder abgeschnittene Nachrichten.
 pub fn parse(bytes: &[u8]) -> Option<MidiMsg> {
-    let _ = bytes;
-    None
+    let (&status, data) = bytes.split_first()?;
+    let (a, b) = match data {
+        [a, b] if *a < 0x80 && *b < 0x80 => (*a, *b),
+        _ => return None,
+    };
+    match status & 0xF0 {
+        0x90 if b > 0 => Some(MidiMsg::On {
+            pitch: a,
+            velocity: b,
+        }),
+        0x90 | 0x80 => Some(MidiMsg::Off { pitch: a }),
+        0xB0 if a == 123 || a == 120 => Some(MidiMsg::AllOff),
+        _ => None,
+    }
 }
 
 /// Der Name eines Ports ohne die Adresse am Ende ("20:0"), die ALSA bei jedem Anstecken neu
 /// vergibt. So findet die Wahl den Port wieder.
 pub fn stable_name(name: &str) -> &str {
-    name
+    let Some((head, tail)) = name.rsplit_once(' ') else {
+        return name;
+    };
+    let is_addr = tail.split_once(':').is_some_and(|(c, p)| {
+        !c.is_empty()
+            && !p.is_empty()
+            && [c, p].iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if is_addr { head } else { name }
 }
+
+/// Der Callback eines Ports: bekommt die Bytes jeder Nachricht.
+pub type OnMessage = Box<dyn FnMut(&[u8]) + Send>;
 
 /// Der Zugang zu den MIDI Ports des Systems.
 pub trait MidiBackend {
@@ -67,11 +90,7 @@ pub trait MidiBackend {
 
     /// Öffnet den Port `port` (ein Name aus [`Self::ports`]). `on_message` bekommt jede
     /// Nachricht im Thread des Backends. Die Verbindung hält, bis sie fallen gelassen wird.
-    fn connect(
-        &self,
-        port: &str,
-        on_message: Box<dyn FnMut(&[u8]) + Send>,
-    ) -> Result<Box<dyn Connection>, String>;
+    fn connect(&self, port: &str, on_message: OnMessage) -> Result<Box<dyn Connection>, String>;
 }
 
 /// Eine offene Verbindung, beim Fallenlassen geschlossen.
@@ -86,11 +105,7 @@ impl MidiBackend for NoMidi {
         Vec::new()
     }
 
-    fn connect(
-        &self,
-        _port: &str,
-        _on_message: Box<dyn FnMut(&[u8]) + Send>,
-    ) -> Result<Box<dyn Connection>, String> {
+    fn connect(&self, _port: &str, _on_message: OnMessage) -> Result<Box<dyn Connection>, String> {
         Err("kein MIDI System".to_owned())
     }
 }
@@ -120,18 +135,51 @@ impl MidiRouter {
     /// Die Ereignisse für die Engine zu dieser Nachricht. Wechselt das Ziel, klingt zuerst die
     /// alte Spur aus. Ohne Ziel bekommt die Engine nichts.
     pub fn route(&mut self, msg: MidiMsg) -> Vec<LiveNote> {
-        let _ = (msg, &self.target, &self.last);
-        Vec::new()
+        let target = self.target.load(Ordering::Relaxed);
+        let target = (target != NO_TARGET).then_some(target);
+        let mut out = Vec::new();
+        if target != self.last {
+            out.extend(self.release());
+            self.last = target;
+        }
+        let Some(track) = target else {
+            return out;
+        };
+        out.push(match msg {
+            MidiMsg::On { pitch, velocity } => LiveNote::on(track, pitch, velocity),
+            MidiMsg::Off { pitch } => LiveNote::off(track, pitch),
+            MidiMsg::AllOff => LiveNote::all_off(track),
+        });
+        out
     }
 
     /// Das Ausklingen der zuletzt gespielten Spur, einmal (Port weg, Eingang aus).
     pub fn release(&mut self) -> Vec<LiveNote> {
-        Vec::new()
+        self.last
+            .take()
+            .map(LiveNote::all_off)
+            .into_iter()
+            .collect()
     }
 
     /// Eine Nachricht aus dem Callback des Ports.
     fn handle(&mut self, bytes: &[u8]) {
-        let _ = (bytes, &self.slot, &self.played);
+        let Some(msg) = parse(bytes) else {
+            return;
+        };
+        // Voll heißt: die Oberfläche holt nicht ab. Dann geht nur die Erfassung verloren.
+        match msg {
+            MidiMsg::On { pitch, velocity } => {
+                let _ = self.played.try_send((pitch, velocity));
+            }
+            MidiMsg::Off { pitch } => {
+                let _ = self.played.try_send((pitch, 0));
+            }
+            MidiMsg::AllOff => {}
+        }
+        for note in self.route(msg) {
+            push_live(&self.slot, note);
+        }
     }
 
     fn push_release(&mut self) {
@@ -193,7 +241,14 @@ impl MidiHub {
 
     /// Die Namen der Ports ohne Adresse und ohne Doppelte, für die Auswahl.
     pub fn list(&self) -> Vec<String> {
-        Vec::new()
+        let mut out: Vec<String> = Vec::new();
+        for port in self.backend.ports() {
+            let name = stable_name(&port);
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_owned());
+            }
+        }
+        out
     }
 
     /// Der gewählte Port, `None` ist aus.
@@ -209,21 +264,54 @@ impl MidiHub {
 
     /// Wählt den Port oder `None` für aus. Ein neuer Port ersetzt den alten.
     pub fn set_input(&mut self, name: Option<String>) {
-        let _ = (name, self.state, &self.active);
-        self.wanted = None;
+        if name == self.wanted && self.state != State::Waiting {
+            return;
+        }
+        let was_on = self.wanted.is_some();
+        self.disconnect();
+        self.wanted = name;
+        self.last_check = Instant::now();
+        match self.wanted.clone() {
+            None => {
+                self.state = State::Off;
+                if was_on {
+                    self.status.push("MIDI Eingang aus".to_owned());
+                }
+            }
+            Some(name) => self.connect(&name, true),
+        }
     }
 
     /// Sieht nach, ob der gewählte Port noch da ist (höchstens alle paar Sekunden). Ein
     /// verschwundener Port wird getrennt und gemeldet, ein zurückgekehrter neu verbunden.
     pub fn poll(&mut self, now: Instant) {
-        let _ = (now, CHECK_EVERY, self.last_check);
+        let Some(name) = self.wanted.clone() else {
+            return;
+        };
+        if now.saturating_duration_since(self.last_check) < CHECK_EVERY {
+            return;
+        }
+        self.last_check = now;
+        let present = self.find(&name).is_some();
+        match (self.state, present) {
+            (State::Connected, false) => {
+                self.disconnect();
+                self.state = State::Waiting;
+                self.status.push(format!("MIDI Eingang getrennt: {name}"));
+            }
+            (State::Waiting, true) => self.connect(&name, false),
+            _ => {}
+        }
     }
 
     /// Die seit dem letzten Aufruf gespielten Noten (Tonhöhe, Anschlag, 0 beim Loslassen),
     /// für den Erfassen Ring der Oberfläche.
     pub fn take_played(&mut self) -> Vec<(u8, u8)> {
-        let _ = (&self.played_rx, &self.played_tx, TryRecvError::Empty);
-        Vec::new()
+        let mut out = Vec::new();
+        while let Ok(note) = self.played_rx.try_recv() {
+            out.push(note);
+        }
+        out
     }
 
     /// Die Meldungen für die Statuszeile seit dem letzten Aufruf, älteste zuerst.
@@ -233,19 +321,61 @@ impl MidiHub {
 
     /// Der volle Name des Ports mit dem stabilen Namen `name`.
     fn find(&self, name: &str) -> Option<String> {
-        let _ = (name, &self.backend);
-        None
+        self.backend
+            .ports()
+            .into_iter()
+            .find(|p| stable_name(p) == name)
     }
 
     /// Öffnet den Port. `report_missing`: fehlt er, kommt eine Meldung (beim Wählen, nicht bei
     /// jeder Prüfung).
     fn connect(&mut self, name: &str, report_missing: bool) {
-        let _ = (name, report_missing, Mutex::new(0), Arc::new(0));
+        let Some(full) = self.find(name) else {
+            self.state = State::Waiting;
+            if report_missing {
+                self.status
+                    .push(format!("MIDI Eingang nicht gefunden: {name}"));
+            }
+            return;
+        };
+        let router = Arc::new(Mutex::new(MidiRouter::new(
+            Arc::clone(&self.slot),
+            Arc::clone(&self.target),
+            self.played_tx.clone(),
+        )));
+        let callback = {
+            let router = Arc::clone(&router);
+            Box::new(move |bytes: &[u8]| {
+                if let Ok(mut router) = router.lock() {
+                    router.handle(bytes);
+                }
+            })
+        };
+        match self.backend.connect(&full, callback) {
+            Ok(conn) => {
+                self.state = State::Connected;
+                self.active = Some(Active {
+                    router,
+                    _conn: conn,
+                });
+                self.status.push(format!("MIDI Eingang verbunden: {name}"));
+            }
+            Err(err) => {
+                self.state = State::Waiting;
+                self.status
+                    .push(format!("MIDI Eingang nicht geöffnet: {name} ({err})"));
+            }
+        }
     }
 
     /// Schließt die Verbindung und lässt gehaltene Noten ausklingen.
     fn disconnect(&mut self) {
-        self.active = None;
+        // Die Verbindung schließt beim Fallenlassen von `active`.
+        if let Some(active) = self.active.take()
+            && let Ok(mut router) = active.router.lock()
+        {
+            router.push_release();
+        }
     }
 }
 
@@ -286,7 +416,7 @@ impl MidiBackend for MidirBackend {
     fn connect(
         &self,
         port: &str,
-        mut on_message: Box<dyn FnMut(&[u8]) + Send>,
+        mut on_message: OnMessage,
     ) -> Result<Box<dyn Connection>, String> {
         let input = midir::MidiInput::new(CLIENT_NAME).map_err(|e| e.to_string())?;
         let found = input
@@ -333,16 +463,18 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
 
+    type Sink = Arc<Mutex<Option<OnMessage>>>;
+
     /// Ein falscher Port: kein Geraet, die Nachrichten schiebt der Test selbst hinein.
     #[derive(Clone, Default)]
     struct Fake {
         ports: Arc<Mutex<Vec<String>>>,
-        sink: Arc<Mutex<Option<Box<dyn FnMut(&[u8]) + Send>>>>,
+        sink: Sink,
         opened: Arc<Mutex<Vec<String>>>,
         refuse: Arc<AtomicBool>,
     }
 
-    struct FakeConn(Arc<Mutex<Option<Box<dyn FnMut(&[u8]) + Send>>>>);
+    struct FakeConn(Sink);
 
     impl Connection for FakeConn {}
 
@@ -387,7 +519,7 @@ mod tests {
         fn connect(
             &self,
             port: &str,
-            on_message: Box<dyn FnMut(&[u8]) + Send>,
+            on_message: OnMessage,
         ) -> Result<Box<dyn Connection>, String> {
             if self.refuse.load(Ordering::Relaxed) || !self.ports().iter().any(|p| p == port) {
                 return Err("Port nicht erreichbar".into());
