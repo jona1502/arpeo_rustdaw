@@ -4,8 +4,10 @@
 
 pub mod full;
 pub mod layout;
+pub mod master;
 pub mod menu;
 pub mod meters;
+pub mod output;
 pub mod strip;
 pub mod view;
 pub mod wiring;
@@ -32,7 +34,12 @@ pub enum InsertChoice {
 /// Effekte, bei belegtem nur "Entfernen" (wie das Chip Menü der Spurliste, ohne Bypass und
 /// Verschieben). Leer, wenn der Platz nicht existiert.
 pub fn slot_menu(track: &rustdaw_model::Track, slot: usize) -> Vec<InsertChoice> {
-    match track.inserts.get(slot) {
+    slot_menu_of(&track.inserts, slot)
+}
+
+/// Wie [`slot_menu`], für beliebige Plätze (etwa die des Masters).
+pub fn slot_menu_of(slots: &[rustdaw_model::Slot], slot: usize) -> Vec<InsertChoice> {
+    match slots.get(slot) {
         None => Vec::new(),
         Some(rustdaw_model::Slot::Empty) => (0..EFFECTS.len()).map(InsertChoice::Effect).collect(),
         Some(rustdaw_model::Slot::Plugin { .. }) => vec![InsertChoice::Remove],

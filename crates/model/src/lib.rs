@@ -17,6 +17,7 @@ mod clip;
 mod id;
 mod param;
 mod project;
+mod route;
 mod time;
 mod track;
 
@@ -24,6 +25,7 @@ pub use clip::{Clip, ClipContent, Note};
 pub use id::{AssetId, ClipId, ParamId, SectionId, TrackId};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
 pub use project::{ChordMark, Project, Section};
+pub use route::RouteError;
 pub use time::{
     BarBeat, DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, TempoMap, TempoPoint, Tick, TimeSig,
     TimeSigChange, TimeSigError,

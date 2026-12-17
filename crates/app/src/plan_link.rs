@@ -18,6 +18,10 @@
 //! er an die Engine geht, und schickt danach den Unterschied als Insert Befehle (siehe
 //! [`crate::insert_sync`]).
 //!
+//! Die Master Inserts (Art und Bypass aus dem Modell) laufen ebenfalls über diesen Kanal,
+//! `deliver` gleicht sie nach Plan und Live Werten mit der Engine ab (siehe
+//! [`crate::master_sync`]).
+//!
 //! In die andere Richtung meldet die Brücke über [`PlanInbox::engine_changed`] die Rate einer neu
 //! eingehängten Engine. Der Thread des Songs lädt dann auf diese Rate und baut den Plan neu, denn
 //! die neue Engine hat noch keinen.
@@ -28,6 +32,7 @@ use rustdaw_engine::{Command, CommandSender, Plan, PlanTrack, PlanTrackValue};
 use rustdaw_model::TrackId;
 
 use crate::insert_sync::{InsertMirror, TrackInserts};
+use crate::master_sync::{MasterMirror, MasterSlots};
 use rustdaw_engine::InsertKind;
 
 /// Eine Nachricht vom Thread des Songs an die Brücke, in der Reihenfolge des Sendens.
@@ -41,6 +46,8 @@ enum Message {
     Live(Vec<(usize, PlanTrackValue)>),
     /// Art und Bypass der Insert Plätze aller Spuren aus dem Modell.
     Inserts(Vec<TrackInserts>),
+    /// Art und Bypass der Master Plätze aus dem Modell.
+    Master(MasterSlots),
 }
 
 /// Seite des Songs: schickt fertige Pläne und Live Werte an die Brücke. Kehrt sofort zurück.
@@ -72,6 +79,12 @@ impl PlanOutbox {
     pub fn send_inserts(&self, tracks: Vec<TrackInserts>) -> bool {
         self.tx.send(Message::Inserts(tracks)).is_ok()
     }
+
+    /// Schickt Art und Bypass der Master Plätze, wie das Modell sie gerade trägt. `false`, wenn
+    /// die Brücke weg ist.
+    pub fn send_master(&self, slots: MasterSlots) -> bool {
+        self.tx.send(Message::Master(slots)).is_ok()
+    }
 }
 
 /// Seite der Brücke: nimmt Pläne und Live Werte an und reicht sie an die Engine.
@@ -87,6 +100,8 @@ pub struct PlanInbox {
     rate_listener: Option<Box<dyn FnMut(u32)>>,
     /// Abgleich der Inserts mit der Engine.
     inserts: InsertMirror,
+    /// Abgleich der Master Inserts mit der Engine.
+    master: MasterMirror,
 }
 
 /// Ein neuer Kanal für Pläne.
@@ -101,6 +116,7 @@ pub fn plan_channel() -> (PlanOutbox, PlanInbox) {
             tracks: Vec::new(),
             rate_listener: None,
             inserts: InsertMirror::new(),
+            master: MasterMirror::new(),
         },
     )
 }
@@ -132,6 +148,7 @@ impl PlanInbox {
                     self.live.extend(values);
                 }
                 Message::Inserts(tracks) => self.inserts.set_model(tracks),
+                Message::Master(slots) => self.master.set_model(slots),
             }
         }
     }
@@ -173,6 +190,7 @@ impl PlanInbox {
             let _ = tx.send(Command::SetPlanTrack { track, value });
         }
         self.inserts.reconcile(tx);
+        self.master.reconcile(tx);
         tx.reclaim();
         delivered
     }
@@ -209,6 +227,8 @@ impl PlanInbox {
     pub fn engine_changed(&mut self, sample_rate: u32) {
         // Die neue Engine hat leere Ketten, der nächste Abgleich baut sie aus dem Soll neu auf.
         self.inserts.engine_reset();
+        // Die neue Engine hat eine leere Master Kette, der nächste Abgleich baut sie neu auf.
+        self.master.engine_reset();
         if let Some(listener) = &mut self.rate_listener {
             listener(sample_rate);
         }
@@ -359,6 +379,31 @@ mod tests {
         out.send_plan(plan_with_tracks(3, 1), vec![TrackId(6)]);
         assert_eq!(inbox.deliver(&mut tx), Some(3));
         assert_eq!(inbox.tracks(), &[TrackId(6)], "die Ids des neuesten Plans");
+    }
+
+    #[test]
+    fn master_slots_reach_the_engine_with_the_next_delivery() {
+        use rustdaw_engine::{INSERT_SLOTS, InsertKind, InsertTarget, demo_engine};
+        let (out, mut inbox) = plan_channel();
+        let (mut engine, mut tx) = demo_engine(48_000.0);
+        let mut slots = [None; INSERT_SLOTS];
+        slots[9] = Some((InsertKind::Limiter, false));
+        assert!(out.send_master(slots));
+        assert_eq!(inbox.deliver(&mut tx), None, "kein Plan");
+        engine.render(&mut [0.0; 128]);
+        assert_eq!(
+            engine.insert_kind(InsertTarget::Master, 9),
+            Some(InsertKind::Limiter)
+        );
+        // Eine neue Engine bekommt die Kette beim nächsten Abgleich wieder.
+        let (mut fresh, mut tx) = demo_engine(48_000.0);
+        inbox.engine_changed(48_000);
+        inbox.deliver(&mut tx);
+        fresh.render(&mut [0.0; 128]);
+        assert_eq!(
+            fresh.insert_kind(InsertTarget::Master, 9),
+            Some(InsertKind::Limiter)
+        );
     }
 
     #[test]

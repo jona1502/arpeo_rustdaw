@@ -2,7 +2,7 @@
 
 use crate::id::{ClipId, SectionId, TrackId};
 use crate::time::{TempoMap, Tick};
-use crate::track::{Rgb, Track};
+use crate::track::{INSERT_SLOTS, Rgb, Slot, Track};
 
 /// Ein benannter Abschnitt des Songs (Strophe, Refrain, Bridge).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +55,9 @@ pub struct Project {
     pub chords: Vec<ChordMark>,
     /// Schleife als `[start, ende)`, `None` ohne Schleife.
     pub loop_range: Option<(Tick, Tick)>,
+    /// Insert Plätze A bis J des Masters, hinter der Summe aller Spuren. Ein Projekt ohne
+    /// diese Angabe (älterer Stand) hat lauter freie Plätze, siehe [`Default`].
+    pub master_inserts: [Slot; INSERT_SLOTS],
     next_track: u32,
     next_clip: u32,
     next_section: u32,
@@ -144,6 +147,8 @@ mod tests {
         assert!(project.sections.is_empty());
         assert!(project.chords.is_empty());
         assert_eq!(project.loop_range, None);
+        assert_eq!(project.master_inserts.len(), INSERT_SLOTS);
+        assert!(project.master_inserts.iter().all(|s| *s == Slot::Empty));
     }
 
     #[test]

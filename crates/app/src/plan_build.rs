@@ -16,7 +16,8 @@
 //! * Kein Dehnen: das Material läuft in Originalgeschwindigkeit, der Bereich endet spätestens am
 //!   Ende des Materials.
 //! * Spuren in der Reihenfolge des Projekts, der Index im Plan ist der Index in
-//!   `Project::tracks`.
+//!   `Project::tracks`. Der Ausgang einer Spur (`Track::output`) wird zum Index ihres Busses im
+//!   Plan, ein Ausgang, den `Project::check_output` ablehnt, geht auf den Master.
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
 //!   Generation meldet, baut die app den Plan neu.
 //! * MIDI Clips (Schritt 6) werden zu Noten Ereignissen: Beginn des Clips plus Tick der Note,
@@ -30,7 +31,7 @@
 use std::sync::Arc;
 
 use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent, Plan, PlanTrack, TempoTable};
-use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick};
+use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +88,7 @@ pub fn build_plan(
             solo: t.solo,
             // Die Kette vergibt die Brücke je `TrackId` (`insert_sync`).
             inserts: None,
+            output: plan_output(project, t),
         })
         .collect();
     for (index, track) in project.tracks.iter().enumerate() {
@@ -135,6 +137,14 @@ pub fn build_plan(
         .max()
         .map(|end| plan.tempo.tick_to_sample(end.0));
     plan
+}
+
+/// Index der Plan Spur, in deren Bus die Spur ausgibt. `None` (Master), wenn das Modell den
+/// Ausgang ablehnen würde (kein Bus, die Spur selbst, ein Kreis, ein verschwundenes Ziel).
+fn plan_output(project: &Project, track: &Track) -> Option<usize> {
+    let target = track.output?;
+    project.check_output(track.id, Some(target)).ok()?;
+    project.tracks.iter().position(|t| t.id == target)
 }
 
 /// Hängt Ein und Aus jeder Note von `clip` an, am Clip Ende abgeschnitten.
@@ -704,5 +714,60 @@ pub(crate) mod tests {
         );
         tx.reclaim();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outputs_become_plan_indices_and_bad_targets_go_to_the_master() {
+        let mut p = project(120.0);
+        let mut add = |name: &str, kind| {
+            let id = p.next_track_id();
+            p.tracks.push(Track::new(id, name, Rgb(1, 2, 3), kind));
+            id
+        };
+        let room = add("Room", TrackKind::Bus);
+        add("Keys", TrackKind::Midi);
+        let hall = add("Hall", TrackKind::Bus);
+        // a -> Hall -> Room, Keys auf eine Midi Spur (ungültig), Room auf sich selbst (ungültig).
+        p.tracks[0].output = Some(hall);
+        p.tracks[1].output = Some(room);
+        p.tracks[2].output = Some(p.tracks[0].id);
+        p.tracks[3].output = Some(room);
+        let plan = build_plan(1, SR, &p, &[], |_| None);
+        let got: Vec<_> = plan.tracks.iter().map(|t| t.output).collect();
+        assert_eq!(got, [Some(3), None, None, Some(1)]);
+        // Ein Ziel, das es nicht mehr gibt, geht auf den Master.
+        p.tracks.remove(1);
+        let plan = build_plan(2, SR, &p, &[], |_| None);
+        assert_eq!(plan.tracks[0].output, Some(2), "Hall rückt auf Index 2");
+        assert_eq!(plan.tracks[2].output, None, "Room fehlt");
+    }
+
+    #[test]
+    fn a_midi_track_routed_to_a_bus_sounds_through_the_bus_fader() {
+        use crate::offline::render_aligned;
+        use rustdaw_engine::{Command, demo_engine};
+        let render = |bus_db: f32| {
+            let mut p = project(120.0);
+            p.tracks[0].kind = TrackKind::Midi;
+            let id = p.next_track_id();
+            let mut bus = Track::new(id, "Bus", Rgb(1, 2, 3), TrackKind::Bus);
+            bus.volume_db = bus_db;
+            p.tracks.push(bus);
+            p.tracks[0].output = Some(id);
+            add_midi_clip(&mut p, 0, (0, 1_920, 0), &[(0, 960, 60, 127)]);
+            let plan = build_plan(1, SR, &p, &[], |_| None);
+            let (mut engine, mut tx) = demo_engine(SR as f32);
+            tx.set_plan(Box::new(plan)).unwrap();
+            tx.send(Command::Play).unwrap();
+            let out = render_aligned(&mut engine, SR, 12_000);
+            out.left.iter().map(|s| s * s).sum::<f32>()
+        };
+        let unity = render(0.0);
+        let quieter = render(-6.0);
+        assert!(unity > 1.0, "der Bus klingt: {unity}");
+        let ratio = quieter / unity;
+        // -6 dB auf dem Bus sind ein Viertel der Energie.
+        assert!((ratio - 0.251).abs() < 0.01, "{ratio}");
+        assert_eq!(render(f32::NEG_INFINITY), 0.0, "Bus zu, alles still");
     }
 }

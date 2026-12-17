@@ -109,3 +109,19 @@ Der Entwurf beatidee1.1 zeigt in der Kopfleiste der Piano Roll Arp, Strum und Hu
 * Beim EQ steht darüber die Kurve von 20 Hz bis 20 kHz und -12 bis +12 dB mit einem Punkt je eingeschaltetem Band. Die Rechnung ist die des EQ Fensters (`eq_curve`, RBJ Biquads wie `dsp::biquad`). `mixer/full/eq_plot.rs` hält die Kurve in einem Puffer fester Größe und rechnet nur bei geänderten Bändern neu. Der Mixer zeichnet bei jedem Meter Takt, deshalb wird beim Malen nicht gerechnet. Die Regler sind eigene Ansichten und entstehen nur beim Wechsel von Spur, Reiter oder Theme.
 * Abweichungen vom Entwurf: alle zehn Insert Plätze statt nur der belegten, mit Buchstabe und Knopf Entfernen aus den Slot Bausteinen. Die Sends zeigen zusätzlich Pan. Die Bandpunkte der Kurve lassen sich noch nicht ziehen. Die Effektwerte hängen wie bisher am Platz, nach dem Verschieben eines Inserts beginnt der Effekt am neuen Platz bei seinen Standardwerten (die Werte sind nicht im Modell).
 * Logik ohne gpui in `mixer/full/inspector_state.rs`, `eq_plot.rs` und `insert_move.rs`, Ansicht in `mixer/full/inspector.rs`. Keine Änderung an `model`, `protocol` und `engine`. Nicht von Hand geprüft: Aussehen gegen den Entwurf, Ziehen im Insert Stack samt Vorschau und Rahmen am Ziel, Mausrad über Pegel und Pan der Sends, Regler im Reiter und Gleichlauf mit einem offenen Effektfenster, Einklappen und Wiederherstellen nach dem Neustart, Scrollen der Spalte bei kleiner Fensterhöhe.
+
+## Nachtrag: Master Inserts im Mixer (17.12.2026)
+
+* Der Master hat jetzt zehn Insert Plätze im Modell (`Project::master_inserts`, ADR 0010). Im Vollbild Mixer zeigt der Master Kanalzug sie wie eine Spur: kompakt im Reiter Channels, alle zehn im Reiter Inserts, mit "+" Menü, Ring für Bypass und "Entfernen" per Rechtsklick. "Keine Inserts" entfällt. LUFS und True Peak stehen weiter an der Stelle der Sends, im Reiter Inserts (ohne Sends) fehlen sie.
+* Der untere Mixer zeigt die Master Plätze im selben Fenster A bis E oder F bis J wie die Spuren, mit demselben Menü.
+* Das Effektfenster kennt nur Spuren. Ein Linksklick auf ein Master Plugin öffnet deshalb das Menü statt des Fensters.
+* Neue `MixerEvent`s `MasterInsert` und `MasterBypass`, daraus wird `MixerEdit::Master` mit `SetMasterSlotEdit`. Zeilen und Menü kommen aus denselben Helfern wie bei Spuren (`insert_rows_of`, `slot_rows_of`, `slot_menu_of`).
+* Nicht von Hand geprüft: Aussehen des Master Kanalzugs in allen Reitern, Menü und Ring am Master in beiden Mixern.
+
+## Nachtrag: Ausgang im Vollbild Mixer (17.12.2026)
+
+* Das Feld Ausgang im Kanalzug ist jetzt eine echte Wahl (`Track::output`, ADR 0010). Es zeigt "Main", den Namen des Busses oder "?" für ein verschwundenes Ziel, ein Klick öffnet ein Menü mit "Main" und jeder Bus Spur in der Reihenfolge des Mixers. Ziele, die `Project::check_output` ablehnt (die Spur selbst, ein Kreis), stehen gedämpft mit Grund in Klammern darin und lassen sich nicht wählen. Der aktuelle Ausgang steht im Akzent.
+* Neues `MixerEvent::Output`, daraus wird `MixerEdit::Output` mit `SetOutputEdit` (Undo über die Song Seite).
+* Der Filter "Output" zeigt für einen Bus die Spuren, die wirklich in ihn ausgeben, und den Bus selbst. Sends zählen dafür nicht mehr.
+* Der untere Mixer hat kein Feld für den Ausgang und bleibt so.
+* Nicht umgesetzt: Pfeile für den Ausgang im Reiter Routing, Abdunkeln nach Solo entlang des Ausgangs (`is_audible` kennt nur Sends). Nicht von Hand geprüft: Menü, gesperrte Einträge, Filter mit verdrahteten Spuren.

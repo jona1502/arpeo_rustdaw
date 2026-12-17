@@ -37,6 +37,8 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         t.solo = o.solo;
         t.inserts.clone_from(&o.inserts);
     }
+    // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan.
+    rest.master_inserts.clone_from(&old.master_inserts);
     if rest != *old {
         return None;
     }
@@ -159,7 +161,10 @@ mod tests {
         let mut both = old.clone();
         both.tracks[0].volume_db = -3.0;
         both.loop_range = Some((Tick(0), Tick(960)));
+        let mut routed = old.clone();
+        routed.tracks[0].output = Some(TrackId(1));
         for (what, new) in [
+            ("Ausgang", routed),
             ("Clip", clip),
             ("Spur", added),
             ("Reihenfolge", moved),
@@ -168,5 +173,23 @@ mod tests {
         ] {
             assert_eq!(mix_changes(&old, &new), None, "{what}");
         }
+    }
+
+    #[test]
+    fn master_inserts_alone_need_neither_a_plan_nor_live_values() {
+        // Die Master Plätze gehen eigene Wege (`master_sync`), ein neuer Plan wäre nur ein
+        // Tausch ohne Grund.
+        let old = project();
+        let mut new = old.clone();
+        new.master_inserts[0] = rustdaw_model::Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+        new.tracks[1].pan = 0.5;
+        assert_eq!(
+            mix_changes(&old, &new),
+            Some(vec![(1, PlanTrackValue::Pan(0.5))])
+        );
     }
 }

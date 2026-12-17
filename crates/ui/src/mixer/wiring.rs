@@ -10,6 +10,8 @@ use super::view::MixerEvent;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
+use crate::mixer::master::{self, SetMasterSlotEdit};
+use crate::mixer::output::{self, SetOutputEdit};
 use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
@@ -35,6 +37,10 @@ pub enum MixerEdit {
     Send(SetSendEdit),
     /// Ein Insert im Stack des Inspektors verschieben.
     Reorder(ReorderSlotEdit),
+    /// Einsetzen, Entfernen oder Bypass eines Master Inserts.
+    Master(SetMasterSlotEdit),
+    /// Ausgang einer Spur.
+    Output(SetOutputEdit),
 }
 
 impl MixerEdit {
@@ -105,6 +111,18 @@ impl MixerEdit {
             MixerEvent::SendMute { track, slot, mute } => {
                 change_send(project, track, slot, |s| s.mute = mute)?
             }
+            MixerEvent::MasterInsert { slot, choice } => MixerEdit::Master(match choice {
+                InsertChoice::Effect(i) => {
+                    master::master_insert_edit(project, slot, EFFECTS.get(i)?)?
+                }
+                InsertChoice::Remove => master::master_remove_edit(project, slot)?,
+            }),
+            MixerEvent::MasterBypass { slot } => {
+                MixerEdit::Master(master::master_bypass_edit(project, slot)?)
+            }
+            MixerEvent::Output { track, output } => {
+                MixerEdit::Output(output::output_edit(project, track, output)?)
+            }
         };
         Some(edit)
     }
@@ -124,6 +142,8 @@ impl MixerEdit {
             MixerEdit::Color(e) => e,
             MixerEdit::Send(e) => e,
             MixerEdit::Reorder(e) => e,
+            MixerEdit::Master(e) => e,
+            MixerEdit::Output(e) => e,
         }
     }
 }
@@ -256,6 +276,73 @@ mod tests {
             slot: 0,
         };
         assert_eq!(MixerEdit::from_event(&p, &event), None);
+    }
+
+    #[test]
+    fn master_insert_and_bypass_events_become_master_slot_edits() {
+        use rustdaw_model::Slot;
+        let mut p = drums();
+        let set = MixerEvent::MasterInsert {
+            slot: 9,
+            choice: InsertChoice::Effect(1),
+        };
+        let edit = MixerEdit::from_event(&p, &set).expect("edit");
+        assert!(matches!(edit, MixerEdit::Master(_)));
+        edit.apply_project(&mut p);
+        assert_eq!(
+            p.master_inserts[9],
+            Slot::Plugin {
+                name: EFFECTS[1].short.into(),
+                bypass: false
+            }
+        );
+        let bypass = MixerEvent::MasterBypass { slot: 9 };
+        MixerEdit::from_event(&p, &bypass)
+            .expect("bypass")
+            .apply_project(&mut p);
+        assert!(matches!(
+            p.master_inserts[9],
+            Slot::Plugin { bypass: true, .. }
+        ));
+        let remove = MixerEvent::MasterInsert {
+            slot: 9,
+            choice: InsertChoice::Remove,
+        };
+        MixerEdit::from_event(&p, &remove)
+            .expect("remove")
+            .apply_project(&mut p);
+        assert_eq!(p.master_inserts[9], Slot::Empty);
+        // Die Spur bleibt unberührt, leere und fremde Plätze geben nichts.
+        assert!(p.tracks[0].inserts.iter().all(|s| *s == Slot::Empty));
+        assert_eq!(
+            MixerEdit::from_event(&p, &MixerEvent::MasterBypass { slot: 9 }),
+            None
+        );
+        assert_eq!(
+            MixerEdit::from_event(&p, &MixerEvent::MasterBypass { slot: 10 }),
+            None
+        );
+    }
+
+    #[test]
+    fn output_event_routes_the_track_and_rejects_bad_targets() {
+        let mut p = drums_and_room();
+        let event = MixerEvent::Output {
+            track: TrackId(0),
+            output: Some(TrackId(1)),
+        };
+        let edit = MixerEdit::from_event(&p, &event).expect("edit");
+        assert!(matches!(edit, MixerEdit::Output(_)));
+        edit.apply_project(&mut p);
+        assert_eq!(p.tracks[0].output, Some(TrackId(1)));
+        // Der Bus darf nicht in sich selbst, eine Audio Spur ist kein Ziel.
+        for (track, output) in [
+            (TrackId(1), Some(TrackId(1))),
+            (TrackId(1), Some(TrackId(0))),
+        ] {
+            let event = MixerEvent::Output { track, output };
+            assert_eq!(MixerEdit::from_event(&p, &event), None);
+        }
     }
 
     #[test]

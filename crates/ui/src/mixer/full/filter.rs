@@ -1,8 +1,7 @@
 //! Reiter, Ausgangsfilter und Bus Wahl des Vollbild Mixers ohne gpui.
 //!
-//! Das Modell kennt noch keinen Ausgang je Spur, alle Spuren gehen auf den Master ("Main").
-//! Der Filter "Output" zeigt deshalb für einen Bus die Spuren, die einen Send auf ihn haben,
-//! und den Bus selbst. Die Wahl "Bus" bestimmt, welcher Bus im Reiter Sends hervorgehoben wird.
+//! Der Filter "Output" zeigt für einen Bus die Spuren, deren Ausgang (`Track::output`) auf ihn
+//! zeigt, und den Bus selbst. Die Wahl "Bus" bestimmt, welcher Bus im Reiter Sends hervorgehoben wird.
 
 use rustdaw_model::{Project, Track, TrackId, TrackKind};
 
@@ -95,7 +94,7 @@ pub enum OutputFilter {
     /// Alle Kanalzüge.
     #[default]
     All,
-    /// Nur der Bus und die Spuren mit einem Send auf ihn.
+    /// Nur der Bus und die Spuren, die in ihn ausgeben.
     Bus(TrackId),
 }
 
@@ -147,7 +146,7 @@ pub fn visible_strips(project: &Project, filter: OutputFilter) -> Vec<TrackId> {
         OutputFilter::All => order,
         OutputFilter::Bus(bus) => order
             .into_iter()
-            .filter(|id| *id == bus || project.track(*id).is_some_and(|t| sends_to(t, bus)))
+            .filter(|id| *id == bus || project.track(*id).is_some_and(|t| t.output == Some(bus)))
             .collect(),
     }
 }
@@ -278,20 +277,19 @@ mod tests {
     }
 
     #[test]
-    fn bus_filter_shows_its_senders_and_itself() {
+    fn bus_filter_shows_the_tracks_routed_to_it_and_itself() {
         let (mut p, [drums, bass, room, delay]) = project();
-        assert!(sends_to(p.track(drums).expect("drums"), room));
-        assert!(!sends_to(p.track(bass).expect("bass"), room));
+        // Drums hat nur einen Send auf Room, das ist kein Ausgang.
+        assert_eq!(visible_strips(&p, OutputFilter::Bus(room)), vec![room]);
+        for (from, to) in [(drums, room), (delay, room), (bass, delay)] {
+            if let Some(t) = p.track_mut(from) {
+                t.output = Some(to);
+            }
+        }
         assert_eq!(
             visible_strips(&p, OutputFilter::Bus(room)),
-            vec![drums, room]
+            vec![drums, room, delay]
         );
-        assert_eq!(visible_strips(&p, OutputFilter::Bus(delay)), vec![delay]);
-        // Ein stummer Send zählt, er ist Routing, nicht Pegel.
-        send(&mut p, bass, 0, delay);
-        if let Some(t) = p.track_mut(bass) {
-            t.sends[0].mute = true;
-        }
         assert_eq!(
             visible_strips(&p, OutputFilter::Bus(delay)),
             vec![bass, delay]

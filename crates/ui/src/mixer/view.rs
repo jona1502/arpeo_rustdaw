@@ -15,7 +15,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px,
 };
-use rustdaw_model::{Project, Track, TrackId};
+use rustdaw_model::{Project, Slot, Track, TrackId};
 use rustdaw_protocol::{Event, MeterTarget};
 
 use crate::chrome::state::{LevelZone, level_zone};
@@ -25,7 +25,7 @@ use crate::design::{
 };
 use crate::history::TrackFlag;
 use crate::mixer::layout::{
-    FADER_H, SLOT_H, STRIP_W, fader_pixel, slot_rows, strip_opacity, thumb_top,
+    FADER_H, SLOT_H, STRIP_W, fader_pixel, slot_rows_of, strip_opacity, thumb_top,
 };
 use crate::mixer::menu::{
     StripAction, StripKind, action_event, action_label, color_event, strip_menu, strip_title,
@@ -33,7 +33,7 @@ use crate::mixer::menu::{
 use crate::mixer::meters::{ChannelMeter, MixerMeters, StripMeter, format_tick_label, scale_ticks};
 use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
-use crate::mixer::{InsertChoice, choice_label, slot_menu};
+use crate::mixer::{InsertChoice, choice_label, slot_menu, slot_menu_of};
 use crate::palette::OpenCommandPalette;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
@@ -224,12 +224,32 @@ pub enum MixerEvent {
         /// Neuer Wert.
         mute: bool,
     },
+    /// Im Menü eines Master Platzes wurde etwas gewählt.
+    MasterInsert {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+        /// Die Wahl.
+        choice: InsertChoice,
+    },
+    /// Der Ring eines belegten Master Platzes wurde geklickt: Bypass umlegen.
+    MasterBypass {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+    },
+    /// Im Menü des Ausgangs wurde ein Ziel gewählt.
+    Output {
+        /// Die Spur.
+        track: TrackId,
+        /// Neues Ziel, `None` für den Master.
+        output: Option<TrackId>,
+    },
 }
 
 /// Das offene Menü an einem Insert Platz.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OpenSlotMenu {
-    track: TrackId,
+    /// Die Spur, `None` für den Master.
+    track: Option<TrackId>,
     slot: usize,
     at: Point<Pixels>,
 }
@@ -442,7 +462,7 @@ impl MixerView {
     /// Öffnet das Menü am Insert Platz `slot` der Spur an der Stelle `at`.
     fn open_slot_menu(
         &mut self,
-        track: TrackId,
+        track: Option<TrackId>,
         slot: usize,
         at: Point<Pixels>,
         cx: &mut Context<Self>,
@@ -462,10 +482,16 @@ impl MixerView {
     /// neuen Stand über [`MixerView::set_project`] zurück, deshalb ändert die Ansicht nichts selbst.
     fn pick_slot(&mut self, choice: InsertChoice, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
-        cx.emit(MixerEvent::Insert {
-            track: menu.track,
-            slot: menu.slot,
-            choice,
+        cx.emit(match menu.track {
+            Some(track) => MixerEvent::Insert {
+                track,
+                slot: menu.slot,
+                choice,
+            },
+            None => MixerEvent::MasterInsert {
+                slot: menu.slot,
+                choice,
+            },
         });
         cx.notify();
     }
@@ -485,7 +511,10 @@ impl MixerView {
     fn slot_menu_element(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = self.theme;
         let menu = self.menu?;
-        let choices = slot_menu(self.project.track(menu.track)?, menu.slot);
+        let choices = match menu.track {
+            Some(track) => slot_menu(self.project.track(track)?, menu.slot),
+            None => slot_menu_of(&self.project.master_inserts, menu.slot),
+        };
         if choices.is_empty() {
             return None;
         }
@@ -1134,66 +1163,7 @@ impl MixerView {
         let id = track.id;
         let opacity = strip_opacity(is_audible(project, id));
         let name = self.strip_name(track, cx);
-        let slots = slot_rows(track, self.slot_window).into_iter().map(|row| {
-            let (label, color) = match &row.plugin {
-                None => ("+".to_string(), t.text_muted),
-                Some(name) => (name.clone(), if row.bypass { t.text_dim } else { t.text }),
-            };
-            let slot = row.slot;
-            let filled = row.plugin.is_some();
-            div()
-                .id(format!("mixer-insert-{}-{slot}", id.0))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.0))
-                .w(px(STRIP_W - 12.0))
-                .h(px(SLOT_H))
-                .px(px(4.0))
-                .rounded(px(CHIP_RADIUS))
-                .bg(Hsla::from(t.control))
-                .text_size(px(FONT_SMALL))
-                .cursor_pointer()
-                .hover(|s| s.bg(Hsla::from(t.border)))
-                .child(
-                    div()
-                        .text_color(Hsla::from(t.text_dim))
-                        .child(row.letter.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_color(Hsla::from(color))
-                        .child(label),
-                )
-                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                    if filled {
-                        this.menu = None;
-                        cx.emit(MixerEvent::OpenEffect { track: id, slot });
-                        cx.notify();
-                    } else {
-                        this.open_slot_menu(id, slot, e.position(), cx);
-                    }
-                }))
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                        // Der Platz hat sein eigenes Menü, nicht das des Kanalzugs.
-                        cx.stop_propagation();
-                        this.open_slot_menu(id, slot, e.position, cx);
-                    }),
-                )
-        });
-        let window_toggle = div()
-            .id(format!("mixer-insert-window-{}", id.0))
-            .cursor_pointer()
-            .text_size(px(FONT_SMALL))
-            .text_color(Hsla::from(t.text_muted))
-            .hover(|s| s.text_color(Hsla::from(t.text)))
-            .child(format!("INSERTS {}", self.slot_window.label()))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_slot_window(cx)));
+        let (window_toggle, slots) = self.slot_list(Some(id), &track.inserts, cx);
         let pan = self.pans.get(&id).cloned();
         let strip_meter = self.meters.track(id);
         self.strip_frame(opacity)
@@ -1218,7 +1188,7 @@ impl MixerView {
             )
             .child(name)
             .child(window_toggle)
-            .child(div().flex().flex_col().gap(px(2.0)).children(slots))
+            .child(slots)
             .children(pan)
             .child(
                 div()
@@ -1249,8 +1219,94 @@ impl MixerView {
             )
     }
 
+    /// Umschalter des Insert Fensters und die fünf Plätze darin, für eine Spur oder (`None`)
+    /// den Master. Linksklick auf ein Plugin einer Spur öffnet das Effektfenster, beim Master
+    /// (das Fenster kennt nur Spuren) das Menü mit "Entfernen".
+    fn slot_list(
+        &self,
+        track: Option<TrackId>,
+        inserts: &[Slot],
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, AnyElement) {
+        let t = self.theme;
+        let key = track.map_or_else(|| "master".to_string(), |id| id.0.to_string());
+        let slots = slot_rows_of(inserts, self.slot_window)
+            .into_iter()
+            .map(|row| {
+                let (label, color) = match &row.plugin {
+                    None => ("+".to_string(), t.text_muted),
+                    Some(name) => (name.clone(), if row.bypass { t.text_dim } else { t.text }),
+                };
+                let slot = row.slot;
+                let filled = row.plugin.is_some();
+                div()
+                    .id(format!("mixer-insert-{key}-{slot}"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.0))
+                    .w(px(STRIP_W - 12.0))
+                    .h(px(SLOT_H))
+                    .px(px(4.0))
+                    .rounded(px(CHIP_RADIUS))
+                    .bg(Hsla::from(t.control))
+                    .text_size(px(FONT_SMALL))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Hsla::from(t.border)))
+                    .child(
+                        div()
+                            .text_color(Hsla::from(t.text_dim))
+                            .child(row.letter.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(Hsla::from(color))
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        match (filled, track) {
+                            (true, Some(track)) => {
+                                this.menu = None;
+                                cx.emit(MixerEvent::OpenEffect { track, slot });
+                                cx.notify();
+                            }
+                            _ => this.open_slot_menu(track, slot, e.position(), cx),
+                        }
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            // Der Platz hat sein eigenes Menü, nicht das des Kanalzugs.
+                            cx.stop_propagation();
+                            this.open_slot_menu(track, slot, e.position, cx);
+                        }),
+                    )
+            });
+        let window_toggle = div()
+            .id(format!("mixer-insert-window-{key}"))
+            .cursor_pointer()
+            .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(t.text_muted))
+            .hover(|s| s.text_color(Hsla::from(t.text)))
+            .child(format!("INSERTS {}", self.slot_window.label()))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_slot_window(cx)));
+        (
+            window_toggle.into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .children(slots)
+                .into_any_element(),
+        )
+    }
+
     fn master_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let (window_toggle, slots) = self.slot_list(None, &self.project.master_inserts, cx);
         self.strip_frame(1.0)
             .border_l_1()
             .child(
@@ -1259,6 +1315,8 @@ impl MixerView {
                     .text_color(Hsla::from(t.text))
                     .child(strip_title(StripKind::Master, None)),
             )
+            .child(window_toggle)
+            .child(slots)
             .child(self.meter_readout(MeterTarget::Master, Some(self.meters.master()), cx))
             .child(
                 div()

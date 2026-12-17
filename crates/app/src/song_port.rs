@@ -26,6 +26,8 @@ use crate::clip_status::LoadStatus;
 use crate::clip_sync::ClipSync;
 use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
+use crate::master_model::master_slots;
+use crate::master_sync::MasterSlots;
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
@@ -96,6 +98,8 @@ pub struct SongOwner {
     ids: PlanIds,
     /// Die zuletzt an die Brücke geschickten Inserts.
     inserts: Option<Vec<TrackInserts>>,
+    /// Die zuletzt an die Brücke geschickten Master Plätze.
+    master: Option<MasterSlots>,
 }
 
 impl SongOwner {
@@ -108,6 +112,7 @@ impl SongOwner {
             baseline: None,
             ids: PlanIds::new(),
             inserts: None,
+            master: None,
         }
     }
 
@@ -199,6 +204,17 @@ impl SongOwner {
         }
         self.inserts = Some(inserts.clone());
         Some(inserts)
+    }
+
+    /// Art und Bypass der Master Plätze des letzten Stands, wenn sie sich seit dem letzten
+    /// Aufruf geändert haben (beim ersten Stand immer), sonst `None`.
+    pub fn next_master(&mut self) -> Option<MasterSlots> {
+        let slots = master_slots(&self.latest.as_ref()?.project);
+        if self.master == Some(slots) {
+            return None;
+        }
+        self.master = Some(slots);
+        Some(slots)
     }
 
     /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
@@ -296,6 +312,9 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox, st
         // vor dem Plan, damit eine neue Spur ihre Effekte mit ihrem Plan bekommt.
         if let Some(inserts) = owner.next_inserts() {
             let _ = plans.send_inserts(inserts);
+        }
+        if let Some(slots) = owner.next_master() {
+            let _ = plans.send_master(slots);
         }
         match owner.next_update() {
             Some(SongUpdate::Plan { plan, tracks }) => {
@@ -740,6 +759,58 @@ mod tests {
             ),
             "{got:?}"
         );
+        drop(sink);
+        thread.join().expect("Thread endet ohne Panic");
+    }
+
+    #[test]
+    fn master_slots_are_reported_first_and_then_only_on_change() {
+        use rustdaw_engine::{INSERT_SLOTS, InsertKind};
+        use rustdaw_model::Slot;
+        let dir = temp_dir("master");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        assert_eq!(o.next_master(), None, "vor dem ersten Stand");
+        o.receive(clip_snapshot(1, &a));
+        assert_eq!(o.next_master(), Some([None; INSERT_SLOTS]));
+        assert_eq!(o.next_master(), None, "unverändert");
+        o.receive(edited(2, &a, |p| p.tracks[0].pan = 0.5));
+        assert_eq!(o.next_master(), None, "nur Mixer");
+        o.receive(edited(3, &a, |p| {
+            p.master_inserts[9] = Slot::Plugin {
+                name: "Limiter".into(),
+                bypass: true,
+            };
+        }));
+        let slots = o.next_master().expect("geändert");
+        assert_eq!(slots[9], Some((InsertKind::Limiter, true)));
+    }
+
+    #[test]
+    fn the_thread_sends_master_inserts_to_the_engine() {
+        use rustdaw_engine::{InsertKind, InsertTarget, demo_engine};
+        use rustdaw_model::Slot;
+        let dir = temp_dir("masterthread");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let (plans, mut inbox) = crate::plan_link::plan_channel();
+        let (sink, thread) = spawn(48_000, plans).unwrap();
+        let (mut engine, mut tx) = demo_engine(48_000.0);
+        sink.publish(edited(1, &a, |p| {
+            p.master_inserts[2] = Slot::Plugin {
+                name: "Reverb".into(),
+                bypass: false,
+            };
+        }));
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            inbox.deliver(&mut tx);
+            engine.render(&mut [0.0; 128]);
+            if engine.insert_kind(InsertTarget::Master, 2) == Some(InsertKind::Reverb) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "kein Master Insert");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         drop(sink);
         thread.join().expect("Thread endet ohne Panic");
     }
