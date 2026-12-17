@@ -8,12 +8,17 @@
 
 use rustdaw_model::{ClipId, Project};
 
-use super::group::GroupClipEdit;
+use super::group::{GroupClipEdit, group_delete_edit};
+use super::input::{Hit, hit_test_in};
 use super::rows::RowHeights;
+use super::shuffle::shuffle_delete_edit;
 use super::viewport::Viewport;
 
 /// Größter Abstand zweier Abtastpunkte auf dem Weg des Zeigers, in Pixel.
 pub const PATH_STEP_PX: f32 = 1.0;
+
+/// Obergrenze der Abtastpunkte je Mausereignis, schützt vor riesigen Sprüngen.
+const MAX_STEPS: f32 = 8192.0;
 
 /// Laufender Radierzug: die berührten Clips in der Reihenfolge der ersten Berührung.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,8 +56,24 @@ impl Eraser {
         x: f32,
         y: f32,
     ) {
-        let _ = (project, viewport, header_h, row_h, scroll_y, x, y);
-        todo!("Radierer")
+        if !(x.is_finite() && y.is_finite()) {
+            return;
+        }
+        let from = self.last.unwrap_or((x, y));
+        let (dx, dy) = (x - from.0, y - from.1);
+        // Abtastpunkte nach Pixelabstand, bei riesigen Sprüngen gedeckelt.
+        let steps = (dx.hypot(dy) / PATH_STEP_PX).ceil().clamp(1.0, MAX_STEPS) as u32;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let (px, py) = (from.0 + dx * t, from.1 + dy * t);
+            if let Hit::Clip { clip, .. } =
+                hit_test_in(project, viewport, header_h, row_h, scroll_y, px, py)
+                && !self.touched.contains(&clip)
+            {
+                self.touched.push(clip);
+            }
+        }
+        self.last = Some((x, y));
     }
 
     /// Die berührten Clips, in der Reihenfolge der ersten Berührung.
@@ -64,8 +85,11 @@ impl Eraser {
 /// Der Edit, der alle `ids` löscht, ein Undo Schritt. Mit `ripple` (Edit Modus Shuffle) rücken
 /// die Clips dahinter nach. `None`, wenn keiner der Clips existiert.
 pub fn erase_edit(project: &Project, ids: &[ClipId], ripple: bool) -> Option<GroupClipEdit> {
-    let _ = (project, ids, ripple);
-    todo!("Radierer")
+    if ripple {
+        shuffle_delete_edit(project, ids)
+    } else {
+        group_delete_edit(project, ids)
+    }
 }
 
 #[cfg(test)]
