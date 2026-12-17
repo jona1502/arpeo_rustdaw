@@ -27,7 +27,6 @@ use crate::monitor::{MONITOR_TIP, has_monitor_button};
 use crate::pages::song::{InsertMenu, SongEvent, SongPage};
 use crate::song::colors::swatches;
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
-use crate::song::master_row_view;
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{can_have_sends, nth_free_slot};
 use crate::song::slot_widgets;
@@ -217,7 +216,6 @@ pub fn header(
     inserts: SlotWindow,
     sends: SlotWindow,
     cols: ColumnWidths,
-    master_on: bool,
     cx: &mut Context<SongPage>,
 ) -> Div {
     let t = *theme;
@@ -250,10 +248,7 @@ pub fn header(
         .border_color(Hsla::from(t.border))
         .child(
             column(cols.track)
-                .child(
-                    label("TRACK".to_string(), HEADER_TRACK_PAD_L)
-                        .child(master_row_view::toggle_chip(master_on, &t, cx)),
-                )
+                .child(label("TRACK".to_string(), HEADER_TRACK_PAD_L))
                 .child(section_lane_label(&t, height)),
         )
         // Ausgeblendete Spalten (0 breit) bekommen keinen Kopf.

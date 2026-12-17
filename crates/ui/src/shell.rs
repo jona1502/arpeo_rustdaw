@@ -37,8 +37,8 @@ use crate::commands::{
     VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER,
     VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_MASTER_TRACK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -2030,9 +2030,6 @@ impl Shell {
             VIEW_TOGGLE_CHORD_TRACK if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.toggle_chord_lane(cx)),
-            VIEW_TOGGLE_MASTER_TRACK if self.page == Page::Song => self
-                .song_page
-                .update(cx, |page, cx| page.toggle_master_track(cx)),
             EDIT_SPLIT_TRANSIENTS if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.split_at_transients(cx)),

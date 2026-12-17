@@ -1,4 +1,4 @@
-//! Master Zeile der Song Seite: Schalter, Lautstärke und Insert Plätze des Masters.
+//! Master Zeile der Song Seite: Lautstärke und Insert Plätze des Masters.
 //!
 //! Die Seite hält nur Sitzungszustand ([`MasterState`]). Lautstärke und Plätze gehören der Shell
 //! (wie im Mixer): die Seite meldet [`SongEvent`]s, die Shell wendet dieselben Edits an wie beim
@@ -11,40 +11,12 @@ use crate::mixer::InsertChoice;
 use crate::song::master_row::{MenuItem, menu_items};
 
 impl SongPage {
-    /// Ob die Master Zeile gezeigt wird.
-    pub fn master_track_on(&self) -> bool {
-        self.master.on
-    }
-
-    /// Befehl "Master Spur anzeigen": schaltet die Zeile um.
-    pub fn toggle_master_track(&mut self, cx: &mut Context<Self>) {
-        self.set_master_track(!self.master.on, cx);
-    }
-
-    /// Zeigt die Master Zeile oder verbirgt sie. Die Zeitleiste reserviert oder gibt die leere
-    /// Spur gleicher Höhe frei, die Scroll Position wird neu geklemmt.
-    pub fn set_master_track(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.master.on == on {
-            return;
-        }
-        self.master.on = on;
-        self.master.menu = None;
-        self.master.drag = None;
-        self.timeline
-            .update(cx, |timeline, cx| timeline.set_master_lane(on, cx));
-        let y = self.timeline.read(cx).scroll_y();
-        self.scroll.from_timeline(y);
-        cx.notify();
-    }
-
     /// Die Shell meldet die Master Lautstärke (dB), etwa nach einer Änderung im Mixer oder in
     /// der Titelleiste.
     pub fn set_master_db(&mut self, db: f32, cx: &mut Context<Self>) {
         if self.master.db != db {
             self.master.db = db;
-            if self.master.on {
-                cx.notify();
-            }
+            cx.notify();
         }
     }
 

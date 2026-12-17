@@ -382,6 +382,8 @@ impl SongPage {
         let timeline = cx.new(|cx| {
             let mut view = TimelineView::new(Arc::new(ordered_project(&project)), theme);
             view.set_extra_rows(TRAILING_ROWS, cx);
+            // Die Master Zeile der Spurliste ist immer da, die Zeitleiste hält Platz frei.
+            view.set_master_lane(true, cx);
             view.set_rows(row_layout(&project, &Collapsed::default()), cx);
             // Importierte Clips zeigen die Wellenform ihrer Datei.
             view.set_peak_source(Box::new(AssetPeaks::new(assets.clone())), cx);
@@ -2058,27 +2060,18 @@ impl Render for SongPage {
         // Spurliste rücken mit.
         let header_h = TRACK_HEADER_H + if self.chord_on { CHORD_LANE_H } else { 0.0 };
         let cols = self.column_widths();
-        let header = track_list::header(
-            &t,
-            header_h,
-            self.insert_window,
-            self.send_window,
-            cols,
-            self.master.on,
-            cx,
-        );
+        let header =
+            track_list::header(&t, header_h, self.insert_window, self.send_window, cols, cx);
         // Die Master Zeile steht fest unter der Kopfzeile, die Zeitleiste hat dafür eine leere
         // Spur gleicher Höhe (siehe `song::master_row`).
-        let master_row = self.master.on.then(|| {
-            master_row_view::row(
-                &self.project,
-                &self.master,
-                &t,
-                self.insert_window,
-                cols,
-                cx,
-            )
-        });
+        let master_row = master_row_view::row(
+            &self.project,
+            &self.master,
+            &t,
+            self.insert_window,
+            cols,
+            cx,
+        );
         let master_menu = master_row_view::menu(&self.project, &self.master, &t, cx);
         let ui = RowUi {
             selected: self.selected_track(),
@@ -2204,7 +2197,7 @@ impl Render for SongPage {
                 cx,
             ))
             .child(header)
-            .children(master_row)
+            .child(master_row)
             // Die Zeilen liegen in einem Rahmen, der sie abschneidet. Die Scroll Position kommt
             // aus der Seite und nicht aus gpui, damit die Zeitleiste dieselbe nutzt.
             .child(
