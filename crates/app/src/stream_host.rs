@@ -287,8 +287,9 @@ impl Slot {
 /// Wiedergabe des ersten Samples, wie der Treiber sie meldet, `None` ohne Angabe.
 pub type Callback = Box<dyn FnMut(&mut [f32], Option<std::time::Duration>) + Send>;
 
-/// Der Eingabe Callback: bekommt einen Block interleaved f32.
-pub type InputCallback = Box<dyn FnMut(&[f32]) + Send>;
+/// Der Eingabe Callback: bekommt einen Block interleaved f32 und die Zeit vom Erfassen des
+/// ersten Samples bis zum Aufruf, wie der Treiber sie meldet (`None` ohne Angabe).
+pub type InputCallback = Box<dyn FnMut(&[f32], Option<std::time::Duration>) + Send>;
 
 /// Was tatsächlich geöffnet wurde.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -551,7 +552,10 @@ pub fn open_input<T>(
     let stream = device
         .build_input_stream(
             config,
-            move |data: &[f32], _: &cpal::InputCallbackInfo| callback(data),
+            move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                let stamp = info.timestamp();
+                callback(data, stamp.callback.checked_duration_since(stamp.capture));
+            },
             on_error,
             None,
         )

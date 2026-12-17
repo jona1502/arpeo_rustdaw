@@ -37,6 +37,20 @@ pub struct PositionReader {
 }
 
 impl PositionReader {
+    /// Ein einziger Leseversuch ohne Warten, für Audio Threads. `None`, wenn der Schreiber
+    /// gerade mitten im Schreiben ist.
+    pub fn try_read(&self) -> Option<SongPosition> {
+        let c = &*self.cell;
+        let before = c.seq.load(Ordering::Acquire);
+        if before % 2 == 1 {
+            return None;
+        }
+        let tick = c.tick.load(Ordering::Relaxed);
+        let plan = c.plan.load(Ordering::Relaxed);
+        fence(Ordering::Acquire);
+        (c.seq.load(Ordering::Relaxed) == before).then_some(SongPosition { tick, plan })
+    }
+
     /// Liest Tick und Plan als zusammengehoeriges Paar.
     pub fn read(&self) -> SongPosition {
         let c = &*self.cell;
@@ -111,6 +125,19 @@ mod tests {
             plan: u32::MAX,
         });
         assert_eq!(r.clone().read().tick, u64::MAX);
+    }
+
+    #[test]
+    fn try_read_returns_the_pair_or_none_during_a_write_but_never_waits() {
+        let w = PositionWriter::default();
+        let r = w.reader();
+        w.write(SongPosition { tick: 5, plan: 2 });
+        assert_eq!(r.try_read(), Some(SongPosition { tick: 5, plan: 2 }));
+        // Ein halber Schreibvorgang: der Zähler ist ungerade.
+        w.cell
+            .seq
+            .store(w.cell.seq.load(Ordering::Relaxed) + 1, Ordering::Release);
+        assert_eq!(r.try_read(), None);
     }
 
     #[test]

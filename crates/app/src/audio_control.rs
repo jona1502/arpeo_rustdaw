@@ -429,6 +429,10 @@ impl AudioController {
             .core
             .borrow_mut()
             .set_record_input(selection.input.clone());
+        self.parts
+            .core
+            .borrow_mut()
+            .set_output_buffer(opened.buffer);
         if let Some(path) = &self.conf_path {
             let conf = AudioConf {
                 output: selection.output.clone(),

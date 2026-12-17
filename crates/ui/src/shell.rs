@@ -1954,8 +1954,9 @@ impl Shell {
         for take in self.state.take_recordings() {
             match take.path {
                 Some(path) => {
-                    self.song_page
-                        .update(cx, |page, cx| page.import_recording(path, take.start, cx));
+                    self.song_page.update(cx, |page, cx| {
+                        page.import_recording(path, take.start, take.lead_micros, cx)
+                    });
                     if let Some(note) = take.note {
                         self.status = Some((note.into(), Instant::now()));
                     }
@@ -2500,6 +2501,7 @@ mod tests {
         let take = crate::link::Recorded {
             path: Some("/r/rec-1.wav".into()),
             start: Tick(960),
+            lead_micros: 0,
             note: None,
         };
         probe.push_recorded(take.clone());

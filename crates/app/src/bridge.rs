@@ -607,6 +607,8 @@ pub struct EngineHandle {
     position: PositionReader,
     tap: Option<MasterTap>,
     sample_rate: u32,
+    /// Verzögerung des Master Begrenzers in Frames.
+    latency: usize,
 }
 
 impl EngineHandle {
@@ -624,9 +626,11 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let meters = engine.meters();
     let position = engine.position();
     let tap = engine.take_master_tap();
+    let latency = engine.latency_samples();
     (
         engine,
         EngineHandle {
+            latency,
             tx,
             playhead,
             meters,
@@ -691,6 +695,10 @@ pub struct BridgeCore {
     record_input: Option<String>,
     /// Rate der laufenden Engine in Hz.
     sample_rate: u32,
+    /// Puffer des Ausgabestreams in Frames (0 unbekannt) und Latenz des Begrenzers, zusammen
+    /// die Ausgabe Latenz für den Latenzausgleich der Aufnahme.
+    output_buffer: u32,
+    engine_latency: u32,
 }
 
 impl BridgeCore {
@@ -746,6 +754,8 @@ impl BridgeCore {
             initial,
             plans: None,
             record_input: None,
+            output_buffer: 0,
+            engine_latency: 0,
             sample_rate: 48_000,
         };
         (core, engine)
@@ -759,6 +769,7 @@ impl BridgeCore {
         self.meters = handle.meters;
         self.position = handle.position;
         self.sample_rate = handle.sample_rate;
+        self.engine_latency = u32::try_from(handle.latency).unwrap_or(u32::MAX);
         // Neue Engine, neue Rate: die Lautheit beginnt von vorn.
         self.loudness.request_reset();
         match (&self.loudness_worker, handle.tap) {
@@ -818,6 +829,21 @@ impl BridgeCore {
     /// Rate der laufenden Engine in Hz.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// Merkt den Puffer des geöffneten Ausgabestreams in Frames (`None` unbekannt).
+    pub fn set_output_buffer(&mut self, frames: Option<u32>) {
+        self.output_buffer = frames.unwrap_or(0);
+    }
+
+    /// Ausgabe Latenz in Frames: Puffer des Streams plus Begrenzer der Engine.
+    pub fn output_latency_frames(&self) -> u32 {
+        self.output_buffer.saturating_add(self.engine_latency)
+    }
+
+    /// Leser der Songposition, zum Mitnehmen in einen Audio Thread.
+    pub fn position_reader(&self) -> PositionReader {
+        self.position.clone()
     }
 
     /// Die Songposition der Engine in Ticks, jetzt.
@@ -1292,6 +1318,7 @@ impl EngineBridge {
             .recv()
             .map_err(|_| "der Audio Thread ist nicht erreichbar".to_owned())??;
         core.adopt(handle);
+        core.set_output_buffer(opened.buffer);
         eprintln!(
             "rustdaw: Ausgabe {} mit {} Hz, {} Kanaele",
             opened.device, opened.sample_rate, opened.channels
@@ -1327,7 +1354,8 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             host,
             core.record_input().map(str::to_owned),
             core.sample_rate(),
-            core.position_tick(),
+            (core.position_tick(), core.position_reader()),
+            core.output_latency_frames(),
         );
     }
 
@@ -1344,6 +1372,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             .map(|t| rustdaw_ui::link::Recorded {
                 path: t.path,
                 start: rustdaw_model::Tick(t.start_tick),
+                lead_micros: t.lead_micros,
                 note: t.note,
             })
             .collect()

@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use crate::record::{self, Format, Recording};
+use rustdaw_engine::PositionReader;
+
+use crate::record::{self, Format, Recording, StartMark};
 use crate::stream_host::{InputCallback, StreamHost, open_input};
 
 /// Eine beendete Aufnahme oder ihr Fehler.
@@ -18,6 +20,8 @@ pub struct Take {
     pub path: Option<PathBuf>,
     /// Songposition beim Start in Ticks.
     pub start_tick: u64,
+    /// Latenzausgleich: um so viele Mikrosekunden früher soll der Clip beginnen.
+    pub lead_micros: u64,
     /// Fehlertext, oder Hinweis auf verlorene Samples.
     pub note: Option<String>,
 }
@@ -41,6 +45,18 @@ pub fn note_of(dropped: u64, stream_failed: bool) -> Option<String> {
     (!parts.is_empty()).then(|| format!("Aufnahme: {}", parts.join(", ")))
 }
 
+/// Wie früh der Clip beginnen muss, in Mikrosekunden: Eingabe Latenz plus Ausgabe Latenz
+/// (`output_frames` bei `rate`). Das erste Sample entstand so lange vor dem Callback, und was
+/// der Spieler hörte, kam so lange nach der Engine Position.
+pub fn lead_micros(input_micros: u64, output_frames: u32, rate: u32) -> u64 {
+    let output = if rate == 0 {
+        0
+    } else {
+        u64::from(output_frames) * 1_000_000 / u64::from(rate)
+    };
+    input_micros.saturating_add(output)
+}
+
 /// Die [`Take`] zu einem Ergebnis des Schreibers.
 pub fn take_of(
     result: Result<record::Finished, String>,
@@ -51,11 +67,13 @@ pub fn take_of(
         Ok(done) => Take {
             path: Some(done.path),
             start_tick,
+            lead_micros: 0,
             note: note_of(done.dropped, stream_failed),
         },
         Err(err) => Take {
             path: None,
             start_tick,
+            lead_micros: 0,
             note: Some(err),
         },
     }
@@ -63,8 +81,11 @@ pub fn take_of(
 
 /// Zustand der Aufnahme auf der Seite der Oberfläche.
 pub struct RecordPort {
-    /// Startposition der laufenden Aufnahme.
-    active: Option<u64>,
+    /// Die laufende Aufnahme: Startposition beim Auftrag (gilt, wenn der erste Callback keine
+    /// Position lesen konnte), Ausgabe Latenz in Frames und Rate.
+    active: Option<(u64, u32, u32)>,
+    /// Vom ersten Eingabe Callback gefüllt (Position und Eingabe Latenz).
+    mark: Arc<StartMark>,
     /// Die laufende Aufnahme, vom Start Auftrag gefüllt, vom Stopp Auftrag geleert.
     shared: Arc<Mutex<Option<Recording>>>,
     /// Vom Fehler Callback des Eingabestreams gesetzt, ein Atomic, damit der Callback weder
@@ -79,6 +100,7 @@ impl Default for RecordPort {
         let (done_tx, done) = channel();
         Self {
             active: None,
+            mark: Arc::default(),
             shared: Arc::default(),
             failed: Arc::default(),
             done_tx,
@@ -90,11 +112,24 @@ impl Default for RecordPort {
 impl RecordPort {
     /// Beginnt eine Aufnahme vom Gerät `input` (`None` ist der Standard). Läuft schon eine,
     /// passiert nichts.
-    pub fn start(&mut self, host: &StreamHost, input: Option<String>, rate: u32, start_tick: u64) {
+    ///
+    /// `position` ist die Songposition der Engine: der erste Eingabe Callback liest sie (nur
+    /// Atomics) und legt sie als Start ab, `start_tick` gilt nur als Rückfall. `output_frames`
+    /// ist die Ausgabe Latenz der Engine in Frames.
+    pub fn start(
+        &mut self,
+        host: &StreamHost,
+        input: Option<String>,
+        rate: u32,
+        (start_tick, position): (u64, PositionReader),
+        output_frames: u32,
+    ) {
         if self.active.is_some() {
             return;
         }
-        self.active = Some(start_tick);
+        self.active = Some((start_tick, output_frames, rate));
+        self.mark = Arc::default();
+        let mark = Arc::clone(&self.mark);
         self.failed.store(false, Ordering::Relaxed);
         let failed = Arc::clone(&self.failed);
         let shared = Arc::clone(&self.shared);
@@ -120,15 +155,19 @@ impl RecordPort {
                 };
                 match record::start(&path, format, ring_capacity(rate, channels)) {
                     Ok((mut sink, recording)) => {
-                        let callback: InputCallback = Box::new(move |data| {
+                        let mut first = true;
+                        // Audio Thread: ein Atomic Lesen und Schreiben, nichts weiter.
+                        let callback: InputCallback = Box::new(move |data, latency| {
+                            if first {
+                                first = false;
+                                let micros = latency.map_or(0, |d| d.as_micros() as u64);
+                                mark.set_once(position.try_read().map(|p| p.tick), micros);
+                            }
                             sink.push(data);
                         });
                         (callback, Some(recording))
                     }
-                    Err(_) => (
-                        Box::new(|_: &[f32]| {}) as Box<dyn FnMut(&[f32]) + Send>,
-                        None,
-                    ),
+                    Err(_) => (Box::new(|_: &[f32], _| {}) as InputCallback, None),
                 }
             };
             // Der Fehler Callback setzt nur ein Flag (kein Text, keine Sperre). Die Oberfläche
@@ -149,9 +188,10 @@ impl RecordPort {
 
     /// Beendet die laufende Aufnahme. Das Ergebnis kommt über [`Self::take`].
     pub fn stop(&mut self, host: &StreamHost) {
-        let Some(start_tick) = self.active.take() else {
+        let Some((start_tick, output_frames, rate)) = self.active.take() else {
             return;
         };
+        let mark = Arc::clone(&self.mark);
         let shared = Arc::clone(&self.shared);
         let failed = Arc::clone(&self.failed);
         let done = self.done_tx.clone();
@@ -160,11 +200,14 @@ impl RecordPort {
             slot.stop_input();
             let recording = shared.lock().ok().and_then(|mut g| g.take());
             if let Some(recording) = recording {
-                let _ = done.send(take_of(
+                let mut take = take_of(
                     recording.finish(),
                     start_tick,
                     failed.load(Ordering::Relaxed),
-                ));
+                );
+                take.start_tick = mark.tick().unwrap_or(start_tick);
+                take.lead_micros = lead_micros(mark.input_micros(), output_frames, rate);
+                let _ = done.send(take);
             }
         });
     }
@@ -178,6 +221,18 @@ impl RecordPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lead_adds_input_and_output_latency() {
+        // 480 Frames bei 48 kHz sind 10 ms.
+        assert_eq!(lead_micros(3_000, 480, 48_000), 13_000);
+        assert_eq!(lead_micros(0, 0, 48_000), 0);
+        assert_eq!(
+            lead_micros(2_000, 100, 0),
+            2_000,
+            "Rate 0 darf nicht teilen"
+        );
+    }
 
     #[test]
     fn the_ring_holds_two_seconds() {

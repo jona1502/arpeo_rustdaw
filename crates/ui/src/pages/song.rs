@@ -40,7 +40,7 @@ use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
     AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, clip_audio_path,
-    drop_log_line, plan_import, plan_recording, probe_files, target_rejects_audio,
+    drop_log_line, plan_import, plan_recording, probe_files, shift_earlier, target_rejects_audio,
     tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
@@ -412,13 +412,21 @@ impl SongPage {
 
     /// Legt eine fertige Aufnahme (ADR 0027) als Clip auf jede scharfe Audio Spur, ab `start`.
     /// Wie bei einer Ablage ist das ein Undo Schritt, aber ohne Tempo Frage.
-    pub fn import_recording(&mut self, path: PathBuf, start: Tick, cx: &mut Context<Self>) {
+    pub fn import_recording(
+        &mut self,
+        path: PathBuf,
+        start: Tick,
+        lead_micros: u64,
+        cx: &mut Context<Self>,
+    ) {
         let probe = self.probe.clone();
         let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &[path]) });
         cx.spawn(async move |this, cx| {
             let probed = reading.await;
-            this.update(cx, |page, cx| page.finish_recording(probed, start, cx))
-                .ok();
+            this.update(cx, |page, cx| {
+                page.finish_recording(probed, start, lead_micros, cx)
+            })
+            .ok();
         })
         .detach();
     }
@@ -428,11 +436,14 @@ impl SongPage {
         &mut self,
         probed: Vec<crate::song::import::Probed>,
         start: Tick,
+        lead_micros: u64,
         cx: &mut Context<Self>,
     ) {
         let Some(file) = probed.into_iter().next() else {
             return;
         };
+        // Latenzausgleich: der Clip beginnt um Ein plus Ausgabe Latenz früher.
+        let start = shift_earlier(&self.project, start, lead_micros as f64 / 1e6);
         let plan = plan_recording(
             &mut self.project,
             &mut self.assets.borrow_mut(),
