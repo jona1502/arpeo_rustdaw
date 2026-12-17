@@ -24,6 +24,7 @@ use crate::song::colors::free_color_among;
 use crate::song::peak_levels::PeakLevels;
 use crate::song::wiring::GAP_TRACK_ID;
 use crate::theme::Theme;
+use crate::timeline::edit::edge_fade_ticks;
 use crate::timeline::geometry::row_at;
 use crate::timeline::input::seek_tick;
 use crate::timeline::rows::RowHeights;
@@ -679,6 +680,10 @@ pub struct PunchTrim {
     pub length: Tick,
     /// Wie weit der Clip in die Datei hineinreicht.
     pub offset: Tick,
+    /// Der Anfang der Datei wurde gekürzt (Punch In liegt in der Datei).
+    pub cut_start: bool,
+    /// Das Ende der Datei wurde gekürzt (Punch Out liegt in der Datei).
+    pub cut_end: bool,
 }
 
 /// Kürzt eine Aufnahme zerstörungsfrei auf den Punch Bereich `[punch_in, punch_out)`.
@@ -712,7 +717,37 @@ pub fn punch_trim(
         start,
         length: Tick(end.saturating_sub(start).0.max(1)),
         offset: Tick(offset.max(0.0) as u64),
+        cut_start: keep_from > file_s,
+        cut_end: keep_to < file_s + duration_seconds,
     })
+}
+
+/// Blenden eines Punch Clips: nur an den gekürzten Kanten eine kurze Blende
+/// ([`edge_fade_ticks`]), gleiche Leistung, nie länger als der Clip.
+fn punch_fades(
+    project: &Project,
+    start: Tick,
+    length: Tick,
+    cut_start: bool,
+    cut_end: bool,
+) -> rustdaw_model::Fades {
+    if !cut_start && !cut_end {
+        return rustdaw_model::Fades::NONE;
+    }
+    rustdaw_model::Fades {
+        fade_in: if cut_start {
+            edge_fade_ticks(project, start)
+        } else {
+            Tick::ZERO
+        },
+        fade_out: if cut_end {
+            edge_fade_ticks(project, Tick(start.0 + length.0))
+        } else {
+            Tick::ZERO
+        },
+        curve: rustdaw_model::FadeCurve::EqualPower,
+    }
+    .clamped(length)
 }
 
 /// Plant den Clip einer Aufnahme (ADR 0027): `probed` ist die aufgenommene Datei, auf jeder
@@ -746,6 +781,8 @@ pub fn plan_recording(
         start,
         length: length_in_ticks(project, start, info.duration_seconds),
         offset: Tick::ZERO,
+        cut_start: false,
+        cut_end: false,
     };
     let trim = match punch {
         Some(range) => punch_trim(project, start, info.duration_seconds, range),
@@ -755,6 +792,8 @@ pub fn plan_recording(
         start,
         length,
         offset,
+        cut_start,
+        cut_end,
     }) = trim
     else {
         return ImportPlan { edit: None, report };
@@ -768,6 +807,8 @@ pub fn plan_recording(
         peaks: info.peaks,
         detail: info.detail,
     });
+    // Gekürzte Kanten bekommen eine kurze Blende, damit Punch In und Out nicht knacken.
+    let fades = punch_fades(project, start, length, cut_start, cut_end);
     let mut entries = Vec::new();
     for track in armed {
         entries.push(ImportEntry {
@@ -785,7 +826,7 @@ pub fn plan_recording(
                 content: ClipContent::Audio {
                     asset,
                     gain_db: 0.0,
-                    fades: rustdaw_model::Fades::NONE,
+                    fades,
                 },
             },
         });
