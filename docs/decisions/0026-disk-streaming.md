@@ -59,7 +59,7 @@ Gebaut ohne Änderung an `model` und `protocol`, ohne neue Abhängigkeit (`symph
 
 **Länge.** Die Länge in Frames kommt aus dem Kopf der Datei (`Track::num_frames`). FLAC (StreamInfo) und OGG (Granule Position) sind exakt, MP3 nur mit Xing/Info Kopf samt LAME Tag (Verzögerung und Auffüllung bekannt). MP3 ohne diesen Kopf hat nur eine aus der Bitrate geschätzte Länge, die vom Lader abweicht: `probe` liefert dort `None`, die Datei bleibt im Speicher. Dasselbe gilt für Dateien ohne Länge im Kopf und für `.wav` Dateien, die `hound` nicht öffnet. Liefert der Dekoder weniger Frames als der Kopf behauptet, endet der Strom früher (Stille am Ende), mehr als behauptet werden nicht gelesen.
 
-**Rate.** Resampling im Strom ist nicht gebaut. Eine Datei, deren Rate von der Engine Rate abweicht, bleibt im Speicher und wird dort mit `rubato` gewandelt (der Clip Lader streamt nur bei gleicher Rate, wie bei WAV). Ein Resampler im Lese Thread bräuchte Zustand über Suchen hinweg (Vorlauf des FFT Filters) und eine Längen Umrechnung, die sample genau mit dem Speicher Lader übereinstimmt (`process_all` rechnet die Filter Verzögerung heraus); das ist ein eigener Schritt.
+**Rate.** (Überholt durch den Nachtrag "Resampling im Strom".) Resampling im Strom war nicht gebaut. Eine Datei, deren Rate von der Engine Rate abweicht, bleibt im Speicher und wird dort mit `rubato` gewandelt (der Clip Lader streamt nur bei gleicher Rate, wie bei WAV). Ein Resampler im Lese Thread bräuchte Zustand über Suchen hinweg (Vorlauf des FFT Filters) und eine Längen Umrechnung, die sample genau mit dem Speicher Lader übereinstimmt (`process_all` rechnet die Filter Verzögerung heraus); das ist ein eigener Schritt.
 
 **Schwelle.** Unverändert `DEFAULT_STREAM_SECONDS` (60 s) für alle Formate.
 
@@ -68,3 +68,32 @@ Gebaut ohne Änderung an `model` und `protocol`, ohne neue Abhängigkeit (`symph
 * Jede Suche dekodiert bis zu 4 608 Frames Vorlauf mehr, also vier MP3 Pakete zusätzliche Dekodierarbeit im Lese Thread (im Audio Thread nichts). Der `SeekMode::Accurate` von `symphonia` liest bei MP3 die Frame Köpfe ab dem Dateianfang; gemessen in einer Release Übersetzung dauert eine Suche an Frame 70 000 000 einer 30 Minuten Datei (64 kbit/s) rund 16 ms, bei OGG rund 2 ms. Bei Stunden langen Dateien wächst das linear, ein Seek Index bleibt offen.
 * Kaputte Pakete werden wie im Lader übersprungen. Das verschiebt im Lader die Zeit der Folgepakete, im Strom nicht (nach einer Suche gilt die Zeit des Pakets); bei beschädigten Dateien können Strom und Speicher deshalb um die Länge der übersprungenen Pakete auseinanderlaufen.
 * Mehrkanal Dateien werden wie im Lader gemischt, mehrere Spuren in einer Datei werden nicht unterstützt (erste Audio Spur).
+
+## Nachtrag: Resampling im Strom
+
+Gebaut ohne Änderung an `model` und `protocol`, ohne neue Abhängigkeit. Betrifft `crates/io` (`streamresample.rs`, `diskstream.rs`) und in der app `clip_loader.rs`, `stream_source.rs`. Der Audio Thread ist unverändert: der `StreamReader` liest weiter nur aus dem Ring, die Engine sieht Frames der Engine Rate.
+
+**Wann gestreamt wird.** Die Rate der Datei ist kein Kriterium mehr. Der Clip Lader streamt jede Datei über der Schwelle (`DEFAULT_STREAM_SECONDS`, in Sekunden der Engine Rate, also an der gewandelten Länge gemessen), deren Kopf `DiskStream::probe_resampled(pfad, engine_rate)` liefert. `StreamInfo` trägt dazu die Engine Rate; `frames` zählt in Frames der Engine Rate. Alle Positionen im Plan (Offset, `seek`, Schleifen Kopf) sind damit schon in der richtigen Einheit, `model` und `protocol` brauchten nichts.
+
+**Resampler.** `DiskStream::open_resampled(pfad, prefetch, zielrate)` setzt im Lese Thread eine `Resampled` Quelle um `Wav` oder `Sym`. Sie benutzt denselben Typ und dieselbe Einstellung wie der Speicher Lader: `rubato::Fft`, Chunk 1 024, Stereo, `FixedSync::Input`. Zuerst wird wie dort auf Stereo gemischt (`to_stereo`), dann gewandelt. Gleiche Rate: keine Wandlung, der Strom ist wie vorher. `DiskStream::sample_rate` und `frames` melden die Zielrate.
+
+**Länge.** `resampled_frames(frames, von, nach)` rechnet `ceil(ratio * frames)` mit dem Verhältnis des Resamplers selbst (`fft_size_out / fft_size_in`), nicht mit `nach / von`: die Rundung in `f64` kann sonst bei glatten Längen um einen Frame abweichen. Das ist die Regel von `process_all`, das der Speicher Lader benutzt. Der Strom liefert genau diese Zahl von Frames, auch die Verzögerung des Filters (`fft_size_out / 2`) wird vorn abgeschnitten wie dort, und hinter dem Ende der Datei rechnet er Stille nach, wie `process_all` es tut. Der Test belegt Längengleichheit mit `load_audio` für 44,1 auf 48, 48 auf 44,1, 44,1 auf 96 und 22,05 auf 48 kHz bei Längen von 1 bis 100 003 Frames (auch unter einem Chunk).
+
+**Zustand und Suchen.** Der FFT Resampler rechnet in Einheiten von `fft_size_in` Frames (bei 44,1 auf 48 kHz 294 auf 320). Eine Einheit hängt nur von ihrer Eingabe und vom Überlapp der Einheit davor ab, und dieser Überlapp wiederum nur von der Eingabe jener Einheit. Das Gedächtnis ist also genau eine Einheit lang. Daraus folgt der Neustart nach einer Suche:
+
+* Zielframe `j` der Ausgabe liegt in der rohen Ausgabe bei `j + fft_size_out / 2`, also in Einheit `u`.
+* Der Resampler wird zurückgesetzt und beginnt bei Einheit `u - 1` (Eingabe ab `(u - 1) * fft_size_in`, Quelle sucht dorthin, mit dem Vorlauf der Quelle aus dem Nachtrag "FLAC, MP3 und OGG").
+* Die Ausgabe der Vorlauf Einheit (ohne ihren Vorgänger gerechnet) wird verworfen, ebenso der Rest bis `j`. Ab der nächsten Einheit ist sie dieselbe wie im durchgehenden Lauf.
+
+Ohne Suche läuft der Resampler durch, der Zustand bleibt über Lesevorgänge erhalten. Suche auf 0 ist der normale Start (Verzögerung wird verworfen, kein Vorlauf nötig).
+
+**Genauigkeit.** Gemessen und im Test erzwungen (`crates/io/tests/stream_resample.rs`, Toleranz `0.0`): die größte Abweichung zwischen Strom und `load_audio` ist 0, der Strom ist bitgleich, auch nach Suchen. Geprüft für WAV (Stereo und Mono, 44,1 auf 48, 48 auf 44,1, 44,1 auf 96, 96 auf 44,1, 22,05 auf 48 kHz) und für FLAC, MP3 und OGG (Fixtures, 44,1 auf 48 kHz): ganzer Durchlauf, Dateiende (kein Unterlauf), Suchen über Einheits und Blockgrenzen, kurz vor das Ende, auf das Ende und dahinter, ein Raster von Suchen im Abstand von 4 999 Frames, Suche des Lesers ohne Wecken, und sehr kurze Dateien (1 bis 1 025 Frames). Die Bitgleichheit hängt an der Rechnung je Einheit, die nicht vom Chunk Raster abhängt; ändert eine neue `rubato` Version das (z. B. andere Einheiten Größe je Chunk oder ein Zustand über eine Einheit hinaus), fallen die Tests auf, und die Toleranz müsste mit der gemessenen Abweichung eingetragen werden.
+
+**`read_span`.** `read_span_resampled(pfad, zielrate, start, frames)` benutzt dieselbe Quelle (Öffnen, Suchen, Lesen), liefert also exakt, was der Strom ab `start` liefert und was der Speicher Lader an der Stelle hat. Der Schleifen Kopf (ADR 0031) ruft sie mit der Engine Rate auf. Test: Offline Render von Speicher und Strom für FLAC, OGG und eine 44,1 kHz WAV Datei auf 48 kHz, mit Offset und Schleife, nach der Überblendung bitgleich (`stream_source`).
+
+**Kosten und Grenzen.**
+
+* Der Lese Thread rechnet zusätzlich den Resampler (FFT je Einheit) und bei einer Suche eine Vorlauf Einheit mehr (294 Eingabe Frames bei 44,1 auf 48 kHz), im Audio Thread nichts.
+* Eine Suche hat bei MP3 und OGG weiter die Kosten aus dem vorigen Nachtrag, jetzt zusätzlich eine Einheit Eingabe Vorlauf.
+* Nach einer Suche über das Ende der Datei verhält sich der Strom wie im Format Nachtrag (Ende, keine Daten). Liefert der Dekoder weniger Frames als der Kopf behauptet, rechnet der Resampler Stille nach, die Länge bleibt die des Kopfes.
+* Der `StreamReader` ist unverändert, die `no_alloc` Tests des Audio Thread Pfads gelten damit weiter.

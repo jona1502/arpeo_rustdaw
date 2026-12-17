@@ -10,8 +10,9 @@
 //! veralteten Samples und liefert bis dahin nichts.
 //!
 //! Formate: WAV über `hound`, FLAC, MP3 und OGG über `symphonia` (siehe `symstream`, Suchen mit
-//! Dekodieren und Verwerfen bis zum Zielframe). Nicht enthalten: Resampling, die Datei muss die
-//! Rate der Engine haben (siehe `sample_rate`).
+//! Dekodieren und Verwerfen bis zum Zielframe). Resampling: `open_resampled` wandelt im Lese
+//! Thread auf eine Zielrate (siehe `streamresample`), Positionen und Länge zählen dann in Frames
+//! der Zielrate.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -24,6 +25,7 @@ use std::time::Duration;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::LoadError;
+use crate::streamresample::{Resampled, resampled_frames};
 use crate::symstream::SymReader;
 
 /// Frames je Dekodierschritt.
@@ -69,9 +71,11 @@ pub struct StreamReader {
 type Wav = hound::WavReader<BufReader<File>>;
 
 /// Eine geöffnete Datei: WAV (`hound`) oder ein anderes Format (`symphonia`).
-enum Source {
+pub(crate) enum Source {
     Wav(Wav),
     Sym(Box<SymReader>),
+    /// Eine der beiden, gewandelt auf eine andere Rate (immer Stereo).
+    Resampled(Box<Resampled>),
 }
 
 fn is_wav(path: &Path) -> bool {
@@ -81,6 +85,17 @@ fn is_wav(path: &Path) -> bool {
 }
 
 impl Source {
+    /// Öffnet die Datei und wandelt sie auf `target`, wenn ihre Rate davon abweicht.
+    fn open_at(path: &Path, target: Option<u32>) -> Result<Self, LoadError> {
+        let source = Self::open(path)?;
+        match target {
+            None => Ok(source),
+            Some(0) => Err(LoadError::InvalidRate),
+            Some(rate) if rate == source.rate() => Ok(source),
+            Some(rate) => Resampled::new(source, rate).map(|r| Self::Resampled(Box::new(r))),
+        }
+    }
+
     fn open(path: &Path) -> Result<Self, LoadError> {
         if is_wav(path) {
             let wav = hound::WavReader::open(path).map_err(|e| match e {
@@ -98,40 +113,44 @@ impl Source {
         }
     }
 
-    fn rate(&self) -> u32 {
+    pub(crate) fn rate(&self) -> u32 {
         match self {
             Self::Wav(w) => w.spec().sample_rate,
             Self::Sym(s) => s.rate(),
+            Self::Resampled(r) => r.rate(),
         }
     }
 
-    fn channels(&self) -> usize {
+    pub(crate) fn channels(&self) -> usize {
         match self {
             Self::Wav(w) => w.spec().channels as usize,
             Self::Sym(s) => s.channels(),
+            Self::Resampled(_) => 2,
         }
     }
 
     /// Länge in Frames.
-    fn frames(&self) -> u64 {
+    pub(crate) fn frames(&self) -> u64 {
         match self {
             Self::Wav(w) => u64::from(w.duration()),
             Self::Sym(s) => s.frames(),
+            Self::Resampled(r) => r.frames(),
         }
     }
 
-    fn seek(&mut self, frame: u64) -> Result<(), LoadError> {
+    pub(crate) fn seek(&mut self, frame: u64) -> Result<(), LoadError> {
         match self {
             Self::Wav(w) => w
                 .seek(frame as u32)
                 .map_err(|e| LoadError::Decode(e.to_string())),
             Self::Sym(s) => s.seek(frame),
+            Self::Resampled(r) => r.seek(frame),
         }
     }
 
     /// Liest höchstens `frames` Frames ab der Leseposition als `f32` nach `raw` (vorher geleert,
     /// verschränkt in der Kanalzahl der Datei). Weniger Frames heißen Dateiende oder Fehler.
-    fn read(&mut self, frames: usize, raw: &mut Vec<f32>) -> Result<(), LoadError> {
+    pub(crate) fn read(&mut self, frames: usize, raw: &mut Vec<f32>) -> Result<(), LoadError> {
         raw.clear();
         match self {
             Self::Wav(w) => {
@@ -142,18 +161,38 @@ impl Source {
                 s.read(frames, raw);
                 Ok(())
             }
+            Self::Resampled(r) => r.read(frames, raw).map(|_| ()),
         }
     }
 }
 
 impl DiskStream {
-    /// Öffnet eine WAV Datei und startet den Lese Thread. `prefetch_secs` bestimmt die Größe des
-    /// Rings.
+    /// Öffnet eine Datei und startet den Lese Thread. `prefetch_secs` bestimmt die Größe des
+    /// Rings. Die Datei wird in ihrer eigenen Rate geliefert (`sample_rate`).
     pub fn open(
         path: impl AsRef<Path>,
         prefetch_secs: f32,
     ) -> Result<(Self, StreamReader), LoadError> {
-        let source = Source::open(path.as_ref())?;
+        Self::open_with(path.as_ref(), prefetch_secs, None)
+    }
+
+    /// Wie [`open`](Self::open), wandelt aber im Lese Thread auf `target_rate`, wenn die Datei
+    /// eine andere Rate hat. Länge, Positionen und `seek` zählen dann in Frames der Zielrate
+    /// (`frames` gleich [`resampled_frames`] der Dateilänge, wie `load_audio` sie liefert).
+    pub fn open_resampled(
+        path: impl AsRef<Path>,
+        prefetch_secs: f32,
+        target_rate: u32,
+    ) -> Result<(Self, StreamReader), LoadError> {
+        Self::open_with(path.as_ref(), prefetch_secs, Some(target_rate))
+    }
+
+    fn open_with(
+        path: &Path,
+        prefetch_secs: f32,
+        target: Option<u32>,
+    ) -> Result<(Self, StreamReader), LoadError> {
+        let source = Source::open_at(path, target)?;
         let frames = source.frames();
         let rate = source.rate();
         let ring_frames = ((prefetch_secs.max(0.0) * rate as f32) as usize).max(2 * BLOCK);
@@ -195,6 +234,17 @@ impl DiskStream {
     pub fn probe(path: impl AsRef<Path>) -> Option<(u32, u64)> {
         let source = Source::open(path.as_ref()).ok()?;
         Some((source.rate(), source.frames()))
+    }
+
+    /// Wie [`probe`](Self::probe), aber mit der Länge in Frames der Zielrate (die Rate ist die
+    /// der Datei). `None` auch bei Zielrate 0.
+    pub fn probe_resampled(path: impl AsRef<Path>, target_rate: u32) -> Option<(u32, u64)> {
+        let (rate, frames) = Self::probe(path)?;
+        if target_rate == 0 {
+            return None;
+        }
+        let frames = resampled_frames(frames, rate, target_rate).ok()?;
+        Some((rate, frames))
     }
 
     /// Springt zu `frame`. Daten davor werden verworfen, bis der Lese Thread am Ziel ist.
@@ -428,7 +478,28 @@ pub fn read_span(
     start: u64,
     frames: usize,
 ) -> Result<(Vec<f32>, Vec<f32>), LoadError> {
-    let mut source = Source::open(path.as_ref())?;
+    span(path.as_ref(), None, start, frames)
+}
+
+/// Wie [`read_span`], aber auf `target_rate` gewandelt: `start` und `frames` zählen in Frames der
+/// Zielrate, das Ergebnis ist das, was der Strom aus [`DiskStream::open_resampled`] an dieser
+/// Stelle liefert.
+pub fn read_span_resampled(
+    path: impl AsRef<Path>,
+    target_rate: u32,
+    start: u64,
+    frames: usize,
+) -> Result<(Vec<f32>, Vec<f32>), LoadError> {
+    span(path.as_ref(), Some(target_rate), start, frames)
+}
+
+fn span(
+    path: &Path,
+    target: Option<u32>,
+    start: u64,
+    frames: usize,
+) -> Result<(Vec<f32>, Vec<f32>), LoadError> {
+    let mut source = Source::open_at(path, target)?;
     let total = source.frames();
     if start >= total {
         return Ok((Vec::new(), Vec::new()));
