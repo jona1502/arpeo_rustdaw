@@ -32,7 +32,12 @@ pub enum InsertRow {
 /// "+n" Platz haben, und "+" fehlt (der Reiter Inserts zeigt alles). "Alle": jeder Platz,
 /// frei als "+". Ausgeblendet: leer.
 pub fn insert_rows(track: &Track, rows: Rows) -> Vec<InsertRow> {
-    let plugin = |slot: usize| match track.inserts.get(slot) {
+    insert_rows_of(&track.inserts, rows)
+}
+
+/// Wie [`insert_rows`], für beliebige Plätze (etwa die des Masters).
+pub fn insert_rows_of(slots: &[Slot], rows: Rows) -> Vec<InsertRow> {
+    let plugin = |slot: usize| match slots.get(slot) {
         Some(Slot::Plugin { name, bypass }) => Some(InsertRow::Plugin {
             slot,
             name: name.clone(),
@@ -42,12 +47,12 @@ pub fn insert_rows(track: &Track, rows: Rows) -> Vec<InsertRow> {
     };
     match rows {
         Rows::Hidden => Vec::new(),
-        Rows::All => (0..track.inserts.len())
+        Rows::All => (0..slots.len())
             .map(|slot| plugin(slot).unwrap_or(InsertRow::Add { slot }))
             .collect(),
         Rows::Compact(max) => {
-            let filled: Vec<InsertRow> = (0..track.inserts.len()).filter_map(plugin).collect();
-            let free = track.inserts.iter().position(|s| *s == Slot::Empty);
+            let filled: Vec<InsertRow> = (0..slots.len()).filter_map(plugin).collect();
+            let free = slots.iter().position(|s| *s == Slot::Empty);
             compact(
                 filled,
                 free.map(|slot| InsertRow::Add { slot }),
@@ -56,11 +61,6 @@ pub fn insert_rows(track: &Track, rows: Rows) -> Vec<InsertRow> {
             )
         }
     }
-}
-
-/// Wie [`insert_rows`], für beliebige Plätze (etwa die des Masters).
-pub fn insert_rows_of(_slots: &[Slot], _rows: Rows) -> Vec<InsertRow> {
-    Vec::new()
 }
 
 /// Kürzt `items` samt der Zeile `add` auf `max` Zeilen: passt alles, kommt `add` ans Ende,

@@ -26,7 +26,12 @@ pub struct SetMasterSlotEdit {
 }
 
 impl SetMasterSlotEdit {
-    fn set(&self, _project: &mut Project, _value: &Slot) {}
+    /// Schreibt `value` in den Platz, ein Platz außerhalb bleibt unberührt.
+    fn set(&self, project: &mut Project, value: &Slot) {
+        if let Some(slot) = project.master_inserts.get_mut(self.slot) {
+            *slot = value.clone();
+        }
+    }
 }
 
 impl Edit for SetMasterSlotEdit {
@@ -43,28 +48,72 @@ impl Edit for SetMasterSlotEdit {
     }
 
     fn label(&self) -> String {
-        String::new()
+        let name = MASTER_NAME;
+        match (&self.old, &self.new) {
+            (Slot::Empty, Slot::Plugin { name: plugin, .. }) => {
+                format!("{plugin} in {name} einsetzen")
+            }
+            (Slot::Plugin { name: plugin, .. }, Slot::Empty) => {
+                format!("{plugin} aus {name} entfernen")
+            }
+            (Slot::Plugin { name: plugin, .. }, Slot::Plugin { bypass: false, .. }) => {
+                format!("{plugin} in {name} nicht mehr umgehen")
+            }
+            (Slot::Plugin { name: plugin, .. }, Slot::Plugin { .. }) => {
+                format!("{plugin} in {name} umgehen")
+            }
+            (Slot::Empty, Slot::Empty) => format!("Insert in {name}"),
+        }
     }
 }
 
 /// Der Edit, der `effect` in den freien Master Platz `slot` setzt. `None`, wenn der Platz
 /// außerhalb von 0 bis 9 liegt oder schon belegt ist.
 pub fn master_insert_edit(
-    _project: &Project,
-    _slot: usize,
-    _effect: &Effect,
+    project: &Project,
+    slot: usize,
+    effect: &Effect,
 ) -> Option<SetMasterSlotEdit> {
-    None
+    if !matches!(project.master_inserts.get(slot)?, Slot::Empty) {
+        return None;
+    }
+    Some(SetMasterSlotEdit {
+        slot,
+        old: Slot::Empty,
+        new: Slot::Plugin {
+            name: effect.short.to_string(),
+            bypass: false,
+        },
+    })
 }
 
 /// Der Edit, der das Plugin im Master Platz `slot` entfernt. `None` bei leerem Platz.
-pub fn master_remove_edit(_project: &Project, _slot: usize) -> Option<SetMasterSlotEdit> {
-    None
+pub fn master_remove_edit(project: &Project, slot: usize) -> Option<SetMasterSlotEdit> {
+    let old = project.master_inserts.get(slot)?;
+    if matches!(old, Slot::Empty) {
+        return None;
+    }
+    Some(SetMasterSlotEdit {
+        slot,
+        old: old.clone(),
+        new: Slot::Empty,
+    })
 }
 
 /// Der Edit, der den Bypass im Master Platz `slot` umlegt. `None` bei leerem Platz.
-pub fn master_bypass_edit(_project: &Project, _slot: usize) -> Option<SetMasterSlotEdit> {
-    None
+pub fn master_bypass_edit(project: &Project, slot: usize) -> Option<SetMasterSlotEdit> {
+    let old = project.master_inserts.get(slot)?;
+    let Slot::Plugin { name, bypass } = old else {
+        return None;
+    };
+    Some(SetMasterSlotEdit {
+        slot,
+        old: old.clone(),
+        new: Slot::Plugin {
+            name: name.clone(),
+            bypass: !bypass,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -84,7 +133,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_remove_and_bypass_edit_the_master_slots() {
         let mut p = Project::new("t");
         let limiter = EFFECTS
@@ -114,7 +162,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_slot_edits_undo_and_redo_through_the_history() {
         let mut p = Project::new("t");
         let mut history = History::new();
@@ -130,7 +177,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_rows_and_menu_use_the_same_helpers_as_tracks() {
         let mut p = Project::new("t");
         p.master_inserts[1] = plugin("Comp", true);
