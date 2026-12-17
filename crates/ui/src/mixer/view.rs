@@ -74,7 +74,7 @@ const SWATCH_GAP: f32 = 4.0;
 const SWATCH_COLUMNS: usize = 8;
 
 /// Text des Tooltips mit dem vollen Namen, in den Farben des Themes.
-struct NameTip(SharedString, Theme);
+pub(crate) struct NameTip(pub(crate) SharedString, pub(crate) Theme);
 
 impl Render for NameTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
