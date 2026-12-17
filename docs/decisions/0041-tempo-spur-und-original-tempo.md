@@ -1,0 +1,105 @@
+# 0041 Tempo Spur und Original Tempo pro Clip (Vorschlag)
+
+Status: Vorschlag, **an Spur A zur Zustimmung**. Ändert `model` (Feld an `ClipContent::Audio`, Erweiterung von `TempoPoint` und `TempoMap`), `protocol` und `engine` bleiben unberührt. Baut auf [0025-time-stretch.md](0025-time-stretch.md), [0033-zeit-dehnung-v2.md](0033-zeit-dehnung-v2.md), [0010-song-data-model.md](0010-song-data-model.md) (Tempo Karte) und [0040-automation.md](0040-automation.md) auf. Roadmap M4: "Tempo Automation" (Spur A), "Tempo Spur und Marker" (Spur B). Das Warp System mit Modi ist M5 und nicht Teil hier.
+
+## Kontext
+
+* **Original Tempo:** Der Befehl "Clip an Projekt Tempo anpassen" (PR 215 und 217) bestimmt das Tempo der Datei aus dem Dateinamen oder per Schätzung, rechnet die Datei offline um und **schreibt eine neue WAV** (`~/.local/share/rustdaw/stretched/`). Der Clip zeigt danach auf die neue Datei, das ursprüngliche Tempo steht nirgends. Ändert sich das Projekt Tempo, muss der Nutzer von Hand neu dehnen, und aus der gedehnten Datei lässt sich das Original nicht wiederfinden.
+* **Tempo Karte:** `TempoMap` hat `TempoPoint { tick, bpm }`, konstantes Tempo zwischen Punkten, `set_tempo`, `tempo_at`, `tick_to_seconds`. Der Plan Bau macht daraus `TempoTable` (konstante Abschnitte in Samples je Tick, ADR 0019). Eine Oberfläche zum Bearbeiten gibt es nicht, nur `SetTempo` (ein globales Tempo).
+* Clips liegen in Ticks (musikalische Zeit). Bei Tempo Änderung wandert der Beginn eines Clips mit, seine **Dauer in Sekunden** bleibt (siehe Test "a tempo change moves later clips but does not stretch them").
+
+## Entscheidung
+
+### Original Tempo am Clip
+
+```rust
+// clip.rs
+pub enum ClipContent {
+    Audio {
+        asset: AssetId,
+        gain_db: f32,
+        fades: Fades,
+        warp: Option<Warp>,       // neu, None = kein Tempo Bezug (Verhalten wie heute)
+    },
+    Midi { notes: Vec<Note> },
+}
+
+pub struct Warp {
+    pub source_bpm: f64,          // Tempo des Materials, 20..=400, von Hand, Dateiname oder Schätzung
+    pub follow: bool,             // true: Clip folgt dem Projekt Tempo (Dehnung), false: nur Anzeige
+    pub quality: WarpQuality,     // Beats (WSOLA, ADR 0025) oder Tonal (Phase Vocoder, ADR 0033)
+}
+```
+
+Der Typ steht als eigenes `Option<Warp>` und nicht als lose Felder, damit M5 (Warp Marker, Modi) in `Warp` wächst, ohne `ClipContent` noch einmal zu ändern. Alle Stellen, die `ClipContent::Audio { asset, gain_db, fades }` ohne `..` zerlegen, brauchen einen Zusatz (mechanisch, Compiler findet sie, Aufwand im Schnitt von ein paar Dateien in `ui` und `app`).
+
+`source_bpm` ist die Wahrheit über das Material. Beim Import setzt `tempo_decode` den Wert (heute nur für die Anzeige und den Dehnen Befehl), "Clip anpassen" setzt `follow: true`, ohne die Datei zu ersetzen.
+
+### Warp Verhalten bei Tempo Wechsel
+
+Gilt nur für Clips mit `follow: true`. Verhältnis `r = source_bpm / projekt_bpm` an der Clip Position (am Beginn, bei Tempo Wechsel mitten im Clip siehe Offen).
+
+* **Dauer:** Die Länge des Clips in Ticks bleibt. Das Material wird auf diese Länge gedehnt, also klingt der Clip immer genau so lang wie sein Platz im Raster.
+* **Wiedergabe ohne Engine Änderung:** `app` hält für jeden `follow` Clip eine **gedehnte Fassung im Cache** (Schlüssel: Asset, `source_bpm`, Ziel Tempo auf 0,01 gerundet, Qualität, Algorithmus Version, Engine Rate). Der Plan Bau tauscht in `audio(asset)` die Quelle gegen die gedehnte Fassung (wie heute die Assets aus `AssetTable` kommen) und rechnet `offset` mit dem Verhältnis. Fehlt die Fassung noch, spielt der Plan die Original Datei **ungedehnt** und löst den Auftrag an einen Hintergrund Thread aus. Fertig, wird ein neuer Plan gebaut. So gibt es nie Stille und nie Rechnung im Audio Thread.
+* **Der heutige Weg "neue Datei, Clip zeigt darauf" entfällt** zugunsten des Cache. Der Cache liegt unter `stretched/` (heutiger Ordner), Aufräumen alter Einträge ist Offen. Ein Projekt trägt dann nur Original Dateien.
+* **Mehrere Tempi:** Mit Tempo Rampe oder Tempo Wechsel im Clip dehnt der Cache den Clip stückweise nach Tempo Abschnitten (jeder Abschnitt ein Verhältnis) und fügt sie mit kurzer Überblendung aneinander. Erste Version: nur das Tempo am Beginn zählt, Rest ungedehnt (Offen).
+* M5 (Warp Engine mit Warp Markern) ersetzt den Cache durch ein Echtzeit Verfahren, `Warp` wird um Marker erweitert.
+
+### Tempo Spur (Tempo Karte bearbeiten)
+
+`TempoMap` bekommt die fehlenden Bearbeitungen und Rampen:
+
+```rust
+pub enum TempoCurve { Step, Linear }       // Verlauf zum nächsten Punkt
+
+pub struct TempoPoint {
+    pub tick: Tick,
+    pub bpm: f64,
+    pub curve: TempoCurve,                 // neu, Default Step
+}
+
+impl TempoMap {
+    pub fn remove_tempo(&mut self, tick: Tick) -> bool;   // Punkt bei Tick 0 bleibt
+    pub fn move_tempo(&mut self, from: Tick, to: Tick) -> bool;
+    pub fn set_curve(&mut self, tick: Tick, curve: TempoCurve);
+    pub fn remove_time_sig(&mut self, bar: u32) -> bool;
+}
+```
+
+* **Rampe** (`Linear`): bpm ändert sich über die Ticks linear von diesem Punkt zum nächsten. Die Sekunden Rechnung ist geschlossen lösbar (Integral von 1 / bpm(t) ist ein Logarithmus), `tick_to_seconds` und `seconds_to_tick` bleiben exakt, Tests gegen numerische Summe.
+* **Engine:** `TempoTable` kennt nur konstante Abschnitte. Der Plan Bau zerlegt eine Rampe in viele kurze konstante Abschnitte (Obergrenze: höchstens 1/64 Note je Abschnitt, höchstens 2048 Abschnitte je Rampe, ab da gröber). Damit bleibt die Engine unverändert, der Fehler der Treppe ist unter einem Sample je Schlag bei üblichen Rampen (wird gemessen und im Test begrenzt).
+* **Tempo Spur** (Spur B): Streifen über dem Lineal mit Punkten, Zahl am Punkt, Ziehen ändert bpm (Doppelklick tippt), Alt+Ziehen bewegt den Punkt, Rechtsklick wechselt Step und Linear, Taktart Wechsel als Marker (`set_time_sig`). Marker Spur (Text Marker auf der Zeitleiste) ist ein eigener, kleinerer Schritt: `Project::markers: Vec<Marker { tick, name }>`, nicht im Schnitt dieses ADR (Offen).
+* **Undo:** `TempoEdit { before: TempoMap, after: TempoMap }` (die Karte ist klein und `Clone`). Das Wiederherstellen ruft den Plan Bau, wie `SetTempo` heute.
+* `SetTempo` (`protocol`) bleibt das schnelle globale Tempo (Transportleiste), es setzt den Punkt bei Tick 0.
+
+## Folgen
+
+### Rückwärts Kompatibilität
+
+`warp: Option<Warp>` mit `None` heißt "wie heute". `TempoPoint::curve` mit `Step` als Default heißt "wie heute". Alte Projekte laden und klingen gleich. Mit `serde` später `#[serde(default)]` an `warp` und `curve`. Bereits mit PR 215 gedehnte Clips zeigen auf die gedehnte Datei und haben `warp: None`, sie bleiben so bestehen (eine Wiederherstellung des Originals gibt es nicht).
+
+### Engine und Plan
+
+Keine Änderung an `engine` und `protocol`. `plan_build` bekommt (1) die gedehnte Quelle aus dem Cache und (2) die Rampen Zerlegung in `tempo_table`. Tests: Referenz Dauer von Rampen, Quelle Tausch, ungedehnt als Rückfall.
+
+### Oberfläche
+
+Menü "Clip an Projekt Tempo anpassen" setzt `follow` und `source_bpm` (statt Datei schreiben). Zahl "Original Tempo" im Clip Menü (Eingabe, Verdoppeln, Halbieren, Schätzen). Dehnen Auftrag und Anzeige "wird gedehnt" laufen über dieselbe Statuszeile wie heute. Edit: `WarpEdit { clip, before: Option<Warp>, after: Option<Warp> }`, ersetzt den heutigen `ClipEditKind::Stretch` (der den Clip tauscht).
+
+## Schrittplan (PR Schnitt)
+
+1. `model`: `Warp`, `WarpQuality`, `ClipContent::Audio::warp`, Anpassung aller Muster (mechanisch), Tests. **Zustimmung beider.**
+2. `model`: `TempoCurve`, `remove_tempo`, `move_tempo`, Rampen Rechnung mit Tests. **Zustimmung beider.**
+3. `app`: gedehnter Cache, Quelle Tausch im Plan Bau, Rückfall, Auftrag im Hintergrund. `stretch_file` wird Cache Schlüssel Funktion.
+4. `app`: Rampen Zerlegung in `tempo_table`.
+5. `ui`: `WarpEdit`, Clip Menü, "Original Tempo" Feld. Danach Tempo Spur mit `TempoEdit` (Spur B).
+6. Aufräumen des Caches (nach Alter und Größe).
+
+## Offen (Fragen an Spur A)
+
+* `Warp` als `Option` am Audio Clip (Vorschlag) oder `source_bpm: Option<f64>` direkt? Die direkte Form ist einfacher, die Struktur trägt aber M5 besser.
+* Verhalten bei Tempo Wechsel *im* Clip: nur Beginn zählt (erste Version) oder stückweise?
+* Soll es Clips geben, die an die **Zeit** statt an die Ticks gebunden sind ("Zeit Sperre", Klangflächen, Sprache), damit sie bei Tempo Änderung nicht wandern?
+* Gedehnter Cache oder weiter eine Datei im Projekt? Der Cache hält das Projekt klein und macht Tempo Änderungen billig, kostet aber die Rechenzeit beim Öffnen.
+* Rampen Zerlegung in `app` (Vorschlag) oder `TempoTable` lernt Rampen (Engine Änderung, genauer, aufwändiger)?
+* Marker (Text) gleich mit aufnehmen oder in ADR 0039 Abschnitte als Marker verwenden?
