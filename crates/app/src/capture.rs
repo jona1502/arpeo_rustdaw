@@ -90,12 +90,14 @@ impl History {
 }
 
 /// Die Mitschnitt Logik ohne Thread, damit sie sich Schritt für Schritt testen lässt.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct CaptureCore {
     tap: Option<MasterTap>,
     /// Gewünschte Minuten, 0 ist aus.
     minutes: u32,
     history: Option<History>,
+    /// Die laufende Aufnahme des Masters: Seite des Abgriffs und Schreiber.
+    take: Option<(record::InputSink, record::Recording)>,
     rate: u32,
     buf: Vec<f32>,
 }
@@ -158,8 +160,13 @@ impl CaptureCore {
         let mut total = 0;
         loop {
             let n = tap.read(&mut self.buf);
-            if let (Some(history), Some(frames)) = (&mut self.history, self.buf.get(..2 * n)) {
-                history.push(frames);
+            if let Some(frames) = self.buf.get(..2 * n) {
+                if let Some(history) = &mut self.history {
+                    history.push(frames);
+                }
+                if let Some((sink, _)) = &mut self.take {
+                    sink.push(frames);
+                }
             }
             total += n;
             if n < CHUNK_FRAMES {
@@ -169,20 +176,41 @@ impl CaptureCore {
     }
 
     /// Beginnt eine Aufnahme des Masters nach `path` (ADR 0030, Resampling): ab jetzt landen alle
-    /// Frames des Abgriffs auch in der Datei, unabhängig vom Audio Logger.
+    /// Frames des Abgriffs auch in der Datei, unabhängig vom Audio Logger. Läuft schon eine,
+    /// bleibt sie und der Aufruf ist ein Fehler.
     pub fn start_take(&mut self, path: &Path) -> Result<(), String> {
-        let _ = path;
-        todo!("Master Aufnahme")
+        if self.take.is_some() {
+            return Err("Aufnahme des Masters läuft schon".to_owned());
+        }
+        if self.tap.is_none() {
+            return Err("kein Abgriff des Masters".to_owned());
+        }
+        let format = record::Format {
+            channels: 2,
+            sample_rate: self.rate,
+        };
+        // Zwei Sekunden Puffer für einen blockierten Schreiber, wie bei der Aufnahme vom Eingang.
+        let capacity = (self.rate as usize).saturating_mul(4);
+        let (sink, recording) = record::start(path, format, capacity)?;
+        // Was vor dem Start im Ring des Abgriffs liegt, gehört nicht mehr dazu.
+        self.step();
+        self.take = Some((sink, recording));
+        Ok(())
     }
 
     /// Ob eine Aufnahme des Masters läuft.
     pub fn taking(&self) -> bool {
-        todo!("Master Aufnahme")
+        self.take.is_some()
     }
 
     /// Beendet die Aufnahme: leert den Abgriff ein letztes Mal und schließt die Datei.
     pub fn finish_take(&mut self) -> Result<record::Finished, String> {
-        todo!("Master Aufnahme")
+        self.step();
+        let (_sink, recording) = self
+            .take
+            .take()
+            .ok_or_else(|| "keine Aufnahme des Masters".to_owned())?;
+        recording.finish()
     }
 
     /// Schreibt den Ring als 32 Bit Float WAV nach `path` und liefert die Frames. Währenddessen
