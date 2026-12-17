@@ -219,17 +219,40 @@ pub fn split_selected_edit(
     project: &Project,
     clips: &[ClipId],
     map: &TransientMap,
-    new_id: impl FnMut() -> ClipId,
+    mut new_id: impl FnMut() -> ClipId,
 ) -> Option<GroupClipEdit> {
-    let _ = (project, clips, map, new_id);
-    todo!()
+    let mut scratch = project.clone();
+    let mut edits = Vec::new();
+    for track in &project.tracks {
+        for clip in track.clips.iter().filter(|c| clips.contains(&c.id)) {
+            if !matches!(clip.content, ClipContent::Audio { .. }) {
+                continue;
+            }
+            if let Some(group) =
+                split_at_transients_edit(&scratch, clip.id, map.clip(clip.id), &mut new_id)
+            {
+                group.apply_project(&mut scratch);
+                edits.extend(group.edits);
+            }
+        }
+    }
+    (!edits.is_empty()).then_some(GroupClipEdit {
+        kind: ClipEditKind::Split,
+        edits,
+    })
 }
 
 /// Zusätzliche Einträge des Clip Menüs eines Audio Clips für die Transienten: Anzeige umschalten
 /// immer, Teilen nur wenn `splittable`, Quantisieren nur wenn `quantizable`.
 pub fn menu_extras(on: bool, splittable: bool, quantizable: bool) -> Vec<ClipMenuItem> {
-    let _ = (on, splittable, quantizable);
-    todo!()
+    let mut items = vec![ClipMenuItem::ToggleTransients];
+    if on && splittable {
+        items.push(ClipMenuItem::SplitAtTransients);
+    }
+    if on && quantizable {
+        items.push(ClipMenuItem::Quantize);
+    }
+    items
 }
 
 /// Ein Teil mit Beginn und Länge, Eingabe und Ergebnis von [`quantize_slices`].
