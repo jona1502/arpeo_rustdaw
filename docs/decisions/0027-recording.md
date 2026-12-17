@@ -1,0 +1,23 @@
+# 0027 Aufnahme vom Eingang (Vorschlag)
+
+Status: Vorschlag, erster Schritt von M3 "Aufnahme mit Eingangswahl". Nur Spur A (`app`) und die Oberfläche, `model` und `protocol` bleiben unberührt. Baut auf [0013-audio-settings.md](0013-audio-settings.md) (Eingabegerät) und [0019-clip-playback.md](0019-clip-playback.md) (Clips) auf.
+
+## Entscheidung
+
+* **Eingang:** Beim Start der Aufnahme öffnet der Stream Host ([`stream_host::open_input`](../../crates/app/src/stream_host.rs)) einen cpal Eingabestream auf dem Gerät aus `audio.conf` (`input`). Gewählt wird wie beim Ausgang über `route_of`, also Systemstandard, PipeWire Knoten oder ALSA Name. Die Rate ist die der Engine, wenn das Gerät sie kann, sonst die des Geräts. Der Stream gehört dem Thread des Hosts (`Slot::set_input`), beim Stopp wird er dort fallen gelassen.
+* **Audio Thread:** Der Eingabe Callback ruft nur `InputSink::push`. Das schreibt in einen vorab angelegten `rtrb` Ring (`f32`, interleaved), ohne Allokation, Sperre, Datei, Ausgabe oder Panic. Passt ein Block nicht mehr hinein, wird der Rest verworfen und in einem `AtomicU64` gezählt. Der Callback wartet nie.
+* **Schreiber:** Ein eigener Thread (`rustdaw-record`) leert den Ring und schreibt eine WAV mit 32 Bit Float (`hound`). Bei leerem Ring schläft er 5 ms. Nach einem Schreibfehler leert er weiter und verwirft, der Fehler kommt beim Beenden. `Recording::finish` setzt das Stopp Flag, der Schreiber leert den Rest und schließt die Datei.
+* **Ort:** `$XDG_DATA_HOME/rustdaw/recordings/`, sonst `~/.local/share/rustdaw/recordings/`, Name `rec-<unix sekunden>.wav` (bei Kollision `-2`, `-3`). Ein Projekt Ordner ist noch nicht gewählt, es gibt keine Projektdatei, an die sich die Aufnahme binden ließe. Das ist beim Speichern von Projekten neu zu entscheiden.
+* **Startposition:** Der Tick aus dem `PositionReader` im Moment des Starts. Nach dem Stopp legt die Oberfläche auf jeder Spur mit `rec_arm` über dieselbe Bearbeitung wie beim Ablegen einer WAV (ein Undo Schritt) einen Clip an diesem Tick an. `rec_arm` wird nur gelesen.
+
+## Warum der Audio Thread sicher bleibt
+
+Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring fester Größe und `fetch_add` auf einem Atomic. Es gibt keine Allokation (der Ring entsteht vor dem Start), keine Sperre (wartefrei, ein Erzeuger, ein Verbraucher), keine Datei und keine Ausgabe. Ein langsamer Schreiber oder volle Platte kostet Samples, nie Zeit im Callback.
+
+## Offen
+
+* **Monitoring** (Eingang hörbar durch die Engine): braucht einen zweiten Ring in die Engine und eine Latenz Entscheidung.
+* **Latenzausgleich:** Der Clip liegt an der Startposition, die Aufnahme ist um Ein plus Ausgabe Latenz versetzt. Messen und verschieben kommt später.
+* **Punch In und Out**, Takes, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
+* **Aufnahme in ein Projekt Verzeichnis** und Aufräumen alter Dateien.
+* **24 Bit Ausgabe** und Dateiformat Wahl, **Neustart nach Geräte Wechsel** während der Aufnahme.

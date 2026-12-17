@@ -31,6 +31,7 @@ pub mod plan_build;
 pub mod plan_link;
 pub mod plan_live;
 pub mod plugin_catalog;
+pub mod record;
 #[cfg(feature = "audio")]
 pub mod rt_priority;
 #[cfg(feature = "gui")]

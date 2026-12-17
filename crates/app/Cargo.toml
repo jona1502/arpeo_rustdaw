@@ -37,6 +37,7 @@ rustdaw-plugins = { path = "../plugins" }
 rustdaw-protocol = { path = "../protocol" }
 rustdaw-ui = { path = "../ui", optional = true }
 hound.workspace = true
+rtrb.workspace = true
 symphonia = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 audio_thread_priority = { workspace = true, optional = true }
