@@ -30,7 +30,9 @@
 
 use std::sync::Arc;
 
-use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent, Plan, PlanTrack, TempoTable};
+use rustdaw_engine::{
+    AudioRegion, ClipAudio, FadeShape, NoteEvent, Plan, PlanTrack, RegionFade, TempoTable,
+};
 use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
@@ -93,8 +95,12 @@ pub fn build_plan(
         .collect();
     for (index, track) in project.tracks.iter().enumerate() {
         for clip in &track.clips {
-            let (asset, gain_db) = match &clip.content {
-                ClipContent::Audio { asset, gain_db, .. } => (*asset, *gain_db),
+            let (asset, gain_db, fades) = match &clip.content {
+                ClipContent::Audio {
+                    asset,
+                    gain_db,
+                    fades,
+                } => (*asset, *gain_db, *fades),
                 ClipContent::Midi { notes } => {
                     push_notes(&mut plan, index, clip, notes);
                     continue;
@@ -114,7 +120,7 @@ pub fn build_plan(
                 continue;
             }
             plan.regions.push(AudioRegion {
-                fade: Default::default(),
+                fade: region_fade(&plan.tempo, clip, fades, start, end),
                 start_sample: start,
                 len_samples: len,
                 source_offset_samples: offset,
@@ -138,6 +144,31 @@ pub fn build_plan(
         .max()
         .map(|end| plan.tempo.tick_to_sample(end.0));
     plan
+}
+
+/// Blenden eines Clips in Samples relativ zum Bereichsbeginn. Beide Blendenden laufen über die
+/// Tempo Tabelle (wie Beginn und Ende des Clips). Die Ausblendung hängt am Ende des Clips, nicht
+/// am Ende des Materials, und die Summe bleibt in der Clip Länge.
+fn region_fade(
+    tempo: &TempoTable,
+    clip: &Clip,
+    fades: rustdaw_model::Fades,
+    start: u64,
+    end: u64,
+) -> RegionFade {
+    let fades = fades.clamped(clip.length);
+    let shape = match fades.curve {
+        rustdaw_model::FadeCurve::Linear => FadeShape::Linear,
+        rustdaw_model::FadeCurve::EqualPower => FadeShape::EqualPower,
+    };
+    let in_end = tempo.tick_to_sample(clip.start.0.saturating_add(fades.fade_in.0));
+    let out_start = tempo.tick_to_sample(clip.end().0.saturating_sub(fades.fade_out.0));
+    RegionFade {
+        in_len: in_end.saturating_sub(start),
+        out_len: end.saturating_sub(out_start),
+        out_from: out_start.saturating_sub(start),
+        shape,
+    }
 }
 
 /// Index der Plan Spur, in deren Bus die Spur ausgibt. `None` (Master), wenn das Modell den

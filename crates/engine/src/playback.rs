@@ -442,7 +442,12 @@ fn mix(
             .zip(ar.iter())
             .enumerate()
         {
-            let g = g0 + dg * (o + i) as f32;
+            let mut g = g0 + dg * (o + i) as f32;
+            if !region.fade.is_none() {
+                // Exakt pro Sample, unabhaengig von der Blockgrenze (reine Funktion der
+                // Position im Bereich, kein Zustand).
+                g *= region.fade.gain(from - region.start_sample + i as u64);
+            }
             *dl += a * gl * g;
             *dr += b * gr * g;
         }
