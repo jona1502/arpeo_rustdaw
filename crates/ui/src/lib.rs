@@ -50,6 +50,7 @@ pub mod step_grid;
 pub mod tempo_detect;
 pub mod theme;
 pub mod timeline;
+pub mod transients;
 pub mod transport;
 pub mod widgets;
 
