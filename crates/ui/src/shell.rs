@@ -3545,6 +3545,87 @@ mod tests {
     }
 
     #[test]
+    fn pause_halts_without_moving_the_playhead() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 6000);
+        assert!(!s.paused());
+        s.pause();
+        confirm(&probe, &mut s, false);
+        assert!(s.paused());
+        assert_eq!(probe.sent().last(), Some(&Command::Stop));
+        assert_eq!(s.take_returned_playhead(), None);
+        // Play setzt fort, ohne den gemerkten Start zu ersetzen.
+        s.play();
+        confirm(&probe, &mut s, true);
+        assert!(!s.paused());
+        at(&probe, &mut s, 9000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(480)));
+    }
+
+    #[test]
+    fn stop_after_a_pause_returns_to_the_start() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 6000);
+        s.pause();
+        confirm(&probe, &mut s, false);
+        s.stop();
+        assert_eq!(probe.sent().last(), Some(&Command::Seek { tick: 480 }));
+        assert_eq!(s.take_returned_playhead(), Some(Tick(480)));
+        assert!(!s.paused());
+    }
+
+    #[test]
+    fn play_from_a_full_stop_remembers_the_new_position() {
+        let (mut s, probe) = state();
+        s.play();
+        confirm(&probe, &mut s, true);
+        s.pause();
+        confirm(&probe, &mut s, false);
+        s.stop();
+        confirm(&probe, &mut s, false);
+        s.take_returned_playhead();
+        s.seek(Tick(1920));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 4000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(1920)));
+    }
+
+    #[test]
+    fn pause_while_stopped_does_nothing_and_cancels_a_wait() {
+        let (mut s, probe) = state();
+        s.pause();
+        assert!(probe.sent().is_empty());
+        assert!(!s.paused());
+        s.request_play(Instant::now(), false);
+        s.pause();
+        assert!(!s.play_waiting());
+        assert!(probe.sent().is_empty());
+    }
+
+    #[test]
+    fn pausing_a_recording_finalizes_the_take_and_keeps_the_playhead() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 9000);
+        s.pause_with_take(true);
+        assert_eq!(
+            probe.order(),
+            vec!["Seek { tick: 480 }", "Play", "stop_recording", "Stop"]
+        );
+    }
+
+    #[test]
     fn play_and_stop_send_their_commands() {
         let (mut s, probe) = state();
         s.play();

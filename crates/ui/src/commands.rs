@@ -974,6 +974,7 @@ mod tests {
         for id in [
             TRANSPORT_TOGGLE_PLAY,
             TRANSPORT_PLAY,
+            TRANSPORT_PAUSE,
             TRANSPORT_STOP,
             VIEW_COMMAND_PALETTE,
         ] {
