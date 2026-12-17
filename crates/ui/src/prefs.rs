@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use crate::bpm_ask::BpmAnswer;
+use crate::song::publish::ClickSettings;
 use crate::song::track_view::TrackView;
 use crate::theme::ThemeMode;
 use crate::timeline::viewport::Snap;
@@ -52,6 +53,10 @@ pub trait Preferences {
     fn overview_strip(&self) -> bool;
     /// Merkt, ob die Übersichtsleiste sichtbar ist.
     fn set_overview_strip(&self, on: bool);
+    /// Lautstärke und Akzent des Metronoms, ohne Angabe [`ClickSettings::default`].
+    fn click_settings(&self) -> ClickSettings;
+    /// Merkt Lautstärke und Akzent des Metronoms.
+    fn set_click_settings(&self, click: ClickSettings);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -66,6 +71,7 @@ pub struct MemoryPreferences {
     track_view: Cell<TrackView>,
     inspector: Cell<bool>,
     overview: Cell<bool>,
+    click: Cell<ClickSettings>,
 }
 
 impl Default for MemoryPreferences {
@@ -79,6 +85,7 @@ impl Default for MemoryPreferences {
             snap_on: Cell::new(true),
             track_view: Cell::new(TrackView::default()),
             inspector: Cell::new(true),
+            click: Cell::new(ClickSettings::default()),
             overview: Cell::new(true),
         }
     }
@@ -151,6 +158,14 @@ impl Preferences for MemoryPreferences {
         self.inspector.set(open);
     }
 
+    fn click_settings(&self) -> ClickSettings {
+        self.click.get()
+    }
+
+    fn set_click_settings(&self, click: ClickSettings) {
+        self.click.set(click);
+    }
+
     fn overview_strip(&self) -> bool {
         self.overview.get()
     }
@@ -201,6 +216,18 @@ mod tests {
         prefs.set_track_view(view);
         prefs.set_auto_bpm(false);
         assert_eq!(prefs.track_view(), view);
+    }
+
+    #[test]
+    fn memory_preferences_keep_the_click_settings() {
+        let prefs = MemoryPreferences::default();
+        assert_eq!(prefs.click_settings(), ClickSettings::default());
+        let quiet = ClickSettings {
+            volume_db: -6,
+            accent: false,
+        };
+        prefs.set_click_settings(quiet);
+        assert_eq!(prefs.click_settings(), quiet);
     }
 
     #[test]

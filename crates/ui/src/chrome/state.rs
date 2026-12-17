@@ -14,6 +14,7 @@ use super::time_display::TimeFormat;
 use super::volume::{MAX_DB, MIN_DB, db_to_gain, pos_to_db, snap_db, wheel_db, x_to_pos};
 use crate::link::MASTER_VOLUME;
 use crate::settings::Settings;
+use crate::song::publish::ClickSettings;
 use crate::timeline::viewport::Snap;
 
 /// Wie lange eine Meldung (etwa nach einem Drop) in der Titelleiste stehen bleibt.
@@ -74,6 +75,8 @@ pub struct ChromeState {
     pub looping: bool,
     /// Metronom an. Nur Anzeige, das Protokoll kennt noch kein Metronom.
     pub metronome: bool,
+    /// Lautstärke und Akzent des Metronoms, gemerkt in den Einstellungen.
+    pub click: ClickSettings,
     /// Master Lautstärke in dB, `f32::NEG_INFINITY` für stumm. Bedienung, kein Projekt Edit.
     pub master_db: f32,
     /// Ob der Regler gerade mit der Maus gezogen wird.
@@ -102,6 +105,7 @@ impl ChromeState {
             recording: false,
             looping: false,
             metronome: false,
+            click: ClickSettings::default(),
             master_db: 0.0,
             volume_dragging: false,
             volume_track: Rc::new(Cell::new((0.0, 0.0))),
@@ -127,6 +131,20 @@ impl ChromeState {
     /// Öffnet ein Popup der Transportleiste (ein offenes anderes wird ersetzt).
     pub fn open_popup(&mut self, popup: TransportPopup) {
         self.popup = Some(popup);
+    }
+
+    /// Stellt die Lautstärke des Metronoms ein. Werte außerhalb der Stufen gelten nicht.
+    pub fn set_click_volume(&mut self, db: i8) -> bool {
+        let known = ClickSettings::VOLUMES.contains(&db);
+        if known {
+            self.click.volume_db = db;
+        }
+        known
+    }
+
+    /// Schaltet den Akzent des Metronoms um.
+    pub fn toggle_click_accent(&mut self) {
+        self.click.accent = !self.click.accent;
     }
 
     /// Schließt das Popup der Transportleiste.
@@ -219,6 +237,18 @@ mod tests {
 
     fn state() -> ChromeState {
         ChromeState::new(AudioInfo::mock())
+    }
+
+    #[test]
+    fn the_click_settings_change_only_to_known_steps() {
+        let mut s = ChromeState::new(AudioInfo::mock());
+        assert_eq!(s.click, ClickSettings::default());
+        assert!(s.set_click_volume(-6));
+        assert_eq!(s.click.volume_db, -6);
+        assert!(!s.set_click_volume(3));
+        assert_eq!(s.click.volume_db, -6);
+        s.toggle_click_accent();
+        assert!(!s.click.accent);
     }
 
     #[test]

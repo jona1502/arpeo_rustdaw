@@ -37,6 +37,36 @@ pub struct AssetSource {
     pub nominal_ticks: Tick,
 }
 
+/// Einstellungen des Metronoms außer dem Schalter: reiner Zustand der Oberfläche (gemerkt in
+/// `ui.conf`), nicht im Projekt. Sie reisen mit dem Song Stand zum Plan Bauer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClickSettings {
+    /// Lautstärke der Klicks in dB gegen den Standardpegel (Akzent -12 dBFS), eine der
+    /// [`ClickSettings::VOLUMES`].
+    pub volume_db: i8,
+    /// Erster Schlag jedes Takts höher und lauter. Aus: alle Schläge gleich.
+    pub accent: bool,
+}
+
+impl ClickSettings {
+    /// Die Stufen der Lautstärke in dB, von leise nach laut.
+    pub const VOLUMES: [i8; 4] = [-12, -6, 0, 6];
+
+    /// Faktor auf den Standardpegel der Klicks.
+    pub fn gain(self) -> f32 {
+        10f32.powf(f32::from(self.volume_db) / 20.0)
+    }
+}
+
+impl Default for ClickSettings {
+    fn default() -> Self {
+        Self {
+            volume_db: 0,
+            accent: true,
+        }
+    }
+}
+
 /// Unveränderlicher Stand des Songs, wie die app ihn für den Plan braucht.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SongSnapshot {
@@ -52,6 +82,8 @@ pub struct SongSnapshot {
     /// Metronom der Transportleiste an. Reiner Zustand der Oberfläche, nicht im Projekt: die app
     /// hängt dann Klicks an den Plan (siehe `rustdaw_app::metronome`).
     pub metronome: bool,
+    /// Lautstärke und Akzent des Metronoms.
+    pub click: ClickSettings,
 }
 
 impl SongSnapshot {
@@ -87,6 +119,7 @@ pub struct SongKey {
     bpm_bits: u32,
     loop_range: Option<(Tick, Tick)>,
     metronome: bool,
+    click: ClickSettings,
 }
 
 impl SongKey {
@@ -98,6 +131,10 @@ impl SongKey {
             bpm_bits: bpm.to_bits(),
             loop_range,
             metronome: false,
+            click: ClickSettings {
+                volume_db: 0,
+                accent: true,
+            },
         }
     }
 
@@ -105,6 +142,13 @@ impl SongKey {
     #[must_use]
     pub fn with_metronome(mut self, metronome: bool) -> Self {
         self.metronome = metronome;
+        self
+    }
+
+    /// Derselbe Schlüssel mit den Einstellungen des Metronoms.
+    #[must_use]
+    pub fn with_click(mut self, click: ClickSettings) -> Self {
+        self.click = click;
         self
     }
 }
@@ -228,6 +272,7 @@ pub fn build_snapshot(
         project: Arc::new(project),
         assets,
         metronome: false,
+        click: ClickSettings::default(),
     }
 }
 
@@ -310,6 +355,7 @@ mod tests {
             project: Arc::new(Project::new(name)),
             assets: Vec::new(),
             metronome: false,
+            click: ClickSettings::default(),
         }
     }
 
@@ -440,6 +486,44 @@ mod tests {
             Some(2)
         );
         assert!(feed.is_current(on) && !feed.is_current(off));
+    }
+
+    #[test]
+    fn changing_the_click_settings_publishes_a_new_revision() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        let base = SongKey::new(0, 120.0, None).with_metronome(true);
+        feed.poll(base, false, t0, |r| named(r, "a"));
+        let quiet = base.with_click(ClickSettings {
+            volume_db: -6,
+            accent: true,
+        });
+        assert_eq!(
+            feed.poll(quiet, false, ms(t0, 100), |r| named(r, "b")),
+            Some(2)
+        );
+        let flat = base.with_click(ClickSettings {
+            volume_db: -6,
+            accent: false,
+        });
+        assert_eq!(
+            feed.poll(flat, false, ms(t0, 200), |r| named(r, "c")),
+            Some(3)
+        );
+        assert!(feed.is_current(flat) && !feed.is_current(quiet));
+    }
+
+    #[test]
+    fn volume_steps_scale_the_gain_in_db() {
+        let g = |db| ClickSettings {
+            volume_db: db,
+            accent: true,
+        };
+        assert_eq!(g(0).gain(), 1.0);
+        assert!((g(6).gain() - 1.995_262_3).abs() < 1e-5);
+        assert!((g(-6).gain() - 0.501_187_2).abs() < 1e-5);
+        assert_eq!(ClickSettings::default(), g(0));
     }
 
     #[test]

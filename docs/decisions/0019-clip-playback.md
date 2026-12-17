@@ -364,3 +364,12 @@ Modell-Änderung vom Nutzer freigegeben, Zustimmung Spur A ausstehend (neues Fel
 * **Preis.** Die Klicks laufen nicht mehr durch Master Lautstärke, Master Inserts und Begrenzer: der Master Fader macht das Metronom nicht leiser, ein Master Insert färbt es nicht. Sie werden auf ±1 begrenzt (harte Kante, nur bei Klick Samples), Samples ohne Klick bleiben bitgleich. Das Master Meter misst den Ausgang mit Klicks.
 * **Latenz.** Der Begrenzer verzögert die Musik um seine Vorausschau (`Engine::latency_samples`). Die Klicks laufen deshalb durch einen Ring derselben Länge (`click_delay_l`, `click_delay_r`, im Konstruktor angelegt), bevor sie auf den Ausgang kommen, und fallen sample genau mit der Musik zusammen, auch nach Seek und Schleifensprung. Test `a_click_lands_on_the_same_output_frame_as_a_clip_at_the_same_position`.
 * **Audio Thread.** Unverändert: nur Multiplikation, Addition und Tausch im Ring, keine Allokation. Test `metronome_clicks_are_heard_but_not_measured` in `crates/engine/src/engine.rs`.
+
+## Nachtrag: Lautstärke und Akzent des Metronoms (17.12.2026)
+
+Baut auf dem Nachtrag "Metronom ohne Lautheit" auf. `protocol` und `model` bleiben unverändert.
+
+* **Einstellungen.** `ClickSettings` (`crates/ui/src/song/publish.rs`): `volume_db` in vier Stufen (-12, -6, 0, +6 dB gegen den Standardpegel) und `accent` (erster Schlag jedes Takts betont, Vorgabe an). Reiner Zustand der Oberfläche: `ChromeState::click`, gemerkt in `ui.conf` (`click_db=`, `click_accent=`) über das Trait `Preferences` (`click_settings`, `set_click_settings`), nicht im Projekt. Ungültige Werte in der Datei geben eine Warnung und den Standard.
+* **Bedienung.** Rechtsklick auf den Metronom Schalter öffnet ein Popup der Transportleiste (`TransportPopup::Click`) mit den Stufen und dem Schalter "Akzent auf der Eins".
+* **Weg zum Plan.** Wie der Schalter: `SongSnapshot::click` und `SongKey::with_click`. Eine Änderung meldet eine neue Revision, `SongOwner::next_update` baut einen neuen Plan (kein Live Wert, kein Vergleich in `mix_changes`). `add_clicks` bekommt `Click { gain, accent }` (eigener Typ, weil `metronome` auch ohne Feature `gui` baut): der Faktor skaliert die Pegel der Klicks im Plan, ohne Akzent klingen alle Schläge wie die normalen. Die Engine ändert sich nicht.
+* **Offen.** Klangwahl, stufenlose Lautstärke, Vorzähler.

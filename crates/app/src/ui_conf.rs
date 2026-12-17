@@ -14,6 +14,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// Die Stufen von `click_db=` (wie `ClickSettings::VOLUMES` in `rustdaw_ui`, das hier ohne Feature
+/// `gui` fehlt).
+const CLICK_DB_STEPS: [i8; 4] = [-12, -6, 0, 6];
+
 /// Die gemerkte Antwort in der Datei. Die Oberfläche kennt dafür `BpmAnswer`, das Modul ist ohne
 /// Feature `gui` baubar und testbar, deshalb steht hier ein eigener Typ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +127,10 @@ pub struct UiConf {
     pub track_mode: Option<TrackModeSetting>,
     /// Inspektor im Vollbild Mixer aufgeklappt (`mixer_inspector=on` oder `off`), `None` heißt an.
     pub mixer_inspector: Option<bool>,
+    /// Lautstärke des Metronoms in dB (`click_db=`, eine Stufe von `ClickSettings::VOLUMES`), `None` heißt 0.
+    pub click_db: Option<i8>,
+    /// Akzent des Metronoms (`click_accent=on` oder `off`), `None` heißt an.
+    pub click_accent: Option<bool>,
     /// Übersichtsleiste unter der Zeitleiste (`overview_strip=on` oder `off`), `None` heißt an.
     pub overview_strip: Option<bool>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
@@ -192,6 +200,18 @@ pub fn parse(text: &str) -> Loaded {
             "overview_strip" => {
                 parse_switch(&mut loaded, line_no, key, value, |c| &mut c.overview_strip);
             }
+            "click_accent" => {
+                parse_switch(&mut loaded, line_no, key, value, |c| &mut c.click_accent);
+            }
+            "click_db" => match (value, value.parse::<i8>()) {
+                ("", _) => loaded.conf.click_db = None,
+                (_, Ok(db)) if CLICK_DB_STEPS.contains(&db) => {
+                    loaded.conf.click_db = Some(db);
+                }
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"click_db\" ist -12, -6, 0, 6 oder leer, übergangen"
+                )),
+            },
             "track_view" => match value {
                 "" => loaded.conf.track_mode = None,
                 "columns" => loaded.conf.track_mode = Some(TrackModeSetting::Columns),
@@ -301,6 +321,12 @@ pub fn render(conf: &UiConf) -> String {
     if let Some(on) = conf.mixer_inspector {
         text.push_str(&format!("mixer_inspector={}\n", switch(on)));
     }
+    if let Some(db) = conf.click_db {
+        text.push_str(&format!("click_db={db}\n"));
+    }
+    if let Some(on) = conf.click_accent {
+        text.push_str(&format!("click_accent={}\n", switch(on)));
+    }
     if let Some(on) = conf.overview_strip {
         text.push_str(&format!("overview_strip={}\n", switch(on)));
     }
@@ -363,6 +389,7 @@ mod file_prefs {
 
     use rustdaw_ui::bpm_ask::BpmAnswer;
     use rustdaw_ui::prefs::Preferences;
+    use rustdaw_ui::song::publish::ClickSettings;
     use rustdaw_ui::song::track_view::{TrackView, TrackViewMode};
     use rustdaw_ui::theme::ThemeMode;
     use rustdaw_ui::timeline::viewport::Snap;
@@ -529,6 +556,22 @@ mod file_prefs {
             self.update(|conf| conf.mixer_inspector = Some(open));
         }
 
+        fn click_settings(&self) -> ClickSettings {
+            let conf = self.conf.borrow();
+            let default = ClickSettings::default();
+            ClickSettings {
+                volume_db: conf.click_db.unwrap_or(default.volume_db),
+                accent: conf.click_accent.unwrap_or(default.accent),
+            }
+        }
+
+        fn set_click_settings(&self, click: ClickSettings) {
+            self.update(|conf| {
+                conf.click_db = Some(click.volume_db);
+                conf.click_accent = Some(click.accent);
+            });
+        }
+
         fn overview_strip(&self) -> bool {
             self.conf.borrow().overview_strip.unwrap_or(true)
         }
@@ -617,6 +660,20 @@ mod file_prefs {
             let again = FilePreferences::open(Some(path));
             assert_eq!(again.track_view(), view);
             assert!(!again.auto_bpm());
+        }
+
+        #[test]
+        fn the_click_settings_persist_across_a_restart() {
+            let dir = TempDir::new("prefs-click");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert_eq!(prefs.click_settings(), ClickSettings::default());
+            let quiet = ClickSettings {
+                volume_db: -12,
+                accent: false,
+            };
+            prefs.set_click_settings(quiet);
+            assert_eq!(FilePreferences::open(Some(path)).click_settings(), quiet);
         }
 
         #[test]
@@ -784,6 +841,28 @@ mod tests {
             track_mode: Some(TrackModeSetting::Sidebar),
             ..UiConf::default()
         }
+    }
+
+    #[test]
+    fn the_click_settings_round_trip() {
+        let conf = UiConf {
+            click_db: Some(-6),
+            click_accent: Some(false),
+            ..UiConf::default()
+        };
+        let text = render(&conf);
+        assert!(text.contains("click_db=-6\n"), "{text}");
+        assert!(text.contains("click_accent=off\n"), "{text}");
+        let loaded = parse(&text);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.conf, conf);
+        assert_eq!(parse("click_db=6\n").conf.click_db, Some(6));
+        assert_eq!(parse("click_db=\n").conf.click_db, None);
+        // Keine Stufe der Oberfläche oder keine Zahl: Warnung, Standard.
+        assert_eq!(parse("click_db=-7\n").warnings.len(), 1);
+        assert_eq!(parse("click_db=laut\n").warnings.len(), 1);
+        assert_eq!(parse("click_db=-7\n").conf.click_db, None);
+        assert_eq!(parse("click_accent=halb\n").warnings.len(), 1);
     }
 
     #[test]

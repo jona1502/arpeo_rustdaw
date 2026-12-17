@@ -13,6 +13,13 @@ pub enum TransportPopup {
     AutoBpm,
     /// Rechtsklick auf die Taktart: Raster und Einrasten.
     Grid,
+    /// Rechtsklick auf das Metronom: Lautstärke und Akzent.
+    Click,
+}
+
+/// Beschriftung einer Lautstärke Stufe des Metronoms, zum Beispiel `+6 dB` oder `0 dB`.
+pub fn click_volume_label(db: i8) -> String {
+    format!("{db:+} dB").replace("+0", "0")
 }
 
 /// Rasterwerte zur Auswahl, vom Gröbsten zum Feinsten, ohne `Snap::Off` (das ist der Schalter
@@ -53,6 +60,13 @@ pub fn signature_header(sig: TimeSig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_volume_labels_carry_a_sign_except_zero() {
+        assert_eq!(click_volume_label(-12), "-12 dB");
+        assert_eq!(click_volume_label(0), "0 dB");
+        assert_eq!(click_volume_label(6), "+6 dB");
+    }
 
     #[test]
     fn the_grid_list_has_every_snap_except_off() {

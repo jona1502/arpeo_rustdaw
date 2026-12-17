@@ -7,10 +7,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, anchored, deferred, div, px,
 };
 
-use super::popup::{TransportPopup, grid_choices, signature_header};
+use super::popup::{TransportPopup, click_volume_label, grid_choices, signature_header};
 use crate::bpm_ask::{BpmAnswer, remembered_label};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_STATUS};
 use crate::shell::Shell;
+use crate::song::publish::ClickSettings;
 use crate::theme::Theme;
 use crate::timeline::viewport::Snap;
 use rustdaw_model::TimeSig;
@@ -197,6 +198,32 @@ pub fn grid_panel(
             },
             t,
         ))
+}
+
+/// Popup zum Metronom: Lautstärke in Stufen und der Schalter für den Akzent.
+pub fn click_panel(click: ClickSettings, t: &Theme, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let mut panel = frame("popup-click", TransportPopup::Click, t, cx)
+        .child(note("Lautstärke des Metronoms".to_owned(), t));
+    for (ix, db) in ClickSettings::VOLUMES.into_iter().enumerate() {
+        let selected = db == click.volume_db;
+        panel = panel.child(
+            row(("popup-click-volume", ix), t)
+                .justify_between()
+                .when(selected, |r| r.text_color(Hsla::from(t.accent)))
+                .child(click_volume_label(db))
+                .child(if selected { "●" } else { "" })
+                .on_click(cx.listener(move |shell, _, _window, cx| {
+                    shell.pick_click_volume(db, cx);
+                })),
+        );
+    }
+    panel.child(separator(t)).child(
+        check_row("popup-click-accent", "Akzent auf der Eins", click.accent, t).on_click(
+            cx.listener(|shell, _, _window, cx| {
+                shell.toggle_click_accent(cx);
+            }),
+        ),
+    )
 }
 
 /// Das zum offenen Popup passende Element, `None` wenn ein anderes oder keines offen ist.
