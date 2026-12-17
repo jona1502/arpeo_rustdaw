@@ -151,6 +151,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(1),
                 gain_db: 0.0,
+                fades: crate::Fades::NONE,
             },
         }
     }

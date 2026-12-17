@@ -110,6 +110,7 @@ pub fn demo_project() -> Project {
                     ClipContent::Audio {
                         asset: AssetId(asset),
                         gain_db: 0.0,
+                        fades: rustdaw_model::Fades::NONE,
                     }
                 }
             };

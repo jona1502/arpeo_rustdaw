@@ -94,7 +94,7 @@ pub fn build_plan(
     for (index, track) in project.tracks.iter().enumerate() {
         for clip in &track.clips {
             let (asset, gain_db) = match &clip.content {
-                ClipContent::Audio { asset, gain_db } => (*asset, *gain_db),
+                ClipContent::Audio { asset, gain_db, .. } => (*asset, *gain_db),
                 ClipContent::Midi { notes } => {
                     push_notes(&mut plan, index, clip, notes);
                     continue;
@@ -263,6 +263,7 @@ pub(crate) mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(asset),
                 gain_db,
+                fades: rustdaw_model::Fades::NONE,
             },
         });
     }

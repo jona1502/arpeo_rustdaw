@@ -644,6 +644,7 @@ pub fn plan_import(
             content: ClipContent::Audio {
                 asset,
                 gain_db: 0.0,
+                fades: rustdaw_model::Fades::NONE,
             },
         };
         report.imported += 1;
@@ -720,6 +721,7 @@ pub fn plan_recording(
                 content: ClipContent::Audio {
                     asset,
                     gain_db: 0.0,
+                    fades: rustdaw_model::Fades::NONE,
                 },
             },
         });
@@ -1096,6 +1098,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(500),
                 gain_db: 0.0,
+                fades: rustdaw_model::Fades::NONE,
             },
         };
         project.tracks[index].clips.push(clip);
@@ -1520,6 +1523,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset,
                 gain_db: 0.0,
+                fades: rustdaw_model::Fades::NONE,
             },
         };
         let t1 = project.next_track_id();
@@ -1599,6 +1603,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(7),
                 gain_db: 0.0,
+                fades: rustdaw_model::Fades::NONE,
             },
         });
         project.tracks.push(track);

@@ -259,6 +259,7 @@ impl ClipDrag {
             offset: self.target.offset,
             ..self.origin.clone()
         }
+        .clamp_fades()
     }
 
     fn into_edit(self, copy: bool, new_id: impl FnOnce() -> ClipId) -> Option<ReplaceClipEdit> {
@@ -440,6 +441,8 @@ pub enum ClipEditKind {
     Shift,
     /// Inhalt verschoben (Strg+Alt und Ziehen), nur `offset` ändert sich.
     Slip,
+    /// Ein oder Ausblendung oder Kurvenform geändert.
+    Fade,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -563,6 +566,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Gain => "Gain ändern",
             ClipEditKind::Shift => "nachrücken",
             ClipEditKind::Slip => "Inhalt verschieben",
+            ClipEditKind::Fade => "Blende ändern",
         };
         if name.is_empty() {
             format!("Clip {what}")
@@ -596,7 +600,8 @@ pub fn resize_edit(project: &Project, clip: ClipId, length: Tick) -> Option<Repl
         clip: Clip {
             length,
             ..before.clip.clone()
-        },
+        }
+        .clamp_fades(),
         ..before.clone()
     };
     Some(ReplaceClipEdit {
@@ -710,6 +715,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: rustdaw_model::AssetId(1),
                 gain_db: 0.0,
+                fades: rustdaw_model::Fades::NONE,
             },
         }
     }

@@ -169,12 +169,15 @@ fn main_edit(
 ) -> Option<ReplaceClipEdit> {
     let before = placement_of(scratch, pv.clip)?;
     let c = &before.clip;
-    let clip = |id: ClipId| Clip {
-        id,
-        start: pv.start,
-        length: pv.length,
-        offset: pv.offset,
-        ..c.clone()
+    let clip = |id: ClipId| {
+        Clip {
+            id,
+            start: pv.start,
+            length: pv.length,
+            offset: pv.offset,
+            ..c.clone()
+        }
+        .clamp_fades()
     };
     let len = scratch.track(pv.track)?.clips.len();
     if copy {
@@ -349,6 +352,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(1),
                 gain_db: 0.0,
+                fades: rustdaw_model::Fades::NONE,
             },
         }
     }

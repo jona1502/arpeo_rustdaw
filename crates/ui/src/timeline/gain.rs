@@ -219,7 +219,12 @@ pub fn scale_range(range: (f32, f32), linear: f32) -> ((f32, f32), bool) {
 /// Edit, der `clip` auf `db` setzt. `None` bei MIDI, unbekanntem Clip oder gleichem Wert.
 pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClipEdit> {
     let before = placement_of(project, clip)?;
-    let ClipContent::Audio { asset, gain_db } = before.clip.content else {
+    let ClipContent::Audio {
+        asset,
+        gain_db,
+        fades,
+    } = before.clip.content
+    else {
         return None;
     };
     let db = clamp_gain_db(db);
@@ -228,7 +233,11 @@ pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClip
     }
     let after = ClipPlacement {
         clip: Clip {
-            content: ClipContent::Audio { asset, gain_db: db },
+            content: ClipContent::Audio {
+                asset,
+                gain_db: db,
+                fades,
+            },
             ..before.clip.clone()
         },
         ..before.clone()
@@ -321,6 +330,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(1),
                 gain_db,
+                fades: rustdaw_model::Fades::NONE,
             },
         }
     }
