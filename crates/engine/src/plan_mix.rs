@@ -22,12 +22,21 @@
 //! Kette mit Effekt laeuft auch, wenn der Bus im Stueck kein Signal bekommt (mit Stille), so
 //! klingen Hall und Delay nach dem Clip aus. Eine leere oder ganz umgangene Kette laeuft nicht,
 //! der Bus bleibt bitgleich. Eine Fahne, die verklungen ist (der Bus ohne Signal und der Ausgang
-//! der Kette laenger als [`TAIL_HOLD_MS`] unter [`TAIL_FLOOR`], etwa -120 dB), schlaeft: die Kette
+//! der Kette laenger als ihre Haltezeit unter [`TAIL_FLOOR`], etwa -120 dB), schlaeft: die Kette
 //! rechnet nicht mehr, bis ihr Bus wieder Signal bekommt oder ein Befehl sie trifft. So kosten
-//! stumme Spuren und der Stop nach dem Ausklingen nichts. Schlimmster Fall: jede der 64 Ketten mit
-//! zehn arbeitenden Effekten rechnet nach dem letzten hoerbaren Ausgang noch [`TAIL_HOLD_MS`]
-//! Stille. Die Haltezeit liegt ueber dem laengsten Delay (2 s) samt Hall Vorverzoegerung, ein
-//! Echo nach einer langen Pause geht also nicht verloren. Waehrend eine Fahne ohne Signal im Bus
+//! stumme Spuren und der Stop nach dem Ausklingen nichts. Die Haltezeit ist [`TAIL_BASE_MS`] plus
+//! die Pausen der arbeitenden Plaetze (`InsertChain::silent_gap_ms`: 2 s je Delay, 200 ms je
+//! Hall, 30 ms je Chorus oder Flanger), so geht auch das Echo zweier Delays in Reihe nach einer
+//! langen Pause nicht verloren. Berechnet wird sie erst, wenn die Grundzeit um ist. Schlimmster
+//! Fall: jede der 64 Ketten mit zehn Delays rechnet nach dem letzten hoerbaren Ausgang noch
+//! 20,5 s Stille, mit einem Delay 2,5 s.
+//!
+//! Beim Einschlafen setzt die Kette ihre Effekte zurueck, sonst laege die Absenkung eines
+//! Kompressors noch auf dem naechsten Clip, oder ein Delay mit Mischung 0 braechte beim Aufdrehen
+//! seinen alten Puffer zurueck. Huellkurven und Filter sofort (billig), die grossen Puffer von
+//! Delay, Hall, Chorus und Flanger spaeter: hoechstens [`BUFFER_RESETS_PER_CHUNK`] Ketten je
+//! Stueck, damit 64 gleichzeitig einschlafende Ketten keine Spitze machen, und sofort, falls eine
+//! Kette vorher aufwacht. Waehrend eine Fahne ohne Signal im Bus
 //! laeuft, zaehlt die Spur als Inhalt, ein Mute in der Fahne faehrt also die Rampe. Instanzen kommen wie bei allen Ketten ueber `InsertTarget::Plan`
 //! und den Instanzring.
 
@@ -39,10 +48,12 @@ use crate::plan::{MAX_TRACK_GAIN, Plan, PlanTrack};
 use crate::playback::pan_gains;
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
 
-/// So lange muss eine Fahne ohne Signal im Bus unter [`TAIL_FLOOR`] bleiben, bevor ihre Kette
-/// schlaeft (siehe Moduldoku). Laenger als das laengste Delay (2000 ms) plus Hall
-/// Vorverzoegerung (200 ms).
-pub const TAIL_HOLD_MS: f32 = 2500.0;
+/// Grundzeit, die eine Fahne ohne Signal im Bus unter [`TAIL_FLOOR`] bleiben muss, bevor ihre
+/// Kette schlaeft. Dazu kommen die Pausen der Plaetze (siehe Moduldoku).
+pub const TAIL_BASE_MS: f32 = 500.0;
+
+/// So viele Ketten loeschen je Stueck die Puffer ihrer Delays und Halls nach dem Einschlafen.
+pub const BUFFER_RESETS_PER_CHUNK: usize = 2;
 
 /// Ausgang einer Kette, ab dem eine Fahne als verklungen gilt, etwa -120 dBFS.
 pub const TAIL_FLOOR: f32 = 1e-6;
@@ -92,8 +103,10 @@ pub(crate) struct PlanMixer {
     quiet: Box<[u32]>,
     /// Ob die Fahne der Kette verklungen ist und die Kette nicht rechnet.
     asleep: Box<[bool]>,
-    /// `TAIL_HOLD_MS` in Frames.
-    tail_hold: u32,
+    /// Ob die Kette eingeschlafen ist und ihre grossen Puffer noch geloescht werden muessen.
+    stale: Box<[bool]>,
+    /// Frames je Millisekunde, fuer die Haltezeit.
+    frames_per_ms: f32,
 }
 
 impl PlanMixer {
@@ -114,8 +127,14 @@ impl PlanMixer {
             route: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             quiet: vec![0; PLAN_MIX_TRACKS].into_boxed_slice(),
             asleep: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
-            // `as` saettigt, die Rate ist endlich und positiv.
-            tail_hold: (TAIL_HOLD_MS / 1000.0 * sample_rate).ceil() as u32,
+            stale: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            // Eine kaputte Rate (die Engine prueft sie schon) nimmt 48 kHz statt einer Haltezeit
+            // von 0 oder unendlich.
+            frames_per_ms: if sample_rate.is_finite() && sample_rate > 0.0 {
+                sample_rate.min(1.0e6) / 1000.0
+            } else {
+                48.0
+            },
         }
     }
 
@@ -132,11 +151,13 @@ impl PlanMixer {
     }
 
     fn wake(&mut self, chain: usize) {
-        if let Some(a) = self.asleep.get_mut(chain) {
-            *a = false;
-        }
-        if let Some(q) = self.quiet.get_mut(chain) {
-            *q = 0;
+        if let (Some(ch), Some(asleep), Some(quiet), Some(stale)) = (
+            self.chains.get_mut(chain),
+            self.asleep.get_mut(chain),
+            self.quiet.get_mut(chain),
+            self.stale.get_mut(chain),
+        ) {
+            wake(ch, asleep, quiet, stale);
         }
     }
 
@@ -227,8 +248,11 @@ impl PlanMixer {
             route,
             quiet,
             asleep,
-            tail_hold,
+            stale,
+            frames_per_ms,
         } = self;
+        let frames_per_ms = *frames_per_ms;
+        let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
         for (i, ((((&used, content), (fl, fr)), stats), &route)) in used
             .iter()
             .zip(content.iter_mut())
@@ -239,18 +263,21 @@ impl PlanMixer {
         {
             let mut chain = None;
             if let Some(c) = route
-                && let (Some(ch), Some(quiet), Some(asleep)) =
-                    (chains.get_mut(c), quiet.get_mut(c), asleep.get_mut(c))
+                && let (Some(ch), Some(quiet), Some(asleep), Some(stale)) = (
+                    chains.get_mut(c),
+                    quiet.get_mut(c),
+                    asleep.get_mut(c),
+                    stale.get_mut(c),
+                )
             {
                 if n > 0 {
                     ch.prime();
                 }
                 if used {
-                    *asleep = false;
-                    *quiet = 0;
+                    wake(ch, asleep, quiet, stale);
                 }
                 if !ch.is_idle() && !*asleep {
-                    chain = Some((ch, quiet, asleep));
+                    chain = Some((ch, quiet, asleep, stale));
                 }
             }
             if !used && chain.is_none() {
@@ -268,7 +295,7 @@ impl PlanMixer {
                 br.fill(0.0);
             }
             // Pre Fader: die Kette sieht den Bus vor Pegel, Pan, Mute und Solo.
-            if let Some((chain, quiet, asleep)) = chain {
+            if let Some((chain, quiet, asleep, stale)) = chain {
                 chain.process(bl, br);
                 if !used {
                     // Reine Fahne: die Spur hat Inhalt (ein Mute faehrt die Rampe), und ist sie
@@ -279,7 +306,15 @@ impl PlanMixer {
                         *quiet = 0;
                     } else {
                         *quiet = quiet.saturating_add(n as u32);
-                        *asleep = *quiet >= *tail_hold;
+                        // Die Haltezeit der Kette erst nach der Grundzeit ausrechnen.
+                        if *quiet >= base
+                            && *quiet
+                                >= hold_frames(TAIL_BASE_MS + chain.silent_gap_ms(), frames_per_ms)
+                        {
+                            *asleep = true;
+                            chain.reset_light();
+                            *stale = true;
+                        }
                     }
                 }
             }
@@ -295,6 +330,18 @@ impl PlanMixer {
                 stats.add(l, r);
             }
         }
+        // Puffer eingeschlafener Ketten nach und nach loeschen, nie alle in einem Stueck.
+        let mut budget = BUFFER_RESETS_PER_CHUNK;
+        for ((ch, stale), &asleep) in chains.iter_mut().zip(stale.iter_mut()).zip(asleep.iter()) {
+            if budget == 0 {
+                break;
+            }
+            if *stale && asleep {
+                ch.reset_buffers();
+                *stale = false;
+                budget -= 1;
+            }
+        }
     }
 
     /// Schreibt die seit dem letzten Aufruf gesammelten Werte in die Meter der Plan Spuren, als
@@ -305,6 +352,23 @@ impl PlanMixer {
             *stats = ChunkStats::default();
         }
     }
+}
+
+/// Weckt eine Kette. Stehen ihre grossen Puffer noch zum Loeschen an, geschieht das jetzt, damit
+/// keine alte Fahne wieder auftaucht.
+fn wake(chain: &mut InsertChain, asleep: &mut bool, quiet: &mut u32, stale: &mut bool) {
+    if *stale {
+        chain.reset_buffers();
+        *stale = false;
+    }
+    *asleep = false;
+    *quiet = 0;
+}
+
+/// Eine Zeit in ms als Frames, gesaettigt.
+fn hold_frames(ms: f32, frames_per_ms: f32) -> u32 {
+    // `as` saettigt, beide Werte sind endlich und nicht negativ.
+    (ms * frames_per_ms).ceil() as u32
 }
 
 /// Ob eine Spur zu hoeren ist: nicht stumm und, wenn irgendeine Spur Solo hat, selbst Solo.

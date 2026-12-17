@@ -408,7 +408,6 @@ fn delay_at(tx: &mut CommandSender, chain: usize, slot: usize, ms: f32, feedback
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn two_delays_in_series_still_echo_after_their_long_gap() {
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(1))], vec![burst(0, 0.5, 480)]));
     delay_at(&mut tx, 1, 0, 1500.0, 0.0, 1.0);
@@ -422,7 +421,6 @@ fn two_delays_in_series_still_echo_after_their_long_gap() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_sleeping_compressor_does_not_duck_the_next_clip() {
     // Langsame Rueckstellung: ohne Zuruecksetzen beim Einschlafen laege die Absenkung des
     // ersten Clips noch auf dem zweiten.
@@ -450,7 +448,6 @@ fn a_sleeping_compressor_does_not_duck_the_next_clip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_sleeping_delay_does_not_bring_back_its_old_buffer() {
     // Mischung 0 mit hoher Rueckkopplung: der Ausgang ist still, der Puffer voll. Nach dem
     // Einschlafen darf das Aufdrehen der Mischung den alten Puffer nicht hoerbar machen.
