@@ -230,7 +230,7 @@ impl ShellState {
             InsertOwner::Track(track) => {
                 self.link.set_insert_param(track, key.1, kind, index, value)
             }
-            InsertOwner::Master => {} // stub
+            InsertOwner::Master => self.link.set_master_insert_param(key.1, kind, index, value),
         }
     }
 

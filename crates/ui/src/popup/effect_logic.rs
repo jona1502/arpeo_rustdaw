@@ -102,7 +102,7 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
             let track = project.track(id)?;
             (track.name.as_str(), &track.inserts)
         }
-        InsertOwner::Master => return None, // stub
+        InsertOwner::Master => ("Master", &project.master_inserts),
     };
     let Slot::Plugin { name, bypass } = slots.get(key.1)? else {
         return None;
