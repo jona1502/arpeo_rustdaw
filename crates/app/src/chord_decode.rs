@@ -1,3 +1,63 @@
+//! Akkord Erkennung für die Oberfläche: dekodiert den Bereich einer Datei zu Mono, fragt
+//! `analysis` und benennt die Akkorde in der Schreibweise der erkannten Tonart.
+//!
+//! Der Aufruf läuft im Hintergrund Task der Oberfläche, nie im Audio Thread.
+
+use std::path::Path;
+
+use rustdaw_analysis::{ChordAnalysis, analyze_chords, chord_label, key_label};
+use rustdaw_ui::chords::{ChordAnalyzer, ChordReport, ChordSpan};
+
+use crate::tempo_decode::decode_mono;
+
+/// Längstes Material in Sekunden, das ab Dateianfang dekodiert wird. Schützt den Speicher bei
+/// sehr langen Dateien (Mono, 44,1 kHz: rund 160 MB).
+pub const MAX_DECODE_SECONDS: f64 = 900.0;
+
+/// Ein Ergebnis der Analyse als Bericht für die Oberfläche: Namen in der Schreibweise der
+/// Tonart, Zeiten unverändert.
+pub fn report_from(analysis: &ChordAnalysis) -> ChordReport {
+    let key = analysis.key;
+    ChordReport {
+        key: key.map(key_label),
+        spans: analysis
+            .segments
+            .iter()
+            .map(|s| ChordSpan {
+                start_sec: s.start_sec,
+                end_sec: s.end_sec,
+                label: s.chord.map(|c| chord_label(c, key)),
+                confidence: s.confidence,
+            })
+            .collect(),
+    }
+}
+
+/// Schneidet `len_sec` Sekunden ab `start_sec` aus Mono Samples. Ein Bereich hinter dem Ende ist
+/// leer.
+pub fn slice_range(samples: &[f32], rate: u32, start_sec: f64, len_sec: f64) -> &[f32] {
+    let at = |sec: f64| ((sec.max(0.0) * f64::from(rate)).round() as usize).min(samples.len());
+    let start = at(start_sec);
+    let end = at(start_sec + len_sec.max(0.0)).max(start);
+    &samples[start..end]
+}
+
+/// Die Akkord Erkennung der Oberfläche.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AnalysisChords;
+
+impl ChordAnalyzer for AnalysisChords {
+    fn analyze(&self, path: &Path, start_sec: f64, len_sec: f64) -> Result<ChordReport, String> {
+        let wanted = (start_sec + len_sec).min(MAX_DECODE_SECONDS);
+        let (samples, rate) = decode_mono(path, wanted)?;
+        let part = slice_range(&samples, rate, start_sec, len_sec);
+        if part.is_empty() {
+            return Err("kein Audio im Bereich".to_string());
+        }
+        Ok(report_from(&analyze_chords(part, 1, rate)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,7 +96,10 @@ mod tests {
         assert_eq!(report.key.as_deref(), Some("F Dur"));
         assert_eq!(report.spans[0].label.as_deref(), Some("Bb"));
         assert_eq!(report.spans[1].label, None);
-        assert_eq!((report.spans[1].start_sec, report.spans[1].end_sec), (1.0, 2.0));
+        assert_eq!(
+            (report.spans[1].start_sec, report.spans[1].end_sec),
+            (1.0, 2.0)
+        );
         assert!((report.spans[0].confidence - 0.7).abs() < f32::EPSILON);
     }
 
