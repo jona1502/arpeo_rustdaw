@@ -1,6 +1,6 @@
 //! Gestreamte Quellen für den Plan (ADR 0026, Nachtrag "Einbindung in den Plan").
 //!
-//! Lange WAV Dateien in der Engine Rate werden nicht ganz dekodiert. Statt dessen öffnet die
+//! Lange Dateien (WAV, FLAC, MP3, OGG) in der Engine Rate werden nicht ganz dekodiert. Statt dessen öffnet die
 //! app je Bereich einen [`DiskStream`] (eigener Lese Thread, Ring) und reicht den
 //! [`StreamReader`] als [`FrameSource`] in `ClipAudio::streamed`. Der Lese Thread gehört dem
 //! `ClipAudio` (als `keep_alive`) und endet, wenn der Plan über den Rückgabe Ring zur Steuerseite
@@ -218,6 +218,81 @@ mod tests {
             assert_eq!(mem[from..to], streamed[from..to], "Wechsel bei {wrap}");
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Fixtures der io: vier Sekunden Stereo bei 44,1 kHz.
+    fn io_fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../io/tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn loader_streams_long_flac_mp3_and_ogg_in_the_engine_rate_only() {
+        for name in ["s.flac", "s.mp3", "s.ogg"] {
+            let path = io_fixture(name);
+            let mut l = ClipLoader::new(44_100, 1).unwrap();
+            l.set_stream_threshold(1.0);
+            l.request(AssetId(1), &path);
+            l.wait_idle(Duration::from_secs(20));
+            let Some(LoadState::Streamed(info)) = l.state(AssetId(1)) else {
+                panic!("{name}: expected a stream, got {:?}", l.state(AssetId(1)));
+            };
+            let mem = rustdaw_io::load_audio(&path, 44_100).unwrap();
+            assert_eq!(info.frames, mem.left.len() as u64, "{name}");
+            // Unter der Schwelle bleibt es im Speicher.
+            l.set_stream_threshold(10.0);
+            l.request(AssetId(2), &path);
+            l.wait_idle(Duration::from_secs(20));
+            assert!(
+                matches!(l.state(AssetId(2)), Some(LoadState::Ready(_))),
+                "{name}"
+            );
+            // Andere Rate: Resampling im Speicher, nie gestreamt.
+            let mut other = ClipLoader::new(48_000, 1).unwrap();
+            other.set_stream_threshold(0.0);
+            other.request(AssetId(1), &path);
+            other.wait_idle(Duration::from_secs(20));
+            assert!(
+                matches!(other.state(AssetId(1)), Some(LoadState::Ready(_))),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn streamed_flac_mp3_ogg_plans_render_identical_to_the_memory_plan() {
+        const RATE: u32 = 44_100;
+        for name in ["s.flac", "s.mp3", "s.ogg"] {
+            let path = io_fixture(name);
+            let mut p = project(120.0);
+            add_clip(&mut p, 0, 1, (0, 1920, 480), 0.0);
+            let render = |threshold: f64| {
+                let mut l = ClipLoader::new(RATE, 1).unwrap();
+                l.set_stream_threshold(threshold);
+                l.request(AssetId(1), &path);
+                l.wait_idle(Duration::from_secs(20));
+                let plan = build_plan(1, RATE, &p, &[], |a| l.source(a));
+                assert_eq!(plan.regions.len(), 1, "{name}");
+                assert_eq!(plan.regions[0].audio.is_streamed(), threshold < 10.0);
+                let (mut e, mut tx) = demo_engine(RATE as f32);
+                tx.send(Command::SetMaster(1.0)).unwrap();
+                tx.set_plan(Box::new(plan)).unwrap();
+                e.render(&mut [0.0; 2]);
+                std::thread::sleep(Duration::from_millis(300));
+                tx.send(Command::Play).unwrap();
+                let mut out = vec![0.0f32; 2 * 40_000];
+                for b in out.chunks_mut(2 * 256) {
+                    e.render(b);
+                }
+                out
+            };
+            let mem = render(100.0);
+            let streamed = render(1.0);
+            assert!(mem.iter().map(|v| v.abs()).sum::<f32>() > 100.0, "{name}");
+            let first = mem.iter().zip(&streamed).position(|(a, b)| a != b);
+            assert_eq!(first, None, "{name}: first difference (sample index)");
+        }
     }
 
     #[test]

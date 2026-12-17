@@ -43,8 +43,8 @@ use rustdaw_model::AssetId;
 /// Anzahl der Lader Threads, wenn die app nichts anderes wählt.
 pub const DEFAULT_WORKERS: usize = 2;
 
-/// Ab dieser Länge in Sekunden wird eine WAV Datei in der Engine Rate gestreamt statt ganz
-/// dekodiert (ADR 0026, Nachtrag "Einbindung in den Plan").
+/// Ab dieser Länge in Sekunden wird eine Datei (WAV, FLAC, MP3, OGG) in der Engine Rate gestreamt
+/// statt ganz dekodiert (ADR 0026, Nachträge).
 pub const DEFAULT_STREAM_SECONDS: f64 = 60.0;
 
 /// Zustand einer Quelle im Lader.
@@ -54,7 +54,7 @@ pub enum LoadState {
     Loading,
     /// Dekodiert, auf die Rate des Laders gewandelt und fertig für den Plan.
     Ready(Arc<ClipAudio>),
-    /// Lange WAV Datei in der Engine Rate: nicht dekodiert, jeder Bereich öffnet beim Planbau
+    /// Lange Datei in der Engine Rate: nicht dekodiert, jeder Bereich öffnet beim Planbau
     /// seinen eigenen Strom ([`Source::open`]).
     Streamed(StreamInfo),
     /// Laden ist gescheitert, mit lesbarem Grund. Bleibt so, bis Pfad oder Rate wechseln oder
@@ -470,8 +470,11 @@ fn worker(jobs: &Mutex<Receiver<Job>>, done: &Sender<Done>, rate: &AtomicU32) {
 /// Dekodiert eine Datei. Eine Panik im Dekoder wird zum Fehler, damit der Eintrag nicht ewig
 /// wartet und der Thread weiterläuft.
 fn decode(path: &Path, rate: u32, stream_above: u64) -> Result<Loaded, String> {
-    // Lange WAV Dateien in der Engine Rate bleiben auf der Platte (kein Resampling im Strom).
-    if let Some((file_rate, frames)) = DiskStream::probe(path)
+    // Lange Dateien in der Engine Rate bleiben auf der Platte (kein Resampling im Strom). Eine
+    // Panik im Dekoder beim Lesen des Kopfes zählt wie eine Datei, die nicht streamt.
+    if let Some((file_rate, frames)) = catch_unwind(AssertUnwindSafe(|| DiskStream::probe(path)))
+        .ok()
+        .flatten()
         && file_rate == rate
         && frames > stream_above
     {

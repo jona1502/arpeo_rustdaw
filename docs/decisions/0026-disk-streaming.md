@@ -1,6 +1,6 @@
 # 0026 Disk Streaming
 
-Status: Baustein fertig (`crates/io/src/diskstream.rs`), Einbindung in den Plan siehe Nachtrag. Betrifft nur Spur A.
+Status: Baustein fertig (`crates/io/src/diskstream.rs`), Einbindung in den Plan und weitere Formate siehe Nachträge. Betrifft nur Spur A.
 
 ## Kontext
 
@@ -46,3 +46,25 @@ Während einer Überblendung (Seek, Schleife, Plan Tausch) sucht kein Strom: der
 
 * Jeder Seek, jeder Schleifendurchlauf und jedes Songende in einem gestreamten Bereich kostet rund 100 ms Stille am Anfang des Bereichs. Abhilfen: die Steuerseite sucht bei `Seek` und `SetLoop` voraus (sie kennt das Ziel), oder der Schleifenanfang liegt als Kopf im Speicher. Beides folgt, wenn sich die Lücke in der Praxis stört.
 * Der Zähler der Unterläufe ist noch nicht in der Anzeige der Engine Last.
+
+## Nachtrag: FLAC, MP3 und OGG
+
+Gebaut ohne Änderung an `model` und `protocol`, ohne neue Abhängigkeit (`symphonia` ist schon da). Betrifft `crates/io` (`symstream.rs`, `diskstream.rs`); die app und die Engine brauchten keine Änderung, der Clip Lader streamt jetzt jede Datei, deren `DiskStream::probe` eine Rate und Länge liefert.
+
+**Dekodieren.** `DiskStream` und `read_span` wählen nach der Endung: `.wav` über `hound` wie bisher, alles andere über `symphonia` (`SymReader`). Das Dekodieren läuft nur im Lese Thread (und in `read_span` auf der Steuerseite), der Audio Thread liest weiter nur aus dem Ring. Die Umrechnung auf Stereo ist `to_stereo` wie im Speicher Lader.
+
+**Suchen.** `SymReader::seek(frame)` sucht mit `SeekMode::Accurate` auf `frame - 4 608` (vier MP3 Frames Vorlauf), setzt den Dekoder zurück und dekodiert und verwirft bis zum Zielframe. Der Vorlauf ist nötig: ohne ihn weichen bei MP3 die ersten rund 1 000 Frames nach einer Suche vom Lader ab (Überlappung der Filterbank, Bit Reservoir), bei OGG gilt dasselbe für den Block Überlapp. Die Position des ersten Pakets nach der Suche kommt aus `pts + trim_start` des Pakets, nicht aus dem angefragten Ziel. Landet die Suche hinter dem Ziel, endet der Strom.
+
+**Gleiche Frames wie im Speicher.** Der Dekoder arbeitet gapless (Standard von `symphonia`), schneidet also Verzögerung und Auffüllung des Encoders ab, im Strom wie im Lader. Frame 0 ist derselbe. Die Tests (`crates/io/tests/stream_formats.rs`, Fixtures mit `ffmpeg`: FLAC 16 Bit, MP3 `libmp3lame` 96 kbit/s, OGG `libvorbis` q2, je vier Sekunden Stereo) belegen für alle drei Formate Bitgleichheit mit `load_audio`: ganzer Durchlauf, Länge, Dateiende, Suchen über Paketgrenzen und kurz vor das Ende, Suche ohne Wecken, `read_span` (auch am Ende gekürzt und dahinter leer) und eine Suche über das Ende hinaus. Zusätzlich ein Raster aus Suchen im Abstand von 997 Frames, ebenfalls bitgleich. Eine Toleranz ist nicht nötig.
+
+**Länge.** Die Länge in Frames kommt aus dem Kopf der Datei (`Track::num_frames`). FLAC (StreamInfo) und OGG (Granule Position) sind exakt, MP3 nur mit Xing/Info Kopf samt LAME Tag (Verzögerung und Auffüllung bekannt). MP3 ohne diesen Kopf hat nur eine aus der Bitrate geschätzte Länge, die vom Lader abweicht: `probe` liefert dort `None`, die Datei bleibt im Speicher. Dasselbe gilt für Dateien ohne Länge im Kopf und für `.wav` Dateien, die `hound` nicht öffnet. Liefert der Dekoder weniger Frames als der Kopf behauptet, endet der Strom früher (Stille am Ende), mehr als behauptet werden nicht gelesen.
+
+**Rate.** Resampling im Strom ist nicht gebaut. Eine Datei, deren Rate von der Engine Rate abweicht, bleibt im Speicher und wird dort mit `rubato` gewandelt (der Clip Lader streamt nur bei gleicher Rate, wie bei WAV). Ein Resampler im Lese Thread bräuchte Zustand über Suchen hinweg (Vorlauf des FFT Filters) und eine Längen Umrechnung, die sample genau mit dem Speicher Lader übereinstimmt (`process_all` rechnet die Filter Verzögerung heraus); das ist ein eigener Schritt.
+
+**Schwelle.** Unverändert `DEFAULT_STREAM_SECONDS` (60 s) für alle Formate.
+
+**Kosten und Grenzen.**
+
+* Jede Suche dekodiert bis zu 4 608 Frames Vorlauf mehr, also vier MP3 Pakete zusätzliche Dekodierarbeit im Lese Thread (im Audio Thread nichts). Der `SeekMode::Accurate` von `symphonia` liest bei MP3 die Frame Köpfe ab dem Dateianfang; gemessen in einer Release Übersetzung dauert eine Suche an Frame 70 000 000 einer 30 Minuten Datei (64 kbit/s) rund 16 ms, bei OGG rund 2 ms. Bei Stunden langen Dateien wächst das linear, ein Seek Index bleibt offen.
+* Kaputte Pakete werden wie im Lader übersprungen. Das verschiebt im Lader die Zeit der Folgepakete, im Strom nicht (nach einer Suche gilt die Zeit des Pakets); bei beschädigten Dateien können Strom und Speicher deshalb um die Länge der übersprungenen Pakete auseinanderlaufen.
+* Mehrkanal Dateien werden wie im Lader gemischt, mehrere Spuren in einer Datei werden nicht unterstützt (erste Audio Spur).
