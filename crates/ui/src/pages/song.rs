@@ -45,7 +45,7 @@ use crate::song::import::{
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::new_track::new_track_edit;
-use crate::song::publish::{SongSnapshot, build_snapshot};
+use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
@@ -567,10 +567,12 @@ impl SongPage {
         revision: u64,
         bpm: f32,
         metronome: bool,
+        click: ClickSettings,
         cx: &App,
     ) -> SongSnapshot {
         SongSnapshot {
             metronome,
+            click,
             ..build_snapshot(
                 revision,
                 &self.project,

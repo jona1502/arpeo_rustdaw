@@ -54,13 +54,32 @@ fn click(sample_rate: u32, hz: f32) -> Arc<ClipAudio> {
     Arc::new(ClipAudio::mono(samples))
 }
 
+/// Einstellungen der Klicks, die die Oberfläche meldet (`ClickSettings` in `rustdaw_ui`; das Modul
+/// ist ohne Feature `gui` baubar, deshalb steht hier ein eigener Typ).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Click {
+    /// Faktor auf die Standardpegel [`ACCENT_GAIN`] und [`BEAT_GAIN`].
+    pub gain: f32,
+    /// Erster Schlag eines Takts als Akzent. Aus: alle Schläge klingen wie die normalen.
+    pub accent: bool,
+}
+
+impl Default for Click {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            accent: true,
+        }
+    }
+}
+
 /// Hängt die Klicks des Metronoms an `plan` (`Plan::clicks`).
 ///
 /// Ein Schlag liegt auf jeder Zählzeit der Taktart des Projekts, der erste jedes Takts ist der
 /// Akzent. Die Lage in Samples kommt aus der Tempo Tabelle des Plans (gleiche Rundung wie bei den
 /// Clips), `plan.tempo` muss also schon aus demselben Projekt gebaut sein. Ein Plan mit Rate 0
 /// bekommt keine Klicks.
-pub fn add_clicks(plan: &mut Plan, project: &Project) {
+pub fn add_clicks(plan: &mut Plan, project: &Project, _cfg: Click) {
     plan.clicks.clear();
     if plan.sample_rate == 0 {
         return;
@@ -133,7 +152,7 @@ mod tests {
             audio: Arc::new(ClipAudio::mono(vec![0.0; 10])),
         });
         if metronome {
-            add_clicks(&mut plan, project);
+            add_clicks(&mut plan, project, Click::default());
         }
         Box::new(plan)
     }
@@ -170,6 +189,53 @@ mod tests {
             starts(&p, 9),
             (0..9).map(|i| i * 24_000).collect::<Vec<u64>>()
         );
+    }
+
+    fn plan_with(click: Click) -> Box<Plan> {
+        let p = project(120.0);
+        let mut plan = plan(&p, false);
+        add_clicks(&mut plan, &p, click);
+        plan
+    }
+
+    #[test]
+    fn the_volume_scales_every_click_in_db() {
+        let base = plan_with(Click::default());
+        let louder = plan_with(Click {
+            gain: 1.995_262_3,
+            accent: true,
+        });
+        let quiet = plan_with(Click {
+            gain: 0.251_188_64,
+            accent: true,
+        });
+        for ((b, l), q) in base
+            .clicks
+            .iter()
+            .zip(&louder.clicks)
+            .zip(&quiet.clicks)
+            .take(9)
+        {
+            assert!((l.gain / b.gain - 1.995_262_3).abs() < 1e-4);
+            assert!((q.gain / b.gain - 0.251_188_64).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn without_the_accent_every_beat_is_equal() {
+        let flat = plan_with(Click {
+            gain: 1.0,
+            accent: false,
+        });
+        let first = &flat.clicks[0];
+        for c in flat.clicks.iter().take(9) {
+            assert_eq!(c.gain, first.gain);
+            assert!(
+                Arc::ptr_eq(&c.audio, &first.audio),
+                "alle mit dem normalen Klick"
+            );
+        }
+        assert_eq!(first.gain, BEAT_GAIN);
     }
 
     #[test]
@@ -252,10 +318,10 @@ mod tests {
     fn clicks_cover_the_song_to_its_end_and_stay_bounded() {
         let mut plan = build_plan(1, SR, &project(120.0), &[], |_| None);
         plan.song_end = Some(5 * 24_000);
-        add_clicks(&mut plan, &project(120.0));
+        add_clicks(&mut plan, &project(120.0), Click::default());
         assert_eq!(plan.clicks.len(), 5);
         let mut fast = build_plan(1, SR, &project(999.0), &[], |_| None);
-        add_clicks(&mut fast, &project(999.0));
+        add_clicks(&mut fast, &project(999.0), Click::default());
         assert!(!fast.clicks.is_empty() && fast.clicks.len() <= 20_000);
     }
 }

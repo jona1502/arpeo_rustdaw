@@ -28,7 +28,7 @@ use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
 use crate::master_model::master_slots;
 use crate::master_sync::MasterSlots;
-use crate::metronome::add_clicks;
+use crate::metronome::{Click, add_clicks};
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
@@ -187,6 +187,7 @@ impl SongOwner {
             && let Some(base) = &self.baseline
             && base.assets == latest.assets
             && base.metronome == latest.metronome
+            && base.click == latest.click
             && let Some(values) = mix_changes(&base.project, &latest.project)
         {
             self.planned = Some(inputs);
@@ -247,7 +248,11 @@ impl SongOwner {
             |asset| loader.buffer(asset),
         );
         if snapshot.metronome {
-            add_clicks(&mut plan, &snapshot.project);
+            let click = Click {
+                gain: snapshot.click.gain(),
+                accent: snapshot.click.accent,
+            };
+            add_clicks(&mut plan, &snapshot.project, click);
         }
         let tracks = plan_track_ids(&snapshot.project);
         self.baseline = Some(snapshot);
@@ -344,7 +349,7 @@ mod tests {
     use std::sync::Arc;
 
     use rustdaw_model::{AssetId, Project, Tick};
-    use rustdaw_ui::song::publish::AssetSource;
+    use rustdaw_ui::song::publish::{AssetSource, ClickSettings};
 
     use crate::clip_loader::LoadState;
     use crate::clip_sync::tests::{WAIT, temp_dir, write_fixture};
@@ -368,6 +373,7 @@ mod tests {
             project: Arc::new(Project::new("t")),
             assets,
             metronome: false,
+            click: ClickSettings::default(),
         }
     }
 
@@ -451,6 +457,7 @@ mod tests {
                 nominal_ticks: Tick(19),
             }],
             metronome: false,
+            click: ClickSettings::default(),
         }
     }
 
@@ -587,6 +594,7 @@ mod tests {
             project: Arc::new(project),
             assets: Vec::new(),
             metronome: false,
+            click: ClickSettings::default(),
         });
         let deadline = std::time::Instant::now() + WAIT;
         let plan = loop {
@@ -706,6 +714,24 @@ mod tests {
         o.receive(clip_snapshot(3, &a));
         let (without, _) = planned(o.next_update());
         assert!(without.clicks.is_empty());
+    }
+
+    #[test]
+    fn changing_the_click_volume_builds_a_new_plan() {
+        let dir = temp_dir("clickvol");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        let mut on = clip_snapshot(1, &a);
+        on.metronome = true;
+        o.receive(on);
+        let (loud, _) = planned(o.next_update());
+        let mut quiet = clip_snapshot(2, &a);
+        quiet.metronome = true;
+        quiet.click.volume_db = -12;
+        o.receive(quiet);
+        let (soft, _) = planned(o.next_update());
+        assert_eq!(soft.id, 2, "neue Lautstärke ist ein neuer Plan");
+        assert!(soft.clicks[0].gain < loud.clicks[0].gain);
     }
 
     #[test]
