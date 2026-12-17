@@ -926,17 +926,49 @@ fn inserts_on_plan_tracks_neither_allocate_nor_free() {
     assert!(sum > 0.0, "die Spuren klingen");
     // Im Stop klingen die Fahnen aus, die Ketten rechnen ohne Eingang weiter, bis sie verklungen
     // sind. Auch das allokiert nicht und gibt nichts frei.
+    // Danach schlafen sie ein (Zuruecksetzen der Effekte inklusive) und wachen ueber einen
+    // Befehl und neues Signal wieder auf.
     unmeasured(|| tx.send(Command::Stop)).unwrap();
-    let mut running = false;
+    let running_at = |engine: &rustdaw_engine::Engine| -> Vec<bool> {
+        (0..PLAN_MIX_TRACKS)
+            .map(|c| engine.insert_running(InsertTarget::Plan(c)))
+            .collect()
+    };
+    let before = running_at(&engine);
+    for _ in 0..200 {
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    let after = running_at(&engine);
+    let slept: Vec<usize> = (0..PLAN_MIX_TRACKS)
+        .filter(|&c| before[c] && !after[c])
+        .collect();
+    assert!(
+        before.iter().any(|&r| r),
+        "mindestens eine Fahne lief im Stop"
+    );
+    assert!(!slept.is_empty(), "mindestens eine Kette schlief ein");
+    let woken = slept[0];
+    unmeasured(|| {
+        tx.send(Command::SetInsertParam {
+            target: InsertTarget::Plan(woken),
+            slot: 0,
+            param: 0,
+            value: 0.5,
+        })
+        .unwrap();
+        tx.send(Command::Play).unwrap();
+    });
     for _ in 0..40 {
         let (a, f) = (allocs(), frees());
         engine.render(&mut large);
         allocated += allocs() - a;
         freed += frees() - f;
-        running |= (0..PLAN_MIX_TRACKS).any(|c| engine.insert_running(InsertTarget::Plan(c)));
     }
+    assert!(running_at(&engine).iter().any(|&r| r), "wieder wach");
     assert_eq!(allocated, 0);
     assert_eq!(freed, 0);
-    assert!(running, "mindestens eine Fahne lief im Stop");
     unmeasured(|| tx.reclaim());
 }

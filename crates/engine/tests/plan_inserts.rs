@@ -306,6 +306,9 @@ fn a_dead_tail_stops_costing_cpu_and_wakes_on_a_command() {
     assert!(e.insert_running(target), "die Fahne laeuft");
     // Im Stop klingt die Fahne aus, danach steht die Kette still.
     tx.send(Command::Stop).unwrap();
+    // Die Echos klingen nach dem Stop weiter, bis sie verklungen sind (0.3 je Echo).
+    let early = render(&mut e, 4800, 256);
+    assert!(peak(&early[2400..]) > 1e-3, "{}", peak(&early[2400..]));
     let out = render(&mut e, 4 * SR as usize, 256);
     assert!(
         peak(&out[SR as usize..]) < 1e-5,
@@ -394,4 +397,69 @@ fn mute_during_a_pure_tail_ramps() {
     let window = &out[lat - 10..lat + 250];
     assert!(peak(&out[..lat]) > 0.2, "das Echo klingt");
     assert!(max_step(window, 0) < 0.01, "{}", max_step(window, 0));
+}
+
+/// Delay mit `ms`, Rueckkopplung `feedback` und Mischung `mix` auf Platz `slot` der Kette.
+fn delay_at(tx: &mut CommandSender, chain: usize, slot: usize, ms: f32, feedback: f32, mix: f32) {
+    kind(tx, chain, slot, Some(InsertKind::Delay));
+    param(tx, chain, slot, 0, ms);
+    param(tx, chain, slot, 1, feedback);
+    param(tx, chain, slot, 2, mix);
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn two_delays_in_series_still_echo_after_their_long_gap() {
+    let (mut e, mut tx) = engine(plan(1, vec![track(Some(1))], vec![burst(0, 0.5, 480)]));
+    delay_at(&mut tx, 1, 0, 1500.0, 0.0, 1.0);
+    delay_at(&mut tx, 1, 3, 1500.0, 0.0, 1.0);
+    tx.send(Command::Play).unwrap();
+    let out = render(&mut e, 3 * SR as usize + 4800, 256);
+    // Das Echo kommt erst nach 3 s, laenger als ein einzelnes Delay schweigt.
+    assert!(peak(&out[2000..3 * SR as usize - 100]) < 1e-6);
+    let echo = peak(&out[3 * SR as usize..]);
+    assert!(echo > 0.3, "{echo}");
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_sleeping_compressor_does_not_duck_the_next_clip() {
+    // Langsame Rueckstellung: ohne Zuruecksetzen beim Einschlafen laege die Absenkung des
+    // ersten Clips noch auf dem zweiten.
+    let mut second = burst(0, 0.5, 9600);
+    second.start_sample = 4 * u64::from(SR);
+    let (mut e, mut tx) = engine(plan(
+        1,
+        vec![track(Some(3))],
+        vec![burst(0, 0.5, 24_000), second],
+    ));
+    kind(&mut tx, 3, 0, Some(InsertKind::Compressor));
+    param(&mut tx, 3, 0, 0, -40.0);
+    param(&mut tx, 3, 0, 1, 20.0);
+    param(&mut tx, 3, 0, 4, 5000.0);
+    tx.send(Command::Play).unwrap();
+    let lat = e.latency_samples();
+    let out = render(&mut e, 4 * SR as usize + 4800, 256);
+    assert!(
+        !out[..24_000].is_empty() && peak(&out[20_000..24_000]) < 0.2,
+        "der Kompressor greift"
+    );
+    let onset = 4 * SR as usize + lat;
+    let start = peak(&out[onset..onset + 48]);
+    assert!(start > 0.4, "{start}");
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_sleeping_delay_does_not_bring_back_its_old_buffer() {
+    // Mischung 0 mit hoher Rueckkopplung: der Ausgang ist still, der Puffer voll. Nach dem
+    // Einschlafen darf das Aufdrehen der Mischung den alten Puffer nicht hoerbar machen.
+    let (mut e, mut tx) = engine(plan(1, vec![track(Some(6))], vec![burst(0, 0.5, 480)]));
+    delay_at(&mut tx, 6, 0, 500.0, 0.9, 0.0);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 7 * SR as usize / 2, 256);
+    assert!(!e.insert_running(InsertTarget::Plan(6)), "eingeschlafen");
+    param(&mut tx, 6, 0, 2, 1.0);
+    let out = render(&mut e, SR as usize, 256);
+    assert!(peak(&out) < 1e-4, "{}", peak(&out));
 }
