@@ -1,6 +1,6 @@
 # 0026 Disk Streaming
 
-Status: Baustein fertig (`crates/io/src/diskstream.rs`), Einbindung offen. Betrifft nur Spur A.
+Status: Baustein fertig (`crates/io/src/diskstream.rs`), Einbindung in den Plan siehe Nachtrag. Betrifft nur Spur A.
 
 ## Kontext
 
@@ -21,3 +21,28 @@ Nicht enthalten: Resampling (Datei muss die Engine Rate haben, `sample_rate()` z
 * Ein Unterlauf klingt wie Stille an dieser Stelle. Der Zähler gehört in die Anzeige der Engine Last.
 * Der Ring wird beim Öffnen reserviert, im Audio Thread wird nie geöffnet oder verworfen (Verwerfen in den Lade Thread geben, wie bei den anderen Plan Teilen).
 * Änderungen an `model` oder `protocol` (z. B. ein Clip Feld "streamen") brauchen beide Spuren und sind nicht Teil dieses Bausteins.
+
+## Nachtrag: Einbindung in den Plan
+
+Gebaut ohne Änderung an `model` und `protocol`.
+
+**Wann gestreamt wird.** Der Clip Lader (`clip_loader`) prüft den Kopf der Datei (`DiskStream::probe`). Eine WAV Datei in der Engine Rate und länger als `DEFAULT_STREAM_SECONDS` (60 s, mit `ClipLoader::set_stream_threshold` änderbar) wird nicht dekodiert, ihr Zustand ist `LoadState::Streamed(StreamInfo)`. Alles andere bleibt wie bisher im Speicher: kurze Dateien, andere Formate (MP3, FLAC, OGG) und WAV mit anderer Rate, denn der Strom kann weder andere Formate suchen noch resamplen. Das ist eine Grenze des Bausteins, keine Dauerlösung. Eine Auswahl "streamen" je Clip fehlt, sie brauchte ein Feld in `model`.
+
+**Quelle im Plan.** `AudioRegion::audio` bleibt `Arc<ClipAudio>`. `ClipAudio::streamed(frames, FrameSource, keep_alive)` ist die zweite Art von `ClipAudio` neben dem Puffer (so ändert sich kein Aufrufer). `FrameSource` ist ein Trait der Engine (`position`, `ready`, `seek`, `read`); die Engine hängt nicht von `io` ab, die app packt den `StreamReader` in einen Adapter (`stream_source.rs`). Der Strom läuft nur vorwärts, deshalb bekommt **jeder Bereich seinen eigenen Strom**: `build_plan` ruft `Source::open(offset)`, das für einen Puffer den geteilten `Arc` liefert und für eine Datei einen neuen `DiskStream` öffnet, der gleich auf den Offset des Bereichs sucht. Der `DiskStream` (Lese Thread) reist als `keep_alive` im `ClipAudio` und fällt mit dem Plan auf der Steuerseite, nie im Audio Thread.
+
+**Mischen.** Der Mixer holt je Block und Bereich genau die Frames dieses Blocks (`StreamCell::fetch`, höchstens `NOTE_BLOCK`) in feste Puffer und lässt dann dieselbe Schleife laufen wie für Speicher Quellen. Offset, Bereichspegel und `RegionFade` wirken damit bitgleich (Test: gleicher Offline Render aus Speicher und Strom, mit Offset und Blenden). Fehlende Frames (Unterlauf, Dateiende) sind Stille an dieser Stelle, der Unterlauf wird im Strom gezählt.
+
+**Position und Suche.** Die Engine kann nicht warten, also fordert sie Suchen selbst an, ohne den Lese Thread zu wecken (`StreamReader::seek` rührt nur Atomics an, der Lese Thread schaut spätestens nach 5 ms nach). Steht der Strom nicht auf der Position, die der Block braucht:
+
+* knapp dahinter (bis 9 600 Frames): lesen und verwerfen, höchstens 1 024 Frames je Block, bis er aufgeholt hat;
+* knapp davor (bis 4 800 Frames): Stille, bis die Zeit aufgeholt hat;
+* sonst: Suche auf Ziel plus 4 800 Frames (rund 100 ms). Der Vorsprung deckt die Zeit bis zur Quittung ab, der Strom liegt bei ihr voraus statt dahinter. Bis dahin ist der Bereich still, danach klingt er sample genau wie aus dem Speicher.
+
+Während einer Überblendung (Seek, Schleife, Plan Tausch) sucht kein Strom: der Schweif liest weiter vom alten Platz und blendet normal aus, der neue Strom wartet die 64 Frames ab. Eine Suche wartet also höchstens um die Überblendung länger.
+
+**Folgen, bewusst offen.**
+
+* Jeder Seek, jeder Schleifendurchlauf und jedes Songende in einem gestreamten Bereich kostet rund 100 ms Stille am Anfang des Bereichs. Abhilfen: die Steuerseite sucht bei `Seek` und `SetLoop` voraus (sie kennt das Ziel), oder der Schleifenanfang liegt als Kopf im Speicher. Beides folgt, wenn sich die Lücke in der Praxis stört.
+* Ein neuer Plan (jede Bearbeitung) öffnet die Ströme neu und sucht auf den Beginn des Bereichs, läuft die Wiedergabe gerade mitten in einem gestreamten Bereich, ist er für diese ~100 ms still.
+* `fetch` nimmt den Strom mit `Mutex::try_lock` in Anspruch, weil `Arc<ClipAudio>` `Sync` sein muss und die Engine kein `unsafe` hat. Nur der Audio Thread greift zu, es gibt nie Wettbewerb, kein Warten und keinen Syscall; scheitert der Versuch, ist der Block still.
+* Der Zähler der Unterläufe ist noch nicht in der Anzeige der Engine Last.
