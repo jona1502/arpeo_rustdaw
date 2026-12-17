@@ -177,12 +177,14 @@ impl StreamReader {
         if acked != self.generation {
             let skip = stale_end.saturating_sub(self.popped) as usize;
             if skip > 0 {
-                let n = skip.min(self.ring.slots());
-                if let Ok(chunk) = self.ring.read_chunk(n) {
+                let n = skip.min(self.ring.slots()) / 2 * 2;
+                if n > 0
+                    && let Ok(chunk) = self.ring.read_chunk(n)
+                {
                     chunk.commit_all();
+                    self.popped += n as u64;
                 }
-                self.popped += n as u64;
-                if n < skip {
+                if (stale_end.saturating_sub(self.popped)) > 0 {
                     return self.underrun();
                 }
             }
@@ -194,16 +196,19 @@ impl StreamReader {
         }
         let eof = sh.eof.load(Ordering::Acquire);
         let want = out.len() / 2 * 2;
-        let n = want.min(self.ring.slots());
+        // Nur ganze Frames, damit links und rechts nie verrutschen.
+        let mut n = want.min(self.ring.slots()) / 2 * 2;
         if n > 0 {
             if let Ok(chunk) = self.ring.read_chunk(n) {
                 let (a, b) = chunk.as_slices();
                 out[..a.len()].copy_from_slice(a);
                 out[a.len()..a.len() + b.len()].copy_from_slice(b);
                 chunk.commit_all();
+                self.popped += n as u64;
+                self.pos += (n / 2) as u64;
+            } else {
+                n = 0;
             }
-            self.popped += n as u64;
-            self.pos += (n / 2) as u64;
         }
         if n < want && !eof {
             sh.underruns.fetch_add(1, Ordering::Relaxed);
