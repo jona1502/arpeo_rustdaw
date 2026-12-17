@@ -1,8 +1,8 @@
 //! Gemerkte Audio Auswahl in `$XDG_CONFIG_HOME/rustdaw/audio.conf`.
 //!
-//! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate` und
-//! `buffer`. Sie enthält nur Gerätenamen und Zahlen. Gelesen wird beim Start, geschrieben nach
-//! einem erfolgreichen Anwenden, beides im Oberflächen Thread und nie im Audio Thread.
+//! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate`,
+//! `buffer` und `input_channels` (`mono1`, `stereo1`, …). Sie enthält nur Gerätenamen und
+//! Zahlen. Gelesen wird beim Start, geschrieben nach einem erfolgreichen Anwenden, beides im Oberflächen Thread und nie im Audio Thread.
 //! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
 
 use std::ffi::OsStr;
@@ -70,6 +70,18 @@ pub fn parse(text: &str) -> Loaded {
                     number + 1
                 )),
             },
+            "input_channels" => {
+                if value.is_empty() {
+                    conf.input_channels = None;
+                } else if let Some(sel) = InputChannels::from_key(value) {
+                    conf.input_channels = Some(sel);
+                } else {
+                    loaded.warnings.push(format!(
+                        "audio.conf Zeile {}: \"input_channels\" kennt \"{value}\" nicht, übergangen",
+                        number + 1
+                    ));
+                }
+            }
             // Schlüssel späterer Versionen sind kein Fehler.
             _ => {}
         }
@@ -115,6 +127,7 @@ pub fn render(conf: &AudioConf) -> String {
     line("input", conf.input.as_ref().map(one_line));
     line("sample_rate", conf.sample_rate.map(|n| n.to_string()));
     line("buffer", conf.buffer.map(|n| n.to_string()));
+    line("input_channels", conf.input_channels.map(|c| c.key()));
     out
 }
 
