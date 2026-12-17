@@ -1,25 +1,64 @@
 //! DAW Seite des Plugin Prozesses (ADR 0023, Stufe 2).
 //!
-//! Stub bis zum nächsten Commit.
+//! [`spawn`] startet `rustdaw-plugin-host` für eine Plugin Instanz und liefert zwei Hälften:
+//!
+//! * [`PluginControl`] für alles außerhalb des Audio Threads: Parameter, Latenz, Ende. Blockiert
+//!   bis zur Antwort des Hosts, höchstens [`HostConfig::reply_timeout`].
+//! * [`PluginAudio`] für den Audio Thread: [`PluginAudio::process`] allokiert nicht, sperrt
+//!   nicht und wartet nie länger als die übergebene Frist.
+//!
+//! **Trockenes Signal statt Stille.** Verpasst der Host die Frist, ist er noch mit einem
+//! früheren Block beschäftigt, meldet das Plugin einen Fehler oder ist der Prozess tot, kopiert
+//! `process` den Eingang unverändert in den Ausgang. Ein Effekt, der kurz ausfällt, lässt so die
+//! Spur hörbar, statt ein Loch zu reißen. Bei Plugins mit Latenz verschiebt sich der trockene
+//! Block gegen den nassen, das ist ein hörbarer Sprung, aber leiser als Stille. Verpasste
+//! Fristen und Blöcke, die wegen eines noch laufenden Blocks ausfallen, zählt ein Atomic
+//! ([`PluginAudio::misses`]).
+//!
+//! **Absturz.** Ein Wächter Thread wartet auf das Ende des Prozesses. Endet er, markiert der
+//! Wächter die Instanz als tot und weckt einen wartenden Audio Thread sofort über den Futex,
+//! der dann trocken weiterläuft. Danach beendet er die Prozessgruppe, damit keine Kinder des
+//! Plugins übrig bleiben.
+//!
+//! **Prozess.** Der Host läuft in einer eigenen Prozessgruppe und bekommt vor dem `exec`
+//! `PR_SET_PDEATHSIG`, stirbt also mit dem Thread, der [`spawn`] aufgerufen hat. Dieser Thread
+//! muss deshalb so lange leben wie die Instanz (ein Linux Detail: das Signal hängt am Thread,
+//! nicht am Prozess). Den geteilten Speicher und den Steuerkanal erbt der Host als Deskriptoren,
+//! deren Nummern auf der Befehlszeile stehen.
 
+use std::io::{BufReader, Write};
+use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::ExitStatus;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::control::ParamInfo;
-#[cfg(test)]
-use crate::shm::MAX_FRAMES;
+use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::thread::futex;
+
+use crate::control::{MAX_PARAMS, ParamInfo, Reply, Request, read_line};
+use crate::plugin_host::CHANNELS;
+use crate::scanner::bin_candidates;
+use crate::shm::{MAX_FRAMES, RESULT_OK, SharedBlock, now_ns};
 
 /// Name des Host Programms.
 pub const HOST_BIN: &str = "rustdaw-plugin-host";
-/// Standard Frist für den Start.
+/// Standard Frist für den Start, also Laden, Instanz anlegen und Aktivieren.
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Standard Frist für eine Antwort auf dem Steuerkanal.
 pub const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+/// So lange darf der Host nach `shutdown` brauchen, dann wird er beendet.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 /// Wie der Host gestartet wird.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostCommand {
+    /// Das Programm.
     pub program: PathBuf,
 }
 
@@ -30,16 +69,35 @@ impl HostCommand {
             program: program.into(),
         }
     }
+
+    /// Der Host zum laufenden Programm, gesucht wie der Scanner (`scanner::bin_candidates`),
+    /// sonst nur der Name, dann sucht das System über `PATH`.
+    pub fn locate() -> Self {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| {
+                bin_candidates(&exe, HOST_BIN)
+                    .into_iter()
+                    .find(|p| p.is_file())
+            })
+            .map_or_else(|| Self::new(HOST_BIN), Self::new)
+    }
 }
 
 /// Was der Host laden soll und wie.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostConfig {
+    /// Plugin Datei.
     pub plugin: PathBuf,
+    /// ID des Plugins in der Datei.
     pub id: String,
+    /// Abtastrate.
     pub sample_rate: f64,
+    /// Größter Block in Frames, höchstens [`MAX_FRAMES`].
     pub max_frames: u32,
+    /// Frist für den Start.
     pub startup_timeout: Duration,
+    /// Frist für jede Antwort auf dem Steuerkanal.
     pub reply_timeout: Duration,
 }
 
@@ -60,133 +118,489 @@ impl HostConfig {
 /// Fehler beim Start oder auf dem Steuerkanal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostError {
+    /// Ungültige Konfiguration oder Anfrage, nichts wurde gestartet oder gesendet.
     Invalid(String),
+    /// Geteilter Speicher, Socket oder Prozess ließen sich nicht anlegen.
     Spawn(String),
+    /// Das Plugin passt nicht, etwa weil es kein Stereo Effekt ist.
     Unsupported(String),
+    /// Der Host meldet einen Fehler, beim Start (Datei, ID, Aktivieren) oder auf eine Anfrage.
     Failed(String),
+    /// Der Host Prozess ist beendet.
     Exited,
+    /// Der Host hat innerhalb der Frist nicht geantwortet und wurde beendet.
     Timeout,
+    /// Der Host hat etwas Unlesbares geschickt und wurde beendet.
     Protocol(String),
 }
 
-/// Stub.
-pub fn spawn(
-    _command: &HostCommand,
-    _config: &HostConfig,
-) -> Result<(PluginControl, PluginAudio), HostError> {
-    Err(HostError::Spawn("noch nicht umgesetzt".into()))
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(e) => write!(f, "ungültig: {e}"),
+            Self::Spawn(e) => write!(f, "Plugin Prozess nicht startbar: {e}"),
+            Self::Unsupported(e) => write!(f, "Plugin nicht unterstützt: {e}"),
+            Self::Failed(e) => write!(f, "Plugin Prozess meldet: {e}"),
+            Self::Exited => write!(f, "Plugin Prozess beendet"),
+            Self::Timeout => write!(f, "Plugin Prozess antwortet nicht"),
+            Self::Protocol(e) => write!(f, "Plugin Prozess unlesbar: {e}"),
+        }
+    }
 }
 
-/// Hälfte für alles außerhalb des Audio Threads.
+impl std::error::Error for HostError {}
+
+/// Zustand, den beide Hälften und der Wächter teilen.
+struct Shared {
+    shm: SharedBlock,
+    dead: AtomicBool,
+    misses: AtomicU64,
+}
+
+impl Shared {
+    fn mark_dead(&self) {
+        self.dead.store(true, Ordering::Release);
+        let _ = futex::wake(&self.shm.header().done, futex::Flags::empty(), u32::MAX);
+    }
+}
+
+/// Startet den Host für `config` und wartet bis zur Meldung `ready`, höchstens
+/// [`HostConfig::startup_timeout`]. Blockiert, gehört also nicht in den Audio Thread.
+pub fn spawn(
+    command: &HostCommand,
+    config: &HostConfig,
+) -> Result<(PluginControl, PluginAudio), HostError> {
+    if !(config.sample_rate.is_finite() && config.sample_rate >= 1000.0) {
+        return Err(HostError::Invalid(format!(
+            "Abtastrate {}",
+            config.sample_rate
+        )));
+    }
+    if config.max_frames == 0 || config.max_frames > MAX_FRAMES {
+        return Err(HostError::Invalid(format!(
+            "Blockgröße {} außerhalb 1 bis {MAX_FRAMES}",
+            config.max_frames
+        )));
+    }
+    let (shm, shm_fd) =
+        SharedBlock::create(CHANNELS, config.max_frames).map_err(HostError::Spawn)?;
+    let (ours, theirs) = UnixStream::pair().map_err(|e| HostError::Spawn(e.to_string()))?;
+    let (shm_raw, control_raw) = (shm_fd.as_raw_fd(), theirs.as_raw_fd());
+    let mut cmd = Command::new(&command.program);
+    cmd.arg("--plugin")
+        .arg(&config.plugin)
+        .arg("--id")
+        .arg(&config.id)
+        .arg("--sample-rate")
+        .arg(config.sample_rate.to_string())
+        .arg("--shm-fd")
+        .arg(shm_raw.to_string())
+        .arg("--control-fd")
+        .arg(control_raw.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .process_group(0);
+    // SAFETY: Die Funktion läuft im Kind zwischen `fork` und `exec`. Sie ruft nur rustix
+    // Systemaufrufe ohne Allokation und ohne Sperren auf (`fcntl`, `prctl`), die nach `fork`
+    // erlaubt sind. Die beiden Nummern sind im Kind dieselben offenen Deskriptoren wie hier,
+    // weil `shm_fd` und `theirs` bis nach `spawn` leben.
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in [shm_raw, control_raw] {
+                // `CLOEXEC` nur im Kind aufheben, damit gleichzeitig gestartete andere Kinder
+                // der DAW die Deskriptoren nicht erben.
+                rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?;
+            }
+            rustix::process::set_parent_process_death_signal(Some(Signal::KILL))?;
+            Ok(())
+        });
+    }
+    let child = cmd
+        .spawn()
+        .map_err(|e| HostError::Spawn(format!("{}: {e}", command.program.display())))?;
+    drop(theirs);
+    drop(shm_fd);
+    // Mit `process_group(0)` ist die Gruppe die PID des Hosts.
+    let group = Pid::from_child(&child);
+    let shared = Arc::new(Shared {
+        shm,
+        dead: AtomicBool::new(false),
+        misses: AtomicU64::new(0),
+    });
+    let (exit_tx, exit_rx) = mpsc::channel();
+    let watcher = {
+        let shared = shared.clone();
+        let mut child = child;
+        std::thread::Builder::new()
+            .name("plugin-watch".into())
+            .spawn(move || {
+                let status = child.wait().ok();
+                // Kinder des Plugins mit beenden. Eine leere Gruppe meldet nur einen Fehler.
+                let _ = kill_process_group(group, Signal::KILL);
+                shared.mark_dead();
+                let _ = exit_tx.send(status);
+            })
+            .map_err(|e| HostError::Spawn(e.to_string()))?
+    };
+    let writer = ours
+        .try_clone()
+        .map_err(|e| HostError::Spawn(e.to_string()))?;
+    let mut control = PluginControl {
+        shared: shared.clone(),
+        reader: BufReader::new(ours),
+        writer,
+        group,
+        watcher: Some(watcher),
+        exit: exit_rx,
+        exit_status: None,
+        latency: 0,
+    };
+    control.set_timeout(config.startup_timeout)?;
+    match control.read_reply()? {
+        Reply::Ready { channels, latency } if channels == CHANNELS => control.latency = latency,
+        Reply::Ready { channels, .. } => {
+            return Err(control.fail(HostError::Protocol(format!("{channels} Kanäle"))));
+        }
+        Reply::Unsupported(text) => return Err(HostError::Unsupported(text)),
+        Reply::Error(text) => return Err(HostError::Failed(text)),
+        other => return Err(control.fail(HostError::Protocol(format!("{other:?}")))),
+    }
+    control.set_timeout(config.reply_timeout)?;
+    let audio = PluginAudio {
+        shared,
+        seq: 0,
+        max_frames: config.max_frames as usize,
+        timing: None,
+    };
+    Ok((control, audio))
+}
+
+/// Hälfte für alles außerhalb des Audio Threads. Beendet den Host beim Drop.
 pub struct PluginControl {
-    _stub: (),
+    shared: Arc<Shared>,
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    group: Pid,
+    watcher: Option<JoinHandle<()>>,
+    exit: mpsc::Receiver<Option<ExitStatus>>,
+    exit_status: Option<Option<ExitStatus>>,
+    latency: u32,
 }
 
 impl PluginControl {
-    /// Stub.
+    /// Prozess ID des Hosts, zugleich seine Prozessgruppe.
     pub fn pid(&self) -> u32 {
-        unimplemented!("nächster Commit")
+        self.group.as_raw_nonzero().get() as u32
     }
 
-    /// Stub.
+    /// Ob der Host Prozess beendet ist.
     pub fn is_dead(&self) -> bool {
-        unimplemented!("nächster Commit")
+        self.shared.dead.load(Ordering::Acquire)
     }
 
-    /// Stub.
+    /// Verpasste Blöcke bisher, siehe [`PluginAudio::misses`].
     pub fn misses(&self) -> u64 {
-        unimplemented!("nächster Commit")
+        self.shared.misses.load(Ordering::Relaxed)
     }
 
-    /// Stub.
+    /// Latenz in Frames, wie sie der Host beim Start gemeldet hat.
     pub fn startup_latency(&self) -> u32 {
-        unimplemented!("nächster Commit")
+        self.latency
     }
 
-    /// Stub.
+    /// Fragt die Latenz neu ab.
     pub fn latency(&mut self) -> Result<u32, HostError> {
-        unimplemented!("nächster Commit")
+        match self.request(&Request::Latency)? {
+            Reply::Latency(n) => {
+                self.latency = n;
+                Ok(n)
+            }
+            other => Err(self.unexpected(other)),
+        }
     }
 
-    /// Stub.
+    /// Die Parameter des Plugins, höchstens [`MAX_PARAMS`].
     pub fn params(&mut self) -> Result<Vec<ParamInfo>, HostError> {
-        unimplemented!("nächster Commit")
+        let mut first = Some(self.request(&Request::Params)?);
+        let mut out = Vec::new();
+        loop {
+            let reply = match first.take() {
+                Some(reply) => reply,
+                None => self.read_reply()?,
+            };
+            match reply {
+                Reply::Param(info) if out.len() < MAX_PARAMS => out.push(info),
+                Reply::End => return Ok(out),
+                other => return Err(self.unexpected(other)),
+            }
+        }
     }
 
-    /// Stub.
-    pub fn set_param(&mut self, _id: u32, _value: f64) -> Result<(), HostError> {
-        unimplemented!("nächster Commit")
+    /// Setzt einen Parameter, wirksam ab dem nächsten Block.
+    pub fn set_param(&mut self, id: u32, value: f64) -> Result<(), HostError> {
+        if !value.is_finite() {
+            return Err(HostError::Invalid(format!("Wert {value}")));
+        }
+        match self.request(&Request::Set { id, value })? {
+            Reply::Ok => Ok(()),
+            Reply::Error(text) => Err(HostError::Failed(text)),
+            other => Err(self.unexpected(other)),
+        }
     }
 
-    /// Stub.
-    pub fn shutdown(self) -> Option<ExitStatus> {
-        unimplemented!("nächster Commit")
+    /// Beendet den Host sauber und wartet auf sein Ende, nach [`SHUTDOWN_GRACE`] mit
+    /// `SIGKILL`. Liefert den Exit Status, wenn er sich lesen ließ.
+    pub fn shutdown(mut self) -> Option<ExitStatus> {
+        self.stop()
+    }
+
+    fn stop(&mut self) -> Option<ExitStatus> {
+        if let Some(status) = self.exit_status {
+            return status;
+        }
+        if !self.is_dead() {
+            let _ = self.send(&Request::Shutdown);
+        }
+        let status = match self.exit.recv_timeout(SHUTDOWN_GRACE) {
+            Ok(status) => status,
+            Err(_) => {
+                self.kill();
+                self.exit.recv().ok().flatten()
+            }
+        };
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+        self.exit_status = Some(status);
+        status
+    }
+
+    fn kill(&self) {
+        if !self.is_dead() {
+            let _ = kill_process_group(self.group, Signal::KILL);
+        }
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> Result<(), HostError> {
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+            .map_err(|e| HostError::Spawn(e.to_string()))
+    }
+
+    fn send(&mut self, request: &Request) -> Result<(), HostError> {
+        let mut line = request.encode();
+        line.push('\n');
+        self.writer
+            .write_all(line.as_bytes())
+            .map_err(|_| HostError::Exited)
+    }
+
+    fn request(&mut self, request: &Request) -> Result<Reply, HostError> {
+        if self.is_dead() {
+            return Err(HostError::Exited);
+        }
+        self.send(request)?;
+        self.read_reply()
+    }
+
+    /// Liest eine Antwort. Eine Frist oder Unlesbares beendet den Host, weil der Kanal danach
+    /// nicht mehr im Takt ist.
+    fn read_reply(&mut self) -> Result<Reply, HostError> {
+        match read_line(&mut self.reader) {
+            Ok(Some(line)) => match Reply::parse(&line) {
+                Some(reply) => Ok(reply),
+                None => Err(self.fail(HostError::Protocol(line))),
+            },
+            Ok(None) => Err(HostError::Exited),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Err(self.fail(HostError::Timeout))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                Err(self.fail(HostError::Protocol(e.to_string())))
+            }
+            Err(_) => Err(HostError::Exited),
+        }
+    }
+
+    fn unexpected(&self, reply: Reply) -> HostError {
+        self.fail(HostError::Protocol(format!("unerwartet {reply:?}")))
+    }
+
+    fn fail(&self, error: HostError) -> HostError {
+        self.kill();
+        error
+    }
+}
+
+impl Drop for PluginControl {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
 /// Warum ein Block trocken blieb.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DryReason {
+    /// Der Host Prozess ist beendet.
     Dead,
+    /// Der Host hat die Frist verpasst.
     DeadlineMissed,
+    /// Der Host war noch mit einem früheren, verspäteten Block beschäftigt.
     Busy,
+    /// Das Plugin meldete einen Fehler für diesen Block.
     PluginError,
+    /// Puffer leer, ungleich lang oder größer als `max_frames`.
     BadBlock,
 }
 
 /// Ergebnis von [`PluginAudio::process`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Processed {
+    /// Der Ausgang kommt vom Plugin.
     Wet,
+    /// Der Ausgang ist der Eingang.
     Dry(DryReason),
 }
 
-/// Zeiten eines verarbeiteten Blocks.
+/// Zeiten eines verarbeiteten Blocks, gemessen mit der monotonen Uhr beider Prozesse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockTiming {
+    /// Vom Wecken durch die DAW bis der Host wach war.
     pub wake: Duration,
+    /// Vom Wecken bis die DAW das Ergebnis hatte.
     pub round_trip: Duration,
 }
 
 /// Hälfte für den Audio Thread.
+///
+/// Gibt den geteilten Speicher frei, wenn sie als letzte fällt. Das ist ein `munmap` und gehört
+/// deshalb nicht in den Audio Thread: die Engine reicht die Hälfte zum Abbauen zurück.
 pub struct PluginAudio {
-    _stub: (),
+    shared: Arc<Shared>,
+    seq: u32,
+    max_frames: usize,
+    timing: Option<BlockTiming>,
 }
 
 impl PluginAudio {
-    /// Stub.
+    /// Größter Block in Frames.
     pub fn max_frames(&self) -> usize {
-        unimplemented!("nächster Commit")
+        self.max_frames
     }
 
-    /// Stub.
+    /// Ob der Host Prozess beendet ist.
     pub fn is_dead(&self) -> bool {
-        unimplemented!("nächster Commit")
+        self.shared.dead.load(Ordering::Acquire)
     }
 
-    /// Stub.
+    /// Blöcke, die wegen verpasster Frist oder eines noch laufenden Blocks trocken blieben.
     pub fn misses(&self) -> u64 {
-        unimplemented!("nächster Commit")
+        self.shared.misses.load(Ordering::Relaxed)
     }
 
-    /// Stub.
+    /// Zeiten des letzten nassen Blocks, `None` wenn der Host unplausible Zeiten schrieb.
     pub fn last_timing(&self) -> Option<BlockTiming> {
-        unimplemented!("nächster Commit")
+        self.timing
     }
 
-    /// Stub.
+    /// Verarbeitet einen Stereo Block mit dem Plugin und wartet höchstens `timeout`.
+    ///
+    /// Echtzeit sicher: keine Allokation, keine Sperre, kein Warten über `timeout` hinaus. Die
+    /// Systemaufrufe sind ein `futex` Wecken und ein `futex` Warten mit Frist. Alle Puffer
+    /// müssen gleich lang sein, höchstens [`PluginAudio::max_frames`]. Bei jedem Ausfall wird
+    /// der Eingang in den Ausgang kopiert (siehe Modul Doku). Werte aus dem Plugin, die nicht
+    /// endlich sind, werden 0.
     pub fn process(
         &mut self,
-        _input: [&[f32]; 2],
-        _output: [&mut [f32]; 2],
-        _timeout: Duration,
+        input: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        timeout: Duration,
     ) -> Processed {
-        unimplemented!("nächster Commit")
+        let frames = input[0].len();
+        let fits = frames > 0
+            && frames <= self.max_frames
+            && input[1].len() == frames
+            && output.iter().all(|o| o.len() == frames);
+        if !fits {
+            return dry(input, output, DryReason::BadBlock);
+        }
+        if self.is_dead() {
+            return dry(input, output, DryReason::Dead);
+        }
+        let shm = &self.shared.shm;
+        let header = shm.header();
+        if header.done.load(Ordering::Acquire) != self.seq {
+            self.shared.misses.fetch_add(1, Ordering::Relaxed);
+            return dry(input, output, DryReason::Busy);
+        }
+        for (ch, samples) in input.iter().enumerate() {
+            for (dst, src) in shm.input(ch as u32).iter().zip(samples.iter()) {
+                dst.store(src.to_bits(), Ordering::Relaxed);
+            }
+        }
+        header.frames.store(frames as u32, Ordering::Relaxed);
+        let start = now_ns();
+        header.request_ns.store(start, Ordering::Relaxed);
+        self.seq = self.seq.wrapping_add(1);
+        header.request.store(self.seq, Ordering::Release);
+        let _ = futex::wake(&header.request, futex::Flags::empty(), 1);
+
+        let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
+        let deadline = start.saturating_add(timeout_ns);
+        loop {
+            let done = header.done.load(Ordering::Acquire);
+            if done == self.seq {
+                break;
+            }
+            if self.is_dead() {
+                return dry(input, output, DryReason::Dead);
+            }
+            let now = now_ns();
+            if now >= deadline {
+                self.shared.misses.fetch_add(1, Ordering::Relaxed);
+                return dry(input, output, DryReason::DeadlineMissed);
+            }
+            let left = deadline - now;
+            let wait = futex::Timespec {
+                tv_sec: (left / 1_000_000_000) as i64,
+                tv_nsec: (left % 1_000_000_000) as i64,
+            };
+            // Kehrt zurück bei `done != done_alt`, Wecken, Signal oder Fristende. Alles wird
+            // oben neu geprüft.
+            let _ = futex::wait(&header.done, futex::Flags::empty(), done, Some(&wait));
+        }
+        let end = now_ns();
+        if header.result.load(Ordering::Relaxed) != RESULT_OK {
+            return dry(input, output, DryReason::PluginError);
+        }
+        let [left, right] = output;
+        for (ch, out) in [left, right].into_iter().enumerate() {
+            for (dst, src) in out.iter_mut().zip(shm.output(ch as u32)) {
+                let v = f32::from_bits(src.load(Ordering::Relaxed));
+                *dst = if v.is_finite() { v } else { 0.0 };
+            }
+        }
+        let woke = header.woke_ns.load(Ordering::Relaxed);
+        self.timing = (start <= woke && woke <= end).then(|| BlockTiming {
+            wake: Duration::from_nanos(woke - start),
+            round_trip: Duration::from_nanos(end - start),
+        });
+        Processed::Wet
     }
 }
 
-#[allow(dead_code)]
-fn dry(_input: [&[f32]; 2], _output: [&mut [f32]; 2], reason: DryReason) -> Processed {
+fn dry(input: [&[f32]; 2], output: [&mut [f32]; 2], reason: DryReason) -> Processed {
+    for (src, dst) in input.into_iter().zip(output) {
+        let n = src.len().min(dst.len());
+        dst[..n].copy_from_slice(&src[..n]);
+        dst[n..].fill(0.0);
+    }
     Processed::Dry(reason)
 }
 
@@ -195,7 +609,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn invalid_configs_start_nothing() {
         let cmd = HostCommand::new("/gibt/es/nicht");
         for config in [
@@ -208,7 +621,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_host_program_is_a_spawn_error() {
         let cmd = HostCommand::new("/gibt/es/nicht/rustdaw-plugin-host");
         let got = spawn(&cmd, &HostConfig::new("/p/x.clap", "x", 48_000.0, 128));
@@ -216,7 +628,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dry_copies_and_pads_with_silence() {
         let (l, r) = ([1.0, 2.0], [3.0, 4.0]);
         let (mut ol, mut or) = ([9.0; 2], [9.0; 3]);

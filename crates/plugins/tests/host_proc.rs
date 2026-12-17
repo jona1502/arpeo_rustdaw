@@ -34,7 +34,6 @@ fn kill(pid: u32) {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn audio_round_trips_through_the_plugin_process() {
     let (_control, mut audio) = start(GAIN_ID, 128);
     for frames in [128, 1, 77] {
@@ -49,7 +48,6 @@ fn audio_round_trips_through_the_plugin_process() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_param_change_applies_from_the_next_block() {
     let (mut control, mut audio) = start(GAIN_ID, 64);
     let input = ramp(64);
@@ -66,7 +64,6 @@ fn a_param_change_applies_from_the_next_block() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn params_are_listed_with_range_and_default() {
     let (mut control, _audio) = start(GAIN_ID, 64);
     let params = control.params().unwrap();
@@ -94,7 +91,6 @@ fn params_are_listed_with_range_and_default() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn latency_is_reported_at_start_and_on_request() {
     let (mut control, _audio) = start(GAIN_ID, 64);
     assert_eq!(control.startup_latency(), LATENCY);
@@ -102,7 +98,6 @@ fn latency_is_reported_at_start_and_on_request() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_mono_plugin_is_reported_as_unsupported() {
     let got = spawn(
         &host(),
@@ -115,7 +110,6 @@ fn a_mono_plugin_is_reported_as_unsupported() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_wrong_id_or_file_fails_cleanly() {
     let got = spawn(
         &host(),
@@ -132,7 +126,6 @@ fn a_wrong_id_or_file_fails_cleanly() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn killing_the_host_mid_block_wakes_the_client_and_passes_dry() {
     let (mut control, mut audio) = start(GAIN_ID, 64);
     let input = ramp(64);
@@ -168,7 +161,6 @@ fn killing_the_host_mid_block_wakes_the_client_and_passes_dry() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_missed_deadline_passes_dry_counts_and_recovers() {
     let (mut control, mut audio) = start(GAIN_ID, 64);
     let input = ramp(64);
@@ -204,7 +196,6 @@ fn a_missed_deadline_passes_dry_counts_and_recovers() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_bad_block_is_dry_without_asking_the_host() {
     let (_control, mut audio) = start(GAIN_ID, 64);
     let (l, r) = ramp(65);
@@ -221,7 +212,6 @@ fn a_bad_block_is_dry_without_asking_the_host() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn shutdown_ends_the_host_cleanly() {
     let (control, mut audio) = start(GAIN_ID, 64);
     let input = ramp(64);

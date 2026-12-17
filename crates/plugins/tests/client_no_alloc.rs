@@ -66,7 +66,6 @@ fn run(
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn process_allocates_nothing_in_any_outcome() {
     let (mut control, mut audio) = start(GAIN_ID, 128);
     let (l, r) = ramp(128);
