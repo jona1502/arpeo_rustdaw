@@ -535,6 +535,11 @@ impl ShellState {
         self.link.save_audio_log();
     }
 
+    /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
+    pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
+        self.link.poll_live_take()
+    }
+
     /// Die seit dem letzten Aufruf beendeten Aufnahmen.
     pub fn take_recordings(&mut self) -> Vec<crate::link::Recorded> {
         self.link.take_recordings()

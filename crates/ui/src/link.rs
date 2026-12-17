@@ -46,6 +46,25 @@ pub struct Recorded {
     pub landing: Landing,
 }
 
+/// Neue Spitzenwerte der laufenden Aufnahme für die Live Anzeige (ADR 0027, Nachtrag Live Clip).
+/// Nur Anzeige: nichts davon gelangt ins Projekt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveTake {
+    /// Songposition des ersten Eingabe Callbacks (ohne Latenzausgleich).
+    pub start: Tick,
+    /// Um so viele Mikrosekunden beginnt der Clip früher (Latenzausgleich).
+    pub lead_micros: u64,
+    /// Sample Rate der Datei.
+    pub sample_rate: u32,
+    /// Frames je Spitzenpaar.
+    pub frames_per_peak: u32,
+    /// Die neuen Paare (Minimum, Maximum) seit dem letzten Abruf.
+    pub peaks: Vec<(f32, f32)>,
+    /// Paare, die verloren gingen (die Anzeige füllt sie mit Stille, damit der Rest an seinem
+    /// Platz bleibt).
+    pub lost: u64,
+}
+
 /// Eine live gespielte Note fuer das Instrument einer Spur (ADR 0045). `track` ist der Index der
 /// Spur in `Project::tracks`, wie bei [`EngineLink::set_monitor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +116,13 @@ pub trait EngineLink: 'static {
 
     /// Beendet die Aufnahme. Die fertige Datei kommt später über [`Self::take_recordings`].
     fn stop_recording(&mut self) {}
+
+    /// Die seit dem letzten Aufruf neu berechneten Spitzen der laufenden Aufnahme, `None` ohne
+    /// Aufnahme oder bevor der erste Block ankam. Wer sie nicht liefert, ignoriert es
+    /// (Voreinstellung).
+    fn poll_live_take(&mut self) -> Option<LiveTake> {
+        None
+    }
 
     /// Übergibt die seit dem letzten Aufruf beendeten Aufnahmen.
     fn take_recordings(&mut self) -> Vec<Recorded> {
@@ -207,6 +233,7 @@ mod recording {
         audio_log: Vec<u32>,
         audio_log_saves: usize,
         recorded: Vec<Recorded>,
+        live_takes: VecDeque<LiveTake>,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -288,6 +315,11 @@ mod recording {
             self.0.borrow_mut().recorded.push(recorded);
         }
 
+        /// Stellt Spitzen der laufenden Aufnahme für `poll_live_take` bereit.
+        pub(crate) fn push_live_take(&self, take: LiveTake) {
+            self.0.borrow_mut().live_takes.push_back(take);
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -333,6 +365,10 @@ mod recording {
             let mut inner = self.0.borrow_mut();
             inner.order.push("stop_recording".into());
             inner.record_calls.push("stop");
+        }
+
+        fn poll_live_take(&mut self) -> Option<LiveTake> {
+            self.0.borrow_mut().live_takes.pop_front()
         }
 
         fn take_recordings(&mut self) -> Vec<Recorded> {

@@ -1756,6 +1756,18 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         self.core.borrow_mut().save_audio_log();
     }
 
+    fn poll_live_take(&mut self) -> Option<rustdaw_ui::link::LiveTake> {
+        let b = self.record.poll_live()?;
+        Some(rustdaw_ui::link::LiveTake {
+            start: rustdaw_model::Tick(b.start_tick),
+            lead_micros: b.lead_micros,
+            sample_rate: b.sample_rate,
+            frames_per_peak: b.frames_per_peak,
+            peaks: b.peaks,
+            lost: b.lost,
+        })
+    }
+
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
         use rustdaw_ui::link::{Landing, Recorded};
         let (logs, master) = {
