@@ -22,7 +22,10 @@
 //! Strg+Q (oder Umschalt+Q, nicht bei Schritteingabe und Tastaturklavier) und der Knopf
 //! "Quantisieren…" öffnen den Quantisier Dialog (Raster, Stärke, Swing, Anfänge, Enden), der
 //! Knopf "Humanisieren…" den zum Humanisieren, Strg+L und "Legato…" den für Legato und Längen
-//! auf Rasterlänge. Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
+//! auf Rasterlänge. "Arp…" macht aus Akkorden ein Arpeggio (Muster, Rate, Gate, Oktaven),
+//! "Strum…" fächert Akkorde auf (Richtung, Versatz in ms über die Tempo Karte oder in Ticks,
+//! Velocity pro Note). Die Reiter über der Velocity Spur zeigen Velocity, Pan, Fine Pitch und
+//! Probability, nur Velocity ist wählbar (Logik in [`super::lanes`]). Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
 //! ein Undo Schritt (Logik in [`super::tools`], Verdrahtung in `tools`). In der Velocity Spur
 //! zieht Alt eine Linie, die Noten darunter folgen ihr, und ein Rechtsklick öffnet das Menü
 //! mit Skalieren, Festsetzen, Crescendo und Decrescendo. Mit Fokus
@@ -76,6 +79,7 @@
 mod drag;
 mod header;
 mod keys;
+mod lanes;
 mod mouse;
 mod paint;
 mod tools;
@@ -91,17 +95,18 @@ use gpui::{
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Window, canvas, div,
     px,
 };
-use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, Tick, TimeSig, TrackId};
+use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, TempoMap, Tick, TimeSig, TrackId};
 
 use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
 use super::chords::Chord;
 use super::clipboard::Board;
 use super::geometry::{
-    KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_heights,
-    y_to_pitch_clamped, y_to_velocity,
+    KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_rows, y_to_pitch_clamped,
+    y_to_velocity,
 };
 use super::ghosts::{Ghost, GhostSettings, visible};
+use super::lanes::LaneTab;
 use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
 use super::step_input::StepInput;
@@ -174,6 +179,8 @@ struct Open {
 struct Layout {
     grid_w: f32,
     grid_h: f32,
+    /// Oberkante der Velocity Spur, unter der Reiterzeile.
+    lane_top: f32,
     lane_h: f32,
 }
 
@@ -252,6 +259,10 @@ pub struct PianoRollView {
     tool_open: Option<ToolKind>,
     /// Fensterposition des offenen Kontextmenüs der Velocity Spur.
     lane_menu: Option<Point<Pixels>>,
+    /// Gewählter Reiter über der Velocity Spur.
+    lane_tab: LaneTab,
+    /// Tempo Karte des Projekts, Strum rechnet damit Millisekunden in Ticks um.
+    tempo: TempoMap,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -301,6 +312,8 @@ impl PianoRollView {
             tools: ToolSettings::default(),
             tool_open: None,
             lane_menu: None,
+            lane_tab: LaneTab::Velocity,
+            tempo: TempoMap::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
     }
@@ -387,6 +400,13 @@ impl PianoRollView {
         cx.notify();
     }
 
+    /// Setzt die Tempo Karte des Projekts, nach ihr rechnet Strum Millisekunden in Ticks um.
+    pub fn set_tempo_map(&mut self, tempo: &TempoMap) {
+        if self.tempo != *tempo {
+            self.tempo = tempo.clone();
+        }
+    }
+
     /// Wechselt das Theme und zeichnet neu.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
@@ -424,11 +444,12 @@ impl PianoRollView {
     fn layout(&self) -> Option<Layout> {
         let b = self.bounds.get();
         let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
-        let (grid_h, lane_h) = split_heights(h);
+        let (grid_h, tabs_h, lane_h) = split_rows(h);
         let grid_w = (w - KEYS_W).max(0.0);
         (grid_w > 0.0 && grid_h > 0.0).then_some(Layout {
             grid_w,
             grid_h,
+            lane_top: grid_h + tabs_h,
             lane_h,
         })
     }
@@ -477,7 +498,7 @@ impl PianoRollView {
         Pointer {
             tick: self.viewport.x_to_tick_f64(f64::from(x - KEYS_W)),
             pitch: y_to_pitch_clamped(y, self.row_h, self.scroll_y),
-            velocity: y_to_velocity(y - layout.grid_h, layout.lane_h),
+            velocity: y_to_velocity(y - layout.lane_top, layout.lane_h),
         }
     }
 
@@ -567,6 +588,7 @@ impl Render for PianoRollView {
         let header = self.header(cx);
         let dialog = self.tool_dialog(cx);
         let lane_menu = self.lane_menu_view(cx);
+        let lane_tabs = self.lane_tabs(cx);
         let bounds = self.bounds.clone();
         let resizing = self.clip_drag.is_some()
             || self
@@ -612,6 +634,7 @@ impl Render for PianoRollView {
                 .w_full()
                 .flex_1(),
             )
+            .children(lane_tabs)
             .children(dialog)
             .children(lane_menu)
     }

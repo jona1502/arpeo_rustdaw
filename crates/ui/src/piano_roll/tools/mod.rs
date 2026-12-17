@@ -1,5 +1,5 @@
 //! Werkzeuge der Piano Roll: Quantisieren mit Stärke und Swing, Humanisieren, Velocity
-//! Werkzeuge und Legato. Reine Logik ohne gpui, die Ansicht macht aus dem Ergebnis ein
+//! Werkzeuge, Legato, Arpeggio und Strum. Reine Logik ohne gpui, die Ansicht macht aus dem Ergebnis ein
 //! [`super::NotesEdit`].
 //!
 //! Jede Funktion bekommt die (sortierte) Notenliste, die Indizes der zu ändernden Noten
@@ -10,10 +10,12 @@ use rustdaw_model::Note;
 
 use super::notes::valid;
 
+pub mod arp;
 pub mod dialog;
 pub mod humanize;
 pub mod legato;
 pub mod quantize;
+pub mod strum;
 pub mod velocity;
 
 /// Ergebnis eines Werkzeugs: neue sortierte Notenliste und die Auswahl darin.
@@ -62,6 +64,27 @@ pub fn targets(notes: &[Note], selected: &[usize], only_selected: bool) -> Vec<u
     } else {
         (0..notes.len()).collect()
     }
+}
+
+/// Die Akkorde unter `targets`: Gruppen aus mindestens zwei Noten mit gleichem Anfang, nach
+/// Anfang geordnet, jede Gruppe aufsteigend nach Index. Ungültige Indizes fallen weg.
+pub fn chords(notes: &[Note], targets: &[usize]) -> Vec<Vec<usize>> {
+    let mut chosen = valid(notes, targets);
+    chosen.sort_by_key(|i| (notes.get(*i).map(|n| n.start), *i));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in chosen {
+        let start = notes.get(i).map(|n| n.start);
+        let same = groups
+            .last()
+            .and_then(|g| g.first())
+            .is_some_and(|first| notes.get(*first).map(|n| n.start) == start);
+        match groups.last_mut() {
+            Some(group) if same => group.push(i),
+            _ => groups.push(vec![i]),
+        }
+    }
+    groups.retain(|g| g.len() >= 2);
+    groups
 }
 
 #[cfg(test)]
@@ -113,5 +136,25 @@ mod tests {
         assert_eq!(targets(&notes, &[2, 0, 9], true), vec![0, 2]);
         assert_eq!(targets(&notes, &[], true), vec![0, 1, 2]);
         assert_eq!(targets(&notes, &[1], false), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn chords_group_targets_with_the_same_start() {
+        let notes = vec![
+            n(0, 60, 80),
+            n(0, 64, 80),
+            n(0, 67, 80),
+            n(100, 62, 80),
+            n(200, 60, 80),
+            n(200, 65, 80),
+        ];
+        assert_eq!(
+            chords(&notes, &[0, 1, 2, 3, 4, 5]),
+            vec![vec![0, 1, 2], vec![4, 5]]
+        );
+        // Nur Ziele zählen, eine allein gebliebene Note ist kein Akkord.
+        assert_eq!(chords(&notes, &[2, 0, 4, 9]), vec![vec![0, 2]]);
+        assert!(chords(&notes, &[]).is_empty());
+        assert!(chords(&[], &[0, 1]).is_empty());
     }
 }

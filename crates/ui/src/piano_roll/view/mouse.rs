@@ -78,8 +78,8 @@ impl PianoRollView {
         }
         if y < layout.grid_h {
             self.grid_down(event, x - KEYS_W, y, cx);
-        } else {
-            self.lane_down(event, x - KEYS_W, y - layout.grid_h, layout, cx);
+        } else if y >= layout.lane_top {
+            self.lane_down(event, x - KEYS_W, y - layout.lane_top, layout, cx);
         }
     }
 
