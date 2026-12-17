@@ -436,24 +436,74 @@ impl SettingsModel {
     /// Einträge des Feldes MIDI Eingang: "Kein MIDI Eingang", die Ports der Liste und ein
     /// gewählter, aber nicht angeschlossener Port.
     pub fn midi_items(&self) -> Vec<String> {
-        Vec::new()
+        let mut items = vec![NO_MIDI.to_owned()];
+        if let Some(list) = &self.list {
+            items.extend(list.midi_inputs.iter().cloned());
+        }
+        if let Some(gone) = self.missing_midi() {
+            items.push(format!("{gone} (nicht angeschlossen)"));
+        }
+        items
+    }
+
+    /// Der gewählte Port, wenn die Liste ihn nicht (mehr) kennt.
+    fn missing_midi(&self) -> Option<&str> {
+        let list = self.list.as_ref()?;
+        self.draft
+            .midi_input
+            .as_deref()
+            .filter(|name| !list.midi_inputs.iter().any(|p| p == name))
     }
 
     /// Gewählter Eintrag des Feldes MIDI Eingang.
     pub fn midi_selected(&self) -> Option<usize> {
-        None
+        let Some(name) = self.draft.midi_input.as_deref() else {
+            return Some(0);
+        };
+        let ports = self.list.as_ref().map_or(&[][..], |l| &l.midi_inputs[..]);
+        match ports.iter().position(|p| p == name) {
+            Some(i) => Some(i + 1),
+            // Noch ohne Liste oder nicht angeschlossen: der letzte Eintrag.
+            None => Some(ports.len() + 1),
+        }
     }
 
     /// Wählt den MIDI Eingang `index` aus [`Self::midi_items`]. Liefert, ob sich etwas geändert
     /// hat.
     pub fn choose_midi(&mut self, index: usize) -> bool {
-        let _ = index;
-        false
+        let choice = match index {
+            0 => None,
+            i => {
+                let Some(name) = self.midi_items().get(i).cloned() else {
+                    return false;
+                };
+                // Der Eintrag eines fehlenden Ports ist schon die Wahl.
+                let name = name
+                    .strip_suffix(" (nicht angeschlossen)")
+                    .map_or(name.clone(), str::to_owned);
+                Some(name)
+            }
+        };
+        if self.draft.midi_input == choice {
+            return false;
+        }
+        self.draft.midi_input = choice;
+        self.message = None;
+        true
     }
 
     /// Die Zeile unter dem Feld MIDI Eingang.
     pub fn midi_text(&self) -> Option<String> {
-        None
+        let list = self.list.as_ref()?;
+        if self.missing_midi().is_some() {
+            return Some(
+                "Nicht angeschlossen, der Eingang verbindet sich wieder, sobald das Gerät da ist"
+                    .to_owned(),
+            );
+        }
+        list.midi_inputs
+            .is_empty()
+            .then(|| "Kein MIDI Gerät gefunden".to_owned())
     }
 
     /// Beginnt eine neue Geräteabfrage. Liefert `false`, wenn schon eine läuft.
@@ -461,6 +511,9 @@ impl SettingsModel {
         !std::mem::replace(&mut self.loading, true)
     }
 }
+
+/// Eintrag für "kein MIDI Eingang".
+const NO_MIDI: &str = "Kein MIDI Eingang";
 
 /// Die Geräte, die ein Feld zeigt: alle für Menschen, die technischen (ALSA) nur mit
 /// "Erweitert", oder wenn eines gewählt ist, oder wenn es keine anderen gibt.
@@ -729,7 +782,7 @@ mod tests {
             Some("Keys"),
             "bleibt gewählt"
         );
-        assert!(m.midi_text().unwrap().contains("nicht angeschlossen"));
+        assert!(m.midi_text().unwrap().starts_with("Nicht angeschlossen"));
         // Wieder abwählen: der Eintrag verschwindet.
         assert!(m.choose_midi(0));
         assert_eq!(m.midi_items(), ["Kein MIDI Eingang", "Pad"]);
