@@ -16,6 +16,18 @@ use crate::fx_params::FxKind;
 /// keinen Master Parameter, die Anwendung im Audio Pfad folgt in der Bridge.
 pub const MASTER_VOLUME: ParamId = ParamId(u32::MAX - 1);
 
+/// Was die Oberfläche mit einer fertigen Datei tut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// Auf jede scharfe Audio Spur legen, ab `start` (die Aufnahme vom Eingang, ADR 0027).
+    Armed,
+    /// Auf eine neue Audio Spur dieses Namens legen, sodass der Clip bei `start` endet (der
+    /// Audio Logger bei laufender Wiedergabe, ADR 0030).
+    NewTrackEnding(String),
+    /// Nur sichern und den Pfad melden.
+    SavedOnly,
+}
+
 /// Eine beendete Aufnahme (ADR 0027): die WAV Datei und wo sie beginnt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recorded {
@@ -27,6 +39,8 @@ pub struct Recorded {
     pub lead_micros: u64,
     /// Verlorene Samples (Ring voll) oder der Fehlertext.
     pub note: Option<String>,
+    /// Was mit der Datei geschieht.
+    pub landing: Landing,
 }
 
 /// Zweiseitiger Kanal zwischen Oberfläche und Engine.
@@ -53,6 +67,17 @@ pub trait EngineLink: 'static {
     fn take_recordings(&mut self) -> Vec<Recorded> {
         Vec::new()
     }
+
+    /// Schaltet den Audio Logger auf `minutes` Mitschnitt des Masters, 0 ist aus (ADR 0030).
+    /// Wer ihn nicht hat, ignoriert es (Voreinstellung).
+    fn set_audio_log(&mut self, minutes: u32) {
+        let _ = minutes;
+    }
+
+    /// Sichert den Mitschnitt des Audio Loggers. Die Datei kommt über [`Self::take_recordings`]
+    /// zurück, mit [`Landing::NewTrackEnding`] bei laufender Wiedergabe, sonst
+    /// [`Landing::SavedOnly`]. Wer keinen Logger hat, ignoriert es (Voreinstellung).
+    fn save_audio_log(&mut self) {}
 
     /// Teilt der Engine den Schleifenbereich `[start, end)` in Ticks mit, `None` ohne Bereich.
     ///
@@ -120,6 +145,8 @@ mod recording {
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
         record_calls: Vec<&'static str>,
+        audio_log: Vec<u32>,
+        audio_log_saves: usize,
         recorded: Vec<Recorded>,
     }
 
@@ -167,6 +194,16 @@ mod recording {
             self.0.borrow().record_calls.clone()
         }
 
+        /// Die mitgeteilten Längen des Audio Loggers in Reihenfolge.
+        pub(crate) fn audio_log(&self) -> Vec<u32> {
+            self.0.borrow().audio_log.clone()
+        }
+
+        /// Wie oft "Letzte Minuten sichern" ankam.
+        pub(crate) fn audio_log_saves(&self) -> usize {
+            self.0.borrow().audio_log_saves
+        }
+
         /// Stellt eine beendete Aufnahme für `take_recordings` bereit.
         pub(crate) fn push_recorded(&self, recorded: Recorded) {
             self.0.borrow_mut().recorded.push(recorded);
@@ -201,6 +238,14 @@ mod recording {
 
         fn take_recordings(&mut self) -> Vec<Recorded> {
             std::mem::take(&mut self.0.borrow_mut().recorded)
+        }
+
+        fn set_audio_log(&mut self, minutes: u32) {
+            self.0.borrow_mut().audio_log.push(minutes);
+        }
+
+        fn save_audio_log(&mut self) {
+            self.0.borrow_mut().audio_log_saves += 1;
         }
 
         fn set_insert_param(

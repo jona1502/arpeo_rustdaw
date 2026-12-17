@@ -39,9 +39,9 @@ use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
-    AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, clip_audio_path,
-    drop_log_line, plan_import, plan_recording, probe_files, shift_earlier, target_rejects_audio,
-    tempo_source_path,
+    Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
+    clip_audio_path, drop_log_line, plan_import, plan_new_track_clip, plan_recording, probe_files,
+    shift_earlier, target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::new_track::new_track_edit;
@@ -429,6 +429,58 @@ impl SongPage {
             .ok();
         })
         .detach();
+    }
+
+    /// Legt eine fertige Datei als Clip auf eine neue Audio Spur `name` (ein Undo Schritt, ADR
+    /// 0030), je nach `anchor` beginnend oder endend an einem Tick.
+    pub fn import_on_new_track(
+        &mut self,
+        path: PathBuf,
+        anchor: Anchor,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let probe = self.probe.clone();
+        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &[path]) });
+        cx.spawn(async move |this, cx| {
+            let probed = reading.await;
+            this.update(cx, |page, cx| {
+                page.finish_on_new_track(probed, anchor, &name, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Zweiter Teil von [`SongPage::import_on_new_track`] im UI Thread.
+    fn finish_on_new_track(
+        &mut self,
+        probed: Vec<crate::song::import::Probed>,
+        anchor: Anchor,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = probed.into_iter().next() else {
+            return;
+        };
+        let plan = plan_new_track_clip(
+            &mut self.project,
+            &mut self.assets.borrow_mut(),
+            &self.theme,
+            file,
+            anchor,
+            name,
+        );
+        let text = match plan.edit {
+            Some(edit) => {
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::ImportAudio(Box::new(edit)));
+                format!("Clip auf neuer Spur {name} angelegt")
+            }
+            None => "Datei nicht lesbar, kein Clip angelegt".to_owned(),
+        };
+        cx.emit(SongEvent::Status(text));
+        self.project_edited(cx);
     }
 
     /// Zweiter Teil von [`SongPage::import_recording`] im UI Thread.

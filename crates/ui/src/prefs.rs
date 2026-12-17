@@ -57,6 +57,10 @@ pub trait Preferences {
     fn click_settings(&self) -> ClickSettings;
     /// Merkt Lautstärke und Akzent des Metronoms.
     fn set_click_settings(&self, click: ClickSettings);
+    /// Minuten, die der Audio Logger vom Master mitschneidet, 0 ist aus (Vorgabe, ADR 0030).
+    fn audio_log_minutes(&self) -> u32;
+    /// Merkt die Länge des Audio Loggers, 0 schaltet ihn aus.
+    fn set_audio_log_minutes(&self, minutes: u32);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -72,6 +76,7 @@ pub struct MemoryPreferences {
     inspector: Cell<bool>,
     overview: Cell<bool>,
     click: Cell<ClickSettings>,
+    audio_log: Cell<u32>,
 }
 
 impl Default for MemoryPreferences {
@@ -87,6 +92,7 @@ impl Default for MemoryPreferences {
             inspector: Cell::new(true),
             click: Cell::new(ClickSettings::default()),
             overview: Cell::new(true),
+            audio_log: Cell::new(0),
         }
     }
 }
@@ -172,6 +178,14 @@ impl Preferences for MemoryPreferences {
 
     fn set_overview_strip(&self, on: bool) {
         self.overview.set(on);
+    }
+
+    fn audio_log_minutes(&self) -> u32 {
+        self.audio_log.get()
+    }
+
+    fn set_audio_log_minutes(&self, minutes: u32) {
+        self.audio_log.set(minutes);
     }
 }
 

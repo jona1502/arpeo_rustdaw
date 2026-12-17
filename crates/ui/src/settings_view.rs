@@ -17,7 +17,9 @@ use crate::chrome::popup::grid_choices;
 use crate::chrome::popup_view::check_row;
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_POPUP_TITLE, POPUP_RADIUS};
 use crate::prefs::Preferences;
-use crate::settings::{Change, Settings, bpm_answer_choices, theme_label};
+use crate::settings::{
+    AUDIO_LOG_CHOICES, Change, Settings, audio_log_label, bpm_answer_choices, theme_label,
+};
 use crate::theme::{Theme, ThemeMode};
 
 /// Breite des Fensters in Pixeln.
@@ -180,6 +182,21 @@ impl Render for SettingsWindow {
             );
         }
 
+        let mut log_row = labeled("Audio Logger (Master, im Speicher)", &t).flex_wrap();
+        for (ix, minutes) in AUDIO_LOG_CHOICES.into_iter().enumerate() {
+            log_row = log_row.child(
+                chip(
+                    ("settings-audio-log", ix),
+                    &audio_log_label(minutes),
+                    s.audio_log == minutes,
+                    &t,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.change(Change::AudioLog(minutes), cx)),
+                ),
+            );
+        }
+
         let mut grid_wrap = div().flex().flex_wrap().gap(px(6.0)).flex_1();
         for (ix, snap) in grid_choices().into_iter().enumerate() {
             grid_wrap = grid_wrap.child(
@@ -266,6 +283,7 @@ impl Render for SettingsWindow {
             .child(section("Browser", &t))
             .child(favorites)
             .child(section("Audio", &t))
+            .child(log_row)
             .child(
                 div().py(px(8.0)).child(
                     chip("settings-audio", "Audio Einstellungen öffnen …", false, &t)
