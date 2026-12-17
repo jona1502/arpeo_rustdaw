@@ -117,6 +117,10 @@ pub const VIEW_MIXER_FULL: CommandId = CommandId("view.mixer_full");
 pub const VIEW_PIANO_ROLL: CommandId = CommandId("view.piano_roll");
 /// Kennung: Ghost Notes in der Piano Roll ein oder aus.
 pub const VIEW_TOGGLE_GHOSTS: CommandId = CommandId("view.toggle_ghosts");
+/// Kennung: Skalen Sperre der Piano Roll ein oder aus.
+pub const EDIT_TOGGLE_SCALE_LOCK: CommandId = CommandId("edit.toggle_scale_lock");
+/// Kennung: gewählte Noten der Piano Roll an die Skala anpassen.
+pub const EDIT_SNAP_TO_SCALE: CommandId = CommandId("edit.snap_to_scale");
 /// Kennung: Verlauf im unteren Bereich zeigen oder ausblenden.
 pub const VIEW_HISTORY: CommandId = CommandId("view.history");
 /// Metering Panel im unteren Dock öffnen.
@@ -194,7 +198,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 56] = [
+    const DEFAULTS: [CommandInfo; 58] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -278,6 +282,18 @@ pub fn default_registry() -> CommandRegistry {
             title: "Ghost Notes ein oder aus",
             category: "Ansicht",
             default_keys: &["ctrl-shift-g"],
+        },
+        CommandInfo {
+            id: EDIT_TOGGLE_SCALE_LOCK,
+            title: "Skalen Sperre ein oder aus",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_SNAP_TO_SCALE,
+            title: "An Skala anpassen",
+            category: "Bearbeiten",
+            default_keys: &[],
         },
         CommandInfo {
             id: VIEW_HISTORY,
@@ -829,6 +845,31 @@ mod tests {
             .count();
         assert_eq!(same, 1);
         assert!(search(&r, "ghost").contains(&VIEW_TOGGLE_GHOSTS));
+    }
+
+    #[test]
+    fn default_registry_has_the_scale_commands_without_keys() {
+        let r = default_registry();
+        for (id, text, title) in [
+            (
+                EDIT_TOGGLE_SCALE_LOCK,
+                "edit.toggle_scale_lock",
+                "Skalen Sperre ein oder aus",
+            ),
+            (
+                EDIT_SNAP_TO_SCALE,
+                "edit.snap_to_scale",
+                "An Skala anpassen",
+            ),
+        ] {
+            let info = r.get(id).expect("Befehl fehlt");
+            assert_eq!(info.id.as_str(), text);
+            assert_eq!(info.title, title);
+            assert_eq!(info.category, "Bearbeiten");
+            assert!(info.default_keys.is_empty());
+        }
+        assert!(search(&r, "skala").contains(&EDIT_SNAP_TO_SCALE));
+        assert!(search(&r, "sperre").contains(&EDIT_TOGGLE_SCALE_LOCK));
     }
 
     #[test]

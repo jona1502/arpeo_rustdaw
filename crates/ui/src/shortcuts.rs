@@ -67,6 +67,18 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Strg+V", "Einfügen (bei Schritteingabe am Cursor)"),
             ("Strg+D", "Auswahl direkt hinter sich duplizieren"),
             (
+                "Ziehen im leeren Raster",
+                "Gummiband: Noten im Rechteck wählen (mit Umschalt zur Auswahl hinzufügen)",
+            ),
+            (
+                "Umschalt+Klick auf eine Note",
+                "Note zur Auswahl hinzufügen oder aus ihr nehmen",
+            ),
+            (
+                "Doppelklick auf eine Taste",
+                "Alle Noten dieser Tonhöhe wählen",
+            ),
+            (
                 "Pfeil hoch / Pfeil runter",
                 "Auswahl um einen Halbton verschieben",
             ),
