@@ -754,6 +754,8 @@ pub struct BridgeCore {
     monitor: Option<MonitorControl>,
     /// Überwachte Plan Spuren, für eine neue Engine.
     monitored: std::collections::BTreeSet<usize>,
+    /// Zählt die eingehängten Engines.
+    generation: u32,
 }
 
 impl BridgeCore {
@@ -823,6 +825,7 @@ impl BridgeCore {
             monitor_slot: Arc::default(),
             monitor: None,
             monitored: std::collections::BTreeSet::new(),
+            generation: 0,
             sample_rate: 48_000,
         };
         (core, engine)
@@ -831,6 +834,7 @@ impl BridgeCore {
     /// Wechselt auf eine neue Engine, etwa nach einer anderen Sample Rate. Sie bekommt den Stand
     /// der Oberfläche (Steps, Tempo, Wiedergabe), die alte Engine bekommt nichts mehr.
     pub fn adopt(&mut self, handle: EngineHandle) {
+        self.generation = self.generation.wrapping_add(1);
         self.tx = handle.tx;
         self.playhead = handle.playhead;
         self.meters = handle.meters;
@@ -898,6 +902,11 @@ impl BridgeCore {
             .or(self.resume);
         self.adopt(handle);
         self.resume = resume;
+    }
+
+    /// Zählt, wie oft eine neue Engine eingehängt wurde.
+    pub fn engine_generation(&self) -> u32 {
+        self.generation
     }
 
     /// Wählt das Eingabegerät der Aufnahme, `None` ist der Systemstandard.
@@ -1582,9 +1591,12 @@ impl EngineBridge {
         let core = self.core.borrow();
         self.record.sync_monitor(
             host,
-            core.record_input().map(str::to_owned),
-            core.record_channels(),
-            core.sample_rate(),
+            crate::record_port::MonitorKey {
+                input: core.record_input().map(str::to_owned),
+                channels: core.record_channels(),
+                rate: core.sample_rate(),
+                generation: core.engine_generation(),
+            },
             core.any_monitored(),
         );
     }
@@ -1686,6 +1698,8 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     }
 
     fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        // Eine neue Wahl von Eingang oder Engine öffnet den Stream zum Mithören neu.
+        self.sync_monitor_stream();
         // UI Thread: einen Stream Fehler genau einmal melden, nicht bei jedem Poll.
         if !self.error_reported && self.health.has_failed() {
             self.error_reported = true;
@@ -2453,6 +2467,15 @@ mod tests {
         core.set_monitor(1, false);
         assert!(!core.any_monitored());
         assert!(!core.monitor.as_ref().unwrap().is_monitored(1));
+    }
+
+    #[test]
+    fn every_new_engine_counts_up_the_generation() {
+        let (mut core, _engine) = BridgeCore::demo(48_000.0);
+        let before = core.engine_generation();
+        let (_engine, handle) = new_engine(44_100.0);
+        core.adopt(handle);
+        assert_eq!(core.engine_generation(), before + 1);
     }
 
     /// Rendert so viel, dass der erste Step durch den Begrenzer kommt.

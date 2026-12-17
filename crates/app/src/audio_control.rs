@@ -255,6 +255,8 @@ struct State {
     /// Die Liste wurde verlangt, während die stille Prüfung lief. Sie folgt danach.
     list_wanted: bool,
     apply: Option<PendingApply>,
+    /// Was der Ausgabestream gerade meldet, für ein Anwenden ohne neuen Stream.
+    info: AudioInfo,
     /// Erkennt einen Stream, der nach einem Fehler nicht mehr rendert.
     watch: StallWatch,
 }
@@ -289,6 +291,11 @@ impl AudioController {
             devices: None,
             list_wanted: false,
             apply: None,
+            info: AudioInfo {
+                host: running.host.clone(),
+                sample_rate: running.sample_rate,
+                buffer: running.buffer,
+            },
             watch: StallWatch::default(),
         };
         Self {
@@ -426,21 +433,33 @@ impl AudioController {
             buffer: opened.buffer,
             input_channels: wanted.input_channels,
         };
+        self.parts
+            .core
+            .borrow_mut()
+            .set_output_buffer(opened.buffer);
+        let info = AudioInfo {
+            host: opened.host,
+            sample_rate: opened.sample_rate,
+            buffer: opened.buffer,
+        };
+        self.commit(selection, info);
+    }
+
+    /// Merkt die Auswahl: Eingang und Kanäle an den Kern, Datei speichern, der Oberfläche
+    /// melden, was jetzt läuft.
+    fn commit(&self, selection: AudioSelection, info: AudioInfo) {
         let channels = selection
             .input_channels
             .as_deref()
             .and_then(InputChannels::from_key);
         let mut state = self.state.borrow_mut();
         state.current = selection.clone();
+        state.info = info.clone();
         self.parts
             .core
             .borrow_mut()
             .set_record_input(selection.input.clone());
         self.parts.core.borrow_mut().set_record_channels(channels);
-        self.parts
-            .core
-            .borrow_mut()
-            .set_output_buffer(opened.buffer);
         if let Some(path) = &self.conf_path {
             let conf = AudioConf {
                 output: selection.output.clone(),
@@ -455,14 +474,9 @@ impl AudioController {
                 )));
             }
         }
-        state.queue.push_back(AudioEvent::Applied {
-            selection,
-            info: AudioInfo {
-                host: opened.host,
-                sample_rate: opened.sample_rate,
-                buffer: opened.buffer,
-            },
-        });
+        state
+            .queue
+            .push_back(AudioEvent::Applied { selection, info });
     }
 }
 
@@ -477,6 +491,17 @@ impl AudioDevices for AudioController {
             state.queue.push_back(AudioEvent::Failed(
                 "Die vorherige Änderung läuft noch".to_owned(),
             ));
+            return;
+        }
+        // Eingabegerät und Kanalwahl gehören nicht zum Ausgabestream: ändert sich nur das,
+        // läuft die Ausgabe weiter und das Mithören öffnet sich über den Kern neu.
+        if selection.output == state.current.output
+            && selection.sample_rate == state.current.sample_rate
+            && selection.buffer == state.current.buffer
+        {
+            let info = state.info.clone();
+            drop(state);
+            self.commit(selection.clone(), info);
             return;
         }
         let plan = StreamPlan {
@@ -920,6 +945,45 @@ mod tests {
         fresh.render(&mut out);
         assert!(!old.pattern_snapshot()[2][1]);
         assert!(fresh.pattern_snapshot()[2][1]);
+    }
+
+    #[test]
+    fn a_new_input_choice_applies_at_once_without_restarting_the_output() {
+        let dir = TempDir::new("input-only");
+        let path = dir.0.join("audio.conf");
+        let (c, core, _old) = controller(Some(path.clone()));
+        let before = c.current();
+        let wanted = AudioSelection {
+            input: Some("Line".into()),
+            input_channels: Some("mono2".into()),
+            ..before.clone()
+        };
+        c.apply(&wanted);
+        assert!(
+            c.state.borrow().apply.is_none(),
+            "kein neuer Ausgabestream für eine reine Eingangswahl"
+        );
+        let events = drain(&c);
+        let [AudioEvent::Applied { selection, info }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*selection, wanted);
+        assert_eq!(
+            (info.host.as_str(), info.sample_rate, info.buffer),
+            ("ALSA", 48_000, Some(128))
+        );
+        assert_eq!(c.current(), wanted);
+        assert_eq!(core.borrow().record_input(), Some("Line"));
+        let mono2 = Some(crate::input_channels::InputChannels::Mono(1));
+        assert_eq!(core.borrow().record_channels(), mono2);
+        let saved = audio_conf::load(&path);
+        assert_eq!(saved.conf.input.as_deref(), Some("Line"));
+        assert_eq!(saved.conf.input_channels, mono2);
+        assert_eq!(
+            saved.conf.output.as_deref(),
+            Some("Intern"),
+            "der Ausgang bleibt"
+        );
     }
 
     #[test]
