@@ -2,6 +2,15 @@
 //!
 //! Offline, allokiert frei, nie im Audio Thread. Siehe
 //! [0047-takt-ausrichtung.md](../../../docs/decisions/0047-takt-ausrichtung.md).
+//!
+//! Verfahren: Spektralfluss als Einsatz Hüllkurve, Schlagfolge nach Ellis (dynamische
+//! Programmierung: jeder Schlag wählt den besten Vorgänger im Abstand einer Schlaglänge, Abweichung
+//! kostet `tightness * ln(Abstand / Schlaglänge)^2`), Verfeinerung jedes Schlags auf den nächsten
+//! Einsatz (Beginn des Anstiegs, Sample genau) und Wahl der Zählzeit 1 unter den Phasen nach
+//! der Stärke der Schläge, tiefe Anteile zählen mehr.
+
+use crate::transients::detect_transients;
+use crate::{HOP, WINDOW, spectral_flux};
 
 /// Ergebnis des Beat Trackings.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,17 +29,265 @@ pub struct BeatGrid {
     pub downbeat_confidence: f32,
 }
 
+/// Straffheit der Schlagfolge: Kosten der Abweichung vom Schlagabstand.
+const TIGHTNESS: f64 = 100.0;
+/// Einsatz Hüllkurve unter diesem größten Fluss gilt als Stille.
+const SILENCE: f64 = 0.05;
+/// Anteil des größten Betrags, ab dem ein Sample als hörbar gilt (-40 dB).
+const AUDIBLE: f32 = 0.01;
+/// Obergrenze der Abweichung eines Schlags zum nächsten Einsatz in Sekunden.
+const SNAP_MAX_SECONDS: f64 = 0.05;
+/// Spielraum vor dem ersten hörbaren Signal, in dem ein Schlag noch zählt, in Sekunden.
+const LEAD_SECONDS: f64 = 0.04;
+/// Grenzfrequenz des Tiefpasses für die Stärke der tiefen Anteile in Hz.
+const LOW_HZ: f64 = 150.0;
+/// Ein Schlag unter diesem Anteil des stärksten gilt als nicht gespielt.
+const PRESENT: f32 = 0.05;
+/// Eine andere Phase als die erste muss die erste um diesen Faktor übertreffen.
+const PHASE_BIAS: f32 = 1.05;
+/// Gewichte von Lautstärke und tiefen Anteilen in der Stärke eines Schlags.
+const BROAD_WEIGHT: f32 = 0.4;
+const LOW_WEIGHT: f32 = 0.6;
+
 /// Verfolgt die Schläge in Mono Samples bei bekanntem Tempo `bpm` und wählt unter den
-/// `beats_per_bar` Phasen die mit den stärksten tiefen Einsätzen als Taktanfang. `None` bei
-/// Stille, zu kurzer Eingabe, Abtastrate 0 oder ungültigem Tempo.
+/// `beats_per_bar` Phasen die mit den stärksten Schlägen (tiefe Anteile zählen mehr) als
+/// Taktanfang, bei Gleichstand die erste. `None` bei Stille, zu kurzer Eingabe, Abtastrate 0
+/// oder ungültigem Tempo (30 bis 300 BPM).
 pub fn track_beats(
     samples: &[f32],
     sample_rate: u32,
     bpm: f64,
     beats_per_bar: u32,
 ) -> Option<BeatGrid> {
-    let _ = (samples, sample_rate, bpm, beats_per_bar);
-    None
+    if sample_rate == 0 || !bpm.is_finite() || !(30.0..=300.0).contains(&bpm) {
+        return None;
+    }
+    let rate = f64::from(sample_rate);
+    let period = 60.0 / bpm;
+    if samples.len() < (2.0 * period * rate) as usize + 4 * WINDOW {
+        return None;
+    }
+    let peak = samples
+        .iter()
+        .filter(|s| s.is_finite())
+        .fold(0.0f32, |m, s| m.max(s.abs()));
+    if peak <= 0.0 {
+        return None;
+    }
+    let first_audible_frame = samples
+        .iter()
+        .position(|s| s.is_finite() && s.abs() >= AUDIBLE * peak)?;
+    let first_audible = first_audible_frame as f64 / rate;
+
+    let flux = spectral_flux(samples)?;
+    let max_flux = flux.iter().copied().fold(0.0, f64::max);
+    if max_flux <= SILENCE {
+        return None;
+    }
+    let raw = dp_beats(&flux, period * rate / HOP as f64);
+    if raw.is_empty() {
+        return None;
+    }
+
+    // Verfeinern: der Fluss einer Spitze liegt etwa ein halbes Fenster vor dem Einsatz.
+    let mut candidates: Vec<f64> = detect_transients(samples, 1, sample_rate, 0.7)
+        .iter()
+        .map(|t| t.frame as f64 / rate)
+        .collect();
+    candidates.push(first_audible);
+    candidates.sort_unstable_by(f64::total_cmp);
+    let tol = SNAP_MAX_SECONDS.min(0.2 * period);
+    let snap = |at: f64| -> (f64, bool) {
+        candidates
+            .iter()
+            .copied()
+            .filter(|c| (c - at).abs() <= tol)
+            .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()))
+            .map_or((at, false), |c| (c, true))
+    };
+    let bias = (WINDOW / 2) as f64 / rate;
+    let mut beats: Vec<(f64, bool)> = raw
+        .iter()
+        .map(|&i| snap((i * HOP) as f64 / rate + bias))
+        .collect();
+    // Ein Schlag ganz am Anfang hat keinen Fluss (das erste Fenster hat keinen Vorgänger):
+    // vorn Schläge im mittleren Abstand anfügen, solange sie noch im hörbaren Bereich liegen.
+    let spacing = median_spacing(&beats).unwrap_or(period);
+    while let Some(&(first, _)) = beats.first() {
+        let before = first - spacing;
+        if before < first_audible - LEAD_SECONDS {
+            break;
+        }
+        beats.insert(0, snap(before.max(0.0)));
+    }
+
+    // Stärke je Schlag im Sample Bereich, Schläge ohne Signal vorn und hinten fallen weg.
+    let low = low_pass(samples, rate);
+    let strengths: Vec<(f32, f32)> = beats
+        .iter()
+        .map(|&(t, _)| beat_strength(samples, &low, t, rate))
+        .collect();
+    let max_broad = strengths.iter().map(|s| s.0).fold(0.0, f32::max);
+    if max_broad <= 0.0 {
+        return None;
+    }
+    let present = |i: usize| strengths[i].0 >= PRESENT * max_broad;
+    let from =
+        (0..beats.len()).find(|&i| present(i) && beats[i].0 >= first_audible - LEAD_SECONDS)?;
+    let to = (from..beats.len()).rev().find(|&i| present(i))?;
+    let kept = &beats[from..=to];
+    let kept_strengths = &strengths[from..=to];
+    let bpb = beats_per_bar.max(1) as usize;
+
+    // Phase: mittlere Stärke der Schläge je Platz im Takt.
+    let max_low = kept_strengths.iter().map(|s| s.1).fold(0.0, f32::max);
+    let scores: Vec<f32> = kept_strengths
+        .iter()
+        .map(|&(broad, low)| {
+            let low_n = if max_low > 0.0 { low / max_low } else { 0.0 };
+            BROAD_WEIGHT * broad / max_broad + LOW_WEIGHT * low_n
+        })
+        .collect();
+    let means: Vec<Option<f32>> = (0..bpb)
+        .map(|p| {
+            let group: Vec<f32> = scores.iter().copied().skip(p).step_by(bpb).collect();
+            (!group.is_empty()).then(|| group.iter().sum::<f32>() / group.len() as f32)
+        })
+        .collect();
+    // Maximum unter den Phasen, die erste behält bei knappem Abstand den Vorrang.
+    let first_mean = means[0].unwrap_or(0.0);
+    let (mut phase, mut best) = (0usize, first_mean);
+    for (p, m) in means.iter().enumerate() {
+        if let Some(m) = *m
+            && m > best
+        {
+            phase = p;
+            best = m;
+        }
+    }
+    if best <= first_mean * PHASE_BIAS {
+        phase = 0;
+        best = first_mean;
+    }
+    let others: Vec<f32> = means
+        .iter()
+        .enumerate()
+        .filter(|&(p, _)| p != phase)
+        .filter_map(|(_, m)| *m)
+        .collect();
+    let downbeat_confidence = if others.is_empty() || best <= 0.0 {
+        1.0
+    } else {
+        (1.0 - others.iter().sum::<f32>() / others.len() as f32 / best).clamp(0.0, 1.0)
+    };
+    let confidence = kept.iter().filter(|b| b.1).count() as f32 / kept.len() as f32;
+    let first_downbeat = kept.get(phase).or_else(|| kept.first())?.0;
+    Some(BeatGrid {
+        first_downbeat,
+        first_audible,
+        beat_period: period,
+        beats: kept.iter().map(|b| b.0).collect(),
+        confidence,
+        downbeat_confidence,
+    })
+}
+
+/// Schlagfolge nach Ellis über die Hüllkurve `flux`: Frames der Schläge, aufsteigend.
+/// `period` ist die Schlaglänge in Frames.
+fn dp_beats(flux: &[f64], period: f64) -> Vec<usize> {
+    let n = flux.len();
+    if n == 0 || period < 2.0 {
+        return Vec::new();
+    }
+    let mean = flux.iter().sum::<f64>() / n as f64;
+    let sd = (flux.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+    if sd <= 1e-12 {
+        return Vec::new();
+    }
+    let env: Vec<f64> = flux.iter().map(|v| v / sd).collect();
+    let reach = (2.0 * period).round() as usize;
+    let near = ((0.5 * period).round() as usize).max(1);
+    let mut cum = vec![0.0f64; n];
+    let mut back: Vec<Option<usize>> = vec![None; n];
+    for t in 0..n {
+        let mut best: Option<(f64, usize)> = None;
+        if t >= near {
+            for p in t.saturating_sub(reach)..=t - near {
+                let d = ((t - p) as f64 / period).ln();
+                let value = cum[p] - TIGHTNESS * d * d;
+                if best.is_none_or(|(b, _)| value > b) {
+                    best = Some((value, p));
+                }
+            }
+        }
+        match best {
+            Some((value, p)) if value > 0.0 => {
+                cum[t] = env[t] + value;
+                back[t] = Some(p);
+            }
+            _ => cum[t] = env[t],
+        }
+    }
+    let tail = n.saturating_sub((2.0 * period) as usize);
+    let Some(mut at) = (tail..n).max_by(|&a, &b| cum[a].total_cmp(&cum[b])) else {
+        return Vec::new();
+    };
+    let mut out = vec![at];
+    while let Some(p) = back[at] {
+        out.push(p);
+        at = p;
+    }
+    out.reverse();
+    out
+}
+
+/// Mittlerer Abstand (Median) aufeinanderfolgender Schläge, `None` bei weniger als zwei.
+fn median_spacing(beats: &[(f64, bool)]) -> Option<f64> {
+    let mut d: Vec<f64> = beats.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    if d.is_empty() {
+        return None;
+    }
+    d.sort_unstable_by(f64::total_cmp);
+    Some(d[d.len() / 2])
+}
+
+/// Tiefpass (zwei Pole) über `samples`.
+fn low_pass(samples: &[f32], rate: f64) -> Vec<f32> {
+    let a = (1.0 - (-std::f64::consts::TAU * LOW_HZ / rate).exp()) as f32;
+    let (mut y1, mut y2) = (0.0f32, 0.0f32);
+    samples
+        .iter()
+        .map(|&x| {
+            let x = if x.is_finite() { x } else { 0.0 };
+            y1 += a * (x - y1);
+            y2 += a * (y1 - y2);
+            y2
+        })
+        .collect()
+}
+
+/// Stärke eines Schlags bei `t` Sekunden: größter Betrag kurz danach und Anstieg der Energie im
+/// Tiefpass Signal.
+fn beat_strength(samples: &[f32], low: &[f32], t: f64, rate: f64) -> (f32, f32) {
+    let at = (t.max(0.0) * rate) as usize;
+    let span = |from: f64, to: f64| -> (usize, usize) {
+        let a = ((at as f64 + from * rate).max(0.0)) as usize;
+        let b = ((at as f64 + to * rate).max(0.0)) as usize;
+        (a.min(samples.len()), b.min(samples.len()))
+    };
+    let (a, b) = span(-0.005, 0.04);
+    let broad = samples[a..b]
+        .iter()
+        .filter(|s| s.is_finite())
+        .fold(0.0f32, |m, s| m.max(s.abs()));
+    let rms = |from: f64, to: f64| -> f32 {
+        let (a, b) = span(from, to);
+        if b <= a {
+            return 0.0;
+        }
+        (low[a..b].iter().map(|v| v * v).sum::<f32>() / (b - a) as f32).sqrt()
+    };
+    (broad, (rms(0.0, 0.06) - rms(-0.06, -0.005)).max(0.0))
 }
 
 #[cfg(test)]
