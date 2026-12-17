@@ -32,22 +32,44 @@ impl NoteRect {
 /// Alle Noten, die das Rechteck berühren: gleiche Zeile und die Notenspanne schneidet die
 /// Zeitspanne des Rechtecks.
 pub fn in_rect(notes: &[Note], rect: NoteRect) -> Vec<usize> {
-    Vec::new()
+    notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            n.pitch >= rect.low
+                && n.pitch <= rect.high
+                && n.start <= rect.to
+                && n.start.saturating_add(n.length) > rect.from
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Fügt `added` zu `selected` hinzu.
 pub fn union(selected: &[usize], added: &[usize]) -> Vec<usize> {
-    Vec::new()
+    let mut out: Vec<usize> = selected.iter().chain(added).copied().collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Schaltet `index` in der Auswahl um: war er drin, fällt er raus, sonst kommt er dazu.
 pub fn toggle(selected: &[usize], index: usize) -> Vec<usize> {
-    Vec::new()
+    if selected.contains(&index) {
+        selected.iter().copied().filter(|i| *i != index).collect()
+    } else {
+        union(selected, &[index])
+    }
 }
 
 /// Alle Noten mit der Tonhöhe `pitch`.
 pub fn of_pitch(notes: &[Note], pitch: u8) -> Vec<usize> {
-    Vec::new()
+    notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.pitch == pitch)
+        .map(|(i, _)| i)
+        .collect()
 }
 
 #[cfg(test)]
