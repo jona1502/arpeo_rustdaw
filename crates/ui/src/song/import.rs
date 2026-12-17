@@ -740,6 +740,33 @@ pub fn shift_earlier(project: &Project, start: Tick, lead_seconds: f64) -> Tick 
     map.seconds_to_tick((map.tick_to_seconds(start) - lead_seconds).max(0.0))
 }
 
+/// Wo der Clip auf einer neuen Spur liegt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// Der Clip beginnt an diesem Tick.
+    Starts(Tick),
+    /// Der Clip endet an diesem Tick (der Beginn folgt aus der Länge der Datei, nie vor 0).
+    Ends(Tick),
+}
+
+/// Plant einen Clip der Datei `probed` auf einer neuen Audio Spur namens `track_name` (ADR 0030),
+/// zum Beispiel für den Mitschnitt des Audio Loggers. Die Spur kommt hinter die letzte Spur.
+/// Mit unlesbarer Datei ist der Edit leer.
+pub fn plan_new_track_clip(
+    project: &mut Project,
+    assets: &mut AssetTable,
+    theme: &Theme,
+    probed: Probed,
+    anchor: Anchor,
+    track_name: &str,
+) -> ImportPlan {
+    let _ = (project, assets, theme, probed, anchor, track_name);
+    ImportPlan {
+        edit: None,
+        report: ImportReport::default(),
+    }
+}
+
 /// Länge einer Datei der Dauer `seconds` ab `start` in Ticks, über die Tempo Karte (Ende in
 /// Ticks minus Beginn). Mindestens ein Tick.
 pub fn length_in_ticks(project: &Project, start: Tick, seconds: f64) -> Tick {
@@ -1867,6 +1894,75 @@ mod tests {
         let broken = probe_files(&fake(2.0), &[p("/r/broken.wav")]).remove(0);
         let out = plan_recording(&mut project, &mut assets, broken, Tick(0));
         assert!(out.edit.is_none());
+        assert!(assets.is_empty());
+    }
+
+    fn on_new_track(project: &mut Project, assets: &mut AssetTable, anchor: Anchor) -> ImportPlan {
+        let probed = probe_files(&fake(2.0), &[p("/r/log-1.wav")]).remove(0);
+        plan_new_track_clip(project, assets, &Theme::dark(), probed, anchor, "Audio Log")
+    }
+
+    #[test]
+    fn a_clip_on_a_new_track_starts_where_asked_and_undoes_cleanly() {
+        let mut project = project_with(&[TrackKind::Audio]);
+        let mut assets = AssetTable::new();
+        let edit = on_new_track(&mut project, &mut assets, Anchor::Starts(Tick(960)))
+            .edit
+            .expect("edit");
+        let [entry] = edit.entries.as_slice() else {
+            panic!("one entry");
+        };
+        let new = entry.new_track.as_ref().expect("new track");
+        assert_eq!(
+            (new.name.as_str(), new.kind),
+            ("Audio Log", TrackKind::Audio)
+        );
+        assert_eq!((entry.clip.start, entry.track), (Tick(960), new.id));
+        assert_eq!(assets.len(), 1);
+        edit.apply_project(&mut project);
+        assert_eq!(project.tracks.len(), 2);
+        assert_eq!(project.tracks[1].clips.len(), 1);
+        edit.revert_project(&mut project);
+        assert_eq!(project.tracks.len(), 1);
+    }
+
+    #[test]
+    fn a_clip_that_ends_at_a_tick_starts_one_file_length_earlier_but_never_before_zero() {
+        let mut project = project_with(&[]);
+        let mut assets = AssetTable::new();
+        // 2 s bei 120 BPM sind 4 Viertel.
+        let end = Tick(8 * PPQ);
+        let edit = on_new_track(&mut project, &mut assets, Anchor::Ends(end))
+            .edit
+            .unwrap();
+        assert_eq!(edit.entries[0].clip.start, Tick(4 * PPQ));
+        assert_eq!(
+            edit.entries[0]
+                .clip
+                .start
+                .saturating_add(edit.entries[0].clip.length),
+            end
+        );
+        let early = on_new_track(&mut project, &mut assets, Anchor::Ends(Tick(PPQ)))
+            .edit
+            .unwrap();
+        assert_eq!(early.entries[0].clip.start, Tick::ZERO);
+    }
+
+    #[test]
+    fn an_unreadable_file_on_a_new_track_makes_no_edit() {
+        let mut project = project_with(&[]);
+        let mut assets = AssetTable::new();
+        let broken = probe_files(&fake(2.0), &[p("/r/broken.wav")]).remove(0);
+        let out = plan_new_track_clip(
+            &mut project,
+            &mut assets,
+            &Theme::dark(),
+            broken,
+            Anchor::Starts(Tick(0)),
+            "x",
+        );
+        assert!(out.edit.is_none() && out.report.unreadable == 1);
         assert!(assets.is_empty());
     }
 }
