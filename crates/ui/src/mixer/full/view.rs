@@ -30,8 +30,8 @@ use crate::design::{
 use crate::history::TrackFlag;
 use crate::master_loudness::{LoudnessView, true_peak_over};
 use crate::mixer::full::filter::{
-    MixerTab, OutputFilter, Rows, Sections, bus_label, buses, filter_label, filter_options,
-    resolve_bus, resolve_filter, sections, visible_strips,
+    LoudnessSlot, MixerTab, OutputFilter, Rows, Sections, bus_label, buses, filter_label,
+    filter_options, loudness_slot, resolve_bus, resolve_filter, sections, visible_strips,
 };
 use crate::mixer::full::inspector::{self, InspectorState};
 use crate::mixer::full::layout::{
@@ -1502,34 +1502,56 @@ impl FullMixerView {
         title: &'static str,
         value: String,
         alarm: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = self.theme;
         let value_color = if alarm { t.meter_clip } else { t.text };
-        div()
+        let frame = div()
             .id(title)
             .flex()
-            .flex_col()
             .flex_none()
             .items_center()
             .justify_center()
             .w(px(STRIP_W - 16.0))
-            .h(px(MASTER_FIELD_H))
             .rounded(px(CHIP_RADIUS))
             .border_1()
-            .border_color(Hsla::from(t.border))
-            .child(
-                div()
-                    .text_size(px(FONT_SMALL))
-                    .text_color(Hsla::from(t.text_muted))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_LABEL))
-                    .text_color(Hsla::from(value_color))
-                    .child(value),
-            )
+            .border_color(Hsla::from(t.border));
+        let frame = if compact {
+            // Eine Zeile, zwei Felder passen in den Platz des Pan Reglers.
+            frame
+                .h(px((PAN_BLOCK_H - ROW_GAP) / 2.0))
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(FONT_SMALL))
+                        .text_color(Hsla::from(t.text_muted))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_SMALL))
+                        .text_color(Hsla::from(value_color))
+                        .child(value),
+                )
+        } else {
+            frame
+                .flex_col()
+                .h(px(MASTER_FIELD_H))
+                .child(
+                    div()
+                        .text_size(px(FONT_SMALL))
+                        .text_color(Hsla::from(t.text_muted))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_LABEL))
+                        .text_color(Hsla::from(value_color))
+                        .child(value),
+                )
+        };
+        frame
             .cursor_pointer()
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
             .tooltip(move |_, cx| cx.new(|_| LoudnessTip(t)).into())
@@ -1538,7 +1560,7 @@ impl FullMixerView {
 
     /// LUFS (I) und True Peak aus [`Self::set_loudness`], "—" ohne Messung, True Peak rot über
     /// -1 dBTP.
-    fn loudness(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn loudness(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let LoudnessView {
             integrated_lufs: lufs,
             true_peak_dbtp: true_peak,
@@ -1549,18 +1571,19 @@ impl FullMixerView {
             .flex_none()
             .items_center()
             .gap(px(ROW_GAP))
-            .child(self.master_field("LUFS (I)", lufs_text(lufs), false, cx))
+            .child(self.master_field("LUFS (I)", lufs_text(lufs), false, compact, cx))
             .child(self.master_field(
-                "True Peak",
+                if compact { "TP" } else { "True Peak" },
                 true_peak_text(true_peak),
                 true_peak_over(true_peak),
+                compact,
                 cx,
             ))
     }
 
     /// Der Master: Insert Liste wie bei Spuren (aus `Project::master_inserts`), LUFS und True
     /// Peak an der Stelle der Sends, Fader der Master Lautstärke. Im Reiter Inserts füllt die
-    /// Liste den Platz, LUFS und True Peak fehlen dort.
+    /// Liste den Platz, LUFS und True Peak stehen dort klein anstelle des Pan Reglers.
     fn master_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let sec = sections(self.tab);
@@ -1591,11 +1614,18 @@ impl FullMixerView {
                 div()
                     .flex_none()
                     .h(px(SECTION_LABEL_H + list_height(sec.sends, SEND_ROW_H)))
-                    .child(self.loudness(cx)),
+                    .child(self.loudness(false, cx)),
             );
         }
+        // Ohne Sends (Reiter Inserts) stehen LUFS und True Peak klein im Platz des Pan Reglers.
+        let pan_block = div().flex_none().h(px(PAN_BLOCK_H));
+        let pan_block = if loudness_slot(sec) == LoudnessSlot::PanBlock {
+            pan_block.child(self.loudness(true, cx))
+        } else {
+            pan_block
+        };
         strip
-            .child(div().flex_none().h(px(PAN_BLOCK_H)))
+            .child(pan_block)
             .child(self.value_box(db_label(self.master_db)))
             .child(self.fader_block(FaderKey::Master, self.meter_views.get(&None).cloned(), cx))
             .child(

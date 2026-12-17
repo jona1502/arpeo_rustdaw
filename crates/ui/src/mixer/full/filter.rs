@@ -88,6 +88,24 @@ pub fn sections(tab: MixerTab) -> Sections {
     }
 }
 
+/// Wo der Master LUFS und True Peak zeigt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoudnessSlot {
+    /// Groß an der Stelle der Sends.
+    SendsArea,
+    /// Klein im Platz des Pan Reglers, wenn die Sends fehlen (Reiter Inserts).
+    PanBlock,
+}
+
+/// Der Platz für LUFS und True Peak am Master bei diesen Abschnitten.
+pub fn loudness_slot(sections: Sections) -> LoudnessSlot {
+    if sections.sends == Rows::Hidden {
+        LoudnessSlot::PanBlock
+    } else {
+        LoudnessSlot::SendsArea
+    }
+}
+
 /// Der Filter "Output" der oberen Leiste.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OutputFilter {
@@ -173,6 +191,24 @@ pub fn is_bus(track: &Track) -> bool {
 mod tests {
     use super::*;
     use rustdaw_model::Rgb;
+
+    #[test]
+    fn loudness_is_shown_in_every_tab_at_exactly_one_place() {
+        for tab in [
+            MixerTab::Channels,
+            MixerTab::Inserts,
+            MixerTab::Sends,
+            MixerTab::Routing,
+        ] {
+            let slot = loudness_slot(sections(tab));
+            let want = if tab == MixerTab::Inserts {
+                LoudnessSlot::PanBlock
+            } else {
+                LoudnessSlot::SendsArea
+            };
+            assert_eq!(slot, want, "{tab:?}");
+        }
+    }
 
     fn add(p: &mut Project, name: &str, kind: TrackKind) -> TrackId {
         let id = p.next_track_id();
