@@ -251,9 +251,9 @@ mod tests {
     fn tooltip_shows_frequency_gain_and_q() {
         let b = band(BandKind::Peak, 1500.0, 1.0, 3.0, true);
         let t = tooltip("Peak 2", &b);
-        assert_eq!(t, "Peak 2  1.50 kHz  +3.0 dB  Q 1.00");
+        assert_eq!(t, "Peak 2  1,5 kHz  +3,0 dB  Q 1,00");
         let b = band(BandKind::LowShelf, 100.0, 0.707, -6.5, true);
-        assert_eq!(tooltip("Low Shelf", &b), "Low Shelf  100 Hz  -6.5 dB  Q 0.71");
+        assert_eq!(tooltip("Low Shelf", &b), "Low Shelf  100 Hz  -6,5 dB  Q 0,71");
         let off = band(BandKind::Peak, 1500.0, 1.0, 0.0, false);
         assert!(tooltip("Peak 1", &off).ends_with("(aus)"));
     }
