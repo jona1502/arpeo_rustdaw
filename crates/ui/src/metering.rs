@@ -63,26 +63,39 @@ impl LoudnessHistory {
     /// Hängt einen Punkt an, der älteste fällt bei vollem Ring heraus. Nicht endliche Werte
     /// werden zu `None`.
     pub fn push(&mut self, value: Option<f32>) {
-        let _ = value;
+        self.samples[self.head] = value.filter(|v| v.is_finite());
+        self.head = (self.head + 1) % HISTORY_LEN;
+        self.len = (self.len + 1).min(HISTORY_LEN);
     }
 
     /// Ein Takt nach `dt` Sekunden mit dem aktuellen Wert. Hängt einen Punkt an, wenn
     /// [`HISTORY_STEP_SECS`] vergangen sind, und gibt dann `true` zurück.
     pub fn tick(&mut self, dt: f32, value: Option<f32>) -> bool {
-        let _ = (dt, value);
-        false
+        if dt.is_finite() {
+            self.since += dt.max(0.0);
+        }
+        if self.since < HISTORY_STEP_SECS {
+            return false;
+        }
+        // Nach einer langen Pause kein Schwall von Punkten: ein Punkt, der Rest bleibt gedeckelt.
+        self.since = (self.since - HISTORY_STEP_SECS).min(HISTORY_STEP_SECS);
+        self.push(value);
+        true
     }
 
     /// Die Punkte vom ältesten zum neuesten.
     pub fn iter(&self) -> impl Iterator<Item = Option<f32>> + '_ {
-        std::iter::empty()
+        let start = (self.head + HISTORY_LEN - self.len) % HISTORY_LEN;
+        (0..self.len).map(move |i| self.samples[(start + i) % HISTORY_LEN])
     }
 }
 
 /// Höhe eines LUFS Werts im Graphen, 0 (unten) bis 1 (oben), außerhalb geklemmt.
 pub fn lufs_frac(lufs: f32) -> f32 {
-    let _ = lufs;
-    0.0
+    if !lufs.is_finite() {
+        return 0.0;
+    }
+    ((lufs - GRAPH_FLOOR_LUFS) / (GRAPH_CEIL_LUFS - GRAPH_FLOOR_LUFS)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
