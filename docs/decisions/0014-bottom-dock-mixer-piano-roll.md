@@ -117,3 +117,11 @@ Der Entwurf beatidee1.1 zeigt in der Kopfleiste der Piano Roll Arp, Strum und Hu
 * Das Effektfenster kennt nur Spuren. Ein Linksklick auf ein Master Plugin öffnet deshalb das Menü statt des Fensters.
 * Neue `MixerEvent`s `MasterInsert` und `MasterBypass`, daraus wird `MixerEdit::Master` mit `SetMasterSlotEdit`. Zeilen und Menü kommen aus denselben Helfern wie bei Spuren (`insert_rows_of`, `slot_rows_of`, `slot_menu_of`).
 * Nicht von Hand geprüft: Aussehen des Master Kanalzugs in allen Reitern, Menü und Ring am Master in beiden Mixern.
+
+## Nachtrag: Ausgang im Vollbild Mixer (17.12.2026)
+
+* Das Feld Ausgang im Kanalzug ist jetzt eine echte Wahl (`Track::output`, ADR 0010). Es zeigt "Main", den Namen des Busses oder "?" für ein verschwundenes Ziel, ein Klick öffnet ein Menü mit "Main" und jeder Bus Spur in der Reihenfolge des Mixers. Ziele, die `Project::check_output` ablehnt (die Spur selbst, ein Kreis), stehen gedämpft mit Grund in Klammern darin und lassen sich nicht wählen. Der aktuelle Ausgang steht im Akzent.
+* Neues `MixerEvent::Output`, daraus wird `MixerEdit::Output` mit `SetOutputEdit` (Undo über die Song Seite).
+* Der Filter "Output" zeigt für einen Bus die Spuren, die wirklich in ihn ausgeben, und den Bus selbst. Sends zählen dafür nicht mehr.
+* Der untere Mixer hat kein Feld für den Ausgang und bleibt so.
+* Nicht umgesetzt: Pfeile für den Ausgang im Reiter Routing, Abdunkeln nach Solo entlang des Ausgangs (`is_audible` kennt nur Sends). Nicht von Hand geprüft: Menü, gesperrte Einträge, Filter mit verdrahteten Spuren.

@@ -244,3 +244,11 @@ Modell-Änderung vom Nutzer freigegeben, Zustimmung Spur A ausstehend.
 * **Feld.** `Project::master_inserts: [Slot; INSERT_SLOTS]`, zehn Plätze A bis J wie bei jeder Spur, derselbe Typ `Slot` (Name und Bypass). Neu angelegt und über `Default` sind alle Plätze frei.
 * **Ältere Stände.** Es gibt noch kein Projektformat auf der Platte (Speichern und Laden kommt mit M7 der Roadmap). Ein Stand ohne das Feld heißt deshalb nur: es fehlt, und der Leser füllt es mit `Default`, also mit lauter freien Plätzen. Das künftige Format muss fehlende Felder so behandeln, ein Test in `project.rs` hält den Standard fest.
 * **Edits.** `SetMasterSlotEdit { slot, old, new }` in `ui/src/mixer/master.rs` deckt Einsetzen, Entfernen und Bypass ab, wie `SetSlotEdit` für Spuren, mit Undo über die gemeinsame Historie. Verschieben gibt es für den Master noch nicht.
+
+## Nachtrag: Ausgang je Spur (17.12.2026)
+
+Modell-Änderung vom Nutzer freigegeben, Zustimmung Spur A ausstehend.
+
+* **Feld.** `Track::output: Option<TrackId>`, der Ausgang nach dem Fader. `None` ist der Master, `Some(id)` eine Bus Spur. `Track::new` setzt `None`, ein älterer Stand ohne das Feld geht also auf den Master (wie bei den Master Inserts gibt es noch kein Format auf der Platte).
+* **Regel.** `Project::check_output(track, target)` (neu in `model/src/route.rs`) erlaubt den Master immer und als Ziel nur eine Bus Spur, nie die Spur selbst (`RouteError::SelfRoute`) und nie einen Bus, dessen eigene Ausgänge zur Spur zurückführen (`RouteError::Cycle`). Dazu `UnknownTrack`, `UnknownTarget` und `NotBus`, jeweils mit kurzem deutschem Grund (`Display`) für das Menü. Die Prüfung geht höchstens so viele Schritte wie es Spuren gibt, ein kaputter gespeicherter Kreis hält sie nicht auf. `Project::routed_to(bus)` listet die Spuren auf einem Bus.
+* **Edits.** `SetOutputEdit { track, name, target_name, from, to }` in `ui/src/mixer/output.rs`, abgelehnte Ziele ergeben keinen Edit. `DeleteTrackEdit` hat ein neues Feld `rerouted`: Spuren, die in die gelöschte Bus Spur ausgaben, gehen im selben Undo Schritt auf den Master und mit Undo wieder zurück. Anders als bei Sends (die verwaist stehen bleiben) wäre ein Ausgang ins Leere stumm.
