@@ -153,7 +153,7 @@ pub const EDIT_SPLIT_TRANSIENTS: CommandId = CommandId("edit.split_at_transients
 /// Kennung: die gewählten Audio Clips auf das Raster quantisieren.
 pub const EDIT_QUANTIZE_AUDIO: CommandId = CommandId("edit.quantize_audio");
 /// Kennung: die gewählten Audio Clips auf den Takt ausrichten (erster Taktanfang auf die
-/// Taktlinie, ADR 0047).
+/// Taktlinie, ADR 0048).
 pub const EDIT_ALIGN_TO_BEAT: CommandId = CommandId("edit.align_to_beat");
 /// Kennung: die zuletzt live gespielte Phrase als MIDI Clip erfassen (ADR 0044).
 pub const EDIT_CAPTURE_MIDI: CommandId = CommandId("edit.capture_midi");
@@ -207,7 +207,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 60] = [
+    const DEFAULTS: [CommandInfo; 61] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
