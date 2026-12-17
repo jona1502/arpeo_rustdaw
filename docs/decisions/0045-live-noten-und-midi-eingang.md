@@ -21,11 +21,11 @@ Das Tastaturklavier der Piano Roll (Strg+K) macht keinen Ton: es meldet Noten nu
 
 ### MIDI Eingang (PR 2, `feat/midi-input`)
 
-* **Eingang:** `midir` (Version und Lizenz vor dem Hinzufügen mit `cargo info` geprüft) öffnet einen Eingangs Port in einem eigenen Thread. Der Audio Thread kommt nicht vor.
-* **Wahl:** Im Audio Fenster, Zeile "MIDI Eingang": keiner oder ein Port, gespeichert in `audio.conf` (`midi_input`, Name des Ports). Ohne Eintrag ist der Eingang aus.
-* **Weg der Ereignisse:** Note Ein (Velocity > 0) und Note Aus (auch Ein mit Velocity 0) gehen aus dem MIDI Thread in denselben Ring wie das Tastaturklavier (Ziel: das der Oberfläche, über eine gemeinsame Zielangabe) und als dieselben `LiveNote` Ereignisse in den Erfassen Ring der Oberfläche (ADR 0044). Alles andere (Controller, Pitch Bend, Sustain) wird verworfen.
-* **Gerät weg:** Verschwindet der Port, endet die Verbindung, der Thread meldet es, die Statuszeile zeigt "MIDI Eingang getrennt", alle Stimmen klingen aus, und der Eingang ist bis zur nächsten Wahl aus. Kein Panic, kein Neustart Zwang.
-* **Tests** laufen mit einem falschen Port, kein echtes Gerät wird geöffnet.
+* **Eingang:** `midir` 0.11.2 (MIT, in TECHSTACK.md, Feature `audio`, ALSA wie cpal) öffnet einen Eingangs Port. `midir` ruft den Callback in einem eigenen Thread, der Audio Thread kommt nicht vor. Der Zugang steckt hinter `MidiBackend`, Tests nehmen einen falschen Port und öffnen nie ein Gerät.
+* **Wahl:** Im Audio Fenster die Zeile "MIDI Eingang": "Kein MIDI Eingang" oder ein Port, gespeichert in `audio.conf` (`midi_input`, Name ohne die ALSA Adresse am Ende, die sich beim Anstecken ändert). Die Wahl wirkt sofort, ohne neuen Ausgabestream. Ein gewählter, aber fehlender Port bleibt sichtbar und gewählt.
+* **Weg der Ereignisse:** Der Callback liest Note Ein (auch Aus mit Anschlag 0), Note Aus und Controller 120 und 123 (alle Noten aus). Controller, Pitch Bend, Sustain und alles andere fällt weg. Die Noten gehen direkt in denselben Ring wie das Tastaturklavier (über den `LiveSlot`, ohne Umweg über die Oberfläche, damit kein Takt der Oberfläche dazukommt) und als gleiche Ereignisse (Tonhöhe, Anschlag, 0 beim Loslassen) über einen Kanal an die Oberfläche, die sie wie `PianoRollEvent::LiveNote` in den Erfassen Ring legt.
+* **Ziel:** Die Oberfläche meldet das Ziel (Index der Plan Spur: Spur der Piano Roll, sonst gewählte MIDI Spur) bei jeder Änderung in einen Atomic (`EngineLink::set_live_target`). Der MIDI Thread liest ihn je Nachricht. Wechselt er, klingt die alte Spur aus, bevor die neue spielt. Ohne Ziel hört die Engine nichts, die Erfassung läuft trotzdem.
+* **Gerät weg:** Der Hub (Oberflächen Thread) sieht alle zwei Sekunden nach, ob der Port noch aufgelistet ist. Verschwindet er, endet die Verbindung, alle Stimmen klingen aus, die Statuszeile meldet "MIDI Eingang getrennt: NAME", die Wahl bleibt. Kommt er wieder, verbindet der Hub neu ("MIDI Eingang verbunden"). Ein Port, der sich nicht öffnen lässt, wird gemeldet, nie ein Panic.
 
 ## Folgen
 
@@ -33,7 +33,8 @@ Wer das Tastaturklavier oder ein MIDI Keyboard spielt, hört das Instrument der 
 
 ## Offen
 
-* Zeitstempel: Ein Ereignis wirkt am Anfang des nächsten Stücks, ein MIDI Keyboard spielt damit mit dem Jitter eines Stücks. Für sample genaue Aufnahme bräuchte der Ring eine Zeitmarke (Frames seit dem letzten Stück).
+* Zeitstempel: Ein Ereignis wirkt am Anfang des nächsten Stücks, ein MIDI Keyboard spielt damit mit dem Jitter eines Stücks. Der Zeitstempel von `midir` bleibt ungenutzt. Für sample genaue Aufnahme bräuchte der Ring eine Zeitmarke (Frames seit dem letzten Stück).
+* Die Prüfung auf verschwundene Ports ist ein Abfragen alle zwei Sekunden, kein Ereignis des Systems (ALSA meldet das über `midir` nicht).
 * Aufnahme des MIDI Eingangs direkt in einen Clip (ohne Erfassen) und Eingang auf scharfe Spuren statt auf die gewählte.
 * Sustain Pedal, Pitch Bend, Controller und MIDI Learn (braucht `model` oder `protocol`, siehe [VORSCHLAEGE-SPUR-A.md](../project/VORSCHLAEGE-SPUR-A.md)).
 * Das eingebaute Instrument ist ein fester Synth ohne Parameter je Spur (ADR 0016).
