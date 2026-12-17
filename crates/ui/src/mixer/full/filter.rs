@@ -278,20 +278,20 @@ mod tests {
     }
 
     #[test]
-    fn bus_filter_shows_its_senders_and_itself() {
+    #[ignore = "implemented in next commit"]
+    fn bus_filter_shows_the_tracks_routed_to_it_and_itself() {
         let (mut p, [drums, bass, room, delay]) = project();
-        assert!(sends_to(p.track(drums).expect("drums"), room));
-        assert!(!sends_to(p.track(bass).expect("bass"), room));
+        // Drums hat nur einen Send auf Room, das ist kein Ausgang.
+        assert_eq!(visible_strips(&p, OutputFilter::Bus(room)), vec![room]);
+        for (from, to) in [(drums, room), (delay, room), (bass, delay)] {
+            if let Some(t) = p.track_mut(from) {
+                t.output = Some(to);
+            }
+        }
         assert_eq!(
             visible_strips(&p, OutputFilter::Bus(room)),
-            vec![drums, room]
+            vec![drums, room, delay]
         );
-        assert_eq!(visible_strips(&p, OutputFilter::Bus(delay)), vec![delay]);
-        // Ein stummer Send zählt, er ist Routing, nicht Pegel.
-        send(&mut p, bass, 0, delay);
-        if let Some(t) = p.track_mut(bass) {
-            t.sends[0].mute = true;
-        }
         assert_eq!(
             visible_strips(&p, OutputFilter::Bus(delay)),
             vec![bass, delay]

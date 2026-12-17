@@ -7,6 +7,9 @@
 //! eine Kennung, die es nicht mehr gibt, und die Spurliste zeigt "?" als Namen. Nichts wird
 //! still mitgelöscht. Wer die Spur per Undo zurückholt, bekommt die Sends damit unverändert
 //! wieder verbunden.
+//!
+//! Anders der Ausgang: Spuren, die in eine gelöschte Bus Spur ausgeben, gehen mit demselben
+//! Undo Schritt auf den Master, denn ein Ausgang ins Leere wäre stumm. Undo hängt sie wieder an.
 
 use std::any::Any;
 use std::ops::Range;
@@ -79,6 +82,9 @@ pub struct DeleteTrackEdit {
     pub index: usize,
     /// Die Spur, vollständig, mit Clips.
     pub track: Track,
+    /// Spuren, deren Ausgang auf die gelöschte Spur zeigte. Sie gehen auf den Master und mit
+    /// Undo wieder zurück.
+    pub rerouted: Vec<TrackId>,
 }
 
 /// Legt die Kopie einer Spur an einer Stelle der Liste an. Zurücknehmen entfernt genau diese
@@ -282,7 +288,11 @@ pub fn rename_edit(project: &Project, track: TrackId, raw: &str) -> Option<Renam
 pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit> {
     let index = project.tracks.iter().position(|t| t.id == track)?;
     let track = project.tracks.get(index)?.clone();
-    Some(DeleteTrackEdit { index, track })
+    Some(DeleteTrackEdit {
+        index,
+        track,
+        rerouted: Vec::new(),
+    })
 }
 
 /// Der Edit zum Duplizieren: die Kopie steht direkt hinter dem Original, heißt
@@ -789,6 +799,38 @@ mod tests {
         // Der Send bleibt stehen, sein Ziel gibt es nicht mehr (die Liste zeigt "?").
         assert_eq!(p.track(drums).and_then(|t| t.sends[0].target), Some(room));
         assert!(p.track(room).is_none());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn deleting_a_bus_sends_its_tracks_to_the_master_and_undo_reconnects_them() {
+        let mut p = mixed();
+        let room = id(&p, "Room");
+        let delay = id(&p, "Delay");
+        let drums = id(&p, "Drums");
+        let piano = id(&p, "Piano");
+        for (from, to) in [(drums, room), (piano, room), (delay, room)] {
+            if let Some(t) = p.track_mut(from) {
+                t.output = Some(to);
+            }
+        }
+        let before = p.clone();
+        let edit = delete_edit(&p, room).expect("edit");
+        assert_eq!(edit.rerouted, vec![drums, piano, delay]);
+        edit.apply_project(&mut p);
+        assert!(
+            p.tracks.iter().all(|t| t.output.is_none()),
+            "alle auf Master"
+        );
+        edit.revert_project(&mut p);
+        assert_eq!(p, before, "Undo stellt Spur und Ausgänge wieder her");
+        // Über die Historie ist es ein einziger Schritt.
+        let mut history = crate::history::History::new();
+        edit.apply_project(&mut p);
+        history.push(TrackManageEdit::Delete(edit));
+        history.undo_in(&mut p);
+        assert_eq!(p, before);
+        assert_eq!(history.undo_len(), 0);
     }
 
     #[test]

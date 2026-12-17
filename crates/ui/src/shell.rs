@@ -1504,6 +1504,7 @@ impl Shell {
             MixerEdit::Send(e) => self.state.record(e),
             MixerEdit::Reorder(e) => self.state.record(e),
             MixerEdit::Master(e) => self.state.record(e),
+            MixerEdit::Output(e) => self.state.record(e),
         }
         cx.notify();
     }

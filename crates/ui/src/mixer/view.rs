@@ -236,6 +236,13 @@ pub enum MixerEvent {
         /// Platz im Master, 0 bis 9.
         slot: usize,
     },
+    /// Im Menü des Ausgangs wurde ein Ziel gewählt.
+    Output {
+        /// Die Spur.
+        track: TrackId,
+        /// Neues Ziel, `None` für den Master.
+        output: Option<TrackId>,
+    },
 }
 
 /// Das offene Menü an einem Insert Platz.
