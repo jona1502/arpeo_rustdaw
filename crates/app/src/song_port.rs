@@ -245,7 +245,7 @@ impl SongOwner {
             loader.sample_rate(),
             &snapshot.project,
             &timings,
-            |asset| loader.buffer(asset),
+            |asset| loader.source(asset),
         );
         if snapshot.metronome {
             let click = Click {

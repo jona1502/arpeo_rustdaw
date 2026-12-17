@@ -1197,3 +1197,125 @@ fn render_with_a_count_in_does_not_allocate() {
     }
     assert_eq!(allocs(), before);
 }
+
+/// Quelle aus dem Speicher, die Suchen nach zwei Abfragen quittiert (wie der echte Strom).
+struct RamSource {
+    frames: Vec<f32>,
+    pos: u64,
+    want: Option<(u64, u32)>,
+}
+
+impl rustdaw_engine::FrameSource for RamSource {
+    fn position(&mut self) -> u64 {
+        self.pos
+    }
+    fn ready(&mut self) -> bool {
+        if let Some((target, polls)) = &mut self.want {
+            if *polls < 2 {
+                *polls += 1;
+                return false;
+            }
+            self.pos = *target;
+            self.want = None;
+        }
+        true
+    }
+    fn seek(&mut self, frame: u64) {
+        self.want = Some((frame, 0));
+    }
+    fn read(&mut self, out: &mut [f32]) -> usize {
+        let at = (self.pos as usize * 2).min(self.frames.len());
+        let n = (out.len() / 2 * 2).min(self.frames.len() - at);
+        out[..n].copy_from_slice(&self.frames[at..at + n]);
+        self.pos += (n / 2) as u64;
+        n / 2
+    }
+}
+
+/// Wie `song_plan`, dazu gestreamte Bereiche mit Blenden und Offset.
+fn streamed_song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
+    use rustdaw_engine::{AudioRegion, ClipAudio, FadeShape, RegionFade};
+    use std::sync::Arc;
+    let mut p = song_plan(id, len);
+    for k in 0..3usize {
+        let frames: Vec<f32> = (0..len * 2).map(|i| (i % 91) as f32 * 0.003).collect();
+        let audio = Arc::new(ClipAudio::streamed(len));
+        p.regions.push(AudioRegion {
+            fade: RegionFade {
+                in_len: 400,
+                out_len: 600,
+                out_from: 14_400,
+                shape: FadeShape::EqualPower,
+            },
+            start_sample: k as u64 * 4_000,
+            len_samples: 15_000,
+            source_offset_samples: 123,
+            gain: 0.4,
+            track: k,
+            audio,
+        });
+        p.streams.push(
+            rustdaw_engine::StreamCell::new(
+                &p.regions.last().unwrap().audio,
+                // Gleicher Schluessel in jedem Plan: der Tausch uebergibt die laufenden Stroeme.
+                rustdaw_engine::StreamKey {
+                    file: 7,
+                    offset: 123,
+                },
+                Box::new(RamSource {
+                    frames,
+                    pos: 123,
+                    want: None,
+                }),
+                Box::new(()),
+            )
+            .unwrap(),
+        );
+    }
+    p.regions.sort_by_key(|r| r.start_sample);
+    p
+}
+
+#[test]
+fn streamed_regions_with_seek_loop_and_swaps_neither_allocate_nor_free() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    unmeasured(|| tx.set_plan(streamed_song_plan(1, 30_000))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    for i in 0..400u32 {
+        unmeasured(|| {
+            if i % 9 == 0 {
+                tx.set_plan(streamed_song_plan(i + 2, 30_000)).unwrap();
+            }
+            if i % 5 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 131 % 3000),
+                })
+                .unwrap();
+            }
+            if i % 11 == 0 {
+                tx.send(Command::SetLoop { on: i % 22 == 0 }).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Stop).unwrap();
+            }
+            if i % 13 == 2 {
+                tx.send(Command::Play).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    unmeasured(|| tx.reclaim());
+}

@@ -16,6 +16,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::stream::StreamCell;
 
 use crate::graph::{Edge, Graph, NodeId, Ports};
 use crate::plan_mix::PLAN_MIX_TRACKS;
@@ -41,13 +44,36 @@ const MAX_PITCH: u8 = 127;
 /// Spielraum der Gleitkomma Rechnung beim Runden zwischen Tick und Sample.
 const EPS: f64 = 1e-6;
 
-/// Eine Audio Quelle: Stereo, getrennte Kanaele, Rate der Engine, unveraenderlich.
+/// Quelle eines gestreamten Bereichs (ADR 0026, Nachtrag "Einbindung in den Plan"): liefert
+/// verschraenktes Stereo der Engine Rate der Reihe nach. Alle Methoden laufen im Audio Thread,
+/// sie duerfen nicht allokieren, sperren oder warten. Die `io` Seite stellt einen Adapter fuer
+/// ihren `StreamReader`, Tests eine Quelle aus dem Speicher.
+pub trait FrameSource: Send {
+    /// Position des naechsten Frames, den `read` liefert.
+    fn position(&mut self) -> u64;
+    /// Ob keine Suche aussteht. Davor liefert `read` nichts, `position` ist noch die alte.
+    fn ready(&mut self) -> bool;
+    /// Fordert eine Suche an. Sie wirkt erst, wenn `ready` wieder `true` meldet.
+    fn seek(&mut self, frame: u64);
+    /// Liest hoechstens `out.len() / 2` Frames, liefert deren Zahl. Weniger als gefragt ist ein
+    /// Unterlauf oder das Dateiende.
+    fn read(&mut self, out: &mut [f32]) -> usize;
+}
+
+/// Eine Audio Quelle: Stereo, getrennte Kanaele, Rate der Engine, unveraenderlich. Entweder im
+/// Speicher ([`ClipAudio::new`]) oder gestreamt ([`ClipAudio::streamed`]): dann hat sie nur Laenge
+/// und Kennung, den veraenderlichen Strom ([`StreamCell`]) haelt der Plan in `Plan::streams`,
+/// ein Strom je Bereich, denn er ist nur vorwaerts lesbar.
 ///
 /// Die Engine haengt nicht von `io` ab, die app wandelt `io::AudioBuffer` mit [`ClipAudio::new`].
 pub struct ClipAudio {
     left: Box<[f32]>,
     right: Box<[f32]>,
+    /// Kennung und Laenge, wenn gestreamt.
+    stream: Option<(u64, usize)>,
 }
+
+static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
 impl ClipAudio {
     /// Stereo aus zwei Kanaelen. Ist einer laenger, wird er auf die Laenge des anderen gekuerzt.
@@ -58,6 +84,7 @@ impl ClipAudio {
         Self {
             left: left.into_boxed_slice(),
             right: right.into_boxed_slice(),
+            stream: None,
         }
     }
 
@@ -66,13 +93,37 @@ impl ClipAudio {
         Self::new(samples.clone(), samples)
     }
 
+    /// Gestreamte Quelle von `frames` Frames mit neuer Kennung. Der Plan braucht dazu eine
+    /// [`StreamCell`], die mit [`StreamCell::new`] aus diesem Wert entsteht und in
+    /// `Plan::streams` liegt. Ohne sie spielt der Bereich Stille.
+    pub fn streamed(frames: usize) -> Self {
+        Self {
+            left: Box::default(),
+            right: Box::default(),
+            stream: Some((NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed), frames)),
+        }
+    }
+
     /// Laenge in Frames.
     pub fn len(&self) -> usize {
-        self.left.len().min(self.right.len())
+        match self.stream {
+            Some((_, frames)) => frames,
+            None => self.left.len().min(self.right.len()),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Ob die Quelle gestreamt wird. Dann sind [`ClipAudio::left`] und [`ClipAudio::right`] leer.
+    pub fn is_streamed(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    /// Kennung der gestreamten Quelle, die ihre [`StreamCell`] im Plan findet.
+    pub fn stream_id(&self) -> Option<u64> {
+        self.stream.map(|(id, _)| id)
     }
 
     pub fn left(&self) -> &[f32] {
@@ -401,7 +452,7 @@ pub struct NoteEvent {
 }
 
 /// Der Wiedergabeplan.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Plan {
     /// Kennung, zaehlt in der app hoch. 0 heisst in der Positionsmeldung "kein Plan".
     pub id: u32,
@@ -425,6 +476,11 @@ pub struct Plan {
     pub count_in: Vec<AudioRegion>,
     /// Laenge des Vorzaehlers in Frames, hoechstens [`MAX_COUNT_IN_SECONDS`] Sekunden (sorgt [`Plan::normalize`] fuer).
     pub count_in_frames: u64,
+    /// Die Stroeme der gestreamten Bereiche (`ClipAudio::streamed`), je Bereich einer. Sie
+    /// gehoeren dem Plan und damit dem Audio Thread. Ein neuer Plan uebernimmt die laufenden
+    /// Stroeme des alten, die dieselbe Datei und denselben Offset haben (`StreamKey`), so
+    /// entsteht bei einer Bearbeitung keine Luecke.
+    pub streams: Vec<StreamCell>,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
     pub loop_range: Option<(u64, u64)>,
     /// Songende in Samples: das Ende des letzten Clips ueber alle Spuren. Laeuft die Wiedergabe

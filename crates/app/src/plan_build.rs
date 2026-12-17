@@ -28,11 +28,8 @@
 //!   dieselbe Tempo Tabelle in Samples. Clips, deren Quelle noch lädt, zählen mit, das Ende
 //!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
-use std::sync::Arc;
-
-use rustdaw_engine::{
-    AudioRegion, ClipAudio, FadeShape, NoteEvent, Plan, PlanTrack, RegionFade, TempoTable,
-};
+use crate::clip_loader::Source;
+use rustdaw_engine::{AudioRegion, FadeShape, NoteEvent, Plan, PlanTrack, RegionFade, TempoTable};
 use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
@@ -76,7 +73,7 @@ pub fn build_plan(
     sample_rate: u32,
     project: &Project,
     assets: &[AssetTiming],
-    mut audio: impl FnMut(AssetId) -> Option<Arc<ClipAudio>>,
+    mut audio: impl FnMut(AssetId) -> Option<Source>,
 ) -> Plan {
     let mut plan = Plan::new(id, sample_rate);
     plan.tempo = tempo_table(sample_rate, project);
@@ -114,11 +111,16 @@ pub fn build_plan(
             let end = plan.tempo.tick_to_sample(clip.end().0);
             let offset =
                 seconds_to_samples(offset_seconds(project, timing, clip.offset), sample_rate);
-            let material = (source.len() as u64).saturating_sub(offset);
+            let material = source.len().saturating_sub(offset);
             let len = end.saturating_sub(start).min(material);
             if len == 0 {
                 continue;
             }
+            // Ein Strom wird je Bereich geöffnet und sucht gleich auf den Offset.
+            let Some((source, cell)) = source.open(offset) else {
+                continue;
+            };
+            plan.streams.extend(cell);
             plan.regions.push(AudioRegion {
                 fade: region_fade(&plan.tempo, clip, fades, start, end),
                 start_sample: start,
@@ -253,8 +255,9 @@ fn db_to_gain(db: f32) -> f32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use rustdaw_engine::{AudioRegion, NoteEvent};
+    use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent};
     use rustdaw_model::{Clip, ClipContent, Note, Rgb, Track, TrackKind};
+    use std::sync::Arc;
 
     const SR: u32 = 48_000;
 
@@ -344,7 +347,7 @@ pub(crate) mod tests {
     /// Plan mit einer Quelle `frames` lang für jede Kennung.
     fn plan_with(p: &Project, assets: &[AssetTiming], frames: usize) -> Plan {
         let a = audio(frames);
-        build_plan(1, SR, p, assets, |_| Some(Arc::clone(&a)))
+        build_plan(1, SR, p, assets, |_| Some(Source::Memory(Arc::clone(&a))))
     }
 
     fn one_region(plan: &Plan) -> &AudioRegion {
@@ -511,7 +514,7 @@ pub(crate) mod tests {
         add_clip(&mut p, 0, 1, (0, 960, 0), 0.0);
         add_clip(&mut p, 0, 2, (960, 960, 0), 0.0);
         let plan = build_plan(1, SR, &p, &[], |asset| {
-            (asset == AssetId(1)).then(|| audio(96_000))
+            (asset == AssetId(1)).then(|| Source::Memory(audio(96_000)))
         });
         assert_eq!(plan.regions.len(), 1);
         assert_eq!(plan.song_end, Some(48_000));
@@ -530,7 +533,7 @@ pub(crate) mod tests {
         add_clip(&mut p, 0, 2, (960, 960, 0), 0.0);
         let a = audio(96_000);
         let plan = build_plan(1, SR, &p, &[], |asset| {
-            (asset == AssetId(2)).then(|| Arc::clone(&a))
+            (asset == AssetId(2)).then(|| Source::Memory(Arc::clone(&a)))
         });
         let r = one_region(&plan);
         assert_eq!(r.start_sample, 24_000);
@@ -745,7 +748,7 @@ pub(crate) mod tests {
             duration_seconds: 1.0,
             nominal_ticks: Tick(1_920),
         };
-        let plan = build_plan(1, SR, &p, &[timing], |a| loader.buffer(a));
+        let plan = build_plan(1, SR, &p, &[timing], |a| loader.source(a));
         assert_eq!(plan.regions.len(), 1);
 
         let (mut engine, mut tx) = demo_engine(SR as f32);

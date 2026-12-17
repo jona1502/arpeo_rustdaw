@@ -64,7 +64,7 @@ impl LoadStatus {
             .filter_map(|(asset, state)| match state {
                 LoadState::Loading => Some((asset, ClipLoad::Loading)),
                 LoadState::Failed(reason) => Some((asset, ClipLoad::Failed(Arc::from(&**reason)))),
-                LoadState::Ready(_) => None,
+                LoadState::Ready(_) | LoadState::Streamed(_) => None,
             })
             .collect();
         entries.sort_unstable_by_key(|(asset, _)| *asset);
