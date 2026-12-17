@@ -1,6 +1,6 @@
 //! Gestreamte Quellen für den Plan (ADR 0026, Nachtrag "Einbindung in den Plan").
 //!
-//! Lange WAV Dateien in der Engine Rate werden nicht ganz dekodiert. Statt dessen öffnet die
+//! Lange Dateien (WAV, FLAC, MP3, OGG) in der Engine Rate werden nicht ganz dekodiert. Statt dessen öffnet die
 //! app je Bereich einen [`DiskStream`] (eigener Lese Thread, Ring) und reicht den
 //! [`StreamReader`] als [`FrameSource`] in `ClipAudio::streamed`. Der Lese Thread gehört dem
 //! `ClipAudio` (als `keep_alive`) und endet, wenn der Plan über den Rückgabe Ring zur Steuerseite
