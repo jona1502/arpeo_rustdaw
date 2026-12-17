@@ -35,11 +35,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustdaw_engine::ClipAudio;
-use rustdaw_io::load_audio;
+use rustdaw_io::{DiskStream, load_audio};
+
+use crate::stream_source::{StreamInfo, open_region};
 use rustdaw_model::AssetId;
 
 /// Anzahl der Lader Threads, wenn die app nichts anderes wählt.
 pub const DEFAULT_WORKERS: usize = 2;
+
+/// Ab dieser Länge in Sekunden wird eine WAV Datei in der Engine Rate gestreamt statt ganz
+/// dekodiert (ADR 0026, Nachtrag "Einbindung in den Plan").
+pub const DEFAULT_STREAM_SECONDS: f64 = 60.0;
 
 /// Zustand einer Quelle im Lader.
 #[derive(Clone, Debug)]
@@ -48,9 +54,50 @@ pub enum LoadState {
     Loading,
     /// Dekodiert, auf die Rate des Laders gewandelt und fertig für den Plan.
     Ready(Arc<ClipAudio>),
+    /// Lange WAV Datei in der Engine Rate: nicht dekodiert, jeder Bereich öffnet beim Planbau
+    /// seinen eigenen Strom ([`Source::open`]).
+    Streamed(StreamInfo),
     /// Laden ist gescheitert, mit lesbarem Grund. Bleibt so, bis Pfad oder Rate wechseln oder
     /// der Eintrag entfernt wird.
     Failed(String),
+}
+
+impl LoadState {
+    /// Ob die Quelle für den Plan bereit ist, im Speicher oder als Strom.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready(_) | Self::Streamed(_))
+    }
+}
+
+/// Quelle eines Bereichs im Plan: ein geteilter Puffer oder eine Datei zum Streamen.
+#[derive(Clone, Debug)]
+pub enum Source {
+    Memory(Arc<ClipAudio>),
+    Stream(StreamInfo),
+}
+
+impl Source {
+    /// Länge in Frames.
+    pub fn len(&self) -> u64 {
+        match self {
+            Self::Memory(a) => a.len() as u64,
+            Self::Stream(i) => i.frames,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Das Audio für einen Bereich, der bei Frame `offset` der Quelle beginnt. Ein Puffer wird
+    /// geteilt, ein Strom je Bereich neu geöffnet (Steuerseite, nicht der Audio Thread). `None`,
+    /// wenn die Datei sich nicht mehr öffnen lässt: der Bereich spielt dann Stille.
+    pub fn open(&self, offset: u64) -> Option<Arc<ClipAudio>> {
+        match self {
+            Self::Memory(a) => Some(Arc::clone(a)),
+            Self::Stream(info) => open_region(info, offset),
+        }
+    }
 }
 
 /// Ergebnis eines Auftrags, wie [`ClipLoader::poll`] es meldet.
@@ -76,6 +123,8 @@ struct Entry {
 }
 
 struct Job {
+    /// Ab dieser Länge in Frames streamt eine passende WAV Datei.
+    stream_above: u64,
     asset: AssetId,
     path: PathBuf,
     rate: u32,
@@ -85,7 +134,12 @@ struct Job {
 struct Done {
     asset: AssetId,
     ticket: u64,
-    result: Result<ClipAudio, String>,
+    result: Result<Loaded, String>,
+}
+
+enum Loaded {
+    Memory(ClipAudio),
+    Stream(StreamInfo),
 }
 
 /// Lädt Quellen im Hintergrund und hält sie als geteilte Puffer bereit.
@@ -102,6 +156,7 @@ pub struct ClipLoader {
     next_ticket: u64,
     generation: u64,
     loads_started: u64,
+    stream_seconds: f64,
 }
 
 impl ClipLoader {
@@ -139,7 +194,18 @@ impl ClipLoader {
             next_ticket: 0,
             generation: 0,
             loads_started: 0,
+            stream_seconds: DEFAULT_STREAM_SECONDS,
         })
+    }
+
+    /// Länge in Sekunden, ab der eine WAV Datei in der Engine Rate gestreamt wird. Gilt für
+    /// Aufträge ab jetzt. `0` streamt jede solche Datei, ein sehr großer Wert schaltet es ab.
+    pub fn set_stream_threshold(&mut self, seconds: f64) {
+        self.stream_seconds = if seconds.is_nan() {
+            0.0
+        } else {
+            seconds.max(0.0)
+        };
     }
 
     /// Rate, auf die alle Puffer gewandelt werden.
@@ -158,7 +224,7 @@ impl ClipLoader {
             if entry.path == path {
                 return false;
             }
-            if matches!(entry.state, LoadState::Ready(_)) {
+            if entry.state.is_ready() {
                 self.generation += 1;
             }
         }
@@ -178,7 +244,7 @@ impl ClipLoader {
         let mut reload: Vec<(AssetId, PathBuf)> = Vec::with_capacity(self.entries.len());
         let mut dropped_ready = false;
         for (asset, entry) in &self.entries {
-            dropped_ready |= matches!(entry.state, LoadState::Ready(_));
+            dropped_ready |= entry.state.is_ready();
             reload.push((*asset, entry.path.clone()));
         }
         if dropped_ready {
@@ -197,7 +263,7 @@ impl ClipLoader {
         self.entries.retain(|asset, entry| {
             let kept = keep(*asset);
             if !kept {
-                dropped_ready |= matches!(entry.state, LoadState::Ready(_));
+                dropped_ready |= entry.state.is_ready();
             }
             kept
         });
@@ -251,6 +317,15 @@ impl ClipLoader {
         }
     }
 
+    /// Die Quelle für den Plan: Puffer oder Strom, falls bereit.
+    pub fn source(&self, asset: AssetId) -> Option<Source> {
+        match self.state(asset)? {
+            LoadState::Ready(buffer) => Some(Source::Memory(Arc::clone(buffer))),
+            LoadState::Streamed(info) => Some(Source::Stream(info.clone())),
+            _ => None,
+        }
+    }
+
     /// Größe des Puffers in Bytes, falls die Quelle bereit ist.
     pub fn bytes(&self, asset: AssetId) -> Option<usize> {
         self.buffer(asset).map(|b| buffer_bytes(&b))
@@ -299,6 +374,7 @@ impl ClipLoader {
         self.next_ticket += 1;
         self.loads_started += 1;
         let job = Job {
+            stream_above: (self.stream_seconds * f64::from(self.rate)) as u64,
             asset,
             path: path.clone(),
             rate: self.rate,
@@ -327,10 +403,14 @@ impl ClipLoader {
             return None;
         }
         let outcome = match done.result {
-            Ok(buffer) => {
+            Ok(Loaded::Memory(buffer)) => {
                 let bytes = buffer_bytes(&buffer);
                 entry.state = LoadState::Ready(Arc::new(buffer));
                 LoadOutcome::Ready { bytes }
+            }
+            Ok(Loaded::Stream(info)) => {
+                entry.state = LoadState::Streamed(info);
+                LoadOutcome::Ready { bytes: 0 }
             }
             Err(reason) => {
                 entry.state = LoadState::Failed(reason.clone());
@@ -363,7 +443,7 @@ fn worker(jobs: &Mutex<Receiver<Job>>, done: &Sender<Done>, rate: &AtomicU32) {
         if job.rate != rate.load(Ordering::Relaxed) {
             continue;
         }
-        let result = decode(&job.path, job.rate);
+        let result = decode(&job.path, job.rate, job.stream_above);
         let sent = done.send(Done {
             asset: job.asset,
             ticket: job.ticket,
@@ -377,13 +457,23 @@ fn worker(jobs: &Mutex<Receiver<Job>>, done: &Sender<Done>, rate: &AtomicU32) {
 
 /// Dekodiert eine Datei. Eine Panik im Dekoder wird zum Fehler, damit der Eintrag nicht ewig
 /// wartet und der Thread weiterläuft.
-fn decode(path: &Path, rate: u32) -> Result<ClipAudio, String> {
+fn decode(path: &Path, rate: u32, stream_above: u64) -> Result<Loaded, String> {
+    // Lange WAV Dateien in der Engine Rate bleiben auf der Platte (kein Resampling im Strom).
+    if let Some((file_rate, frames)) = DiskStream::probe(path)
+        && file_rate == rate
+        && frames > stream_above
+    {
+        return Ok(Loaded::Stream(StreamInfo {
+            path: path.to_path_buf(),
+            frames,
+        }));
+    }
     let loaded = catch_unwind(AssertUnwindSafe(|| load_audio(path, rate)))
         .map_err(|_| "Dekoder abgebrochen".to_string())?;
     let buffer = loaded.map_err(|e| e.to_string())?;
     // Einmal hier wandeln, nicht bei jedem Plan. `ClipAudio` gibt überschüssige Kapazität
     // zurück, der Puffer lebt lange und wird gezählt.
-    Ok(ClipAudio::new(buffer.left, buffer.right))
+    Ok(Loaded::Memory(ClipAudio::new(buffer.left, buffer.right)))
 }
 
 #[cfg(test)]

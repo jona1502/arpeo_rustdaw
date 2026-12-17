@@ -1,0 +1,204 @@
+//! Gestreamte Quellen für den Plan (ADR 0026, Nachtrag "Einbindung in den Plan").
+//!
+//! Lange WAV Dateien in der Engine Rate werden nicht ganz dekodiert. Statt dessen öffnet die
+//! app je Bereich einen [`DiskStream`] (eigener Lese Thread, Ring) und reicht den
+//! [`StreamReader`] als [`FrameSource`] in `ClipAudio::streamed`. Der Lese Thread gehört dem
+//! `ClipAudio` (als `keep_alive`) und endet, wenn der Plan über den Rückgabe Ring zur Steuerseite
+//! kommt und dort fällt, nie im Audio Thread.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use rustdaw_engine::{ClipAudio, FrameSource};
+use rustdaw_io::{DiskStream, StreamReader};
+
+/// Ring Länge je Strom in Sekunden.
+pub const PREFETCH_SECONDS: f32 = 2.0;
+
+/// Eine Datei, die gestreamt wird: Pfad und Länge in Frames (Engine Rate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamInfo {
+    pub path: std::path::PathBuf,
+    pub frames: u64,
+}
+
+/// Adapter vom `StreamReader` der io auf die Schnittstelle der Engine.
+struct ReaderSource(StreamReader);
+
+impl FrameSource for ReaderSource {
+    fn position(&mut self) -> u64 {
+        self.0.position()
+    }
+
+    fn ready(&mut self) -> bool {
+        self.0.poll()
+    }
+
+    fn seek(&mut self, frame: u64) {
+        self.0.seek(frame);
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> usize {
+        self.0.read(out)
+    }
+}
+
+/// Wie ein `DiskStream` als `keep_alive` mitreist: nur Atomics und der Thread, nichts wird je
+/// über eine Referenz geteilt.
+#[allow(dead_code)]
+struct KeepAlive(DiskStream);
+
+/// Öffnet einen Strom für einen Bereich und lässt ihn schon auf `offset` suchen, damit er beim
+/// Beginn des Bereichs bereit steht. `None`, wenn die Datei sich nicht öffnen lässt.
+pub fn open_region(info: &StreamInfo, offset: u64) -> Option<Arc<ClipAudio>> {
+    open_path(&info.path, info.frames, offset)
+}
+
+fn open_path(path: &Path, frames: u64, offset: u64) -> Option<Arc<ClipAudio>> {
+    let (stream, reader) = DiskStream::open(path, PREFETCH_SECONDS).ok()?;
+    if offset > 0 {
+        stream.seek(offset);
+    }
+    let frames = usize::try_from(frames).ok()?;
+    Some(Arc::new(ClipAudio::streamed(
+        frames,
+        Box::new(ReaderSource(reader)),
+        Box::new(KeepAlive(stream)),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip_loader::{ClipLoader, LoadState, Source};
+    use crate::plan_build::build_plan;
+    use crate::plan_build::tests::{add_clip, project};
+    use rustdaw_engine::{Command, demo_engine};
+    use rustdaw_io::{AudioBuffer, WavFormat, write_wav};
+    use rustdaw_model::AssetId;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    const SR: u32 = 48_000;
+    const FRAMES: usize = 4 * SR as usize;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rustdaw-streamsrc-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_fixture(dir: &std::path::Path, name: &str, rate: u32, frames: usize) -> PathBuf {
+        let left: Vec<f32> = (0..frames)
+            .map(|i| 0.4 * ((i % 200) as f32 / 200.0 - 0.5))
+            .collect();
+        let right = left.iter().map(|v| v * -0.5).collect();
+        let path = dir.join(name);
+        let buf = AudioBuffer {
+            sample_rate: rate,
+            left,
+            right,
+        };
+        write_wav(&path, &buf, WavFormat::Float32).unwrap();
+        path
+    }
+
+    fn loaded(path: &std::path::Path, threshold: f64) -> ClipLoader {
+        let mut l = ClipLoader::new(SR, 1).unwrap();
+        l.set_stream_threshold(threshold);
+        l.request(AssetId(1), path);
+        l.wait_idle(Duration::from_secs(20));
+        l
+    }
+
+    #[test]
+    fn loader_streams_only_long_wav_in_the_engine_rate() {
+        let dir = temp_dir("threshold");
+        let long = write_fixture(&dir, "long.wav", SR, FRAMES);
+        let l = loaded(&long, 1.0);
+        let Some(LoadState::Streamed(info)) = l.state(AssetId(1)) else {
+            panic!("expected a stream, got {:?}", l.state(AssetId(1)));
+        };
+        assert_eq!(info.frames, FRAMES as u64);
+        assert!(l.buffer(AssetId(1)).is_none());
+        assert_eq!(l.total_bytes(), 0);
+        // Unter der Schwelle bleibt es im Speicher.
+        assert!(matches!(
+            loaded(&long, 10.0).state(AssetId(1)),
+            Some(LoadState::Ready(_))
+        ));
+        // Andere Rate: Resampling im Speicher, nie gestreamt.
+        let other = write_fixture(&dir, "other.wav", 44_100, FRAMES);
+        assert!(matches!(
+            loaded(&other, 0.0).state(AssetId(1)),
+            Some(LoadState::Ready(_))
+        ));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn streamed_plan_renders_bit_identical_to_the_memory_plan() {
+        let dir = temp_dir("identical");
+        let path = write_fixture(&dir, "long.wav", SR, FRAMES);
+        let mut p = project(120.0);
+        // Eine Sekunde Clip mit Offset (480 Ticks, 12 000 Frames).
+        add_clip(&mut p, 0, 1, (0, 1920, 480), 0.0);
+        let render = |threshold: f64| {
+            let l = loaded(&path, threshold);
+            let plan = build_plan(1, SR, &p, &[], |a| l.source(a));
+            assert_eq!(plan.regions.len(), 1);
+            assert_eq!(plan.regions[0].audio.is_streamed(), threshold < 10.0);
+            let (mut e, mut tx) = demo_engine(SR as f32);
+            tx.send(Command::SetMaster(1.0)).unwrap();
+            tx.set_plan(Box::new(plan)).unwrap();
+            e.render(&mut [0.0; 2]);
+            // Der Lese Thread quittiert die Suche auf den Offset und füllt den Ring.
+            std::thread::sleep(Duration::from_millis(300));
+            tx.send(Command::Play).unwrap();
+            let mut out = vec![0.0f32; 2 * 50_000];
+            for b in out.chunks_mut(2 * 256) {
+                e.render(b);
+            }
+            out
+        };
+        let mem = render(100.0);
+        let streamed = render(1.0);
+        assert!(mem.iter().map(|v| v.abs()).sum::<f32>() > 100.0);
+        // Bis zum Songende (48 000 Frames), danach springt die Wiedergabe an den Anfang und der
+        // Strom braucht seine Suche.
+        let end = 2 * 47_900;
+        let first = mem[..end]
+            .iter()
+            .zip(&streamed[..end])
+            .position(|(a, b)| a != b);
+        assert_eq!(first, None, "first difference (sample index)");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn source_open_shares_buffers_and_opens_streams_per_region() {
+        let dir = temp_dir("open");
+        let path = write_fixture(&dir, "long.wav", SR, FRAMES);
+        let l = loaded(&path, 10.0);
+        let Some(Source::Memory(a)) = l.source(AssetId(1)) else {
+            panic!("expected memory");
+        };
+        let s = Source::Memory(Arc::clone(&a));
+        assert!(Arc::ptr_eq(&s.open(5).unwrap(), &a));
+        let st = Source::Stream(StreamInfo {
+            path: path.clone(),
+            frames: FRAMES as u64,
+        });
+        let (x, y) = (st.open(0).unwrap(), st.open(0).unwrap());
+        assert!(!Arc::ptr_eq(&x, &y), "each region gets its own stream");
+        assert!(x.is_streamed() && x.len() == FRAMES);
+        let gone = Source::Stream(StreamInfo {
+            path: dir.join("missing.wav"),
+            frames: 10,
+        });
+        assert!(gone.open(0).is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

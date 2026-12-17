@@ -41,6 +41,7 @@ pub mod rt_priority;
 pub mod song_port;
 #[cfg(feature = "audio")]
 pub mod stream_host;
+pub mod stream_source;
 pub mod system_audio;
 #[cfg(feature = "gui")]
 pub mod tempo_decode;
