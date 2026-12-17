@@ -717,6 +717,23 @@ mod tests {
     }
 
     #[test]
+    fn the_count_in_setting_builds_a_plan_with_a_count_in_even_without_the_metronome() {
+        let dir = temp_dir("countin");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        o.receive(clip_snapshot(1, &a));
+        let (off, _) = planned(o.next_update());
+        assert!(off.count_in.is_empty() && off.count_in_frames == 0);
+        let mut counted = clip_snapshot(2, &a);
+        counted.click.count_in = 1;
+        o.receive(counted);
+        let (with, _) = planned(o.next_update());
+        assert_eq!(with.id, 2, "neuer Plan");
+        assert!(with.count_in_frames > 0 && !with.count_in.is_empty());
+        assert!(with.clicks.is_empty());
+    }
+
+    #[test]
     fn changing_the_click_volume_builds_a_new_plan() {
         let dir = temp_dir("clickvol");
         let a = write_fixture(&dir, "a.wav", 480);

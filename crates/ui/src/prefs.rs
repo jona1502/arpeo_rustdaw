@@ -225,6 +225,7 @@ mod tests {
         let quiet = ClickSettings {
             volume_db: -6,
             accent: false,
+            count_in: 0,
         };
         prefs.set_click_settings(quiet);
         assert_eq!(prefs.click_settings(), quiet);

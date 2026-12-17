@@ -131,6 +131,8 @@ pub struct UiConf {
     pub click_db: Option<i8>,
     /// Akzent des Metronoms (`click_accent=on` oder `off`), `None` heißt an.
     pub click_accent: Option<bool>,
+    /// Vorzähler in Takten (`click_count_in=`, 0, 1 oder 2), `None` heißt 0.
+    pub click_count_in: Option<u8>,
     /// Übersichtsleiste unter der Zeitleiste (`overview_strip=on` oder `off`), `None` heißt an.
     pub overview_strip: Option<bool>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
@@ -562,6 +564,7 @@ mod file_prefs {
             ClickSettings {
                 volume_db: conf.click_db.unwrap_or(default.volume_db),
                 accent: conf.click_accent.unwrap_or(default.accent),
+                count_in: 0,
             }
         }
 
@@ -671,6 +674,7 @@ mod file_prefs {
             let quiet = ClickSettings {
                 volume_db: -12,
                 accent: false,
+                count_in: 2,
             };
             prefs.set_click_settings(quiet);
             assert_eq!(FilePreferences::open(Some(path)).click_settings(), quiet);
@@ -848,11 +852,13 @@ mod tests {
         let conf = UiConf {
             click_db: Some(-6),
             click_accent: Some(false),
+            click_count_in: Some(2),
             ..UiConf::default()
         };
         let text = render(&conf);
         assert!(text.contains("click_db=-6\n"), "{text}");
         assert!(text.contains("click_accent=off\n"), "{text}");
+        assert!(text.contains("click_count_in=2\n"), "{text}");
         let loaded = parse(&text);
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert_eq!(loaded.conf, conf);
@@ -863,6 +869,10 @@ mod tests {
         assert_eq!(parse("click_db=laut\n").warnings.len(), 1);
         assert_eq!(parse("click_db=-7\n").conf.click_db, None);
         assert_eq!(parse("click_accent=halb\n").warnings.len(), 1);
+        assert_eq!(parse("click_count_in=1\n").conf.click_count_in, Some(1));
+        assert_eq!(parse("click_count_in=\n").conf.click_count_in, None);
+        assert_eq!(parse("click_count_in=3\n").warnings.len(), 1);
+        assert_eq!(parse("click_count_in=3\n").conf.click_count_in, None);
     }
 
     #[test]

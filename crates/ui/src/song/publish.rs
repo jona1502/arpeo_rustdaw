@@ -46,11 +46,16 @@ pub struct ClickSettings {
     pub volume_db: i8,
     /// Erster Schlag jedes Takts höher und lauter. Aus: alle Schläge gleich.
     pub accent: bool,
+    /// Vorzähler vor dem Start der Wiedergabe in Takten, eine der [`ClickSettings::COUNT_INS`].
+    pub count_in: u8,
 }
 
 impl ClickSettings {
     /// Die Stufen der Lautstärke in dB, von leise nach laut.
     pub const VOLUMES: [i8; 4] = [-12, -6, 0, 6];
+
+    /// Die Stufen des Vorzählers in Takten, 0 ist aus.
+    pub const COUNT_INS: [u8; 3] = [0, 1, 2];
 
     /// Faktor auf den Standardpegel der Klicks.
     pub fn gain(self) -> f32 {
@@ -63,6 +68,7 @@ impl Default for ClickSettings {
         Self {
             volume_db: 0,
             accent: true,
+            count_in: 0,
         }
     }
 }
@@ -134,6 +140,7 @@ impl SongKey {
             click: ClickSettings {
                 volume_db: 0,
                 accent: true,
+                count_in: 0,
             },
         }
     }
@@ -498,6 +505,7 @@ mod tests {
         let quiet = base.with_click(ClickSettings {
             volume_db: -6,
             accent: true,
+            count_in: 0,
         });
         assert_eq!(
             feed.poll(quiet, false, ms(t0, 100), |r| named(r, "b")),
@@ -506,6 +514,7 @@ mod tests {
         let flat = base.with_click(ClickSettings {
             volume_db: -6,
             accent: false,
+            count_in: 0,
         });
         assert_eq!(
             feed.poll(flat, false, ms(t0, 200), |r| named(r, "c")),
@@ -519,6 +528,7 @@ mod tests {
         let g = |db| ClickSettings {
             volume_db: db,
             accent: true,
+            count_in: 0,
         };
         assert_eq!(g(0).gain(), 1.0);
         assert!((g(6).gain() - 1.995_262_3).abs() < 1e-5);

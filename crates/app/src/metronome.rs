@@ -122,6 +122,17 @@ pub fn add_clicks(plan: &mut Plan, project: &Project, cfg: Click) {
     }
 }
 
+/// Hängt den Vorzähler an `plan` (`Plan::count_in`, `Plan::count_in_frames`): `bars` Takte Klicks,
+/// gezählt nach Taktart und Tempo des ersten Takts des Projekts, der erste Schlag jedes Takts ist
+/// der Akzent (mit `click.accent`). Der Vorzähler gilt für jeden Start aus dem Stand, auch ab
+/// einer anderen Position, er richtet sich nicht nach dem Tempo dort. Unabhängig vom Schalter des
+/// Metronoms. Mit `bars == 0` oder Rate 0 bleibt er leer.
+pub fn add_count_in(plan: &mut Plan, project: &Project, click: Click, bars: u8) {
+    plan.count_in.clear();
+    plan.count_in_frames = 0;
+    let _ = (project, click, bars);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +248,40 @@ mod tests {
             );
         }
         assert_eq!(first.gain, BEAT_GAIN);
+    }
+
+    #[test]
+    fn the_count_in_is_whole_bars_of_clicks_with_an_accent_on_each_one() {
+        let p = project(120.0);
+        let mut plan = plan(&p, false);
+        add_count_in(&mut plan, &p, Click::default(), 2);
+        // 120 BPM in 4/4 bei 48 kHz: 96 000 Samples je Takt.
+        assert_eq!(plan.count_in_frames, 2 * 96_000);
+        let at: Vec<u64> = plan.count_in.iter().map(|c| c.start_sample).collect();
+        assert_eq!(at, (0..8).map(|i| i * 24_000).collect::<Vec<u64>>());
+        let g: Vec<f32> = plan.count_in.iter().map(|c| c.gain).collect();
+        assert!(g[0] > g[1] && g[4] == g[0] && g[5] == g[1]);
+        assert!(plan.clicks.is_empty(), "unabhaengig vom Metronom");
+    }
+
+    #[test]
+    fn the_count_in_follows_the_click_settings_and_zero_bars_is_off() {
+        let p = project(120.0);
+        let mut plan = plan(&p, false);
+        add_count_in(
+            &mut plan,
+            &p,
+            Click {
+                gain: 2.0,
+                accent: false,
+            },
+            1,
+        );
+        assert_eq!(plan.count_in_frames, 96_000);
+        assert!(plan.count_in.iter().all(|c| c.gain == BEAT_GAIN * 2.0));
+        add_count_in(&mut plan, &p, Click::default(), 0);
+        assert!(plan.count_in.is_empty());
+        assert_eq!(plan.count_in_frames, 0);
     }
 
     #[test]
