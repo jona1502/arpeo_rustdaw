@@ -28,7 +28,7 @@ use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
 use crate::master_model::master_slots;
 use crate::master_sync::MasterSlots;
-use crate::metronome::{Click, add_clicks};
+use crate::metronome::{Click, add_clicks, add_count_in};
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
@@ -253,6 +253,13 @@ impl SongOwner {
                 accent: snapshot.click.accent,
             };
             add_clicks(&mut plan, &snapshot.project, click);
+        }
+        if snapshot.click.count_in > 0 {
+            let click = Click {
+                gain: snapshot.click.gain(),
+                accent: snapshot.click.accent,
+            };
+            add_count_in(&mut plan, &snapshot.project, click, snapshot.click.count_in);
         }
         let tracks = plan_track_ids(&snapshot.project);
         self.baseline = Some(snapshot);
