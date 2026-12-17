@@ -4626,6 +4626,7 @@ dependencies = [
  "hound",
  "rtrb",
  "rustdaw-analysis",
+ "rustdaw-dsp",
  "rustdaw-engine",
  "rustdaw-io",
  "rustdaw-model",
