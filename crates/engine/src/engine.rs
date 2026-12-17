@@ -7,6 +7,7 @@
 
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
+use crate::live::{LIVE_BLOCK_EVENTS, LiveNote, LiveNoteInput, LiveNoteReader, live_pair};
 use crate::monitor::{MonitorControl, MonitorInput, MonitorReader, monitor_pair};
 use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
@@ -405,6 +406,12 @@ pub struct Engine {
     monitor_handles: Option<(MonitorInput, MonitorControl)>,
     /// Leseseite des Monitorings.
     monitor: MonitorReader,
+    /// Schreibseite des Live Noten Rings, bis `take_live_notes` sie abholt (ADR 0045).
+    live_input: Option<LiveNoteInput>,
+    /// Leseseite des Live Noten Rings.
+    live: LiveNoteReader,
+    /// Die Live Ereignisse des laufenden Stuecks, im Konstruktor angelegt.
+    live_events: Vec<LiveNote>,
     /// Zweite Leseseite mit denselben Frames (Mitschnitt), bis `take_capture_tap` sie abholt.
     capture_tap: Option<MasterTap>,
     limiter: Limiter,
@@ -453,6 +460,7 @@ impl Engine {
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
         let latency = limiter.latency_samples();
         let (mon_in, mon_ctl, mon_reader) = monitor_pair();
+        let (live_in, live_reader) = live_pair();
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
         Self {
             sample_rate,
@@ -480,6 +488,9 @@ impl Engine {
             master_tap: Some(reader),
             monitor_handles: Some((mon_in, mon_ctl)),
             monitor: mon_reader,
+            live_input: Some(live_in),
+            live: live_reader,
+            live_events: vec![LiveNote::default(); LIVE_BLOCK_EVENTS],
             capture_tap: Some(capture),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
@@ -519,6 +530,12 @@ impl Engine {
     /// `meters` vor dem Verschieben der Engine in den Audio Callback holen.
     pub fn take_monitor(&mut self) -> Option<(MonitorInput, MonitorControl)> {
         self.monitor_handles.take()
+    }
+
+    /// Schreibseite des Live Noten Rings (siehe `live`), genau einmal. Wie `meters` vor dem
+    /// Verschieben der Engine in den Audio Callback holen.
+    pub fn take_live_notes(&mut self) -> Option<LiveNoteInput> {
+        self.live_input.take()
     }
 
     /// Abgriff des Master Ausgangs fuer die Lautheitsmessung (siehe `tap`), genau einmal.
@@ -813,6 +830,9 @@ impl Engine {
             };
             cl.fill(0.0);
             cr.fill(0.0);
+            // Live Noten dieses Stuecks, der Ring leert sich auch ohne Plan.
+            let live_count = self.live.drain(&mut self.live_events);
+            let _ = live_count;
 
             // Steps im Stueck suchen. Der Zaehler laeuft wie zuvor je Frame, nur die Stimme
             // startet jetzt ueber den Versatz im Sampler statt ueber den Aufruf im Frame.
