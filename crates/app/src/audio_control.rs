@@ -20,8 +20,9 @@ use rustdaw_ui::chrome::AudioInfo;
 use crate::audio_conf::SYSTEM_DEFAULT;
 use crate::audio_conf::{self, AudioConf};
 use crate::bridge::{BridgeParts, EngineHandle, StallWatch, Started, start_output};
+use crate::buffer_watch::{BufferWatch, Verdict, fallback_notice};
 use crate::input_channels::InputChannels;
-use crate::stream_host::{ConfigRange, Opened, StreamPlan};
+use crate::stream_host::{ConfigRange, Opened, SAFE_BUFFER, StreamPlan, step_up};
 use crate::system_audio::{self, Node, SystemNodes};
 
 /// Die Raten, die das Fenster anbietet, wenn das Gerät sie kann.
@@ -249,6 +250,8 @@ struct PendingApply {
     selection: AudioSelection,
     /// Neustart nach einem hängenden Stream statt einer Auswahl der Oberfläche.
     restart: bool,
+    /// Rückfall von diesem kleinen Puffer: er lief nicht, die Auswahl hat die nächste Stufe.
+    fallback_from: Option<u32>,
 }
 
 struct State {
@@ -262,6 +265,8 @@ struct State {
     info: AudioInfo,
     /// Erkennt einen Stream, der nach einem Fehler nicht mehr rendert.
     watch: StallWatch,
+    /// Prüft, ob ein kleiner Puffer (16, 32) wirklich Blöcke liefert.
+    proof: BufferWatch,
 }
 
 /// Die Steuerung der Ausgabe, wie die Oberfläche sie sieht.
@@ -306,7 +311,12 @@ impl AudioController {
                 buffer: running.buffer,
             },
             watch: StallWatch::default(),
+            proof: BufferWatch::default(),
         };
+        let mut state = state;
+        if let Some(n) = running.buffer {
+            state.proof.arm(n, Instant::now(), parts.health.blocks());
+        }
         Self {
             parts,
             conf_path,
@@ -427,6 +437,50 @@ impl AudioController {
             reply,
             selection,
             restart: true,
+            fallback_from: None,
+        });
+    }
+
+    /// Öffnet die nächste Stufe, wenn ein kleiner Puffer nicht liefert (siehe [`BufferWatch`]).
+    /// Läuft ein Anwenden, wartet die Wache darauf.
+    fn watch_buffer(&self, now: Instant) {
+        let mut state = self.state.borrow_mut();
+        if state.apply.is_some() {
+            return;
+        }
+        let blocks = self.parts.health.blocks();
+        if let Verdict::Failed(failed) = state.proof.check(now, blocks) {
+            let current = state.current.clone();
+            self.start_fallback(&mut state, current, failed);
+        }
+    }
+
+    /// Öffnet `selection` mit der Stufe über `failed`. Ohne weitere Stufe bleibt es bei einer
+    /// Meldung.
+    fn start_fallback(&self, state: &mut State, selection: AudioSelection, failed: u32) {
+        let Some(next) = step_up(failed) else {
+            return;
+        };
+        let selection = AudioSelection {
+            buffer: Some(next),
+            ..selection
+        };
+        let plan = StreamPlan {
+            output: selection.output.clone(),
+            sample_rate: selection.sample_rate,
+            buffer: selection.buffer,
+        };
+        let reply = start_output(
+            &self.parts.host,
+            plan,
+            &self.parts.core.borrow(),
+            &self.parts.health,
+        );
+        state.apply = Some(PendingApply {
+            reply,
+            selection,
+            restart: false,
+            fallback_from: Some(failed),
         });
     }
 
@@ -452,6 +506,12 @@ impl AudioController {
             sample_rate: opened.sample_rate,
             buffer: opened.buffer,
         };
+        if let Some(n) = opened.buffer {
+            self.state
+                .borrow_mut()
+                .proof
+                .arm(n, Instant::now(), self.parts.health.blocks());
+        }
         self.commit(selection, info);
     }
 
@@ -519,6 +579,7 @@ impl AudioDevices for AudioController {
             self.commit(selection.clone(), info);
             return;
         }
+        state.proof.disarm();
         let plan = StreamPlan {
             output: selection.output.clone(),
             sample_rate: selection.sample_rate,
@@ -534,6 +595,7 @@ impl AudioDevices for AudioController {
             reply,
             selection: selection.clone(),
             restart: false,
+            fallback_from: None,
         });
     }
 
@@ -562,6 +624,7 @@ impl AudioController {
     /// [`AudioDevices::poll`] zum Zeitpunkt `now`.
     fn poll_at(&self, now: Instant, sink: &mut dyn FnMut(AudioEvent)) {
         self.watch_stall(now);
+        self.watch_buffer(now);
         let finished_devices = {
             let state = self.state.borrow();
             match state
@@ -598,6 +661,18 @@ impl AudioController {
             .apply
             .as_ref()
             .is_some_and(|p| p.restart);
+        let fallback_from = self
+            .state
+            .borrow()
+            .apply
+            .as_ref()
+            .and_then(|p| p.fallback_from);
+        let failed_selection = self
+            .state
+            .borrow()
+            .apply
+            .as_ref()
+            .map(|p| p.selection.clone());
         let failure = match finished_apply {
             Some(Ok(Ok((opened, handle)))) => {
                 let wanted = self
@@ -611,6 +686,14 @@ impl AudioController {
                     self.complete_restart(opened, handle);
                 } else {
                     self.complete_apply(wanted, opened, handle);
+                    if let (Some(failed), Some(now_open)) =
+                        (fallback_from, self.state.borrow().current.buffer)
+                    {
+                        self.state
+                            .borrow_mut()
+                            .queue
+                            .push_back(AudioEvent::Notice(fallback_notice(failed, now_open)));
+                    }
                 }
                 None
             }
@@ -623,17 +706,25 @@ impl AudioController {
         if let Some(message) = failure {
             let mut state = self.state.borrow_mut();
             state.apply = None;
-            let event = if restart {
+            // Ein kleiner Puffer, den das Gerät schon beim Öffnen ablehnt, fällt wie ein
+            // stummer eine Stufe zurück, statt die Wahl scheitern zu lassen.
+            let retry = failed_selection
+                .filter(|_| !restart)
+                .and_then(|sel| sel.buffer.filter(|&n| n < SAFE_BUFFER).map(|n| (sel, n)));
+            let event = if let Some((sel, n)) = retry {
+                self.start_fallback(&mut state, sel, n);
+                None
+            } else if restart {
                 // Kein Fehler des Fensters: die Oberfläche hat nichts angewendet. Die Wache
                 // versucht es nach der nächsten Frist wieder.
                 let device = state.current.output.clone().unwrap_or_default();
-                AudioEvent::Notice(format!(
+                Some(AudioEvent::Notice(format!(
                     "Die Ausgabe \"{device}\" hängt und ließ sich nicht neu starten ({message})"
-                ))
+                )))
             } else {
-                AudioEvent::Failed(message)
+                Some(AudioEvent::Failed(message))
             };
-            state.queue.push_back(event);
+            state.queue.extend(event);
         }
         // Der MIDI Port: Verlust und Rückkehr kommen als Meldung.
         let midi_notices = {
