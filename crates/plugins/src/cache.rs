@@ -16,12 +16,14 @@
 //! blocked=Zeitüberschreitung nach 15 s
 //! ```
 //!
-//! Der Cache ist nur ein Cache: eine kaputte Datei ergibt einen leeren Cache und eine Warnung,
-//! nie einen Fehler. Pfade ohne UTF-8 werden nicht abgelegt.
+//! Der Cache ist nur ein Cache: eine Datei ohne Kopfzeile ergibt einen leeren Cache, ein
+//! kaputter Eintrag fällt allein weg, jeweils mit Warnung und nie als Fehler. Pfade ohne UTF-8
+//! werden nicht abgelegt. Schreiben zwei Prozesse gleichzeitig, gewinnt der letzte.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::info::PluginInfo;
@@ -122,29 +124,22 @@ impl ScanCache {
 
     /// Stempel und Eintrag zu `path`, egal ob er noch passt.
     pub fn entry(&self, path: &Path) -> Option<(FileStamp, &CacheEntry)> {
-        let _ = path;
-        None
+        self.entries.get(path).map(|(stamp, entry)| (*stamp, entry))
     }
 
     /// Alle Pfade im Cache, sortiert.
     pub fn paths(&self) -> Vec<PathBuf> {
-        Vec::new()
+        self.entries.keys().cloned().collect()
     }
 
     /// Vergisst den Eintrag zu `path`. `false`, wenn es keinen gab.
     pub fn remove(&mut self, path: &Path) -> bool {
-        let _ = path;
-        false
+        self.entries.remove(path).is_some()
     }
 
     /// Legt den Eintrag zu `path` ab und ersetzt einen alten.
     pub fn insert(&mut self, path: PathBuf, stamp: FileStamp, entry: CacheEntry) {
         self.entries.insert(path, (stamp, entry));
-    }
-
-    /// Vergisst alle Dateien, für die `keep` nein sagt, etwa weil sie nicht mehr gefunden wurden.
-    pub fn retain(&mut self, mut keep: impl FnMut(&Path) -> bool) {
-        self.entries.retain(|path, _| keep(path));
     }
 
     /// Gibt eine gesperrte Datei frei, damit die nächste Suche sie neu scannt. `false`, wenn sie
@@ -217,18 +212,40 @@ impl ScanCache {
         out
     }
 
-    /// Liest [`ScanCache::render`] zurück. Bei jedem Fehler ist der Cache leer.
+    /// Liest [`ScanCache::render`] zurück. Ohne Kopfzeile ist der Cache leer, ein kaputter
+    /// Eintrag fällt allein weg. Beides ergibt eine Warnung.
     pub fn parse(text: &str) -> LoadedCache {
-        match parse_strict(text) {
-            Ok(cache) => LoadedCache {
-                cache,
-                warning: None,
-            },
-            Err(e) => LoadedCache {
+        let mut lines = text.lines();
+        if lines.next() != Some(CACHE_HEADER) {
+            return LoadedCache {
                 cache: Self::new(),
-                warning: Some(format!("Plugin Cache unbrauchbar, wird neu aufgebaut: {e}")),
-            },
+                warning: Some("Plugin Cache ohne Kopfzeile, wird neu aufgebaut".to_owned()),
+            };
         }
+        // Jeder Eintrag beginnt mit `file=`. Keine Zeile innerhalb eines Eintrags beginnt so,
+        // deshalb lassen sich die Einträge vorab trennen und einzeln lesen.
+        let mut chunks: Vec<Vec<&str>> = Vec::new();
+        for line in lines.filter(|l| !l.is_empty()) {
+            match chunks.last_mut() {
+                Some(chunk) if !line.starts_with("file=") => chunk.push(line),
+                _ => chunks.push(vec![line]),
+            }
+        }
+        let mut cache = Self::new();
+        let mut errors = Vec::new();
+        for chunk in chunks {
+            match parse_entry(&chunk) {
+                Ok((path, stamp, entry)) => cache.insert(path, stamp, entry),
+                Err(e) => errors.push(e),
+            }
+        }
+        let warning = errors.first().map(|first| {
+            format!(
+                "Plugin Cache: {} kaputte Einträge übergangen, zuerst: {first}",
+                errors.len()
+            )
+        });
+        LoadedCache { cache, warning }
     }
 
     /// Liest die Datei unter `path`. Fehlt sie, ist der Cache leer, ohne Warnung.
@@ -243,53 +260,59 @@ impl ScanCache {
         }
     }
 
-    /// Schreibt den Cache nach `path`, über eine temporäre Datei und Umbenennen.
+    /// Schreibt den Cache nach `path`: in eine temporäre Datei mit eindeutigem Namen (PID und
+    /// Zähler), auf die Platte gebracht und dann umbenannt. Ein Absturz mittendrin lässt die alte
+    /// Datei stehen. Schreiben mehrere gleichzeitig, gewinnt der letzte.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
+        tmp.push(format!(
+            ".{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, self.render())?;
-        std::fs::rename(&tmp, path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
+        let written = std::fs::File::create(&tmp).and_then(|mut file| {
+            file.write_all(self.render().as_bytes())?;
+            file.sync_all()
+        });
+        written
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
     }
 }
 
-fn parse_strict(text: &str) -> Result<ScanCache, String> {
-    let mut lines = text.lines();
-    if lines.next() != Some(CACHE_HEADER) {
-        return Err("Kopfzeile fehlt".to_owned());
-    }
-    let mut cache = ScanCache::new();
-    while let Some(line) = lines.next() {
-        if line.is_empty() {
-            continue;
-        }
-        let path = value(line, "file")?;
-        let stamp_text = value(lines.next().ok_or("Eintrag ohne stamp")?, "stamp")?;
-        let stamp = FileStamp::parse(&stamp_text).ok_or("kaputter stamp")?;
-        let next = lines.next().ok_or("Eintrag ohne Inhalt")?;
-        let entry = if let Ok(reason) = value(next, "blocked") {
-            CacheEntry::Blocked(reason)
-        } else {
-            let count: usize = value(next, "plugins")?
-                .parse()
-                .map_err(|_| "kaputte Anzahl")?;
-            let mut list = Vec::new();
-            for _ in 0..count {
-                if lines.next() != Some("plugin") {
-                    return Err("plugin erwartet".to_owned());
-                }
-                list.push(read_plugin(&mut lines)?);
+/// Liest einen Eintrag, beginnend mit seiner `file=` Zeile. Er muss die Zeilen ganz aufbrauchen.
+fn parse_entry(chunk: &[&str]) -> Result<(PathBuf, FileStamp, CacheEntry), String> {
+    let mut lines = chunk.iter().copied();
+    let path = value(lines.next().ok_or("leerer Eintrag")?, "file")?;
+    let stamp_text = value(lines.next().ok_or("Eintrag ohne stamp")?, "stamp")?;
+    let stamp = FileStamp::parse(&stamp_text).ok_or("kaputter stamp")?;
+    let next = lines.next().ok_or("Eintrag ohne Inhalt")?;
+    let entry = if let Ok(reason) = value(next, "blocked") {
+        CacheEntry::Blocked(reason)
+    } else {
+        let count: usize = value(next, "plugins")?
+            .parse()
+            .map_err(|_| "kaputte Anzahl")?;
+        let mut list = Vec::new();
+        for _ in 0..count {
+            if lines.next() != Some("plugin") {
+                return Err("plugin erwartet".to_owned());
             }
-            CacheEntry::Scanned(list)
-        };
-        cache.insert(PathBuf::from(path), stamp, entry);
+            list.push(read_plugin(&mut lines)?);
+        }
+        CacheEntry::Scanned(list)
+    };
+    if let Some(extra) = lines.next() {
+        return Err(format!("unerwartete Zeile {extra:?}"));
     }
-    Ok(cache)
+    Ok((PathBuf::from(path), stamp, entry))
 }
 
 /// Der Wert einer Zeile `key=wert`, mit Escapes aufgelöst.
@@ -407,7 +430,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_broken_entry_drops_alone() {
         let mut cache = ScanCache::new();
         cache.insert(
@@ -431,7 +453,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn entry_paths_and_remove() {
         let mut cache = ScanCache::new();
         let a = PathBuf::from("/p/a.clap");

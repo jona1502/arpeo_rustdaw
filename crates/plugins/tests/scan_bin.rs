@@ -39,7 +39,6 @@ fn a_file_that_is_no_clap_fails_with_code_2_and_gets_blocked() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn wrong_usage_is_exit_code_64() {
     for args in [
         &[][..],

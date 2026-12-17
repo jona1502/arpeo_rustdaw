@@ -19,7 +19,7 @@ use std::time::Duration;
 use rustdaw_plugins::cache::ScanCache;
 use rustdaw_plugins::catalog::{RefreshReport, refresh};
 use rustdaw_plugins::discover::{default_clap_search_paths, find_clap_files};
-use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, SCANNER_BIN, ScanCommand, run_scan};
+use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, run_scan};
 
 pub use rustdaw_plugins::{PluginFormat, PluginInfo, PluginKind};
 
@@ -136,14 +136,14 @@ impl ScannedCatalog {
         }
     }
 
-    /// Der Katalog des Nutzers: CLAP Suchordner aus der Umgebung, der Scanner neben dem
-    /// laufenden Programm (sonst über `PATH`), [`DEFAULT_TIMEOUT`] und [`default_cache_path`].
+    /// Der Katalog des Nutzers: CLAP Suchordner aus der Umgebung, der Scanner aus
+    /// [`ScanCommand::locate`] (neben dem Programm, in der Entwicklung nach
+    /// `cargo build -p rustdaw-plugins` in `target/<profil>`, sonst über `PATH`),
+    /// [`DEFAULT_TIMEOUT`] und [`default_cache_path`].
     pub fn for_user() -> Self {
-        let command =
-            ScanCommand::next_to_current_exe().unwrap_or_else(|_| ScanCommand::new(SCANNER_BIN));
         Self::open(
             default_clap_search_paths(),
-            command,
+            ScanCommand::locate(),
             DEFAULT_TIMEOUT,
             default_cache_path(),
         )

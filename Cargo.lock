@@ -4608,6 +4608,7 @@ version = "0.1.0"
 dependencies = [
  "clack-host",
  "clack-plugin",
+ "rustix",
 ]
 
 [[package]]

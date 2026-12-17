@@ -12,8 +12,16 @@ use clack_host::prelude::PluginEntry;
 
 use crate::info::{PluginFormat, PluginInfo};
 
-/// Lädt `path` und liefert alle Plugins seiner Plugin Fabrik. Plugins ohne ID werden übergangen.
-/// Die Audio Ports bleiben leer (siehe ADR 0023, braucht eine Instanz und clack-extensions).
+/// Höchstens so viele Plugins je Datei. Schützt vor einer Fabrik, die eine unsinnige Anzahl
+/// meldet.
+pub const MAX_PLUGINS: usize = 1024;
+
+/// Lädt `path` und liefert alle Plugins seiner Plugin Fabrik, höchstens [`MAX_PLUGINS`].
+/// Plugins ohne ID werden übergangen. Die Audio Ports bleiben leer (siehe ADR 0023).
+///
+/// Der Eintrag wird danach absichtlich nicht freigegeben, also weder `clap_entry.deinit` noch
+/// `dlclose`: der Scanner endet ohnehin gleich, und ein Plugin, das erst beim Aufräumen
+/// abstürzt, soll das schon gelesene Ergebnis nicht kosten.
 ///
 /// # Safety
 ///
@@ -22,15 +30,15 @@ use crate::info::{PluginFormat, PluginInfo};
 /// Das lässt sich vom Host aus nicht absichern. Aufrufen nur in einem eigenen Scanner Prozess,
 /// der nichts anderes tut und nach dem Auslesen endet, nie im Prozess der DAW.
 pub unsafe fn scan_clap_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
-    // SAFETY: `PluginEntry::load` öffnet die Bibliothek und ruft ihren `clap_entry.init` auf,
-    // also fremden Code, der gegen die CLAP Regeln verstoßen kann. Das lässt sich vom Host aus
-    // nicht absichern. Deshalb läuft diese Funktion nur im eigenen Scanner Prozess, der nach dem
-    // Auslesen endet: ein Absturz oder undefiniertes Verhalten trifft nur ihn, und die DAW wertet
-    // das als fehlgeschlagenen Scan (siehe `scanner::run_scan`). Der Eintrag lebt bis zum Ende
-    // dieser Funktion, länger als alle Beschreibungen, die aus ihm gelesen werden.
+    // SAFETY: Der Aufrufer garantiert nach `# Safety`, dass dies ein eigener Scanner Prozess ist,
+    // undefiniertes Verhalten des Plugins trifft also nur ihn, und die DAW wertet einen Absturz
+    // als fehlgeschlagenen Scan (siehe `scanner::run_scan`). Der Eintrag wird nie freigegeben
+    // und lebt damit länger als alle Beschreibungen, die `describe` aus ihm liest.
     let entry = unsafe { PluginEntry::load(path) }
         .map_err(|e| format!("{} ist kein ladbares CLAP: {e}", path.display()))?;
-    describe(&entry, path)
+    let result = describe(&entry, path);
+    std::mem::forget(entry);
+    result
 }
 
 /// Liest die Plugins aus der Plugin Fabrik eines geladenen Eintrags.
@@ -40,7 +48,7 @@ fn describe(entry: &PluginEntry, path: &Path) -> Result<Vec<PluginInfo>, String>
         .ok_or_else(|| format!("{} hat keine Plugin Fabrik", path.display()))?;
     let text = |s: Option<&CStr>| s.map(|s| s.to_string_lossy().into_owned());
     let mut plugins = Vec::new();
-    for descriptor in factory.plugin_descriptors() {
+    for descriptor in factory.plugin_descriptors().take(MAX_PLUGINS) {
         let Some(id) = text(descriptor.id()).filter(|id| !id.is_empty()) else {
             continue;
         };

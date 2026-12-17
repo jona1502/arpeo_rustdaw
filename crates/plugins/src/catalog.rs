@@ -27,8 +27,9 @@ pub struct RefreshReport {
 
 /// Bringt `cache` auf den Stand von `files`: unveränderte Dateien (gleicher [`FileStamp`])
 /// übernimmt er, gesperrte bleiben gesperrt und werden nicht geladen, alle anderen gehen an
-/// `scan`. Ein Fehlschlag sperrt die Datei. Dateien, die nicht mehr in `files` stehen oder
-/// keinen Stempel haben, fallen aus dem Cache.
+/// `scan`. Ein Fehlschlag des Plugins sperrt die Datei, ein Scanner, der nicht startet
+/// ([`ScanFailure::Spawn`]), nicht. Doppelte Pfade in `files` zählen einmal. Dateien, die nicht
+/// mehr in `files` stehen oder keinen Stempel haben, fallen aus dem Cache.
 pub fn refresh(
     cache: &mut ScanCache,
     files: &[PathBuf],
@@ -40,23 +41,35 @@ pub fn refresh(
         let Ok(stamp) = FileStamp::of(file) else {
             continue;
         };
-        present.insert(file);
+        if !present.insert(file) {
+            continue;
+        }
         if cache.get(file, stamp).is_some() {
             report.from_cache += 1;
             continue;
         }
-        report.scanned += 1;
         let entry = match scan(file) {
             Ok(plugins) => CacheEntry::Scanned(plugins),
+            Err(ScanFailure::Spawn(reason)) => {
+                report.not_scanned.push((file.clone(), reason));
+                continue;
+            }
             Err(failure) => {
                 let reason = failure.to_string();
                 report.newly_blocked.push((file.clone(), reason.clone()));
                 CacheEntry::Blocked(reason)
             }
         };
+        report.scanned += 1;
+        report.updated.push(file.clone());
         cache.insert(file.clone(), stamp, entry);
     }
-    cache.retain(|path| present.contains(path));
+    for path in cache.paths() {
+        if !present.contains(path.as_path()) {
+            cache.remove(&path);
+            report.removed.push(path);
+        }
+    }
     report
 }
 
@@ -169,7 +182,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_scanner_that_does_not_start_blocks_nothing() {
         let dir = temp_dir("refresh-spawn");
         let a = file(&dir, "a.clap");
@@ -191,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn duplicate_paths_are_scanned_once() {
         let dir = temp_dir("refresh-dup");
         let a = file(&dir, "a.clap");
@@ -206,7 +217,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_report_names_updated_and_removed_files() {
         let dir = temp_dir("refresh-report");
         let a = file(&dir, "a.clap");

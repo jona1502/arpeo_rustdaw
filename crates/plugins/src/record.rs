@@ -18,7 +18,8 @@
 //! end
 //! ```
 //!
-//! `ports` ist optional (Eingänge, Ausgänge, Kanäle des Haupt Eingangs und Ausgangs, `-` für
+//! Unbekannte Schlüssel im Block werden übergangen, damit eine ältere Version den Cache einer
+//! neueren lesen kann. `ports` ist optional (Eingänge, Ausgänge, Kanäle des Haupt Eingangs und Ausgangs, `-` für
 //! keinen). Die Ausgabe des Scanners beginnt mit [`SCAN_HEADER`] und endet mit `done`, damit eine
 //! abgebrochene Ausgabe auffällt.
 
@@ -127,7 +128,8 @@ pub fn read_plugin<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Result<Plug
             "version" => version = Some(value),
             "feature" => features.push(value),
             "ports" => audio_ports = Some(parse_ports(&value)?),
-            other => return Err(format!("unbekannter Schlüssel {other:?}")),
+            // Unbekannte Schlüssel stammen von einer neueren Version und werden übergangen.
+            _ => {}
         }
     }
     let id = id.filter(|id| !id.is_empty()).ok_or("Plugin ohne id")?;
@@ -226,7 +228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_keys_in_a_block_are_skipped() {
         let full = encode_scan(&[sample("a", &[])]);
         let newer = full.replace("end\n", "latency=128\nend\n");
