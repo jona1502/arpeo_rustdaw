@@ -1735,6 +1735,62 @@ mod tests {
         assert_eq!(tap.sample_rate(), SR);
     }
 
+    /// Rendert eine Szene mit Bereich (und optional Klicks) und gibt Ausgang und Abgriff zurueck.
+    fn render_with_clicks(clicks: bool) -> (Vec<f32>, Vec<f32>) {
+        use crate::plan::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+        use std::sync::Arc;
+        let (mut e, mut tx) = demo_engine(SR);
+        let mut tap = e.take_master_tap().unwrap();
+        let tone: Vec<f32> = (0..40_000).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
+        let mut plan = Plan::new(1, SR as u32);
+        plan.tempo = TempoTable::constant(120.0);
+        plan.tracks = vec![PlanTrack::default()];
+        plan.regions = vec![AudioRegion {
+            start_sample: 0,
+            len_samples: 40_000,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(tone)),
+        }];
+        if clicks {
+            let click = Arc::new(ClipAudio::mono(vec![0.9; 1_000]));
+            plan.clicks = (0..20)
+                .map(|i| AudioRegion {
+                    start_sample: i * 2_000,
+                    len_samples: 1_000,
+                    source_offset_samples: 0,
+                    gain: 1.0,
+                    track: 0,
+                    audio: Arc::clone(&click),
+                })
+                .collect();
+        }
+        tx.set_plan(Box::new(plan)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 30_000];
+        e.render(&mut out);
+        let mut tapped = vec![0.0f32; 2 * TAP_FRAMES];
+        let n = tap.read(&mut tapped);
+        tapped.truncate(2 * n);
+        (out, tapped)
+    }
+
+    #[test]
+    fn metronome_clicks_are_heard_but_not_measured() {
+        let (off_out, off_tap) = render_with_clicks(false);
+        let (on_out, on_tap) = render_with_clicks(true);
+        assert_ne!(off_out, on_out, "die Klicks sind im Ausgang");
+        assert_eq!(off_tap.len(), on_tap.len());
+        assert!(
+            off_tap
+                .iter()
+                .zip(&on_tap)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "der Abgriff (Lautheit) kennt die Klicks nicht"
+        );
+    }
+
     #[test]
     fn master_tap_overflow_keeps_the_oldest_frames_and_counts_the_rest() {
         let mut e = busy_engine();
