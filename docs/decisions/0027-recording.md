@@ -20,6 +20,6 @@ Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring feste
 * **Monitoring** (Eingang hörbar durch die Engine): braucht einen zweiten Ring in die Engine und eine Latenz Entscheidung.
 * **Latenzausgleich:** Der Clip liegt an der Startposition, die Aufnahme ist um Ein plus Ausgabe Latenz versetzt. Messen und verschieben kommt später.
 * **Punch In und Out**, Takes, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
-* **Fehler des Eingabestreams** während der Aufnahme werden noch nicht gemeldet (der Fehler Callback ist leer), die Datei enthält dann, was ankam.
+* **Fehler des Eingabestreams** setzen im Fehler Callback nur ein Flag. Die Aufnahme meldet es in der Statuszeile, sobald sie fertig ist (zusammen mit verlorenen Samples). Eine Meldung noch während der Aufnahme fehlt.
 * **Aufnahme in ein Projekt Verzeichnis** und Aufräumen alter Dateien.
 * **24 Bit Ausgabe** und Dateiformat Wahl, **Neustart nach Geräte Wechsel** während der Aufnahme.

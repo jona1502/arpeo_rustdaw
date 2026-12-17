@@ -4,6 +4,7 @@
 //! [`StreamHost`]. Die Oberfläche stößt nur an und holt später die fertigen Aufnahmen ab.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -26,18 +27,31 @@ pub fn ring_capacity(rate: u32, channels: u16) -> usize {
     (rate as usize).saturating_mul(usize::from(channels.max(1))) * 2
 }
 
+/// Der Hinweis zu einer beendeten Aufnahme: verlorene Samples und ein Fehler des Eingabestreams.
+pub fn note_of(dropped: u64, stream_failed: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if dropped > 0 {
+        parts.push(format!("{dropped} Samples verloren (Schreiber zu langsam)"));
+    }
+    if stream_failed {
+        parts.push(
+            "der Eingabestream meldete einen Fehler, die Aufnahme kann Lücken haben".to_owned(),
+        );
+    }
+    (!parts.is_empty()).then(|| format!("Aufnahme: {}", parts.join(", ")))
+}
+
 /// Die [`Take`] zu einem Ergebnis des Schreibers.
-pub fn take_of(result: Result<record::Finished, String>, start_tick: u64) -> Take {
+pub fn take_of(
+    result: Result<record::Finished, String>,
+    start_tick: u64,
+    stream_failed: bool,
+) -> Take {
     match result {
         Ok(done) => Take {
             path: Some(done.path),
             start_tick,
-            note: (done.dropped > 0).then(|| {
-                format!(
-                    "Aufnahme: {} Samples verloren (Schreiber zu langsam)",
-                    done.dropped
-                )
-            }),
+            note: note_of(done.dropped, stream_failed),
         },
         Err(err) => Take {
             path: None,
@@ -53,6 +67,9 @@ pub struct RecordPort {
     active: Option<u64>,
     /// Die laufende Aufnahme, vom Start Auftrag gefüllt, vom Stopp Auftrag geleert.
     shared: Arc<Mutex<Option<Recording>>>,
+    /// Vom Fehler Callback des Eingabestreams gesetzt, ein Atomic, damit der Callback weder
+    /// sperrt noch allokiert.
+    failed: Arc<AtomicBool>,
     done_tx: Sender<Take>,
     done: Receiver<Take>,
 }
@@ -63,6 +80,7 @@ impl Default for RecordPort {
         Self {
             active: None,
             shared: Arc::default(),
+            failed: Arc::default(),
             done_tx,
             done,
         }
@@ -77,11 +95,13 @@ impl RecordPort {
             return;
         }
         self.active = Some(start_tick);
+        self.failed.store(false, Ordering::Relaxed);
+        let failed = Arc::clone(&self.failed);
         let shared = Arc::clone(&self.shared);
         let done = self.done_tx.clone();
         host.run(move |slot| {
             let fail = |why: String| {
-                let _ = done.send(take_of(Err(why), start_tick));
+                let _ = done.send(take_of(Err(why), start_tick, false));
             };
             let Some(dir) = record::default_dir() else {
                 return fail("kein Ordner für Aufnahmen (HOME fehlt)".to_owned());
@@ -111,9 +131,10 @@ impl RecordPort {
                     ),
                 }
             };
-            // Im Audio Thread nur zählen wäre Sache der Gesundheit des Ausgangs, hier genügt
-            // es, den Fehler nicht zu verschlucken: er endet den Stream, die Datei bleibt.
-            match open_input(input.as_deref(), Some(rate), make, |_err| {}) {
+            // Der Fehler Callback setzt nur ein Flag (kein Text, keine Sperre). Die Oberfläche
+            // meldet es mit der fertigen Aufnahme, die Datei enthält, was ankam.
+            let on_error = move |_err: cpal::Error| failed.store(true, Ordering::Relaxed);
+            match open_input(input.as_deref(), Some(rate), make, on_error) {
                 Ok((stream, Some(recording))) => {
                     slot.set_input(stream);
                     if let Ok(mut guard) = shared.lock() {
@@ -132,13 +153,18 @@ impl RecordPort {
             return;
         };
         let shared = Arc::clone(&self.shared);
+        let failed = Arc::clone(&self.failed);
         let done = self.done_tx.clone();
         host.run(move |slot| {
             // Erst der Stream, dann der Schreiber: kein Block geht nach dem Abschluss verloren.
             slot.stop_input();
             let recording = shared.lock().ok().and_then(|mut g| g.take());
             if let Some(recording) = recording {
-                let _ = done.send(take_of(recording.finish(), start_tick));
+                let _ = done.send(take_of(
+                    recording.finish(),
+                    start_tick,
+                    failed.load(Ordering::Relaxed),
+                ));
             }
         });
     }
@@ -166,7 +192,7 @@ mod tests {
             frames: 10,
             dropped: 0,
         };
-        let take = take_of(Ok(ok), 960);
+        let take = take_of(Ok(ok), 960, false);
         assert_eq!(take.path, Some(PathBuf::from("/r/a.wav")));
         assert_eq!((take.start_tick, take.note), (960, None));
         let lossy = record::Finished {
@@ -174,12 +200,32 @@ mod tests {
             frames: 10,
             dropped: 5,
         };
-        assert!(take_of(Ok(lossy), 0).note.unwrap().contains('5'));
-        let failed = take_of(Err("kaputt".into()), 7);
+        assert!(take_of(Ok(lossy), 0, false).note.unwrap().contains('5'));
+        let failed = take_of(Err("kaputt".into()), 7, false);
         assert_eq!(
             (failed.path, failed.note.as_deref()),
             (None, Some("kaputt"))
         );
+    }
+
+    #[test]
+    fn the_note_names_lost_samples_and_a_stream_error() {
+        assert_eq!(note_of(0, false), None);
+        assert!(note_of(5, false).unwrap().contains("5 Samples"));
+        let failed = note_of(0, true).unwrap();
+        assert!(failed.contains("Eingabestream"), "{failed}");
+        let both = note_of(5, true).unwrap();
+        assert!(both.contains("5 Samples") && both.contains("Eingabestream"));
+    }
+
+    #[test]
+    fn a_take_carries_the_stream_error_in_its_note() {
+        let ok = record::Finished {
+            path: "/r/a.wav".into(),
+            frames: 10,
+            dropped: 0,
+        };
+        assert!(take_of(Ok(ok), 0, true).note.is_some());
     }
 
     #[test]
