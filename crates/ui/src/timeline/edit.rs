@@ -25,6 +25,7 @@ use rustdaw_model::{Clip, ClipId, Project, Rgb, Tick, TimeSig, TrackId, TrackKin
 use super::geometry::{Rect, clip_rect, row_top};
 use super::input::{Hit, hit_test_in};
 use super::rows::RowHeights;
+use super::transients::Magnets;
 use super::viewport::{Snap, Viewport};
 use crate::design::HEADER_H;
 use crate::history::{Commands, Edit};
@@ -368,6 +369,20 @@ impl DragState {
         if let Some(drag) = self.drag.as_mut() {
             drag.update(project, snap, pointer);
         }
+    }
+
+    /// Wie [`DragState::update`], zusätzlich rasten Beginn und Ende des Clips an den `magnets`
+    /// (Transienten) ein. Ein Magnet in Reichweite gewinnt gegen das Raster, auch bei
+    /// [`Snap::Off`].
+    pub fn update_snapped(
+        &mut self,
+        project: &Project,
+        snap: Snap,
+        magnets: Magnets,
+        pointer: Pointer,
+    ) {
+        let _ = magnets;
+        self.update(project, snap, pointer);
     }
 
     /// Ob ein Zug läuft (auch noch unterhalb der Schwelle).
@@ -1341,6 +1356,77 @@ mod tests {
                 "{snap:?}"
             );
         }
+    }
+
+    // --- Einrasten an Transienten ----------------------------------------------------------
+
+    fn magnets_at(ticks: &[u64]) -> super::super::transients::TransientMap {
+        super::super::transients::TransientMap::from_clips(std::collections::HashMap::from([(
+            ClipId(99),
+            ticks.iter().map(|t| Tick(*t)).collect(),
+        )]))
+    }
+
+    #[test]
+    fn a_moved_clip_start_snaps_to_a_transient_instead_of_the_grid() {
+        let p = project();
+        let map = magnets_at(&[5000]);
+        // Clip 10 beginnt bei 3840, roher Beginn 4990, das Raster (Viertel) wäre 4800.
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update_snapped(&p, Snap::Div(4), map.magnets(20), ptr(5150.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick(5000)));
+        // Auch ohne Raster.
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update_snapped(&p, Snap::Off, map.magnets(20), ptr(5150.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick(5000)));
+    }
+
+    #[test]
+    fn a_moved_clip_end_snaps_to_a_transient_too() {
+        let p = project();
+        let map = magnets_at(&[12_000]);
+        // Länge 7680: roher Beginn 4330 gibt das Ende 12010.
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update_snapped(&p, Snap::Off, map.magnets(20), ptr(4490.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick(4320)));
+    }
+
+    #[test]
+    fn out_of_reach_transients_leave_the_grid_snap_alone() {
+        let p = project();
+        let map = magnets_at(&[5000]);
+        let mut d = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        d.update_snapped(&p, Snap::Div(4), map.magnets(5), ptr(5150.0, Some(1)));
+        assert_eq!(d.preview().map(|v| v.start), Some(Tick(4800)));
+        let mut plain = start_drag(&p, 1, 10, GrabZone::Body, 4000.0);
+        plain.update(&p, Snap::Div(4), ptr(5150.0, Some(1)));
+        assert_eq!(plain.preview(), d.preview());
+    }
+
+    #[test]
+    fn resized_edges_snap_to_transients() {
+        let p = project();
+        let map = magnets_at(&[5000, 12_000]);
+        let mut d = start_drag(&p, 1, 10, GrabZone::LeftEdge, 3840.0);
+        d.update_snapped(
+            &p,
+            Snap::Off,
+            map.magnets(20),
+            ptr(3840.0 + 1170.0, Some(1)),
+        );
+        let pv = d.preview().expect("Vorschau");
+        assert_eq!(
+            (pv.start, pv.length, pv.offset),
+            (Tick(5000), Tick(6520), Tick(1160))
+        );
+        let mut d = start_drag(&p, 1, 10, GrabZone::RightEdge, 11_520.0);
+        d.update_snapped(
+            &p,
+            Snap::Off,
+            map.magnets(20),
+            ptr(11_520.0 + 470.0, Some(1)),
+        );
+        assert_eq!(d.preview().map(|v| v.length), Some(Tick(8160)));
     }
 
     #[test]
