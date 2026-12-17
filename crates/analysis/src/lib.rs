@@ -8,6 +8,7 @@ use realfft::RealFftPlanner;
 pub mod chords;
 pub mod live_loudness;
 pub mod peak_cache;
+pub mod theory;
 pub mod transients;
 
 pub use chords::{Chord, ChordAnalysis, ChordSegment, Key, Mode, Quality, analyze_chords};
