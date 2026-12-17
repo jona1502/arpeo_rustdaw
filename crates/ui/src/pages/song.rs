@@ -40,7 +40,8 @@ use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
 use crate::song::import::{
     AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe, clip_audio_path,
-    drop_log_line, plan_import, probe_files, target_rejects_audio, tempo_source_path,
+    drop_log_line, plan_import, plan_recording, probe_files, target_rejects_audio,
+    tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::new_track::new_track_edit;
@@ -386,6 +387,50 @@ impl SongPage {
                 .ok();
         })
         .detach();
+    }
+
+    /// Legt eine fertige Aufnahme (ADR 0027) als Clip auf jede scharfe Audio Spur, ab `start`.
+    /// Wie bei einer Ablage ist das ein Undo Schritt, aber ohne Tempo Frage.
+    pub fn import_recording(&mut self, path: PathBuf, start: Tick, cx: &mut Context<Self>) {
+        let probe = self.probe.clone();
+        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &[path]) });
+        cx.spawn(async move |this, cx| {
+            let probed = reading.await;
+            this.update(cx, |page, cx| page.finish_recording(probed, start, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Zweiter Teil von [`SongPage::import_recording`] im UI Thread.
+    fn finish_recording(
+        &mut self,
+        probed: Vec<crate::song::import::Probed>,
+        start: Tick,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = probed.into_iter().next() else {
+            return;
+        };
+        let plan = plan_recording(
+            &mut self.project,
+            &mut self.assets.borrow_mut(),
+            file,
+            start,
+        );
+        let text = match plan.edit {
+            Some(edit) => {
+                let tracks = edit.entries.len();
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::ImportAudio(Box::new(edit)));
+                format!("Aufnahme auf {tracks} Spur(en) angelegt")
+            }
+            None => {
+                "Aufnahme nicht angelegt: keine scharfe Audio Spur oder Datei unlesbar".to_owned()
+            }
+        };
+        cx.emit(SongEvent::Status(text));
+        self.project_edited(cx);
     }
 
     /// Zweiter Teil von [`SongPage::import_files`] im UI Thread: plant, wendet an, meldet.

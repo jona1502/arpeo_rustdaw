@@ -110,8 +110,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
             )
         })
         .on_click(cx.listener(|shell, _, _window, cx| {
-            shell.chrome.recording = !shell.chrome.recording;
-            cx.notify();
+            shell.toggle_recording(cx);
         }));
     let looping = icon_button(
         "tr-loop",
