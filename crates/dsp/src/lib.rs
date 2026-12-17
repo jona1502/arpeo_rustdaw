@@ -1,5 +1,7 @@
 //! Filter, Huellkurven, Oszillatoren, Effekte und Instrumente.
 
+/// Arpeggiator mit Tempo Sync, sieben Modi, Oktaven, Gate, Swing und Latch.
+pub mod arp;
 /// Biquad Filter nach dem RBJ Cookbook, mono und stereo.
 pub mod biquad;
 /// Bitcrusher mit Bittiefe, Abtastraten Reduktion und Mischung.

@@ -35,6 +35,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0030 | Audio Logger und Resampling (Vorschlag) | [0030-audio-logger-und-resampling.md](0030-audio-logger-und-resampling.md) |
 | 0033 | Zeit Dehnung Version 2 (Vorschlag) | [0033-zeit-dehnung-v2.md](0033-zeit-dehnung-v2.md) |
 | 0035 | Akkord Erkennung (Vorschlag) | [0035-akkord-erkennung.md](0035-akkord-erkennung.md) |
+| 0036 | Arpeggiator (Vorschlag) | [0036-arpeggiator.md](0036-arpeggiator.md) |
 
 ## Vorlage
 
