@@ -24,6 +24,7 @@ use crate::song::colors::free_color_among;
 use crate::song::peak_levels::PeakLevels;
 use crate::song::wiring::GAP_TRACK_ID;
 use crate::theme::Theme;
+use crate::timeline::edit::edge_fade_ticks;
 use crate::timeline::geometry::row_at;
 use crate::timeline::input::seek_tick;
 use crate::timeline::rows::RowHeights;
@@ -679,6 +680,10 @@ pub struct PunchTrim {
     pub length: Tick,
     /// Wie weit der Clip in die Datei hineinreicht.
     pub offset: Tick,
+    /// Der Anfang der Datei wurde gekürzt (Punch In liegt in der Datei).
+    pub cut_start: bool,
+    /// Das Ende der Datei wurde gekürzt (Punch Out liegt in der Datei).
+    pub cut_end: bool,
 }
 
 /// Kürzt eine Aufnahme zerstörungsfrei auf den Punch Bereich `[punch_in, punch_out)`.
@@ -712,7 +717,37 @@ pub fn punch_trim(
         start,
         length: Tick(end.saturating_sub(start).0.max(1)),
         offset: Tick(offset.max(0.0) as u64),
+        cut_start: keep_from > file_s,
+        cut_end: keep_to < file_s + duration_seconds,
     })
+}
+
+/// Blenden eines Punch Clips: nur an den gekürzten Kanten eine kurze Blende
+/// ([`edge_fade_ticks`]), gleiche Leistung, nie länger als der Clip.
+fn punch_fades(
+    project: &Project,
+    start: Tick,
+    length: Tick,
+    cut_start: bool,
+    cut_end: bool,
+) -> rustdaw_model::Fades {
+    if !cut_start && !cut_end {
+        return rustdaw_model::Fades::NONE;
+    }
+    rustdaw_model::Fades {
+        fade_in: if cut_start {
+            edge_fade_ticks(project, start)
+        } else {
+            Tick::ZERO
+        },
+        fade_out: if cut_end {
+            edge_fade_ticks(project, Tick(start.0 + length.0))
+        } else {
+            Tick::ZERO
+        },
+        curve: rustdaw_model::FadeCurve::EqualPower,
+    }
+    .clamped(length)
 }
 
 /// Plant den Clip einer Aufnahme (ADR 0027): `probed` ist die aufgenommene Datei, auf jeder
@@ -746,6 +781,8 @@ pub fn plan_recording(
         start,
         length: length_in_ticks(project, start, info.duration_seconds),
         offset: Tick::ZERO,
+        cut_start: false,
+        cut_end: false,
     };
     let trim = match punch {
         Some(range) => punch_trim(project, start, info.duration_seconds, range),
@@ -755,6 +792,8 @@ pub fn plan_recording(
         start,
         length,
         offset,
+        cut_start,
+        cut_end,
     }) = trim
     else {
         return ImportPlan { edit: None, report };
@@ -768,6 +807,8 @@ pub fn plan_recording(
         peaks: info.peaks,
         detail: info.detail,
     });
+    // Gekürzte Kanten bekommen eine kurze Blende, damit Punch In und Out nicht knacken.
+    let fades = punch_fades(project, start, length, cut_start, cut_end);
     let mut entries = Vec::new();
     for track in armed {
         entries.push(ImportEntry {
@@ -785,7 +826,7 @@ pub fn plan_recording(
                 content: ClipContent::Audio {
                     asset,
                     gain_db: 0.0,
-                    fades: rustdaw_model::Fades::NONE,
+                    fades,
                 },
             },
         });
@@ -902,7 +943,7 @@ pub fn length_in_ticks(project: &Project, start: Tick, seconds: f64) -> Tick {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{ClipContent, PPQ, TempoMap, TimeSig, TrackKind};
+    use rustdaw_model::{ClipContent, FadeCurve, Fades, PPQ, TempoMap, TimeSig, TrackKind};
 
     /// Leseschicht für Tests: feste Antworten je Dateiname.
     struct FakeProbe {
@@ -2097,6 +2138,71 @@ mod tests {
         // Eine Aufnahme, die nach dem Bereich beginnt, auch nicht.
         let (_, plan) = punched(10 * q, (4 * q, 6 * q));
         assert!(plan.edit.is_none());
+    }
+
+    fn fades_of(plan: &ImportPlan) -> Vec<Fades> {
+        plan.edit
+            .as_ref()
+            .map(|e| {
+                e.entries
+                    .iter()
+                    .map(|e| match e.clip.content {
+                        ClipContent::Audio { fades, .. } => fades,
+                        ClipContent::Midi { .. } => panic!("Audio"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_punch_inside_the_recording_fades_both_trimmed_edges_by_five_ms() {
+        let q = PPQ;
+        let (_, plan) = punched(0, (q, 3 * q));
+        let fades = fades_of(&plan);
+        assert_eq!(fades.len(), 2);
+        for f in fades {
+            // 5 ms bei 120 BPM sind 9,6 Ticks.
+            assert!((9..=10).contains(&f.fade_in.0), "{f:?}");
+            assert!((9..=10).contains(&f.fade_out.0), "{f:?}");
+            assert_eq!(f.curve, FadeCurve::EqualPower);
+        }
+    }
+
+    #[test]
+    fn only_the_edge_that_was_trimmed_gets_a_fade() {
+        let q = PPQ;
+        // Die Datei endet bei 4q, im Bereich: nur der Anfang ist gekürzt.
+        let f = fades_of(&punched(0, (2 * q, 8 * q)).1);
+        assert!(f[0].fade_in.0 > 0);
+        assert_eq!(f[0].fade_out, Tick::ZERO);
+        // Die Datei beginnt bei 3q, im Bereich, und endet vor dem Ende: nichts gekürzt.
+        let f = fades_of(&punched(3 * q, (2 * q, 8 * q)).1);
+        assert_eq!(f[0].fade_in, Tick::ZERO);
+        assert_eq!(f[0].fade_out, Tick::ZERO);
+        // Die Datei reicht über das Ende des Bereichs hinaus: nur das Ende ist gekürzt.
+        let f = fades_of(&punched(2 * q, (0, 4 * q)).1);
+        assert_eq!(f[0].fade_in, Tick::ZERO);
+        assert!(f[0].fade_out.0 > 0);
+    }
+
+    #[test]
+    fn the_fades_never_exceed_a_very_short_clip() {
+        let (_, plan) = punched(0, (PPQ, PPQ + 6));
+        for f in fades_of(&plan) {
+            let length = placed(&plan)[0].1;
+            assert!(f.fade_in.0 + f.fade_out.0 <= length, "{f:?} {length}");
+        }
+    }
+
+    #[test]
+    fn a_recording_without_punch_has_no_fades() {
+        let mut project = project_with(&[TrackKind::Audio]);
+        armed(&mut project, 0);
+        let mut assets = AssetTable::new();
+        let probed = probe_files(&fake(2.0), &[p("/r/rec-1.wav")]).remove(0);
+        let plan = plan_recording(&mut project, &mut assets, probed, Tick(PPQ), None);
+        assert_eq!(fades_of(&plan), [Fades::NONE]);
     }
 
     #[test]

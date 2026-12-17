@@ -444,6 +444,16 @@ pub struct ClipPlacement {
     pub clip: Clip,
 }
 
+/// Länge der kurzen Blende an einer Schnittkante (Punch, Dehnen), in Sekunden.
+pub const EDGE_FADE_SECONDS: f64 = 0.005;
+
+/// [`EDGE_FADE_SECONDS`] in Ticks ab `at`, über die Tempo Karte, mindestens 1.
+pub fn edge_fade_ticks(project: &Project, at: Tick) -> Tick {
+    let map = &project.tempo_map;
+    let end = map.seconds_to_tick(map.tick_to_seconds(at) + EDGE_FADE_SECONDS);
+    Tick(end.0.saturating_sub(at.0).max(1))
+}
+
 /// Was ein [`ReplaceClipEdit`] tut, für das Label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipEditKind {
