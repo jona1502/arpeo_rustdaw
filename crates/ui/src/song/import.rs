@@ -807,6 +807,7 @@ pub fn plan_new_track_clip(
         content: ClipContent::Audio {
             asset,
             gain_db: 0.0,
+            fades: rustdaw_model::Fades::NONE,
         },
     };
     report.imported += 1;
