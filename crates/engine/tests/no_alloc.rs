@@ -226,6 +226,7 @@ fn render_with_sidechain_and_all_kinds_does_not_allocate() {
         Some(InsertKind::Bitcrusher),
         Some(InsertKind::Gate),
         Some(InsertKind::DeEsser),
+        Some(InsertKind::Denoise),
         Some(InsertKind::Eq),
         Some(InsertKind::Delay),
         Some(InsertKind::Reverb),
@@ -1057,6 +1058,7 @@ fn inserts_on_plan_tracks_neither_allocate_nor_free() {
         Some(InsertKind::Bitcrusher),
         Some(InsertKind::Gate),
         Some(InsertKind::DeEsser),
+        Some(InsertKind::Denoise),
         None,
     ];
     let mut small = vec![0.0f32; 2 * 37];
