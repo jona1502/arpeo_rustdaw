@@ -1123,6 +1123,7 @@ impl Shell {
     pub(crate) fn close_full_mixer(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.full_mixer_open) {
             self.full_mixer.update(cx, |mixer, cx| {
+                mixer.finish_rename(cx);
                 mixer.close_menu(cx);
             });
             cx.notify();
@@ -1486,6 +1487,17 @@ impl Shell {
         if let MixerEvent::Select { track } = *event {
             self.song_page
                 .update(cx, |page, cx| page.select_track(Some(track), cx));
+            return;
+        }
+        // Duplizieren und Löschen laufen über die Song Seite, mit ihrem Undo und ihrer Auswahl.
+        if let MixerEvent::Duplicate { track } = *event {
+            self.song_page
+                .update(cx, |page, cx| page.duplicate_track(track, cx));
+            return;
+        }
+        if let MixerEvent::Delete { track } = *event {
+            self.song_page
+                .update(cx, |page, cx| page.delete_track(track, cx));
             return;
         }
         let Some(edit) = MixerEdit::from_event(self.song_page.read(cx).project(), event) else {
@@ -1909,7 +1921,8 @@ impl Shell {
                 .contains_focused(window, cx),
             piano: self.piano.read(cx).has_focus(window, cx),
             history: self.history_focus.contains_focused(window, cx),
-            mixer: self.mixer.read(cx).has_focus(window, cx),
+            mixer: self.mixer.read(cx).has_focus(window, cx)
+                || self.full_mixer.read(cx).has_focus(window, cx),
         }
     }
 

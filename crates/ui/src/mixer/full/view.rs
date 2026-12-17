@@ -255,6 +255,8 @@ pub struct FullMixerView {
     /// Höhe der Fader Bahn im letzten Bild, für die Mausrechnung.
     fader_h: f32,
     menu: Option<OpenMenu>,
+    /// Kontextmenü und Namenseingabe der Kanalzüge.
+    pub(super) strip: super::strip_menu::StripUi,
     scroll: ScrollHandle,
     /// Zustand des Inspektors, siehe [`crate::mixer::full::inspector`].
     pub inspector: InspectorState,
@@ -286,6 +288,7 @@ impl FullMixerView {
             pans: HashMap::new(),
             fader_h: crate::mixer::full::layout::FADER_MIN_H,
             menu: None,
+            strip: Default::default(),
             scroll: ScrollHandle::new(),
             inspector: InspectorState::default(),
         }
@@ -448,7 +451,7 @@ impl FullMixerView {
 
     /// Schließt ein offenes Menü, liefert `true`, wenn eins offen war (Escape).
     pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.menu.take().is_some();
+        let open = self.menu.take().is_some() | self.strip.close_menu();
         if open {
             cx.notify();
         }
@@ -1084,7 +1087,7 @@ impl FullMixerView {
 
     // ---- Teile eines Kanalzugs ----
 
-    fn header(&self, color: Option<Hsla>, name: SharedString) -> impl IntoElement {
+    fn header(&self, color: Option<Hsla>, name: AnyElement) -> impl IntoElement {
         let t = self.theme;
         div()
             .flex()
@@ -1101,15 +1104,7 @@ impl FullMixerView {
                     .rounded(px(3.0))
                     .bg(color.unwrap_or(Hsla::from(t.text))),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(FONT_LABEL))
-                    .text_color(Hsla::from(t.text))
-                    .child(name),
-            )
+            .child(name)
     }
 
     /// Feld für den Ausgang einer Spur: Main oder der Bus, ein Klick öffnet die Wahl. Der
@@ -1465,7 +1460,6 @@ impl FullMixerView {
         let selected = self.selected == Some(id);
         let opacity = strip_opacity(is_audible(&self.project, id));
         let meter = self.meter_views.get(&Some(id)).cloned();
-        let name = SharedString::from(track.name.clone());
         self.strip_frame(selected)
             .opacity(opacity)
             .id(("full-mixer-strip", id.0 as usize))
@@ -1473,7 +1467,14 @@ impl FullMixerView {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| this.select(id, cx)),
             )
-            .child(self.header(Some(rgb_hsla(track.color)), name))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.select(id, cx);
+                    this.open_strip_menu(id, e.position, cx);
+                }),
+            )
+            .child(self.header(Some(rgb_hsla(track.color)), self.strip_name(track, cx)))
             .child(self.output_box(Some(id), cx))
             .when(sec.inserts != Rows::Hidden, |s| {
                 s.child(self.insert_list(SlotOwner::Track(id), &track.inserts, sec.inserts, cx))
@@ -1603,7 +1604,19 @@ impl FullMixerView {
         };
         let mut strip = self
             .strip_frame(false)
-            .child(self.header(None, SharedString::from("Master")))
+            .child(
+                self.header(
+                    None,
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(FONT_LABEL))
+                        .text_color(Hsla::from(t.text))
+                        .child("Master")
+                        .into_any_element(),
+                ),
+            )
             .child(self.output_box(None, cx));
         if sec.inserts != Rows::Hidden {
             let slots = &self.project.master_inserts;
@@ -1742,6 +1755,7 @@ impl FullMixerView {
 
 impl Render for FullMixerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_rename_focus(window, cx);
         let t = self.theme;
         let area = area_height(f32::from(window.viewport_size().height));
         self.fader_h = fader_height(area, sections(self.tab));
@@ -1754,6 +1768,7 @@ impl Render for FullMixerView {
             .map(|track| self.strip(track, cx).into_any_element())
             .collect();
         let menu = self.menu_element(cx);
+        let strip_menu = self.strip_menu_element(cx);
         let inspector = inspector::view(self, cx);
         let inspector_w = inspector::column_width(&self.inspector);
         let strip_h = fixed_height(sections(self.tab)) + self.fader_h;
@@ -1763,6 +1778,7 @@ impl Render for FullMixerView {
             .size_full()
             .bg(Hsla::from(t.background))
             .children(menu)
+            .children(strip_menu)
             .child(self.subbar(cx))
             .child(
                 div()

@@ -32,6 +32,10 @@ pub enum StripAction {
     ResetFader,
     /// Pan in die Mitte.
     ResetPan,
+    /// Spur duplizieren, nur im Vollbild Mixer.
+    Duplicate,
+    /// Spur löschen, nur im Vollbild Mixer.
+    Delete,
 }
 
 /// Die Einträge des Menüs in Anzeigereihenfolge. Der Master hat keine.
@@ -44,6 +48,20 @@ pub fn strip_menu(kind: StripKind) -> &'static [StripAction] {
             StripAction::ToggleSolo,
             StripAction::ResetFader,
             StripAction::ResetPan,
+        ],
+        StripKind::Master => &[],
+    }
+}
+
+/// Die Einträge des Menüs im Vollbild Mixer, dieselben Spur Befehle wie in der Spurliste. Der
+/// Master hat keine.
+pub fn full_strip_menu(kind: StripKind) -> &'static [StripAction] {
+    match kind {
+        StripKind::Track => &[
+            StripAction::Rename,
+            StripAction::Colors,
+            StripAction::Duplicate,
+            StripAction::Delete,
         ],
         StripKind::Master => &[],
     }
@@ -65,6 +83,8 @@ pub fn action_label(action: StripAction, track: &Track) -> String {
         StripAction::ToggleSolo => checked(track.solo, "Solo"),
         StripAction::ResetFader => "Fader zurücksetzen".to_string(),
         StripAction::ResetPan => "Pan zurücksetzen".to_string(),
+        StripAction::Duplicate => "Duplizieren".to_string(),
+        StripAction::Delete => "Löschen".to_string(),
     }
 }
 
@@ -91,6 +111,8 @@ pub fn action_event(track: &Track, action: StripAction) -> Option<MixerEvent> {
                 to: FADER_RESET_DB,
             })
         }
+        StripAction::Duplicate => Some(MixerEvent::Duplicate { track: id }),
+        StripAction::Delete => Some(MixerEvent::Delete { track: id }),
         StripAction::ResetPan => (track.pan != PAN_RESET).then_some(MixerEvent::Pan {
             track: id,
             from: track.pan,
@@ -135,6 +157,35 @@ mod tests {
                 StripAction::ResetFader,
                 StripAction::ResetPan,
             ]
+        );
+    }
+
+    #[test]
+    fn full_menu_lists_rename_color_duplicate_delete_and_none_for_master() {
+        assert_eq!(
+            full_strip_menu(StripKind::Track),
+            [
+                StripAction::Rename,
+                StripAction::Colors,
+                StripAction::Duplicate,
+                StripAction::Delete,
+            ]
+        );
+        assert!(full_strip_menu(StripKind::Master).is_empty());
+    }
+
+    #[test]
+    fn duplicate_and_delete_are_labelled_and_emit_their_events() {
+        let t = track();
+        assert_eq!(action_label(StripAction::Duplicate, &t), "Duplizieren");
+        assert_eq!(action_label(StripAction::Delete, &t), "Löschen");
+        assert_eq!(
+            action_event(&t, StripAction::Duplicate),
+            Some(MixerEvent::Duplicate { track: TrackId(0) })
+        );
+        assert_eq!(
+            action_event(&t, StripAction::Delete),
+            Some(MixerEvent::Delete { track: TrackId(0) })
         );
     }
 

@@ -82,7 +82,10 @@ impl MixerEdit {
                 MixerEdit::Color(set_color_edit(project, track, color)?)
             }
             // Das Effektfenster und die Auswahl sind Oberfläche, kein Projekt Edit.
-            MixerEvent::OpenEffect { .. } | MixerEvent::Select { .. } => return None,
+            MixerEvent::OpenEffect { .. }
+            | MixerEvent::Select { .. }
+            | MixerEvent::Duplicate { .. }
+            | MixerEvent::Delete { .. } => return None,
             MixerEvent::Bypass { track, slot } => {
                 MixerEdit::Insert(inserts::bypass_edit(project, track, slot)?)
             }
