@@ -743,3 +743,23 @@ fn a_shorter_plan_behind_the_position_wraps_at_once_and_fades_out_the_old_one() 
     let step = max_step(&out);
     assert!(step < 0.03, "groesster Sprung {step}");
 }
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_song_end_shorter_than_the_crossfade_is_ignored() {
+    // Ein Songende unter der Ueberblendung liesse den Strom in winzigen Stuecken kaum hoerbar
+    // haengen. Es wirkt nicht, die Position laeuft weiter. Ab der Ueberblendung gilt es.
+    let mut p = plan(1, vec![hard_left()], vec![region(0, 30, 0, 1.0, 0)]);
+    p.song_end = Some(PLAN_FADE_FRAMES as u64 - 1);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 1000, 256);
+    assert_eq!(pos.read().tick, 1000);
+
+    let mut p = plan(1, vec![hard_left()], vec![region(0, 30, 0, 1.0, 0)]);
+    p.song_end = Some(PLAN_FADE_FRAMES as u64);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 1000, 256);
+    assert_eq!(pos.read().tick, 1000 % PLAN_FADE_FRAMES as u64);
+}
