@@ -4,6 +4,8 @@
 //! Slices (Drum Rack) und die Tempo Erkennung beim Import, siehe
 //! [0029-transients.md](../../../docs/decisions/0029-transients.md).
 
+use crate::{HOP, backtrack, median, spectral_flux};
+
 /// Ein erkannter Einsatz.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transient {
@@ -13,25 +15,139 @@ pub struct Transient {
     pub strength: f32,
 }
 
+/// Fenster des gleitenden Medians und Mittelwerts beiderseits eines Frames, in Sekunden.
+const THRESHOLD_SECONDS: f64 = 0.1;
+/// Mindestabstand zweier Einsätze in Sekunden.
+const MIN_DISTANCE_SECONDS: f64 = 0.03;
+/// Kleinste Schwelle des Flusses.
+const FLOOR: f64 = 1e-3;
+/// Liegt der größte Fluss darunter, gibt es keine Einsätze (Stille, gleichmäßige Töne).
+const SILENCE: f64 = 0.05;
+/// Bereich der Tempo Schätzung in BPM.
+const TEMPO_MIN: f64 = 60.0;
+const TEMPO_MAX: f64 = 200.0;
+
 /// Findet Einsätze in interleaved Samples, aufsteigend nach `frame`.
 ///
-/// `sensitivity` liegt in 0 bis 1 (NaN gilt als 0,5), höhere Werte finden nie weniger
-/// Einsätze. Leer bei Stille, zu kurzer Eingabe, 0 Kanälen oder Abtastrate 0.
+/// Verfahren: Spektralfluss, adaptive Schwelle `Median + k * Mittelwert` über ein gleitendes
+/// Fenster (`k` fällt mit der Empfindlichkeit), Spitzenwahl im Mindestabstand von 30 ms und
+/// Zurückverfolgen zum Beginn des Anstiegs. `sensitivity` liegt in 0 bis 1 (NaN gilt als
+/// 0,5), höhere Werte finden nie weniger Einsätze. Leer bei Stille, zu kurzer Eingabe,
+/// 0 Kanälen oder Abtastrate 0. Nicht für den Audio Thread (allokiert).
 pub fn detect_transients(
     samples: &[f32],
     channels: usize,
     sample_rate: u32,
     sensitivity: f32,
 ) -> Vec<Transient> {
-    let _ = (samples, channels, sample_rate, sensitivity);
-    Vec::new()
+    if channels == 0 || sample_rate == 0 {
+        return Vec::new();
+    }
+    let mono: Vec<f32> = samples
+        .chunks_exact(channels)
+        .map(|f| {
+            f.iter()
+                .map(|&s| if s.is_finite() { s } else { 0.0 })
+                .sum::<f32>()
+                / channels as f32
+        })
+        .collect();
+    let Some(flux) = spectral_flux(&mono) else {
+        return Vec::new();
+    };
+    let max_flux = flux.iter().copied().fold(0.0, f64::max);
+    if max_flux <= SILENCE {
+        return Vec::new();
+    }
+    let sensitivity = if sensitivity.is_nan() {
+        0.5
+    } else {
+        f64::from(sensitivity.clamp(0.0, 1.0))
+    };
+    let k = 1.0 + 6.0 * (1.0 - sensitivity);
+    let per_second = f64::from(sample_rate) / HOP as f64;
+    let half = (THRESHOLD_SECONDS * per_second) as usize;
+    let min_distance = ((MIN_DISTANCE_SECONDS * per_second).ceil() as usize).max(1);
+
+    let mut out: Vec<Transient> = Vec::new();
+    for (i, &value) in flux.iter().enumerate() {
+        let (from, to) = (i.saturating_sub(half), (i + half + 1).min(flux.len()));
+        let local = &flux[from..to];
+        let mean = local.iter().sum::<f64>() / local.len() as f64;
+        let threshold = (median(local) + k * mean)
+            .max(FLOOR)
+            .max((0.02 + 0.2 * (1.0 - sensitivity)) * max_flux);
+        if value <= threshold {
+            continue;
+        }
+        // Die Spitzenwahl hängt nicht von der Schwelle ab, das hält die Zählung monoton.
+        let (lo, hi) = (
+            i.saturating_sub(min_distance),
+            (i + min_distance + 1).min(flux.len()),
+        );
+        if flux[lo..i].iter().all(|&v| v <= value) && flux[i + 1..hi].iter().all(|&v| v < value) {
+            let frame = backtrack(&mono, i * HOP) as u64;
+            if out.last().is_none_or(|l| l.frame < frame) {
+                out.push(Transient {
+                    frame,
+                    strength: (value / max_flux) as f32,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Schätzt das Tempo in BPM (60 bis 200) aus den Abständen der Einsätze, `None` bei zu wenigen
 /// Einsätzen oder ohne klare Häufung.
+///
+/// Histogramm der Abstände zu den nächsten drei Einsätzen (Gewicht Stärken Produkt durch
+/// Abstand in Einsätzen), geglättet über Nachbarfächer; das Ergebnis ist der gewichtete
+/// Mittelwert um das Maximum, auf 0,1 gerundet.
 pub fn estimate_tempo(transients: &[Transient], sample_rate: u32) -> Option<f32> {
-    let _ = (transients, sample_rate);
-    None
+    if sample_rate == 0 || transients.len() < 4 {
+        return None;
+    }
+    let rate = f64::from(sample_rate);
+    // (bpm, Gewicht) je Abstand im Suchbereich.
+    let mut votes: Vec<(f64, f64)> = Vec::new();
+    for (i, a) in transients.iter().enumerate() {
+        for (n, b) in transients.iter().skip(i + 1).take(3).enumerate() {
+            let seconds = b.frame.saturating_sub(a.frame) as f64 / rate;
+            if seconds <= 0.0 {
+                continue;
+            }
+            let bpm = 60.0 / seconds;
+            if (TEMPO_MIN..=TEMPO_MAX).contains(&bpm) {
+                votes.push((bpm, f64::from(a.strength * b.strength) / (n + 1) as f64));
+            }
+        }
+    }
+    let score = |center: f64| -> f64 {
+        votes
+            .iter()
+            .filter(|(b, _)| (b - center).abs() <= 2.0)
+            .map(|(b, w)| w * (1.0 - (b - center).abs() / 2.5))
+            .sum()
+    };
+    let mut best = (0.0, 0.0);
+    let mut c = TEMPO_MIN;
+    while c <= TEMPO_MAX {
+        let s = score(c);
+        if s > best.1 {
+            best = (c, s);
+        }
+        c += 0.5;
+    }
+    if best.1 <= 0.0 {
+        return None;
+    }
+    let (sum, weight) = votes
+        .iter()
+        .filter(|(b, _)| (b - best.0).abs() <= 2.0)
+        .fold((0.0, 0.0), |(s, w), (b, v)| (s + b * v, w + v));
+    let bpm = (sum / weight * 10.0).round() / 10.0;
+    bpm.is_finite().then_some(bpm as f32)
 }
 
 #[cfg(test)]
@@ -106,7 +222,8 @@ mod tests {
         let x: Vec<f32> = (0..100_000)
             .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / RATE as f32).sin() * 0.5)
             .collect();
-        assert!(detect_transients(&x, 1, RATE, 1.0).len() <= 1);
+        let f = detect_transients(&x, 1, RATE, 1.0);
+        assert!(f.len() <= 1, "{f:?}");
     }
 
     #[test]
