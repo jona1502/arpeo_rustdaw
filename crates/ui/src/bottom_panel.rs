@@ -16,11 +16,18 @@ pub enum BottomTab {
     PianoRoll,
     /// Verlauf der Änderungen mit Sprung zu einem früheren Zustand.
     History,
+    /// Metering mit Master Pegeln, Lautheit und Überblick über alle Spuren.
+    Metering,
 }
 
 impl BottomTab {
     /// Alle Reiter in der Reihenfolge der Reiterleiste.
-    pub const ALL: [BottomTab; 3] = [BottomTab::Mixer, BottomTab::PianoRoll, BottomTab::History];
+    pub const ALL: [BottomTab; 4] = [
+        BottomTab::Mixer,
+        BottomTab::PianoRoll,
+        BottomTab::History,
+        BottomTab::Metering,
+    ];
 
     /// Beschriftung in der Reiterleiste.
     pub fn title(self) -> &'static str {
@@ -28,6 +35,7 @@ impl BottomTab {
             BottomTab::Mixer => "Mixer",
             BottomTab::PianoRoll => "Piano Roll",
             BottomTab::History => "Verlauf",
+            BottomTab::Metering => "Metering",
         }
     }
 }

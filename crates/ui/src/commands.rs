@@ -117,6 +117,8 @@ pub const VIEW_PIANO_ROLL: CommandId = CommandId("view.piano_roll");
 pub const VIEW_TOGGLE_GHOSTS: CommandId = CommandId("view.toggle_ghosts");
 /// Kennung: Verlauf im unteren Bereich zeigen oder ausblenden.
 pub const VIEW_HISTORY: CommandId = CommandId("view.history");
+/// Metering Panel im unteren Dock öffnen.
+pub const VIEW_METERING: CommandId = CommandId("view.metering");
 /// Kennung: zur Song Seite wechseln.
 pub const VIEW_PAGE_SONG: CommandId = CommandId("view.page_song");
 /// Kennung: zur Beat Seite wechseln.
@@ -173,7 +175,7 @@ pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 46] = [
+    const DEFAULTS: [CommandInfo; 47] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -255,6 +257,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: VIEW_HISTORY,
             title: "Verlauf anzeigen",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_METERING,
+            title: "Metering anzeigen",
             category: "Ansicht",
             default_keys: &[],
         },
