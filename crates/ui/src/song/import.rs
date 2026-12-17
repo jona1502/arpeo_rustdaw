@@ -902,7 +902,7 @@ pub fn length_in_ticks(project: &Project, start: Tick, seconds: f64) -> Tick {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{ClipContent, PPQ, TempoMap, TimeSig, TrackKind};
+    use rustdaw_model::{ClipContent, FadeCurve, Fades, PPQ, TempoMap, TimeSig, TrackKind};
 
     /// Leseschicht für Tests: feste Antworten je Dateiname.
     struct FakeProbe {
@@ -2097,6 +2097,71 @@ mod tests {
         // Eine Aufnahme, die nach dem Bereich beginnt, auch nicht.
         let (_, plan) = punched(10 * q, (4 * q, 6 * q));
         assert!(plan.edit.is_none());
+    }
+
+    fn fades_of(plan: &ImportPlan) -> Vec<Fades> {
+        plan.edit
+            .as_ref()
+            .map(|e| {
+                e.entries
+                    .iter()
+                    .map(|e| match e.clip.content {
+                        ClipContent::Audio { fades, .. } => fades,
+                        ClipContent::Midi { .. } => panic!("Audio"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_punch_inside_the_recording_fades_both_trimmed_edges_by_five_ms() {
+        let q = PPQ;
+        let (_, plan) = punched(0, (q, 3 * q));
+        let fades = fades_of(&plan);
+        assert_eq!(fades.len(), 2);
+        for f in fades {
+            // 5 ms bei 120 BPM sind 9,6 Ticks.
+            assert!((9..=10).contains(&f.fade_in.0), "{f:?}");
+            assert!((9..=10).contains(&f.fade_out.0), "{f:?}");
+            assert_eq!(f.curve, FadeCurve::EqualPower);
+        }
+    }
+
+    #[test]
+    fn only_the_edge_that_was_trimmed_gets_a_fade() {
+        let q = PPQ;
+        // Die Datei endet bei 4q, im Bereich: nur der Anfang ist gekürzt.
+        let f = fades_of(&punched(0, (2 * q, 8 * q)).1);
+        assert!(f[0].fade_in.0 > 0);
+        assert_eq!(f[0].fade_out, Tick::ZERO);
+        // Die Datei beginnt bei 3q, im Bereich, und endet vor dem Ende: nichts gekürzt.
+        let f = fades_of(&punched(3 * q, (2 * q, 8 * q)).1);
+        assert_eq!(f[0].fade_in, Tick::ZERO);
+        assert_eq!(f[0].fade_out, Tick::ZERO);
+        // Die Datei reicht über das Ende des Bereichs hinaus: nur das Ende ist gekürzt.
+        let f = fades_of(&punched(2 * q, (0, 4 * q)).1);
+        assert_eq!(f[0].fade_in, Tick::ZERO);
+        assert!(f[0].fade_out.0 > 0);
+    }
+
+    #[test]
+    fn the_fades_never_exceed_a_very_short_clip() {
+        let (_, plan) = punched(0, (PPQ, PPQ + 6));
+        for f in fades_of(&plan) {
+            let length = placed(&plan)[0].1;
+            assert!(f.fade_in.0 + f.fade_out.0 <= length, "{f:?} {length}");
+        }
+    }
+
+    #[test]
+    fn a_recording_without_punch_has_no_fades() {
+        let mut project = project_with(&[TrackKind::Audio]);
+        armed(&mut project, 0);
+        let mut assets = AssetTable::new();
+        let probed = probe_files(&fake(2.0), &[p("/r/rec-1.wav")]).remove(0);
+        let plan = plan_recording(&mut project, &mut assets, probed, Tick(PPQ), None);
+        assert_eq!(fades_of(&plan), [Fades::NONE]);
     }
 
     #[test]
