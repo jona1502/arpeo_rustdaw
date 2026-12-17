@@ -83,6 +83,7 @@ pub fn example_list() -> DeviceList {
             named("Mock Line In", &[48_000, 96_000], None),
             alsa("front:CARD=Mock,DEV=0", &[48_000], None),
         ],
+        midi_inputs: Vec::new(),
         notice: None,
     }
 }
@@ -104,6 +105,7 @@ impl MockDevices {
                     sample_rate: Some(48_000),
                     buffer: Some(128),
                     input_channels: None,
+                    midi_input: None,
                 },
                 queue: VecDeque::new(),
             }),
@@ -257,6 +259,7 @@ mod tests {
             sample_rate: Some(44_100),
             buffer: Some(256),
             input_channels: None,
+            midi_input: None,
         };
         devices.apply(&wanted);
         let events = drain(&devices);

@@ -25,7 +25,7 @@ required-features = ["gui"]
 
 [features]
 default = ["audio"]
-audio = ["dep:cpal", "dep:audio_thread_priority"]
+audio = ["dep:cpal", "dep:audio_thread_priority", "dep:midir"]
 gui = ["dep:rustdaw-ui", "dep:symphonia", "audio"]
 
 [dependencies]
@@ -41,4 +41,5 @@ hound.workspace = true
 rtrb.workspace = true
 symphonia = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
+midir = { workspace = true, optional = true }
 audio_thread_priority = { workspace = true, optional = true }

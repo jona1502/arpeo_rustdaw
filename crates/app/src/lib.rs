@@ -30,6 +30,7 @@ pub mod loudness_port;
 pub mod master_model;
 pub mod master_sync;
 pub mod metronome;
+pub mod midi_input;
 pub mod offline;
 #[cfg(feature = "gui")]
 pub mod peak_detail;

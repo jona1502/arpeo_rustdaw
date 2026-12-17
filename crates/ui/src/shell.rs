@@ -422,6 +422,16 @@ impl ShellState {
         self.link.set_monitor(track, on);
     }
 
+    /// Setzt die Spur, die ein MIDI Eingang spielt (ADR 0045).
+    pub fn set_live_target(&mut self, track: Option<usize>) {
+        self.link.set_live_target(track);
+    }
+
+    /// Die Noten, die ein MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
+    pub fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
+        self.link.take_played_notes()
+    }
+
     /// Spielt eine Live Note auf dem Instrument einer Spur (ADR 0045).
     pub fn live_note(&mut self, msg: crate::link::LiveMsg) {
         self.link.live_note(msg);
@@ -474,6 +484,8 @@ pub struct Shell {
     capture_epoch: Instant,
     /// Ziel der Live Noten (ADR 0045).
     live: LiveRouter,
+    /// Die Spur, die der Engine zuletzt als Ziel des MIDI Eingangs gemeldet wurde.
+    midi_target: Option<Option<usize>>,
     mode: ThemeMode,
     theme: Theme,
     state: ShellState,
@@ -748,6 +760,7 @@ impl Shell {
             capture: CaptureRing::new(),
             capture_epoch: Instant::now(),
             live: LiveRouter::new(),
+            midi_target: None,
             chrome: ChromeState::new(AudioInfo::mock()),
             audio_settings: AudioHost::default(),
             _grid_commands: grid_commands,
@@ -818,6 +831,7 @@ impl Shell {
         }
         self.sync_chords(cx);
         self.sync_typing(cx);
+        self.sync_midi(cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         let expired = self
@@ -2105,6 +2119,26 @@ impl Shell {
         }
     }
 
+    /// Meldet der Engine das Ziel des MIDI Eingangs (bei Änderung) und nimmt die Noten, die er
+    /// gespielt hat, in den Erfassen Ring auf (ADR 0045, ADR 0044).
+    fn sync_midi(&mut self, cx: &mut Context<Self>) {
+        let page = self.song_page.read(cx);
+        let project = page.project();
+        let target = target_of(
+            project,
+            self.piano.read(cx).open_track(),
+            page.selected_track(),
+        )
+        .and_then(|id| project.tracks.iter().position(|t| t.id == id));
+        if self.midi_target != Some(target) {
+            self.midi_target = Some(target);
+            self.state.set_live_target(target);
+        }
+        for (pitch, velocity) in self.state.take_played_notes() {
+            self.record_live_note(pitch, velocity, cx);
+        }
+    }
+
     /// Lässt alle Stimmen der zuletzt gespielten Spur ausklingen (ADR 0045).
     fn stop_live(&mut self, cx: &mut Context<Self>) {
         for msg in self.live.stop(self.song_page.read(cx).project()) {
@@ -3005,6 +3039,18 @@ mod tests {
         s.live_note(on);
         s.live_note(LiveMsg::AllOff { track: 1 });
         assert_eq!(probe.live(), [on, LiveMsg::AllOff { track: 1 }]);
+    }
+
+    #[test]
+    fn the_midi_target_and_played_notes_pass_through_the_link() {
+        let (mut s, probe) = state();
+        s.set_live_target(Some(3));
+        s.set_live_target(None);
+        assert_eq!(probe.targets(), [Some(3), None]);
+        probe.push_played(60, 100);
+        probe.push_played(60, 0);
+        assert_eq!(s.take_played_notes(), [(60, 100), (60, 0)]);
+        assert_eq!(s.take_played_notes(), []);
     }
 
     #[test]

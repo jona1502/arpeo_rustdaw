@@ -279,6 +279,7 @@ mod tests {
                 caps("Mikro", true, &[48_000], None),
                 caps("Line", false, &[48_000], None),
             ],
+            midi_inputs: Vec::new(),
             notice: None,
         }
     }
@@ -441,6 +442,7 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: Some(256),
             input_channels: None,
+            midi_input: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection, wanted);
@@ -455,6 +457,7 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: None,
             input_channels: None,
+            midi_input: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection.output.as_deref(), Some("Intern"));
@@ -507,6 +510,7 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: None,
             input_channels: Some(key.into()),
+            midi_input: None,
         };
         let kept = resolve_selection(&l, &with("Mikro", "mono3")).selection;
         assert_eq!(kept.input_channels.as_deref(), Some("mono3"));
@@ -529,6 +533,7 @@ mod tests {
             sample_rate: Some(44_100),
             buffer: None,
             input_channels: None,
+            midi_input: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection.input.as_deref(), Some("Mikro"));
@@ -543,6 +548,7 @@ mod tests {
             sample_rate: Some(96_000),
             buffer: Some(1024),
             input_channels: None,
+            midi_input: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection.sample_rate, Some(48_000));
@@ -556,6 +562,7 @@ mod tests {
             host: "ALSA".into(),
             outputs: Vec::new(),
             inputs: Vec::new(),
+            midi_inputs: Vec::new(),
             notice: None,
         };
         let wanted = AudioSelection {
@@ -564,6 +571,7 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: Some(128),
             input_channels: None,
+            midi_input: None,
         };
         let r = resolve_selection(&empty, &wanted);
         assert_eq!(r.selection, wanted);
@@ -579,6 +587,7 @@ mod tests {
             sample_rate: Some(96_000),
             buffer: None,
             input_channels: None,
+            midi_input: None,
         };
         let r = resolve_selection(&l, &wanted);
         assert!(

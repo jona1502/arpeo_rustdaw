@@ -30,6 +30,7 @@ use crate::audio_conf::AudioConf;
 use crate::capture::{CaptureWorker, Saved};
 use crate::input_channels::InputChannels;
 use crate::loudness::{LoudnessReader, LoudnessWorker};
+use crate::midi_input::{MidiBackend, MidiHub, NoMidi};
 use crate::plan_link::PlanInbox;
 #[cfg(feature = "audio")]
 use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
@@ -771,6 +772,8 @@ pub struct BridgeCore {
     monitor_slot: MonitorSlot,
     /// Die Schreibseite des Live Noten Rings der aktuellen Engine (ADR 0045).
     live_slot: LiveSlot,
+    /// Wahl und Überwachung des MIDI Eingangs (ADR 0045).
+    midi: MidiHub,
     /// Schalter des Monitorings der aktuellen Engine.
     monitor: Option<MonitorControl>,
     /// Überwachte Plan Spuren, für eine neue Engine.
@@ -810,6 +813,7 @@ impl BridgeCore {
                 }
             })
             .collect();
+        let live_slot = LiveSlot::default();
         let core = Self {
             playhead: engine.playhead(),
             meters: engine.meters(),
@@ -844,7 +848,8 @@ impl BridgeCore {
             output_buffer: 0,
             engine_latency: 0,
             monitor_slot: Arc::default(),
-            live_slot: Arc::default(),
+            live_slot: Arc::clone(&live_slot),
+            midi: MidiHub::new(Box::new(NoMidi), live_slot),
             monitor: None,
             monitored: std::collections::BTreeSet::new(),
             generation: 0,
@@ -979,6 +984,43 @@ impl BridgeCore {
     /// Der Platz der Schreibseite des Live Noten Rings, zum Mitnehmen in einen MIDI Thread.
     pub fn live_slot(&self) -> LiveSlot {
         Arc::clone(&self.live_slot)
+    }
+
+    /// Setzt den Zugang zu den MIDI Ports (der Start mit Audio nimmt `midir`).
+    pub fn set_midi_backend(&mut self, backend: Box<dyn MidiBackend>) {
+        let input = self.midi.input().map(str::to_owned);
+        self.midi = MidiHub::new(backend, Arc::clone(&self.live_slot));
+        self.midi.set_input(input);
+    }
+
+    /// Der gewählte MIDI Eingang, `None` ist aus.
+    pub fn midi_input(&self) -> Option<&str> {
+        self.midi.input()
+    }
+
+    /// Wählt den MIDI Eingang, `None` ist aus.
+    pub fn set_midi_input(&mut self, name: Option<String>) {
+        self.midi.set_input(name);
+    }
+
+    /// Setzt die Spur (Index der Plan Spur), die der MIDI Eingang spielt.
+    pub fn set_live_target(&self, track: Option<usize>) {
+        self.midi.set_target(track);
+    }
+
+    /// Sieht nach dem MIDI Port (siehe [`MidiHub::poll`]).
+    pub fn poll_midi(&mut self, now: std::time::Instant) {
+        self.midi.poll(now);
+    }
+
+    /// Meldungen des MIDI Eingangs für die Statuszeile.
+    pub fn take_midi_status(&mut self) -> Vec<String> {
+        self.midi.take_status()
+    }
+
+    /// Noten, die der MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
+    pub fn take_midi_played(&mut self) -> Vec<(u8, u8)> {
+        self.midi.take_played()
     }
 
     /// Schickt ein Live Ereignis an die aktuelle Engine, `false` wenn es verloren ging.
@@ -1596,6 +1638,7 @@ impl EngineBridge {
             .recv()
             .map_err(|_| "der Audio Thread ist nicht erreichbar".to_owned())??;
         core.adopt(handle);
+        core.set_midi_backend(Box::new(crate::midi_input::MidirBackend));
         core.set_output_buffer(opened.buffer);
         eprintln!(
             "rustdaw: Ausgabe {} mit {} Hz, {} Kanaele",
@@ -1695,6 +1738,14 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
 
     fn live_note(&mut self, msg: rustdaw_ui::link::LiveMsg) {
         self.core.borrow().live_note(live_of(msg));
+    }
+
+    fn set_live_target(&mut self, track: Option<usize>) {
+        self.core.borrow().set_live_target(track);
+    }
+
+    fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
+        self.core.borrow_mut().take_midi_played()
     }
 
     fn set_audio_log(&mut self, minutes: u32) {

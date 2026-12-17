@@ -61,6 +61,8 @@ pub struct DeviceList {
     pub outputs: Vec<DeviceCaps>,
     /// Eingabegeräte.
     pub inputs: Vec<DeviceCaps>,
+    /// Namen der MIDI Eingänge (ohne Adresse), siehe ADR 0045.
+    pub midi_inputs: Vec<String>,
     /// Ein Hinweis zur Liste, etwa dass PipeWire nicht erreichbar war und nur ALSA Geräte da
     /// sind.
     pub notice: Option<String>,
@@ -110,6 +112,8 @@ pub struct AudioSelection {
     /// `None` für die Voreinstellung (Mono 1 bei einem Kanal, sonst Stereo 1+2). Das Format
     /// gehört der app (`audio.conf`), das Fenster reicht den Schlüssel nur durch.
     pub input_channels: Option<String>,
+    /// Gewählter MIDI Eingang (Name des Ports ohne Adresse), `None` ist aus (ADR 0045).
+    pub midi_input: Option<String>,
 }
 
 /// Was der laufende Stream misst. Beides kann fehlen, solange noch kein Block lief oder der

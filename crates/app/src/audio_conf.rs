@@ -1,7 +1,7 @@
 //! Gemerkte Audio Auswahl in `$XDG_CONFIG_HOME/rustdaw/audio.conf`.
 //!
 //! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate`,
-//! `buffer` und `input_channels` (`mono1`, `stereo1`, …). Sie enthält nur Gerätenamen und
+//! `buffer`, `input_channels` (`mono1`, `stereo1`, …) und `midi_input` (Name des MIDI Eingangs). Sie enthält nur Gerätenamen und
 //! Zahlen. Gelesen wird beim Start, geschrieben nach einem erfolgreichen Anwenden, beides im Oberflächen Thread und nie im Audio Thread.
 //! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
 
@@ -24,6 +24,8 @@ pub struct AudioConf {
     /// Welche Eingangskanäle aufgenommen und mitgehört werden. `None` heißt Voreinstellung
     /// (Mono 1 bei einem Kanal, sonst Stereo 1+2).
     pub input_channels: Option<InputChannels>,
+    /// Name des MIDI Eingangs (ohne Adresse, siehe `midi_input::stable_name`). `None` heißt aus.
+    pub midi_input: Option<String>,
 }
 
 /// Eine gelesene Konfiguration samt Warnungen über Zeilen, die nicht zu gebrauchen waren.
@@ -57,6 +59,7 @@ pub fn parse(text: &str) -> Loaded {
         match key {
             "output" => conf.output = device_value(value),
             "input" => conf.input = device_value(value),
+            "midi_input" => conf.midi_input = (!value.is_empty()).then(|| value.to_owned()),
             "sample_rate" | "buffer" => match number_value(value) {
                 Some(n) => {
                     if key == "buffer" {
@@ -128,6 +131,7 @@ pub fn render(conf: &AudioConf) -> String {
     line("sample_rate", conf.sample_rate.map(|n| n.to_string()));
     line("buffer", conf.buffer.map(|n| n.to_string()));
     line("input_channels", conf.input_channels.map(|c| c.key()));
+    line("midi_input", conf.midi_input.as_ref().map(one_line));
     out
 }
 
@@ -254,7 +258,36 @@ mod tests {
             sample_rate: Some(44_100),
             buffer: Some(256),
             input_channels: Some(InputChannels::Mono(1)),
+            midi_input: Some("Keystation 49:Keystation 49 MIDI 1".into()),
         }
+    }
+
+    #[test]
+    fn the_midi_input_round_trips_and_empty_means_off() {
+        let conf = full();
+        assert_eq!(parse(&render(&conf)).conf.midi_input, conf.midi_input);
+        assert_eq!(parse("midi_input=\n").conf.midi_input, None);
+        assert_eq!(parse("output=x\n").conf.midi_input, None);
+        assert_eq!(
+            parse("midi_input = Pad = 2\n").conf.midi_input.as_deref(),
+            Some("Pad = 2")
+        );
+    }
+
+    #[test]
+    fn render_onto_replaces_the_midi_input_line_in_place() {
+        let old = "# mein Kommentar\nmidi_input=Alt\ninput=Mikro\n";
+        let conf = AudioConf {
+            midi_input: Some("Neu".into()),
+            input: Some("Mikro".into()),
+            ..AudioConf::default()
+        };
+        let out = render_onto(old, &conf);
+        assert!(
+            out.starts_with("# mein Kommentar\nmidi_input=Neu\ninput=Mikro\n"),
+            "{out}"
+        );
+        assert_eq!(out.matches("midi_input").count(), 1);
     }
 
     #[test]
@@ -463,10 +496,11 @@ mod tests {
             sample_rate: Some(48_000),
             buffer: Some(128),
             input_channels: None,
+            midi_input: None,
         };
         assert_eq!(
             render_onto(existing, &conf),
-            "# von Hand\noutput=pw-node:alsa_output.usb-Volt\nfarbe=rot\n\n# Puffer\nbuffer=128\nzukunft = 1\ninput=\nsample_rate=48000\ninput_channels=\n"
+            "# von Hand\noutput=pw-node:alsa_output.usb-Volt\nfarbe=rot\n\n# Puffer\nbuffer=128\nzukunft = 1\ninput=\nsample_rate=48000\ninput_channels=\nmidi_input=\n"
         );
         assert_eq!(parse(&render_onto(existing, &conf)).conf, conf);
     }

@@ -138,6 +138,19 @@ pub trait EngineLink: 'static {
         let _ = msg;
     }
 
+    /// Setzt die Spur (Index in `Project::tracks`), die ein MIDI Eingang spielt, `None` ohne
+    /// Ziel. Die Oberfläche ruft es bei jeder Änderung auf, der MIDI Thread liest es selbst
+    /// (ADR 0045). Wer keinen MIDI Eingang hat, ignoriert es (Voreinstellung).
+    fn set_live_target(&mut self, track: Option<usize>) {
+        let _ = track;
+    }
+
+    /// Die Noten, die ein MIDI Eingang seit dem letzten Aufruf gespielt hat (Tonhöhe, Anschlag,
+    /// 0 beim Loslassen), für den Erfassen Ring (ADR 0044). Die Engine hat sie schon bekommen.
+    fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
+        Vec::new()
+    }
+
     /// Teilt der Engine einen Reglerwert eines Insert Effekts mit: Spur `track`, Platz `slot`
     /// (0 ist A), Art `kind` und Parameter `index` in der Reihenfolge der Engine
     /// ([`crate::fx_params`]), `value` schon geklemmt.
@@ -185,6 +198,8 @@ mod recording {
         loop_ranges: Vec<Option<(Tick, Tick)>>,
         monitors: Vec<(usize, bool)>,
         live: Vec<LiveMsg>,
+        targets: Vec<Option<usize>>,
+        played: Vec<(u8, u8)>,
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
         record_calls: Vec<&'static str>,
@@ -225,6 +240,16 @@ mod recording {
 
         pub(crate) fn insert_params(&self) -> Vec<InsertParam> {
             self.0.borrow().insert_params.clone()
+        }
+
+        /// Die Aufrufe von `set_live_target` in Reihenfolge.
+        pub(crate) fn targets(&self) -> Vec<Option<usize>> {
+            self.0.borrow().targets.clone()
+        }
+
+        /// Stellt eine gespielte Note für `take_played_notes` bereit.
+        pub(crate) fn push_played(&self, pitch: u8, velocity: u8) {
+            self.0.borrow_mut().played.push((pitch, velocity));
         }
 
         /// Die Aufrufe von `live_note` in Reihenfolge.
@@ -278,6 +303,14 @@ mod recording {
 
         fn live_note(&mut self, msg: LiveMsg) {
             self.0.borrow_mut().live.push(msg);
+        }
+
+        fn set_live_target(&mut self, track: Option<usize>) {
+            self.0.borrow_mut().targets.push(track);
+        }
+
+        fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
+            std::mem::take(&mut self.0.borrow_mut().played)
         }
 
         fn start_recording(&mut self) {

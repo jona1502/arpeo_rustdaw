@@ -53,6 +53,7 @@ pub struct AudioSettings {
     output: Entity<Dropdown>,
     input: Entity<Dropdown>,
     channels: Entity<Dropdown>,
+    midi: Entity<Dropdown>,
     rate: Entity<Dropdown>,
     buffer: Entity<Dropdown>,
 }
@@ -76,8 +77,14 @@ impl AudioSettings {
                     .on_layer(layer::MODAL)
             })
         };
-        let (output, input, channels, rate, buffer) =
-            (field(cx), field(cx), field(cx), field(cx), field(cx));
+        let (output, input, channels, midi, rate, buffer) = (
+            field(cx),
+            field(cx),
+            field(cx),
+            field(cx),
+            field(cx),
+            field(cx),
+        );
         cx.subscribe(&output, |this, _, event: &DropdownEvent, cx| {
             let DropdownEvent::Selected(ix) = *event;
             if this.model.choose_output(ix) {
@@ -95,6 +102,13 @@ impl AudioSettings {
         cx.subscribe(&channels, |this, _, event: &DropdownEvent, cx| {
             let DropdownEvent::Selected(ix) = *event;
             if this.model.choose_channels(ix) {
+                this.sync(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&midi, |this, _, event: &DropdownEvent, cx| {
+            let DropdownEvent::Selected(ix) = *event;
+            if this.model.choose_midi(ix) {
                 this.sync(cx);
             }
         })
@@ -120,6 +134,7 @@ impl AudioSettings {
             output,
             input,
             channels,
+            midi,
             rate,
             buffer,
         }
@@ -164,6 +179,7 @@ impl AudioSettings {
             &self.output,
             &self.input,
             &self.channels,
+            &self.midi,
             &self.rate,
             &self.buffer,
         ] {
@@ -179,6 +195,7 @@ impl AudioSettings {
             (&self.output, m.output_items(), m.output_selected()),
             (&self.input, m.input_items(), m.input_selected()),
             (&self.channels, m.channel_items(), m.channel_selected()),
+            (&self.midi, m.midi_items(), m.midi_selected()),
             (&self.rate, m.rate_items(), m.rate_selected()),
             (&self.buffer, m.buffer_items(), m.buffer_selected()),
         ];
@@ -453,6 +470,12 @@ impl Render for AudioSettings {
                         Some("Mono wird mittig gespielt"),
                         &t,
                         field_with_line(self.channels.clone(), m.input_channels_text()),
+                    ))
+                    .child(row(
+                        "MIDI Eingang",
+                        Some("spielt das Instrument der gewählten MIDI Spur"),
+                        &t,
+                        field_with_line(self.midi.clone(), m.midi_text()),
                     ))
                     .children(advanced.map(|toggle| div().pl(px(LABEL_W)).child(toggle)))
                     .child(row("Sample Rate", None, &t, self.rate.clone()))
