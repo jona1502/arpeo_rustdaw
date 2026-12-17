@@ -162,9 +162,10 @@ impl Drop for DiskStream {
 }
 
 impl StreamReader {
-    /// Füllt `out` mit verschränkten Stereo Samples und liefert die Zahl der Frames. Weniger als
-    /// gefragt heißt Unterlauf (gezählt) oder Dateiende (nicht gezählt). Nur Atomics und Ring.
-    pub fn read(&mut self, out: &mut [f32]) -> usize {
+    /// Übernimmt eine quittierte Suche (verwirft veraltete Samples). Liefert `true`, wenn der
+    /// Leser auf der gewünschten Position steht und `read` Daten liefern kann, `false` solange
+    /// eine Suche aussteht. Nur Atomics und Ring, zählt keinen Unterlauf.
+    pub fn poll(&mut self) -> bool {
         let sh = &*self.shared;
         let s1 = sh.seq.load(Ordering::Acquire);
         let acked = sh.ack_gen.load(Ordering::Relaxed);
@@ -172,7 +173,7 @@ impl StreamReader {
         let stale_end = sh.stale_end.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
         if s1 & 1 == 1 || sh.seq.load(Ordering::Relaxed) != s1 {
-            return self.underrun();
+            return false;
         }
         if acked != self.generation {
             let skip = stale_end.saturating_sub(self.popped) as usize;
@@ -185,15 +186,32 @@ impl StreamReader {
                     self.popped += n as u64;
                 }
                 if (stale_end.saturating_sub(self.popped)) > 0 {
-                    return self.underrun();
+                    return false;
                 }
             }
             self.generation = acked;
             self.pos = ack_pos;
         }
-        if sh.want_gen.load(Ordering::Acquire) != self.generation {
+        sh.want_gen.load(Ordering::Acquire) == self.generation
+    }
+
+    /// Fordert eine Suche an, ohne den Lese Thread zu wecken (kein Syscall, für den Audio
+    /// Thread). Der Lese Thread schaut spätestens nach `IDLE` (5 ms) nach. Bis [`poll`] wieder
+    /// `true` meldet, liefert `read` nichts.
+    ///
+    /// [`poll`]: StreamReader::poll
+    pub fn seek(&mut self, frame: u64) {
+        self.shared.want_pos.store(frame, Ordering::Relaxed);
+        self.shared.want_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Füllt `out` mit verschränkten Stereo Samples und liefert die Zahl der Frames. Weniger als
+    /// gefragt heißt Unterlauf (gezählt) oder Dateiende (nicht gezählt). Nur Atomics und Ring.
+    pub fn read(&mut self, out: &mut [f32]) -> usize {
+        if !self.poll() {
             return self.underrun();
         }
+        let sh = &*self.shared;
         let eof = sh.eof.load(Ordering::Acquire);
         let want = out.len() / 2 * 2;
         // Nur ganze Frames, damit links und rechts nie verrutschen.
@@ -405,6 +423,25 @@ mod tests {
         let got = read_frames(&mut r, 500);
         assert_eq!(got, expect[40_000..41_000]);
         assert_eq!(r.position(), 20_500);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn reader_seek_without_wake_reaches_new_position() {
+        let path = temp_wav(30_000, 2);
+        let expect = reference(&path);
+        let (_s, mut r) = DiskStream::open(&path, 0.1).unwrap();
+        assert_eq!(read_frames(&mut r, 100), expect[..200]);
+        r.seek(12_000);
+        assert!(!r.poll(), "seek pending until acknowledged");
+        assert_eq!(r.read(&mut [0.0; 8]), 0);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !r.poll() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(r.poll());
+        assert_eq!(r.position(), 12_000);
+        assert_eq!(read_frames(&mut r, 300), expect[24_000..24_600]);
         std::fs::remove_file(path).ok();
     }
 
