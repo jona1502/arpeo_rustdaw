@@ -21,6 +21,8 @@ pub fn view_of(reading: LoudnessReading) -> LoudnessView {
     LoudnessView {
         integrated_lufs: finite(reading.integrated_lufs),
         true_peak_dbtp: finite(reading.true_peak_dbtp),
+        short_term_lufs: finite(reading.short_term_lufs),
+        momentary_lufs: finite(reading.momentary_lufs),
     }
 }
 
@@ -86,12 +88,16 @@ mod tests {
             LoudnessView {
                 integrated_lufs: Some(-14.25),
                 true_peak_dbtp: Some(-0.5),
+                short_term_lufs: Some(-12.0),
+                momentary_lufs: Some(-11.0),
             }
         );
         assert_eq!(view_of(LoudnessReading::NONE), LoudnessView::NONE);
         let odd = LoudnessReading {
             integrated_lufs: f64::NAN,
             true_peak_dbtp: f64::INFINITY,
+            short_term_lufs: f64::NEG_INFINITY,
+            momentary_lufs: f64::NAN,
             ..reading
         };
         assert_eq!(view_of(odd), LoudnessView::NONE);

@@ -1569,6 +1569,7 @@ impl FullMixerView {
         let LoudnessView {
             integrated_lufs: lufs,
             true_peak_dbtp: true_peak,
+            ..
         } = self.loudness;
         div()
             .flex()
