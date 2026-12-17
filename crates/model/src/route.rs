@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::id::TrackId;
 use crate::project::Project;
+use crate::track::TrackKind;
 
 /// Warum ein Ausgang nicht erlaubt ist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,25 +43,50 @@ impl std::error::Error for RouteError {}
 impl Project {
     /// Prüft, ob `track` auf `target` ausgeben darf. `None` (Master) ist für jede vorhandene
     /// Spur erlaubt.
-    pub fn check_output(
-        &self,
-        _track: TrackId,
-        _target: Option<TrackId>,
-    ) -> Result<(), RouteError> {
+    pub fn check_output(&self, track: TrackId, target: Option<TrackId>) -> Result<(), RouteError> {
+        if self.track(track).is_none() {
+            return Err(RouteError::UnknownTrack);
+        }
+        let Some(target) = target else {
+            return Ok(());
+        };
+        if target == track {
+            return Err(RouteError::SelfRoute);
+        }
+        let bus = self.track(target).ok_or(RouteError::UnknownTarget)?;
+        if bus.kind != TrackKind::Bus {
+            return Err(RouteError::NotBus);
+        }
+        // Den Ausgängen ab dem Ziel folgen. Mehr Schritte als Spuren gibt es nur in einem
+        // gespeicherten Kreis, dann endet die Suche dort.
+        let mut next = bus.output;
+        for _ in 0..self.tracks.len() {
+            let Some(id) = next else {
+                return Ok(());
+            };
+            if id == track {
+                return Err(RouteError::Cycle);
+            }
+            next = self.track(id).and_then(|t| t.output);
+        }
         Ok(())
     }
 
     /// Die Spuren, deren Ausgang auf `bus` zeigt, in der Reihenfolge des Projekts.
     #[must_use]
-    pub fn routed_to(&self, _bus: TrackId) -> Vec<TrackId> {
-        Vec::new()
+    pub fn routed_to(&self, bus: TrackId) -> Vec<TrackId> {
+        self.tracks
+            .iter()
+            .filter(|t| t.output == Some(bus))
+            .map(|t| t.id)
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::track::{Rgb, Track, TrackKind};
+    use crate::track::{Rgb, Track};
 
     /// Drums (Audio), Keys (Midi), A (Bus), B (Bus), C (Bus).
     fn project() -> Project {
@@ -89,7 +115,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_track_goes_to_the_master() {
         let p = project();
         assert!(p.tracks.iter().all(|t| t.output.is_none()));
@@ -98,7 +123,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_buses_are_targets_and_never_the_track_itself() {
         let p = project();
         assert_eq!(p.check_output(DRUMS, Some(A)), Ok(()));
@@ -120,7 +144,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_route_that_closes_a_cycle_is_rejected() {
         let mut p = project();
         route(&mut p, A, Some(B));
@@ -135,7 +158,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_stored_cycle_does_not_hang_the_check() {
         // Ein Kreis, den nur ein kaputter Stand haben kann: die Prüfung endet trotzdem.
         let mut p = project();
@@ -146,7 +168,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn routed_to_lists_the_tracks_on_a_bus_in_project_order() {
         let mut p = project();
         route(&mut p, KEYS, Some(A));
@@ -157,7 +178,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn every_error_has_a_short_german_reason() {
         for e in [
             RouteError::UnknownTrack,
