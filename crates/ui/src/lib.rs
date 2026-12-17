@@ -27,6 +27,8 @@ pub mod layout;
 pub mod link;
 pub mod master_loudness;
 pub mod meter;
+pub mod metering;
+pub mod metering_view;
 pub mod mixer;
 pub mod mock;
 pub mod pages;

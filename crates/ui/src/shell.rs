@@ -31,7 +31,7 @@ use crate::commands::{
     TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
     TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
-    VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
+    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
     VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
     VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
     default_registry,
@@ -58,6 +58,7 @@ use crate::history_panel::{history_panel, reveal_current};
 use crate::link::EngineLink;
 use crate::master_loudness::{LoudnessPoll, MasterLoudness};
 use crate::meter::MeterState;
+use crate::metering_view::MeteringView;
 use crate::mixer::InsertChoice;
 use crate::mixer::full::inspector_state::FxSnapshot;
 use crate::mixer::full::view::{FullMixerEvent, FullMixerView};
@@ -473,6 +474,8 @@ pub struct Shell {
     full_mixer_fx: Option<(u64, Option<TrackId>, u64)>,
     /// Mixer im Vollbild, ersetzt den Hauptbereich samt unterem Dock, solange er offen ist.
     full_mixer: Entity<FullMixerView>,
+    /// Metering Panel im unteren Dock.
+    metering: Entity<MeteringView>,
     /// Ob der Vollbild Mixer offen ist. Die Seite darunter bleibt gewählt, Schließen kehrt zu
     /// ihr zurück.
     full_mixer_open: bool,
@@ -605,6 +608,10 @@ impl Shell {
             }),
         ];
         let full_mixer = cx.new(|_| FullMixerView::new(theme));
+        let metering = {
+            let project = Arc::new(song_page.read(cx).project().clone());
+            cx.new(|cx| MeteringView::new(theme, project, cx))
+        };
         let full_mixer_events = cx.subscribe(
             &full_mixer,
             |shell, _mixer, event: &FullMixerEvent, cx| match event {
@@ -667,6 +674,7 @@ impl Shell {
             full_mixer_open: false,
             _full_mixer_events: full_mixer_events,
             loudness: LoudnessPoll::default(),
+            metering,
             piano,
             piano_key: None,
             _bottom_subscriptions: bottom_subscriptions,
@@ -709,7 +717,11 @@ impl Shell {
             self.full_mixer
                 .update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
         }
-        if self.loudness.tick(self.full_mixer_open, dt) {
+        let metering = self.metering_visible();
+        if metering {
+            self.metering.update(cx, |m, cx| m.tick(dt, cx));
+        }
+        if self.loudness.tick(self.full_mixer_open || metering, dt) {
             self.show_loudness(cx);
         }
         self.sync_typing(cx);
@@ -795,6 +807,10 @@ impl Shell {
             self.full_mixer
                 .update(cx, |mixer, cx| mixer.apply_levels(&events, cx));
         }
+        if self.metering_visible() {
+            self.metering
+                .update(cx, |metering, cx| metering.apply_levels(&events, cx));
+        }
         self.grid.update(cx, |grid, cx| {
             for event in &events {
                 grid.apply_event(event, cx);
@@ -872,6 +888,13 @@ impl Shell {
         let shown = self.loudness.shown();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_loudness(shown, cx));
+        self.metering
+            .update(cx, |metering, cx| metering.set_loudness(shown, cx));
+    }
+
+    /// Ob das Metering Panel gerade zu sehen ist und Pegel und Lautheit braucht.
+    fn metering_visible(&self) -> bool {
+        self.visible_bottom_tab() == Some(BottomTab::Metering)
     }
 
     /// Setzt den Empfänger für den Stand des Songs (siehe [`SongSink`]). Die app baut daraus
@@ -1072,6 +1095,8 @@ impl Shell {
             .update(cx, |mixer, cx| mixer.set_theme(theme, cx));
         self.piano
             .update(cx, |piano, cx| piano.set_theme(theme, cx));
+        self.metering
+            .update(cx, |metering, cx| metering.set_theme(theme, cx));
         cx.notify();
     }
 
@@ -1459,6 +1484,10 @@ impl Shell {
             VIEW_MIXER_FULL => self.toggle_full_mixer(cx),
             VIEW_PIANO_ROLL => self.show_bottom_tab(BottomTab::PianoRoll, cx),
             VIEW_HISTORY => self.show_bottom_tab(BottomTab::History, cx),
+            VIEW_METERING => {
+                ensure_tab(&mut self.docks, &mut self.bottom_tab, BottomTab::Metering);
+                cx.notify();
+            }
             VIEW_TOGGLE_GHOSTS => self.piano.update(cx, |piano, cx| piano.toggle_ghosts(cx)),
             _ => {}
         }
@@ -1494,7 +1523,9 @@ impl Shell {
         self.mixer
             .update(cx, |mixer, cx| mixer.set_project(project.clone(), cx));
         self.full_mixer
-            .update(cx, |mixer, cx| mixer.set_project(project, cx));
+            .update(cx, |mixer, cx| mixer.set_project(project.clone(), cx));
+        self.metering
+            .update(cx, |metering, cx| metering.set_project(project, cx));
     }
 
     /// Gibt dem Vollbild Mixer die gewählte Spur der Spurliste. Zeichnet nur bei Änderung neu.
@@ -1831,6 +1862,11 @@ impl Shell {
                 .flex_1()
                 .min_h_0()
                 .child(self.piano.clone()),
+            BottomTab::Metering => div()
+                .id("bottom-metering")
+                .flex_1()
+                .min_h_0()
+                .child(self.metering.clone()),
             BottomTab::History => {
                 let list = self.state.history().list();
                 // Nur beim Wechsel der aktuellen Zeile, damit Scrollen mit dem Rad möglich bleibt.

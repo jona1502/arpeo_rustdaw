@@ -22,6 +22,7 @@ pub struct MeterBars {
     strip: Option<StripMeter>,
     theme: Theme,
     height: f32,
+    bar_w: f32,
 }
 
 impl MeterBars {
@@ -31,6 +32,15 @@ impl MeterBars {
             strip: None,
             theme,
             height,
+            bar_w: MINI_METER_BAR_W,
+        }
+    }
+
+    /// Wie [`MeterBars::new`], aber mit eigener Balkenbreite (große Meter im Metering Panel).
+    pub fn with_bar_width(theme: Theme, height: f32, bar_w: f32) -> Self {
+        Self {
+            bar_w,
+            ..Self::new(theme, height)
         }
     }
 
@@ -60,11 +70,11 @@ impl MeterBars {
 
     fn bar(&self, channel: Option<&ChannelMeter>) -> impl IntoElement {
         let h = self.height;
-        let radius = px(MINI_METER_BAR_W / 2.0);
+        let radius = px(self.bar_w / 2.0);
         let mut bar = div()
             .relative()
             .flex_none()
-            .w(px(MINI_METER_BAR_W))
+            .w(px(self.bar_w))
             .h(px(h))
             .rounded(radius)
             .bg(Hsla::from(self.theme.meter_bg));

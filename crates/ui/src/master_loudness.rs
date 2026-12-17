@@ -22,6 +22,10 @@ pub struct LoudnessView {
     pub integrated_lufs: Option<f32>,
     /// Größter True Peak seit dem letzten Zurücksetzen in dBTP.
     pub true_peak_dbtp: Option<f32>,
+    /// Kurzzeit Lautheit (LUFS S), Fenster von 3 Sekunden.
+    pub short_term_lufs: Option<f32>,
+    /// Momentane Lautheit (LUFS M), Fenster von 400 Millisekunden.
+    pub momentary_lufs: Option<f32>,
 }
 
 impl LoudnessView {
@@ -29,6 +33,8 @@ impl LoudnessView {
     pub const NONE: Self = Self {
         integrated_lufs: None,
         true_peak_dbtp: None,
+        short_term_lufs: None,
+        momentary_lufs: None,
     };
 }
 
@@ -154,6 +160,7 @@ mod tests {
         LoudnessView {
             integrated_lufs: Some(lufs),
             true_peak_dbtp: Some(tp),
+            ..LoudnessView::NONE
         }
     }
 
