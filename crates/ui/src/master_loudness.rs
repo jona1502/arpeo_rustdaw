@@ -55,8 +55,8 @@ impl MasterLoudness for NoLoudness {
 }
 
 /// Ob der True Peak über [`TRUE_PEAK_LIMIT_DBTP`] liegt und rot erscheinen soll.
-pub fn true_peak_over(_db: Option<f32>) -> bool {
-    false
+pub fn true_peak_over(db: Option<f32>) -> bool {
+    db.is_some_and(|v| v > TRUE_PEAK_LIMIT_DBTP)
 }
 
 /// Fragt den Port gedrosselt ab und merkt sich den zuletzt gezeigten Stand.
@@ -96,15 +96,33 @@ impl LoudnessPoll {
     /// Ein Takt der Shell nach `dt` Sekunden. Liest den Port nur, wenn `open` (Vollbild Mixer
     /// offen) und seit der letzten Abfrage [`LOUDNESS_POLL_SECS`] vergangen sind. `true`, wenn
     /// sich der gezeigte Stand geändert hat.
-    pub fn tick(&mut self, _open: bool, _dt: f32) -> bool {
-        let _ = (&self.port, self.since);
-        false
+    pub fn tick(&mut self, open: bool, dt: f32) -> bool {
+        if !open {
+            // Beim nächsten Öffnen gleich lesen, nicht erst nach einer Wartezeit.
+            self.since = LOUDNESS_POLL_SECS;
+            return false;
+        }
+        self.since += dt.max(0.0);
+        if self.since < LOUDNESS_POLL_SECS {
+            return false;
+        }
+        // Den Rest behalten, damit die Abfragen im Mittel dem Takt folgen, aber nach einer
+        // langen Pause nicht mehrere nachholen.
+        self.since = (self.since - LOUDNESS_POLL_SECS).min(LOUDNESS_POLL_SECS);
+        self.show(self.port.read())
+    }
+
+    fn show(&mut self, view: LoudnessView) -> bool {
+        let changed = self.shown != view;
+        self.shown = view;
+        changed
     }
 
     /// Setzt die Messung zurück. Der gezeigte Stand ist sofort leer, `true` wenn er sich damit
     /// geändert hat.
     pub fn reset(&mut self) -> bool {
-        false
+        self.port.reset();
+        self.show(LoudnessView::NONE)
     }
 }
 
@@ -140,7 +158,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn true_peak_is_red_only_above_minus_one_dbtp() {
         assert!(true_peak_over(Some(-0.9)));
         assert!(true_peak_over(Some(0.5)));
@@ -157,7 +174,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn polls_only_while_the_full_mixer_is_open() {
         let port = Rc::new(Counting::default());
         port.view.set(measured(-14.0, -2.0));
@@ -174,7 +190,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn polls_at_the_meter_cadence_and_reports_only_changes() {
         let port = Rc::new(Counting::default());
         port.view.set(measured(-14.0, -2.0));
@@ -198,7 +213,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reopening_reads_at_once() {
         let port = Rc::new(Counting::default());
         let mut poll = LoudnessPoll::new(port.clone());
@@ -210,7 +224,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_asks_the_port_and_clears_the_display() {
         let port = Rc::new(Counting::default());
         port.view.set(measured(-14.0, -2.0));

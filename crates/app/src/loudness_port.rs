@@ -16,8 +16,12 @@ use crate::bridge::BridgeCore;
 use crate::loudness::{LoudnessReader, LoudnessReading};
 
 /// Die Werte der Messung für die Oberfläche: Werte ohne Messung (`-inf`, NaN) werden `None`.
-pub fn view_of(_reading: LoudnessReading) -> LoudnessView {
-    LoudnessView::NONE
+pub fn view_of(reading: LoudnessReading) -> LoudnessView {
+    let finite = |v: f64| v.is_finite().then_some(v as f32);
+    LoudnessView {
+        integrated_lufs: finite(reading.integrated_lufs),
+        true_peak_dbtp: finite(reading.true_peak_dbtp),
+    }
 }
 
 /// Port der Master Lautheit über dem Kern der Brücke.
@@ -39,11 +43,22 @@ impl UiLoudness {
 
 impl MasterLoudness for UiLoudness {
     fn read(&self) -> LoudnessView {
-        let _ = (&self.core, &self.reader);
-        LoudnessView::NONE
+        if let Some(reader) = self.reader.get() {
+            return view_of(reader.read());
+        }
+        // Leiht gerade jemand den Kern (auf demselben Thread), startet der nächste Takt.
+        let Ok(mut core) = self.core.try_borrow_mut() else {
+            return LoudnessView::NONE;
+        };
+        view_of(self.reader.get_or_init(|| core.loudness()).read())
     }
 
-    fn reset(&self) {}
+    fn reset(&self) {
+        // Ohne Messthread gibt es nichts zurückzusetzen, gestartet wird nur beim Lesen.
+        if let Some(reader) = self.reader.get() {
+            reader.request_reset();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -58,7 +73,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn readings_map_to_the_view_and_unmeasured_values_become_none() {
         let reading = LoudnessReading {
             integrated_lufs: -14.25,
@@ -84,7 +98,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_measuring_thread_starts_on_the_first_read() {
         let (port, core) = port();
         assert!(!core.borrow().loudness_running());
@@ -93,7 +106,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_requests_a_reset_on_the_reader() {
         let (port, core) = port();
         port.read();
@@ -104,7 +116,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_before_any_read_starts_nothing() {
         let (port, core) = port();
         port.reset();
@@ -112,7 +123,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_port_survives_a_new_engine() {
         let (port, core) = port();
         port.read();
@@ -126,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_borrowed_core_does_not_panic() {
         let (port, core) = port();
         let _held = core.borrow_mut();

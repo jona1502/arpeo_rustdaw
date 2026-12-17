@@ -1166,12 +1166,16 @@ impl EngineBridge {
 
     /// Leser der Master Lautheit (LUFS, True Peak), startet beim ersten Aufruf den Messthread
     /// (siehe [`BridgeCore::loudness`]).
-    ///
-    /// TODO(ui): Der Master Kanal des Vollbild Mixers liest das noch nicht. Der Leser setzt
-    /// [`crate::loudness::MasterLoudnessPort`] um, die Anbindung braucht einen Port in `ui`
-    /// oder ein Protokoll Ereignis (ADR 0004, Nachtrag Master Lautheit).
     pub fn loudness(&self) -> LoudnessReader {
         self.core.borrow_mut().loudness()
+    }
+
+    /// Port der Master Lautheit für den Vollbild Mixer. Er startet den Messthread erst beim
+    /// ersten Lesen und bleibt über einen Wechsel der Engine gültig (siehe
+    /// [`crate::loudness_port::UiLoudness`]).
+    #[cfg(feature = "gui")]
+    pub fn loudness_port(&self) -> crate::loudness_port::UiLoudness {
+        crate::loudness_port::UiLoudness::new(Rc::clone(&self.core))
     }
 
     /// Schließt den Weg der Pläne aus dem Thread des Songs an (siehe
