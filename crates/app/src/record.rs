@@ -5,10 +5,16 @@
 //! ([`start`]) leert den Ring und schreibt eine 32 Bit Float WAV. Ein Rückstau im Schreiber
 //! kostet Samples (gezählt), nie den Callback.
 
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
+use std::time::Duration;
+
+use rtrb::{Consumer, Producer, RingBuffer};
 
 /// Format der Aufnahme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,22 +25,36 @@ pub struct Format {
     pub sample_rate: u32,
 }
 
-/// Die Seite des Audio Threads.
+/// Die Seite des Audio Threads: kein Allokieren, keine Sperre, keine Ausgabe, kein Panic.
 pub struct InputSink {
-    _overruns: Arc<AtomicU64>,
+    producer: Producer<f32>,
+    dropped: Arc<AtomicU64>,
 }
 
 impl InputSink {
     /// Legt einen Block interleaved Samples in den Ring und liefert, wie viele hineinpassten.
     /// Der Rest geht verloren und wird gezählt.
-    pub fn push(&mut self, _data: &[f32]) -> usize {
-        0
+    pub fn push(&mut self, data: &[f32]) -> usize {
+        let n = data.len().min(self.producer.slots());
+        if n > 0
+            && let Ok(chunk) = self.producer.write_chunk_uninit(n)
+        {
+            chunk.fill_from_iter(data[..n].iter().copied());
+        }
+        let lost = (data.len() - n) as u64;
+        if lost > 0 {
+            self.dropped.fetch_add(lost, Ordering::Relaxed);
+        }
+        n
     }
 }
 
 /// Die Seite der Oberfläche: die laufende Aufnahme.
 pub struct Recording {
-    _thread: Option<JoinHandle<()>>,
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    dropped: Arc<AtomicU64>,
+    thread: JoinHandle<Result<u64, String>>,
 }
 
 /// Ergebnis einer beendeten Aufnahme.
@@ -48,39 +68,139 @@ pub struct Finished {
     pub dropped: u64,
 }
 
-/// Startet den Schreiber. `capacity` ist die Größe des Rings in Samples.
+/// Wie lange der Schreiber bei leerem Ring schläft.
+const IDLE: Duration = Duration::from_millis(5);
+
+/// Startet den Schreiber. `capacity` ist die Größe des Rings in Samples. Die Datei wird hier
+/// angelegt, ein Fehler dabei kommt sofort zurück.
 pub fn start(
-    _path: &Path,
-    _format: Format,
-    _capacity: usize,
+    path: &Path,
+    format: Format,
+    capacity: usize,
 ) -> Result<(InputSink, Recording), String> {
-    Err("nicht implementiert".to_owned())
+    let spec = hound::WavSpec {
+        channels: format.channels,
+        sample_rate: format.sample_rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let writer = hound::WavWriter::new(BufWriter::new(file), spec)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (producer, consumer) = RingBuffer::<f32>::new(capacity.max(1));
+    let dropped = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let channels = usize::from(format.channels.max(1));
+    let thread = {
+        let stop = Arc::clone(&stop);
+        std::thread::Builder::new()
+            .name("rustdaw-record".to_owned())
+            .spawn(move || drain(consumer, writer, &stop, channels))
+            .map_err(|e| format!("Schreiber startet nicht: {e}"))?
+    };
+    Ok((
+        InputSink {
+            producer,
+            dropped: Arc::clone(&dropped),
+        },
+        Recording {
+            path: path.to_owned(),
+            stop,
+            dropped,
+            thread,
+        },
+    ))
+}
+
+/// Leert den Ring in die Datei, bis `stop` gesetzt und der Ring leer ist. Nach einem
+/// Schreibfehler wird weiter geleert (und verworfen), damit der Ring nie dauerhaft voll steht.
+fn drain(
+    mut consumer: Consumer<f32>,
+    mut writer: hound::WavWriter<BufWriter<File>>,
+    stop: &AtomicBool,
+    channels: usize,
+) -> Result<u64, String> {
+    let mut samples = 0u64;
+    let mut failure: Option<String> = None;
+    loop {
+        // `stop` vor dem Lesen laden: was danach im Ring liegt, ist vollständig.
+        let stopping = stop.load(Ordering::Acquire);
+        let n = consumer.slots();
+        if n > 0
+            && let Ok(chunk) = consumer.read_chunk(n)
+        {
+            if failure.is_none() {
+                let (a, b) = chunk.as_slices();
+                for &s in a.iter().chain(b) {
+                    if let Err(e) = writer.write_sample(s) {
+                        failure = Some(e.to_string());
+                        break;
+                    }
+                    samples += 1;
+                }
+            }
+            chunk.commit_all();
+        } else if stopping {
+            break;
+        } else {
+            std::thread::sleep(IDLE);
+        }
+    }
+    let closed = writer.finalize().map_err(|e| e.to_string());
+    match (failure, closed) {
+        (Some(e), _) | (None, Err(e)) => Err(e),
+        (None, Ok(())) => Ok(samples / channels as u64),
+    }
 }
 
 impl Recording {
     /// Bisher verlorene Samples.
     pub fn dropped(&self) -> u64 {
-        0
+        self.dropped.load(Ordering::Relaxed)
     }
 
-    /// Beendet die Aufnahme: leert den Ring, schließt die Datei.
+    /// Beendet die Aufnahme: leert den Ring, schließt die Datei. Der Aufrufer sorgt dafür, dass
+    /// der Eingabe Stream vorher gestoppt ist, sonst gehen späte Blöcke verloren.
     pub fn finish(self) -> Result<Finished, String> {
-        Err("nicht implementiert".to_owned())
+        self.stop.store(true, Ordering::Release);
+        let frames = self
+            .thread
+            .join()
+            .map_err(|_| "Schreiber abgestürzt".to_owned())??;
+        Ok(Finished {
+            path: self.path,
+            frames,
+            dropped: self.dropped.load(Ordering::Relaxed),
+        })
     }
 }
 
 /// Ordner für Aufnahmen: `$XDG_DATA_HOME/rustdaw/recordings`, sonst
 /// `~/.local/share/rustdaw/recordings`. Ein relativer oder leerer Wert gilt nicht.
-pub fn recordings_dir(
-    _xdg: Option<&std::ffi::OsStr>,
-    _home: Option<&std::ffi::OsStr>,
-) -> Option<PathBuf> {
-    None
+pub fn recordings_dir(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let absolute = |v: Option<&OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
+    Some(base.join("rustdaw").join("recordings"))
 }
 
-/// Ein Dateiname `rec-<sekunden>.wav` in `dir`, der noch nicht existiert.
-pub fn unique_path(_dir: &Path, _unix_secs: u64) -> PathBuf {
-    PathBuf::new()
+/// [`recordings_dir`] aus der Umgebung.
+pub fn default_dir() -> Option<PathBuf> {
+    recordings_dir(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// Ein Dateiname `rec-<sekunden>.wav` in `dir`, der noch nicht existiert (sonst `-2`, `-3`).
+pub fn unique_path(dir: &Path, unix_secs: u64) -> PathBuf {
+    let first = dir.join(format!("rec-{unix_secs}.wav"));
+    if !first.exists() {
+        return first;
+    }
+    (2u32..)
+        .map(|n| dir.join(format!("rec-{unix_secs}-{n}.wav")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }
 
 #[cfg(test)]

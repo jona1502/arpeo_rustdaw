@@ -256,6 +256,8 @@ impl Drop for StreamHost {
 #[derive(Default)]
 pub struct Slot {
     stream: Option<cpal::Stream>,
+    /// Der Eingabestream einer laufenden Aufnahme, unabhängig vom Ausgang.
+    input: Option<cpal::Stream>,
 }
 
 impl Slot {
@@ -263,6 +265,16 @@ impl Slot {
     /// gescheiterter Wechsel nie im Stillstand endet.
     pub fn replace(&mut self, stream: cpal::Stream) {
         self.stream = Some(stream);
+    }
+
+    /// Hält den Eingabestream einer Aufnahme. Ein alter endet damit.
+    pub fn set_input(&mut self, stream: cpal::Stream) {
+        self.input = Some(stream);
+    }
+
+    /// Beendet den Eingabestream. Danach ruft cpal den Eingabe Callback nicht mehr.
+    pub fn stop_input(&mut self) {
+        self.input = None;
     }
 
     /// Ob ein Stream läuft.
@@ -376,6 +388,30 @@ fn find_output(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, St
         .ok_or_else(|| format!("Gerät \"{name}\" nicht gefunden"))
 }
 
+/// Das Eingabegerät mit diesem Namen, oder ohne Namen das Standardgerät.
+fn find_input(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device, String> {
+    use cpal::traits::HostTrait;
+    let Some(name) = name else {
+        return host
+            .default_input_device()
+            .ok_or_else(|| "kein Eingabegerät gefunden".to_owned());
+    };
+    if host
+        .default_input_device()
+        .as_ref()
+        .and_then(device_name)
+        .is_some_and(|d| d == name)
+    {
+        return host
+            .default_input_device()
+            .ok_or_else(|| "kein Eingabegerät gefunden".to_owned());
+    }
+    host.input_devices()
+        .map_err(|e| format!("Geräte nicht abrufbar: {e}"))?
+        .find(|d| device_name(d).is_some_and(|n| n == name))
+        .ok_or_else(|| format!("Gerät \"{name}\" nicht gefunden"))
+}
+
 /// Der Text zu einem Fehler beim Bau des Streams. Die beiden häufigen Fälle bekommen einen
 /// deutschen Text, alle anderen den von cpal.
 pub fn build_error_text(err: &cpal::Error) -> String {
@@ -463,6 +499,64 @@ pub fn open_output<T>(
         buffer: floor_buffer(plan.buffer),
     };
     Ok((stream, opened, extra))
+}
+
+/// Öffnet und startet einen Eingabestream für die Auswahl `input` (`None` ist das
+/// Standardgerät), bevorzugt mit `rate`. `make` bekommt Rate und Kanalzahl und liefert den
+/// Callback, der interleaved f32 Blöcke bekommt, und einen Wert, der mit dem Ergebnis
+/// zurückkommt.
+///
+/// Der Callback läuft im Audio Thread von cpal: er darf nur in den Ring der Aufnahme schreiben
+/// (siehe [`crate::record::InputSink`]). Nur im Thread des Hosts aufrufen.
+pub fn open_input<T>(
+    input: Option<&str>,
+    rate: Option<u32>,
+    make: impl FnOnce(u32, u16) -> (Box<dyn FnMut(&[f32]) + Send>, T),
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<(cpal::Stream, T), String> {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+
+    let host = cpal::default_host();
+    let route = route_of(input);
+    set_target(target_value(&route));
+    let device = match &route {
+        Route::System | Route::Node(_) => find_input(&host, None)?,
+        Route::Alsa(name) => find_input(&host, Some(name))?,
+    };
+    let ranges = ranges_of(
+        device
+            .supported_input_configs()
+            .map_err(|e| format!("Konfigurationen nicht abrufbar: {e}"))?,
+    );
+    let default = device
+        .default_input_config()
+        .ok()
+        .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+        .map(|c| (c.channels(), c.sample_rate()));
+    let plan = |sample_rate| StreamPlan {
+        sample_rate,
+        ..StreamPlan::default()
+    };
+    let format = pick_format(&ranges, default, &plan(rate))
+        .or_else(|_| pick_format(&ranges, default, &plan(None)))?;
+    let config = cpal::StreamConfig {
+        channels: format.channels,
+        sample_rate: format.sample_rate,
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let (mut callback, extra) = make(format.sample_rate, format.channels);
+    let stream = device
+        .build_input_stream(
+            config,
+            move |data: &[f32], _: &cpal::InputCallbackInfo| callback(data),
+            on_error,
+            None,
+        )
+        .map_err(|e| build_error_text(&e))?;
+    stream
+        .play()
+        .map_err(|e| format!("Stream startet nicht: {e}"))?;
+    Ok((stream, extra))
 }
 
 #[cfg(test)]
