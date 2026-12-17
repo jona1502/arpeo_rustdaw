@@ -3,8 +3,9 @@
 
 use super::devices::{AudioSelection, DeviceCaps, DeviceList, StreamTiming};
 use super::logic::{
-    channel_choices, channels_text, default_channel_key, display_name, dropout_text, input_count,
-    latency_text, offered_buffers, offered_rates, rate_text, resolve_selection, timing_text,
+    buffer_label, channel_choices, channels_text, default_channel_key, display_name, dropout_text,
+    input_count, latency_text, offered_buffers, offered_rates, rate_text, resolve_selection,
+    timing_text,
 };
 
 /// Art einer Meldung im Fenster.
@@ -156,11 +157,7 @@ impl SettingsModel {
     pub fn buffer_items(&self) -> Vec<String> {
         let mut items = vec!["Treiber Standard".to_owned()];
         if let Some(caps) = self.output_caps() {
-            items.extend(
-                offered_buffers(caps)
-                    .into_iter()
-                    .map(|n| format!("{n} samples")),
-            );
+            items.extend(offered_buffers(caps).into_iter().map(buffer_label));
         }
         items
     }
@@ -838,14 +835,17 @@ mod tests {
             m.buffer_items(),
             [
                 "Treiber Standard",
+                "16 samples (experimentell)",
+                "32 samples (experimentell)",
                 "64 samples",
                 "128 samples",
                 "256 samples",
                 "512 samples",
-                "1024 samples"
+                "1024 samples",
+                "2048 samples"
             ]
         );
-        assert_eq!(m.buffer_selected(), Some(2));
+        assert_eq!(m.buffer_selected(), Some(4));
         assert!(m.message().is_none());
     }
 
@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(m.draft().buffer, None);
         assert_eq!(m.applied(), &running());
         assert!(m.can_apply());
-        assert!(m.choose_buffer(4));
+        assert!(m.choose_buffer(6));
         assert_eq!(m.draft().buffer, Some(512));
     }
 
@@ -885,7 +885,7 @@ mod tests {
         let mut m = loaded();
         assert!(!m.choose_rate(1));
         assert!(!m.choose_rate(9));
-        assert!(!m.choose_buffer(2));
+        assert!(!m.choose_buffer(4));
         assert!(!m.choose_buffer(99));
         assert!(!m.choose_output(0));
         assert!(!m.choose_output(5));
@@ -910,6 +910,9 @@ mod tests {
             m.buffer_items(),
             [
                 "Treiber Standard",
+                "16 samples (experimentell)",
+                "32 samples (experimentell)",
+                "64 samples",
                 "128 samples",
                 "256 samples",
                 "512 samples"
@@ -948,7 +951,7 @@ mod tests {
     fn latency_follows_the_draft() {
         let mut m = loaded();
         assert_eq!(m.latency_text(), "128 samples \u{b7} 2,7 ms");
-        m.choose_buffer(1);
+        m.choose_buffer(3);
         assert_eq!(m.latency_text(), "64 samples \u{b7} 1,3 ms");
         m.choose_buffer(0);
         assert_eq!(m.latency_text(), "Standard des Treibers");
@@ -957,7 +960,7 @@ mod tests {
     #[test]
     fn applying_runs_once_and_success_makes_draft_and_state_equal() {
         let mut m = loaded();
-        m.choose_buffer(3);
+        m.choose_buffer(5);
         let sent = m.begin_apply().expect("Auswahl");
         assert_eq!(sent.buffer, Some(256));
         assert!(m.is_busy());

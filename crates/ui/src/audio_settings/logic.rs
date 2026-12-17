@@ -3,8 +3,17 @@
 use super::devices::{AudioSelection, DeviceCaps, DeviceList, StreamTiming};
 use crate::chrome::AudioInfo;
 
-/// Die Puffergrößen, die das Fenster anbietet, soweit das Gerät sie kann.
-pub const COMMON_BUFFERS: [u32; 5] = [64, 128, 256, 512, 1024];
+/// Die Puffergrößen, die das Fenster anbietet. 16, 32 und 64 stehen immer da (siehe
+/// [`ALWAYS_BUFFERS`]), die größeren nur, soweit das Gerät sie kann.
+pub const COMMON_BUFFERS: [u32; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
+
+/// Die Größen, die jedes Gerät angeboten bekommt, auch ohne bekannten Bereich. Ob ein Gerät
+/// sie wirklich läuft, zeigt sich beim Öffnen: die app fällt Stufe für Stufe auf die nächste
+/// Größe zurück, wenn keine Blöcke ankommen.
+pub const ALWAYS_BUFFERS: [u32; 3] = [16, 32, 64];
+
+/// Ab dieser Größe gilt ein Puffer nicht mehr als experimentell.
+pub const SAFE_BUFFER: u32 = 64;
 
 /// Latenz eines Puffers in Millisekunden. `None` bei Rate 0 oder Puffer 0.
 pub fn latency_ms(buffer: u32, rate: u32) -> Option<f64> {
@@ -115,15 +124,27 @@ pub fn display_name(name: &str, is_default: bool, max: usize) -> String {
     }
 }
 
-/// Die Puffergrößen aus [`COMMON_BUFFERS`], die das Gerät kann. Ohne bekannten Bereich keine.
+/// Die Puffergrößen aus [`COMMON_BUFFERS`]: immer [`ALWAYS_BUFFERS`], dazu die größeren, die
+/// der Bereich des Geräts enthält. Ohne bekannten Bereich bleiben nur die immer angebotenen.
 pub fn offered_buffers(caps: &DeviceCaps) -> Vec<u32> {
-    let Some((min, max)) = caps.buffer else {
-        return Vec::new();
-    };
     COMMON_BUFFERS
         .into_iter()
-        .filter(|n| (min..=max).contains(n))
+        .filter(|n| {
+            ALWAYS_BUFFERS.contains(n)
+                || caps
+                    .buffer
+                    .is_some_and(|(min, max)| (min..=max).contains(n))
+        })
         .collect()
+}
+
+/// Der Eintrag der Puffergröße `n` im Fenster, die kleinen mit Hinweis.
+pub fn buffer_label(n: u32) -> String {
+    if n < SAFE_BUFFER {
+        format!("{n} samples (experimentell)")
+    } else {
+        format!("{n} samples")
+    }
 }
 
 /// Die Raten des Geräts, aufsteigend, ohne Doppelte und ohne 0.
@@ -379,18 +400,32 @@ mod tests {
     #[test]
     fn only_supported_buffers_are_offered() {
         let l = list();
-        assert_eq!(offered_buffers(&l.outputs[0]), [64, 128, 256, 512, 1024]);
-        assert_eq!(offered_buffers(&l.outputs[1]), [128, 256, 512]);
-        // Ohne bekannten Bereich bleibt nur der Treiber Standard.
-        assert!(offered_buffers(&l.outputs[2]).is_empty());
+        assert_eq!(
+            offered_buffers(&l.outputs[0]),
+            [16, 32, 64, 128, 256, 512, 1024, 2048]
+        );
+        assert_eq!(offered_buffers(&l.outputs[1]), [16, 32, 64, 128, 256, 512]);
+        // Ohne bekannten Bereich bleiben die immer angebotenen.
+        assert_eq!(offered_buffers(&l.outputs[2]), [16, 32, 64]);
     }
 
     #[test]
     fn buffer_range_edges_are_included() {
         let c = caps("X", false, &[48_000], Some((256, 256)));
-        assert_eq!(offered_buffers(&c), [256]);
+        assert_eq!(offered_buffers(&c), [16, 32, 64, 256]);
         let c = caps("X", false, &[48_000], Some((2000, 1000)));
-        assert!(offered_buffers(&c).is_empty());
+        assert_eq!(offered_buffers(&c), [16, 32, 64]);
+    }
+
+    #[test]
+    fn small_buffers_are_labelled_experimental_and_offered_on_every_device() {
+        assert_eq!(buffer_label(16), "16 samples (experimentell)");
+        assert_eq!(buffer_label(32), "32 samples (experimentell)");
+        assert_eq!(buffer_label(64), "64 samples");
+        for caps in &list().outputs {
+            let offered = offered_buffers(caps);
+            assert!(offered.starts_with(&[16, 32, 64]), "{offered:?}");
+        }
     }
 
     #[test]
@@ -427,7 +462,7 @@ mod tests {
     fn an_unsupported_buffer_falls_back_to_the_driver_default() {
         let l = list();
         assert_eq!(fallback_buffer(&l.outputs[1], Some(256)), Some(256));
-        assert_eq!(fallback_buffer(&l.outputs[1], Some(64)), None);
+        assert_eq!(fallback_buffer(&l.outputs[1], Some(64)), Some(64));
         assert_eq!(fallback_buffer(&l.outputs[2], Some(128)), None);
         assert_eq!(fallback_buffer(&l.outputs[0], None), None);
         // Nur die angebotenen Größen zählen, auch wenn der Bereich dazwischen liegt.
