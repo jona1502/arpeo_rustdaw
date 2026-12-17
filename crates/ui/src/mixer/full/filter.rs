@@ -174,6 +174,24 @@ mod tests {
     use super::*;
     use rustdaw_model::Rgb;
 
+    #[test]
+    fn loudness_is_shown_in_every_tab_at_exactly_one_place() {
+        for tab in [
+            MixerTab::Channels,
+            MixerTab::Inserts,
+            MixerTab::Sends,
+            MixerTab::Routing,
+        ] {
+            let slot = loudness_slot(sections(tab));
+            let want = if tab == MixerTab::Inserts {
+                LoudnessSlot::PanBlock
+            } else {
+                LoudnessSlot::SendsArea
+            };
+            assert_eq!(slot, want, "{tab:?}");
+        }
+    }
+
     fn add(p: &mut Project, name: &str, kind: TrackKind) -> TrackId {
         let id = p.next_track_id();
         p.tracks.push(Track::new(id, name, Rgb(1, 2, 3), kind));
