@@ -526,6 +526,8 @@ mod tests {
         wait_for("erste Messung", || {
             reader.read().integrated_lufs.is_finite()
         });
+        // Erst ausliefern lassen, was noch im Ring liegt, sonst misst der Thread es nach dem Reset.
+        std::thread::sleep(DRAIN_INTERVAL * 3);
         reader.request_reset();
         wait_for("Zuruecksetzen", || reader.read().is_unmeasured());
 
