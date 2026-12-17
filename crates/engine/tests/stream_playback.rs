@@ -200,9 +200,11 @@ fn seek_into_streamed_region_matches_memory_after_acknowledgement() {
     assert_eq!(x[cut..], y[cut..]);
     assert!(energy(&y[cut..]) > 100.0);
     assert!(
-        y[..cut]
+        // Die ersten Frames nach dem Seek sind die Ueberblendung, in der der neue Strom noch
+        // schweigt, der Schweif aber klingt.
+        y[800..cut]
             .chunks(2)
-            .zip(x[..cut].chunks(2))
+            .zip(x[800..cut].chunks(2))
             .all(|(g, e)| g == [0.0, 0.0] || g == e),
         "vor der Quittung nur Stille oder die richtigen Samples"
     );
