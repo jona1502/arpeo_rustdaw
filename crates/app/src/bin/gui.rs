@@ -232,6 +232,7 @@ fn main() {
             transients: Arc::new(AnalysisTransients),
             song,
             loudness,
+            system_load: Rc::new(rustdaw_app::proc_load::UiSystemLoad::new()),
             clip_loads,
             chords,
             stretcher,

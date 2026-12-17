@@ -51,6 +51,7 @@ pub mod shortcuts_view;
 pub mod song;
 pub mod step_grid;
 pub mod stretch_dialog;
+pub mod system_load;
 pub mod tempo_detect;
 pub mod theme;
 pub mod timeline;
@@ -224,6 +225,7 @@ pub fn run_with_detector(
             transients: Arc::new(transients::NoTransientDetector),
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
+            system_load: Rc::new(system_load::NoLoad),
             clip_loads: Rc::new(song::clip_load::NoLoads),
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
@@ -251,6 +253,8 @@ pub struct Ports {
     /// Lautheit des Masters für den Vollbild Mixer (siehe
     /// [`master_loudness::MasterLoudness`]). Gelesen wird nur, solange er offen ist.
     pub loudness: Rc<dyn master_loudness::MasterLoudness>,
+    /// CPU und RAM des Prozesses für die Titelleiste (siehe [`system_load::SystemLoad`]).
+    pub system_load: Rc<dyn system_load::SystemLoad>,
     /// Ladezustand der Audio Quellen, für die Ladeanzeige der Clips und ein Play, das darauf
     /// wartet (siehe [`song::clip_load::ClipLoadPort`]).
     pub clip_loads: Rc<dyn song::clip_load::ClipLoadPort>,
@@ -276,6 +280,7 @@ impl Default for Ports {
             transients: Arc::new(transients::NoTransientDetector),
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
+            system_load: Rc::new(system_load::NoLoad),
             clip_loads: Rc::new(song::clip_load::NoLoads),
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
@@ -301,6 +306,7 @@ pub fn run_with_ports(
         transients,
         song,
         loudness,
+        system_load,
         clip_loads,
         chords,
         stretcher,
@@ -338,6 +344,7 @@ pub fn run_with_ports(
                         shell.set_transient_detector(transients, cx);
                         shell.set_song_sink(song);
                         shell.set_master_loudness(loudness, cx);
+                        shell.set_system_load(system_load);
                         shell.set_clip_load_port(clip_loads);
                         shell.set_chord_analyzer(chords, cx);
                         shell.set_clip_stretcher(stretcher, cx);

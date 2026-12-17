@@ -220,6 +220,10 @@ pub const SEGMENT_W: f32 = 94.0;
 pub const FIELD_RADIUS: f32 = 6.0;
 /// Durchmesser des Audio Punkts in der Titelleiste.
 pub const STATUS_DOT: f32 = 14.0;
+/// Schriftgröße der beiden Zeilen CPU und RAM, klein, damit sie übereinander passen.
+pub const FONT_LOAD: f32 = 11.0;
+/// Zeilenhöhe der beiden Zeilen CPU und RAM.
+pub const LOAD_LINE_H: f32 = 14.0;
 /// Breite des CPU Balkens.
 pub const CPU_BAR_W: f32 = 86.0;
 /// Höhe des CPU Balkens.

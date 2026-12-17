@@ -18,11 +18,12 @@ use super::state::{ChromeState, LevelZone, level_zone};
 use crate::assets::{Icon, icon};
 use crate::commands::{AUDIO_SETTINGS, default_registry};
 use crate::design::{
-    CPU_BAR_H, CPU_BAR_W, FONT_LOGO, FONT_STATUS, FONT_TITLE, ICON_WINDOW, MASTER_METER_H,
-    MASTER_METER_W, STATUS_DOT, TITLEBAR_H, WINDOW_BUTTON_W,
+    CPU_BAR_H, CPU_BAR_W, FONT_LOAD, FONT_LOGO, FONT_STATUS, FONT_TITLE, ICON_WINDOW, LOAD_LINE_H,
+    MASTER_METER_H, MASTER_METER_W, STATUS_DOT, TITLEBAR_H, WINDOW_BUTTON_W,
 };
 use crate::meter::MeterState;
 use crate::shell::Shell;
+use crate::system_load::LoadView;
 use crate::theme::{Color, Theme};
 
 /// Was die Titelleiste pro Bild braucht, aus der Shell zusammengestellt.
@@ -35,6 +36,8 @@ pub struct TitleBarProps<'a> {
     pub status: Option<SharedString>,
     /// Master Pegel für die kleine Anzeige neben dem CPU Balken.
     pub meter: &'a MeterState,
+    /// CPU und RAM des Prozesses.
+    pub load: LoadView,
     /// Beschriftungen für Undo und Redo im Menü Edit.
     pub history: HistoryLabels,
 }
@@ -136,7 +139,13 @@ pub fn view(
                 .px(px(20.0))
                 .children(status),
         )
-        .child(audio_status(&props.chrome.audio, props.meter, &t, cx));
+        .child(audio_status(
+            &props.chrome.audio,
+            props.meter,
+            props.load,
+            &t,
+            cx,
+        ));
 
     div()
         .flex()
@@ -178,11 +187,12 @@ fn drag_area(csd: bool, cx: &mut Context<Shell>) -> Div {
 /// Punkt, Host, Rate, Puffer, kleine Pegelanzeige und CPU. Ein Klick darauf öffnet die Audio
 /// Einstellungen.
 ///
-/// CPU gibt es im Protokoll noch nicht (kein Ereignis dafür), die Anzeige bleibt "CPU –" mit
-/// leerem Balken.
+/// CPU und RAM stehen als zwei kleine Zeilen übereinander (Messung der app über `/proc`, siehe
+/// [`crate::system_load`]), daneben der CPU Balken.
 fn audio_status(
     audio: &AudioInfo,
     meter: &MeterState,
+    load: LoadView,
     t: &Theme,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
@@ -227,8 +237,15 @@ fn audio_status(
     row.child(divider(t, 11.0))
         .child(master_meter(meter, t))
         .child(divider(t, 11.0))
-        .child(text("CPU –".to_owned()))
-        .child(cpu_bar(t))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(load_line(load.cpu_text(), t))
+                .child(load_line(load.ram_text(), t)),
+        )
+        .child(cpu_bar(load.cpu_fraction(), t))
         .mr(px(22.0))
 }
 
@@ -263,8 +280,19 @@ fn master_meter(meter: &MeterState, t: &Theme) -> impl IntoElement + use<> {
         .child(bar(meter.right_bar(), meter.right_db()))
 }
 
-/// Leerer CPU Balken, bis die Engine eine Auslastung meldet.
-fn cpu_bar(t: &Theme) -> impl IntoElement + use<> {
+/// Eine kleine Zeile der Last Anzeige.
+fn load_line(s: String, t: &Theme) -> impl IntoElement + use<> {
+    div()
+        .flex_none()
+        .h(px(LOAD_LINE_H))
+        .line_height(px(LOAD_LINE_H))
+        .text_size(px(FONT_LOAD))
+        .text_color(Hsla::from(t.text))
+        .child(s)
+}
+
+/// CPU Balken, gefüllt nach der Auslastung des Prozesses.
+fn cpu_bar(fraction: f32, t: &Theme) -> impl IntoElement + use<> {
     div()
         .flex_none()
         .w(px(CPU_BAR_W))
@@ -273,6 +301,13 @@ fn cpu_bar(t: &Theme) -> impl IntoElement + use<> {
         .bg(Hsla::from(t.control))
         .border_1()
         .border_color(Hsla::from(t.border))
+        .child(
+            div()
+                .h_full()
+                .w(px(CPU_BAR_W * fraction.clamp(0.0, 1.0)))
+                .rounded_full()
+                .bg(Hsla::from(t.accent)),
+        )
 }
 
 /// Minimieren, Maximieren und Schließen für ein Fenster mit eigener Dekoration.
