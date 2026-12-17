@@ -299,6 +299,9 @@ pub struct TimelineView {
     loop_range: Option<LoopRange>,
     /// Die Schleife ist eingeschaltet, die Uhr springt dann am Ende des Bereichs zurück.
     looping: bool,
+    /// Punch In und Out ist an: der Schleifenbereich gilt auch als Punch Bereich und wird im
+    /// Lineal in der Farbe der Aufnahme gezeigt.
+    punch: bool,
     /// Laufender Zug im Streifen des Lineals.
     loop_drag: Option<looping::LoopDragState>,
     /// Mitlaufen mit dem Abspielkopf, siehe [`Follow`].
@@ -361,6 +364,7 @@ impl TimelineView {
             focus: None,
             loop_range: None,
             looping: false,
+            punch: false,
             loop_drag: None,
             follow: Follow::new(),
             markers: Markers::new(),
@@ -1710,6 +1714,7 @@ impl Render for TimelineView {
             fade_preview: self.fade_preview(),
             loop_range: self.loop_range,
             looping: self.looping,
+            punch: self.punch,
             markers: self.markers.all().to_vec(),
             loads: self.clip_loads.clone(),
             load_phase: load_phase(self.load_epoch.elapsed()),

@@ -36,6 +36,16 @@ impl TimelineView {
         cx.notify();
     }
 
+    /// Schaltet Punch In und Out ein oder aus. Der Bereich ist der Schleifenbereich, beim
+    /// Einschalten ohne Bereich entsteht der Standardbereich.
+    pub fn set_punch(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.punch = on;
+        if on && self.loop_range.is_none() {
+            self.loop_range = Some(default_range(&self.project, self.selection.ids()));
+        }
+        cx.notify();
+    }
+
     /// Gibt der Uhr den Bereich, solange die Schleife an ist.
     pub(super) fn sync_loop_clock(&mut self) {
         let range = self

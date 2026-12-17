@@ -116,6 +116,8 @@ pub struct TimelineInput {
     pub loop_range: Option<LoopRange>,
     /// Die Schleife ist eingeschaltet.
     pub looping: bool,
+    /// Punch In und Out ist an: der Schleifenbereich wird zusätzlich als Punch Bereich gezeigt.
+    pub punch: bool,
     /// Marker, nach Tick sortiert.
     pub markers: Vec<Marker>,
     /// Ladezustand der Audio Quellen: ladende Clips liegen gedämpft mit Balken, gescheiterte
@@ -850,6 +852,7 @@ fn paint_header(
         hsla(t.ruler),
     ));
     paint_loop_band(input, viewport, frame, window);
+    paint_punch_band(input, viewport, frame, window);
     let meter = meter_at_left(project, viewport);
     for line in viewport
         .grid_lines(meter, input.snap)
@@ -1069,6 +1072,38 @@ fn paint_loop_band(input: &TimelineInput, viewport: &Viewport, frame: &Frame, wi
             window.paint_quad(fill(
                 frame.bounds(Rect::new(x, 0.0, LOOP_EDGE_W, SECTION_TOP)),
                 color.opacity(pick(LOOP_STRIP_ALPHA)),
+            ));
+        }
+    }
+}
+
+/// Punch Bereich im Lineal: Band in der Farbe der Aufnahme unter dem Streifen der Schleife,
+/// mit Randlinien. Nur bei eingeschaltetem Punch, auf dem Bereich der Schleife.
+fn paint_punch_band(
+    input: &TimelineInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    window: &mut Window,
+) {
+    let (true, Some(range)) = (input.punch, input.loop_range) else {
+        return;
+    };
+    let Some((xs, xe)) = loop_span(range, viewport, frame.width) else {
+        return;
+    };
+    let color = hsla(input.theme.rec);
+    let (x0, x1) = (xs.max(0.0), xe.min(frame.width));
+    let top = LOOP_STRIP_H;
+    let h = (SECTION_TOP - top).max(0.0);
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(x0, top, x1 - x0, h)),
+        color.opacity(0.45),
+    ));
+    for x in [xs, xe - LOOP_EDGE_W] {
+        if x >= 0.0 && x + LOOP_EDGE_W <= frame.width {
+            window.paint_quad(fill(
+                frame.bounds(Rect::new(x, top, LOOP_EDGE_W, h)),
+                color.opacity(0.95),
             ));
         }
     }
