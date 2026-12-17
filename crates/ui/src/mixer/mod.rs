@@ -4,6 +4,7 @@
 
 pub mod full;
 pub mod layout;
+pub mod master;
 pub mod menu;
 pub mod meters;
 pub mod strip;
@@ -37,6 +38,11 @@ pub fn slot_menu(track: &rustdaw_model::Track, slot: usize) -> Vec<InsertChoice>
         Some(rustdaw_model::Slot::Empty) => (0..EFFECTS.len()).map(InsertChoice::Effect).collect(),
         Some(rustdaw_model::Slot::Plugin { .. }) => vec![InsertChoice::Remove],
     }
+}
+
+/// Wie [`slot_menu`], für beliebige Plätze (etwa die des Masters).
+pub fn slot_menu_of(_slots: &[rustdaw_model::Slot], _slot: usize) -> Vec<InsertChoice> {
+    Vec::new()
 }
 
 /// Beschriftung eines Menü Eintrags: Kurzname des Effekts oder "Entfernen".

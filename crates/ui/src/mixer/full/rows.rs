@@ -58,6 +58,11 @@ pub fn insert_rows(track: &Track, rows: Rows) -> Vec<InsertRow> {
     }
 }
 
+/// Wie [`insert_rows`], für beliebige Plätze (etwa die des Masters).
+pub fn insert_rows_of(_slots: &[Slot], _rows: Rows) -> Vec<InsertRow> {
+    Vec::new()
+}
+
 /// Kürzt `items` samt der Zeile `add` auf `max` Zeilen: passt alles, kommt `add` ans Ende,
 /// sonst ersetzt eine Zeile "+n" den Rest und `add` fällt weg.
 fn compact<T>(mut items: Vec<T>, add: Option<T>, max: usize, more: fn(usize) -> T) -> Vec<T> {
