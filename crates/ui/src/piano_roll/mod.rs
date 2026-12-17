@@ -11,6 +11,7 @@ pub mod look;
 pub mod notes;
 pub mod scale;
 pub mod selection;
+pub mod stamp;
 pub mod step_input;
 pub mod tools;
 pub mod typing;
