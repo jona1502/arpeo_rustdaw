@@ -214,8 +214,26 @@ pub fn resize_selection(
     new_end: Tick,
     grid: Grid,
 ) -> Vec<Note> {
-    let _ = (selected, anchor, new_end, grid);
-    notes.to_vec()
+    let Some(old) = notes.get(anchor).map(|n| i128::from(n.length.0)) else {
+        return notes.to_vec();
+    };
+    let single = resize_note(notes, anchor, new_end, grid);
+    let new = single
+        .get(anchor)
+        .map_or(old, |n| i128::from(n.length.0));
+    let delta = new - old;
+    let idx = valid(notes, selected);
+    if idx.binary_search(&anchor).is_err() {
+        return single;
+    }
+    let min = i128::from(grid.min_length().0);
+    let mut out = notes.to_vec();
+    for note in picked(&mut out, &idx) {
+        let floor = min.min(i128::from(note.length.0));
+        let length = (i128::from(note.length.0) + delta).clamp(floor, i128::from(u64::MAX));
+        note.length = Tick(u64::try_from(length).unwrap_or(note.length.0));
+    }
+    out
 }
 
 /// Löscht die gewählten Noten.

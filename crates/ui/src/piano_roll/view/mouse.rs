@@ -131,9 +131,13 @@ impl PianoRollView {
             NotePart::Body => {
                 Drag::begin(DragKind::Move, &open.notes, self.selected.clone(), anchor)
             }
-            NotePart::RightEdge => {
-                Drag::begin(DragKind::Resize, &open.notes, vec![hit.index], anchor)
-            }
+            NotePart::RightEdge => Drag::begin(
+                DragKind::Resize,
+                &open.notes,
+                self.selected.clone(),
+                anchor,
+            )
+            .with_focus(hit.index),
         });
         cx.notify();
     }
@@ -308,7 +312,10 @@ impl PianoRollView {
             return;
         };
         if drag.kind == DragKind::Resize
-            && let Some(note) = drag.sel_idx.first().and_then(|i| open.notes.get(*i))
+            && let Some(note) = drag
+                .focus
+                .or_else(|| drag.sel_idx.first().copied())
+                .and_then(|i| open.notes.get(i))
         {
             self.last_length = Some(note.length);
         }

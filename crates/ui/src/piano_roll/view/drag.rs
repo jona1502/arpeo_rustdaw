@@ -4,7 +4,7 @@ use rustdaw_model::{Note, Tick};
 
 use super::super::NotesEdit;
 use super::super::geometry::indices_of;
-use super::super::notes::{Grid, move_notes, resize_note, set_velocity};
+use super::super::notes::{Grid, move_notes, resize_selection, set_velocity};
 use super::super::tools::velocity::{RampPoint, notes_between, ramp_velocity};
 
 /// Was gezogen wird.
@@ -50,6 +50,9 @@ pub(super) struct Drag {
     pub(super) sel_vals: Vec<Note>,
     /// Zeiger beim Anfassen.
     pub(super) anchor: Pointer,
+    /// Die Note, deren Rand beim Längenzug angefasst wurde (Index in `base`), die übrigen
+    /// gewählten Noten ändern sich um dieselbe Differenz.
+    pub(super) focus: Option<usize>,
 }
 
 /// Die Vorschaulinie eines Alt Zugs in der Velocity Spur: Anfang und Ende als Tick und Velocity.
@@ -84,7 +87,14 @@ impl Drag {
             sel_idx,
             sel_vals,
             anchor,
+            focus: None,
         }
+    }
+
+    /// Setzt die angefasste Note beim Längenzug.
+    pub(super) fn with_focus(mut self, index: usize) -> Self {
+        self.focus = Some(index);
+        self
     }
 
     /// Notenliste und Auswahl (Indizes in der neuen Liste) beim Zeigerstand `p`.
@@ -102,9 +112,9 @@ impl Drag {
             }
             DragKind::Resize => {
                 let end = Tick(p.tick.max(0.0).round() as u64);
-                let after = self.sel_idx.first().map_or_else(
+                let after = self.focus.or_else(|| self.sel_idx.first().copied()).map_or_else(
                     || self.base.clone(),
-                    |i| resize_note(&self.base, *i, end, grid),
+                    |i| resize_selection(&self.base, &self.sel_idx, i, end, grid),
                 );
                 (after, self.sel_idx.clone())
             }
@@ -192,6 +202,17 @@ mod tests {
         // Nie kürzer als ein Rasterschritt.
         let (after, _) = drag.preview(at(-50.0, 60, 0), grid());
         assert_eq!(after[0].length, Tick(960));
+    }
+
+    #[test]
+    fn resizing_a_selection_moves_all_ends_by_the_same_amount() {
+        let base = vec![n(0, 480, 60), n(0, 960, 64), n(1920, 480, 67)];
+        let drag = Drag::begin(DragKind::Resize, &base, vec![0, 1], at(480.0, 60, 0)).with_focus(0);
+        let (after, sel) = drag.preview(at(1920.0, 60, 0), grid());
+        assert_eq!(after[0].length, Tick(1920));
+        assert_eq!(after[1].length, Tick(2400));
+        assert_eq!(after[2], base[2]);
+        assert_eq!(sel, vec![0, 1]);
     }
 
     #[test]
