@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod cliplen;
 pub mod geometry;
 pub mod ghosts;
+pub mod lanes;
 pub mod look;
 pub mod notes;
 pub mod scale;
@@ -71,6 +72,10 @@ impl NotesEdit {
     pub const LEGATO: &'static str = "Legato";
     /// Label für [`tools::legato::set_lengths`].
     pub const LENGTHS: &'static str = "Längen setzen";
+    /// Label für [`tools::arp::arpeggiate`].
+    pub const ARP: &'static str = "Arpeggio";
+    /// Label für [`tools::strum::strum`].
+    pub const STRUM: &'static str = "Strum";
 
     /// Label für Strg+X ([`clipboard::copy_selection`] mit [`notes::delete_notes`]).
     pub const CUT: &'static str = "Noten ausschneiden";

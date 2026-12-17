@@ -19,6 +19,8 @@ pub const ROW_H: f32 = 16.0;
 pub const KEYS_W: f32 = 64.0;
 /// Höhe der Velocity Spur, soweit der Platz reicht (siehe [`split_heights`]).
 pub const VELOCITY_LANE_H: f32 = 64.0;
+/// Höhe der Reiterzeile über der Velocity Spur, soweit der Platz reicht (siehe [`split_rows`]).
+pub const LANE_TABS_H: f32 = 20.0;
 /// Luft über dem längsten Velocity Balken in Pixel.
 pub const VELOCITY_PAD: f32 = 4.0;
 /// Breite des rechten Notenrands in Pixel, an dem die Länge geändert wird.
@@ -221,6 +223,14 @@ pub fn split_heights(total_h: f32) -> (f32, f32) {
     let total = positive(total_h);
     let lane = VELOCITY_LANE_H.min(total / 3.0);
     (total - lane, lane)
+}
+
+/// Teilt die Gesamthöhe in Notenraster, Reiterzeile und Velocity Spur:
+/// `(raster, reiter, spur)`. Die Spur wie bei [`split_heights`], die Reiterzeile hat höchstens
+/// [`LANE_TABS_H`] und nie mehr als ein Sechstel der Höhe.
+pub fn split_rows(total_h: f32) -> (f32, f32, f32) {
+    let (grid, lane) = split_heights(total_h);
+    (grid, 0.0, lane)
 }
 
 /// Rechteck einer Note im Raster.
@@ -429,6 +439,27 @@ mod tests {
         assert_eq!(edge_zone_ticks(&viewport(0.1)), 60);
         assert_eq!(edge_zone_ticks(&viewport(0.5)), 12);
         assert_eq!(edge_zone_ticks(&viewport(1.0 / 2048.0)), 12288);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn rows_put_the_tabs_between_grid_and_lane() {
+        assert_eq!(
+            split_rows(300.0),
+            (
+                300.0 - VELOCITY_LANE_H - LANE_TABS_H,
+                LANE_TABS_H,
+                VELOCITY_LANE_H
+            )
+        );
+        assert_eq!(split_rows(90.0), (45.0, 15.0, 30.0));
+        assert_eq!(split_rows(0.0), (0.0, 0.0, 0.0));
+        assert_eq!(split_rows(f32::NAN), (0.0, 0.0, 0.0));
+        for h in [10.0, 57.0, 140.0, 999.0] {
+            let (g, t, l) = split_rows(h);
+            assert!((g + t + l - h).abs() < 1e-3, "{h}");
+            assert!(g >= 0.0 && t >= 0.0 && l >= 0.0);
+        }
     }
 
     #[test]

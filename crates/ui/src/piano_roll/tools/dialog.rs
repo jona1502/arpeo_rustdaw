@@ -2,11 +2,13 @@
 //! ein Klick auf "−" oder "+" sie ändert und welche Änderung "Anwenden" auf die Noten macht.
 //! Die Einstellungen bleiben zwischen zwei Aufrufen erhalten.
 
-use rustdaw_model::{Note, Tick, TimeSig};
+use rustdaw_model::{Note, TempoMap, Tick, TimeSig};
 
+use super::arp::{ArpPattern, ArpRate};
 use super::humanize::{HumanizeOptions, humanize};
 use super::legato::{legato, set_lengths};
 use super::quantize::{QuantizeOptions, QuantizeTarget, quantize_with};
+use super::strum::{SongTime, StrumDirection, StrumUnit};
 use super::velocity::{fix_velocity, ramp_over, scale_velocity};
 use super::{Edited, targets};
 use crate::chrome::popup::grid_choices;
@@ -38,6 +40,10 @@ pub enum ToolKind {
     Decrescendo,
     /// Legato und Längen auf Raster.
     Legato,
+    /// Akkorde als Arpeggio.
+    Arp,
+    /// Akkorde zeitlich auffächern.
+    Strum,
 }
 
 /// Was der Legato Dialog tut.
@@ -89,6 +95,24 @@ pub struct ToolSettings {
     pub legato_action: LegatoAction,
     /// Nur die Auswahl ändern, wenn es eine gibt.
     pub only_selected: bool,
+    /// Muster des Arpeggios.
+    pub arp_pattern: ArpPattern,
+    /// Rate des Arpeggios.
+    pub arp_rate: ArpRate,
+    /// Gate des Arpeggios in Prozent.
+    pub arp_gate: u8,
+    /// Oktaven des Arpeggios.
+    pub arp_octaves: u8,
+    /// Richtung des Strum.
+    pub strum_direction: StrumDirection,
+    /// Einheit des Strum Versatzes.
+    pub strum_unit: StrumUnit,
+    /// Strum Versatz pro Note in Millisekunden.
+    pub strum_millis: u32,
+    /// Strum Versatz pro Note in Ticks.
+    pub strum_ticks: u32,
+    /// Velocity Änderung pro Note beim Strum.
+    pub strum_slope: i8,
 }
 
 impl Default for ToolSettings {
@@ -108,6 +132,15 @@ impl Default for ToolSettings {
             same_pitch: false,
             legato_action: LegatoAction::Legato,
             only_selected: true,
+            arp_pattern: ArpPattern::Up,
+            arp_rate: ArpRate::Sixteenth,
+            arp_gate: 80,
+            arp_octaves: 1,
+            strum_direction: StrumDirection::Up,
+            strum_unit: StrumUnit::Millis,
+            strum_millis: 15,
+            strum_ticks: 20,
+            strum_slope: 0,
         }
     }
 }
@@ -123,6 +156,8 @@ impl ToolKind {
             ToolKind::Crescendo => "Crescendo",
             ToolKind::Decrescendo => "Decrescendo",
             ToolKind::Legato => "Legato und Längen",
+            ToolKind::Arp => "Arpeggio",
+            ToolKind::Strum => "Strum",
         }
     }
 }
@@ -187,6 +222,7 @@ impl ToolSettings {
                 }
                 rows
             }
+            ToolKind::Arp | ToolKind::Strum => Vec::new(),
         };
         if has_selection && matches!(kind, ToolKind::Quantize | ToolKind::Humanize) {
             rows.push(only);
@@ -272,6 +308,25 @@ impl ToolSettings {
         meter: TimeSig,
         clip_len: Tick,
     ) -> Option<(Edited, &'static str)> {
+        let tempo = TempoMap::default();
+        let time = SongTime {
+            clip_start: Tick::ZERO,
+            tempo: &tempo,
+        };
+        self.apply_timed(kind, notes, selected, meter, clip_len, time)
+    }
+
+    /// Wie [`ToolSettings::apply`], mit der Lage des Clips im Song und der Tempo Karte, nach
+    /// der Strum Millisekunden in Ticks umrechnet.
+    pub fn apply_timed(
+        &mut self,
+        kind: ToolKind,
+        notes: &[Note],
+        selected: &[usize],
+        meter: TimeSig,
+        clip_len: Tick,
+        _time: SongTime<'_>,
+    ) -> Option<(Edited, &'static str)> {
         let grid = Grid {
             snap: self.snap,
             meter,
@@ -341,6 +396,8 @@ impl ToolSettings {
                     NotesEdit::LENGTHS,
                 ),
             },
+            ToolKind::Arp => (super::rebuild(notes, &[], selected), NotesEdit::ARP),
+            ToolKind::Strum => (super::rebuild(notes, &[], selected), NotesEdit::STRUM),
         };
         (edited.notes != notes).then_some((edited, label))
     }
@@ -587,6 +644,192 @@ mod tests {
             .must();
         assert_eq!(label, "Längen setzen");
         assert_eq!(out.notes[1].length, Tick(PPQ / 4));
+    }
+
+    fn chord(start: u64) -> Vec<Note> {
+        [60, 64, 67]
+            .iter()
+            .map(|p| Note {
+                start: Tick(start),
+                length: Tick(PPQ),
+                pitch: *p,
+                velocity: 100,
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn arp_and_strum_have_titles_and_rows() {
+        let s = ToolSettings::default();
+        assert_eq!(ToolKind::Arp.title(), "Arpeggio");
+        assert_eq!(ToolKind::Strum.title(), "Strum");
+        let arp = s.rows(ToolKind::Arp, true);
+        assert_eq!(labels(&arp), vec!["Muster", "Rate", "Gate", "Oktaven"]);
+        let values: Vec<&str> = arp.iter().map(|r| r.value.as_str()).collect();
+        assert_eq!(values, vec!["Aufwärts", "1/16", "80 %", "1"]);
+        let strum = s.rows(ToolKind::Strum, true);
+        assert_eq!(
+            labels(&strum),
+            vec!["Richtung", "Einheit", "Versatz", "Velocity pro Note"]
+        );
+        let values: Vec<&str> = strum.iter().map(|r| r.value.as_str()).collect();
+        assert_eq!(values, vec!["Aufwärts", "ms", "15 ms", "0"]);
+        let mut ticks = s.clone();
+        ticks.strum_unit = StrumUnit::Ticks;
+        ticks.strum_slope = -5;
+        let values: Vec<String> = ticks
+            .rows(ToolKind::Strum, false)
+            .into_iter()
+            .map(|r| r.value)
+            .collect();
+        assert_eq!(values[1], "Ticks");
+        assert_eq!(values[2], "20 Ticks");
+        assert_eq!(values[3], "−5");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn arp_settings_cycle_and_clamp() {
+        let mut s = ToolSettings::default();
+        s.adjust(ToolKind::Arp, 0, 1, false);
+        assert_eq!(s.arp_pattern, ArpPattern::Down);
+        s.adjust(ToolKind::Arp, 0, -1, false);
+        s.adjust(ToolKind::Arp, 0, -1, false);
+        assert_eq!(s.arp_pattern, ArpPattern::Random);
+        s.adjust(ToolKind::Arp, 1, 1, false);
+        assert_eq!(s.arp_rate, ArpRate::ThirtySecond);
+        for _ in 0..30 {
+            s.adjust(ToolKind::Arp, 2, 1, true);
+        }
+        assert_eq!(s.arp_gate, 100);
+        for _ in 0..30 {
+            s.adjust(ToolKind::Arp, 2, -1, true);
+        }
+        assert_eq!(s.arp_gate, super::super::arp::MIN_GATE);
+        for _ in 0..5 {
+            s.adjust(ToolKind::Arp, 3, 1, false);
+        }
+        assert_eq!(s.arp_octaves, 3);
+        for _ in 0..5 {
+            s.adjust(ToolKind::Arp, 3, -1, false);
+        }
+        assert_eq!(s.arp_octaves, 1);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn strum_settings_toggle_and_clamp_per_unit() {
+        let mut s = ToolSettings::default();
+        s.adjust(ToolKind::Strum, 0, 1, false);
+        assert_eq!(s.strum_direction, StrumDirection::Down);
+        s.adjust(ToolKind::Strum, 2, 1, false);
+        assert_eq!(s.strum_millis, 16);
+        s.adjust(ToolKind::Strum, 1, 1, false);
+        assert_eq!(s.strum_unit, StrumUnit::Ticks);
+        s.adjust(ToolKind::Strum, 2, 1, true);
+        assert_eq!(s.strum_ticks, 30);
+        assert_eq!(s.strum_millis, 16);
+        for _ in 0..100 {
+            s.adjust(ToolKind::Strum, 2, 1, true);
+        }
+        assert_eq!(s.strum_ticks, super::super::strum::MAX_TICKS);
+        for _ in 0..100 {
+            s.adjust(ToolKind::Strum, 3, -1, true);
+        }
+        assert_eq!(s.strum_slope, -super::super::strum::MAX_SLOPE);
+        for _ in 0..100 {
+            s.adjust(ToolKind::Strum, 3, 1, true);
+        }
+        assert_eq!(s.strum_slope, super::super::strum::MAX_SLOPE);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn applying_arp_is_one_undoable_notes_edit() {
+        use crate::history::Edit;
+        use crate::piano_roll::NotesEdit;
+        use rustdaw_model::{Clip, ClipContent, ClipId, Project, Rgb, Track, TrackId, TrackKind};
+
+        let mut s = ToolSettings::default();
+        let notes = chord(0);
+        let (out, label) = s
+            .apply(ToolKind::Arp, &notes, &[], TimeSig::COMMON, LEN)
+            .must();
+        assert_eq!(label, "Arpeggio");
+        assert_eq!(out.notes.len(), 4);
+        // Als ein Edit angewendet und zurückgenommen steht die alte Liste wieder da.
+        let mut project = Project::new("T");
+        let mut track = Track::new(TrackId(1), "Keys", Rgb(1, 2, 3), TrackKind::Midi);
+        track.clips.push(Clip {
+            id: ClipId(1),
+            start: Tick::ZERO,
+            length: LEN,
+            offset: Tick::ZERO,
+            name: "C".into(),
+            color: None,
+            content: ClipContent::Midi {
+                notes: notes.clone(),
+            },
+        });
+        project.tracks.push(track);
+        let edit = NotesEdit {
+            track: TrackId(1),
+            clip: ClipId(1),
+            before: notes.clone(),
+            after: out.notes.clone(),
+            label,
+        };
+        let stored = |p: &Project| match &p.tracks[0].clips[0].content {
+            ClipContent::Midi { notes } => notes.clone(),
+            ClipContent::Audio { .. } => Vec::new(),
+        };
+        edit.apply_project(&mut project);
+        assert_eq!(stored(&project), out.notes);
+        edit.revert_project(&mut project);
+        assert_eq!(stored(&project), notes);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn random_arp_counts_the_seed_up_and_others_keep_it() {
+        let mut s = ToolSettings::default();
+        let notes = chord(0);
+        s.apply(ToolKind::Arp, &notes, &[], TimeSig::COMMON, LEN);
+        assert_eq!(s.seed, 1);
+        s.arp_pattern = ArpPattern::Random;
+        let a = s.apply(ToolKind::Arp, &notes, &[], TimeSig::COMMON, LEN);
+        assert_eq!(s.seed, 2);
+        let b = s.apply(ToolKind::Arp, &notes, &[], TimeSig::COMMON, LEN);
+        assert!(a.is_some() && b.is_some());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn applying_strum_converts_millis_with_the_tempo_map() {
+        let mut s = ToolSettings {
+            strum_millis: 25,
+            ..ToolSettings::default()
+        };
+        let notes = chord(0);
+        let mut map = TempoMap::new(60.0, TimeSig::COMMON);
+        map.set_tempo(Tick(PPQ * 4), 120.0);
+        let time = SongTime {
+            clip_start: Tick(PPQ * 4),
+            tempo: &map,
+        };
+        let (out, label) = s
+            .apply_timed(ToolKind::Strum, &notes, &[], TimeSig::COMMON, LEN, time)
+            .must();
+        assert_eq!(label, "Strum");
+        let starts: Vec<u64> = out.notes.iter().map(|x| x.start.0).collect();
+        assert_eq!(starts, vec![0, 48, 96]);
+        // Ohne Akkord gibt es nichts zu tun.
+        let lone = vec![n(0, 100, 80)];
+        assert!(
+            s.apply_timed(ToolKind::Strum, &lone, &[], TimeSig::COMMON, LEN, time)
+                .is_none()
+        );
     }
 
     /// Hilfe: aus `None` wird ein Testfehler mit Text statt eines `unwrap`.
