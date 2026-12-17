@@ -91,8 +91,12 @@ impl Band {
 
     /// Die Auswahl, wenn der Zeiger bei `to` steht.
     pub fn selection(&self, notes: &[Note], to: (Tick, u8)) -> Vec<usize> {
-        let _ = (notes, to);
-        Vec::new()
+        let hits = in_rect(notes, self.rect(to));
+        if self.additive {
+            union(&self.base, &hits)
+        } else {
+            hits
+        }
     }
 }
 
