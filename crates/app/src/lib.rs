@@ -23,6 +23,7 @@ pub mod input_channels;
 pub mod insert_model;
 pub mod insert_sync;
 pub mod json;
+pub mod live_peaks;
 pub mod loudness;
 #[cfg(feature = "gui")]
 pub mod loudness_port;
