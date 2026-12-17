@@ -23,6 +23,8 @@ pub struct Recorded {
     pub path: Option<PathBuf>,
     /// Songposition beim Start der Aufnahme.
     pub start: Tick,
+    /// Um wie viele Mikrosekunden der Clip früher beginnen soll (Latenzausgleich, ADR 0027).
+    pub lead_micros: u64,
     /// Verlorene Samples (Ring voll) oder der Fehlertext.
     pub note: Option<String>,
 }

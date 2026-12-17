@@ -1344,6 +1344,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             .map(|t| rustdaw_ui::link::Recorded {
                 path: t.path,
                 start: rustdaw_model::Tick(t.start_tick),
+                lead_micros: t.lead_micros,
                 note: t.note,
             })
             .collect()

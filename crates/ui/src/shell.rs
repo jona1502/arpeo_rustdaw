@@ -2438,6 +2438,7 @@ mod tests {
         let take = crate::link::Recorded {
             path: Some("/r/rec-1.wav".into()),
             start: Tick(960),
+            lead_micros: 0,
             note: None,
         };
         probe.push_recorded(take.clone());

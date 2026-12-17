@@ -18,6 +18,8 @@ pub struct Take {
     pub path: Option<PathBuf>,
     /// Songposition beim Start in Ticks.
     pub start_tick: u64,
+    /// Latenzausgleich: um so viele Mikrosekunden früher soll der Clip beginnen.
+    pub lead_micros: u64,
     /// Fehlertext, oder Hinweis auf verlorene Samples.
     pub note: Option<String>,
 }
@@ -41,6 +43,14 @@ pub fn note_of(dropped: u64, stream_failed: bool) -> Option<String> {
     (!parts.is_empty()).then(|| format!("Aufnahme: {}", parts.join(", ")))
 }
 
+/// Wie früh der Clip beginnen muss, in Mikrosekunden: Eingabe Latenz plus Ausgabe Latenz
+/// (`output_frames` bei `rate`). Das erste Sample entstand so lange vor dem Callback, und was
+/// der Spieler hörte, kam so lange nach der Engine Position.
+pub fn lead_micros(input_micros: u64, output_frames: u32, rate: u32) -> u64 {
+    let _ = (input_micros, output_frames, rate);
+    0
+}
+
 /// Die [`Take`] zu einem Ergebnis des Schreibers.
 pub fn take_of(
     result: Result<record::Finished, String>,
@@ -51,11 +61,13 @@ pub fn take_of(
         Ok(done) => Take {
             path: Some(done.path),
             start_tick,
+            lead_micros: 0,
             note: note_of(done.dropped, stream_failed),
         },
         Err(err) => Take {
             path: None,
             start_tick,
+            lead_micros: 0,
             note: Some(err),
         },
     }
@@ -178,6 +190,18 @@ impl RecordPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lead_adds_input_and_output_latency() {
+        // 480 Frames bei 48 kHz sind 10 ms.
+        assert_eq!(lead_micros(3_000, 480, 48_000), 13_000);
+        assert_eq!(lead_micros(0, 0, 48_000), 0);
+        assert_eq!(
+            lead_micros(2_000, 100, 0),
+            2_000,
+            "Rate 0 darf nicht teilen"
+        );
+    }
 
     #[test]
     fn the_ring_holds_two_seconds() {

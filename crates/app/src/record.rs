@@ -49,6 +49,32 @@ impl InputSink {
     }
 }
 
+/// Wo die Aufnahme im Song beginnt und wie spät ihr erstes Sample ankam, vom ersten Eingabe
+/// Callback gesetzt (nur Atomics, wartefrei) und von der Oberfläche nach dem Stopp gelesen.
+#[derive(Debug, Default)]
+pub struct StartMark {
+    tick: AtomicU64,
+    input_micros: AtomicU64,
+    set: AtomicBool,
+}
+
+impl StartMark {
+    /// Legt Songposition und Eingabe Latenz (Mikrosekunden) ab, nur beim ersten Mal.
+    pub fn set_once(&self, tick: Option<u64>, input_micros: u64) {
+        let _ = (tick, input_micros);
+    }
+
+    /// Der Tick des ersten Callbacks, `None` solange er nicht gelesen werden konnte.
+    pub fn tick(&self) -> Option<u64> {
+        None
+    }
+
+    /// Eingabe Latenz in Mikrosekunden, 0 ohne Angabe.
+    pub fn input_micros(&self) -> u64 {
+        0
+    }
+}
+
 /// Die Seite der Oberfläche: die laufende Aufnahme.
 pub struct Recording {
     path: PathBuf,
@@ -218,6 +244,18 @@ mod tests {
         let mut r = hound::WavReader::open(path).unwrap();
         let spec = r.spec();
         (spec, r.samples::<f32>().map(Result::unwrap).collect())
+    }
+
+    #[test]
+    fn the_start_mark_keeps_the_first_values_only() {
+        let mark = StartMark::default();
+        assert_eq!((mark.tick(), mark.input_micros()), (None, 0));
+        mark.set_once(Some(960), 3_000);
+        mark.set_once(Some(2_000), 9_000);
+        assert_eq!((mark.tick(), mark.input_micros()), (Some(960), 3_000));
+        let unread = StartMark::default();
+        unread.set_once(None, 4_000);
+        assert_eq!((unread.tick(), unread.input_micros()), (None, 4_000));
     }
 
     #[test]

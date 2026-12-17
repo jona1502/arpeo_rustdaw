@@ -733,6 +733,13 @@ pub fn plan_recording(
     }
 }
 
+/// `start` um `lead_seconds` nach vorn geschoben (Latenzausgleich einer Aufnahme), über die
+/// Tempo Karte, nicht vor Tick 0.
+pub fn shift_earlier(project: &Project, start: Tick, lead_seconds: f64) -> Tick {
+    let _ = (project, lead_seconds);
+    start
+}
+
 /// Länge einer Datei der Dauer `seconds` ab `start` in Ticks, über die Tempo Karte (Ende in
 /// Ticks minus Beginn). Mindestens ein Tick.
 pub fn length_in_ticks(project: &Project, start: Tick, seconds: f64) -> Tick {
@@ -816,6 +823,17 @@ mod tests {
     /// Ablage mit Alt: Clip auf die Spur unter der Maus.
     fn alt(track: Option<TrackId>, tick: u64) -> DropTarget {
         at(track, tick).with_keep_track(true)
+    }
+
+    #[test]
+    fn a_recording_start_moves_earlier_by_the_lead_and_not_before_zero() {
+        // 120 bpm: eine Viertel dauert 0,5 s, PPQ Ticks.
+        let project = Project::new("t");
+        let beat = Tick(PPQ);
+        let early = shift_earlier(&project, Tick(PPQ * 4), 0.5);
+        assert_eq!(early, Tick(PPQ * 3));
+        assert_eq!(shift_earlier(&project, beat, 5.0), Tick::ZERO);
+        assert_eq!(shift_earlier(&project, beat, 0.0), beat);
     }
 
     #[test]
