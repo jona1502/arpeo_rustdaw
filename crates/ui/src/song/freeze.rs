@@ -1,0 +1,603 @@
+//! Spur einfrieren (ADR 0043): Zustand, Inhaltsprüfung und Ersetzen im Song Stand, ohne gpui.
+//!
+//! Eine eingefrorene Spur spielt statt ihrer Clips und Inserts eine einzige Audio Datei, die die
+//! app offline gerendert hat (Clips durch die Inserts, ohne Fader und Pan). Das Modell kennt das
+//! nicht und bleibt unberührt: der Zustand lebt hier, je `TrackId`, und [`apply`] ersetzt die
+//! Spur erst im Song Stand für die app. Der Plan Bauer und die Engine sehen eine Spur mit einem
+//! Clip und ohne Inserts, Fader, Pan, Mute, Solo, Ausgang und Sends bleiben wie sie sind.
+//!
+//! Jede eingefrorene Datei trägt den Hash des Inhalts, aus dem sie entstand ([`track_hash`]).
+//! Ändert sich der Inhalt der Spur (Clips, Inserts, Tempo), passt der Hash nicht mehr: [`apply`]
+//! lässt die Spur dann wieder live laufen, die Datei bleibt aber erhalten. Macht ein Undo die
+//! Änderung rückgängig, gilt die Spur wieder als eingefroren.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use rustdaw_model::{
+    AssetId, Clip, ClipContent, ClipId, Fades, INSERT_SLOTS, Project, Slot, Tick, TrackId,
+    TrackKind,
+};
+
+use crate::fx_params::FxKind;
+use crate::song::publish::AssetSource;
+
+/// Eine eingefrorene Spur: die gerenderte Datei und der Inhalt, aus dem sie entstand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrozenTrack {
+    /// Die gerenderte WAV Datei (32 Bit Float, Stereo, ab Tick 0 der Zeitleiste).
+    pub path: PathBuf,
+    /// Hash des Inhalts beim Einfrieren (siehe [`track_hash`]).
+    pub hash: u64,
+    /// Länge der Datei in Frames.
+    pub frames: u64,
+    /// Abtastrate der Datei.
+    pub sample_rate: u32,
+}
+
+impl FrozenTrack {
+    /// Dauer der Datei in Sekunden.
+    pub fn duration_seconds(&self) -> f64 {
+        self.frames as f64 / f64::from(self.sample_rate.max(1))
+    }
+}
+
+/// Alle eingefrorenen Spuren der Sitzung.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrozenTracks {
+    map: HashMap<TrackId, FrozenTrack>,
+}
+
+impl FrozenTracks {
+    /// Leer: nichts eingefroren.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Merkt die Spur als eingefroren, ein vorhandener Eintrag wird ersetzt.
+    pub fn insert(&mut self, track: TrackId, frozen: FrozenTrack) {
+        self.map.insert(track, frozen);
+    }
+
+    /// Taut die Spur auf. Liefert den Eintrag, wenn es einen gab.
+    pub fn remove(&mut self, track: TrackId) -> Option<FrozenTrack> {
+        self.map.remove(&track)
+    }
+
+    /// Der Eintrag einer Spur, auch wenn er veraltet ist.
+    pub fn get(&self, track: TrackId) -> Option<&FrozenTrack> {
+        self.map.get(&track)
+    }
+
+    /// Ob die Spur eingefroren ist und die Datei noch zu ihrem Inhalt passt.
+    pub fn is_frozen(&self, project: &Project, track: TrackId) -> bool {
+        self.map
+            .get(&track)
+            .is_some_and(|f| track_hash(project, track) == Some(f.hash))
+    }
+
+    /// Ob die Spur einen Eintrag hat, dessen Inhalt sich seither geändert hat.
+    pub fn is_stale(&self, project: &Project, track: TrackId) -> bool {
+        self.map.contains_key(&track) && !self.is_frozen(project, track)
+    }
+
+    /// Die Spuren, die jetzt eingefroren sind.
+    pub fn frozen_ids(&self, project: &Project) -> HashSet<TrackId> {
+        self.map
+            .keys()
+            .copied()
+            .filter(|t| self.is_frozen(project, *t))
+            .collect()
+    }
+
+    /// Die Spuren mit veraltetem Eintrag.
+    pub fn stale_ids(&self, project: &Project) -> Vec<TrackId> {
+        let mut ids: Vec<TrackId> = self
+            .map
+            .keys()
+            .copied()
+            .filter(|t| self.is_stale(project, *t))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Vergisst Einträge von Spuren, die es nicht mehr gibt.
+    pub fn retain_existing(&mut self, project: &Project) {
+        self.map.retain(|id, _| project.track(*id).is_some());
+    }
+
+    /// Ob nichts eingefroren ist.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// Hash über das, was die gerenderte Datei bestimmt: Art und Clips der Spur (Lage, Länge,
+/// Offset, Inhalt, ohne Name und Farbe), ihre Insert Plätze und die Tempo Karte. Fader, Pan,
+/// Mute, Solo, Ausgang und Sends bleiben draußen, sie wirken auch eingefroren live. `None` für
+/// eine Spur, die es nicht gibt.
+pub fn track_hash(project: &Project, track: TrackId) -> Option<u64> {
+    let t = project.track(track)?;
+    let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, project.tempo_map);
+    for c in &t.clips {
+        text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
+    }
+    Some(fnv1a(text.as_bytes()))
+}
+
+/// FNV 1a, 64 Bit: stabil über Läufe, anders als der `DefaultHasher`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for b in bytes {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Grund, warum eine Spur sich nicht einfrieren lässt, `None` wenn es geht. `has_file` sagt, ob
+/// zu einer Datei Kennung ein Pfad bekannt ist.
+pub fn freeze_blocker(
+    project: &Project,
+    track: TrackId,
+    has_file: impl Fn(AssetId) -> bool,
+) -> Option<String> {
+    let Some(t) = project.track(track) else {
+        return Some("Spur nicht gefunden".to_owned());
+    };
+    if t.kind == TrackKind::Bus {
+        return Some("Bus Spuren lassen sich nicht einfrieren".to_owned());
+    }
+    if t.clips.is_empty() {
+        return Some("Spur ohne Clips".to_owned());
+    }
+    if project
+        .tracks
+        .iter()
+        .any(|o| o.id != track && o.output == Some(track))
+    {
+        return Some("Andere Spuren geben in diese Spur aus".to_owned());
+    }
+    for c in &t.clips {
+        if let ClipContent::Audio { asset, .. } = &c.content
+            && !has_file(*asset)
+        {
+            return Some(format!("Clip „{}“ hat keine Datei", c.name));
+        }
+    }
+    for slot in &t.inserts {
+        if let Slot::Plugin { name, .. } = slot
+            && FxKind::from_name(name).is_none()
+        {
+            return Some(format!(
+                "Plugin „{name}“ wird offline nicht gerendert, daher nicht einfrierbar"
+            ));
+        }
+    }
+    None
+}
+
+/// Ersetzt jede eingefrorene Spur (Hash passt) durch einen Clip der gerenderten Datei und leere
+/// Insert Plätze und trägt die Datei in `assets` ein. Alles andere der Spur bleibt: Fader, Pan,
+/// Mute, Solo, Ausgang, Sends. Gibt die ersetzten Spuren zurück.
+pub fn apply(
+    project: &mut Project,
+    assets: &mut Vec<AssetSource>,
+    frozen: &FrozenTracks,
+) -> Vec<TrackId> {
+    let ids: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .filter(|id| frozen.is_frozen(project, *id))
+        .collect();
+    if ids.is_empty() {
+        return ids;
+    }
+    let mut next_asset = assets
+        .iter()
+        .map(|a| a.id.0)
+        .chain(
+            project
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .filter_map(|c| match c.content {
+                    ClipContent::Audio { asset, .. } => Some(asset.0),
+                    ClipContent::Midi { .. } => None,
+                }),
+        )
+        .max()
+        .map_or(0, |m| m.saturating_add(1));
+    let mut next_clip = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .map(|c| c.id.0)
+        .max()
+        .map_or(0, |m| m.saturating_add(1));
+    for id in &ids {
+        let Some(file) = frozen.get(*id) else {
+            continue;
+        };
+        let asset = AssetId(next_asset);
+        next_asset = next_asset.saturating_add(1);
+        let seconds = file.duration_seconds();
+        // Einen Tick mehr, damit die Rundung nie das letzte Stück der Datei abschneidet. Der
+        // Plan Bauer kürzt den Bereich ohnehin auf das Ende der Datei.
+        let length = Tick(
+            crate::song::import::length_in_ticks(project, Tick::ZERO, seconds)
+                .0
+                .saturating_add(1),
+        );
+        assets.push(AssetSource {
+            id: asset,
+            path: file.path.clone(),
+            duration_seconds: seconds,
+            nominal_ticks: length,
+        });
+        let clip = Clip {
+            id: ClipId(next_clip),
+            start: Tick::ZERO,
+            length,
+            offset: Tick::ZERO,
+            name: "Eingefroren".to_owned(),
+            color: None,
+            content: ClipContent::Audio {
+                asset,
+                gain_db: 0.0,
+                fades: Fades::NONE,
+            },
+        };
+        next_clip = next_clip.saturating_add(1);
+        if let Some(t) = project.tracks.iter_mut().find(|t| t.id == *id) {
+            t.clips = vec![clip];
+            t.inserts = std::array::from_fn(|_| Slot::Empty);
+            debug_assert_eq!(t.inserts.len(), INSERT_SLOTS);
+        }
+    }
+    assets.sort_by_key(|a| a.id);
+    ids
+}
+
+/// Fortschritt eines Einfrierens von 0 bis 1, vom Hintergrund Task geschrieben und von der
+/// Oberfläche gelesen.
+#[derive(Clone, Debug, Default)]
+pub struct FreezeProgress(Arc<AtomicU32>);
+
+impl FreezeProgress {
+    /// Neu bei 0.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Setzt den Stand, geklemmt auf 0 bis 1.
+    pub fn set(&self, fraction: f32) {
+        let f = if fraction.is_finite() {
+            fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.0.store(f.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Der Stand von 0 bis 1.
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
+/// Die Reglerwerte eines Insert Platzes beim Einfrieren (sie leben nicht im Modell).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotValues {
+    /// Platz 0 bis 9.
+    pub slot: usize,
+    /// Effektart.
+    pub kind: FxKind,
+    /// Alle Werte in der Reihenfolge der Engine Indizes.
+    pub values: Vec<f32>,
+}
+
+/// Auftrag an die app: eine Spur offline rendern.
+#[derive(Clone, Debug)]
+pub struct FreezeRequest {
+    /// Der Song Stand mit dem Tempo der Transportleiste, wie er auch den Plan speist.
+    pub project: Arc<Project>,
+    /// Die Dateien der Audio Clips.
+    pub assets: Vec<AssetSource>,
+    /// Die Spur.
+    pub track: TrackId,
+    /// Reglerwerte der belegten Insert Plätze der Spur.
+    pub params: Vec<SlotValues>,
+    /// Dateiname ohne Ordner, eindeutig je Inhalt.
+    pub file_name: String,
+}
+
+/// Die geschriebene Datei.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrozenFile {
+    /// Pfad der WAV Datei.
+    pub path: PathBuf,
+    /// Länge in Frames.
+    pub frames: u64,
+    /// Abtastrate.
+    pub sample_rate: u32,
+}
+
+/// Rendert Spuren. Die app setzt das Trait um, `ui` rechnet und schreibt nie selbst. Der Aufruf
+/// darf lange blockieren, die Oberfläche ruft ihn nur aus einem Hintergrund Task.
+pub trait TrackFreezer: Send + Sync {
+    /// Rendert die Spur des Auftrags in eine Datei und meldet den Fortschritt.
+    fn freeze(
+        &self,
+        request: &FreezeRequest,
+        progress: &FreezeProgress,
+    ) -> Result<FrozenFile, String>;
+}
+
+/// Einfrieren, das nichts tut. Vorgabe, bis die app ein echtes einspeist.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoFreezer;
+
+impl TrackFreezer for NoFreezer {
+    fn freeze(&self, _: &FreezeRequest, _: &FreezeProgress) -> Result<FrozenFile, String> {
+        Err("Einfrieren ist nicht angeschlossen".to_owned())
+    }
+}
+
+/// Dateiname der gerenderten Datei: `spur-<Kennung>-<Hash>.wav`.
+pub fn frozen_file_name(track: TrackId, hash: u64) -> String {
+    format!("spur-{}-{hash:016x}.wav", track.0)
+}
+
+/// Text der Statuszeile während des Rendern, in Prozent.
+pub fn progress_text(name: &str, fraction: f32) -> String {
+    format!(
+        "Spur {name} wird eingefroren… {} %",
+        (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdaw_model::{Rgb, Track};
+
+    fn audio_clip(id: u32, start: u64, len: u64, asset: u32) -> Clip {
+        Clip {
+            id: ClipId(id),
+            start: Tick(start),
+            length: Tick(len),
+            offset: Tick::ZERO,
+            name: format!("c{id}"),
+            color: None,
+            content: ClipContent::Audio {
+                asset: AssetId(asset),
+                gain_db: 0.0,
+                fades: Fades::NONE,
+            },
+        }
+    }
+
+    fn project() -> Project {
+        let mut p = Project::new("t");
+        let mut a = Track::new(TrackId(1), "a", Rgb(1, 2, 3), TrackKind::Audio);
+        a.clips = vec![audio_clip(1, 0, 1920, 5), audio_clip(2, 1920, 960, 5)];
+        a.volume_db = -6.0;
+        a.pan = 0.25;
+        a.mute = true;
+        a.inserts[0] = Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        a.output = Some(TrackId(3));
+        let mut b = Track::new(TrackId(2), "b", Rgb(1, 2, 3), TrackKind::Audio);
+        b.clips = vec![audio_clip(3, 0, 960, 6)];
+        let bus = Track::new(TrackId(3), "bus", Rgb(1, 2, 3), TrackKind::Bus);
+        p.tracks = vec![a, b, bus];
+        p
+    }
+
+    fn frozen_for(p: &Project, id: u32) -> FrozenTracks {
+        let mut f = FrozenTracks::new();
+        f.insert(
+            TrackId(id),
+            FrozenTrack {
+                path: PathBuf::from("/x/frozen.wav"),
+                hash: track_hash(p, TrackId(id)).unwrap(),
+                frames: 96_000,
+                sample_rate: 48_000,
+            },
+        );
+        f
+    }
+
+    #[test]
+    fn the_hash_follows_clips_inserts_and_tempo_but_not_the_mixer() {
+        let p = project();
+        let base = track_hash(&p, TrackId(1)).unwrap();
+        let mut q = p.clone();
+        q.tracks[0].volume_db = 0.0;
+        q.tracks[0].pan = -1.0;
+        q.tracks[0].mute = false;
+        q.tracks[0].solo = true;
+        q.tracks[0].name = "neu".into();
+        q.tracks[0].clips[0].name = "anders".into();
+        assert_eq!(track_hash(&q, TrackId(1)), Some(base), "Mixer und Namen");
+        let mut moved = p.clone();
+        moved.tracks[0].clips[0].start = Tick(10);
+        assert_ne!(track_hash(&moved, TrackId(1)), Some(base), "Lage");
+        let mut insert = p.clone();
+        insert.tracks[0].inserts[1] = Slot::Plugin {
+            name: "Delay".into(),
+            bypass: false,
+        };
+        assert_ne!(track_hash(&insert, TrackId(1)), Some(base), "Insert");
+        let mut bypass = p.clone();
+        bypass.tracks[0].inserts[0] = Slot::Plugin {
+            name: "EQ".into(),
+            bypass: true,
+        };
+        assert_ne!(track_hash(&bypass, TrackId(1)), Some(base), "Bypass");
+        let mut tempo = p.clone();
+        tempo.tempo_map.set_tempo(Tick::ZERO, 90.0);
+        assert_ne!(track_hash(&tempo, TrackId(1)), Some(base), "Tempo");
+        assert_eq!(track_hash(&p, TrackId(1)), Some(base), "stabil");
+        assert_eq!(track_hash(&p, TrackId(99)), None);
+        // Eine andere Spur ändert den Hash nicht.
+        let mut other = p.clone();
+        other.tracks[1].clips[0].start = Tick(7);
+        assert_eq!(track_hash(&other, TrackId(1)), Some(base));
+    }
+
+    #[test]
+    fn an_edit_makes_the_entry_stale_and_an_undo_revives_it() {
+        let p = project();
+        let frozen = frozen_for(&p, 1);
+        assert!(frozen.is_frozen(&p, TrackId(1)));
+        assert!(!frozen.is_stale(&p, TrackId(1)));
+        let mut edited = p.clone();
+        edited.tracks[0].clips[1].length = Tick(1);
+        assert!(!frozen.is_frozen(&edited, TrackId(1)));
+        assert!(frozen.is_stale(&edited, TrackId(1)));
+        assert_eq!(frozen.stale_ids(&edited), vec![TrackId(1)]);
+        assert!(frozen.frozen_ids(&edited).is_empty());
+        assert!(frozen.is_frozen(&p, TrackId(1)), "zurück auf den Stand");
+        assert!(
+            !frozen.is_frozen(&p, TrackId(2)),
+            "andere Spur ohne Eintrag"
+        );
+    }
+
+    #[test]
+    fn apply_swaps_clips_and_inserts_and_keeps_the_rest() {
+        let p = project();
+        let frozen = frozen_for(&p, 1);
+        let mut q = p.clone();
+        let mut assets = vec![AssetSource {
+            id: AssetId(5),
+            path: PathBuf::from("/x/a.wav"),
+            duration_seconds: 1.0,
+            nominal_ticks: Tick(960),
+        }];
+        let done = apply(&mut q, &mut assets, &frozen);
+        assert_eq!(done, vec![TrackId(1)]);
+        let t = &q.tracks[0];
+        assert_eq!(t.clips.len(), 1);
+        assert_eq!(t.clips[0].start, Tick::ZERO);
+        assert!(t.inserts.iter().all(|s| *s == Slot::Empty));
+        // Mixer, Ausgang und Sends bleiben.
+        let o = &p.tracks[0];
+        assert_eq!(
+            (t.volume_db, t.pan, t.mute, t.solo),
+            (o.volume_db, o.pan, o.mute, o.solo)
+        );
+        assert_eq!((t.output, t.sends), (o.output, o.sends));
+        // Die Datei steht als neue Kennung in den Quellen, die alte bleibt.
+        let ClipContent::Audio { asset, .. } = t.clips[0].content else {
+            panic!("Audio erwartet");
+        };
+        assert!(asset.0 > 6, "neue Kennung hinter allen alten");
+        assert_eq!(assets.len(), 2);
+        let file = assets.iter().find(|a| a.id == asset).unwrap();
+        assert_eq!(file.path, PathBuf::from("/x/frozen.wav"));
+        assert!((file.duration_seconds - 2.0).abs() < 1e-9);
+        // Der Clip deckt die ganze Datei: 2 s bei 120 bpm sind vier Schläge, dazu ein Tick.
+        assert_eq!(
+            t.clips[0].length,
+            Tick(4 * u64::from(rustdaw_model::PPQ) + 1)
+        );
+        // Andere Spuren bleiben unberührt.
+        assert_eq!(q.tracks[1], p.tracks[1]);
+        assert_eq!(q.tracks[2], p.tracks[2]);
+    }
+
+    #[test]
+    fn apply_leaves_a_stale_track_live() {
+        let p = project();
+        let frozen = frozen_for(&p, 1);
+        let mut edited = p.clone();
+        edited.tracks[0].clips[0].start = Tick(5);
+        let mut q = edited.clone();
+        let mut assets = Vec::new();
+        assert!(apply(&mut q, &mut assets, &frozen).is_empty());
+        assert_eq!(q, edited);
+        assert!(assets.is_empty());
+    }
+
+    #[test]
+    fn unfreezing_gives_back_the_live_project() {
+        let p = project();
+        let mut frozen = frozen_for(&p, 1);
+        let mut q = p.clone();
+        apply(&mut q, &mut Vec::new(), &frozen);
+        assert_ne!(q, p);
+        assert!(frozen.remove(TrackId(1)).is_some());
+        let mut again = p.clone();
+        assert!(apply(&mut again, &mut Vec::new(), &frozen).is_empty());
+        assert_eq!(again, p, "ohne Eintrag bleibt das Projekt wie es ist");
+    }
+
+    #[test]
+    fn blockers_name_the_reason() {
+        let p = project();
+        let has = |_: AssetId| true;
+        assert_eq!(freeze_blocker(&p, TrackId(2), has), None);
+        assert!(freeze_blocker(&p, TrackId(3), has).unwrap().contains("Bus"));
+        assert!(freeze_blocker(&p, TrackId(9), has).is_some());
+        let none = |_: AssetId| false;
+        assert!(
+            freeze_blocker(&p, TrackId(2), none)
+                .unwrap()
+                .contains("Datei")
+        );
+        let mut empty = p.clone();
+        empty.tracks[1].clips.clear();
+        assert!(
+            freeze_blocker(&empty, TrackId(2), has)
+                .unwrap()
+                .contains("Clips")
+        );
+        let mut plugin = p.clone();
+        plugin.tracks[1].inserts[2] = Slot::Plugin {
+            name: "Surge XT".into(),
+            bypass: false,
+        };
+        assert!(
+            freeze_blocker(&plugin, TrackId(2), has)
+                .unwrap()
+                .contains("Surge XT")
+        );
+        let mut routed = p.clone();
+        routed.tracks[0].output = Some(TrackId(2));
+        assert!(
+            freeze_blocker(&routed, TrackId(2), has)
+                .unwrap()
+                .contains("geben in diese Spur aus")
+        );
+    }
+
+    #[test]
+    fn progress_is_clamped_and_shared() {
+        let a = FreezeProgress::new();
+        let b = a.clone();
+        assert_eq!(a.get(), 0.0);
+        b.set(0.5);
+        assert_eq!(a.get(), 0.5);
+        a.set(7.0);
+        assert_eq!(b.get(), 1.0);
+        a.set(f32::NAN);
+        assert_eq!(b.get(), 0.0);
+        assert_eq!(
+            progress_text("Bass", 0.424),
+            "Spur Bass wird eingefroren… 42 %"
+        );
+        assert_eq!(
+            frozen_file_name(TrackId(4), 0xab),
+            "spur-4-00000000000000ab.wav"
+        );
+    }
+}

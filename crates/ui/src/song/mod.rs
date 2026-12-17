@@ -6,6 +6,7 @@ pub mod chord_feed;
 pub mod clip_load;
 pub mod colors;
 pub mod demo;
+pub mod freeze;
 pub mod import;
 pub mod inserts;
 pub mod new_track;
