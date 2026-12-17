@@ -68,6 +68,7 @@ use super::geometry::{
 };
 use super::group::{GroupClipEdit, group_delete_edit, group_recolor_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
+use super::loading::load_phase;
 use super::looprange::LoopRange;
 use super::markers::{MarkerId, Markers};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
@@ -86,6 +87,7 @@ use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
 use crate::design::{FONT_LABEL, FONT_SMALL, HEADER_H};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
+use crate::song::clip_load::ClipLoads;
 use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
@@ -300,11 +302,22 @@ pub struct TimelineView {
     markers: Markers,
     /// Laufender Zug an einem Marker.
     marker_drag: Option<markers::MarkerDragState>,
+    /// Ladezustand der Audio Quellen aus der app, für die Ladeanzeige der Clips.
+    clip_loads: Arc<ClipLoads>,
+    /// Beginn der Ladeanimation, ihre Phase rechnet ab hier.
+    load_epoch: Instant,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl TimelineView {
+    /// Übernimmt den Ladezustand der Audio Quellen und zeichnet neu, auch wenn er gleich ist:
+    /// die Shell ruft das während des Ladens für die Animation regelmäßig auf.
+    pub fn set_clip_loads(&mut self, loads: Arc<ClipLoads>, cx: &mut Context<Self>) {
+        self.clip_loads = loads;
+        cx.notify();
+    }
+
     /// Legt die Ansicht am Songanfang an: Standard Maßstab, Zeilenhöhe aus dem Entwurf, Snap 1/4,
     /// nichts gewählt, Abspielkopf auf Tick 0, Platzhalter Wellenformen.
     pub fn new(project: Arc<Project>, theme: Theme) -> Self {
@@ -345,6 +358,8 @@ impl TimelineView {
             follow: Follow::new(),
             markers: Markers::new(),
             marker_drag: None,
+            clip_loads: Arc::new(ClipLoads::default()),
+            load_epoch: Instant::now(),
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -1637,6 +1652,8 @@ impl Render for TimelineView {
             loop_range: self.loop_range,
             looping: self.looping,
             markers: self.markers.all().to_vec(),
+            loads: self.clip_loads.clone(),
+            load_phase: load_phase(self.load_epoch.elapsed()),
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);

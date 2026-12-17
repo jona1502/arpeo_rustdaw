@@ -144,6 +144,11 @@ impl SongFeed {
         self.revision
     }
 
+    /// Ob der Stand zu `key` schon gemeldet ist, also nichts Neueres mehr aussteht.
+    pub fn is_current(&self, key: SongKey) -> bool {
+        self.sent == Some(key)
+    }
+
     /// Ein Takt: meldet den Stand, wenn sich `key` seit der letzten Meldung geändert hat, nichts
     /// gezogen wird (`busy`) und das Fenster seit der letzten Meldung um ist. `build` baut den
     /// Stand zur neuen Revision und läuft nur dann. Gibt die gemeldete Revision zurück.
@@ -373,6 +378,24 @@ mod tests {
         assert!(files(&project).is_empty());
         history.redo_in(&mut project);
         assert_eq!(files(&project), paths);
+    }
+
+    #[test]
+    fn a_key_is_current_only_once_it_is_published() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        assert!(!feed.is_current(key(0)), "vor der ersten Meldung");
+        feed.poll(key(0), false, t0, |r| named(r, "a"));
+        assert!(feed.is_current(key(0)));
+        // Gedrosselt: der neue Stand wartet noch.
+        assert_eq!(
+            feed.poll(key(1), false, ms(t0, 10), |r| named(r, "b")),
+            None
+        );
+        assert!(!feed.is_current(key(1)));
+        feed.poll(key(1), false, ms(t0, 100), |r| named(r, "b"));
+        assert!(feed.is_current(key(1)));
     }
 
     #[test]

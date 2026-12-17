@@ -22,6 +22,7 @@ use rustdaw_model::TrackId;
 use rustdaw_ui::song::publish::{SongSink, SongSnapshot};
 
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
+use crate::clip_status::LoadStatus;
 use crate::clip_sync::ClipSync;
 use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
@@ -233,6 +234,22 @@ impl SongOwner {
     }
 }
 
+/// Wie [`spawn`], schreibt aber nach jeder Runde den Ladezustand nach `status` (siehe
+/// [`LoadStatus::publish`]), erst nachdem Plan oder Live Werte an `plans` gegangen sind.
+pub fn spawn_with_status(
+    sample_rate: u32,
+    plans: PlanOutbox,
+    status: LoadStatus,
+) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
+    let loader = ClipLoader::new(sample_rate, DEFAULT_WORKERS)?;
+    let (sink, rx) = ChannelSink::channel();
+    let mut owner = SongOwner::new(loader);
+    let thread = std::thread::Builder::new()
+        .name("rustdaw-song".to_string())
+        .spawn(move || run(&mut owner, &rx, &plans, &status))?;
+    Ok((sink, thread))
+}
+
 /// Startet den Besitzer in einem eigenen Thread mit einem Lader für die Engine Rate
 /// `sample_rate`. Fertige Pläne gehen an `plans`. Der Thread endet, sobald der zurückgegebene
 /// Sender und alle seine Melder ([`ChannelSink::rate_notifier`]) fallen gelassen sind.
@@ -240,18 +257,13 @@ pub fn spawn(
     sample_rate: u32,
     plans: PlanOutbox,
 ) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
-    let loader = ClipLoader::new(sample_rate, DEFAULT_WORKERS)?;
-    let (sink, rx) = ChannelSink::channel();
-    let mut owner = SongOwner::new(loader);
-    let thread = std::thread::Builder::new()
-        .name("rustdaw-song".to_string())
-        .spawn(move || run(&mut owner, &rx, &plans))?;
-    Ok((sink, thread))
+    spawn_with_status(sample_rate, plans, LoadStatus::new())
 }
 
 /// Schleife des Threads: wartet auf Nachrichten, schaut nach Ladevorgängen, solange etwas lädt,
-/// schickt einen neuen Plan, sobald er fällig ist, und endet, wenn alle Sender weg sind.
-fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox) {
+/// schickt einen neuen Plan, sobald er fällig ist, meldet danach den Ladezustand und endet, wenn
+/// alle Sender weg sind.
+fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox, status: &LoadStatus) {
     loop {
         let message = if owner.sync().loader().is_idle() {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -294,6 +306,10 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox) {
             }
             None => {}
         }
+        // Erst nach dem Senden: "nichts lädt" heißt für die Oberfläche, der Plan mit allen
+        // Clips ist schon unterwegs.
+        let revision = owner.latest().map_or(0, |s| s.revision);
+        status.publish(revision, owner.sync().loader());
     }
 }
 
@@ -484,6 +500,44 @@ mod tests {
         assert!(out.left[24_000] > 0.0, "der Clip beginnt bei 0,5 s");
         assert!(out.right[24_000] < 0.0);
         assert!(out.left[28_800..].iter().all(|s| s.abs() < 1e-6));
+        drop(sink);
+        thread.join().expect("Thread endet ohne Panic");
+    }
+
+    #[test]
+    fn the_status_reports_loading_until_the_plan_with_the_clip_is_sent() {
+        use rustdaw_ui::song::clip_load::{ClipLoad, ClipLoadPort};
+        let dir = temp_dir("statusthread");
+        let a = write_fixture(&dir, "a.wav", 4_800);
+        let (plans, mut inbox) = crate::plan_link::plan_channel();
+        let status = LoadStatus::new();
+        let (sink, thread) = spawn_with_status(48_000, plans, status.clone()).unwrap();
+        assert_eq!(status.snapshot().revision, 0);
+        sink.publish(clip_snapshot(1, &a));
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let loads = status.snapshot();
+            if loads.revision == 1 {
+                if !loads.any_loading() {
+                    break;
+                }
+                assert_eq!(loads.entries, vec![(AssetId(1), ClipLoad::Loading)]);
+            }
+            assert!(std::time::Instant::now() < deadline, "lädt zu lange");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Die Meldung kommt erst nach dem Senden: der neueste Plan im Kanal trägt den Clip.
+        let plan = inbox.take().expect("ein Plan ist da");
+        assert_eq!(plan.regions.len(), 1, "der Plan trägt den Clip");
+        let version = status.version();
+        // Ein Stand ohne Clip: Revision 2, nichts lädt.
+        sink.publish(snapshot(2, Vec::new()));
+        while status.snapshot().revision < 2 {
+            assert!(std::time::Instant::now() < deadline, "keine Revision 2");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_ne!(status.version(), version);
+        assert!(status.snapshot().entries.is_empty());
         drop(sink);
         thread.join().expect("Thread endet ohne Panic");
     }

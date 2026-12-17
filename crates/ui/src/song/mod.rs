@@ -2,6 +2,7 @@
 //! der Zeitleiste und Audio Import.
 
 pub mod asset_peaks;
+pub mod clip_load;
 pub mod colors;
 pub mod demo;
 pub mod import;

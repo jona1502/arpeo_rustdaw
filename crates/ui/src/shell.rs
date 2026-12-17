@@ -74,6 +74,7 @@ use crate::prefs::{MemoryPreferences, Preferences};
 use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
+use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::publish::{SongFeed, SongKey, SongSink};
@@ -85,6 +86,7 @@ use crate::tempo_detect::{
 };
 use crate::theme::{Theme, ThemeMode};
 use crate::timeline::edit::resize_edit;
+use crate::timeline::loading::LOAD_FRAME;
 use crate::timeline::viewport::Snap;
 use crate::transport::{TogglePlay, TransportState};
 use rustdaw_model::{ClipId, TrackId};
@@ -143,6 +145,8 @@ pub struct ShellState {
     history: History,
     /// Zuletzt an die Engine gegebener Schleifenbereich, `None` vor dem ersten Abgleich.
     loop_range: Option<Option<(Tick, Tick)>>,
+    /// Ein Play, das auf ladende Audio Quellen wartet (siehe [`PlayWait`]).
+    play_wait: PlayWait,
 }
 
 impl ShellState {
@@ -155,7 +159,46 @@ impl ShellState {
             events: Vec::new(),
             history: History::new(),
             loop_range: None,
+            play_wait: PlayWait::default(),
         }
+    }
+
+    /// Ob ein Play auf ladende Audio Quellen wartet (Anzeige "Lädt…").
+    pub fn play_waiting(&self) -> bool {
+        self.play_wait.waiting()
+    }
+
+    /// Play des Nutzers: schickt Play sofort, wenn `ready` (siehe
+    /// [`crate::song::clip_load::play_ready`]), sonst wartet es ab `now`. Ein zweites Play
+    /// während des Wartens bricht es ab.
+    pub fn request_play(&mut self, now: Instant, ready: bool) {
+        if self.play_wait.cancel() {
+            return;
+        }
+        // Läuft die Wiedergabe schon, gibt es nichts zu warten, Play geht wie bisher hinaus.
+        if self.transport.playing || self.play_wait.request(now, ready) {
+            self.play();
+        }
+    }
+
+    /// Leertaste: bricht ein wartendes Play ab, sonst Stop während der Wiedergabe, sonst wie
+    /// [`ShellState::request_play`].
+    pub fn request_toggle(&mut self, now: Instant, ready: bool) {
+        if self.play_wait.waiting() || !self.transport.playing {
+            self.request_play(now, ready);
+        } else {
+            self.stop();
+        }
+    }
+
+    /// Ein Takt für das wartende Play: schickt es, sobald `ready` oder die Wartezeit um ist.
+    /// `true`, wenn sich die Anzeige ändert.
+    pub fn poll_play_wait(&mut self, now: Instant, ready: bool) -> bool {
+        if self.play_wait.poll(now, ready) {
+            self.play();
+            return true;
+        }
+        false
     }
 
     /// Springt mit der Engine an `tick` (Klick ins Lineal, Zum Anfang) und holt die Antwort
@@ -283,8 +326,9 @@ impl ShellState {
         self.send(cmd);
     }
 
-    /// Schickt Stop und holt die Antwort sofort ab.
+    /// Schickt Stop und holt die Antwort sofort ab. Ein wartendes Play ist damit abgebrochen.
     pub fn stop(&mut self) {
+        self.play_wait.cancel();
         let cmd = self.transport.stop();
         self.send(cmd);
     }
@@ -437,6 +481,10 @@ pub struct Shell {
     detector: Arc<dyn TempoDetector>,
     /// Meldet den Stand des Songs gedrosselt an die app (ADR 0019, Schritt 3).
     song_feed: SongFeed,
+    /// Ladezustand der Audio Quellen aus der app (ADR 0019, Nachtrag Ladeanzeige).
+    clip_loads: ClipLoadFeed,
+    /// Letztes Bild der Ladeanimation auf der Zeitleiste.
+    load_frame: Instant,
     /// Ein Befehl will die Übersicht öffnen, das geschieht beim nächsten Zeichnen (dort gibt es
     /// das Fenster für den Fokus).
     shortcuts_requested: bool,
@@ -586,6 +634,8 @@ impl Shell {
             bpm_request: None,
             detector: Arc::new(NoDetector),
             song_feed: SongFeed::default(),
+            clip_loads: ClipLoadFeed::default(),
+            load_frame: Instant::now(),
             _poller: poller,
         }
     }
@@ -605,6 +655,7 @@ impl Shell {
         let changed = self.state.poll(dt);
         self.forward_events(cx);
         self.publish_song(now, cx);
+        let waiting_changed = self.sync_clip_loads(now, cx);
         self.mixer.update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
         if self.full_mixer_open {
             self.full_mixer
@@ -622,9 +673,54 @@ impl Shell {
         if expired {
             self.status = None;
         }
-        if changed || expired {
+        if changed || expired || waiting_changed {
             cx.notify();
         }
+    }
+
+    /// Liest den Ladezustand der app, wenn er sich geändert hat, und gibt ihn an die Zeitleiste.
+    /// Solange etwas lädt, zeichnet sie alle [`LOAD_FRAME`] neu (Animation des Balkens). Gibt
+    /// ein wartendes Play frei, sobald alles bereit ist. `true`, wenn sich die Anzeige "Lädt…"
+    /// ändert.
+    fn sync_clip_loads(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
+        let fresh = self.clip_loads.refresh();
+        let animate = self.clip_loads.loads().any_loading()
+            && now.saturating_duration_since(self.load_frame) >= LOAD_FRAME;
+        if fresh || animate {
+            self.load_frame = now;
+            let loads = self.clip_loads.loads().clone();
+            self.song_page
+                .update(cx, |page, cx| page.set_clip_loads(loads, cx));
+        }
+        if !self.state.play_waiting() {
+            return false;
+        }
+        let ready = self.play_ready(cx);
+        let started = self.state.poll_play_wait(now, ready);
+        if started {
+            self.forward_events(cx);
+        }
+        started
+    }
+
+    /// Ob Play jetzt starten darf (siehe [`play_ready`]).
+    fn play_ready(&self, cx: &App) -> bool {
+        let key = self.song_key(cx);
+        play_ready(
+            self.clip_loads.loads(),
+            self.song_feed.revision(),
+            self.song_feed.is_current(key),
+        )
+    }
+
+    /// Schlüssel des aktuellen Song Stands, wie [`Shell::publish_song`] ihn meldet.
+    fn song_key(&self, cx: &App) -> SongKey {
+        let page = self.song_page.read(cx);
+        SongKey::new(
+            page.revision(),
+            self.state.transport.bpm,
+            page.loop_range(cx),
+        )
     }
 
     /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
@@ -728,14 +824,20 @@ impl Shell {
         self.song_feed.set_sink(sink);
     }
 
+    /// Setzt die Schnittstelle für den Ladezustand der Audio Quellen (siehe [`ClipLoadPort`]).
+    /// Ohne sie zeigt die Zeitleiste kein Laden und Play wartet nie.
+    pub fn set_clip_load_port(&mut self, port: Rc<dyn ClipLoadPort>) {
+        self.clip_loads.set_port(port);
+    }
+
     /// Meldet den Stand des Songs, wenn sich Projekt, Tempo oder Schleifenbereich geändert
     /// haben, gedrosselt und nie während eines Zugs. Jede übernommene Änderung (Edit, Undo, Redo,
     /// Import, neues Projekt) läuft über [`SongPage::project_edited`] und zählt dort die
     /// Revision hoch, daran hängt der Schlüssel.
     fn publish_song(&mut self, now: Instant, cx: &mut Context<Self>) {
         let bpm = self.state.transport.bpm;
+        let key = self.song_key(cx);
         let page = self.song_page.read(cx);
-        let key = SongKey::new(page.revision(), bpm, page.loop_range(cx));
         let busy = page.is_dragging(cx);
         self.song_feed.poll(key, busy, now, |revision| {
             page.song_snapshot(revision, bpm, cx)
@@ -1641,8 +1743,12 @@ impl Shell {
         cx.notify();
     }
 
+    /// Play des Nutzers. Laden noch Audio Quellen, wartet es mit "Lädt…" darauf (siehe
+    /// [`ShellState::request_play`]), ein zweites Play bricht das Warten ab.
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
-        self.state.play();
+        self.clip_loads.refresh();
+        let ready = self.play_ready(cx);
+        self.state.request_play(Instant::now(), ready);
         self.forward_events(cx);
         cx.notify();
     }
@@ -1673,8 +1779,11 @@ impl Shell {
         self.state.sync_loop_range(range);
     }
 
+    /// Leertaste: wie [`Shell::play`], während der Wiedergabe Stop, während des Wartens Abbruch.
     pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
-        self.state.toggle_play();
+        self.clip_loads.refresh();
+        let ready = self.play_ready(cx);
+        self.state.request_toggle(Instant::now(), ready);
         self.forward_events(cx);
         cx.notify();
     }
@@ -1894,6 +2003,7 @@ impl Render for Shell {
                 chrome: &self.chrome,
                 theme: &t,
                 transport: &self.state.transport,
+                play_waiting: self.state.play_waiting(),
                 playhead: self.song_page.read(cx).playhead_at(Instant::now(), cx),
                 page: self.page,
                 docks: self.docks,
@@ -2280,6 +2390,83 @@ mod tests {
         assert!(!s.transport.playing);
         assert_eq!(s.meter, MeterState::new());
         assert!(probe.sent().is_empty());
+    }
+
+    #[test]
+    fn play_waits_for_loading_clips_and_starts_once_they_are_ready() {
+        let (mut s, probe) = state();
+        let t0 = Instant::now();
+        s.request_play(t0, false);
+        assert!(probe.sent().is_empty(), "noch nicht bereit");
+        assert!(s.play_waiting());
+        assert!(!s.poll_play_wait(t0 + Duration::from_millis(16), false));
+        assert!(probe.sent().is_empty());
+        assert!(s.poll_play_wait(t0 + Duration::from_millis(32), true));
+        assert_eq!(probe.sent(), vec![Command::Play]);
+        assert!(!s.play_waiting());
+        assert!(!s.poll_play_wait(t0 + Duration::from_millis(48), true));
+        assert_eq!(probe.sent(), vec![Command::Play]);
+    }
+
+    #[test]
+    fn a_ready_song_plays_at_once_and_a_late_one_after_the_timeout() {
+        let (mut s, probe) = state();
+        let t0 = Instant::now();
+        s.request_play(t0, true);
+        assert_eq!(probe.sent(), vec![Command::Play]);
+        assert!(!s.play_waiting());
+        // Läuft die Wiedergabe schon, wartet ein weiteres Play nicht, auch wenn etwas lädt.
+        probe.push_event(Event::Transport {
+            playing: true,
+            bpm: 120.0,
+        });
+        s.poll(0.0);
+        s.request_play(t0, false);
+        assert!(!s.play_waiting());
+        assert_eq!(probe.sent(), vec![Command::Play, Command::Play]);
+
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        assert!(!s.poll_play_wait(t0 + Duration::from_secs(9), false));
+        assert!(s.poll_play_wait(t0 + Duration::from_secs(10), false));
+        assert_eq!(probe.sent(), vec![Command::Play]);
+    }
+
+    #[test]
+    fn stop_and_a_second_play_cancel_the_wait() {
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_secs(1);
+        // Stop bricht ab und geht wie immer an die Engine.
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        s.stop();
+        assert!(!s.play_waiting());
+        assert!(!s.poll_play_wait(later, true));
+        assert_eq!(probe.sent(), vec![Command::Stop]);
+        // Play noch einmal bricht ab, ohne Befehl.
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        s.request_play(t0, false);
+        assert!(!s.play_waiting());
+        assert!(!s.poll_play_wait(later, true));
+        assert!(probe.sent().is_empty());
+        // Die Leertaste auch.
+        let (mut s, probe) = state();
+        s.request_toggle(t0, false);
+        assert!(s.play_waiting());
+        s.request_toggle(t0, false);
+        assert!(!s.play_waiting());
+        assert!(probe.sent().is_empty());
+        // Läuft die Wiedergabe, stoppt die Leertaste wie bisher.
+        let (mut s, probe) = state();
+        s.request_toggle(t0, true);
+        probe.push_event(Event::Transport {
+            playing: true,
+            bpm: 120.0,
+        });
+        s.poll(0.0);
+        s.request_toggle(t0, false);
+        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
     }
 
     #[test]

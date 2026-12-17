@@ -860,6 +860,11 @@ impl BridgeCore {
         {
             *on = !*on;
         }
+        // Ein Plan, der schon im Kanal liegt, geht vor dem Play an die Engine. Sonst spielte der
+        // erste Block ohne ihn, und die Clips setzten erst mit dem nächsten Poll ein.
+        if matches!(cmd, Command::Play) {
+            self.deliver_plans();
+        }
         if let Some(engine_cmd) = translate(cmd) {
             let _ = self.tx.send(engine_cmd);
         }
@@ -915,18 +920,7 @@ impl BridgeCore {
     /// [`Self::position_event`]), Playhead bei Änderung und die Pegel jeder Spur und des Masters
     /// aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
-        match &mut self.plans {
-            Some(plans) => {
-                // Der Sprung folgt dem Plan im Ring, die Engine nimmt den Plan vor den Befehlen.
-                if plans.deliver(&mut self.tx).is_some()
-                    && let Some(tick) = self.resume.take()
-                {
-                    let _ = self.tx.send(EngineCommand::Seek { tick });
-                    self.position_forced = true;
-                }
-            }
-            None => self.tx.reclaim(),
-        }
+        self.deliver_plans();
         while let Some(event) = self.pending.pop_front() {
             sink(event);
         }
@@ -946,6 +940,23 @@ impl BridgeCore {
 }
 
 impl BridgeCore {
+    /// Reicht einen angekommenen Plan an die Engine (danach den Sprung nach einem Neustart) und
+    /// gibt zurückgekommene Pläne frei, außerhalb des Audio Threads.
+    fn deliver_plans(&mut self) {
+        match &mut self.plans {
+            Some(plans) => {
+                // Der Sprung folgt dem Plan im Ring, die Engine nimmt den Plan vor den Befehlen.
+                if plans.deliver(&mut self.tx).is_some()
+                    && let Some(tick) = self.resume.take()
+                {
+                    let _ = self.tx.send(EngineCommand::Seek { tick });
+                    self.position_forced = true;
+                }
+            }
+            None => self.tx.reclaim(),
+        }
+    }
+
     /// [`Event::Position`] aus der Engine, sobald sie einen Plan hat: bei jeder Änderung, aber
     /// höchstens alle [`POSITION_INTERVAL`], nach `Stop` und `Seek` einmal sofort. Ohne Plan
     /// (Kennung 0) gibt es keine Meldung, dann gilt für die Anzeige weiter der Step des
@@ -2404,6 +2415,22 @@ mod tests {
         engine.render(&mut buf);
         assert!(buf.iter().any(|s| s.abs() > 0.1), "der Clip klingt");
         assert_eq!(engine.position().read().plan, 1);
+    }
+
+    #[test]
+    fn play_hands_a_waiting_plan_to_the_engine_before_it_starts() {
+        // Der Plan liegt im Kanal, die Brücke hat noch nicht gepollt. Play muss ihn mitnehmen,
+        // sonst spielt der erste Block ohne die Clips.
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.3; 48_000]));
+        out.send(clip_plan(1, SR as u32, &audio));
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * (engine.latency_samples() + 512)];
+        engine.render(&mut buf);
+        assert_eq!(engine.position().read().plan, 1);
+        assert!(buf.iter().any(|s| s.abs() > 0.1), "der Clip klingt sofort");
     }
 
     #[test]

@@ -20,6 +20,8 @@
 //! * Jeder Text (Taktzahlen, Sektionsnamen) legt einen `SharedString` an, das
 //!   Satzergebnis selbst cached gpui.
 //! * Das Dreieck der Sektionen und der Abspielkopf bauen je einen kleinen Pfad.
+//! * Ein gescheiterter Audio Clip legt seine Beschriftung als `String` an (nur solange es ihn
+//!   gibt), ladende Clips nutzen einen festen Text.
 //! * [`TimelineInput`] hält das Projekt als `Arc`, ein Frame kopiert nur den Zeiger.
 
 use std::cell::{Cell, RefCell};
@@ -43,6 +45,7 @@ use super::geometry::{
     Rect, clip_rect, row_top, rows_view_h_in, visible_clips, visible_columns, visible_rows,
     visible_sections,
 };
+use super::loading::{LOADING_LABEL, failed_label, load_bar};
 use super::looprange::{LOOP_STRIP_H, LoopRange};
 use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
 use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window};
@@ -56,6 +59,7 @@ use crate::design::{
     RULER_TICK_H, RULER_TICK_TOP, SECTION_H, SECTION_RADIUS, SECTION_TEXT_X, SECTION_TOP,
     SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
 };
+use crate::song::clip_load::{ClipLoad, ClipLoads};
 use crate::theme::{Color, Theme};
 
 /// Abstand der Wellenform vom oberen und unteren Clip Rand in Pixel.
@@ -108,6 +112,11 @@ pub struct TimelineInput {
     pub looping: bool,
     /// Marker, nach Tick sortiert.
     pub markers: Vec<Marker>,
+    /// Ladezustand der Audio Quellen: ladende Clips liegen gedämpft mit Balken, gescheiterte
+    /// rot gerahmt. Der `Arc` macht den Klon pro Frame billig.
+    pub loads: Arc<ClipLoads>,
+    /// Stelle der Ladeanimation zwischen 0 und 1, siehe [`load_phase`](super::loading::load_phase).
+    pub load_phase: f32,
 }
 
 /// Was beim Zeichnen eines Audio Clips zum Gain gehört.
@@ -263,6 +272,9 @@ fn paint_rows(
     let count = project.tracks.len() + input.extra_rows;
     let rows = &*input.rows;
     let range = visible_rows(count, rows, input.scroll_y, rows_h);
+    // Der Grund eines gescheiterten Clips unter dem Zeiger, zuletzt gezeichnet, damit kein
+    // späterer Clip ihn verdeckt.
+    let mut tooltip = None;
     for index in range {
         let top = header_h + row_top(index, rows, input.scroll_y);
         let row_h = rows.height(index);
@@ -292,6 +304,7 @@ fn paint_rows(
             paint_clip(
                 clip, track, rect, selected, gain, viewport, peaks, t, frame, window, cx,
             );
+            tooltip = paint_load_state(input, clip, rect, frame, window, cx).or(tooltip);
         }
         // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
         for (_, clip) in ghosts.iter().filter(|(pv, _)| pv.track == track.id) {
@@ -301,8 +314,12 @@ fn paint_rows(
                 paint_clip(
                     clip, track, rect, true, gain, viewport, peaks, t, frame, window, cx,
                 );
+                tooltip = paint_load_state(input, clip, rect, frame, window, cx).or(tooltip);
             }
         }
+    }
+    if let Some((text, at)) = tooltip {
+        paint_tooltip(&text, t, at, window, cx);
     }
 }
 
@@ -385,6 +402,126 @@ fn paint_clip(
             paint_gain_handle(rect, gain, t, frame, window, cx);
         });
     }
+}
+
+/// Deckkraft der Abdeckung über einem ladenden Clip.
+const LOADING_SHADE_ALPHA: f32 = 0.55;
+/// Deckkraft der roten Tönung eines gescheiterten Clips.
+const FAILED_TINT_ALPHA: f32 = 0.18;
+/// Abstand der Beschriftung vom linken und oberen Clip Rand in Pixel.
+const LOAD_LABEL_PAD: f32 = 6.0;
+
+/// Ladeanzeige über einem Audio Clip, dessen Quelle noch lädt oder gescheitert ist (siehe
+/// [`super::loading`]). Bereite Clips und MIDI Clips bleiben unberührt. Gibt für einen
+/// gescheiterten Clip unter dem Zeiger den Text und die Stelle des Tooltips zurück.
+fn paint_load_state(
+    input: &TimelineInput,
+    clip: &Clip,
+    rect: Rect,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(SharedString, Point<Pixels>)> {
+    let ClipContent::Audio { asset, .. } = clip.content else {
+        return None;
+    };
+    let state = input.loads.state(asset)?;
+    let t = &input.theme;
+    let bounds = frame.bounds(rect);
+    let label_at = frame.pt(
+        rect.x + LOAD_LABEL_PAD,
+        rect.y + LOAD_LABEL_PAD + FONT_LABEL / 2.0,
+    );
+    match state {
+        ClipLoad::Loading => {
+            window.paint_quad(quad(
+                bounds,
+                Corners::all(px(CLIP_RADIUS)),
+                hsla(t.background).opacity(LOADING_SHADE_ALPHA),
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                paint_text(
+                    &SharedString::new_static(LOADING_LABEL),
+                    FONT_LABEL,
+                    FontWeight::MEDIUM,
+                    hsla(t.text),
+                    label_at,
+                    window,
+                    cx,
+                );
+                if let Some((bar, segment)) = load_bar(rect, input.load_phase) {
+                    window.paint_quad(fill(frame.bounds(bar), hsla(t.border)));
+                    window.paint_quad(fill(frame.bounds(segment), hsla(t.accent)));
+                }
+            });
+        }
+        ClipLoad::Failed(reason) => {
+            window.paint_quad(quad(
+                bounds,
+                Corners::all(px(CLIP_RADIUS)),
+                hsla(t.rec).opacity(FAILED_TINT_ALPHA),
+                Edges::all(px(CLIP_SELECTED_BORDER)),
+                hsla(t.rec),
+                BorderStyle::Solid,
+            ));
+            // Unter dem Zeiger steht der Grund dabei, wie ein Tooltip, auch über den Clip hinaus.
+            let hovered = input.hover == Some(clip.id);
+            let text = SharedString::from(failed_label(reason, hovered));
+            if hovered {
+                return Some((text, label_at));
+            }
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                paint_text(
+                    &text,
+                    FONT_LABEL,
+                    FontWeight::MEDIUM,
+                    hsla(t.rec),
+                    label_at,
+                    window,
+                    cx,
+                );
+            });
+        }
+    }
+    None
+}
+
+/// Innenabstand des Tooltips in Pixel.
+const TOOLTIP_PAD: f32 = 4.0;
+
+/// Text auf einer Fläche mit Rahmen, `origin.y` ist die senkrechte Mitte der Zeile.
+fn paint_tooltip(
+    text: &SharedString,
+    t: &Theme,
+    origin: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let run = text_run(text.len(), FontWeight::MEDIUM, hsla(t.text));
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), px(FONT_LABEL), &[run], None);
+    let line_h = px(FONT_LABEL * 1.3);
+    let top = point(origin.x, origin.y - line_h / 2.0);
+    let pad = px(TOOLTIP_PAD);
+    let back = Bounds::new(
+        point(top.x - pad, top.y - pad / 2.0),
+        size(line.width + pad * 2.0, line_h + pad),
+    );
+    window.paint_quad(quad(
+        back,
+        Corners::all(px(CLIP_RADIUS)),
+        hsla(t.panel),
+        Edges::all(px(1.0)),
+        hsla(t.rec),
+        BorderStyle::Solid,
+    ));
+    // Ein Fehler beim Zeichnen eines Textes ist nicht zu beheben, die Zeitleiste bleibt
+    // benutzbar.
+    let _ = line.paint(top, line_h, TextAlign::Left, None, window, cx);
 }
 
 /// Der Gain Griff: eine kurze Linie in der Clip Mitte, auf ihrer Höhe eine blasse Linie über
