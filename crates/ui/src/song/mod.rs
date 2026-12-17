@@ -25,4 +25,5 @@ pub mod track_sidebar;
 pub mod track_view;
 pub mod track_volume;
 pub mod track_volume_view;
+pub mod transient_feed;
 pub mod wiring;
