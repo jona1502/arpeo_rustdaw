@@ -10,7 +10,7 @@ use crate::meter::{ChunkStats, MeterReader, MeterWriter};
 use crate::monitor::{MonitorControl, MonitorInput, MonitorReader, monitor_pair};
 use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
-use crate::playback::Playback;
+use crate::playback::{MonitorBlock, Playback};
 use crate::position::{PositionReader, PositionWriter};
 use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -412,6 +412,9 @@ pub struct Engine {
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    // Eingang des Monitorings fuer ein Stueck, ebenfalls im Konstruktor angelegt.
+    mon_l: Vec<f32>,
+    mon_r: Vec<f32>,
 }
 
 impl Engine {
@@ -471,6 +474,8 @@ impl Engine {
             buf_r: vec![0.0; LIMITER_BLOCK],
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
+            mon_l: vec![0.0; LIMITER_BLOCK],
+            mon_r: vec![0.0; LIMITER_BLOCK],
         }
     }
 
@@ -837,7 +842,15 @@ impl Engine {
                 self.meters.commit(t, &stats, n);
             }
             // Bereiche des Plans in den Master Bus, vor Master Lautstaerke, Inserts und Begrenzer.
-            self.playback.render(self.playing, bl, br, &mut self.rx);
+            // Der Eingang des Monitorings fuer dieses Stueck, leert den Ring auch ohne Plan.
+            let (ml, mr) = (
+                self.mon_l.get_mut(..n).unwrap_or_default(),
+                self.mon_r.get_mut(..n).unwrap_or_default(),
+            );
+            let mask = self.monitor.pull(ml, mr);
+            let monitor = MonitorBlock { mask, l: ml, r: mr };
+            self.playback
+                .render(self.playing, bl, br, monitor, &mut self.rx);
             // Die Plan Spuren messen nach ihrem Fader, je Stueck wie die Spuren.
             self.playback.commit_meters(&mut self.meters, n);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.

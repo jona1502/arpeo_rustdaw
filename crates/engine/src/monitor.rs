@@ -18,6 +18,9 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Plan Spuren mit Bus, also die Breite der Maske.
+const MAX_TRACKS: usize = 64;
+
 /// Stereo Frames, die der Ring fasst.
 pub const MONITOR_FRAMES: usize = 1 << 13;
 
@@ -97,7 +100,28 @@ impl MonitorInput {
     /// ein Kanal geht auf beide Seiten, sonst die ersten beiden. Ohne überwachte Spur passiert
     /// nichts. Was nicht mehr hineinpasst, geht verloren und wird gezählt.
     pub fn push(&mut self, data: &[f32], channels: usize) {
-        let _ = (data, channels);
+        if self.shared.mask.load(Ordering::Relaxed) == 0 || channels == 0 {
+            return;
+        }
+        let frames = data.len() / channels;
+        let fit = (self.producer.slots() / 2).min(frames);
+        if fit < frames {
+            // `as` ist verlustfrei, `usize` hat hoechstens 64 Bit.
+            let lost = (frames - fit) as u64;
+            self.shared.overflow.fetch_add(lost, Ordering::Relaxed);
+        }
+        if fit == 0 {
+            return;
+        }
+        let Ok(chunk) = self.producer.write_chunk_uninit(2 * fit) else {
+            return; // kann nicht vorkommen, fit passt in den Ring
+        };
+        let right = usize::from(channels > 1);
+        chunk.fill_from_iter(
+            data.chunks_exact(channels)
+                .take(fit)
+                .flat_map(|f| [f[0], f[right]]),
+        );
     }
 }
 
@@ -105,18 +129,29 @@ impl MonitorControl {
     /// Schaltet die Überwachung der Plan Spur `track` (Index im Plan). Spuren ab
     /// `PLAN_MIX_TRACKS` haben keinen Bus und werden ignoriert.
     pub fn set_track(&self, track: usize, on: bool) {
-        let _ = (track, on);
+        if track >= MAX_TRACKS {
+            return;
+        }
+        let bit = 1u64 << track;
+        if on {
+            self.shared.mask.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            self.shared.mask.fetch_and(!bit, Ordering::Relaxed);
+        }
     }
 
     /// Ob die Plan Spur überwacht wird.
     pub fn is_monitored(&self, track: usize) -> bool {
-        let _ = track;
-        false
+        track < MAX_TRACKS && self.shared.mask.load(Ordering::Relaxed) & (1u64 << track) != 0
     }
 
     /// Die Zähler seit dem Anlegen.
     pub fn stats(&self) -> MonitorStats {
-        MonitorStats::default()
+        MonitorStats {
+            overflow: self.shared.overflow.load(Ordering::Relaxed),
+            underrun: self.shared.underrun.load(Ordering::Relaxed),
+            dropped: self.shared.dropped.load(Ordering::Relaxed),
+        }
     }
 }
 
@@ -124,15 +159,68 @@ impl MonitorReader {
     /// Füllt `l` und `r` mit den nächsten Frames des Eingangs und liefert die Maske der
     /// überwachten Spuren. Bei Maske 0 bleiben `l` und `r` unberührt.
     pub(crate) fn pull(&mut self, l: &mut [f32], r: &mut [f32]) -> u64 {
-        let _ = (
-            l,
-            r,
-            &mut self.consumer,
-            self.primed,
-            self.held,
-            &self.shared,
-        );
-        0
+        let mask = self.shared.mask.load(Ordering::Relaxed);
+        let mut avail = self.consumer.slots() / 2;
+        if mask == 0 {
+            self.skip(avail);
+            self.primed = false;
+            return 0;
+        }
+        let n = l.len().min(r.len());
+        if avail > MAX_LAG_FRAMES {
+            let drop = avail - TARGET_LAG_FRAMES;
+            self.skip(drop);
+            avail -= drop;
+            self.shared
+                .dropped
+                .fetch_add(drop as u64, Ordering::Relaxed);
+        }
+        if !self.primed {
+            if avail < 2 * n {
+                l.fill(0.0);
+                r.fill(0.0);
+                return mask;
+            }
+            self.primed = true;
+        }
+        let take = avail.min(n);
+        if let Ok(chunk) = self.consumer.read_chunk(2 * take) {
+            let (a, b) = chunk.as_slices();
+            for (i, s) in a.iter().chain(b.iter()).enumerate() {
+                let (frame, side) = (i / 2, i % 2);
+                let dst = if side == 0 { &mut *l } else { &mut *r };
+                if let Some(d) = dst.get_mut(frame) {
+                    *d = *s;
+                }
+            }
+            chunk.commit_all();
+        }
+        if take > 0
+            && let (Some(&hl), Some(&hr)) = (l.get(take - 1), r.get(take - 1))
+        {
+            self.held = [hl, hr];
+        }
+        if take < n {
+            // Leer: das letzte Frame halten und beim naechsten Mal wieder Vorrat sammeln.
+            for (dl, dr) in l.iter_mut().zip(r.iter_mut()).skip(take) {
+                *dl = self.held[0];
+                *dr = self.held[1];
+            }
+            self.shared
+                .underrun
+                .fetch_add((n - take) as u64, Ordering::Relaxed);
+            self.primed = false;
+        }
+        mask
+    }
+
+    /// Wirft die ältesten `frames` Frames weg.
+    fn skip(&mut self, frames: usize) {
+        if frames > 0
+            && let Ok(chunk) = self.consumer.read_chunk(2 * frames)
+        {
+            chunk.commit_all();
+        }
     }
 }
 

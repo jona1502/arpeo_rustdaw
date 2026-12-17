@@ -263,11 +263,13 @@ impl Playback {
     }
 
     /// Mischt den Plan fuer `l.len()` Frames in `l` und `r` (additiv) und schiebt die Position.
+    /// `monitor` ist der Eingang des Monitorings fuer dieselben Frames (siehe `monitor`).
     pub(crate) fn render(
         &mut self,
         playing: bool,
         l: &mut [f32],
         r: &mut [f32],
+        monitor: MonitorBlock<'_>,
         rx: &mut CommandReceiver,
     ) {
         if self.plan.is_none() {
@@ -343,6 +345,13 @@ impl Playback {
                 let play = playing && plan.sample_rate == self.rate;
                 self.notes.render(plan, play, start, &mut self.mixer, len);
             }
+            // Der Eingang des Monitorings in die Busse der ueberwachten Spuren.
+            if monitor.mask != 0
+                && let (Some(ml), Some(mr)) =
+                    (monitor.l.get(off..off + len), monitor.r.get(off..off + len))
+            {
+                self.mixer.add_input(monitor.mask, ml, mr);
+            }
             // Alle Busse ueber ihre Fader in die Summe.
             self.mixer.finish(sl, sr);
             off += len;
@@ -354,6 +363,14 @@ impl Playback {
             }
         }
     }
+}
+
+/// Der Eingang des Monitorings fuer ein Stueck: Maske der ueberwachten Spuren und die Frames.
+#[derive(Clone, Copy)]
+pub(crate) struct MonitorBlock<'a> {
+    pub(crate) mask: u64,
+    pub(crate) l: &'a [f32],
+    pub(crate) r: &'a [f32],
 }
 
 /// Faktor links und rechts einer Spur: Pan mit gleicher Leistung mal Pegel, wie beim Testmuster.

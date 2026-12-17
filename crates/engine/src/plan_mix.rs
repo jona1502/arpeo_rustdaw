@@ -324,6 +324,22 @@ impl PlanMixer {
         Some((l, r))
     }
 
+    /// Mischt den Eingang des Monitorings in den Bus jeder Spur, deren Bit in `mask` steht
+    /// (ADR 0027). Der Bus laeuft danach wie jeder andere durch Kette, Fader, Mute und Solo.
+    pub(crate) fn add_input(&mut self, mask: u64, in_l: &[f32], in_r: &[f32]) {
+        let n = in_l.len().min(in_r.len());
+        for track in (0..PLAN_MIX_TRACKS).filter(|t| mask & (1u64 << t) != 0) {
+            if let Some((bl, br)) = self.bus(track, n) {
+                for (d, s) in bl.iter_mut().zip(in_l) {
+                    *d += s;
+                }
+                for (d, s) in br.iter_mut().zip(in_r) {
+                    *d += s;
+                }
+            }
+        }
+    }
+
     /// Fuehrt jeden benutzten Bus durch seine Insert Kette und ueber seinen Fader, in der
     /// Reihenfolge aus [`PlanMixer::begin`], und sammelt die Werte nach dem Fader fuer die Meter.
     /// Ohne Ausgang geht das Signal additiv in `out_l` und `out_r`, sonst in den Bus des Ziels,
