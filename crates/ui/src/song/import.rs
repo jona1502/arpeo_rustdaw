@@ -760,10 +760,69 @@ pub fn plan_new_track_clip(
     anchor: Anchor,
     track_name: &str,
 ) -> ImportPlan {
-    let _ = (project, assets, theme, probed, anchor, track_name);
+    let mut report = ImportReport::default();
+    let info = match probed.result {
+        Ok(info) => info,
+        Err(skip) => {
+            match skip {
+                Skip::NotAudio => report.non_audio += 1,
+                Skip::Unsupported => report.unsupported += 1,
+                Skip::Unreadable(_) => report.unreadable += 1,
+                Skip::Empty => report.empty += 1,
+            }
+            return ImportPlan { edit: None, report };
+        }
+    };
+    let start = match anchor {
+        Anchor::Starts(tick) => tick,
+        Anchor::Ends(tick) => {
+            let map = &project.tempo_map;
+            map.seconds_to_tick((map.tick_to_seconds(tick) - info.duration_seconds).max(0.0))
+        }
+    };
+    let used: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
+    let color = free_color_among(&used, &theme.track_palette);
+    let track = Track::new(
+        project.next_track_id(),
+        track_name.to_owned(),
+        color,
+        TrackKind::Audio,
+    );
+    let name = name_from_path(&probed.path);
+    report.file_paths.push(probed.path.clone());
+    let asset = assets.register(AssetInfo {
+        path: probed.path,
+        duration_seconds: info.duration_seconds,
+        nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
+        peaks: info.peaks,
+        detail: info.detail,
+    });
+    let clip = Clip {
+        id: project.next_clip_id(),
+        start,
+        length: length_in_ticks(project, start, info.duration_seconds),
+        offset: Tick::ZERO,
+        name,
+        color: None,
+        content: ClipContent::Audio {
+            asset,
+            gain_db: 0.0,
+        },
+    };
+    report.imported += 1;
+    report.new_tracks += 1;
+    report.track_names.push(track_name.to_owned());
     ImportPlan {
-        edit: None,
-        report: ImportReport::default(),
+        edit: Some(ImportAudioEdit {
+            entries: vec![ImportEntry {
+                track: track.id,
+                new_track: Some(track),
+                insert_after: None,
+                rename: None,
+                clip,
+            }],
+        }),
+        report,
     }
 }
 
