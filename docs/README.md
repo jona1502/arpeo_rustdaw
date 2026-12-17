@@ -19,7 +19,7 @@ Der Index mit allen Entscheidungen steht in [decisions/README.md](decisions/READ
 
 ## Stand
 
-Zusammenfassungen des Projektstands in [docs/status](status). Aktuell [2026-12-17-nachmittag.md](status/2026-12-17-nachmittag.md), der Nachmittag des 17.12.2026 mit PR 166 bis 176. Davor [2026-12-17.md](status/2026-12-17.md) mit PR 133 bis 164, [2026-12-16-spaet.md](status/2026-12-16-spaet.md), der späte Abend des 16.12.2026 mit PR 95 bis 112, [2026-12-16-nacht.md](status/2026-12-16-nacht.md), die Nacht mit PR 79 bis 93, [2026-12-16-abend.md](status/2026-12-16-abend.md), der Abend mit PR 57 bis 78, [2026-12-16-nachmittag.md](status/2026-12-16-nachmittag.md), der Nachmittag mit Mixer und Piano Roll, und [2026-12-16.md](status/2026-12-16.md), die Nacht bis 4 Uhr.
+Zusammenfassungen des Projektstands in [docs/status](status). Aktuell [2026-12-17-abend.md](status/2026-12-17-abend.md), der Abend des 17.12.2026 mit PR 178 bis 202. Davor [2026-12-17-nachmittag.md](status/2026-12-17-nachmittag.md) mit PR 166 bis 177, [2026-12-17.md](status/2026-12-17.md) mit PR 133 bis 164, [2026-12-16-spaet.md](status/2026-12-16-spaet.md), der späte Abend des 16.12.2026 mit PR 95 bis 112, [2026-12-16-nacht.md](status/2026-12-16-nacht.md), die Nacht mit PR 79 bis 93, [2026-12-16-abend.md](status/2026-12-16-abend.md), der Abend mit PR 57 bis 78, [2026-12-16-nachmittag.md](status/2026-12-16-nachmittag.md), der Nachmittag mit Mixer und Piano Roll, und [2026-12-16.md](status/2026-12-16.md), die Nacht bis 4 Uhr.
 
 ## Design
 
