@@ -202,6 +202,22 @@ pub fn resize_note(notes: &[Note], index: usize, new_end: Tick, grid: Grid) -> V
     out
 }
 
+/// Zieht den rechten Rand der Note `anchor` auf `new_end` (gerastet) und ändert die Länge aller
+/// gewählten Noten um dieselbe Differenz.
+///
+/// Jede Länge bleibt mindestens [`Grid::min_length`], die Anfänge bleiben. Ist `anchor` nicht
+/// gewählt, wirkt es nur auf ihn.
+pub fn resize_selection(
+    notes: &[Note],
+    selected: &[usize],
+    anchor: usize,
+    new_end: Tick,
+    grid: Grid,
+) -> Vec<Note> {
+    let _ = (selected, anchor, new_end, grid);
+    notes.to_vec()
+}
+
 /// Löscht die gewählten Noten.
 pub fn delete_notes(notes: &[Note], selected: &[usize]) -> Vec<Note> {
     let idx = valid(notes, selected);
@@ -384,6 +400,52 @@ mod tests {
         let out = move_notes(&notes, &[0, 9], 300, 0, grid(Snap::Off));
         assert_eq!(out, vec![n(100, 100, 60), n(300, 100, 60)]);
         assert_eq!(move_notes(&notes, &[], 300, 0, grid(Snap::Off)), notes);
+    }
+
+    #[test]
+    fn group_resize_changes_every_selected_length_by_the_same_amount() {
+        let notes = vec![n(0, 480, 60), n(0, 960, 64), n(960, 480, 67)];
+        let g = grid(Snap::Div(8));
+        // Anker 0 endet bei 480 und wird auf 960 gezogen: alle gewählten +480.
+        let out = resize_selection(&notes, &[0, 1], 0, Tick(960), g);
+        assert_eq!(out[0].length, Tick(960));
+        assert_eq!(out[1].length, Tick(1440));
+        assert_eq!(out[2], notes[2]);
+        assert!(out.iter().zip(&notes).all(|(a, b)| a.start == b.start));
+    }
+
+    #[test]
+    fn group_resize_keeps_each_note_at_least_one_grid_step() {
+        let notes = vec![n(0, 480, 60), n(0, 960, 64)];
+        let g = grid(Snap::Div(8));
+        // Anker auf Anfang gezogen: Differenz -480 (der Anker bleibt bei der Mindestlänge).
+        let out = resize_selection(&notes, &[0, 1], 0, Tick(0), g);
+        assert_eq!(out[0].length, Tick(480));
+        assert_eq!(out[1].length, Tick(960));
+        // Kürzen um 480 lässt die lange Note bei 480.
+        let out = resize_selection(&notes, &[0, 1], 1, Tick(480), g);
+        assert_eq!(out[0].length, Tick(480));
+        assert_eq!(out[1].length, Tick(480));
+    }
+
+    #[test]
+    fn group_resize_without_the_anchor_in_the_selection_touches_only_the_anchor() {
+        let notes = vec![n(0, 480, 60), n(0, 480, 64)];
+        let out = resize_selection(&notes, &[1], 0, Tick(960), grid(Snap::Div(8)));
+        assert_eq!(out[0].length, Tick(960));
+        assert_eq!(out[1].length, Tick(480));
+    }
+
+    #[test]
+    fn group_resize_with_one_note_equals_resize_note() {
+        let notes = vec![n(0, 480, 60), n(960, 480, 64)];
+        let g = grid(Snap::Div(16));
+        for end in [0u64, 100, 700, 5000] {
+            assert_eq!(
+                resize_selection(&notes, &[1], 1, Tick(end), g),
+                resize_note(&notes, 1, Tick(end), g)
+            );
+        }
     }
 
     #[test]
