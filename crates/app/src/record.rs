@@ -272,6 +272,8 @@ mod tests {
         let unread = StartMark::default();
         unread.set_once(None, 4_000);
         assert_eq!((unread.tick(), unread.input_micros()), (None, 4_000));
+        assert!(!StartMark::default().is_set());
+        assert!(mark.is_set() && unread.is_set());
     }
 
     #[test]
@@ -374,6 +376,49 @@ mod tests {
         let (_, got) = read(&path);
         assert_eq!(got.len() as u64, done.frames);
         assert!(got.iter().all(|s| *s == 0.5));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_writer_publishes_peaks_for_the_live_view() {
+        use crate::live_peaks::{FRAMES_PER_PEAK, Peak};
+        let dir = tmp("peaks");
+        let path = dir.join("p.wav");
+        let fmt = Format {
+            channels: 1,
+            sample_rate: 48_000,
+        };
+        let (mut sink, mut rec) = start(&path, fmt, 1 << 16).unwrap();
+        assert_eq!(rec.format(), fmt);
+        // Zwei volle Fenster: erst leise, dann laut, dazu ein angebrochenes.
+        let mut data = vec![0.25; FRAMES_PER_PEAK];
+        data.extend(std::iter::repeat_n(-0.75, FRAMES_PER_PEAK));
+        data.extend([0.9; 10]);
+        sink.push(&data);
+        let mut got = Vec::new();
+        let mut lost = 0;
+        for _ in 0..400 {
+            lost += rec.drain_peaks(&mut got);
+            if got.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(lost, 0);
+        assert_eq!(
+            got,
+            [
+                Peak {
+                    min: 0.25,
+                    max: 0.25
+                },
+                Peak {
+                    min: -0.75,
+                    max: -0.75
+                }
+            ]
+        );
+        rec.finish().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
