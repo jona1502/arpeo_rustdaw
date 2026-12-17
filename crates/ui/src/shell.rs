@@ -561,6 +561,14 @@ impl Shell {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
                     InsertEdit::Move(e) => shell.state.record(e.clone()),
                 },
+                SongEvent::FxDrop { target, drag, ctrl } => shell.apply_mixer(
+                    &MixerEvent::FxDrop {
+                        target: *target,
+                        drag: drag.clone(),
+                        ctrl: *ctrl,
+                    },
+                    cx,
+                ),
                 SongEvent::SetSend(edit) => shell.state.record(*edit),
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Volume(edit) => shell.state.record(edit.clone()),
@@ -1517,6 +1525,14 @@ impl Shell {
 
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
     fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
+        if let MixerEvent::FxDrop { target, drag, ctrl } = event {
+            let plan =
+                crate::fxdrop::plan_drop(self.song_page.read(cx).project(), drag, *target, *ctrl);
+            for step in &plan {
+                self.apply_mixer(step, cx);
+            }
+            return;
+        }
         if let MixerEvent::OpenEffect { track, slot } = *event {
             // Das Fenster entsteht beim nächsten Zeichnen, dort gibt es das gpui Fenster.
             self.effects.request((InsertOwner::Track(track), slot));

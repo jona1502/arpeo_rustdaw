@@ -711,7 +711,7 @@ fn row(
         // Ausgeblendete Spalten fehlen ganz: ihr Innenabstand würde sonst Breite nehmen.
         .when(cols.inserts > 0.0, |d| d.child(insert_cell))
         .when(cols.sends > 0.0, |d| d.child(send_cell));
-    track_manage_view::row_handlers(row, id, cx)
+    track_manage_view::row_handlers(row, id, &t, cx)
 }
 
 /// Abstand des Pfeils vom linken Rand der Zeile.

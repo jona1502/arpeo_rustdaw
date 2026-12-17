@@ -17,6 +17,7 @@ use crate::design::{
     CHIP_GAP, CHIP_H, CHIP_PAD_X, CHIP_RADIUS, FONT_CHIP, FONT_SMALL, ICON_S, PLUS_MIN_W, PLUS_W,
     SEND_CHIP_GAP, SEND_CHIP_H, SEND_CHIP_PAD_X,
 };
+use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::song::inserts::ChipAction;
 use crate::song::send_overlay::ChipBounds;
 use crate::song::track_list::SendChip;
@@ -92,6 +93,8 @@ pub trait SlotHost: Sized + 'static {
     );
     /// Ein Send direkt entfernen (Knopf Entfernen einer Zeile).
     fn remove_send(&mut self, track: TrackId, slot: usize, cx: &mut Context<Self>);
+    /// Ein Effekt wurde auf einen Insert Platz gezogen, `ctrl` heißt verschieben statt kopieren.
+    fn drop_fx(&mut self, target: FxTarget, drag: &FxDrag, ctrl: bool, cx: &mut Context<Self>);
 }
 
 /// Der Buchstabe des Platzes, `?` außerhalb von A bis J.
@@ -137,6 +140,24 @@ pub fn plus(t: &Theme) -> Div {
         )
 }
 
+/// Macht einen Insert Platz zum Ziel für gezogene Effekte.
+fn slot_drop_zone<H: SlotHost>(
+    el: Stateful<Div>,
+    track: TrackId,
+    slot: usize,
+    t: &Theme,
+    cx: &mut Context<H>,
+) -> Stateful<Div> {
+    let this = cx.entity().downgrade();
+    fxdrop::drop_zone(el, t, move |drag, ctrl, _, cx| {
+        let drag = drag.clone();
+        this.update(cx, |host, cx| {
+            host.drop_fx(FxTarget::Slot(track, slot), &drag, ctrl, cx)
+        })
+        .ok();
+    })
+}
+
 /// Ein anklickbarer Insert Chip: Linksklick öffnet das Effektfenster, Rechtsklick das Chip
 /// Menü (Bypass, Verschieben, Entfernen). Ein umgangenes Plugin (Bypass) ist gedimmt.
 pub fn insert_chip<H: SlotHost>(
@@ -155,6 +176,15 @@ pub fn insert_chip<H: SlotHost>(
     if bypassed {
         c = c.text_color(Hsla::from(t.text_dim));
     }
+    let drag = FxDrag {
+        source: FxSource::Slot {
+            owner: FxOwner::Track(track),
+            slot,
+        },
+        label: name.to_string(),
+    };
+    let c = fxdrop::drag_source(c, drag, tc);
+    let c = slot_drop_zone(c, track, slot, &tc, cx);
     c.on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
         host.open_insert_effect(track, slot, window, cx);
     }))
@@ -174,13 +204,15 @@ pub fn insert_plus<H: SlotHost>(
     cx: &mut Context<H>,
 ) -> Stateful<Div> {
     let tc = *t;
-    plus(t)
+    let zone = plus(t)
         .id(format!("insert-plus-{}-{slot}", track.0))
         .cursor_pointer()
-        .hover(|s| s.bg(Hsla::from(tc.control)))
-        .on_click(cx.listener(move |host, e: &ClickEvent, window, cx| {
+        .hover(|s| s.bg(Hsla::from(tc.control)));
+    slot_drop_zone(zone, track, slot, &tc, cx).on_click(cx.listener(
+        move |host, e: &ClickEvent, window, cx| {
             host.open_insert_menu_at(track, slot, e.position(), window, cx);
-        }))
+        },
+    ))
 }
 
 /// Ein Send Chip: Name des Ziels und der Pegel in kleiner Schrift. Ein Klick öffnet das Send

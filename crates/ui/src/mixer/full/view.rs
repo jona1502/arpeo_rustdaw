@@ -27,6 +27,7 @@ use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, ICON_S, INSERT_MENU_ITEM_H,
     INSERT_MENU_PAD_X, INSERT_MENU_W,
 };
+use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
 use crate::master_loudness::{LoudnessView, true_peak_over};
 use crate::mixer::full::filter::{
@@ -1191,57 +1192,76 @@ impl FullMixerView {
                     .text_size(px(FONT_CHIP))
                     .cursor_pointer()
             };
+            let drop_target = |slot: usize| match owner {
+                SlotOwner::Track(id) => FxTarget::Slot(id, slot),
+                SlotOwner::Master => FxTarget::MasterSlot(slot),
+            };
             match row {
-                InsertRow::Plugin { slot, name, bypass } => base(format!("fm-ins-{key}-{slot}"))
-                    .bg(Hsla::from(t.control))
-                    .hover(|s| s.bg(Hsla::from(t.border)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(Hsla::from(if bypass { t.text_dim } else { t.text }))
-                            .child(name),
-                    )
-                    .child(
-                        self.ring(!bypass, None)
-                            .id(SharedString::from(format!("fm-ring-{key}-{slot}")))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                InsertRow::Plugin { slot, name, bypass } => {
+                    let drag = FxDrag {
+                        source: FxSource::Slot {
+                            owner: match owner {
+                                SlotOwner::Track(id) => FxOwner::Track(id),
+                                SlotOwner::Master => FxOwner::Master,
+                            },
+                            slot,
+                        },
+                        label: name.to_string(),
+                    };
+                    let item = base(format!("fm-ins-{key}-{slot}"))
+                        .bg(Hsla::from(t.control))
+                        .hover(|s| s.bg(Hsla::from(t.border)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(Hsla::from(if bypass { t.text_dim } else { t.text }))
+                                .child(name),
+                        )
+                        .child(
+                            self.ring(!bypass, None)
+                                .id(SharedString::from(format!("fm-ring-{key}-{slot}")))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.emit_mixer(owner.bypass(slot), cx);
+                                })),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &gpui::ClickEvent, _, cx| match owner {
+                                SlotOwner::Track(track) => {
+                                    this.menu = None;
+                                    this.emit_mixer(MixerEvent::OpenEffect { track, slot }, cx);
+                                    cx.notify();
+                                }
+                                SlotOwner::Master => {
+                                    this.menu = None;
+                                    this.emit_mixer(MixerEvent::OpenMasterEffect { slot }, cx);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.emit_mixer(owner.bypass(slot), cx);
-                            })),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _: &gpui::ClickEvent, _, cx| match owner {
-                            SlotOwner::Track(track) => {
-                                this.menu = None;
-                                this.emit_mixer(MixerEvent::OpenEffect { track, slot }, cx);
-                                cx.notify();
-                            }
-                            SlotOwner::Master => {
-                                this.menu = None;
-                                this.emit_mixer(MixerEvent::OpenMasterEffect { slot }, cx);
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.open_menu(owner.menu(slot), e.position, cx);
-                        }),
-                    )
-                    .into_any_element(),
-                InsertRow::Add { slot } => base(format!("fm-ins-{key}-{slot}"))
-                    .justify_center()
-                    .text_color(Hsla::from(t.text_muted))
-                    .hover(|s| s.bg(Hsla::from(t.control)))
-                    .child("+")
-                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                        this.open_menu(owner.menu(slot), e.position(), cx);
-                    }))
-                    .into_any_element(),
+                                this.open_menu(owner.menu(slot), e.position, cx);
+                            }),
+                        );
+                    let item = fxdrop::drag_source(item, drag, t);
+                    self.fx_zone(item, drop_target(slot), cx).into_any_element()
+                }
+                InsertRow::Add { slot } => {
+                    let item = base(format!("fm-ins-{key}-{slot}"))
+                        .justify_center()
+                        .text_color(Hsla::from(t.text_muted))
+                        .hover(|s| s.bg(Hsla::from(t.control)))
+                        .child("+")
+                        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                            this.open_menu(owner.menu(slot), e.position(), cx);
+                        }));
+                    self.fx_zone(item, drop_target(slot), cx).into_any_element()
+                }
                 InsertRow::More(n) => base(format!("fm-ins-more-{key}"))
                     .justify_center()
                     .text_color(Hsla::from(t.text_muted))
@@ -1458,15 +1478,29 @@ impl FullMixerView {
             .text_color(Hsla::from(t.text))
     }
 
+    /// Macht ein Element zum Ziel für gezogene Effekte.
+    fn fx_zone<E: InteractiveElement>(&self, el: E, target: FxTarget, cx: &mut Context<Self>) -> E {
+        let this = cx.entity().downgrade();
+        fxdrop::drop_zone(el, &self.theme, move |drag, ctrl, _, cx| {
+            let drag = drag.clone();
+            this.update(cx, |this, cx| {
+                this.emit_mixer(MixerEvent::FxDrop { target, drag, ctrl }, cx)
+            })
+            .ok();
+        })
+    }
+
     fn strip(&self, track: &Track, cx: &mut Context<Self>) -> impl IntoElement {
         let id = track.id;
         let sec = sections(self.tab);
         let selected = self.selected == Some(id);
         let opacity = strip_opacity(is_audible(&self.project, id));
         let meter = self.meter_views.get(&Some(id)).cloned();
-        self.strip_frame(selected)
+        let frame = self
+            .strip_frame(selected)
             .opacity(opacity)
-            .id(("full-mixer-strip", id.0 as usize))
+            .id(("full-mixer-strip", id.0 as usize));
+        self.fx_zone(frame, FxTarget::Track(id), cx)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| this.select(id, cx)),
@@ -1607,7 +1641,7 @@ impl FullMixerView {
                 .child(label)
         };
         let mut strip = self
-            .strip_frame(false)
+            .fx_zone(self.strip_frame(false), FxTarget::Master, cx)
             .child(
                 self.header(
                     None,

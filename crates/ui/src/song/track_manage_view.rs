@@ -74,7 +74,24 @@ pub fn selected_bg(theme: &Theme) -> Hsla {
 
 /// Hängt die Auswahl (Linksdruck), die Seitenleiste (Linksklick, siehe `SongPage::row_click`)
 /// und das Kontextmenü (Rechtsklick) an eine Zeile.
-pub fn row_handlers(row: Stateful<Div>, id: TrackId, cx: &mut Context<SongPage>) -> Stateful<Div> {
+pub fn row_handlers(
+    row: Stateful<Div>,
+    id: TrackId,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let page = cx.entity().downgrade();
+    let row = crate::fxdrop::drop_zone(row, t, move |drag, ctrl, _, cx| {
+        let drag = drag.clone();
+        page.update(cx, |_, cx| {
+            cx.emit(crate::pages::song::SongEvent::FxDrop {
+                target: crate::fxdrop::FxTarget::Track(id),
+                drag,
+                ctrl,
+            });
+        })
+        .ok();
+    });
     row.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |page, _, window, cx| page.row_down(id, window, cx)),
