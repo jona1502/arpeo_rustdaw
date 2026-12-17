@@ -13,20 +13,19 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, DispatchPhase, EventEmitter, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window, anchored, canvas, deferred, div, point, px,
+    AnyElement, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, px,
 };
 use rustdaw_model::{Project, Slot, Track, TrackId};
 use rustdaw_protocol::Event;
 
 use crate::assets::{Icon, icon};
-use crate::chrome::state::{LevelZone, level_zone};
 use crate::chrome::volume::wheel_db;
 use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, ICON_S, INSERT_MENU_ITEM_H,
-    INSERT_MENU_PAD_X, INSERT_MENU_W, MINI_METER_BAR_W, MINI_METER_GAP,
+    INSERT_MENU_PAD_X, INSERT_MENU_W,
 };
 use crate::history::TrackFlag;
 use crate::master_loudness::{LoudnessView, true_peak_over};
@@ -40,11 +39,12 @@ use crate::mixer::full::layout::{
     READOUT_H, ROW_GAP, SECTION_GAP, SECTION_LABEL_H, SEND_ROW_H, STRIP_GAP, STRIP_PAD, STRIP_W,
     SUBBAR_H, area_height, fader_height, fader_ticks, fixed_height, list_height,
 };
+use crate::mixer::full::meter_view::MeterBars;
 use crate::mixer::full::rows::{
     InsertRow, SendLine, db_label, insert_rows_of, lufs_text, pan_label, send_lines, true_peak_text,
 };
 use crate::mixer::layout::{fader_pixel, strip_opacity, thumb_top};
-use crate::mixer::meters::{ChannelMeter, MixerMeters, StripMeter};
+use crate::mixer::meters::MixerMeters;
 use crate::mixer::output::{output_label, output_options};
 use crate::mixer::slot_menu;
 use crate::mixer::strip::is_audible;
@@ -56,7 +56,6 @@ use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::theme::Theme;
 use crate::widgets::knob::{KnobSpec, KnobState, Mapping, Unit};
-use crate::widgets::mini_meter::fill_height;
 use crate::widgets::slider::{Scale, SliderState};
 
 /// Kennlinie des Pan Reglers: -1 links, 1 rechts, Mitte als Standard.
@@ -74,10 +73,6 @@ const TICK_FONT: f32 = 9.0;
 const FADER_TRACK_W: f32 = 4.0;
 const FADER_THUMB_W: f32 = 22.0;
 const FADER_THUMB_H: f32 = 14.0;
-/// Deckkraft des Spitzenbalkens hinter dem RMS Balken.
-const PEAK_BODY_ALPHA: f32 = 0.45;
-/// Dicke der Peak Linie.
-const HOLD_LINE_H: f32 = 2.0;
 /// Durchmesser des Rings an einem Insert und des Rec Knopfs.
 const RING: f32 = 11.0;
 /// Größe von M, S und R.
@@ -243,6 +238,8 @@ pub struct FullMixerView {
     project: Arc<Project>,
     theme: Theme,
     meters: MixerMeters,
+    /// Balken je Kanalzug (`None` ist der Master), damit ein Meter Takt nur sie neu zeichnet.
+    meter_views: HashMap<Option<TrackId>, Entity<MeterBars>>,
     /// Gewählte Spur, dieselbe wie in der Spurliste.
     selected: Option<TrackId>,
     /// Master Lautstärke der Transportleiste in dB.
@@ -277,6 +274,7 @@ impl FullMixerView {
             project: Arc::new(Project::new("")),
             theme,
             meters: MixerMeters::new(),
+            meter_views: HashMap::new(),
             selected: None,
             master_db: 0.0,
             loudness: LoudnessView::NONE,
@@ -388,7 +386,8 @@ impl FullMixerView {
         cx.notify();
     }
 
-    /// Übernimmt die Pegel aus [`Event::Level`], andere Ereignisse werden übergangen.
+    /// Übernimmt die Pegel aus [`Event::Level`], andere Ereignisse werden übergangen. Nur die
+    /// Balken zeichnen neu, nicht der ganze Mixer.
     pub fn apply_levels(&mut self, events: &[Event], cx: &mut Context<Self>) {
         let mut any = false;
         for event in events.iter().filter(|e| matches!(e, Event::Level { .. })) {
@@ -396,14 +395,54 @@ impl FullMixerView {
             any = true;
         }
         if any {
-            cx.notify();
+            self.push_meters(cx);
         }
     }
 
-    /// Lässt die Meter um `dt` Sekunden altern und zeichnet nur bei Änderung neu.
+    /// Lässt die Meter um `dt` Sekunden altern. Nur Balken mit Änderung zeichnen neu.
     pub fn tick_meters(&mut self, dt: f32, cx: &mut Context<Self>) {
         if self.meters.tick(dt) {
-            cx.notify();
+            self.push_meters(cx);
+        }
+    }
+
+    /// Gibt den Pegelstand an die Balken Ansichten, jede benachrichtigt sich nur bei Änderung.
+    fn push_meters(&self, cx: &mut Context<Self>) {
+        for (key, view) in &self.meter_views {
+            let strip = match key {
+                Some(id) => self.meters.track(*id).copied(),
+                None => Some(*self.meters.master()),
+            };
+            view.update(cx, |bars, cx| {
+                if bars.set_strip(strip) {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Legt für jeden sichtbaren Kanalzug und den Master die Balken Ansicht an und gibt allen
+    /// Farbschema und Höhe des aktuellen Bildes.
+    fn sync_meter_views(&mut self, visible: &[TrackId], cx: &mut Context<Self>) {
+        let (theme, height) = (self.theme, self.fader_h);
+        let keys = visible.iter().map(|id| Some(*id)).chain([None]);
+        for key in keys {
+            let strip = match key {
+                Some(id) => self.meters.track(id).copied(),
+                None => Some(*self.meters.master()),
+            };
+            let view = self.meter_views.entry(key).or_insert_with(|| {
+                cx.new(|_| {
+                    let mut bars = MeterBars::new(theme, height);
+                    bars.set_strip(strip);
+                    bars
+                })
+            });
+            view.update(cx, |bars, cx| {
+                if bars.set_look(theme, height) {
+                    cx.notify();
+                }
+            });
         }
     }
 
@@ -887,71 +926,11 @@ impl FullMixerView {
 
     // ---- Meter ----
 
-    fn zone_color(&self, db: f32) -> Hsla {
-        let t = self.theme;
-        Hsla::from(match level_zone(db) {
-            LevelZone::Ok => t.meter_ok,
-            LevelZone::Warn => t.meter_warn,
-            LevelZone::Clip => t.meter_clip,
-        })
-    }
-
-    fn meter_bar(&self, channel: Option<&ChannelMeter>) -> impl IntoElement {
-        let t = self.theme;
-        let h = self.fader_h;
-        let radius = px(MINI_METER_BAR_W / 2.0);
-        let mut bar = div()
-            .relative()
-            .flex_none()
-            .w(px(MINI_METER_BAR_W))
-            .h(px(h))
-            .rounded(radius)
-            .bg(Hsla::from(t.meter_bg));
-        if let Some(c) = channel {
-            let fill = |frac: f32, color: Hsla| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(fill_height(frac, h)))
-                    .rounded(radius)
-                    .bg(color)
-            };
-            let mut peak = self.zone_color(c.peak_db());
-            peak.a = PEAK_BODY_ALPHA;
-            bar = bar
-                .child(fill(c.peak_frac(), peak))
-                .child(fill(c.rms_frac(), self.zone_color(c.rms_db())));
-            if let Some(frac) = c.hold_frac() {
-                bar = bar.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .w_full()
-                        .h(px(HOLD_LINE_H))
-                        .bottom(px((fill_height(frac, h) - HOLD_LINE_H / 2.0).max(0.0)))
-                        .bg(self.zone_color(c.hold_db())),
-                );
-            }
-        }
-        bar
-    }
-
-    fn meter(&self, strip: Option<&StripMeter>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(MINI_METER_GAP))
-            .child(self.meter_bar(strip.map(|s| &s.left)))
-            .child(self.meter_bar(strip.map(|s| &s.right)))
-    }
-
     /// Skala, Fader und Stereo Meter nebeneinander.
     fn fader_block(
         &self,
         key: FaderKey,
-        strip: Option<&StripMeter>,
+        meter: Option<Entity<MeterBars>>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -963,7 +942,7 @@ impl FullMixerView {
             .h(px(self.fader_h))
             .child(self.scale())
             .child(self.fader(key, cx))
-            .child(self.meter(strip))
+            .children(meter)
     }
 
     // ---- Pan ----
@@ -1485,7 +1464,7 @@ impl FullMixerView {
         let sec = sections(self.tab);
         let selected = self.selected == Some(id);
         let opacity = strip_opacity(is_audible(&self.project, id));
-        let meter = self.meters.track(id);
+        let meter = self.meter_views.get(&Some(id)).cloned();
         let name = SharedString::from(track.name.clone());
         self.strip_frame(selected)
             .opacity(opacity)
@@ -1618,7 +1597,7 @@ impl FullMixerView {
         strip
             .child(div().flex_none().h(px(PAN_BLOCK_H)))
             .child(self.value_box(db_label(self.master_db)))
-            .child(self.fader_block(FaderKey::Master, Some(self.meters.master()), cx))
+            .child(self.fader_block(FaderKey::Master, self.meter_views.get(&None).cloned(), cx))
             .child(
                 // Der Master hat im Modell weder Mute noch Solo noch Aufnahme.
                 div()
@@ -1737,7 +1716,9 @@ impl Render for FullMixerView {
         let area = area_height(f32::from(window.viewport_size().height));
         self.fader_h = fader_height(area, sections(self.tab));
         let project = self.project.clone();
-        let strips: Vec<AnyElement> = visible_strips(&project, self.filter)
+        let visible = visible_strips(&project, self.filter);
+        self.sync_meter_views(&visible, cx);
+        let strips: Vec<AnyElement> = visible
             .into_iter()
             .filter_map(|id| project.track(id))
             .map(|track| self.strip(track, cx).into_any_element())
