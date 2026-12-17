@@ -175,7 +175,7 @@ pub struct ClipDrag {
 
 impl ClipDrag {
     /// Führt das Ziel zum Zeigerstand nach.
-    fn update(&mut self, project: &Project, snap: Snap, pointer: Pointer) {
+    fn update(&mut self, project: &Project, snap: Snap, magnets: Magnets, pointer: Pointer) {
         if !pointer.tick.is_finite() {
             return;
         }
@@ -193,7 +193,17 @@ impl ClipDrag {
         let origin = &self.origin;
         match self.zone {
             GrabZone::Body => {
-                let start = snap_at(project, snap, shifted(origin.start, delta));
+                let raw = shifted(origin.start, delta);
+                // Ein Einsatz nahe am Beginn oder am Ende gewinnt gegen das Raster.
+                let start = magnets
+                    .nearest(raw)
+                    .or_else(|| {
+                        let end = Tick(raw.0.saturating_add(origin.length.0));
+                        magnets
+                            .nearest(end)
+                            .map(|t| Tick(t.0.saturating_sub(origin.length.0)))
+                    })
+                    .unwrap_or_else(|| snap_at(project, snap, raw));
                 let from_kind = project.track(self.origin_track).map(|t| t.kind);
                 let hovered = pointer.track.and_then(|id| project.track(id));
                 if let (Some(from), Some(to)) = (from_kind, hovered)
@@ -211,7 +221,10 @@ impl ClipDrag {
                 let min = self.effective_min(project, snap);
                 let lower = origin.start.0.saturating_sub(origin.offset.0);
                 let upper = end.saturating_sub(min).max(origin.start.0);
-                let start = snap_at(project, snap, shifted(origin.start, delta))
+                let raw = shifted(origin.start, delta);
+                let start = magnets
+                    .nearest(raw)
+                    .unwrap_or_else(|| snap_at(project, snap, raw))
                     .0
                     .clamp(lower, upper);
                 // Der Offset wächst um dieselbe Strecke, um die der Beginn nach rechts geht.
@@ -226,7 +239,10 @@ impl ClipDrag {
             }
             GrabZone::RightEdge => {
                 let min = self.effective_min(project, snap);
-                let end = snap_at(project, snap, shifted(origin.end(), delta))
+                let raw = shifted(origin.end(), delta);
+                let end = magnets
+                    .nearest(raw)
+                    .unwrap_or_else(|| snap_at(project, snap, raw))
                     .0
                     .max(origin.start.0.saturating_add(min));
                 self.target.length = Tick(end - origin.start.0);
@@ -366,9 +382,7 @@ impl DragState {
 
     /// Führt den Zug zum Zeigerstand nach. Ohne Zug und unterhalb der Schwelle passiert nichts.
     pub fn update(&mut self, project: &Project, snap: Snap, pointer: Pointer) {
-        if let Some(drag) = self.drag.as_mut() {
-            drag.update(project, snap, pointer);
-        }
+        self.update_snapped(project, snap, Magnets::NONE, pointer);
     }
 
     /// Wie [`DragState::update`], zusätzlich rasten Beginn und Ende des Clips an den `magnets`
@@ -381,8 +395,9 @@ impl DragState {
         magnets: Magnets,
         pointer: Pointer,
     ) {
-        let _ = magnets;
-        self.update(project, snap, pointer);
+        if let Some(drag) = self.drag.as_mut() {
+            drag.update(project, snap, magnets, pointer);
+        }
     }
 
     /// Ob ein Zug läuft (auch noch unterhalb der Schwelle).
