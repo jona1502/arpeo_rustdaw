@@ -292,7 +292,13 @@ impl MixerMeters {
     /// Zustand der Zahlenanzeigen und Clip Lampen, `None` ist der Master. Gleicher Wert vor und
     /// nach einem Takt heißt: außer den Balken muss nichts neu gezeichnet werden.
     pub fn readout_state(&self) -> HashMap<Option<TrackId>, (bool, String)> {
-        HashMap::new()
+        let mut state: HashMap<_, _> = self
+            .tracks
+            .iter()
+            .map(|(id, s)| (Some(*id), (s.clipped(), s.readout())))
+            .collect();
+        state.insert(None, (self.master.clipped(), self.master.readout()));
+        state
     }
 
     /// Der Meter einer Spur, `None` solange noch kein Pegel kam.

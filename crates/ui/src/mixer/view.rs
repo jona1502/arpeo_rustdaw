@@ -30,7 +30,8 @@ use crate::mixer::layout::{
 use crate::mixer::menu::{
     StripAction, StripKind, action_event, action_label, color_event, strip_menu, strip_title,
 };
-use crate::mixer::meters::{ChannelMeter, MixerMeters, StripMeter, format_tick_label, scale_ticks};
+use crate::mixer::meter_view::MeterBars;
+use crate::mixer::meters::{MixerMeters, StripMeter, format_tick_label, scale_ticks};
 use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu, slot_menu_of};
@@ -42,13 +43,8 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::NameInput;
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
-use crate::widgets::mini_meter::fill_height;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 
-/// Deckkraft des Spitzenbalkens hinter dem RMS Balken.
-const PEAK_BODY_ALPHA: f32 = 0.45;
-/// Dicke der Peak Linie.
-const HOLD_LINE_H: f32 = 2.0;
 /// Breite der Zeile mit Clip Anzeige und Zahl, so breit wie Fader und Meter zusammen.
 const READOUT_W: f32 = FADER_THUMB_W + 8.0 + 2.0 * MINI_METER_BAR_W + MINI_METER_GAP;
 /// Größe der Clip Anzeige.
@@ -284,6 +280,8 @@ pub struct MixerView {
     theme: Theme,
     /// Pegel, Peak Hold und Clip Anzeigen aller Kanalzüge und des Masters.
     meters: MixerMeters,
+    /// Balken je Kanalzug (`None` ist der Master), jede zeichnet sich allein neu.
+    meter_views: HashMap<Option<TrackId>, Entity<MeterBars>>,
     faders: HashMap<TrackId, SliderState>,
     fader_bounds: HashMap<TrackId, Rc<Cell<Bounds<Pixels>>>>,
     pans: HashMap<TrackId, Entity<Slider>>,
@@ -312,6 +310,7 @@ impl MixerView {
             project: Arc::new(Project::new("")),
             theme,
             meters: MixerMeters::new(),
+            meter_views: HashMap::new(),
             faders: HashMap::new(),
             fader_bounds: HashMap::new(),
             pans: HashMap::new(),
@@ -379,6 +378,7 @@ impl MixerView {
             any = true;
         }
         if any {
+            self.push_meters(cx);
             cx.notify();
         }
     }
@@ -403,14 +403,19 @@ impl MixerView {
     /// Lässt Balken, Peak Linien und Clip Anzeigen um `dt` Sekunden altern und zeichnet nur
     /// neu, wenn sich etwas geändert hat.
     pub fn tick_meters(&mut self, dt: f32, cx: &mut Context<Self>) {
+        let before = self.meters.readout_state();
         if self.meters.tick(dt) {
-            cx.notify();
+            self.push_meters(cx);
+            if self.meters.readout_state() != before {
+                cx.notify();
+            }
         }
     }
 
     /// Löscht alle Clip Anzeigen, auch die des Masters.
     pub fn reset_all_clips(&mut self, cx: &mut Context<Self>) {
         self.meters.reset_all_clips();
+        self.push_meters(cx);
         cx.notify();
     }
 
@@ -1018,67 +1023,48 @@ impl MixerView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(id, flag, cx)))
     }
 
-    /// Farbe zum Pegel in dB, dieselben Schwellen wie die Pegelanzeige der Titelleiste.
-    fn zone_color(&self, db: f32) -> Hsla {
-        let t = self.theme;
-        Hsla::from(match level_zone(db) {
-            LevelZone::Ok => t.meter_ok,
-            LevelZone::Warn => t.meter_warn,
-            LevelZone::Clip => t.meter_clip,
-        })
+    /// Die Balken Ansicht des Kanalzugs, `None` ist der Master.
+    fn meter(&self, key: Option<TrackId>) -> Option<Entity<MeterBars>> {
+        self.meter_views.get(&key).cloned()
     }
 
-    /// Ein Balken über die ganze Fader Höhe: Spitzenpegel blass dahinter, RMS kräftig davor
-    /// und die Peak Linie darüber.
-    fn meter_bar(&self, channel: Option<&ChannelMeter>) -> impl IntoElement {
-        let t = self.theme;
-        let radius = px(MINI_METER_BAR_W / 2.0);
-        let mut bar = div()
-            .relative()
-            .flex_none()
-            .w(px(MINI_METER_BAR_W))
-            .h(px(FADER_H))
-            .rounded(radius)
-            .bg(Hsla::from(t.meter_bg));
-        if let Some(c) = channel {
-            let fill = |frac: f32, color: Hsla| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(fill_height(frac, FADER_H)))
-                    .rounded(radius)
-                    .bg(color)
-            };
-            let mut peak = self.zone_color(c.peak_db());
-            peak.a = PEAK_BODY_ALPHA;
-            bar = bar
-                .child(fill(c.peak_frac(), peak))
-                .child(fill(c.rms_frac(), self.zone_color(c.rms_db())));
-            if let Some(frac) = c.hold_frac() {
-                bar = bar.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .w_full()
-                        .h(px(HOLD_LINE_H))
-                        .bottom(px((fill_height(frac, FADER_H) - HOLD_LINE_H / 2.0).max(0.0)))
-                        .bg(self.zone_color(c.hold_db())),
-                );
-            }
+    /// Legt für jede Spur und den Master die Balken Ansicht an und gibt allen das Farbschema.
+    fn sync_meter_views(&mut self, order: &[TrackId], cx: &mut Context<Self>) {
+        let theme = self.theme;
+        for key in order.iter().map(|id| Some(*id)).chain([None]) {
+            let strip = self.strip_of(key);
+            let view = self.meter_views.entry(key).or_insert_with(|| {
+                cx.new(|_| {
+                    let mut bars = MeterBars::new(theme, FADER_H);
+                    bars.set_strip(strip);
+                    bars
+                })
+            });
+            view.update(cx, |bars, cx| {
+                if bars.set_look(theme, FADER_H) {
+                    cx.notify();
+                }
+            });
         }
-        bar
     }
 
-    /// Zwei Balken (links, rechts) über die ganze Fader Höhe.
-    fn meter(&self, strip: Option<&StripMeter>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(MINI_METER_GAP))
-            .child(self.meter_bar(strip.map(|s| &s.left)))
-            .child(self.meter_bar(strip.map(|s| &s.right)))
+    fn strip_of(&self, key: Option<TrackId>) -> Option<StripMeter> {
+        match key {
+            Some(id) => self.meters.track(id).copied(),
+            None => Some(*self.meters.master()),
+        }
+    }
+
+    /// Gibt den Pegelstand an die Balken, jede Ansicht benachrichtigt sich nur bei Änderung.
+    fn push_meters(&self, cx: &mut Context<Self>) {
+        for (key, view) in &self.meter_views {
+            let strip = self.strip_of(*key);
+            view.update(cx, |bars, cx| {
+                if bars.set_strip(strip) {
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Zeile über dem Meter: Clip Anzeige links und Zahlenanzeige des größten Pegels rechts.
@@ -1224,7 +1210,7 @@ impl MixerView {
                     .flex()
                     .gap(px(8.0))
                     .child(self.fader(track, cx))
-                    .child(self.meter(strip_meter)),
+                    .children(self.meter(Some(id))),
             )
             .child(
                 div()
@@ -1342,7 +1328,7 @@ impl MixerView {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .child(self.meter(Some(self.meters.master())))
+                    .children(self.meter(None))
                     .child(self.meter_scale()),
             )
     }
@@ -1366,7 +1352,9 @@ impl Render for MixerView {
         }
         let t = self.theme;
         let project = self.project.clone();
-        let strips: Vec<_> = strip_order(&project)
+        let order = strip_order(&project);
+        self.sync_meter_views(&order, cx);
+        let strips: Vec<_> = order
             .into_iter()
             .filter_map(|id| project.track(id))
             .map(|track| self.strip(track, &project, cx).into_any_element())
