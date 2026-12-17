@@ -34,7 +34,7 @@ use crate::mixer::full::filter::{
     MixerTab, OutputFilter, Rows, Sections, bus_label, buses, filter_label, filter_options,
     resolve_bus, resolve_filter, sections, visible_strips,
 };
-use crate::mixer::full::inspector::{self, INSPECTOR_W, InspectorState};
+use crate::mixer::full::inspector::{self, InspectorState};
 use crate::mixer::full::layout::{
     AREA_PAD, BUTTONS_H, HEADER_H, INSERT_ROW_H, MIN_TICK_GAP, OUTPUT_H, PAN_BLOCK_H, PAN_KNOB,
     READOUT_H, ROW_GAP, SECTION_GAP, SECTION_LABEL_H, SEND_ROW_H, STRIP_GAP, STRIP_PAD, STRIP_W,
@@ -99,6 +99,20 @@ pub enum FullMixerEvent {
     MasterVolume(f32),
     /// Klick auf LUFS oder True Peak am Master: die Messung zurücksetzen.
     ResetLoudness,
+    /// Ein Regler im Effekt Reiter des Inspektors: die Shell setzt den Wert in den Effektwerten
+    /// und schickt ihn an die Engine (wie im Effektfenster, kein Undo).
+    FxParam {
+        /// Spur und Insert Platz.
+        key: crate::popup::effect_logic::Key,
+        /// Art des Effekts.
+        kind: crate::fx_params::FxKind,
+        /// Engine Index des Parameters.
+        index: usize,
+        /// Neuer Wert.
+        value: f32,
+    },
+    /// Der Inspektor wurde auf- (`true`) oder eingeklappt, die Shell merkt es sich.
+    InspectorOpen(bool),
 }
 
 /// Welcher Fader: der einer Spur oder der Master.
@@ -416,9 +430,53 @@ impl FullMixerView {
         cx.notify();
     }
 
+    /// Das Projekt als geteilter Zeiger, damit der Inspektor daraus liest, während er seinen
+    /// eigenen Zustand ändert.
+    pub(super) fn project_rc(&self) -> Arc<Project> {
+        self.project.clone()
+    }
+
+    /// Öffnet das Menü eines Insert Platzes an der Stelle `at` (Inspektor).
+    pub(super) fn open_insert_menu(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(MenuKind::Insert { track, slot }, at, cx);
+    }
+
+    /// Öffnet das Menü eines Sends (Entfernen) an der Stelle `at` (Inspektor).
+    pub(super) fn open_send_menu(
+        &mut self,
+        track: TrackId,
+        slot: usize,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(MenuKind::Send { track, slot }, at, cx);
+    }
+
+    /// Öffnet die Auswahl der Send Spuren für einen neuen Send an der Stelle `at` (Inspektor).
+    pub(super) fn open_add_send_menu(
+        &mut self,
+        track: TrackId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(MenuKind::AddSend { track }, at, cx);
+    }
+
     /// Ein Mausrad Schritt auf einem Send: 0,5 dB, unten bis stumm. Lokal sofort, die Shell
     /// fasst die Schritte einer Geste zu einem Undo Schritt zusammen.
-    fn wheel_send(&mut self, id: TrackId, slot: usize, up: bool, cx: &mut Context<Self>) {
+    pub(super) fn wheel_send(
+        &mut self,
+        id: TrackId,
+        slot: usize,
+        up: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(send) = self.track_mut(id).and_then(|t| t.sends.get_mut(slot)) else {
             return;
         };
@@ -1584,6 +1642,7 @@ impl Render for FullMixerView {
             .collect();
         let menu = self.menu_element(cx);
         let inspector = inspector::view(self, cx);
+        let inspector_w = inspector::column_width(&self.inspector);
         let strip_h = fixed_height(sections(self.tab)) + self.fader_h;
         div()
             .flex()
@@ -1624,7 +1683,7 @@ impl Render for FullMixerView {
                             .children(inspector.map(|el| {
                                 div()
                                     .flex_none()
-                                    .w(px(INSPECTOR_W))
+                                    .w(px(inspector_w))
                                     .h(px(strip_h))
                                     .ml(px(STRIP_GAP))
                                     .border_l_1()

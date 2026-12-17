@@ -6,8 +6,11 @@
 //! [`rows`]. Einzige Quelle bleibt das Projekt der Song Seite, Änderungen laufen als
 //! [`crate::mixer::view::MixerEvent`] über dieselben Edits wie im unteren Mixer.
 
+pub mod eq_plot;
 pub mod filter;
+pub mod insert_move;
 pub mod inspector;
+pub mod inspector_state;
 pub mod layout;
 pub mod rows;
 pub mod view;

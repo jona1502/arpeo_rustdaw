@@ -44,6 +44,10 @@ pub trait Preferences {
     fn track_view(&self) -> TrackView;
     /// Merkt die Ansicht der Spurliste.
     fn set_track_view(&self, view: TrackView);
+    /// Ob der Inspektor im Vollbild Mixer aufgeklappt ist, ohne Angabe ja.
+    fn mixer_inspector(&self) -> bool;
+    /// Merkt, ob der Inspektor im Vollbild Mixer aufgeklappt ist.
+    fn set_mixer_inspector(&self, open: bool);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -56,6 +60,7 @@ pub struct MemoryPreferences {
     grid: Cell<Snap>,
     snap_on: Cell<bool>,
     track_view: Cell<TrackView>,
+    inspector: Cell<bool>,
 }
 
 impl Default for MemoryPreferences {
@@ -68,6 +73,7 @@ impl Default for MemoryPreferences {
             grid: Cell::new(Snap::DEFAULT),
             snap_on: Cell::new(true),
             track_view: Cell::new(TrackView::default()),
+            inspector: Cell::new(true),
         }
     }
 }
@@ -130,6 +136,14 @@ impl Preferences for MemoryPreferences {
     fn set_track_view(&self, view: TrackView) {
         self.track_view.set(view);
     }
+
+    fn mixer_inspector(&self) -> bool {
+        self.inspector.get()
+    }
+
+    fn set_mixer_inspector(&self, open: bool) {
+        self.inspector.set(open);
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +187,17 @@ mod tests {
         prefs.set_track_view(view);
         prefs.set_auto_bpm(false);
         assert_eq!(prefs.track_view(), view);
+    }
+
+    #[test]
+    fn memory_preferences_keep_the_mixer_inspector() {
+        let prefs = MemoryPreferences::default();
+        assert!(prefs.mixer_inspector());
+        prefs.set_mixer_inspector(false);
+        prefs.set_auto_bpm(false);
+        assert!(!prefs.mixer_inspector());
+        prefs.set_mixer_inspector(true);
+        assert!(prefs.mixer_inspector());
     }
 
     #[test]

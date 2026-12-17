@@ -57,6 +57,7 @@ use crate::history_panel::{history_panel, reveal_current};
 use crate::link::EngineLink;
 use crate::master_loudness::{LoudnessPoll, MasterLoudness};
 use crate::meter::MeterState;
+use crate::mixer::full::inspector_state::FxSnapshot;
 use crate::mixer::full::view::{FullMixerEvent, FullMixerView};
 use crate::mixer::view::{MixerEvent, MixerView};
 use crate::mixer::wiring::MixerEdit;
@@ -443,6 +444,9 @@ pub struct Shell {
     mixer: Entity<MixerView>,
     /// Stand der Song Seite, den der Mixer zuletzt bekommen hat.
     mixer_revision: Option<u64>,
+    /// Stand der Effektwerte, gewählte Spur und Revision, mit dem der Inspektor des Vollbild
+    /// Mixers zuletzt seine Kopie der Effektwerte bekam.
+    full_mixer_fx: Option<(u64, Option<TrackId>, u64)>,
     /// Mixer im Vollbild, ersetzt den Hauptbereich samt unterem Dock, solange er offen ist.
     full_mixer: Entity<FullMixerView>,
     /// Ob der Vollbild Mixer offen ist. Die Seite darunter bleibt gewählt, Schließen kehrt zu
@@ -562,6 +566,7 @@ impl Shell {
                 shell.chrome.remember_grid(snap);
                 shell.sync_mixer(cx);
                 shell.sync_full_mixer_selection(cx);
+                shell.sync_full_mixer_fx(cx);
                 shell.sync_piano(cx);
             }),
         ];
@@ -572,6 +577,13 @@ impl Shell {
                 FullMixerEvent::Mixer(event) => shell.apply_mixer(event, cx),
                 FullMixerEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
                 FullMixerEvent::ResetLoudness => shell.reset_loudness(cx),
+                FullMixerEvent::FxParam {
+                    key,
+                    kind,
+                    index,
+                    value,
+                } => shell.set_inspector_param(*key, *kind, *index, *value, cx),
+                FullMixerEvent::InspectorOpen(open) => shell.prefs.set_mixer_inspector(*open),
             },
         );
         let beat_page = cx.new(|cx| BeatPage::new(grid.clone(), piano.clone(), theme, cx));
@@ -615,6 +627,7 @@ impl Shell {
             _song_edits: song_edits,
             mixer,
             mixer_revision: None,
+            full_mixer_fx: None,
             full_mixer,
             full_mixer_open: false,
             _full_mixer_events: full_mixer_events,
@@ -788,6 +801,9 @@ impl Shell {
             page.set_snap(snap, cx);
             page.set_track_view(view, cx);
         });
+        let inspector = self.prefs.mixer_inspector();
+        self.full_mixer
+            .update(cx, |mixer, cx| mixer.set_inspector_open(inspector, cx));
         cx.notify();
     }
 
@@ -1440,6 +1456,25 @@ impl Shell {
             .update(cx, |mixer, cx| mixer.set_selected(selected, cx));
     }
 
+    /// Gibt dem Inspektor des Vollbild Mixers die Effektwerte der gewählten Spur, nur solange
+    /// der Mixer offen ist und nur, wenn sich Werte, Auswahl oder Projekt geändert haben.
+    fn sync_full_mixer_fx(&mut self, cx: &mut Context<Self>) {
+        if !self.full_mixer_open {
+            return;
+        }
+        let page = self.song_page.read(cx);
+        let selected = page.selected_track();
+        let key = (self.effects.values().revision(), selected, page.revision());
+        if self.full_mixer_fx == Some(key) {
+            return;
+        }
+        self.full_mixer_fx = Some(key);
+        let track = selected.and_then(|id| page.project().track(id));
+        let snapshot = FxSnapshot::of_track(track, self.effects.values());
+        self.full_mixer
+            .update(cx, |mixer, cx| mixer.set_inspector_fx(snapshot, cx));
+    }
+
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
     fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
         if let MixerEvent::OpenEffect { track, slot } = *event {
@@ -1467,6 +1502,7 @@ impl Shell {
             MixerEdit::Rename(e) => self.state.record(TrackManageEdit::Rename(e)),
             MixerEdit::Color(e) => self.state.record(e),
             MixerEdit::Send(e) => self.state.record(e),
+            MixerEdit::Reorder(e) => self.state.record(e),
         }
         cx.notify();
     }
@@ -1499,6 +1535,24 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(value) = self.effects.set_param(key, kind, index, value, cx) {
+            self.state.set_insert_param(key, kind, index, value);
+        }
+    }
+
+    /// Ein Regler im Inspektor des Vollbild Mixers hat einen neuen Wert: wie im Effektfenster,
+    /// dazu folgt der Regler eines offenen Fensters.
+    fn set_inspector_param(
+        &mut self,
+        key: Key,
+        kind: FxKind,
+        index: usize,
+        value: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .effects
+            .set_param_from_inspector(key, kind, index, value, cx);
+        if let Some(value) = changed {
             self.state.set_insert_param(key, kind, index, value);
         }
     }
@@ -2018,6 +2072,7 @@ impl Render for Shell {
             cx,
         );
         self.sync_effects(window, cx);
+        self.sync_full_mixer_fx(cx);
         let effect_infos = self.effect_infos(cx);
         self.effects.prepare(&effect_infos, &t, cx);
         let effect_windows = self.effects.render(&effect_infos, &t, window, cx);

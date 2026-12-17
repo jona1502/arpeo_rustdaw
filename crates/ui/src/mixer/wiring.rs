@@ -3,13 +3,14 @@
 //! Die Ansicht meldet nur Spur und Werte. Hier entsteht daraus der passende Edit mit dem
 //! Spurnamen für das Label. Die Shell wendet ihn über die Song Seite an und zeichnet ihn auf.
 
-use rustdaw_model::Project;
+use rustdaw_model::{Project, TrackId};
 
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
+use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
-use crate::mixer::{InsertChoice, clamp_db};
+use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
 use crate::song::sends::{self, SetSendEdit};
@@ -32,6 +33,8 @@ pub enum MixerEdit {
     Color(SetTrackColorEdit),
     /// Send anlegen, ändern oder entfernen, derselbe Edit wie auf der Song Seite.
     Send(SetSendEdit),
+    /// Ein Insert im Stack des Inspektors verschieben.
+    Reorder(ReorderSlotEdit),
 }
 
 impl MixerEdit {
@@ -90,6 +93,18 @@ impl MixerEdit {
             MixerEvent::RemoveSend { track, slot } => {
                 MixerEdit::Send(sends::remove_send_edit(project, track, slot)?)
             }
+            MixerEvent::MoveInsert { track, from, to } => {
+                MixerEdit::Reorder(reorder_edit(project, track, from, to)?)
+            }
+            MixerEvent::SendPrePost { track, slot, pre } => {
+                change_send(project, track, slot, |s| s.pre_fader = pre)?
+            }
+            MixerEvent::SendPan { track, slot, to } => {
+                change_send(project, track, slot, |s| s.pan = clamp_pan(to))?
+            }
+            MixerEvent::SendMute { track, slot, mute } => {
+                change_send(project, track, slot, |s| s.mute = mute)?
+            }
         };
         Some(edit)
     }
@@ -108,8 +123,25 @@ impl MixerEdit {
             MixerEdit::Rename(e) => e,
             MixerEdit::Color(e) => e,
             MixerEdit::Send(e) => e,
+            MixerEdit::Reorder(e) => e,
         }
     }
+}
+
+/// Der Send Edit, der einen belegten Send mit `change` ändert. `None` bei freiem Platz, fehlender
+/// Spur oder ohne Änderung.
+fn change_send(
+    project: &Project,
+    track: TrackId,
+    slot: usize,
+    change: impl FnOnce(&mut rustdaw_model::Send),
+) -> Option<MixerEdit> {
+    let mut new = *project.track(track)?.sends.get(slot)?;
+    new.target?;
+    change(&mut new);
+    Some(MixerEdit::Send(sends::change_send_edit(
+        project, track, slot, new,
+    )?))
 }
 
 #[cfg(test)]
@@ -446,6 +478,97 @@ mod tests {
             .expect("edit")
             .apply_project(&mut p);
         assert!(p.tracks[0].rec_arm);
+    }
+
+    #[test]
+    fn move_insert_event_reorders_the_stack_and_undoes() {
+        use rustdaw_model::Slot;
+        let mut p = drums_and_room();
+        p.tracks[0].inserts[1] = Slot::Plugin {
+            name: "Comp".into(),
+            bypass: false,
+        };
+        let event = MixerEvent::MoveInsert {
+            track: TrackId(0),
+            from: 0,
+            to: 1,
+        };
+        let edit = MixerEdit::from_event(&p, &event).expect("edit");
+        let MixerEdit::Reorder(inner) = &edit else {
+            panic!("kein Reorder Edit");
+        };
+        assert_eq!(inner.label(), "EQ in Drums verschieben");
+        edit.apply_project(&mut p);
+        let name = |p: &Project, i: usize| match &p.tracks[0].inserts[i] {
+            Slot::Plugin { name, .. } => name.clone(),
+            Slot::Empty => String::new(),
+        };
+        assert_eq!((name(&p, 0), name(&p, 1)), ("Comp".into(), "EQ".into()));
+        inner.revert_project(&mut p);
+        assert_eq!((name(&p, 0), name(&p, 1)), ("EQ".into(), "Comp".into()));
+        let same = MixerEvent::MoveInsert {
+            track: TrackId(0),
+            from: 1,
+            to: 1,
+        };
+        assert_eq!(MixerEdit::from_event(&p, &same), None);
+    }
+
+    #[test]
+    fn pre_post_event_becomes_a_send_edit_and_undoes() {
+        let mut p = drums_and_room();
+        p.tracks[0].sends[0].target = Some(TrackId(1));
+        let event = MixerEvent::SendPrePost {
+            track: TrackId(0),
+            slot: 0,
+            pre: true,
+        };
+        let edit = MixerEdit::from_event(&p, &event).expect("edit");
+        let MixerEdit::Send(inner) = &edit else {
+            panic!("kein Send Edit");
+        };
+        assert!(!inner.old.pre_fader && inner.new.pre_fader);
+        assert_eq!(inner.new.level_db, inner.old.level_db);
+        edit.apply_project(&mut p);
+        assert!(p.tracks[0].sends[0].pre_fader);
+        assert_eq!(MixerEdit::from_event(&p, &event), None, "schon Pre");
+        inner.revert_project(&mut p);
+        assert!(!p.tracks[0].sends[0].pre_fader);
+        let empty = MixerEvent::SendPrePost {
+            track: TrackId(0),
+            slot: 4,
+            pre: true,
+        };
+        assert_eq!(MixerEdit::from_event(&p, &empty), None, "freier Platz");
+    }
+
+    #[test]
+    fn send_pan_and_mute_events_become_send_edits() {
+        let mut p = drums_and_room();
+        p.tracks[0].sends[1].target = Some(TrackId(1));
+        let pan = MixerEvent::SendPan {
+            track: TrackId(0),
+            slot: 1,
+            to: -3.0,
+        };
+        let edit = MixerEdit::from_event(&p, &pan).expect("edit");
+        edit.apply_project(&mut p);
+        assert_eq!(p.tracks[0].sends[1].pan, -1.0, "geklemmt");
+        let mute = MixerEvent::SendMute {
+            track: TrackId(0),
+            slot: 1,
+            mute: true,
+        };
+        MixerEdit::from_event(&p, &mute)
+            .expect("edit")
+            .apply_project(&mut p);
+        assert!(p.tracks[0].sends[1].mute);
+        let empty = MixerEvent::SendMute {
+            track: TrackId(0),
+            slot: 5,
+            mute: true,
+        };
+        assert_eq!(MixerEdit::from_event(&p, &empty), None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Bausteine für Insert und Send Plätze: Chips, "+" Felder und ganze Zeilen eines Platzes.
 //!
-//! Die Spalten der Spurliste und die Seitenleiste der Song Seite zeichnen damit, der Kanal
-//! Inspektor des Vollbild Mixers (`mixer::full::inspector`) soll sie später ebenso nutzen. Wer sie
+//! Die Spalten der Spurliste, die Seitenleiste der Song Seite und der Insert Stack im Kanal
+//! Inspektor des Vollbild Mixers (`mixer::full::inspector`) zeichnen damit. Wer sie
 //! zeigt, setzt [`SlotHost`] um und entscheidet, was ein Klick bewirkt: die Song Seite wendet
 //! Edits direkt an, der Mixer meldet `MixerEvent`s an die Shell.
 

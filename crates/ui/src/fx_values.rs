@@ -57,6 +57,8 @@ fn normalize(param: &FxParam, value: f32) -> f32 {
 #[derive(Debug, Default)]
 pub struct FxValues {
     slots: HashMap<Key, (FxKind, Vec<f32>)>,
+    /// Zählt jede Änderung, damit Leser (Inspektor) nur bei Änderung neu kopieren.
+    revision: u64,
 }
 
 impl FxValues {
@@ -93,21 +95,35 @@ impl FxValues {
         };
         let changed = *slot != value;
         *slot = value;
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
         changed
     }
 
     /// Setzt alle Werte des Platzes auf den Standard. Liefert `true`, wenn etwas abwich.
     pub fn reset(&mut self, key: Key, kind: FxKind) -> bool {
         let changed = self.values(key, kind) != defaults(kind);
-        self.slots.remove(&key);
+        if self.slots.remove(&key).is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
         changed
     }
 
     /// Vergisst alle Plätze, für die `kind_of` keine oder eine andere Art liefert, etwa weil
     /// der Platz leer wurde oder ein anderer Effekt darin liegt.
     pub fn prune(&mut self, kind_of: impl Fn(Key) -> Option<FxKind>) {
+        let before = self.slots.len();
         self.slots
             .retain(|&key, (kind, _)| kind_of(key) == Some(*kind));
+        if self.slots.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Stand der Werte: ändert sich mit jedem geänderten Wert, Zurücksetzen und Vergessen.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Anzahl der Plätze mit eigenen Werten.
