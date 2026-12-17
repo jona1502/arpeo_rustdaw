@@ -22,6 +22,7 @@ pub mod gain;
 pub mod geometry;
 pub mod group;
 pub mod input;
+pub mod loading;
 pub mod looprange;
 pub mod markers;
 pub mod new_clip;

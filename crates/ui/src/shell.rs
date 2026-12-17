@@ -74,6 +74,7 @@ use crate::prefs::{MemoryPreferences, Preferences};
 use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
+use crate::song::clip_load::PlayWait;
 use crate::song::import::{AudioProbe, DropTarget};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::publish::{SongFeed, SongKey, SongSink};
@@ -143,6 +144,8 @@ pub struct ShellState {
     history: History,
     /// Zuletzt an die Engine gegebener Schleifenbereich, `None` vor dem ersten Abgleich.
     loop_range: Option<Option<(Tick, Tick)>>,
+    /// Ein Play, das auf ladende Audio Quellen wartet (siehe [`PlayWait`]).
+    play_wait: PlayWait,
 }
 
 impl ShellState {
@@ -155,7 +158,33 @@ impl ShellState {
             events: Vec::new(),
             history: History::new(),
             loop_range: None,
+            play_wait: PlayWait::default(),
         }
+    }
+
+    /// Ob ein Play auf ladende Audio Quellen wartet (Anzeige "Lädt…").
+    pub fn play_waiting(&self) -> bool {
+        self.play_wait.waiting()
+    }
+
+    /// Play des Nutzers: schickt Play sofort, wenn `ready` (siehe
+    /// [`crate::song::clip_load::play_ready`]), sonst wartet es ab `now`. Ein zweites Play
+    /// während des Wartens bricht es ab.
+    pub fn request_play(&mut self, now: Instant, ready: bool) {
+        let _ = (now, ready);
+    }
+
+    /// Leertaste: bricht ein wartendes Play ab, sonst Stop während der Wiedergabe, sonst wie
+    /// [`ShellState::request_play`].
+    pub fn request_toggle(&mut self, now: Instant, ready: bool) {
+        let _ = (now, ready);
+    }
+
+    /// Ein Takt für das wartende Play: schickt es, sobald `ready` oder die Wartezeit um ist.
+    /// `true`, wenn sich die Anzeige ändert.
+    pub fn poll_play_wait(&mut self, now: Instant, ready: bool) -> bool {
+        let _ = (now, ready);
+        false
     }
 
     /// Springt mit der Engine an `tick` (Klick ins Lineal, Zum Anfang) und holt die Antwort
@@ -2280,6 +2309,86 @@ mod tests {
         assert!(!s.transport.playing);
         assert_eq!(s.meter, MeterState::new());
         assert!(probe.sent().is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn play_waits_for_loading_clips_and_starts_once_they_are_ready() {
+        let (mut s, probe) = state();
+        let t0 = Instant::now();
+        s.request_play(t0, false);
+        assert!(probe.sent().is_empty(), "noch nicht bereit");
+        assert!(s.play_waiting());
+        assert!(!s.poll_play_wait(t0 + Duration::from_millis(16), false));
+        assert!(probe.sent().is_empty());
+        assert!(s.poll_play_wait(t0 + Duration::from_millis(32), true));
+        assert_eq!(probe.sent(), vec![Command::Play]);
+        assert!(!s.play_waiting());
+        assert!(!s.poll_play_wait(t0 + Duration::from_millis(48), true));
+        assert_eq!(probe.sent(), vec![Command::Play]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_ready_song_plays_at_once_and_a_late_one_after_the_timeout() {
+        let (mut s, probe) = state();
+        let t0 = Instant::now();
+        s.request_play(t0, true);
+        assert_eq!(probe.sent(), vec![Command::Play]);
+        assert!(!s.play_waiting());
+        // Läuft die Wiedergabe schon, wartet ein weiteres Play nicht, auch wenn etwas lädt.
+        probe.push_event(Event::Transport {
+            playing: true,
+            bpm: 120.0,
+        });
+        s.poll(0.0);
+        s.request_play(t0, false);
+        assert!(!s.play_waiting());
+        assert_eq!(probe.sent(), vec![Command::Play, Command::Play]);
+
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        assert!(!s.poll_play_wait(t0 + Duration::from_secs(9), false));
+        assert!(s.poll_play_wait(t0 + Duration::from_secs(10), false));
+        assert_eq!(probe.sent(), vec![Command::Play]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn stop_and_a_second_play_cancel_the_wait() {
+        let t0 = Instant::now();
+        let later = t0 + Duration::from_secs(1);
+        // Stop bricht ab und geht wie immer an die Engine.
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        s.stop();
+        assert!(!s.play_waiting());
+        assert!(!s.poll_play_wait(later, true));
+        assert_eq!(probe.sent(), vec![Command::Stop]);
+        // Play noch einmal bricht ab, ohne Befehl.
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        s.request_play(t0, false);
+        assert!(!s.play_waiting());
+        assert!(!s.poll_play_wait(later, true));
+        assert!(probe.sent().is_empty());
+        // Die Leertaste auch.
+        let (mut s, probe) = state();
+        s.request_toggle(t0, false);
+        assert!(s.play_waiting());
+        s.request_toggle(t0, false);
+        assert!(!s.play_waiting());
+        assert!(probe.sent().is_empty());
+        // Läuft die Wiedergabe, stoppt die Leertaste wie bisher.
+        let (mut s, probe) = state();
+        s.request_toggle(t0, true);
+        probe.push_event(Event::Transport {
+            playing: true,
+            bpm: 120.0,
+        });
+        s.poll(0.0);
+        s.request_toggle(t0, false);
+        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
     }
 
     #[test]

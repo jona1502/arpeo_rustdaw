@@ -2407,6 +2407,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn play_hands_a_waiting_plan_to_the_engine_before_it_starts() {
+        // Der Plan liegt im Kanal, die Brücke hat noch nicht gepollt. Play muss ihn mitnehmen,
+        // sonst spielt der erste Block ohne die Clips.
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        let audio = Arc::new(rustdaw_engine::ClipAudio::mono(vec![0.3; 48_000]));
+        out.send(clip_plan(1, SR as u32, &audio));
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * (engine.latency_samples() + 512)];
+        engine.render(&mut buf);
+        assert_eq!(engine.position().read().plan, 1);
+        assert!(buf.iter().any(|s| s.abs() > 0.1), "der Clip klingt sofort");
+    }
+
+    #[test]
     fn poll_frees_replaced_plans_outside_the_audio_thread() {
         let (mut core, mut engine) = BridgeCore::demo(SR);
         let (out, inbox) = crate::plan_link::plan_channel();

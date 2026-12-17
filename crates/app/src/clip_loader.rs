@@ -575,6 +575,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Misst, wie lange das Laden langer Dateien dauert, getrennt nach Dekodieren mit Wandeln
+    /// ([`load_audio`]) und dem ganzen Weg durch den Lader mit allen Dateien zugleich. Von Hand:
+    ///
+    /// ```text
+    /// RUSTDAW_DECODE_BENCH=/pfad/a.mp3:/pfad/b.wav \
+    ///     cargo test -p rustdaw-app --release decode_time -- --ignored --nocapture
+    /// ```
+    ///
+    /// Ohne Variable misst er zwei erzeugte WAV Dateien von 5 Minuten, eine bei 44,1 kHz (wird
+    /// auf 48 kHz gewandelt) und eine bei 48 kHz (ohne Wandeln).
+    #[test]
+    #[ignore = "Messung, von Hand starten"]
+    fn decode_time_of_long_files() {
+        let dir = temp_dir("bench");
+        let paths: Vec<PathBuf> = match std::env::var("RUSTDAW_DECODE_BENCH") {
+            Ok(list) if !list.is_empty() => list.split(':').map(PathBuf::from).collect(),
+            _ => vec![
+                write_fixture(&dir, "lang-44k1.wav", 44_100, 44_100 * 300),
+                write_fixture(&dir, "lang-48k.wav", 48_000, 48_000 * 300),
+            ],
+        };
+        for path in &paths {
+            let started = Instant::now();
+            let loaded = load_audio(path, 48_000).expect("lädt");
+            let seconds = loaded.left.len() as f64 / 48_000.0;
+            println!(
+                "load_audio {}: {:.0} s Audio in {:.2} s",
+                path.display(),
+                seconds,
+                started.elapsed().as_secs_f64()
+            );
+        }
+        let mut l = loader(48_000);
+        let started = Instant::now();
+        for (index, path) in paths.iter().enumerate() {
+            l.request(AssetId(index as u32 + 1), path);
+        }
+        l.wait_idle(Duration::from_secs(600));
+        println!(
+            "ClipLoader, {} Dateien mit {DEFAULT_WORKERS} Lader Threads: {:.2} s",
+            paths.len(),
+            started.elapsed().as_secs_f64()
+        );
+        assert!(l.is_idle());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn removed_entries_ignore_late_results() {
         let dir = temp_dir("late");
