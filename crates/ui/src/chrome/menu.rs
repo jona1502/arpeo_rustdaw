@@ -416,6 +416,19 @@ mod tests {
     }
 
     #[test]
+    fn edit_offers_the_beat_alignment_after_quantize() {
+        let items = Menu::Edit.items();
+        let at = items
+            .iter()
+            .position(|i| *i == MenuItem::Command(crate::commands::EDIT_QUANTIZE_AUDIO))
+            .expect("Eintrag fehlt");
+        assert_eq!(
+            items[at + 1],
+            MenuItem::Command(crate::commands::EDIT_ALIGN_TO_BEAT)
+        );
+    }
+
+    #[test]
     fn tools_starts_with_the_enabled_tempo_detection() {
         use crate::commands::TOOLS_DETECT_TEMPO;
         let items = Menu::Tools.items();

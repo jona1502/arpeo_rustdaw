@@ -8,11 +8,33 @@ use std::path::{Path, PathBuf};
 
 use crate::transport::bpm_label;
 
+/// Lage der Schläge einer Audio Datei bei einem Tempo, das Ergebnis von
+/// [`TempoDetector::beats`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeatInfo {
+    /// Zeit des ersten Taktanfangs in Sekunden ab Dateianfang.
+    pub first_downbeat: f64,
+    /// Zeit des ersten hörbaren Signals in Sekunden ab Dateianfang.
+    pub first_audible: f64,
+    /// Länge eines Takts in Sekunden.
+    pub bar_seconds: f64,
+    /// Wie sicher die Schläge sitzen, in `0..=1`.
+    pub confidence: f32,
+    /// Wie klar die Zählzeit 1 gewählt ist, in `0..=1`.
+    pub downbeat_confidence: f32,
+}
+
 /// Erkennt das Tempo einer Audio Datei. Der Aufruf darf lange blockieren, die Oberfläche ruft
 /// ihn nur aus einem Hintergrund Task.
 pub trait TempoDetector: Send + Sync {
     /// Das Tempo der Datei in BPM, oder der Grund, warum es keins gibt.
     fn detect(&self, path: &Path) -> Result<f64, String>;
+
+    /// Die Schläge der Datei bei `bpm` mit `beats_per_bar` Schlägen im Takt. Vorgabe: keine
+    /// Takt Erkennung angeschlossen.
+    fn beats(&self, _path: &Path, _bpm: f64, _beats_per_bar: u32) -> Result<BeatInfo, String> {
+        Err("keine Takt Erkennung angeschlossen".to_string())
+    }
 }
 
 /// Erkennung, die nichts erkennt. Vorgabe, bis die app eine echte einspeist.
@@ -56,6 +78,29 @@ pub fn detect_first(detector: &dyn TempoDetector, paths: &[PathBuf]) -> Option<(
         let name = file_names(std::slice::from_ref(path)).pop()?;
         Some((bpm, name))
     })
+}
+
+/// Tempo, Datei und Schläge der ersten Datei mit Tempo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detected {
+    /// Das erkannte Tempo in BPM.
+    pub bpm: f64,
+    /// Dateiname (mit Endung).
+    pub name: String,
+    /// Pfad der Datei.
+    pub path: PathBuf,
+    /// Die Schläge bei diesem Tempo, `None` ohne Takt Erkennung oder bei Stille.
+    pub beats: Option<BeatInfo>,
+}
+
+/// Wie [`detect_first`], dazu der Pfad der Datei und ihre Schläge bei dem erkannten Tempo.
+pub fn detect_with_beats(
+    detector: &dyn TempoDetector,
+    paths: &[PathBuf],
+    beats_per_bar: u32,
+) -> Option<Detected> {
+    let _ = (detector, paths, beats_per_bar);
+    None
 }
 
 /// Meldung der Titelleiste nach erfolgreicher Erkennung, etwa "Tempo erkannt: 128 BPM (kick.wav)".
@@ -109,6 +154,59 @@ mod tests {
         let found = detect_first(&detector, &paths(&["noise.wav", "kick.wav", "pad.wav"]));
         assert_eq!(found, Some((128.0, "kick.wav".to_string())));
         assert_eq!(detector.calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// Wie `Fixed`, dazu Schläge bei einem Tempo (merkt sich Tempo und Takt).
+    struct WithBeats {
+        asked: std::sync::Mutex<Vec<(String, f64, u32)>>,
+    }
+
+    impl TempoDetector for WithBeats {
+        fn detect(&self, path: &Path) -> Result<f64, String> {
+            Fixed {
+                calls: AtomicUsize::new(0),
+            }
+            .detect(path)
+        }
+
+        fn beats(&self, path: &Path, bpm: f64, beats_per_bar: u32) -> Result<BeatInfo, String> {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            self.asked.lock().unwrap().push((name, bpm, beats_per_bar));
+            Ok(BeatInfo {
+                first_downbeat: 0.4,
+                first_audible: 0.4,
+                bar_seconds: 2.0,
+                confidence: 0.9,
+                downbeat_confidence: 0.8,
+            })
+        }
+    }
+
+    #[test]
+    fn the_beats_come_from_the_first_file_with_a_tempo_at_that_tempo() {
+        let detector = WithBeats {
+            asked: Default::default(),
+        };
+        let found = detect_with_beats(&detector, &paths(&["noise.wav", "kick.wav", "pad.wav"]), 3)
+            .expect("found");
+        assert_eq!(found.bpm, 128.0);
+        assert_eq!(found.name, "kick.wav");
+        assert_eq!(found.path, PathBuf::from("/m/kick.wav"));
+        assert_eq!(found.beats.map(|b| b.first_downbeat), Some(0.4));
+        assert_eq!(
+            *detector.asked.lock().unwrap(),
+            vec![("kick.wav".to_string(), 128.0, 3)]
+        );
+    }
+
+    #[test]
+    fn a_detector_without_beats_still_gives_the_tempo() {
+        let detector = Fixed {
+            calls: AtomicUsize::new(0),
+        };
+        let found = detect_with_beats(&detector, &paths(&["kick.wav"]), 4).expect("found");
+        assert_eq!((found.bpm, found.beats), (128.0, None));
+        assert_eq!(detect_with_beats(&detector, &paths(&["x.wav"]), 4), None);
     }
 
     #[test]

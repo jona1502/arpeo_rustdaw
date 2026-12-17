@@ -1808,6 +1808,7 @@ impl TimelineView {
                 self.select_and_emit(track, clip, cx);
                 cx.emit(TimelineEvent::StretchClip { clip });
             }
+            ClipMenuItem::AlignToBeat => {}
             ClipMenuItem::ResetGain => self.reset_gain_of(clip, cx),
             ClipMenuItem::Crossfade => self.crossfade_clip(clip, cx),
             ClipMenuItem::ToggleTransients => self.toggle_transients(cx),

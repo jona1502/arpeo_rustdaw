@@ -1,6 +1,7 @@
 //! Bausteine der Song Seite: Demo Projekt, Farben, Spurliste, Spurverwaltung, Zusammenspiel mit
 //! der Zeitleiste und Audio Import.
 
+pub mod align;
 pub mod asset_peaks;
 pub mod chord_feed;
 pub mod clip_load;

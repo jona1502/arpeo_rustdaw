@@ -81,6 +81,7 @@ impl Edit for GroupClipEdit {
             ClipEditKind::Recolor => "umfärben",
             ClipEditKind::Gain => "Gain ändern",
             ClipEditKind::Quantize => "quantisieren",
+            ClipEditKind::Align => "auf Takt ausrichten",
             _ => "verschieben",
         };
         // Im Modus Shuffle zählen nur die bearbeiteten Clips, nicht die nachrückenden.
