@@ -133,6 +133,12 @@ pub const VIEW_TOGGLE_PAGE: CommandId = CommandId("view.toggle_page");
 pub const VIEW_TOGGLE_FOLLOW: CommandId = CommandId("view.toggle_follow");
 /// Kennung: Übersichtsleiste unter der Zeitleiste zeigen oder ausblenden.
 pub const VIEW_TOGGLE_OVERVIEW: CommandId = CommandId("view.toggle_overview");
+/// Kennung: Transienten der Audio Clips in der Zeitleiste zeigen oder ausblenden.
+pub const VIEW_TOGGLE_TRANSIENTS: CommandId = CommandId("view.toggle_transients");
+/// Kennung: die gewählten Audio Clips an ihren Transienten teilen.
+pub const EDIT_SPLIT_TRANSIENTS: CommandId = CommandId("edit.split_at_transients");
+/// Kennung: die gewählten Audio Clips auf das Raster quantisieren.
+pub const EDIT_QUANTIZE_AUDIO: CommandId = CommandId("edit.quantize_audio");
 /// Kennung: die Zeitleiste auf den ganzen Song zoomen.
 pub const VIEW_FIT_ALL: CommandId = CommandId("view.fit_all");
 /// Kennung: die Zeitleiste auf die gewählten Clips zoomen.
@@ -808,6 +814,40 @@ mod tests {
             assert!(info.default_keys.is_empty());
         }
         assert!(search(&r, "shuffle").contains(&EDIT_MODE_SHUFFLE));
+    }
+
+    #[test]
+    fn default_registry_has_the_transient_commands_without_keys() {
+        let r = default_registry();
+        for (id, text, title, category) in [
+            (
+                VIEW_TOGGLE_TRANSIENTS,
+                "view.toggle_transients",
+                "Transienten anzeigen",
+                "Ansicht",
+            ),
+            (
+                EDIT_SPLIT_TRANSIENTS,
+                "edit.split_at_transients",
+                "An Transienten teilen",
+                "Bearbeiten",
+            ),
+            (
+                EDIT_QUANTIZE_AUDIO,
+                "edit.quantize_audio",
+                "Quantisieren an Raster",
+                "Bearbeiten",
+            ),
+        ] {
+            let info = r.get(id).expect("Befehl fehlt");
+            assert_eq!(info.id.as_str(), text);
+            assert_eq!(info.title, title);
+            assert_eq!(info.category, category);
+            assert!(info.default_keys.is_empty());
+        }
+        assert!(search(&r, "transient").contains(&VIEW_TOGGLE_TRANSIENTS));
+        assert!(search(&r, "transient").contains(&EDIT_SPLIT_TRANSIENTS));
+        assert!(search(&r, "quantis").contains(&EDIT_QUANTIZE_AUDIO));
     }
 
     #[test]
