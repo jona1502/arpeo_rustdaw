@@ -92,6 +92,7 @@ use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 
+mod fade;
 mod gain;
 mod looping;
 mod markers;
@@ -276,6 +277,10 @@ pub struct TimelineView {
     hover_handle: bool,
     /// Laufender Zug am Gain Griff.
     gain_drag: Option<GainDragState>,
+    /// Der Zeiger steht auf einem Blendengriff (Mauszeiger Größe ändern).
+    hover_fade: bool,
+    /// Laufender Zug an einem Blendengriff.
+    fade_drag: Option<crate::timeline::fade::FadeDrag>,
     /// Laufender Rahmen der Rahmenauswahl.
     marquee: Option<Marquee>,
     /// Schnitt unter der Maus mit der Schere (für die Schnittlinie).
@@ -347,6 +352,8 @@ impl TimelineView {
             hover_clip: None,
             hover_handle: false,
             gain_drag: None,
+            hover_fade: false,
+            fade_drag: None,
             marquee: None,
             cut: None,
             drag_snap: Snap::Off,
@@ -788,6 +795,7 @@ impl TimelineView {
         self.drag.is_dragging()
             || self.content_slip.is_some()
             || self.gain_drag.is_some()
+            || self.fade_drag.is_some()
             || self.arrange_drag.is_some()
             || self.marker_drag.is_some()
             || self.loop_drag.is_some()
@@ -812,6 +820,10 @@ impl TimelineView {
         self.sync_width();
         if self.gain_drag.is_some() {
             self.gain_move(event, cx);
+            return;
+        }
+        if self.fade_drag.is_some() {
+            self.fade_move(event, cx);
             return;
         }
         if self.marquee.is_some() {
@@ -861,7 +873,8 @@ impl TimelineView {
             .is_some_and(|(_, _, zone)| zone != GrabZone::Body)
             || self.loop_edge_at(x, y);
         let gain_hover = self.update_gain_hover(x, y);
-        if edge != self.hover_edge || gain_hover {
+        let fade_hover = self.update_fade_hover(x, y);
+        if edge != self.hover_edge || gain_hover || fade_hover {
             self.hover_edge = edge;
             cx.notify();
         }
@@ -884,6 +897,10 @@ impl TimelineView {
         }
         if self.gain_drag.is_some() {
             self.finish_gain_drag(cx);
+            return;
+        }
+        if self.fade_drag.is_some() {
+            self.finish_fade_drag(cx);
             return;
         }
         if self.marquee.is_some() {
@@ -1076,6 +1093,13 @@ impl TimelineView {
             }
             Hit::Clip { clip, .. } if self.tool == Tool::Marquee => {
                 self.begin_marquee((x, y), event.modifiers, Some(clip));
+            }
+            Hit::Clip { track, clip }
+                if self.tool == Tool::Select && self.fade_hit(clip, x, y).is_some() =>
+            {
+                if let Some(edge) = self.fade_hit(clip, x, y) {
+                    self.fade_down(track, clip, edge, event.click_count, cx);
+                }
             }
             Hit::Clip { track, clip }
                 if self.tool == Tool::Select && self.on_gain_handle(clip, x, y) =>
@@ -1649,6 +1673,7 @@ impl Render for TimelineView {
             hover: self.hover_clip,
             gain_preview: self.gain_preview(),
             gain_label: self.gain_drag.as_ref().map(|g| g.drag.clip),
+            fade_preview: self.fade_preview(),
             loop_range: self.loop_range,
             looping: self.looping,
             markers: self.markers.all().to_vec(),
@@ -1673,7 +1698,10 @@ impl Render for TimelineView {
             // Clip Kürzel greifen dann nicht, die Eingabe bekommt sie als Tasten.
             .key_context(key_context_for(self.editing.is_some()))
             .track_focus(&focus)
-            .when(self.hover_edge || resizing, |d| d.cursor_ew_resize())
+            .when(
+                self.hover_edge || resizing || self.hover_fade || self.fade_drag.is_some(),
+                |d| d.cursor_ew_resize(),
+            )
             .when(self.hover_handle || self.gain_drag.is_some(), |d| {
                 d.cursor_ns_resize()
             })
@@ -1713,9 +1741,11 @@ impl Render for TimelineView {
             ))
             // Verlässt der Zeiger die Zeitleiste, verschwindet der Gain Griff des Clips darunter.
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered && (this.hover_clip.is_some() || this.hover_handle) {
+                if !*hovered && (this.hover_clip.is_some() || this.hover_handle || this.hover_fade)
+                {
                     this.hover_clip = None;
                     this.hover_handle = false;
+                    this.hover_fade = false;
                     cx.notify();
                 }
             }))

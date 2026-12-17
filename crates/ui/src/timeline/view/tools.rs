@@ -48,7 +48,8 @@ impl TimelineView {
             || self.drag.cancel()
             || self.content_slip.take().is_some()
             || self.marquee.take().is_some()
-            || self.gain_drag.take().is_some();
+            || self.gain_drag.take().is_some()
+            || self.fade_drag.take().is_some();
         if cancelled {
             self.click_on_up = None;
             cx.notify();

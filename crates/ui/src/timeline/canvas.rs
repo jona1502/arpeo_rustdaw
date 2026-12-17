@@ -33,10 +33,13 @@ use gpui::{
     PathBuilder, Pixels, Point, SharedString, Styled, TextAlign, TextRun, Window, canvas, fill,
     font, point, px, quad, size, transparent_black,
 };
-use rustdaw_model::{Clip, ClipContent, ClipId, Project, Rgb, Tick, TimeSig, Track};
+use rustdaw_model::{Clip, ClipContent, ClipId, Fades, Project, Rgb, Tick, TimeSig, Track};
 
 use super::arrange::{ArrangePreview, HINT_X, section_hint};
 use super::edit::Preview;
+use super::fade::{
+    FadeEdge, HANDLE_SIZE as FADE_HANDLE, MIN_CLIP_W as FADE_MIN_W, curve_gain, handle_center,
+};
 use super::gain::{
     HANDLE_W, clip_gain_db, db_to_linear, format_gain, handle_rect, handle_y, scale_peak,
     scale_range,
@@ -106,6 +109,9 @@ pub struct TimelineInput {
     pub gain_preview: Vec<(ClipId, f32)>,
     /// Clip, an dessen Griff gerade gezogen wird, er zeigt den Wert als Beschriftung.
     pub gain_label: Option<ClipId>,
+    /// Blenden des laufenden Zugs an einem Blendengriff (Clip, Blenden), sie gelten statt der
+    /// des Projekts.
+    pub fade_preview: Option<(ClipId, Fades)>,
     /// Schleifenbereich, auch bei ausgeschalteter Schleife (dann gedämpft).
     pub loop_range: Option<LoopRange>,
     /// Die Schleife ist eingeschaltet.
@@ -125,6 +131,10 @@ struct GainView {
     db: f32,
     handle: bool,
     label: bool,
+    /// Blenden des Clips (oder des laufenden Zugs).
+    fades: Fades,
+    /// Die Blendengriffe zeigen sich, wie der Gain Griff.
+    fade_handles: bool,
 }
 
 /// Der Gain Zustand für `clip`, `None` bei MIDI. Der Griff zeigt sich bei gewähltem Clip, unter
@@ -136,10 +146,14 @@ fn gain_view(input: &TimelineInput, clip: &Clip, selected: bool) -> Option<GainV
         .iter()
         .find(|(id, _)| *id == clip.id)
         .map(|(_, db)| *db);
+    let fade = input.fade_preview.filter(|(id, _)| *id == clip.id);
+    let shown = selected || input.hover == Some(clip.id);
     Some(GainView {
         db: preview.unwrap_or(own),
         handle: selected || preview.is_some() || input.hover == Some(clip.id),
         label: input.gain_label == Some(clip.id),
+        fades: fade.map_or_else(|| clip.fades().unwrap_or_default(), |(_, f)| f),
+        fade_handles: shown || fade.is_some(),
     })
 }
 
@@ -387,6 +401,11 @@ fn paint_clip(
         }
     });
 
+    if let Some(g) = gain {
+        window.with_content_mask(Some(mask), |window| {
+            paint_fades(rect, g, viewport.px_per_tick(), t, frame, window);
+        });
+    }
     if selected {
         window.paint_quad(quad(
             bounds,
@@ -522,6 +541,88 @@ fn paint_tooltip(
     // Ein Fehler beim Zeichnen eines Textes ist nicht zu beheben, die Zeitleiste bleibt
     // benutzbar.
     let _ = line.paint(top, line_h, TextAlign::Left, None, window, cx);
+}
+
+/// Stützstellen je Blende für die gezeichnete Kurve.
+const FADE_SEGMENTS: usize = 24;
+
+/// Zeichnet Ein und Ausblendung eines Audio Clips: die abgedunkelte Fläche über der Kurve, die
+/// Kurve als Linie und, wenn gewünscht, die Griffe an den oberen Ecken.
+fn paint_fades(
+    rect: Rect,
+    gain: GainView,
+    px_per_tick: f64,
+    t: &Theme,
+    frame: &Frame,
+    window: &mut Window,
+) {
+    let f = gain.fades;
+    for edge in [FadeEdge::In, FadeEdge::Out] {
+        let ticks = if edge == FadeEdge::In {
+            f.fade_in
+        } else {
+            f.fade_out
+        };
+        let w = ((ticks.0 as f64 * px_per_tick) as f32).clamp(0.0, rect.w);
+        if w >= 1.0 {
+            let x0 = if edge == FadeEdge::In {
+                rect.x
+            } else {
+                rect.right() - w
+            };
+            // Punkte der Kurve von links nach rechts: Höhe nach Gain.
+            let point_at = |i: usize| {
+                let u = i as f32 / FADE_SEGMENTS as f32;
+                let g = if edge == FadeEdge::In {
+                    curve_gain(f.curve, u)
+                } else {
+                    curve_gain(f.curve, 1.0 - u)
+                };
+                (x0 + u * w, rect.bottom() - g * rect.h)
+            };
+            let mut shade = PathBuilder::fill();
+            let corner_y = rect.y;
+            shade.move_to(frame.pt(x0, corner_y));
+            for i in 0..=FADE_SEGMENTS {
+                let (x, y) = point_at(i);
+                shade.line_to(frame.pt(x, y));
+            }
+            shade.line_to(frame.pt(x0 + w, corner_y));
+            shade.close();
+            if let Ok(path) = shade.build() {
+                let mut c = hsla(t.background);
+                c.a = 0.45;
+                window.paint_path(path, c);
+            }
+            let mut line = PathBuilder::stroke(px(1.5));
+            let (x, y) = point_at(0);
+            line.move_to(frame.pt(x, y));
+            for i in 1..=FADE_SEGMENTS {
+                let (x, y) = point_at(i);
+                line.line_to(frame.pt(x, y));
+            }
+            if let Ok(path) = line.build() {
+                let mut c = hsla(t.text);
+                c.a = 0.85;
+                window.paint_path(path, c);
+            }
+        }
+        if gain.fade_handles && rect.w >= FADE_MIN_W {
+            let (cx, _) = handle_center(rect, f, px_per_tick, edge);
+            let half = FADE_HANDLE / 2.0 - 1.0;
+            let x = (cx - half).clamp(rect.x, rect.right() - 2.0 * half);
+            let mut c = hsla(t.text);
+            c.a = 0.9;
+            window.paint_quad(quad(
+                frame.bounds(Rect::new(x, rect.y + 1.0, 2.0 * half, 2.0 * half)),
+                Corners::all(px(1.5)),
+                c,
+                Edges::all(px(0.0)),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+        }
+    }
 }
 
 /// Der Gain Griff: eine kurze Linie in der Clip Mitte, auf ihrer Höhe eine blasse Linie über
