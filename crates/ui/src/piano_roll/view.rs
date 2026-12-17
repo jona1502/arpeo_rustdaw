@@ -135,6 +135,9 @@ pub enum PianoRollEvent {
         /// Anschlagstärke, 0 beim Loslassen.
         velocity: u8,
     },
+    /// Das Tastaturklavier hat aufgehört (aus, Fokus weg, anderer Clip): alle Stimmen der Spur
+    /// sollen ausklingen, auch wenn ein Loslassen unterwegs verloren ging (ADR 0045).
+    LiveStop,
     /// Die Noten eines Clips haben sich geändert. Die Ansicht zeigt `after` schon. Der Besitzer
     /// legt ein [`NotesEdit`] mit diesen Feldern in die Historie.
     Notes {
@@ -366,7 +369,7 @@ impl PianoRollView {
             self.pending_fit = midi.is_some();
             // Anderer oder geschlossener Clip: Tasten loslassen, Cursor an den Clipanfang.
             self.step.reset();
-            self.typing.release_all();
+            self.release_typing(cx);
         }
         self.open = midi;
         cx.notify();
@@ -419,6 +422,11 @@ impl PianoRollView {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    /// Die Spur des geöffneten Clips, das Ziel der Live Noten des Tastaturklaviers (ADR 0045).
+    pub fn open_track(&self) -> Option<TrackId> {
+        self.open.as_ref().map(|open| open.track)
     }
 
     /// Nimmt beim nächsten Zeichnen den Tastaturfokus, auch wenn die Ansicht erst dann sichtbar wird.

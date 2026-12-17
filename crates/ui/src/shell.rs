@@ -64,6 +64,7 @@ use crate::history::{
 };
 use crate::history_panel::{history_panel, reveal_current};
 use crate::link::{EngineLink, Landing};
+use crate::live_route::{LiveRouter, target_of};
 use crate::master_loudness::{LoudnessPoll, MasterLoudness};
 use crate::meter::MeterState;
 use crate::metering_view::MeteringView;
@@ -421,6 +422,11 @@ impl ShellState {
         self.link.set_monitor(track, on);
     }
 
+    /// Spielt eine Live Note auf dem Instrument einer Spur (ADR 0045).
+    pub fn live_note(&mut self, msg: crate::link::LiveMsg) {
+        self.link.live_note(msg);
+    }
+
     /// Stellt den Audio Logger auf `minutes` (0 ist aus), siehe [`EngineLink::set_audio_log`].
     pub fn set_audio_log(&mut self, minutes: u32) {
         self.link.set_audio_log(minutes);
@@ -466,6 +472,8 @@ pub struct Shell {
     capture: CaptureRing,
     /// Nullpunkt der Wanduhrzeit im Ring.
     capture_epoch: Instant,
+    /// Ziel der Live Noten (ADR 0045).
+    live: LiveRouter,
     mode: ThemeMode,
     theme: Theme,
     state: ShellState,
@@ -739,6 +747,7 @@ impl Shell {
             status: None,
             capture: CaptureRing::new(),
             capture_epoch: Instant::now(),
+            live: LiveRouter::new(),
             chrome: ChromeState::new(AudioInfo::mock()),
             audio_settings: AudioHost::default(),
             _grid_commands: grid_commands,
@@ -2079,6 +2088,30 @@ impl Shell {
         });
     }
 
+    /// Spielt eine live gespielte Note auf der Ziel Spur (ADR 0045): die Spur der geöffneten
+    /// Piano Roll, sonst die gewählte MIDI Spur.
+    fn play_live_note(&mut self, pitch: u8, velocity: u8, cx: &mut Context<Self>) {
+        let page = self.song_page.read(cx);
+        let target = target_of(
+            page.project(),
+            self.piano.read(cx).open_track(),
+            page.selected_track(),
+        );
+        let msgs = self
+            .live
+            .note(self.song_page.read(cx).project(), target, pitch, velocity);
+        for msg in msgs {
+            self.state.live_note(msg);
+        }
+    }
+
+    /// Lässt alle Stimmen der zuletzt gespielten Spur ausklingen (ADR 0045).
+    fn stop_live(&mut self, cx: &mut Context<Self>) {
+        for msg in self.live.stop(self.song_page.read(cx).project()) {
+            self.state.live_note(msg);
+        }
+    }
+
     /// Nimmt eine live gespielte Note in den Ring auf, mit Wanduhr und, solange die Wiedergabe
     /// läuft, mit der Songposition.
     fn record_live_note(&mut self, pitch: u8, velocity: u8, cx: &mut Context<Self>) {
@@ -2134,7 +2167,11 @@ impl Shell {
     /// Wendet eine Notenänderung der Piano Roll über die Song Seite an und zeichnet sie auf.
     fn apply_piano(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) {
         if let PianoRollEvent::LiveNote { pitch, velocity } = *event {
+            self.play_live_note(pitch, velocity, cx);
             return self.record_live_note(pitch, velocity, cx);
+        }
+        if matches!(event, PianoRollEvent::LiveStop) {
+            return self.stop_live(cx);
         }
         if let PianoRollEvent::OpenClip { track, clip } = *event {
             // Wie ein Klick in der Zeitleiste, die Piano Roll folgt über `sync_piano`.
@@ -2954,6 +2991,20 @@ mod tests {
         s.set_monitor(2, true);
         s.set_monitor(2, false);
         assert_eq!(probe.monitors(), [(2, true), (2, false)]);
+    }
+
+    #[test]
+    fn live_notes_reach_the_link() {
+        use crate::link::LiveMsg;
+        let (mut s, probe) = state();
+        let on = LiveMsg::On {
+            track: 1,
+            pitch: 60,
+            velocity: 100,
+        };
+        s.live_note(on);
+        s.live_note(LiveMsg::AllOff { track: 1 });
+        assert_eq!(probe.live(), [on, LiveMsg::AllOff { track: 1 }]);
     }
 
     #[test]

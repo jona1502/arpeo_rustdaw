@@ -46,6 +46,33 @@ pub struct Recorded {
     pub landing: Landing,
 }
 
+/// Eine live gespielte Note fuer das Instrument einer Spur (ADR 0045). `track` ist der Index der
+/// Spur in `Project::tracks`, wie bei [`EngineLink::set_monitor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveMsg {
+    /// Note beginnt, Anschlag 1 bis 127.
+    On {
+        /// Index der Spur.
+        track: usize,
+        /// MIDI Tonhöhe.
+        pitch: u8,
+        /// Anschlagstärke.
+        velocity: u8,
+    },
+    /// Note endet.
+    Off {
+        /// Index der Spur.
+        track: usize,
+        /// MIDI Tonhöhe.
+        pitch: u8,
+    },
+    /// Alle Stimmen der Spur klingen aus.
+    AllOff {
+        /// Index der Spur.
+        track: usize,
+    },
+}
+
 /// Zweiseitiger Kanal zwischen Oberfläche und Engine.
 ///
 /// Beide Methoden laufen im Oberflächen Thread und dürfen nicht blockieren. Das Ziel ist ein
@@ -104,6 +131,13 @@ pub trait EngineLink: 'static {
         let _ = (track, on);
     }
 
+    /// Spielt eine Live Note auf dem Instrument der Spur (Tastaturklavier, MIDI Eingang), auch
+    /// bei stehendem Transport (ADR 0045). Geht bei vollem Puffer oder ohne Engine verloren. Wer
+    /// keine Instrumente hat, ignoriert es (Voreinstellung).
+    fn live_note(&mut self, msg: LiveMsg) {
+        let _ = msg;
+    }
+
     /// Teilt der Engine einen Reglerwert eines Insert Effekts mit: Spur `track`, Platz `slot`
     /// (0 ist A), Art `kind` und Parameter `index` in der Reihenfolge der Engine
     /// ([`crate::fx_params`]), `value` schon geklemmt.
@@ -150,6 +184,7 @@ mod recording {
         queued: VecDeque<Event>,
         loop_ranges: Vec<Option<(Tick, Tick)>>,
         monitors: Vec<(usize, bool)>,
+        live: Vec<LiveMsg>,
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
         record_calls: Vec<&'static str>,
@@ -190,6 +225,11 @@ mod recording {
 
         pub(crate) fn insert_params(&self) -> Vec<InsertParam> {
             self.0.borrow().insert_params.clone()
+        }
+
+        /// Die Aufrufe von `live_note` in Reihenfolge.
+        pub(crate) fn live(&self) -> Vec<LiveMsg> {
+            self.0.borrow().live.clone()
         }
 
         /// Die Aufrufe von `set_monitor` in Reihenfolge.
@@ -234,6 +274,10 @@ mod recording {
 
         fn set_monitor(&mut self, track: usize, on: bool) {
             self.0.borrow_mut().monitors.push((track, on));
+        }
+
+        fn live_note(&mut self, msg: LiveMsg) {
+            self.0.borrow_mut().live.push(msg);
         }
 
         fn start_recording(&mut self) {

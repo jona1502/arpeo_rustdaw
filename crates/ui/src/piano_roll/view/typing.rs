@@ -29,6 +29,7 @@ impl PianoRollView {
         }
         if !on {
             self.release_typing(cx);
+            cx.emit(PianoRollEvent::LiveStop);
             self.finish_recording(cx);
         }
         self.typing_mode = on;
@@ -180,6 +181,7 @@ impl PianoRollView {
             });
         }
         if !offs.is_empty() {
+            cx.emit(PianoRollEvent::LiveStop);
             cx.notify();
         }
     }

@@ -25,6 +25,7 @@
 //! allokieren nicht, sperren nicht und geben nichts frei.
 
 use crate::engine::{NOTE_RELEASE_SECONDS, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS};
+use crate::live::{LiveKind, LiveNote};
 use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanMixer};
 use rustdaw_dsp::envelope::AdsrParams;
@@ -162,15 +163,7 @@ impl NoteBank {
         }
     }
 
-    /// Reicht die Ereignisse in `[pos, pos + n)` mit Versatz an die Instrumente. Ein auf stummen
-    /// Spuren (Mute oder Solo einer anderen Spur, auch live) fallen weg, ein Aus geht immer
-    /// durch, sonst hinge eine Note, die vor dem Stummschalten begann, und klaenge nach dem
-    /// Einschalten wieder. Ereignisse unbekannter Spuren und Spuren ohne Instrument fallen weg.
-    ///
-    /// Passt ein Ein nicht mehr in die Warteschlange des Synths, faellt auch sein Aus weg, auch in
-    /// einem spaeteren Stueck. Das stimmt, weil `Plan::normalize` Ein und Aus je Spur und
-    /// Tonhoehe abwechseln laesst: das naechste Ereignis dieser Tonhoehe ist das Aus des
-    /// verworfenen Ein. Ein Aus, das nicht mehr passt, stellt der Synth selbst zurueck.
+    /// Reicht die Ereignisse in `[pos, pos + n)` mit Versatz an die Instrumente (siehe `apply`).
     fn schedule(&mut self, plan: &Plan, pos: u64, n: usize) {
         let end = pos.saturating_add(n as u64);
         let lo = plan.notes.partition_point(|e| e.sample < pos);
@@ -178,39 +171,82 @@ impl NoteBank {
         let Some(events) = plan.notes.get(lo..hi) else {
             return;
         };
-        let solo = plan.tracks.iter().any(|t| t.solo);
         for e in events {
-            let audible = plan
-                .tracks
-                .get(e.track)
-                .is_some_and(|t| !e.on || (!t.mute && (!solo || t.solo)));
-            let (true, Some(s), Some(pending), Some(dropped)) = (
-                audible,
-                self.instruments.get_mut(e.track),
-                self.pending.get_mut(e.track),
-                self.dropped.get_mut(e.track),
-            ) else {
-                continue;
-            };
             // Kleiner als `n`, passt also in usize.
             let offset = (e.sample - pos) as usize;
-            let (half, bit) = (usize::from(e.pitch >> 7), 1u128 << (e.pitch & 127));
-            let Some(bits) = dropped.get_mut(half) else {
-                continue; // kann nicht vorkommen, `half` ist 0 oder 1
-            };
-            if e.on {
-                if !s.note_on(e.pitch, e.velocity, offset) {
-                    *bits |= bit;
-                    continue;
-                }
-            } else if *bits & bit != 0 {
-                *bits &= !bit;
-                continue;
-            } else {
-                s.note_off(e.pitch, offset);
-            }
-            *pending = true;
+            self.apply(plan, e.track, e.on, e.pitch, e.velocity, offset);
         }
+    }
+
+    /// Reicht ein Live Ereignis (ADR 0045) am Anfang des Stuecks an das Instrument der Spur,
+    /// mit denselben Regeln wie die Noten des Plans (Mute und Solo, verworfene Ein).
+    pub(crate) fn live(&mut self, plan: &Plan, e: &LiveNote) {
+        match e.kind {
+            LiveKind::On => {
+                let velocity = f32::from(e.velocity.min(127)) / 127.0;
+                self.apply(plan, e.track, true, e.pitch, velocity, 0);
+            }
+            LiveKind::Off => self.apply(plan, e.track, false, e.pitch, 0.0, 0),
+            LiveKind::AllOff => {
+                if let (Some(s), Some(dropped)) = (
+                    self.instruments.get_mut(e.track),
+                    self.dropped.get_mut(e.track),
+                ) {
+                    s.release_all_in(self.cut_seconds);
+                    *dropped = [0; 2];
+                }
+            }
+        }
+    }
+
+    /// Ein Ein oder Aus fuer das Instrument der Spur `track`. Ein Ein auf stummen Spuren (Mute
+    /// oder Solo einer anderen Spur, auch live) faellt weg, ein Aus geht immer durch, sonst
+    /// hinge eine Note, die vor dem Stummschalten begann, und klaenge nach dem Einschalten
+    /// wieder. Spuren ohne Eintrag im Plan oder ohne Instrument verwerfen alles.
+    ///
+    /// Passt ein Ein nicht mehr in die Warteschlange des Synths, faellt auch sein Aus weg, auch in
+    /// einem spaeteren Stueck. Das stimmt, weil `Plan::normalize` Ein und Aus je Spur und
+    /// Tonhoehe abwechseln laesst (Live Ereignisse tun das auch, solange der Sender zu jedem Ein
+    /// ein Aus schickt): das naechste Ereignis dieser Tonhoehe ist das Aus des verworfenen Ein.
+    /// Ein Aus, das nicht mehr passt, stellt der Synth selbst zurueck.
+    fn apply(
+        &mut self,
+        plan: &Plan,
+        track: usize,
+        on: bool,
+        pitch: u8,
+        velocity: f32,
+        offset: usize,
+    ) {
+        let solo = plan.tracks.iter().any(|t| t.solo);
+        let audible = plan
+            .tracks
+            .get(track)
+            .is_some_and(|t| !on || (!t.mute && (!solo || t.solo)));
+        let (true, Some(s), Some(pending), Some(dropped)) = (
+            audible,
+            self.instruments.get_mut(track),
+            self.pending.get_mut(track),
+            self.dropped.get_mut(track),
+        ) else {
+            return;
+        };
+        let (half, bit) = (usize::from(pitch >> 7), 1u128 << (pitch & 127));
+        let Some(bits) = dropped.get_mut(half) else {
+            return; // kann nicht vorkommen, `half` ist 0 oder 1
+        };
+        if on {
+            if !s.note_on(pitch, velocity, offset) {
+                *bits |= bit;
+                return;
+            }
+        } else if *bits & bit != 0 {
+            *bits &= !bit;
+            return;
+        } else {
+            s.note_off(pitch, offset);
+        }
+        *pending = true;
     }
 
     /// Tonhoehen der Spur `track`, deren Ein verworfen wurde und deren Aus noch aussteht.

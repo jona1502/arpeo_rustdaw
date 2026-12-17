@@ -1158,6 +1158,39 @@ fn input_monitoring_neither_allocates_nor_frees_in_push_or_render() {
 }
 
 #[test]
+fn live_notes_neither_allocate_nor_free_in_push_or_render() {
+    use rustdaw_engine::{LiveNote, Plan, PlanTrack, TempoTable};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let mut input = engine.take_live_notes().unwrap();
+    let mut plan = Plan::new(1, 48_000);
+    plan.tempo = TempoTable::constant(1.0);
+    plan.tracks = vec![PlanTrack::default(), PlanTrack::default()];
+    tx.set_plan(Box::new(plan)).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let (before, freed) = (allocs(), frees());
+    // Mehr Stimmen als der Synth hat, volle Ringe, Aus ohne Ein, Spuren ohne Plan Eintrag.
+    for i in 0..200u8 {
+        for p in 0..24 {
+            input.push(LiveNote::on(usize::from(i % 3), 40 + p, 100));
+        }
+        engine.render(&mut small);
+        for p in 0..24 {
+            input.push(LiveNote::off(usize::from(i % 3), 40 + p));
+        }
+        input.push(LiveNote::off(1, 3));
+        if i % 7 == 0 {
+            input.push(LiveNote::all_off(usize::from(i % 2)));
+        }
+        engine.render(&mut large);
+    }
+    assert_eq!(allocs(), before);
+    assert_eq!(frees(), freed);
+}
+
+#[test]
 fn render_with_a_count_in_does_not_allocate() {
     use rustdaw_engine::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
     use std::sync::Arc;

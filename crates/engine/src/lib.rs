@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod graph;
 pub mod insert;
+pub mod live;
 pub mod meter;
 pub mod monitor;
 mod notes;
@@ -17,6 +18,7 @@ pub use engine::{
     Track, command_queue, demo_engine,
 };
 pub use insert::{INSERT_SLOTS, InsertChain, InsertFx, InsertKind, InsertTarget};
+pub use live::{LIVE_BLOCK_EVENTS, LIVE_RING_EVENTS, LiveKind, LiveNote, LiveNoteInput};
 pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
 pub use monitor::{MonitorControl, MonitorInput, MonitorStats};
 pub use notes::NOTE_VOICES;
