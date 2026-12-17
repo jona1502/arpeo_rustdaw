@@ -923,6 +923,41 @@ mod tests {
     }
 
     #[test]
+    fn a_new_input_choice_applies_at_once_without_restarting_the_output() {
+        let dir = TempDir::new("input-only");
+        let path = dir.0.join("audio.conf");
+        let (c, core, _old) = controller(Some(path.clone()));
+        let before = c.current();
+        let wanted = AudioSelection {
+            input: Some("Line".into()),
+            input_channels: Some("mono2".into()),
+            ..before.clone()
+        };
+        c.apply(&wanted);
+        assert!(
+            c.state.borrow().apply.is_none(),
+            "kein neuer Ausgabestream für eine reine Eingangswahl"
+        );
+        let events = drain(&c);
+        let [AudioEvent::Applied { selection, info }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*selection, wanted);
+        assert_eq!(
+            (info.host.as_str(), info.sample_rate, info.buffer),
+            ("ALSA", 48_000, Some(128))
+        );
+        assert_eq!(c.current(), wanted);
+        assert_eq!(core.borrow().record_input(), Some("Line"));
+        let mono2 = Some(crate::input_channels::InputChannels::Mono(1));
+        assert_eq!(core.borrow().record_channels(), mono2);
+        let saved = audio_conf::load(&path);
+        assert_eq!(saved.conf.input.as_deref(), Some("Line"));
+        assert_eq!(saved.conf.input_channels, mono2);
+        assert_eq!(saved.conf.output, None, "der Ausgang bleibt wie er war");
+    }
+
+    #[test]
     fn a_save_that_fails_is_reported_but_the_new_output_still_counts() {
         let dir = TempDir::new("nosave");
         // Unter einer Datei lässt sich kein Ordner anlegen.
