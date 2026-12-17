@@ -2,8 +2,9 @@
 //! `rustdaw_analysis::theory` (ADR 0034): alle 30 Akkordarten und die leitereigenen Akkorde der
 //! Skala der Hervorhebung.
 
-use rustdaw_analysis::theory::ChordQuality;
+use rustdaw_analysis::theory::{ChordQuality, PitchClass, diatonic_chords};
 
+use super::lock::theory_scale;
 use super::scale::ScaleSetting;
 
 /// Was der Doppelklick ins Raster setzt.
@@ -70,8 +71,14 @@ impl Stamp {
             Stamp::Diatonic => false,
             Stamp::DiatonicSeventh => true,
         };
-        let _ = (root, scale, sevenths);
-        vec![0]
+        let theory = theory_scale(scale);
+        theory
+            .degree_of(PitchClass::from_note(root))
+            .and_then(|degree| {
+                let chords = diatonic_chords(theory, sevenths)?;
+                chords.get(degree)?.quality
+            })
+            .map_or_else(|| vec![0], |q| q.intervals().to_vec())
     }
 }
 
