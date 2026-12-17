@@ -22,8 +22,20 @@ pub fn target_of(
     open: Option<TrackId>,
     selected: Option<TrackId>,
 ) -> Option<TrackId> {
-    let _ = (project, open, selected);
-    None
+    let is_track = |id: &TrackId| project.tracks.iter().any(|t| t.id == *id);
+    match open {
+        Some(id) => Some(id).filter(is_track),
+        None => selected.filter(|id| {
+            project
+                .track(*id)
+                .is_some_and(|t| matches!(t.kind, TrackKind::Midi))
+        }),
+    }
+}
+
+/// Index der Spur in `Project::tracks`.
+fn index_of(project: &Project, id: TrackId) -> Option<usize> {
+    project.tracks.iter().position(|t| t.id == id)
 }
 
 impl LiveRouter {
@@ -42,14 +54,35 @@ impl LiveRouter {
         pitch: u8,
         velocity: u8,
     ) -> Vec<LiveMsg> {
-        let _ = (project, target, pitch, velocity);
-        Vec::new()
+        let mut out = Vec::new();
+        let target = target.filter(|id| index_of(project, *id).is_some());
+        if target != self.sent {
+            out.extend(self.stop(project));
+            self.sent = target;
+        }
+        let Some(track) = target.and_then(|id| index_of(project, id)) else {
+            return out;
+        };
+        out.push(if velocity > 0 {
+            LiveMsg::On {
+                track,
+                pitch,
+                velocity,
+            }
+        } else {
+            LiveMsg::Off { track, pitch }
+        });
+        out
     }
 
     /// Alle Stimmen der zuletzt gespielten Spur klingen aus (Tastaturklavier aus, Fokus weg).
     pub fn stop(&mut self, project: &Project) -> Vec<LiveMsg> {
-        let _ = project;
-        Vec::new()
+        self.sent
+            .take()
+            .and_then(|id| index_of(project, id))
+            .map(|track| LiveMsg::AllOff { track })
+            .into_iter()
+            .collect()
     }
 }
 
