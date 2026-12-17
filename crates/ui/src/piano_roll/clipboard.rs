@@ -133,9 +133,9 @@ pub fn nudge_locked(
     }
     let step = i64::try_from(grid.step().unwrap_or(FALLBACK_LENGTH.0)).unwrap_or(i64::MAX);
     let dt = i64::from(steps).saturating_mul(step);
-    let after = move_notes_locked(notes, &idx, dt, semitones, grid, None);
+    let after = move_notes_locked(notes, &idx, dt, semitones, grid, lock);
     let all: Vec<usize> = (0..chosen.len()).collect();
-    let moved = move_notes_locked(&chosen, &all, dt, semitones, grid, None);
+    let moved = move_notes_locked(&chosen, &all, dt, semitones, grid, lock);
     if after == notes || moved.iter().any(|n| n.start >= len) {
         return None;
     }
