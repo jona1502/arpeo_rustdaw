@@ -282,6 +282,11 @@ impl AudioController {
         conf_path: Option<PathBuf>,
         notices: Vec<String>,
     ) -> Self {
+        // Der gemerkte MIDI Eingang verbindet beim Start, Meldungen kommen über `poll`.
+        parts
+            .core
+            .borrow_mut()
+            .set_midi_input(conf.midi_input.clone());
         let state = State {
             current: AudioSelection {
                 output: Some(running.device.clone()),
@@ -464,6 +469,10 @@ impl AudioController {
             .core
             .borrow_mut()
             .set_record_input(selection.input.clone());
+        self.parts
+            .core
+            .borrow_mut()
+            .set_midi_input(selection.midi_input.clone());
         self.parts.core.borrow_mut().set_record_channels(channels);
         if let Some(path) = &self.conf_path {
             let conf = AudioConf {
@@ -472,7 +481,7 @@ impl AudioController {
                 sample_rate: selection.sample_rate,
                 buffer: selection.buffer,
                 input_channels: channels,
-                midi_input: None,
+                midi_input: selection.midi_input.clone(),
             };
             if let Err(err) = audio_conf::save(path, &conf) {
                 state.queue.push_back(AudioEvent::Notice(format!(
@@ -626,6 +635,16 @@ impl AudioController {
             };
             state.queue.push_back(event);
         }
+        // Der MIDI Port: Verlust und Rückkehr kommen als Meldung.
+        let midi_notices = {
+            let mut core = self.parts.core.borrow_mut();
+            core.poll_midi(now);
+            core.take_midi_status()
+        };
+        self.state
+            .borrow_mut()
+            .queue
+            .extend(midi_notices.into_iter().map(AudioEvent::Notice));
         // Erst herausnehmen, damit `sink` die Steuerung wieder aufrufen darf.
         let events: Vec<AudioEvent> = self.state.borrow_mut().queue.drain(..).collect();
         for event in events {
@@ -993,6 +1012,44 @@ mod tests {
             Some("Intern"),
             "der Ausgang bleibt"
         );
+    }
+
+    #[test]
+    fn a_new_midi_choice_applies_at_once_is_saved_and_reports_a_missing_port() {
+        let dir = TempDir::new("midi-only");
+        let path = dir.0.join("audio.conf");
+        let (c, core, _old) = controller(Some(path.clone()));
+        let wanted = AudioSelection {
+            midi_input: Some("Keys".into()),
+            ..c.current()
+        };
+        c.apply(&wanted);
+        assert!(c.state.borrow().apply.is_none(), "kein neuer Ausgabestream");
+        let events = drain(&c);
+        assert!(
+            matches!(events.first(), Some(AudioEvent::Applied { selection, .. }) if *selection == wanted),
+            "{events:?}"
+        );
+        // Das Testgerät hat keine MIDI Ports: die Wahl bleibt, die Meldung sagt es.
+        assert!(
+            events.contains(&AudioEvent::Notice(
+                "MIDI Eingang nicht gefunden: Keys".to_owned()
+            )),
+            "{events:?}"
+        );
+        assert_eq!(core.borrow().midi_input(), Some("Keys"));
+        assert_eq!(
+            audio_conf::load(&path).conf.midi_input.as_deref(),
+            Some("Keys")
+        );
+        // Aus: Eingang zu, Datei leer.
+        c.apply(&AudioSelection {
+            midi_input: None,
+            ..wanted
+        });
+        drain(&c);
+        assert_eq!(core.borrow().midi_input(), None);
+        assert_eq!(audio_conf::load(&path).conf.midi_input, None);
     }
 
     #[test]
