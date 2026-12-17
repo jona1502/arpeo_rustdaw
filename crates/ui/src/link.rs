@@ -4,6 +4,8 @@
 //! Wer die Engine tatsächlich betreibt (cpal Stream, Ringpuffer, Offline Render), steckt
 //! hinter [`EngineLink`] und wird von außen eingespeist, siehe [`crate::run`].
 
+use std::path::PathBuf;
+
 use rustdaw_model::{ParamId, Tick, TrackId};
 use rustdaw_protocol::{Command, Event};
 
@@ -13,6 +15,17 @@ use crate::fx_params::FxKind;
 /// `value` die lineare Verstärkung von 0.0 (stumm) bis 2.0 (+6 dB). Das Protokoll hat noch
 /// keinen Master Parameter, die Anwendung im Audio Pfad folgt in der Bridge.
 pub const MASTER_VOLUME: ParamId = ParamId(u32::MAX - 1);
+
+/// Eine beendete Aufnahme (ADR 0027): die WAV Datei und wo sie beginnt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    /// Die geschriebene Datei, oder `None`, wenn die Aufnahme scheiterte.
+    pub path: Option<PathBuf>,
+    /// Songposition beim Start der Aufnahme.
+    pub start: Tick,
+    /// Verlorene Samples (Ring voll) oder der Fehlertext.
+    pub note: Option<String>,
+}
 
 /// Zweiseitiger Kanal zwischen Oberfläche und Engine.
 ///
@@ -26,6 +39,18 @@ pub trait EngineLink: 'static {
     /// Übergibt alle seit dem letzten Aufruf angefallenen Ereignisse der Reihe nach an
     /// `sink`. Ohne neue Ereignisse wird `sink` nicht aufgerufen.
     fn poll(&mut self, sink: &mut dyn FnMut(Event));
+
+    /// Beginnt die Aufnahme vom Eingabegerät (ADR 0027). Die Startposition liest die Engine
+    /// in diesem Moment. Wer nicht aufnehmen kann, ignoriert es (Voreinstellung).
+    fn start_recording(&mut self) {}
+
+    /// Beendet die Aufnahme. Die fertige Datei kommt später über [`Self::take_recordings`].
+    fn stop_recording(&mut self) {}
+
+    /// Übergibt die seit dem letzten Aufruf beendeten Aufnahmen.
+    fn take_recordings(&mut self) -> Vec<Recorded> {
+        Vec::new()
+    }
 
     /// Teilt der Engine den Schleifenbereich `[start, end)` in Ticks mit, `None` ohne Bereich.
     ///
@@ -84,6 +109,8 @@ mod recording {
         loop_ranges: Vec<Option<(Tick, Tick)>>,
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
+        record_calls: Vec<&'static str>,
+        recorded: Vec<Recorded>,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -120,6 +147,16 @@ mod recording {
             self.0.borrow().insert_params.clone()
         }
 
+        /// Die Aufrufe von `start_recording` und `stop_recording` in Reihenfolge.
+        pub(crate) fn record_calls(&self) -> Vec<&'static str> {
+            self.0.borrow().record_calls.clone()
+        }
+
+        /// Stellt eine beendete Aufnahme für `take_recordings` bereit.
+        pub(crate) fn push_recorded(&self, recorded: Recorded) {
+            self.0.borrow_mut().recorded.push(recorded);
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -133,6 +170,18 @@ mod recording {
 
         fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
             self.0.borrow_mut().loop_ranges.push(range);
+        }
+
+        fn start_recording(&mut self) {
+            self.0.borrow_mut().record_calls.push("start");
+        }
+
+        fn stop_recording(&mut self) {
+            self.0.borrow_mut().record_calls.push("stop");
+        }
+
+        fn take_recordings(&mut self) -> Vec<Recorded> {
+            std::mem::take(&mut self.0.borrow_mut().recorded)
         }
 
         fn set_insert_param(

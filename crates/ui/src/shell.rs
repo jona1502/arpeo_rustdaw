@@ -388,6 +388,17 @@ impl ShellState {
         before != (self.transport, self.meter)
     }
 
+    /// Beginnt die Aufnahme (ADR 0027).
+    pub fn record_start(&mut self) {}
+
+    /// Beendet die Aufnahme.
+    pub fn record_stop(&mut self) {}
+
+    /// Die seit dem letzten Aufruf beendeten Aufnahmen.
+    pub fn take_recordings(&mut self) -> Vec<crate::link::Recorded> {
+        Vec::new()
+    }
+
     /// Schickt Befehle der Reihe nach, ohne etwas aufzuzeichnen.
     fn send_all(&mut self, cmds: &[Command]) {
         for cmd in cmds {
@@ -2354,6 +2365,23 @@ mod tests {
             name: "kick".into(),
             steps: vec![false; 16],
         }])
+    }
+
+    #[test]
+    fn recording_calls_reach_the_link_and_finished_takes_come_back_once() {
+        let (mut s, probe) = state();
+        s.record_start();
+        s.record_stop();
+        assert_eq!(probe.record_calls(), ["start", "stop"]);
+        let take = crate::link::Recorded {
+            path: Some("/r/rec-1.wav".into()),
+            start: Tick(960),
+            note: None,
+        };
+        probe.push_recorded(take.clone());
+        assert_eq!(s.take_recordings(), [take]);
+        assert!(s.take_recordings().is_empty());
+        assert!(!s.history().can_undo(), "the clip edit comes later");
     }
 
     #[test]
