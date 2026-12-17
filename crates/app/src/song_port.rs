@@ -28,6 +28,7 @@ use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
 use crate::master_model::master_slots;
 use crate::master_sync::MasterSlots;
+use crate::metronome::add_clicks;
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
@@ -185,6 +186,7 @@ impl SongOwner {
         if same_buffers
             && let Some(base) = &self.baseline
             && base.assets == latest.assets
+            && base.metronome == latest.metronome
             && let Some(values) = mix_changes(&base.project, &latest.project)
         {
             self.planned = Some(inputs);
@@ -237,13 +239,16 @@ impl SongOwner {
             })
             .collect();
         let loader = self.sync.loader();
-        let plan = build_plan(
+        let mut plan = build_plan(
             self.ids.next_id(),
             loader.sample_rate(),
             &snapshot.project,
             &timings,
             |asset| loader.buffer(asset),
         );
+        if snapshot.metronome {
+            add_clicks(&mut plan, &snapshot.project);
+        }
         let tracks = plan_track_ids(&snapshot.project);
         self.baseline = Some(snapshot);
         Some((Box::new(plan), tracks))
@@ -362,6 +367,7 @@ mod tests {
             revision,
             project: Arc::new(Project::new("t")),
             assets,
+            metronome: false,
         }
     }
 
@@ -444,6 +450,7 @@ mod tests {
                 duration_seconds: 0.01,
                 nominal_ticks: Tick(19),
             }],
+            metronome: false,
         }
     }
 
@@ -579,6 +586,7 @@ mod tests {
             revision: 1,
             project: Arc::new(project),
             assets: Vec::new(),
+            metronome: false,
         });
         let deadline = std::time::Instant::now() + WAIT;
         let plan = loop {
@@ -672,6 +680,32 @@ mod tests {
         assert_eq!(second.id, 2);
         assert!(second.tracks[0].mute);
         assert_eq!(second.regions[0].start_sample, 0);
+    }
+
+    #[test]
+    fn toggling_the_metronome_builds_a_plan_with_or_without_clicks() {
+        let dir = temp_dir("metronome");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        o.receive(clip_snapshot(1, &a));
+        o.wait_idle(WAIT);
+        let (off, _) = planned(o.next_update());
+        assert!(off.clicks.is_empty());
+
+        let mut on = clip_snapshot(2, &a);
+        on.metronome = true;
+        o.receive(on);
+        let (with, _) = planned(o.next_update());
+        assert_eq!(
+            with.id, 2,
+            "ein Umschalten ist ein neuer Plan, kein Live Wert"
+        );
+        assert!(!with.clicks.is_empty());
+        assert_eq!(with.clicks[0].start_sample, 0);
+
+        o.receive(clip_snapshot(3, &a));
+        let (without, _) = planned(o.next_update());
+        assert!(without.clicks.is_empty());
     }
 
     #[test]

@@ -49,6 +49,9 @@ pub struct SongSnapshot {
     /// Die Dateien der Audio Clips, nach Kennung sortiert, jede einmal. Kennungen ohne Eintrag
     /// in der Tabelle (etwa im Demo Projekt) fehlen.
     pub assets: Vec<AssetSource>,
+    /// Metronom der Transportleiste an. Reiner Zustand der Oberfläche, nicht im Projekt: die app
+    /// hängt dann Klicks an den Plan (siehe `rustdaw_app::metronome`).
+    pub metronome: bool,
 }
 
 impl SongSnapshot {
@@ -83,6 +86,7 @@ pub struct SongKey {
     project_revision: u64,
     bpm_bits: u32,
     loop_range: Option<(Tick, Tick)>,
+    metronome: bool,
 }
 
 impl SongKey {
@@ -93,7 +97,15 @@ impl SongKey {
             // Über die Bits, damit ein kaputtes Tempo (NaN) nicht in jedem Takt neu meldet.
             bpm_bits: bpm.to_bits(),
             loop_range,
+            metronome: false,
         }
+    }
+
+    /// Derselbe Schlüssel mit dem Zustand des Metronoms.
+    #[must_use]
+    pub fn with_metronome(mut self, metronome: bool) -> Self {
+        self.metronome = metronome;
+        self
     }
 }
 
@@ -215,6 +227,7 @@ pub fn build_snapshot(
         revision,
         project: Arc::new(project),
         assets,
+        metronome: false,
     }
 }
 
@@ -295,6 +308,7 @@ mod tests {
             revision,
             project: Arc::new(Project::new(name)),
             assets: Vec::new(),
+            metronome: false,
         }
     }
 
@@ -410,6 +424,21 @@ mod tests {
         );
         assert_eq!(rec.names(), vec![(1, "a".to_string())]);
         assert_eq!(feed.revision(), 1);
+    }
+
+    #[test]
+    fn toggling_the_metronome_publishes_a_new_revision() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        let off = SongKey::new(0, 120.0, None);
+        feed.poll(off, false, t0, |r| named(r, "off"));
+        let on = off.with_metronome(true);
+        assert_eq!(
+            feed.poll(on, false, ms(t0, 100), |r| named(r, "on")),
+            Some(2)
+        );
+        assert!(feed.is_current(on) && !feed.is_current(off));
     }
 
     #[test]

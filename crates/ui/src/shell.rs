@@ -761,6 +761,7 @@ impl Shell {
             self.state.transport.bpm,
             page.loop_range(cx),
         )
+        .with_metronome(self.chrome.metronome)
     }
 
     /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
@@ -879,11 +880,12 @@ impl Shell {
     /// Revision hoch, daran hängt der Schlüssel.
     fn publish_song(&mut self, now: Instant, cx: &mut Context<Self>) {
         let bpm = self.state.transport.bpm;
+        let metronome = self.chrome.metronome;
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
         let busy = page.is_dragging(cx);
         self.song_feed.poll(key, busy, now, |revision| {
-            page.song_snapshot(revision, bpm, cx)
+            page.song_snapshot(revision, bpm, metronome, cx)
         });
     }
 
