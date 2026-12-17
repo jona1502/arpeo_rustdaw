@@ -65,6 +65,13 @@ pub fn can_have_sends(track: &Track) -> bool {
     track.kind != TrackKind::Bus
 }
 
+/// Wo das Menü hinter dem "+" erscheint: unter dem gemessenen Feld des Platzes, fehlen seine
+/// Bounds (noch nicht gezeichnet, etwa nach einem Wechsel der Ansicht), an der Klickstelle `at`.
+/// Das Menü öffnet so immer, es steht nur nicht immer am Feld.
+pub fn menu_anchor(bounds: Option<Rect>, at: Rect) -> Rect {
+    bounds.unwrap_or(at)
+}
+
 /// Alle möglichen Ziele eines Sends: die Send Spuren (Bus) in der Reihenfolge der Projektliste.
 pub fn send_targets(project: &Project) -> Vec<SendTarget> {
     project
@@ -431,6 +438,27 @@ mod tests {
     use crate::song::track_list::send_chips;
     use rustdaw_model::{Rgb, SEND_SLOTS};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_add_menu_falls_back_to_the_click_when_the_slot_has_no_bounds() {
+        let field = Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 18.0,
+        };
+        let click = Rect {
+            x: 12.0,
+            y: 25.0,
+            ..Rect::default()
+        };
+        assert_eq!(menu_anchor(Some(field), click), field);
+        assert_eq!(
+            menu_anchor(None, click),
+            click,
+            "ohne Bounds die Klickstelle"
+        );
+    }
 
     fn theme() -> Theme {
         Theme::dark()

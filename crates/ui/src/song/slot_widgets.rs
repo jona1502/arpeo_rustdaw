@@ -88,6 +88,7 @@ pub trait SlotHost: Sized + 'static {
         &mut self,
         track: TrackId,
         slot: usize,
+        at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     );
@@ -286,8 +287,8 @@ pub fn send_plus<H: SlotHost>(
         .cursor_pointer()
         .hover(|s| s.bg(Hsla::from(t.control)))
         .child(bounds.measure(track, slot))
-        .on_click(cx.listener(move |host, _, window, cx| {
-            host.open_send_add(track, slot, window, cx);
+        .on_click(cx.listener(move |host, event: &ClickEvent, window, cx| {
+            host.open_send_add(track, slot, event.position(), window, cx);
         }))
 }
 
