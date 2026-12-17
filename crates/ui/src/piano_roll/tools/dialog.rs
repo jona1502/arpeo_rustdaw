@@ -9,7 +9,8 @@ use super::humanize::{HumanizeOptions, humanize};
 use super::legato::{legato, set_lengths};
 use super::quantize::{QuantizeOptions, QuantizeTarget, quantize_with};
 use super::strum::{
-    MAX_MILLIS, MAX_SLOPE, MAX_TICKS, SongTime, StrumDirection, StrumOptions, StrumUnit, strum,
+    MAX_MILLIS, MAX_SLOPE, MAX_TICKS, SongTime, StrumCurve, StrumDirection, StrumOptions,
+    StrumUnit, strum,
 };
 use super::velocity::{fix_velocity, ramp_over, scale_velocity};
 use super::{Edited, targets};
@@ -22,6 +23,10 @@ use crate::timeline::viewport::Snap;
 const MAX_TIMING: i64 = 480;
 /// Größter Velocity Versatz beim Humanisieren.
 const MAX_VELOCITY_RANGE: i64 = 63;
+/// Größte Längenänderung beim Humanisieren in Prozent.
+const MAX_LENGTH_PERCENT: u8 = 100;
+/// Größter Startwert des Zufalls im Dialog.
+const MAX_SEED: u64 = 99_999;
 /// Größter Faktor beim Skalieren in Prozent.
 const MAX_SCALE: i64 = 400;
 
@@ -81,6 +86,8 @@ pub struct ToolSettings {
     pub timing: u32,
     /// Velocity Versatz beim Humanisieren.
     pub velocity_range: u8,
+    /// Längenänderung beim Humanisieren in Prozent.
+    pub length_percent: u8,
     /// Startwert des Zufalls, steigt nach jedem Anwenden.
     pub seed: u64,
     /// Faktor in Prozent beim Skalieren.
@@ -115,6 +122,8 @@ pub struct ToolSettings {
     pub strum_ticks: u32,
     /// Velocity Änderung pro Note beim Strum.
     pub strum_slope: i8,
+    /// Verlauf der Anschlagzeiten beim Strum.
+    pub strum_curve: StrumCurve,
 }
 
 impl Default for ToolSettings {
@@ -126,6 +135,7 @@ impl Default for ToolSettings {
             target: QuantizeTarget::Starts,
             timing: 10,
             velocity_range: 10,
+            length_percent: 0,
             seed: 1,
             scale_percent: 120,
             fixed_velocity: 100,
@@ -143,6 +153,7 @@ impl Default for ToolSettings {
             strum_millis: 15,
             strum_ticks: 20,
             strum_slope: 0,
+            strum_curve: StrumCurve::Linear,
         }
     }
 }
@@ -198,6 +209,8 @@ impl ToolSettings {
             ToolKind::Humanize => vec![
                 row("Zeit ± (Ticks)", self.timing.to_string()),
                 row("Velocity ±", self.velocity_range.to_string()),
+                row("Länge ± (%)", self.length_percent.to_string()),
+                row("Startwert", self.seed.to_string()),
             ],
             ToolKind::VelocityScale => vec![row("Faktor", percent(self.scale_percent))],
             ToolKind::VelocitySet => vec![row("Velocity", self.fixed_velocity.to_string())],
@@ -255,6 +268,7 @@ impl ToolSettings {
                     },
                 ),
                 row("Velocity pro Note", signed(self.strum_slope)),
+                row("Verlauf", self.strum_curve.label().to_owned()),
             ],
         };
         if has_selection && matches!(kind, ToolKind::Quantize | ToolKind::Humanize) {
@@ -296,7 +310,7 @@ impl ToolSettings {
                 let next = usize::try_from((at + sign).rem_euclid(3)).unwrap_or(0);
                 self.target = ALL.get(next).copied().unwrap_or(self.target);
             }
-            (ToolKind::Quantize, 4) | (ToolKind::Humanize, 2) => {
+            (ToolKind::Quantize, 4) | (ToolKind::Humanize, 4) => {
                 self.only_selected = !self.only_selected;
             }
             (ToolKind::Humanize, 0) => {
@@ -305,6 +319,25 @@ impl ToolSettings {
             }
             (ToolKind::Humanize, 1) => {
                 self.velocity_range = small(self.velocity_range, 1, 5, 0, MAX_VELOCITY_RANGE);
+            }
+            (ToolKind::Humanize, 2) => {
+                self.length_percent = small(
+                    self.length_percent,
+                    1,
+                    5,
+                    0,
+                    i64::from(MAX_LENGTH_PERCENT),
+                );
+            }
+            (ToolKind::Humanize, 3) => {
+                let v = nudge(
+                    i64::try_from(self.seed).unwrap_or(0),
+                    1,
+                    10,
+                    0,
+                    i64::try_from(MAX_SEED).unwrap_or(0),
+                );
+                self.seed = u64::try_from(v).unwrap_or(self.seed);
             }
             (ToolKind::VelocityScale, 0) => {
                 let v = nudge(i64::from(self.scale_percent), 5, 25, 1, MAX_SCALE);
@@ -370,6 +403,9 @@ impl ToolSettings {
                 let v = nudge(i64::from(self.strum_slope), 1, 5, -max, max);
                 self.strum_slope = i8::try_from(v).unwrap_or(self.strum_slope);
             }
+            (ToolKind::Strum, 4) => {
+                self.strum_curve = cycle(&StrumCurve::ALL, self.strum_curve, sign);
+            }
             _ => {}
         }
     }
@@ -427,6 +463,7 @@ impl ToolSettings {
                 let opts = HumanizeOptions {
                     timing: self.timing,
                     velocity: self.velocity_range,
+                    length_percent: self.length_percent,
                     seed: self.seed,
                 };
                 self.seed = self.seed.wrapping_add(1);
@@ -498,6 +535,7 @@ impl ToolSettings {
                         StrumUnit::Ticks => self.strum_ticks,
                     },
                     velocity_slope: self.strum_slope,
+                    curve: self.strum_curve,
                 };
                 (
                     strum(notes, &on_selection, selected, opts, time, clip_len),
@@ -595,7 +633,13 @@ mod tests {
         let s = ToolSettings::default();
         assert_eq!(
             labels(&s.rows(ToolKind::Humanize, true)),
-            vec!["Zeit ± (Ticks)", "Velocity ±", "Nur ausgewählte Noten"]
+            vec![
+                "Zeit ± (Ticks)",
+                "Velocity ±",
+                "Länge ± (%)",
+                "Startwert",
+                "Nur ausgewählte Noten"
+            ]
         );
         assert_eq!(
             labels(&s.rows(ToolKind::VelocityScale, true)),
@@ -797,10 +841,16 @@ mod tests {
         let strum = s.rows(ToolKind::Strum, true);
         assert_eq!(
             labels(&strum),
-            vec!["Richtung", "Einheit", "Versatz", "Velocity pro Note"]
+            vec![
+                "Richtung",
+                "Einheit",
+                "Versatz",
+                "Velocity pro Note",
+                "Verlauf"
+            ]
         );
         let values: Vec<&str> = strum.iter().map(|r| r.value.as_str()).collect();
-        assert_eq!(values, vec!["Aufwärts", "ms", "15 ms", "0"]);
+        assert_eq!(values, vec!["Aufwärts", "ms", "15 ms", "0", "Gleichmäßig"]);
         let mut ticks = s.clone();
         ticks.strum_unit = StrumUnit::Ticks;
         ticks.strum_slope = -5;
@@ -965,5 +1015,84 @@ mod tests {
                 None => panic!("Werkzeug lieferte keine Änderung"),
             }
         }
+    }
+
+    #[test]
+    fn humanize_shows_and_edits_the_length_range_and_the_seed() {
+        let mut s = ToolSettings::default();
+        let rows = s.rows(ToolKind::Humanize, false);
+        assert_eq!(rows[2].value, "0");
+        assert_eq!(rows[3].value, "1");
+        s.adjust(ToolKind::Humanize, 2, 1, true);
+        assert_eq!(s.length_percent, 5);
+        for _ in 0..100 {
+            s.adjust(ToolKind::Humanize, 2, 1, true);
+        }
+        assert_eq!(s.length_percent, 100);
+        s.adjust(ToolKind::Humanize, 3, 1, true);
+        assert_eq!(s.seed, 11);
+        for _ in 0..5 {
+            s.adjust(ToolKind::Humanize, 3, -1, true);
+        }
+        assert_eq!(s.seed, 0);
+        // Die letzte Zeile bleibt der Schalter für die Auswahl.
+        let before = s.only_selected;
+        s.adjust(ToolKind::Humanize, 4, 1, false);
+        assert_ne!(s.only_selected, before);
+    }
+
+    #[test]
+    fn the_dialog_seed_decides_the_result_and_counts_up_after_applying() {
+        let notes: Vec<Note> = (0..8).map(|i| n(1000 + i * 100, 400, 80)).collect();
+        let mut a = ToolSettings {
+            timing: 30,
+            length_percent: 30,
+            seed: 7,
+            ..ToolSettings::default()
+        };
+        let mut b = a.clone();
+        let first = a.apply(ToolKind::Humanize, &notes, &[], TimeSig::COMMON, LEN);
+        let again = b.apply(ToolKind::Humanize, &notes, &[], TimeSig::COMMON, LEN);
+        assert_eq!(first, again);
+        assert_eq!(a.seed, 8);
+        let lengths: Vec<u64> = first
+            .map(|(e, _)| e.notes.iter().map(|x| x.length.0).collect())
+            .unwrap_or_default();
+        assert!(lengths.iter().any(|l| *l != 400));
+    }
+
+    #[test]
+    fn strum_curve_cycles_and_reaches_the_options() {
+        let mut s = ToolSettings::default();
+        s.adjust(ToolKind::Strum, 4, 1, false);
+        assert_eq!(s.strum_curve, StrumCurve::EaseIn);
+        s.adjust(ToolKind::Strum, 4, 1, false);
+        s.adjust(ToolKind::Strum, 4, 1, false);
+        assert_eq!(s.strum_curve, StrumCurve::Linear);
+        s.adjust(ToolKind::Strum, 4, -1, false);
+        assert_eq!(s.strum_curve, StrumCurve::EaseOut);
+        s.strum_unit = StrumUnit::Ticks;
+        s.strum_ticks = 30;
+        let map = TempoMap::new(120.0, TimeSig::COMMON);
+        let time = SongTime {
+            clip_start: Tick::ZERO,
+            tempo: &map,
+        };
+        let chord: Vec<Note> = [60, 64, 67, 71]
+            .iter()
+            .map(|p| Note {
+                pitch: *p,
+                ..n(0, 960, 100)
+            })
+            .collect();
+        let out = s
+            .apply_timed(ToolKind::Strum, &chord, &[], TimeSig::COMMON, LEN, time)
+            .map(|(e, _)| e.notes);
+        let starts: Vec<u64> = out
+            .unwrap_or_default()
+            .iter()
+            .map(|x| x.start.0)
+            .collect();
+        assert_eq!(starts, vec![0, 50, 80, 90]);
     }
 }
