@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use crate::bpm_ask::BpmAnswer;
+use crate::song::track_view::TrackView;
 use crate::theme::ThemeMode;
 use crate::timeline::viewport::Snap;
 
@@ -38,6 +39,11 @@ pub trait Preferences {
     fn default_snap_on(&self) -> bool;
     /// Merkt, ob das Einrasten in neuen Sitzungen an ist.
     fn set_default_snap_on(&self, on: bool);
+    /// Die Ansicht der Spurliste (Spalten Inserts und Sends, Spalten oder Seitenleiste), ohne
+    /// Angabe [`TrackView::default`].
+    fn track_view(&self) -> TrackView;
+    /// Merkt die Ansicht der Spurliste.
+    fn set_track_view(&self, view: TrackView);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -49,6 +55,7 @@ pub struct MemoryPreferences {
     auto_bpm: Cell<bool>,
     grid: Cell<Snap>,
     snap_on: Cell<bool>,
+    track_view: Cell<TrackView>,
 }
 
 impl Default for MemoryPreferences {
@@ -60,6 +67,7 @@ impl Default for MemoryPreferences {
             auto_bpm: Cell::new(true),
             grid: Cell::new(Snap::DEFAULT),
             snap_on: Cell::new(true),
+            track_view: Cell::new(TrackView::default()),
         }
     }
 }
@@ -114,6 +122,12 @@ impl Preferences for MemoryPreferences {
     fn set_default_snap_on(&self, on: bool) {
         self.snap_on.set(on);
     }
+
+    fn track_view(&self) -> TrackView {
+        self.track_view.get()
+    }
+
+    fn set_track_view(&self, _view: TrackView) {}
 }
 
 #[cfg(test)]
@@ -142,6 +156,22 @@ mod tests {
         assert_eq!(prefs.default_grid(), Snap::Triplet(8));
         assert!(!prefs.default_snap_on());
         assert_eq!(prefs.bpm_answer(), Some(BpmAnswer::Detect));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn memory_preferences_keep_the_track_view() {
+        use crate::song::track_view::TrackViewMode;
+        let prefs = MemoryPreferences::default();
+        assert_eq!(prefs.track_view(), TrackView::default());
+        let view = TrackView {
+            inserts: false,
+            sends: true,
+            mode: TrackViewMode::Sidebar,
+        };
+        prefs.set_track_view(view);
+        prefs.set_auto_bpm(false);
+        assert_eq!(prefs.track_view(), view);
     }
 
     #[test]

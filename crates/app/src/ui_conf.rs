@@ -87,6 +87,17 @@ impl GridSetting {
     }
 }
 
+/// Art der Spurliste in der Datei (`track_view=columns` oder `track_view=sidebar`). Die
+/// Oberfläche kennt `TrackViewMode`, hier steht aus demselben Grund wie bei [`Answer`] ein eigener
+/// Typ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackModeSetting {
+    /// `columns`: Inserts und Sends als Spalten der Spurliste.
+    Columns,
+    /// `sidebar`: Inserts und Sends in der Seitenleiste.
+    Sidebar,
+}
+
 /// Die gemerkten Einstellungen. Leer heißt Standard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiConf {
@@ -102,6 +113,12 @@ pub struct UiConf {
     pub grid: Option<GridSetting>,
     /// Einrasten beim Start (`snap_on=on` oder `off`), `None` heißt an.
     pub snap_on: Option<bool>,
+    /// Spalte INSERTS der Spurliste (`track_inserts=on` oder `off`), `None` heißt an.
+    pub track_inserts: Option<bool>,
+    /// Spalte SENDS der Spurliste (`track_sends=on` oder `off`), `None` heißt an.
+    pub track_sends: Option<bool>,
+    /// Art der Spurliste (`track_view=`), `None` heißt Spalten.
+    pub track_mode: Option<TrackModeSetting>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
     /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
     pub extra: Vec<String>,
@@ -299,6 +316,7 @@ mod file_prefs {
 
     use rustdaw_ui::bpm_ask::BpmAnswer;
     use rustdaw_ui::prefs::Preferences;
+    use rustdaw_ui::song::track_view::TrackView;
     use rustdaw_ui::theme::ThemeMode;
     use rustdaw_ui::timeline::viewport::Snap;
 
@@ -430,6 +448,12 @@ mod file_prefs {
         fn set_default_snap_on(&self, on: bool) {
             self.update(|conf| conf.snap_on = Some(on));
         }
+
+        fn track_view(&self) -> TrackView {
+            TrackView::default()
+        }
+
+        fn set_track_view(&self, _view: TrackView) {}
     }
 
     #[cfg(test)]
@@ -492,6 +516,26 @@ mod file_prefs {
             assert_eq!(again.bpm_answer(), Some(BpmAnswer::Skip));
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("farbe=rot"), "{text}");
+        }
+
+        #[test]
+        #[ignore = "implemented in next commit"]
+        fn the_track_view_persists_across_a_restart() {
+            use rustdaw_ui::song::track_view::{TrackView, TrackViewMode};
+            let dir = TempDir::new("prefs-track-view");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert_eq!(prefs.track_view(), TrackView::default());
+            let view = TrackView {
+                inserts: true,
+                sends: false,
+                mode: TrackViewMode::Sidebar,
+            };
+            prefs.set_track_view(view);
+            prefs.set_auto_bpm(false);
+            let again = FilePreferences::open(Some(path));
+            assert_eq!(again.track_view(), view);
+            assert!(!again.auto_bpm());
         }
 
         #[test]
@@ -633,6 +677,42 @@ mod tests {
             grid: Some(GridSetting::Triplet(8)),
             snap_on: Some(false),
             extra: vec!["zukunft=1".to_owned()],
+            ..UiConf::default()
+        }
+    }
+
+    fn track_view_conf() -> UiConf {
+        UiConf {
+            track_inserts: Some(false),
+            track_sends: Some(true),
+            track_mode: Some(TrackModeSetting::Sidebar),
+            ..UiConf::default()
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_track_view_round_trips() {
+        let text = render(&track_view_conf());
+        assert!(text.contains("track_inserts=off\n"), "{text}");
+        assert!(text.contains("track_sends=on\n"), "{text}");
+        assert!(text.contains("track_view=sidebar\n"), "{text}");
+        let loaded = parse(&text);
+        assert_eq!(loaded.conf, track_view_conf());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let columns = parse("track_view=columns\n");
+        assert_eq!(columns.conf.track_mode, Some(TrackModeSetting::Columns));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn bad_track_view_values_warn_and_keep_the_default() {
+        let loaded = parse("track_inserts=ja\ntrack_sends=2\ntrack_view=breit\n");
+        assert_eq!(loaded.warnings.len(), 3, "{:?}", loaded.warnings);
+        assert_eq!(loaded.conf, UiConf::default());
+        let text = render(&UiConf::default());
+        for key in ["track_inserts=", "track_sends=", "track_view="] {
+            assert!(!text.contains(key), "{text}");
         }
     }
 

@@ -94,6 +94,36 @@ pub enum Border {
     ListEnd,
 }
 
+/// Welche Spaltengruppen neben TRACK gezeichnet werden (Schalter Inserts und Sends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// Spalte INSERTS.
+    pub inserts: bool,
+    /// Spalte SENDS.
+    pub sends: bool,
+}
+
+impl Shown {
+    /// Beide Spalten, die Voreinstellung.
+    pub const ALL: Self = Self {
+        inserts: true,
+        sends: true,
+    };
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Die Grenzen mit Greifzone, wenn nur die Spalten `shown` sichtbar sind, von links nach
+/// rechts. Der rechte Rand ist immer dabei. Ohne INSERTS und SENDS liegt er direkt hinter
+/// TRACK und ändert dann TRACK.
+pub fn borders(_shown: Shown) -> &'static [Border] {
+    &[Border::TrackInserts, Border::InsertsSends, Border::ListEnd]
+}
+
 /// Breiten der drei Spalten.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColumnWidths {
@@ -198,6 +228,29 @@ impl ColumnWidths {
         w
     }
 
+    /// Die Breiten, wie die Spurliste sie zeichnet: ausgeblendete Spalten sind 0 breit.
+    pub fn visible(self, _shown: Shown) -> Self {
+        self
+    }
+
+    /// Wie [`ColumnWidths::clamped`], aber nur die sichtbaren Spalten zählen gegen die
+    /// Zeitleiste. Ausgeblendete Spalten behalten ihre gemerkte Breite für das Wiedereinblenden.
+    pub fn clamped_shown(self, _shown: Shown, avail: f32) -> Self {
+        self.clamped(avail)
+    }
+
+    /// Wie [`ColumnWidths::with_border_at`] bei nur den Spalten `shown`: der rechte Rand ändert
+    /// die letzte sichtbare Spalte. Eine Grenze, die es bei `shown` nicht gibt, ändert nichts.
+    pub fn with_border_at_shown(self, _shown: Shown, border: Border, x: f32, avail: f32) -> Self {
+        self.with_border_at(border, x, avail)
+    }
+
+    /// Wie [`ColumnWidths::reset`] bei nur den Spalten `shown`: der rechte Rand setzt die letzte
+    /// sichtbare Spalte zurück.
+    pub fn reset_shown(self, _shown: Shown, border: Border) -> Self {
+        self.reset(border)
+    }
+
     /// Abstand der Grenze vom linken Rand der Spurliste.
     pub fn border_x(&self, border: Border) -> f32 {
         match border {
@@ -225,6 +278,11 @@ impl BorderDrag {
             start_mouse_x: mouse_x,
             start,
         }
+    }
+
+    /// Wie [`BorderDrag::new`], wenn nur die Spalten `shown` sichtbar sind.
+    pub fn with_shown(border: Border, mouse_x: f32, start: ColumnWidths, _shown: Shown) -> Self {
+        Self::new(border, mouse_x, start)
     }
 
     /// Die Breiten, wenn die Maus bei `mouse_x` steht (Fensterbreite `avail`).
@@ -417,6 +475,131 @@ mod tests {
         assert_eq!((r.track, r.inserts, r.sends), (300.0, INSERTS_W, 400.0));
         let r = w.reset(Border::ListEnd);
         assert_eq!((r.track, r.inserts, r.sends), (300.0, 150.0, SENDS_W));
+    }
+
+    const ONLY_INSERTS: Shown = Shown {
+        inserts: true,
+        sends: false,
+    };
+    const ONLY_SENDS: Shown = Shown {
+        inserts: false,
+        sends: true,
+    };
+    const NONE: Shown = Shown {
+        inserts: false,
+        sends: false,
+    };
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn hidden_columns_are_drawn_zero_wide() {
+        let w = ColumnWidths::default();
+        assert_eq!(w.visible(Shown::ALL), w);
+        let v = w.visible(ONLY_INSERTS);
+        assert_eq!(
+            (v.track, v.inserts, v.sends),
+            (TRACK_NAME_W, INSERTS_W, 0.0)
+        );
+        let v = w.visible(ONLY_SENDS);
+        assert_eq!((v.track, v.inserts, v.sends), (TRACK_NAME_W, 0.0, SENDS_W));
+        // Beide aus: die Liste ist nur noch TRACK breit.
+        assert_eq!(w.visible(NONE).total(), TRACK_NAME_W);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn borders_follow_the_visible_columns() {
+        assert_eq!(
+            borders(Shown::ALL),
+            [Border::TrackInserts, Border::InsertsSends, Border::ListEnd]
+        );
+        assert_eq!(
+            borders(ONLY_INSERTS),
+            [Border::TrackInserts, Border::ListEnd]
+        );
+        assert_eq!(borders(ONLY_SENDS), [Border::TrackInserts, Border::ListEnd]);
+        assert_eq!(borders(NONE), [Border::ListEnd]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clamping_ignores_hidden_columns_and_keeps_their_width() {
+        let wide = ColumnWidths {
+            track: 300.0,
+            inserts: 300.0,
+            sends: 300.0,
+        };
+        // Ohne SENDS passen TRACK und INSERTS in 1000 px neben die Zeitleiste.
+        let c = wide.clamped_shown(ONLY_INSERTS, 1000.0);
+        assert_eq!((c.track, c.inserts, c.sends), (300.0, 300.0, 300.0));
+        // Zu eng: die letzte sichtbare Spalte verliert zuerst, die verborgene bleibt.
+        let c = wide.clamped_shown(ONLY_SENDS, 700.0);
+        assert_eq!((c.track, c.inserts, c.sends), (300.0, 300.0, 200.0));
+        let c = wide.clamped_shown(NONE, 400.0);
+        assert_eq!((c.track, c.inserts, c.sends), (200.0, 300.0, 300.0));
+        // Alles sichtbar wie bisher.
+        assert_eq!(wide.clamped_shown(Shown::ALL, 1000.0), wide.clamped(1000.0));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_list_end_changes_the_last_visible_column() {
+        let w = ColumnWidths::default();
+        let r = w.with_border_at_shown(ONLY_INSERTS, Border::ListEnd, 600.0, 2000.0);
+        assert_eq!(
+            (r.track, r.inserts, r.sends),
+            (TRACK_NAME_W, 600.0 - TRACK_NAME_W, SENDS_W)
+        );
+        let r = w.with_border_at_shown(ONLY_SENDS, Border::ListEnd, 600.0, 2000.0);
+        assert_eq!(
+            (r.track, r.inserts, r.sends),
+            (TRACK_NAME_W, INSERTS_W, 600.0 - TRACK_NAME_W)
+        );
+        let r = w.with_border_at_shown(NONE, Border::ListEnd, 400.0, 2000.0);
+        assert_eq!((r.track, r.inserts, r.sends), (400.0, INSERTS_W, SENDS_W));
+        // Die Zeitleiste behält ihre Mindestbreite.
+        let r = w.with_border_at_shown(NONE, Border::ListEnd, 5000.0, 1000.0);
+        assert_eq!(r.visible(NONE).total(), 1000.0 - MIN_TIMELINE_W);
+        // Die Grenze zwischen INSERTS und SENDS gibt es ohne beide nicht.
+        assert_eq!(
+            w.with_border_at_shown(ONLY_SENDS, Border::InsertsSends, 900.0, 2000.0),
+            w
+        );
+        // Alles sichtbar wie bisher.
+        for border in [Border::TrackInserts, Border::InsertsSends, Border::ListEnd] {
+            assert_eq!(
+                w.with_border_at_shown(Shown::ALL, border, 640.0, 1500.0),
+                w.with_border_at(border, 640.0, 1500.0)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn reset_of_the_list_end_hits_the_last_visible_column() {
+        let w = ColumnWidths {
+            track: 300.0,
+            inserts: 150.0,
+            sends: 400.0,
+        };
+        let r = w.reset_shown(ONLY_INSERTS, Border::ListEnd);
+        assert_eq!((r.track, r.inserts, r.sends), (300.0, INSERTS_W, 400.0));
+        let r = w.reset_shown(NONE, Border::ListEnd);
+        assert_eq!((r.track, r.inserts, r.sends), (TRACK_NAME_W, 150.0, 400.0));
+        assert_eq!(
+            w.reset_shown(Shown::ALL, Border::ListEnd),
+            w.reset(Border::ListEnd)
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_drag_with_hidden_columns_follows_the_mouse() {
+        let start = ColumnWidths::default();
+        let drag = BorderDrag::with_shown(Border::ListEnd, 500.0, start, NONE);
+        assert_eq!(drag.widths_at(500.0, 2000.0), start);
+        assert_eq!(drag.widths_at(540.0, 2000.0).track, TRACK_NAME_W + 40.0);
+        assert_eq!(drag.widths_at(540.0, 2000.0).sends, SENDS_W);
     }
 
     #[test]
