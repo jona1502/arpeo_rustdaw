@@ -18,6 +18,7 @@ use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
 use crate::bpm_ask::{BpmAnswer, Decision, answer_to_store, decide};
 use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
 use crate::browser::{Browser, StatusMessage};
+use crate::capture::{CaptureRing, LiveEvent, Now, extract, plan_clip, status_text};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::popup::TransportPopup;
 use crate::chrome::state::{PLACEHOLDER_PROJECT_NAME, status_visible};
@@ -25,17 +26,18 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT,
-    EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP, EDIT_UNDO,
-    FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV,
-    MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
-    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
-    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS,
-    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
-    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
+    AUDIO_SETTINGS, CommandId, EDIT_CAPTURE_MIDI, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE,
+    EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SPLIT_TRANSIENTS,
+    EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD,
+    MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
+    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
+    TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
+    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
+    VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -130,6 +132,8 @@ actions!(
         OpenSettings,
         /// Schaltet die Ghost Notes der Piano Roll ein oder aus (Strg+Umschalt+G).
         ToggleGhostNotes,
+        /// Erfasst die zuletzt gespielte Phrase als MIDI Clip (Strg+Umschalt+M).
+        CaptureMidi,
         /// Zeigt den Mixer im unteren Bereich oder blendet ihn aus (F9).
         ShowMixer,
         /// Zeigt den Mixer im Vollbild statt des Hauptbereichs oder schließt ihn (Tab).
@@ -457,6 +461,10 @@ pub struct Shell {
     record_master: bool,
     /// Punch Bereich der laufenden Aufnahme, beim Start festgehalten.
     punch_take: Option<(Tick, Tick)>,
+    /// Ring der live gespielten Noten für "MIDI erfassen" (ADR 0044).
+    capture: CaptureRing,
+    /// Nullpunkt der Wanduhrzeit im Ring.
+    capture_epoch: Instant,
     mode: ThemeMode,
     theme: Theme,
     state: ShellState,
@@ -727,6 +735,8 @@ impl Shell {
             beat_page,
             browser,
             status: None,
+            capture: CaptureRing::new(),
+            capture_epoch: Instant::now(),
             chrome: ChromeState::new(AudioInfo::mock()),
             audio_settings: AudioHost::default(),
             _grid_commands: grid_commands,
@@ -1722,6 +1732,7 @@ impl Shell {
                 .update(cx, |page, cx| page.seek_next_marker(cx)),
             TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
             TOOLS_SAVE_AUDIO_LOG => self.save_audio_log(cx),
+            EDIT_CAPTURE_MIDI => self.capture_midi(cx),
             RECORD_MASTER_TOGGLE => self.toggle_record_master(cx),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),
@@ -2029,8 +2040,63 @@ impl Shell {
         });
     }
 
+    /// Nimmt eine live gespielte Note in den Ring auf, mit Wanduhr und, solange die Wiedergabe
+    /// läuft, mit der Songposition.
+    fn record_live_note(&mut self, pitch: u8, velocity: u8, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let song = self
+            .state
+            .transport
+            .playing
+            .then(|| self.song_page.read(cx).playhead_at(now, cx));
+        let wall_us = now.duration_since(self.capture_epoch).as_micros() as u64;
+        self.capture.push(LiveEvent {
+            wall_us,
+            song,
+            pitch,
+            velocity,
+        });
+    }
+
+    /// "MIDI erfassen": legt die letzte live gespielte Phrase als MIDI Clip an (ein Undo Schritt).
+    fn capture_midi(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let playing = self.state.transport.playing;
+        let playhead = self.song_page.read(cx).playhead_at(now, cx);
+        let at = Now {
+            wall_us: now.duration_since(self.capture_epoch).as_micros() as u64,
+            playing,
+            playhead,
+        };
+        let phrase = extract(&self.capture, self.song_page.read(cx).project(), at);
+        let text = status_text(phrase.as_ref());
+        if let Some(phrase) = phrase {
+            let selected = self.song_page.read(cx).selected_track();
+            let theme = self.theme;
+            let edit = self.song_page.update(cx, |page, _| {
+                plan_clip(page.project_mut(), selected, &phrase, &theme)
+            });
+            if let Some(edit) = edit {
+                let track = edit.entries.first().map(|e| (e.track, e.clip.id));
+                self.song_page.update(cx, |page, cx| {
+                    page.edit_project(cx, |p| edit.apply_project(p))
+                });
+                self.state.record(edit);
+                if let Some((track, clip)) = track {
+                    self.song_page
+                        .update(cx, |page, cx| page.select_clip(track, clip, cx));
+                }
+            }
+        }
+        self.status = Some((text.into(), now));
+        cx.notify();
+    }
+
     /// Wendet eine Notenänderung der Piano Roll über die Song Seite an und zeichnet sie auf.
     fn apply_piano(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) {
+        if let PianoRollEvent::LiveNote { pitch, velocity } = *event {
+            return self.record_live_note(pitch, velocity, cx);
+        }
         if let PianoRollEvent::OpenClip { track, clip } = *event {
             // Wie ein Klick in der Zeitleiste, die Piano Roll folgt über `sync_piano`.
             return self
@@ -2621,6 +2687,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &ToggleGhostNotes, _window, cx| {
                 shell.run_command(VIEW_TOGGLE_GHOSTS, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &CaptureMidi, _window, cx| {
+                shell.run_command(EDIT_CAPTURE_MIDI, cx)
             }))
             .on_action(
                 cx.listener(|shell, _: &ShowMixer, _window, cx| shell.run_command(VIEW_MIXER, cx)),

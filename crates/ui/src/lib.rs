@@ -8,6 +8,7 @@ pub mod bottom_panel;
 pub mod bpm_ask;
 pub mod bpm_dialog;
 pub mod browser;
+pub mod capture;
 pub mod chords;
 pub mod chords_view;
 pub mod chrome;
@@ -88,6 +89,7 @@ pub fn global_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-j", shell::ToggleBottomDock, Some("Shell")),
         KeyBinding::new("ctrl-tab", shell::TogglePage, Some("Shell")),
         KeyBinding::new("ctrl-shift-g", shell::ToggleGhostNotes, Some("Shell")),
+        KeyBinding::new("ctrl-shift-m", shell::CaptureMidi, Some("Shell")),
         KeyBinding::new("tab", shell::ToggleMixerFull, Some("Shell")),
         KeyBinding::new("f9", shell::ShowMixer, Some("Shell")),
         KeyBinding::new("f7", shell::ShowPianoRoll, Some("Shell")),

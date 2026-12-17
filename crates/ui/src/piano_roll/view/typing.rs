@@ -9,7 +9,7 @@ use super::super::geometry::indices_of;
 use super::super::typing::{
     RecordSession, apply_control, clip_clamped, clip_local, control_of, hint_text, is_recording,
 };
-use super::{NotesEdit, PianoRollView, TransportInfo};
+use super::{NotesEdit, PianoRollEvent, PianoRollView, TransportInfo};
 
 impl PianoRollView {
     /// Schaltet das Tastaturklavier um. Es schließt die Schritteingabe aus. Aus: Tasten loslassen
@@ -134,6 +134,10 @@ impl PianoRollView {
             // Wiederholung einer gehaltenen Taste: verbrauchen, aber nichts aufnehmen.
             return self.typing.is_held(key);
         };
+        cx.emit(PianoRollEvent::LiveNote {
+            pitch: on.pitch,
+            velocity: on.velocity,
+        });
         self.sync_recording();
         if let (Some(open), Some(session)) = (self.open.as_mut(), self.record.as_mut()) {
             let at = clip_local(self.transport.playhead, open.start, open.length);
@@ -157,6 +161,10 @@ impl PianoRollView {
             return false;
         };
         self.note_off(off.pitch);
+        cx.emit(PianoRollEvent::LiveNote {
+            pitch: off.pitch,
+            velocity: 0,
+        });
         cx.notify();
         true
     }
@@ -166,6 +174,10 @@ impl PianoRollView {
         let offs = self.typing.release_all();
         for off in &offs {
             self.note_off(off.pitch);
+            cx.emit(PianoRollEvent::LiveNote {
+                pitch: off.pitch,
+                velocity: 0,
+            });
         }
         if !offs.is_empty() {
             cx.notify();

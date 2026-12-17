@@ -139,6 +139,8 @@ pub const VIEW_TOGGLE_TRANSIENTS: CommandId = CommandId("view.toggle_transients"
 pub const EDIT_SPLIT_TRANSIENTS: CommandId = CommandId("edit.split_at_transients");
 /// Kennung: die gewählten Audio Clips auf das Raster quantisieren.
 pub const EDIT_QUANTIZE_AUDIO: CommandId = CommandId("edit.quantize_audio");
+/// Kennung: die zuletzt live gespielte Phrase als MIDI Clip erfassen (ADR 0044).
+pub const EDIT_CAPTURE_MIDI: CommandId = CommandId("edit.capture_midi");
 /// Kennung: die Zeitleiste auf den ganzen Song zoomen.
 pub const VIEW_FIT_ALL: CommandId = CommandId("view.fit_all");
 /// Kennung: die Zeitleiste auf die gewählten Clips zoomen.
@@ -189,7 +191,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 54] = [
+    const DEFAULTS: [CommandInfo; 55] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -447,6 +449,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Master aufnehmen (Resampling) ein oder aus",
             category: "Transport",
             default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_CAPTURE_MIDI,
+            title: "MIDI erfassen",
+            category: "Bearbeiten",
+            default_keys: &["ctrl-shift-m"],
         },
         CommandInfo {
             id: TOOLS_SAVE_AUDIO_LOG,
@@ -1031,6 +1039,22 @@ mod tests {
         assert_eq!(info.title, "Letzte Minuten sichern");
         assert!(info.default_keys.is_empty());
         assert!(search(&r, "letzte min").contains(&TOOLS_SAVE_AUDIO_LOG));
+    }
+
+    #[test]
+    fn default_registry_has_capture_midi_on_a_free_shortcut() {
+        let r = default_registry();
+        let info = r.get(EDIT_CAPTURE_MIDI).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "edit.capture_midi");
+        assert_eq!(info.title, "MIDI erfassen");
+        assert_eq!(info.default_keys, &["ctrl-shift-m"]);
+        assert!(search(&r, "erfass").contains(&EDIT_CAPTURE_MIDI));
+        let taken = r
+            .all()
+            .iter()
+            .filter(|c| c.default_keys.contains(&"ctrl-shift-m"))
+            .count();
+        assert_eq!(taken, 1);
     }
 
     #[test]
