@@ -48,6 +48,10 @@ pub trait Preferences {
     fn mixer_inspector(&self) -> bool;
     /// Merkt, ob der Inspektor im Vollbild Mixer aufgeklappt ist.
     fn set_mixer_inspector(&self, open: bool);
+    /// Ob die Übersichtsleiste unter der Zeitleiste sichtbar ist, ohne Angabe ja.
+    fn overview_strip(&self) -> bool;
+    /// Merkt, ob die Übersichtsleiste sichtbar ist.
+    fn set_overview_strip(&self, on: bool);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -61,6 +65,7 @@ pub struct MemoryPreferences {
     snap_on: Cell<bool>,
     track_view: Cell<TrackView>,
     inspector: Cell<bool>,
+    overview: Cell<bool>,
 }
 
 impl Default for MemoryPreferences {
@@ -74,6 +79,7 @@ impl Default for MemoryPreferences {
             snap_on: Cell::new(true),
             track_view: Cell::new(TrackView::default()),
             inspector: Cell::new(true),
+            overview: Cell::new(true),
         }
     }
 }
@@ -143,6 +149,14 @@ impl Preferences for MemoryPreferences {
 
     fn set_mixer_inspector(&self, open: bool) {
         self.inspector.set(open);
+    }
+
+    fn overview_strip(&self) -> bool {
+        self.overview.get()
+    }
+
+    fn set_overview_strip(&self, on: bool) {
+        self.overview.set(on);
     }
 }
 

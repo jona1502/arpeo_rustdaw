@@ -582,6 +582,39 @@ impl TimelineView {
         }
     }
 
+    /// Das Projekt, das die Zeitleiste zeigt.
+    pub fn project(&self) -> &Arc<Project> {
+        &self.project
+    }
+
+    /// Ob die Uhr des Abspielkopfs läuft.
+    pub fn is_playing(&self) -> bool {
+        self.clock.is_running()
+    }
+
+    /// Setzt den linken Rand des Ausschnitts (Übersichtsleiste). Das Mitlaufen pausiert.
+    pub fn scroll_to_tick(&mut self, ticks: f64, cx: &mut Context<Self>) {
+        self.sync_width();
+        let before = self.viewport;
+        let playing = self.clock.is_running();
+        self.follow
+            .manual_scroll(&self.viewport, self.playhead, playing);
+        self.viewport.set_scroll_ticks(ticks);
+        self.viewport_changed(before, cx);
+    }
+
+    /// Zoomt auf den Bereich `lo..hi` in Ticks (Übersichtsleiste). Das Mitlaufen pausiert.
+    pub fn show_ticks(&mut self, lo: f64, hi: f64, cx: &mut Context<Self>) {
+        self.sync_width();
+        let before = self.viewport;
+        let playing = self.clock.is_running();
+        self.follow
+            .manual_scroll(&self.viewport, self.playhead, playing);
+        self.viewport
+            .zoom_to_fit(Tick(lo.max(0.0) as u64)..Tick(hi.max(0.0).ceil() as u64));
+        self.viewport_changed(before, cx);
+    }
+
     /// Zoomt auf den ganzen Song, siehe [`fit_all`].
     pub fn zoom_fit_all(&mut self, cx: &mut Context<Self>) {
         self.sync_width();
