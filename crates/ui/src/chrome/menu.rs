@@ -106,6 +106,7 @@ impl Menu {
                 Command(VIEW_TOGGLE_FOLLOW),
                 Command(VIEW_TOGGLE_OVERVIEW),
                 Command(VIEW_TOGGLE_TRANSIENTS),
+                Command(VIEW_TOGGLE_CHORD_TRACK),
                 Command(VIEW_FIT_ALL),
                 Command(VIEW_FIT_SELECTION),
                 Separator,

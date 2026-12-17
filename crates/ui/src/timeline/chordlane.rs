@@ -1,6 +1,6 @@
 //! Akkord Spur der Zeitleiste ohne gpui: die Bezugsspur, die Abbildung der erkannten Abschnitte
 //! mehrerer Clips auf die Zeitleiste, das Zusammenfassen gleicher Akkorde und die Treffertests
-//! (siehe ADR 0038).
+//! (siehe ADR 0035, Späterer Einsatz).
 //!
 //! Die Spur ist abgeleitet: sie wird aus der Erkennung gerechnet und nie im Projekt gespeichert.
 

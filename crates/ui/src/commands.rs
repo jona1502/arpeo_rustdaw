@@ -334,6 +334,12 @@ pub fn default_registry() -> CommandRegistry {
             default_keys: &[],
         },
         CommandInfo {
+            id: VIEW_TOGGLE_CHORD_TRACK,
+            title: "Akkord Spur anzeigen",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
             id: VIEW_FIT_ALL,
             title: "Alles zeigen",
             category: "Ansicht",

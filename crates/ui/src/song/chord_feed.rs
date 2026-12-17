@@ -202,7 +202,10 @@ mod tests {
             .map(|r| (r.clip_start.0, r.clip_end.0))
             .collect();
         assert_eq!(spans, vec![(0, 3840), (7680, 11_520)]);
-        assert!(reqs.iter().all(|r| r.path == PathBuf::from("/m/a.wav")));
+        assert!(
+            reqs.iter()
+                .all(|r| r.path.as_path() == std::path::Path::new("/m/a.wav"))
+        );
     }
 
     #[test]
