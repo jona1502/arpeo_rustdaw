@@ -8,7 +8,7 @@ use rustdaw_model::{Note, Tick};
 
 use super::super::cliplen::HANDLE_H;
 use super::super::geometry::{
-    KEYS_W, note_rect, pitch_top, split_heights, velocity_bar_h, visible_pitches,
+    KEYS_W, note_rect, pitch_top, split_rows, velocity_bar_h, visible_pitches,
 };
 use super::super::look::{label_fits, text_on, velocity_strength};
 use super::super::notes::{Grid, is_black_key, pitch_name};
@@ -139,7 +139,8 @@ pub(super) fn paint_roll(
         origin: bounds.origin,
     };
     let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-    let (grid_h, lane_h) = split_heights(h);
+    let (grid_h, tabs_h, lane_h) = split_rows(h);
+    let lane_top = grid_h + tabs_h;
     let grid_w = (w - KEYS_W).max(0.0);
     let mut viewport = input.viewport;
     viewport.set_width_px(f64::from(grid_w));
@@ -151,15 +152,11 @@ pub(super) fn paint_roll(
     window.with_content_mask(mask(frame.rect(0.0, 0.0, KEYS_W, grid_h)), |window| {
         paint_keys(input, &frame, grid_h, window, cx);
     });
-    window.with_content_mask(mask(frame.rect(0.0, grid_h, w, lane_h)), |window| {
-        paint_lane(
-            input,
-            &viewport,
-            &frame,
-            (grid_w, grid_h, lane_h),
-            window,
-            cx,
-        );
+    // Fläche der Reiterzeile, die Reiter selbst sind Elemente der Ansicht darüber.
+    window.paint_quad(fill(frame.rect(0.0, grid_h, w, tabs_h), hsla(t.panel)));
+    window.paint_quad(fill(frame.rect(0.0, grid_h, w, 1.0), hsla(t.border_strong)));
+    window.with_content_mask(mask(frame.rect(0.0, lane_top, w, lane_h)), |window| {
+        paint_lane(input, &viewport, &frame, (grid_w, lane_top, lane_h), window);
     });
 }
 
@@ -393,7 +390,6 @@ fn paint_lane(
     frame: &Frame,
     (grid_w, top, lane_h): (f32, f32, f32),
     window: &mut Window,
-    cx: &mut App,
 ) {
     let t = &input.theme;
     window.paint_quad(fill(
@@ -437,16 +433,6 @@ fn paint_lane(
         frame.rect(0.0, top, KEYS_W + grid_w, 1.0),
         hsla(t.border_strong),
     ));
-    let label = SharedString::new_static("Velocity");
-    paint_text(
-        &label,
-        FONT_SMALL,
-        hsla(t.text_dim),
-        frame.origin,
-        (8.0, top + 14.0),
-        window,
-        cx,
-    );
 }
 
 /// Zeichnet eine Zeile Text, `at.1` ist die senkrechte Mitte der Zeile.

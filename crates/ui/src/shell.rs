@@ -1563,11 +1563,14 @@ impl Shell {
         let meter = chosen
             .as_ref()
             .map(|(_, clip, _)| clip_meter(project, clip));
+        // Strum rechnet Millisekunden mit der Tempo Karte am Ort des Clips um.
+        let tempo = project.tempo_map.clone();
         // Noten der anderen MIDI Clips im selben Zeitraum, blass unter den eigenen.
         let ghosts = chosen.as_ref().map_or_else(Vec::new, |(track, clip, _)| {
             ghosts::collect(project, *track, clip.id)
         });
         self.piano.update(cx, |piano, cx| {
+            piano.set_tempo_map(&tempo);
             piano.set_ghost_notes(ghosts, cx);
             if let Some(meter) = meter {
                 piano.set_grid(key.2, meter, cx);

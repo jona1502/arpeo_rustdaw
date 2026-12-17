@@ -1,5 +1,5 @@
 //! Werkzeuge der Piano Roll in der Ansicht: Dialog (Quantisieren, Humanisieren, Velocity,
-//! Legato) und das Kontextmenü der Velocity Spur. Die Logik steht in [`super::super::tools`],
+//! Legato, Arpeggio, Strum) und das Kontextmenü der Velocity Spur. Die Logik steht in [`super::super::tools`],
 //! hier ist nur die Verdrahtung mit Maus, Tastatur und Zeichnen.
 
 use gpui::prelude::FluentBuilder;
@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::super::tools::dialog::ToolKind;
+use super::super::tools::strum::SongTime;
 use super::PianoRollView;
 use crate::design::{FIELD_RADIUS, FONT_SMALL};
 
@@ -57,9 +58,18 @@ impl PianoRollView {
             return;
         };
         let before = open.notes.clone();
-        let result = self
-            .tools
-            .apply(kind, &before, &self.selected, self.grid.meter, open.length);
+        let time = SongTime {
+            clip_start: open.start,
+            tempo: &self.tempo,
+        };
+        let result = self.tools.apply_timed(
+            kind,
+            &before,
+            &self.selected,
+            self.grid.meter,
+            open.length,
+            time,
+        );
         if let Some((edited, label)) = result {
             self.commit(before, edited.notes, edited.selected, label, cx);
         }
@@ -71,7 +81,7 @@ impl PianoRollView {
         self.sync();
         let in_lane = self.layout().is_some_and(|layout| {
             let (x, y) = self.local(event.position);
-            x >= super::super::geometry::KEYS_W && y >= layout.grid_h
+            x >= super::super::geometry::KEYS_W && y >= layout.lane_top
         });
         self.lane_menu = (in_lane && self.open.is_some()).then_some(event.position);
         cx.notify();
