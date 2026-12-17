@@ -8,6 +8,7 @@ pub mod bottom_panel;
 pub mod bpm_ask;
 pub mod bpm_dialog;
 pub mod browser;
+pub mod capture;
 pub mod chords;
 pub mod chords_view;
 pub mod chrome;
