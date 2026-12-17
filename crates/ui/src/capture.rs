@@ -4,9 +4,10 @@
 //! Piano Roll), landet mit Wanduhrzeit und, solange die Wiedergabe läuft, mit der Songposition im
 //! Ring. Der Befehl "MIDI erfassen" macht aus der letzten Phrase einen MIDI Clip.
 
-use rustdaw_model::{Note, Project, Tick, TrackId};
+use rustdaw_model::{Clip, ClipContent, Note, PPQ, Project, Tick, TrackId, TrackKind};
 
-use crate::song::import::ImportAudioEdit;
+use crate::song::import::{ImportAudioEdit, ImportEntry};
+use crate::song::new_track::new_track_edit;
 use crate::theme::Theme;
 
 /// Höchstzahl der Ereignisse im Ring.
@@ -77,8 +78,22 @@ impl CaptureRing {
         self.events.is_empty()
     }
 
-    /// Hängt ein Ereignis an und hält die Grenzen ein.
-    pub fn push(&mut self, _event: LiveEvent) {}
+    /// Hängt ein Ereignis an und hält die Grenzen ein: höchstens [`RING_EVENTS`] Ereignisse, keines
+    /// älter als [`RING_AGE_US`] gegenüber dem neuesten. Ein Aus ohne Ein wegen des Abschneidens
+    /// ignoriert das Paaren später.
+    pub fn push(&mut self, event: LiveEvent) {
+        self.events.push_back(event);
+        while self.events.len() > RING_EVENTS {
+            self.events.pop_front();
+        }
+        while self
+            .events
+            .front()
+            .is_some_and(|e| e.wall_us.saturating_add(RING_AGE_US) < event.wall_us)
+        {
+            self.events.pop_front();
+        }
+    }
 
     /// Alle Ereignisse, älteste zuerst.
     pub fn events(&self) -> impl Iterator<Item = &LiveEvent> {
@@ -86,30 +101,285 @@ impl CaptureRing {
     }
 }
 
-/// Die letzte Phrase aus dem Ring, `None` ohne Noten.
-pub fn extract(_ring: &CaptureRing, _project: &Project, _now: Now) -> Option<Phrase> {
-    None
+/// Eine Note aus Ein und Aus, in der Zeiteinheit des Modus (Ticks beim Spielen, Mikrosekunden
+/// bei stehendem Transport).
+#[derive(Clone, Copy, Debug)]
+struct Timed {
+    start: u64,
+    end: u64,
+    pitch: u8,
+    velocity: u8,
 }
 
-/// Schätzt das Tempo aus Notenbeginnen (Mikrosekunden), `None` unter acht Noten.
-pub fn estimate_bpm(_onsets_us: &[u64]) -> Option<f64> {
-    None
+/// Ein Ein mit seinem Aus, `None` solange die Note hängt.
+struct Span {
+    on: LiveEvent,
+    off: Option<LiveEvent>,
+}
+
+/// Paart Ein und Aus je Tonhöhe. Ein Aus ohne Ein zählt nicht, ein zweites Ein derselben Tonhöhe
+/// beendet die alte Note.
+fn pair(ring: &CaptureRing) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    let mut open: [Option<usize>; 256] = [None; 256];
+    for e in ring.events() {
+        let slot = &mut open[usize::from(e.pitch)];
+        if e.velocity > 0 {
+            if let Some(i) = slot.take() {
+                spans[i].off = Some(LiveEvent { velocity: 0, ..*e });
+            }
+            *slot = Some(spans.len());
+            spans.push(Span { on: *e, off: None });
+        } else if let Some(i) = slot.take() {
+            spans[i].off = Some(*e);
+        }
+    }
+    spans
+}
+
+/// Mikrosekunden in Ticks bei `bpm`.
+fn us_to_ticks(us: u64, bpm: f64) -> u64 {
+    (us as f64 * bpm * PPQ as f64 / 60e6).round() as u64
+}
+
+/// Länge der Stille in Zeiteinheiten des Modus, ab der eine Phrase endet.
+fn gap_units(playing: bool, gap_ticks: u64, bpm: f64) -> u64 {
+    if playing {
+        gap_ticks
+    } else {
+        (gap_ticks as f64 * 60e6 / (bpm * PPQ as f64)).round() as u64
+    }
+}
+
+/// Die Noten der letzten Phrase: ab der letzten Stille von mindestens `gap`, oder ab dem letzten
+/// Sprung zurück. Die Stille bis jetzt zählt nicht.
+fn last_phrase(notes: &[Timed], gap: u64) -> &[Timed] {
+    let mut from = 0;
+    let mut max_end = 0u64;
+    let mut prev_start = 0;
+    for (i, n) in notes.iter().enumerate() {
+        if i > 0 && (n.start < prev_start || n.start >= max_end.saturating_add(gap)) {
+            from = i;
+            max_end = 0;
+        }
+        max_end = max_end.max(n.end);
+        prev_start = n.start;
+    }
+    &notes[from..]
+}
+
+/// Die Noten in Songticks (Wiedergabe läuft). Ereignisse ohne Songposition fehlen.
+fn timed_playing(spans: &[Span], project: &Project, now: Now) -> Vec<Timed> {
+    spans
+        .iter()
+        .filter_map(|s| {
+            let start = s.on.song?.0;
+            let end = match s.off {
+                Some(off) => match off.song {
+                    Some(t) if t.0 >= start => t.0,
+                    _ => {
+                        let bpm = project.tempo_map.tempo_at(Tick(start));
+                        start + us_to_ticks(off.wall_us.saturating_sub(s.on.wall_us), bpm)
+                    }
+                },
+                None => now.playhead.0,
+            };
+            Some(Timed {
+                start,
+                end: end.max(start + 1),
+                pitch: s.on.pitch,
+                velocity: s.on.velocity,
+            })
+        })
+        .collect()
+}
+
+/// Die Noten in Mikrosekunden Wanduhrzeit (Transport steht).
+fn timed_stopped(spans: &[Span], now: Now) -> Vec<Timed> {
+    spans
+        .iter()
+        .map(|s| {
+            let end = s.off.map_or(now.wall_us, |o| o.wall_us);
+            Timed {
+                start: s.on.wall_us,
+                end: end.max(s.on.wall_us + 1),
+                pitch: s.on.pitch,
+                velocity: s.on.velocity,
+            }
+        })
+        .collect()
+}
+
+/// Die letzte Phrase aus dem Ring, `None` ohne Noten.
+///
+/// Läuft die Wiedergabe, behalten die Noten ihre Songposition und der Clip beginnt am Taktanfang
+/// der ersten Note. Steht der Transport, zählt die Wanduhr: der Clip beginnt am Abspielkopf, die
+/// erste Note liegt auf seinem Anfang. Das Tempo ist das des Projekts, bei mindestens
+/// [`MIN_NOTES_FOR_TEMPO`] Noten das aus den Noten geschätzte. Nichts wird quantisiert.
+pub fn extract(ring: &CaptureRing, project: &Project, now: Now) -> Option<Phrase> {
+    let spans = pair(ring);
+    let map = &project.tempo_map;
+    let sig_at = |tick: Tick| map.time_sig_at_bar(map.tick_to_barbeat(tick).bar);
+    let gap_ticks = GAP_BARS * sig_at(now.playhead).ticks_per_bar();
+    if now.playing {
+        let timed = timed_playing(&spans, project, now);
+        let phrase = last_phrase(&timed, gap_ticks);
+        let first = phrase.iter().map(|n| n.start).min()?;
+        let start = map.bar_start_tick(map.tick_to_barbeat(Tick(first)).bar);
+        let notes = phrase
+            .iter()
+            .map(|n| Note {
+                start: Tick(n.start - start.0),
+                length: Tick(n.end - n.start),
+                pitch: n.pitch,
+                velocity: n.velocity,
+            })
+            .collect();
+        return Some(finish(start, notes, None, sig_at(start).ticks_per_bar()));
+    }
+    let timed = timed_stopped(&spans, now);
+    let project_bpm = map.tempo_at(now.playhead);
+    let mut phrase = last_phrase(&timed, gap_units(false, gap_ticks, project_bpm));
+    let mut bpm = project_bpm;
+    let mut tempo = None;
+    if phrase.len() >= MIN_NOTES_FOR_TEMPO {
+        let onsets: Vec<u64> = phrase.iter().map(|n| n.start).collect();
+        if let Some(est) = estimate_bpm(&onsets) {
+            let again = last_phrase(&timed, gap_units(false, gap_ticks, est));
+            if again.len() >= MIN_NOTES_FOR_TEMPO {
+                phrase = again;
+                bpm = est;
+                tempo = Some(est);
+            }
+        }
+    }
+    let base = phrase.first()?.start;
+    let notes = phrase
+        .iter()
+        .map(|n| {
+            let start = us_to_ticks(n.start - base, bpm);
+            let end = us_to_ticks(n.end - base, bpm);
+            Note {
+                start: Tick(start),
+                length: Tick(end.saturating_sub(start).max(1)),
+                pitch: n.pitch,
+                velocity: n.velocity,
+            }
+        })
+        .collect();
+    Some(finish(
+        now.playhead,
+        notes,
+        tempo,
+        sig_at(now.playhead).ticks_per_bar(),
+    ))
+}
+
+/// Setzt die Clip Länge auf ganze Takte, mindestens einen, die alle Noten umfassen.
+fn finish(start: Tick, notes: Vec<Note>, tempo: Option<f64>, bar: u64) -> Phrase {
+    let end = notes
+        .iter()
+        .map(|n| n.start.0 + n.length.0)
+        .max()
+        .unwrap_or(0);
+    let bars = end.div_ceil(bar).max(1);
+    Phrase {
+        start,
+        length: Tick(bars * bar),
+        notes,
+        tempo,
+    }
+}
+
+/// Schätzt das Tempo aus Notenbeginnen (Mikrosekunden), `None` unter [`MIN_NOTES_FOR_TEMPO`]
+/// Noten.
+///
+/// Probiert 60 bis 200 BPM in Schritten von 0,5 und nimmt das Tempo, auf dessen Achtelraster die
+/// Beginne am besten fallen. Ein leichter Zug zu 110 BPM entscheidet zwischen gleich guten
+/// Vielfachen.
+pub fn estimate_bpm(onsets_us: &[u64]) -> Option<f64> {
+    if onsets_us.len() < MIN_NOTES_FOR_TEMPO {
+        return None;
+    }
+    let first = *onsets_us.iter().min()?;
+    let mut best: Option<(f64, f64)> = None;
+    for step in 0..=280 {
+        let bpm = 60.0 + f64::from(step) * 0.5;
+        let eighth_us = 60e6 / bpm / 2.0;
+        let fit: f64 = onsets_us
+            .iter()
+            .map(|t| (std::f64::consts::TAU * (t - first) as f64 / eighth_us).cos())
+            .sum();
+        let score = fit * (1.0 - 0.02 * (bpm / 110.0).ln().abs());
+        if best.is_none_or(|(_, s)| score > s) {
+            best = Some((bpm, score));
+        }
+    }
+    best.map(|(bpm, _)| bpm)
 }
 
 /// Der Edit, der die Phrase als Clip anlegt: auf der gewählten MIDI Spur, wenn dort Platz ist,
-/// sonst auf einer neuen MIDI Spur.
+/// sonst auf einer neuen MIDI Spur. Ein Undo Schritt. Der Edit ist noch nicht angewendet, das
+/// Projekt wird nur für die Kennungen verändert.
 pub fn plan_clip(
-    _project: &mut Project,
-    _selected: Option<TrackId>,
-    _phrase: &Phrase,
-    _theme: &Theme,
+    project: &mut Project,
+    selected: Option<TrackId>,
+    phrase: &Phrase,
+    theme: &Theme,
 ) -> Option<ImportAudioEdit> {
-    None
+    if phrase.length == Tick::ZERO {
+        return None;
+    }
+    let end = phrase.start.saturating_add(phrase.length);
+    let fits = |id: TrackId| {
+        project.track(id).is_some_and(|t| {
+            t.kind == TrackKind::Midi
+                && !t
+                    .clips
+                    .iter()
+                    .any(|c| c.start < end && phrase.start < c.end())
+        })
+    };
+    let existing = selected.filter(|id| fits(*id));
+    let new_track = if existing.is_none() {
+        Some(new_track_edit(project, TrackKind::Midi, theme).track)
+    } else {
+        None
+    };
+    let track = existing.or(new_track.as_ref().map(|t| t.id))?;
+    let clip = Clip {
+        id: project.next_clip_id(),
+        start: phrase.start,
+        length: phrase.length,
+        offset: Tick::ZERO,
+        name: "Erfasst".to_owned(),
+        color: None,
+        content: ClipContent::Midi {
+            notes: phrase.notes.clone(),
+        },
+    };
+    Some(ImportAudioEdit {
+        entries: vec![ImportEntry {
+            new_track,
+            insert_after: None,
+            rename: None,
+            track,
+            clip,
+        }],
+    })
 }
 
 /// Statusmeldung nach dem Erfassen.
-pub fn status_text(_phrase: Option<&Phrase>) -> String {
-    String::new()
+pub fn status_text(phrase: Option<&Phrase>) -> String {
+    let Some(phrase) = phrase else {
+        return "Nichts zu erfassen: keine Noten gespielt".to_owned();
+    };
+    let n = phrase.notes.len();
+    let mut text = format!("{n} {} erfasst", if n == 1 { "Note" } else { "Noten" });
+    if let Some(bpm) = phrase.tempo {
+        text.push_str(&format!(", Tempo etwa {} BPM", bpm.round()));
+    }
+    text
 }
 
 #[cfg(test)]
