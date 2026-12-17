@@ -4,13 +4,22 @@
 //! mit Frist ([`scanner`], Kind Seite in [`clap_scan`] und `rustdaw-plugin-scan`), Cache und
 //! Sperrliste ([`cache`]) und eine Suche über alles ([`catalog`]). Nichts davon läuft im Audio
 //! Thread.
+//!
+//! Stufe 2: ein Host Prozess je Plugin Instanz (`rustdaw-plugin-host`, Kind Seite in
+//! [`plugin_host`]) mit geteiltem Speicher für Audio ([`shm`]) und einem Steuerkanal
+//! ([`control`]). Die DAW Seite ist [`client`], dessen [`client::PluginAudio::process`] im Audio
+//! Thread laufen darf.
 
 pub mod cache;
 pub mod catalog;
 pub mod clap_scan;
+pub mod client;
+pub mod control;
 pub mod discover;
 pub mod info;
+pub mod plugin_host;
 pub mod record;
 pub mod scanner;
+pub mod shm;
 
 pub use info::{AudioPortsSummary, PluginFormat, PluginInfo, PluginKind};

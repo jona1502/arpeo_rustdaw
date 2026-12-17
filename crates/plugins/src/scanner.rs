@@ -78,16 +78,22 @@ impl ScanCommand {
 /// (installiert, `target/debug/gui`) und, wenn `exe` in `deps` oder `examples` liegt (Tests und
 /// Beispiele von Cargo), einen Ordner höher.
 pub fn scanner_candidates(exe: &Path) -> Vec<PathBuf> {
+    bin_candidates(exe, SCANNER_BIN)
+}
+
+/// Orte, an denen das Hilfsprogramm `name` zu `exe` liegen kann, wie bei
+/// [`scanner_candidates`].
+pub fn bin_candidates(exe: &Path, name: &str) -> Vec<PathBuf> {
     let Some(dir) = exe.parent() else {
         return Vec::new();
     };
-    let mut out = vec![dir.join(SCANNER_BIN)];
+    let mut out = vec![dir.join(name)];
     let in_cargo_subdir = matches!(
         dir.file_name().and_then(|n| n.to_str()),
         Some("deps" | "examples")
     );
     if in_cargo_subdir && let Some(up) = dir.parent() {
-        out.push(up.join(SCANNER_BIN));
+        out.push(up.join(name));
     }
     out
 }
