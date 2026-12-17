@@ -3,4 +3,5 @@
 pub mod effect;
 pub mod effect_fx;
 pub mod effect_logic;
+pub mod eq_plot;
 pub mod send;

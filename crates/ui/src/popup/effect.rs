@@ -5,11 +5,13 @@
 //! damit auch der Mixer Fenster öffnen kann. Die Fenster ändern kein Projekt selbst: Bypass
 //! und Entfernen gehen als Edits über die Shell (`effect_bypass`, `effect_remove`).
 //!
-//! EQ, Delay, Reverb und Limiter zeigen echte Drehregler ([`crate::popup::effect_fx`]) nach der
-//! Parametertabelle der Engine. Die Werte sind Zustand der Oberfläche je Platz
+//! Die eingebauten Effekte zeigen echte Drehregler ([`crate::popup::effect_fx`]) nach der
+//! Parametertabelle der Engine, der EQ dazu die Kurve mit Live Spektrum
+//! ([`crate::popup::eq_plot`], ADR 0050). Die Werte sind Zustand der Oberfläche je Platz
 //! ([`crate::fx_values`], nicht im Modell, nicht rückgängig zu machen). Jede Änderung geht über
-//! [`crate::link::EngineLink::set_insert_param`] an die Engine (ADR 0019, Nachtrag Inserts der
-//! Plan Spuren), Art und Bypass kommen mit dem Song Stand.
+//! [`crate::link::EngineLink::set_insert_param`] an die Engine, bei Spuren wie beim Master (ADR
+//! 0019, Nachträge Inserts der Plan Spuren und Master Inserts), Art und Bypass kommen mit dem
+//! Song Stand. Nur Fenster ohne eingebauten Effekt tragen einen Hinweis, dass nichts wirkt.
 
 use std::collections::HashMap;
 
@@ -24,9 +26,10 @@ use crate::assets::{Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
+use crate::link::SpectrumFrame;
 use crate::popup::effect_fx::{KnobSet, fx_body};
 use crate::popup::effect_logic::{
-    EFFECT_TITLE_H, EFFECT_W, EffectInfo, EffectWindows, Key, param_labels,
+    EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, param_labels, window_size,
 };
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -75,6 +78,7 @@ impl EffectLayer {
     /// haben keine Regler.
     pub fn prepare(&mut self, infos: &[(Key, EffectInfo)], theme: &Theme, cx: &mut Context<Shell>) {
         for (key, info) in infos {
+            self.windows.set_size(*key, window_size(&info.effect));
             let Some(kind) = FxKind::from_name(&info.effect) else {
                 self.knobs.remove(key);
                 continue;
@@ -104,8 +108,42 @@ impl EffectLayer {
         if !self.values.set(key, kind, index, value) {
             return None;
         }
+        let value = self.values.values(key, kind).get(index).copied();
+        if let (Some(set), Some(value)) = (self.knobs.get(&key), value) {
+            set.sync_plot(index, value, cx);
+        }
         cx.notify();
-        self.values.values(key, kind).get(index).copied()
+        value
+    }
+
+    /// Das oberste offene Fenster mit EQ Kurve, dessen Spektrum die Engine liefern soll.
+    pub fn spectrum_key(&self) -> Option<Key> {
+        self.windows
+            .keys()
+            .iter()
+            .rev()
+            .copied()
+            .find(|k| self.knobs.get(k).is_some_and(|set| set.plot.is_some()))
+    }
+
+    /// Gibt der Kurve des Fensters `key` das neue Spektrum, oder keines, wenn nichts kam.
+    pub fn tick_spectrum(
+        &mut self,
+        key: Key,
+        frame: Option<&SpectrumFrame>,
+        dt: f32,
+        cx: &mut Context<Shell>,
+    ) {
+        if let Some(plot) = self.knobs.get(&key).and_then(|set| set.plot.as_ref()) {
+            plot.update(cx, |p, cx| p.tick(frame, dt, cx));
+        }
+    }
+
+    /// Lässt die Kurve des Fensters `key` das Spektrum vergessen.
+    pub fn clear_spectrum(&mut self, key: Key, cx: &mut Context<Shell>) {
+        if let Some(plot) = self.knobs.get(&key).and_then(|set| set.plot.as_ref()) {
+            plot.update(cx, |p, cx| p.clear_spectrum(cx));
+        }
     }
 
     /// Ein Regler im Inspektor des Vollbild Mixers hat einen neuen Wert: wie [`Self::set_param`],
@@ -232,7 +270,16 @@ impl EffectLayer {
                 continue;
             };
             let fx = self.knobs.get(key).map(|set| (set, &self.values));
-            out.push(effect_window(*key, info, pos, focus, fx, theme, cx));
+            let width = self.windows.size(*key).0;
+            out.push(effect_window(
+                *key,
+                info,
+                (pos, width),
+                focus,
+                fx,
+                theme,
+                cx,
+            ));
         }
         if self.drag.is_some() {
             out.push(drag_surface(window, cx));
@@ -308,7 +355,7 @@ fn drag_surface(window: &Window, cx: &mut Context<Shell>) -> AnyElement {
 fn effect_window(
     key: Key,
     info: &EffectInfo,
-    pos: (f32, f32),
+    (pos, width): ((f32, f32), f32),
     focus: &FocusHandle,
     fx: Option<(&KnobSet, &FxValues)>,
     theme: &Theme,
@@ -434,10 +481,8 @@ fn effect_window(
         )
         .child("Entfernen");
     let (content, hint) = match fx {
-        Some((set, values)) => (
-            fx_body(key, set, values, &t, cx),
-            "Werte gelten nur in dieser Sitzung und wirken noch nicht auf den Klang.",
-        ),
+        // Die Werte erreichen den Klang, bei Spuren und Master: kein Hinweis.
+        Some((set, values)) => (fx_body(key, set, values, &t, cx), None),
         None => (
             param_labels(&info.effect)
                 .iter()
@@ -468,7 +513,7 @@ fn effect_window(
                     },
                 )
                 .into_any_element(),
-            "Regler folgen, sobald die Engine den Effekt liefert (Spur A).",
+            Some("Regler folgen, sobald die Engine den Effekt liefert (Spur A)."),
         ),
     };
     let body = div()
@@ -491,7 +536,7 @@ fn effect_window(
                         .min_w_0()
                         .text_size(px(FONT_SMALL))
                         .text_color(muted)
-                        .child(hint),
+                        .children(hint),
                 )
                 .child(remove),
         );
@@ -502,7 +547,7 @@ fn effect_window(
         .occlude()
         .flex()
         .flex_col()
-        .w(px(EFFECT_W))
+        .w(px(width))
         .rounded(px(POPUP_RADIUS))
         .border_1()
         .border_color(Hsla::from(t.border_strong))

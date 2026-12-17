@@ -120,6 +120,7 @@
 //! Die Rauschunterdrueckung (`Denoise`) verzoegert um ihre FFT Groesse (1024 Frames, rund 21 ms
 //! bei 48 kHz), auch das wird nicht ausgeglichen.
 
+use crate::analysis::Probe;
 use rustdaw_dsp::bitcrusher::Bitcrusher;
 use rustdaw_dsp::chorus::Chorus;
 use rustdaw_dsp::compressor::{Compressor, DetectorMode};
@@ -476,6 +477,8 @@ pub struct InsertChain {
     dry_r: [f32; FADE_BLOCK],
     /// Ob schon ein Frame verarbeitet wurde. Bis dahin schaltet der Bypass ohne Ueberblendung.
     primed: bool,
+    /// Die Analyse Sonde, wenn ein Fenster einen Platz dieser Kette anfordert (ADR 0050).
+    probe: Option<Box<Probe>>,
 }
 
 impl InsertChain {
@@ -493,7 +496,19 @@ impl InsertChain {
             dry_l: [0.0; FADE_BLOCK],
             dry_r: [0.0; FADE_BLOCK],
             primed: false,
+            probe: None,
         }
+    }
+
+    /// Setzt die Analyse Sonde in diese Kette, nur ein Zeigertausch. Gibt eine schon sitzende
+    /// Sonde zurueck.
+    pub(crate) fn attach_probe(&mut self, probe: Box<Probe>) -> Option<Box<Probe>> {
+        self.probe.replace(probe)
+    }
+
+    /// Nimmt die Analyse Sonde aus dieser Kette.
+    pub(crate) fn detach_probe(&mut self) -> Option<Box<Probe>> {
+        self.probe.take()
     }
 
     /// Art des Platzes, `None` bei leerem Platz oder Index ausserhalb.
@@ -676,12 +691,19 @@ impl InsertChain {
             slots,
             dry_l,
             dry_r,
+            probe,
             ..
         } = self;
-        for s in slots.iter_mut() {
+        for (index, s) in slots.iter_mut().enumerate() {
             let Some(fx) = s.fx.as_deref_mut() else {
                 continue;
             };
+            // Die Sonde merkt sich den Eingang dieses Platzes und schreibt ihn nach dem Platz
+            // zusammen mit dem Ausgang weg.
+            let mut probed = probe.as_deref_mut().filter(|p| p.slot == index);
+            if let Some(p) = probed.as_deref_mut() {
+                p.capture_pre(left, right);
+            }
             let mut done = 0;
             // Ueberblendung in Stuecken, so lang wie der Puffer fuer das Trockensignal.
             while done < n && !s.wet.is_settled() {
@@ -711,6 +733,9 @@ impl InsertChain {
                 && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
             {
                 run_fx(fx, s.sidechain, l, r, key_l, key_r, done);
+            }
+            if let Some(p) = probed {
+                p.write_post(left, right);
             }
         }
     }

@@ -48,6 +48,7 @@ pub mod record_port;
 pub mod rt_priority;
 #[cfg(feature = "gui")]
 pub mod song_port;
+pub mod spectrum_port;
 #[cfg(feature = "audio")]
 pub mod stream_host;
 pub mod stream_source;

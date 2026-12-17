@@ -18,6 +18,7 @@ pub mod design;
 pub mod dnd;
 pub mod dock;
 pub mod eq_curve;
+pub mod eq_view;
 pub mod focus_guard;
 pub mod fx_params;
 pub mod fx_values;

@@ -563,6 +563,16 @@ impl ShellState {
         self.link.save_audio_log();
     }
 
+    /// Wählt den Platz, dessen Spektrum die Engine liefert, siehe [`EngineLink::set_analyzer`].
+    pub fn set_analyzer(&mut self, target: Option<Key>) {
+        self.link.set_analyzer(target);
+    }
+
+    /// Das neue Spektrum des gewählten Platzes, siehe [`EngineLink::poll_spectrum`].
+    pub fn poll_spectrum(&mut self) -> Option<crate::link::SpectrumFrame> {
+        self.link.poll_spectrum()
+    }
+
     /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
     pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
         self.link.poll_live_take()
@@ -713,6 +723,8 @@ pub struct Shell {
     /// das Fenster für den Fokus).
     shortcuts_requested: bool,
     /// Hält den Timer am Leben, mit der Shell endet auch er.
+    /// Der Platz, dessen Spektrum die Engine gerade liefert (ein offenes EQ Fenster).
+    analyzed: Option<Key>,
     _poller: Task<()>,
 }
 
@@ -935,6 +947,7 @@ impl Shell {
             song_feed: SongFeed::default(),
             clip_loads: ClipLoadFeed::default(),
             load_frame: Instant::now(),
+            analyzed: None,
             _poller: poller,
         }
     }
@@ -971,6 +984,7 @@ impl Shell {
         self.sync_typing(cx);
         self.sync_midi(cx);
         self.sync_live_take(cx);
+        self.sync_spectrum(dt, cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         let expired = self
@@ -2263,9 +2277,27 @@ impl Shell {
         }
     }
 
+    /// Gleicht den Abgriff der Engine mit dem obersten offenen EQ Fenster ab und gibt dessen
+    /// Kurve das neue Spektrum. Ohne offenes EQ Fenster ist der Abgriff aus und nichts rechnet
+    /// (ADR 0050).
+    fn sync_spectrum(&mut self, dt: f32, cx: &mut Context<Self>) {
+        let wanted = self.effects.spectrum_key();
+        if wanted != self.analyzed {
+            if let Some(old) = self.analyzed {
+                self.effects.clear_spectrum(old, cx);
+            }
+            self.analyzed = wanted;
+            self.state.set_analyzer(wanted);
+        }
+        if let Some(key) = wanted {
+            let frame = self.state.poll_spectrum();
+            self.effects.tick_spectrum(key, frame.as_ref(), dt, cx);
+        }
+    }
+
     /// Ein Regler im Inspektor des Vollbild Mixers hat einen neuen Wert: wie im Effektfenster,
     /// dazu folgt der Regler eines offenen Fensters.
-    fn set_inspector_param(
+    pub(crate) fn set_inspector_param(
         &mut self,
         key: Key,
         kind: FxKind,
@@ -3509,6 +3541,44 @@ mod tests {
         state.set_insert_param((InsertOwner::Master, 4), FxKind::Delay, 1, 0.4);
         assert_eq!(probe.master_params(), vec![(4, FxKind::Delay, 1, 0.4)]);
         assert!(probe.insert_params().is_empty(), "nicht der Spur Weg");
+    }
+
+    #[test]
+    fn eq_knobs_of_tracks_and_master_reach_the_engine_like_any_effect() {
+        let probe = RecordingLink::new();
+        let mut state = ShellState::new(Box::new(probe.clone()));
+        // Band 2, Gain (Index 8) und "Band an" des Bandes 4 (Index 19).
+        state.set_insert_param((InsertOwner::Track(TrackId(2)), 0), FxKind::Eq, 8, 6.0);
+        state.set_insert_param((InsertOwner::Track(TrackId(2)), 0), FxKind::Eq, 19, 0.0);
+        state.set_insert_param((InsertOwner::Master, 1), FxKind::Eq, 8, -3.0);
+        assert_eq!(
+            probe.insert_params(),
+            vec![
+                (TrackId(2), 0, FxKind::Eq, 8, 6.0),
+                (TrackId(2), 0, FxKind::Eq, 19, 0.0)
+            ]
+        );
+        assert_eq!(probe.master_params(), vec![(1, FxKind::Eq, 8, -3.0)]);
+    }
+
+    #[test]
+    fn the_analyzer_target_and_spectra_pass_through_without_history() {
+        let probe = RecordingLink::new();
+        let mut state = ShellState::new(Box::new(probe.clone()));
+        let key = (InsertOwner::Track(TrackId(3)), 2);
+        assert_eq!(state.poll_spectrum(), None);
+        state.set_analyzer(Some(key));
+        let frame = crate::link::SpectrumFrame {
+            sample_rate: 48_000.0,
+            pre_db: vec![-60.0; 3],
+            post_db: vec![-50.0; 3],
+        };
+        probe.push_spectrum(frame.clone());
+        assert_eq!(state.poll_spectrum(), Some(frame));
+        assert_eq!(state.poll_spectrum(), None);
+        state.set_analyzer(None);
+        assert_eq!(probe.analyzers(), vec![Some(key), None]);
+        assert!(!state.history().can_undo());
     }
 
     #[test]

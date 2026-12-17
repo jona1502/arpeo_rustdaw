@@ -51,6 +51,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0047 | Kleine Puffer: 16 und 32 Frames, PIPEWIRE_LATENCY, Rückfall | [0047-kleine-puffer.md](0047-kleine-puffer.md) |
 | 0048 | Takt Ausrichtung (Vorschlag) | [0048-takt-ausrichtung.md](0048-takt-ausrichtung.md) |
 | 0049 | Rauschunterdrückung als eingebauter Insert | [0049-rauschunterdrueckung.md](0049-rauschunterdrueckung.md) |
+| 0050 | EQ Analyse: Live Spektrum und greifbare Kurve (Vorschlag, braucht Spur A) | [0050-eq-analyse.md](0050-eq-analyse.md) |
 
 ## Vorlage
 

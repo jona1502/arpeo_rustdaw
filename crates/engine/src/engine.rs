@@ -5,6 +5,7 @@
 //! Regeln fuer alles in `render`, weil es im Audio Thread laeuft.
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
+use crate::analysis::{ANALYSIS_FRAMES, AnalysisTap, ProbeControl, probe_pair};
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::live::{LIVE_BLOCK_EVENTS, LiveNote, LiveNoteInput, LiveNoteReader, live_pair};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
@@ -402,6 +403,10 @@ pub struct Engine {
     tap: TapWriter,
     /// Leseseite des Abgriffs, bis `take_master_tap` sie abholt.
     master_tap: Option<MasterTap>,
+    /// Die Analyse Sonde fuer das Effektfenster (ADR 0050).
+    probe: ProbeControl,
+    /// Leseseite der Sonde, bis `take_analysis_tap` sie abholt.
+    analysis_tap: Option<AnalysisTap>,
     /// Eingang des Monitorings, bis `take_monitor` ihn abholt (ADR 0027).
     monitor_handles: Option<(MonitorInput, MonitorControl)>,
     /// Leseseite des Monitorings.
@@ -462,6 +467,7 @@ impl Engine {
         let (mon_in, mon_ctl, mon_reader) = monitor_pair();
         let (live_in, live_reader) = live_pair();
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
+        let (probe, analysis_tap) = probe_pair(sample_rate, ANALYSIS_FRAMES);
         Self {
             sample_rate,
             bpm: 120.0,
@@ -486,6 +492,8 @@ impl Engine {
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             tap,
             master_tap: Some(reader),
+            probe,
+            analysis_tap: Some(analysis_tap),
             monitor_handles: Some((mon_in, mon_ctl)),
             monitor: mon_reader,
             live_input: Some(live_in),
@@ -544,6 +552,33 @@ impl Engine {
     /// Audio Callback holen. Der zweite Aufruf liefert `None`.
     pub fn take_master_tap(&mut self) -> Option<MasterTap> {
         self.master_tap.take()
+    }
+
+    /// Abgriff fuer die Spektrum Anzeige eines Insert Platzes (ADR 0050), genau einmal. Er
+    /// schreibt nur, solange ein Platz angefordert ist ([`AnalysisTap::set_request`]).
+    pub fn take_analysis_tap(&mut self) -> Option<AnalysisTap> {
+        self.analysis_tap.take()
+    }
+
+    /// Setzt die Analyse Sonde dorthin, wo die Oberflaeche sie angefordert hat. Ein Atomic Load,
+    /// bei einem Wechsel nur Zeigertausch.
+    fn update_probe(&mut self) {
+        let Some((old, want)) = self.probe.changed() else {
+            return;
+        };
+        if let Some((target, _)) = old {
+            let taken = self.chain_mut(target).and_then(InsertChain::detach_probe);
+            self.probe.park(taken);
+        }
+        if let Some((target, slot)) = ProbeControl::target_of(want)
+            && let Some(probe) = self.probe.take(slot)
+        {
+            let back = match self.chain_mut(target) {
+                Some(chain) => chain.attach_probe(probe),
+                None => Some(probe),
+            };
+            self.probe.park(back);
+        }
     }
 
     /// Zweiter Abgriff mit denselben Frames wie `take_master_tap`, eigener Ring und eigener
@@ -786,6 +821,7 @@ impl Engine {
             }
         }
         self.drain_commands();
+        self.update_probe();
 
         // Ziele einmal pro Block, die Rampen laufen je Sample darauf zu. Ein Ziel, das sich nicht
         // geaendert hat, laesst eine laufende Rampe weiterlaufen.

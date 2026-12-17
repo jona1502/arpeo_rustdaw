@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "audio")]
 use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
-    Command as EngineCommand, CommandSender, Engine, InsertKind, LiveNote, LiveNoteInput,
-    MasterTap, MeterReader, MeterReading, MonitorControl, MonitorInput, PositionReader,
-    SongPosition, demo_engine,
+    AnalysisTap, Command as EngineCommand, CommandSender, Engine, InsertKind, InsertTarget,
+    LiveNote, LiveNoteInput, MasterTap, MeterReader, MeterReading, MonitorControl, MonitorInput,
+    PositionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -32,6 +32,7 @@ use crate::input_channels::InputChannels;
 use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::midi_input::{MidiBackend, MidiHub, NoMidi};
 use crate::plan_link::PlanInbox;
+use crate::spectrum_port::{Spectrum, SpectrumPort};
 #[cfg(feature = "audio")]
 use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
 
@@ -628,6 +629,8 @@ pub struct EngineHandle {
     position: PositionReader,
     tap: Option<MasterTap>,
     capture_tap: Option<MasterTap>,
+    /// Abgriff für die Spektrum Anzeige des EQ Fensters (ADR 0050).
+    analysis: Option<AnalysisTap>,
     sample_rate: u32,
     /// Verzögerung des Master Begrenzers in Frames.
     latency: usize,
@@ -676,6 +679,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let monitor = engine.take_monitor();
     let live = engine.take_live_notes();
     let capture_tap = engine.take_capture_tap();
+    let analysis = engine.take_analysis_tap();
     (
         engine,
         EngineHandle {
@@ -688,6 +692,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
             position,
             tap,
             capture_tap,
+            analysis,
             // `as` sättigt, eine Rate ist nie negativ oder größer als `u32`.
             sample_rate: sample_rate.round() as u32,
         },
@@ -747,6 +752,11 @@ pub struct BridgeCore {
     capture_worker: Option<CaptureWorker>,
     /// Zweiter Abgriff der aktuellen Engine, solange kein Logger ihn hat.
     capture_tap: Option<MasterTap>,
+    /// Spektrum des Platzes, den ein EQ Fenster anzeigt (ADR 0050).
+    spectrum: Option<SpectrumPort>,
+    /// Der gewünschte Platz: Spur (`None` ist der Master) und Platz. Die Kette der Spur kann
+    /// sich mit jedem Plan ändern, deshalb wird sie bei jedem Abruf neu aufgelöst.
+    analyzer: Option<(Option<TrackId>, usize)>,
     /// Gewünschte Minuten des Audio Loggers, 0 ist aus.
     audio_log_minutes: u32,
     /// Ob eine Aufnahme des Masters läuft.
@@ -827,6 +837,8 @@ impl BridgeCore {
             loudness_tap: engine.take_master_tap(),
             capture_worker: None,
             capture_tap: engine.take_capture_tap(),
+            spectrum: engine.take_analysis_tap().map(SpectrumPort::new),
+            analyzer: None,
             audio_log_minutes: 0,
             master_take_active: false,
             master_take_starts: VecDeque::new(),
@@ -896,6 +908,9 @@ impl BridgeCore {
             (Some(worker), Some(tap)) => worker.attach(tap),
             (_, tap) => self.capture_tap = tap,
         }
+        // Das Spektrum gehört zur Engine, der gewünschte Platz bleibt und wird beim nächsten
+        // Abruf wieder angefordert.
+        self.spectrum = handle.analysis.map(SpectrumPort::new);
         self.last_position = None;
         self.resume = None;
         // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
@@ -1284,6 +1299,36 @@ impl BridgeCore {
         if let Some(plans) = &mut self.plans {
             plans.set_insert_param(&mut self.tx, track, slot, kind, param, value);
         }
+    }
+
+    /// Wählt den Insert Platz, dessen Spektrum das EQ Fenster zeigt: Spur (`None` ist der Master)
+    /// und Platz, `None` schaltet den Abgriff der Engine aus (ADR 0050).
+    pub fn set_analyzer(&mut self, target: Option<(Option<TrackId>, usize)>) {
+        self.analyzer = target;
+        self.apply_analyzer();
+    }
+
+    /// Fordert bei der Engine an, was gewünscht ist: eine Spur ohne Kette gibt es nicht, dann
+    /// bleibt der Abgriff aus.
+    fn apply_analyzer(&mut self) {
+        let request = self.analyzer.and_then(|(track, slot)| match track {
+            None => Some((InsertTarget::Master, slot)),
+            Some(track) => {
+                let chain = self.plans.as_ref()?.insert_chain(track)?;
+                Some((InsertTarget::Plan(chain), slot))
+            }
+        });
+        if let Some(port) = &mut self.spectrum {
+            port.set_request(request);
+        }
+    }
+
+    /// Das neue Spektrum des gewählten Platzes, wenn eines fällig ist.
+    pub fn poll_spectrum(&mut self) -> Option<Spectrum> {
+        if self.analyzer.is_some() {
+            self.apply_analyzer();
+        }
+        self.spectrum.as_mut()?.poll()
     }
 
     /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.
@@ -1765,6 +1810,27 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             frames_per_peak: b.frames_per_peak,
             peaks: b.peaks,
             lost: b.lost,
+        })
+    }
+
+    fn set_analyzer(
+        &mut self,
+        target: Option<(rustdaw_ui::popup::effect_logic::InsertOwner, usize)>,
+    ) {
+        use rustdaw_ui::popup::effect_logic::InsertOwner;
+        let target = target.map(|(owner, slot)| match owner {
+            InsertOwner::Track(id) => (Some(id), slot),
+            InsertOwner::Master => (None, slot),
+        });
+        self.core.borrow_mut().set_analyzer(target);
+    }
+
+    fn poll_spectrum(&mut self) -> Option<rustdaw_ui::link::SpectrumFrame> {
+        let s = self.core.borrow_mut().poll_spectrum()?;
+        Some(rustdaw_ui::link::SpectrumFrame {
+            sample_rate: s.sample_rate,
+            pre_db: s.pre_db,
+            post_db: s.post_db,
         })
     }
 
@@ -3149,6 +3215,73 @@ mod tests {
         assert!(dry > 0.3, "{dry}");
         assert!((limited - 0.8 * ceiling).abs() < 0.01, "{limited}");
         assert_eq!(engine.position().read().plan, 1, "kein neuer Plan");
+    }
+
+    fn eq_on(track: u32, slot: usize) -> crate::insert_sync::TrackInserts {
+        let mut slots = [None; rustdaw_engine::INSERT_SLOTS];
+        slots[slot] = Some((InsertKind::Eq, false));
+        crate::insert_sync::TrackInserts {
+            track: TrackId(track),
+            slots,
+        }
+    }
+
+    #[test]
+    fn eq_knobs_of_a_song_track_go_live_and_change_the_sound() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![eq_on(4, 2)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let flat = last_left(&mut engine, 4800);
+        // Low Shelf (Band 0): Gain ist Parameter 2, +6 dB heben Gleichspannung auf das Doppelte.
+        core.set_insert_param(TrackId(4), 2, InsertKind::Eq, 2, 6.0);
+        let boosted = last_left(&mut engine, 4800);
+        assert!((boosted / flat - 2.0).abs() < 0.05, "{flat} {boosted}");
+        // Band ausschalten (Parameter 15) nimmt die Anhebung wieder weg.
+        core.set_insert_param(TrackId(4), 2, InsertKind::Eq, 15, 0.0);
+        let off = last_left(&mut engine, 4800);
+        assert!((off - flat).abs() < 0.01, "{flat} {off}");
+        assert_eq!(engine.position().read().plan, 1, "kein neuer Plan");
+    }
+
+    #[test]
+    fn the_analyzer_follows_the_chain_of_a_song_track_and_the_master() {
+        use rustdaw_engine::InsertTarget;
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![eq_on(4, 2)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        assert!(core.poll_spectrum().is_none(), "ohne Wunsch kein Bild");
+        core.set_analyzer(Some((Some(TrackId(4)), 2)));
+        let chain = core
+            .plans
+            .as_ref()
+            .and_then(|p| p.insert_chain(TrackId(4)))
+            .expect("Kette");
+        let _ = last_left(&mut engine, 12_000);
+        let frame = core.poll_spectrum().expect("ein Bild");
+        assert_eq!(frame.sample_rate, SR);
+        assert_eq!(
+            core.spectrum.as_ref().and_then(|p| p.request()),
+            Some((InsertTarget::Plan(chain), 2))
+        );
+        // Eine Spur ohne Kette: der Abgriff bleibt aus.
+        core.set_analyzer(Some((Some(TrackId(99)), 0)));
+        assert_eq!(core.spectrum.as_ref().and_then(|p| p.request()), None);
+        core.set_analyzer(Some((None, 1)));
+        assert_eq!(
+            core.spectrum.as_ref().and_then(|p| p.request()),
+            Some((InsertTarget::Master, 1))
+        );
+        core.set_analyzer(None);
+        assert_eq!(core.spectrum.as_ref().and_then(|p| p.request()), None);
+        assert!(core.poll_spectrum().is_none());
     }
 
     #[test]

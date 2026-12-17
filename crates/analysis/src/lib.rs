@@ -10,6 +10,7 @@ pub mod chord_labels;
 pub mod chords;
 pub mod live_loudness;
 pub mod peak_cache;
+pub mod spectrum;
 pub mod theory;
 pub mod transients;
 

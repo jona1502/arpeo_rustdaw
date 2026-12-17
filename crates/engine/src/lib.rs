@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod engine;
 pub mod graph;
 pub mod insert;
@@ -12,6 +13,7 @@ pub mod position;
 mod stream;
 pub mod tap;
 
+pub use analysis::{ANALYSIS_FRAMES, AnalysisTap};
 pub use engine::{
     COMMAND_CAPACITY, Command, CommandQueueFull, CommandReceiver, CommandSender, Engine,
     NOTE_RELEASE_SECONDS, PARAM_RAMP_MS, PLAN_CAPACITY, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS, STEPS,

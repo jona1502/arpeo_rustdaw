@@ -1443,3 +1443,57 @@ fn streamed_regions_with_seek_loop_and_swaps_neither_allocate_nor_free() {
     assert_eq!(freed, 0);
     unmeasured(|| tx.reclaim());
 }
+
+#[test]
+fn the_analysis_tap_neither_allocates_nor_frees_while_moving_and_overflowing() {
+    use rustdaw_engine::{InsertKind, InsertTarget};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let mut tap = engine.take_analysis_tap().unwrap();
+    tx.send(Command::SetBpm(400.0)).unwrap();
+    for step in 0..16 {
+        tx.send(Command::SetStep {
+            track: 0,
+            step,
+            on: true,
+        })
+        .unwrap();
+    }
+    for (target, slot) in [(InsertTarget::Master, 0), (InsertTarget::Track(0), 1)] {
+        tx.send(Command::SetInsertKind {
+            target,
+            slot,
+            kind: Some(InsertKind::Eq),
+        })
+        .unwrap();
+    }
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    let mut read = vec![0.0f32; 2 * 4096];
+    engine.render(&mut small);
+    let (before, freed) = (allocs(), frees());
+    let mut got = 0;
+    for i in 0..300 {
+        // Das Ziel wechselt, der Ring laeuft zwischendurch voll und wird nur selten gelesen.
+        tap.set_request(match i % 7 {
+            0 => None,
+            1..=3 => Some((InsertTarget::Master, 0)),
+            _ => Some((InsertTarget::Track(0), 1)),
+        });
+        engine.render(&mut small);
+        engine.render(&mut large);
+        if i % 40 == 39 {
+            got += tap.read(&mut read);
+        }
+    }
+    assert_eq!(allocs(), before);
+    assert_eq!(frees(), freed);
+    assert!(got > 0);
+    unmeasured(|| drop(tap));
+    let before = allocs();
+    for _ in 0..20 {
+        engine.render(&mut large);
+    }
+    assert_eq!(allocs(), before);
+}
