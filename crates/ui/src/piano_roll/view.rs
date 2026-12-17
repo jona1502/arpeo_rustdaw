@@ -7,8 +7,16 @@
 //! [`PianoRollView::set_clip`] zurück, das die lokale Kopie überschreibt. Beim Ziehen (Verschieben,
 //! Länge, Velocity) ändert sich nur die lokale Vorschau, gemeldet wird einmal beim Loslassen.
 //!
-//! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Akkord einen
-//! ganzen Akkord. Die Kopfleiste schaltet Grundton, Skala und Akkord per Klick weiter. Ghost
+//! Bedienung: Doppelklick auf eine leere Stelle setzt eine Note, bei gewähltem Stempel einen
+//! ganzen Akkord (alle Akkordarten der Theorie oder der leitereigene Akkord der angeklickten
+//! Stufe, [`super::stamp`]). Ziehen im leeren Raster spannt ein Gummiband auf, Umschalt fügt die
+//! Treffer zur Auswahl hinzu, Umschalt+Klick auf eine Note schaltet sie um, ein Doppelklick auf
+//! eine Taste der Klaviatur wählt alle Noten dieser Tonhöhe ([`super::selection`]). Der Längenzug
+//! am Rand einer gewählten Note ändert alle gewählten Noten um dieselbe Differenz. Die Skalen
+//! Sperre (Knopf "Sperre", Logik in [`super::lock`]) rastet neu gesetzte, verschobene und mit den
+//! Pfeilen transponierte Noten auf die Skala ein, Noten außerhalb tragen einen Streifen, und
+//! "An Skala anpassen" (Knopf und Befehl) rastet die Auswahl ein. Die Kopfleiste schaltet
+//! Grundton, Skala und Stempel per Klick weiter. Ghost
 //! Notes anderer Clips ([`PianoRollView::set_ghost_notes`]) liegen blass unter den Noten und
 //! lassen sich nicht bearbeiten. Der Knopf "Ghost" (und der Befehl Strg+Umschalt+G) schaltet
 //! sie ein oder aus, der Knopf daneben wählt die Quelle, alle Spuren oder nur die eigene (Logik
@@ -82,6 +90,7 @@ mod keys;
 mod lanes;
 mod mouse;
 mod paint;
+mod scale_lock;
 mod tools;
 mod typing;
 
@@ -99,7 +108,6 @@ use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, TempoMap, Tick, TimeSi
 
 use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
-use super::chords::Chord;
 use super::clipboard::Board;
 use super::geometry::{
     KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_rows, y_to_pitch_clamped,
@@ -109,6 +117,8 @@ use super::ghosts::{Ghost, GhostSettings, visible};
 use super::lanes::LaneTab;
 use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
+use super::selection::{Band, NoteRect};
+use super::stamp::Stamp;
 use super::step_input::StepInput;
 use super::tools::dialog::{ToolKind, ToolSettings};
 use super::typing::RecordSession;
@@ -185,6 +195,20 @@ struct Open {
     notes: Vec<Note>,
 }
 
+/// Ein laufendes Gummiband mit dem letzten Zeigerstand und der Auswahl davor.
+struct BandDrag {
+    band: Band,
+    at: (Tick, u8),
+    previous: Vec<usize>,
+}
+
+impl BandDrag {
+    /// Das Rechteck des Bands bis zum letzten Zeigerstand.
+    fn rect(&self) -> NoteRect {
+        self.band.rect(self.at)
+    }
+}
+
 /// Aufteilung der Fläche der Ansicht.
 #[derive(Clone, Copy, Debug)]
 struct Layout {
@@ -223,11 +247,17 @@ pub struct PianoRollView {
     /// Schalter und Quelle der Ghost Notes. Nur Sitzungszustand, Anfang: an, alle Spuren.
     ghost: GhostSettings,
     /// Akkord Stempel: ist er nicht aus, setzt der Doppelklick den Akkord.
-    chord: Chord,
+    stamp: Stamp,
+    /// Skalen Sperre: neue, verschobene und angepasste Noten rasten auf die Skala der
+    /// Hervorhebung ein, Noten außerhalb tragen eine Markierung. Nur Sitzungszustand.
+    scale_lock: bool,
     track_color: Option<Rgb>,
     /// Länge, mit der eine neue Note entsteht: die zuletzt eingestellte.
     last_length: Option<Tick>,
     drag: Option<Drag>,
+    /// Laufendes Gummiband im leeren Raster: das Band, der letzte Zeigerstand und die Auswahl
+    /// davor (für Escape).
+    band: Option<BandDrag>,
     /// Letzter Zeigerstand des laufenden Zugs, für die Vorschaulinie der Alt Velocity Linie.
     drag_pointer: Option<Pointer>,
     /// Zug am Griff am Clipende: die Länge beim Anfassen. Die Vorschau steht in `open.length`.
@@ -296,12 +326,14 @@ impl PianoRollView {
                 meter: TimeSig::COMMON,
             },
             scale: ScaleSetting::default(),
-            chord: Chord::Off,
+            stamp: Stamp::Off,
+            scale_lock: false,
             ghosts: Vec::new(),
             ghost: GhostSettings::default(),
             track_color: None,
             last_length: None,
             drag: None,
+            band: None,
             drag_pointer: None,
             clip_drag: None,
             hover_edge: false,
@@ -335,6 +367,7 @@ impl PianoRollView {
     /// scrollt auf die Noten (ohne Noten auf C4). Meldet kein Ereignis.
     pub fn set_clip(&mut self, clip: Option<(TrackId, Clip)>, cx: &mut Context<Self>) {
         self.drag = None;
+        self.band = None;
         self.clip_drag = None;
         self.hover_note = None;
         let mut midi = clip.and_then(|(track, clip)| match clip.content {
@@ -595,6 +628,8 @@ impl Render for PianoRollView {
             step_cursor: self.step_mode.then(|| self.step.cursor()),
             pressed: self.typing.held_pitches(),
             show_names: self.show_names,
+            band: self.band.as_ref().map(BandDrag::rect),
+            out_of_scale: self.marked_out_of_scale(),
             velocity_line: self
                 .drag
                 .as_ref()

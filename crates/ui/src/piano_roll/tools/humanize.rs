@@ -1,4 +1,4 @@
-//! Humanisieren: zufälliger Zeit und Velocity Versatz mit festem Startwert.
+//! Humanisieren: zufälliger Zeit, Velocity und Längen Versatz mit festem Startwert.
 //!
 //! Der Zufall kommt aus einem kleinen eigenen Zahlengenerator (SplitMix64), damit dieselben
 //! Einstellungen mit demselben Startwert immer dieselben Noten ergeben und keine Abhängigkeit
@@ -16,6 +16,8 @@ pub struct HumanizeOptions {
     pub timing: u32,
     /// Größter Velocity Versatz, nach oben und unten.
     pub velocity: u8,
+    /// Größte Längenänderung in Prozent der Länge, längere und kürzere Noten.
+    pub length_percent: u8,
     /// Startwert des Zahlengenerators.
     pub seed: u64,
 }
@@ -39,21 +41,31 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// Ganze Zahl in `-max..=max`, bei `max == 0` immer 0.
+    /// Ganze Zahl in `-max..=max`, bei `max == 0` immer 0, und zieht immer genau eine Zahl.
     pub fn offset(&mut self, max: u32) -> i64 {
+        // Die Zahl wird auch bei `max == 0` gezogen, damit die Folge nicht davon abhängt,
+        // welche Einstellung null ist.
+        let raw = self.next_u64();
         if max == 0 {
             return 0;
         }
         let span = u64::from(max) * 2 + 1;
-        i64::try_from(self.next_u64() % span).unwrap_or(0) - i64::from(max)
+        i64::try_from(raw % span).unwrap_or(0) - i64::from(max)
     }
+}
+
+/// Die Länge um `percent` Prozent (auch negativ) geändert, mindestens ein Tick.
+fn scaled_length(length: Tick, percent: i64) -> Tick {
+    let scaled = i128::from(length.0) * i128::from(100 + percent) / 100;
+    Tick(u64::try_from(scaled.max(1)).unwrap_or(length.0))
 }
 
 /// Humanisiert die Noten an `targets`, `selected` bleibt die Auswahl.
 ///
-/// Der Anfang bleibt in `0..clip_len` (die letzte Stelle ist `clip_len - 1`), die Länge bleibt,
-/// die Velocity bleibt in 1 bis 127. Pro Note werden immer zwei Zahlen gezogen, damit der
-/// Versatz einer Note nicht davon abhängt, welche Einstellung null ist.
+/// Der Anfang bleibt in `0..clip_len` (die letzte Stelle ist `clip_len - 1`), die Velocity bleibt
+/// in 1 bis 127, die Länge ändert sich um höchstens `length_percent` Prozent und bleibt
+/// mindestens ein Tick. Pro Note werden immer drei Zahlen gezogen, damit der Versatz einer Note
+/// nicht davon abhängt, welche Einstellung null ist.
 pub fn humanize(
     notes: &[Note],
     targets: &[usize],
@@ -61,7 +73,7 @@ pub fn humanize(
     opts: HumanizeOptions,
     clip_len: Tick,
 ) -> Edited {
-    if opts.timing == 0 && opts.velocity == 0 {
+    if opts.timing == 0 && opts.velocity == 0 && opts.length_percent == 0 {
         return rebuild(notes, &[], selected);
     }
     let last_start = i128::from(clip_len.0.saturating_sub(1));
@@ -72,11 +84,13 @@ pub fn humanize(
             let note = *notes.get(i)?;
             let dt = rng.offset(opts.timing);
             let dv = rng.offset(u32::from(opts.velocity));
+            let dl = rng.offset(u32::from(opts.length_percent));
             let start = (i128::from(note.start.0) + i128::from(dt)).clamp(0, last_start);
             let velocity = (i64::from(note.velocity) + dv).clamp(1, 127);
             let out = Note {
                 start: Tick(u64::try_from(start).unwrap_or(0)),
                 velocity: u8::try_from(velocity).unwrap_or(note.velocity),
+                length: scaled_length(note.length, dl),
                 ..note
             };
             Some((i, out))
@@ -104,7 +118,15 @@ mod tests {
         HumanizeOptions {
             timing,
             velocity,
+            length_percent: 0,
             seed,
+        }
+    }
+
+    fn with_length(percent: u8, seed: u64) -> HumanizeOptions {
+        HumanizeOptions {
+            length_percent: percent,
+            ..opts(0, 0, seed)
         }
     }
 
@@ -198,5 +220,48 @@ mod tests {
         assert!(out.notes.contains(&notes[2]));
         assert_ne!(out.notes[1], notes[1]);
         assert_eq!(out.selected, vec![0, 1]);
+    }
+
+    #[test]
+    fn length_changes_stay_within_the_percentage_and_never_reach_zero() {
+        let notes = many();
+        let out = humanize(&notes, &all(&notes), &[], with_length(30, 3), LEN);
+        let lengths: Vec<u64> = out.notes.iter().map(|x| x.length.0).collect();
+        assert!(
+            lengths.iter().all(|l| (70..=130).contains(l)),
+            "{lengths:?}"
+        );
+        assert!(lengths.iter().any(|l| *l < 100) && lengths.iter().any(|l| *l > 100));
+        // Anfang und Velocity bleiben, wenn nur die Länge gewürfelt wird.
+        assert!(
+            out.notes
+                .iter()
+                .zip(&notes)
+                .all(|(a, b)| a.start == b.start)
+        );
+        assert!(out.notes.iter().all(|x| x.velocity == 64));
+        // 100 Prozent können die Länge bis auf einen Tick drücken, nie auf null.
+        let short = vec![Note {
+            length: Tick(3),
+            ..n(1000, 64)
+        }];
+        for seed in 0..80 {
+            let out = humanize(&short, &[0], &[], with_length(100, seed), LEN);
+            assert!(out.notes.iter().all(|x| x.length.0 >= 1));
+        }
+    }
+
+    #[test]
+    fn the_length_draw_does_not_disturb_timing_and_velocity() {
+        let notes = many();
+        let plain = humanize(&notes, &all(&notes), &[], opts(20, 15, 5), LEN);
+        let long = HumanizeOptions {
+            length_percent: 40,
+            ..opts(20, 15, 5)
+        };
+        let both = humanize(&notes, &all(&notes), &[], long, LEN);
+        let strip =
+            |v: &[Note]| -> Vec<(u64, u8)> { v.iter().map(|x| (x.start.0, x.velocity)).collect() };
+        assert_eq!(strip(&plain.notes), strip(&both.notes));
     }
 }

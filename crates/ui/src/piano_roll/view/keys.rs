@@ -4,8 +4,11 @@
 use gpui::{Context, KeyDownEvent, KeyUpEvent, Modifiers};
 use rustdaw_model::Note;
 
-use super::super::clipboard::{block_end, copy_selection, duplicate, nudge, paste, select_all};
+use super::super::clipboard::{
+    block_end, copy_selection, duplicate, nudge_locked, paste, select_all,
+};
 use super::super::geometry::indices_of;
+use super::super::lock::active;
 use super::super::notes::{delete_notes, quantize};
 use super::super::tools::dialog::ToolKind;
 use super::{NotesEdit, PianoRollView};
@@ -146,13 +149,15 @@ impl PianoRollView {
             return false;
         };
         let before = open.notes.clone();
-        if let Some(placed) = nudge(
+        let lock = active(self.scale_lock, self.scale);
+        if let Some(placed) = nudge_locked(
             &before,
             &self.selected,
             steps,
             semitones,
             open.length,
             self.grid,
+            lock,
         ) {
             self.commit(before, placed.after, placed.selected, NotesEdit::MOVE, cx);
         }
@@ -195,7 +200,12 @@ impl PianoRollView {
             }
             return;
         }
-        if m.alt || m.platform || self.drag.is_some() || self.clip_drag.is_some() {
+        if m.alt
+            || m.platform
+            || self.drag.is_some()
+            || self.band.is_some()
+            || self.clip_drag.is_some()
+        {
             return;
         }
         if m.control {
