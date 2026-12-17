@@ -27,4 +27,5 @@ pub use plan::{
 pub use plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 pub use position::{PositionReader, SongPosition};
 pub use rustdaw_dsp::denormal::enable_ftz_daz;
+pub use stream::{StreamCell, StreamKey};
 pub use tap::{MasterTap, TAP_FRAMES};

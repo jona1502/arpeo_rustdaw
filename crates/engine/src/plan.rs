@@ -16,6 +16,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::stream::StreamCell;
 
 use crate::graph::{Edge, Graph, NodeId, Ports};
 use crate::plan_mix::PLAN_MIX_TRACKS;
@@ -58,15 +61,19 @@ pub trait FrameSource: Send {
 }
 
 /// Eine Audio Quelle: Stereo, getrennte Kanaele, Rate der Engine, unveraenderlich. Entweder im
-/// Speicher ([`ClipAudio::new`]) oder gestreamt ([`ClipAudio::streamed`], dann hat jeder Bereich
-/// seine eigene Quelle, denn der Strom ist nur vorwaerts lesbar).
+/// Speicher ([`ClipAudio::new`]) oder gestreamt ([`ClipAudio::streamed`]): dann hat sie nur Laenge
+/// und Kennung, den veraenderlichen Strom ([`StreamCell`]) haelt der Plan in `Plan::streams`,
+/// ein Strom je Bereich, denn er ist nur vorwaerts lesbar.
 ///
 /// Die Engine haengt nicht von `io` ab, die app wandelt `io::AudioBuffer` mit [`ClipAudio::new`].
 pub struct ClipAudio {
     left: Box<[f32]>,
     right: Box<[f32]>,
-    stream: Option<crate::stream::StreamCell>,
+    /// Kennung und Laenge, wenn gestreamt.
+    stream: Option<(u64, usize)>,
 }
+
+static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
 impl ClipAudio {
     /// Stereo aus zwei Kanaelen. Ist einer laenger, wird er auf die Laenge des anderen gekuerzt.
@@ -86,24 +93,21 @@ impl ClipAudio {
         Self::new(samples.clone(), samples)
     }
 
-    /// Gestreamte Quelle von `frames` Frames. `keep_alive` lebt so lang wie die Quelle und wird
-    /// mit ihr ausserhalb des Audio Threads freigegeben (etwa der Lese Thread des Stroms).
-    pub fn streamed(
-        frames: usize,
-        source: Box<dyn FrameSource>,
-        keep_alive: Box<dyn std::any::Any + Send + Sync>,
-    ) -> Self {
+    /// Gestreamte Quelle von `frames` Frames mit neuer Kennung. Der Plan braucht dazu eine
+    /// [`StreamCell`], die mit [`StreamCell::new`] aus diesem Wert entsteht und in
+    /// `Plan::streams` liegt. Ohne sie spielt der Bereich Stille.
+    pub fn streamed(frames: usize) -> Self {
         Self {
             left: Box::default(),
             right: Box::default(),
-            stream: Some(crate::stream::StreamCell::new(frames, source, keep_alive)),
+            stream: Some((NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed), frames)),
         }
     }
 
     /// Laenge in Frames.
     pub fn len(&self) -> usize {
-        match &self.stream {
-            Some(s) => s.frames(),
+        match self.stream {
+            Some((_, frames)) => frames,
             None => self.left.len().min(self.right.len()),
         }
     }
@@ -117,16 +121,17 @@ impl ClipAudio {
         self.stream.is_some()
     }
 
+    /// Kennung der gestreamten Quelle, die ihre [`StreamCell`] im Plan findet.
+    pub fn stream_id(&self) -> Option<u64> {
+        self.stream.map(|(id, _)| id)
+    }
+
     pub fn left(&self) -> &[f32] {
         &self.left
     }
 
     pub fn right(&self) -> &[f32] {
         &self.right
-    }
-
-    pub(crate) fn stream(&self) -> Option<&crate::stream::StreamCell> {
-        self.stream.as_ref()
     }
 }
 
@@ -447,7 +452,7 @@ pub struct NoteEvent {
 }
 
 /// Der Wiedergabeplan.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Plan {
     /// Kennung, zaehlt in der app hoch. 0 heisst in der Positionsmeldung "kein Plan".
     pub id: u32,
@@ -471,6 +476,11 @@ pub struct Plan {
     pub count_in: Vec<AudioRegion>,
     /// Laenge des Vorzaehlers in Frames, hoechstens [`MAX_COUNT_IN_SECONDS`] Sekunden (sorgt [`Plan::normalize`] fuer).
     pub count_in_frames: u64,
+    /// Die Stroeme der gestreamten Bereiche (`ClipAudio::streamed`), je Bereich einer. Sie
+    /// gehoeren dem Plan und damit dem Audio Thread. Ein neuer Plan uebernimmt die laufenden
+    /// Stroeme des alten, die dieselbe Datei und denselben Offset haben (`StreamKey`), so
+    /// entsteht bei einer Bearbeitung keine Luecke.
+    pub streams: Vec<StreamCell>,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
     pub loop_range: Option<(u64, u64)>,
     /// Songende in Samples: das Ende des letzten Clips ueber alle Spuren. Laeuft die Wiedergabe

@@ -6,10 +6,10 @@
 //! `ClipAudio` (als `keep_alive`) und endet, wenn der Plan über den Rückgabe Ring zur Steuerseite
 //! kommt und dort fällt, nie im Audio Thread.
 
-use std::path::Path;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use rustdaw_engine::{ClipAudio, FrameSource};
+use rustdaw_engine::{ClipAudio, FrameSource, StreamCell, StreamKey};
 use rustdaw_io::{DiskStream, StreamReader};
 
 /// Ring Länge je Strom in Sekunden.
@@ -49,22 +49,28 @@ impl FrameSource for ReaderSource {
 struct KeepAlive(DiskStream);
 
 /// Öffnet einen Strom für einen Bereich und lässt ihn schon auf `offset` suchen, damit er beim
-/// Beginn des Bereichs bereit steht. `None`, wenn die Datei sich nicht öffnen lässt.
-pub fn open_region(info: &StreamInfo, offset: u64) -> Option<Arc<ClipAudio>> {
-    open_path(&info.path, info.frames, offset)
-}
-
-fn open_path(path: &Path, frames: u64, offset: u64) -> Option<Arc<ClipAudio>> {
-    let (stream, reader) = DiskStream::open(path, PREFETCH_SECONDS).ok()?;
+/// Beginn des Bereichs bereit steht. Liefert das Audio für den Bereich und den Strom für
+/// `Plan::streams`. `None`, wenn die Datei sich nicht öffnen lässt.
+pub fn open_region(info: &StreamInfo, offset: u64) -> Option<(Arc<ClipAudio>, StreamCell)> {
+    let (stream, reader) = DiskStream::open(&info.path, PREFETCH_SECONDS).ok()?;
     if offset > 0 {
         stream.seek(offset);
     }
-    let frames = usize::try_from(frames).ok()?;
-    Some(Arc::new(ClipAudio::streamed(
-        frames,
+    let frames = usize::try_from(info.frames).ok()?;
+    let audio = Arc::new(ClipAudio::streamed(frames));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    info.path.hash(&mut hasher);
+    let key = StreamKey {
+        file: hasher.finish(),
+        offset,
+    };
+    let cell = StreamCell::new(
+        &audio,
+        key,
         Box::new(ReaderSource(reader)),
         Box::new(KeepAlive(stream)),
-    )))
+    )?;
+    Some((audio, cell))
 }
 
 #[cfg(test)]
@@ -186,12 +192,13 @@ mod tests {
             panic!("expected memory");
         };
         let s = Source::Memory(Arc::clone(&a));
-        assert!(Arc::ptr_eq(&s.open(5).unwrap(), &a));
+        assert!(Arc::ptr_eq(&s.open(5).unwrap().0, &a));
         let st = Source::Stream(StreamInfo {
             path: path.clone(),
             frames: FRAMES as u64,
         });
-        let (x, y) = (st.open(0).unwrap(), st.open(0).unwrap());
+        let ((x, cx), (y, cy)) = (st.open(0).unwrap(), st.open(0).unwrap());
+        assert!(cx.is_some() && cy.is_some());
         assert!(!Arc::ptr_eq(&x, &y), "each region gets its own stream");
         assert!(x.is_streamed() && x.len() == FRAMES);
         let gone = Source::Stream(StreamInfo {

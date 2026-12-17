@@ -126,6 +126,10 @@ impl Playback {
         // Klingende Noten des alten Plans enden, die Fader folgen ab dem naechsten Stueck den
         // Spuren des neuen (seine Startwerte ersetzen alle Live Werte, siehe `plan_mix`).
         self.notes.release_all();
+        let mut new = new;
+        if let Some(old) = self.plan.as_deref_mut() {
+            hand_over_streams(old, &mut new);
+        }
         let old = self.plan.replace(new);
         self.begin_fade(gain, old, old_pos, rx);
         !had_content && self.has_content()
@@ -369,7 +373,7 @@ impl Playback {
                 } else {
                     (1.0, 0.0)
                 };
-                if let Some(plan) = self.plan.as_deref() {
+                if let Some(plan) = self.plan.as_deref_mut() {
                     let may_seek = self.fade_left == 0;
                     mix(
                         plan,
@@ -389,7 +393,7 @@ impl Playback {
                 if let Some(t) = &mut self.tail {
                     let g0 = t.gain * (self.fade_left - 1) as f32 / fade;
                     let dg = -t.gain / fade;
-                    if let Some(plan) = t.plan.as_deref().or(self.plan.as_deref()) {
+                    if let Some(plan) = t.plan.as_deref_mut().or(self.plan.as_deref_mut()) {
                         mix(
                             plan,
                             self.rate,
@@ -445,6 +449,29 @@ pub(crate) struct MonitorBlock<'a> {
     pub(crate) r: &'a [f32],
 }
 
+/// Uebergibt die laufenden Stroeme von `old` an `new`: zu jeder Zelle von `new` die erste noch
+/// freie Zelle von `old` mit demselben Schluessel (Datei und Offset). Getauscht werden nur die
+/// Zeiger auf Strom und Puffer, nichts wird angelegt oder freigegeben. Die frischen Zellen
+/// wandern mit dem alten Plan (dem Schweif) zurueck zur Steuerseite. Mehr als 64 Zellen im
+/// alten Plan: der Rest bleibt frisch.
+fn hand_over_streams(old: &mut Plan, new: &mut Plan) {
+    let mut taken: u64 = 0;
+    for n in &mut new.streams {
+        let found = old
+            .streams
+            .iter()
+            .take(64)
+            .enumerate()
+            .position(|(j, o)| taken & (1 << j) == 0 && o.key() == n.key());
+        if let Some(j) = found
+            && let Some(o) = old.streams.get_mut(j)
+        {
+            n.swap_inner(o);
+            taken |= 1 << j;
+        }
+    }
+}
+
 /// Faktor links und rechts einer Spur: Pan mit gleicher Leistung mal Pegel, wie beim Testmuster.
 pub(crate) fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
     let angle = (pan + 1.0) * FRAC_PI_4;
@@ -462,7 +489,7 @@ pub(crate) fn pan_gains(pan: f32, gain: f32) -> (f32, f32) {
 /// Stueck beginnen. Die davor werden einzeln geprueft, fuer M2 reicht das (Hunderte Bereiche).
 #[allow(clippy::too_many_arguments)]
 fn mix(
-    plan: &Plan,
+    plan: &mut Plan,
     rate: u32,
     pos: u64,
     out_l: &mut [f32],
@@ -474,16 +501,23 @@ fn mix(
     if plan.sample_rate != rate {
         return;
     }
+    // Die Stroeme veraenderlich, der Rest nur lesend.
+    let Plan {
+        tracks,
+        regions,
+        streams,
+        ..
+    } = plan;
     let len = out_l.len().min(out_r.len());
     let end = pos.saturating_add(len as u64);
-    let solo = plan.tracks.iter().any(|t| t.solo);
-    let cut = plan.regions.partition_point(|r| r.start_sample < end);
-    for region in plan.regions.get(..cut).unwrap_or_default() {
+    let solo = tracks.iter().any(|t| t.solo);
+    let cut = regions.partition_point(|r| r.start_sample < end);
+    for region in regions.get(..cut).unwrap_or_default() {
         let r_end = region.start_sample.saturating_add(region.len_samples);
         if r_end <= pos {
             continue;
         }
-        let Some(track) = plan.tracks.get(region.track) else {
+        let Some(track) = tracks.get(region.track) else {
             continue;
         };
         let from = region.start_sample.max(pos);
@@ -516,14 +550,15 @@ fn mix(
         };
         // Gestreamte Quellen holen ihre Frames hier, danach laeuft dieselbe Schleife wie aus dem
         // Speicher: Offset, Pegel und Blenden wirken gleich.
-        let block;
-        let (al, ar) = if let Some(stream) = region.audio.stream() {
-            let Some(b) = stream.fetch(src, count, may_seek) else {
+        let (al, ar) = if let Some(id) = region.audio.stream_id() {
+            let Some(cell) = streams.iter_mut().find(|c| c.id() == id) else {
                 continue;
             };
-            block = b;
-            count = block.left().len();
-            (block.left(), block.right())
+            let Some(got) = cell.fetch(src, count, may_seek) else {
+                continue;
+            };
+            count = got;
+            (cell.left(got), cell.right(got))
         } else {
             let s = src as usize;
             let (Some(al), Some(ar)) = (

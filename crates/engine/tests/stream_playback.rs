@@ -3,7 +3,7 @@
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, FadeShape, FrameSource, Plan,
-    PlanTrack, RegionFade, TempoTable, demo_engine,
+    PlanTrack, RegionFade, StreamCell, StreamKey, TempoTable, demo_engine,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -99,12 +99,21 @@ fn memory() -> Arc<ClipAudio> {
     Arc::new(ClipAudio::new(l, r))
 }
 
-fn streamed(start: u64, ack_after: u32, probe: &Arc<Probe>) -> Arc<ClipAudio> {
-    Arc::new(ClipAudio::streamed(
-        LEN,
+const KEY: StreamKey = StreamKey { file: 1, offset: 0 };
+
+fn streamed(start: u64, ack_after: u32, probe: &Arc<Probe>) -> (Arc<ClipAudio>, StreamCell) {
+    let audio = Arc::new(ClipAudio::streamed(LEN));
+    let cell = StreamCell::new(
+        &audio,
+        StreamKey {
+            offset: start,
+            ..KEY
+        },
         Box::new(MemSource::new(start, ack_after, Arc::clone(probe))),
         Box::new(()),
-    ))
+    )
+    .unwrap();
+    (audio, cell)
 }
 
 fn fade() -> RegionFade {
@@ -128,12 +137,32 @@ fn region(audio: Arc<ClipAudio>, offset: u64, len: u64, fade: RegionFade) -> Aud
     }
 }
 
-fn setup(r: AudioRegion, loop_range: Option<(u64, u64)>) -> (Engine, CommandSender) {
+fn mem(offset: u64, len: u64, fade: RegionFade) -> (AudioRegion, Vec<StreamCell>) {
+    (region(memory(), offset, len, fade), vec![])
+}
+
+fn strm(
+    start: u64,
+    ack: u32,
+    probe: &Arc<Probe>,
+    len: u64,
+    fade: RegionFade,
+) -> (AudioRegion, Vec<StreamCell>) {
+    let (audio, cell) = streamed(start, ack, probe);
+    (region(audio, start, len, fade), vec![cell])
+}
+
+fn setup(
+    r: (AudioRegion, Vec<StreamCell>),
+    loop_range: Option<(u64, u64)>,
+) -> (Engine, CommandSender) {
+    let (r, streams) = r;
     let (mut e, mut tx) = demo_engine(SR as f32);
     let mut p = Plan::new(1, SR);
     p.tempo = TempoTable::constant(1.0);
     p.tracks = vec![PlanTrack::default()];
     p.regions = vec![r];
+    p.streams = streams;
     p.loop_range = loop_range;
     tx.send(Command::SetMaster(1.0)).unwrap();
     tx.set_plan(Box::new(p)).unwrap();
@@ -161,8 +190,8 @@ fn streamed_region_is_bit_identical_with_offset_and_fades() {
     for block in [1usize, 37, 256, 1000] {
         let probe = Arc::new(Probe::default());
         // Quelle steht schon am Offset, wie nach einem Voraus Suchen der Steuerseite.
-        let (mut a, mut ta) = setup(region(memory(), 777, 3_000, fade()), None);
-        let (mut b, mut tb) = setup(region(streamed(777, 0, &probe), 777, 3_000, fade()), None);
+        let (mut a, mut ta) = setup(mem(777, 3_000, fade()), None);
+        let (mut b, mut tb) = setup(strm(777, 0, &probe, 3_000, fade()), None);
         ta.send(Command::Play).unwrap();
         tb.send(Command::Play).unwrap();
         let x = render(&mut a, 6_000, block);
@@ -177,11 +206,8 @@ fn streamed_region_is_bit_identical_with_offset_and_fades() {
 fn seek_into_streamed_region_matches_memory_after_acknowledgement() {
     let probe = Arc::new(Probe::default());
     let len = 100_000;
-    let (mut a, mut ta) = setup(region(memory(), 0, len, RegionFade::NONE), None);
-    let (mut b, mut tb) = setup(
-        region(streamed(0, 3, &probe), 0, len, RegionFade::NONE),
-        None,
-    );
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm(0, 3, &probe, len, RegionFade::NONE), None);
     for tx in [&mut ta, &mut tb] {
         tx.send(Command::Play).unwrap();
     }
@@ -215,8 +241,8 @@ fn loop_wraps_into_streamed_region() {
     let probe = Arc::new(Probe::default());
     let len = 100_000;
     let lp = Some((1_000, 31_000));
-    let (mut a, mut ta) = setup(region(memory(), 0, len, RegionFade::NONE), lp);
-    let (mut b, mut tb) = setup(region(streamed(0, 2, &probe), 0, len, RegionFade::NONE), lp);
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), lp);
+    let (mut b, mut tb) = setup(strm(0, 2, &probe, len, RegionFade::NONE), lp);
     for tx in [&mut ta, &mut tb] {
         tx.send(Command::Play).unwrap();
     }
@@ -237,10 +263,7 @@ fn loop_wraps_into_streamed_region() {
 #[test]
 fn underrun_is_counted_and_silent_while_worker_is_paused() {
     let probe = Arc::new(Probe::default());
-    let (mut b, mut tb) = setup(
-        region(streamed(0, 0, &probe), 0, 100_000, RegionFade::NONE),
-        None,
-    );
+    let (mut b, mut tb) = setup(strm(0, 0, &probe, 100_000, RegionFade::NONE), None);
     tb.send(Command::Play).unwrap();
     let ok = render(&mut b, 4_000, 256);
     assert!(energy(&ok) > 10.0);
@@ -254,5 +277,61 @@ fn underrun_is_counted_and_silent_while_worker_is_paused() {
     assert!(
         energy(&back[40_000..]) > 10.0,
         "spielt nach dem Unterlauf weiter"
+    );
+}
+
+/// Plan wie `setup` baut ihn, fuer einen Tausch.
+fn swap_plan(id: u32, r: (AudioRegion, Vec<StreamCell>)) -> Box<Plan> {
+    let (r, streams) = r;
+    let mut p = Plan::new(id, SR);
+    p.tempo = TempoTable::constant(1.0);
+    p.tracks = vec![PlanTrack::default()];
+    p.regions = vec![r];
+    p.streams = streams;
+    Box::new(p)
+}
+
+#[test]
+fn plan_swap_mid_region_hands_the_running_stream_over_without_a_gap() {
+    let (old_probe, new_probe) = (Arc::new(Probe::default()), Arc::new(Probe::default()));
+    let len = 100_000;
+    let (mut a, mut ta) = setup(mem(777, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm(777, 0, &old_probe, len, RegionFade::NONE), None);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let mut x = render(&mut a, 3_000, 256);
+    let mut y = render(&mut b, 3_000, 256);
+    // Der neue Plan bringt einen frischen Strom mit, der noch am Anfang der Datei steht. Haette
+    // die Engine ihn benutzt, muesste er suchen (und der Bereich schwiege).
+    ta.set_plan(swap_plan(2, mem(777, len, RegionFade::NONE)))
+        .unwrap();
+    let (audio, _) = streamed(777, 0, &new_probe);
+    let fresh = StreamCell::new(
+        &audio,
+        StreamKey {
+            file: 1,
+            offset: 777,
+        },
+        Box::new(MemSource::new(0, 0, Arc::clone(&new_probe))),
+        Box::new(()),
+    )
+    .unwrap();
+    tb.set_plan(swap_plan(
+        2,
+        (region(audio, 777, len, RegionFade::NONE), vec![fresh]),
+    ))
+    .unwrap();
+    x.extend(render(&mut a, 6_000, 256));
+    y.extend(render(&mut b, 6_000, 256));
+    // Ab dem Ende der Ueberblendung klingt es wie ohne Tausch.
+    let from = 2 * (3_000 + 300);
+    assert_eq!(x[from..], y[from..]);
+    assert!(energy(&y[from..]) > 100.0);
+    assert_eq!(old_probe.seeks.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        new_probe.seeks.load(Ordering::Relaxed),
+        0,
+        "frischer Strom blieb ungenutzt"
     );
 }

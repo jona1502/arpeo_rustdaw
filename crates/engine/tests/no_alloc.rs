@@ -1239,6 +1239,7 @@ fn streamed_song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
     let mut p = song_plan(id, len);
     for k in 0..3usize {
         let frames: Vec<f32> = (0..len * 2).map(|i| (i % 91) as f32 * 0.003).collect();
+        let audio = Arc::new(ClipAudio::streamed(len));
         p.regions.push(AudioRegion {
             fade: RegionFade {
                 in_len: 400,
@@ -1251,16 +1252,25 @@ fn streamed_song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
             source_offset_samples: 123,
             gain: 0.4,
             track: k,
-            audio: Arc::new(ClipAudio::streamed(
-                len,
+            audio,
+        });
+        p.streams.push(
+            rustdaw_engine::StreamCell::new(
+                &p.regions.last().unwrap().audio,
+                // Gleicher Schluessel in jedem Plan: der Tausch uebergibt die laufenden Stroeme.
+                rustdaw_engine::StreamKey {
+                    file: 7,
+                    offset: 123,
+                },
                 Box::new(RamSource {
                     frames,
                     pos: 123,
                     want: None,
                 }),
                 Box::new(()),
-            )),
-        });
+            )
+            .unwrap(),
+        );
     }
     p.regions.sort_by_key(|r| r.start_sample);
     p

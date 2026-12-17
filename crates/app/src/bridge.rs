@@ -2867,10 +2867,13 @@ mod tests {
 
     #[test]
     fn the_loop_reaches_the_engine_and_survives_a_new_engine() {
-        let mut plan = rustdaw_engine::Plan::new(1, SR as u32);
-        // Schleife über die ersten 100 Ticks.
-        plan.loop_range = Some((0, 2_500));
-        let (mut core, mut engine) = core_with_plan(plan.clone());
+        let new_plan = || {
+            let mut plan = rustdaw_engine::Plan::new(1, SR as u32);
+            // Schleife über die ersten 100 Ticks.
+            plan.loop_range = Some((0, 2_500));
+            plan
+        };
+        let (mut core, mut engine) = core_with_plan(new_plan());
         core.send(Command::SetLoop { on: true });
         core.send(Command::Play);
         let mut buf = vec![0.0f32; 2 * 3_000];
@@ -2886,6 +2889,7 @@ mod tests {
         core.adopt(handle);
         let (out, inbox) = crate::plan_link::plan_channel();
         core.connect_plans(inbox);
+        let mut plan = new_plan();
         plan.id = 2;
         out.send(Box::new(plan));
         let _ = events(&mut core);

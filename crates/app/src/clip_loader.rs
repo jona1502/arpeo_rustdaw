@@ -34,7 +34,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustdaw_engine::ClipAudio;
+use rustdaw_engine::{ClipAudio, StreamCell};
 use rustdaw_io::{DiskStream, load_audio};
 
 use crate::stream_source::{StreamInfo, open_region};
@@ -92,10 +92,10 @@ impl Source {
     /// Das Audio für einen Bereich, der bei Frame `offset` der Quelle beginnt. Ein Puffer wird
     /// geteilt, ein Strom je Bereich neu geöffnet (Steuerseite, nicht der Audio Thread). `None`,
     /// wenn die Datei sich nicht mehr öffnen lässt: der Bereich spielt dann Stille.
-    pub fn open(&self, offset: u64) -> Option<Arc<ClipAudio>> {
+    pub fn open(&self, offset: u64) -> Option<(Arc<ClipAudio>, Option<StreamCell>)> {
         match self {
-            Self::Memory(a) => Some(Arc::clone(a)),
-            Self::Stream(info) => open_region(info, offset),
+            Self::Memory(a) => Some((Arc::clone(a), None)),
+            Self::Stream(info) => open_region(info, offset).map(|(a, c)| (a, Some(c))),
         }
     }
 }

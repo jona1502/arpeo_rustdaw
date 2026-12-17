@@ -1,10 +1,9 @@
 //! Gestreamte Quellen im Plan (ADR 0026, Nachtrag "Einbindung in den Plan").
 
 use std::any::Any;
-use std::sync::Mutex;
 
 use crate::notes::NOTE_BLOCK;
-use crate::plan::FrameSource;
+use crate::plan::{ClipAudio, FrameSource};
 
 /// Vorsprung einer Suche in Frames (rund 100 ms bei 48 kHz): die Quittung dauert, bis dahin
 /// laeuft die Zeit weiter.
@@ -14,56 +13,86 @@ const SKIP_MAX: u64 = 9_600;
 /// Frames, die ein Block hoechstens verwirft.
 const DISCARD_PER_BLOCK: u64 = 4 * NOTE_BLOCK as u64;
 
-struct State {
+/// Identifiziert einen Strom fuer die Uebergabe an einen neuen Plan: dieselbe Datei und derselbe
+/// Offset der Quelle. Die app waehlt `file` (etwa ein Hash des Pfads).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamKey {
+    pub file: u64,
+    pub offset: u64,
+}
+
+struct Inner {
     source: Box<dyn FrameSource>,
+    /// Haelt den Lese Thread am Leben, nie gelesen.
+    #[allow(dead_code)]
+    keep_alive: Box<dyn Any + Send>,
     buf: Box<[f32]>,
     left: Box<[f32]>,
     right: Box<[f32]>,
 }
 
-/// Der Strom eines Bereichs mit festen Puffern fuer einen Block.
-pub(crate) struct StreamCell {
-    frames: usize,
-    state: Mutex<State>,
-    _keep_alive: Box<dyn Any + Send + Sync>,
+/// Der Strom eines Bereichs mit festen Puffern fuer einen Block. Gehoert dem Plan
+/// (`Plan::streams`), der Audio Thread hat ihn mit dem Plan veraenderlich, ohne Sperre. Der
+/// Bereich findet ihn ueber `ClipAudio::stream_id`.
+pub struct StreamCell {
+    id: u64,
+    key: StreamKey,
+    inner: Box<Inner>,
 }
 
-/// Die Frames, die ein Block aus dem Strom geholt hat.
-pub(crate) struct StreamBlock<'a> {
-    state: std::sync::MutexGuard<'a, State>,
-    frames: usize,
-}
-
-impl StreamBlock<'_> {
-    pub(crate) fn left(&self) -> &[f32] {
-        self.state.left.get(..self.frames).unwrap_or_default()
-    }
-
-    pub(crate) fn right(&self) -> &[f32] {
-        self.state.right.get(..self.frames).unwrap_or_default()
+impl std::fmt::Debug for StreamCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamCell")
+            .field("id", &self.id)
+            .field("key", &self.key)
+            .finish()
     }
 }
 
 impl StreamCell {
-    pub(crate) fn new(
-        frames: usize,
+    /// Strom fuer den gestreamten Bereich mit `audio` (siehe [`ClipAudio::streamed`]). `None`,
+    /// wenn `audio` nicht gestreamt wird. `keep_alive` lebt so lang wie der Strom und wird mit
+    /// dem Plan auf der Steuerseite freigegeben (etwa der Lese Thread).
+    pub fn new(
+        audio: &ClipAudio,
+        key: StreamKey,
         source: Box<dyn FrameSource>,
-        keep_alive: Box<dyn Any + Send + Sync>,
-    ) -> Self {
-        Self {
-            frames,
-            state: Mutex::new(State {
+        keep_alive: Box<dyn Any + Send>,
+    ) -> Option<Self> {
+        Some(Self {
+            id: audio.stream_id()?,
+            key,
+            inner: Box::new(Inner {
                 source,
+                keep_alive,
                 buf: vec![0.0; 2 * NOTE_BLOCK].into_boxed_slice(),
                 left: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
                 right: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             }),
-            _keep_alive: keep_alive,
-        }
+        })
     }
 
-    pub(crate) fn frames(&self) -> usize {
-        self.frames
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Uebernimmt Strom, Puffer und Lese Thread von `other` und gibt ihr die eigenen. Reine
+    /// Zeigertausche, ohne Allokation. Kennung und Schluessel bleiben bei der Zelle, denn der
+    /// Bereich findet seine Zelle ueber die Kennung.
+    pub(crate) fn swap_inner(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.inner, &mut other.inner);
+    }
+
+    pub(crate) fn key(&self) -> StreamKey {
+        self.key
+    }
+
+    pub(crate) fn left(&self, frames: usize) -> &[f32] {
+        self.inner.left.get(..frames).unwrap_or_default()
+    }
+
+    pub(crate) fn right(&self, frames: usize) -> &[f32] {
+        self.inner.right.get(..frames).unwrap_or_default()
     }
 
     /// Holt hoechstens `count` Frames (`count <= NOTE_BLOCK`) ab Frame `src` der Quelle. `None`
@@ -80,11 +109,8 @@ impl StreamCell {
     ///
     /// Ohne `may_seek` (Schweif einer Ueberblendung, oder der neue Strom waehrend sie laeuft)
     /// wird nie gesucht, so verliert der auslaufende Strom seine Quelle nicht mitten im Fade.
-    pub(crate) fn fetch(&self, src: u64, count: usize, may_seek: bool) -> Option<StreamBlock<'_>> {
-        // `try_lock`: nur der Audio Thread greift zu, es gibt keine Konkurrenz und nichts, worauf
-        // man warten koennte. Ein Fehlschlag (vergiftet) ergibt Stille.
-        let mut guard = self.state.try_lock().ok()?;
-        let st = &mut *guard;
+    pub(crate) fn fetch(&mut self, src: u64, count: usize, may_seek: bool) -> Option<usize> {
+        let st = &mut *self.inner;
         let count = count.min(NOTE_BLOCK);
         if !st.source.ready() {
             return None;
@@ -120,9 +146,6 @@ impl StreamCell {
                 *r = *b;
             }
         }
-        Some(StreamBlock {
-            state: guard,
-            frames: got,
-        })
+        Some(got)
     }
 }

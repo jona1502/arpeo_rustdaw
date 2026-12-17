@@ -117,9 +117,10 @@ pub fn build_plan(
                 continue;
             }
             // Ein Strom wird je Bereich geöffnet und sucht gleich auf den Offset.
-            let Some(source) = source.open(offset) else {
+            let Some((source, cell)) = source.open(offset) else {
                 continue;
             };
+            plan.streams.extend(cell);
             plan.regions.push(AudioRegion {
                 fade: region_fade(&plan.tempo, clip, fades, start, end),
                 start_sample: start,
