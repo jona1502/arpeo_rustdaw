@@ -46,6 +46,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 ### Sprache und Build
 * Rust 1.100.1 stable, Cargo Workspace mit den Crates oben
 * Linker mold oder lld für schnelle Builds, bleibt austauschbar
+* Dev Profil optimiert Abhängigkeiten und `rustdaw-io` mit `opt-level = 3`, weil MP3 Dekodierung in Debug Builds sonst etwa vierzig mal langsamer läuft; die übrigen eigenen Crates bleiben bei `opt-level = 0` zum Debuggen
 * Prüfungen fmt, clippy und Tests in der CI
 * Tester nextest für schnellere Testläufe
 * cargo deny prüft Lizenzen und bekannte Sicherheitslücken in jeder CI
