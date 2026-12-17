@@ -2,7 +2,7 @@
 //! selbst stehen ohne gpui in [`crate::timeline::fade`].
 
 use super::*;
-use crate::timeline::fade::{FadeDrag, FadeEdge, fades_edit, hit_handle};
+use crate::timeline::fade::{FadeDrag, FadeEdge, crossfade_edit, fades_edit, hit_handle};
 use rustdaw_model::Fades;
 
 impl TimelineView {
@@ -124,5 +124,12 @@ impl TimelineView {
                 .hover_clip
                 .is_some_and(|c| self.fade_hit(c, x, y).is_some());
         std::mem::replace(&mut self.hover_fade, on) != on
+    }
+
+    /// Menüeintrag "Crossfade": überblendet `clip` mit seinem überlappenden Nachbarn.
+    pub(super) fn crossfade_clip(&mut self, clip: ClipId, cx: &mut Context<Self>) {
+        if let Some(edit) = crossfade_edit(&self.project, clip) {
+            self.emit_group_edit(edit, cx);
+        }
     }
 }

@@ -443,6 +443,8 @@ pub enum ClipEditKind {
     Slip,
     /// Ein oder Ausblendung oder Kurvenform geändert.
     Fade,
+    /// Überblendung mit dem überlappenden Nachbarn.
+    Crossfade,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -567,6 +569,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Shift => "nachrücken",
             ClipEditKind::Slip => "Inhalt verschieben",
             ClipEditKind::Fade => "Blende ändern",
+            ClipEditKind::Crossfade => "überblenden",
         };
         if name.is_empty() {
             format!("Clip {what}")

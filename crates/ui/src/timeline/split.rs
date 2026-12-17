@@ -9,6 +9,7 @@
 use rustdaw_model::{Clip, ClipContent, ClipId, Fades, Note, Project, Tick};
 
 use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
+use super::fade::crossfade_edit;
 use super::gain::clip_gain_db;
 use super::viewport::{Snap, drag_snap};
 
@@ -27,6 +28,8 @@ pub enum ClipMenuItem {
     OpenPianoRoll,
     /// Clip Gain auf 0 dB zurücksetzen (nur Audio mit Gain ungleich 0 dB).
     ResetGain,
+    /// Mit dem überlappenden Nachbarn überblenden (nur Audio mit Überlapp).
+    Crossfade,
     /// Tempo aus der Audio Datei des Clips erkennen (nur Audio).
     DetectTempo,
     /// Löschen.
@@ -43,6 +46,7 @@ impl ClipMenuItem {
             Self::SplitAtMouse => "Teilen an der Maus",
             Self::OpenPianoRoll => "In Piano Roll öffnen",
             Self::ResetGain => "Clip Gain zurücksetzen",
+            Self::Crossfade => "Crossfade",
             Self::DetectTempo => "Tempo aus Clip erkennen",
             Self::Delete => "Löschen",
         }
@@ -197,6 +201,9 @@ pub fn menu_items(
     } else {
         if clip_gain_db(c).is_some_and(|db| db != 0.0) {
             items.push(ClipMenuItem::ResetGain);
+        }
+        if crossfade_edit(project, clip).is_some() {
+            items.push(ClipMenuItem::Crossfade);
         }
         items.push(ClipMenuItem::DetectTempo);
     }
@@ -439,6 +446,19 @@ mod tests {
         };
         assert!(!at(&p, 11).contains(&ClipMenuItem::ResetGain), "0 dB");
         assert_eq!(ClipMenuItem::ResetGain.label(), "Clip Gain zurücksetzen");
+    }
+
+    #[test]
+    fn crossfade_is_offered_only_for_audio_clips_with_an_overlapping_neighbour() {
+        let mut p = project();
+        let at = |p: &Project, id: u32| menu_items(p, ClipId(id), Tick(0), Tick(0));
+        assert!(!at(&p, 10).contains(&ClipMenuItem::Crossfade), "no overlap");
+        // Clip 11 beginnt jetzt vor dem Ende von Clip 10 (1000 + 2000 = 3000).
+        p.tracks[0].clips[1].start = Tick(2500);
+        assert!(at(&p, 10).contains(&ClipMenuItem::Crossfade));
+        assert!(at(&p, 11).contains(&ClipMenuItem::Crossfade));
+        assert!(!at(&p, 20).contains(&ClipMenuItem::Crossfade), "MIDI");
+        assert_eq!(ClipMenuItem::Crossfade.label(), "Crossfade");
     }
 
     #[test]

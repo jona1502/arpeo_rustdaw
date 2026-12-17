@@ -67,6 +67,9 @@ impl Edit for GroupClipEdit {
     }
 
     fn label(&self) -> String {
+        if self.kind == ClipEditKind::Crossfade {
+            return "Crossfade".to_owned();
+        }
         let what = match self.kind {
             ClipEditKind::Copy => "kopieren",
             ClipEditKind::Delete => "löschen",
