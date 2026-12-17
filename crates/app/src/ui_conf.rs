@@ -14,6 +14,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// Die Stufen von `click_db=` (wie `ClickSettings::VOLUMES` in `rustdaw_ui`, das hier ohne Feature
+/// `gui` fehlt).
+const CLICK_DB_STEPS: [i8; 4] = [-12, -6, 0, 6];
+
 /// Die gemerkte Antwort in der Datei. Die Oberfläche kennt dafür `BpmAnswer`, das Modul ist ohne
 /// Feature `gui` baubar und testbar, deshalb steht hier ein eigener Typ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +200,18 @@ pub fn parse(text: &str) -> Loaded {
             "overview_strip" => {
                 parse_switch(&mut loaded, line_no, key, value, |c| &mut c.overview_strip);
             }
+            "click_accent" => {
+                parse_switch(&mut loaded, line_no, key, value, |c| &mut c.click_accent);
+            }
+            "click_db" => match (value, value.parse::<i8>()) {
+                ("", _) => loaded.conf.click_db = None,
+                (_, Ok(db)) if CLICK_DB_STEPS.contains(&db) => {
+                    loaded.conf.click_db = Some(db);
+                }
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"click_db\" ist -12, -6, 0, 6 oder leer, übergangen"
+                )),
+            },
             "track_view" => match value {
                 "" => loaded.conf.track_mode = None,
                 "columns" => loaded.conf.track_mode = Some(TrackModeSetting::Columns),
@@ -304,6 +320,12 @@ pub fn render(conf: &UiConf) -> String {
     }
     if let Some(on) = conf.mixer_inspector {
         text.push_str(&format!("mixer_inspector={}\n", switch(on)));
+    }
+    if let Some(db) = conf.click_db {
+        text.push_str(&format!("click_db={db}\n"));
+    }
+    if let Some(on) = conf.click_accent {
+        text.push_str(&format!("click_accent={}\n", switch(on)));
     }
     if let Some(on) = conf.overview_strip {
         text.push_str(&format!("overview_strip={}\n", switch(on)));
@@ -535,10 +557,20 @@ mod file_prefs {
         }
 
         fn click_settings(&self) -> ClickSettings {
-            ClickSettings::default()
+            let conf = self.conf.borrow();
+            let default = ClickSettings::default();
+            ClickSettings {
+                volume_db: conf.click_db.unwrap_or(default.volume_db),
+                accent: conf.click_accent.unwrap_or(default.accent),
+            }
         }
 
-        fn set_click_settings(&self, _click: ClickSettings) {}
+        fn set_click_settings(&self, click: ClickSettings) {
+            self.update(|conf| {
+                conf.click_db = Some(click.volume_db);
+                conf.click_accent = Some(click.accent);
+            });
+        }
 
         fn overview_strip(&self) -> bool {
             self.conf.borrow().overview_strip.unwrap_or(true)

@@ -79,7 +79,7 @@ impl Default for Click {
 /// Akzent. Die Lage in Samples kommt aus der Tempo Tabelle des Plans (gleiche Rundung wie bei den
 /// Clips), `plan.tempo` muss also schon aus demselben Projekt gebaut sein. Ein Plan mit Rate 0
 /// bekommt keine Klicks.
-pub fn add_clicks(plan: &mut Plan, project: &Project, _cfg: Click) {
+pub fn add_clicks(plan: &mut Plan, project: &Project, cfg: Click) {
     plan.clicks.clear();
     if plan.sample_rate == 0 {
         return;
@@ -102,11 +102,12 @@ pub fn add_clicks(plan: &mut Plan, project: &Project, _cfg: Click) {
             if sample >= horizon || plan.clicks.len() >= MAX_CLICKS {
                 break 'bars;
             }
-            let (audio, gain) = if i == 0 {
+            let (audio, gain) = if i == 0 && cfg.accent {
                 (&accent, ACCENT_GAIN)
             } else {
                 (&beat, BEAT_GAIN)
             };
+            let gain = gain * cfg.gain;
             plan.clicks.push(AudioRegion {
                 fade: Default::default(),
                 start_sample: sample,
