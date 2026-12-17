@@ -212,6 +212,21 @@ impl PlanInbox {
         self.inserts.reconcile(tx);
     }
 
+    /// Ein Reglerwert der Oberfläche für den Master Platz `slot` mit der Art `kind`. Geht sofort
+    /// an die Engine, wenn der Platz diese Art trägt, sonst, sobald es so weit ist.
+    pub fn set_master_insert_param(
+        &mut self,
+        tx: &mut CommandSender,
+        slot: usize,
+        kind: InsertKind,
+        param: u8,
+        value: f32,
+    ) {
+        self.receive();
+        self.master.set_param(slot, kind, param, value);
+        self.master.reconcile(tx);
+    }
+
     /// Die Insert Kette der Spur, `None` ohne Kette.
     pub fn insert_chain(&self, track: TrackId) -> Option<usize> {
         self.inserts.chain_of(track)

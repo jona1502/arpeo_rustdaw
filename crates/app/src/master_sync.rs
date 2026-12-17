@@ -9,9 +9,10 @@
 //! nach. Eine neue Engine ([`MasterMirror::engine_reset`]) beginnt mit leerer Kette.
 //!
 //! Das Muster ist das von [`crate::insert_sync`] für die Spuren, nur ohne Vergabe von Ketten:
-//! der Master hat genau eine. Reglerwerte der Effekte kennt das Modell nicht, für die Spuren
-//! kommen sie über das Effektfenster direkt in die Brücke. Das Fenster öffnet noch keine Master
-//! Plätze, bis dahin spielt jeder Master Effekt mit den Startwerten seiner Art.
+//! der Master hat genau eine. Reglerwerte der Effekte kennt das Modell nicht, sie kommen wie bei
+//! den Spuren direkt in die Brücke ([`MasterMirror::set_param`], geschickt als `SetInsertParam`).
+//! Das Effektfenster öffnet noch keine Master Plätze, bis dahin ruft es niemand auf und jeder
+//! Master Effekt spielt mit den Startwerten seiner Art.
 
 use rustdaw_engine::{Command, CommandSender, INSERT_SLOTS, InsertKind, InsertTarget};
 
@@ -21,8 +22,17 @@ use crate::insert_sync::SlotState;
 pub type MasterSlots = [SlotState; INSERT_SLOTS];
 
 /// Ein Befehl an die Master Kette, wie [`MasterMirror::reconcile`] ihn schickt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MasterChange {
+    /// `SetInsertParam` mit `InsertTarget::Master`.
+    Param {
+        /// Platz, 0 bis 9.
+        slot: usize,
+        /// Parameter der Art, Tabelle in der Engine.
+        param: u8,
+        /// Wert, die Engine rampt ihn.
+        value: f32,
+    },
     /// `SetInsertKind` mit `InsertTarget::Master`.
     Kind {
         /// Platz, 0 bis 9.
@@ -44,14 +54,22 @@ pub enum MasterChange {
 pub struct MasterMirror {
     /// Soll aus dem Modell.
     model: MasterSlots,
+    /// Reglerwerte der Oberfläche je Platz mit der Art, zu der sie gehören.
+    params: [Option<Knobs>; INSERT_SLOTS],
     /// Ist Stand der Engine je Platz.
     engine: [Sent; INSERT_SLOTS],
 }
 
+/// Reglerwerte eines Platzes mit der Art, zu der sie gehören, `None` für einen nie gesetzten
+/// Parameter.
+type Knobs = (InsertKind, Vec<Option<f32>>);
+
 /// Was die Engine in einem Platz hat, nach den gesendeten Befehlen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Sent {
     kind: Option<InsertKind>,
+    /// Gesendete Werte je Parameter der Art, `None` für den Startwert der Instanz.
+    params: Vec<Option<f32>>,
     /// Der Bypass bleibt in der Engine über einen Wechsel der Art und das Leeren hinweg stehen.
     bypass: bool,
 }
@@ -65,6 +83,12 @@ impl MasterChange {
                 slot,
                 kind,
             },
+            MasterChange::Param { slot, param, value } => Command::SetInsertParam {
+                target: InsertTarget::Master,
+                slot,
+                param,
+                value,
+            },
             MasterChange::Bypass { slot, bypass } => Command::SetInsertBypass {
                 target: InsertTarget::Master,
                 slot,
@@ -76,14 +100,26 @@ impl MasterChange {
     /// Der Ist Stand des Platzes nach diesem Befehl.
     fn apply_to(self, sent: &mut Sent) {
         match self {
-            MasterChange::Kind { kind, .. } => sent.kind = kind,
+            MasterChange::Kind { kind, .. } => {
+                sent.kind = kind;
+                sent.params.clear();
+            }
+            MasterChange::Param { param, value, .. } => {
+                let i = usize::from(param);
+                if sent.params.len() <= i {
+                    sent.params.resize(i + 1, None);
+                }
+                sent.params[i] = Some(value);
+            }
             MasterChange::Bypass { bypass, .. } => sent.bypass = bypass,
         }
     }
 
     fn slot(self) -> usize {
         match self {
-            MasterChange::Kind { slot, .. } | MasterChange::Bypass { slot, .. } => slot,
+            MasterChange::Kind { slot, .. }
+            | MasterChange::Param { slot, .. }
+            | MasterChange::Bypass { slot, .. } => slot,
         }
     }
 }
@@ -95,8 +131,41 @@ impl MasterMirror {
     }
 
     /// Übernimmt Art und Bypass aller Master Plätze aus dem Modell.
+    /// Reglerwerte eines Platzes, dessen Art sich geändert hat oder der leer ist, gelten nicht
+    /// mehr.
     pub fn set_model(&mut self, slots: MasterSlots) {
         self.model = slots;
+        for (knobs, want) in self.params.iter_mut().zip(&self.model) {
+            if knobs
+                .as_ref()
+                .is_some_and(|(k, _)| want.map(|(w, _)| w) != Some(*k))
+            {
+                *knobs = None;
+            }
+        }
+    }
+
+    /// Merkt einen Reglerwert der Oberfläche für den Master Platz `slot` mit der Art `kind`.
+    /// Werte einer anderen Art im selben Platz fallen weg. Ein Parameter jenseits der Art, ein
+    /// Platz außerhalb oder ein nicht endlicher Wert wird ignoriert.
+    pub fn set_param(&mut self, slot: usize, kind: InsertKind, param: u8, value: f32) {
+        if param >= kind.param_count() || !value.is_finite() {
+            return;
+        }
+        let Some(entry) = self.params.get_mut(slot) else {
+            return;
+        };
+        let knobs = entry.get_or_insert_with(|| (kind, Vec::new()));
+        if knobs.0 != kind {
+            *knobs = (kind, Vec::new());
+        }
+        let values = &mut knobs.1;
+        if values.len() < usize::from(kind.param_count()) {
+            values.resize(usize::from(kind.param_count()), None);
+        }
+        if let Some(v) = values.get_mut(usize::from(param)) {
+            *v = Some(value);
+        }
     }
 
     /// Die Befehle, die der nächste Abgleich schicken würde, in seiner Reihenfolge: je Platz
@@ -112,6 +181,25 @@ impl MasterMirror {
                 && sent.bypass != bypass
             {
                 out.push(MasterChange::Bypass { slot, bypass });
+            }
+            // Werte erst nach der Art: nach einem Wechsel ist `sent.params` leer.
+            let Some((k, values)) = self.params[slot].as_ref().filter(|_| kind.is_some()) else {
+                continue;
+            };
+            if Some(*k) != kind {
+                continue;
+            }
+            // Gegen den Ist Stand nach einem Wechsel der Art in diesem Abgleich.
+            let sent_params: &[Option<f32>] = if sent.kind == kind { &sent.params } else { &[] };
+            for (i, value) in values.iter().enumerate() {
+                let Some(value) =
+                    value.filter(|v| sent_params.get(i).copied().flatten() != Some(*v))
+                else {
+                    continue;
+                };
+                if let Ok(param) = u8::try_from(i) {
+                    out.push(MasterChange::Param { slot, param, value });
+                }
             }
         }
         out
@@ -132,7 +220,7 @@ impl MasterMirror {
 
     /// Eine neue Engine hängt ein, ihre Kette ist leer. Der nächste Abgleich baut sie neu auf.
     pub fn engine_reset(&mut self) {
-        self.engine = [Sent::default(); INSERT_SLOTS];
+        self.engine = Default::default();
     }
 }
 
@@ -226,5 +314,92 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Ein Plan mit einer Gleichspannung auf einer Spur, der Pegel ist direkt ablesbar.
+    fn dc_engine(level: f32) -> (rustdaw_engine::Engine, CommandSender) {
+        use rustdaw_engine::{
+            AudioRegion, ClipAudio, PLAN_FADE_FRAMES, Plan, PlanTrack, TempoTable,
+        };
+        use std::sync::Arc;
+        const LEN: u64 = 200_000;
+        let (mut e, mut tx) = demo_engine(48_000.0);
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        let mut p = Plan::new(1, 48_000);
+        p.tempo = TempoTable::constant(1.0);
+        p.tracks = vec![PlanTrack::default()];
+        p.regions = vec![AudioRegion {
+            start_sample: 0,
+            len_samples: LEN,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(vec![level; LEN as usize])),
+        }];
+        tx.set_plan(Box::new(p)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let settle = e.latency_samples() + PLAN_FADE_FRAMES as usize + 10;
+        e.render(&mut vec![0.0; 2 * settle]);
+        (e, tx)
+    }
+
+    fn last_frame(e: &mut rustdaw_engine::Engine) -> [f32; 2] {
+        let mut out = vec![0.0f32; 2 * 24_000];
+        for b in out.chunks_mut(256) {
+            e.render(b);
+        }
+        [out[out.len() - 2], out[out.len() - 1]]
+    }
+
+    #[test]
+    fn a_master_param_changes_the_rendered_output() {
+        // Ohne Wert spielt der Begrenzer mit seinem Startwert, mit -20 dBFS (0.1) ist es leiser.
+        let (mut plain, mut tx) = dc_engine(0.5);
+        let mut m = MasterMirror::new();
+        m.set_model(slots(&[(9, InsertKind::Limiter, false)]));
+        m.reconcile(&mut tx);
+        let before = last_frame(&mut plain);
+
+        let (mut tuned, mut tx) = dc_engine(0.5);
+        let mut m = MasterMirror::new();
+        m.set_model(slots(&[(9, InsertKind::Limiter, false)]));
+        m.set_param(9, InsertKind::Limiter, 0, -20.0);
+        m.reconcile(&mut tx);
+        let after = last_frame(&mut tuned);
+        assert!(after[0] <= 0.11 && after[1] <= 0.11, "{after:?}");
+        assert!(before[0] > 0.2, "{before:?}");
+    }
+
+    #[test]
+    fn params_are_sent_once_dropped_on_a_kind_change_and_replayed_on_a_new_engine() {
+        let (_engine, mut tx) = demo_engine(48_000.0);
+        let mut m = MasterMirror::new();
+        m.set_model(slots(&[(1, InsertKind::Limiter, false)]));
+        m.set_param(1, InsertKind::Limiter, 0, -12.0);
+        m.set_param(1, InsertKind::Limiter, 99, 1.0);
+        m.set_param(1, InsertKind::Limiter, 1, f32::NAN);
+        m.set_param(10, InsertKind::Limiter, 0, 1.0);
+        assert_eq!(
+            m.pending(),
+            vec![
+                MasterChange::Kind {
+                    slot: 1,
+                    kind: Some(InsertKind::Limiter),
+                },
+                MasterChange::Param {
+                    slot: 1,
+                    param: 0,
+                    value: -12.0,
+                },
+            ]
+        );
+        m.reconcile(&mut tx);
+        assert_eq!(m.pending(), Vec::new(), "schon gesendet");
+        m.set_param(1, InsertKind::Limiter, 0, -6.0);
+        assert_eq!(m.pending().len(), 1, "nur der geänderte Wert");
+        m.engine_reset();
+        assert_eq!(m.pending().len(), 2, "Art und Wert für die neue Engine");
+        m.set_model(slots(&[(1, InsertKind::Gate, false)]));
+        assert_eq!(m.pending().len(), 1, "Werte der alten Art sind weg");
     }
 }
