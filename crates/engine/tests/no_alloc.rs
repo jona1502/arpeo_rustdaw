@@ -794,7 +794,8 @@ fn routed_buses_and_master_inserts_neither_allocate_nor_free() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (mut engine, mut tx) = demo_engine(48_000.0);
     // Spuren in Busse und Bus in Bus, mit jedem Plan anders verdrahtet, dazu Spuren hinter dem
-    // Mixer mit Ausgang (fallen weg) und ein Kreis (bricht in `normalize`).
+    // Mixer mit Ausgang (fallen weg), ein Kreis (bricht in `normalize`) und Insert Ketten auf
+    // Quellen und Bussen.
     let routed = |id: u32| {
         let mut p = note_plan(id);
         p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS + 2];
@@ -807,12 +808,32 @@ fn routed_buses_and_master_inserts_neither_allocate_nor_free() {
         p.tracks[6].output = Some(7);
         p.tracks[7].output = Some(6);
         p.tracks[PLAN_MIX_TRACKS + 1].output = Some(3);
+        // Busse mit Insert Kette (eine Quelle mit Kette, ein Bus ohne eigenen Inhalt).
+        p.tracks[0].inserts = Some(1);
+        p.tracks[3].inserts = Some(2);
+        p.tracks[5].inserts = Some(3 + shift);
         for (i, r) in p.regions.iter_mut().enumerate() {
             r.track = [0, 1, 2, 5, PLAN_MIX_TRACKS + 1][i % 5];
         }
         p
     };
     unmeasured(|| tx.set_plan(routed(1))).unwrap();
+    for (chain, kind) in [
+        (1, InsertKind::Compressor),
+        (2, InsertKind::Delay),
+        (3, InsertKind::Reverb),
+        (4, InsertKind::Saturation),
+        (5, InsertKind::Limiter),
+    ] {
+        unmeasured(|| {
+            tx.send(Command::SetInsertKind {
+                target: InsertTarget::Plan(chain),
+                slot: 0,
+                kind: Some(kind),
+            })
+        })
+        .unwrap();
+    }
     for (slot, kind) in [(0, InsertKind::Eq), (9, InsertKind::Limiter)] {
         unmeasured(|| {
             tx.send(Command::SetInsertKind {

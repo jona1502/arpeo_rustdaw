@@ -6,8 +6,8 @@
 //! Tempo Tabelle ist `constant(1.0)`, alle Pegel bleiben unter der Decke des Begrenzers.
 
 use rustdaw_engine::{
-    AudioRegion, ClipAudio, Command, CommandSender, Engine, PLAN_FADE_FRAMES, Plan, PlanTrack,
-    PlanTrackValue, TempoTable, demo_engine,
+    AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget,
+    PLAN_FADE_FRAMES, Plan, PlanTrack, PlanTrackValue, TempoTable, demo_engine,
 };
 use std::sync::Arc;
 
@@ -203,4 +203,41 @@ fn a_new_plan_can_change_the_routing() {
     let out = render(&mut e, 4096, 128);
     let tail = &out[out.len() - 64..];
     assert!(all_close(tail, 0.4, 0.0), "{:?}", tail[0]);
+}
+
+#[test]
+fn a_bus_insert_chain_sees_the_sum_of_its_routed_inputs() {
+    for block in [1usize, 37, 256, 1000] {
+        // Spuren 0 (0.4) und 2 (0.3) gehen in den Bus 1 ohne eigenen Inhalt. Der Bus hat die
+        // Kette 5 mit einem Limiter auf -20 dB und den Pegel 0.5. Die Kette sieht die Summe 0.7
+        // und begrenzt sie auf 0.1, der Fader dahinter halbiert. Liefe jede Spur einzeln oder
+        // gar nicht durch die Kette, kaeme mehr heraus.
+        let mut bus = track(0.5, None);
+        bus.inserts = Some(5);
+        let p = plan(
+            1,
+            vec![track(1.0, Some(1)), bus, track(1.0, Some(1))],
+            vec![dc(0, 0.4), dc(2, 0.3)],
+        );
+        let (mut e, mut tx) = playing(p, block);
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Plan(5),
+            slot: 0,
+            kind: Some(InsertKind::Limiter),
+        })
+        .unwrap();
+        tx.send(Command::SetInsertParam {
+            target: InsertTarget::Plan(5),
+            slot: 0,
+            param: 0,
+            value: -20.0,
+        })
+        .unwrap();
+        render(&mut e, 9600, block);
+        let out = render(&mut e, 2048, block);
+        let want = 0.5 * 10f32.powf(-20.0 / 20.0);
+        let l = out.last().unwrap()[0];
+        assert!((l - want).abs() < 2e-3, "{block}: {l} statt {want}");
+        assert!(out.iter().all(|f| f[1].abs() < 1e-6), "{block}: ganz links");
+    }
 }
