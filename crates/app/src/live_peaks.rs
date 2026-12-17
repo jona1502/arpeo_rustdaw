@@ -43,14 +43,39 @@ pub struct PeakReducer {
 impl PeakReducer {
     /// Ein Reduzierer für `channels` Kanäle und `frames_per_peak` Frames je Paar.
     pub fn new(channels: usize, frames_per_peak: usize) -> Self {
-        let _ = (channels, frames_per_peak);
-        todo!()
+        Self {
+            channels: channels.max(1),
+            per_peak: frames_per_peak.max(1),
+            sample_in_frame: 0,
+            frames: 0,
+            min: f32::INFINITY,
+            max: f32::NEG_INFINITY,
+        }
     }
 
     /// Verarbeitet einen Block interleaved Samples, jedes fertige Paar geht an `emit`.
     pub fn feed(&mut self, samples: &[f32], mut emit: impl FnMut(Peak)) {
-        let _ = (samples, &mut emit);
-        todo!()
+        for &s in samples {
+            // NaN würde Minimum und Maximum vergiften, es zählt als Stille.
+            let s = if s.is_nan() { 0.0 } else { s };
+            self.min = self.min.min(s);
+            self.max = self.max.max(s);
+            self.sample_in_frame += 1;
+            if self.sample_in_frame < self.channels {
+                continue;
+            }
+            self.sample_in_frame = 0;
+            self.frames += 1;
+            if self.frames == self.per_peak {
+                emit(Peak {
+                    min: self.min,
+                    max: self.max,
+                });
+                self.frames = 0;
+                self.min = f32::INFINITY;
+                self.max = f32::NEG_INFINITY;
+            }
+        }
     }
 }
 
@@ -69,15 +94,30 @@ pub struct PeakRx {
 
 /// Ring für `capacity` Paare.
 pub fn channel(capacity: usize) -> (PeakTx, PeakRx) {
-    let _ = capacity;
-    todo!()
+    let (producer, consumer) = RingBuffer::<Peak>::new(capacity.max(1));
+    let dropped = Arc::new(AtomicU64::new(0));
+    (
+        PeakTx {
+            producer,
+            dropped: Arc::clone(&dropped),
+        },
+        PeakRx {
+            consumer,
+            dropped,
+            seen_dropped: 0,
+        },
+    )
 }
 
 impl PeakTx {
     /// Legt ein Paar ab, `false` (und gezählt), wenn der Ring voll ist. Blockiert nie.
     pub fn push(&mut self, peak: Peak) -> bool {
-        let _ = peak;
-        todo!()
+        if self.producer.push(peak).is_ok() {
+            true
+        } else {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            false
+        }
     }
 }
 
@@ -85,8 +125,13 @@ impl PeakRx {
     /// Hängt alle bereitliegenden Paare an `out` und liefert, wie viele seit dem letzten Aufruf
     /// verloren gingen.
     pub fn drain_into(&mut self, out: &mut Vec<Peak>) -> u64 {
-        let _ = out;
-        todo!()
+        while let Ok(p) = self.consumer.pop() {
+            out.push(p);
+        }
+        let total = self.dropped.load(Ordering::Relaxed);
+        let fresh = total - self.seen_dropped;
+        self.seen_dropped = total;
+        fresh
     }
 }
 
