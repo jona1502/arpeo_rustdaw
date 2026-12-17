@@ -193,6 +193,11 @@ impl Playback {
         self.mixer.chain(chain)
     }
 
+    /// Ob die Kette rechnet (siehe `PlanMixer::running`).
+    pub(crate) fn chain_running(&self, chain: usize) -> bool {
+        self.mixer.running(chain)
+    }
+
     /// Wie [`Playback::chain`], veraenderlich.
     pub(crate) fn chain_mut(&mut self, chain: usize) -> Option<&mut crate::insert::InsertChain> {
         self.mixer.chain_mut(chain)

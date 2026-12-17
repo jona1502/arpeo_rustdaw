@@ -21,7 +21,14 @@
 //! bleiben. Der Bus laeuft vor dem Fader durch die Kette (Pre Fader, wie beim Testmuster). Eine
 //! Kette mit Effekt laeuft auch, wenn der Bus im Stueck kein Signal bekommt (mit Stille), so
 //! klingen Hall und Delay nach dem Clip aus. Eine leere oder ganz umgangene Kette laeuft nicht,
-//! der Bus bleibt bitgleich. Instanzen kommen wie bei allen Ketten ueber `InsertTarget::Plan`
+//! der Bus bleibt bitgleich. Eine Fahne, die verklungen ist (der Bus ohne Signal und der Ausgang
+//! der Kette laenger als [`TAIL_HOLD_MS`] unter [`TAIL_FLOOR`], etwa -120 dB), schlaeft: die Kette
+//! rechnet nicht mehr, bis ihr Bus wieder Signal bekommt oder ein Befehl sie trifft. So kosten
+//! stumme Spuren und der Stop nach dem Ausklingen nichts. Schlimmster Fall: jede der 64 Ketten mit
+//! zehn arbeitenden Effekten rechnet nach dem letzten hoerbaren Ausgang noch [`TAIL_HOLD_MS`]
+//! Stille. Die Haltezeit liegt ueber dem laengsten Delay (2 s) samt Hall Vorverzoegerung, ein
+//! Echo nach einer langen Pause geht also nicht verloren. Waehrend eine Fahne ohne Signal im Bus
+//! laeuft, zaehlt die Spur als Inhalt, ein Mute in der Fahne faehrt also die Rampe. Instanzen kommen wie bei allen Ketten ueber `InsertTarget::Plan`
 //! und den Instanzring.
 
 use crate::engine::PARAM_RAMP_MS;
@@ -31,6 +38,14 @@ use crate::notes::NOTE_BLOCK;
 use crate::plan::{MAX_TRACK_GAIN, Plan, PlanTrack};
 use crate::playback::pan_gains;
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
+
+/// So lange muss eine Fahne ohne Signal im Bus unter [`TAIL_FLOOR`] bleiben, bevor ihre Kette
+/// schlaeft (siehe Moduldoku). Laenger als das laengste Delay (2000 ms) plus Hall
+/// Vorverzoegerung (200 ms).
+pub const TAIL_HOLD_MS: f32 = 2500.0;
+
+/// Ausgang einer Kette, ab dem eine Fahne als verklungen gilt, etwa -120 dBFS.
+pub const TAIL_FLOOR: f32 = 1e-6;
 
 /// Plan Spuren mit eigenem Fader und Meter. Spuren ab diesem Index spielen mit den festen
 /// Werten ihres Plans, ohne Rampe und ohne Meter.
@@ -73,6 +88,12 @@ pub(crate) struct PlanMixer {
     chains: Box<[InsertChain]>,
     /// Kette je Spur (Index im Plan) im laufenden Stueck, aus [`PlanMixer::begin`].
     route: Box<[Option<usize>]>,
+    /// Frames, die die Fahne jeder Kette schon ohne Signal im Bus unter `TAIL_FLOOR` liegt.
+    quiet: Box<[u32]>,
+    /// Ob die Fahne der Kette verklungen ist und die Kette nicht rechnet.
+    asleep: Box<[bool]>,
+    /// `TAIL_HOLD_MS` in Frames.
+    tail_hold: u32,
 }
 
 impl PlanMixer {
@@ -91,6 +112,10 @@ impl PlanMixer {
                 .map(|_| InsertChain::new(sample_rate))
                 .collect(),
             route: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
+            quiet: vec![0; PLAN_MIX_TRACKS].into_boxed_slice(),
+            asleep: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            // `as` saettigt, die Rate ist endlich und positiv.
+            tail_hold: (TAIL_HOLD_MS / 1000.0 * sample_rate).ceil() as u32,
         }
     }
 
@@ -99,9 +124,26 @@ impl PlanMixer {
         self.chains.get(chain)
     }
 
-    /// Wie [`PlanMixer::chain`], veraenderlich.
+    /// Wie [`PlanMixer::chain`], veraenderlich. Weckt die Kette: jeder Befehl (Art, Parameter,
+    /// Bypass) kann ihren Ausgang aendern.
     pub(crate) fn chain_mut(&mut self, chain: usize) -> Option<&mut InsertChain> {
+        self.wake(chain);
         self.chains.get_mut(chain)
+    }
+
+    fn wake(&mut self, chain: usize) {
+        if let Some(a) = self.asleep.get_mut(chain) {
+            *a = false;
+        }
+        if let Some(q) = self.quiet.get_mut(chain) {
+            *q = 0;
+        }
+    }
+
+    /// Ob die Kette rechnet: ein Effekt arbeitet und ihre Fahne schlaeft nicht.
+    pub(crate) fn running(&self, chain: usize) -> bool {
+        self.chains.get(chain).is_some_and(|c| !c.is_idle())
+            && self.asleep.get(chain).is_some_and(|a| !a)
     }
 
     /// Beginnt ein Stueck: die Fader zielen auf die Werte der Spuren von `plan` (Startwerte des
@@ -178,22 +220,39 @@ impl PlanMixer {
             bus_l,
             bus_r,
             used,
+            content,
             faders,
             stats,
             chains,
             route,
-            ..
+            quiet,
+            asleep,
+            tail_hold,
         } = self;
-        for (i, (((&used, (fl, fr)), stats), &route)) in used
+        for (i, ((((&used, content), (fl, fr)), stats), &route)) in used
             .iter()
+            .zip(content.iter_mut())
             .zip(faders.iter_mut())
             .zip(stats.iter_mut())
             .zip(route.iter())
             .enumerate()
         {
-            let chain = route
-                .and_then(|c| chains.get_mut(c))
-                .filter(|c| !c.is_idle());
+            let mut chain = None;
+            if let Some(c) = route
+                && let (Some(ch), Some(quiet), Some(asleep)) =
+                    (chains.get_mut(c), quiet.get_mut(c), asleep.get_mut(c))
+            {
+                if n > 0 {
+                    ch.prime();
+                }
+                if used {
+                    *asleep = false;
+                    *quiet = 0;
+                }
+                if !ch.is_idle() && !*asleep {
+                    chain = Some((ch, quiet, asleep));
+                }
+            }
             if !used && chain.is_none() {
                 fl.snap();
                 fr.snap();
@@ -209,8 +268,20 @@ impl PlanMixer {
                 br.fill(0.0);
             }
             // Pre Fader: die Kette sieht den Bus vor Pegel, Pan, Mute und Solo.
-            if let Some(chain) = chain {
+            if let Some((chain, quiet, asleep)) = chain {
                 chain.process(bl, br);
+                if !used {
+                    // Reine Fahne: die Spur hat Inhalt (ein Mute faehrt die Rampe), und ist sie
+                    // lange genug verklungen, schlaeft die Kette.
+                    *content = true;
+                    let loud = bl.iter().chain(br.iter()).any(|s| s.abs() > TAIL_FLOOR);
+                    if loud {
+                        *quiet = 0;
+                    } else {
+                        *quiet = quiet.saturating_add(n as u32);
+                        *asleep = *quiet >= *tail_hold;
+                    }
+                }
             }
             for (((dl, dr), &l), &r) in out_l
                 .iter_mut()

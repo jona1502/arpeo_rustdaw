@@ -541,8 +541,11 @@ impl Engine {
     /// einer Plan Kette, ihre Fahne ist nicht verklungen (siehe `plan_mix`). Fuer Tests und
     /// Diagnose. `false` bei unbekanntem Ziel.
     pub fn insert_running(&self, target: InsertTarget) -> bool {
-        let _ = target;
-        false
+        match target {
+            InsertTarget::Track(i) => self.inserts.get(i).is_some_and(|c| !c.is_idle()),
+            InsertTarget::Plan(c) => self.playback.chain_running(c),
+            InsertTarget::Master => !self.master_inserts.is_idle(),
+        }
     }
 
     /// Schluesselquelle des Insert Platzes, `None` ohne Quelle oder bei unbekanntem Ziel.

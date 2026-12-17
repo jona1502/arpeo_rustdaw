@@ -19,7 +19,10 @@
 //! `SetInsertParam` mit `InsertTarget::Plan`. Nach einem Wechsel der Art schickt es alle Werte
 //! der neuen Art neu, denn die neue Instanz beginnt mit ihren Startwerten. Ein voller Befehlsring
 //! verliert nichts: der Ist Stand ändert sich nur bei Erfolg, der nächste Abgleich holt den Rest
-//! nach. Eine neue Engine ([`InsertMirror::engine_reset`]) beginnt mit leeren Ketten, der
+//! nach. Bekommt eine Kette eine andere Spur, leert der Abgleich erst alle ihre Plätze, auch wenn
+//! dieselbe Art im selben Platz folgt: die neue Spur beginnt mit frischen Instanzen und erbt weder
+//! Puffer noch Werte der alten. Erst wenn das Leeren angekommen ist, gilt die Kette als die der
+//! neuen Spur. Eine neue Engine ([`InsertMirror::engine_reset`]) beginnt mit leeren Ketten, der
 //! nächste Abgleich baut alles aus dem Soll wieder auf.
 
 use std::collections::{HashMap, HashSet};
@@ -68,6 +71,8 @@ pub struct InsertMirror {
     owners: Vec<Option<TrackId>>,
     /// Ist Stand je Kette und Platz.
     engine: Vec<[Sent; INSERT_SLOTS]>,
+    /// Für welche Spur der Ist Stand jeder Kette gebaut ist, `None` für eine leere Kette.
+    engine_owner: Vec<Option<TrackId>>,
     /// Ob es etwas abzugleichen geben kann.
     dirty: bool,
 }
@@ -89,6 +94,7 @@ impl InsertMirror {
             engine: (0..PLAN_MIX_TRACKS)
                 .map(|_| std::array::from_fn(|_| Sent::default()))
                 .collect(),
+            engine_owner: vec![None; PLAN_MIX_TRACKS],
             dirty: false,
         }
     }
@@ -160,13 +166,17 @@ impl InsertMirror {
         }
     }
 
-    /// Eine Kette ohne Spur, zuerst eine, die auch im laufenden Plan niemandem gehört.
+    /// Eine Kette ohne Spur, zuerst eine, die in der Engine leer ist und im laufenden Plan
+    /// niemandem gehört, dann eine, die im laufenden Plan niemandem gehört, dann irgendeine.
     fn free_chain(&self) -> Option<usize> {
         let taken: HashSet<usize> = self.chains.values().copied().collect();
         let free = |c: &usize| !taken.contains(c);
+        let unowned = |c: &usize| self.owners.get(*c).is_some_and(Option::is_none);
+        let empty = |c: &usize| self.engine_owner.get(*c).is_some_and(Option::is_none);
         (0..PLAN_MIX_TRACKS)
             .filter(free)
-            .find(|&c| self.owners.get(c).is_some_and(Option::is_none))
+            .find(|c| unowned(c) && empty(c))
+            .or_else(|| (0..PLAN_MIX_TRACKS).filter(free).find(unowned))
             .or_else(|| (0..PLAN_MIX_TRACKS).find(free))
     }
 
@@ -200,6 +210,7 @@ impl InsertMirror {
                 *slot = Sent::default();
             }
         }
+        self.engine_owner.fill(None);
         self.dirty = true;
     }
 
@@ -211,7 +222,20 @@ impl InsertMirror {
             return;
         }
         let mut complete = true;
-        for (chain, (owner, sent)) in self.owners.iter().zip(self.engine.iter_mut()).enumerate() {
+        for (chain, ((owner, sent), built_for)) in self
+            .owners
+            .iter()
+            .zip(self.engine.iter_mut())
+            .zip(self.engine_owner.iter_mut())
+            .enumerate()
+        {
+            if *built_for != *owner {
+                if !clear_chain(tx, chain, sent) {
+                    complete = false;
+                    continue;
+                }
+                *built_for = *owner;
+            }
             let model = owner.and_then(|t| self.model.get(&t));
             for (slot, sent) in sent.iter_mut().enumerate() {
                 let want = model.and_then(|slots| slots.get(slot).copied().flatten());
@@ -223,6 +247,26 @@ impl InsertMirror {
         }
         self.dirty = !complete;
     }
+}
+
+/// Leert alle belegten Plätze einer Kette, bevor sie eine andere Spur bekommt. `false`, wenn ein
+/// Befehl nicht in den Ring passte (die schon geleerten Plätze bleiben als leer vermerkt).
+fn clear_chain(tx: &mut CommandSender, chain: usize, sent: &mut [Sent]) -> bool {
+    for (slot, sent) in sent.iter_mut().enumerate() {
+        if sent.kind.is_some() {
+            let cmd = Command::SetInsertKind {
+                target: InsertTarget::Plan(chain),
+                slot,
+                kind: None,
+            };
+            if tx.send(cmd).is_err() {
+                return false;
+            }
+            sent.kind = None;
+        }
+        sent.params.clear();
+    }
+    true
 }
 
 /// Gleicht einen Platz ab. `false`, wenn ein Befehl nicht in den Ring passte.
@@ -523,7 +567,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_reused_chain_never_hands_the_old_instance_to_the_new_track() {
         // Alle Ketten vergeben, eine Spur mit Delay geht, eine neue mit Delay im selben Platz
         // kommt in derselben Übergabe: sie bekommt die Kette der alten. Der Ring ist voll, das

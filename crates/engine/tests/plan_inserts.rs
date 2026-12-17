@@ -297,7 +297,6 @@ fn delay(tx: &mut CommandSender, chain: usize, ms: f32, feedback: f32) {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_dead_tail_stops_costing_cpu_and_wakes_on_a_command() {
     let target = InsertTarget::Plan(4);
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(4))], vec![burst(0, 0.5, 480)]));
@@ -321,7 +320,6 @@ fn a_dead_tail_stops_costing_cpu_and_wakes_on_a_command() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn new_input_wakes_a_sleeping_chain() {
     let target = InsertTarget::Plan(4);
     let mut later = burst(0, 0.5, 480);
@@ -353,7 +351,6 @@ fn the_longest_delay_still_echoes_after_its_silent_gap() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn unbypass_after_an_idle_start_crossfades() {
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(2))], vec![dc(0, 0.4)]));
     kind(&mut tx, 2, 0, Some(InsertKind::Saturation));
@@ -380,7 +377,6 @@ fn unbypass_after_an_idle_start_crossfades() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn mute_during_a_pure_tail_ramps() {
     use rustdaw_engine::PlanTrackValue;
     let (mut e, mut tx) = engine(plan(1, vec![track(Some(4))], vec![burst(0, 0.5, 480)]));

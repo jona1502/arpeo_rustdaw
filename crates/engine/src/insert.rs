@@ -471,6 +471,13 @@ impl InsertChain {
             .all(|s| s.fx.is_none() || (s.bypass && s.wet.is_settled()))
     }
 
+    /// Merkt, dass die Kette zur laufenden Wiedergabe gehoert, auch wenn sie gerade nichts
+    /// verarbeitet (leer oder ganz umgangen). Danach blendet der Bypass ueber statt zu schalten,
+    /// sonst knackte das Zurueckschalten eines Effekts, der von Anfang an umgangen war.
+    pub fn prime(&mut self) {
+        self.primed = true;
+    }
+
     /// Ob der Platz im Bypass steht.
     pub fn bypassed(&self, slot: usize) -> bool {
         self.slots.get(slot).is_some_and(|s| s.bypass)
