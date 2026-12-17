@@ -7,8 +7,9 @@
 
 use rustdaw_model::{Project, Slot, Track, TrackId};
 
+use super::sends::can_have_sends;
 use super::track_layout::Shown;
-use super::track_list::{SendChip, db_label};
+use super::track_list::{SendChip, send_chip_at};
 
 /// Breite der Seitenleiste mit Inserts und Sends der gewählten Spur.
 pub const SIDEBAR_W: f32 = 280.0;
@@ -63,20 +64,33 @@ impl Default for TrackView {
 impl TrackView {
     /// Die Spalten, die neben TRACK gezeichnet werden. In der Seitenleiste keine.
     pub fn shown(&self) -> Shown {
-        Shown::ALL
+        match self.mode {
+            TrackViewMode::Columns => Shown {
+                inserts: self.inserts,
+                sends: self.sends,
+            },
+            TrackViewMode::Sidebar => Shown {
+                inserts: false,
+                sends: false,
+            },
+        }
     }
 
     /// Ob die Schalter Inserts und Sends gerade wirken. In der Seitenleiste nicht, dort stehen
     /// sie gedämpft.
     pub fn toggles_active(&self) -> bool {
-        true
+        self.mode == TrackViewMode::Columns
     }
 }
 
 /// Breite, die der Spurliste und der Zeitleiste neben einer offenen Seitenleiste bleibt.
 /// Eine unbekannte Seitenbreite (nicht positiv oder ungültig) bleibt unbekannt.
-pub fn list_avail(page_w: f32, _sidebar_open: bool) -> f32 {
-    page_w
+pub fn list_avail(page_w: f32, sidebar_open: bool) -> f32 {
+    if sidebar_open && page_w.is_finite() {
+        (page_w - SIDEBAR_W).max(0.0)
+    } else {
+        page_w
+    }
 }
 
 /// Die Seitenleiste: welche Spur sie zeigt, `None` heißt geschlossen.
@@ -103,35 +117,56 @@ impl Sidebar {
     /// dem Umbenennen. Gibt zurück, ob sich etwas geändert hat.
     pub fn click(
         &mut self,
-        _mode: TrackViewMode,
-        _track: TrackId,
-        _on_control: bool,
-        _click_count: usize,
+        mode: TrackViewMode,
+        track: TrackId,
+        on_control: bool,
+        click_count: usize,
     ) -> bool {
-        false
+        if mode != TrackViewMode::Sidebar || on_control || click_count >= 2 {
+            return false;
+        }
+        self.track = if self.track == Some(track) {
+            None
+        } else {
+            Some(track)
+        };
+        true
     }
 
     /// Die Auswahl der Spurliste hat sich geändert (Pfeiltasten, Klick auf einen Knopf): eine
     /// offene Leiste zeigt die neue Spur. Ohne Auswahl bleibt sie, wie sie ist.
-    pub fn follow_selection(&mut self, _selected: Option<TrackId>) -> bool {
-        false
+    pub fn follow_selection(&mut self, selected: Option<TrackId>) -> bool {
+        match (self.track, selected) {
+            (Some(open), Some(sel)) if open != sel => {
+                self.track = Some(sel);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Escape: schließt die offene Leiste, wenn die Spurliste selbst den Fokus hat
     /// (`list_focused`) und kein Menü der Seite offen ist (`menu_open`, das schließt zuerst).
     /// Gibt zurück, ob die Taste verbraucht ist.
-    pub fn escape(&mut self, _menu_open: bool, _list_focused: bool) -> bool {
-        false
+    pub fn escape(&mut self, menu_open: bool, list_focused: bool) -> bool {
+        if menu_open || !list_focused {
+            return false;
+        }
+        self.track.take().is_some()
     }
 
     /// Die Art hat gewechselt: außerhalb von [`TrackViewMode::Sidebar`] schließt die Leiste.
-    pub fn set_mode(&mut self, _mode: TrackViewMode) -> bool {
-        false
+    pub fn set_mode(&mut self, mode: TrackViewMode) -> bool {
+        mode != TrackViewMode::Sidebar && self.track.take().is_some()
     }
 
     /// Schließt die Leiste, wenn ihre Spur nicht mehr im Projekt ist (Löschen, Undo).
-    pub fn retain_existing(&mut self, _project: &Project) -> bool {
-        false
+    pub fn retain_existing(&mut self, project: &Project) -> bool {
+        let gone = self.track.is_some_and(|id| project.track(id).is_none());
+        if gone {
+            self.track = None;
+        }
+        gone
     }
 }
 
@@ -147,15 +182,32 @@ pub struct InsertRow<'a> {
 }
 
 /// Alle [`SLOT_COUNT`] Insert Plätze der Spur in Platz Reihenfolge, auch fehlende als frei.
-pub fn insert_rows(_track: &Track) -> Vec<InsertRow<'_>> {
-    Vec::new()
+pub fn insert_rows(track: &Track) -> Vec<InsertRow<'_>> {
+    (0..SLOT_COUNT)
+        .map(|slot| match track.inserts.get(slot) {
+            Some(Slot::Plugin { name, bypass }) => InsertRow {
+                slot,
+                name: Some(name.as_str()),
+                bypassed: *bypass,
+            },
+            _ => InsertRow {
+                slot,
+                name: None,
+                bypassed: false,
+            },
+        })
+        .collect()
 }
 
 /// Alle [`SLOT_COUNT`] Send Plätze der Spur in Platz Reihenfolge: der Chip eines belegten
 /// Platzes oder `None` für einen freien. Send Spuren haben keine Sends, dann ist die Liste leer.
-pub fn send_rows(_project: &Project, _track: &Track) -> Vec<(usize, Option<SendChip>)> {
-    let _ = (db_label, Slot::Empty);
-    Vec::new()
+pub fn send_rows(project: &Project, track: &Track) -> Vec<(usize, Option<SendChip>)> {
+    if !can_have_sends(track) {
+        return Vec::new();
+    }
+    (0..SLOT_COUNT)
+        .map(|slot| (slot, send_chip_at(project, track, slot)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -204,7 +256,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn toggles_pick_the_columns_in_column_mode() {
         for (inserts, sends) in [(true, true), (true, false), (false, true), (false, false)] {
             let v = TrackView {
@@ -217,7 +268,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sidebar_mode_hides_both_columns_and_dims_the_toggles() {
         for (inserts, sends) in [(true, true), (false, true), (false, false)] {
             let v = TrackView {
@@ -237,7 +287,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_open_sidebar_takes_its_width_from_the_list() {
         assert_eq!(list_avail(1200.0, false), 1200.0);
         assert_eq!(list_avail(1200.0, true), 1200.0 - SIDEBAR_W);
@@ -250,7 +299,6 @@ mod tests {
     // ---- Seitenleiste ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_click_opens_the_same_track_closes_another_switches() {
         let mut s = Sidebar::default();
         assert!(!s.is_open());
@@ -263,7 +311,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clicks_in_column_mode_never_open_the_sidebar() {
         let mut s = Sidebar::default();
         assert!(!s.click(TrackViewMode::Columns, A, false, 1));
@@ -271,7 +318,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn buttons_and_double_clicks_neither_open_nor_close() {
         let mut s = Sidebar::default();
         assert!(!s.click(TrackViewMode::Sidebar, A, true, 1));
@@ -286,7 +332,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_open_sidebar_follows_the_selection() {
         let mut s = open_on(A);
         assert!(s.follow_selection(Some(B)));
@@ -301,7 +346,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn escape_closes_only_with_list_focus_and_no_menu() {
         let mut s = open_on(A);
         assert!(!s.escape(true, true), "erst das Menü");
@@ -314,7 +358,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn leaving_sidebar_mode_closes_it() {
         let mut s = open_on(A);
         assert!(!s.set_mode(TrackViewMode::Sidebar));
@@ -325,7 +368,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_deleted_track_closes_the_sidebar() {
         let mut p = project();
         let mut s = open_on(B);
@@ -339,7 +381,6 @@ mod tests {
     // ---- Plätze ----
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn insert_rows_list_all_ten_slots_with_bypass() {
         let mut p = project();
         p.tracks[0].inserts[0] = Slot::Plugin {
@@ -364,7 +405,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn send_rows_list_all_ten_slots_and_none_on_send_tracks() {
         let mut p = project();
         let room = p.tracks[2].id;

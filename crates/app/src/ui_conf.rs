@@ -3,7 +3,9 @@
 //! Eine einfache Schlüssel=Wert Datei nur mit `std`, wie `audio.conf` (siehe [`crate::audio_conf`]):
 //! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen"), `favorite=<Pfad>` (eine Zeile
 //! je Favorit des Browsers in ihrer Reihenfolge) und die Einstellungen `theme` (`dark`, `light`),
-//! `auto_bpm` und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`).
+//! `auto_bpm` und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`), dazu
+//! die Ansicht der Spurliste mit `track_inserts` und `track_sends` (`on`, `off`) und `track_view`
+//! (`columns`, `sidebar`).
 //! Fehlt ein Schlüssel oder ist er leer, gilt der Standard. Zeilen unbekannter Schlüssel bleiben
 //! beim Schreiben erhalten. Pfade mit Zeilenumbruch, relative und solche mit
 //! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
@@ -172,6 +174,20 @@ pub fn parse(text: &str) -> Loaded {
             },
             "auto_bpm" => parse_switch(&mut loaded, line_no, key, value, |c| &mut c.auto_bpm),
             "snap_on" => parse_switch(&mut loaded, line_no, key, value, |c| &mut c.snap_on),
+            "track_inserts" => {
+                parse_switch(&mut loaded, line_no, key, value, |c| &mut c.track_inserts);
+            }
+            "track_sends" => {
+                parse_switch(&mut loaded, line_no, key, value, |c| &mut c.track_sends);
+            }
+            "track_view" => match value {
+                "" => loaded.conf.track_mode = None,
+                "columns" => loaded.conf.track_mode = Some(TrackModeSetting::Columns),
+                "sidebar" => loaded.conf.track_mode = Some(TrackModeSetting::Sidebar),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"track_view\" ist columns, sidebar oder leer, übergangen"
+                )),
+            },
             "default_grid" => match (value, GridSetting::parse(value)) {
                 ("", _) => loaded.conf.grid = None,
                 (_, Some(grid)) => loaded.conf.grid = Some(grid),
@@ -257,6 +273,19 @@ pub fn render(conf: &UiConf) -> String {
     if let Some(on) = conf.snap_on {
         text.push_str(&format!("snap_on={}\n", switch(on)));
     }
+    if let Some(on) = conf.track_inserts {
+        text.push_str(&format!("track_inserts={}\n", switch(on)));
+    }
+    if let Some(on) = conf.track_sends {
+        text.push_str(&format!("track_sends={}\n", switch(on)));
+    }
+    if let Some(mode) = conf.track_mode {
+        let name = match mode {
+            TrackModeSetting::Columns => "columns",
+            TrackModeSetting::Sidebar => "sidebar",
+        };
+        text.push_str(&format!("track_view={name}\n"));
+    }
     for line in &conf.extra {
         text.push_str(line);
         text.push('\n');
@@ -316,11 +345,11 @@ mod file_prefs {
 
     use rustdaw_ui::bpm_ask::BpmAnswer;
     use rustdaw_ui::prefs::Preferences;
-    use rustdaw_ui::song::track_view::TrackView;
+    use rustdaw_ui::song::track_view::{TrackView, TrackViewMode};
     use rustdaw_ui::theme::ThemeMode;
     use rustdaw_ui::timeline::viewport::Snap;
 
-    use super::{Answer, GridSetting, ThemeSetting, UiConf, load, save};
+    use super::{Answer, GridSetting, ThemeSetting, TrackModeSetting, UiConf, load, save};
 
     /// Das Raster der Oberfläche als Wert der Datei, `None` für [`Snap::Off`].
     fn grid_to_conf(snap: Snap) -> Option<GridSetting> {
@@ -450,10 +479,29 @@ mod file_prefs {
         }
 
         fn track_view(&self) -> TrackView {
-            TrackView::default()
+            let conf = self.conf.borrow();
+            let default = TrackView::default();
+            TrackView {
+                inserts: conf.track_inserts.unwrap_or(default.inserts),
+                sends: conf.track_sends.unwrap_or(default.sends),
+                mode: match conf.track_mode {
+                    Some(TrackModeSetting::Sidebar) => TrackViewMode::Sidebar,
+                    Some(TrackModeSetting::Columns) => TrackViewMode::Columns,
+                    None => default.mode,
+                },
+            }
         }
 
-        fn set_track_view(&self, _view: TrackView) {}
+        fn set_track_view(&self, view: TrackView) {
+            self.update(|conf| {
+                conf.track_inserts = Some(view.inserts);
+                conf.track_sends = Some(view.sends);
+                conf.track_mode = Some(match view.mode {
+                    TrackViewMode::Columns => TrackModeSetting::Columns,
+                    TrackViewMode::Sidebar => TrackModeSetting::Sidebar,
+                });
+            });
+        }
     }
 
     #[cfg(test)]
@@ -519,7 +567,6 @@ mod file_prefs {
         }
 
         #[test]
-        #[ignore = "implemented in next commit"]
         fn the_track_view_persists_across_a_restart() {
             use rustdaw_ui::song::track_view::{TrackView, TrackViewMode};
             let dir = TempDir::new("prefs-track-view");
@@ -691,7 +738,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_track_view_round_trips() {
         let text = render(&track_view_conf());
         assert!(text.contains("track_inserts=off\n"), "{text}");
@@ -705,7 +751,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bad_track_view_values_warn_and_keep_the_default() {
         let loaded = parse("track_inserts=ja\ntrack_sends=2\ntrack_view=breit\n");
         assert_eq!(loaded.warnings.len(), 3, "{:?}", loaded.warnings);

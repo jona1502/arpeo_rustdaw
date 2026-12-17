@@ -127,7 +127,9 @@ impl Preferences for MemoryPreferences {
         self.track_view.get()
     }
 
-    fn set_track_view(&self, _view: TrackView) {}
+    fn set_track_view(&self, view: TrackView) {
+        self.track_view.set(view);
+    }
 }
 
 #[cfg(test)]
@@ -159,7 +161,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn memory_preferences_keep_the_track_view() {
         use crate::song::track_view::TrackViewMode;
         let prefs = MemoryPreferences::default();

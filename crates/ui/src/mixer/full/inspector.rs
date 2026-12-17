@@ -13,6 +13,10 @@
 //! Mixer (Lautstärke, Pan, Flags, Inserts samt Bypass, Sends), mit Undo. Eigener Zustand des
 //! Inspektors (offener Reiter, Scrollstand) gehört in [`InspectorState`], die Ansicht hält
 //! ihn im Feld `inspector`.
+//!
+//! Für Insert Stack und Sends gibt es fertige Bausteine in [`crate::song::slot_widgets`]
+//! (Zeilen mit allen zehn Plätzen, Chips, "+"): der Mixer setzt dafür
+//! [`crate::song::slot_widgets::SlotHost`] um und meldet die Klicks als `MixerEvent`.
 
 use gpui::{AnyElement, Context};
 

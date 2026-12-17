@@ -120,8 +120,52 @@ impl Default for Shown {
 /// Die Grenzen mit Greifzone, wenn nur die Spalten `shown` sichtbar sind, von links nach
 /// rechts. Der rechte Rand ist immer dabei. Ohne INSERTS und SENDS liegt er direkt hinter
 /// TRACK und ändert dann TRACK.
-pub fn borders(_shown: Shown) -> &'static [Border] {
-    &[Border::TrackInserts, Border::InsertsSends, Border::ListEnd]
+pub fn borders(shown: Shown) -> &'static [Border] {
+    match (shown.inserts, shown.sends) {
+        (true, true) => &[Border::TrackInserts, Border::InsertsSends, Border::ListEnd],
+        (false, false) => &[Border::ListEnd],
+        _ => &[Border::TrackInserts, Border::ListEnd],
+    }
+}
+
+/// Eine der drei Spalten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column {
+    Track,
+    Inserts,
+    Sends,
+}
+
+impl Column {
+    /// Kleinste Breite der Spalte.
+    const fn min(self) -> f32 {
+        match self {
+            Self::Track => MIN_TRACK_W,
+            Self::Inserts => MIN_INSERTS_W,
+            Self::Sends => MIN_SENDS_W,
+        }
+    }
+
+    /// Ob die Spalte bei `shown` gezeichnet wird. TRACK immer.
+    const fn is_shown(self, shown: Shown) -> bool {
+        match self {
+            Self::Track => true,
+            Self::Inserts => shown.inserts,
+            Self::Sends => shown.sends,
+        }
+    }
+
+    /// Die Spalte, die eine Grenze ändert: die links davon, beim rechten Rand die letzte
+    /// sichtbare.
+    const fn left_of(border: Border, shown: Shown) -> Self {
+        match border {
+            Border::TrackInserts => Self::Track,
+            Border::InsertsSends => Self::Inserts,
+            Border::ListEnd if shown.sends => Self::Sends,
+            Border::ListEnd if shown.inserts => Self::Inserts,
+            Border::ListEnd => Self::Track,
+        }
+    }
 }
 
 /// Breiten der drei Spalten.
@@ -156,99 +200,116 @@ impl ColumnWidths {
     /// unbekanntes Fenster (`avail` nicht positiv oder ungültig) klemmt nur nach unten. Zu
     /// breite Listen verlieren Breite von rechts: erst SENDS, dann INSERTS, zuletzt TRACK.
     pub fn clamped(self, avail: f32) -> Self {
-        let fix = |w: f32, min: f32| if w.is_finite() { w.max(min) } else { min };
-        let mut w = Self {
-            track: fix(self.track, MIN_TRACK_W),
-            inserts: fix(self.inserts, MIN_INSERTS_W),
-            sends: fix(self.sends, MIN_SENDS_W),
-        };
-        if !(avail.is_finite() && avail > 0.0) {
-            return w;
-        }
-        let mut excess = w.total() - (avail - MIN_TIMELINE_W);
-        for (width, min) in [
-            (&mut w.sends, MIN_SENDS_W),
-            (&mut w.inserts, MIN_INSERTS_W),
-            (&mut w.track, MIN_TRACK_W),
-        ] {
-            if excess <= 0.0 {
-                break;
-            }
-            let cut = excess.min(*width - min);
-            *width -= cut;
-            excess -= cut;
-        }
-        w
+        self.clamped_shown(Shown::ALL, avail)
     }
 
     /// Setzt die Spalte links der Grenze auf die Breite, bei der die Grenze `x` Pixel vom
     /// linken Rand der Spurliste steht, und klemmt (siehe [`ColumnWidths::clamped`]). Bei
     /// [`Border::ListEnd`] ändert sich die letzte Spalte, die Spalten davor bleiben stehen.
     pub fn with_border_at(self, border: Border, x: f32, avail: f32) -> Self {
-        if !x.is_finite() {
+        self.with_border_at_shown(Shown::ALL, border, x, avail)
+    }
+
+    /// Setzt die Spalte der Grenze auf ihre Standardbreite zurück.
+    pub fn reset(self, border: Border) -> Self {
+        self.reset_shown(Shown::ALL, border)
+    }
+
+    /// Die Breite der Spalte `col`.
+    fn get(&self, col: Column) -> f32 {
+        match col {
+            Column::Track => self.track,
+            Column::Inserts => self.inserts,
+            Column::Sends => self.sends,
+        }
+    }
+
+    /// Die Breite der Spalte `col` zum Ändern.
+    fn get_mut(&mut self, col: Column) -> &mut f32 {
+        match col {
+            Column::Track => &mut self.track,
+            Column::Inserts => &mut self.inserts,
+            Column::Sends => &mut self.sends,
+        }
+    }
+
+    /// Die Breiten, wie die Spurliste sie zeichnet: ausgeblendete Spalten sind 0 breit.
+    pub fn visible(self, shown: Shown) -> Self {
+        Self {
+            track: self.track,
+            inserts: if shown.inserts { self.inserts } else { 0.0 },
+            sends: if shown.sends { self.sends } else { 0.0 },
+        }
+    }
+
+    /// Wie [`ColumnWidths::clamped`], aber nur die sichtbaren Spalten zählen gegen die
+    /// Zeitleiste. Ausgeblendete Spalten behalten ihre gemerkte Breite für das Wiedereinblenden.
+    pub fn clamped_shown(self, shown: Shown, avail: f32) -> Self {
+        let fix = |w: f32, col: Column| {
+            if w.is_finite() {
+                w.max(col.min())
+            } else {
+                col.min()
+            }
+        };
+        let mut w = Self {
+            track: fix(self.track, Column::Track),
+            inserts: fix(self.inserts, Column::Inserts),
+            sends: fix(self.sends, Column::Sends),
+        };
+        if !(avail.is_finite() && avail > 0.0) {
+            return w;
+        }
+        let mut excess = w.visible(shown).total() - (avail - MIN_TIMELINE_W);
+        for col in [Column::Sends, Column::Inserts, Column::Track] {
+            if excess <= 0.0 {
+                break;
+            }
+            if !col.is_shown(shown) {
+                continue;
+            }
+            let width = w.get_mut(col);
+            let cut = excess.min(*width - col.min());
+            *width -= cut;
+            excess -= cut;
+        }
+        w
+    }
+
+    /// Wie [`ColumnWidths::with_border_at`] bei nur den Spalten `shown`: der rechte Rand ändert
+    /// die letzte sichtbare Spalte. Eine Grenze, die es bei `shown` nicht gibt, ändert nichts.
+    pub fn with_border_at_shown(self, shown: Shown, border: Border, x: f32, avail: f32) -> Self {
+        if !x.is_finite() || !borders(shown).contains(&border) {
             return self;
         }
-        let mut w = self;
-        match border {
-            Border::TrackInserts => w.track = x,
-            Border::InsertsSends => w.inserts = x - self.track,
-            Border::ListEnd => w.sends = x - self.track - self.inserts,
-        }
+        let col = Column::left_of(border, shown);
+        let v = self.visible(shown);
+        let before = match col {
+            Column::Track => 0.0,
+            Column::Inserts => v.track,
+            Column::Sends => v.track + v.inserts,
+        };
         // Die gezogene Spalte darf nur so breit werden, wie die Zeitleiste es zulässt: sonst
         // würde `clamped` die Breite von rechts nehmen und die Grenze davonlaufen.
-        let others = self.total()
-            - match border {
-                Border::TrackInserts => self.track,
-                Border::InsertsSends => self.inserts,
-                Border::ListEnd => self.sends,
-            };
-        let (width, min) = match border {
-            Border::TrackInserts => (&mut w.track, MIN_TRACK_W),
-            Border::InsertsSends => (&mut w.inserts, MIN_INSERTS_W),
-            Border::ListEnd => (&mut w.sends, MIN_SENDS_W),
-        };
+        let others = v.total() - v.get(col);
+        let min = col.min();
         let max = if avail.is_finite() && avail > 0.0 {
             (avail - MIN_TIMELINE_W - others).max(min)
         } else {
             f32::MAX
         };
-        *width = width.clamp(min, max);
-        w.clamped(avail)
-    }
-
-    /// Setzt die Spalte der Grenze auf ihre Standardbreite zurück.
-    pub fn reset(self, border: Border) -> Self {
-        let default = Self::default();
         let mut w = self;
-        match border {
-            Border::TrackInserts => w.track = default.track,
-            Border::InsertsSends => w.inserts = default.inserts,
-            Border::ListEnd => w.sends = default.sends,
-        }
-        w
-    }
-
-    /// Die Breiten, wie die Spurliste sie zeichnet: ausgeblendete Spalten sind 0 breit.
-    pub fn visible(self, _shown: Shown) -> Self {
-        self
-    }
-
-    /// Wie [`ColumnWidths::clamped`], aber nur die sichtbaren Spalten zählen gegen die
-    /// Zeitleiste. Ausgeblendete Spalten behalten ihre gemerkte Breite für das Wiedereinblenden.
-    pub fn clamped_shown(self, _shown: Shown, avail: f32) -> Self {
-        self.clamped(avail)
-    }
-
-    /// Wie [`ColumnWidths::with_border_at`] bei nur den Spalten `shown`: der rechte Rand ändert
-    /// die letzte sichtbare Spalte. Eine Grenze, die es bei `shown` nicht gibt, ändert nichts.
-    pub fn with_border_at_shown(self, _shown: Shown, border: Border, x: f32, avail: f32) -> Self {
-        self.with_border_at(border, x, avail)
+        *w.get_mut(col) = (x - before).clamp(min, max);
+        w.clamped_shown(shown, avail)
     }
 
     /// Wie [`ColumnWidths::reset`] bei nur den Spalten `shown`: der rechte Rand setzt die letzte
     /// sichtbare Spalte zurück.
-    pub fn reset_shown(self, _shown: Shown, border: Border) -> Self {
-        self.reset(border)
+    pub fn reset_shown(self, shown: Shown, border: Border) -> Self {
+        let col = Column::left_of(border, shown);
+        let mut w = self;
+        *w.get_mut(col) = Self::default().get(col);
+        w
     }
 
     /// Abstand der Grenze vom linken Rand der Spurliste.
@@ -268,21 +329,23 @@ pub struct BorderDrag {
     pub border: Border,
     start_mouse_x: f32,
     start: ColumnWidths,
+    shown: Shown,
 }
 
 impl BorderDrag {
     /// Beginnt das Ziehen bei Mausposition `mouse_x` mit den aktuellen Breiten.
     pub fn new(border: Border, mouse_x: f32, start: ColumnWidths) -> Self {
+        Self::with_shown(border, mouse_x, start, Shown::ALL)
+    }
+
+    /// Wie [`BorderDrag::new`], wenn nur die Spalten `shown` sichtbar sind.
+    pub fn with_shown(border: Border, mouse_x: f32, start: ColumnWidths, shown: Shown) -> Self {
         Self {
             border,
             start_mouse_x: mouse_x,
             start,
+            shown,
         }
-    }
-
-    /// Wie [`BorderDrag::new`], wenn nur die Spalten `shown` sichtbar sind.
-    pub fn with_shown(border: Border, mouse_x: f32, start: ColumnWidths, _shown: Shown) -> Self {
-        Self::new(border, mouse_x, start)
     }
 
     /// Die Breiten, wenn die Maus bei `mouse_x` steht (Fensterbreite `avail`).
@@ -290,8 +353,10 @@ impl BorderDrag {
         if !mouse_x.is_finite() {
             return self.start;
         }
-        let x = self.start.border_x(self.border) + (mouse_x - self.start_mouse_x);
-        self.start.with_border_at(self.border, x, avail)
+        let x =
+            self.start.visible(self.shown).border_x(self.border) + (mouse_x - self.start_mouse_x);
+        self.start
+            .with_border_at_shown(self.shown, self.border, x, avail)
     }
 }
 
@@ -491,7 +556,6 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn hidden_columns_are_drawn_zero_wide() {
         let w = ColumnWidths::default();
         assert_eq!(w.visible(Shown::ALL), w);
@@ -507,7 +571,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn borders_follow_the_visible_columns() {
         assert_eq!(
             borders(Shown::ALL),
@@ -522,7 +585,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clamping_ignores_hidden_columns_and_keeps_their_width() {
         let wide = ColumnWidths {
             track: 300.0,
@@ -542,7 +604,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_list_end_changes_the_last_visible_column() {
         let w = ColumnWidths::default();
         let r = w.with_border_at_shown(ONLY_INSERTS, Border::ListEnd, 600.0, 2000.0);
@@ -575,7 +636,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn reset_of_the_list_end_hits_the_last_visible_column() {
         let w = ColumnWidths {
             track: 300.0,
@@ -593,7 +653,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_with_hidden_columns_follows_the_mouse() {
         let start = ColumnWidths::default();
         let drag = BorderDrag::with_shown(Border::ListEnd, 500.0, start, NONE);

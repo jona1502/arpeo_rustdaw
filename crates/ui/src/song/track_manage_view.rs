@@ -5,7 +5,8 @@
 
 use gpui::{
     AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Point, Stateful, Styled, anchored, deferred, div, px,
+    ParentElement, Point, Stateful, StatefulInteractiveElement, Styled, anchored, deferred, div,
+    px,
 };
 use rustdaw_model::{Track, TrackId};
 
@@ -71,15 +72,16 @@ pub fn selected_bg(theme: &Theme) -> Hsla {
     Hsla::from(theme.control).opacity(SELECTED_OPACITY)
 }
 
-/// Hängt die Auswahl (Linksklick) und das Kontextmenü (Rechtsklick) an eine Zeile.
+/// Hängt die Auswahl (Linksdruck), die Seitenleiste (Linksklick, siehe `SongPage::row_click`)
+/// und das Kontextmenü (Rechtsklick) an eine Zeile.
 pub fn row_handlers(row: Stateful<Div>, id: TrackId, cx: &mut Context<SongPage>) -> Stateful<Div> {
     row.on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |page, _, window, cx| {
-            page.focus_list(window, cx);
-            page.select_track(Some(id), cx)
-        }),
+        cx.listener(move |page, _, window, cx| page.row_down(id, window, cx)),
     )
+    .on_click(cx.listener(move |page, event: &gpui::ClickEvent, _, cx| {
+        page.row_click(id, event.click_count(), cx)
+    }))
     .on_mouse_down(
         MouseButton::Right,
         cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
@@ -141,6 +143,10 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             .on_action(cx.listener(|_, _: &Redo, _, _| {}))
             .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))
             .on_action(cx.listener(|_, _: &RenameTrack, _, _| {}))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|page, _, _, _| page.mark_row_control()),
+            )
             .on_mouse_down_out(cx.listener(|page, _, _, cx| page.commit_rename(cx)))
             .into_any_element(),
         _ => base
