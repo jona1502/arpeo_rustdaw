@@ -222,6 +222,20 @@ mod tests {
     }
 
     #[test]
+    fn the_response_follows_the_sample_rate_near_nyquist() {
+        let high = band(BandKind::HighShelf, 8000.0, 0.707, 9.0, true);
+        let at = |sr: f32| band_response_db_at(&high, 18_000.0, sr);
+        assert!(near(at(48_000.0), band_response_db(&high, 18_000.0), 1e-4));
+        // Bei 44,1 kHz liegt dieselbe Frequenz naeher an Nyquist, das Shelf ist dort anders.
+        assert!((at(44_100.0) - at(96_000.0)).abs() > 0.05);
+        assert!(at(f32::NAN).is_finite());
+        assert!(at(0.0).is_finite());
+        let peak = band(BandKind::Peak, 1000.0, 1.0, 6.0, true);
+        assert!(near(band_response_db_at(&peak, 1000.0, 96_000.0), 6.0, 0.05));
+        assert!(near(response_db_at(&[peak, peak], 1000.0, 44_100.0), 12.0, 0.1));
+    }
+
+    #[test]
     fn bands_add_up_in_db() {
         let a = band(BandKind::Peak, 1000.0, 1.0, 6.0);
         let b = band(BandKind::Peak, 1000.0, 1.0, -2.0);
