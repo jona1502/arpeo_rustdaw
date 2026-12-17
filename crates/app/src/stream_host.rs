@@ -79,7 +79,9 @@ pub fn pick_format(
         return Err(format!("{rate} Hz wird vom Gerät nicht unterstützt"));
     }
     let fits_buffer = |r: &&ConfigRange| match (buffer, r.buffer) {
-        (Some(n), Some((lo, hi))) => (lo..=hi).contains(&n),
+        // Bis 64 Frames meldet kein Bereich, was PipeWire oder der Treiber wirklich schafft: die
+        // Größen werden versucht, die kleinen müssen sich bewähren (siehe `SAFE_BUFFER`).
+        (Some(n), Some((lo, hi))) if n > SAFE_BUFFER => (lo..=hi).contains(&n),
         _ => true,
     };
     let candidates: Vec<&ConfigRange> = by_rate.iter().copied().filter(fits_buffer).collect();
@@ -148,6 +150,9 @@ pub fn is_default_output(wanted: Option<&str>, default_name: Option<&str>) -> bo
 /// Ziel liest (`target.object` des Streams). Leer heißt: kein Ziel, das Standardgerät.
 pub const TARGET_VAR: &str = "PIPEWIRE_NODE";
 
+/// Die Umgebungsvariable von libpipewire für die Latenz eines Streams (`node.latency`).
+pub const LATENCY_VAR: &str = "PIPEWIRE_LATENCY";
+
 /// Wohin der Stream geht.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -187,11 +192,15 @@ pub fn target_value(route: &Route) -> &str {
 /// ersetzt dabei einen Zeiger in der bestehenden Liste und gibt alte Texte nie frei, ein Thread,
 /// der gleichzeitig `getenv` ruft, sieht den alten oder den neuen Wert. Ein neuer Eintrag
 /// dagegen kann die Liste neu anlegen und die alte freigeben.
+///
+/// Legt ebenso [`LATENCY_VAR`] leer an, aus demselben Grund (siehe [`set_latency`]).
 pub fn prepare_target() {
-    if std::env::var_os(TARGET_VAR).is_none() {
-        // SAFETY: Läuft am Anfang von `main`, bevor ein weiterer Thread existiert, also liest
-        // und schreibt niemand gleichzeitig die Umgebung.
-        unsafe { std::env::set_var(TARGET_VAR, "") };
+    for var in [TARGET_VAR, LATENCY_VAR] {
+        if std::env::var_os(var).is_none() {
+            // SAFETY: Läuft am Anfang von `main`, bevor ein weiterer Thread existiert, also
+            // liest und schreibt niemand gleichzeitig die Umgebung.
+            unsafe { std::env::set_var(var, "") };
+        }
     }
 }
 
@@ -212,6 +221,23 @@ fn set_target(value: &str) {
             // fehlt diese Zusicherung, deshalb ruft jedes Binary, das PipeWire Geräte öffnet,
             // es am Anfang von `main` (heute nur `gui`, `daw` öffnet nur den Standard).
             unsafe { std::env::set_var(TARGET_VAR, value) };
+        }
+    }
+}
+
+/// Setzt [`LATENCY_VAR`] für den nächsten Stream: `value` bei einem PipeWire Stream mit festem
+/// Puffer, sonst leer. Nur im Thread des Hosts direkt vor dem Öffnen aufrufen, nach
+/// [`prepare_target`] (gleiche Begründung wie bei [`set_target`]: der Eintrag existiert, nur sein
+/// Zeiger wird ersetzt, ein paralleles `getenv` liest einen gültigen Text). Ein leerer Wert ist
+/// für libpipewire kein gültiges `node.latency` und wird ignoriert, das ALSA Plugin wählt dann
+/// wie zuvor.
+fn set_latency(value: &str) {
+    match std::env::var_os(LATENCY_VAR) {
+        Some(current) if current == value => {}
+        None if value.is_empty() => {}
+        _ => {
+            // SAFETY: wie in `set_target`.
+            unsafe { std::env::set_var(LATENCY_VAR, value) };
         }
     }
 }
@@ -340,21 +366,80 @@ pub struct Opened {
 /// Frames je Callback, und den Puffer des Treibers auf zwei Perioden. cpal 0.15 setzte mit
 /// derselben Zahl den ganzen Puffer (vier Perioden zu `n / 4`). Der Puffer im Fenster ist
 /// jetzt die Periode: Perioden unter 64 Frames öffnen über das ALSA Plugin von PipeWire ohne
-/// Fehler, rufen den Callback aber nur einmal auf (Stille), und die Bereiche, die cpal 0.18
+/// `PIPEWIRE_LATENCY` ohne Fehler, rufen den Callback aber nur einmal auf (Stille, siehe
+/// [`latency_value`] und [`crate::buffer_watch`]), und die Bereiche, die cpal 0.18
 /// nennt, sind Bereiche der Periode (siehe [`ranges_of`]). Ein halbierter Puffer hätte die
 /// Latenz von cpal 0.15 gehalten, Puffer 64 aber verstummen lassen.
 pub fn cpal_buffer(buffer: Option<u32>) -> cpal::BufferSize {
     floor_buffer(buffer).map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed)
 }
 
-/// Kleinster Puffer in Frames, der geöffnet wird (siehe [`cpal_buffer`]).
-pub const MIN_BUFFER: u32 = 64;
+/// Kleinster Puffer in Frames, den die app öffnet. Darunter gibt es keine Wahl.
+pub const MIN_BUFFER: u32 = 16;
 
-/// Hebt einen festen Puffer unter [`MIN_BUFFER`] auf [`MIN_BUFFER`]. Das Fenster bietet nichts
-/// Kleineres an, aber `audio.conf` lässt sich von Hand ändern, und eine Periode unter 64 Frames
-/// verstummt über das ALSA Plugin von PipeWire ohne Fehler.
+/// Ab dieser Größe gilt ein Puffer als sicher. Kleinere (16, 32) können über das ALSA Plugin von
+/// PipeWire ohne Fehler öffnen und doch verstummen, sie müssen sich erst bewähren (siehe
+/// [`crate::buffer_watch`]) und fallen sonst Stufe für Stufe zurück ([`step_up`]).
+pub const SAFE_BUFFER: u32 = 64;
+
+/// Hebt einen festen Puffer unter [`MIN_BUFFER`] auf [`MIN_BUFFER`]. `audio.conf` lässt sich von
+/// Hand ändern, und eine Periode von 0 Frames gibt es nicht.
 pub fn floor_buffer(buffer: Option<u32>) -> Option<u32> {
     buffer.map(|n| n.max(MIN_BUFFER))
+}
+
+/// Die nächste größere Stufe der kleinen Puffer: 16 wird 32, 32 wird 64. `None` ab 64, dort gibt
+/// es keinen Rückfall mehr.
+pub fn step_up(buffer: u32) -> Option<u32> {
+    match buffer {
+        0..=15 => Some(16),
+        16..=31 => Some(32),
+        32..=63 => Some(SAFE_BUFFER),
+        _ => None,
+    }
+}
+
+/// Wie ein Ausgabegerät den kleinen Puffer erreicht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputKind {
+    /// Direktes ALSA Hardware Gerät (`hw:`, `plughw:`, `sysdefault:`, `front:` …): die Periode
+    /// geht unmittelbar an den Treiber.
+    Hardware,
+    /// Der Systemstandard, ein PipeWire Gerät oder das ALSA Gerät `default` / `pipewire`: der
+    /// Stream läuft über PipeWire, dessen Graph die Größe bestimmt (siehe [`latency_value`]).
+    PipeWire,
+    /// Alles andere (`pulse`, `dmix`, `null` …): ohne eigenen Weg zu kleinen Perioden.
+    Other,
+}
+
+/// Die Art des Geräts zur Auswahl `output` (`None` ist der Systemstandard).
+pub fn kind_of(output: Option<&str>) -> OutputKind {
+    const HARDWARE: [&str; 7] = [
+        "hw:",
+        "plughw:",
+        "sysdefault:",
+        "front:",
+        "surround",
+        "iec958:",
+        "hdmi:",
+    ];
+    match output {
+        None | Some(crate::audio_conf::SYSTEM_DEFAULT | "pipewire") => OutputKind::PipeWire,
+        Some(key) if crate::system_audio::node_of(key).is_some() => OutputKind::PipeWire,
+        Some(key) if HARDWARE.iter().any(|p| key.starts_with(p)) => OutputKind::Hardware,
+        Some(_) => OutputKind::Other,
+    }
+}
+
+/// Der Wert für `PIPEWIRE_LATENCY`: `<Frames>/<Rate>`, etwa `32/48000`.
+///
+/// libpipewire liest die Variable beim Anlegen des Streams als `node.latency`, auch für Streams
+/// des ALSA Plugins, und setzt damit die Quantum Größe, die der Stream vom Graphen verlangt.
+/// Der Graph läuft dann mit dem kleinsten verlangten Quantum, soweit `clock.min-quantum` der
+/// Konfiguration (Standard 32) es zulässt. Weniger als das geht nicht: dann läuft der Callback
+/// nicht und der Rückfall greift.
+pub fn latency_value(buffer: u32, rate: u32) -> String {
+    format!("{buffer}/{rate}")
 }
 
 /// Die Bereiche eines Geräts aus den cpal Typen. Der Bereich der Puffergröße ist unter ALSA
@@ -493,6 +578,13 @@ pub fn open_output<T>(
         .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
         .map(|c| (c.channels(), c.sample_rate()));
     let format = pick_format(&ranges, default, plan)?;
+    // Für PipeWire Streams die Quantum Größe verlangen, bevor das ALSA Plugin den Stream anlegt.
+    set_latency(
+        &match (kind_of(plan.output.as_deref()), floor_buffer(plan.buffer)) {
+            (OutputKind::PipeWire, Some(n)) => latency_value(n, format.sample_rate),
+            _ => String::new(),
+        },
+    );
     let config = cpal::StreamConfig {
         channels: format.channels,
         sample_rate: format.sample_rate,
@@ -831,9 +923,9 @@ mod tests {
     fn a_buffer_outside_the_range_is_an_error_naming_the_range() {
         let mut r = range(2, 48_000, 48_000);
         r.buffer = Some((128, 512));
-        let err = pick_format(&[r], Some((2, 48_000)), &plan(None, Some(64))).unwrap_err();
+        let err = pick_format(&[r], Some((2, 48_000)), &plan(None, Some(1024))).unwrap_err();
         assert!(
-            err.contains("64") && err.contains("128") && err.contains("512"),
+            err.contains("1024") && err.contains("128") && err.contains("512"),
             "{err}"
         );
         assert!(pick_format(&[r], Some((2, 48_000)), &plan(None, Some(256))).is_ok());
@@ -854,23 +946,59 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_below_the_floor_is_raised_to_64() {
-        assert_eq!(MIN_BUFFER, 64);
+    fn a_buffer_below_the_floor_is_raised_to_16() {
+        assert_eq!(MIN_BUFFER, 16);
         assert_eq!(floor_buffer(None), None);
-        assert_eq!(floor_buffer(Some(0)), Some(64));
-        assert_eq!(floor_buffer(Some(32)), Some(64));
-        assert_eq!(floor_buffer(Some(64)), Some(64));
+        assert_eq!(floor_buffer(Some(0)), Some(16));
+        assert_eq!(floor_buffer(Some(16)), Some(16));
+        assert_eq!(floor_buffer(Some(32)), Some(32));
         assert_eq!(floor_buffer(Some(77)), Some(77));
-        assert_eq!(cpal_buffer(Some(32)), cpal::BufferSize::Fixed(64));
+        assert_eq!(cpal_buffer(Some(4)), cpal::BufferSize::Fixed(16));
+        assert_eq!(cpal_buffer(Some(32)), cpal::BufferSize::Fixed(32));
     }
 
     #[test]
-    fn a_floored_buffer_is_checked_against_the_range() {
-        // Ein Gerät, das 64 nicht kann, lehnt auch eine gemerkte 32 ab, statt still zu öffnen.
+    fn small_buffers_fall_back_one_step_at_a_time() {
+        assert_eq!(step_up(16), Some(32));
+        assert_eq!(step_up(32), Some(64));
+        assert_eq!(step_up(64), None);
+        assert_eq!(step_up(256), None);
+        assert_eq!(step_up(0), Some(16));
+    }
+
+    #[test]
+    fn device_kinds_follow_the_alsa_name() {
+        use OutputKind::*;
+        assert_eq!(kind_of(None), PipeWire);
+        assert_eq!(kind_of(Some("default")), PipeWire);
+        assert_eq!(kind_of(Some("pipewire")), PipeWire);
+        assert_eq!(kind_of(Some("pw-node:alsa_output.usb-Volt")), PipeWire);
+        assert_eq!(kind_of(Some("hw:CARD=Generic,DEV=0")), Hardware);
+        assert_eq!(kind_of(Some("plughw:CARD=Generic,DEV=0")), Hardware);
+        assert_eq!(kind_of(Some("sysdefault:CARD=Generic")), Hardware);
+        assert_eq!(kind_of(Some("front:CARD=Generic,DEV=0")), Hardware);
+        assert_eq!(kind_of(Some("hdmi:CARD=NVidia,DEV=0")), Hardware);
+        assert_eq!(kind_of(Some("pulse")), Other);
+        assert_eq!(kind_of(Some("dmix")), Other);
+    }
+
+    #[test]
+    fn the_latency_value_is_frames_over_rate() {
+        assert_eq!(latency_value(32, 48_000), "32/48000");
+        assert_eq!(latency_value(16, 44_100), "16/44100");
+        assert_eq!(latency_value(1024, 96_000), "1024/96000");
+    }
+
+    #[test]
+    fn buffers_up_to_64_are_not_range_checked_but_larger_ones_are() {
         let mut r = range(2, 48_000, 48_000);
         r.buffer = Some((128, 512));
-        let err = pick_format(&[r], Some((2, 48_000)), &plan(None, Some(32))).unwrap_err();
-        assert!(err.contains("Puffer 64"), "{err}");
+        let ranges = [r];
+        let d = Some((2, 48_000));
+        assert!(pick_format(&ranges, d, &plan(None, Some(16))).is_ok());
+        assert!(pick_format(&ranges, d, &plan(None, Some(32))).is_ok());
+        assert!(pick_format(&ranges, d, &plan(None, Some(64))).is_ok());
+        assert!(pick_format(&ranges, d, &plan(None, Some(1024))).is_err());
     }
 
     #[test]
