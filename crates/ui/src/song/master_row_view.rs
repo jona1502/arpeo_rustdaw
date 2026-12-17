@@ -1,4 +1,4 @@
-//! Ansicht der Master Zeile und des Schalters im Kopf der Spurliste, die Logik steht in
+//! Ansicht der Master Zeile unter dem Kopf der Spurliste, die Logik steht in
 //! [`crate::song::master_row`].
 //!
 //! Die Zeile zeigt Lautstärke und Insert Plätze des Masters. Plätze und Menü lehnen sich an
@@ -9,10 +9,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, AppContext, ClickEvent, Context, DispatchPhase, Div, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
-    anchored, canvas, deferred, div, prelude::FluentBuilder, px,
+    Anchor, AnyElement, ClickEvent, Context, DispatchPhase, Div, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, ScrollEvent, Stateful, StatefulInteractiveElement, Styled, anchored, canvas, deferred,
+    div, prelude::FluentBuilder, px,
 };
 use rustdaw_model::Project;
 
@@ -24,11 +24,9 @@ use crate::design::{
 };
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource};
 use crate::mixer::format_db;
-use crate::mixer::view::NameTip;
 use crate::pages::song::SongPage;
 use crate::song::master_row::{
-    MASTER_LABEL, MASTER_ROW_H, MenuItem, TOGGLE_LABEL, TOGGLE_TIP, cells, menu_detail, menu_items,
-    menu_label,
+    MASTER_LABEL, MASTER_ROW_H, MenuItem, cells, menu_detail, menu_items, menu_label,
 };
 use crate::song::slot_widgets;
 use crate::song::track_layout::ColumnWidths;
@@ -40,8 +38,6 @@ use crate::widgets::slider::{Scale, SliderState};
 
 /// Sitzungszustand der Master Zeile.
 pub struct MasterState {
-    /// Ob die Zeile gezeigt wird (Voreinstellung: aus).
-    pub on: bool,
     /// Master Lautstärke in dB, wie die Shell sie zuletzt gemeldet hat.
     pub db: f32,
     /// Laufender Zug am Regler.
@@ -55,42 +51,12 @@ pub struct MasterState {
 impl Default for MasterState {
     fn default() -> Self {
         Self {
-            on: false,
             db: 0.0,
             drag: None,
             bounds: Rc::new(Cell::new((0.0, 0.0))),
             menu: None,
         }
     }
-}
-
-/// Der kleine Schalter "Master" im Kopf der Spurliste, in Akzentfarbe solange die Zeile an ist.
-pub fn toggle_chip(on: bool, theme: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
-    let t = *theme;
-    let chip = div()
-        .id("master-row-toggle")
-        .flex_none()
-        .flex()
-        .items_center()
-        .h(px(18.0))
-        .px(px(6.0))
-        .ml(px(8.0))
-        .rounded(px(CHIP_RADIUS))
-        .border_1()
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .text_size(px(FONT_CHIP))
-        .child(TOGGLE_LABEL);
-    let chip = if on {
-        chip.border_color(Hsla::from(t.accent))
-            .text_color(Hsla::from(t.accent))
-    } else {
-        chip.border_color(Hsla::from(t.border))
-            .text_color(Hsla::from(t.text_muted))
-            .hover(move |s| s.text_color(Hsla::from(t.text)))
-    };
-    chip.tooltip(move |_, cx| cx.new(|_| NameTip(TOGGLE_TIP.into(), t)).into())
-        .on_click(cx.listener(|page, _, _, cx| page.toggle_master_track(cx)))
 }
 
 /// Die Master Zeile: Name mit Lautstärke Regler, Insert Plätze, leere Spalte SENDS.

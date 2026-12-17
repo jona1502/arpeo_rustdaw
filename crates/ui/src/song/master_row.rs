@@ -6,7 +6,8 @@
 //! löschbar, nicht verschiebbar, ohne Clips. Ein- und Ausschalten ist Sitzungszustand der Seite,
 //! kein Projektinhalt.
 //!
-//! Die Zeile steht fest unter der Kopfzeile TRACK / INSERTS / SENDS und scrollt nicht mit. Die
+//! Die Zeile ist immer sichtbar, steht fest unter der Kopfzeile TRACK / INSERTS / SENDS und
+//! scrollt nicht mit. Die
 //! Zeitleiste reserviert dafür eine leere Spur gleicher Höhe am Ende ihres Kopfbereichs
 //! ([`crate::timeline::chordlane::header_height`]), so bleiben alle Zeilen bündig.
 //! Plätze ändern sich über dieselben Edits wie im Mixer ([`SetMasterSlotEdit`]), je ein
@@ -24,20 +25,16 @@ use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
 pub const MASTER_ROW_H: f32 = TRACK_ROW_H;
 /// Name der Zeile.
 pub const MASTER_LABEL: &str = "Master";
-/// Beschriftung des Schalters im Kopf der Spurliste.
-pub const TOGGLE_LABEL: &str = "Master";
-/// Hinweis am Schalter.
-pub const TOGGLE_TIP: &str = "Master Spur oben in der Liste zeigen oder verbergen";
 
-/// Höhe der Master Spur: eine Zeile, wenn sie an ist, sonst 0.
-pub fn lane_h(on: bool) -> f32 {
-    if on { MASTER_ROW_H } else { 0.0 }
+/// Höhe der Master Spur: immer eine Zeile, die Zeile ist stets sichtbar.
+pub const fn lane_h() -> f32 {
+    MASTER_ROW_H
 }
 
 /// Obere Kante der ersten scrollenden Spurzeile in der Spurliste, von der Oberkante der Spalte
 /// gemessen: Platz neben dem Lineal, Kopfzeile (mit Akkord Spur) und die Master Zeile.
-pub fn list_rows_top(chord_on: bool, master_on: bool) -> f32 {
-    RULER_H + list_header_h(chord_on) + lane_h(master_on)
+pub fn list_rows_top(chord_on: bool) -> f32 {
+    RULER_H + list_header_h(chord_on) + lane_h()
 }
 
 /// Höhe der Kopfzeile TRACK / INSERTS / SENDS, bei eingeschalteter Akkord Spur um sie höher.
@@ -162,31 +159,28 @@ mod tests {
     }
 
     #[test]
-    fn the_master_lane_is_one_track_row_high_and_zero_when_off() {
-        assert_eq!(lane_h(true), TRACK_ROW_H);
-        assert_eq!(lane_h(false), 0.0);
+    fn the_master_lane_is_always_one_track_row_high() {
+        assert_eq!(lane_h(), TRACK_ROW_H);
         assert_eq!(MASTER_ROW_H, TRACK_ROW_H);
     }
 
     #[test]
-    fn list_and_timeline_rows_start_at_the_same_height_for_every_combination() {
+    fn list_and_timeline_rows_start_at_the_same_height_with_and_without_chord_lane() {
         for chord in [false, true] {
-            for master in [false, true] {
-                assert_eq!(
-                    list_rows_top(chord, master),
-                    header_height(chord, lane_h(master)),
-                    "Akkord {chord}, Master {master}"
-                );
-            }
+            assert_eq!(
+                list_rows_top(chord),
+                header_height(chord, lane_h()),
+                "Akkord {chord}"
+            );
         }
-        // Ohne Master und Akkord Spur ändert sich nichts gegenüber heute.
-        assert_eq!(list_rows_top(false, false), LIST_ROWS_TOP);
-        assert_eq!(list_rows_top(false, false), HEADER_H);
-        assert_eq!(list_rows_top(true, false), HEADER_H + CHORD_LANE_H);
+        // Die Master Zeile sitzt immer unter Kopfzeile und Akkord Spur.
+        assert_eq!(list_rows_top(false), LIST_ROWS_TOP + TRACK_ROW_H);
+        assert_eq!(list_rows_top(false), HEADER_H + TRACK_ROW_H);
+        assert_eq!(list_rows_top(true), HEADER_H + CHORD_LANE_H + TRACK_ROW_H);
     }
 
     #[test]
-    fn following_rows_shift_by_one_row_and_stay_flush_with_the_timeline() {
+    fn rows_below_the_master_row_stay_flush_with_the_timeline() {
         let p = project();
         let mut collapsed = Collapsed::default();
         collapsed.toggle(p.tracks[1].id);
@@ -195,20 +189,18 @@ mod tests {
             for scroll in [0.0, 13.0, 90.0] {
                 for i in 0..4 {
                     let top = (&layout).top(i);
-                    let off = list_rows_top(chord, false) + top - scroll;
-                    let on = list_rows_top(chord, true) + top - scroll;
-                    assert_eq!(on - off, TRACK_ROW_H, "Zeile {i}");
+                    let list = list_rows_top(chord) + top - scroll;
                     // Zeitleiste: Kopf mit Master Spur plus Zeilenoberkante.
-                    let timeline = header_height(chord, lane_h(true)) + row_top(i, &layout, scroll);
-                    assert_eq!(on, timeline, "Zeile {i}, Scroll {scroll}");
+                    let timeline = header_height(chord, lane_h()) + row_top(i, &layout, scroll);
+                    assert_eq!(list, timeline, "Zeile {i}, Scroll {scroll}");
                 }
             }
         }
         assert_eq!((&layout).top(2) - (&layout).top(1), COLLAPSED_ROW_H);
-        // Ohne Master Zeile bleibt die alte Regel.
+        // Die Zeile unter der Kopfzeile ist um genau die Master Zeile nach unten gerückt.
         assert_eq!(
-            list_row_top(2, &layout, 7.0),
-            list_rows_top(false, false) + (&layout).top(2) - 7.0
+            list_row_top(2, &layout, 7.0) + TRACK_ROW_H,
+            list_rows_top(false) + (&layout).top(2) - 7.0
         );
     }
 
