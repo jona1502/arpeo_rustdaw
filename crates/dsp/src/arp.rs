@@ -16,6 +16,8 @@ pub const MAX_HELD: usize = 16;
 pub const MAX_OCTAVES: u8 = 4;
 /// Platz fuer das Muster: alle Tasten in allen Oktaven.
 const MAX_PATTERN: usize = MAX_HELD * MAX_OCTAVES as usize;
+/// Begrenzung der Songposition in Schlaegen, haelt die Rechnung im sicheren Bereich.
+const MAX_POS_BEATS: f64 = 1.0e9;
 /// Seed des Zufallsgenerators nach `new` und `reset`.
 const DEFAULT_SEED: u32 = 0x9E37_79B9;
 
@@ -129,53 +131,534 @@ pub struct ArpEvent {
     pub kind: ArpKind,
 }
 
+/// Gehaltene Taste.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    note: u8,
+    velocity: f32,
+    /// Taste ist gedrueckt (bei Latch kann sie schon losgelassen sein).
+    down: bool,
+}
+
+/// Eintrag des berechneten Musters.
+#[derive(Clone, Copy, Debug)]
+struct PatNote {
+    note: u8,
+    key: u8,
+    velocity: f32,
+    /// Oktave ueber der gehaltenen Taste.
+    oct: u8,
+}
+
+/// Schreibt Ausgangsereignisse in den Puffer des Aufrufers, zaehlt Verluste bei vollem Puffer.
+struct Emit<'a> {
+    out: &'a mut [ArpEvent],
+    n: usize,
+    dropped: usize,
+}
+
+impl Emit<'_> {
+    fn push(&mut self, offset: i64, kind: ArpKind) {
+        let offset = usize::try_from(offset).unwrap_or(0);
+        match self.out.get_mut(self.n) {
+            Some(slot) => {
+                *slot = ArpEvent { offset, kind };
+                self.n += 1;
+            }
+            None => self.dropped += 1,
+        }
+    }
+}
+
 /// Arpeggiator mit fester Groesse, ohne Allokation nach `new`.
 #[derive(Clone, Debug)]
-pub struct Arpeggiator;
+pub struct Arpeggiator {
+    sample_rate: f64,
+    params: ArpParams,
+    held: [Held; MAX_HELD],
+    held_n: usize,
+    /// Klingende Noten als (Taste, Ausgangsnote).
+    sounding: [(u8, u8); MAX_HELD],
+    sounding_n: usize,
+    /// Schlagposition des Note Aus der klingenden Noten.
+    pending_off: Option<f64>,
+    /// Nummer des naechsten Rasterschritts.
+    next_n: i64,
+    /// Zaehler der gespielten Schritte, bestimmt die Stelle im Muster.
+    seq: u64,
+    rng: u32,
+    seed: u32,
+    /// Erwartete Songposition des naechsten Blocks, zur Erkennung von Spruengen.
+    expected_pos: Option<f64>,
+    /// Beim naechsten Block klingende Noten beenden (Moduswechsel).
+    flush: bool,
+    /// Beim naechsten Block Raster neu suchen.
+    resync: bool,
+    /// Latch wurde ausgeschaltet, losgelassene Tasten verwerfen.
+    drop_latched: bool,
+    dropped: usize,
+}
 
 impl Arpeggiator {
     /// Neuer Arpeggiator mit Standardwerten.
-    pub fn new(_sample_rate: f32) -> Self {
-        Self
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = f64::from(sample_rate);
+        Self {
+            sample_rate: if sr.is_finite() && sr > 0.0 {
+                sr
+            } else {
+                48_000.0
+            },
+            params: ArpParams::default(),
+            held: [Held {
+                note: 0,
+                velocity: 0.0,
+                down: false,
+            }; MAX_HELD],
+            held_n: 0,
+            sounding: [(0, 0); MAX_HELD],
+            sounding_n: 0,
+            pending_off: None,
+            next_n: 0,
+            seq: 0,
+            rng: DEFAULT_SEED,
+            seed: DEFAULT_SEED,
+            expected_pos: None,
+            flush: false,
+            resync: true,
+            drop_latched: false,
+            dropped: 0,
+        }
     }
 
-    /// Setzt die Einstellungen.
-    pub fn set_params(&mut self, _params: &ArpParams) {}
+    /// Setzt die Einstellungen. Bei Wechsel von Modus, Rate oder Oktaven werden klingende
+    /// Noten im naechsten Block bei Versatz 0 beendet, Latch aus verwirft losgelassene Tasten.
+    pub fn set_params(&mut self, params: &ArpParams) {
+        let mut p = *params;
+        p.octaves = p.octaves.clamp(1, MAX_OCTAVES);
+        p.gate_pct = clean(p.gate_pct, 50.0, 1.0, 100.0);
+        p.swing_pct = clean(p.swing_pct, 0.0, 0.0, 100.0);
+        if p.mode != self.params.mode
+            || p.rate != self.params.rate
+            || p.octaves != self.params.octaves
+        {
+            self.flush = true;
+            self.resync = true;
+        }
+        if self.params.latch && !p.latch {
+            self.drop_latched = true;
+        }
+        self.params = p;
+    }
 
-    /// Setzt den Seed des Zufallsgenerators.
-    pub fn set_seed(&mut self, _seed: u32) {}
+    /// Setzt den Zufallsgenerator auf einen Seed, `0` waehlt den Standard.
+    pub fn set_seed(&mut self, seed: u32) {
+        self.seed = if seed == 0 { DEFAULT_SEED } else { seed };
+        self.rng = self.seed;
+    }
 
-    /// Verlorene Ausgangsereignisse.
+    /// Anzahl der Ausgangsereignisse, die wegen vollem Puffer verloren gingen.
     pub fn dropped(&self) -> usize {
-        0
+        self.dropped
     }
 
-    /// Gehaltene Tasten.
+    /// Anzahl gehaltener Tasten (bei Latch auch losgelassene).
     pub fn held_count(&self) -> usize {
-        0
+        self.held_n
     }
 
-    /// Klingende Ausgangsnoten.
+    /// Anzahl klingender Ausgangsnoten.
     pub fn sounding_count(&self) -> usize {
-        0
+        self.sounding_n
     }
 
-    /// Stopp.
-    pub fn stop(&mut self, _out: &mut [ArpEvent]) -> usize {
-        0
+    /// Stopp: beendet klingende Noten bei Versatz 0, vergisst alle Tasten und das Raster.
+    /// Gibt die Zahl der geschriebenen Ereignisse zurueck.
+    pub fn stop(&mut self, out: &mut [ArpEvent]) -> usize {
+        let mut em = Emit {
+            out,
+            n: 0,
+            dropped: 0,
+        };
+        self.release_all(0, &mut em);
+        self.held_n = 0;
+        self.seq = 0;
+        self.rng = self.seed;
+        self.expected_pos = None;
+        self.resync = true;
+        self.flush = false;
+        self.drop_latched = false;
+        self.dropped += em.dropped;
+        em.n
     }
 
-    /// Verarbeitet einen Block.
+    /// Verarbeitet einen Block von `block_len` Samples.
+    ///
+    /// `input` sind die gespielten Tasten, nach Versatz geordnet. `bpm` und `pos_beats`
+    /// (Schlagposition am Blockanfang) kommen vom Host. Ausgang geht in `out`, die Zahl der
+    /// geschriebenen Ereignisse kommt zurueck. Ist `out` zu klein, gehen Ereignisse verloren
+    /// (siehe [`Arpeggiator::dropped`]), `input.len() + 2 * Schritte pro Block + 16` reicht.
     pub fn process(
         &mut self,
-        _input: &[ArpEvent],
-        _block_len: usize,
-        _bpm: f64,
-        _pos_beats: f64,
-        _out: &mut [ArpEvent],
+        input: &[ArpEvent],
+        block_len: usize,
+        bpm: f64,
+        pos_beats: f64,
+        out: &mut [ArpEvent],
     ) -> usize {
-        0
+        let mut em = Emit {
+            out,
+            n: 0,
+            dropped: 0,
+        };
+        let bpm = if bpm.is_finite() {
+            bpm.clamp(1.0, 999.0)
+        } else {
+            120.0
+        };
+        let pos = if pos_beats.is_finite() {
+            pos_beats.clamp(-MAX_POS_BEATS, MAX_POS_BEATS)
+        } else {
+            0.0
+        };
+        let spb = self.sample_rate * 60.0 / bpm;
+        let len = i64::try_from(block_len).unwrap_or(i64::MAX);
+        let step_len = self.params.rate.beats();
+
+        // Sprung der Position: klingende Noten beenden, Raster neu suchen.
+        let jumped = match self.expected_pos {
+            Some(e) => ((pos - e) * spb).abs() > 2.0,
+            None => true,
+        };
+        if jumped && self.sounding_n > 0 {
+            self.release_all(0, &mut em);
+        }
+        if self.flush {
+            self.release_all(0, &mut em);
+            self.seq = 0;
+            self.flush = false;
+        }
+        if self.drop_latched {
+            self.drop_latched = false;
+            self.drop_up_keys();
+            if self.held_n == 0 {
+                self.release_all(0, &mut em);
+                self.seq = 0;
+            }
+        }
+        if jumped || self.resync {
+            self.resync_grid(pos, spb, step_len);
+            self.resync = false;
+        }
+
+        let mut cursor = 0i64;
+        let mut i = 0usize;
+        if len > 0 {
+            loop {
+                let off_t = self
+                    .pending_off
+                    .map(|b| beat_to_off(b, pos, spb).max(cursor));
+                let in_t = input.get(i).map(|e| {
+                    i64::try_from(e.offset)
+                        .unwrap_or(i64::MAX)
+                        .min(len - 1)
+                        .max(cursor)
+                });
+                let step_t = if self.held_n > 0 {
+                    Some(beat_to_off(self.step_beat(self.next_n, step_len), pos, spb).max(cursor))
+                } else {
+                    None
+                };
+                // Gleicher Zeitpunkt: erst Note Aus, dann Eingang, dann Schritt.
+                let mut pick: Option<(i64, u8)> = None;
+                for (prio, t) in [(0u8, off_t), (1, in_t), (2, step_t)] {
+                    if let Some(t) = t
+                        && t < len
+                        && pick.is_none_or(|(pt, _)| t < pt)
+                    {
+                        pick = Some((t, prio));
+                    }
+                }
+                let Some((t, prio)) = pick else { break };
+                cursor = t;
+                match prio {
+                    0 => self.release_all(t, &mut em),
+                    1 => {
+                        if let Some(e) = input.get(i) {
+                            self.handle_input(e.kind, t, pos, spb, step_len, &mut em);
+                        }
+                        i += 1;
+                    }
+                    _ => self.play_step(t, step_len, &mut em),
+                }
+            }
+        }
+
+        self.expected_pos = Some(pos + len as f64 / spb);
+        self.dropped += em.dropped;
+        em.n
     }
+
+    /// Beginn von Schritt `n` in Schlaegen, ungerade Schritte mit Swing verzoegert.
+    fn step_beat(&self, n: i64, step_len: f64) -> f64 {
+        let swing = if n.rem_euclid(2) == 1 {
+            f64::from(self.params.swing_pct) / 100.0 * 0.5 * step_len
+        } else {
+            0.0
+        };
+        n as f64 * step_len + swing
+    }
+
+    /// Setzt `next_n` auf den ersten Schritt ab Schlagposition `cur`.
+    fn resync_grid(&mut self, cur: f64, spb: f64, step_len: f64) {
+        let tol = 0.5 / spb;
+        let mut n = ((cur / step_len).floor() as i64).saturating_sub(1);
+        while self.step_beat(n, step_len) < cur - tol {
+            n += 1;
+        }
+        self.next_n = n;
+    }
+
+    fn handle_input(
+        &mut self,
+        kind: ArpKind,
+        t: i64,
+        pos: f64,
+        spb: f64,
+        step_len: f64,
+        em: &mut Emit<'_>,
+    ) {
+        match kind {
+            ArpKind::NoteOn { note, velocity } => {
+                let velocity = if velocity.is_finite() {
+                    velocity.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if self.params.latch && self.held_n > 0 && !self.held_slice().iter().any(|h| h.down)
+                {
+                    // Neuer Griff ersetzt den gehaltenen.
+                    self.held_n = 0;
+                }
+                let was_empty = self.held_n == 0;
+                if let Some(h) = self
+                    .held
+                    .iter_mut()
+                    .take(self.held_n)
+                    .find(|h| h.note == note)
+                {
+                    h.velocity = velocity;
+                    h.down = true;
+                } else if let Some(slot) = self.held.get_mut(self.held_n) {
+                    *slot = Held {
+                        note,
+                        velocity,
+                        down: true,
+                    };
+                    self.held_n += 1;
+                }
+                if was_empty && self.held_n > 0 {
+                    self.seq = 0;
+                    self.resync_grid(pos + t as f64 / spb, spb, step_len);
+                }
+            }
+            ArpKind::NoteOff { note } => {
+                let Some(idx) = self
+                    .held
+                    .iter()
+                    .take(self.held_n)
+                    .position(|h| h.note == note)
+                else {
+                    return;
+                };
+                if self.params.latch {
+                    if let Some(h) = self.held.get_mut(idx) {
+                        h.down = false;
+                    }
+                    return;
+                }
+                self.held.copy_within(idx + 1..self.held_n, idx);
+                self.held_n -= 1;
+                if self.held_n == 0 {
+                    self.release_all(t, em);
+                } else {
+                    self.release_key(note, t, em);
+                }
+            }
+        }
+    }
+
+    fn held_slice(&self) -> &[Held] {
+        self.held.get(..self.held_n).unwrap_or(&[])
+    }
+
+    /// Verwirft losgelassene Tasten (nach Latch aus).
+    fn drop_up_keys(&mut self) {
+        let mut w = 0;
+        for r in 0..self.held_n {
+            let h = self.held[r];
+            if h.down {
+                self.held[w] = h;
+                w += 1;
+            }
+        }
+        self.held_n = w;
+    }
+
+    /// Beendet alle klingenden Noten bei Versatz `t`.
+    fn release_all(&mut self, t: i64, em: &mut Emit<'_>) {
+        for &(_, note) in self.sounding.iter().take(self.sounding_n) {
+            em.push(t, ArpKind::NoteOff { note });
+        }
+        self.sounding_n = 0;
+        self.pending_off = None;
+    }
+
+    /// Beendet die klingenden Noten einer Taste.
+    fn release_key(&mut self, key: u8, t: i64, em: &mut Emit<'_>) {
+        let mut w = 0;
+        for r in 0..self.sounding_n {
+            let s = self.sounding[r];
+            if s.0 == key {
+                em.push(t, ArpKind::NoteOff { note: s.1 });
+            } else {
+                self.sounding[w] = s;
+                w += 1;
+            }
+        }
+        self.sounding_n = w;
+        if w == 0 {
+            self.pending_off = None;
+        }
+    }
+
+    /// Spielt Schritt `next_n` bei Versatz `t` und plant das Note Aus.
+    fn play_step(&mut self, t: i64, step_len: f64, em: &mut Emit<'_>) {
+        let n = self.next_n;
+        self.next_n += 1;
+        // Reste, falls das Note Aus noch aussteht.
+        self.release_all(t, em);
+        let mut pat = [PatNote {
+            note: 0,
+            key: 0,
+            velocity: 0.0,
+            oct: 0,
+        }; MAX_PATTERN];
+        let len = self.build_pattern(&mut pat);
+        let Some(list) = pat.get(..len).filter(|l| !l.is_empty()) else {
+            return;
+        };
+        let seq = self.seq;
+        self.seq += 1;
+        if self.params.mode == ArpMode::Chord {
+            // Jeder Schritt spielt alle Tasten, die Oktave wechselt je Schritt.
+            let oct = (seq % u64::from(self.params.octaves)) as usize;
+            for p in list.iter().filter(|p| usize::from(p.oct) == oct) {
+                self.start_note(*p, t, em);
+            }
+        } else {
+            let l = list.len() as u64;
+            let idx = match self.params.mode {
+                ArpMode::Up | ArpMode::AsPlayed | ArpMode::Chord => seq % l,
+                ArpMode::Down => l - 1 - seq % l,
+                ArpMode::UpDown | ArpMode::DownUp => {
+                    let p = if l == 1 {
+                        0
+                    } else {
+                        let c = 2 * l - 2;
+                        let q = seq % c;
+                        if q < l { q } else { c - q }
+                    };
+                    if self.params.mode == ArpMode::UpDown {
+                        p
+                    } else {
+                        l - 1 - p
+                    }
+                }
+                ArpMode::Random => u64::from(self.next_random()) % l,
+            };
+            if let Some(p) = list.get(idx as usize) {
+                self.start_note(*p, t, em);
+            }
+        }
+        if self.sounding_n > 0 {
+            let start = self.step_beat(n, step_len);
+            let gate = f64::from(self.params.gate_pct) / 100.0 * step_len;
+            let next = self.step_beat(n + 1, step_len);
+            self.pending_off = Some((start + gate).min(next));
+        }
+    }
+
+    /// Baut das Muster: Tasten nach Tonhoehe (AsPlayed: nach Anschlag), je Oktave, ohne Noten
+    /// ueber 127. Gibt die Zahl der Eintraege zurueck.
+    fn build_pattern(&self, pat: &mut [PatNote; MAX_PATTERN]) -> usize {
+        let n = self.held_n.min(MAX_HELD);
+        let mut order = [0usize; MAX_HELD];
+        for (i, o) in order.iter_mut().enumerate() {
+            *o = i;
+        }
+        if self.params.mode != ArpMode::AsPlayed {
+            for i in 1..n {
+                let mut j = i;
+                while j > 0 && self.held[order[j - 1]].note > self.held[order[j]].note {
+                    order.swap(j - 1, j);
+                    j -= 1;
+                }
+            }
+        }
+        let mut k = 0;
+        for oct in 0..self.params.octaves {
+            for &o in order.iter().take(n) {
+                let h = self.held[o];
+                let note = u16::from(h.note) + 12 * u16::from(oct);
+                if let (Ok(note), Some(slot)) = (u8::try_from(note), pat.get_mut(k))
+                    && note <= 127
+                {
+                    *slot = PatNote {
+                        note,
+                        key: h.note,
+                        velocity: h.velocity,
+                        oct,
+                    };
+                    k += 1;
+                }
+            }
+        }
+        k
+    }
+
+    fn start_note(&mut self, p: PatNote, t: i64, em: &mut Emit<'_>) {
+        if let Some(slot) = self.sounding.get_mut(self.sounding_n) {
+            *slot = (p.key, p.note);
+            self.sounding_n += 1;
+            em.push(
+                t,
+                ArpKind::NoteOn {
+                    note: p.note,
+                    velocity: p.velocity,
+                },
+            );
+        }
+    }
+
+    fn next_random(&mut self) -> u32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        x
+    }
+}
+
+/// Versatz in Samples ab Blockanfang, kleinere Werte als 0 werden nicht geklemmt.
+fn beat_to_off(beat: f64, pos: f64, spb: f64) -> i64 {
+    ((beat - pos) * spb).round() as i64
+}
+
+/// Ersetzt NaN durch einen Standardwert und begrenzt auf den Bereich.
+fn clean(x: f32, default: f32, lo: f32, hi: f32) -> f32 {
+    if x.is_nan() { default } else { x.clamp(lo, hi) }
 }
 
 #[cfg(test)]
@@ -492,8 +975,10 @@ mod tests {
     #[test]
     fn gate_sets_the_note_length() {
         for (gate, len) in [(25.0, 1500u64), (50.0, 3000), (100.0, 6000)] {
-            let mut p = ArpParams::default();
-            p.gate_pct = gate;
+            let p = ArpParams {
+                gate_pct: gate,
+                ..ArpParams::default()
+            };
             let s = run_chord(p, 30_000);
             let ons = s.ons();
             let offs = s.offs();
@@ -506,8 +991,10 @@ mod tests {
 
     #[test]
     fn full_gate_ends_before_the_next_start_at_the_same_sample() {
-        let mut p = ArpParams::default();
-        p.gate_pct = 100.0;
+        let p = ArpParams {
+            gate_pct: 100.0,
+            ..ArpParams::default()
+        };
         let s = run_chord(p, 20_000);
         let at_6000: Vec<&ArpKind> = s
             .log
@@ -521,8 +1008,10 @@ mod tests {
 
     #[test]
     fn swing_delays_every_second_step() {
-        let mut p = ArpParams::default();
-        p.swing_pct = 50.0;
+        let mut p = ArpParams {
+            swing_pct: 50.0,
+            ..ArpParams::default()
+        };
         let s = run_chord(p, 40_000);
         let times: Vec<u64> = s.ons().iter().map(|o| o.0).collect();
         // Verzoegerung = 50 % * 0,5 * 6000 = 1500.
@@ -541,8 +1030,10 @@ mod tests {
 
     #[test]
     fn swing_timing_is_exact_across_block_sizes() {
-        let mut p = ArpParams::default();
-        p.swing_pct = 66.0;
+        let p = ArpParams {
+            swing_pct: 66.0,
+            ..ArpParams::default()
+        };
         let mut reference = None;
         for len in [1usize, 97, 512, 6000, 8191] {
             let mut s = Sim::new(p);
@@ -800,18 +1291,26 @@ mod tests {
             rng
         };
         for latch in [false, true] {
-            let mut p = ArpParams::default();
-            p.latch = latch;
-            p.octaves = 3;
-            p.swing_pct = 40.0;
-            p.gate_pct = 90.0;
+            let mut p = ArpParams {
+                latch,
+                octaves: 3,
+                swing_pct: 40.0,
+                gate_pct: 90.0,
+                ..ArpParams::default()
+            };
             let mut s = Sim::new(p);
             let mut down = [false; 128];
             for _ in 0..600 {
                 let len = 1 + (next() % 3000) as usize;
-                let mut ev = Vec::new();
+                let mut ev: Vec<ArpEvent> = Vec::new();
                 for _ in 0..(next() % 4) {
                     let note = 48 + (next() % 24) as u8;
+                    // Eine Taste hoechstens einmal je Block, sonst vertauscht das Sortieren An und Aus.
+                    if ev.iter().any(|e| match e.kind {
+                        ArpKind::NoteOn { note: n, .. } | ArpKind::NoteOff { note: n } => n == note,
+                    }) {
+                        continue;
+                    }
                     let at = (next() as usize) % len;
                     if down[usize::from(note)] {
                         ev.push(off(at, note));
