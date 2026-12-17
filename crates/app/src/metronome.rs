@@ -1,12 +1,105 @@
 //! Metronom im Wiedergabeplan (ADR 0019, Nachtrag "Metronom").
 //!
-//! Stub, wird im nächsten Commit gefüllt.
+//! Der Schalter der Transportleiste ist reiner Zustand der Oberfläche, das Protokoll kennt kein
+//! Metronom. Er reist deshalb im Song Stand (`SongSnapshot`) zum
+//! Thread des Songs, und der Plan Bauer hängt bei eingeschaltetem Metronom die Klicks an den
+//! Plan: [`add_clicks`] setzt `Plan::clicks`, eine sortierte Liste kurzer Audio Bereiche auf den
+//! Schlägen der Tempo Karte und der Taktart des Modells (nur gelesen). Ein Umschalten ist ein
+//! neuer Plan über den vorhandenen Weg.
+//!
+//! Die zwei Klick Puffer (Akzent und normal) werden hier einmal synthetisiert, im Thread des
+//! Songs. Die Engine kopiert sie nur sample genau in die Summe vor dem Master (ohne Spur, Fader,
+//! Mute, Solo und Inserts), im Audio Thread entsteht nichts.
+//!
+//! Die Klicks reichen bis zum Songende (oder Ende der Schleife), ohne Clips
+//! [`DEFAULT_SECONDS`], und sind auf [`MAX_CLICKS`] begrenzt.
 
-use rustdaw_engine::Plan;
-use rustdaw_model::Project;
+use std::f32::consts::TAU;
+use std::sync::Arc;
+
+use rustdaw_engine::{AudioRegion, ClipAudio, Plan};
+use rustdaw_model::{Project, Tick};
+
+/// Pegel des Akzents, -12 dBFS.
+pub const ACCENT_GAIN: f32 = 0.251_188_64;
+/// Pegel der anderen Schläge, etwa -15 dBFS.
+pub const BEAT_GAIN: f32 = ACCENT_GAIN * 0.7;
+/// Tonhöhe des Akzents in Hz.
+pub const ACCENT_HZ: f32 = 1_500.0;
+/// Tonhöhe der anderen Schläge in Hz.
+pub const BEAT_HZ: f32 = 1_000.0;
+/// Länge eines Klicks in Sekunden.
+pub const CLICK_SECONDS: f32 = 0.030;
+/// Abklingzeit der Hüllkurve in Sekunden.
+const DECAY_SECONDS: f32 = 0.006;
+/// Auslauf am Ende, damit der Klick genau auf 0 endet.
+const FADE_OUT_SECONDS: f32 = 0.003;
+/// Wie weit ohne Songende geklickt wird.
+pub const DEFAULT_SECONDS: u64 = 600;
+/// Obergrenze der Klicks je Plan.
+pub const MAX_CLICKS: usize = 20_000;
+
+/// Ein Klick: Sinus mit Frequenz `hz`, Spitze 1, schnell abklingend.
+fn click(sample_rate: u32, hz: f32) -> Arc<ClipAudio> {
+    let rate = sample_rate as f32;
+    let frames = (CLICK_SECONDS * rate).round().max(1.0) as usize;
+    let fade = ((FADE_OUT_SECONDS * rate) as usize).clamp(1, frames);
+    let samples = (0..frames)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let tail = (frames - i) as f32 / fade as f32;
+            (TAU * hz * t).sin() * (-t / DECAY_SECONDS).exp() * tail.min(1.0)
+        })
+        .collect();
+    Arc::new(ClipAudio::mono(samples))
+}
 
 /// Hängt die Klicks des Metronoms an `plan` (`Plan::clicks`).
-pub fn add_clicks(_plan: &mut Plan, _project: &Project) {}
+///
+/// Ein Schlag liegt auf jeder Zählzeit der Taktart des Projekts, der erste jedes Takts ist der
+/// Akzent. Die Lage in Samples kommt aus der Tempo Tabelle des Plans (gleiche Rundung wie bei den
+/// Clips), `plan.tempo` muss also schon aus demselben Projekt gebaut sein. Ein Plan mit Rate 0
+/// bekommt keine Klicks.
+pub fn add_clicks(plan: &mut Plan, project: &Project) {
+    plan.clicks.clear();
+    if plan.sample_rate == 0 {
+        return;
+    }
+    let accent = click(plan.sample_rate, ACCENT_HZ);
+    let beat = click(plan.sample_rate, BEAT_HZ);
+    let horizon = [plan.song_end, plan.loop_range.map(|(_, end)| end)]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or_else(|| u64::from(plan.sample_rate) * DEFAULT_SECONDS);
+    let map = &project.tempo_map;
+    let mut bar = 1u32;
+    'bars: while bar < u32::MAX {
+        let sig = map.time_sig_at_bar(bar);
+        let start = map.bar_start_tick(bar);
+        for i in 0..u64::from(sig.num()) {
+            let tick = start.saturating_add(Tick(i * sig.ticks_per_beat())).0;
+            let sample = plan.tempo.tick_to_sample(tick);
+            if sample >= horizon || plan.clicks.len() >= MAX_CLICKS {
+                break 'bars;
+            }
+            let (audio, gain) = if i == 0 {
+                (&accent, ACCENT_GAIN)
+            } else {
+                (&beat, BEAT_GAIN)
+            };
+            plan.clicks.push(AudioRegion {
+                start_sample: sample,
+                len_samples: audio.len() as u64,
+                source_offset_samples: 0,
+                gain,
+                track: 0,
+                audio: Arc::clone(audio),
+            });
+        }
+        bar += 1;
+    }
+}
 
 #[cfg(test)]
 mod tests {
