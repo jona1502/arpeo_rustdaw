@@ -18,54 +18,94 @@ pub enum InputChannels {
 impl InputChannels {
     /// Voreinstellung: Mono 1 bei genau einem Kanal, sonst Stereo 1+2.
     pub fn default_for(device_channels: u16) -> Self {
-        let _ = device_channels;
-        todo!()
+        if device_channels == 1 {
+            Self::Mono(0)
+        } else {
+            Self::Stereo(0)
+        }
     }
 
     /// Alle Möglichkeiten eines Geräts: Mono je Kanal, dann Stereo Paare (1+2, 3+4, …).
     pub fn options(device_channels: u16) -> Vec<Self> {
-        let _ = device_channels;
-        todo!()
+        let monos = (0..device_channels).map(Self::Mono);
+        let pairs = (0..device_channels / 2).map(|p| Self::Stereo(2 * p));
+        monos.chain(pairs).collect()
     }
 
     /// Schlüssel in `audio.conf`: `mono1`, `mono2`, `stereo1`, `stereo3` (eins basiert).
     pub fn key(&self) -> String {
-        todo!()
+        match self {
+            Self::Mono(c) => format!("mono{}", c + 1),
+            Self::Stereo(c) => format!("stereo{}", c + 1),
+        }
     }
 
     /// Gegenstück zu [`Self::key`], `None` bei Unbrauchbarem.
     pub fn from_key(key: &str) -> Option<Self> {
-        let _ = key;
-        todo!()
+        let (make, number): (fn(u16) -> Self, &str) = if let Some(n) = key.strip_prefix("mono") {
+            (Self::Mono, n)
+        } else {
+            (Self::Stereo, key.strip_prefix("stereo")?)
+        };
+        // Nur Ziffern: kein Vorzeichen, kein Leerraum.
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u16 = number.parse().ok().filter(|&n| n > 0)?;
+        Some(make(n - 1))
     }
 
     /// Text für das Auswahlfeld, etwa "Mono Eingang 2" oder "Stereo 1+2".
     pub fn label(&self) -> String {
-        todo!()
+        match self {
+            Self::Mono(c) => format!("Mono Eingang {}", c + 1),
+            Self::Stereo(c) => format!("Stereo {}+{}", c + 1, c + 2),
+        }
     }
 
     /// Kanäle der Aufnahme und des Monitorings (1 oder 2).
     pub fn out_channels(&self) -> u16 {
-        todo!()
+        match self {
+            Self::Mono(_) => 1,
+            Self::Stereo(_) => 2,
+        }
     }
 
     /// Wie viele Gerätekanäle mindestens nötig sind.
     pub fn needed(&self) -> u16 {
-        todo!()
+        match self {
+            Self::Mono(c) => c.saturating_add(1),
+            Self::Stereo(c) => c.saturating_add(2),
+        }
     }
 
     /// Die gewählte Möglichkeit, wenn das Gerät sie hat, sonst die Voreinstellung.
     pub fn resolve(wanted: Option<Self>, device_channels: u16) -> Self {
-        let _ = (wanted, device_channels);
-        todo!()
+        wanted
+            .filter(|w| w.needed() <= device_channels)
+            .unwrap_or_else(|| Self::default_for(device_channels))
     }
 
     /// Schreibt die gewählten Kanäle von `data` (interleaved, `device_channels` Kanäle) in `out`
     /// und liefert die Zahl der Frames. Es werden höchstens so viele Frames geschrieben, wie in
-    /// `out` passen.
+    /// `out` passen. Ohne Allokation, ohne Panic (alle Zugriffe sind geprüft).
     pub fn extract(&self, data: &[f32], device_channels: usize, out: &mut [f32]) -> usize {
-        let _ = (data, device_channels, out);
-        todo!()
+        let (first, width) = match *self {
+            Self::Mono(c) => (usize::from(c), 1),
+            Self::Stereo(c) => (usize::from(c), 2),
+        };
+        if device_channels == 0 || first + width > device_channels {
+            return 0;
+        }
+        let mut frames = 0;
+        for (frame, slot) in data
+            .chunks_exact(device_channels)
+            .zip(out.chunks_exact_mut(width))
+        {
+            slot.copy_from_slice(&frame[first..first + width]);
+            frames += 1;
+        }
+        frames
     }
 }
 
@@ -73,17 +113,19 @@ impl InputChannels {
 pub struct Extractor {
     sel: InputChannels,
     device_channels: usize,
+    max_frames: usize,
     scratch: Vec<f32>,
 }
 
 impl Extractor {
     /// Legt den Puffer für Blöcke bis `max_frames` Frames an (größere Blöcke gehen in Stücken).
     pub fn new(sel: InputChannels, device_channels: u16, max_frames: usize) -> Self {
-        let _ = (sel, max_frames);
+        let max_frames = max_frames.max(1);
         Self {
             sel,
             device_channels: usize::from(device_channels),
-            scratch: Vec::new(),
+            max_frames,
+            scratch: vec![0.0; max_frames * usize::from(sel.out_channels())],
         }
     }
 
@@ -93,10 +135,29 @@ impl Extractor {
     }
 
     /// Ruft `f` mit den gewählten Kanälen von `data`, interleaved. Audio Thread: keine
-    /// Allokation.
+    /// Allokation, der Puffer ist angelegt. Passt die Wahl auf das Gerät ohne Umordnen (alle
+    /// Kanäle in Reihenfolge), geht `data` unverändert durch.
     pub fn for_each_block(&mut self, data: &[f32], mut f: impl FnMut(&[f32])) {
-        let _ = (data, &mut f, self.device_channels, &self.scratch);
-        todo!()
+        if self.device_channels == 0 {
+            return;
+        }
+        let identity = matches!(
+            (self.sel, self.device_channels),
+            (InputChannels::Mono(0), 1) | (InputChannels::Stereo(0), 2)
+        );
+        if identity {
+            f(data);
+            return;
+        }
+        for block in data.chunks(self.max_frames * self.device_channels) {
+            let frames = self
+                .sel
+                .extract(block, self.device_channels, &mut self.scratch);
+            let samples = frames * usize::from(self.sel.out_channels());
+            if let Some(out) = self.scratch.get(..samples) {
+                f(out);
+            }
+        }
     }
 }
 
