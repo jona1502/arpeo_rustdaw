@@ -501,6 +501,18 @@ impl Plan {
         }
         self.clicks.retain(|c| c.len_samples > 0);
         self.clicks.sort_by_key(|c| c.start_sample);
+        // Der Vorzaehler ist hoechstens `MAX_COUNT_IN_SECONDS` lang, Klicks dahinter fallen weg.
+        self.count_in_frames = self
+            .count_in_frames
+            .min(u64::from(self.sample_rate) * MAX_COUNT_IN_SECONDS);
+        let frames = self.count_in_frames;
+        for c in &mut self.count_in {
+            c.len_samples = c.len_samples.min(MAX_CLICK_FRAMES);
+            c.gain = finite_clamp(c.gain, 0.0, MAX_REGION_GAIN);
+        }
+        self.count_in
+            .retain(|c| c.len_samples > 0 && c.start_sample < frames);
+        self.count_in.sort_by_key(|c| c.start_sample);
         self.normalize_notes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
         self.song_end = self.song_end.filter(|&end| end > 0);

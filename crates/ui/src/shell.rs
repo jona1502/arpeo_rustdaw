@@ -1147,6 +1147,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// Wählt im Metronom Popup den Vorzähler (0, 1 oder 2 Takte) und merkt ihn.
+    pub(crate) fn pick_click_count_in(&mut self, bars: u8, cx: &mut Context<Self>) {
+        if self.chrome.set_click_count_in(bars) {
+            self.prefs.set_click_settings(self.chrome.click);
+        }
+        cx.notify();
+    }
+
     /// Schaltet den Akzent des Metronoms um und merkt ihn.
     pub(crate) fn toggle_click_accent(&mut self, cx: &mut Context<Self>) {
         self.chrome.toggle_click_accent();

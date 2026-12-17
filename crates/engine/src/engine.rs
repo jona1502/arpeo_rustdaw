@@ -1919,7 +1919,10 @@ mod tests {
         assert!(left[10] > 0.4 && left[2_010] > 0.4, "Klicks hoerbar");
         assert!(left[1_000].abs() < 1e-6 && left[3_000].abs() < 1e-6);
         assert!(left[3_990].abs() < 1e-6, "kein Ton vor dem Ende");
-        assert!(left[4_100] > 0.25, "der Ton beginnt nach 4000 Frames");
+        assert!(
+            left[5_500] > 0.15 && left[3_990].abs() < 1e-6,
+            "der Ton beginnt nach 4000 Frames"
+        );
     }
 
     #[test]

@@ -22,6 +22,15 @@ pub fn click_volume_label(db: i8) -> String {
     format!("{db:+} dB").replace("+0", "0")
 }
 
+/// Beschriftung einer Stufe des Vorzählers: `Aus`, `1 Takt`, `2 Takte`.
+pub fn count_in_label(bars: u8) -> String {
+    match bars {
+        0 => "Aus".to_owned(),
+        1 => "1 Takt".to_owned(),
+        n => format!("{n} Takte"),
+    }
+}
+
 /// Rasterwerte zur Auswahl, vom Gröbsten zum Feinsten, ohne `Snap::Off` (das ist der Schalter
 /// "Einrasten").
 pub fn grid_choices() -> Vec<Snap> {
@@ -66,6 +75,13 @@ mod tests {
         assert_eq!(click_volume_label(-12), "-12 dB");
         assert_eq!(click_volume_label(0), "0 dB");
         assert_eq!(click_volume_label(6), "+6 dB");
+    }
+
+    #[test]
+    fn count_in_labels_name_the_bars() {
+        assert_eq!(count_in_label(0), "Aus");
+        assert_eq!(count_in_label(1), "1 Takt");
+        assert_eq!(count_in_label(2), "2 Takte");
     }
 
     #[test]
