@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
     Command as EngineCommand, CommandSender, Engine, InsertKind, MasterTap, MeterReader,
-    MeterReading, PositionReader, SongPosition, demo_engine,
+    MeterReading, MonitorControl, MonitorInput, PositionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -609,6 +609,8 @@ pub struct EngineHandle {
     sample_rate: u32,
     /// Verzögerung des Master Begrenzers in Frames.
     latency: usize,
+    /// Eingang und Schalter des Monitorings (ADR 0027).
+    monitor: Option<(MonitorInput, MonitorControl)>,
 }
 
 impl EngineHandle {
@@ -627,10 +629,12 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let position = engine.position();
     let tap = engine.take_master_tap();
     let latency = engine.latency_samples();
+    let monitor = engine.take_monitor();
     (
         engine,
         EngineHandle {
             latency,
+            monitor,
             tx,
             playhead,
             meters,
@@ -699,6 +703,12 @@ pub struct BridgeCore {
     /// die Ausgabe Latenz für den Latenzausgleich der Aufnahme.
     output_buffer: u32,
     engine_latency: u32,
+    /// Der Eingang des Monitorings der aktuellen Engine, solange kein Eingabestream ihn hat.
+    monitor_slot: crate::record_port::MonitorSlot,
+    /// Schalter des Monitorings der aktuellen Engine.
+    monitor: Option<MonitorControl>,
+    /// Überwachte Plan Spuren, für eine neue Engine.
+    monitored: std::collections::BTreeSet<usize>,
 }
 
 impl BridgeCore {
@@ -756,6 +766,9 @@ impl BridgeCore {
             record_input: None,
             output_buffer: 0,
             engine_latency: 0,
+            monitor_slot: Arc::default(),
+            monitor: None,
+            monitored: std::collections::BTreeSet::new(),
             sample_rate: 48_000,
         };
         (core, engine)
@@ -770,6 +783,17 @@ impl BridgeCore {
         self.position = handle.position;
         self.sample_rate = handle.sample_rate;
         self.engine_latency = u32::try_from(handle.latency).unwrap_or(u32::MAX);
+        // Die neue Engine hat einen neuen Eingang, ein alter Eingabestream behält den alten
+        // (und gibt ihn in einen Platz zurück, der nicht mehr gilt, bis er endet).
+        if let Some((input, ctl)) = handle.monitor {
+            if let Ok(mut slot) = self.monitor_slot.lock() {
+                *slot = Some(input);
+            }
+            for &track in &self.monitored {
+                ctl.set_track(track, true);
+            }
+            self.monitor = Some(ctl);
+        }
         // Neue Engine, neue Rate: die Lautheit beginnt von vorn.
         self.loudness.request_reset();
         match (&self.loudness_worker, handle.tap) {
@@ -839,6 +863,28 @@ impl BridgeCore {
     /// Ausgabe Latenz in Frames: Puffer des Streams plus Begrenzer der Engine.
     pub fn output_latency_frames(&self) -> u32 {
         self.output_buffer.saturating_add(self.engine_latency)
+    }
+
+    /// Der Platz des Eingangs vom Monitoring, den der Port für die Aufnahme leiht.
+    pub fn monitor_slot(&self) -> crate::record_port::MonitorSlot {
+        Arc::clone(&self.monitor_slot)
+    }
+
+    /// Schaltet das Mithören der Plan Spur `track`.
+    pub fn set_monitor(&mut self, track: usize, on: bool) {
+        if on {
+            self.monitored.insert(track);
+        } else {
+            self.monitored.remove(&track);
+        }
+        if let Some(ctl) = &self.monitor {
+            ctl.set_track(track, on);
+        }
+    }
+
+    /// Ob irgendeine Spur mitgehört wird.
+    pub fn any_monitored(&self) -> bool {
+        !self.monitored.is_empty()
     }
 
     /// Leser der Songposition, zum Mitnehmen in einen Audio Thread.
@@ -1323,6 +1369,7 @@ impl EngineBridge {
             "rustdaw: Ausgabe {} mit {} Hz, {} Kanaele",
             opened.device, opened.sample_rate, opened.channels
         );
+        let record = crate::record_port::RecordPort::with_monitor(core.monitor_slot());
         Ok(Self {
             core: Rc::new(RefCell::new(core)),
             health,
@@ -1334,8 +1381,25 @@ impl EngineBridge {
                 buffer: opened.buffer,
             }),
             opened: Some(opened),
-            record: crate::record_port::RecordPort::default(),
+            record,
         })
+    }
+}
+
+#[cfg(all(feature = "audio", feature = "gui"))]
+impl EngineBridge {
+    /// Öffnet oder schließt den Eingabestream nur zum Mithören (ADR 0027).
+    fn sync_monitor_stream(&mut self) {
+        let Some(host) = self.host.as_deref() else {
+            return;
+        };
+        let core = self.core.borrow();
+        self.record.sync_monitor(
+            host,
+            core.record_input().map(str::to_owned),
+            core.sample_rate(),
+            core.any_monitored(),
+        );
     }
 }
 
@@ -1363,6 +1427,13 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         if let Some(host) = self.host.as_deref() {
             self.record.stop(host);
         }
+        // Das Mithören läuft nach der Aufnahme weiter, wenn eine Spur überwacht wird.
+        self.sync_monitor_stream();
+    }
+
+    fn set_monitor(&mut self, track: usize, on: bool) {
+        self.core.borrow_mut().set_monitor(track, on);
+        self.sync_monitor_stream();
     }
 
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
@@ -2126,6 +2197,27 @@ mod tests {
     }
 
     // Pegel aus der Engine
+
+    #[test]
+    fn monitor_switches_survive_a_new_engine_and_the_input_waits_in_the_slot() {
+        let (mut core, _old) = BridgeCore::demo(48_000.0);
+        let (_engine, handle) = new_engine(48_000.0);
+        core.adopt(handle);
+        assert!(core.monitor_slot().lock().unwrap().is_some());
+        assert!(!core.any_monitored());
+        core.set_monitor(1, true);
+        assert!(core.any_monitored());
+        assert!(core.monitor.as_ref().unwrap().is_monitored(1));
+        let (_engine, handle) = new_engine(44_100.0);
+        core.adopt(handle);
+        assert!(
+            core.monitor.as_ref().unwrap().is_monitored(1),
+            "gilt für die neue Engine"
+        );
+        core.set_monitor(1, false);
+        assert!(!core.any_monitored());
+        assert!(!core.monitor.as_ref().unwrap().is_monitored(1));
+    }
 
     /// Rendert so viel, dass der erste Step durch den Begrenzer kommt.
     fn render_past_latency(engine: &mut Engine) {

@@ -484,6 +484,8 @@ pub struct Shell {
     /// Ob der Vollbild Mixer offen ist. Die Seite darunter bleibt gewählt, Schließen kehrt zu
     /// ihr zurück.
     full_mixer_open: bool,
+    /// "I" der Spuren und was die Engine davon weiß (ADR 0027), nur Oberfläche.
+    monitor: crate::monitor::MonitorState,
     /// Hält das Abo auf die Ereignisse des Vollbild Mixers am Leben.
     _full_mixer_events: Subscription,
     /// Lautheit des Masters für den Vollbild Mixer, gelesen nur, solange er offen ist.
@@ -607,6 +609,7 @@ impl Shell {
                 let snap = page.read(cx).snap(cx);
                 shell.chrome.remember_grid(snap);
                 shell.sync_mixer(cx);
+                shell.sync_monitor(cx);
                 shell.sync_full_mixer_selection(cx);
                 shell.sync_full_mixer_fx(cx);
                 shell.sync_piano(cx);
@@ -630,6 +633,10 @@ impl Shell {
                     value,
                 } => shell.set_inspector_param(*key, *kind, *index, *value, cx),
                 FullMixerEvent::InspectorOpen(open) => shell.prefs.set_mixer_inspector(*open),
+                FullMixerEvent::ToggleMonitor(track) => {
+                    shell.monitor.toggle(*track);
+                    shell.sync_monitor(cx);
+                }
             },
         );
         let beat_page = cx.new(|cx| BeatPage::new(grid.clone(), piano.clone(), theme, cx));
@@ -677,6 +684,7 @@ impl Shell {
             full_mixer_fx: None,
             full_mixer,
             full_mixer_open: false,
+            monitor: crate::monitor::MonitorState::default(),
             _full_mixer_events: full_mixer_events,
             loudness: LoudnessPoll::default(),
             metering,
@@ -1534,6 +1542,18 @@ impl Shell {
     }
 
     /// Gibt dem Vollbild Mixer die gewählte Spur der Spurliste. Zeichnet nur bei Änderung neu.
+    /// Meldet der Engine, welche scharfen Spuren mit "I" mitgehört werden, und zeigt dem Mixer
+    /// die Schalter. Nur Änderungen gehen hinaus.
+    fn sync_monitor(&mut self, cx: &mut Context<Self>) {
+        let changes = self.monitor.changes(self.song_page.read(cx).project());
+        for (track, on) in changes {
+            self.state.set_monitor(track, on);
+        }
+        let on = self.monitor.on_set().clone();
+        self.full_mixer
+            .update(cx, |mixer, cx| mixer.set_monitored(&on, cx));
+    }
+
     fn sync_full_mixer_selection(&mut self, cx: &mut Context<Self>) {
         let selected = self.song_page.read(cx).selected_track();
         self.full_mixer

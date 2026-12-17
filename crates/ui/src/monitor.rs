@@ -22,8 +22,12 @@ pub struct MonitorState {
 impl MonitorState {
     /// Schaltet "I" der Spur um und liefert den neuen Wert.
     pub fn toggle(&mut self, track: TrackId) -> bool {
-        let _ = track;
-        false
+        if self.on.remove(&track) {
+            false
+        } else {
+            self.on.insert(track);
+            true
+        }
     }
 
     /// Ob "I" der Spur an ist, auch wenn sie nicht scharf ist.
@@ -31,12 +35,33 @@ impl MonitorState {
         self.on.contains(&track)
     }
 
+    /// Alle Spuren mit "I".
+    pub fn on_set(&self) -> &HashSet<TrackId> {
+        &self.on
+    }
+
     /// Die Änderungen `(Index der Plan Spur, an)`, die die Engine für `project` noch braucht.
     /// Gehört wird eine Spur mit "I" und `rec_arm`. Spuren, die es nicht mehr gibt, fallen aus
     /// dem Schalter.
     pub fn changes(&mut self, project: &Project) -> Vec<(usize, bool)> {
-        let _ = project;
-        Vec::new()
+        self.on
+            .retain(|id| project.tracks.iter().any(|t| t.id == *id));
+        let heard: HashSet<usize> = project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.rec_arm && self.on.contains(&t.id))
+            .map(|(i, _)| i)
+            .collect();
+        let mut changes: Vec<(usize, bool)> = self
+            .sent
+            .difference(&heard)
+            .map(|&i| (i, false))
+            .chain(heard.difference(&self.sent).map(|&i| (i, true)))
+            .collect();
+        changes.sort_unstable();
+        self.sent = heard;
+        changes
     }
 
     /// Alle Plan Spuren wieder melden (nach neuer Engine), mit dem Stand von `project`.
