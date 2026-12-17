@@ -99,6 +99,8 @@
 //! | DeEsser | 6       | Rueckstellzeit in ms (1 bis 1000, Start 50)            |
 //! | DeEsser | 7       | Split Modus (ab 0.5, nur Hoehen) oder Wideband (Start) |
 //! | DeEsser | 8       | Hoermodus ein (ab 0.5) oder aus (Start)                |
+//! | Denoise | 0       | Staerke 0 bis 1 (Start 0.5, bis -30 dB Absenkung)      |
+//! | Denoise | 1       | Hoehen schonen 0 bis 1 (Start 0)                       |
 //!
 //! Sidechain: Ein Kompressor oder Gate Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
 //! `SetInsertSidechain`). Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
@@ -115,12 +117,15 @@
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
 //! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //! Der Limiter als Insert hat seine Vorausschau Latenz (1 ms), sie wird nicht ausgeglichen.
+//! Die Rauschunterdrueckung (`Denoise`) verzoegert um ihre FFT Groesse (1024 Frames, rund 21 ms
+//! bei 48 kHz), auch das wird nicht ausgeglichen.
 
 use rustdaw_dsp::bitcrusher::Bitcrusher;
 use rustdaw_dsp::chorus::Chorus;
 use rustdaw_dsp::compressor::{Compressor, DetectorMode};
 use rustdaw_dsp::deesser::{DeEsser, DeEsserMode, DetectorFilter};
 use rustdaw_dsp::delay::Delay;
+use rustdaw_dsp::denoise::Denoise;
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::eq::{NUM_BANDS, ParametricEq};
 use rustdaw_dsp::flanger::Flanger;
@@ -161,6 +166,7 @@ pub enum InsertKind {
     Bitcrusher,
     Gate,
     DeEsser,
+    Denoise,
 }
 
 impl InsertKind {
@@ -175,6 +181,7 @@ impl InsertKind {
             Self::Flanger | Self::Saturation => 6,
             Self::Bitcrusher => 3,
             Self::Gate | Self::DeEsser => 9,
+            Self::Denoise => 2,
         }
     }
 }
@@ -209,6 +216,7 @@ pub enum InsertFx {
     Bitcrusher(Bitcrusher),
     Gate(Gate),
     DeEsser(DeEsser),
+    Denoise(Denoise),
 }
 
 impl InsertFx {
@@ -229,6 +237,7 @@ impl InsertFx {
             InsertKind::Bitcrusher => Self::Bitcrusher(Bitcrusher::new(sample_rate)),
             InsertKind::Gate => Self::Gate(Gate::new(sample_rate)),
             InsertKind::DeEsser => Self::DeEsser(DeEsser::new(sample_rate)),
+            InsertKind::Denoise => Self::Denoise(Denoise::new(sample_rate)),
         }
     }
 
@@ -247,6 +256,7 @@ impl InsertFx {
             Self::Bitcrusher(_) => InsertKind::Bitcrusher,
             Self::Gate(_) => InsertKind::Gate,
             Self::DeEsser(_) => InsertKind::DeEsser,
+            Self::Denoise(_) => InsertKind::Denoise,
         }
     }
 
@@ -286,6 +296,7 @@ impl InsertFx {
             Self::Bitcrusher(fx) => fx.reset(),
             Self::Gate(fx) => fx.reset(),
             Self::DeEsser(fx) => fx.reset(),
+            Self::Denoise(fx) => fx.reset(),
         }
     }
 
@@ -418,6 +429,10 @@ impl InsertFx {
                 }),
                 _ => d.set_listen(value >= 0.5),
             },
+            Self::Denoise(n) => match param {
+                0 => n.set_strength(value),
+                _ => n.set_protect_highs(value),
+            },
         }
         true
     }
@@ -436,6 +451,7 @@ impl InsertFx {
             Self::Bitcrusher(fx) => fx.process(left, right),
             Self::Gate(fx) => fx.process(left, right),
             Self::DeEsser(fx) => fx.process(left, right),
+            Self::Denoise(fx) => fx.process(left, right),
         }
     }
 }
@@ -940,7 +956,7 @@ mod tests {
     }
 
     /// Dokumentierte Bereiche (kleinster, groesster Wert) je Parameter der neuen Arten.
-    const NEW_KINDS: [(InsertKind, &[(f32, f32)]); 8] = [
+    const NEW_KINDS: [(InsertKind, &[(f32, f32)]); 9] = [
         (
             InsertKind::Compressor,
             &[
@@ -1036,6 +1052,7 @@ mod tests {
                 (0.0, 1.0),
             ],
         ),
+        (InsertKind::Denoise, &[(0.0, 1.0), (0.0, 1.0)]),
     ];
 
     fn noisy(n: usize) -> Vec<f32> {
@@ -1223,6 +1240,32 @@ mod tests {
         assert!(gain(7000.0, 0.0) < 0.5, "7 kHz wird abgesenkt");
         assert!(gain(300.0, 0.0) > 0.95, "300 Hz bleibt");
         assert!(gain(300.0, 1.0) < 0.05, "Hoermodus gibt nur das Band aus");
+    }
+
+    #[test]
+    fn denoise_slot_attenuates_noise_and_strength_controls_it() {
+        let noise = |n: usize| -> Vec<f32> {
+            let mut seed = 99u32;
+            (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.1
+                })
+                .collect()
+        };
+        let level = |strength: f32| {
+            let mut chain = InsertChain::new(SR);
+            chain.set_kind(0, Some(InsertKind::Denoise));
+            assert!(chain.set_param(0, 0, strength));
+            let input = noise(4 * 48_000);
+            let out = run(&mut chain, &input);
+            let t = input.len() / 2;
+            rms(&out[t..]) / rms(&input[t..])
+        };
+        let (off, half, full) = (level(0.0), level(0.5), level(1.0));
+        assert!(off > 0.95, "Staerke 0 laesst durch: {off}");
+        assert!(half < off && full < half, "{off} {half} {full}");
+        assert!(full < 0.2, "voll: {full}");
     }
 
     fn max_step(x: &[f32]) -> f32 {

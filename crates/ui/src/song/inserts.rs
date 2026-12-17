@@ -20,7 +20,7 @@ pub struct Effect {
 }
 
 /// Die eingebauten Effekte in der Reihenfolge der Auswahl.
-pub const EFFECTS: [Effect; 12] = [
+pub const EFFECTS: [Effect; 13] = [
     Effect {
         short: "EQ",
         long: "Equalizer",
@@ -68,6 +68,10 @@ pub const EFFECTS: [Effect; 12] = [
     Effect {
         short: "Bitcrusher",
         long: "Bit Crusher",
+    },
+    Effect {
+        short: "Denoise",
+        long: "Rauschunterdrückung",
     },
 ];
 
@@ -409,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn effects_list_has_the_twelve_builtins_with_unique_short_names() {
+    fn effects_list_has_the_thirteen_builtins_with_unique_short_names() {
         let shorts: Vec<&str> = EFFECTS.iter().map(|e| e.short).collect();
         assert_eq!(
             shorts,
@@ -425,7 +429,8 @@ mod tests {
                 "Chorus",
                 "Flanger",
                 "Phaser",
-                "Bitcrusher"
+                "Bitcrusher",
+                "Denoise"
             ]
         );
         for (i, e) in EFFECTS.iter().enumerate() {

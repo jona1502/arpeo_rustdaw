@@ -14,6 +14,8 @@ pub mod compressor;
 pub mod deesser;
 /// Stereo Delay mit Tempo Sync und Ping Pong.
 pub mod delay;
+/// Spektrale Rauschunterdrueckung mit einem Regler (STFT, Minimum Statistik).
+pub mod denoise;
 /// Denormale im Audio Thread abschalten (FTZ und DAZ).
 pub mod denormal;
 /// Gemeinsame Schnittstelle `Effect` fuer Stereo Effekte.
