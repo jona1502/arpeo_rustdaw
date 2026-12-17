@@ -70,6 +70,9 @@ impl Edit for GroupClipEdit {
         if self.kind == ClipEditKind::Crossfade {
             return "Crossfade".to_owned();
         }
+        if self.kind == ClipEditKind::Split {
+            return "Clip an Transienten teilen".to_owned();
+        }
         let what = match self.kind {
             ClipEditKind::Copy => "kopieren",
             ClipEditKind::Delete => "löschen",
@@ -77,6 +80,7 @@ impl Edit for GroupClipEdit {
             ClipEditKind::Resize => "in der Länge ändern",
             ClipEditKind::Recolor => "umfärben",
             ClipEditKind::Gain => "Gain ändern",
+            ClipEditKind::Quantize => "quantisieren",
             _ => "verschieben",
         };
         // Im Modus Shuffle zählen nur die bearbeiteten Clips, nicht die nachrückenden.
