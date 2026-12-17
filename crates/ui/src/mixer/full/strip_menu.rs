@@ -4,8 +4,8 @@
 //! Edits der Song Seite, Duplizieren und Löschen in deren Befehle. Der Master hat kein Menü.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
+    AnyElement, AppContext as _, Context, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::{Rgb, Track, TrackId};
@@ -17,7 +17,7 @@ use crate::design::{
 use crate::mixer::menu::{
     StripAction, StripKind, action_event, action_label, color_event, full_strip_menu,
 };
-use crate::mixer::view::MixerEvent;
+use crate::mixer::view::{MixerEvent, NameTip};
 use crate::palette::OpenCommandPalette;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
@@ -256,19 +256,23 @@ impl FullMixerView {
                 .on_action(cx.listener(|_, _: &RenameTrack, _, _| {}))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_rename(cx)))
                 .into_any_element(),
-            _ => base
-                .id(format!("full-mixer-name-{}", id.0))
-                .truncate()
-                .child(SharedString::from(track.name.clone()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        if event.click_count >= 2 {
-                            this.begin_rename(id, cx);
-                        }
-                    }),
-                )
-                .into_any_element(),
+            _ => {
+                let full = SharedString::from(track.name.clone());
+                let theme = t;
+                base.id(format!("full-mixer-name-{}", id.0))
+                    .truncate()
+                    .child(full.clone())
+                    .tooltip(move |_, cx| cx.new(|_| NameTip(full.clone(), theme)).into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.click_count >= 2 {
+                                this.begin_rename(id, cx);
+                            }
+                        }),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
