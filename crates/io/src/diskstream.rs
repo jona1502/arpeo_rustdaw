@@ -314,21 +314,7 @@ impl Worker {
         let ch = spec.channels as usize;
         let left = (u64::from(self.wav.duration()) - self.pos) as usize;
         let want = BLOCK.min(left) * ch;
-        self.raw.clear();
-        let ok = match spec.sample_format {
-            hound::SampleFormat::Float => self
-                .wav
-                .samples::<f32>()
-                .take(want)
-                .try_for_each(|s| s.map(|v| self.raw.push(v))),
-            hound::SampleFormat::Int => {
-                let max = (1i64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
-                self.wav
-                    .samples::<i32>()
-                    .take(want)
-                    .try_for_each(|s| s.map(|v| self.raw.push(v as f32 / max)))
-            }
-        };
+        let ok = decode_into(&mut self.wav, want, &mut self.raw);
         let frames = self.raw.len() / ch;
         let (l, r) = crate::to_stereo(&self.raw[..frames * ch], ch);
         let stereo: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
@@ -342,6 +328,55 @@ impl Worker {
             self.shared.eof.store(true, Ordering::Release);
         }
     }
+}
+
+/// Dekodiert höchstens `want` Samples ab der Leseposition von `wav` als `f32` nach `raw`
+/// (vorher geleert). Dieselbe Umrechnung für den Strom und für [`read_span`].
+fn decode_into(wav: &mut Wav, want: usize, raw: &mut Vec<f32>) -> Result<(), hound::Error> {
+    let spec = wav.spec();
+    raw.clear();
+    match spec.sample_format {
+        hound::SampleFormat::Float => wav
+            .samples::<f32>()
+            .take(want)
+            .try_for_each(|s| s.map(|v| raw.push(v))),
+        hound::SampleFormat::Int => {
+            let max = (1i64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
+            wav.samples::<i32>()
+                .take(want)
+                .try_for_each(|s| s.map(|v| raw.push(v as f32 / max)))
+        }
+    }
+}
+
+/// Liest `frames` Frames ab Frame `start` einer WAV Datei als getrennte Kanäle (bitgleich zu dem,
+/// was der Strom an dieser Stelle liefert). Kürzer, wenn die Datei früher endet, leer hinter
+/// ihrem Ende. Für den Schleifen Kopf im Speicher (ADR 0031), nur auf der Steuerseite.
+pub fn read_span(
+    path: impl AsRef<Path>,
+    start: u64,
+    frames: usize,
+) -> Result<(Vec<f32>, Vec<f32>), LoadError> {
+    let mut wav = hound::WavReader::open(path).map_err(|e| match e {
+        hound::Error::IoError(e) => LoadError::Io(e),
+        hound::Error::FormatError(_) => LoadError::Unsupported,
+        other => LoadError::Decode(other.to_string()),
+    })?;
+    let spec = wav.spec();
+    if spec.sample_rate == 0 || spec.channels == 0 {
+        return Err(LoadError::InvalidRate);
+    }
+    let total = u64::from(wav.duration());
+    if start >= total {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let ch = spec.channels as usize;
+    let want = usize::try_from(total - start).map_or(frames, |left| left.min(frames));
+    wav.seek(start as u32)
+        .map_err(|e| LoadError::Decode(e.to_string()))?;
+    let mut raw = Vec::with_capacity(want * ch);
+    decode_into(&mut wav, want * ch, &mut raw).map_err(|e| LoadError::Decode(e.to_string()))?;
+    Ok(crate::to_stereo(&raw[..raw.len() / ch * ch], ch))
 }
 
 #[cfg(test)]
@@ -489,6 +524,22 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2));
         drop(r);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn read_span_matches_the_stream_and_clips_at_the_end() {
+        let path = temp_wav(30_000, 2);
+        let expect = reference(&path);
+        let (l, r) = read_span(&path, 1_000, 500).unwrap();
+        let both: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
+        assert_eq!(both, expect[2_000..3_000]);
+        assert_eq!(read_span(&path, 29_900, 500).unwrap().0.len(), 100);
+        assert!(read_span(&path, 40_000, 500).unwrap().0.is_empty());
+        let mono = temp_wav(5_000, 1);
+        let (l, r) = read_span(&mono, 10, 20).unwrap();
+        assert_eq!((l.len(), l == r), (20, true));
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(mono).ok();
     }
 
     #[test]

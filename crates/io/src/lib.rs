@@ -6,7 +6,7 @@ use std::path::Path;
 mod diskstream;
 mod write;
 
-pub use diskstream::{DiskStream, StreamReader};
+pub use diskstream::{DiskStream, StreamReader, read_span};
 pub use write::{WavFormat, WriteError, WriteOptions, write_wav, write_wav_with};
 
 /// Laedt eine WAV Datei und mischt sie auf Mono herunter.
