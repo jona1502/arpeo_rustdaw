@@ -14,7 +14,7 @@
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget, NoteEvent,
-    Plan, PlanTrack, TempoTable, demo_engine,
+    Plan, PlanSend, PlanTrack, TempoTable, demo_engine,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -210,4 +210,71 @@ fn plan_clip_and_notes() {
     let (mut e, mut tx) = scene([]);
     tx.set_plan(Box::new(p)).unwrap();
     check("plan_clip_and_notes", &mut e);
+}
+
+/// Plan: Noten (links) und ein Clip (rechts) senden je mit einem Send hinter und vor dem Fader in
+/// einen Bus mit Hall (ADR 0046). Der Bus laeuft vor der Quelle im Index, der Send gegen die
+/// Indexreihenfolge.
+#[test]
+fn plan_sends_into_a_reverb_bus() {
+    let sine: Vec<f32> = (0..24_000)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 330.0 * i as f32 / SR as f32).sin())
+        .collect();
+    let mut p = Plan::new(1, SR);
+    p.tempo = TempoTable::constant(1.0);
+    let send = |level, pre_fader| {
+        Some(PlanSend {
+            target: 0,
+            level,
+            pre_fader,
+        })
+    };
+    let mut clip = PlanTrack {
+        pan: -0.6,
+        gain: 0.8,
+        inserts: None,
+        ..PlanTrack::default()
+    };
+    clip.sends[0] = send(0.5, false);
+    let mut notes = PlanTrack {
+        pan: 0.6,
+        gain: 0.0,
+        inserts: None,
+        ..PlanTrack::default()
+    };
+    // Fader zu: nur der Send vor dem Fader ist zu hoeren, als Hall.
+    notes.sends[0] = send(0.6, true);
+    p.tracks = vec![
+        PlanTrack {
+            inserts: Some(0),
+            ..PlanTrack::default()
+        },
+        clip,
+        notes,
+    ];
+    p.regions = vec![AudioRegion {
+        fade: Default::default(),
+        start_sample: 2_000,
+        len_samples: 24_000,
+        source_offset_samples: 0,
+        gain: 1.0,
+        track: 1,
+        audio: Arc::new(ClipAudio::mono(sine)),
+    }];
+    let note = |sample, on, pitch| NoteEvent {
+        sample,
+        on,
+        pitch,
+        velocity: if on { 0.8 } else { 0.0 },
+        track: 2,
+    };
+    p.notes = vec![
+        note(0, true, 60),
+        note(12_000, false, 60),
+        note(12_000, true, 67),
+        note(30_000, false, 67),
+    ];
+    let (mut e, mut tx) = scene([insert(InsertTarget::Plan(0), 0, InsertKind::Reverb)]);
+    tx.set_plan(Box::new(p)).unwrap();
+    check("plan_sends_into_a_reverb_bus", &mut e);
 }

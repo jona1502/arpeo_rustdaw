@@ -896,6 +896,84 @@ fn routed_buses_and_master_inserts_neither_allocate_nor_free() {
 }
 
 #[test]
+fn sends_with_live_level_changes_and_plan_swaps_neither_allocate_nor_free() {
+    use rustdaw_engine::{
+        InsertKind, InsertTarget, PLAN_MIX_TRACKS, PlanSend, PlanTrack, PlanTrackValue,
+    };
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    // Quellen 0 bis 2 senden vor und hinter dem Fader auf die Busse 3 (mit Hall) und 4, dazu
+    // ein Send auf sich selbst, ein Kreis, ein fehlendes Ziel und ein Ziel hinter dem Mixer
+    // (fallen in `normalize` weg). Jeder Plan verdrahtet anders.
+    let wired = |id: u32| {
+        let mut p = note_plan(id);
+        p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS + 1];
+        let shift = id as usize % 2;
+        let send = |target, level, pre_fader| {
+            Some(PlanSend {
+                target,
+                level,
+                pre_fader,
+            })
+        };
+        p.tracks[0].sends[0] = send(3, 0.5, false);
+        p.tracks[0].sends[1] = send(4 - shift, 0.3, true);
+        p.tracks[1].sends[0] = send(3, 1.0, true);
+        p.tracks[1].sends[1] = send(1, 1.0, false);
+        p.tracks[2].sends[0] = send(4, 0.7, false);
+        p.tracks[2].sends[1] = send(PLAN_MIX_TRACKS, 1.0, false);
+        p.tracks[2].sends[2] = send(500, 1.0, false);
+        p.tracks[4].output = Some(3);
+        p.tracks[3].sends[0] = send(0, 1.0, false);
+        p.tracks[3].inserts = Some(1);
+        p.tracks[PLAN_MIX_TRACKS].sends[0] = send(3, 1.0, false);
+        for (i, r) in p.regions.iter_mut().enumerate() {
+            r.track = [0, 1, 2, 3][i % 4];
+        }
+        p
+    };
+    unmeasured(|| tx.set_plan(wired(1))).unwrap();
+    unmeasured(|| {
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Plan(1),
+            slot: 0,
+            kind: Some(InsertKind::Reverb),
+        })
+    })
+    .unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    for i in 0..300u32 {
+        unmeasured(|| {
+            let track = (i % 4) as usize;
+            let value = match i % 4 {
+                0 => PlanTrackValue::SendLevel((i % 3) as usize, (i % 5) as f32 / 4.0),
+                1 => PlanTrackValue::Mute(i % 7 == 1),
+                2 => PlanTrackValue::Solo(i % 11 == 2),
+                _ => PlanTrackValue::SendLevel(0, 0.0),
+            };
+            tx.send(Command::SetPlanTrack { track, value }).unwrap();
+            if i % 9 == 0 {
+                tx.set_plan(wired(i + 2)).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    unmeasured(|| tx.reclaim());
+}
+
+#[test]
 fn render_into_the_master_tap_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Der Abgriff laeuft voll (Ueberlauf wird gezaehlt), wird zwischendurch geleert und am Ende
