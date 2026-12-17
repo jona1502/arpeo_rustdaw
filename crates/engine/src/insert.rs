@@ -429,8 +429,10 @@ impl InsertFx {
                 }),
                 _ => d.set_listen(value >= 0.5),
             },
-            // Entwurf: die Abbildung der Parameter folgt im naechsten Commit.
-            Self::Denoise(_) => {}
+            Self::Denoise(n) => match param {
+                0 => n.set_strength(value),
+                _ => n.set_protect_highs(value),
+            },
         }
         true
     }
@@ -1241,7 +1243,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "stub"]
     fn denoise_slot_attenuates_noise_and_strength_controls_it() {
         let noise = |n: usize| -> Vec<f32> {
             let mut seed = 99u32;
