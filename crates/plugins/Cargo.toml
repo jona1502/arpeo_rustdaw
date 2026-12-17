@@ -18,3 +18,9 @@ clack-host = { workspace = true, features = ["clack-plugin"] }
 clack-plugin = "0.2.0"
 clack-extensions = { workspace = true, features = ["clack-plugin", "audio-ports", "params", "latency"] }
 
+# Test Plugins als echte `.clap` Bibliothek, damit die Tests den Host Prozess ohne installierte
+# Plugins prüfen. `cargo test` baut Beispiele mit, die Datei liegt dann unter
+# `target/<profil>/examples/libtest_plugins.so`.
+[[example]]
+name = "test_plugins"
+crate-type = ["cdylib"]
