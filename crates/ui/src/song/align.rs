@@ -5,12 +5,12 @@
 //! Taktlinie liegen. Rechnung siehe
 //! [0047-takt-ausrichtung.md](../../../../docs/decisions/0047-takt-ausrichtung.md).
 
-use rustdaw_model::{ClipId, Project, TempoMap, Tick, TimeSig};
+use rustdaw_model::{Clip, ClipContent, ClipId, PPQ, Project, TempoMap, Tick, TimeSig};
 
 use crate::history::{Commands, Edit, SetTempoEdit};
 use crate::song::import::AssetInfo;
 use crate::tempo_detect::BeatInfo;
-use crate::timeline::edit::ReplaceClipEdit;
+use crate::timeline::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit};
 use crate::timeline::group::GroupClipEdit;
 
 /// Liegt der Taktanfang näher als so viele Sekunden an der Taktlinie, ist nichts zu tun.
@@ -27,38 +27,66 @@ pub fn is_reliable(beats: &BeatInfo) -> bool {
 
 /// Schläge je Takt (Viertel, mindestens 1) der Taktart, das Tempo zählt in Vierteln.
 pub fn beats_per_bar(sig: TimeSig) -> u32 {
-    let _ = sig;
-    0
+    let quarters = (sig.ticks_per_bar() as f64 / PPQ as f64).round();
+    (quarters as u32).max(1)
 }
 
 /// Die Tempo Karte des Projekts mit dem Tempo `bpm` der Transportleiste ab Tick 0. Die Karte
 /// des Projekts pflegt die Oberfläche nicht mit (siehe `song::publish::build_snapshot`).
 pub fn tempo_map_at(project: &Project, bpm: f64) -> TempoMap {
-    let _ = (project, bpm);
-    TempoMap::default()
+    let mut map = project.tempo_map.clone();
+    map.set_tempo(Tick::ZERO, bpm);
+    map
 }
 
-/// Sekunden im Material der Datei als `offset` eines Clips.
+/// Sekunden im Material der Datei als `offset` eines Clips. Wie die Engine rechnet: Ticks
+/// verhalten sich zu `nominal_ticks` wie Sekunden zur Dauer der Datei.
 pub fn seconds_to_offset(asset: &AssetInfo, seconds: f64) -> Tick {
-    let _ = (asset, seconds);
-    Tick::ZERO
+    if !seconds.is_finite()
+        || seconds <= 0.0
+        || !asset.duration_seconds.is_finite()
+        || asset.duration_seconds <= 0.0
+    {
+        return Tick::ZERO;
+    }
+    // `as` sättigt.
+    Tick((seconds / asset.duration_seconds * asset.nominal_ticks.0 as f64).round() as u64)
 }
 
 /// `offset` eines Clips als Sekunden im Material der Datei.
 pub fn offset_to_seconds(asset: &AssetInfo, offset: Tick) -> f64 {
-    let _ = (asset, offset);
-    0.0
+    if asset.nominal_ticks.0 == 0 || !asset.duration_seconds.is_finite() {
+        return 0.0;
+    }
+    offset.0 as f64 / asset.nominal_ticks.0 as f64 * asset.duration_seconds
 }
 
 /// Die Taktlinie, die `tick` am nächsten liegt (bei Gleichstand die frühere).
 pub fn nearest_bar_tick(map: &TempoMap, tick: Tick) -> Tick {
-    let _ = (map, tick);
-    Tick::ZERO
+    let bar = map.tick_to_barbeat(tick).bar;
+    let (before, after) = (
+        map.bar_start_tick(bar),
+        map.bar_start_tick(bar.saturating_add(1)),
+    );
+    if tick.0.saturating_sub(before.0) <= after.0.saturating_sub(tick.0) {
+        before
+    } else {
+        after
+    }
 }
 
 /// Edit, der den ersten Taktanfang von `clip` auf eine Taktlinie legt: Beginn, Offset und Länge
 /// ändern sich, das Ende des Materials bleibt. `None` bei MIDI, unbekanntem Clip, schon
-/// ausgerichtetem Clip oder wenn nichts zu retten ist.
+/// ausgerichtetem Clip (Abstand unter [`SKIP_SECONDS`]) oder wenn der Taktanfang hinter dem Ende
+/// des Clips liegt.
+///
+/// * Taktanfang: der erste der Datei, bei einem angeschnittenen Clip (`offset > 0`) der erste
+///   ab dem Beginn des Clips (die Takte folgen im Abstand `bar_seconds`).
+/// * Taktlinie: beginnt der Clip am Anfang der Datei auf einer Taktlinie, bleibt er in seinem
+///   Takt, sonst gilt die dem Taktanfang nächste.
+/// * Davor liegendes Material: Stille wird abgeschnitten (Offset wächst). Hörbares Material
+///   (ab [`PICKUP_SECONDS`]) ist ein Auftakt und bleibt, der Clip beginnt dann früher. Reicht
+///   dafür der Platz vor Tick 0 nicht, wird der Rest abgeschnitten.
 pub fn align_edit(
     project: &Project,
     map: &TempoMap,
@@ -66,8 +94,83 @@ pub fn align_edit(
     clip: ClipId,
     beats: &BeatInfo,
 ) -> Option<ReplaceClipEdit> {
-    let _ = (project, map, asset, clip, beats);
-    None
+    let (track, index, old) = project.tracks.iter().find_map(|t| {
+        let i = t.clips.iter().position(|c| c.id == clip)?;
+        Some((t.id, i, t.clips.get(i)?))
+    })?;
+    if !matches!(old.content, ClipContent::Audio { .. }) {
+        return None;
+    }
+    let bar = beats.bar_seconds;
+    if !(bar.is_finite() && bar > 0.0 && beats.first_downbeat.is_finite()) {
+        return None;
+    }
+    let offset_s = offset_to_seconds(asset, old.offset);
+    let mut down = beats.first_downbeat;
+    if down < offset_s - SKIP_SECONDS {
+        down += ((offset_s - SKIP_SECONDS - down) / bar).ceil() * bar;
+    }
+    let start_s = map.tick_to_seconds(old.start);
+    let content_end = offset_s + (map.tick_to_seconds(old.end()) - start_s);
+    if down >= content_end {
+        return None;
+    }
+    let down_on_timeline = start_s + (down - offset_s);
+    let on_bar = old.offset == Tick::ZERO
+        && map.bar_start_tick(map.tick_to_barbeat(old.start).bar) == old.start;
+    let bar_tick = if on_bar {
+        old.start
+    } else {
+        nearest_bar_tick(map, map.seconds_to_tick(down_on_timeline))
+    };
+    let target = map.tick_to_seconds(bar_tick);
+    if (down_on_timeline - target).abs() < SKIP_SECONDS {
+        return None;
+    }
+
+    // Ab wo das Material im Clip beginnt: nach der Stille, mit Auftakt früher.
+    let audible = beats.first_audible.max(offset_s).min(down);
+    let mut from = if down - audible > PICKUP_SECONDS {
+        audible
+    } else {
+        down
+    };
+    let mut new_start = if from == down {
+        bar_tick
+    } else {
+        map.seconds_to_tick(target - (down - from))
+    };
+    if from < down && target - (down - from) < 0.0 {
+        from = down - target;
+        new_start = Tick::ZERO;
+    }
+    let new_start_s = map.tick_to_seconds(new_start);
+    let end = map.seconds_to_tick(new_start_s + (content_end - from));
+    let length = Tick(end.0.saturating_sub(new_start.0).max(1));
+    let new = Clip {
+        start: new_start,
+        offset: seconds_to_offset(asset, from),
+        length,
+        ..old.clone()
+    }
+    .clamp_fades();
+    if new == *old {
+        return None;
+    }
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Align,
+        before: Some(ClipPlacement {
+            track,
+            index,
+            clip: old.clone(),
+        }),
+        after: Some(ClipPlacement {
+            track,
+            index,
+            clip: new,
+        }),
+        also: None,
+    })
 }
 
 /// Tempo und Ausrichtung als ein Schritt der Historie.
@@ -81,23 +184,30 @@ pub struct TempoAlignEdit {
 
 impl Edit for TempoAlignEdit {
     fn apply(&self, out: &mut Commands) {
-        let _ = out;
+        self.tempo.apply(out);
     }
 
     fn revert(&self, out: &mut Commands) {
-        let _ = out;
+        self.tempo.revert(out);
+    }
+
+    fn apply_project(&self, project: &mut Project) {
+        self.clips.apply_project(project);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        self.clips.revert_project(project);
     }
 
     fn label(&self) -> String {
-        String::new()
+        format!("{}, {}", self.tempo.label(), self.clips.label())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timeline::edit::ClipEditKind;
-    use rustdaw_model::{AssetId, Clip, ClipContent, Fades, PPQ, Rgb, Track, TrackId, TrackKind};
+    use rustdaw_model::{AssetId, Fades, Rgb, Track, TrackId, TrackKind};
     use rustdaw_protocol::Command;
     use std::path::PathBuf;
 

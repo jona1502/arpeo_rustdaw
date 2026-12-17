@@ -99,8 +99,17 @@ pub fn detect_with_beats(
     paths: &[PathBuf],
     beats_per_bar: u32,
 ) -> Option<Detected> {
-    let _ = (detector, paths, beats_per_bar);
-    None
+    paths.iter().find_map(|path| {
+        let bpm = detector.detect(path).ok()?;
+        let name = file_names(std::slice::from_ref(path)).pop()?;
+        let beats = detector.beats(path, bpm, beats_per_bar).ok();
+        Some(Detected {
+            bpm,
+            name,
+            path: path.clone(),
+            beats,
+        })
+    })
 }
 
 /// Meldung der Titelleiste nach erfolgreicher Erkennung, etwa "Tempo erkannt: 128 BPM (kick.wav)".
