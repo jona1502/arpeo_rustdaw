@@ -18,8 +18,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "audio")]
 use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
-    Command as EngineCommand, CommandSender, Engine, InsertKind, MasterTap, MeterReader,
-    MeterReading, MonitorControl, MonitorInput, PositionReader, SongPosition, demo_engine,
+    Command as EngineCommand, CommandSender, Engine, InsertKind, LiveNote, LiveNoteInput,
+    MasterTap, MeterReader, MeterReading, MonitorControl, MonitorInput, PositionReader,
+    SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -603,6 +604,20 @@ pub fn render_block(
 /// Der Platz, an dem der Eingang des Monitorings liegt, wenn kein Eingabestream ihn hat.
 pub type MonitorSlot = Arc<std::sync::Mutex<Option<MonitorInput>>>;
 
+/// Der Platz, an dem die Schreibseite des Live Noten Rings der aktuellen Engine liegt (ADR 0045).
+/// Oberflaeche und MIDI Thread schreiben darueber, jeder kurz unter dem Schloss. Der Audio Thread
+/// liest nur die andere Seite des Rings und kennt das Schloss nicht.
+pub type LiveSlot = Arc<std::sync::Mutex<Option<LiveNoteInput>>>;
+
+/// Legt `note` in den Ring der aktuellen Engine. `false`, wenn es keine Engine gibt oder der Ring
+/// voll ist (das Ereignis geht dann verloren, siehe `LiveNoteInput::overflow`).
+pub fn push_live(slot: &LiveSlot, note: LiveNote) -> bool {
+    slot.lock()
+        .ok()
+        .and_then(|mut input| input.as_mut().map(|input| input.push(note)))
+        .unwrap_or(false)
+}
+
 /// Der Zugang zu einer Engine: Befehlskanal, Abspielposition, Pegelbank, Abgriff des Masters
 /// und Rate.
 pub struct EngineHandle {
@@ -617,6 +632,8 @@ pub struct EngineHandle {
     latency: usize,
     /// Eingang und Schalter des Monitorings (ADR 0027).
     monitor: Option<(MonitorInput, MonitorControl)>,
+    /// Schreibseite des Live Noten Rings (ADR 0045).
+    live: Option<LiveNoteInput>,
 }
 
 /// Ein fertiger Mitschnitt des Audio Loggers samt dem Stand beim Sichern.
@@ -656,12 +673,14 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let tap = engine.take_master_tap();
     let latency = engine.latency_samples();
     let monitor = engine.take_monitor();
+    let live = engine.take_live_notes();
     let capture_tap = engine.take_capture_tap();
     (
         engine,
         EngineHandle {
             latency,
             monitor,
+            live,
             tx,
             playhead,
             meters,
@@ -750,6 +769,8 @@ pub struct BridgeCore {
     engine_latency: u32,
     /// Der Eingang des Monitorings der aktuellen Engine, solange kein Eingabestream ihn hat.
     monitor_slot: MonitorSlot,
+    /// Die Schreibseite des Live Noten Rings der aktuellen Engine (ADR 0045).
+    live_slot: LiveSlot,
     /// Schalter des Monitorings der aktuellen Engine.
     monitor: Option<MonitorControl>,
     /// Überwachte Plan Spuren, für eine neue Engine.
@@ -823,6 +844,7 @@ impl BridgeCore {
             output_buffer: 0,
             engine_latency: 0,
             monitor_slot: Arc::default(),
+            live_slot: Arc::default(),
             monitor: None,
             monitored: std::collections::BTreeSet::new(),
             generation: 0,
@@ -851,6 +873,11 @@ impl BridgeCore {
                 ctl.set_track(track, true);
             }
             self.monitor = Some(ctl);
+        }
+        // Der Ring der neuen Engine ersetzt den alten. Stimmen der alten Engine enden mit ihr, eine
+        // gehaltene Taste schickt ihr Aus spaeter an die neue (ein Aus ohne Ein ist harmlos).
+        if let Ok(mut slot) = self.live_slot.lock() {
+            *slot = handle.live;
         }
         // Neue Engine, neue Rate: die Lautheit beginnt von vorn.
         self.loudness.request_reset();
@@ -947,6 +974,16 @@ impl BridgeCore {
     /// Der Platz des Eingangs vom Monitoring, den der Port für die Aufnahme leiht.
     pub fn monitor_slot(&self) -> MonitorSlot {
         Arc::clone(&self.monitor_slot)
+    }
+
+    /// Der Platz der Schreibseite des Live Noten Rings, zum Mitnehmen in einen MIDI Thread.
+    pub fn live_slot(&self) -> LiveSlot {
+        Arc::clone(&self.live_slot)
+    }
+
+    /// Schickt ein Live Ereignis an die aktuelle Engine, `false` wenn es verloren ging.
+    pub fn live_note(&self, note: LiveNote) -> bool {
+        push_live(&self.live_slot, note)
     }
 
     /// Schaltet das Mithören der Plan Spur `track`.
@@ -1602,6 +1639,21 @@ impl EngineBridge {
     }
 }
 
+/// Das Live Ereignis der Oberfläche als das der Engine (ADR 0045).
+#[cfg(feature = "gui")]
+pub fn live_of(msg: rustdaw_ui::link::LiveMsg) -> LiveNote {
+    use rustdaw_ui::link::LiveMsg;
+    match msg {
+        LiveMsg::On {
+            track,
+            pitch,
+            velocity,
+        } => LiveNote::on(track, pitch, velocity),
+        LiveMsg::Off { track, pitch } => LiveNote::off(track, pitch),
+        LiveMsg::AllOff { track } => LiveNote::all_off(track),
+    }
+}
+
 #[cfg(all(feature = "audio", feature = "gui"))]
 impl rustdaw_ui::link::EngineLink for EngineBridge {
     fn send(&mut self, cmd: Command) {
@@ -1639,6 +1691,10 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     fn set_monitor(&mut self, track: usize, on: bool) {
         self.core.borrow_mut().set_monitor(track, on);
         self.sync_monitor_stream();
+    }
+
+    fn live_note(&mut self, msg: rustdaw_ui::link::LiveMsg) {
+        self.core.borrow().live_note(live_of(msg));
     }
 
     fn set_audio_log(&mut self, minutes: u32) {
@@ -2467,6 +2523,27 @@ mod tests {
         core.set_monitor(1, false);
         assert!(!core.any_monitored());
         assert!(!core.monitor.as_ref().unwrap().is_monitored(1));
+    }
+
+    #[test]
+    fn live_notes_wait_for_an_engine_and_follow_a_new_one() {
+        let (core, _old) = BridgeCore::demo(48_000.0);
+        assert!(
+            !core.live_note(LiveNote::on(0, 60, 100)),
+            "noch keine Engine"
+        );
+        let (mut core, _old) = BridgeCore::demo(48_000.0);
+        let (mut engine, handle) = new_engine(48_000.0);
+        core.adopt(handle);
+        assert!(core.live_note(LiveNote::on(0, 60, 100)));
+        // Der Ring der neuen Engine ersetzt den alten, die erste Engine hoert nichts mehr.
+        let (mut engine2, handle) = new_engine(44_100.0);
+        core.adopt(handle);
+        let slot = core.live_slot();
+        assert!(push_live(&slot, LiveNote::on(0, 64, 100)));
+        let mut out = vec![0.0f32; 2 * 512];
+        engine.render(&mut out);
+        engine2.render(&mut out);
     }
 
     #[test]
