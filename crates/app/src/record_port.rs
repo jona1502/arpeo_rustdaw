@@ -80,6 +80,12 @@ impl MonitorLoan {
         })
     }
 
+    /// Stellt die Kanalzahl der Blöcke ein, die [`Self::push`] bekommt (1 oder 2 nach der
+    /// Kanalwahl, ein Kanal geht auf beide Seiten).
+    pub fn set_channels(&mut self, channels: u16) {
+        self.channels = usize::from(channels).max(1);
+    }
+
     /// Reicht einen Block des Eingabegeräts an die Engine. Audio Thread: ohne Sperre.
     pub fn push(&mut self, data: &[f32]) {
         if let Some(input) = &mut self.input {
@@ -396,6 +402,62 @@ mod tests {
             0,
             "kein Mangel, es wurde nichts verlangt ohne Plan"
         );
+    }
+
+    /// Rendert eine Engine mit überwachter Spur 0, deren Eingang `feed` je Block füllt, und
+    /// liefert die letzten Ausgabe Frames.
+    fn monitor_output(feed: impl Fn(&mut MonitorLoan)) -> [f32; 2] {
+        use rustdaw_engine::{Command, PLAN_FADE_FRAMES, Plan, PlanTrack, TempoTable};
+        const SR: u32 = 48_000;
+        let (mut engine, mut tx) = rustdaw_engine::demo_engine(SR as f32);
+        let (input, ctl) = engine.take_monitor().unwrap();
+        let slot: MonitorSlot = Arc::new(Mutex::new(Some(input)));
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        let mut plan = Plan::new(1, SR);
+        plan.tempo = TempoTable::constant(1.0);
+        plan.tracks = vec![PlanTrack::default()];
+        tx.set_plan(Box::new(plan)).unwrap();
+        let mut out = vec![0.0f32; 2 * (engine.latency_samples() + PLAN_FADE_FRAMES as usize + 64)];
+        engine.render(&mut out);
+        ctl.set_track(0, true);
+        let mut loan = MonitorLoan::take(&slot, 2).unwrap();
+        let mut last = [0.0; 2];
+        for _ in 0..12 {
+            feed(&mut loan);
+            let mut out = vec![0.0f32; 2 * 256];
+            engine.render(&mut out);
+            last = [out[2 * 255], out[2 * 255 + 1]];
+        }
+        last
+    }
+
+    #[test]
+    fn a_mono_selection_is_monitored_in_both_ears() {
+        use crate::input_channels::{Extractor, InputChannels};
+        // Zweikanaliges Gerät: Eingang 1 ist stumm, das Mikro liegt auf Eingang 2.
+        let device: Vec<f32> = (0..256).flat_map(|_| [0.0, 0.3]).collect();
+        let out = monitor_output(|loan| {
+            let mut ex = Extractor::new(InputChannels::Mono(1), 2, 512);
+            loan.set_channels(ex.out_channels());
+            ex.for_each_block(&device, |b| loan.push(b));
+        });
+        assert!(out[0] > 0.1, "links hört das Mikro: {out:?}");
+        assert!(
+            (out[0] - out[1]).abs() < 1e-6,
+            "beide Seiten gleich: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_stereo_selection_keeps_the_sides_apart() {
+        use crate::input_channels::{Extractor, InputChannels};
+        let device: Vec<f32> = (0..256).flat_map(|_| [0.3, 0.0]).collect();
+        let out = monitor_output(|loan| {
+            let mut ex = Extractor::new(InputChannels::Stereo(0), 2, 512);
+            loan.set_channels(ex.out_channels());
+            ex.for_each_block(&device, |b| loan.push(b));
+        });
+        assert!(out[0] > 0.1 && out[1].abs() < 1e-6, "{out:?}");
     }
 
     #[test]

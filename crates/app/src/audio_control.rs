@@ -439,6 +439,7 @@ impl AudioController {
                 input: selection.input.clone(),
                 sample_rate: selection.sample_rate,
                 buffer: selection.buffer,
+                input_channels: None,
             };
             if let Err(err) = audio_conf::save(path, &conf) {
                 state.queue.push_back(AudioEvent::Notice(format!(
