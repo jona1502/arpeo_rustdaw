@@ -7,7 +7,7 @@ use rustdaw_model::{Slot, Track, TrackId};
 
 use crate::fx_params::{Control, EQ_BANDS, FxKind};
 use crate::fx_values::FxValues;
-use crate::popup::effect_logic::Key;
+use crate::popup::effect_logic::{InsertOwner, Key};
 
 /// Höchstens so viele Regler zeigt ein Effekt Reiter (sie passen nebeneinander in die Spalte).
 pub const MAIN_CONTROLS: usize = 5;
@@ -157,7 +157,11 @@ impl FxSnapshot {
         let slots = effect_tabs(track)
             .filter_map(|(slot, name)| {
                 let kind = FxKind::from_name(name)?;
-                Some((slot, kind, values.values((track.id, slot), kind)))
+                Some((
+                    slot,
+                    kind,
+                    values.values((InsertOwner::Track(track.id), slot), kind),
+                ))
             })
             .collect();
         Self {
@@ -168,7 +172,7 @@ impl FxSnapshot {
 
     /// Setzt einen Wert in der Kopie, damit der Regler nicht auf die Antwort der Shell wartet.
     pub fn set(&mut self, key: Key, index: usize, value: f32) {
-        if self.track != Some(key.0) {
+        if self.track != key.0.track() {
             return;
         }
         if let Some(v) = self
@@ -288,17 +292,17 @@ mod tests {
     fn snapshot_holds_the_builtin_effects_of_the_track() {
         let lead = track(0, &[(0, "EQ"), (2, "Fremd"), (3, "Delay")]);
         let mut values = FxValues::default();
-        values.set((TrackId(0), 0), FxKind::Eq, 8, 6.0);
-        values.set((TrackId(1), 0), FxKind::Eq, 8, -6.0);
+        values.set((InsertOwner::Track(TrackId(0)), 0), FxKind::Eq, 8, 6.0);
+        values.set((InsertOwner::Track(TrackId(1)), 0), FxKind::Eq, 8, -6.0);
         let mut snap = FxSnapshot::of_track(Some(&lead), &values);
         assert_eq!(snap.track, Some(TrackId(0)));
         let slots: Vec<usize> = snap.slots.iter().map(|s| s.0).collect();
         assert_eq!(slots, [0, 3], "unbekannte Effekte haben keine Regler");
         assert_eq!(snap.values(0, FxKind::Eq).map(|v| v[8]), Some(6.0));
         assert_eq!(snap.values(0, FxKind::Delay), None, "andere Art");
-        snap.set((TrackId(0), 0), 8, 3.0);
+        snap.set((InsertOwner::Track(TrackId(0)), 0), 8, 3.0);
         assert_eq!(snap.values(0, FxKind::Eq).map(|v| v[8]), Some(3.0));
-        snap.set((TrackId(1), 0), 8, 9.0);
+        snap.set((InsertOwner::Track(TrackId(1)), 0), 8, 9.0);
         assert_eq!(
             snap.values(0, FxKind::Eq).map(|v| v[8]),
             Some(3.0),

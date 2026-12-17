@@ -343,7 +343,7 @@ fn effect_window(
     if fx.is_some() {
         header_actions = header_actions.child(
             div()
-                .id(format!("effect-reset-{}-{}", key.0.0, key.1))
+                .id(format!("effect-reset-{}-{}", key.0, key.1))
                 .flex()
                 .items_center()
                 .h(px(22.0))
@@ -365,7 +365,7 @@ fn effect_window(
         );
     }
     let title_bar = div()
-        .id(format!("effect-title-{}-{}", key.0.0, key.1))
+        .id(format!("effect-title-{}-{}", key.0, key.1))
         .flex()
         .items_center()
         .flex_none()
@@ -398,7 +398,7 @@ fn effect_window(
         .child(header_actions)
         .child(
             div()
-                .id(format!("effect-close-{}-{}", key.0.0, key.1))
+                .id(format!("effect-close-{}-{}", key.0, key.1))
                 .flex_none()
                 .size(px(20.0))
                 .cursor_pointer()
@@ -413,7 +413,7 @@ fn effect_window(
                 .child(icon(Icon::Close).w(px(20.0)).h(px(20.0)).text_color(text)),
         );
     let remove = div()
-        .id(format!("effect-remove-{}-{}", key.0.0, key.1))
+        .id(format!("effect-remove-{}-{}", key.0, key.1))
         .flex()
         .flex_none()
         .items_center()
@@ -496,7 +496,7 @@ fn effect_window(
                 .child(remove),
         );
     let panel = div()
-        .id(format!("effect-window-{}-{}", key.0.0, key.1))
+        .id(format!("effect-window-{}-{}", key.0, key.1))
         .key_context("EffectWindow")
         .track_focus(focus)
         .occlude()

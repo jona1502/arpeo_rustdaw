@@ -1212,13 +1212,17 @@ impl FullMixerView {
                             })),
                     )
                     .on_click(
-                        cx.listener(move |this, e: &gpui::ClickEvent, _, cx| match owner {
+                        cx.listener(move |this, _: &gpui::ClickEvent, _, cx| match owner {
                             SlotOwner::Track(track) => {
                                 this.menu = None;
                                 this.emit_mixer(MixerEvent::OpenEffect { track, slot }, cx);
                                 cx.notify();
                             }
-                            SlotOwner::Master => this.open_menu(owner.menu(slot), e.position(), cx),
+                            SlotOwner::Master => {
+                                this.menu = None;
+                                this.emit_mixer(MixerEvent::OpenMasterEffect { slot }, cx);
+                                cx.notify();
+                            }
                         }),
                     )
                     .on_mouse_down(

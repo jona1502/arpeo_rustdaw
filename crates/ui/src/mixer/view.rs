@@ -138,6 +138,11 @@ pub enum MixerEvent {
         /// Platz in der Spur, 0 bis 9.
         slot: usize,
     },
+    /// Linksklick auf einen belegten Master Insert Platz: die Shell zeigt das Effektfenster.
+    OpenMasterEffect {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+    },
     /// Der Name wurde am Kanalzug eingegeben, `name` ist der rohe Text.
     Rename {
         /// Die Spur.
@@ -1281,6 +1286,11 @@ impl MixerView {
                             (true, Some(track)) => {
                                 this.menu = None;
                                 cx.emit(MixerEvent::OpenEffect { track, slot });
+                                cx.notify();
+                            }
+                            (true, None) => {
+                                this.menu = None;
+                                cx.emit(MixerEvent::OpenMasterEffect { slot });
                                 cx.notify();
                             }
                             _ => this.open_slot_menu(track, slot, e.position(), cx),
