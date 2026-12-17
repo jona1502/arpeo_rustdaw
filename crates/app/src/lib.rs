@@ -7,6 +7,8 @@ pub mod audio_control;
 pub mod audio_probe;
 pub mod bridge;
 #[cfg(feature = "gui")]
+pub mod buffer_watch;
+#[cfg(feature = "gui")]
 pub mod cached_probe;
 pub mod capture;
 #[cfg(feature = "gui")]
