@@ -163,6 +163,14 @@ pub struct ShellState {
     loop_range: Option<Option<(Tick, Tick)>>,
     /// Ein Play, das auf ladende Audio Quellen wartet (siehe [`PlayWait`]).
     play_wait: PlayWait,
+    /// Letzte Position, die die Engine gemeldet hat oder zu der die Oberfläche sprang.
+    position: Tick,
+    /// Position, an der die laufende Wiedergabe aus dem Stillstand begann.
+    play_start: Option<Tick>,
+    /// Ob Stop den Kopf an `play_start` zurückholt. Ein Schalter für eine spätere Einstellung.
+    return_to_start: bool,
+    /// Zurückgesetzter Kopf, den die Shell noch in die Zeitleiste übernehmen muss.
+    returned: Option<Tick>,
 }
 
 impl ShellState {
@@ -176,7 +184,21 @@ impl ShellState {
             history: History::new(),
             loop_range: None,
             play_wait: PlayWait::default(),
+            position: Tick::ZERO,
+            play_start: None,
+            return_to_start: true,
+            returned: None,
         }
+    }
+
+    /// Schaltet um, ob Stop den Kopf dorthin zurückholt, wo die Wiedergabe begann.
+    pub fn set_return_to_start(&mut self, on: bool) {
+        self.return_to_start = on;
+    }
+
+    /// Der Kopf, auf den Stop zurückgesprungen ist, einmalig. Die Shell setzt damit die Zeitleiste.
+    pub fn take_returned_playhead(&mut self) -> Option<Tick> {
+        self.returned.take()
     }
 
     /// Ob ein Play auf ladende Audio Quellen wartet (Anzeige "Lädt…").
@@ -220,7 +242,16 @@ impl ShellState {
     /// Springt mit der Engine an `tick` (Klick ins Lineal, Zum Anfang) und holt die Antwort
     /// sofort ab. Wird nicht aufgezeichnet.
     pub fn seek(&mut self, tick: Tick) {
+        self.seek_to(tick);
+        // Ein Sprung während der Wiedergabe ist ein neuer Start.
+        if self.transport.playing {
+            self.play_start = Some(tick);
+        }
+    }
+
+    fn seek_to(&mut self, tick: Tick) {
         self.send(Command::Seek { tick: tick.0 });
+        self.position = tick;
     }
 
     /// Schaltet die Schleife der Engine an oder aus und holt die Antwort sofort ab.
@@ -343,15 +374,35 @@ impl ShellState {
 
     /// Schickt Play und holt die Antwort sofort ab.
     pub fn play(&mut self) {
+        // Läuft die Wiedergabe schon, bleibt der gemerkte Start.
+        if !self.transport.playing {
+            self.play_start = Some(self.position);
+        }
         let cmd = self.transport.play();
         self.send(cmd);
     }
 
     /// Schickt Stop und holt die Antwort sofort ab. Ein wartendes Play ist damit abgebrochen.
+    /// Danach springt der Kopf dorthin zurück, wo die Wiedergabe begann.
     pub fn stop(&mut self) {
         self.play_wait.cancel();
         let cmd = self.transport.stop();
         self.send(cmd);
+        if let Some(start) = self.play_start.take()
+            && self.return_to_start
+        {
+            self.seek_to(start);
+            self.returned = Some(start);
+        }
+    }
+
+    /// Wie [`ShellState::stop`], beendet vorher aber eine laufende Aufnahme (`take`), damit die
+    /// Datei fertig ist, bevor der Kopf zurückspringt.
+    pub fn stop_with_take(&mut self, take: bool) {
+        if take {
+            self.record_stop();
+        }
+        self.stop();
     }
 
     /// Verschiebt das Tempo um `delta` BPM und holt die Antwort sofort ab.
@@ -392,9 +443,13 @@ impl ShellState {
             transport,
             meter,
             events,
+            position,
             ..
         } = self;
         link.poll(&mut |event| {
+            if let Event::Position { tick, .. } = event {
+                *position = Tick(tick);
+            }
             transport.apply(event);
             meter.apply(event);
             events.push(event);
@@ -905,6 +960,11 @@ impl Shell {
 
     /// Reicht alle gelesenen Ereignisse an das Step Grid weiter.
     fn forward_events(&mut self, cx: &mut Context<Self>) {
+        // Stop hat den Kopf zurückgeholt, die Zeitleiste zieht nach.
+        if let Some(tick) = self.state.take_returned_playhead() {
+            self.song_page
+                .update(cx, |page, cx| page.set_playhead(tick, cx));
+        }
         let events = self.state.take_events();
         if events.is_empty() {
             return;
@@ -2515,12 +2575,11 @@ impl Shell {
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.capturing {
-            self.capturing = false;
+        let take = std::mem::take(&mut self.capturing);
+        if take {
             self.chrome.recording = false;
-            self.state.record_stop();
         }
-        self.state.stop();
+        self.state.stop_with_take(take);
         self.forward_events(cx);
         cx.notify();
     }
