@@ -101,6 +101,15 @@ pub(crate) fn master_tap(sample_rate: f32, frames: usize) -> (TapWriter, MasterT
     )
 }
 
+/// Stub, folgt im naechsten Commit.
+#[allow(dead_code)]
+pub(crate) fn master_tap_pair(
+    _sample_rate: f32,
+    _frames: usize,
+) -> (TapWriter, MasterTap, MasterTap) {
+    unimplemented!("zweiter Abgriff")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +170,32 @@ mod tests {
         w.write(&frames(0, 100));
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
         w.write(&[]);
+    }
+
+    #[test]
+    fn both_readers_get_every_frame_and_count_their_own_drops() {
+        let (mut w, mut a, mut b) = master_tap_pair(48_000.0, 16);
+        w.write(&frames(0, 10));
+        let mut out = vec![0.0; 2 * 32];
+        // Nur `a` leert: `b` laeuft beim naechsten Stueck voll und zaehlt allein.
+        assert_eq!(a.read(&mut out), 10);
+        w.write(&frames(10, 10));
+        assert_eq!(a.dropped_frames(), 0);
+        assert_eq!(b.dropped_frames(), 4);
+        assert_eq!(a.read(&mut out), 10);
+        assert_eq!(out[..20].as_chunks::<2>().0.to_vec(), frames(10, 10));
+        assert_eq!(b.read(&mut out), 16);
+        assert_eq!(out[..32].as_chunks::<2>().0.to_vec(), frames(0, 16));
+    }
+
+    #[test]
+    fn a_dropped_reader_leaves_the_other_one_running() {
+        let (mut w, a, mut b) = master_tap_pair(48_000.0, 16);
+        drop(a);
+        w.write(&frames(0, 5));
+        let mut out = vec![0.0; 2 * 8];
+        assert_eq!(b.read(&mut out), 5);
+        drop(b);
+        w.write(&frames(0, 100));
     }
 }

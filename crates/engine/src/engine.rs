@@ -526,6 +526,11 @@ impl Engine {
         self.master_tap.take()
     }
 
+    /// Stub, folgt im naechsten Commit.
+    pub fn take_capture_tap(&mut self) -> Option<MasterTap> {
+        None
+    }
+
     /// Latenz des Master Begrenzers in Frames.
     ///
     /// Der ganze Ausgang ist um diese Zahl verspaetet, ein Step klingt also
@@ -1976,6 +1981,23 @@ mod tests {
                 .zip(&out)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
+    }
+
+    #[test]
+    fn capture_tap_is_a_second_bit_identical_copy_handed_out_once() {
+        let mut e = busy_engine();
+        let mut main = e.take_master_tap().unwrap();
+        let mut capture = e.take_capture_tap().expect("erster Abruf");
+        assert!(e.take_capture_tap().is_none());
+        let mut out = vec![0.0f32; 2 * 3000];
+        for block in out.chunks_mut(2 * 500) {
+            e.render(block);
+        }
+        let (mut a, mut b) = (vec![0.0f32; 2 * 3000], vec![0.0f32; 2 * 3000]);
+        assert_eq!(main.read(&mut a), 3000);
+        assert_eq!(capture.read(&mut b), 3000);
+        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+        assert_eq!(a, out);
     }
 
     #[test]
