@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use rustdaw_engine::PositionReader;
+use rustdaw_engine::{MonitorInput, PositionReader};
 
 use crate::record::{self, Format, Recording, StartMark};
 use crate::stream_host::{InputCallback, StreamHost, open_input};
@@ -55,6 +55,56 @@ pub fn lead_micros(input_micros: u64, output_frames: u32, rate: u32) -> u64 {
         u64::from(output_frames) * 1_000_000 / u64::from(rate)
     };
     input_micros.saturating_add(output)
+}
+
+/// Der Eingang des Monitorings, ausgeliehen an den Eingabe Callback. Beim Fallenlassen (der
+/// Stream endet im Thread des Hosts) geht er zurück in den Platz, damit der nächste Stream ihn
+/// wieder bekommt.
+pub struct MonitorLoan {
+    input: Option<MonitorInput>,
+    channels: usize,
+    slot: MonitorSlot,
+}
+
+/// Der Platz, an dem der Eingang des Monitorings liegt, wenn kein Stream ihn hat.
+pub type MonitorSlot = Arc<Mutex<Option<MonitorInput>>>;
+
+impl MonitorLoan {
+    /// Nimmt den Eingang aus dem Platz, `None` wenn keiner da ist (schon ausgeliehen oder die
+    /// Engine hat keinen). Nur im Thread des Hosts, nie im Audio Thread.
+    pub fn take(slot: &MonitorSlot, channels: u16) -> Option<Self> {
+        let _ = (slot, channels);
+        None
+    }
+
+    /// Reicht einen Block des Eingabegeräts an die Engine. Audio Thread: ohne Sperre.
+    pub fn push(&mut self, data: &[f32]) {
+        let _ = (&mut self.input, self.channels, data);
+    }
+}
+
+impl Drop for MonitorLoan {
+    fn drop(&mut self) {
+        let _ = (&self.input, &self.slot);
+    }
+}
+
+/// Was mit dem Stream nur zum Mithören zu tun ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitorStream {
+    /// Nichts.
+    Keep,
+    /// Öffnen.
+    Open,
+    /// Schließen.
+    Close,
+}
+
+/// Entscheidet über den Stream nur zum Mithören: während einer Aufnahme liefert deren Stream
+/// den Eingang, sonst läuft einer genau dann, wenn eine Spur überwacht wird.
+pub fn monitor_stream(recording: bool, wanted: bool, open: bool) -> MonitorStream {
+    let _ = (recording, wanted, open);
+    MonitorStream::Keep
 }
 
 /// Die [`Take`] zu einem Ergebnis des Schreibers.
@@ -231,6 +281,41 @@ mod tests {
             lead_micros(2_000, 100, 0),
             2_000,
             "Rate 0 darf nicht teilen"
+        );
+    }
+
+    #[test]
+    fn the_monitor_stream_runs_only_while_wanted_and_not_recording() {
+        use MonitorStream::*;
+        assert_eq!(monitor_stream(false, true, false), Open);
+        assert_eq!(monitor_stream(false, true, true), Keep);
+        assert_eq!(monitor_stream(false, false, true), Close);
+        assert_eq!(monitor_stream(false, false, false), Keep);
+        // Die Aufnahme übernimmt: ein offener Mithör Stream muss weichen.
+        assert_eq!(monitor_stream(true, true, true), Close);
+        assert_eq!(monitor_stream(true, true, false), Keep);
+    }
+
+    #[test]
+    fn the_loan_takes_the_input_and_gives_it_back_when_dropped() {
+        let (mut engine, _tx) = rustdaw_engine::demo_engine(48_000.0);
+        let (input, ctl) = engine.take_monitor().unwrap();
+        let slot: MonitorSlot = Arc::new(Mutex::new(Some(input)));
+        let loan = MonitorLoan::take(&slot, 2).expect("Eingang da");
+        assert!(slot.lock().unwrap().is_none());
+        assert!(MonitorLoan::take(&slot, 2).is_none(), "nur einmal");
+        drop(loan);
+        assert!(slot.lock().unwrap().is_some());
+        // Ein Block geht in den Ring, sobald eine Spur überwacht wird.
+        ctl.set_track(0, true);
+        let mut loan = MonitorLoan::take(&slot, 1).unwrap();
+        loan.push(&[0.5; 100]);
+        let mut out = vec![0.0f32; 2 * 600];
+        engine.render(&mut out);
+        assert_eq!(
+            ctl.stats().underrun,
+            0,
+            "kein Mangel, es wurde nichts verlangt ohne Plan"
         );
     }
 

@@ -400,6 +400,11 @@ impl ShellState {
         self.link.stop_recording();
     }
 
+    /// Schaltet das Mithören der Plan Spur `track` (ADR 0027).
+    pub fn set_monitor(&mut self, track: usize, on: bool) {
+        self.link.set_monitor(track, on);
+    }
+
     /// Die seit dem letzten Aufruf beendeten Aufnahmen.
     pub fn take_recordings(&mut self) -> Vec<crate::link::Recorded> {
         self.link.take_recordings()
@@ -2490,6 +2495,14 @@ mod tests {
             name: "kick".into(),
             steps: vec![false; 16],
         }])
+    }
+
+    #[test]
+    fn monitor_switches_reach_the_link() {
+        let (mut s, probe) = state();
+        s.set_monitor(2, true);
+        s.set_monitor(2, false);
+        assert_eq!(probe.monitors(), [(2, true), (2, false)]);
     }
 
     #[test]

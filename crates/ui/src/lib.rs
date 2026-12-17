@@ -31,6 +31,7 @@ pub mod metering;
 pub mod metering_view;
 pub mod mixer;
 pub mod mock;
+pub mod monitor;
 pub mod pages;
 pub mod palette;
 pub mod piano_roll;
