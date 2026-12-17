@@ -3,8 +3,8 @@
 
 use super::devices::{AudioSelection, DeviceCaps, DeviceList, StreamTiming};
 use super::logic::{
-    display_name, dropout_text, latency_text, offered_buffers, offered_rates, rate_text,
-    resolve_selection, timing_text,
+    channel_choices, channels_text, default_channel_key, display_name, dropout_text, input_count,
+    latency_text, offered_buffers, offered_rates, rate_text, resolve_selection, timing_text,
 };
 
 /// Art einer Meldung im Fenster.
@@ -215,6 +215,8 @@ impl SettingsModel {
             return false;
         }
         self.draft.input = Some(name);
+        // Eingänge und ihre Zahl gehören zum Gerät.
+        self.draft.input_channels = None;
         self.message = None;
         true
     }
@@ -378,29 +380,57 @@ impl SettingsModel {
 
     /// Wie viele Eingänge das gewählte Eingabegerät hat (die größte Kanalzahl), 0 unbekannt.
     pub fn input_channel_count(&self) -> u16 {
-        0
+        self.input_caps().map_or(0, input_count)
+    }
+
+    /// Das gewählte Eingabegerät, ohne Wahl das Standardgerät.
+    fn input_caps(&self) -> Option<&DeviceCaps> {
+        let list = self.list.as_ref()?;
+        match self.draft.input.as_deref() {
+            Some(name) => list.input(name),
+            None => list.default_input(),
+        }
     }
 
     /// Einträge des Feldes Eingangskanäle.
     pub fn channel_items(&self) -> Vec<String> {
-        Vec::new()
+        channel_choices(self.input_channel_count())
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect()
     }
 
     /// Gewählter Eintrag des Feldes Eingangskanäle, ohne Wahl die Voreinstellung.
     pub fn channel_selected(&self) -> Option<usize> {
-        None
+        let count = self.input_channel_count();
+        let key = self
+            .draft
+            .input_channels
+            .clone()
+            .unwrap_or_else(|| default_channel_key(count));
+        channel_choices(count).iter().position(|(k, _)| *k == key)
     }
 
     /// Wählt die Eingangskanäle `index` aus [`Self::channel_items`]. Liefert, ob sich etwas
     /// geändert hat.
     pub fn choose_channels(&mut self, index: usize) -> bool {
-        let _ = index;
-        false
+        let count = self.input_channel_count();
+        let Some((key, _)) = channel_choices(count).into_iter().nth(index) else {
+            return false;
+        };
+        // Die Voreinstellung wird als "keine Wahl" gemerkt, so bleibt die Datei leer.
+        let choice = (key != default_channel_key(count)).then_some(key);
+        if self.draft.input_channels == choice {
+            return false;
+        }
+        self.draft.input_channels = choice;
+        self.message = None;
+        true
     }
 
     /// Die Zeile unter dem Feld Eingangskanäle: wie viele Eingänge das Gerät hat.
     pub fn input_channels_text(&self) -> Option<String> {
-        None
+        self.input_caps().map(|d| channels_text(input_count(d)))
     }
 
     /// Beginnt eine neue Geräteabfrage. Liefert `false`, wenn schon eine läuft.

@@ -31,20 +31,39 @@ pub fn latency_text(buffer: Option<u32>, rate: Option<u32>) -> String {
 /// Eingang, dann Stereo Paare. Die Schlüssel (`mono1`, `stereo1`, …) liest die app aus
 /// `audio.conf`.
 pub fn channel_choices(device_channels: u16) -> Vec<(String, String)> {
-    let _ = device_channels;
-    Vec::new()
+    let monos = (1..=device_channels).map(|n| (format!("mono{n}"), format!("Mono Eingang {n}")));
+    let pairs = (0..device_channels / 2).map(|p| {
+        let first = 2 * p + 1;
+        (
+            format!("stereo{first}"),
+            format!("Stereo {first}+{}", first + 1),
+        )
+    });
+    monos.chain(pairs).collect()
 }
 
 /// Der Schlüssel der Voreinstellung: Mono 1 bei einem Eingang, sonst Stereo 1+2.
 pub fn default_channel_key(device_channels: u16) -> String {
-    let _ = device_channels;
-    String::new()
+    if device_channels == 1 {
+        "mono1"
+    } else {
+        "stereo1"
+    }
+    .to_owned()
 }
 
 /// Wie viele Eingänge das Gerät hat, als Text für das Fenster.
 pub fn channels_text(device_channels: u16) -> String {
-    let _ = device_channels;
-    String::new()
+    match device_channels {
+        0 => "Eingänge des Geräts unbekannt".to_owned(),
+        1 => "Das Gerät hat 1 Eingang".to_owned(),
+        n => format!("Das Gerät hat {n} Eingänge"),
+    }
+}
+
+/// Die Eingänge eines Geräts: die größte Kanalzahl, 0 ohne Angabe.
+pub fn input_count(device: &DeviceCaps) -> u16 {
+    device.channels.iter().copied().max().unwrap_or(0)
 }
 
 /// Messung des laufenden Streams als Text, etwa "Block 64 · Ausgabe 3,3 ms". Fehlt ein Teil,
@@ -191,6 +210,19 @@ pub fn resolve_selection(list: &DeviceList, wanted: &AudioSelection) -> Resolved
         &mut notes,
     ) {
         selection.input = Some(input.name.clone());
+        // Eine Kanalwahl gilt nur, wenn das gewählte Gerät sie hat.
+        if let Some(key) = &wanted.input_channels {
+            let fits = channel_choices(input_count(input))
+                .iter()
+                .any(|(k, _)| k == key);
+            if !fits {
+                selection.input_channels = None;
+                notes.push(format!(
+                    "Eingangskanäle \"{key}\" passen nicht zu \"{}\", Voreinstellung gewählt",
+                    input.shown_name()
+                ));
+            }
+        }
     }
     Resolved { selection, notes }
 }
