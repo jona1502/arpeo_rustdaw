@@ -14,6 +14,7 @@
 //! * Der Abspielkopf folgt der Engine ([`SongPage::apply_engine_events`]).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -38,6 +39,7 @@ use crate::song::asset_peaks::AssetPeaks;
 use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project};
+use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
     clip_audio_path, drop_log_line, plan_import, plan_new_track_clip, plan_recording, probe_files,
@@ -91,6 +93,7 @@ use crate::transients::{
 use crate::widgets::slider::{Scale, SliderState};
 
 mod chords;
+mod freeze;
 mod transients;
 
 /// Ereignis der Song Seite an die Shell.
@@ -181,6 +184,9 @@ pub enum SongEvent {
     /// Der Nutzer hat die Ansicht der Spurliste geändert (Spalten Inserts und Sends, Spalten
     /// oder Seitenleiste). Schon angewendet, die Shell merkt sie in den Einstellungen.
     TrackView(TrackView),
+    /// Menü "Spur einfrieren": die Shell sammelt die Reglerwerte der Inserts und ruft danach
+    /// [`SongPage::start_freeze`].
+    FreezeRequest(TrackId),
 }
 
 /// Fokus und Rückgabe der offenen Farbauswahl. Dass sie offen ist und für welche Spur, steht
@@ -248,6 +254,16 @@ pub struct SongPage {
     stretcher: Arc<dyn ClipStretcher>,
     /// Zähler für eindeutige Namen gedehnter Dateien.
     stretch_serial: u64,
+    /// Rendert eingefrorene Spuren, die app speist es ein. Vorgabe: friert nichts ein.
+    freezer: Arc<dyn TrackFreezer>,
+    /// Die eingefrorenen Spuren samt Datei (ADR 0043), auch veraltete.
+    frozen: FrozenTracks,
+    /// Die Spuren, deren Datei gerade zu Inhalt und Tempo passt.
+    frozen_ids: HashSet<TrackId>,
+    /// Spuren, die gerade gerendert werden.
+    freezing: HashSet<TrackId>,
+    /// Tempo der Transportleiste, wie es die Shell zuletzt gemeldet hat.
+    tempo_bpm: f32,
     /// Die gewählte Spur (Klick auf den Spurkopf).
     track_sel: Option<TrackId>,
     /// Die Spur, deren Name gerade geändert wird.
@@ -357,6 +373,11 @@ impl SongPage {
             probe: Arc::new(NoProbe),
             stretcher: Arc::new(NoStretcher),
             stretch_serial: 0,
+            freezer: Arc::new(NoFreezer),
+            frozen: FrozenTracks::new(),
+            frozen_ids: HashSet::new(),
+            freezing: HashSet::new(),
+            tempo_bpm: 120.0,
             project,
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
@@ -716,6 +737,7 @@ impl SongPage {
         self.collapsed.retain_existing(&self.project);
         self.sidebar.retain_existing(&self.project);
         self.sync_rows(cx);
+        self.refresh_frozen(cx);
         // Weniger Spuren können die Scroll Position der Zeitleiste verkleinert haben.
         let y = self.timeline.read(cx).scroll_y();
         self.scroll.from_timeline(y);
@@ -773,16 +795,29 @@ impl SongPage {
         click: ClickSettings,
         cx: &App,
     ) -> SongSnapshot {
+        let mut snapshot = build_snapshot(
+            revision,
+            &self.project,
+            &self.assets.borrow(),
+            bpm,
+            self.loop_range(cx),
+        );
+        // Eingefrorene Spuren spielen ihre Datei statt Clips und Inserts (ADR 0043). Das Projekt
+        // der Seite bleibt unberührt.
+        if !self.frozen_ids.is_empty() {
+            let mut project = (*snapshot.project).clone();
+            apply(
+                &mut project,
+                &mut snapshot.assets,
+                &self.frozen,
+                &self.frozen_ids,
+            );
+            snapshot.project = Arc::new(project);
+        }
         SongSnapshot {
             metronome,
             click,
-            ..build_snapshot(
-                revision,
-                &self.project,
-                &self.assets.borrow(),
-                bpm,
-                self.loop_range(cx),
-            )
+            ..snapshot
         }
     }
 
@@ -1504,6 +1539,8 @@ impl SongPage {
             TrackMenuItem::Rename => self.begin_rename(track, cx),
             TrackMenuItem::Duplicate => self.duplicate_track(track, cx),
             TrackMenuItem::Delete => self.delete_track(track, cx),
+            TrackMenuItem::Freeze => self.request_freeze(track, cx),
+            TrackMenuItem::Unfreeze => self.unfreeze(track, cx),
         }
         cx.notify();
     }
@@ -1966,6 +2003,7 @@ impl Render for SongPage {
             volume_drag: self.volume_drag.map(|(track, _)| track),
             volume_hover: self.volume_hover,
             volume_bounds: Some(&self.volume_bounds),
+            frozen: Some(&self.frozen_ids),
         };
         let rows = track_list::rows_with_ui(
             &self.project,
@@ -1982,7 +2020,11 @@ impl Render for SongPage {
             track_manage_view::drop_marker(line, &rows, cols.total(), &t)
         });
         let track_menu = match self.menu {
-            OpenMenu::Track(_, at) => Some(track_manage_view::context_menu(at, &t, cx)),
+            OpenMenu::Track(track, at) => {
+                let frozen = self.is_frozen(track);
+                let blocked = !frozen && self.freeze_blocker(track).is_some();
+                Some(track_manage_view::context_menu(at, frozen, blocked, &t, cx))
+            }
             _ => None,
         };
         // Die Spaltentrenner laufen als Linien über die ganze Höhe, auch unter der letzten Zeile.

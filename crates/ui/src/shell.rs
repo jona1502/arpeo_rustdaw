@@ -41,6 +41,7 @@ use crate::commands::{
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
+use crate::song::freeze::{SlotValues, TrackFreezer};
 use crate::song::stretch::{ClipStretcher, prefill_bpm};
 use crate::stretch_dialog::{StretchDialog, StretchDialogEvent};
 use crate::timeline::editmode::EditMode;
@@ -102,7 +103,7 @@ use crate::timeline::viewport::Snap;
 use crate::transients::TransientDetector;
 use crate::transport::{TogglePlay, TransportState};
 use rustdaw_model::{ClipId, TrackId};
-use rustdaw_model::{Project, Tick, TrackKind};
+use rustdaw_model::{Project, Slot, Tick, TrackKind};
 use rustdaw_protocol::{Command, Event};
 
 actions!(
@@ -642,6 +643,7 @@ impl Shell {
                 }
                 SongEvent::Seek(tick) => shell.seek(*tick, cx),
                 SongEvent::TrackView(view) => shell.prefs.set_track_view(*view),
+                SongEvent::FreezeRequest(track) => shell.begin_freeze(*track, cx),
             }
             cx.notify();
         });
@@ -926,6 +928,35 @@ impl Shell {
             .update(cx, |page, _| page.set_clip_stretcher(stretcher));
     }
 
+    /// Reicht das Einfrieren von Spuren an die Song Seite weiter (siehe [`TrackFreezer`]).
+    pub fn set_track_freezer(&mut self, freezer: Arc<dyn TrackFreezer>, cx: &mut Context<Self>) {
+        self.song_page
+            .update(cx, |page, _| page.set_track_freezer(freezer));
+    }
+
+    /// Menü "Spur einfrieren": sammelt die Reglerwerte der Inserts der Spur (sie leben in der
+    /// Oberfläche, nicht im Modell) und startet das Rendern in der Song Seite.
+    fn begin_freeze(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let mut params = Vec::new();
+        if let Some(t) = self.song_page.read(cx).project().track(track) {
+            for (slot, s) in t.inserts.iter().enumerate() {
+                let Slot::Plugin { name, .. } = s else {
+                    continue;
+                };
+                if let Some(kind) = FxKind::from_name(name) {
+                    let values = self
+                        .effects
+                        .values()
+                        .values((InsertOwner::Track(track), slot), kind);
+                    params.push(SlotValues { slot, kind, values });
+                }
+            }
+        }
+        let bpm = self.state.transport.bpm;
+        self.song_page
+            .update(cx, |page, cx| page.start_freeze(track, params, bpm, cx));
+    }
+
     /// Reicht den Speicher für Einstellungen der Oberfläche an die Shell weiter (siehe
     /// [`Preferences`]). Ohne ihn gilt ein Speicher im Arbeitsspeicher, nichts bleibt über den
     /// Neustart.
@@ -1079,6 +1110,9 @@ impl Shell {
         let bpm = self.state.transport.bpm;
         let metronome = self.chrome.metronome;
         let click = self.chrome.click;
+        // Eine eingefrorene Spur gilt nur bei dem Tempo, bei dem sie entstand.
+        self.song_page
+            .update(cx, |page, cx| page.set_tempo(bpm, cx));
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
         let busy = page.is_dragging(cx);

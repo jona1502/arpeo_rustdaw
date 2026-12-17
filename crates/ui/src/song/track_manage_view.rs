@@ -58,9 +58,16 @@ pub struct RowUi<'a> {
     pub volume_hover: Option<TrackId>,
     /// Hier melden die Lautstärke Regler ihre Lage, `None` heißt: eine frische Ablage.
     pub volume_bounds: Option<&'a VolumeBounds>,
+    /// Die eingefrorenen Spuren (ADR 0043), `None` heißt: keine.
+    pub frozen: Option<&'a std::collections::HashSet<TrackId>>,
 }
 
 impl RowUi<'_> {
+    /// Ob die Spur eingefroren ist.
+    pub fn is_frozen(&self, track: TrackId) -> bool {
+        self.frozen.is_some_and(|f| f.contains(&track))
+    }
+
     /// Ob die Spur eingeklappt ist.
     pub fn is_collapsed(&self, track: TrackId) -> bool {
         self.collapsed.is_some_and(|c| c.contains(track))
@@ -199,26 +206,39 @@ pub fn drop_marker(line: usize, rows: &RowLayout, width: f32, t: &Theme) -> Div 
 }
 
 /// Das Kontextmenü an der Stelle `at` (Fensterkoordinaten).
-pub fn context_menu(at: Point<gpui::Pixels>, t: &Theme, cx: &mut Context<SongPage>) -> AnyElement {
+///
+/// `frozen` wählt zwischen "Spur einfrieren" und "Auftauen", `blocked` dämpft "Spur einfrieren"
+/// (ein Klick nennt den Grund in der Statuszeile).
+pub fn context_menu(
+    at: Point<gpui::Pixels>,
+    frozen: bool,
+    blocked: bool,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> AnyElement {
     let t = *t;
-    let items = TrackMenuItem::ALL.into_iter().enumerate().map(|(i, item)| {
-        div()
-            .id(("track-menu-item", i))
-            .flex()
-            .items_center()
-            .h(px(MENU_ITEM_H))
-            .px_3()
-            .cursor_pointer()
-            .text_size(px(FONT_CHIP + 1.0))
-            .text_color(Hsla::from(t.text))
-            .hover(|s| s.bg(Hsla::from(t.control)))
-            .child(item.label())
-            // Beim Drücken, nicht beim Loslassen: das Menü schließt sich schon beim Drücken.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |page, _, _, cx| page.pick_menu_item(item, cx)),
-            )
-    });
+    let items = TrackMenuItem::for_track(frozen)
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let dim = blocked && item == TrackMenuItem::Freeze;
+            div()
+                .id(("track-menu-item", i))
+                .flex()
+                .items_center()
+                .h(px(MENU_ITEM_H))
+                .px_3()
+                .cursor_pointer()
+                .text_size(px(FONT_CHIP + 1.0))
+                .text_color(Hsla::from(if dim { t.text_dim } else { t.text }))
+                .hover(|s| s.bg(Hsla::from(t.control)))
+                .child(item.label())
+                // Beim Drücken, nicht beim Loslassen: das Menü schließt sich schon beim Drücken.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |page, _, _, cx| page.pick_menu_item(item, cx)),
+                )
+        });
     deferred(
         anchored().position(at).snap_to_window().child(
             div()

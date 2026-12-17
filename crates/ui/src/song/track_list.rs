@@ -545,6 +545,7 @@ fn row(
     let id = track.id;
     let cols = ui.cols;
     let collapsed = ui.is_collapsed(id);
+    let frozen = ui.is_frozen(id);
     let name = track_manage_view::name(track, ui, &t, cx);
     // Eingeklappt oder zu schmal gibt es keinen Lautstärke Regler, dann bleibt der Name allein.
     let volume_w = if collapsed {
@@ -596,6 +597,7 @@ fn row(
         .child(chevron(id, collapsed, &t, cx))
         .child(swatch(project, track, &t, ui, cx))
         .child(name)
+        .when(frozen, |d| d.child(freeze_mark(&t)))
         .child(
             div()
                 .flex()
@@ -636,14 +638,11 @@ fn row(
                 continue;
             };
             insert_cell = match name {
-                Some(name) => insert_cell.child(slot_widgets::insert_chip(
-                    id,
-                    slot,
-                    name,
-                    is_bypassed(track, slot),
-                    &t,
-                    cx,
-                )),
+                // Eingefroren wirken die Inserts nicht (ADR 0043), die Chips liegen gedämpft.
+                Some(name) => insert_cell.child(
+                    slot_widgets::insert_chip(id, slot, name, is_bypassed(track, slot), &t, cx)
+                        .when(frozen, |c| c.opacity(FROZEN_CHIP_OPACITY)),
+                ),
                 None => insert_cell.child(slot_widgets::insert_plus(id, slot, &t, cx)),
             };
         }
@@ -704,6 +703,9 @@ fn row(
         .border_b_1()
         .border_color(Hsla::from(t.border))
         .text_color(Hsla::from(t.text))
+        .when(frozen, |d| {
+            d.bg(Hsla::from(t.accent).opacity(FROZEN_ROW_TINT))
+        })
         .when(ui.selected == Some(id), |d| {
             d.bg(track_manage_view::selected_bg(&t))
         })
@@ -712,6 +714,21 @@ fn row(
         .when(cols.inserts > 0.0, |d| d.child(insert_cell))
         .when(cols.sends > 0.0, |d| d.child(send_cell));
     track_manage_view::row_handlers(row, id, &t, cx)
+}
+
+/// Deckkraft der Tönung einer eingefrorenen Zeile.
+const FROZEN_ROW_TINT: f32 = 0.10;
+/// Deckkraft der Insert Chips einer eingefrorenen Spur.
+const FROZEN_CHIP_OPACITY: f32 = 0.4;
+
+/// Schneeflocke im Spurkopf einer eingefrorenen Spur.
+fn freeze_mark(t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .px(px(3.0))
+        .text_size(px(FONT_LABEL))
+        .text_color(Hsla::from(t.accent))
+        .child(crate::timeline::canvas::FREEZE_MARK)
 }
 
 /// Abstand des Pfeils vom linken Rand der Zeile.
