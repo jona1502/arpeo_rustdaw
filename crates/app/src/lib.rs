@@ -17,6 +17,7 @@ pub mod clip_status;
 pub mod clip_sync;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
+pub mod freeze;
 pub mod input_channels;
 #[cfg(feature = "gui")]
 pub mod insert_model;
