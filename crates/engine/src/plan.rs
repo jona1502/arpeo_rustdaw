@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::graph::{Edge, Graph, NodeId, Ports};
 use crate::plan_mix::PLAN_MIX_TRACKS;
 
 /// Samples je Tick, wenn eine Tempo Tabelle ohne brauchbaren Abschnitt gebaut wird:
@@ -338,7 +339,7 @@ pub struct Plan {
     /// Song) laesst die Position weiterlaufen.
     pub song_end: Option<u64>,
     /// Reihenfolge, in der die Busse der Spuren bis `PLAN_MIX_TRACKS` ueber ihre Fader laufen:
-    /// jede Spur vor dem Bus, in den sie ausgibt, sonst nach Index. Berechnet
+    /// jede Spur vor dem Bus, in den sie ausgibt, sonst nach Index (aus `graph::Graph`). Berechnet
     /// [`Plan::normalize`] auf der Sendeseite, die Engine rechnet nichts davon im Audio Thread.
     pub mix_order: Vec<usize>,
 }
@@ -428,24 +429,34 @@ impl Plan {
                 next = self.tracks.get(b).and_then(|t| t.output);
             }
         }
-        // Tiefe: Zahl der Busse bis zur Summe. Tiefere Spuren laufen zuerst, so liegt jede Spur
-        // vor ihrem Bus (dessen Tiefe ist um eins kleiner). Ohne Kreise endet jeder Weg.
-        let depth = |i: usize| {
-            let mut d = 0usize;
-            let mut next = self.tracks.get(i).and_then(|t| t.output);
-            while let Some(b) = next {
-                d += 1;
-                if d > mixed {
-                    break; // kann nicht vorkommen, die Kreise sind oben gebrochen
-                }
-                next = self.tracks.get(b).and_then(|t| t.output);
+        // Reihenfolge aus dem Graphen (ADR 0021, Nachtrag "Graph im Plan"): ein Knoten je Spur in
+        // Indexreihenfolge, eine Kante von jeder Spur in ihren Bus. Kahn mit kleinster Kennung
+        // zuerst liefert jede Spur vor ihrem Bus, bei Gleichstand nach Index. Gebaut wird hier,
+        // auf der Sendeseite, der Audio Thread liest nur das fertige Ergebnis.
+        self.mix_order = self.graph_order(mixed).unwrap_or_default();
+    }
+
+    /// Reihenfolge der ersten `mixed` Spuren aus dem Routing Graphen. `None`, wenn der Graph
+    /// nicht entsteht (kann nicht vorkommen, die Kreise sind gebrochen). Dann bleibt `mix_order`
+    /// leer, die Engine mischt nach Index und ohne Ausgaenge, statt etwas Falsches zu tun.
+    fn graph_order(&self, mixed: usize) -> Option<Vec<usize>> {
+        let mut graph = Graph::new();
+        let ids: Vec<NodeId> = (0..mixed)
+            .map(|_| graph.add_node(Ports::EFFECT))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        for (i, t) in self.tracks.iter().take(mixed).enumerate() {
+            if let Some(b) = t.output {
+                graph
+                    .add_edge(Edge::main(*ids.get(i)?, *ids.get(b)?))
+                    .ok()?;
             }
-            d
-        };
-        let depths: Vec<usize> = (0..mixed).map(depth).collect();
-        let mut order: Vec<usize> = (0..mixed).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(depths.get(i).copied().unwrap_or(0)));
-        self.mix_order = order;
+        }
+        let order = graph.topological_order().ok()?;
+        order
+            .into_iter()
+            .map(|n| ids.iter().position(|&id| id == n))
+            .collect()
     }
 
     /// Noten stimmig machen, damit die Engine nie eine haengende Note bekommt.
