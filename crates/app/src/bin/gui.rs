@@ -34,7 +34,7 @@ use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::song_port;
-use rustdaw_app::stretch_file::FileStretcher;
+use rustdaw_app::stretch_file::{self, FileStretcher};
 use rustdaw_app::tempo_decode::{AnalysisDetector, AnalysisTransients};
 use rustdaw_app::ui_conf::{self, FilePreferences};
 use rustdaw_ui::Ports;
@@ -100,7 +100,13 @@ fn song_sink(bridge: &EngineBridge, sample_rate: u32) -> Song {
     match song_port::spawn_with_status(sample_rate, outbox, status.clone()) {
         // Der Thread endet von selbst, wenn Oberfläche und Brücke ihre Sender fallen lassen.
         Ok((sink, _thread)) => {
-            inbox.on_engine_rate(sink.rate_notifier());
+            // Die gedehnten Dateien bekommen die Rate der laufenden Engine.
+            stretch_file::set_engine_rate(sample_rate);
+            let mut notify = sink.rate_notifier();
+            inbox.on_engine_rate(move |rate| {
+                stretch_file::set_engine_rate(rate);
+                notify(rate);
+            });
             bridge.connect_plans(inbox);
             (Rc::new(sink), Rc::new(status))
         }

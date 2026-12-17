@@ -2,12 +2,40 @@
 //!
 //! Die Original Datei bleibt unberührt, die gedehnte Datei liegt im Ordner
 //! `~/.local/share/rustdaw/stretched/`. Läuft im Hintergrund Task der Oberfläche, nie im Audio
-//! Thread. Die Datei wird stereo mit [`RATE`] geschrieben (wie die Engine sie lädt).
+//! Thread. Die Datei hat die Abtastrate der Engine (ist sie unbekannt, die der Quelle, zuletzt
+//! [`FALLBACK_RATE`]) und die Kanalzahl der Quelle: Mono bleibt Mono, sonst Stereo.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Abtastrate der geschriebenen Datei.
-pub const RATE: u32 = 48_000;
+/// Abtastrate, wenn weder die Engine noch die Quelle eine nennt.
+pub const FALLBACK_RATE: u32 = 48_000;
+
+/// Rate der laufenden Engine, 0 solange unbekannt.
+static ENGINE_RATE: AtomicU32 = AtomicU32::new(0);
+
+/// Merkt die Rate der laufenden Engine (0 für unbekannt), sie gilt für die nächsten Dehnungen.
+pub fn set_engine_rate(rate: u32) {
+    ENGINE_RATE.store(rate, Ordering::Relaxed);
+}
+
+/// Die gemerkte Rate der Engine, `None` solange unbekannt.
+pub fn engine_rate() -> Option<u32> {
+    Some(ENGINE_RATE.load(Ordering::Relaxed)).filter(|r| *r > 0)
+}
+
+/// Rate und Kanalzahl im Kopf einer WAV Datei. Andere Formate geben `None` (dann Stereo).
+fn wav_format(path: &Path) -> Option<(u32, u16)> {
+    let is_wav = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if !is_wav {
+        return None;
+    }
+    let spec = hound::WavReader::open(path).ok()?.spec();
+    Some((spec.sample_rate, spec.channels))
+}
 
 /// Welches Verfahren dehnt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,33 +73,68 @@ pub fn stretch_to_file(
     algo: Algo,
     dir: &Path,
     file_name: &str,
-    _engine_rate: Option<u32>,
+    engine_rate: Option<u32>,
 ) -> Result<PathBuf, String> {
     if !ratio.is_finite() || ratio <= 0.0 {
         return Err("ungültiges Dehnungsverhältnis".to_owned());
     }
-    let audio = rustdaw_io::load_audio(source, RATE).map_err(|e| e.to_string())?;
-    let mut interleaved = Vec::with_capacity(audio.left.len() * 2);
-    for (l, r) in audio.left.iter().zip(&audio.right) {
-        interleaved.push(*l);
-        interleaved.push(*r);
-    }
-    let rate = RATE as f32;
+    let (src_rate, src_channels) = wav_format(source).unzip();
+    let rate_hz = engine_rate
+        .filter(|r| *r > 0)
+        .or(src_rate)
+        .unwrap_or(FALLBACK_RATE);
+    let mono = src_channels == Some(1);
+    let audio = rustdaw_io::load_audio(source, rate_hz).map_err(|e| e.to_string())?;
+    let rate = rate_hz as f32;
     let ratio = ratio as f32;
-    let out = match algo {
-        Algo::Wsola => rustdaw_dsp::timestretch::stretch(&interleaved, 2, rate, ratio),
-        Algo::PhaseVocoder => rustdaw_dsp::timestretch_pv::stretch(&interleaved, 2, rate, ratio),
+    let run = |input: &[f32], channels: usize| match algo {
+        Algo::Wsola => rustdaw_dsp::timestretch::stretch(input, channels, rate, ratio),
+        Algo::PhaseVocoder => rustdaw_dsp::timestretch_pv::stretch(input, channels, rate, ratio),
     };
-    let buffer = rustdaw_io::AudioBuffer {
-        sample_rate: RATE,
-        left: out.iter().step_by(2).copied().collect(),
-        right: out.iter().skip(1).step_by(2).copied().collect(),
+    let (left, right) = if mono {
+        let out = run(&audio.left, 1);
+        (out, Vec::new())
+    } else {
+        let mut interleaved = Vec::with_capacity(audio.left.len() * 2);
+        for (l, r) in audio.left.iter().zip(&audio.right) {
+            interleaved.push(*l);
+            interleaved.push(*r);
+        }
+        let out = run(&interleaved, 2);
+        (
+            out.iter().step_by(2).copied().collect(),
+            out.iter().skip(1).step_by(2).copied().collect(),
+        )
     };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = free_path(dir, file_name);
-    rustdaw_io::write_wav(&path, &buffer, rustdaw_io::WavFormat::Float32)
-        .map_err(|e| e.to_string())?;
+    if mono {
+        write_mono(&path, &left, rate_hz)?;
+    } else {
+        let buffer = rustdaw_io::AudioBuffer {
+            sample_rate: rate_hz,
+            left,
+            right,
+        };
+        rustdaw_io::write_wav(&path, &buffer, rustdaw_io::WavFormat::Float32)
+            .map_err(|e| e.to_string())?;
+    }
     Ok(path)
+}
+
+/// Schreibt `samples` als Mono WAV mit 32 Bit Fließkomma.
+fn write_mono(path: &Path, samples: &[f32], rate: u32) -> Result<(), String> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    for s in samples {
+        writer.write_sample(*s).map_err(|e| e.to_string())?;
+    }
+    writer.finalize().map_err(|e| e.to_string())
 }
 
 /// `dir/name`, bei Kollision `dir/<stamm>-2.<endung>`, `-3` und so weiter.
@@ -128,7 +191,7 @@ impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
             StretchAlgo::Beats => Algo::Wsola,
             StretchAlgo::Tonal => Algo::PhaseVocoder,
         };
-        stretch_to_file(source, ratio, algo, &self.dir, file_name, None)
+        stretch_to_file(source, ratio, algo, &self.dir, file_name, engine_rate())
     }
 }
 
