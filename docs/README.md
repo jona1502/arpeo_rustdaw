@@ -8,6 +8,7 @@ Planung und Arbeitsweise in [docs/project](project).
 * [ORCHESTRA.md](project/ORCHESTRA.md) Arbeitsweise, Git Regeln, Review, Qualitätstore
 * [TECHSTACK.md](project/TECHSTACK.md) erlaubte Abhängigkeiten, Schichten, Threads
 * [BESTOF.md](project/BESTOF.md) Funktionsauswahl und Prioritäten
+* [WEBSITE.md](project/WEBSITE.md) Plan für Website, Accounts, Hosting und Datenschutz
 
 ## Konzepte
 
