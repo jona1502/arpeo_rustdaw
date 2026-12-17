@@ -629,6 +629,15 @@ pub struct AudioLog {
     pub playing: bool,
 }
 
+/// Eine beendete Aufnahme des Masters (Resampling, ADR 0030).
+#[derive(Debug, PartialEq, Eq)]
+pub struct MasterTake {
+    /// Die Datei oder der Fehler.
+    pub result: Result<crate::record::Finished, String>,
+    /// Songposition beim Start in Ticks.
+    pub start_tick: u64,
+}
+
 impl EngineHandle {
     /// Rate der Engine in Hz, für die der Plan gebaut werden muss.
     pub fn sample_rate(&self) -> u32 {
@@ -719,6 +728,12 @@ pub struct BridgeCore {
     capture_tap: Option<MasterTap>,
     /// Gewünschte Minuten des Audio Loggers, 0 ist aus.
     audio_log_minutes: u32,
+    /// Ob eine Aufnahme des Masters läuft.
+    master_take_active: bool,
+    /// Startpositionen der Aufnahmen des Masters, deren Ergebnis noch aussteht.
+    master_take_starts: VecDeque<u64>,
+    /// Aufnahmen des Masters, die ohne den Thread des Loggers scheiterten.
+    master_take_failed: Vec<MasterTake>,
     /// Bitten um eine Sicherung, deren Datei noch aussteht: Position und Wiedergabe der Bitte.
     audio_log_pending: VecDeque<(u64, bool)>,
     /// Sicherungen, die ohne den Thread des Loggers scheiterten.
@@ -784,6 +799,9 @@ impl BridgeCore {
             capture_worker: None,
             capture_tap: engine.take_capture_tap(),
             audio_log_minutes: 0,
+            master_take_active: false,
+            master_take_starts: VecDeque::new(),
+            master_take_failed: Vec::new(),
             audio_log_pending: VecDeque::new(),
             audio_log_failed: Vec::new(),
             meter_tracks: initial.iter().map(|t| t.id).collect(),
@@ -998,6 +1016,64 @@ impl BridgeCore {
                 playing,
             }),
         }
+    }
+
+    /// Beginnt die Aufnahme des Masters (Resampling) an der aktuellen Songposition. Der Thread
+    /// des Loggers startet dafür bei Bedarf auch ohne Mitschnitt. Läuft schon eine, passiert
+    /// nichts.
+    pub fn start_master_take(&mut self) {
+        self.start_master_take_in(crate::record::default_dir());
+    }
+
+    fn start_master_take_in(&mut self, dir: Option<std::path::PathBuf>) {
+        if self.master_take_active {
+            return;
+        }
+        let start_tick = self.position_tick();
+        let mut fail = |why: &str| {
+            self.master_take_failed.push(MasterTake {
+                result: Err(why.to_owned()),
+                start_tick,
+            });
+        };
+        let Some(dir) = dir else {
+            return fail("kein Ordner für Aufnahmen (HOME fehlt)");
+        };
+        if self.capture_worker.is_none() {
+            let tap = self.capture_tap.take();
+            self.capture_worker = CaptureWorker::spawn(self.audio_log_minutes, tap).ok();
+        }
+        let Some(worker) = &self.capture_worker else {
+            return fail("Mitschnitt Thread startet nicht");
+        };
+        worker.start_take(dir);
+        self.master_take_active = true;
+        self.master_take_starts.push_back(start_tick);
+    }
+
+    /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_master_takes`].
+    pub fn stop_master_take(&mut self) {
+        if std::mem::take(&mut self.master_take_active)
+            && let Some(worker) = &self.capture_worker
+        {
+            worker.stop_take();
+        }
+    }
+
+    /// Die seit dem letzten Aufruf beendeten Aufnahmen des Masters.
+    pub fn take_master_takes(&mut self) -> Vec<MasterTake> {
+        let mut out = std::mem::take(&mut self.master_take_failed);
+        if let Some(worker) = &self.capture_worker {
+            for result in worker.take_takes() {
+                // Ein Fehler beim Start kommt ohne Stopp, auch dann endet die Aufnahme.
+                if result.is_err() {
+                    self.master_take_active = false;
+                }
+                let start_tick = self.master_take_starts.pop_front().unwrap_or(0);
+                out.push(MasterTake { result, start_tick });
+            }
+        }
+        out
     }
 
     /// Die seit dem letzten Aufruf fertigen Mitschnitte, in Reihenfolge der Bitten.
@@ -1516,10 +1592,15 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         );
     }
 
+    fn start_master_recording(&mut self) {
+        self.core.borrow_mut().start_master_take();
+    }
+
     fn stop_recording(&mut self) {
         if let Some(host) = self.host.as_deref() {
             self.record.stop(host);
         }
+        self.core.borrow_mut().stop_master_take();
         // Das Mithören läuft nach der Aufnahme weiter, wenn eine Spur überwacht wird.
         self.sync_monitor_stream();
     }
@@ -1539,7 +1620,20 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
 
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
         use rustdaw_ui::link::{Landing, Recorded};
-        let logs = self.core.borrow_mut().take_audio_logs();
+        let (logs, master) = {
+            let mut core = self.core.borrow_mut();
+            (core.take_audio_logs(), core.take_master_takes())
+        };
+        let resampled = master.into_iter().map(|m| {
+            let t = crate::record_port::take_of(m.result, m.start_tick, false);
+            Recorded {
+                path: t.path,
+                start: rustdaw_model::Tick(t.start_tick),
+                lead_micros: 0,
+                note: t.note,
+                landing: Landing::NewTrackStarting("Resample".to_owned()),
+            }
+        });
         let logged = logs.into_iter().map(|log| {
             let (path, note) = match log.result {
                 Ok(saved) => (Some(saved.path), None),
@@ -1568,6 +1662,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
                 landing: Landing::Armed,
             })
             .chain(logged)
+            .chain(resampled)
             .collect()
     }
 
@@ -3216,6 +3311,52 @@ mod tests {
         let saved = log.result.as_ref().expect("gesichert");
         assert_eq!(saved.sample_rate, 96_000);
         assert!(saved.path.starts_with(&dir) && saved.frames > 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_master_take_runs_without_the_logger_and_reports_its_start_tick_once() {
+        let (mut core, mut engine) = audible_demo(SR);
+        let dir = std::env::temp_dir().join(format!("rustdaw-bridge-take-{}", std::process::id()));
+        // Der Logger ist aus (0 Minuten), die Aufnahme startet den Thread trotzdem.
+        core.start_master_take_in(Some(dir.clone()));
+        assert!(core.capture_worker.is_some() && core.master_take_active);
+        core.start_master_take_in(Some(dir.clone()));
+        assert_eq!(
+            core.master_take_starts.len(),
+            1,
+            "ein zweiter Start gilt nicht"
+        );
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * 512];
+        for _ in 0..100 {
+            engine.render(&mut buf);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        core.stop_master_take();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let takes = loop {
+            let takes = core.take_master_takes();
+            if !takes.is_empty() || std::time::Instant::now() > until {
+                break takes;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let [take] = takes.as_slice() else {
+            panic!("eine Aufnahme erwartet: {takes:?}");
+        };
+        assert_eq!(take.start_tick, 0);
+        let done = take.result.as_ref().expect("fertig");
+        assert!(done.frames > 0 && done.path.starts_with(&dir));
+        assert!(core.take_master_takes().is_empty());
+        // Ohne Ordner scheitert der Start sofort und sichtbar.
+        core.start_master_take_in(None);
+        let failed = core.take_master_takes();
+        assert!(matches!(
+            failed.as_slice(),
+            [MasterTake { result: Err(_), .. }]
+        ));
+        assert!(!core.master_take_active);
         let _ = std::fs::remove_dir_all(dir);
     }
 
