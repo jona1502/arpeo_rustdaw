@@ -79,16 +79,53 @@ pub fn hit_handle(rect: Rect, fades: Fades, px_per_tick: f64, x: f32, y: f32) ->
 /// überlappt und dabei links oder rechts über `clip` hinausragt. Gibt `(links, rechts)` zurück,
 /// `None` ohne Partner (kein Überlapp, ein Clip liegt ganz im anderen, MIDI).
 pub fn crossfade_pair(project: &Project, clip: ClipId) -> Option<(ClipId, ClipId)> {
-    let _ = (project, clip);
-    None
+    let place = placement_of(project, clip)?;
+    let this = &place.clip;
+    this.fades()?;
+    let track = project.track(place.track)?;
+    track
+        .clips
+        .iter()
+        .filter(|o| o.id != this.id && o.fades().is_some())
+        .filter_map(|o| {
+            // Links liegt der Clip, der früher beginnt und früher endet.
+            let (left, right) = if (this.start, this.end()) < (o.start, o.end()) {
+                (this, o)
+            } else {
+                (o, this)
+            };
+            let overlap = left.end().0.checked_sub(right.start.0)?;
+            (overlap > 0 && left.start < right.start && left.end() < right.end())
+                .then_some((overlap, left.id, right.id))
+        })
+        .max_by_key(|&(overlap, _, _)| overlap)
+        .map(|(_, l, r)| (l, r))
 }
 
 /// Edit "Crossfade": setzt die Ausblendung des linken und die Einblendung des rechten Clips auf
 /// die Länge des Überlapps (begrenzt auf den Platz neben der jeweils anderen Blende), als ein
 /// Undo Schritt. `None` ohne Partner oder wenn sich nichts ändert.
 pub fn crossfade_edit(project: &Project, clip: ClipId) -> Option<GroupClipEdit> {
-    let _ = (project, clip);
-    None
+    let (l, r) = crossfade_pair(project, clip)?;
+    let (left, right) = (
+        placement_of(project, l)?.clip,
+        placement_of(project, r)?.clip,
+    );
+    let overlap = Tick(left.end().0.checked_sub(right.start.0)?);
+    let new_left = left.fades()?.with_fade_out(left.length, overlap);
+    let new_right = right.fades()?.with_fade_in(right.length, overlap);
+    let edits: Vec<ReplaceClipEdit> = [(l, new_left), (r, new_right)]
+        .into_iter()
+        .filter_map(|(id, fades)| fades_edit(project, id, fades))
+        .map(|mut e| {
+            e.kind = ClipEditKind::Crossfade;
+            e
+        })
+        .collect();
+    (!edits.is_empty()).then_some(GroupClipEdit {
+        kind: ClipEditKind::Crossfade,
+        edits,
+    })
 }
 
 /// Ein laufender Zug an einem Blendengriff.

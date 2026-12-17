@@ -9,6 +9,7 @@
 use rustdaw_model::{Clip, ClipContent, ClipId, Fades, Note, Project, Tick};
 
 use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
+use super::fade::crossfade_edit;
 use super::gain::clip_gain_db;
 use super::viewport::{Snap, drag_snap};
 
@@ -200,6 +201,9 @@ pub fn menu_items(
     } else {
         if clip_gain_db(c).is_some_and(|db| db != 0.0) {
             items.push(ClipMenuItem::ResetGain);
+        }
+        if crossfade_edit(project, clip).is_some() {
+            items.push(ClipMenuItem::Crossfade);
         }
         items.push(ClipMenuItem::DetectTempo);
     }
