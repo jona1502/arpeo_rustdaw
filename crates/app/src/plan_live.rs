@@ -161,7 +161,10 @@ mod tests {
         let mut both = old.clone();
         both.tracks[0].volume_db = -3.0;
         both.loop_range = Some((Tick(0), Tick(960)));
+        let mut routed = old.clone();
+        routed.tracks[0].output = Some(TrackId(1));
         for (what, new) in [
+            ("Ausgang", routed),
             ("Clip", clip),
             ("Spur", added),
             ("Reihenfolge", moved),
