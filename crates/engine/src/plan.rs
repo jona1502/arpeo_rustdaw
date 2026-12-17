@@ -320,6 +320,10 @@ pub struct Plan {
     pub notes: Vec<NoteEvent>,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
     pub loop_range: Option<(u64, u64)>,
+    /// Songende in Samples: das Ende des letzten Clips ueber alle Spuren. Laeuft die Wiedergabe
+    /// ohne Schleife darueber, springt sie an den Songanfang und spielt weiter. `None` (leerer
+    /// Song) laesst die Position weiterlaufen.
+    pub song_end: Option<u64>,
 }
 
 impl Plan {
@@ -345,7 +349,7 @@ impl Plan {
     ///   vor Ein. Ein Ein auf eine klingende Note derselben Spur und Tonhoehe beendet sie dort,
     ///   ein Aus ohne Ein faellt weg, ein Ein ohne Aus endet mit dem Inhalt des Plans (letztes
     ///   Ende eines Bereichs oder letzte Note), mindestens ein Sample nach seinem Beginn.
-    /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg.
+    /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg, ebenso ein Songende bei 0.
     ///
     /// Die Tempo Tabelle ist schon durch ihren Bau stimmig.
     pub fn normalize(&mut self) {
@@ -364,6 +368,7 @@ impl Plan {
         self.regions.sort_by_key(|r| r.start_sample);
         self.normalize_notes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
+        self.song_end = self.song_end.filter(|&end| end > 0);
     }
 
     /// Noten stimmig machen, damit die Engine nie eine haengende Note bekommt.
@@ -625,6 +630,18 @@ mod tests {
         p.normalize();
         assert_eq!(p.loop_range, Some((10, 20)));
         assert!(!p.has_content());
+    }
+
+    #[test]
+    fn normalize_drops_a_song_end_at_zero() {
+        let mut p = Plan::new(1, 48_000);
+        assert_eq!(p.song_end, None);
+        p.song_end = Some(0);
+        p.normalize();
+        assert_eq!(p.song_end, None);
+        p.song_end = Some(5000);
+        p.normalize();
+        assert_eq!(p.song_end, Some(5000));
     }
 
     fn note(sample: u64, on: bool, pitch: u8, track: usize) -> NoteEvent {

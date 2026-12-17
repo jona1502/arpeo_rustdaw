@@ -549,3 +549,216 @@ fn without_a_plan_seek_is_ignored_and_the_position_is_zero() {
     assert_eq!(pos.read(), SongPosition::default());
     assert!(out.iter().any(|f| f[0].abs() > 0.1), "Testmuster spielt");
 }
+
+// --- Songende: ohne Schleife zurueck an den Anfang (ADR 0019, Nachtrag Songende) ---
+
+#[test]
+fn the_song_end_wraps_to_the_start_with_a_crossfade() {
+    let f = FADE as f32;
+    for block in [1usize, 37, 512, 4096] {
+        // Der Bereich reicht ueber das Songende hinaus, damit auch der Schweif hoerbar ist.
+        let mut p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
+        p.song_end = Some(5000);
+        let (mut e, mut tx, pos) = setup(p);
+        tx.send(Command::Play).unwrap();
+        let lat = e.latency_samples();
+        let out = render(&mut e, 6000 + lat, block);
+        assert_eq!(pos.read().tick, 6000 + lat as u64 - 5000, "Block {block}");
+        for j in FADE..5000 {
+            assert!(close(out[j + lat][0], sig(j)), "Block {block}, vor {j}");
+        }
+        // In der Naht blendet der Strom hinter dem Ende aus und der vom Anfang ein.
+        for i in 0..FADE {
+            let want = sig(i) * (i + 1) as f32 / f + sig(5000 + i) * (FADE - 1 - i) as f32 / f;
+            let got = out[5000 + i + lat][0];
+            assert!(
+                close(got, want),
+                "Block {block}, Naht {i}: {got} statt {want}"
+            );
+        }
+        for j in 5000 + FADE..6000 {
+            assert!(
+                close(out[j + lat][0], sig(j - 5000)),
+                "Block {block}, nach {j}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_song_starts_again_at_tick_zero_not_at_the_first_clip() {
+    // Erster Clip ab 1000, letzter endet bei 4000: nach dem Ende 1000 Samples Stille, dann
+    // wieder der erste Clip, und das immer wieder.
+    let mut p = plan(
+        1,
+        vec![hard_left()],
+        vec![region(1000, 1000, 0, 1.0, 0), region(3000, 1000, 0, 1.0, 0)],
+    );
+    p.song_end = Some(4000);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    let lat = e.latency_samples();
+    let out = render(&mut e, 3 * 4000 + 500 + lat, 256);
+    assert_eq!(pos.read().tick, (3 * 4000 + 500 + lat as u64) % 4000);
+    for lap in 0..3 {
+        let base = lap * 4000 + lat;
+        for j in FADE..1000 {
+            assert_eq!(out[base + j][0], 0.0, "Runde {lap}, Stille {j}");
+        }
+        for j in 1000..2000 {
+            assert!(close(out[base + j][0], sig(j - 1000)), "Runde {lap}, {j}");
+        }
+    }
+}
+
+#[test]
+fn the_song_end_seam_does_not_click() {
+    let mut p = plan(
+        1,
+        vec![hard_left()],
+        vec![region_from(0, 400_000, 0, 1.0, 0, sine(400_000))],
+    );
+    p.song_end = Some(5321);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    let out = render(&mut e, 20_000, 256);
+    assert!(pos.read().tick < 5321);
+    let step = max_step(&out);
+    assert!(step < 0.03, "groesster Sprung {step}");
+}
+
+#[test]
+fn with_the_loop_on_the_loop_wins_over_the_song_end() {
+    let mut p = plan(1, vec![hard_left()], vec![region(0, 200_000, 0, 1.0, 0)]);
+    p.loop_range = Some((1000, 8000));
+    p.song_end = Some(5000);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 6000, 512);
+    assert_eq!(pos.read().tick, 6000, "ueber das Songende hinweg");
+    render(&mut e, 3000, 512);
+    assert_eq!(pos.read().tick, 1000 + 9000 - 8000, "Schleife springt");
+    // Hinter dem Schleifenende mit eingeschalteter Schleife: kein Sprung am Songende.
+    tx.send(Command::Seek { tick: 9000 }).unwrap();
+    render(&mut e, 1000, 512);
+    assert_eq!(pos.read().tick, 10_000);
+    // Schleife aus: ab jetzt gilt das Songende, die Position liegt dahinter und springt sofort.
+    tx.send(Command::SetLoop { on: false }).unwrap();
+    render(&mut e, 700, 512);
+    assert_eq!(pos.read().tick, 700);
+    render(&mut e, 4800, 512);
+    assert_eq!(pos.read().tick, 500, "Songende ohne Schleife");
+}
+
+#[test]
+fn a_seek_behind_the_song_end_wraps_at_once_while_playing() {
+    let mut p = plan(1, vec![hard_left()], vec![region(0, 5000, 0, 1.0, 0)]);
+    p.song_end = Some(5000);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 1000, 512);
+    tx.send(Command::Seek { tick: 7000 }).unwrap();
+    render(&mut e, 300, 100);
+    assert_eq!(pos.read().tick, 300);
+    // Im Stillstand bleibt ein Seek dahinter stehen, Play beginnt dann am Anfang.
+    tx.send(Command::Stop).unwrap();
+    render(&mut e, 256, 256);
+    tx.send(Command::Seek { tick: 9000 }).unwrap();
+    render(&mut e, 256, 256);
+    assert_eq!(pos.read().tick, 9000);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 200, 100);
+    assert_eq!(pos.read().tick, 200);
+}
+
+#[test]
+fn a_plan_without_song_end_runs_on() {
+    let p = plan(1, vec![hard_left()], vec![region(0, 5000, 0, 1.0, 0)]);
+    assert_eq!(p.song_end, None);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 12_000, 512);
+    assert_eq!(pos.read().tick, 12_000);
+}
+
+#[test]
+fn a_shorter_plan_behind_the_position_wraps_at_once_and_fades_out_the_old_one() {
+    let f = FADE as f32;
+    let a = source(200_000);
+    let b = source(200_000);
+    let mut p = plan(
+        1,
+        vec![hard_left()],
+        vec![region_from(0, 200_000, 0, 0.5, 0, Arc::clone(&a))],
+    );
+    p.song_end = Some(10_000);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    let lat = e.latency_samples();
+    let mut out = render(&mut e, 4000, 250);
+    let mut short = plan(
+        2,
+        vec![hard_left()],
+        vec![region_from(0, 200_000, 0, 0.25, 0, Arc::clone(&b))],
+    );
+    short.song_end = Some(2000);
+    tx.set_plan(short).unwrap();
+    out.extend(render(&mut e, 250, 250));
+    assert_eq!(pos.read(), SongPosition { tick: 250, plan: 2 });
+    out.extend(render(&mut e, 1000 + lat, 250));
+    // Der alte Plan laeuft als Schweif an seiner Stelle aus, der neue blendet ab 0 ein.
+    for i in 0..FADE {
+        let want =
+            0.5 * sig(4000 + i) * (FADE - 1 - i) as f32 / f + 0.25 * sig(i) * (i + 1) as f32 / f;
+        let got = out[4000 + i + lat][0];
+        assert!(close(got, want), "Naht {i}: {got} statt {want}");
+    }
+    for j in FADE..1000 {
+        assert!(close(out[4000 + j + lat][0], 0.25 * sig(j)), "Plan 2, {j}");
+    }
+    tx.reclaim();
+    assert_eq!(Arc::strong_count(&a), 1, "alter Plan zurueckgegeben");
+
+    // Mit Sinus: kein Knacken beim Tausch hinter das neue Songende.
+    let mut p = plan(
+        1,
+        vec![hard_left()],
+        vec![region_from(0, 400_000, 0, 1.0, 0, sine(400_000))],
+    );
+    p.song_end = Some(10_000);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    let mut out = render(&mut e, 4321, 256);
+    let mut short = plan(
+        2,
+        vec![hard_left()],
+        vec![region_from(0, 400_000, 0, 1.0, 0, sine(400_000))],
+    );
+    short.song_end = Some(2000);
+    tx.set_plan(short).unwrap();
+    out.extend(render(&mut e, 256, 256));
+    assert!(pos.read().tick < 2000);
+    out.extend(render(&mut e, 5000, 256));
+    let step = max_step(&out);
+    assert!(step < 0.03, "groesster Sprung {step}");
+}
+
+#[test]
+fn a_song_end_shorter_than_the_crossfade_is_ignored() {
+    // Ein Songende unter der Ueberblendung liesse den Strom in winzigen Stuecken kaum hoerbar
+    // haengen. Es wirkt nicht, die Position laeuft weiter. Ab der Ueberblendung gilt es.
+    let mut p = plan(1, vec![hard_left()], vec![region(0, 30, 0, 1.0, 0)]);
+    p.song_end = Some(PLAN_FADE_FRAMES as u64 - 1);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 1000, 256);
+    assert_eq!(pos.read().tick, 1000);
+
+    let mut p = plan(1, vec![hard_left()], vec![region(0, 30, 0, 1.0, 0)]);
+    p.song_end = Some(PLAN_FADE_FRAMES as u64);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 1000, 256);
+    assert_eq!(pos.read().tick, 1000 % PLAN_FADE_FRAMES as u64);
+}

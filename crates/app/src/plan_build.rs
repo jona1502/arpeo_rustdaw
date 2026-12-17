@@ -23,6 +23,9 @@
 //!   Ein und Aus über dieselbe Tempo Tabelle. Noten werden am Clip Ende abgeschnitten, eine Note
 //!   ab dem Ende oder ohne Länge fällt weg. `offset` wirkt wie in Piano Roll und Ghost Notes
 //!   nicht, gehört wird, was gezeigt wird. Der Anschlag wird `velocity / 127`.
+//! * Das Songende ist das Ende des letzten Clips über alle Spuren (Audio und MIDI), über
+//!   dieselbe Tempo Tabelle in Samples. Clips, deren Quelle noch lädt, zählen mit, das Ende
+//!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
 use std::sync::Arc;
 
@@ -122,6 +125,13 @@ pub fn build_plan(
             plan.tempo.tick_to_sample(b.0),
         )
     });
+    plan.song_end = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .map(|c| c.end())
+        .max()
+        .map(|end| plan.tempo.tick_to_sample(end.0));
     plan
 }
 
@@ -397,6 +407,45 @@ pub(crate) mod tests {
         assert_eq!(plan.loop_range, Some((48_000, 96_000)));
         p.loop_range = None;
         assert_eq!(plan_with(&p, &[], 0).loop_range, None);
+    }
+
+    #[test]
+    fn the_song_end_is_the_end_of_the_last_clip_in_samples() {
+        let mut p = project(120.0);
+        let id = p.next_track_id();
+        p.tracks
+            .push(Track::new(id, "m", Rgb(0, 0, 0), TrackKind::Midi));
+        // Ab Tick 1920 halbes Tempo: 1920 Ticks sind 48000 Samples, danach 50 Samples je Tick.
+        p.tempo_map.set_tempo(Tick(1_920), 60.0);
+        add_clip(&mut p, 0, 1, (0, 2_880, 0), 0.0);
+        // Der MIDI Clip auf der zweiten Spur endet zuletzt, auch ohne Noten.
+        add_midi_clip(&mut p, 1, (960, 2_880, 0), &[]);
+        let plan = plan_with(&p, &[], 96_000);
+        assert_eq!(plan.song_end, Some(48_000 + 1_920 * 50));
+
+        // Endet der Audio Clip zuletzt, gilt sein Ende auf der Zeitleiste, auch wenn das Material
+        // vorher aufhört.
+        add_clip(&mut p, 0, 1, (3_840, 960, 0), 0.0);
+        let plan = plan_with(&p, &[], 10);
+        assert_eq!(plan.song_end, Some(48_000 + 2_880 * 50));
+    }
+
+    #[test]
+    fn clips_still_loading_count_for_the_song_end() {
+        let mut p = project(120.0);
+        add_clip(&mut p, 0, 1, (0, 960, 0), 0.0);
+        add_clip(&mut p, 0, 2, (960, 960, 0), 0.0);
+        let plan = build_plan(1, SR, &p, &[], |asset| {
+            (asset == AssetId(1)).then(|| audio(96_000))
+        });
+        assert_eq!(plan.regions.len(), 1);
+        assert_eq!(plan.song_end, Some(48_000));
+    }
+
+    #[test]
+    fn an_empty_song_has_no_song_end() {
+        let p = project(120.0);
+        assert_eq!(plan_with(&p, &[], 0).song_end, None);
     }
 
     #[test]

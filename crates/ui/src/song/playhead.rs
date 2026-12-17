@@ -1193,6 +1193,29 @@ mod tests {
     }
 
     #[test]
+    fn a_position_at_the_song_start_after_the_song_end_is_a_hard_jump() {
+        // Ohne Schleife springt die Engine am Songende an den Anfang (ADR 0019, Nachtrag
+        // Songende). Der Kopf läuft höchstens bis kurz vor das nächste Sechzehntel über das Ende
+        // hinaus und springt dann ohne Umweg auf die gemeldete Stelle.
+        let base = Instant::now();
+        let mut clock = PlayheadClock::new(base);
+        clock.set_song_len(Tick(4 * BAR));
+        clock.apply_event(&transport(true, 120.0), base);
+        clock.apply_event(&position(3 * BAR - 30), base);
+        let late = clock.now_tick(ms(base, 200.0)).0;
+        assert!(late < 3 * BAR - 30 + STEP, "{late}");
+        let t = ms(base, 16.0);
+        clock.apply_event(&position(2), t);
+        assert_eq!(clock.now_tick(t), Tick(2));
+        // Danach läuft er vom Anfang weiter (16 ms sind rund 31 Ticks), ohne Rest der alten Linie.
+        clock.apply_event(&position(33), ms(base, 32.0));
+        let head = clock.now_tick(ms(base, 32.0)).0;
+        assert!((32..=33).contains(&head), "{head}");
+        let head = clock.now_tick(ms(base, 48.0)).0;
+        assert!((63..=65).contains(&head), "{head}");
+    }
+
+    #[test]
     fn a_seek_answered_by_a_position_lands_there() {
         let base = Instant::now();
         let mut clock = PlayheadClock::new(base);
