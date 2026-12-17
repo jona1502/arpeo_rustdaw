@@ -3,12 +3,116 @@
 //! Nur fuer Hintergrund Threads gedacht (Laden eines Clips, Cache wie bei
 //! den Peaks). Die Funktion allokiert und darf nie im Audio Thread laufen.
 
+const MIN_RATIO: f32 = 0.25;
+const MAX_RATIO: f32 = 4.0;
+/// Fensterlaenge in Sekunden, Schritt am Ausgang ist die halbe Laenge.
+const WINDOW_SECS: f32 = 0.04;
+/// Suchbereich um die nominelle Position, Anteil des Ausgangs Schritts.
+const SEARCH_FRACTION: f32 = 0.5;
+
 /// Dehnt interleaved Audio um `ratio` (Ausgabe Laenge = Eingabe Laenge * ratio).
 /// `ratio` wird auf 0.25 bis 4.0 begrenzt, ungueltige Werte zaehlen als 1.0.
 /// Alle Kanaele teilen dieselben Schnittpunkte, die Stereo Lage bleibt erhalten.
 pub fn stretch(input: &[f32], channels: usize, sample_rate: f32, ratio: f32) -> Vec<f32> {
-    let _ = (input, channels, sample_rate, ratio);
-    Vec::new()
+    let ch = channels.max(1);
+    let frames = input.len() / ch;
+    if frames == 0 {
+        return Vec::new();
+    }
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(MIN_RATIO, MAX_RATIO)
+    } else {
+        1.0
+    };
+    let win = ((sample_rate * WINDOW_SECS) as usize).max(16) & !1;
+    let hop = win / 2;
+    let tol = (hop as f32 * SEARCH_FRACTION) as isize;
+    let out_frames = (frames as f64 * ratio as f64).round() as usize;
+    let ana_hop = hop as f64 / ratio as f64;
+
+    // Mono Summe nur fuer die Suche, damit alle Kanaele denselben Schnitt bekommen.
+    let mono: Vec<f32> = input[..frames * ch]
+        .chunks_exact(ch)
+        .map(|f| f.iter().sum::<f32>() / ch as f32)
+        .collect();
+    let at = |buf: &[f32], i: isize| -> f32 {
+        if i < 0 {
+            0.0
+        } else {
+            buf.get(i as usize).copied().unwrap_or(0.0)
+        }
+    };
+
+    // Periodisches Hann Fenster, bei 50 % Ueberlappung ergibt die Summe genau 1.
+    let hann: Vec<f32> = (0..win)
+        .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / win as f64).cos() as f32)
+        .collect();
+
+    let mut out = vec![0.0f32; (out_frames + 2 * win) * ch];
+    let mut prev: isize = 0;
+    let mut k = 0usize;
+    while k * hop < out_frames + hop {
+        let pos = if k == 0 {
+            0
+        } else {
+            let centre = (k as f64 * ana_hop).round() as isize;
+            let target = prev + hop as isize;
+            best_offset(&mono, &at, centre, tol, target, hop)
+        };
+        let o = k * hop;
+        for i in 0..win {
+            // Das erste Fenster beginnt ohne Einblendung, sonst fehlt der Anfang.
+            let w = if k == 0 && i < hop { 1.0 } else { hann[i] };
+            let src = pos + i as isize;
+            if src < 0 || src as usize >= frames {
+                continue;
+            }
+            for c in 0..ch {
+                out[(o + i) * ch + c] += w * input[src as usize * ch + c];
+            }
+        }
+        prev = pos;
+        k += 1;
+    }
+    out.truncate(out_frames * ch);
+    out
+}
+
+/// Position in `centre +- tol`, deren erste `len` Samples der natuerlichen
+/// Fortsetzung `target` am aehnlichsten sind (normierte Kreuzkorrelation).
+fn best_offset(
+    mono: &[f32],
+    at: &impl Fn(&[f32], isize) -> f32,
+    centre: isize,
+    tol: isize,
+    target: isize,
+    len: usize,
+) -> isize {
+    let score = |cand: isize| -> f32 {
+        let (mut xy, mut yy) = (0.0f32, 0.0f32);
+        for i in 0..len as isize {
+            let x = at(mono, target + i);
+            let y = at(mono, cand + i);
+            xy += x * y;
+            yy += y * y;
+        }
+        xy / (yy + 1e-9).sqrt()
+    };
+    let mut best = centre;
+    let mut best_score = score(centre);
+    for d in 1..=tol {
+        for cand in [centre - d, centre + d] {
+            if cand < 0 {
+                continue;
+            }
+            let s = score(cand);
+            if s > best_score * 1.000_001 + 1e-9 {
+                best = cand;
+                best_score = s;
+            }
+        }
+    }
+    best
 }
 
 #[cfg(test)]
