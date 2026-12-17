@@ -34,7 +34,7 @@ use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::song_port;
-use rustdaw_app::tempo_decode::AnalysisDetector;
+use rustdaw_app::tempo_decode::{AnalysisDetector, AnalysisTransients};
 use rustdaw_app::ui_conf::{self, FilePreferences};
 use rustdaw_ui::Ports;
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
@@ -207,6 +207,9 @@ fn main() {
             devices,
             prefs,
             detector,
+            // Auch mit der Mock Engine gelesen: die Erkennung liest nur Dateien, die der
+            // Nutzer selbst abgelegt hat.
+            transients: Arc::new(AnalysisTransients),
             song,
             loudness,
             clip_loads,

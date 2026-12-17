@@ -177,8 +177,15 @@ pub struct AnalysisTransients;
 
 impl TransientDetector for AnalysisTransients {
     fn detect(&self, path: &Path, sensitivity: f32) -> Result<TransientSet, String> {
-        let _ = (path, sensitivity);
-        todo!()
+        let (samples, rate) = decode_mono(path, TRANSIENT_MAX_SECONDS)?;
+        let frames = rustdaw_analysis::detect_transients(&samples, 1, rate, sensitivity)
+            .into_iter()
+            .map(|t| t.frame)
+            .collect();
+        Ok(TransientSet {
+            sample_rate: rate,
+            frames,
+        })
     }
 }
 
