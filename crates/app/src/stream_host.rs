@@ -103,6 +103,19 @@ pub fn pick_format(
     })
 }
 
+/// Die größte Kanalzahl, die ein f32 Bereich des Geräts bei `rate` bietet, 0 ohne Bereich.
+pub fn max_channels(ranges: &[ConfigRange], rate: u32) -> u16 {
+    let _ = (ranges, rate);
+    0
+}
+
+/// Hebt die Kanalzahl von `format` auf mindestens `need`, wenn ein f32 Bereich bei dieser Rate
+/// es erlaubt (der mit der kleinsten ausreichenden Kanalzahl). Sonst bleibt `format`.
+pub fn widen_format(ranges: &[ConfigRange], format: Format, need: u16) -> Format {
+    let _ = (ranges, need);
+    format
+}
+
 /// Ob `wanted` das Standardgerät meint: kein Name oder der Name, den der Host für sein
 /// Standardgerät nennt (`default_name`).
 ///
@@ -675,6 +688,47 @@ mod tests {
             f32: true,
             buffer: Some((64, 4096)),
         }
+    }
+
+    #[test]
+    fn max_channels_is_the_widest_f32_range_at_the_rate() {
+        let mut no_f32 = range(8, 44_100, 48_000);
+        no_f32.f32 = false;
+        let ranges = [range(2, 44_100, 96_000), range(4, 44_100, 48_000), no_f32];
+        assert_eq!(max_channels(&ranges, 48_000), 4);
+        assert_eq!(max_channels(&ranges, 96_000), 2);
+        assert_eq!(max_channels(&ranges, 8_000), 0);
+        assert_eq!(max_channels(&[], 48_000), 0);
+    }
+
+    #[test]
+    fn widen_format_raises_channels_only_as_far_as_needed() {
+        let ranges = [
+            range(2, 44_100, 96_000),
+            range(8, 44_100, 48_000),
+            range(4, 44_100, 48_000),
+        ];
+        let stereo = Format {
+            channels: 2,
+            sample_rate: 48_000,
+        };
+        assert_eq!(widen_format(&ranges, stereo, 2), stereo, "reicht schon");
+        assert_eq!(widen_format(&ranges, stereo, 3).channels, 4);
+        assert_eq!(widen_format(&ranges, stereo, 5).channels, 8);
+        assert_eq!(
+            widen_format(&ranges, stereo, 9),
+            stereo,
+            "mehr gibt es nicht"
+        );
+        let high = Format {
+            channels: 2,
+            sample_rate: 96_000,
+        };
+        assert_eq!(
+            widen_format(&ranges, high, 3),
+            high,
+            "bei 96 kHz nur Stereo"
+        );
     }
 
     fn plan(rate: Option<u32>, buffer: Option<u32>) -> StreamPlan {
