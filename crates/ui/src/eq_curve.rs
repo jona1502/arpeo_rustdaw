@@ -60,10 +60,20 @@ pub struct BandSetting {
 /// Pegel eines einzelnen Bandes bei `freq_hz` in dB. Ein abgeschaltetes Band und nicht
 /// endliche Eingaben ergeben 0 dB.
 pub fn band_response_db(band: &BandSetting, freq_hz: f32) -> f32 {
+    band_response_db_at(band, freq_hz, CURVE_RATE)
+}
+
+/// Wie [`band_response_db`] bei der Abtastrate `sample_rate` der Engine. Eine ungueltige Rate
+/// (nicht endlich oder unter 1 kHz) gilt als [`CURVE_RATE`], wie in `dsp::biquad`.
+pub fn band_response_db_at(band: &BandSetting, freq_hz: f32, sample_rate: f32) -> f32 {
     if !band.enabled || !freq_hz.is_finite() || freq_hz <= 0.0 {
         return 0.0;
     }
-    let sr = f64::from(CURVE_RATE);
+    let sr = if sample_rate.is_finite() && sample_rate >= 1000.0 {
+        f64::from(sample_rate)
+    } else {
+        f64::from(CURVE_RATE)
+    };
     // Nicht endliche Einstellungen wirken neutral, der Rest wird wie in der Engine geklemmt.
     let freq = finite_or(band.freq, 1000.0).clamp(MIN_FREQ, sr * 0.45);
     let q = finite_or(band.q, 1.0).clamp(MIN_Q, MAX_Q);
@@ -123,7 +133,15 @@ fn power(c0: f64, c1: f64, c2: f64, w: f64) -> f64 {
 
 /// Pegel aller Bänder zusammen bei `freq_hz` in dB.
 pub fn response_db(bands: &[BandSetting], freq_hz: f32) -> f32 {
-    bands.iter().map(|b| band_response_db(b, freq_hz)).sum()
+    response_db_at(bands, freq_hz, CURVE_RATE)
+}
+
+/// Pegel aller Bänder zusammen bei `freq_hz` und der Abtastrate `sample_rate` in dB.
+pub fn response_db_at(bands: &[BandSetting], freq_hz: f32, sample_rate: f32) -> f32 {
+    bands
+        .iter()
+        .map(|b| band_response_db_at(b, freq_hz, sample_rate))
+        .sum()
 }
 
 /// `count` Punkte der Kurve, logarithmisch verteilt von [`CURVE_MIN_HZ`] bis [`CURVE_MAX_HZ`],
