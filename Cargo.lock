@@ -4642,6 +4642,7 @@ version = "0.1.0"
 name = "rustdaw-engine"
 version = "0.1.0"
 dependencies = [
+ "hound",
  "rtrb",
  "rustdaw-dsp",
 ]
