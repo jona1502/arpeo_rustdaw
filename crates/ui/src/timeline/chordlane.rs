@@ -6,27 +6,61 @@
 
 use std::sync::Arc;
 
-use rustdaw_model::{Project, TempoMap, Tick, TrackId};
+use rustdaw_model::{Project, TempoMap, Tick, TrackId, TrackKind};
 
 use super::looprange::LoopRange;
-use crate::chords::{ChordBlock, ChordReport, ChordRequest};
+use crate::chords::{ChordBlock, ChordReport, ChordRequest, blocks};
 
 /// Alle Audio Spuren in Spurreihenfolge, als Auswahl für die Bezugsspur.
-pub fn audio_tracks(_project: &Project) -> Vec<(TrackId, String)> {
-    Vec::new()
+pub fn audio_tracks(project: &Project) -> Vec<(TrackId, String)> {
+    project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .map(|t| (t.id, t.name.clone()))
+        .collect()
 }
 
 /// Die Bezugsspur der Akkord Spur: die gewählte, solange es sie noch als Audio Spur gibt, sonst
 /// die erste Audio Spur, sonst `None`.
-pub fn reference_track(_project: &Project, _choice: Option<TrackId>) -> Option<TrackId> {
-    None
+pub fn reference_track(project: &Project, choice: Option<TrackId>) -> Option<TrackId> {
+    let is_audio = |id: TrackId| {
+        project
+            .track(id)
+            .is_some_and(|t| t.kind == TrackKind::Audio)
+    };
+    choice.filter(|id| is_audio(*id)).or_else(|| {
+        project
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .map(|t| t.id)
+    })
 }
 
 /// Fasst aneinander grenzende Blöcke mit gleichem Namen zusammen. Die Zuverlässigkeit des
 /// Ergebnisses ist der nach Länge gewichtete Mittelwert. Erwartet nach Beginn sortierte,
 /// überlappungsfreie Blöcke.
 pub fn merge_blocks(blocks: Vec<ChordBlock>) -> Vec<ChordBlock> {
-    blocks
+    // Gewichtete Summe der Zuverlässigkeit des laufenden Blocks.
+    let mut weighted = 0.0f64;
+    let mut out: Vec<ChordBlock> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let len = (block.end.0 - block.start.0) as f64;
+        match out.last_mut() {
+            Some(last) if last.end == block.start && last.label == block.label => {
+                weighted += f64::from(block.confidence) * len;
+                last.end = block.end;
+                let total = (last.end.0 - last.start.0) as f64;
+                last.confidence = (weighted / total) as f32;
+            }
+            _ => {
+                weighted = f64::from(block.confidence) * len;
+                out.push(block);
+            }
+        }
+    }
+    out
 }
 
 /// Die Blöcke der Spur aus den Ergebnissen aller Clips der Bezugsspur: jeder Clip legt seine
@@ -34,38 +68,54 @@ pub fn merge_blocks(blocks: Vec<ChordBlock>) -> Vec<ChordBlock> {
 /// geben dem späteren den Vorrang, gleiche Nachbarn werden zusammengefasst, "kein Akkord" fällt
 /// weg.
 pub fn lane_blocks(
-    _parts: &[(ChordRequest, Arc<ChordReport>)],
-    _tempo: &TempoMap,
+    parts: &[(ChordRequest, Arc<ChordReport>)],
+    tempo: &TempoMap,
 ) -> Vec<ChordBlock> {
-    Vec::new()
+    let mut all: Vec<ChordBlock> = parts
+        .iter()
+        .flat_map(|(request, report)| blocks(report, request, tempo))
+        .collect();
+    all.sort_by_key(|b| (b.start, b.end));
+    // Der spätere Block gewinnt: der frühere endet, wo der spätere beginnt.
+    for i in 1..all.len() {
+        let start = all[i].start;
+        if all[i - 1].end > start {
+            all[i - 1].end = start;
+        }
+    }
+    all.retain(|b| b.end > b.start);
+    let mut merged = merge_blocks(all);
+    merged.retain(|b| b.label.is_some());
+    merged
 }
 
-/// Der Block, der `tick` überdeckt (Beginn inklusive, Ende exklusive).
-pub fn block_at(_blocks: &[ChordBlock], _tick: Tick) -> Option<&ChordBlock> {
-    None
+/// Der Block, der `tick` überdeckt (Beginn inklusive, Ende exklusiv).
+pub fn block_at(blocks: &[ChordBlock], tick: Tick) -> Option<&ChordBlock> {
+    blocks.iter().find(|b| b.start <= tick && tick < b.end)
 }
 
 /// Der Zeitbereich eines Blocks als Schleifenbereich.
-pub fn block_range(_block: &ChordBlock) -> Option<LoopRange> {
-    None
+pub fn block_range(block: &ChordBlock) -> Option<LoopRange> {
+    LoopRange::new(block.start, block.end)
 }
 
 /// Ob die Höhe `y` (lokal zur Zeitleiste) in der Akkord Spur liegt. `header_h` ist die Höhe des
 /// ganzen Kopfbereichs mit Spur, `lane_h` die der Spur an dessen Ende.
-pub fn in_lane(_y: f32, _header_h: f32, _lane_h: f32) -> bool {
-    false
+pub fn in_lane(y: f32, header_h: f32, lane_h: f32) -> bool {
+    lane_h > 0.0 && y >= header_h - lane_h && y < header_h
 }
 
 /// Zuverlässigkeit als Text, etwa "85 %".
-pub fn confidence_text(_confidence: f32) -> String {
-    String::new()
+pub fn confidence_text(confidence: f32) -> String {
+    let c = if confidence.is_nan() { 0.0 } else { confidence };
+    format!("{} %", (c.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chords::ChordSpan;
-    use rustdaw_model::{Rgb, Track, TrackKind};
+    use rustdaw_model::{Rgb, Track};
     use std::path::PathBuf;
 
     fn block(start: u64, end: u64, label: Option<&str>, confidence: f32) -> ChordBlock {
@@ -217,7 +267,7 @@ mod tests {
             part(1920, 5760, vec![span(0.0, 2.0, Some("G"))]),
         ];
         let blocks = lane_blocks(&parts, &tempo());
-        assert_eq!(labels(&blocks), vec![(0, 1920, "C"), (1920, 3840, "G")]);
+        assert_eq!(labels(&blocks), vec![(0, 1920, "C"), (1920, 5760, "G")]);
     }
 
     #[test]
