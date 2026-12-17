@@ -45,6 +45,7 @@ pub fn stretch_to_file(
     algo: Algo,
     dir: &Path,
     file_name: &str,
+    _engine_rate: Option<u32>,
 ) -> Result<PathBuf, String> {
     if !ratio.is_finite() || ratio <= 0.0 {
         return Err("ungültiges Dehnungsverhältnis".to_owned());
@@ -127,7 +128,7 @@ impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
             StretchAlgo::Beats => Algo::Wsola,
             StretchAlgo::Tonal => Algo::PhaseVocoder,
         };
-        stretch_to_file(source, ratio, algo, &self.dir, file_name)
+        stretch_to_file(source, ratio, algo, &self.dir, file_name, None)
     }
 }
 
@@ -144,8 +145,12 @@ mod tests {
     }
 
     fn write_tone(path: &Path, rate: u32, seconds: f32) {
+        write_tone_ch(path, rate, seconds, 2);
+    }
+
+    fn write_tone_ch(path: &Path, rate: u32, seconds: f32, channels: u16) {
         let spec = hound::WavSpec {
-            channels: 2,
+            channels,
             sample_rate: rate,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
@@ -154,8 +159,9 @@ mod tests {
         for i in 0..(rate as f32 * seconds) as usize {
             let v =
                 ((i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 12_000.0) as i16;
-            w.write_sample(v).unwrap();
-            w.write_sample(v).unwrap();
+            for _ in 0..channels {
+                w.write_sample(v).unwrap();
+            }
         }
         w.finalize().unwrap();
     }
@@ -180,19 +186,69 @@ mod tests {
         write_tone(&src, 44_100, 2.0);
         let before = std::fs::read(&src).unwrap();
         for algo in [Algo::Wsola, Algo::PhaseVocoder] {
-            let out = stretch_to_file(&src, 0.5, algo, &dir.join("out"), "o.wav").unwrap();
+            let out = stretch_to_file(&src, 0.5, algo, &dir.join("out"), "o.wav", None).unwrap();
             assert!(out.starts_with(dir.join("out")));
             let r = hound::WavReader::open(&out).unwrap();
             let spec = r.spec();
             assert_eq!(spec.sample_format, hound::SampleFormat::Float);
             assert_eq!(spec.bits_per_sample, 32);
             assert_eq!(spec.channels, 2);
-            assert_eq!(spec.sample_rate, RATE);
+            assert_eq!(spec.sample_rate, 44_100);
             let frames = r.duration() as f64;
-            let expected = 2.0 * 0.5 * f64::from(RATE);
+            let expected = 2.0 * 0.5 * 44_100.0;
             assert!((frames - expected).abs() < 2.0, "{algo:?} {frames}");
         }
         assert_eq!(std::fs::read(&src).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn spec_of(path: &Path) -> (hound::WavSpec, u32) {
+        let r = hound::WavReader::open(path).unwrap();
+        (r.spec(), r.duration())
+    }
+
+    #[test]
+    fn the_output_uses_the_engine_rate() {
+        let dir = scratch("rate");
+        let src = dir.join("in.wav");
+        write_tone(&src, 48_000, 1.0);
+        let out = stretch_to_file(&src, 1.0, Algo::Wsola, &dir, "o.wav", Some(44_100)).unwrap();
+        let (spec, frames) = spec_of(&out);
+        assert_eq!(spec.sample_rate, 44_100);
+        assert!((i64::from(frames) - 44_100).abs() < 4, "{frames}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unknown_engine_rate_falls_back_to_the_source_rate() {
+        let dir = scratch("srcrate");
+        let src = dir.join("in.wav");
+        write_tone(&src, 44_100, 1.0);
+        for unknown in [None, Some(0)] {
+            let out = stretch_to_file(&src, 1.0, Algo::Wsola, &dir, "o.wav", unknown).unwrap();
+            let (spec, frames) = spec_of(&out);
+            assert_eq!(spec.sample_rate, 44_100);
+            assert!((i64::from(frames) - 44_100).abs() < 4, "{frames}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mono_source_stays_mono_and_a_stereo_source_stays_stereo() {
+        let dir = scratch("mono");
+        let mono = dir.join("mono.wav");
+        write_tone_ch(&mono, 48_000, 1.0, 1);
+        for algo in [Algo::Wsola, Algo::PhaseVocoder] {
+            let out = stretch_to_file(&mono, 2.0, algo, &dir, "m.wav", Some(48_000)).unwrap();
+            let (spec, frames) = spec_of(&out);
+            assert_eq!(spec.channels, 1);
+            assert_eq!(spec.sample_format, hound::SampleFormat::Float);
+            assert!((i64::from(frames) - 96_000).abs() < 4, "{algo:?} {frames}");
+        }
+        let stereo = dir.join("stereo.wav");
+        write_tone_ch(&stereo, 48_000, 1.0, 2);
+        let out = stretch_to_file(&stereo, 1.0, Algo::Wsola, &dir, "s.wav", None).unwrap();
+        assert_eq!(spec_of(&out).0.channels, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -201,8 +257,8 @@ mod tests {
         let dir = scratch("uniq");
         let src = dir.join("in.wav");
         write_tone(&src, 48_000, 1.0);
-        let a = stretch_to_file(&src, 1.0, Algo::Wsola, &dir, "o.wav").unwrap();
-        let b = stretch_to_file(&src, 1.0, Algo::Wsola, &dir, "o.wav").unwrap();
+        let a = stretch_to_file(&src, 1.0, Algo::Wsola, &dir, "o.wav", None).unwrap();
+        let b = stretch_to_file(&src, 1.0, Algo::Wsola, &dir, "o.wav", None).unwrap();
         assert_ne!(a, b);
         assert!(a.exists() && b.exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -211,10 +267,10 @@ mod tests {
     #[test]
     fn bad_input_is_an_error() {
         let dir = scratch("bad");
-        assert!(stretch_to_file(&dir.join("no.wav"), 0.5, Algo::Wsola, &dir, "o.wav").is_err());
+        assert!(stretch_to_file(&dir.join("no.wav"), 0.5, Algo::Wsola, &dir, "o.wav", None).is_err());
         let src = dir.join("in.wav");
         write_tone(&src, 48_000, 1.0);
-        assert!(stretch_to_file(&src, 0.0, Algo::Wsola, &dir, "o.wav").is_err());
+        assert!(stretch_to_file(&src, 0.0, Algo::Wsola, &dir, "o.wav", None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
