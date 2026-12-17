@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use rustdaw_engine::MasterTap;
 
+use crate::record;
+
 /// Kürzester Mitschnitt in Minuten.
 pub const MIN_MINUTES: u32 = 1;
 /// Längster Mitschnitt in Minuten (30 Minuten stereo bei 48 kHz sind rund 330 MB).
@@ -164,6 +166,23 @@ impl CaptureCore {
                 return total;
             }
         }
+    }
+
+    /// Beginnt eine Aufnahme des Masters nach `path` (ADR 0030, Resampling): ab jetzt landen alle
+    /// Frames des Abgriffs auch in der Datei, unabhängig vom Audio Logger.
+    pub fn start_take(&mut self, path: &Path) -> Result<(), String> {
+        let _ = path;
+        todo!("Master Aufnahme")
+    }
+
+    /// Ob eine Aufnahme des Masters läuft.
+    pub fn taking(&self) -> bool {
+        todo!("Master Aufnahme")
+    }
+
+    /// Beendet die Aufnahme: leert den Abgriff ein letztes Mal und schließt die Datei.
+    pub fn finish_take(&mut self) -> Result<record::Finished, String> {
+        todo!("Master Aufnahme")
     }
 
     /// Schreibt den Ring als 32 Bit Float WAV nach `path` und liefert die Frames. Währenddessen
@@ -537,5 +556,67 @@ mod tests {
         assert!(matches!(worker.take_saved().as_slice(), [Err(_)]));
         drop(worker);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_master_take_is_the_exact_output_even_with_the_logger_off() {
+        let (mut e, tap) = busy_engine();
+        let mut core = CaptureCore::new();
+        core.attach(tap);
+        let dir = tmp("take");
+        let path = dir.join("t.wav");
+        assert!(!core.taking());
+        core.start_take(&path).unwrap();
+        assert!(core.taking());
+        let mut out = Vec::new();
+        for _ in 0..10 {
+            out.extend(render(&mut e, 0.2));
+            core.step();
+        }
+        // Der letzte Block liegt noch im Ring des Abgriffs, `finish_take` leert ihn.
+        out.extend(render(&mut e, 0.1));
+        let done = core.finish_take().unwrap();
+        assert!(!core.taking());
+        assert_eq!((done.path.as_path(), done.dropped), (path.as_path(), 0));
+        assert_eq!(done.frames as usize, out.len() / 2);
+        let (spec, got) = read(&path);
+        assert_eq!((spec.channels, spec.sample_rate), (2, 48_000));
+        assert!(out.iter().any(|s| s.abs() > 0.05), "der Lauf klingt");
+        assert!(
+            got.iter()
+                .zip(&out)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_eq!(core.frames(), 0, "der Logger blieb aus");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_master_take_and_the_logger_see_the_same_frames() {
+        let (mut e, tap) = busy_engine();
+        let mut core = CaptureCore::new();
+        core.set_minutes(1);
+        core.attach(tap);
+        let dir = tmp("both");
+        core.start_take(&dir.join("t.wav")).unwrap();
+        render(&mut e, 0.5);
+        core.step();
+        let frames = core.frames();
+        assert!(frames > 0);
+        assert_eq!(core.finish_take().unwrap().frames as usize, frames);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_take_needs_a_tap_and_a_writable_path_and_finish_without_start_fails() {
+        let mut core = CaptureCore::new();
+        let dir = tmp("bad");
+        assert!(core.start_take(&dir.join("a.wav")).is_err(), "kein Abgriff");
+        assert!(core.finish_take().is_err());
+        let (_e, tap) = busy_engine();
+        core.attach(tap);
+        assert!(core.start_take(&dir.join("no/such/a.wav")).is_err());
+        assert!(!core.taking());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
