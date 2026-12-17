@@ -100,6 +100,18 @@ impl Source {
     }
 }
 
+impl Source {
+    /// Liest `frames` Frames ab Frame `from` der Quelle für den Schleifen Kopf (ADR 0031).
+    /// Nur Ströme haben einen Kopf, ein Puffer liegt schon ganz im Speicher: dann `None`, wie
+    /// bei einer Datei, die sich nicht lesen lässt.
+    pub fn read_head(&self, from: u64, frames: usize) -> Option<(Vec<f32>, Vec<f32>)> {
+        match self {
+            Self::Memory(_) => None,
+            Self::Stream(info) => rustdaw_io::read_span(&info.path, from, frames).ok(),
+        }
+    }
+}
+
 /// Ergebnis eines Auftrags, wie [`ClipLoader::poll`] es meldet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadOutcome {
