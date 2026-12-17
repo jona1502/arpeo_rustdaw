@@ -236,8 +236,11 @@ impl ShellState {
     /// Wie [`ShellState::request_toggle`], beendet beim Stoppen aber vorher eine laufende
     /// Aufnahme (`take`), wie der Stop Knopf.
     pub fn request_toggle_with_take(&mut self, now: Instant, ready: bool, take: bool) {
-        let _ = take;
-        self.request_toggle(now, ready);
+        if self.play_wait.waiting() || !self.transport.playing {
+            self.request_play(now, ready);
+        } else {
+            self.stop_with_take(take);
+        }
     }
 
     /// Ein Takt für das wartende Play: schickt es, sobald `ready` oder die Wartezeit um ist.
@@ -2645,9 +2648,8 @@ impl Shell {
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         let take = std::mem::take(&mut self.capturing);
-        if take {
-            self.chrome.recording = false;
-        }
+        // Auch ohne scharfe Spur (nichts aufgenommen) geht der Aufnahme Knopf mit Stop aus.
+        self.chrome.recording = false;
         self.state.stop_with_take(take);
         self.forward_events(cx);
         cx.notify();
@@ -2688,7 +2690,14 @@ impl Shell {
     pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
         self.clip_loads.refresh();
         let ready = self.play_ready(cx);
-        self.state.request_toggle(Instant::now(), ready);
+        // Stoppt die Leertaste eine laufende Wiedergabe, endet eine Aufnahme wie beim Stop Knopf.
+        let stopping = self.state.transport.playing && !self.state.play_waiting();
+        let take = stopping && std::mem::take(&mut self.capturing);
+        if stopping {
+            self.chrome.recording = false;
+        }
+        self.state
+            .request_toggle_with_take(Instant::now(), ready, take);
         self.forward_events(cx);
         cx.notify();
     }
