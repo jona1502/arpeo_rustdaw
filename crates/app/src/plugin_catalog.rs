@@ -103,7 +103,13 @@ pub struct ScannedCatalog {
     command: ScanCommand,
     timeout: Duration,
     cache_path: Option<PathBuf>,
+    /// Der gültige Cache. Nur kurz gesperrt, nie während eines Scans oder beim Schreiben.
     cache: Mutex<ScanCache>,
+    /// Hält Suchen nacheinander, damit zwei Suchen nicht dieselben Dateien scannen.
+    rescan_turn: Mutex<()>,
+    /// Hält das Schreiben der Datei nacheinander, damit ein älterer Stand nie einen neueren
+    /// überschreibt.
+    save_turn: Mutex<()>,
 }
 
 impl ScannedCatalog {
@@ -133,6 +139,8 @@ impl ScannedCatalog {
             timeout,
             cache_path,
             cache: Mutex::new(cache),
+            rescan_turn: Mutex::new(()),
+            save_turn: Mutex::new(()),
         }
     }
 
@@ -150,14 +158,19 @@ impl ScannedCatalog {
     }
 
     fn lock(&self) -> MutexGuard<'_, ScanCache> {
-        // Ein Panik in einem anderen Thread lässt den Cache gültig zurück, er wird nur ersetzt.
+        // Eine Panik in einem anderen Thread lässt den Cache gültig zurück, jede Änderung ist
+        // ein einzelnes Einfügen oder Entfernen.
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn save(&self, cache: &ScanCache) {
-        if let Some(path) = &self.cache_path
-            && let Err(e) = cache.save(path)
-        {
+    /// Schreibt den aktuellen Stand. Die Datei wird außerhalb der Cache Sperre geschrieben.
+    fn save(&self) {
+        let Some(path) = &self.cache_path else {
+            return;
+        };
+        let _turn = self.save_turn.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = self.lock().clone();
+        if let Err(e) = snapshot.save(path) {
             eprintln!(
                 "rustdaw: Plugin Cache {} nicht geschrieben: {e}",
                 path.display()
@@ -183,23 +196,40 @@ impl PluginCatalog for ScannedCatalog {
     }
 
     fn rescan(&self) -> RefreshReport {
+        let _turn = self.rescan_turn.lock().unwrap_or_else(|e| e.into_inner());
         let files = find_clap_files(&self.search_dirs);
         // Der Scan dauert, deshalb läuft er auf einer Kopie, damit `plugins` solange antwortet.
-        // Ein `unblock` während des Scans geht dabei verloren.
-        let mut cache = self.lock().clone();
-        let report = refresh(&mut cache, &files, |file| {
+        // Danach kommen nur die geänderten Einträge in den gültigen Cache, so überlebt ein
+        // `unblock` während des Scans.
+        let mut work = self.lock().clone();
+        let report = refresh(&mut work, &files, |file| {
             run_scan(&self.command, file, self.timeout)
         });
-        self.save(&cache);
-        *self.lock() = cache;
+        {
+            let mut live = self.lock();
+            for path in &report.updated {
+                if let Some((stamp, entry)) = work.entry(path) {
+                    live.insert(path.clone(), stamp, entry.clone());
+                }
+            }
+            for path in &report.removed {
+                live.remove(path);
+            }
+        }
+        for (path, reason) in &report.not_scanned {
+            eprintln!(
+                "rustdaw: Plugin {} nicht gescannt: {reason}",
+                path.display()
+            );
+        }
+        self.save();
         report
     }
 
     fn unblock(&self, path: &Path) -> bool {
-        let mut cache = self.lock();
-        let changed = cache.unblock(path);
+        let changed = self.lock().unblock(path);
         if changed {
-            self.save(&cache);
+            self.save();
         }
         changed
     }
@@ -287,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn rescan_lists_effects_sorted_and_blocks_the_crash() {
         let (root, command) = setup("rescan");
         let catalog = catalog(&root, command);
@@ -312,7 +341,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_reopened_catalog_lists_from_the_cache_file_without_scanning() {
         let (root, command) = setup("reopen");
         catalog(&root, command).rescan();
@@ -327,7 +355,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unblock_is_saved_and_the_file_is_scanned_again() {
         let (root, command) = setup("unblock");
         let first = catalog(&root, command.clone());
@@ -344,7 +371,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unblock_during_a_rescan_survives_it() {
         let (root, command) = setup("unblock-race");
         let catalog = std::sync::Arc::new(catalog(&root, command));
@@ -374,7 +400,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_missing_scanner_blocks_nothing() {
         let (root, _) = setup("missing");
         let catalog = catalog(&root, ScanCommand::new("/nirgends/rustdaw-plugin-scan"));
