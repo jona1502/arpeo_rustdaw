@@ -719,6 +719,37 @@ mod tests {
     }
 
     #[test]
+    fn mix_order_respects_every_edge_for_random_routings() {
+        // Zufaellige Verdrahtungen (Kreise inklusive, die `normalize` bricht): jede Spur steht
+        // vor dem Bus, in den sie ausgibt, und jede Spur kommt genau einmal vor.
+        let mut state = 0x9e37_79b9u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize
+        };
+        for round in 0..200 {
+            let n = 1 + next() % 12;
+            let mut p = Plan::new(round, 48_000);
+            p.tracks = (0..n)
+                .map(|_| PlanTrack {
+                    output: (next() % 3 != 0).then(|| next() % n),
+                    ..PlanTrack::default()
+                })
+                .collect();
+            p.normalize();
+            let mut sorted = p.mix_order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..n).collect::<Vec<_>>());
+            let pos = |t: usize| p.mix_order.iter().position(|&x| x == t).unwrap();
+            for (i, t) in p.tracks.iter().enumerate() {
+                if let Some(b) = t.output {
+                    assert!(pos(i) < pos(b), "round {round}: {i} must run before {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn normalize_sorts_saturates_and_drops_unusable_parts() {
         let mut p = Plan::new(7, 48_000);
         p.tracks = vec![
