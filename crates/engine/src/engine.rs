@@ -531,15 +531,28 @@ impl Engine {
     pub fn insert_kind(&self, target: InsertTarget, slot: usize) -> Option<InsertKind> {
         match target {
             InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Plan(c) => self.playback.chain(c),
             InsertTarget::Master => Some(&self.master_inserts),
         }
         .and_then(|c| c.kind(slot))
+    }
+
+    /// Ob die Insert Kette gerade rechnet: ein Effekt arbeitet (nicht fertig im Bypass) und, bei
+    /// einer Plan Kette, ihre Fahne ist nicht verklungen (siehe `plan_mix`). Fuer Tests und
+    /// Diagnose. `false` bei unbekanntem Ziel.
+    pub fn insert_running(&self, target: InsertTarget) -> bool {
+        match target {
+            InsertTarget::Track(i) => self.inserts.get(i).is_some_and(|c| !c.is_idle()),
+            InsertTarget::Plan(c) => self.playback.chain_running(c),
+            InsertTarget::Master => !self.master_inserts.is_idle(),
+        }
     }
 
     /// Schluesselquelle des Insert Platzes, `None` ohne Quelle oder bei unbekanntem Ziel.
     pub fn insert_sidechain(&self, target: InsertTarget, slot: usize) -> Option<usize> {
         match target {
             InsertTarget::Track(i) => self.inserts.get(i),
+            InsertTarget::Plan(c) => self.playback.chain(c),
             InsertTarget::Master => Some(&self.master_inserts),
         }
         .and_then(|c| c.sidechain(slot))
@@ -549,6 +562,7 @@ impl Engine {
     fn chain_mut(&mut self, target: InsertTarget) -> Option<&mut InsertChain> {
         match target {
             InsertTarget::Track(i) => self.inserts.get_mut(i),
+            InsertTarget::Plan(c) => self.playback.chain_mut(c),
             InsertTarget::Master => Some(&mut self.master_inserts),
         }
     }
@@ -648,8 +662,11 @@ impl Engine {
                     slot,
                     source,
                 } => {
-                    // Eine unbekannte Quellspur wird ignoriert, `None` loest die Quelle immer.
-                    let known = source.is_none_or(|src| src < self.tracks.len());
+                    // Eine unbekannte Quellspur wird ignoriert, `None` loest die Quelle immer. Plan
+                    // Ketten haben keine Schluessel, sie nehmen nur `None`.
+                    let known = source.is_none_or(|src| {
+                        src < self.tracks.len() && !matches!(target, InsertTarget::Plan(_))
+                    });
                     if let Some(chain) = self.chain_mut(target).filter(|_| known) {
                         chain.set_sidechain(slot, source);
                     }

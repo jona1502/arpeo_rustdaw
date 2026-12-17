@@ -832,3 +832,143 @@ fn render_into_the_master_tap_neither_allocates_nor_frees() {
     }
     assert_eq!(allocs(), before);
 }
+
+#[test]
+fn inserts_on_plan_tracks_neither_allocate_nor_free() {
+    use rustdaw_engine::{INSERT_SLOTS, InsertKind, InsertTarget, PLAN_MIX_TRACKS, PlanTrack};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    // Jede Spur mit einer Kette, die sich mit jedem Tausch verschiebt (andere Spur, andere
+    // Kette), dazu Spuren ohne Kette und hinter dem Mixer.
+    let chained = |id: u32| {
+        let mut p = note_plan(id);
+        p.tracks = (0..PLAN_MIX_TRACKS + 2)
+            .map(|i| PlanTrack {
+                inserts: (i % 5 != 4).then_some((i + id as usize) % (PLAN_MIX_TRACKS + 1)),
+                ..PlanTrack::default()
+            })
+            .collect();
+        for (i, r) in p.regions.iter_mut().enumerate() {
+            r.track = [0, 1, 2, 4, PLAN_MIX_TRACKS + 1][i % 5];
+        }
+        p
+    };
+    unmeasured(|| tx.set_plan(chained(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let kinds = [
+        Some(InsertKind::Eq),
+        Some(InsertKind::Delay),
+        Some(InsertKind::Reverb),
+        Some(InsertKind::Limiter),
+        Some(InsertKind::Compressor),
+        Some(InsertKind::Chorus),
+        Some(InsertKind::Flanger),
+        Some(InsertKind::Phaser),
+        Some(InsertKind::Saturation),
+        Some(InsertKind::Bitcrusher),
+        Some(InsertKind::Gate),
+        Some(InsertKind::DeEsser),
+        None,
+    ];
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut sum = 0.0f32;
+    for i in 0..300usize {
+        // Alle Arten auf allen Plaetzen, Parameter, Bypass und Plan Tausch mit neuen Ketten.
+        unmeasured(|| {
+            for chain in [i % PLAN_MIX_TRACKS, (i * 7 + 3) % PLAN_MIX_TRACKS] {
+                let target = InsertTarget::Plan(chain);
+                let slot = i % INSERT_SLOTS;
+                tx.send(Command::SetInsertKind {
+                    target,
+                    slot,
+                    kind: kinds[(i + chain) % kinds.len()],
+                })
+                .unwrap();
+                tx.send(Command::SetInsertParam {
+                    target,
+                    slot,
+                    param: (i % 9) as u8,
+                    value: (i % 5) as f32 * 0.2,
+                })
+                .unwrap();
+                tx.send(Command::SetInsertBypass {
+                    target,
+                    slot: (i + 1) % INSERT_SLOTS,
+                    bypass: i % 3 == 0,
+                })
+                .unwrap();
+            }
+            if i % 9 == 0 {
+                tx.set_plan(chained(i as u32 + 2)).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Seek {
+                    tick: (i * 131 % 3000) as u64,
+                })
+                .unwrap();
+            }
+            tx.reclaim();
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += large.iter().map(|s| s.abs()).sum::<f32>();
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(sum > 0.0, "die Spuren klingen");
+    // Im Stop klingen die Fahnen aus, die Ketten rechnen ohne Eingang weiter, bis sie verklungen
+    // sind. Auch das allokiert nicht und gibt nichts frei.
+    // Danach schlafen sie ein (Zuruecksetzen der Effekte inklusive) und wachen ueber einen
+    // Befehl und neues Signal wieder auf.
+    unmeasured(|| tx.send(Command::Stop)).unwrap();
+    let running_at = |engine: &rustdaw_engine::Engine| -> Vec<bool> {
+        (0..PLAN_MIX_TRACKS)
+            .map(|c| engine.insert_running(InsertTarget::Plan(c)))
+            .collect()
+    };
+    let before = running_at(&engine);
+    for _ in 0..200 {
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    let after = running_at(&engine);
+    let slept: Vec<usize> = (0..PLAN_MIX_TRACKS)
+        .filter(|&c| before[c] && !after[c])
+        .collect();
+    assert!(
+        before.iter().any(|&r| r),
+        "mindestens eine Fahne lief im Stop"
+    );
+    assert!(!slept.is_empty(), "mindestens eine Kette schlief ein");
+    let woken = slept[0];
+    unmeasured(|| {
+        tx.send(Command::SetInsertParam {
+            target: InsertTarget::Plan(woken),
+            slot: 0,
+            param: 0,
+            value: 0.5,
+        })
+        .unwrap();
+        tx.send(Command::Play).unwrap();
+    });
+    for _ in 0..40 {
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    assert!(running_at(&engine).iter().any(|&r| r), "wieder wach");
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    unmeasured(|| tx.reclaim());
+}

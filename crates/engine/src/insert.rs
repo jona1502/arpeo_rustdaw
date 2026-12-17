@@ -132,9 +132,14 @@ use rustdaw_dsp::saturation::{Saturation, SaturationMode};
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
 
 /// Plaetze je Kette.
-pub const INSERT_SLOTS: usize = 4;
+/// So viele wie das Modell (A bis J), damit jeder Platz der Oberflaeche eine Kette trifft.
+pub const INSERT_SLOTS: usize = 10;
 /// Laengster Delay Puffer in Millisekunden.
 const DELAY_MAX_MS: f32 = 2000.0;
+/// Laengste Vorverzoegerung des Halls in Millisekunden.
+const REVERB_PREDELAY_MAX_MS: f32 = 200.0;
+/// Laengste Verzoegerung von Chorus und Flanger in Millisekunden.
+const MOD_DELAY_MAX_MS: f32 = 30.0;
 /// Vorausschau des Insert Limiters in Millisekunden.
 const LIMITER_LOOKAHEAD_MS: f32 = 1.0;
 /// Groesstes Stueck einer Bypass Ueberblendung in Frames, so lang ist der Puffer fuer das
@@ -177,7 +182,11 @@ impl InsertKind {
 /// Wohin ein Insert Befehl zielt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InsertTarget {
+    /// Spur des Testmusters (Index wie `Engine::new`).
     Track(usize),
+    /// Insert Kette der Plan Spuren (`0..PLAN_MIX_TRACKS`), die Nummer aus `PlanTrack::inserts`,
+    /// nicht der Index der Spur im Plan.
+    Plan(usize),
     Master,
 }
 
@@ -238,6 +247,27 @@ impl InsertFx {
             Self::Bitcrusher(_) => InsertKind::Bitcrusher,
             Self::Gate(_) => InsertKind::Gate,
             Self::DeEsser(_) => InsertKind::DeEsser,
+        }
+    }
+
+    /// Ob die Art grosse Puffer haelt (Delay, Hall, Chorus, Flanger), deren Loeschen teuer ist
+    /// (ein Delay von 2 s: rund 768 KB bei 48 kHz).
+    fn has_buffers(&self) -> bool {
+        matches!(
+            self,
+            Self::Delay(_) | Self::Reverb(_) | Self::Chorus(_) | Self::Flanger(_)
+        )
+    }
+
+    /// Laengste Pause in ms, die die Art ohne Ausgang laufen kann, bevor ihre Fahne wieder
+    /// hoerbar wird: die Delay Zeit (hoechstens 2 s), die Hall Vorverzoegerung (200 ms), die
+    /// Verzoegerung von Chorus und Flanger (30 ms). Alle anderen antworten sofort.
+    fn silent_gap_ms(&self) -> f32 {
+        match self {
+            Self::Delay(_) => DELAY_MAX_MS,
+            Self::Reverb(_) => REVERB_PREDELAY_MAX_MS,
+            Self::Chorus(_) | Self::Flanger(_) => MOD_DELAY_MAX_MS,
+            _ => 0.0,
         }
     }
 
@@ -456,6 +486,53 @@ impl InsertChain {
             .get(slot)
             .and_then(|s| s.fx.as_deref())
             .map(InsertFx::kind)
+    }
+
+    /// Ob die Kette das Signal gerade nicht anfasst: kein Platz belegt oder alle belegten fertig
+    /// im Bypass. Dann ist `process` bitgleich und muss fuer Stille nicht laufen.
+    pub fn is_idle(&self) -> bool {
+        self.slots
+            .iter()
+            .all(|s| s.fx.is_none() || (s.bypass && s.wet.is_settled()))
+    }
+
+    /// Merkt, dass die Kette zur laufenden Wiedergabe gehoert, auch wenn sie gerade nichts
+    /// verarbeitet (leer oder ganz umgangen). Danach blendet der Bypass ueber statt zu schalten,
+    /// sonst knackte das Zurueckschalten eines Effekts, der von Anfang an umgangen war.
+    pub fn prime(&mut self) {
+        self.primed = true;
+    }
+
+    /// Summe der Pausen aller arbeitenden Plaetze in ms, die die Kette ohne Ausgang laufen kann,
+    /// bevor eine Fahne wieder hoerbar wird (Delays in Reihe addieren sich). Kein Speicher, nur
+    /// ein Gang ueber die Plaetze.
+    pub fn silent_gap_ms(&self) -> f32 {
+        self.slots
+            .iter()
+            .filter(|s| !(s.bypass && s.wet.is_settled()))
+            .filter_map(|s| s.fx.as_deref())
+            .map(InsertFx::silent_gap_ms)
+            .sum()
+    }
+
+    /// Loescht den Zustand aller Effekte ohne grosse Puffer (Huellkurven von Kompressor, Gate,
+    /// Limiter und De Esser, Filterspeicher). Billig, ohne Allokation.
+    pub fn reset_light(&mut self) {
+        for fx in self.slots.iter_mut().filter_map(|s| s.fx.as_deref_mut()) {
+            if !fx.has_buffers() {
+                fx.reset();
+            }
+        }
+    }
+
+    /// Loescht den Zustand der Effekte mit grossen Puffern (Delay, Hall, Chorus, Flanger). Ohne
+    /// Allokation, aber teuer: es fuellt die Puffer mit Nullen.
+    pub fn reset_buffers(&mut self) {
+        for fx in self.slots.iter_mut().filter_map(|s| s.fx.as_deref_mut()) {
+            if fx.has_buffers() {
+                fx.reset();
+            }
+        }
     }
 
     /// Ob der Platz im Bypass steht.

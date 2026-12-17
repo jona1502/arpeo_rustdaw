@@ -14,6 +14,7 @@
 //! Quelle. Freigegeben wird eine Quelle nur zusammen mit einem Plan, den die Engine ueber den
 //! Rueckgabe Ring zurueckschickt, also nie im Audio Thread.
 
+use crate::plan_mix::PLAN_MIX_TRACKS;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -257,6 +258,11 @@ pub struct PlanTrack {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    /// Insert Kette der Spur (`0..PLAN_MIX_TRACKS`), `None` ohne Kette. Die Nummer gehoert der
+    /// Spur, nicht ihrem Index im Plan: die app vergibt sie je `TrackId`, so behaelt eine Spur
+    /// ihre Effekte samt Zustand, auch wenn ein neuer Plan sie an einen anderen Index legt.
+    /// Siehe `plan_mix`.
+    pub inserts: Option<usize>,
 }
 
 impl Default for PlanTrack {
@@ -266,6 +272,7 @@ impl Default for PlanTrack {
             pan: 0.0,
             mute: false,
             solo: false,
+            inserts: None,
         }
     }
 }
@@ -350,12 +357,23 @@ impl Plan {
     ///   ein Aus ohne Ein faellt weg, ein Ein ohne Aus endet mit dem Inhalt des Plans (letztes
     ///   Ende eines Bereichs oder letzte Note), mindestens ein Sample nach seinem Beginn.
     /// * Eine Schleife ohne Laenge (`start >= ende`) faellt weg, ebenso ein Songende bei 0.
+    /// * Eine Insert Kette ab `PLAN_MIX_TRACKS` faellt weg, ebenso jede Kette, die schon eine
+    ///   Spur davor nimmt, und jede Kette einer Spur ab Index `PLAN_MIX_TRACKS` (ohne Bus).
     ///
     /// Die Tempo Tabelle ist schon durch ihren Bau stimmig.
     pub fn normalize(&mut self) {
-        for t in &mut self.tracks {
+        let mut taken = [false; PLAN_MIX_TRACKS];
+        for (i, t) in self.tracks.iter_mut().enumerate() {
             t.gain = finite_clamp(t.gain, 0.0, MAX_TRACK_GAIN);
             t.pan = finite_clamp(t.pan, -1.0, 1.0);
+            // Nur Spuren mit Bus haben eine Kette, jede Kette hoechstens einmal, die erste Spur
+            // gewinnt.
+            t.inserts = t.inserts.filter(|&c| {
+                i < PLAN_MIX_TRACKS
+                    && taken
+                        .get_mut(c)
+                        .is_some_and(|seen| !std::mem::replace(seen, true))
+            });
         }
         let tracks = self.tracks.len();
         self.regions
@@ -568,6 +586,28 @@ mod tests {
             track,
             audio: Arc::new(ClipAudio::mono(vec![0.5; 8])),
         }
+    }
+
+    #[test]
+    fn normalize_keeps_each_insert_chain_once_and_only_on_tracks_with_a_bus() {
+        let mut p = Plan::new(1, 48_000);
+        let chain = |c| PlanTrack {
+            inserts: c,
+            ..PlanTrack::default()
+        };
+        p.tracks = vec![
+            chain(Some(3)),
+            chain(Some(3)),
+            chain(Some(PLAN_MIX_TRACKS)),
+            chain(None),
+            chain(Some(0)),
+        ];
+        p.tracks.resize(PLAN_MIX_TRACKS + 1, PlanTrack::default());
+        p.tracks[PLAN_MIX_TRACKS].inserts = Some(5);
+        p.normalize();
+        let got: Vec<_> = p.tracks.iter().map(|t| t.inserts).collect();
+        assert_eq!(got[..5], [Some(3), None, None, None, Some(0)]);
+        assert_eq!(got[PLAN_MIX_TRACKS], None, "ohne Bus keine Kette");
     }
 
     #[test]
