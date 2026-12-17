@@ -121,6 +121,8 @@ pub struct UiConf {
     pub track_sends: Option<bool>,
     /// Art der Spurliste (`track_view=`), `None` heißt Spalten.
     pub track_mode: Option<TrackModeSetting>,
+    /// Inspektor im Vollbild Mixer aufgeklappt (`mixer_inspector=on` oder `off`), `None` heißt an.
+    pub mixer_inspector: Option<bool>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
     /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
     pub extra: Vec<String>,
@@ -502,6 +504,12 @@ mod file_prefs {
                 });
             });
         }
+
+        fn mixer_inspector(&self) -> bool {
+            true
+        }
+
+        fn set_mixer_inspector(&self, _open: bool) {}
     }
 
     #[cfg(test)]
@@ -583,6 +591,22 @@ mod file_prefs {
             let again = FilePreferences::open(Some(path));
             assert_eq!(again.track_view(), view);
             assert!(!again.auto_bpm());
+        }
+
+        #[test]
+        #[ignore = "implemented in next commit"]
+        fn the_mixer_inspector_persists_across_a_restart() {
+            let dir = TempDir::new("prefs-inspector");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert!(prefs.mixer_inspector());
+            prefs.set_mixer_inspector(false);
+            prefs.set_auto_bpm(false);
+            let again = FilePreferences::open(Some(path.clone()));
+            assert!(!again.mixer_inspector());
+            assert!(!again.auto_bpm());
+            again.set_mixer_inspector(true);
+            assert!(FilePreferences::open(Some(path)).mixer_inspector());
         }
 
         #[test]
@@ -735,6 +759,26 @@ mod tests {
             track_mode: Some(TrackModeSetting::Sidebar),
             ..UiConf::default()
         }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_mixer_inspector_round_trips() {
+        let conf = UiConf {
+            mixer_inspector: Some(false),
+            ..UiConf::default()
+        };
+        let text = render(&conf);
+        assert!(text.contains("mixer_inspector=off\n"), "{text}");
+        let loaded = parse(&text);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.conf, conf);
+        assert_eq!(
+            parse("mixer_inspector=on\n").conf.mixer_inspector,
+            Some(true)
+        );
+        assert_eq!(parse("mixer_inspector=\n").conf.mixer_inspector, None);
+        assert_eq!(parse("mixer_inspector=halb\n").warnings.len(), 1);
     }
 
     #[test]

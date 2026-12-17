@@ -187,6 +187,43 @@ pub enum MixerEvent {
         /// Platz des Sends, 0 bis 9.
         slot: usize,
     },
+    /// Ein Insert wurde im Insert Stack des Inspektors von `from` nach `to` gezogen, die Plätze
+    /// dazwischen rücken nach.
+    MoveInsert {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz vor dem Ziehen, 0 bis 9.
+        from: usize,
+        /// Zielplatz, 0 bis 9.
+        to: usize,
+    },
+    /// Abgriff eines Sends: vor (`pre`) oder hinter dem Spur Regler.
+    SendPrePost {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz des Sends, 0 bis 9.
+        slot: usize,
+        /// `true` für Pre, `false` für Post.
+        pre: bool,
+    },
+    /// Panorama eines Sends, `to` ist der neue Wert.
+    SendPan {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz des Sends, 0 bis 9.
+        slot: usize,
+        /// Neues Panorama, -1 links bis 1 rechts.
+        to: f32,
+    },
+    /// Einen Send stumm schalten oder wieder freigeben.
+    SendMute {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz des Sends, 0 bis 9.
+        slot: usize,
+        /// Neuer Wert.
+        mute: bool,
+    },
 }
 
 /// Das offene Menü an einem Insert Platz.

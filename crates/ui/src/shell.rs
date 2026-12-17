@@ -1467,6 +1467,7 @@ impl Shell {
             MixerEdit::Rename(e) => self.state.record(TrackManageEdit::Rename(e)),
             MixerEdit::Color(e) => self.state.record(e),
             MixerEdit::Send(e) => self.state.record(e),
+            MixerEdit::Reorder(e) => self.state.record(e),
         }
         cx.notify();
     }
