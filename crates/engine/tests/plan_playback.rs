@@ -681,3 +681,65 @@ fn a_plan_without_song_end_runs_on() {
     render(&mut e, 12_000, 512);
     assert_eq!(pos.read().tick, 12_000);
 }
+
+#[test]
+fn a_shorter_plan_behind_the_position_wraps_at_once_and_fades_out_the_old_one() {
+    let f = FADE as f32;
+    let a = source(200_000);
+    let b = source(200_000);
+    let mut p = plan(
+        1,
+        vec![hard_left()],
+        vec![region_from(0, 200_000, 0, 0.5, 0, Arc::clone(&a))],
+    );
+    p.song_end = Some(10_000);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    let lat = e.latency_samples();
+    let mut out = render(&mut e, 4000, 250);
+    let mut short = plan(
+        2,
+        vec![hard_left()],
+        vec![region_from(0, 200_000, 0, 0.25, 0, Arc::clone(&b))],
+    );
+    short.song_end = Some(2000);
+    tx.set_plan(short).unwrap();
+    out.extend(render(&mut e, 250, 250));
+    assert_eq!(pos.read(), SongPosition { tick: 250, plan: 2 });
+    out.extend(render(&mut e, 1000 + lat, 250));
+    // Der alte Plan laeuft als Schweif an seiner Stelle aus, der neue blendet ab 0 ein.
+    for i in 0..FADE {
+        let want =
+            0.5 * sig(4000 + i) * (FADE - 1 - i) as f32 / f + 0.25 * sig(i) * (i + 1) as f32 / f;
+        let got = out[4000 + i + lat][0];
+        assert!(close(got, want), "Naht {i}: {got} statt {want}");
+    }
+    for j in FADE..1000 {
+        assert!(close(out[4000 + j + lat][0], 0.25 * sig(j)), "Plan 2, {j}");
+    }
+    tx.reclaim();
+    assert_eq!(Arc::strong_count(&a), 1, "alter Plan zurueckgegeben");
+
+    // Mit Sinus: kein Knacken beim Tausch hinter das neue Songende.
+    let mut p = plan(
+        1,
+        vec![hard_left()],
+        vec![region_from(0, 400_000, 0, 1.0, 0, sine(400_000))],
+    );
+    p.song_end = Some(10_000);
+    let (mut e, mut tx, pos) = setup(p);
+    tx.send(Command::Play).unwrap();
+    let mut out = render(&mut e, 4321, 256);
+    let mut short = plan(
+        2,
+        vec![hard_left()],
+        vec![region_from(0, 400_000, 0, 1.0, 0, sine(400_000))],
+    );
+    short.song_end = Some(2000);
+    tx.set_plan(short).unwrap();
+    out.extend(render(&mut e, 256, 256));
+    assert!(pos.read().tick < 2000);
+    out.extend(render(&mut e, 5000, 256));
+    let step = max_step(&out);
+    assert!(step < 0.03, "groesster Sprung {step}");
+}

@@ -515,15 +515,18 @@ fn render_with_song_end_wraps_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (mut engine, mut tx) = demo_engine(48_000.0);
     let pos = engine.position();
-    // Kurzer Song, damit viele Spruenge an den Anfang in die Messung fallen. Bei 120 BPM sind
-    // 4100 Samples 164 Ticks.
-    const END_TICK: u64 = 164;
-    let with_end = |id| {
+    // Kurze Songs, damit viele Spruenge an den Anfang in die Messung fallen. Bei 120 BPM sind
+    // 25 Samples ein Tick: Songenden bei 4100, 3100 und 2100 Samples liegen bei 164, 124 und
+    // 84 Ticks, die Schleife (2000, 9000) bei 80 bis 360 Ticks.
+    const LOOP_END_TICK: u64 = 360;
+    let end_samples = |i: u32| 4100 - u64::from(i % 3) * 1000;
+    let with_end = |id: u32| {
         let mut p = song_plan(id, 30_000);
-        p.song_end = Some(4100);
+        p.song_end = Some(end_samples(id));
         p
     };
     unmeasured(|| tx.set_plan(with_end(1))).unwrap();
+    let mut end_tick = end_samples(1).div_ceil(25);
     tx.send(Command::Play).unwrap();
     let mut small = vec![0.0f32; 2 * 37];
     let mut large = vec![0.0f32; 2 * 1500];
@@ -537,11 +540,14 @@ fn render_with_song_end_wraps_neither_allocates_nor_frees() {
         // an und aus, Plan Tausch, Stop und Play.
         unmeasured(|| {
             if i % 7 == 0 {
+                // Tausch auf laengere und kuerzere Songs, auch hinter die laufende Position.
                 tx.set_plan(with_end(i + 2)).unwrap();
+                end_tick = end_samples(i + 2).div_ceil(25);
             }
             if i % 5 == 0 {
+                // Auch hinter das Songende, aber nie hinter das Schleifenende.
                 tx.send(Command::Seek {
-                    tick: u64::from(i * 37 % 400),
+                    tick: u64::from(i * 37 % 350),
                 })
                 .unwrap();
             }
@@ -561,16 +567,21 @@ fn render_with_song_end_wraps_neither_allocates_nor_frees() {
         engine.render(&mut large);
         allocated += allocs() - a;
         freed += frees() - f;
-        // Ohne Schleife bleibt die laufende Wiedergabe immer vor dem Songende.
-        if !loop_on && i % 13 >= 2 {
-            let tick = pos.read().tick;
-            assert!(tick < END_TICK, "Runde {i}: Tick {tick}");
+        let tick = pos.read().tick;
+        if loop_on {
+            // Die Schleife hat Vorrang: die Position bleibt vor ihrem Ende, auch ueber das
+            // Songende hinweg.
+            assert!(tick < LOOP_END_TICK, "Runde {i}: Tick {tick} mit Schleife");
+            checked += 1;
+        } else if i % 13 >= 2 {
+            // Ohne Schleife bleibt die laufende Wiedergabe immer vor dem Songende.
+            assert!(tick < end_tick, "Runde {i}: Tick {tick}, Ende {end_tick}");
             checked += 1;
         }
     }
     assert_eq!(allocated, 0);
     assert_eq!(freed, 0);
-    assert!(checked > 100, "nur {checked} Pruefungen");
+    assert!(checked > 300, "nur {checked} Pruefungen");
     unmeasured(|| tx.reclaim());
 }
 
