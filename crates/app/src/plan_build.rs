@@ -90,6 +90,12 @@ pub fn build_plan(
             output: plan_output(project, t),
         })
         .collect();
+    plan.loop_range = project.loop_range.map(|(a, b)| {
+        (
+            plan.tempo.tick_to_sample(a.0),
+            plan.tempo.tick_to_sample(b.0),
+        )
+    });
     for (index, track) in project.tracks.iter().enumerate() {
         for clip in &track.clips {
             let (asset, gain_db, fades) = match &clip.content {
@@ -116,10 +122,19 @@ pub fn build_plan(
             if len == 0 {
                 continue;
             }
+            // Gestreamte Bereiche in der Schleife bekommen den Kopf am Schleifenanfang im
+            // Speicher (ADR 0031), damit der Wechsel sofort klingt.
+            let head = plan
+                .loop_range
+                .and_then(|lp| head_span(sample_rate, (start, len, offset), lp))
+                .and_then(|(from, n)| source.read_head(from, n).map(|(l, r)| (from, l, r)));
             // Ein Strom wird je Bereich geöffnet und sucht gleich auf den Offset.
-            let Some((source, cell)) = source.open(offset) else {
+            let Some((source, mut cell)) = source.open(offset) else {
                 continue;
             };
+            if let (Some(cell), Some((from, l, r))) = (cell.as_mut(), head) {
+                cell.set_head(from, l, r);
+            }
             plan.streams.extend(cell);
             plan.regions.push(AudioRegion {
                 fade: region_fade(&plan.tempo, clip, fades, start, end),
@@ -132,12 +147,6 @@ pub fn build_plan(
             });
         }
     }
-    plan.loop_range = project.loop_range.map(|(a, b)| {
-        (
-            plan.tempo.tick_to_sample(a.0),
-            plan.tempo.tick_to_sample(b.0),
-        )
-    });
     plan.song_end = project
         .tracks
         .iter()
@@ -146,6 +155,30 @@ pub fn build_plan(
         .max()
         .map(|end| plan.tempo.tick_to_sample(end.0));
     plan
+}
+
+/// Länge des Schleifen Kopfes in Millisekunden (ADR 0031).
+pub const LOOP_HEAD_MS: u64 = 250;
+
+/// Frames der Quelle, die der Schleifen Kopf eines Bereichs abdeckt: `(Frame der Quelle, Länge)`.
+/// `region` ist Beginn, Länge und Offset der Quelle des Bereichs in Samples, `lp` die Schleife.
+/// Der Kopf beginnt, wo der Bereich nach dem Wechsel zuerst klingt (Schleifenanfang oder
+/// Bereichsbeginn dahinter) und endet nach [`LOOP_HEAD_MS`], spätestens am Ende des Bereichs.
+/// `None`, wenn der Bereich die Schleife nicht trifft.
+fn head_span(
+    rate: u32,
+    (start, len, offset): (u64, u64, u64),
+    (loop_start, loop_end): (u64, u64),
+) -> Option<(u64, usize)> {
+    let end = start.saturating_add(len);
+    if loop_start >= loop_end || start >= loop_end || end <= loop_start {
+        return None;
+    }
+    let first = start.max(loop_start);
+    let n = (u64::from(rate) * LOOP_HEAD_MS / 1000)
+        .min(end - first)
+        .min(loop_end - first);
+    (n > 0).then(|| (offset + (first - start), n as usize))
 }
 
 /// Blenden eines Clips in Samples relativ zum Bereichsbeginn. Beide Blendenden laufen über die
@@ -451,6 +484,32 @@ pub(crate) mod tests {
         add_clip(&mut p, 0, 1, (0, 960, 960), 0.0);
         let plan = plan_with(&p, &[], 96_000);
         assert_eq!(one_region(&plan).source_offset_samples, 32_000);
+    }
+
+    #[test]
+    fn head_span_starts_where_the_region_first_sounds_after_the_wrap() {
+        // 250 ms bei 48 kHz sind 12 000 Frames.
+        let lp = (10_000, 100_000);
+        // Bereich mit dem Schleifenanfang: Quelle ab Offset plus Abstand zum Beginn.
+        assert_eq!(
+            head_span(SR, (4_000, 200_000, 500), lp),
+            Some((6_500, 12_000))
+        );
+        // Bereich beginnt erst hinter dem Schleifenanfang: sein eigener Anfang.
+        assert_eq!(
+            head_span(SR, (20_000, 200_000, 500), lp),
+            Some((500, 12_000))
+        );
+        // Kurzer Bereich und kurze Schleife begrenzen den Kopf.
+        assert_eq!(head_span(SR, (20_000, 3_000, 0), lp), Some((0, 3_000)));
+        assert_eq!(
+            head_span(SR, (0, 50_000, 0), (10_000, 14_000)),
+            Some((10_000, 4_000))
+        );
+        // Vor oder hinter der Schleife: kein Kopf.
+        assert_eq!(head_span(SR, (0, 10_000, 0), lp), None);
+        assert_eq!(head_span(SR, (100_000, 5_000, 0), lp), None);
+        assert_eq!(head_span(SR, (0, 50_000, 0), (5, 5)), None);
     }
 
     #[test]

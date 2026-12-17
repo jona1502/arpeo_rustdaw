@@ -184,6 +184,43 @@ mod tests {
     }
 
     #[test]
+    fn loop_wrap_in_a_streamed_clip_plays_at_once_from_the_head() {
+        let dir = temp_dir("loophead");
+        let path = write_fixture(&dir, "long.wav", SR, FRAMES);
+        let mut p = project(120.0);
+        // Zwei Sekunden Clip, Schleife von 0,5 s bis 1 s (Wechsel bei Frame 48 000).
+        add_clip(&mut p, 0, 1, (0, 3840, 0), 0.0);
+        p.loop_range = Some((rustdaw_model::Tick(960), rustdaw_model::Tick(1920)));
+        let render = |threshold: f64| {
+            let l = loaded(&path, threshold);
+            let plan = build_plan(1, SR, &p, &[], |a| l.source(a));
+            let (mut e, mut tx) = demo_engine(SR as f32);
+            tx.send(Command::SetMaster(1.0)).unwrap();
+            tx.set_plan(Box::new(plan)).unwrap();
+            tx.send(Command::SetLoop { on: true }).unwrap();
+            e.render(&mut [0.0; 2]);
+            std::thread::sleep(Duration::from_millis(300));
+            tx.send(Command::Play).unwrap();
+            let mut out = vec![0.0f32; 2 * 110_000];
+            for b in out.chunks_mut(2 * 256) {
+                e.render(b);
+            }
+            out
+        };
+        let mem = render(100.0);
+        let streamed = render(1.0);
+        assert!(mem.iter().map(|v| v.abs()).sum::<f32>() > 100.0);
+        // Nach der Überblendung klingt der Schleifenanfang aus dem Kopf, ohne die rund 100 ms
+        // Stille einer Suche, bis zum Ende des Kopfes (12 000 Frames).
+        for wrap in [48_000usize, 72_000] {
+            let (from, to) = (2 * (wrap + 300), 2 * (wrap + 11_000));
+            assert!(streamed[from..to].iter().map(|v| v.abs()).sum::<f32>() > 50.0);
+            assert_eq!(mem[from..to], streamed[from..to], "Wechsel bei {wrap}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn source_open_shares_buffers_and_opens_streams_per_region() {
         let dir = temp_dir("open");
         let path = write_fixture(&dir, "long.wav", SR, FRAMES);
