@@ -74,7 +74,28 @@ impl TimelineView {
 
     /// Ob ein Punkt bei `y` in der sichtbaren Akkord Spur liegt.
     pub(super) fn is_chord_lane(&self, y: f32) -> bool {
-        self.chord_on && lane_contains(y, self.header_h(), CHORD_LANE_H)
+        self.chord_on && lane_contains(y, self.header_h() - self.master_lane_h, CHORD_LANE_H)
+    }
+
+    /// Ob die Master Spur an ist.
+    pub fn master_lane_on(&self) -> bool {
+        self.master_lane_h > 0.0
+    }
+
+    /// Schaltet die leere Master Spur unter dem Kopf ein oder aus. Sie ist eine Spurzeile hoch,
+    /// damit die Zeilen der Spurliste (mit der Master Zeile) bündig bleiben.
+    pub fn set_master_lane(&mut self, on: bool, cx: &mut Context<Self>) {
+        let h = if on { crate::design::TRACK_ROW_H } else { 0.0 };
+        if self.master_lane_h != h {
+            self.master_lane_h = h;
+            self.scroll_y = self.clamped_scroll(self.scroll_y);
+            cx.notify();
+        }
+    }
+
+    /// Ob ein Punkt bei `y` in der Master Spur liegt.
+    pub(super) fn is_master_lane(&self, y: f32) -> bool {
+        lane_contains(y, self.header_h(), self.master_lane_h)
     }
 
     /// Mausdruck in der Spur: ein Klick setzt den Abspielkopf (auf das Raster), ein Doppelklick

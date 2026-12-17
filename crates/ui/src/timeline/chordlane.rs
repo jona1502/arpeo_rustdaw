@@ -10,6 +10,7 @@ use rustdaw_model::{Project, TempoMap, Tick, TrackId, TrackKind};
 
 use super::looprange::LoopRange;
 use crate::chords::{ChordBlock, ChordReport, ChordRequest, blocks};
+use crate::design::{CHORD_LANE_H, HEADER_H};
 
 /// Alle Audio Spuren in Spurreihenfolge, als Auswahl für die Bezugsspur.
 pub fn audio_tracks(project: &Project) -> Vec<(TrackId, String)> {
@@ -105,6 +106,13 @@ pub fn in_lane(y: f32, header_h: f32, lane_h: f32) -> bool {
     lane_h > 0.0 && y >= header_h - lane_h && y < header_h
 }
 
+/// Höhe des Kopfbereichs über den Spurzeilen: Lineal und Sektionen, bei eingeschalteter
+/// Akkord Spur diese, bei eingeschalteter Master Spur darunter eine Spurzeile (`master_lane_h`,
+/// sonst 0). Die Spurliste legt ihre Zeilen auf dieselbe Höhe (siehe `song::master_row`).
+pub fn header_height(chord_on: bool, master_lane_h: f32) -> f32 {
+    HEADER_H + if chord_on { CHORD_LANE_H } else { 0.0 } + master_lane_h.max(0.0)
+}
+
 /// Zuverlässigkeit als Text, etwa "85 %".
 pub fn confidence_text(confidence: f32) -> String {
     let c = if confidence.is_nan() { 0.0 } else { confidence };
@@ -113,6 +121,30 @@ pub fn confidence_text(confidence: f32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_header_grows_by_the_chord_lane_and_the_master_lane() {
+        use crate::design::TRACK_ROW_H;
+        assert_eq!(header_height(false, 0.0), HEADER_H);
+        assert_eq!(header_height(true, 0.0), HEADER_H + CHORD_LANE_H);
+        assert_eq!(header_height(false, TRACK_ROW_H), HEADER_H + TRACK_ROW_H);
+        assert_eq!(
+            header_height(true, TRACK_ROW_H),
+            HEADER_H + CHORD_LANE_H + TRACK_ROW_H
+        );
+        assert_eq!(header_height(false, -3.0), HEADER_H, "negativ zählt nicht");
+    }
+
+    #[test]
+    fn the_chord_lane_sits_above_the_master_lane() {
+        use crate::design::TRACK_ROW_H;
+        let h = header_height(true, TRACK_ROW_H);
+        let chord_bottom = h - TRACK_ROW_H;
+        assert!(in_lane(chord_bottom - 1.0, chord_bottom, CHORD_LANE_H));
+        assert!(!in_lane(chord_bottom, chord_bottom, CHORD_LANE_H));
+        assert!(in_lane(chord_bottom, h, TRACK_ROW_H));
+        assert!(!in_lane(h, h, TRACK_ROW_H));
+    }
+
     use super::*;
     use crate::chords::ChordSpan;
     use rustdaw_model::{Rgb, Track};

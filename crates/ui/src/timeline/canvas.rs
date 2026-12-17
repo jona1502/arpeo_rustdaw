@@ -101,6 +101,8 @@ pub struct TimelineInput {
     pub snap: Snap,
     /// Höhe des Kopfbereichs über den Zeilen, siehe [`super::arrange::header_h`].
     pub header_h: f32,
+    /// Höhe der leeren Master Spur am Ende des Kopfbereichs, 0 wenn aus.
+    pub master_lane_h: f32,
     /// Sektionen während des Ziehens, sonst die des Projekts.
     pub arrange: Option<ArrangePreview>,
     /// Vorschauen der gezogenen Clips (einer, bei einer Gruppe alle gewählten). Ein Clip steht
@@ -1163,6 +1165,18 @@ fn paint_header(
 
     if let Some(chords) = &input.chords {
         paint_chord_lane(chords, input, viewport, frame, window, cx);
+    }
+    if input.master_lane_h > 0.0 {
+        // Leere Spur der Master Zeile: nur Fläche und Trennlinie, es liegen keine Clips darin.
+        let top = input.header_h - input.master_lane_h;
+        window.paint_quad(fill(
+            frame.bounds(Rect::new(0.0, top, w, input.master_lane_h)),
+            hsla(t.surface),
+        ));
+        window.paint_quad(fill(
+            frame.bounds(Rect::new(0.0, input.header_h - 1.0, w, 1.0)),
+            hsla(t.border),
+        ));
     }
 }
 

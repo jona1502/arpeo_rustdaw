@@ -37,8 +37,8 @@ use crate::commands::{
     VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
     VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
     VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    VIEW_TOGGLE_TRANSIENTS, default_registry,
+    VIEW_TOGGLE_MASTER_TRACK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -750,6 +750,21 @@ impl Shell {
                 SongEvent::SetSend(edit) => shell.state.record(*edit),
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Volume(edit) => shell.state.record(edit.clone()),
+                SongEvent::OpenMasterEffect { slot } => {
+                    shell.effects.request((InsertOwner::Master, *slot));
+                    cx.notify();
+                }
+                SongEvent::MasterInsert { slot, choice } => shell.apply_mixer(
+                    &MixerEvent::MasterInsert {
+                        slot: *slot,
+                        choice: *choice,
+                    },
+                    cx,
+                ),
+                SongEvent::MasterBypass { slot } => {
+                    shell.apply_mixer(&MixerEvent::MasterBypass { slot: *slot }, cx)
+                }
+                SongEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
                 SongEvent::DetectTempo(Some(path)) => {
                     shell.detect_tempo(std::slice::from_ref(path), cx)
                 }
@@ -1784,6 +1799,9 @@ impl Shell {
         let master = self.chrome.master_db;
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_master_db(master, cx));
+        // Die Master Zeile der Spurliste zeigt denselben Pegel.
+        self.song_page
+            .update(cx, |page, cx| page.set_master_db(master, cx));
         if let Some(cmd) = cmd {
             self.state.send_command(cmd);
             self.forward_events(cx);
@@ -1885,6 +1903,9 @@ impl Shell {
             VIEW_TOGGLE_CHORD_TRACK if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.toggle_chord_lane(cx)),
+            VIEW_TOGGLE_MASTER_TRACK if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.toggle_master_track(cx)),
             EDIT_SPLIT_TRANSIENTS if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.split_at_transients(cx)),
