@@ -10,6 +10,7 @@ use super::view::MixerEvent;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
+use crate::mixer::master::SetMasterSlotEdit;
 use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
@@ -35,6 +36,8 @@ pub enum MixerEdit {
     Send(SetSendEdit),
     /// Ein Insert im Stack des Inspektors verschieben.
     Reorder(ReorderSlotEdit),
+    /// Einsetzen, Entfernen oder Bypass eines Master Inserts.
+    Master(SetMasterSlotEdit),
 }
 
 impl MixerEdit {
@@ -105,6 +108,7 @@ impl MixerEdit {
             MixerEvent::SendMute { track, slot, mute } => {
                 change_send(project, track, slot, |s| s.mute = mute)?
             }
+            MixerEvent::MasterInsert { .. } | MixerEvent::MasterBypass { .. } => return None,
         };
         Some(edit)
     }
@@ -124,6 +128,7 @@ impl MixerEdit {
             MixerEdit::Color(e) => e,
             MixerEdit::Send(e) => e,
             MixerEdit::Reorder(e) => e,
+            MixerEdit::Master(e) => e,
         }
     }
 }
@@ -256,6 +261,53 @@ mod tests {
             slot: 0,
         };
         assert_eq!(MixerEdit::from_event(&p, &event), None);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn master_insert_and_bypass_events_become_master_slot_edits() {
+        use rustdaw_model::Slot;
+        let mut p = drums();
+        let set = MixerEvent::MasterInsert {
+            slot: 9,
+            choice: InsertChoice::Effect(1),
+        };
+        let edit = MixerEdit::from_event(&p, &set).expect("edit");
+        assert!(matches!(edit, MixerEdit::Master(_)));
+        edit.apply_project(&mut p);
+        assert_eq!(
+            p.master_inserts[9],
+            Slot::Plugin {
+                name: EFFECTS[1].short.into(),
+                bypass: false
+            }
+        );
+        let bypass = MixerEvent::MasterBypass { slot: 9 };
+        MixerEdit::from_event(&p, &bypass)
+            .expect("bypass")
+            .apply_project(&mut p);
+        assert!(matches!(
+            p.master_inserts[9],
+            Slot::Plugin { bypass: true, .. }
+        ));
+        let remove = MixerEvent::MasterInsert {
+            slot: 9,
+            choice: InsertChoice::Remove,
+        };
+        MixerEdit::from_event(&p, &remove)
+            .expect("remove")
+            .apply_project(&mut p);
+        assert_eq!(p.master_inserts[9], Slot::Empty);
+        // Die Spur bleibt unberührt, leere und fremde Plätze geben nichts.
+        assert!(p.tracks[0].inserts.iter().all(|s| *s == Slot::Empty));
+        assert_eq!(
+            MixerEdit::from_event(&p, &MixerEvent::MasterBypass { slot: 9 }),
+            None
+        );
+        assert_eq!(
+            MixerEdit::from_event(&p, &MixerEvent::MasterBypass { slot: 10 }),
+            None
+        );
     }
 
     #[test]

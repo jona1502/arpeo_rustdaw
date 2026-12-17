@@ -1503,6 +1503,7 @@ impl Shell {
             MixerEdit::Color(e) => self.state.record(e),
             MixerEdit::Send(e) => self.state.record(e),
             MixerEdit::Reorder(e) => self.state.record(e),
+            MixerEdit::Master(e) => self.state.record(e),
         }
         cx.notify();
     }

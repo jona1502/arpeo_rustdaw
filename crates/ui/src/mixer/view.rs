@@ -224,6 +224,18 @@ pub enum MixerEvent {
         /// Neuer Wert.
         mute: bool,
     },
+    /// Im Menü eines Master Platzes wurde etwas gewählt.
+    MasterInsert {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+        /// Die Wahl.
+        choice: InsertChoice,
+    },
+    /// Der Ring eines belegten Master Platzes wurde geklickt: Bypass umlegen.
+    MasterBypass {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+    },
 }
 
 /// Das offene Menü an einem Insert Platz.
