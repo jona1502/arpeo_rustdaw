@@ -225,6 +225,7 @@ pub fn run_with_detector(
             clip_loads: Rc::new(song::clip_load::NoLoads),
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
+            freezer: Arc::new(song::freeze::NoFreezer),
         },
     );
 }
@@ -256,6 +257,8 @@ pub struct Ports {
     /// Zeit Dehnung für "Clip an Projekt Tempo anpassen" (siehe
     /// [`song::stretch::ClipStretcher`]).
     pub stretcher: Arc<dyn song::stretch::ClipStretcher>,
+    /// Rendert Spuren offline für "Spur einfrieren" (siehe [`song::freeze::TrackFreezer`]).
+    pub freezer: Arc<dyn song::freeze::TrackFreezer>,
 }
 
 impl Default for Ports {
@@ -274,6 +277,7 @@ impl Default for Ports {
             clip_loads: Rc::new(song::clip_load::NoLoads),
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
+            freezer: Arc::new(song::freeze::NoFreezer),
         }
     }
 }
@@ -298,6 +302,7 @@ pub fn run_with_ports(
         clip_loads,
         chords,
         stretcher,
+        freezer,
     } = ports;
     application()
         .with_assets(assets::Assets)
@@ -334,6 +339,7 @@ pub fn run_with_ports(
                         shell.set_clip_load_port(clip_loads);
                         shell.set_chord_analyzer(chords, cx);
                         shell.set_clip_stretcher(stretcher, cx);
+                        shell.set_track_freezer(freezer, cx);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

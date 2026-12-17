@@ -31,6 +31,9 @@ pub struct FrozenTrack {
     pub path: PathBuf,
     /// Hash des Inhalts beim Einfrieren (siehe [`track_hash`]).
     pub hash: u64,
+    /// Tempo der Transportleiste beim Einfrieren, als Bits. Die Datei hat feste Sekunden, bei
+    /// einem anderen Tempo lägen die Clips der anderen Spuren woanders.
+    pub bpm_bits: u32,
     /// Länge der Datei in Frames.
     pub frames: u64,
     /// Abtastrate der Datei.
@@ -71,34 +74,34 @@ impl FrozenTracks {
         self.map.get(&track)
     }
 
-    /// Ob die Spur eingefroren ist und die Datei noch zu ihrem Inhalt passt.
-    pub fn is_frozen(&self, project: &Project, track: TrackId) -> bool {
-        self.map
-            .get(&track)
-            .is_some_and(|f| track_hash(project, track) == Some(f.hash))
+    /// Ob die Spur eingefroren ist und die Datei noch zu ihrem Inhalt und dem Tempo `bpm` passt.
+    pub fn is_frozen(&self, project: &Project, track: TrackId, bpm: f32) -> bool {
+        self.map.get(&track).is_some_and(|f| {
+            f.bpm_bits == bpm.to_bits() && track_hash(project, track) == Some(f.hash)
+        })
     }
 
-    /// Ob die Spur einen Eintrag hat, dessen Inhalt sich seither geändert hat.
-    pub fn is_stale(&self, project: &Project, track: TrackId) -> bool {
-        self.map.contains_key(&track) && !self.is_frozen(project, track)
+    /// Ob die Spur einen Eintrag hat, dessen Inhalt oder Tempo sich seither geändert hat.
+    pub fn is_stale(&self, project: &Project, track: TrackId, bpm: f32) -> bool {
+        self.map.contains_key(&track) && !self.is_frozen(project, track, bpm)
     }
 
     /// Die Spuren, die jetzt eingefroren sind.
-    pub fn frozen_ids(&self, project: &Project) -> HashSet<TrackId> {
+    pub fn frozen_ids(&self, project: &Project, bpm: f32) -> HashSet<TrackId> {
         self.map
             .keys()
             .copied()
-            .filter(|t| self.is_frozen(project, *t))
+            .filter(|t| self.is_frozen(project, *t, bpm))
             .collect()
     }
 
-    /// Die Spuren mit veraltetem Eintrag.
-    pub fn stale_ids(&self, project: &Project) -> Vec<TrackId> {
+    /// Die Spuren mit veraltetem Eintrag, nach Kennung sortiert.
+    pub fn stale_ids(&self, project: &Project, bpm: f32) -> Vec<TrackId> {
         let mut ids: Vec<TrackId> = self
             .map
             .keys()
             .copied()
-            .filter(|t| self.is_stale(project, *t))
+            .filter(|t| self.is_stale(project, *t, bpm))
             .collect();
         ids.sort();
         ids
@@ -180,19 +183,21 @@ pub fn freeze_blocker(
     None
 }
 
-/// Ersetzt jede eingefrorene Spur (Hash passt) durch einen Clip der gerenderten Datei und leere
-/// Insert Plätze und trägt die Datei in `assets` ein. Alles andere der Spur bleibt: Fader, Pan,
-/// Mute, Solo, Ausgang, Sends. Gibt die ersetzten Spuren zurück.
+/// Ersetzt jede Spur aus `valid` (siehe [`FrozenTracks::frozen_ids`], vom Projekt der Seite
+/// gerechnet, nicht vom Song Stand mit dem Tempo der Transportleiste) durch einen Clip der
+/// gerenderten Datei und leere Insert Plätze und trägt die Datei in `assets` ein. Alles andere
+/// der Spur bleibt: Fader, Pan, Mute, Solo, Ausgang, Sends. Gibt die ersetzten Spuren zurück.
 pub fn apply(
     project: &mut Project,
     assets: &mut Vec<AssetSource>,
     frozen: &FrozenTracks,
+    valid: &HashSet<TrackId>,
 ) -> Vec<TrackId> {
     let ids: Vec<TrackId> = project
         .tracks
         .iter()
         .map(|t| t.id)
-        .filter(|id| frozen.is_frozen(project, *id))
+        .filter(|id| valid.contains(id) && frozen.get(*id).is_some())
         .collect();
     if ids.is_empty() {
         return ids;
@@ -408,6 +413,7 @@ mod tests {
             FrozenTrack {
                 path: PathBuf::from("/x/frozen.wav"),
                 hash: track_hash(p, TrackId(id)).unwrap(),
+                bpm_bits: 120.0f32.to_bits(),
                 frames: 96_000,
                 sample_rate: 48_000,
             },
@@ -457,17 +463,22 @@ mod tests {
     fn an_edit_makes_the_entry_stale_and_an_undo_revives_it() {
         let p = project();
         let frozen = frozen_for(&p, 1);
-        assert!(frozen.is_frozen(&p, TrackId(1)));
-        assert!(!frozen.is_stale(&p, TrackId(1)));
+        assert!(frozen.is_frozen(&p, TrackId(1), 120.0));
+        assert!(!frozen.is_stale(&p, TrackId(1), 120.0));
         let mut edited = p.clone();
         edited.tracks[0].clips[1].length = Tick(1);
-        assert!(!frozen.is_frozen(&edited, TrackId(1)));
-        assert!(frozen.is_stale(&edited, TrackId(1)));
-        assert_eq!(frozen.stale_ids(&edited), vec![TrackId(1)]);
-        assert!(frozen.frozen_ids(&edited).is_empty());
-        assert!(frozen.is_frozen(&p, TrackId(1)), "zurück auf den Stand");
+        assert!(!frozen.is_frozen(&edited, TrackId(1), 120.0));
+        assert!(frozen.is_stale(&edited, TrackId(1), 120.0));
+        assert_eq!(frozen.stale_ids(&edited, 120.0), vec![TrackId(1)]);
+        assert!(frozen.frozen_ids(&edited, 120.0).is_empty());
         assert!(
-            !frozen.is_frozen(&p, TrackId(2)),
+            frozen.is_frozen(&p, TrackId(1), 120.0),
+            "zurück auf den Stand"
+        );
+        // Ein anderes Tempo der Transportleiste macht die Datei ebenfalls ungültig.
+        assert!(frozen.is_stale(&p, TrackId(1), 121.0));
+        assert!(
+            !frozen.is_frozen(&p, TrackId(2), 120.0),
             "andere Spur ohne Eintrag"
         );
     }
@@ -483,7 +494,7 @@ mod tests {
             duration_seconds: 1.0,
             nominal_ticks: Tick(960),
         }];
-        let done = apply(&mut q, &mut assets, &frozen);
+        let done = apply(&mut q, &mut assets, &frozen, &frozen.frozen_ids(&p, 120.0));
         assert_eq!(done, vec![TrackId(1)]);
         let t = &q.tracks[0];
         assert_eq!(t.clips.len(), 1);
@@ -523,7 +534,8 @@ mod tests {
         edited.tracks[0].clips[0].start = Tick(5);
         let mut q = edited.clone();
         let mut assets = Vec::new();
-        assert!(apply(&mut q, &mut assets, &frozen).is_empty());
+        let valid = frozen.frozen_ids(&edited, 120.0);
+        assert!(apply(&mut q, &mut assets, &frozen, &valid).is_empty());
         assert_eq!(q, edited);
         assert!(assets.is_empty());
     }
@@ -533,11 +545,17 @@ mod tests {
         let p = project();
         let mut frozen = frozen_for(&p, 1);
         let mut q = p.clone();
-        apply(&mut q, &mut Vec::new(), &frozen);
+        apply(
+            &mut q,
+            &mut Vec::new(),
+            &frozen,
+            &frozen.frozen_ids(&p, 120.0),
+        );
         assert_ne!(q, p);
         assert!(frozen.remove(TrackId(1)).is_some());
         let mut again = p.clone();
-        assert!(apply(&mut again, &mut Vec::new(), &frozen).is_empty());
+        let valid = frozen.frozen_ids(&p, 120.0);
+        assert!(apply(&mut again, &mut Vec::new(), &frozen, &valid).is_empty());
         assert_eq!(again, p, "ohne Eintrag bleibt das Projekt wie es ist");
     }
 

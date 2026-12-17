@@ -25,6 +25,7 @@
 //! * [`TimelineInput`] hält das Projekt als `Arc`, ein Frame kopiert nur den Zeiger.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,7 +34,9 @@ use gpui::{
     PathBuilder, Pixels, Point, SharedString, Styled, TextAlign, TextRun, Window, canvas, fill,
     font, point, px, quad, size, transparent_black,
 };
-use rustdaw_model::{Clip, ClipContent, ClipId, Fades, Project, Rgb, Tick, TimeSig, Track};
+use rustdaw_model::{
+    Clip, ClipContent, ClipId, Fades, Project, Rgb, Tick, TimeSig, Track, TrackId,
+};
 
 use super::arrange::{ArrangePreview, HINT_X, section_hint};
 use super::edit::Preview;
@@ -131,6 +134,8 @@ pub struct TimelineInput {
     pub load_phase: f32,
     /// Einsätze der Clips auf der Zeitleiste, wenn die Anzeige an ist.
     pub transients: Option<Arc<TransientMap>>,
+    /// Eingefrorene Spuren (ADR 0043): ihre Clips liegen eisblau getönt.
+    pub frozen: Arc<HashSet<TrackId>>,
     /// Die Akkord Spur, wenn sie an ist.
     pub chords: Option<ChordLaneInput>,
 }
@@ -346,6 +351,9 @@ fn paint_rows(
                 paint_transients(map.clip(clip.id), rect, viewport, t, frame, window);
             }
             tooltip = paint_load_state(input, clip, rect, frame, window, cx).or(tooltip);
+            if input.frozen.contains(&track.id) {
+                paint_frozen(rect, t, frame, window, cx);
+            }
         }
         // Die Vorschau liegt als oberster Clip auf ihrer Zielspur.
         for (_, clip) in ghosts.iter().filter(|(pv, _)| pv.track == track.id) {
@@ -582,6 +590,38 @@ fn paint_load_state(
         }
     }
     None
+}
+
+/// Deckkraft der Tönung über dem Clip einer eingefrorenen Spur.
+const FROZEN_TINT_ALPHA: f32 = 0.16;
+/// Zeichen der Marke an eingefrorenen Clips und Spurköpfen.
+pub const FREEZE_MARK: &str = "\u{2744}";
+
+/// Tönung und Schneeflocke über einem Clip einer eingefrorenen Spur (ADR 0043).
+fn paint_frozen(rect: Rect, t: &Theme, frame: &Frame, window: &mut Window, cx: &mut App) {
+    let bounds = frame.bounds(rect);
+    window.paint_quad(quad(
+        bounds,
+        Corners::all(px(CLIP_RADIUS)),
+        hsla(t.accent).opacity(FROZEN_TINT_ALPHA),
+        Edges::default(),
+        transparent_black(),
+        BorderStyle::Solid,
+    ));
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        paint_text(
+            &SharedString::new_static(FREEZE_MARK),
+            FONT_LABEL,
+            FontWeight::MEDIUM,
+            hsla(t.accent),
+            frame.pt(
+                rect.right() - LOAD_LABEL_PAD - FONT_LABEL,
+                rect.y + LOAD_LABEL_PAD + FONT_LABEL / 2.0,
+            ),
+            window,
+            cx,
+        );
+    });
 }
 
 /// Innenabstand des Tooltips in Pixel.

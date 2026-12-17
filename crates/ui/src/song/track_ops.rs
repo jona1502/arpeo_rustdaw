@@ -448,6 +448,10 @@ pub enum TrackMenuItem {
     Duplicate,
     /// Spur samt Clips entfernen.
     Delete,
+    /// Spur offline rendern und die Datei statt Clips und Inserts spielen (ADR 0043).
+    Freeze,
+    /// Die eingefrorene Spur wieder live spielen.
+    Unfreeze,
 }
 
 impl TrackMenuItem {
@@ -460,7 +464,17 @@ impl TrackMenuItem {
             Self::Rename => "Umbenennen",
             Self::Duplicate => "Duplizieren",
             Self::Delete => "Löschen",
+            Self::Freeze => "Spur einfrieren",
+            Self::Unfreeze => "Auftauen",
         }
+    }
+
+    /// Die Einträge des Menüs einer Spur: die drei festen und darunter je nach Zustand
+    /// "Spur einfrieren" oder "Auftauen".
+    pub fn for_track(frozen: bool) -> Vec<TrackMenuItem> {
+        let mut items = Self::ALL.to_vec();
+        items.push(if frozen { Self::Unfreeze } else { Self::Freeze });
+        items
     }
 }
 
@@ -1195,6 +1209,24 @@ mod tests {
     fn menu_items_in_order_with_labels() {
         let labels: Vec<&str> = TrackMenuItem::ALL.iter().map(|i| i.label()).collect();
         assert_eq!(labels, ["Umbenennen", "Duplizieren", "Löschen"]);
+    }
+
+    #[test]
+    fn the_freeze_entry_follows_the_state_of_the_track() {
+        let labels = |frozen| -> Vec<&'static str> {
+            TrackMenuItem::for_track(frozen)
+                .iter()
+                .map(|i| i.label())
+                .collect()
+        };
+        assert_eq!(
+            labels(false),
+            ["Umbenennen", "Duplizieren", "Löschen", "Spur einfrieren"]
+        );
+        assert_eq!(
+            labels(true),
+            ["Umbenennen", "Duplizieren", "Löschen", "Auftauen"]
+        );
     }
 
     #[test]

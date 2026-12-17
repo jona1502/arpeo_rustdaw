@@ -353,6 +353,8 @@ pub struct TimelineView {
     marker_drag: Option<markers::MarkerDragState>,
     /// Ladezustand der Audio Quellen aus der app, für die Ladeanzeige der Clips.
     clip_loads: Arc<ClipLoads>,
+    /// Eingefrorene Spuren, für die Tönung ihrer Clips.
+    frozen: Arc<std::collections::HashSet<TrackId>>,
     /// Beginn der Ladeanimation, ihre Phase rechnet ab hier.
     load_epoch: Instant,
     /// Die Transienten werden gezeigt, rasten ein und gelten für Teilen und Quantisieren.
@@ -383,6 +385,18 @@ impl TimelineView {
     pub fn set_clip_loads(&mut self, loads: Arc<ClipLoads>, cx: &mut Context<Self>) {
         self.clip_loads = loads;
         cx.notify();
+    }
+
+    /// Setzt die eingefrorenen Spuren: ihre Clips werden getönt (ADR 0043).
+    pub fn set_frozen(
+        &mut self,
+        frozen: Arc<std::collections::HashSet<TrackId>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.frozen != frozen {
+            self.frozen = frozen;
+            cx.notify();
+        }
     }
 
     /// Legt die Ansicht am Songanfang an: Standard Maßstab, Zeilenhöhe aus dem Entwurf, Snap 1/4,
@@ -430,6 +444,7 @@ impl TimelineView {
             markers: Markers::new(),
             marker_drag: None,
             clip_loads: Arc::new(ClipLoads::default()),
+            frozen: Arc::default(),
             load_epoch: Instant::now(),
             transient_on: false,
             transient_step: DEFAULT_STEP,
@@ -1856,6 +1871,7 @@ impl Render for TimelineView {
             load_phase: load_phase(self.load_epoch.elapsed()),
             transients: self.transient_on.then(|| self.transient_map.clone()),
             chords: self.chord_input(),
+            frozen: self.frozen.clone(),
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);

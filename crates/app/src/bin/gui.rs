@@ -32,6 +32,7 @@ use rustdaw_app::cached_probe::CachedProbe;
 use rustdaw_app::chord_decode::AnalysisChords;
 use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
+use rustdaw_app::freeze::FileFreezer;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::song_port;
 use rustdaw_app::stretch_file::{self, FileStretcher};
@@ -46,6 +47,7 @@ use rustdaw_ui::master_loudness::{MasterLoudness, NoLoudness};
 use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::song::clip_load::{ClipLoadPort, NoLoads};
+use rustdaw_ui::song::freeze::{NoFreezer, TrackFreezer};
 use rustdaw_ui::song::import::AudioProbe;
 use rustdaw_ui::song::publish::{NoSink, SongSink};
 use rustdaw_ui::song::stretch::{ClipStretcher, NoStretcher};
@@ -211,6 +213,11 @@ fn main() {
         Some(s) => Arc::new(s),
         None => Arc::new(NoStretcher),
     };
+    // Eingefrorene Spuren liegen ebenfalls im Datenordner. Ohne ihn friert nichts ein.
+    let freezer: Arc<dyn TrackFreezer> = match FileFreezer::for_user() {
+        Some(f) => Arc::new(f),
+        None => Arc::new(NoFreezer),
+    };
     rustdaw_ui::run_with_ports(
         link,
         rows,
@@ -228,6 +235,7 @@ fn main() {
             clip_loads,
             chords,
             stretcher,
+            freezer,
         },
     );
 }

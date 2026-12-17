@@ -643,6 +643,7 @@ mod ui_tests {
             FrozenTrack {
                 path: PathBuf::from("/x/f.wav"),
                 hash: track_hash(p, TrackId(0)).unwrap(),
+                bpm_bits: 120.0f32.to_bits(),
                 frames: 3 * SR as u64,
                 sample_rate: SR,
             },
@@ -683,7 +684,7 @@ mod ui_tests {
     fn frozen_plan(p: &Project, frozen: &FrozenTracks) -> (Project, Plan) {
         let mut q = p.clone();
         let mut assets = vec![sources()[0].clone()];
-        apply(&mut q, &mut assets, frozen);
+        apply(&mut q, &mut assets, frozen, &frozen.frozen_ids(p, 120.0));
         let mut timing = timings();
         for a in &assets {
             if a.id.0 > 3 {
