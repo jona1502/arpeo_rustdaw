@@ -8,6 +8,7 @@ pub mod plan;
 mod plan_mix;
 mod playback;
 pub mod position;
+mod stream;
 pub mod tap;
 
 pub use engine::{
@@ -20,8 +21,8 @@ pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
 pub use monitor::{MonitorControl, MonitorInput, MonitorStats};
 pub use notes::NOTE_VOICES;
 pub use plan::{
-    AudioRegion, ClipAudio, FadeShape, MAX_CLICK_FRAMES, MAX_COUNT_IN_SECONDS, NoteEvent, Plan,
-    PlanTrack, RegionFade, TempoSegment, TempoTable,
+    AudioRegion, ClipAudio, FadeShape, FrameSource, MAX_CLICK_FRAMES, MAX_COUNT_IN_SECONDS,
+    NoteEvent, Plan, PlanTrack, RegionFade, TempoSegment, TempoTable,
 };
 pub use plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 pub use position::{PositionReader, SongPosition};

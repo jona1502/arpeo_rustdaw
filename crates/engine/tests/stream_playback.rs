@@ -1,0 +1,256 @@
+//! Gestreamte Bereiche (ADR 0026, Nachtrag "Einbindung in den Plan"): derselbe Klang wie aus dem
+//! Speicher, Suche und Schleife nach der Quittung, Unterlauf bei stehendem Lese Thread.
+
+use rustdaw_engine::{
+    AudioRegion, ClipAudio, Command, CommandSender, Engine, FadeShape, FrameSource, Plan,
+    PlanTrack, RegionFade, TempoTable, demo_engine,
+};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+const SR: u32 = 48_000;
+const LEN: usize = 200_000;
+
+fn sig(i: usize) -> f32 {
+    0.05 + 0.2 * ((i * 7919) % 1000) as f32 / 1000.0
+}
+
+fn data() -> (Vec<f32>, Vec<f32>) {
+    (
+        (0..LEN).map(sig).collect(),
+        (0..LEN).map(|i| -0.5 * sig(i)).collect(),
+    )
+}
+
+/// Beobachtung und Steuerung einer Test Quelle von aussen.
+#[derive(Default)]
+struct Probe {
+    /// Zahl der angeforderten Suchen.
+    seeks: AtomicU64,
+    /// Zahl der Unterlaeufe.
+    underruns: AtomicU64,
+    /// Der "Lese Thread" steht: Suchen werden nicht quittiert, Lesen liefert nichts.
+    starved: AtomicBool,
+}
+
+/// Quelle aus dem Speicher mit dem Verhalten des echten Stroms: eine Suche gilt erst nach
+/// `ack_after` Abfragen von `ready` als quittiert.
+struct MemSource {
+    frames: Vec<f32>,
+    pos: u64,
+    want: Option<(u64, u32)>,
+    ack_after: u32,
+    probe: Arc<Probe>,
+}
+
+impl MemSource {
+    fn new(start: u64, ack_after: u32, probe: Arc<Probe>) -> Self {
+        let (l, r) = data();
+        Self {
+            frames: l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect(),
+            pos: start,
+            want: None,
+            ack_after,
+            probe,
+        }
+    }
+}
+
+impl FrameSource for MemSource {
+    fn position(&mut self) -> u64 {
+        self.pos
+    }
+
+    fn ready(&mut self) -> bool {
+        if let Some((target, polls)) = &mut self.want {
+            if self.probe.starved.load(Ordering::Relaxed) {
+                return false;
+            }
+            if *polls < self.ack_after {
+                *polls += 1;
+                return false;
+            }
+            self.pos = *target;
+            self.want = None;
+        }
+        true
+    }
+
+    fn seek(&mut self, frame: u64) {
+        self.probe.seeks.fetch_add(1, Ordering::Relaxed);
+        self.want = Some((frame, 0));
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> usize {
+        if self.probe.starved.load(Ordering::Relaxed) {
+            self.probe.underruns.fetch_add(1, Ordering::Relaxed);
+            return 0;
+        }
+        let at = self.pos as usize * 2;
+        let n = (out.len() / 2 * 2).min(self.frames.len().saturating_sub(at));
+        out[..n].copy_from_slice(&self.frames[at..at + n]);
+        self.pos += (n / 2) as u64;
+        n / 2
+    }
+}
+
+fn memory() -> Arc<ClipAudio> {
+    let (l, r) = data();
+    Arc::new(ClipAudio::new(l, r))
+}
+
+fn streamed(start: u64, ack_after: u32, probe: &Arc<Probe>) -> Arc<ClipAudio> {
+    Arc::new(ClipAudio::streamed(
+        LEN,
+        Box::new(MemSource::new(start, ack_after, Arc::clone(probe))),
+        Box::new(()),
+    ))
+}
+
+fn fade() -> RegionFade {
+    RegionFade {
+        in_len: 300,
+        out_len: 500,
+        out_from: 2_500,
+        shape: FadeShape::EqualPower,
+    }
+}
+
+fn region(audio: Arc<ClipAudio>, offset: u64, len: u64, fade: RegionFade) -> AudioRegion {
+    AudioRegion {
+        start_sample: 1_000,
+        len_samples: len,
+        source_offset_samples: offset,
+        gain: 0.8,
+        fade,
+        track: 0,
+        audio,
+    }
+}
+
+fn setup(r: AudioRegion, loop_range: Option<(u64, u64)>) -> (Engine, CommandSender) {
+    let (mut e, mut tx) = demo_engine(SR as f32);
+    let mut p = Plan::new(1, SR);
+    p.tempo = TempoTable::constant(1.0);
+    p.tracks = vec![PlanTrack::default()];
+    p.regions = vec![r];
+    p.loop_range = loop_range;
+    tx.send(Command::SetMaster(1.0)).unwrap();
+    tx.set_plan(Box::new(p)).unwrap();
+    if loop_range.is_some() {
+        tx.send(Command::SetLoop { on: true }).unwrap();
+    }
+    e.render(&mut [0.0; 2]);
+    (e, tx)
+}
+
+fn render(e: &mut Engine, frames: usize, block: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; 2 * frames];
+    for b in out.chunks_mut(2 * block) {
+        e.render(b);
+    }
+    out
+}
+
+fn energy(x: &[f32]) -> f32 {
+    x.iter().map(|v| v.abs()).sum()
+}
+
+#[test]
+fn streamed_region_is_bit_identical_with_offset_and_fades() {
+    for block in [1usize, 37, 256, 1000] {
+        let probe = Arc::new(Probe::default());
+        // Quelle steht schon am Offset, wie nach einem Voraus Suchen der Steuerseite.
+        let (mut a, mut ta) = setup(region(memory(), 777, 3_000, fade()), None);
+        let (mut b, mut tb) = setup(region(streamed(777, 0, &probe), 777, 3_000, fade()), None);
+        ta.send(Command::Play).unwrap();
+        tb.send(Command::Play).unwrap();
+        let x = render(&mut a, 6_000, block);
+        let y = render(&mut b, 6_000, block);
+        assert!(energy(&x) > 100.0, "Referenz ist nicht still");
+        assert_eq!(x, y, "Block {block}");
+        assert_eq!(probe.seeks.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn seek_into_streamed_region_matches_memory_after_acknowledgement() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let (mut a, mut ta) = setup(region(memory(), 0, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(
+        region(streamed(0, 3, &probe), 0, len, RegionFade::NONE),
+        None,
+    );
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let _ = (render(&mut a, 3_000, 256), render(&mut b, 3_000, 256));
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Seek { tick: 40_000 }).unwrap();
+    }
+    let x = render(&mut a, 20_000, 256);
+    let y = render(&mut b, 20_000, 256);
+    assert!(
+        probe.seeks.load(Ordering::Relaxed) >= 1,
+        "Suche angefordert"
+    );
+    // Bis zur Quittung (Einblenden, Vorlauf der Suche) darf es still sein, nie falsch.
+    let cut = 10_000 * 2;
+    assert_eq!(x[cut..], y[cut..]);
+    assert!(energy(&y[cut..]) > 100.0);
+    assert!(
+        y[..cut]
+            .chunks(2)
+            .zip(x[..cut].chunks(2))
+            .all(|(g, e)| g == [0.0, 0.0] || g == e),
+        "vor der Quittung nur Stille oder die richtigen Samples"
+    );
+}
+
+#[test]
+fn loop_wraps_into_streamed_region() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let lp = Some((1_000, 31_000));
+    let (mut a, mut ta) = setup(region(memory(), 0, len, RegionFade::NONE), lp);
+    let (mut b, mut tb) = setup(region(streamed(0, 2, &probe), 0, len, RegionFade::NONE), lp);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let x = render(&mut a, 100_000, 256);
+    let y = render(&mut b, 100_000, 256);
+    assert!(
+        probe.seeks.load(Ordering::Relaxed) >= 2,
+        "je Runde eine Suche"
+    );
+    // Jede Runde hat ihren Anfang verloren (Vorlauf der Suche), der Rest klingt gleich.
+    for round in 1..3 {
+        let from = (round * 30_000 + 12_000) * 2;
+        let to = ((round + 1) * 30_000) * 2;
+        assert_eq!(x[from..to], y[from..to], "Runde {round}");
+    }
+}
+
+#[test]
+fn underrun_is_counted_and_silent_while_worker_is_paused() {
+    let probe = Arc::new(Probe::default());
+    let (mut b, mut tb) = setup(
+        region(streamed(0, 0, &probe), 0, 100_000, RegionFade::NONE),
+        None,
+    );
+    tb.send(Command::Play).unwrap();
+    let ok = render(&mut b, 4_000, 256);
+    assert!(energy(&ok) > 10.0);
+    probe.starved.store(true, Ordering::Relaxed);
+    let silent = render(&mut b, 4_000, 256);
+    // Die Engine hat Latenz (Begrenzer), der Anfang des Abschnitts ist noch das Ende davor.
+    assert_eq!(energy(&silent[1_000..]), 0.0);
+    assert!(probe.underruns.load(Ordering::Relaxed) > 0);
+    probe.starved.store(false, Ordering::Relaxed);
+    let back = render(&mut b, 30_000, 256);
+    assert!(
+        energy(&back[40_000..]) > 10.0,
+        "spielt nach dem Unterlauf weiter"
+    );
+}

@@ -41,12 +41,31 @@ const MAX_PITCH: u8 = 127;
 /// Spielraum der Gleitkomma Rechnung beim Runden zwischen Tick und Sample.
 const EPS: f64 = 1e-6;
 
-/// Eine Audio Quelle: Stereo, getrennte Kanaele, Rate der Engine, unveraenderlich.
+/// Quelle eines gestreamten Bereichs (ADR 0026, Nachtrag "Einbindung in den Plan"): liefert
+/// verschraenktes Stereo der Engine Rate der Reihe nach. Alle Methoden laufen im Audio Thread,
+/// sie duerfen nicht allokieren, sperren oder warten. Die `io` Seite stellt einen Adapter fuer
+/// ihren `StreamReader`, Tests eine Quelle aus dem Speicher.
+pub trait FrameSource: Send {
+    /// Position des naechsten Frames, den `read` liefert.
+    fn position(&mut self) -> u64;
+    /// Ob keine Suche aussteht. Davor liefert `read` nichts, `position` ist noch die alte.
+    fn ready(&mut self) -> bool;
+    /// Fordert eine Suche an. Sie wirkt erst, wenn `ready` wieder `true` meldet.
+    fn seek(&mut self, frame: u64);
+    /// Liest hoechstens `out.len() / 2` Frames, liefert deren Zahl. Weniger als gefragt ist ein
+    /// Unterlauf oder das Dateiende.
+    fn read(&mut self, out: &mut [f32]) -> usize;
+}
+
+/// Eine Audio Quelle: Stereo, getrennte Kanaele, Rate der Engine, unveraenderlich. Entweder im
+/// Speicher ([`ClipAudio::new`]) oder gestreamt ([`ClipAudio::streamed`], dann hat jeder Bereich
+/// seine eigene Quelle, denn der Strom ist nur vorwaerts lesbar).
 ///
 /// Die Engine haengt nicht von `io` ab, die app wandelt `io::AudioBuffer` mit [`ClipAudio::new`].
 pub struct ClipAudio {
     left: Box<[f32]>,
     right: Box<[f32]>,
+    stream: Option<crate::stream::StreamCell>,
 }
 
 impl ClipAudio {
@@ -58,6 +77,7 @@ impl ClipAudio {
         Self {
             left: left.into_boxed_slice(),
             right: right.into_boxed_slice(),
+            stream: None,
         }
     }
 
@@ -66,13 +86,35 @@ impl ClipAudio {
         Self::new(samples.clone(), samples)
     }
 
+    /// Gestreamte Quelle von `frames` Frames. `keep_alive` lebt so lang wie die Quelle und wird
+    /// mit ihr ausserhalb des Audio Threads freigegeben (etwa der Lese Thread des Stroms).
+    pub fn streamed(
+        frames: usize,
+        source: Box<dyn FrameSource>,
+        keep_alive: Box<dyn std::any::Any + Send + Sync>,
+    ) -> Self {
+        Self {
+            left: Box::default(),
+            right: Box::default(),
+            stream: Some(crate::stream::StreamCell::new(frames, source, keep_alive)),
+        }
+    }
+
     /// Laenge in Frames.
     pub fn len(&self) -> usize {
-        self.left.len().min(self.right.len())
+        match &self.stream {
+            Some(s) => s.frames(),
+            None => self.left.len().min(self.right.len()),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Ob die Quelle gestreamt wird. Dann sind [`ClipAudio::left`] und [`ClipAudio::right`] leer.
+    pub fn is_streamed(&self) -> bool {
+        self.stream.is_some()
     }
 
     pub fn left(&self) -> &[f32] {
@@ -81,6 +123,10 @@ impl ClipAudio {
 
     pub fn right(&self) -> &[f32] {
         &self.right
+    }
+
+    pub(crate) fn stream(&self) -> Option<&crate::stream::StreamCell> {
+        self.stream.as_ref()
     }
 }
 
