@@ -52,6 +52,8 @@ pub mod smooth;
 pub mod svf;
 /// Subtraktiver Synth mit Stimmen, Filter, Huellkurven und LFO.
 pub mod synth;
+/// Zeit Dehnung (WSOLA), offline, ohne Tonhoehen Aenderung.
+pub mod timestretch;
 /// Stimmen Verwaltung mit fester Groesse und Stimmen Klau.
 pub mod voices;
 
