@@ -35,6 +35,8 @@ pub enum FxKind {
     Gate,
     /// De Esser.
     DeEsser,
+    /// Rauschunterdrückung.
+    Denoise,
 }
 
 /// Wie ein Parameter bedient wird.
@@ -100,9 +102,10 @@ impl FxParam {
 
 impl FxKind {
     /// Die Art zum Effektnamen im Modell ("EQ", "Comp", "Sat", "Delay", "Reverb", "Limiter",
-    /// "Chorus", "Flanger", "Phaser", "Bitcrusher", "Gate", "DeEss"), `None` für alle anderen Namen.
+    /// "Chorus", "Flanger", "Phaser", "Bitcrusher", "Gate", "DeEss", "Denoise"), `None` für alle anderen Namen.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
+            "Denoise" => Some(Self::Denoise),
             "EQ" => Some(Self::Eq),
             "Delay" => Some(Self::Delay),
             "Reverb" => Some(Self::Reverb),
@@ -133,6 +136,7 @@ impl FxKind {
             Self::Bitcrusher => BITCRUSHER.len(),
             Self::Gate => GATE.len(),
             Self::DeEsser => DEESSER.len(),
+            Self::Denoise => DENOISE.len(),
         }
     }
 
@@ -151,6 +155,7 @@ impl FxKind {
             Self::Bitcrusher => BITCRUSHER.get(index).copied(),
             Self::Gate => GATE.get(index).copied(),
             Self::DeEsser => DEESSER.get(index).copied(),
+            Self::Denoise => DENOISE.get(index).copied(),
         }
     }
 }
@@ -408,6 +413,12 @@ const BITCRUSHER: [FxParam; 3] = [
         KnobSpec::new(100.0, 192_000.0, 12_000.0, Mapping::Log, Unit::Hz),
     ),
     knob("Mix", percent(1.0, 1.0)),
+];
+
+/// Rauschunterdrückung: Stärke, Höhen schonen.
+const DENOISE: [FxParam; 2] = [
+    knob("Stärke", percent(0.5, 1.0)),
+    knob("Höhen schonen", percent(0.0, 1.0)),
 ];
 
 /// Gate: Schwelle, Tiefe, Verhältnis, Anstieg, Haltezeit, Rückstellung, Hysterese, Hochpass
@@ -839,5 +850,17 @@ mod tests {
         check(k, 6, (1.0, 1000.0, 50.0, Log, Ms));
         assert_eq!(choice(k, 7), (vec!["Wide", "Split"], vec![0.0, 1.0], 0));
         assert!(!toggle_default(k, 8), "Hörmodus startet aus");
+    }
+
+    #[test]
+    fn denoise_name_count_and_table_match_the_engine() {
+        assert_eq!(FxKind::from_name("Denoise"), Some(FxKind::Denoise));
+        let k = FxKind::Denoise;
+        assert_eq!(k.param_count(), 2);
+        assert!(k.param(1).is_some());
+        assert!(k.param(2).is_none());
+        assert_eq!(k.param(0).expect("Stärke").name, "Stärke");
+        check(k, 0, (0.0, 1.0, 0.5, Linear, Percent));
+        check(k, 1, (0.0, 1.0, 0.0, Linear, Percent));
     }
 }

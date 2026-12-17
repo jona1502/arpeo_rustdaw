@@ -27,6 +27,7 @@ pub fn insert_kind(kind: FxKind) -> InsertKind {
         FxKind::Bitcrusher => InsertKind::Bitcrusher,
         FxKind::Gate => InsertKind::Gate,
         FxKind::DeEsser => InsertKind::DeEsser,
+        FxKind::Denoise => InsertKind::Denoise,
     }
 }
 
