@@ -64,6 +64,13 @@ pub trait EngineLink: 'static {
         let _ = range;
     }
 
+    /// Schaltet das Mithören des Eingangs für die Plan Spur `track` (Index in
+    /// `Project::tracks`), ADR 0027. Die Oberfläche ruft es nur bei einer Änderung auf. Wer
+    /// nicht monitoren kann, ignoriert es (Voreinstellung).
+    fn set_monitor(&mut self, track: usize, on: bool) {
+        let _ = (track, on);
+    }
+
     /// Teilt der Engine einen Reglerwert eines Insert Effekts mit: Spur `track`, Platz `slot`
     /// (0 ist A), Art `kind` und Parameter `index` in der Reihenfolge der Engine
     /// ([`crate::fx_params`]), `value` schon geklemmt.
@@ -109,6 +116,7 @@ mod recording {
         sent: Vec<Command>,
         queued: VecDeque<Event>,
         loop_ranges: Vec<Option<(Tick, Tick)>>,
+        monitors: Vec<(usize, bool)>,
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
         record_calls: Vec<&'static str>,
@@ -149,6 +157,11 @@ mod recording {
             self.0.borrow().insert_params.clone()
         }
 
+        /// Die Aufrufe von `set_monitor` in Reihenfolge.
+        pub(crate) fn monitors(&self) -> Vec<(usize, bool)> {
+            self.0.borrow().monitors.clone()
+        }
+
         /// Die Aufrufe von `start_recording` und `stop_recording` in Reihenfolge.
         pub(crate) fn record_calls(&self) -> Vec<&'static str> {
             self.0.borrow().record_calls.clone()
@@ -172,6 +185,10 @@ mod recording {
 
         fn set_loop_range(&mut self, range: Option<(Tick, Tick)>) {
             self.0.borrow_mut().loop_ranges.push(range);
+        }
+
+        fn set_monitor(&mut self, track: usize, on: bool) {
+            self.0.borrow_mut().monitors.push((track, on));
         }
 
         fn start_recording(&mut self) {

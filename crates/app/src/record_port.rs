@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use rustdaw_engine::PositionReader;
+use rustdaw_engine::{MonitorInput, PositionReader};
 
 use crate::record::{self, Format, Recording, StartMark};
 use crate::stream_host::{InputCallback, StreamHost, open_input};
@@ -57,6 +57,69 @@ pub fn lead_micros(input_micros: u64, output_frames: u32, rate: u32) -> u64 {
     input_micros.saturating_add(output)
 }
 
+/// Der Eingang des Monitorings, ausgeliehen an den Eingabe Callback. Beim Fallenlassen (der
+/// Stream endet im Thread des Hosts) geht er zurück in den Platz, damit der nächste Stream ihn
+/// wieder bekommt.
+pub struct MonitorLoan {
+    input: Option<MonitorInput>,
+    channels: usize,
+    slot: MonitorSlot,
+}
+
+pub use crate::bridge::MonitorSlot;
+
+impl MonitorLoan {
+    /// Nimmt den Eingang aus dem Platz, `None` wenn keiner da ist (schon ausgeliehen oder die
+    /// Engine hat keinen). Nur im Thread des Hosts, nie im Audio Thread.
+    pub fn take(slot: &MonitorSlot, channels: u16) -> Option<Self> {
+        let input = slot.lock().ok()?.take()?;
+        Some(Self {
+            input: Some(input),
+            channels: usize::from(channels).max(1),
+            slot: Arc::clone(slot),
+        })
+    }
+
+    /// Reicht einen Block des Eingabegeräts an die Engine. Audio Thread: ohne Sperre.
+    pub fn push(&mut self, data: &[f32]) {
+        if let Some(input) = &mut self.input {
+            input.push(data, self.channels);
+        }
+    }
+}
+
+impl Drop for MonitorLoan {
+    fn drop(&mut self) {
+        if let Some(input) = self.input.take()
+            && let Ok(mut slot) = self.slot.lock()
+        {
+            *slot = Some(input);
+        }
+    }
+}
+
+/// Was mit dem Stream nur zum Mithören zu tun ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitorStream {
+    /// Nichts.
+    Keep,
+    /// Öffnen.
+    Open,
+    /// Schließen.
+    Close,
+}
+
+/// Entscheidet über den Stream nur zum Mithören: während einer Aufnahme liefert deren Stream
+/// den Eingang, sonst läuft einer genau dann, wenn eine Spur überwacht wird.
+pub fn monitor_stream(recording: bool, wanted: bool, open: bool) -> MonitorStream {
+    match (recording, wanted, open) {
+        (true, _, true) => MonitorStream::Close,
+        (false, true, false) => MonitorStream::Open,
+        (false, false, true) => MonitorStream::Close,
+        _ => MonitorStream::Keep,
+    }
+}
+
 /// Die [`Take`] zu einem Ergebnis des Schreibers.
 pub fn take_of(
     result: Result<record::Finished, String>,
@@ -86,6 +149,10 @@ pub struct RecordPort {
     active: Option<(u64, u32, u32)>,
     /// Vom ersten Eingabe Callback gefüllt (Position und Eingabe Latenz).
     mark: Arc<StartMark>,
+    /// Der Eingang des Monitorings, wenn kein Stream ihn hat (ADR 0027).
+    monitor: MonitorSlot,
+    /// Ob ein Stream nur zum Mithören angefordert ist.
+    monitor_open: bool,
     /// Die laufende Aufnahme, vom Start Auftrag gefüllt, vom Stopp Auftrag geleert.
     shared: Arc<Mutex<Option<Recording>>>,
     /// Vom Fehler Callback des Eingabestreams gesetzt, ein Atomic, damit der Callback weder
@@ -101,6 +168,8 @@ impl Default for RecordPort {
         Self {
             active: None,
             mark: Arc::default(),
+            monitor: Arc::default(),
+            monitor_open: false,
             shared: Arc::default(),
             failed: Arc::default(),
             done_tx,
@@ -110,6 +179,56 @@ impl Default for RecordPort {
 }
 
 impl RecordPort {
+    /// Ein Port, der den Eingang des Monitorings aus `monitor` leiht.
+    pub fn with_monitor(monitor: MonitorSlot) -> Self {
+        Self {
+            monitor,
+            ..Self::default()
+        }
+    }
+
+    /// Öffnet oder schließt den Stream nur zum Mithören, je nachdem ob eine Spur überwacht wird
+    /// (`wanted`). Während einer Aufnahme liefert deren Stream den Eingang. Nach `stop` noch
+    /// einmal aufrufen, damit das Mithören weiterläuft.
+    pub fn sync_monitor(
+        &mut self,
+        host: &StreamHost,
+        input: Option<String>,
+        rate: u32,
+        wanted: bool,
+    ) {
+        match monitor_stream(self.active.is_some(), wanted, self.monitor_open) {
+            MonitorStream::Keep => {}
+            MonitorStream::Close => {
+                self.monitor_open = false;
+                host.run(|slot| slot.stop_input());
+            }
+            MonitorStream::Open => {
+                self.monitor_open = true;
+                let monitor = Arc::clone(&self.monitor);
+                host.run(move |slot| {
+                    slot.stop_input();
+                    let make = |actual: u32, channels: u16| {
+                        let loan = (actual == rate)
+                            .then(|| MonitorLoan::take(&monitor, channels))
+                            .flatten();
+                        let callback: InputCallback = match loan {
+                            Some(mut loan) => Box::new(move |data, _| loan.push(data)),
+                            None => Box::new(|_, _| {}),
+                        };
+                        (callback, ())
+                    };
+                    // Ein Fehler beim Öffnen lässt das Mithören still: es gibt keine Datei, die
+                    // scheitern könnte, und der nächste Schalter versucht es erneut.
+                    if let Ok((stream, ())) = open_input(input.as_deref(), Some(rate), make, |_| {})
+                    {
+                        slot.set_input(stream);
+                    }
+                });
+            }
+        }
+    }
+
     /// Beginnt eine Aufnahme vom Gerät `input` (`None` ist der Standard). Läuft schon eine,
     /// passiert nichts.
     ///
@@ -128,6 +247,8 @@ impl RecordPort {
             return;
         }
         self.active = Some((start_tick, output_frames, rate));
+        self.monitor_open = false;
+        let monitor = Arc::clone(&self.monitor);
         self.mark = Arc::default();
         let mark = Arc::clone(&self.mark);
         self.failed.store(false, Ordering::Relaxed);
@@ -135,6 +256,8 @@ impl RecordPort {
         let shared = Arc::clone(&self.shared);
         let done = self.done_tx.clone();
         host.run(move |slot| {
+            // Ein Stream nur zum Mithören weicht, er gibt den Eingang des Monitorings zurück.
+            slot.stop_input();
             let fail = |why: String| {
                 let _ = done.send(take_of(Err(why), start_tick, false));
             };
@@ -148,13 +271,16 @@ impl RecordPort {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let path = record::unique_path(&dir, secs);
-            let make = |rate: u32, channels: u16| {
+            let make = |actual_rate: u32, channels: u16| {
                 let format = Format {
                     channels,
-                    sample_rate: rate,
+                    sample_rate: actual_rate,
                 };
-                match record::start(&path, format, ring_capacity(rate, channels)) {
+                match record::start(&path, format, ring_capacity(actual_rate, channels)) {
                     Ok((mut sink, recording)) => {
+                        let mut loan = (actual_rate == rate)
+                            .then(|| MonitorLoan::take(&monitor, channels))
+                            .flatten();
                         let mut first = true;
                         // Audio Thread: ein Atomic Lesen und Schreiben, nichts weiter.
                         let callback: InputCallback = Box::new(move |data, latency| {
@@ -164,6 +290,9 @@ impl RecordPort {
                                 mark.set_once(position.try_read().map(|p| p.tick), micros);
                             }
                             sink.push(data);
+                            if let Some(loan) = &mut loan {
+                                loan.push(data);
+                            }
                         });
                         (callback, Some(recording))
                     }
@@ -231,6 +360,41 @@ mod tests {
             lead_micros(2_000, 100, 0),
             2_000,
             "Rate 0 darf nicht teilen"
+        );
+    }
+
+    #[test]
+    fn the_monitor_stream_runs_only_while_wanted_and_not_recording() {
+        use MonitorStream::*;
+        assert_eq!(monitor_stream(false, true, false), Open);
+        assert_eq!(monitor_stream(false, true, true), Keep);
+        assert_eq!(monitor_stream(false, false, true), Close);
+        assert_eq!(monitor_stream(false, false, false), Keep);
+        // Die Aufnahme übernimmt: ein offener Mithör Stream muss weichen.
+        assert_eq!(monitor_stream(true, true, true), Close);
+        assert_eq!(monitor_stream(true, true, false), Keep);
+    }
+
+    #[test]
+    fn the_loan_takes_the_input_and_gives_it_back_when_dropped() {
+        let (mut engine, _tx) = rustdaw_engine::demo_engine(48_000.0);
+        let (input, ctl) = engine.take_monitor().unwrap();
+        let slot: MonitorSlot = Arc::new(Mutex::new(Some(input)));
+        let loan = MonitorLoan::take(&slot, 2).expect("Eingang da");
+        assert!(slot.lock().unwrap().is_none());
+        assert!(MonitorLoan::take(&slot, 2).is_none(), "nur einmal");
+        drop(loan);
+        assert!(slot.lock().unwrap().is_some());
+        // Ein Block geht in den Ring, sobald eine Spur überwacht wird.
+        ctl.set_track(0, true);
+        let mut loan = MonitorLoan::take(&slot, 1).unwrap();
+        loan.push(&[0.5; 100]);
+        let mut out = vec![0.0f32; 2 * 600];
+        engine.render(&mut out);
+        assert_eq!(
+            ctl.stats().underrun,
+            0,
+            "kein Mangel, es wurde nichts verlangt ohne Plan"
         );
     }
 

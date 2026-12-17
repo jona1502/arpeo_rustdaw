@@ -110,6 +110,8 @@ pub enum FullMixerEvent {
         /// Neuer Wert.
         value: f32,
     },
+    /// "I" einer Spur wurde geklickt, die Shell schaltet das Mithören (ADR 0027).
+    ToggleMonitor(TrackId),
     /// Der Inspektor wurde auf- (`true`) oder eingeklappt, die Shell merkt es sich.
     InspectorOpen(bool),
 }
@@ -261,6 +263,8 @@ pub struct FullMixerView {
     scroll: ScrollHandle,
     /// Zustand des Inspektors, siehe [`crate::mixer::full::inspector`].
     pub inspector: InspectorState,
+    /// Spuren mit "I", wie die Shell sie kennt.
+    monitored: std::collections::HashSet<TrackId>,
 }
 
 impl EventEmitter<FullMixerEvent> for FullMixerView {}
@@ -292,6 +296,7 @@ impl FullMixerView {
             strip: Default::default(),
             scroll: ScrollHandle::new(),
             inspector: InspectorState::default(),
+            monitored: std::collections::HashSet::new(),
         }
     }
 
@@ -354,6 +359,18 @@ impl FullMixerView {
         self.filter = resolve_filter(&self.project, self.filter);
         self.bus = resolve_bus(&self.project, self.bus);
         cx.notify();
+    }
+
+    /// Übernimmt die Spuren mit "I" von der Shell.
+    pub fn set_monitored(
+        &mut self,
+        monitored: &std::collections::HashSet<TrackId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.monitored != *monitored {
+            self.monitored.clone_from(monitored);
+            cx.notify();
+        }
     }
 
     /// Setzt die gewählte Spur (aus der Spurliste).
@@ -1411,6 +1428,43 @@ impl FullMixerView {
             .child(text)
     }
 
+    /// "I" neben dem Aufnahme Knopf: den Eingang der scharfen Spur mithören (ADR 0027).
+    fn monitor_button(&self, id: TrackId, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let on = self.monitored.contains(&id);
+        let button = div()
+            .id(SharedString::from(format!("fm-i-{}", id.0)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(FLAG_BUTTON))
+            .rounded(px(CHIP_RADIUS))
+            .border_1()
+            .cursor_pointer()
+            .text_size(px(FONT_CHIP))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(FullMixerEvent::ToggleMonitor(id));
+                let _ = this;
+            }));
+        let button = if on {
+            button
+                .bg(Hsla::from(t.rec))
+                .border_color(Hsla::from(t.rec))
+                .text_color(Hsla::from(t.background))
+        } else {
+            button
+                .bg(Hsla::from(t.control))
+                .border_color(Hsla::from(t.border))
+                .text_color(Hsla::from(t.text))
+        };
+        button
+            .child("I")
+            .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+            .into_any_element()
+    }
+
     fn flag_button(&self, track: &Track, flag: TrackFlag, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let id = track.id;
@@ -1527,11 +1581,12 @@ impl FullMixerView {
                 div()
                     .flex()
                     .flex_none()
-                    .gap(px(8.0))
+                    .gap(px(if track.rec_arm { 4.0 } else { 8.0 }))
                     .h(px(BUTTONS_H))
                     .child(self.flag_button(track, TrackFlag::Mute, cx))
                     .child(self.flag_button(track, TrackFlag::Solo, cx))
-                    .child(self.flag_button(track, TrackFlag::RecArm, cx)),
+                    .child(self.flag_button(track, TrackFlag::RecArm, cx))
+                    .when(track.rec_arm, |row| row.child(self.monitor_button(id, cx))),
             )
     }
 

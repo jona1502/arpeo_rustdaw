@@ -17,7 +17,7 @@ Der Callback ruft `write_chunk_uninit` und `fill_from_iter` auf einem Ring feste
 
 ## Offen
 
-* **Monitoring** (Eingang hörbar durch die Engine): braucht einen zweiten Ring in die Engine und eine Latenz Entscheidung.
+* **Monitoring** ist da, mit Grenzen: "I" im Mixer (nur an scharfen Spuren, reiner Oberflächen Zustand, kein Modell, kein Undo, nicht gespeichert) legt den Eingang in den Bus der Plan Spur, also durch Inserts und Fader. Er läuft über einen zweiten `rtrb` Ring (`engine::monitor`), Drift verwirft die ältesten Frames, ein leerer Ring hält das letzte Frame, alles gezählt (`MonitorControl::stats`, noch nicht angezeigt). Ein Eingabestream läuft solange, wie eine Spur mitgehört wird (auch ohne Aufnahme), er geht beim Start der Aufnahme in deren Stream über. Offen: Eingang nur in Stereo (Kanal 1 und 2, Mono auf beide Seiten), keine Kanalwahl je Spur, kein Mithören, wenn die Rate des Eingabegeräts von der der Engine abweicht, Anzeige der Zähler, und die Latenz ist die der beiden Puffer, nicht kleiner.
 * **Latenzausgleich** ist da, aber ohne Messung am Gerät: Eingabe Latenz ist die Zeit zwischen Erfassen und Callback laut cpal Zeitstempel (`None` zählt 0), Ausgabe Latenz ist der Puffer des Ausgabestreams plus Begrenzer der Engine. Der Clip beginnt um die Summe früher (nicht vor Tick 0). Offen bleibt eine echte Schleifenmessung (Loopback) für Treiber, die falsche Zeitstempel melden.
 * **Punch In und Out**, Takes, Mehrspur Aufnahme mit Kanalzuordnung (heute dieselbe Datei für alle scharfen Spuren, alle Kanäle des Geräts).
 * **Fehler des Eingabestreams** setzen im Fehler Callback nur ein Flag. Die Aufnahme meldet es in der Statuszeile, sobald sie fertig ist (zusammen mit verlorenen Samples). Eine Meldung noch während der Aufnahme fehlt.
