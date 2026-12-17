@@ -11,7 +11,8 @@
 //! Schleifenende. Ist die Schleife eingeschaltet und hat der Plan einen Bereich, gilt nur sie.
 //! Eine laufende Wiedergabe am oder hinter dem Songende (Seek dorthin, kuerzerer Plan, Schleife
 //! aus) springt sofort an den Anfang. Im Stillstand bleibt die Position stehen, Play beginnt
-//! dann am Anfang. Ohne Songende (leerer Song) laeuft die Position weiter wie bisher.
+//! dann am Anfang. Ohne Songende (leerer Song) oder mit einem Songende unter
+//! [`PLAN_FADE_FRAMES`] laeuft die Position weiter wie bisher.
 //!
 //! **Ueberblendung.** Seek, Schleifen und Songende, Plan Tausch, Play und Stop springen nicht
 //! hart: der bisherige Strom (Plan und Position) laeuft als "Schweif" weiter und blendet in
@@ -169,11 +170,14 @@ impl Playback {
     }
 
     /// Songende des aktuellen Plans, an dem die Wiedergabe an den Anfang springt: nur waehrend
-    /// sie laeuft und solange keine Schleife gilt (eingeschaltet mit Bereich im Plan).
+    /// sie laeuft und solange keine Schleife gilt (eingeschaltet mit Bereich im Plan). Ein
+    /// Songende unter [`PLAN_FADE_FRAMES`] wirkt nicht, sonst sprange der Strom, bevor er
+    /// eingeblendet ist, und bliebe in winzigen Stuecken fast still.
     fn song_end(&self, playing: bool) -> Option<u64> {
         let plan = self.plan.as_deref()?;
         let looping = self.loop_on && plan.loop_range.is_some();
-        plan.song_end.filter(|&end| playing && !looping && end > 0)
+        plan.song_end
+            .filter(|&end| playing && !looping && end >= u64::from(PLAN_FADE_FRAMES))
     }
 
     /// Springt mit Ueberblendung an `start` (Schleifenende und Songende), klingende Noten enden.

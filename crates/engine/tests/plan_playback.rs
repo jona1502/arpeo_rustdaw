@@ -745,7 +745,6 @@ fn a_shorter_plan_behind_the_position_wraps_at_once_and_fades_out_the_old_one() 
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_song_end_shorter_than_the_crossfade_is_ignored() {
     // Ein Songende unter der Ueberblendung liesse den Strom in winzigen Stuecken kaum hoerbar
     // haengen. Es wirkt nicht, die Position laeuft weiter. Ab der Ueberblendung gilt es.
