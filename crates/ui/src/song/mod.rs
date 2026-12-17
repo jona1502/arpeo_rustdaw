@@ -9,6 +9,8 @@ pub mod demo;
 pub mod freeze;
 pub mod import;
 pub mod inserts;
+pub mod master_row;
+pub mod master_row_view;
 pub mod new_track;
 pub mod peak_levels;
 pub mod playhead;

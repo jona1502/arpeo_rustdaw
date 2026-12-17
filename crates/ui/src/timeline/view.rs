@@ -56,6 +56,7 @@ use super::arrange::{
     initial_text, next_section_name, plan_section,
 };
 use super::canvas::{TimelineInput, timeline_canvas};
+use super::chordlane::header_height;
 use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
     placement_of, recolor_edit, rename_edit,
@@ -89,7 +90,7 @@ use super::transients::{
     DEFAULT_STRENGTH, Magnets, STRENGTH_STEP, TransientMap, magnet_radius, menu_extras,
 };
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
-use crate::design::{CHORD_LANE_H, FONT_LABEL, FONT_SMALL, HEADER_H};
+use crate::design::{FONT_LABEL, FONT_SMALL};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::clip_load::ClipLoads;
@@ -369,6 +370,9 @@ pub struct TimelineView {
     transient_map: Arc<TransientMap>,
     /// Stärke des Quantisierens in Prozent.
     quantize_pct: u8,
+    /// Höhe der Master Spur unter dem Kopf (leere Spur, bündig zur Zeile der Spurliste), 0 wenn
+    /// sie aus ist.
+    master_lane_h: f32,
     /// Die Akkord Spur ist an.
     chord_on: bool,
     /// Gewählte Bezugsspur (Sitzungszustand), `None` heißt die erste Audio Spur.
@@ -480,6 +484,7 @@ impl TimelineView {
             transient_step: DEFAULT_STEP,
             transient_map: Arc::new(TransientMap::default()),
             quantize_pct: DEFAULT_STRENGTH,
+            master_lane_h: 0.0,
             chord_on: false,
             chord_choice: None,
             chord_reference: None,
@@ -527,12 +532,12 @@ impl TimelineView {
     }
 
     /// Höhe des Kopfbereichs (Lineal, Sektionen, bei eingeschalteter Akkord Spur diese) über den
-    /// Zeilen: [`HEADER_H`] plus [`CHORD_LANE_H`].
+    /// Zeilen: [`HEADER_H`] plus [`CHORD_LANE_H`] plus die Master Spur (eine Spurzeile).
     ///
     /// [`HEADER_H`]: crate::design::HEADER_H
     /// [`CHORD_LANE_H`]: crate::design::CHORD_LANE_H
     pub fn header_h(&self) -> f32 {
-        HEADER_H + if self.chord_on { CHORD_LANE_H } else { 0.0 }
+        header_height(self.chord_on, self.master_lane_h)
     }
 
     /// Tauscht das Projekt, etwa nach einem Edit. Cache Einträge entfernter Clips verfallen,
@@ -857,6 +862,10 @@ impl TimelineView {
         }
         self.sync_width();
         let (x, y) = self.local(position);
+        // Auf die Master Spur kann nichts abgelegt werden.
+        if self.is_master_lane(y) {
+            return;
+        }
         let target = drop_target_in(
             &self.project,
             &self.viewport,
@@ -1247,6 +1256,11 @@ impl TimelineView {
         // Ein Klick außerhalb der Eingabe übernimmt sie.
         self.commit_editing(cx);
         let (x, y) = self.local(event.position);
+        // Die Master Spur ist leer: ein Klick darin tut nichts.
+        if self.is_master_lane(y) {
+            cx.notify();
+            return;
+        }
         // Der obere Streifen des Lineals gehört dem Schleifenbereich, der Rest setzt den Kopf.
         if self.is_loop_strip(y) && x.is_finite() {
             self.on_loop_down(x, event.click_count, cx);
@@ -1472,6 +1486,9 @@ impl TimelineView {
             window.focus(focus, cx);
         }
         let (x, y) = self.local(event.position);
+        if self.is_master_lane(y) {
+            return;
+        }
         if self.is_chord_lane(y) {
             self.menu = Some(Menu {
                 at: event.position,
@@ -1884,6 +1901,7 @@ impl Render for TimelineView {
             rows: self.rows.clone(),
             snap: self.snap,
             header_h: self.header_h(),
+            master_lane_h: self.master_lane_h,
             arrange: self.arrange_drag.as_ref().and_then(|d| d.preview.clone()),
             previews: self.drag_previews(),
             marquee: self.marquee_rect(),

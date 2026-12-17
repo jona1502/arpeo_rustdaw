@@ -46,6 +46,7 @@ use crate::song::import::{
     shift_earlier, target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
+use crate::song::master_row_view;
 use crate::song::new_track::new_track_edit;
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::send_overlay::SendsView;
@@ -94,6 +95,7 @@ use crate::widgets::slider::{Scale, SliderState};
 
 mod chords;
 mod freeze;
+mod master;
 mod transients;
 
 /// Ereignis der Song Seite an die Shell.
@@ -157,6 +159,27 @@ pub enum SongEvent {
     /// Die Seite hat die Lautstärke einer Spur am Regler im Spurkopf geändert, derselbe Edit
     /// wie am Fader des Mixers. Schon angewendet, Schritte eines Zugs fassen sich zusammen.
     Volume(SetVolumeEdit),
+    /// Linksklick auf einen belegten Platz der Master Zeile: die Shell zeigt das Effektfenster.
+    OpenMasterEffect {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+    },
+    /// Menü eines Master Platzes in der Master Zeile: einsetzen oder entfernen. Die Shell macht
+    /// denselben Edit wie der Mixer (ein Undo Schritt).
+    MasterInsert {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+        /// Die Wahl im Menü.
+        choice: crate::mixer::InsertChoice,
+    },
+    /// Bypass eines Master Platzes in der Master Zeile umlegen (ein Undo Schritt).
+    MasterBypass {
+        /// Platz im Master, 0 bis 9.
+        slot: usize,
+    },
+    /// Die Master Lautstärke wurde am Regler der Master Zeile auf diesen Pegel gestellt (dB).
+    /// Bedienung wie am Fader des Mixers, kein Edit.
+    MasterVolume(f32),
     /// Doppelklick auf einen MIDI Clip: die Shell zeigt die Piano Roll. Der Clip ist schon
     /// gewählt ([`SongPage::selected`]).
     OpenPianoRoll,
@@ -285,6 +308,8 @@ pub struct SongPage {
     release_focus: bool,
     /// Laufendes Ziehen eines Spurkopfs.
     drag: Option<TrackDrag>,
+    /// Die Master Zeile oben in der Spurliste (Sitzungszustand).
+    master: crate::song::master_row_view::MasterState,
     /// Obere Kante des Zeilenbereichs im Fenster, vom letzten Zeichnen gemessen.
     rows_top: Rc<Cell<f32>>,
     /// Die eingeklappten Spuren, Zustand der Ansicht und nicht des Projekts.
@@ -403,6 +428,7 @@ impl SongPage {
             release_focus: false,
             menu: OpenMenu::None,
             drag: None,
+            master: Default::default(),
             rows_top: Rc::new(Cell::new(0.0)),
             collapsed: Collapsed::default(),
             cols: ColumnWidths::default(),
@@ -2023,8 +2049,28 @@ impl Render for SongPage {
         // Spurliste rücken mit.
         let header_h = TRACK_HEADER_H + if self.chord_on { CHORD_LANE_H } else { 0.0 };
         let cols = self.column_widths();
-        let header =
-            track_list::header(&t, header_h, self.insert_window, self.send_window, cols, cx);
+        let header = track_list::header(
+            &t,
+            header_h,
+            self.insert_window,
+            self.send_window,
+            cols,
+            self.master.on,
+            cx,
+        );
+        // Die Master Zeile steht fest unter der Kopfzeile, die Zeitleiste hat dafür eine leere
+        // Spur gleicher Höhe (siehe `song::master_row`).
+        let master_row = self.master.on.then(|| {
+            master_row_view::row(
+                &self.project,
+                &self.master,
+                &t,
+                self.insert_window,
+                cols,
+                cx,
+            )
+        });
+        let master_menu = master_row_view::menu(&self.project, &self.master, &t, cx);
         let ui = RowUi {
             selected: self.selected_track(),
             rename: self
@@ -2149,6 +2195,7 @@ impl Render for SongPage {
                 cx,
             ))
             .child(header)
+            .children(master_row)
             // Die Zeilen liegen in einem Rahmen, der sie abschneidet. Die Scroll Position kommt
             // aus der Seite und nicht aus gpui, damit die Zeitleiste dieselbe nutzt.
             .child(
@@ -2238,6 +2285,7 @@ impl Render for SongPage {
             )
             // Werkzeugleiste über die ganze Breite.
             .children(menu)
+            .children(master_menu)
             .child(self.toolstrip.clone())
             .child(
                 div()
