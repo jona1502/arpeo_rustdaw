@@ -38,6 +38,8 @@ pub enum ClipMenuItem {
     SplitAtTransients,
     /// Die gewählten Audio Clips auf das Raster quantisieren (nur Audio, Anzeige an).
     Quantize,
+    /// Clip an das Projekt Tempo anpassen (nur Audio).
+    StretchToTempo,
     /// Löschen.
     Delete,
 }
@@ -57,6 +59,7 @@ impl ClipMenuItem {
             Self::ToggleTransients => "Transienten anzeigen",
             Self::SplitAtTransients => "An Transienten teilen",
             Self::Quantize => "Quantisieren an Raster",
+            Self::StretchToTempo => "Clip an Projekt Tempo anpassen",
             Self::Delete => "Löschen",
         }
     }
@@ -215,6 +218,7 @@ pub fn menu_items(
             items.push(ClipMenuItem::Crossfade);
         }
         items.push(ClipMenuItem::DetectTempo);
+        items.push(ClipMenuItem::StretchToTempo);
     }
     items.push(ClipMenuItem::Delete);
     items
@@ -421,12 +425,20 @@ mod tests {
                 SplitAtMouse,
                 ResetGain,
                 DetectTempo,
+                StretchToTempo,
                 Delete
             ]
         );
         assert_eq!(
             menu_items(&p, ClipId(10), Tick(0), Tick(1000)),
-            [Rename, Duplicate, ResetGain, DetectTempo, Delete]
+            [
+                Rename,
+                Duplicate,
+                ResetGain,
+                DetectTempo,
+                StretchToTempo,
+                Delete
+            ]
         );
         assert_eq!(
             menu_items(&p, ClipId(20), Tick(500), Tick(500)),
@@ -458,6 +470,18 @@ mod tests {
     }
 
     #[test]
+    fn stretch_to_tempo_is_offered_for_audio_clips_only() {
+        let p = project();
+        let at = |id: u32| menu_items(&p, ClipId(id), Tick(0), Tick(0));
+        assert!(at(10).contains(&ClipMenuItem::StretchToTempo));
+        assert!(!at(20).contains(&ClipMenuItem::StretchToTempo), "MIDI");
+        assert_eq!(
+            ClipMenuItem::StretchToTempo.label(),
+            "Clip an Projekt Tempo anpassen"
+        );
+    }
+
+    #[test]
     fn crossfade_is_offered_only_for_audio_clips_with_an_overlapping_neighbour() {
         let mut p = project();
         let at = |p: &Project, id: u32| menu_items(p, ClipId(id), Tick(0), Tick(0));
@@ -485,8 +509,12 @@ mod tests {
         let p = project();
         let audio = menu_items(&p, ClipId(10), Tick(0), Tick(1000));
         assert_eq!(
-            audio[audio.len() - 2..],
-            [ClipMenuItem::DetectTempo, ClipMenuItem::Delete]
+            audio[audio.len() - 3..],
+            [
+                ClipMenuItem::DetectTempo,
+                ClipMenuItem::StretchToTempo,
+                ClipMenuItem::Delete
+            ]
         );
         let midi = menu_items(&p, ClipId(20), Tick(0), Tick(0));
         assert!(!midi.contains(&ClipMenuItem::DetectTempo));

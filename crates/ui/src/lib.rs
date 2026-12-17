@@ -47,6 +47,7 @@ pub mod shortcuts;
 pub mod shortcuts_view;
 pub mod song;
 pub mod step_grid;
+pub mod stretch_dialog;
 pub mod tempo_detect;
 pub mod theme;
 pub mod timeline;
@@ -221,6 +222,7 @@ pub fn run_with_detector(
             loudness: Rc::new(master_loudness::NoLoudness),
             clip_loads: Rc::new(song::clip_load::NoLoads),
             chords: Arc::new(chords::NoAnalyzer),
+            stretcher: Arc::new(song::stretch::NoStretcher),
         },
     );
 }
@@ -249,6 +251,9 @@ pub struct Ports {
     pub clip_loads: Rc<dyn song::clip_load::ClipLoadPort>,
     /// Akkord Erkennung für das Akkord Panel (siehe [`chords::ChordAnalyzer`]).
     pub chords: Arc<dyn chords::ChordAnalyzer>,
+    /// Zeit Dehnung für "Clip an Projekt Tempo anpassen" (siehe
+    /// [`song::stretch::ClipStretcher`]).
+    pub stretcher: Arc<dyn song::stretch::ClipStretcher>,
 }
 
 impl Default for Ports {
@@ -266,6 +271,7 @@ impl Default for Ports {
             loudness: Rc::new(master_loudness::NoLoudness),
             clip_loads: Rc::new(song::clip_load::NoLoads),
             chords: Arc::new(chords::NoAnalyzer),
+            stretcher: Arc::new(song::stretch::NoStretcher),
         }
     }
 }
@@ -289,6 +295,7 @@ pub fn run_with_ports(
         loudness,
         clip_loads,
         chords,
+        stretcher,
     } = ports;
     application()
         .with_assets(assets::Assets)
@@ -324,6 +331,7 @@ pub fn run_with_ports(
                         shell.set_master_loudness(loudness, cx);
                         shell.set_clip_load_port(clip_loads);
                         shell.set_chord_analyzer(chords);
+                        shell.set_clip_stretcher(stretcher, cx);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

@@ -15,6 +15,7 @@ pub mod send_overlay;
 pub mod send_track;
 pub mod sends;
 pub mod slot_widgets;
+pub mod stretch;
 pub mod track_actions;
 pub mod track_keys;
 pub mod track_layout;
