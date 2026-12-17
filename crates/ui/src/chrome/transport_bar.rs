@@ -112,6 +112,8 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .on_click(cx.listener(|shell, _, _window, cx| {
             shell.toggle_recording(cx);
         }));
+    let punch = text_button("tr-punch", "Punch", chrome.punch, &t)
+        .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_punch(cx)));
     let looping = icon_button(
         "tr-loop",
         Icon::Repeat,
@@ -303,6 +305,8 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .child(stop)
         .child(gap(19.4))
         .child(record)
+        .child(gap(8.0))
+        .child(punch)
         .child(gap(19.4))
         .child(looping)
         .child(gap(19.4))
@@ -354,6 +358,27 @@ fn icon_button(
         .when(active, |d| d.bg(hover))
         .hover(move |s| s.bg(hover))
         .child(icon(glyph).size(px(ICON_XL)).text_color(Hsla::from(color)))
+}
+
+/// Ein Transportknopf mit Text, in der Farbe der Aufnahme, solange `active`.
+fn text_button(id: &'static str, label: &'static str, active: bool, t: &Theme) -> Stateful<Div> {
+    let hover = Hsla::from(t.control);
+    let color = Hsla::from(if active { t.rec } else { t.text });
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(TRANSPORT_BUTTON))
+        .px(px(10.0))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .text_size(px(FONT_CHIP))
+        .text_color(color)
+        .when(active, |d| d.bg(hover))
+        .hover(move |s| s.bg(hover))
+        .child(label)
 }
 
 /// Knopf mit Icon und Beschriftung rechts in der Leiste. Sichtbares Dock hinterlegt ihn,

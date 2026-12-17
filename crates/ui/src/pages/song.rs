@@ -417,6 +417,7 @@ impl SongPage {
         path: PathBuf,
         start: Tick,
         lead_micros: u64,
+        punch: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
         let probe = self.probe.clone();
@@ -424,7 +425,7 @@ impl SongPage {
         cx.spawn(async move |this, cx| {
             let probed = reading.await;
             this.update(cx, |page, cx| {
-                page.finish_recording(probed, start, lead_micros, cx)
+                page.finish_recording(probed, start, lead_micros, punch, cx)
             })
             .ok();
         })
@@ -489,6 +490,7 @@ impl SongPage {
         probed: Vec<crate::song::import::Probed>,
         start: Tick,
         lead_micros: u64,
+        punch: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
         let Some(file) = probed.into_iter().next() else {
@@ -501,7 +503,7 @@ impl SongPage {
             &mut self.assets.borrow_mut(),
             file,
             start,
-            None,
+            punch,
         );
         let text = match plan.edit {
             Some(edit) => {
@@ -509,6 +511,10 @@ impl SongPage {
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ImportAudio(Box::new(edit)));
                 format!("Aufnahme auf {tracks} Spur(en) angelegt")
+            }
+            None if punch.is_some() => {
+                "Aufnahme nicht angelegt: sie erreicht den Punch Bereich nicht, die Datei bleibt"
+                    .to_owned()
             }
             None => {
                 "Aufnahme nicht angelegt: keine scharfe Audio Spur oder Datei unlesbar".to_owned()
@@ -1645,6 +1651,14 @@ impl SongPage {
     pub fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
         self.timeline
             .update(cx, |timeline, cx| timeline.set_looping(on, cx));
+    }
+
+    /// Schaltet Punch In und Out der Zeitleiste ein oder aus (Spiegel von `chrome.punch`). Die
+    /// Zeitleiste zeigt den Schleifenbereich dann als Punch Bereich, ohne Bereich entsteht der
+    /// Standardbereich.
+    pub fn set_punch(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_punch(on, cx));
     }
 
     /// Gibt den Ladezustand der Audio Quellen an die Zeitleiste, die ladende und gescheiterte

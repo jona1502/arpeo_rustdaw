@@ -83,6 +83,8 @@ pub const TRANSPORT_PLAY: CommandId = CommandId("transport.play");
 pub const TRANSPORT_STOP: CommandId = CommandId("transport.stop");
 /// Kennung: Schleife ein oder aus.
 pub const TRANSPORT_TOGGLE_LOOP: CommandId = CommandId("transport.toggle_loop");
+/// Kennung: Punch In und Out ein oder aus.
+pub const TRANSPORT_TOGGLE_PUNCH: CommandId = CommandId("transport.toggle_punch");
 /// Kennung: Befehlspalette öffnen.
 pub const VIEW_COMMAND_PALETTE: CommandId = CommandId("view.command_palette");
 /// Wechselt zwischen hellem und dunklem Theme.
@@ -181,7 +183,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 50] = [
+    const DEFAULTS: [CommandInfo; 51] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -203,6 +205,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TRANSPORT_TOGGLE_LOOP,
             title: "Schleife ein oder aus",
+            category: "Transport",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TRANSPORT_TOGGLE_PUNCH,
+            title: "Punch In und Out ein oder aus",
             category: "Transport",
             default_keys: &[],
         },
@@ -821,6 +829,16 @@ mod tests {
         // L gilt nur in der Zeitleiste, global bliebe es beim Tippen im Weg.
         assert!(info.default_keys.is_empty());
         assert!(search(&r, "schleife").contains(&TRANSPORT_TOGGLE_LOOP));
+    }
+
+    #[test]
+    fn default_registry_has_the_punch_command_without_a_global_key() {
+        let r = default_registry();
+        let info = r.get(TRANSPORT_TOGGLE_PUNCH).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "transport.toggle_punch");
+        assert_eq!(info.category, "Transport");
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "punch").contains(&TRANSPORT_TOGGLE_PUNCH));
     }
 
     #[test]
