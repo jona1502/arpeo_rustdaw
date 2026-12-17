@@ -27,6 +27,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0021 | Audio Graph Grundgerüst (Vorschlag) | [0021-audio-graph.md](0021-audio-graph.md) |
 | 0022 | Wellenform Cache auf der Platte | [0022-peak-cache.md](0022-peak-cache.md) |
 | 0023 | Plugin Prozess Modell (Vorschlag) | [0023-plugin-process-model.md](0023-plugin-process-model.md) |
+| 0024 | Audio Graph im Callback (Vorschlag) | [0024-graph-in-callback.md](0024-graph-in-callback.md) |
 
 ## Vorlage
 
