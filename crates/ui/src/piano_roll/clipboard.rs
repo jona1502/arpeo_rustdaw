@@ -8,7 +8,9 @@
 use rustdaw_model::{Note, Tick};
 
 use super::geometry::indices_of;
-use super::notes::{FALLBACK_LENGTH, Grid, clamp_to_clip, move_notes, sort_notes, valid};
+use super::lock::move_notes_locked;
+use super::notes::{FALLBACK_LENGTH, Grid, clamp_to_clip, sort_notes, valid};
+use super::scale::ScaleSetting;
 
 /// Kopierte Noten mit Anfängen relativ zur frühesten kopierten Note.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +112,20 @@ pub fn nudge(
     len: Tick,
     grid: Grid,
 ) -> Option<Placed> {
+    nudge_locked(notes, selected, steps, semitones, len, grid, None)
+}
+
+/// Wie [`nudge`], mit Skalen Sperre: die verschobenen Noten rasten auf die Skala ein, eine
+/// Pfeiltaste hoch oder runter springt also zur nächsten Skalennote in dieser Richtung.
+pub fn nudge_locked(
+    notes: &[Note],
+    selected: &[usize],
+    steps: i32,
+    semitones: i32,
+    len: Tick,
+    grid: Grid,
+    lock: Option<ScaleSetting>,
+) -> Option<Placed> {
     let idx = valid(notes, selected);
     let chosen: Vec<Note> = idx.iter().filter_map(|i| notes.get(*i).copied()).collect();
     if chosen.is_empty() {
@@ -117,9 +133,9 @@ pub fn nudge(
     }
     let step = i64::try_from(grid.step().unwrap_or(FALLBACK_LENGTH.0)).unwrap_or(i64::MAX);
     let dt = i64::from(steps).saturating_mul(step);
-    let after = move_notes(notes, &idx, dt, semitones, grid);
+    let after = move_notes_locked(notes, &idx, dt, semitones, grid, None);
     let all: Vec<usize> = (0..chosen.len()).collect();
-    let moved = move_notes(&chosen, &all, dt, semitones, grid);
+    let moved = move_notes_locked(&chosen, &all, dt, semitones, grid, None);
     if after == notes || moved.iter().any(|n| n.start >= len) {
         return None;
     }
@@ -350,5 +366,29 @@ mod tests {
         let placed = nudge(&notes, &[0], 0, 20, LEN, grid()).expect("placed");
         assert_eq!(placed.after, vec![n(0, STEP, 70), n(0, STEP, 80)]);
         assert_eq!(placed.selected, vec![1]);
+    }
+
+    #[test]
+    fn a_locked_nudge_jumps_to_the_next_scale_note_in_its_direction() {
+        use crate::piano_roll::scale::Scale;
+        let c_major = Some(ScaleSetting {
+            root: 0,
+            scale: Scale::Major,
+        });
+        // E (64) einen Halbton hoch ist F (65), in der Skala. C (60) hoch wäre Cis, es wird D.
+        let e = vec![n(0, 480, 64)];
+        let up = nudge_locked(&e, &[0], 0, 1, LEN, grid(), c_major).expect("placed");
+        assert_eq!(up.after[0].pitch, 65);
+        let c = vec![n(0, 480, 60)];
+        let up = nudge_locked(&c, &[0], 0, 1, LEN, grid(), c_major).expect("placed");
+        assert_eq!(up.after[0].pitch, 62);
+        // D runter wäre Cis, es wird C.
+        let d = vec![n(0, 480, 62)];
+        let down = nudge_locked(&d, &[0], 0, -1, LEN, grid(), c_major).expect("placed");
+        assert_eq!(down.after[0].pitch, 60);
+        // Ohne Sperre bleibt es bei einem Halbton, und die Auswahl folgt den Noten.
+        let free = nudge_locked(&c, &[0], 0, 1, LEN, grid(), None).expect("placed");
+        assert_eq!(free.after[0].pitch, 61);
+        assert_eq!(up.selected, vec![0]);
     }
 }
