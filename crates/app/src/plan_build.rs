@@ -16,7 +16,8 @@
 //! * Kein Dehnen: das Material läuft in Originalgeschwindigkeit, der Bereich endet spätestens am
 //!   Ende des Materials.
 //! * Spuren in der Reihenfolge des Projekts, der Index im Plan ist der Index in
-//!   `Project::tracks`.
+//!   `Project::tracks`. Der Ausgang einer Spur (`Track::output`) wird zum Index ihres Busses im
+//!   Plan, ein Ausgang, den `Project::check_output` ablehnt, geht auf den Master.
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
 //!   Generation meldet, baut die app den Plan neu.
 //! * MIDI Clips (Schritt 6) werden zu Noten Ereignissen: Beginn des Clips plus Tick der Note,
@@ -30,7 +31,7 @@
 use std::sync::Arc;
 
 use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent, Plan, PlanTrack, TempoTable};
-use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick};
+use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +88,7 @@ pub fn build_plan(
             solo: t.solo,
             // Die Kette vergibt die Brücke je `TrackId` (`insert_sync`).
             inserts: None,
-            output: None,
+            output: plan_output(project, t),
         })
         .collect();
     for (index, track) in project.tracks.iter().enumerate() {
@@ -136,6 +137,14 @@ pub fn build_plan(
         .max()
         .map(|end| plan.tempo.tick_to_sample(end.0));
     plan
+}
+
+/// Index der Plan Spur, in deren Bus die Spur ausgibt. `None` (Master), wenn das Modell den
+/// Ausgang ablehnen würde (kein Bus, die Spur selbst, ein Kreis, ein verschwundenes Ziel).
+fn plan_output(project: &Project, track: &Track) -> Option<usize> {
+    let target = track.output?;
+    project.check_output(track.id, Some(target)).ok()?;
+    project.tracks.iter().position(|t| t.id == target)
 }
 
 /// Hängt Ein und Aus jeder Note von `clip` an, am Clip Ende abgeschnitten.
@@ -708,7 +717,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn outputs_become_plan_indices_and_bad_targets_go_to_the_master() {
         let mut p = project(120.0);
         let mut add = |name: &str, kind| {
@@ -735,7 +743,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_midi_track_routed_to_a_bus_sounds_through_the_bus_fader() {
         use crate::offline::render_aligned;
         use rustdaw_engine::{Command, demo_engine};
