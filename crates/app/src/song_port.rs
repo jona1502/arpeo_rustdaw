@@ -26,6 +26,7 @@ use crate::clip_status::LoadStatus;
 use crate::clip_sync::ClipSync;
 use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
+use crate::master_model::master_slots;
 use crate::master_sync::MasterSlots;
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
@@ -97,6 +98,8 @@ pub struct SongOwner {
     ids: PlanIds,
     /// Die zuletzt an die Brücke geschickten Inserts.
     inserts: Option<Vec<TrackInserts>>,
+    /// Die zuletzt an die Brücke geschickten Master Plätze.
+    master: Option<MasterSlots>,
 }
 
 impl SongOwner {
@@ -109,6 +112,7 @@ impl SongOwner {
             baseline: None,
             ids: PlanIds::new(),
             inserts: None,
+            master: None,
         }
     }
 
@@ -205,7 +209,12 @@ impl SongOwner {
     /// Art und Bypass der Master Plätze des letzten Stands, wenn sie sich seit dem letzten
     /// Aufruf geändert haben (beim ersten Stand immer), sonst `None`.
     pub fn next_master(&mut self) -> Option<MasterSlots> {
-        None
+        let slots = master_slots(&self.latest.as_ref()?.project);
+        if self.master == Some(slots) {
+            return None;
+        }
+        self.master = Some(slots);
+        Some(slots)
     }
 
     /// Ein neuer Plan, wenn er fällig ist (siehe [`SongOwner::plan_due`]), für die Rate des
@@ -303,6 +312,9 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox, st
         // vor dem Plan, damit eine neue Spur ihre Effekte mit ihrem Plan bekommt.
         if let Some(inserts) = owner.next_inserts() {
             let _ = plans.send_inserts(inserts);
+        }
+        if let Some(slots) = owner.next_master() {
+            let _ = plans.send_master(slots);
         }
         match owner.next_update() {
             Some(SongUpdate::Plan { plan, tracks }) => {
@@ -752,7 +764,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_slots_are_reported_first_and_then_only_on_change() {
         use rustdaw_engine::{INSERT_SLOTS, InsertKind};
         use rustdaw_model::Slot;
@@ -776,7 +787,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_thread_sends_master_inserts_to_the_engine() {
         use rustdaw_engine::{InsertKind, InsertTarget, demo_engine};
         use rustdaw_model::Slot;

@@ -37,6 +37,8 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         t.solo = o.solo;
         t.inserts.clone_from(&o.inserts);
     }
+    // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan.
+    rest.master_inserts.clone_from(&old.master_inserts);
     if rest != *old {
         return None;
     }
@@ -171,7 +173,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn master_inserts_alone_need_neither_a_plan_nor_live_values() {
         // Die Master Plätze gehen eigene Wege (`master_sync`), ein neuer Plan wäre nur ein
         // Tausch ohne Grund.

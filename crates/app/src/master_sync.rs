@@ -8,19 +8,17 @@
 //! verliert nichts: der Ist Stand ändert sich nur bei Erfolg, der nächste Abgleich holt den Rest
 //! nach. Eine neue Engine ([`MasterMirror::engine_reset`]) beginnt mit leerer Kette.
 //!
-//! Reglerwerte der Effekte kennt das Modell nicht. Für die Spuren kommen sie über das
-//! Effektfenster direkt in die Brücke (Branch `feat/insertwire`), der Master folgt demselben
-//! Muster, sobald das Effektfenster einen Master Platz öffnen kann. Bis dahin spielt jeder
-//! Master Effekt mit den Startwerten seiner Art.
+//! Das Muster ist das von [`crate::insert_sync`] für die Spuren, nur ohne Vergabe von Ketten:
+//! der Master hat genau eine. Reglerwerte der Effekte kennt das Modell nicht, für die Spuren
+//! kommen sie über das Effektfenster direkt in die Brücke. Das Fenster öffnet noch keine Master
+//! Plätze, bis dahin spielt jeder Master Effekt mit den Startwerten seiner Art.
 
-use rustdaw_engine::{CommandSender, INSERT_SLOTS, InsertKind};
+use rustdaw_engine::{Command, CommandSender, INSERT_SLOTS, InsertKind, InsertTarget};
 
-/// Soll eines Platzes: Art und Bypass, `None` für einen leeren Platz oder einen Namen ohne
-/// eingebauten Effekt.
-pub type MasterSlot = Option<(InsertKind, bool)>;
+use crate::insert_sync::SlotState;
 
-/// Soll aller Master Plätze (A bis J).
-pub type MasterSlots = [MasterSlot; INSERT_SLOTS];
+/// Soll aller Master Plätze (A bis J), je Platz Art und Bypass wie bei den Spuren.
+pub type MasterSlots = [SlotState; INSERT_SLOTS];
 
 /// Ein Befehl an die Master Kette, wie [`MasterMirror::reconcile`] ihn schickt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +41,52 @@ pub enum MasterChange {
 
 /// Abgleich der Master Inserts zwischen Modell und Engine, siehe Moduldoku.
 #[derive(Debug, Default)]
-pub struct MasterMirror {}
+pub struct MasterMirror {
+    /// Soll aus dem Modell.
+    model: MasterSlots,
+    /// Ist Stand der Engine je Platz.
+    engine: [Sent; INSERT_SLOTS],
+}
+
+/// Was die Engine in einem Platz hat, nach den gesendeten Befehlen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sent {
+    kind: Option<InsertKind>,
+    /// Der Bypass bleibt in der Engine über einen Wechsel der Art und das Leeren hinweg stehen.
+    bypass: bool,
+}
+
+impl MasterChange {
+    /// Der Engine Befehl dazu.
+    fn command(self) -> Command {
+        match self {
+            MasterChange::Kind { slot, kind } => Command::SetInsertKind {
+                target: InsertTarget::Master,
+                slot,
+                kind,
+            },
+            MasterChange::Bypass { slot, bypass } => Command::SetInsertBypass {
+                target: InsertTarget::Master,
+                slot,
+                bypass,
+            },
+        }
+    }
+
+    /// Der Ist Stand des Platzes nach diesem Befehl.
+    fn apply_to(self, sent: &mut Sent) {
+        match self {
+            MasterChange::Kind { kind, .. } => sent.kind = kind,
+            MasterChange::Bypass { bypass, .. } => sent.bypass = bypass,
+        }
+    }
+
+    fn slot(self) -> usize {
+        match self {
+            MasterChange::Kind { slot, .. } | MasterChange::Bypass { slot, .. } => slot,
+        }
+    }
+}
 
 impl MasterMirror {
     /// Leerer Abgleich: alle Plätze leer, in Modell und Engine.
@@ -52,18 +95,45 @@ impl MasterMirror {
     }
 
     /// Übernimmt Art und Bypass aller Master Plätze aus dem Modell.
-    pub fn set_model(&mut self, _slots: MasterSlots) {}
-
-    /// Die Befehle, die der nächste Abgleich schicken würde, in seiner Reihenfolge.
-    pub fn pending(&self) -> Vec<MasterChange> {
-        Vec::new()
+    pub fn set_model(&mut self, slots: MasterSlots) {
+        self.model = slots;
     }
 
-    /// Schickt den Unterschied zwischen Soll und Ist an die Engine.
-    pub fn reconcile(&mut self, _tx: &mut CommandSender) {}
+    /// Die Befehle, die der nächste Abgleich schicken würde, in seiner Reihenfolge: je Platz
+    /// erst die Art, dann der Bypass. Ein leerer Platz braucht keinen Bypass.
+    pub fn pending(&self) -> Vec<MasterChange> {
+        let mut out = Vec::new();
+        for (slot, (want, sent)) in self.model.iter().zip(&self.engine).enumerate() {
+            let kind = want.map(|(k, _)| k);
+            if sent.kind != kind {
+                out.push(MasterChange::Kind { slot, kind });
+            }
+            if let Some((_, bypass)) = *want
+                && sent.bypass != bypass
+            {
+                out.push(MasterChange::Bypass { slot, bypass });
+            }
+        }
+        out
+    }
+
+    /// Schickt den Unterschied zwischen Soll und Ist an die Engine. Ist der Befehlsring voll,
+    /// bleibt der Rest für den nächsten Abgleich.
+    pub fn reconcile(&mut self, tx: &mut CommandSender) {
+        for change in self.pending() {
+            if tx.send(change.command()).is_err() {
+                return;
+            }
+            if let Some(sent) = self.engine.get_mut(change.slot()) {
+                change.apply_to(sent);
+            }
+        }
+    }
 
     /// Eine neue Engine hängt ein, ihre Kette ist leer. Der nächste Abgleich baut sie neu auf.
-    pub fn engine_reset(&mut self) {}
+    pub fn engine_reset(&mut self) {
+        self.engine = [Sent::default(); INSERT_SLOTS];
+    }
 }
 
 #[cfg(test)]
@@ -80,7 +150,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn model_slots_reach_the_master_chain_of_the_engine() {
         let (mut engine, mut tx) = demo_engine(48_000.0);
         let mut m = MasterMirror::new();
@@ -112,7 +181,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_changes_are_sent_and_an_empty_model_sends_nothing() {
         let (_engine, mut tx) = demo_engine(48_000.0);
         let mut m = MasterMirror::new();
@@ -139,7 +207,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_engine_gets_the_whole_chain_again() {
         let (_engine, mut tx) = demo_engine(48_000.0);
         let mut m = MasterMirror::new();
