@@ -15,9 +15,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+#[cfg(feature = "audio")]
+use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
     Command as EngineCommand, CommandSender, Engine, InsertKind, MasterTap, MeterReader,
-    MeterReading, PositionReader, SongPosition, demo_engine, enable_ftz_daz,
+    MeterReading, PositionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -2202,6 +2204,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "audio")]
     #[test]
     fn cpal_errors_map_to_their_issue() {
         assert_eq!(
