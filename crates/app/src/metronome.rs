@@ -142,18 +142,18 @@ mod tests {
         plan.clicks.iter().take(n).map(|c| c.start_sample).collect()
     }
 
-    /// Rendert `frames` Frames ab Play, nur links. Die Klicks liegen hinter dem Begrenzer, ohne seine
-    /// Latenz.
+    /// Rendert `frames` Frames ab Play, Latenz des Begrenzers abgezogen, nur links.
     fn render(plan: Box<Plan>, frames: usize) -> Vec<f32> {
         let (mut engine, mut tx) = demo_engine(SR as f32);
         tx.send(Command::SetMaster(1.0)).unwrap();
         tx.set_plan(plan).unwrap();
         tx.send(Command::Play).unwrap();
-        let mut out = vec![0.0f32; 2 * frames];
+        let latency = engine.latency_samples();
+        let mut out = vec![0.0f32; 2 * (frames + latency)];
         for block in out.chunks_mut(2 * 256) {
             engine.render(block);
         }
-        out.chunks(2).map(|f| f[0]).collect()
+        out.chunks(2).skip(latency).map(|f| f[0]).collect()
     }
 
     fn peak(out: &[f32], from: usize, len: usize) -> f32 {

@@ -412,6 +412,11 @@ pub struct Engine {
     // Klicks des Metronoms, hinter dem Master Abgriff auf den Ausgang gelegt.
     click_l: Vec<f32>,
     click_r: Vec<f32>,
+    // Verzoegerung der Klicks um die Latenz des Begrenzers, damit sie auf dem Ausgang genau mit der
+    // Musik zusammenfallen (Ring, Laenge = Latenz, im Konstruktor angelegt).
+    click_delay_l: Vec<f32>,
+    click_delay_r: Vec<f32>,
+    click_delay_at: usize,
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
@@ -444,6 +449,7 @@ impl Engine {
         // Der Begrenzer legt seine Puffer jetzt an, `render` allokiert nicht.
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
+        let latency = limiter.latency_samples();
         let (tap, reader) = master_tap(sample_rate, TAP_FRAMES);
         let (mon_in, mon_ctl, mon_reader) = monitor_pair();
         Self {
@@ -477,6 +483,9 @@ impl Engine {
             buf_r: vec![0.0; LIMITER_BLOCK],
             click_l: vec![0.0; LIMITER_BLOCK],
             click_r: vec![0.0; LIMITER_BLOCK],
+            click_delay_l: vec![0.0; latency],
+            click_delay_r: vec![0.0; latency],
+            click_delay_at: 0,
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
             mon_l: vec![0.0; LIMITER_BLOCK],
@@ -890,8 +899,22 @@ impl Engine {
             self.tap.write(chunk);
             // Klicks hinter Master Kette und Abgriff, auf Vollaussteuerung begrenzt. Ein Sample
             // ohne Klick bleibt bitgleich. Das Meter des Masters misst genau diesen Ausgang.
+            let (dl, dr) = (&mut self.click_delay_l, &mut self.click_delay_r);
             let mut stats = ChunkStats::default();
-            for ((frame, &kl), &kr) in chunk.iter_mut().zip(cl.iter()).zip(cr.iter()) {
+            for ((frame, kl), kr) in chunk.iter_mut().zip(cl.iter_mut()).zip(cr.iter_mut()) {
+                // Durch den Ring um die Latenz des Begrenzers verzoegert, wie die Musik.
+                if let (Some(a), Some(b)) = (
+                    dl.get_mut(self.click_delay_at),
+                    dr.get_mut(self.click_delay_at),
+                ) {
+                    std::mem::swap(a, kl);
+                    std::mem::swap(b, kr);
+                    self.click_delay_at += 1;
+                    if self.click_delay_at >= dl.len() {
+                        self.click_delay_at = 0;
+                    }
+                }
+                let (kl, kr) = (*kl, *kr);
                 if kl != 0.0 {
                     frame[0] = sanitize(frame[0] + kl).clamp(-1.0, 1.0);
                 }
@@ -1805,6 +1828,51 @@ mod tests {
         let n = tap.read(&mut tapped);
         tapped.truncate(2 * n);
         (out, tapped)
+    }
+
+    /// Erster Frame mit Ausschlag, wenn bei Song Position 5000 ein Bereich (`click` aus) oder
+    /// ein Klick (`click` an) einsetzt.
+    fn onset_frame(click: bool) -> usize {
+        use crate::plan::{AudioRegion, ClipAudio, Plan, PlanTrack, TempoTable};
+        use std::sync::Arc;
+        let (mut e, mut tx) = demo_engine(SR);
+        let mut plan = Plan::new(1, SR as u32);
+        plan.tempo = TempoTable::constant(120.0);
+        plan.tracks = vec![PlanTrack::default()];
+        let region = AudioRegion {
+            start_sample: 5_000,
+            len_samples: 3_000,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(vec![0.3; 3_000])),
+        };
+        if click {
+            plan.clicks = vec![region];
+            // Ein Bereich weit weg, damit der Plan Inhalt hat.
+            plan.regions = vec![AudioRegion {
+                start_sample: 100_000,
+                len_samples: 10,
+                audio: Arc::new(ClipAudio::mono(vec![0.0; 10])),
+                ..plan.clicks[0].clone()
+            }];
+        } else {
+            plan.regions = vec![region];
+        }
+        tx.set_plan(Box::new(plan)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 12_000];
+        for block in out.chunks_mut(2 * 256) {
+            e.render(block);
+        }
+        out.chunks(2).position(|f| f[0].abs() > 0.01).unwrap()
+    }
+
+    #[test]
+    fn a_click_lands_on_the_same_output_frame_as_a_clip_at_the_same_position() {
+        let clip = onset_frame(false);
+        assert!(clip >= 5_000, "der Begrenzer verzoegert die Musik: {clip}");
+        assert_eq!(onset_frame(true), clip);
     }
 
     #[test]
