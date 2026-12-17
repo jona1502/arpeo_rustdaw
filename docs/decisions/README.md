@@ -47,6 +47,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0043 | Spur einfrieren (Vorschlag) | [0043-spur-einfrieren.md](0043-spur-einfrieren.md) |
 | 0044 | MIDI erfassen (Vorschlag) | [0044-midi-erfassen.md](0044-midi-erfassen.md) |
 | 0045 | Live Noten und MIDI Eingang (Vorschlag, braucht Spur A) | [0045-live-noten-und-midi-eingang.md](0045-live-noten-und-midi-eingang.md) |
+| 0046 | Sends in der Engine (Vorschlag, braucht Spur A) | [0046-sends-in-der-engine.md](0046-sends-in-der-engine.md) |
 
 ## Vorlage
 
