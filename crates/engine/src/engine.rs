@@ -7,6 +7,7 @@
 
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
+use crate::monitor::{MonitorControl, MonitorInput, MonitorReader, monitor_pair};
 use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 use crate::playback::Playback;
@@ -400,6 +401,10 @@ pub struct Engine {
     tap: TapWriter,
     /// Leseseite des Abgriffs, bis `take_master_tap` sie abholt.
     master_tap: Option<MasterTap>,
+    /// Eingang des Monitorings, bis `take_monitor` ihn abholt (ADR 0027).
+    monitor_handles: Option<(MonitorInput, MonitorControl)>,
+    /// Leseseite des Monitorings.
+    monitor: MonitorReader,
     limiter: Limiter,
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
     buf_l: Vec<f32>,
@@ -434,6 +439,7 @@ impl Engine {
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
         let (tap, reader) = master_tap(sample_rate, TAP_FRAMES);
+        let (mon_in, mon_ctl, mon_reader) = monitor_pair();
         Self {
             sample_rate,
             bpm: 120.0,
@@ -458,6 +464,8 @@ impl Engine {
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             tap,
             master_tap: Some(reader),
+            monitor_handles: Some((mon_in, mon_ctl)),
+            monitor: mon_reader,
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
@@ -483,6 +491,12 @@ impl Engine {
     /// Engine in den Audio Callback verschiebt, holt sich den Leser vorher, wie `playhead`.
     pub fn meters(&self) -> MeterReader {
         self.meters.reader()
+    }
+
+    /// Schreibseite und Schalter des Eingangs Monitorings (siehe `monitor`), genau einmal. Wie
+    /// `meters` vor dem Verschieben der Engine in den Audio Callback holen.
+    pub fn take_monitor(&mut self) -> Option<(MonitorInput, MonitorControl)> {
+        self.monitor_handles.take()
     }
 
     /// Abgriff des Master Ausgangs fuer die Lautheitsmessung (siehe `tap`), genau einmal.

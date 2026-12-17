@@ -2,6 +2,7 @@ pub mod engine;
 pub mod graph;
 pub mod insert;
 pub mod meter;
+pub mod monitor;
 mod notes;
 pub mod plan;
 mod plan_mix;
@@ -16,6 +17,7 @@ pub use engine::{
 };
 pub use insert::{INSERT_SLOTS, InsertChain, InsertFx, InsertKind, InsertTarget};
 pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
+pub use monitor::{MonitorControl, MonitorInput, MonitorStats};
 pub use notes::NOTE_VOICES;
 pub use plan::{
     AudioRegion, ClipAudio, FadeShape, MAX_CLICK_FRAMES, NoteEvent, Plan, PlanTrack, RegionFade,
