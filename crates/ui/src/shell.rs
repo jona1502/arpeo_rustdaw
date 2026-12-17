@@ -3327,7 +3327,162 @@ mod tests {
         });
         s.poll(0.0);
         s.request_toggle(t0, false);
-        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
+        assert_eq!(
+            probe.sent(),
+            vec![Command::Play, Command::Stop, Command::Seek { tick: 0 }]
+        );
+    }
+
+    fn confirm(probe: &RecordingLink, s: &mut ShellState, playing: bool) {
+        probe.push_event(Event::Transport {
+            playing,
+            bpm: 120.0,
+        });
+        s.poll(0.0);
+    }
+
+    fn at(probe: &RecordingLink, s: &mut ShellState, tick: u64) {
+        probe.push_event(Event::Position {
+            tick,
+            plan: Default::default(),
+        });
+        s.poll(0.0);
+    }
+
+    #[test]
+    fn stop_returns_to_where_play_started() {
+        let (mut s, probe) = state();
+        s.seek(Tick(9600));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 20000);
+        s.stop();
+        assert_eq!(
+            probe.sent(),
+            vec![
+                Command::Seek { tick: 9600 },
+                Command::Play,
+                Command::Stop,
+                Command::Seek { tick: 9600 }
+            ]
+        );
+        assert_eq!(s.take_returned_playhead(), Some(Tick(9600)));
+        assert_eq!(s.take_returned_playhead(), None);
+    }
+
+    #[test]
+    fn stop_without_a_play_does_not_seek() {
+        let (mut s, probe) = state();
+        s.stop();
+        assert_eq!(probe.sent(), vec![Command::Stop]);
+        assert_eq!(s.take_returned_playhead(), None);
+    }
+
+    #[test]
+    fn space_bar_stop_and_delayed_play_return_too() {
+        let (mut s, probe) = state();
+        let t0 = Instant::now();
+        s.seek(Tick(480));
+        s.request_toggle(t0, true);
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 5000);
+        s.request_toggle(t0, true);
+        assert_eq!(probe.sent().last(), Some(&Command::Seek { tick: 480 }));
+        assert_eq!(s.take_returned_playhead(), Some(Tick(480)));
+        // Ein wartendes Play merkt sich die Position, an der es dann wirklich startet.
+        let (mut s, probe) = state();
+        s.request_play(t0, false);
+        s.seek(Tick(960));
+        assert!(s.poll_play_wait(t0 + Duration::from_millis(16), true));
+        confirm(&probe, &mut s, true);
+        s.stop();
+        assert_eq!(probe.sent().last(), Some(&Command::Seek { tick: 960 }));
+    }
+
+    #[test]
+    fn a_new_position_while_stopped_becomes_the_next_start() {
+        let (mut s, probe) = state();
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 3000);
+        s.stop();
+        confirm(&probe, &mut s, false);
+        s.take_returned_playhead();
+        s.seek(Tick(1920));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 4000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(1920)));
+    }
+
+    #[test]
+    fn a_seek_while_playing_is_the_new_start() {
+        let (mut s, probe) = state();
+        s.play();
+        confirm(&probe, &mut s, true);
+        s.seek(Tick(7680));
+        at(&probe, &mut s, 9000);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(7680)));
+    }
+
+    #[test]
+    fn loop_wraps_do_not_change_the_start() {
+        let (mut s, probe) = state();
+        s.seek(Tick(100));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 3800);
+        at(&probe, &mut s, 1000);
+        at(&probe, &mut s, 1500);
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(100)));
+    }
+
+    #[test]
+    fn a_second_play_while_running_keeps_the_start() {
+        let (mut s, probe) = state();
+        s.seek(Tick(100));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 5000);
+        s.play();
+        s.stop();
+        assert_eq!(s.take_returned_playhead(), Some(Tick(100)));
+    }
+
+    #[test]
+    fn the_return_can_be_switched_off() {
+        let (mut s, probe) = state();
+        s.set_return_to_start(false);
+        s.seek(Tick(100));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 5000);
+        s.stop();
+        assert_eq!(probe.sent().last(), Some(&Command::Stop));
+        assert_eq!(s.take_returned_playhead(), None);
+    }
+
+    #[test]
+    fn a_recording_is_finalized_before_the_playhead_returns() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 9000);
+        s.stop_with_take(true);
+        assert_eq!(
+            probe.order(),
+            vec![
+                "Seek { tick: 480 }",
+                "Play",
+                "stop_recording",
+                "Stop",
+                "Seek { tick: 480 }"
+            ]
+        );
     }
 
     #[test]
@@ -3335,7 +3490,10 @@ mod tests {
         let (mut s, probe) = state();
         s.play();
         s.stop();
-        assert_eq!(probe.sent(), vec![Command::Play, Command::Stop]);
+        assert_eq!(
+            probe.sent(),
+            vec![Command::Play, Command::Stop, Command::Seek { tick: 0 }]
+        );
     }
 
     #[test]
