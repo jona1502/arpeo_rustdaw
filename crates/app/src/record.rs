@@ -230,12 +230,17 @@ pub fn default_dir() -> Option<PathBuf> {
 
 /// Ein Dateiname `rec-<sekunden>.wav` in `dir`, der noch nicht existiert (sonst `-2`, `-3`).
 pub fn unique_path(dir: &Path, unix_secs: u64) -> PathBuf {
-    let first = dir.join(format!("rec-{unix_secs}.wav"));
+    unique_path_named(dir, "rec", unix_secs)
+}
+
+/// Wie [`unique_path`] mit anderem Namensanfang, etwa `log-<sekunden>.wav`.
+pub fn unique_path_named(dir: &Path, prefix: &str, unix_secs: u64) -> PathBuf {
+    let first = dir.join(format!("{prefix}-{unix_secs}.wav"));
     if !first.exists() {
         return first;
     }
     (2u32..)
-        .map(|n| dir.join(format!("rec-{unix_secs}-{n}.wav")))
+        .map(|n| dir.join(format!("{prefix}-{unix_secs}-{n}.wav")))
         .find(|p| !p.exists())
         .unwrap_or(first)
 }
