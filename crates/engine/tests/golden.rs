@@ -12,11 +12,16 @@
 //! nach der 16 Bit Quantisierung der Referenz. Toleranz: maximale Abweichung 1e-3 (rund -60 dBFS,
 //! faengt Algorithmusaenderungen, ignoriert Rundungsrauschen) und RMS Abweichung 2e-4.
 
-use rustdaw_engine::{Command, CommandSender, Engine, InsertKind, InsertTarget, demo_engine};
+use rustdaw_engine::{
+    AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget, NoteEvent,
+    Plan, PlanTrack, TempoTable, demo_engine,
+};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const SR: u32 = 48_000;
 const FRAMES: usize = 36_000;
+const MASTER: f32 = 0.3;
 const BLOCK: usize = 512;
 const MAX_ABS: f32 = 1e-3;
 const MAX_RMS: f32 = 2e-4;
@@ -99,6 +104,8 @@ fn check(name: &str, engine: &mut Engine) {
 
 fn scene(cmds: impl IntoIterator<Item = Command>) -> (Engine, CommandSender) {
     let (e, mut tx) = demo_engine(SR as f32);
+    // Master unter der Decke des Begrenzers, damit Clipping keine Abweichungen verdeckt
+    tx.send(Command::SetMaster(MASTER)).unwrap();
     for c in cmds {
         tx.send(c).unwrap();
     }
@@ -158,4 +165,48 @@ fn master_limiter_hot_signal() {
         insert(InsertTarget::Master, 0, InsertKind::Limiter),
     ]);
     check("master_limiter_hot_signal", &mut e);
+}
+
+/// Plan: Audio Clip (Sinus 440 Hz, links) und Noten (rechts) ueber das eingebaute Instrument.
+#[test]
+fn plan_clip_and_notes() {
+    let sine: Vec<f32> = (0..24_000)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / SR as f32).sin())
+        .collect();
+    let mut p = Plan::new(1, SR);
+    p.tempo = TempoTable::constant(1.0);
+    p.tracks = vec![
+        PlanTrack {
+            pan: -0.8,
+            ..PlanTrack::default()
+        },
+        PlanTrack {
+            pan: 0.8,
+            ..PlanTrack::default()
+        },
+    ];
+    p.regions = vec![AudioRegion {
+        start_sample: 2_000,
+        len_samples: 24_000,
+        source_offset_samples: 0,
+        gain: 1.0,
+        track: 0,
+        audio: Arc::new(ClipAudio::mono(sine)),
+    }];
+    let note = |sample, on, pitch| NoteEvent {
+        sample,
+        on,
+        pitch,
+        velocity: if on { 0.8 } else { 0.0 },
+        track: 1,
+    };
+    p.notes = vec![
+        note(0, true, 60),
+        note(12_000, false, 60),
+        note(12_000, true, 67),
+        note(30_000, false, 67),
+    ];
+    let (mut e, mut tx) = scene([]);
+    tx.set_plan(Box::new(p)).unwrap();
+    check("plan_clip_and_notes", &mut e);
 }
