@@ -49,7 +49,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0045 | Live Noten und MIDI Eingang (Vorschlag, braucht Spur A) | [0045-live-noten-und-midi-eingang.md](0045-live-noten-und-midi-eingang.md) |
 | 0046 | Sends in der Engine (Vorschlag, braucht Spur A) | [0046-sends-in-der-engine.md](0046-sends-in-der-engine.md) |
 | 0047 | Kleine Puffer: 16 und 32 Frames, PIPEWIRE_LATENCY, Rückfall | [0047-kleine-puffer.md](0047-kleine-puffer.md) |
-| 0047 | Takt Ausrichtung (Vorschlag) | [0047-takt-ausrichtung.md](0047-takt-ausrichtung.md) |
+| 0048 | Takt Ausrichtung (Vorschlag) | [0048-takt-ausrichtung.md](0048-takt-ausrichtung.md) |
 
 ## Vorlage
 

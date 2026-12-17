@@ -3,7 +3,7 @@
 //! Die Beat Erkennung ([`crate::tempo_detect::BeatInfo`]) liefert die Zeit des ersten Taktanfangs
 //! in der Datei. Hier wird daraus ein Edit: der erste Taktanfang des Clips soll auf einer
 //! Taktlinie liegen. Rechnung siehe
-//! [0047-takt-ausrichtung.md](../../../../docs/decisions/0047-takt-ausrichtung.md).
+//! [0048-takt-ausrichtung.md](../../../../docs/decisions/0048-takt-ausrichtung.md).
 
 use rustdaw_model::{Clip, ClipContent, ClipId, PPQ, Project, TempoMap, Tick, TimeSig};
 

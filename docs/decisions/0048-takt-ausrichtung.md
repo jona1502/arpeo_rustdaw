@@ -1,4 +1,4 @@
-# 0047 Takt Ausrichtung (Vorschlag)
+# 0048 Takt Ausrichtung (Vorschlag)
 
 Status: Vorschlag. Betrifft `analysis` (Spur A, neues Modul, keine Änderung an Bestehendem), `ui` und die Verdrahtung in `app`. `model` und `protocol` bleiben unberührt, keine neue Abhängigkeit. Baut auf [0029-transients.md](0029-transients.md) (Spektralfluss, Transienten, Tempo) und [0025-time-stretch.md](0025-time-stretch.md) auf.
 

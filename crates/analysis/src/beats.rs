@@ -1,7 +1,7 @@
 //! Beat Tracking mit Phase: Lage der Schläge und des ersten Taktanfangs bei bekanntem Tempo.
 //!
 //! Offline, allokiert frei, nie im Audio Thread. Siehe
-//! [0047-takt-ausrichtung.md](../../../docs/decisions/0047-takt-ausrichtung.md).
+//! [0048-takt-ausrichtung.md](../../../docs/decisions/0048-takt-ausrichtung.md).
 //!
 //! Verfahren: Spektralfluss als Einsatz Hüllkurve, Schlagfolge nach Ellis (dynamische
 //! Programmierung: jeder Schlag wählt den besten Vorgänger im Abstand einer Schlaglänge, Abweichung
