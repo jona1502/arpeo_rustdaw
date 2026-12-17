@@ -32,6 +32,12 @@ pub enum ClipMenuItem {
     Crossfade,
     /// Tempo aus der Audio Datei des Clips erkennen (nur Audio).
     DetectTempo,
+    /// Transienten Anzeige ein oder aus (nur Audio).
+    ToggleTransients,
+    /// Die gewählten Audio Clips an ihren Transienten teilen (nur Audio, Anzeige an).
+    SplitAtTransients,
+    /// Die gewählten Audio Clips auf das Raster quantisieren (nur Audio, Anzeige an).
+    Quantize,
     /// Löschen.
     Delete,
 }
@@ -48,6 +54,9 @@ impl ClipMenuItem {
             Self::ResetGain => "Clip Gain zurücksetzen",
             Self::Crossfade => "Crossfade",
             Self::DetectTempo => "Tempo aus Clip erkennen",
+            Self::ToggleTransients => "Transienten anzeigen",
+            Self::SplitAtTransients => "An Transienten teilen",
+            Self::Quantize => "Quantisieren an Raster",
             Self::Delete => "Löschen",
         }
     }

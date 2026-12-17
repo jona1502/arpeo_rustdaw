@@ -82,7 +82,12 @@ use crate::timeline::overview_strip::{OverviewEvent, OverviewStrip};
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
 use crate::timeline::viewport::Snap;
+use crate::transients::{
+    DEFAULT_STEP, NoTransientDetector, TransientCache, TransientDetector, sensitivity_of,
+};
 use crate::widgets::slider::{Scale, SliderState};
+
+mod transients;
 
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -274,6 +279,14 @@ pub struct SongPage {
     row_control: bool,
     /// Der laufende Druck auf eine Spurzeile und ob er einen Knopf traf, bis zum Klick.
     row_press: Option<(TrackId, bool)>,
+    /// Erkennt die Einsätze der Audio Dateien, die app speist sie ein. Vorgabe: findet nichts.
+    transient_detector: Arc<dyn TransientDetector>,
+    /// Ergebnisse der Erkennung je Datei und Empfindlichkeitsstufe.
+    transient_cache: Rc<RefCell<TransientCache>>,
+    /// Die Transienten Anzeige ist an (Spiegel der Zeitleiste).
+    transient_on: bool,
+    /// Empfindlichkeit der Erkennung (Spiegel der Zeitleiste).
+    transient_sensitivity: f32,
 }
 
 impl EventEmitter<SongEvent> for SongPage {}
@@ -351,6 +364,10 @@ impl SongPage {
             sidebar: Sidebar::default(),
             row_control: false,
             row_press: None,
+            transient_detector: Arc::new(NoTransientDetector),
+            transient_cache: Rc::new(RefCell::new(TransientCache::default())),
+            transient_on: false,
+            transient_sensitivity: sensitivity_of(DEFAULT_STEP),
         }
     }
 
@@ -566,6 +583,9 @@ impl SongPage {
     /// zeichnet die Seite neu.
     pub fn project_edited(&mut self, cx: &mut Context<Self>) {
         self.revision = self.revision.wrapping_add(1);
+        // Neue Clips können neue Dateien bringen, geänderte stehen an anderen Stellen.
+        self.start_transient_jobs(cx);
+        self.refresh_transient_map(cx);
         let snapshot = Arc::new(ordered_project(&self.project));
         self.timeline
             .update(cx, |timeline, cx| timeline.set_project(snapshot, cx));
@@ -1678,6 +1698,9 @@ impl SongPage {
                 self.timeline
                     .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
                 cx.emit(SongEvent::Seek(tick));
+            }
+            TimelineEvent::TransientsChanged { on, sensitivity } => {
+                self.request_transients(*on, *sensitivity, cx)
             }
             // Der Schalter liegt in der Transportleiste, die Shell schaltet ihn um.
             TimelineEvent::ToggleLoop => cx.emit(SongEvent::ToggleLoop),

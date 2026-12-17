@@ -83,6 +83,9 @@ use super::slip::ContentSlip;
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
 use super::spot::{SPOT_HINT, parse_position, spot_edit, spot_preview, spot_text};
 use super::toolstrip::{FitKind, Tool, ToolstripEvent, zoom_step};
+use super::transients::{
+    DEFAULT_STRENGTH, Magnets, STRENGTH_STEP, TransientMap, magnet_radius, menu_extras,
+};
 use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
 use crate::design::{FONT_LABEL, FONT_SMALL, HEADER_H};
 use crate::dnd::DragPayload;
@@ -91,12 +94,14 @@ use crate::song::clip_load::ClipLoads;
 use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
+use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
 
 mod fade;
 mod gain;
 mod looping;
 mod markers;
 mod tools;
+mod transients;
 
 /// Tastaturkontext der Zeitleiste: beim Tippen in der Eingabe nur `ArrangeInput`, sonst
 /// [`KEY_CONTEXT`] mit den Clip Kürzeln. So greifen Entf, Rücktaste, Strg+D und Escape der Clip
@@ -149,6 +154,15 @@ pub enum TimelineEvent {
     /// Das Kürzel für die Schleife wurde gedrückt. Der Schalter liegt in der Transportleiste,
     /// der Besitzer schaltet ihn um und ruft [`TimelineView::set_looping`].
     ToggleLoop,
+    /// Die Transienten Anzeige oder ihre Empfindlichkeit hat sich geändert. Der Besitzer
+    /// besorgt die Einsätze (aus dem Cache oder per Erkennung) und ruft
+    /// [`TimelineView::set_transient_map`].
+    TransientsChanged {
+        /// Die Anzeige ist an.
+        on: bool,
+        /// Empfindlichkeit zwischen 0 und 1.
+        sensitivity: f32,
+    },
     /// Mitlaufen wurde ein oder aus geschaltet (Kürzel oder Aufruf von außen). Die Werkzeugleiste
     /// zeigt den Zustand, der Besitzer gibt ihn dorthin weiter.
     FollowChanged(bool),
@@ -236,6 +250,10 @@ const CLIP_MENU_W: f32 = 204.0;
 const SWATCH: f32 = 16.0;
 /// Anzahl der Farben der Spurpalette, die das Clip Kontextmenü anbietet.
 const CLIP_COLORS: usize = 8;
+/// Kantenlänge der Knöpfe einer Stellzeile im Clip Menü.
+const STEPPER_BTN: f32 = 18.0;
+/// Breite des Werts einer Stellzeile im Clip Menü.
+const STEPPER_VALUE_W: f32 = 44.0;
 /// Höhe einer Zeile im Kontextmenü.
 const MENU_ROW_H: f32 = 26.0;
 /// Kleinste Breite des Eingabefelds beim Umbenennen einer Sektion.
@@ -314,6 +332,14 @@ pub struct TimelineView {
     clip_loads: Arc<ClipLoads>,
     /// Beginn der Ladeanimation, ihre Phase rechnet ab hier.
     load_epoch: Instant,
+    /// Die Transienten werden gezeigt, rasten ein und gelten für Teilen und Quantisieren.
+    transient_on: bool,
+    /// Stufe der Empfindlichkeit der Erkennung.
+    transient_step: u8,
+    /// Einsätze der Clips auf der Zeitleiste, von der Song Seite gerechnet.
+    transient_map: Arc<TransientMap>,
+    /// Stärke des Quantisierens in Prozent.
+    quantize_pct: u8,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -371,6 +397,10 @@ impl TimelineView {
             marker_drag: None,
             clip_loads: Arc::new(ClipLoads::default()),
             load_epoch: Instant::now(),
+            transient_on: false,
+            transient_step: DEFAULT_STEP,
+            transient_map: Arc::new(TransientMap::default()),
+            quantize_pct: DEFAULT_STRENGTH,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -887,7 +917,14 @@ impl TimelineView {
                 // Slip immer.
                 let snap = self.edit_mode.clip_snap(self.snap, event.modifiers.alt);
                 self.drag_snap = snap;
-                self.drag.update(&self.project, snap, pointer);
+                let magnets = if self.transient_on && !event.modifiers.alt {
+                    self.transient_map
+                        .magnets(magnet_radius(self.viewport.px_per_tick()))
+                } else {
+                    Magnets::NONE
+                };
+                self.drag
+                    .update_snapped(&self.project, snap, magnets, pointer);
             } else {
                 // Die Taste wurde ausserhalb losgelassen, ohne dass wir es erfuhren.
                 self.drag.cancel();
@@ -1118,12 +1155,8 @@ impl TimelineView {
             y,
         ) {
             Hit::Ruler => {
-                cx.emit(TimelineEvent::Seek(seek_tick(
-                    &self.project,
-                    &self.viewport,
-                    self.snap,
-                    x,
-                )));
+                let tick = self.ruler_tick(x, event.modifiers.alt);
+                cx.emit(TimelineEvent::Seek(tick));
             }
             Hit::Clip { .. } if self.tool == Tool::Scissors => {
                 self.scissors_down(x, y, self.edit_mode.free(event.modifiers.alt), cx);
@@ -1622,6 +1655,15 @@ impl TimelineView {
             }
             ClipMenuItem::ResetGain => self.reset_gain_of(clip, cx),
             ClipMenuItem::Crossfade => self.crossfade_clip(clip, cx),
+            ClipMenuItem::ToggleTransients => self.toggle_transients(cx),
+            ClipMenuItem::SplitAtTransients => {
+                let clips = self.targets_of(clip);
+                self.split_at_transients_of(&clips, cx);
+            }
+            ClipMenuItem::Quantize => {
+                let clips = self.targets_of(clip);
+                self.quantize_clips(&clips, cx);
+            }
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
         }
         cx.notify();
@@ -1718,6 +1760,7 @@ impl Render for TimelineView {
             markers: self.markers.all().to_vec(),
             loads: self.clip_loads.clone(),
             load_phase: load_phase(self.load_epoch.elapsed()),
+            transients: self.transient_on.then(|| self.transient_map.clone()),
         };
         let t = self.theme;
         let focus = self.focus_handle(cx);
@@ -1954,10 +1997,24 @@ impl TimelineView {
             .rounded(px(6.0))
             // Ein Klick im Menü soll die Zeitleiste nicht erreichen (er würde das Menü schließen).
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (ix, item) in menu_items(&self.project, clip, playhead, split)
-            .into_iter()
-            .enumerate()
-        {
+        let mut items = menu_items(&self.project, clip, playhead, split);
+        // Audio Clips (sie haben die Tempo Erkennung) bekommen die Einträge der Transienten
+        // vor dem Löschen.
+        let is_audio = items.contains(&ClipMenuItem::DetectTempo);
+        if is_audio {
+            let targets = self.targets_of(clip);
+            let extras = menu_extras(
+                self.transient_on,
+                self.can_split_at_transients(&targets),
+                self.can_quantize(&targets),
+            );
+            let at = items
+                .iter()
+                .position(|i| *i == ClipMenuItem::Delete)
+                .unwrap_or(items.len());
+            items.splice(at..at, extras);
+        }
+        for (ix, item) in items.into_iter().enumerate() {
             menu = menu.child(
                 div()
                     .id(("clip-menu", ix))
@@ -1977,6 +2034,19 @@ impl TimelineView {
                     )
                     .child(item.label()),
             );
+        }
+        if is_audio && self.transient_on {
+            menu = menu
+                .child(self.stepper_row(
+                    "Empfindlichkeit",
+                    format!(
+                        "{} %",
+                        u32::from(self.transient_step) * 100 / u32::from(SENSITIVITY_STEPS)
+                    ),
+                    0,
+                    cx,
+                ))
+                .child(self.stepper_row("Stärke", format!("{} %", self.quantize_pct), 1, cx));
         }
         let own = placement_of(&self.project, clip).and_then(|p| p.clip.color);
         let mut swatches = div()
@@ -2047,6 +2117,75 @@ impl TimelineView {
             )
             .child(swatches);
         menu_at(at, panel)
+    }
+}
+
+impl TimelineView {
+    /// Eine Zeile des Clip Menüs mit Wert und Knöpfen zum Verkleinern und Vergrößern.
+    /// `which` 0 ist die Empfindlichkeit der Transienten, 1 die Stärke des Quantisierens. Ein
+    /// Klick lässt das Menü offen.
+    fn stepper_row(
+        &self,
+        label: &'static str,
+        value: String,
+        which: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = self.theme;
+        let button = |ix: usize, text: &'static str, up: bool, cx: &mut Context<Self>| {
+            div()
+                .id(("clip-stepper", which * 2 + ix))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(STEPPER_BTN))
+                .h(px(STEPPER_BTN))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(Hsla::from(t.border_strong))
+                .hover(|s| s.bg(Hsla::from(t.control)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.step_value(which, up, cx);
+                    }),
+                )
+                .child(text)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .h(px(MENU_ROW_H))
+            .text_size(px(FONT_LABEL))
+            .text_color(Hsla::from(t.text))
+            .child(div().flex_1().child(label))
+            .child(button(0, "\u{2212}", false, cx))
+            .child(div().w(px(STEPPER_VALUE_W)).text_center().child(value))
+            .child(button(1, "+", true, cx))
+    }
+
+    /// Ändert Empfindlichkeit (`which` 0, ein Schritt der Erkennung) oder Stärke (1, zehn
+    /// Prozent) um einen Schritt.
+    fn step_value(&mut self, which: usize, up: bool, cx: &mut Context<Self>) {
+        if which == 0 {
+            let step = if up {
+                self.transient_step.saturating_add(1)
+            } else {
+                self.transient_step.saturating_sub(1)
+            };
+            self.set_transient_step(step, cx);
+        } else {
+            let pct = if up {
+                self.quantize_pct.saturating_add(STRENGTH_STEP)
+            } else {
+                self.quantize_pct.saturating_sub(STRENGTH_STEP)
+            };
+            self.set_quantize_percent(pct, cx);
+        }
+        cx.notify();
     }
 }
 

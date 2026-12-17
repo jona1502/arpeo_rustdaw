@@ -50,6 +50,7 @@ pub mod step_grid;
 pub mod tempo_detect;
 pub mod theme;
 pub mod timeline;
+pub mod transients;
 pub mod transport;
 pub mod widgets;
 
@@ -215,6 +216,7 @@ pub fn run_with_detector(
             devices,
             prefs,
             detector,
+            transients: Arc::new(transients::NoTransientDetector),
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
             clip_loads: Rc::new(song::clip_load::NoLoads),
@@ -233,6 +235,9 @@ pub struct Ports {
     pub prefs: Rc<dyn prefs::Preferences>,
     /// Tempo Erkennung importierter Dateien (siehe [`tempo_detect::TempoDetector`]).
     pub detector: Arc<dyn tempo_detect::TempoDetector>,
+    /// Erkennung der Transienten für die Anzeige in der Zeitleiste (siehe
+    /// [`transients::TransientDetector`]).
+    pub transients: Arc<dyn transients::TransientDetector>,
     /// Empfänger für den Stand des Songs, aus dem die app den Wiedergabeplan baut (siehe
     /// [`song::publish::SongSink`]).
     pub song: Rc<dyn song::publish::SongSink>,
@@ -256,6 +261,7 @@ impl Default for Ports {
             devices: Rc::new(audio_settings::NoDevices::new()),
             prefs: Rc::new(prefs::MemoryPreferences::default()),
             detector: Arc::new(tempo_detect::NoDetector),
+            transients: Arc::new(transients::NoTransientDetector),
             song: Rc::new(song::publish::NoSink),
             loudness: Rc::new(master_loudness::NoLoudness),
             clip_loads: Rc::new(song::clip_load::NoLoads),
@@ -278,6 +284,7 @@ pub fn run_with_ports(
         devices,
         prefs,
         detector,
+        transients,
         song,
         loudness,
         clip_loads,
@@ -312,6 +319,7 @@ pub fn run_with_ports(
                         shell.set_audio_devices(devices);
                         shell.set_preferences(prefs, cx);
                         shell.set_tempo_detector(detector);
+                        shell.set_transient_detector(transients, cx);
                         shell.set_song_sink(song);
                         shell.set_master_loudness(loudness, cx);
                         shell.set_clip_load_port(clip_loads);

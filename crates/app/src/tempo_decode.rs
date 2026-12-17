@@ -13,6 +13,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use rustdaw_ui::tempo_detect::TempoDetector;
+use rustdaw_ui::transients::{TransientDetector, TransientSet};
 
 /// So viele Sekunden vom Anfang der Datei gehen in die Analyse.
 pub const MAX_SECONDS: f64 = 60.0;
@@ -165,6 +166,29 @@ impl TempoDetector for AnalysisDetector {
     }
 }
 
+/// So viele Sekunden einer Datei gehen in die Erkennung der Transienten (ganze Songs bis zu
+/// zehn Minuten, damit die Marken zu allen Clips der Datei passen).
+pub const TRANSIENT_MAX_SECONDS: f64 = 600.0;
+
+/// Die Transienten Erkennung der Oberfläche: [`decode_mono`], dann
+/// [`rustdaw_analysis::detect_transients`]. Eine Datei ohne Einsätze gibt eine leere Liste.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AnalysisTransients;
+
+impl TransientDetector for AnalysisTransients {
+    fn detect(&self, path: &Path, sensitivity: f32) -> Result<TransientSet, String> {
+        let (samples, rate) = decode_mono(path, TRANSIENT_MAX_SECONDS)?;
+        let frames = rustdaw_analysis::detect_transients(&samples, 1, rate, sensitivity)
+            .into_iter()
+            .map(|t| t.frame)
+            .collect();
+        Ok(TransientSet {
+            sample_rate: rate,
+            frames,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +277,36 @@ mod tests {
             (7_900..=8_100).contains(&samples.len()),
             "{}",
             samples.len()
+        );
+    }
+
+    #[test]
+    fn transients_of_a_click_track_land_on_the_beats() {
+        let file = TempWav::new("transients");
+        // 120 BPM: ein Klick alle 0,5 s.
+        write_clicks(&file, 120.0, 22_050, 4.0, 1);
+        let set = AnalysisTransients.detect(&file.0, 0.5).unwrap();
+        assert_eq!(set.sample_rate, 22_050);
+        assert!(set.frames.len() >= 6, "{:?}", set.frames);
+        assert!(set.frames.windows(2).all(|w| w[0] < w[1]));
+        // Jeder Einsatz liegt höchstens 30 ms neben einem Schlag.
+        for frame in &set.frames {
+            let beat = 11_025.0;
+            let off = (*frame as f64 % beat).min(beat - *frame as f64 % beat);
+            assert!(off < 0.03 * 22_050.0, "Einsatz bei {frame}");
+        }
+    }
+
+    #[test]
+    fn a_silent_file_has_no_transients_and_a_missing_file_is_an_error() {
+        let file = TempWav::new("silent");
+        write_clicks(&file, 120.0, 22_050, 0.0, 1);
+        let set = AnalysisTransients.detect(&file.0, 0.5).unwrap();
+        assert!(set.frames.is_empty());
+        assert!(
+            AnalysisTransients
+                .detect(&fixture("gibt-es-nicht.wav"), 0.5)
+                .is_err()
         );
     }
 

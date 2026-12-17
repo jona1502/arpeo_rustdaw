@@ -38,5 +38,6 @@ pub mod slip;
 pub mod split;
 pub mod spot;
 pub mod toolstrip;
+pub mod transients;
 pub mod view;
 pub mod viewport;

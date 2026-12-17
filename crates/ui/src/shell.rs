@@ -26,16 +26,16 @@ use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT,
-    EDIT_REDO, EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
-    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
-    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
-    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
-    TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
-    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    default_registry,
+    EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP, EDIT_UNDO,
+    FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV,
+    MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
+    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW,
+    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -95,6 +95,7 @@ use crate::theme::{Theme, ThemeMode};
 use crate::timeline::edit::resize_edit;
 use crate::timeline::loading::LOAD_FRAME;
 use crate::timeline::viewport::Snap;
+use crate::transients::TransientDetector;
 use crate::transport::{TogglePlay, TransportState};
 use rustdaw_model::{ClipId, TrackId};
 use rustdaw_model::{Project, Tick, TrackKind};
@@ -982,6 +983,17 @@ impl Shell {
         }
     }
 
+    /// Reicht die Erkennung der Transienten an die Song Seite weiter (siehe
+    /// [`TransientDetector`]). Ohne sie zeigt "Transienten anzeigen" nichts.
+    pub fn set_transient_detector(
+        &mut self,
+        detector: Arc<dyn TransientDetector>,
+        cx: &mut Context<Self>,
+    ) {
+        self.song_page
+            .update(cx, |page, _| page.set_transient_detector(detector));
+    }
+
     /// Setzt die Lautheit des Masters (siehe [`MasterLoudness`]). Der Vollbild Mixer liest sie
     /// nur, solange er offen ist. Ohne sie zeigt er "—".
     pub fn set_master_loudness(&mut self, port: Rc<dyn MasterLoudness>, cx: &mut Context<Self>) {
@@ -1608,6 +1620,15 @@ impl Shell {
                 self.song_page
                     .update(cx, |page, cx| page.set_overview(on, cx));
             }
+            VIEW_TOGGLE_TRANSIENTS if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.toggle_transients(cx)),
+            EDIT_SPLIT_TRANSIENTS if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.split_at_transients(cx)),
+            EDIT_QUANTIZE_AUDIO if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.quantize_audio(cx)),
             VIEW_FIT_ALL => self.song_page.update(cx, |page, cx| page.zoom_fit_all(cx)),
             VIEW_FIT_SELECTION => self
                 .song_page
