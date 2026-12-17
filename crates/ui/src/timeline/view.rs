@@ -47,8 +47,8 @@ use rustdaw_protocol::Event;
 use self::gain::GainDragState;
 use super::actions::{
     AddMarker, CancelClipDrag, DeleteClip, DuplicateClip, EditModeGrid, EditModeShuffle,
-    EditModeSlip, EditModeSpot, FitAll, FitSelection, KEY_CONTEXT, NextMarker, PrevMarker,
-    SelectAllClips, SplitClip, SpotClip, ToggleFollow, ToggleLoop,
+    EditModeSlip, EditModeSpot, EraserTool, FitAll, FitSelection, KEY_CONTEXT, NextMarker,
+    PrevMarker, SelectAllClips, SplitClip, SpotClip, ToggleFollow, ToggleLoop,
 };
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
@@ -61,6 +61,7 @@ use super::edit::{
     placement_of, recolor_edit, rename_edit,
 };
 use super::editmode::{EditMode, is_content_slip};
+use super::eraser::Eraser;
 use super::fit::{fit_all, fit_selection};
 use super::follow::Follow;
 use super::geometry::{
@@ -175,6 +176,9 @@ pub enum TimelineEvent {
     /// Der Edit Modus wurde per Kürzel oder Befehl gewechselt. Die Werkzeugleiste zeigt ihn,
     /// der Besitzer gibt ihn dorthin weiter.
     EditModeChanged(EditMode),
+    /// Das Werkzeug wurde per Kürzel gewechselt. Die Werkzeugleiste zeigt es, der Besitzer gibt
+    /// es dorthin weiter.
+    ToolChanged(Tool),
 }
 
 /// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
@@ -307,6 +311,8 @@ pub struct TimelineView {
     fade_drag: Option<crate::timeline::fade::FadeDrag>,
     /// Laufender Rahmen der Rahmenauswahl.
     marquee: Option<Marquee>,
+    /// Laufender Zug mit dem Radierer.
+    eraser: Option<Eraser>,
     /// Schnitt unter der Maus mit der Schere (für die Schnittlinie).
     cut: Option<Cut>,
     /// Das Raster des laufenden Zugs (mit Alt aus), bestimmt die Mindestlänge beim Ziehen
@@ -391,6 +397,7 @@ impl TimelineView {
             fade_drag: None,
             marquee: None,
             cut: None,
+            eraser: None,
             drag_snap: Snap::Off,
             click_on_up: None,
             focus: None,
@@ -703,13 +710,33 @@ impl TimelineView {
                 }
             }
             ToolstripEvent::Tool(tool) => {
-                self.tool = tool;
-                self.drag.cancel();
-                self.marquee = None;
-                self.cut = None;
+                self.apply_tool(tool);
                 cx.notify();
             }
         }
+    }
+
+    /// Das aktive Werkzeug.
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    /// Wechselt das Werkzeug (Kürzel) und meldet es mit [`TimelineEvent::ToolChanged`].
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if self.tool != tool {
+            self.apply_tool(tool);
+            cx.emit(TimelineEvent::ToolChanged(tool));
+            cx.notify();
+        }
+    }
+
+    /// Übernimmt das Werkzeug und verwirft, was nur das alte brauchte.
+    fn apply_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.drag.cancel();
+        self.marquee = None;
+        self.cut = None;
+        self.eraser = None;
     }
 
     /// Anzahl der Zeilen: Spuren plus leere Zeilen dahinter.
@@ -869,6 +896,7 @@ impl TimelineView {
             || self.content_slip.is_some()
             || self.gain_drag.is_some()
             || self.fade_drag.is_some()
+            || self.eraser.is_some()
             || self.arrange_drag.is_some()
             || self.marker_drag.is_some()
             || self.loop_drag.is_some()
@@ -901,6 +929,10 @@ impl TimelineView {
         }
         if self.marquee.is_some() {
             self.on_marquee_move(event, cx);
+            return;
+        }
+        if self.eraser.is_some() {
+            self.on_eraser_move(event, cx);
             return;
         }
         if self.content_slip.is_some() {
@@ -985,6 +1017,10 @@ impl TimelineView {
         }
         if self.marquee.is_some() {
             self.finish_marquee(cx);
+            return;
+        }
+        if self.eraser.is_some() {
+            self.finish_eraser(cx);
             return;
         }
         if let Some(slip) = self.content_slip.take() {
@@ -1163,6 +1199,9 @@ impl TimelineView {
             Hit::Ruler => {
                 let tick = self.ruler_tick(x, event.modifiers.alt);
                 cx.emit(TimelineEvent::Seek(tick));
+            }
+            Hit::Clip { .. } | Hit::Row(_) | Hit::Empty if self.tool == Tool::Eraser => {
+                self.eraser_down(x, y);
             }
             Hit::Clip { .. } if self.tool == Tool::Scissors => {
                 self.scissors_down(x, y, self.edit_mode.free(event.modifiers.alt), cx);
@@ -1759,6 +1798,7 @@ impl Render for TimelineView {
             arrange: self.arrange_drag.as_ref().and_then(|d| d.preview.clone()),
             previews: self.drag_previews(),
             marquee: self.marquee_rect(),
+            erasing: self.erasing(),
             cut: self.cut,
             hover: self.hover_clip,
             gain_preview: self.gain_preview(),
@@ -1811,6 +1851,9 @@ impl Render for TimelineView {
             .on_action(cx.listener(|this, _: &PrevMarker, _, cx| this.seek_prev_marker(cx)))
             .on_action(cx.listener(|this, _: &NextMarker, _, cx| this.seek_next_marker(cx)))
             .on_action(cx.listener(|this, _: &SpotClip, _, cx| this.spot_selected(cx)))
+            .on_action(cx.listener(|this, _: &EraserTool, _, cx| {
+                this.set_tool(Tool::Eraser, cx);
+            }))
             .on_action(cx.listener(|this, _: &EditModeGrid, _, cx| {
                 this.set_edit_mode(EditMode::Grid, cx);
             }))

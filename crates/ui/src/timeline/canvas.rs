@@ -102,6 +102,8 @@ pub struct TimelineInput {
     pub previews: Vec<Preview>,
     /// Rahmen der Rahmenauswahl, lokal zur Zeitleiste.
     pub marquee: Option<Rect>,
+    /// Clips, die der laufende Radierzug berührt hat, sie werden rot hervorgehoben.
+    pub erasing: Vec<ClipId>,
     /// Schnittlinie der Schere unter dem Zeiger.
     pub cut: Option<Cut>,
     /// Clip unter dem Zeiger, er zeigt seinen Gain Griff.
@@ -323,6 +325,9 @@ fn paint_rows(
             paint_clip(
                 clip, track, rect, selected, gain, viewport, peaks, t, frame, window, cx,
             );
+            if input.erasing.contains(&clip.id) {
+                paint_erasing(rect, t, frame, window);
+            }
             if let Some(map) = &input.transients {
                 paint_transients(map.clip(clip.id), rect, viewport, t, frame, window);
             }
@@ -429,6 +434,22 @@ fn paint_clip(
             paint_gain_handle(rect, gain, t, frame, window, cx);
         });
     }
+}
+
+/// Deckkraft der Hervorhebung eines Clips, den der Radierer berührt hat.
+const ERASING_ALPHA: f32 = 0.45;
+
+/// Legt über einen vom Radierer berührten Clip eine rote Fläche mit Rand.
+fn paint_erasing(rect: Rect, t: &Theme, frame: &Frame, window: &mut Window) {
+    let red = hsla(t.rec);
+    window.paint_quad(quad(
+        frame.bounds(rect),
+        Corners::all(px(CLIP_RADIUS)),
+        red.opacity(ERASING_ALPHA),
+        Edges::all(px(1.0)),
+        red,
+        BorderStyle::Solid,
+    ));
 }
 
 /// Breite einer Transienten Marke in Pixel.

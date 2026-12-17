@@ -1824,6 +1824,11 @@ impl SongPage {
                 self.toolstrip
                     .update(cx, |strip, cx| strip.set_edit_mode(mode, cx));
             }
+            TimelineEvent::ToolChanged(tool) => {
+                let tool = *tool;
+                self.toolstrip
+                    .update(cx, |strip, cx| strip.set_tool(tool, cx));
+            }
             TimelineEvent::Select(selection) => {
                 self.selected = *selection;
                 // Die Piano Roll im unteren Dock folgt der Auswahl.
