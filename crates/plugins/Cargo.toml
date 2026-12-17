@@ -8,9 +8,13 @@ publish.workspace = true
 
 [dependencies]
 clack-host.workspace = true
-rustix.workspace = true
+clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "params", "latency"] }
+# fs und mm für den geteilten Speicher (memfd, mmap, Siegel), thread für futex, time für die Uhr
+rustix = { workspace = true, features = ["fs", "mm", "thread", "time"] }
 
 [dev-dependencies]
 # Nur für Tests: ein Plugin im selben Prozess, damit das Auslesen ohne installierte Plugins läuft
 clack-host = { workspace = true, features = ["clack-plugin"] }
 clack-plugin = "0.2.0"
+clack-extensions = { workspace = true, features = ["clack-plugin", "audio-ports", "params", "latency"] }
+
