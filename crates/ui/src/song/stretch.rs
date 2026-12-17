@@ -9,10 +9,11 @@
 
 use std::path::{Path, PathBuf};
 
-use rustdaw_model::{ClipId, Project};
+use rustdaw_model::{ClipContent, ClipId, Project, Tick};
 
-use crate::song::import::{AssetTable, AudioInfo};
+use crate::song::import::{AssetInfo, AssetTable, AudioInfo, length_in_ticks};
 use crate::timeline::edit::ReplaceClipEdit;
+use crate::timeline::stretch::stretch_edit;
 
 /// Kleinstes und größtes Verhältnis, das die Dehnung annimmt (wie `rustdaw_dsp::timestretch`).
 pub const MIN_RATIO: f64 = 0.25;
@@ -50,8 +51,14 @@ impl StretchAlgo {
 /// Verhältnis neue durch alte Dauer: `source_bpm / project_bpm`. `None` bei ungültigen Tempi oder
 /// einem Verhältnis außerhalb von [`MIN_RATIO`] bis [`MAX_RATIO`].
 pub fn stretch_ratio(source_bpm: f64, project_bpm: f64) -> Option<f64> {
-    let _ = (source_bpm, project_bpm);
-    None
+    if !(source_bpm.is_finite() && project_bpm.is_finite())
+        || source_bpm <= 0.0
+        || project_bpm <= 0.0
+    {
+        return None;
+    }
+    let ratio = source_bpm / project_bpm;
+    (MIN_RATIO..=MAX_RATIO).contains(&ratio).then_some(ratio)
 }
 
 /// Name der gedehnten Datei: `<Name>-<von>to<nach>bpm-<Algorithmus>-<eindeutig>.wav`, der
@@ -63,20 +70,63 @@ pub fn stretched_file_name(
     algo: StretchAlgo,
     unique: u64,
 ) -> String {
-    let _ = (stem, source_bpm, project_bpm, algo, unique);
-    String::new()
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if stem.is_empty() {
+        "audio".to_owned()
+    } else {
+        stem
+    };
+    format!(
+        "{stem}-{}to{}bpm-{}-{unique}.wav",
+        bpm_text(source_bpm),
+        bpm_text(project_bpm),
+        algo.slug()
+    )
+}
+
+/// Tempo ohne Nachkomma, wenn es ganzzahlig ist, sonst mit einer Stelle.
+fn bpm_text(bpm: f64) -> String {
+    let rounded = (bpm * 10.0).round() / 10.0;
+    if rounded.fract() == 0.0 {
+        format!("{rounded:.0}")
+    } else {
+        format!("{rounded:.1}")
+    }
 }
 
 /// Tempo aus dem Dateinamen ("loop_128bpm.wav", "Drums 93.5 BPM"), 30 bis 300.
 pub fn bpm_from_name(name: &str) -> Option<f64> {
-    let _ = name;
+    let lower = name.to_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("bpm") {
+        let at = from + i;
+        from = at + 3;
+        // Zahl direkt vor "bpm", Trenner (Leerzeichen, - oder _) dazwischen erlaubt.
+        let head = lower[..at].trim_end_matches([' ', '-', '_']);
+        let start = head
+            .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .map_or(0, |p| p + 1);
+        if let Ok(bpm) = head[start..].parse::<f64>()
+            && (30.0..=300.0).contains(&bpm)
+        {
+            return Some(bpm);
+        }
+    }
     None
 }
 
 /// Vorgabe im Fenster: ein Tempo im Dateinamen gilt vor der Schätzung aus dem Audio.
 pub fn prefill_bpm(name: &str, estimate: Option<f64>) -> Option<f64> {
-    let _ = (name, estimate);
-    None
+    bpm_from_name(name).or(estimate)
 }
 
 /// Dehnt Dateien. Die app setzt das Trait um, `ui` liest und schreibt nie selbst Dateien. Der
@@ -119,8 +169,23 @@ pub fn plan_stretch(
     info: AudioInfo,
     ratio: f64,
 ) -> Option<ReplaceClipEdit> {
-    let _ = (project, assets, clip, path, info, ratio);
-    None
+    let ratio_ok = ratio.is_finite() && ratio > 0.0;
+    let is_audio = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .any(|c| c.id == clip && matches!(c.content, ClipContent::Audio { .. }));
+    if !ratio_ok || !is_audio {
+        return None;
+    }
+    let asset = assets.register(AssetInfo {
+        path,
+        duration_seconds: info.duration_seconds,
+        nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
+        peaks: info.peaks,
+        detail: info.detail,
+    });
+    stretch_edit(project, clip, asset, ratio)
 }
 
 #[cfg(test)]
@@ -132,7 +197,6 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn the_ratio_is_source_over_project_tempo() {
         let r = stretch_ratio(100.0, 120.0).unwrap();
         assert!((r - 100.0 / 120.0).abs() < 1e-12);
@@ -141,7 +205,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn invalid_or_extreme_tempi_give_no_ratio() {
         for (s, p) in [
             (0.0, 120.0),
@@ -157,7 +220,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn the_file_name_carries_tempi_algorithm_and_a_unique_part() {
         assert_eq!(
             stretched_file_name("loop", 100.0, 120.0, StretchAlgo::Tonal, 42),
@@ -174,7 +236,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn a_tempo_in_the_file_name_is_found() {
         assert_eq!(bpm_from_name("loop_128bpm.wav"), Some(128.0));
         assert_eq!(bpm_from_name("Drums 93.5 BPM.wav"), Some(93.5));
@@ -185,7 +246,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn the_prefill_prefers_the_name_then_the_estimate() {
         assert_eq!(prefill_bpm("loop_128bpm.wav", Some(100.0)), Some(128.0));
         assert_eq!(prefill_bpm("loop.wav", Some(100.0)), Some(100.0));
@@ -193,7 +253,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn planning_registers_the_new_file_and_undo_restores_the_old_one() {
         let mut p = Project::new("T");
         let mut t = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);

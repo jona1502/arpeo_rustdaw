@@ -477,6 +477,8 @@ pub enum ClipEditKind {
     Crossfade,
     /// Beginn auf die nächste Rasterlinie gerückt (Audio Quantisierung der Teile).
     Quantize,
+    /// An das Projekt Tempo angepasst (gedehnte Datei).
+    Stretch,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -603,6 +605,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Fade => "Blende ändern",
             ClipEditKind::Crossfade => "überblenden",
             ClipEditKind::Quantize => "quantisieren",
+            ClipEditKind::Stretch => "an Projekt Tempo anpassen",
         };
         if name.is_empty() {
             format!("Clip {what}")

@@ -5,9 +5,13 @@
 //! Schritt, und Rückgängig stellt die alte Datei Referenz samt Länge wieder her. `model` bleibt
 //! unberührt, die Datei Zuordnung liegt in der Asset Tabelle der Oberfläche.
 
-use rustdaw_model::{AssetId, ClipContent, ClipId, Project};
+use rustdaw_model::{AssetId, Clip, ClipContent, ClipId, Project, Tick};
 
-use super::edit::ReplaceClipEdit;
+use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of};
+
+fn scaled(ticks: Tick, ratio: f64) -> Tick {
+    Tick((ticks.0 as f64 * ratio).round() as u64)
+}
 
 /// Edit, der `clip` auf das Asset `new_asset` umstellt und Länge, Offset und Blenden mit
 /// `ratio` (neue Dauer durch alte Dauer) skaliert. `None` bei MIDI, unbekanntem Clip oder einem
@@ -18,14 +22,38 @@ pub fn stretch_edit(
     new_asset: AssetId,
     ratio: f64,
 ) -> Option<ReplaceClipEdit> {
-    let _ = (
-        project,
-        clip,
-        new_asset,
-        ratio,
-        ClipContent::Midi { notes: vec![] },
-    );
-    None
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return None;
+    }
+    let before = placement_of(project, clip)?;
+    let ClipContent::Audio {
+        gain_db, mut fades, ..
+    } = before.clip.content
+    else {
+        return None;
+    };
+    let length = Tick(scaled(before.clip.length, ratio).0.max(1));
+    fades.fade_in = scaled(fades.fade_in, ratio);
+    fades.fade_out = scaled(fades.fade_out, ratio);
+    let after = ClipPlacement {
+        clip: Clip {
+            length,
+            offset: scaled(before.clip.offset, ratio),
+            content: ClipContent::Audio {
+                asset: new_asset,
+                gain_db,
+                fades: fades.clamped(length),
+            },
+            ..before.clip.clone()
+        },
+        ..before.clone()
+    };
+    Some(ReplaceClipEdit {
+        kind: ClipEditKind::Stretch,
+        before: Some(before),
+        after: Some(after),
+        also: None,
+    })
 }
 
 #[cfg(test)]
@@ -79,7 +107,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn the_clip_points_to_the_new_asset_with_scaled_length_and_offset() {
         let mut p = project();
         let edit = stretch_edit(&p, ClipId(10), AssetId(8), 0.5).expect("edit");
@@ -102,7 +129,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn undo_restores_the_original_asset_and_length() {
         let mut p = project();
         let before = p.clone();
@@ -114,7 +140,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn midi_unknown_clips_and_bad_ratios_give_no_edit() {
         let p = project();
         assert!(stretch_edit(&p, ClipId(11), AssetId(8), 0.5).is_none());
@@ -125,7 +150,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bis zur Umsetzung"]
     fn the_label_names_the_clip() {
         let p = project();
         let edit = stretch_edit(&p, ClipId(10), AssetId(8), 0.5).expect("edit");
