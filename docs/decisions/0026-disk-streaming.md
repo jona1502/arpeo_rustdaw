@@ -93,7 +93,7 @@ Ohne Suche läuft der Resampler durch, der Zustand bleibt über Lesevorgänge er
 
 **Kosten und Grenzen.**
 
-* Der Lese Thread rechnet zusätzlich den Resampler (FFT je Einheit) und bei einer Suche eine Vorlauf Einheit mehr (297 Eingabe Frames bei 44,1 auf 48 kHz, wenige hundert), im Audio Thread nichts.
-* Eine Suche hat bei MP3 und OGG weiter die Kosten aus dem vorigen Nachtrag, jetzt zusätzlich bis zu zwei Einheiten Eingabe Vorlauf.
+* Der Lese Thread rechnet zusätzlich den Resampler (FFT je Einheit) und bei einer Suche eine Vorlauf Einheit mehr (294 Eingabe Frames bei 44,1 auf 48 kHz), im Audio Thread nichts.
+* Eine Suche hat bei MP3 und OGG weiter die Kosten aus dem vorigen Nachtrag, jetzt zusätzlich eine Einheit Eingabe Vorlauf.
 * Nach einer Suche über das Ende der Datei verhält sich der Strom wie im Format Nachtrag (Ende, keine Daten). Liefert der Dekoder weniger Frames als der Kopf behauptet, rechnet der Resampler Stille nach, die Länge bleibt die des Kopfes.
 * Der `StreamReader` ist unverändert, die `no_alloc` Tests des Audio Thread Pfads gelten damit weiter.
