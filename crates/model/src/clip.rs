@@ -17,6 +17,77 @@ pub struct Note {
     pub velocity: u8,
 }
 
+/// Form einer Ein oder Ausblendung. Beide Kurven laufen von 0 nach 1 (Einblendung) und
+/// gespiegelt von 1 nach 0 (Ausblendung).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FadeCurve {
+    /// Gerade Linie. Standard: Zwei gleiche Quellen (ein Schnitt im selben Material) ergeben
+    /// bei einer Überblendung genau Gain 1, und eine einzelne Ein oder Ausblendung ist die
+    /// vorhersagbare, übliche Form.
+    #[default]
+    Linear,
+    /// Viertelsinus (`sin` für die Einblendung, `cos` für die Ausblendung). Hält die Leistung
+    /// bei Überblendungen unkorrelierten Materials gleich (`a² + b² = 1`).
+    EqualPower,
+}
+
+/// Ein und Ausblendung eines Audio Clips, in Ticks der Zeitleiste.
+///
+/// Die Einblendung beginnt am Anfang des Clips, die Ausblendung endet an seinem Ende. Beide
+/// zusammen sind nie länger als der Clip ([`Fades::clamped`]). Das Modell erzwingt das nicht
+/// selbst, wer Felder schreibt, ruft [`Clip::clamp_fades`] auf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Fades {
+    /// Länge der Einblendung am Clip Anfang, 0 heißt keine.
+    pub fade_in: Tick,
+    /// Länge der Ausblendung am Clip Ende, 0 heißt keine.
+    pub fade_out: Tick,
+    /// Kurvenform beider Blenden.
+    pub curve: FadeCurve,
+}
+
+impl Fades {
+    /// Keine Blenden (Standard).
+    pub const NONE: Self = Self {
+        fade_in: Tick::ZERO,
+        fade_out: Tick::ZERO,
+        curve: FadeCurve::Linear,
+    };
+
+    /// Passt die Blenden an einen Clip der Länge `length` an: die Einblendung wird auf die Länge
+    /// begrenzt, die Ausblendung auf den Rest dahinter, damit `fade_in + fade_out <= length`.
+    #[must_use]
+    pub fn clamped(self, length: Tick) -> Self {
+        let fade_in = self.fade_in.min(length);
+        let fade_out = self.fade_out.min(Tick(length.0 - fade_in.0));
+        Self {
+            fade_in,
+            fade_out,
+            curve: self.curve,
+        }
+    }
+
+    /// Setzt die Einblendung auf `fade_in`, begrenzt auf den Platz, den die Ausblendung lässt.
+    #[must_use]
+    pub fn with_fade_in(self, length: Tick, fade_in: Tick) -> Self {
+        let room = Tick(length.0.saturating_sub(self.fade_out.0));
+        Self {
+            fade_in: fade_in.min(room),
+            ..self.clamped(length)
+        }
+    }
+
+    /// Setzt die Ausblendung auf `fade_out`, begrenzt auf den Platz, den die Einblendung lässt.
+    #[must_use]
+    pub fn with_fade_out(self, length: Tick, fade_out: Tick) -> Self {
+        let room = Tick(length.0.saturating_sub(self.fade_in.0));
+        Self {
+            fade_out: fade_out.min(room),
+            ..self.clamped(length)
+        }
+    }
+}
+
 /// Was ein Clip enthält.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClipContent {
@@ -26,6 +97,8 @@ pub enum ClipContent {
         asset: AssetId,
         /// Verstärkung des Clips in Dezibel.
         gain_db: f32,
+        /// Ein und Ausblendung am Rand des Clips.
+        fades: Fades,
     },
     /// Noten, nur zur Anzeige.
     Midi {
@@ -55,6 +128,26 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Die Blenden eines Audio Clips, `None` bei MIDI.
+    #[must_use]
+    pub fn fades(&self) -> Option<Fades> {
+        match &self.content {
+            ClipContent::Audio { fades, .. } => Some(*fades),
+            ClipContent::Midi { .. } => None,
+        }
+    }
+
+    /// Begrenzt die Blenden eines Audio Clips auf seine Länge (`fade_in + fade_out <= length`),
+    /// etwa nach dem Kürzen. MIDI Clips bleiben unverändert.
+    #[must_use]
+    pub fn clamp_fades(mut self) -> Self {
+        let length = self.length;
+        if let ClipContent::Audio { fades, .. } = &mut self.content {
+            *fades = fades.clamped(length);
+        }
+        self
+    }
+
     /// Das Ende auf der Zeitleiste (exklusiv), sättigt bei `u64::MAX`.
     #[must_use]
     pub fn end(&self) -> Tick {
@@ -77,6 +170,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(1),
                 gain_db: 0.0,
+                fades: Fades::NONE,
             },
         }
     }
@@ -85,6 +179,60 @@ mod tests {
     fn clip_end_is_start_plus_length() {
         assert_eq!(audio_clip(3840, 7680).end(), Tick(11_520));
         assert_eq!(audio_clip(0, 0).end(), Tick::ZERO);
+    }
+
+    fn faded(fade_in: u64, fade_out: u64) -> Fades {
+        Fades {
+            fade_in: Tick(fade_in),
+            fade_out: Tick(fade_out),
+            curve: FadeCurve::EqualPower,
+        }
+    }
+
+    #[test]
+    fn default_fades_are_none_and_linear() {
+        assert_eq!(Fades::default(), Fades::NONE);
+        assert_eq!(FadeCurve::default(), FadeCurve::Linear);
+    }
+
+    #[test]
+    fn clamped_keeps_sum_within_length() {
+        assert_eq!(faded(100, 100).clamped(Tick(1000)), faded(100, 100));
+        assert_eq!(faded(600, 600).clamped(Tick(1000)), faded(600, 400));
+        assert_eq!(faded(2000, 50).clamped(Tick(1000)), faded(1000, 0));
+        assert_eq!(faded(10, 10).clamped(Tick::ZERO), faded(0, 0));
+        assert_eq!(faded(u64::MAX, u64::MAX).clamped(Tick(7)), faded(7, 0));
+    }
+
+    #[test]
+    fn setters_respect_the_other_fade() {
+        let f = faded(0, 300);
+        assert_eq!(f.with_fade_in(Tick(1000), Tick(900)), faded(700, 300));
+        assert_eq!(f.with_fade_in(Tick(1000), Tick(200)), faded(200, 300));
+        let g = faded(300, 0);
+        assert_eq!(g.with_fade_out(Tick(1000), Tick(5000)), faded(300, 700));
+        assert_eq!(
+            g.with_fade_out(Tick(1000), Tick(5000)).curve,
+            FadeCurve::EqualPower
+        );
+    }
+
+    #[test]
+    fn clip_clamp_fades_follows_a_shorter_length() {
+        let mut c = audio_clip(0, 1000);
+        c.content = ClipContent::Audio {
+            asset: AssetId(1),
+            gain_db: 0.0,
+            fades: faded(400, 400),
+        };
+        c.length = Tick(500);
+        assert_eq!(c.clone().clamp_fades().fades(), Some(faded(400, 100)));
+        let midi = Clip {
+            content: ClipContent::Midi { notes: Vec::new() },
+            ..c
+        };
+        assert_eq!(midi.clone().clamp_fades(), midi);
+        assert_eq!(midi.fades(), None);
     }
 
     #[test]

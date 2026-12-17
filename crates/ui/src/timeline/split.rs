@@ -6,7 +6,7 @@
 //! Noten vor dem Schnitt bleiben links, Noten ab dem Schnitt gehen nach rechts und werden
 //! zurückgesetzt, eine Note über den Schnitt wird links gekürzt und rechts als Rest angelegt.
 
-use rustdaw_model::{Clip, ClipContent, ClipId, Note, Project, Tick};
+use rustdaw_model::{Clip, ClipContent, ClipId, Fades, Note, Project, Tick};
 
 use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
 use super::gain::clip_gain_db;
@@ -97,6 +97,14 @@ fn split_notes(notes: &[Note], at: u64) -> (Vec<Note>, Vec<Note>) {
     (left, right)
 }
 
+/// `clip` mit geänderten Blenden (nur Audio), danach auf die Länge begrenzt.
+fn with_fades(mut clip: Clip, f: impl FnOnce(Fades) -> Fades) -> Clip {
+    if let ClipContent::Audio { fades, .. } = &mut clip.content {
+        *fades = f(*fades);
+    }
+    clip.clamp_fades()
+}
+
 /// Edit zum Teilen von `clip` bei `at` mit der Kennung `new_id` für den rechten Teil. `None`,
 /// wenn es den Clip nicht gibt oder `at` nicht strikt im Inneren liegt.
 pub fn split_edit(
@@ -139,6 +147,16 @@ pub fn split_edit(
         content: right_content,
         ..c.clone()
     };
+    // Der Schnitt ist keine Blende: links endet der Clip ohne Ausblendung, rechts beginnt er
+    // ohne Einblendung. Die äußeren Blenden bleiben, begrenzt auf die neue Länge.
+    let left = with_fades(left, |f| Fades {
+        fade_out: Tick::ZERO,
+        ..f
+    });
+    let right = with_fades(right, |f| Fades {
+        fade_in: Tick::ZERO,
+        ..f
+    });
     Some(ReplaceClipEdit {
         kind: ClipEditKind::Split,
         after: Some(ClipPlacement {
@@ -212,6 +230,7 @@ mod tests {
             content: ClipContent::Audio {
                 asset: AssetId(7),
                 gain_db: -3.0,
+                fades: rustdaw_model::Fades::NONE,
             },
         }
     }
@@ -416,6 +435,7 @@ mod tests {
         p.tracks[0].clips[1].content = ClipContent::Audio {
             asset: AssetId(7),
             gain_db: 0.0,
+            fades: rustdaw_model::Fades::NONE,
         };
         assert!(!at(&p, 11).contains(&ClipMenuItem::ResetGain), "0 dB");
         assert_eq!(ClipMenuItem::ResetGain.label(), "Clip Gain zurücksetzen");

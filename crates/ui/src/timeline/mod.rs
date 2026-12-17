@@ -15,6 +15,7 @@ pub mod arrange;
 pub mod canvas;
 pub mod edit;
 pub mod editmode;
+pub mod fade;
 pub mod fit;
 pub mod fixture;
 pub mod follow;

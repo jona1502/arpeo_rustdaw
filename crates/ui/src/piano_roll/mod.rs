@@ -186,6 +186,7 @@ mod tests {
         let mut p = project(ClipContent::Audio {
             asset: AssetId(1),
             gain_db: 0.0,
+            fades: rustdaw_model::Fades::NONE,
         });
         let before = p.clone();
         edit(1, 7).apply_project(&mut p);

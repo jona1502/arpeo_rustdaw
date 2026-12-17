@@ -999,6 +999,7 @@ mod tests {
                 content: ClipContent::Audio {
                     asset: AssetId(clip_id.0),
                     gain_db: 0.0,
+                    fades: rustdaw_model::Fades::NONE,
                 },
             });
             p.tracks.push(track);

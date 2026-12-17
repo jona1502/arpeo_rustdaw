@@ -368,7 +368,8 @@ pub fn group_resize_edit(project: &Project, previews: &[Preview]) -> Option<Grou
                     length: pv.length,
                     offset: pv.offset,
                     ..c.clone()
-                },
+                }
+                .clamp_fades(),
                 ..before.clone()
             };
             Some(ReplaceClipEdit {

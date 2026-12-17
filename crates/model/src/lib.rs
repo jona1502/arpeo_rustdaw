@@ -21,7 +21,7 @@ mod route;
 mod time;
 mod track;
 
-pub use clip::{Clip, ClipContent, Note};
+pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
 pub use id::{AssetId, ClipId, ParamId, SectionId, TrackId};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
 pub use project::{ChordMark, Project, Section};

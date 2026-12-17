@@ -202,6 +202,7 @@ mod tests {
         audio.content = ClipContent::Audio {
             asset: rustdaw_model::AssetId(1),
             gain_db: 0.0,
+            fades: rustdaw_model::Fades::NONE,
         };
         p.tracks[1].clips.push(audio);
         assert!(!is_midi_clip(&p, TrackId(2), ClipId(20)));

@@ -117,6 +117,7 @@ pub fn night_passage() -> Project {
                 _ => ClipContent::Audio {
                     asset: AssetId(clip_id.0),
                     gain_db: 0.0,
+                    fades: rustdaw_model::Fades::NONE,
                 },
             };
             track.clips.push(Clip {
@@ -174,6 +175,7 @@ pub fn stress(tracks: usize, clips_per_track: usize) -> Project {
                 ClipContent::Audio {
                     asset: AssetId(clip_id.0),
                     gain_db: 0.0,
+                    fades: rustdaw_model::Fades::NONE,
                 }
             };
             track.clips.push(Clip {
