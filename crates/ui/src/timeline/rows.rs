@@ -7,6 +7,26 @@
 
 use crate::design::TRACK_ROW_H;
 
+/// Höhe der Trennlinie am unteren Rand einer Spurzeile.
+pub const ROW_SEPARATOR_H: f32 = 1.0;
+/// Höhe der Trennlinie am Ende einer Gruppe (hinter "+ Spur" und "+ Send Spur").
+pub const GROUP_SEPARATOR_H: f32 = 2.0;
+
+/// Indizes der Zeilen, die eine Gruppe beenden: "+ Spur" hinter den `normal` normalen Spuren
+/// und "+ Send Spur" als letzte Zeile hinter `total` Spuren (Reihenfolge wie in der Spurliste).
+pub fn group_end_rows(normal: usize, total: usize) -> [usize; 2] {
+    [normal, total + 1]
+}
+
+/// Höhe der Trennlinie unter der Zeile `index`.
+pub fn separator_height(index: usize, group_ends: [usize; 2]) -> f32 {
+    if group_ends.contains(&index) {
+        GROUP_SEPARATOR_H
+    } else {
+        ROW_SEPARATOR_H
+    }
+}
+
 /// Höhe und Lage von Zeilen, von oben nach unten ohne Lücken. Alle Werte sind Pixel ab der
 /// Oberkante der ersten Zeile, ohne Scroll.
 pub trait RowHeights: Copy {
@@ -134,6 +154,16 @@ impl RowHeights for &RowLayout {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn group_ends_are_the_add_rows_and_get_the_thick_separator() {
+        let ends = group_end_rows(3, 4);
+        assert_eq!(ends, [3, 5]);
+        assert_eq!(separator_height(3, ends), GROUP_SEPARATOR_H);
+        assert_eq!(separator_height(5, ends), GROUP_SEPARATOR_H);
+        assert_eq!(separator_height(0, ends), ROW_SEPARATOR_H);
+        assert_eq!(separator_height(4, ends), ROW_SEPARATOR_H);
+    }
+
     use super::*;
 
     fn mixed() -> RowLayout {

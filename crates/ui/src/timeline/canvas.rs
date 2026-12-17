@@ -35,7 +35,7 @@ use gpui::{
     font, point, px, quad, size, transparent_black,
 };
 use rustdaw_model::{
-    Clip, ClipContent, ClipId, Fades, Project, Rgb, Tick, TimeSig, Track, TrackId,
+    Clip, ClipContent, ClipId, Fades, Project, Rgb, Tick, TimeSig, Track, TrackId, TrackKind,
 };
 
 use super::arrange::ArrangePreview;
@@ -56,7 +56,7 @@ use super::loading::{LOADING_LABEL, failed_label, load_bar};
 use super::looprange::{LOOP_STRIP_H, LoopRange};
 use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
 use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window};
-use super::rows::{RowHeights, RowLayout};
+use super::rows::{ROW_SEPARATOR_H, RowHeights, RowLayout, group_end_rows, separator_height};
 use super::scissors::Cut;
 use super::transients::TransientMap;
 use super::viewport::{GridKind, Snap, Viewport};
@@ -317,6 +317,12 @@ fn paint_rows(
         .collect();
     let count = project.tracks.len() + input.extra_rows;
     let rows = &*input.rows;
+    let normal = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind != TrackKind::Bus)
+        .count();
+    let group_ends = group_end_rows(normal, project.tracks.len());
     let range = visible_rows(count, rows, input.scroll_y, rows_h);
     // Der Grund eines gescheiterten Clips unter dem Zeiger, zuletzt gezeichnet, damit kein
     // späterer Clip ihn verdeckt.
@@ -329,10 +335,17 @@ fn paint_rows(
     for index in range {
         let top = header_h + row_top(index, rows, input.scroll_y);
         let row_h = rows.height(index);
-        // Trennlinie am unteren Rand der Zeile, auch bei leeren Zeilen hinter den Spuren.
+        // Trennlinie am unteren Rand der Zeile, auch bei leeren Zeilen hinter den Spuren. Am
+        // Ende einer Gruppe ist sie dicker und stärker, wie in der Spurliste.
+        let sep_h = separator_height(index, group_ends);
+        let color = if sep_h > ROW_SEPARATOR_H {
+            t.border_strong
+        } else {
+            t.row_separator
+        };
         window.paint_quad(fill(
-            frame.bounds(Rect::new(0.0, top + row_h - 1.0, frame.width, 1.0)),
-            hsla(t.grid_bar),
+            frame.bounds(Rect::new(0.0, top + row_h - sep_h, frame.width, sep_h)),
+            hsla(color),
         ));
         let Some(track) = project.tracks.get(index) else {
             continue;
