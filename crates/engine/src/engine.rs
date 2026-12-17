@@ -832,7 +832,6 @@ impl Engine {
             cr.fill(0.0);
             // Live Noten dieses Stuecks, der Ring leert sich auch ohne Plan.
             let live_count = self.live.drain(&mut self.live_events);
-            let _ = live_count;
 
             // Steps im Stueck suchen. Der Zaehler laeuft wie zuvor je Frame, nur die Stimme
             // startet jetzt ueber den Versatz im Sampler statt ueber den Aufruf im Frame.
@@ -899,7 +898,12 @@ impl Engine {
                 self.mon_r.get_mut(..n).unwrap_or_default(),
             );
             let mask = self.monitor.pull(ml, mr);
-            let monitor = MonitorBlock { mask, l: ml, r: mr };
+            let monitor = MonitorBlock {
+                live: self.live_events.get(..live_count).unwrap_or_default(),
+                mask,
+                l: ml,
+                r: mr,
+            };
             self.playback.render(
                 self.playing,
                 bl,

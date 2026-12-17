@@ -29,6 +29,7 @@
 //! mehr braucht.
 
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
+use crate::live::LiveNote;
 use crate::meter::MeterWriter;
 use crate::notes::{NOTE_BLOCK, NoteBank};
 use crate::plan::{AudioRegion, MAX_CLICK_FRAMES, Plan};
@@ -319,7 +320,7 @@ impl Playback {
     }
 
     /// Mischt den Plan fuer `l.len()` Frames in `l` und `r` (additiv) und schiebt die Position.
-    /// `monitor` ist der Eingang des Monitorings fuer dieselben Frames (siehe `monitor`).
+    /// `monitor` ist der Eingang des Monitorings fuer dieselben Frames (siehe `monitor`), dazu die Live Noten des Stuecks.
     /// Die Klicks des Metronoms gehen nicht dorthin, sondern in `cl` und `cr` (additiv): die
     /// Engine legt sie erst hinter dem Master Abgriff dazu, damit die Lautheit sie nicht misst.
     pub(crate) fn render(
@@ -336,6 +337,12 @@ impl Playback {
         }
         let n = l.len().min(r.len());
         let fade = PLAN_FADE_FRAMES as f32;
+        // Live Noten wirken am Anfang des Stuecks, auch bei stehendem Transport (ADR 0045).
+        if let Some(plan) = self.plan.as_deref() {
+            for e in monitor.live {
+                self.notes.live(plan, e);
+            }
+        }
         let mut off = 0;
         while off < n {
             let mut len = n - off;
@@ -480,9 +487,11 @@ impl Playback {
     }
 }
 
-/// Der Eingang des Monitorings fuer ein Stueck: Maske der ueberwachten Spuren und die Frames.
+/// Die Eingaenge von aussen fuer ein Stueck: Maske der ueberwachten Spuren und die Frames des
+/// Monitorings, dazu die Live Noten (ADR 0045), die in diesem Stueck beginnen.
 #[derive(Clone, Copy)]
 pub(crate) struct MonitorBlock<'a> {
+    pub(crate) live: &'a [LiveNote],
     pub(crate) mask: u64,
     pub(crate) l: &'a [f32],
     pub(crate) r: &'a [f32],
