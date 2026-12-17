@@ -598,6 +598,9 @@ pub fn render_block(
     }
 }
 
+/// Der Platz, an dem der Eingang des Monitorings liegt, wenn kein Eingabestream ihn hat.
+pub type MonitorSlot = Arc<std::sync::Mutex<Option<MonitorInput>>>;
+
 /// Der Zugang zu einer Engine: Befehlskanal, Abspielposition, Pegelbank, Abgriff des Masters
 /// und Rate.
 pub struct EngineHandle {
@@ -704,7 +707,7 @@ pub struct BridgeCore {
     output_buffer: u32,
     engine_latency: u32,
     /// Der Eingang des Monitorings der aktuellen Engine, solange kein Eingabestream ihn hat.
-    monitor_slot: crate::record_port::MonitorSlot,
+    monitor_slot: MonitorSlot,
     /// Schalter des Monitorings der aktuellen Engine.
     monitor: Option<MonitorControl>,
     /// Überwachte Plan Spuren, für eine neue Engine.
@@ -866,7 +869,7 @@ impl BridgeCore {
     }
 
     /// Der Platz des Eingangs vom Monitoring, den der Port für die Aufnahme leiht.
-    pub fn monitor_slot(&self) -> crate::record_port::MonitorSlot {
+    pub fn monitor_slot(&self) -> MonitorSlot {
         Arc::clone(&self.monitor_slot)
     }
 

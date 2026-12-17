@@ -66,8 +66,7 @@ pub struct MonitorLoan {
     slot: MonitorSlot,
 }
 
-/// Der Platz, an dem der Eingang des Monitorings liegt, wenn kein Stream ihn hat.
-pub type MonitorSlot = Arc<Mutex<Option<MonitorInput>>>;
+pub use crate::bridge::MonitorSlot;
 
 impl MonitorLoan {
     /// Nimmt den Eingang aus dem Platz, `None` wenn keiner da ist (schon ausgeliehen oder die
