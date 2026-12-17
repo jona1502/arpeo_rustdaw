@@ -304,6 +304,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Nimmt `data` eines Geräts mit `device_channels` Kanälen mit der Wahl `sel` auf und liest
+    /// die Datei zurück.
+    fn record_with(
+        sel: crate::input_channels::InputChannels,
+        device_channels: u16,
+        data: &[f32],
+        name: &str,
+    ) -> (hound::WavSpec, Vec<f32>, u64) {
+        use crate::input_channels::Extractor;
+        let dir = tmp(name);
+        let path = dir.join("c.wav");
+        let mut ex = Extractor::new(sel, device_channels, 256);
+        let fmt = Format {
+            channels: ex.out_channels(),
+            sample_rate: 48_000,
+        };
+        let (mut sink, rec) = start(&path, fmt, 4096).unwrap();
+        ex.for_each_block(data, |b| {
+            sink.push(b);
+        });
+        let done = rec.finish().unwrap();
+        let (spec, got) = read(&path);
+        let _ = std::fs::remove_dir_all(dir);
+        (spec, got, done.frames)
+    }
+
+    #[test]
+    fn a_mono_selection_writes_a_one_channel_wav_with_that_input() {
+        use crate::input_channels::InputChannels;
+        // Mikro auf Eingang 1, Eingang 2 stumm: kein halb leerer Stereo Clip.
+        let data: Vec<f32> = (0..100).flat_map(|i| [i as f32 * 0.01, 0.0]).collect();
+        let (spec, got, frames) = record_with(InputChannels::Mono(0), 2, &data, "mono1");
+        assert_eq!(spec.channels, 1);
+        assert_eq!(frames, 100);
+        let want: Vec<f32> = (0..100).map(|i| i as f32 * 0.01).collect();
+        assert_eq!(got, want);
+        let (spec, got, _) = record_with(InputChannels::Mono(1), 2, &data, "mono2");
+        assert_eq!(spec.channels, 1);
+        assert!(got.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn a_stereo_selection_writes_a_two_channel_wav() {
+        use crate::input_channels::InputChannels;
+        let data: Vec<f32> = (0..50).flat_map(|i| [1.0, 2.0, i as f32, -1.0]).collect();
+        let (spec, got, frames) = record_with(InputChannels::Stereo(2), 4, &data, "pair");
+        assert_eq!(spec.channels, 2);
+        assert_eq!(frames, 50);
+        assert_eq!(got.len(), 100);
+        assert_eq!((got[0], got[1], got[2], got[3]), (0.0, -1.0, 1.0, -1.0));
+    }
+
     #[test]
     fn overrun_is_counted_when_writer_is_blocked() {
         let dir = tmp("overrun");

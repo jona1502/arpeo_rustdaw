@@ -20,6 +20,7 @@ use rustdaw_ui::chrome::AudioInfo;
 use crate::audio_conf::SYSTEM_DEFAULT;
 use crate::audio_conf::{self, AudioConf};
 use crate::bridge::{BridgeParts, EngineHandle, StallWatch, Started, start_output};
+use crate::input_channels::InputChannels;
 use crate::stream_host::{ConfigRange, Opened, StreamPlan};
 use crate::system_audio::{self, Node, SystemNodes};
 
@@ -282,6 +283,7 @@ impl AudioController {
                 input: conf.input.clone(),
                 sample_rate: Some(running.sample_rate),
                 buffer: running.buffer,
+                input_channels: conf.input_channels.map(|c| c.key()),
             },
             queue: notices.into_iter().map(AudioEvent::Notice).collect(),
             devices: None,
@@ -422,13 +424,19 @@ impl AudioController {
             input: wanted.input,
             sample_rate: Some(opened.sample_rate),
             buffer: opened.buffer,
+            input_channels: wanted.input_channels,
         };
+        let channels = selection
+            .input_channels
+            .as_deref()
+            .and_then(InputChannels::from_key);
         let mut state = self.state.borrow_mut();
         state.current = selection.clone();
         self.parts
             .core
             .borrow_mut()
             .set_record_input(selection.input.clone());
+        self.parts.core.borrow_mut().set_record_channels(channels);
         self.parts
             .core
             .borrow_mut()
@@ -439,6 +447,7 @@ impl AudioController {
                 input: selection.input.clone(),
                 sample_rate: selection.sample_rate,
                 buffer: selection.buffer,
+                input_channels: channels,
             };
             if let Err(err) = audio_conf::save(path, &conf) {
                 state.queue.push_back(AudioEvent::Notice(format!(
@@ -733,6 +742,7 @@ mod tests {
         };
         let conf = AudioConf {
             input: Some("Mikro".into()),
+            input_channels: Some(crate::input_channels::InputChannels::Stereo(2)),
             ..AudioConf::default()
         };
         (
@@ -770,6 +780,7 @@ mod tests {
                 input: Some("Mikro".into()),
                 sample_rate: Some(48_000),
                 buffer: Some(128),
+                input_channels: Some("stereo3".into()),
             }
         );
         assert_eq!(c.dropouts(), Some(0));
@@ -875,6 +886,7 @@ mod tests {
             input: Some("Line".into()),
             sample_rate: Some(96_000),
             buffer: Some(256),
+            input_channels: Some("mono2".into()),
         };
         c.complete_apply(wanted.clone(), opened, handle);
 
@@ -895,6 +907,9 @@ mod tests {
         assert_eq!(saved.conf.input.as_deref(), Some("Line"));
         assert_eq!(saved.conf.sample_rate, Some(96_000));
         assert_eq!(saved.conf.buffer, Some(256));
+        let mono2 = Some(crate::input_channels::InputChannels::Mono(1));
+        assert_eq!(saved.conf.input_channels, mono2);
+        assert_eq!(core.borrow().record_channels(), mono2);
         // Befehle gehen jetzt an die neue Engine, nicht mehr an die alte.
         core.borrow_mut().send(Command::ToggleStep {
             track: TrackId(2),

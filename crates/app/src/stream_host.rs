@@ -12,6 +12,8 @@
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
+use crate::input_channels::InputChannels;
+
 /// Ein Bereich unterstützter Stream Konfigurationen eines Geräts, ohne cpal Typen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfigRange {
@@ -101,6 +103,32 @@ pub fn pick_format(
         channels: chosen.channels,
         sample_rate: rate,
     })
+}
+
+/// Die größte Kanalzahl, die ein f32 Bereich des Geräts bei `rate` bietet, 0 ohne Bereich.
+pub fn max_channels(ranges: &[ConfigRange], rate: u32) -> u16 {
+    ranges
+        .iter()
+        .filter(|r| r.f32 && (r.min_rate..=r.max_rate).contains(&rate))
+        .map(|r| r.channels)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Hebt die Kanalzahl von `format` auf mindestens `need`, wenn ein f32 Bereich bei dieser Rate
+/// es erlaubt (der mit der kleinsten ausreichenden Kanalzahl). Sonst bleibt `format`.
+pub fn widen_format(ranges: &[ConfigRange], format: Format, need: u16) -> Format {
+    if format.channels >= need {
+        return format;
+    }
+    ranges
+        .iter()
+        .filter(|r| {
+            r.f32 && r.channels >= need && (r.min_rate..=r.max_rate).contains(&format.sample_rate)
+        })
+        .map(|r| r.channels)
+        .min()
+        .map_or(format, |channels| Format { channels, ..format })
 }
 
 /// Ob `wanted` das Standardgerät meint: kein Name oder der Name, den der Host für sein
@@ -506,16 +534,19 @@ pub fn open_output<T>(
 }
 
 /// Öffnet und startet einen Eingabestream für die Auswahl `input` (`None` ist das
-/// Standardgerät), bevorzugt mit `rate`. `make` bekommt Rate und Kanalzahl und liefert den
-/// Callback, der interleaved f32 Blöcke bekommt, und einen Wert, der mit dem Ergebnis
-/// zurückkommt.
+/// Standardgerät), bevorzugt mit `rate`. `wanted` ist die Kanalwahl: das Gerät wird mit
+/// genug Kanälen geöffnet, und eine Wahl, die es nicht hat, fällt auf die Voreinstellung.
+/// `make` bekommt Rate, Kanalzahl des Geräts und die gültige Wahl und liefert den
+/// Callback, der interleaved f32 Blöcke (alle Gerätekanäle) bekommt, und einen Wert, der mit
+/// dem Ergebnis zurückkommt.
 ///
 /// Der Callback läuft im Audio Thread von cpal: er darf nur in den Ring der Aufnahme schreiben
 /// (siehe [`crate::record::InputSink`]). Nur im Thread des Hosts aufrufen.
 pub fn open_input<T>(
     input: Option<&str>,
     rate: Option<u32>,
-    make: impl FnOnce(u32, u16) -> (InputCallback, T),
+    wanted: Option<InputChannels>,
+    make: impl FnOnce(u32, u16, InputChannels) -> (InputCallback, T),
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<(cpal::Stream, T), String> {
     use cpal::traits::{DeviceTrait, StreamTrait};
@@ -543,12 +574,15 @@ pub fn open_input<T>(
     };
     let format = pick_format(&ranges, default, &plan(rate))
         .or_else(|_| pick_format(&ranges, default, &plan(None)))?;
+    let device_max = max_channels(&ranges, format.sample_rate).max(format.channels);
+    let sel = InputChannels::resolve(wanted, device_max);
+    let format = widen_format(&ranges, format, sel.needed());
     let config = cpal::StreamConfig {
         channels: format.channels,
         sample_rate: format.sample_rate,
         buffer_size: cpal::BufferSize::Default,
     };
-    let (mut callback, extra) = make(format.sample_rate, format.channels);
+    let (mut callback, extra) = make(format.sample_rate, format.channels, sel);
     let stream = device
         .build_input_stream(
             config,
@@ -675,6 +709,47 @@ mod tests {
             f32: true,
             buffer: Some((64, 4096)),
         }
+    }
+
+    #[test]
+    fn max_channels_is_the_widest_f32_range_at_the_rate() {
+        let mut no_f32 = range(8, 44_100, 48_000);
+        no_f32.f32 = false;
+        let ranges = [range(2, 44_100, 96_000), range(4, 44_100, 48_000), no_f32];
+        assert_eq!(max_channels(&ranges, 48_000), 4);
+        assert_eq!(max_channels(&ranges, 96_000), 2);
+        assert_eq!(max_channels(&ranges, 8_000), 0);
+        assert_eq!(max_channels(&[], 48_000), 0);
+    }
+
+    #[test]
+    fn widen_format_raises_channels_only_as_far_as_needed() {
+        let ranges = [
+            range(2, 44_100, 96_000),
+            range(8, 44_100, 48_000),
+            range(4, 44_100, 48_000),
+        ];
+        let stereo = Format {
+            channels: 2,
+            sample_rate: 48_000,
+        };
+        assert_eq!(widen_format(&ranges, stereo, 2), stereo, "reicht schon");
+        assert_eq!(widen_format(&ranges, stereo, 3).channels, 4);
+        assert_eq!(widen_format(&ranges, stereo, 5).channels, 8);
+        assert_eq!(
+            widen_format(&ranges, stereo, 9),
+            stereo,
+            "mehr gibt es nicht"
+        );
+        let high = Format {
+            channels: 2,
+            sample_rate: 96_000,
+        };
+        assert_eq!(
+            widen_format(&ranges, high, 3),
+            high,
+            "bei 96 kHz nur Stereo"
+        );
     }
 
     fn plan(rate: Option<u32>, buffer: Option<u32>) -> StreamPlan {

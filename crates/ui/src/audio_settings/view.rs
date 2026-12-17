@@ -52,6 +52,7 @@ pub struct AudioSettings {
     focus: FocusHandle,
     output: Entity<Dropdown>,
     input: Entity<Dropdown>,
+    channels: Entity<Dropdown>,
     rate: Entity<Dropdown>,
     buffer: Entity<Dropdown>,
 }
@@ -75,7 +76,8 @@ impl AudioSettings {
                     .on_layer(layer::MODAL)
             })
         };
-        let (output, input, rate, buffer) = (field(cx), field(cx), field(cx), field(cx));
+        let (output, input, channels, rate, buffer) =
+            (field(cx), field(cx), field(cx), field(cx), field(cx));
         cx.subscribe(&output, |this, _, event: &DropdownEvent, cx| {
             let DropdownEvent::Selected(ix) = *event;
             if this.model.choose_output(ix) {
@@ -86,6 +88,13 @@ impl AudioSettings {
         cx.subscribe(&input, |this, _, event: &DropdownEvent, cx| {
             let DropdownEvent::Selected(ix) = *event;
             if this.model.choose_input(ix) {
+                this.sync(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&channels, |this, _, event: &DropdownEvent, cx| {
+            let DropdownEvent::Selected(ix) = *event;
+            if this.model.choose_channels(ix) {
                 this.sync(cx);
             }
         })
@@ -110,6 +119,7 @@ impl AudioSettings {
             focus: cx.focus_handle(),
             output,
             input,
+            channels,
             rate,
             buffer,
         }
@@ -150,7 +160,13 @@ impl AudioSettings {
     /// Wechselt das Theme, auch in den Auswahlfeldern.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        for dropdown in [&self.output, &self.input, &self.rate, &self.buffer] {
+        for dropdown in [
+            &self.output,
+            &self.input,
+            &self.channels,
+            &self.rate,
+            &self.buffer,
+        ] {
             dropdown.update(cx, |d, cx| d.set_theme(theme, cx));
         }
         cx.notify();
@@ -162,6 +178,7 @@ impl AudioSettings {
         let fields = [
             (&self.output, m.output_items(), m.output_selected()),
             (&self.input, m.input_items(), m.input_selected()),
+            (&self.channels, m.channel_items(), m.channel_selected()),
             (&self.rate, m.rate_items(), m.rate_selected()),
             (&self.buffer, m.buffer_items(), m.buffer_selected()),
         ];
@@ -427,9 +444,15 @@ impl Render for AudioSettings {
                     ))
                     .child(row(
                         "Eingabegerät",
-                        Some("für Aufnahme (folgt)"),
+                        Some("für Aufnahme und Mithören"),
                         &t,
                         field_with_line(self.input.clone(), m.input_device_text()),
+                    ))
+                    .child(row(
+                        "Eingangskanäle",
+                        Some("Mono wird mittig gespielt"),
+                        &t,
+                        field_with_line(self.channels.clone(), m.input_channels_text()),
                     ))
                     .children(advanced.map(|toggle| div().pl(px(LABEL_W)).child(toggle)))
                     .child(row("Sample Rate", None, &t, self.rate.clone()))

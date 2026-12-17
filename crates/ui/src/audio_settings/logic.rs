@@ -27,6 +27,45 @@ pub fn latency_text(buffer: Option<u32>, rate: Option<u32>) -> String {
     format!("{frames} samples \u{b7} {ms}")
 }
 
+/// Die Kanalwahl eines Geräts mit `device_channels` Eingängen als (Schlüssel, Text): Mono je
+/// Eingang, dann Stereo Paare. Die Schlüssel (`mono1`, `stereo1`, …) liest die app aus
+/// `audio.conf`.
+pub fn channel_choices(device_channels: u16) -> Vec<(String, String)> {
+    let monos = (1..=device_channels).map(|n| (format!("mono{n}"), format!("Mono Eingang {n}")));
+    let pairs = (0..device_channels / 2).map(|p| {
+        let first = 2 * p + 1;
+        (
+            format!("stereo{first}"),
+            format!("Stereo {first}+{}", first + 1),
+        )
+    });
+    monos.chain(pairs).collect()
+}
+
+/// Der Schlüssel der Voreinstellung: Mono 1 bei einem Eingang, sonst Stereo 1+2.
+pub fn default_channel_key(device_channels: u16) -> String {
+    if device_channels == 1 {
+        "mono1"
+    } else {
+        "stereo1"
+    }
+    .to_owned()
+}
+
+/// Wie viele Eingänge das Gerät hat, als Text für das Fenster.
+pub fn channels_text(device_channels: u16) -> String {
+    match device_channels {
+        0 => "Eingänge des Geräts unbekannt".to_owned(),
+        1 => "Das Gerät hat 1 Eingang".to_owned(),
+        n => format!("Das Gerät hat {n} Eingänge"),
+    }
+}
+
+/// Die Eingänge eines Geräts: die größte Kanalzahl, 0 ohne Angabe.
+pub fn input_count(device: &DeviceCaps) -> u16 {
+    device.channels.iter().copied().max().unwrap_or(0)
+}
+
 /// Messung des laufenden Streams als Text, etwa "Block 64 · Ausgabe 3,3 ms". Fehlt ein Teil,
 /// steht nur der andere da, fehlt beides, ein Strich.
 pub fn timing_text(timing: Option<StreamTiming>) -> String {
@@ -171,6 +210,19 @@ pub fn resolve_selection(list: &DeviceList, wanted: &AudioSelection) -> Resolved
         &mut notes,
     ) {
         selection.input = Some(input.name.clone());
+        // Eine Kanalwahl gilt nur, wenn das gewählte Gerät sie hat.
+        if let Some(key) = &wanted.input_channels {
+            let fits = channel_choices(input_count(input))
+                .iter()
+                .any(|(k, _)| k == key);
+            if !fits {
+                selection.input_channels = None;
+                notes.push(format!(
+                    "Eingangskanäle \"{key}\" passen nicht zu \"{}\", Voreinstellung gewählt",
+                    input.shown_name()
+                ));
+            }
+        }
     }
     Resolved { selection, notes }
 }
@@ -388,6 +440,7 @@ mod tests {
             input: Some("Line".into()),
             sample_rate: Some(48_000),
             buffer: Some(256),
+            input_channels: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection, wanted);
@@ -401,11 +454,71 @@ mod tests {
             input: None,
             sample_rate: Some(48_000),
             buffer: None,
+            input_channels: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection.output.as_deref(), Some("Intern"));
         assert_eq!(r.selection.input.as_deref(), Some("Mikro"));
         assert!(r.notes.iter().any(|n| n.contains("Weg")), "{:?}", r.notes);
+    }
+
+    #[test]
+    fn channel_choices_are_every_mono_then_the_pairs() {
+        let keys = |n| -> Vec<String> { channel_choices(n).into_iter().map(|c| c.0).collect() };
+        let labels = |n| -> Vec<String> { channel_choices(n).into_iter().map(|c| c.1).collect() };
+        assert_eq!(keys(1), ["mono1"]);
+        assert_eq!(keys(2), ["mono1", "mono2", "stereo1"]);
+        assert_eq!(
+            labels(4),
+            [
+                "Mono Eingang 1",
+                "Mono Eingang 2",
+                "Mono Eingang 3",
+                "Mono Eingang 4",
+                "Stereo 1+2",
+                "Stereo 3+4"
+            ]
+        );
+        assert!(channel_choices(0).is_empty());
+    }
+
+    #[test]
+    fn the_default_channel_is_mono_1_for_one_input_else_stereo_1_2() {
+        assert_eq!(default_channel_key(1), "mono1");
+        assert_eq!(default_channel_key(2), "stereo1");
+        assert_eq!(default_channel_key(8), "stereo1");
+    }
+
+    #[test]
+    fn channels_text_names_the_input_count() {
+        assert_eq!(channels_text(1), "Das Gerät hat 1 Eingang");
+        assert_eq!(channels_text(2), "Das Gerät hat 2 Eingänge");
+        assert_eq!(channels_text(0), "Eingänge des Geräts unbekannt");
+    }
+
+    #[test]
+    fn a_stored_channel_choice_the_device_lacks_is_dropped() {
+        let mut l = list();
+        l.inputs[0].channels = vec![1, 2, 4];
+        l.inputs[1].channels = vec![1];
+        let with = |input: &str, key: &str| AudioSelection {
+            output: Some("Intern".into()),
+            input: Some(input.into()),
+            sample_rate: Some(48_000),
+            buffer: None,
+            input_channels: Some(key.into()),
+        };
+        let kept = resolve_selection(&l, &with("Mikro", "mono3")).selection;
+        assert_eq!(kept.input_channels.as_deref(), Some("mono3"));
+        let r = resolve_selection(&l, &with("Line", "mono3"));
+        assert_eq!(r.selection.input_channels, None);
+        assert!(
+            r.notes.iter().any(|n| n.contains("Eingang")),
+            "{:?}",
+            r.notes
+        );
+        let garbage = resolve_selection(&l, &with("Mikro", "quad7")).selection;
+        assert_eq!(garbage.input_channels, None);
     }
 
     #[test]
@@ -415,6 +528,7 @@ mod tests {
             input: Some("Verschwunden".into()),
             sample_rate: Some(44_100),
             buffer: None,
+            input_channels: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection.input.as_deref(), Some("Mikro"));
@@ -428,6 +542,7 @@ mod tests {
             input: None,
             sample_rate: Some(96_000),
             buffer: Some(1024),
+            input_channels: None,
         };
         let r = resolve_selection(&list(), &wanted);
         assert_eq!(r.selection.sample_rate, Some(48_000));
@@ -448,6 +563,7 @@ mod tests {
             input: None,
             sample_rate: Some(48_000),
             buffer: Some(128),
+            input_channels: None,
         };
         let r = resolve_selection(&empty, &wanted);
         assert_eq!(r.selection, wanted);
@@ -462,6 +578,7 @@ mod tests {
             input: None,
             sample_rate: Some(96_000),
             buffer: None,
+            input_channels: None,
         };
         let r = resolve_selection(&l, &wanted);
         assert!(

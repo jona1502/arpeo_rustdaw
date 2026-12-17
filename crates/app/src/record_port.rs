@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use rustdaw_engine::{MonitorInput, PositionReader};
 
+use crate::input_channels::{Extractor, InputChannels};
 use crate::record::{self, Format, Recording, StartMark};
 use crate::stream_host::{InputCallback, StreamHost, open_input};
 
@@ -25,6 +26,10 @@ pub struct Take {
     /// Fehlertext, oder Hinweis auf verlorene Samples.
     pub note: Option<String>,
 }
+
+/// Frames, die der Extraktor im Callback auf einmal bearbeitet (der Puffer entsteht vorab,
+/// größere Blöcke gehen in Stücken).
+const EXTRACT_FRAMES: usize = 4096;
 
 /// Größe des Rings in Samples: zwei Sekunden, genug für einen blockierten Schreiber.
 pub fn ring_capacity(rate: u32, channels: u16) -> usize {
@@ -78,6 +83,12 @@ impl MonitorLoan {
             channels: usize::from(channels).max(1),
             slot: Arc::clone(slot),
         })
+    }
+
+    /// Stellt die Kanalzahl der Blöcke ein, die [`Self::push`] bekommt (1 oder 2 nach der
+    /// Kanalwahl, ein Kanal geht auf beide Seiten).
+    pub fn set_channels(&mut self, channels: u16) {
+        self.channels = usize::from(channels).max(1);
     }
 
     /// Reicht einen Block des Eingabegeräts an die Engine. Audio Thread: ohne Sperre.
@@ -194,6 +205,7 @@ impl RecordPort {
         &mut self,
         host: &StreamHost,
         input: Option<String>,
+        channels: Option<InputChannels>,
         rate: u32,
         wanted: bool,
     ) {
@@ -208,19 +220,26 @@ impl RecordPort {
                 let monitor = Arc::clone(&self.monitor);
                 host.run(move |slot| {
                     slot.stop_input();
-                    let make = |actual: u32, channels: u16| {
+                    let make = |actual: u32, device_channels: u16, sel: InputChannels| {
                         let loan = (actual == rate)
-                            .then(|| MonitorLoan::take(&monitor, channels))
+                            .then(|| MonitorLoan::take(&monitor, sel.out_channels()))
                             .flatten();
                         let callback: InputCallback = match loan {
-                            Some(mut loan) => Box::new(move |data, _| loan.push(data)),
+                            Some(mut loan) => {
+                                let mut extract =
+                                    Extractor::new(sel, device_channels, EXTRACT_FRAMES);
+                                Box::new(move |data, _| {
+                                    extract.for_each_block(data, |block| loan.push(block));
+                                })
+                            }
                             None => Box::new(|_, _| {}),
                         };
                         (callback, ())
                     };
                     // Ein Fehler beim Öffnen lässt das Mithören still: es gibt keine Datei, die
                     // scheitern könnte, und der nächste Schalter versucht es erneut.
-                    if let Ok((stream, ())) = open_input(input.as_deref(), Some(rate), make, |_| {})
+                    if let Ok((stream, ())) =
+                        open_input(input.as_deref(), Some(rate), channels, make, |_| {})
                     {
                         slot.set_input(stream);
                     }
@@ -239,6 +258,7 @@ impl RecordPort {
         &mut self,
         host: &StreamHost,
         input: Option<String>,
+        channels: Option<InputChannels>,
         rate: u32,
         (start_tick, position): (u64, PositionReader),
         output_frames: u32,
@@ -271,16 +291,20 @@ impl RecordPort {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let path = record::unique_path(&dir, secs);
-            let make = |actual_rate: u32, channels: u16| {
+            let make = |actual_rate: u32, device_channels: u16, sel: InputChannels| {
+                // Die Datei und der Ring haben die Kanäle der Wahl, nicht die des Geräts.
+                let out_channels = sel.out_channels();
                 let format = Format {
-                    channels,
+                    channels: out_channels,
                     sample_rate: actual_rate,
                 };
-                match record::start(&path, format, ring_capacity(actual_rate, channels)) {
+                let capacity = ring_capacity(actual_rate, out_channels);
+                match record::start(&path, format, capacity) {
                     Ok((mut sink, recording)) => {
                         let mut loan = (actual_rate == rate)
-                            .then(|| MonitorLoan::take(&monitor, channels))
+                            .then(|| MonitorLoan::take(&monitor, out_channels))
                             .flatten();
+                        let mut extract = Extractor::new(sel, device_channels, EXTRACT_FRAMES);
                         let mut first = true;
                         // Audio Thread: ein Atomic Lesen und Schreiben, nichts weiter.
                         let callback: InputCallback = Box::new(move |data, latency| {
@@ -289,10 +313,12 @@ impl RecordPort {
                                 let micros = latency.map_or(0, |d| d.as_micros() as u64);
                                 mark.set_once(position.try_read().map(|p| p.tick), micros);
                             }
-                            sink.push(data);
-                            if let Some(loan) = &mut loan {
-                                loan.push(data);
-                            }
+                            extract.for_each_block(data, |block| {
+                                sink.push(block);
+                                if let Some(loan) = &mut loan {
+                                    loan.push(block);
+                                }
+                            });
                         });
                         (callback, Some(recording))
                     }
@@ -302,7 +328,7 @@ impl RecordPort {
             // Der Fehler Callback setzt nur ein Flag (kein Text, keine Sperre). Die Oberfläche
             // meldet es mit der fertigen Aufnahme, die Datei enthält, was ankam.
             let on_error = move |_err: cpal::Error| failed.store(true, Ordering::Relaxed);
-            match open_input(input.as_deref(), Some(rate), make, on_error) {
+            match open_input(input.as_deref(), Some(rate), channels, make, on_error) {
                 Ok((stream, Some(recording))) => {
                     slot.set_input(stream);
                     if let Ok(mut guard) = shared.lock() {
@@ -396,6 +422,62 @@ mod tests {
             0,
             "kein Mangel, es wurde nichts verlangt ohne Plan"
         );
+    }
+
+    /// Rendert eine Engine mit überwachter Spur 0, deren Eingang `feed` je Block füllt, und
+    /// liefert die letzten Ausgabe Frames.
+    fn monitor_output(feed: impl Fn(&mut MonitorLoan)) -> [f32; 2] {
+        use rustdaw_engine::{Command, PLAN_FADE_FRAMES, Plan, PlanTrack, TempoTable};
+        const SR: u32 = 48_000;
+        let (mut engine, mut tx) = rustdaw_engine::demo_engine(SR as f32);
+        let (input, ctl) = engine.take_monitor().unwrap();
+        let slot: MonitorSlot = Arc::new(Mutex::new(Some(input)));
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        let mut plan = Plan::new(1, SR);
+        plan.tempo = TempoTable::constant(1.0);
+        plan.tracks = vec![PlanTrack::default()];
+        tx.set_plan(Box::new(plan)).unwrap();
+        let mut out = vec![0.0f32; 2 * (engine.latency_samples() + PLAN_FADE_FRAMES as usize + 64)];
+        engine.render(&mut out);
+        ctl.set_track(0, true);
+        let mut loan = MonitorLoan::take(&slot, 2).unwrap();
+        let mut last = [0.0; 2];
+        for _ in 0..12 {
+            feed(&mut loan);
+            let mut out = vec![0.0f32; 2 * 256];
+            engine.render(&mut out);
+            last = [out[2 * 255], out[2 * 255 + 1]];
+        }
+        last
+    }
+
+    #[test]
+    fn a_mono_selection_is_monitored_in_both_ears() {
+        use crate::input_channels::{Extractor, InputChannels};
+        // Zweikanaliges Gerät: Eingang 1 ist stumm, das Mikro liegt auf Eingang 2.
+        let device: Vec<f32> = (0..256).flat_map(|_| [0.0, 0.3]).collect();
+        let out = monitor_output(|loan| {
+            let mut ex = Extractor::new(InputChannels::Mono(1), 2, 512);
+            loan.set_channels(ex.out_channels());
+            ex.for_each_block(&device, |b| loan.push(b));
+        });
+        assert!(out[0] > 0.1, "links hört das Mikro: {out:?}");
+        assert!(
+            (out[0] - out[1]).abs() < 1e-6,
+            "beide Seiten gleich: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_stereo_selection_keeps_the_sides_apart() {
+        use crate::input_channels::{Extractor, InputChannels};
+        let device: Vec<f32> = (0..256).flat_map(|_| [0.3, 0.0]).collect();
+        let out = monitor_output(|loan| {
+            let mut ex = Extractor::new(InputChannels::Stereo(0), 2, 512);
+            loan.set_channels(ex.out_channels());
+            ex.for_each_block(&device, |b| loan.push(b));
+        });
+        assert!(out[0] > 0.1 && out[1].abs() < 1e-6, "{out:?}");
     }
 
     #[test]

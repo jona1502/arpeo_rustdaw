@@ -1,12 +1,14 @@
 //! Gemerkte Audio Auswahl in `$XDG_CONFIG_HOME/rustdaw/audio.conf`.
 //!
-//! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate` und
-//! `buffer`. Sie enthält nur Gerätenamen und Zahlen. Gelesen wird beim Start, geschrieben nach
-//! einem erfolgreichen Anwenden, beides im Oberflächen Thread und nie im Audio Thread.
+//! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate`,
+//! `buffer` und `input_channels` (`mono1`, `stereo1`, …). Sie enthält nur Gerätenamen und
+//! Zahlen. Gelesen wird beim Start, geschrieben nach einem erfolgreichen Anwenden, beides im Oberflächen Thread und nie im Audio Thread.
 //! Eine kaputte Datei ergibt die Voreinstellung und eine Warnung, nie einen Fehler.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+use crate::input_channels::InputChannels;
 
 /// Die gemerkte Auswahl. `None` heißt Standard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,6 +21,9 @@ pub struct AudioConf {
     pub sample_rate: Option<u32>,
     /// Feste Puffergröße in Samples.
     pub buffer: Option<u32>,
+    /// Welche Eingangskanäle aufgenommen und mitgehört werden. `None` heißt Voreinstellung
+    /// (Mono 1 bei einem Kanal, sonst Stereo 1+2).
+    pub input_channels: Option<InputChannels>,
 }
 
 /// Eine gelesene Konfiguration samt Warnungen über Zeilen, die nicht zu gebrauchen waren.
@@ -65,6 +70,18 @@ pub fn parse(text: &str) -> Loaded {
                     number + 1
                 )),
             },
+            "input_channels" => {
+                if value.is_empty() {
+                    conf.input_channels = None;
+                } else if let Some(sel) = InputChannels::from_key(value) {
+                    conf.input_channels = Some(sel);
+                } else {
+                    loaded.warnings.push(format!(
+                        "audio.conf Zeile {}: \"input_channels\" kennt \"{value}\" nicht, übergangen",
+                        number + 1
+                    ));
+                }
+            }
             // Schlüssel späterer Versionen sind kein Fehler.
             _ => {}
         }
@@ -110,6 +127,7 @@ pub fn render(conf: &AudioConf) -> String {
     line("input", conf.input.as_ref().map(one_line));
     line("sample_rate", conf.sample_rate.map(|n| n.to_string()));
     line("buffer", conf.buffer.map(|n| n.to_string()));
+    line("input_channels", conf.input_channels.map(|c| c.key()));
     out
 }
 
@@ -235,7 +253,59 @@ mod tests {
             input: Some("USB Mikro = Tisch".into()),
             sample_rate: Some(44_100),
             buffer: Some(256),
+            input_channels: Some(InputChannels::Mono(1)),
         }
+    }
+
+    #[test]
+    fn input_channels_round_trip_through_the_file() {
+        for sel in InputChannels::options(4) {
+            let conf = AudioConf {
+                input_channels: Some(sel),
+                ..AudioConf::default()
+            };
+            let text = render(&conf);
+            assert!(
+                text.contains(&format!("input_channels={}\n", sel.key())),
+                "{text}"
+            );
+            let loaded = parse(&text);
+            assert_eq!(loaded.conf, conf);
+            assert!(loaded.warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_empty_or_missing_input_channels_value_means_default() {
+        let loaded = parse("input_channels=\n");
+        assert_eq!(loaded.conf.input_channels, None);
+        assert!(loaded.warnings.is_empty());
+        assert_eq!(parse("output=x\n").conf.input_channels, None);
+    }
+
+    #[test]
+    fn a_bad_input_channels_value_warns_and_keeps_the_rest() {
+        let loaded = parse("input=Mikro\ninput_channels=quad9\n");
+        assert_eq!(loaded.conf.input_channels, None);
+        assert_eq!(loaded.conf.input.as_deref(), Some("Mikro"));
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(loaded.warnings[0].contains("input_channels"));
+    }
+
+    #[test]
+    fn render_onto_replaces_the_input_channels_line_in_place() {
+        let conf = AudioConf {
+            input_channels: Some(InputChannels::Stereo(0)),
+            ..AudioConf::default()
+        };
+        let out = render_onto("# mein Kommentar\ninput_channels=mono1\nfoo=bar\n", &conf);
+        assert!(out.contains("# mein Kommentar\n"));
+        assert!(out.contains("foo=bar\n"));
+        assert_eq!(out.matches("input_channels=").count(), 1);
+        assert_eq!(
+            parse(&out).conf.input_channels,
+            Some(InputChannels::Stereo(0))
+        );
     }
 
     #[test]
@@ -392,10 +462,11 @@ mod tests {
             input: None,
             sample_rate: Some(48_000),
             buffer: Some(128),
+            input_channels: None,
         };
         assert_eq!(
             render_onto(existing, &conf),
-            "# von Hand\noutput=pw-node:alsa_output.usb-Volt\nfarbe=rot\n\n# Puffer\nbuffer=128\nzukunft = 1\ninput=\nsample_rate=48000\n"
+            "# von Hand\noutput=pw-node:alsa_output.usb-Volt\nfarbe=rot\n\n# Puffer\nbuffer=128\nzukunft = 1\ninput=\nsample_rate=48000\ninput_channels=\n"
         );
         assert_eq!(parse(&render_onto(existing, &conf)).conf, conf);
     }
