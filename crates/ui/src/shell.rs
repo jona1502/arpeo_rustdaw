@@ -39,6 +39,8 @@ use crate::commands::{
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
+use crate::song::stretch::{ClipStretcher, prefill_bpm};
+use crate::stretch_dialog::{StretchDialog, StretchDialogEvent};
 use crate::timeline::editmode::EditMode;
 
 /// Was die Piano Roll von der Song Seite braucht: Revision, gewählter Clip und Raster.
@@ -545,6 +547,10 @@ pub struct Shell {
     /// Die Dateien, nach denen gefragt werden soll. Das Fenster öffnet beim nächsten Zeichnen
     /// (dort gibt es das Fenster für den Fokus), und es gehört zu diesen Dateien.
     bpm_request: Option<Vec<PathBuf>>,
+    /// Fenster "Clip an Projekt Tempo anpassen", solange es offen ist.
+    stretch_dialog: Option<(Entity<StretchDialog>, Subscription)>,
+    /// Anfrage, die `render` mit Fenster als Dialog öffnet (Clip, Name, Vorgabe Tempo).
+    stretch_request: Option<(ClipId, String, Option<f64>)>,
     /// Erkennt das Tempo der importierten Dateien (die app setzt es um, siehe [`TempoDetector`]).
     detector: Arc<dyn TempoDetector>,
     /// Meldet den Stand des Songs gedrosselt an die app (ADR 0019, Schritt 3).
@@ -616,6 +622,12 @@ impl Shell {
                     shell.detect_tempo(std::slice::from_ref(path), cx)
                 }
                 SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
+                SongEvent::StretchRequest {
+                    clip,
+                    name,
+                    path: Some(path),
+                } => shell.begin_stretch(*clip, name, path, cx),
+                SongEvent::StretchRequest { path: None, .. } => shell.report_no_tempo_source(cx),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
                 SongEvent::OpenEffect { track, slot } => {
                     shell.effects.request((InsertOwner::Track(*track), *slot))
@@ -745,6 +757,8 @@ impl Shell {
             prefs: Rc::new(MemoryPreferences::default()),
             bpm_dialog: None,
             bpm_request: None,
+            stretch_dialog: None,
+            stretch_request: None,
             detector: Arc::new(NoDetector),
             song_feed: SongFeed::default(),
             clip_loads: ClipLoadFeed::default(),
@@ -889,6 +903,17 @@ impl Shell {
     pub fn set_audio_probe(&mut self, probe: Arc<dyn AudioProbe>, cx: &mut Context<Self>) {
         self.song_page
             .update(cx, |page, _| page.set_audio_probe(probe));
+    }
+
+    /// Reicht die Zeit Dehnung für "Clip an Projekt Tempo anpassen" an die Song Seite weiter
+    /// (siehe [`ClipStretcher`]).
+    pub fn set_clip_stretcher(
+        &mut self,
+        stretcher: Arc<dyn ClipStretcher>,
+        cx: &mut Context<Self>,
+    ) {
+        self.song_page
+            .update(cx, |page, _| page.set_clip_stretcher(stretcher));
     }
 
     /// Reicht den Speicher für Einstellungen der Oberfläche an die Shell weiter (siehe
@@ -1090,6 +1115,61 @@ impl Shell {
             Some(path) => self.detect_tempo(&[path], cx),
             None => self.report_no_tempo_source(cx),
         }
+    }
+
+    /// Clip Menü "Clip an Projekt Tempo anpassen": schätzt das Tempo der Datei im Hintergrund
+    /// (Vorgabe fürs Fenster, dazu ein Tempo aus dem Dateinamen) und öffnet dann das Fenster.
+    fn begin_stretch(&mut self, clip: ClipId, name: &str, path: &PathBuf, cx: &mut Context<Self>) {
+        self.status = Some(("Tempo des Clips wird geschätzt…".into(), Instant::now()));
+        let detector = self.detector.clone();
+        let file = file_names(std::slice::from_ref(path))
+            .pop()
+            .unwrap_or_default();
+        let path = path.clone();
+        let name = name.to_owned();
+        let work = cx.background_spawn(async move { detector.detect(&path).ok() });
+        cx.spawn(async move |this, cx| {
+            let estimate = work.await;
+            this.update(cx, |shell, cx| {
+                shell.stretch_request = Some((clip, name, prefill_bpm(&file, estimate)));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Öffnet das Fenster "Clip an Projekt Tempo anpassen" mit Fokus darin.
+    fn open_stretch_dialog(
+        &mut self,
+        (clip, name, prefill): (ClipId, String, Option<f64>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme;
+        let dialog = cx.new(|cx| StretchDialog::new(&name, prefill, theme, cx));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            move |shell, _dialog, event: &StretchDialogEvent, window, cx| {
+                if shell.stretch_dialog.take().is_some() {
+                    shell.restore_focus(window, cx);
+                }
+                if let StretchDialogEvent::Accept { source_bpm, algo } = *event {
+                    let project_bpm = f64::from(shell.state.transport.bpm);
+                    shell.song_page.update(cx, |page, cx| {
+                        page.start_stretch(clip, source_bpm, project_bpm, algo, cx);
+                    });
+                }
+                cx.notify();
+            },
+        );
+        self.remember_focus(window, cx);
+        let focus = dialog.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.stretch_dialog = Some((dialog, sub));
+        cx.notify();
     }
 
     /// Meldet in der Statusleiste, dass es keine Audio Datei zum Erkennen gibt.
@@ -2307,12 +2387,16 @@ impl Shell {
             || self.shortcuts.is_some()
             || self.settings.is_some()
             || self.bpm_dialog.is_some()
+            || self.stretch_dialog.is_some()
             || self.audio_settings.view().is_some()
     }
 
     /// Der Fokus des obersten offenen Fensters. Alle Fenster liegen auf derselben Ebene, das
     /// zuletzt gezeichnete liegt oben, daher die umgekehrte Reihenfolge von `render`.
     fn top_modal_focus(&self, cx: &App) -> Option<FocusHandle> {
+        if let Some((dialog, _)) = &self.stretch_dialog {
+            return Some(dialog.read(cx).focus_handle(cx));
+        }
         if let Some((dialog, _)) = &self.bpm_dialog {
             return Some(dialog.read(cx).focus_handle(cx));
         }
@@ -2458,6 +2542,9 @@ impl Render for Shell {
         if std::mem::take(&mut self.settings_requested) && self.settings.is_none() {
             self.toggle_settings(window, cx);
         }
+        if let Some(request) = self.stretch_request.take() {
+            self.open_stretch_dialog(request, window, cx);
+        }
         if let Some(paths) = self.bpm_request.take() {
             self.open_bpm_dialog(paths, window, cx);
         }
@@ -2521,6 +2608,7 @@ impl Render for Shell {
         let settings_window = self.settings.as_ref().map(|(w, _)| w.clone());
         let audio_window = self.audio_settings.view();
         let bpm_dialog = self.bpm_dialog.as_ref().map(|(d, _)| d.clone());
+        let stretch_dialog = self.stretch_dialog.as_ref().map(|(d, _)| d.clone());
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
             .key_context("Shell")
@@ -2708,6 +2796,7 @@ impl Render for Shell {
             .children(settings_window.map(|w| deferred(w).with_priority(5)))
             .children(audio_window.map(|w| deferred(w).with_priority(5)))
             .children(bpm_dialog.map(|d| deferred(d).with_priority(5)))
+            .children(stretch_dialog.map(|d| deferred(d).with_priority(5)))
             .children(frame_overlay)
     }
 }

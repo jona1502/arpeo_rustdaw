@@ -34,6 +34,7 @@ use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::song_port;
+use rustdaw_app::stretch_file::FileStretcher;
 use rustdaw_app::tempo_decode::{AnalysisDetector, AnalysisTransients};
 use rustdaw_app::ui_conf::{self, FilePreferences};
 use rustdaw_ui::Ports;
@@ -47,6 +48,7 @@ use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::song::clip_load::{ClipLoadPort, NoLoads};
 use rustdaw_ui::song::import::AudioProbe;
 use rustdaw_ui::song::publish::{NoSink, SongSink};
+use rustdaw_ui::song::stretch::{ClipStretcher, NoStretcher};
 use rustdaw_ui::step_grid::TrackRow;
 use rustdaw_ui::tempo_detect::{FixedDetector, TempoDetector};
 
@@ -198,6 +200,11 @@ fn main() {
     } else {
         Arc::new(AnalysisChords)
     };
+    // Gedehnte Dateien liegen im Datenordner des Nutzers. Ohne ihn (kein HOME) dehnt nichts.
+    let stretcher: Arc<dyn ClipStretcher> = match FileStretcher::for_user() {
+        Some(s) => Arc::new(s),
+        None => Arc::new(NoStretcher),
+    };
     rustdaw_ui::run_with_ports(
         link,
         rows,
@@ -214,6 +221,7 @@ fn main() {
             loudness,
             clip_loads,
             chords,
+            stretcher,
         },
     );
 }

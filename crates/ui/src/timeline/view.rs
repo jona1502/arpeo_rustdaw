@@ -133,6 +133,12 @@ pub enum TimelineEvent {
         /// Der Clip.
         clip: ClipId,
     },
+    /// Eintrag "Clip an Projekt Tempo anpassen" im Clip Menü eines Audio Clips. Der Besitzer
+    /// fragt Tempo und Verfahren und dehnt.
+    StretchClip {
+        /// Der Clip.
+        clip: ClipId,
+    },
     /// Ausschnitt oder Zoom haben sich geändert.
     ViewportChanged(Viewport),
     /// Senkrechte Scroll Position hat sich geändert (Pixel), für den Abgleich mit der Spurliste.
@@ -1652,6 +1658,10 @@ impl TimelineView {
             ClipMenuItem::DetectTempo => {
                 self.select_and_emit(track, clip, cx);
                 cx.emit(TimelineEvent::DetectTempo { clip });
+            }
+            ClipMenuItem::StretchToTempo => {
+                self.select_and_emit(track, clip, cx);
+                cx.emit(TimelineEvent::StretchClip { clip });
             }
             ClipMenuItem::ResetGain => self.reset_gain_of(clip, cx),
             ClipMenuItem::Crossfade => self.crossfade_clip(clip, cx),

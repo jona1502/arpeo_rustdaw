@@ -309,3 +309,30 @@ mod tests {
         assert_eq!(p.tracks[0].clips[0], original);
     }
 }
+
+/// Liest die Eingabe im Fenster ("128", "93,5") als Tempo, 30 bis 300. Komma gilt als Punkt.
+pub fn parse_bpm_input(text: &str) -> Option<f64> {
+    let bpm: f64 = text.trim().replace(',', ".").parse().ok()?;
+    (30.0..=300.0).contains(&bpm).then_some(bpm)
+}
+
+/// Text im Eingabefeld für ein Tempo: ganzzahlig ohne Nachkomma, sonst eine Stelle.
+pub fn bpm_input_text(bpm: f64) -> String {
+    bpm_text(bpm)
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn the_input_accepts_comma_and_rejects_nonsense() {
+        assert_eq!(parse_bpm_input("128"), Some(128.0));
+        assert_eq!(parse_bpm_input(" 93,5 "), Some(93.5));
+        for bad in ["", "abc", "10", "999", "NaN", "-5"] {
+            assert_eq!(parse_bpm_input(bad), None, "{bad}");
+        }
+        assert_eq!(bpm_input_text(120.0), "120");
+        assert_eq!(bpm_input_text(93.54), "93.5");
+    }
+}

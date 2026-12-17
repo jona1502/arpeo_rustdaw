@@ -49,6 +49,9 @@ use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
+use crate::song::stretch::{
+    ClipStretcher, NoStretcher, StretchAlgo, plan_stretch, stretch_ratio, stretched_file_name,
+};
 use crate::song::track_actions::{
     CollapseTrack, DuplicateTrack, ExpandTrack, LIST_CONTEXT, MoveTrackDown, MoveTrackUp,
     NAV_CONTEXT, SelectFirstTrack, SelectLastTrack, SelectNextTrack, SelectPrevTrack,
@@ -154,6 +157,16 @@ pub enum SongEvent {
     /// Clip Menü "Tempo aus Clip erkennen": die Datei des Clips, `None` ohne Datei (etwa im Demo
     /// Projekt). Die Shell erkennt oder meldet das.
     DetectTempo(Option<PathBuf>),
+    /// Clip Menü "Clip an Projekt Tempo anpassen": Clip, Name und Datei (`None` ohne Datei). Die
+    /// Shell fragt Tempo und Verfahren und ruft danach [`SongPage::start_stretch`].
+    StretchRequest {
+        /// Der Clip.
+        clip: ClipId,
+        /// Sein Name.
+        name: String,
+        /// Seine Datei.
+        path: Option<PathBuf>,
+    },
     /// Linksklick auf einen belegten Insert Chip: die Shell zeigt das Effektfenster.
     OpenEffect {
         /// Spur des Platzes.
@@ -230,6 +243,10 @@ pub struct SongPage {
     assets: Rc<RefCell<AssetTable>>,
     /// Liest abgelegte Dateien, die app speist sie ein. Vorgabe: liest nichts.
     probe: Arc<dyn AudioProbe>,
+    /// Dehnt Dateien, die app speist sie ein. Vorgabe: dehnt nichts.
+    stretcher: Arc<dyn ClipStretcher>,
+    /// Zähler für eindeutige Namen gedehnter Dateien.
+    stretch_serial: u64,
     /// Die gewählte Spur (Klick auf den Spurkopf).
     track_sel: Option<TrackId>,
     /// Die Spur, deren Name gerade geändert wird.
@@ -329,6 +346,8 @@ impl SongPage {
             theme,
             assets,
             probe: Arc::new(NoProbe),
+            stretcher: Arc::new(NoStretcher),
+            stretch_serial: 0,
             project,
             insert_window: SlotWindow::default(),
             send_window: SlotWindow::default(),
@@ -386,6 +405,96 @@ impl SongPage {
     /// Setzt die Leseschicht für abgelegte Audio Dateien (siehe [`AudioProbe`]).
     pub fn set_audio_probe(&mut self, probe: Arc<dyn AudioProbe>) {
         self.probe = probe;
+    }
+
+    /// Setzt die Dehnung für "Clip an Projekt Tempo anpassen" (siehe [`ClipStretcher`]).
+    pub fn set_clip_stretcher(&mut self, stretcher: Arc<dyn ClipStretcher>) {
+        self.stretcher = stretcher;
+    }
+
+    /// Dehnt die Datei des Clips von `source_bpm` auf `project_bpm` in einem Hintergrund Task
+    /// und stellt den Clip danach als ein Undo Schritt auf die neue Datei um. Fehler und
+    /// Fortschritt melden sich als Status.
+    pub fn start_stretch(
+        &mut self,
+        clip: ClipId,
+        source_bpm: f64,
+        project_bpm: f64,
+        algo: StretchAlgo,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ratio) = stretch_ratio(source_bpm, project_bpm) else {
+            cx.emit(SongEvent::Status(
+                "Dehnen nicht möglich: Tempo ungültig oder Verhältnis außerhalb 0,25 bis 4"
+                    .to_owned(),
+            ));
+            return;
+        };
+        let Some(source) = clip_audio_path(&self.project, &self.assets.borrow(), clip) else {
+            cx.emit(SongEvent::Status(
+                "Dehnen nicht möglich: Clip ohne Datei".to_owned(),
+            ));
+            return;
+        };
+        self.stretch_serial += 1;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+            .wrapping_add(self.stretch_serial);
+        let stem = crate::song::import::name_from_path(&source);
+        let file_name = stretched_file_name(&stem, source_bpm, project_bpm, algo, unique);
+        cx.emit(SongEvent::Status(format!("{stem} wird gedehnt…")));
+        let stretcher = self.stretcher.clone();
+        let probe = self.probe.clone();
+        let work = cx.background_spawn(async move {
+            let path = stretcher.stretch(&source, ratio, algo, &file_name)?;
+            let probed = probe_files(probe.as_ref(), std::slice::from_ref(&path));
+            Ok::<_, String>((path, probed))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            // Schlägt das fehl, ist die Seite weg und es gibt nichts umzustellen.
+            this.update(cx, |page, cx| page.finish_stretch(clip, ratio, result, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Zweiter Teil von [`SongPage::start_stretch`] im UI Thread.
+    #[allow(clippy::type_complexity)]
+    fn finish_stretch(
+        &mut self,
+        clip: ClipId,
+        ratio: f64,
+        result: Result<(PathBuf, Vec<crate::song::import::Probed>), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match result {
+            Err(e) => format!("Dehnen fehlgeschlagen: {e}"),
+            Ok((path, probed)) => {
+                let info = probed.into_iter().next().and_then(|p| p.result.ok());
+                let edit = info.and_then(|info| {
+                    plan_stretch(
+                        &self.project,
+                        &mut self.assets.borrow_mut(),
+                        clip,
+                        path,
+                        info,
+                        ratio,
+                    )
+                });
+                match edit {
+                    Some(edit) => {
+                        edit.apply_project(&mut self.project);
+                        cx.emit(SongEvent::ClipEdit(Box::new(edit)));
+                        self.project_edited(cx);
+                        "Clip an Projekt Tempo angepasst".to_owned()
+                    }
+                    None => "Dehnen fehlgeschlagen: gedehnte Datei nicht lesbar".to_owned(),
+                }
+            }
+        };
+        cx.emit(SongEvent::Status(text));
     }
 
     /// Legt aus abgelegten Dateien Spuren und Clips an: je Datei eine neue Audio Spur mit dem
@@ -1725,6 +1834,22 @@ impl SongPage {
             TimelineEvent::DetectTempo { clip } => {
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 cx.emit(SongEvent::DetectTempo(path));
+            }
+            TimelineEvent::StretchClip { clip } => {
+                let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
+                let name = self
+                    .project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| &t.clips)
+                    .find(|c| c.id == *clip)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                cx.emit(SongEvent::StretchRequest {
+                    clip: *clip,
+                    name,
+                    path,
+                });
             }
             TimelineEvent::ScrollYChanged(y) => {
                 if self.scroll.from_timeline(*y) {
