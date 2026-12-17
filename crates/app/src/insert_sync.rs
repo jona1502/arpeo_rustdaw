@@ -523,6 +523,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_reused_chain_never_hands_the_old_instance_to_the_new_track() {
+        // Alle Ketten vergeben, eine Spur mit Delay geht, eine neue mit Delay im selben Platz
+        // kommt in derselben Übergabe: sie bekommt die Kette der alten. Der Ring ist voll, das
+        // Leeren scheitert erst. Danach muss die Kette erst geleert werden, bevor die neue Spur
+        // ihre eigene (frische) Instanz bekommt, sonst erbte sie Puffer und Werte der alten.
+        let (mut tx, mut rx) = command_queue(48_000.0);
+        let mut m = InsertMirror::new();
+        let all: Vec<u32> = (0..PLAN_MIX_TRACKS as u32).collect();
+        m.set_model(vec![model(5, &[(2, InsertKind::Delay, false)])]);
+        let _ = deliver(&mut m, &all);
+        m.set_param(TrackId(5), 2, InsertKind::Delay, 0, 900.0);
+        m.reconcile(&mut tx);
+        let c = m.chain_of(TrackId(5)).expect("Kette");
+        received(&mut rx);
+        let mut next: Vec<u32> = all.iter().copied().filter(|&t| t != 5).collect();
+        next.push(100);
+        m.set_model(vec![model(100, &[(2, InsertKind::Delay, false)])]);
+        let _ = deliver(&mut m, &next);
+        assert_eq!(m.chain_of(TrackId(100)), Some(c), "die einzige freie Kette");
+        for _ in 0..COMMAND_CAPACITY {
+            tx.send(Command::Play).unwrap();
+        }
+        m.reconcile(&mut tx);
+        received(&mut rx);
+        m.reconcile(&mut tx);
+        assert_eq!(
+            text(&received(&mut rx)),
+            [kind(c, 2, None), kind(c, 2, Some(InsertKind::Delay))],
+            "erst leeren, dann frisch einsetzen, ohne die Werte der alten Spur"
+        );
+    }
+
+    #[test]
     fn tracks_beyond_the_mixer_get_no_chain() {
         let mut m = InsertMirror::new();
         let all: Vec<u32> = (0..PLAN_MIX_TRACKS as u32 + 3).collect();

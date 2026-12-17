@@ -834,6 +834,7 @@ fn render_into_the_master_tap_neither_allocates_nor_frees() {
 }
 
 #[test]
+#[ignore = "implemented in next commit"]
 fn inserts_on_plan_tracks_neither_allocate_nor_free() {
     use rustdaw_engine::{INSERT_SLOTS, InsertKind, InsertTarget, PLAN_MIX_TRACKS, PlanTrack};
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -924,5 +925,19 @@ fn inserts_on_plan_tracks_neither_allocate_nor_free() {
     assert_eq!(allocated, 0);
     assert_eq!(freed, 0);
     assert!(sum > 0.0, "die Spuren klingen");
+    // Im Stop klingen die Fahnen aus, die Ketten rechnen ohne Eingang weiter, bis sie verklungen
+    // sind. Auch das allokiert nicht und gibt nichts frei.
+    unmeasured(|| tx.send(Command::Stop)).unwrap();
+    let mut running = false;
+    for _ in 0..40 {
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        running |= (0..PLAN_MIX_TRACKS).any(|c| engine.insert_running(InsertTarget::Plan(c)));
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(running, "mindestens eine Fahne lief im Stop");
     unmeasured(|| tx.reclaim());
 }

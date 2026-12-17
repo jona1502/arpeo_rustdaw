@@ -537,6 +537,14 @@ impl Engine {
         .and_then(|c| c.kind(slot))
     }
 
+    /// Ob die Insert Kette gerade rechnet: ein Effekt arbeitet (nicht fertig im Bypass) und, bei
+    /// einer Plan Kette, ihre Fahne ist nicht verklungen (siehe `plan_mix`). Fuer Tests und
+    /// Diagnose. `false` bei unbekanntem Ziel.
+    pub fn insert_running(&self, target: InsertTarget) -> bool {
+        let _ = target;
+        false
+    }
+
     /// Schluesselquelle des Insert Platzes, `None` ohne Quelle oder bei unbekanntem Ziel.
     pub fn insert_sidechain(&self, target: InsertTarget, slot: usize) -> Option<usize> {
         match target {

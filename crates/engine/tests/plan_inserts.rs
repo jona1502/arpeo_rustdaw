@@ -287,3 +287,115 @@ fn plan_chains_take_every_slot_and_ignore_unknown_targets() {
 fn insert_slots_cover_the_ten_slots_of_the_song() {
     assert_eq!(INSERT_SLOTS, 10);
 }
+
+/// Delay mit `ms`, Rueckkopplung `feedback`, nur Effekt, auf Platz 0 der Kette `chain`.
+fn delay(tx: &mut CommandSender, chain: usize, ms: f32, feedback: f32) {
+    kind(tx, chain, 0, Some(InsertKind::Delay));
+    param(tx, chain, 0, 0, ms);
+    param(tx, chain, 0, 1, feedback);
+    param(tx, chain, 0, 2, 1.0);
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_dead_tail_stops_costing_cpu_and_wakes_on_a_command() {
+    let target = InsertTarget::Plan(4);
+    let (mut e, mut tx) = engine(plan(1, vec![track(Some(4))], vec![burst(0, 0.5, 480)]));
+    delay(&mut tx, 4, 50.0, 0.3);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4800, 256);
+    assert!(e.insert_running(target), "die Fahne laeuft");
+    // Im Stop klingt die Fahne aus, danach steht die Kette still.
+    tx.send(Command::Stop).unwrap();
+    let out = render(&mut e, 4 * SR as usize, 256);
+    assert!(
+        peak(&out[SR as usize..]) < 1e-5,
+        "{}",
+        peak(&out[SR as usize..])
+    );
+    assert!(!e.insert_running(target), "eine tote Fahne rechnet nicht");
+    // Ein Befehl an die Kette weckt sie.
+    param(&mut tx, 4, 0, 1, 0.5);
+    render(&mut e, 256, 256);
+    assert!(e.insert_running(target));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn new_input_wakes_a_sleeping_chain() {
+    let target = InsertTarget::Plan(4);
+    let mut later = burst(0, 0.5, 480);
+    later.start_sample = 4 * u64::from(SR);
+    let (mut e, mut tx) = engine(plan(
+        1,
+        vec![track(Some(4))],
+        vec![burst(0, 0.5, 480), later],
+    ));
+    delay(&mut tx, 4, 50.0, 0.0);
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4 * SR as usize - 4800, 256);
+    assert!(!e.insert_running(target));
+    let out = render(&mut e, 12_000, 256);
+    assert!(e.insert_running(target));
+    // Das Echo des zweiten Stosses kommt 50 ms nach ihm.
+    assert!(peak(&out[4800 + 2400..4800 + 3200]) > 0.3);
+}
+
+#[test]
+fn the_longest_delay_still_echoes_after_its_silent_gap() {
+    let (mut e, mut tx) = engine(plan(1, vec![track(Some(0))], vec![burst(0, 0.5, 480)]));
+    delay(&mut tx, 0, 2000.0, 0.0);
+    tx.send(Command::Play).unwrap();
+    let out = render(&mut e, 2 * SR as usize + 4800, 256);
+    let echo = &out[2 * SR as usize..];
+    assert!(peak(&out[2000..2 * SR as usize - 100]) < 1e-6);
+    assert!(peak(echo) > 0.3, "{}", peak(echo));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn unbypass_after_an_idle_start_crossfades() {
+    let (mut e, mut tx) = engine(plan(1, vec![track(Some(2))], vec![dc(0, 0.4)]));
+    kind(&mut tx, 2, 0, Some(InsertKind::Saturation));
+    param(&mut tx, 2, 0, 2, -12.0);
+    tx.send(Command::SetInsertBypass {
+        target: InsertTarget::Plan(2),
+        slot: 0,
+        bypass: true,
+    })
+    .unwrap();
+    tx.send(Command::Play).unwrap();
+    let before = render(&mut e, 4800, 128);
+    assert!((before.last().unwrap()[0] - 0.4).abs() < 1e-4, "trocken");
+    tx.send(Command::SetInsertBypass {
+        target: InsertTarget::Plan(2),
+        slot: 0,
+        bypass: false,
+    })
+    .unwrap();
+    let out = render(&mut e, 4800, 128);
+    let wet = out.last().unwrap()[0];
+    assert!(wet < 0.25, "{wet}");
+    assert!(max_step(&out, 0) < 0.01, "{}", max_step(&out, 0));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn mute_during_a_pure_tail_ramps() {
+    use rustdaw_engine::PlanTrackValue;
+    let (mut e, mut tx) = engine(plan(1, vec![track(Some(4))], vec![burst(0, 0.5, 480)]));
+    delay(&mut tx, 4, 50.0, 0.8);
+    tx.send(Command::Play).unwrap();
+    let lat = e.latency_samples();
+    // Mitten im ersten Echo (2400 bis 2880), der Bus hat dann kein Signal.
+    render(&mut e, 2600, 100);
+    tx.send(Command::SetPlanTrack {
+        track: 0,
+        value: PlanTrackValue::Mute(true),
+    })
+    .unwrap();
+    let out = render(&mut e, 2000, 100);
+    let window = &out[lat - 10..lat + 250];
+    assert!(peak(&out[..lat]) > 0.2, "das Echo klingt");
+    assert!(max_step(window, 0) < 0.01, "{}", max_step(window, 0));
+}
