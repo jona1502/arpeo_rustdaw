@@ -35,6 +35,7 @@ use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_volume;
 use crate::song::track_volume_view;
 use crate::theme::Theme;
+use crate::timeline::arrange::{SECTION_HINT, SECTION_LANE_LABEL};
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
 pub const VISIBLE_SLOTS: usize = 5;
@@ -245,7 +246,11 @@ pub fn header(
         .bg(Hsla::from(t.surface))
         .border_b_1()
         .border_color(Hsla::from(t.border))
-        .child(column(cols.track).child(label("TRACK".to_string(), HEADER_TRACK_PAD_L)))
+        .child(
+            column(cols.track)
+                .child(label("TRACK".to_string(), HEADER_TRACK_PAD_L))
+                .child(section_lane_label(&t, height)),
+        )
         // Ausgeblendete Spalten (0 breit) bekommen keinen Kopf.
         .when(cols.inserts > 0.0, |d| {
             d.child(
@@ -283,6 +288,24 @@ pub fn header(
                     )),
             )
         })
+}
+
+/// Beschriftung der Sektionsleiste: steht am rechten Rand der Spaltenkopfzeile, die auf der Höhe
+/// der Leiste liegt. Der Hinweis zum Doppelklick steht im Tooltip.
+fn section_lane_label(theme: &Theme, height: f32) -> impl IntoElement {
+    let t = *theme;
+    div()
+        .id("section-lane-label")
+        .absolute()
+        .top_0()
+        .right(px(8.0))
+        .h(px(HEADER_LABEL_H.min(height)))
+        .flex()
+        .items_center()
+        .text_size(px(FONT_SMALL))
+        .text_color(Hsla::from(t.text_muted))
+        .child(SECTION_LANE_LABEL)
+        .tooltip(move |_, cx| cx.new(|_| NameTip(SECTION_HINT.into(), t)).into())
 }
 
 /// Der Umschalter "A-E | F-J": das aktive Fenster in Akzentfarbe und unterstrichen, das

@@ -38,7 +38,7 @@ use rustdaw_model::{
     Clip, ClipContent, ClipId, Fades, Project, Rgb, Tick, TimeSig, Track, TrackId,
 };
 
-use super::arrange::{ArrangePreview, HINT_X, section_hint};
+use super::arrange::ArrangePreview;
 use super::edit::Preview;
 use super::fade::{
     FadeEdge, HANDLE_SIZE as FADE_HANDLE, MIN_CLIP_W as FADE_MIN_W, curve_gain, handle_center,
@@ -1040,10 +1040,6 @@ fn paint_header(
         });
     }
 
-    if let Some(hint) = section_hint(sections) {
-        paint_hint(hint, cy, frame, hsla(t.text_muted), window, cx);
-    }
-
     if let Some(chords) = &input.chords {
         paint_chord_lane(chords, input, viewport, frame, window, cx);
     }
@@ -1188,26 +1184,6 @@ fn paint_markers(
             );
         });
     }
-}
-
-/// Hinweis in einer leeren Leiste, gedämpft.
-fn paint_hint(
-    hint: &'static str,
-    cy: f32,
-    frame: &Frame,
-    color: Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    paint_text(
-        &SharedString::new_static(hint),
-        FONT_RULER,
-        FontWeight::NORMAL,
-        color,
-        frame.pt(HINT_X, cy),
-        window,
-        cx,
-    );
 }
 
 /// Deckkraft der Füllung des Auswahlrahmens.

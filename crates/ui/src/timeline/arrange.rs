@@ -23,16 +23,12 @@ pub const EDGE_PX: f32 = 6.0;
 /// Farbe neuer Sektionen. Die Leiste zeichnet mit der Themefarbe, das Feld ist nur Datum.
 pub const SECTION_COLOR: Rgb = Rgb(0x6b, 0x72, 0x80);
 
-/// Hinweis in der leeren Sektionsleiste, damit sie nicht wie ein toter Balken aussieht.
-pub const SECTION_HINT: &str = "Doppelklick legt einen Abschnitt an";
+/// Beschriftung der Sektionsleiste in der Spurliste links daneben.
+pub const SECTION_LANE_LABEL: &str = "Abschnitte";
 
-/// Hinweis für die Sektionsleiste, solange sie leer ist.
-pub fn section_hint(sections: &[Section]) -> Option<&'static str> {
-    sections.is_empty().then_some(SECTION_HINT)
-}
-
-/// Linker Rand des Hinweises in der leeren Sektionsleiste.
-pub const HINT_X: f32 = 28.0;
+/// Hinweis zur Sektionsleiste, als Tooltip der Beschriftung in der Spurliste. In der Leiste selbst
+/// steht kein Text.
+pub const SECTION_HINT: &str = "Doppelklick in der Zeile legt einen Abschnitt an";
 
 /// Name für eine neue Sektion: der Reihe nach [`SECTION_NAMES`] nach der Zahl der vorhandenen
 /// Sektionen, danach von vorn.
@@ -581,14 +577,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_section_bar_shows_hint_until_first_section() {
-        assert_eq!(section_hint(&[]), Some(SECTION_HINT));
-        assert_eq!(section_hint(&[section(0, "Intro", 0, 4)]), None);
-    }
-
-    #[test]
-    fn hints_name_the_double_click() {
-        assert!(SECTION_HINT.contains("Doppelklick"));
+    fn section_lane_label_is_short_and_hint_names_the_double_click() {
+        assert_eq!(SECTION_LANE_LABEL, "Abschnitte");
+        assert!(SECTION_HINT.starts_with("Doppelklick in der Zeile"));
     }
 
     #[test]
