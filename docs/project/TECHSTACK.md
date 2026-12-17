@@ -66,6 +66,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 * Seit dem 17.12.2026 nutzt das Grundgerüst cpal 0.18.2 ohne Zusatzfeatures, also nur den ALSA Host, Details in ADR 0013 Nachtrag cpal 0.18
 * cpal 0.18 bringt hinter den Features `pipewire` und `pulseaudio` eigene Hosts mit, `pipewire` zieht pipewire 0.10 und braucht libpipewire zum Bauen, das ist die direkte Anbindung unten und bleibt eine eigene Entscheidung
 * Optional später direkte Anbindung an PipeWire (pipewire 0.10.1) und JACK (jack 0.14.0), wenn die Messung zeigt, dass cpal zu viel Latenz hat
+* audio thread priority 0.38.0, Lizenz MPL 2.0 (Mozilla, Dateiebene, Nutzung unkritisch), hebt den Callback Thread von einem Kontroll Thread aus (der Callback legt nur seine Thread Kennung ab) über rtkit (D-Bus `org.freedesktop.RealtimeKit1`) auf Echtzeit, hinter dem Feature `audio`. Zieht dbus 0.9 und damit libdbus-1 (auf Arch mit `dbus` schon da, sonst Header nötig), eine reine Rust Lösung mit zbus wäre deutlich größer und braucht eine Laufzeit für async. Ohne rtkit läuft der Callback mit normaler Priorität weiter, einmalige Meldung. Braucht Zustimmung von Spur A
 * Status gewählt, direkte Backends offen
 
 ### Echtzeit Kommunikation und Speicher

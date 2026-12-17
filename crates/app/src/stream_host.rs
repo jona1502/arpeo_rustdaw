@@ -431,10 +431,14 @@ pub fn open_output<T>(
         buffer_size: cpal_buffer(plan.buffer),
     };
     let (mut callback, extra) = make(format.sample_rate, format.channels);
+    let mut realtime = crate::rt_priority::guard(format.sample_rate);
+    let channels = usize::from(format.channels).max(1);
     let stream = device
         .build_output_stream(
             config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                // Nur der erste Aufruf legt die Thread Kennung ab, befördert wird von einem anderen Thread.
+                realtime.tick((data.len() / channels) as u32);
                 // Unter ALSA ist das die Verzögerung im Puffer des Treibers (snd_pcm_delay).
                 let stamp = info.timestamp();
                 callback(data, stamp.playback.checked_duration_since(stamp.callback));
