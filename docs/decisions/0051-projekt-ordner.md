@@ -52,6 +52,8 @@ Mein Song/
 1. Ohne `model` Änderung (Spur B, `app` und `ui`): ein `ProjectDirs` in `app` mit den drei Unterordnern, Sitzungs Ordner für das ungespeicherte Projekt, Aufnahme, Dehnen, Einfrieren und MIDI Erfassung schreiben nach `Audio Files/` statt in die globalen Ordner. Die globalen Ordner bleiben für alte Dateien lesbar.
 2. Mit der Serialisierung (M7, beide Personen): Projektdatei mit relativen Verweisen, Speichern unter, Backup und Autosave, Wiederherstellung, Export nach `Bounced Files/`.
 
+Stand Schritt 1: umgesetzt in `crates/app/src/project_dirs.rs`. `ProjectDirs` mit den drei Unterordnern, Sitzungs Ordner `unsaved/<Zeitstempel>/` beim Start der GUI, Aufnahme, Mitschnitte der Erfassung, Dehnen und Einfrieren schreiben nach `Audio Files/` (die globalen Ordner bleiben nur als Rückfall ohne Sitzung und für alte Dateien, nichts wird verschoben oder gelöscht). Der Start löscht Sitzungen ohne Dateien in `Audio Files/`, die älter als ein Tag sind, nie die laufende und nie solche mit Audio. Die Namen bleiben vorerst `rec-<Sekunden>.wav` mit laufender Nummer, lesbare Namen folgen mit der Spurzuordnung in Schritt 2. Die Wiederherstellung angebotener Sitzungen gehört zu Schritt 2.
+
 ## Folgen
 
 * Ein Projekt ist ein Ordner, den man kopieren, sichern und weitergeben kann.
