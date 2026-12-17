@@ -99,6 +99,11 @@ impl MasterMirror {
         self.model = slots;
     }
 
+    /// Merkt einen Reglerwert der Oberfläche für den Master Platz `slot` mit der Art `kind`.
+    pub fn set_param(&mut self, slot: usize, kind: InsertKind, param: u8, value: f32) {
+        let _ = (slot, kind, param, value);
+    }
+
     /// Die Befehle, die der nächste Abgleich schicken würde, in seiner Reihenfolge: je Platz
     /// erst die Art, dann der Bypass. Ein leerer Platz braucht keinen Bypass.
     pub fn pending(&self) -> Vec<MasterChange> {
@@ -226,5 +231,59 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Ein Plan mit einer Gleichspannung auf einer Spur, der Pegel ist direkt ablesbar.
+    fn dc_engine(level: f32) -> (rustdaw_engine::Engine, CommandSender) {
+        use rustdaw_engine::{
+            AudioRegion, ClipAudio, PLAN_FADE_FRAMES, Plan, PlanTrack, TempoTable,
+        };
+        use std::sync::Arc;
+        const LEN: u64 = 200_000;
+        let (mut e, mut tx) = demo_engine(48_000.0);
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        let mut p = Plan::new(1, 48_000);
+        p.tempo = TempoTable::constant(1.0);
+        p.tracks = vec![PlanTrack::default()];
+        p.regions = vec![AudioRegion {
+            start_sample: 0,
+            len_samples: LEN,
+            source_offset_samples: 0,
+            gain: 1.0,
+            track: 0,
+            audio: Arc::new(ClipAudio::mono(vec![level; LEN as usize])),
+        }];
+        tx.set_plan(Box::new(p)).unwrap();
+        tx.send(Command::Play).unwrap();
+        let settle = e.latency_samples() + PLAN_FADE_FRAMES as usize + 10;
+        e.render(&mut vec![0.0; 2 * settle]);
+        (e, tx)
+    }
+
+    fn last_frame(e: &mut rustdaw_engine::Engine) -> [f32; 2] {
+        let mut out = vec![0.0f32; 2 * 24_000];
+        for b in out.chunks_mut(256) {
+            e.render(b);
+        }
+        [out[out.len() - 2], out[out.len() - 1]]
+    }
+
+    #[test]
+    fn a_master_param_changes_the_rendered_output() {
+        // Ohne Wert spielt der Begrenzer mit seinem Startwert, mit -20 dBFS (0.1) ist es leiser.
+        let (mut plain, mut tx) = dc_engine(0.5);
+        let mut m = MasterMirror::new();
+        m.set_model(slots(&[(9, InsertKind::Limiter, false)]));
+        m.reconcile(&mut tx);
+        let before = last_frame(&mut plain);
+
+        let (mut tuned, mut tx) = dc_engine(0.5);
+        let mut m = MasterMirror::new();
+        m.set_model(slots(&[(9, InsertKind::Limiter, false)]));
+        m.set_param(9, InsertKind::Limiter, 0, -20.0);
+        m.reconcile(&mut tx);
+        let after = last_frame(&mut tuned);
+        assert!(after[0] <= 0.11 && after[1] <= 0.11, "{after:?}");
+        assert!(before[0] > 0.2, "{before:?}");
     }
 }
