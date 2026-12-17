@@ -172,12 +172,14 @@ pub const MIXER_RESET_CLIPS: CommandId = CommandId("mixer.reset_clips");
 
 /// Kennung: Tempo aus dem gewählten Audio Clip erkennen.
 pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
+/// Kennung: Aufnahme des Masters statt des Eingangs ein oder aus (Resampling, ADR 0030).
+pub const RECORD_MASTER_TOGGLE: CommandId = CommandId("record.master_toggle");
 /// Kennung: die letzten Minuten des Audio Loggers sichern (ADR 0030).
 pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 48] = [
+    const DEFAULTS: [CommandInfo; 49] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -398,6 +400,12 @@ pub fn default_registry() -> CommandRegistry {
             id: TOOLS_DETECT_TEMPO,
             title: "Tempo erkennen",
             category: "Audio",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: RECORD_MASTER_TOGGLE,
+            title: "Master aufnehmen (Resampling) ein oder aus",
+            category: "Transport",
             default_keys: &[],
         },
         CommandInfo {
@@ -920,6 +928,15 @@ mod tests {
         assert_eq!(info.category, "Audio");
         assert!(info.default_keys.is_empty());
         assert!(search(&r, "tempo").contains(&TOOLS_DETECT_TEMPO));
+    }
+
+    #[test]
+    fn default_registry_has_the_master_recording_switch_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(RECORD_MASTER_TOGGLE).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "record.master_toggle");
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "resampl").contains(&RECORD_MASTER_TOGGLE));
     }
 
     #[test]

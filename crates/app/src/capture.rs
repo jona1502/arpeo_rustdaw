@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use rustdaw_engine::MasterTap;
 
+use crate::record;
+
 /// Kürzester Mitschnitt in Minuten.
 pub const MIN_MINUTES: u32 = 1;
 /// Längster Mitschnitt in Minuten (30 Minuten stereo bei 48 kHz sind rund 330 MB).
@@ -88,12 +90,14 @@ impl History {
 }
 
 /// Die Mitschnitt Logik ohne Thread, damit sie sich Schritt für Schritt testen lässt.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct CaptureCore {
     tap: Option<MasterTap>,
     /// Gewünschte Minuten, 0 ist aus.
     minutes: u32,
     history: Option<History>,
+    /// Die laufende Aufnahme des Masters: Seite des Abgriffs und Schreiber.
+    take: Option<(record::InputSink, record::Recording)>,
     rate: u32,
     buf: Vec<f32>,
 }
@@ -156,14 +160,57 @@ impl CaptureCore {
         let mut total = 0;
         loop {
             let n = tap.read(&mut self.buf);
-            if let (Some(history), Some(frames)) = (&mut self.history, self.buf.get(..2 * n)) {
-                history.push(frames);
+            if let Some(frames) = self.buf.get(..2 * n) {
+                if let Some(history) = &mut self.history {
+                    history.push(frames);
+                }
+                if let Some((sink, _)) = &mut self.take {
+                    sink.push(frames);
+                }
             }
             total += n;
             if n < CHUNK_FRAMES {
                 return total;
             }
         }
+    }
+
+    /// Beginnt eine Aufnahme des Masters nach `path` (ADR 0030, Resampling): ab jetzt landen alle
+    /// Frames des Abgriffs auch in der Datei, unabhängig vom Audio Logger. Läuft schon eine,
+    /// bleibt sie und der Aufruf ist ein Fehler.
+    pub fn start_take(&mut self, path: &Path) -> Result<(), String> {
+        if self.take.is_some() {
+            return Err("Aufnahme des Masters läuft schon".to_owned());
+        }
+        if self.tap.is_none() {
+            return Err("kein Abgriff des Masters".to_owned());
+        }
+        let format = record::Format {
+            channels: 2,
+            sample_rate: self.rate,
+        };
+        // Zwei Sekunden Puffer für einen blockierten Schreiber, wie bei der Aufnahme vom Eingang.
+        let capacity = (self.rate as usize).saturating_mul(4);
+        let (sink, recording) = record::start(path, format, capacity)?;
+        // Was vor dem Start im Ring des Abgriffs liegt, gehört nicht mehr dazu.
+        self.step();
+        self.take = Some((sink, recording));
+        Ok(())
+    }
+
+    /// Ob eine Aufnahme des Masters läuft.
+    pub fn taking(&self) -> bool {
+        self.take.is_some()
+    }
+
+    /// Beendet die Aufnahme: leert den Abgriff ein letztes Mal und schließt die Datei.
+    pub fn finish_take(&mut self) -> Result<record::Finished, String> {
+        self.step();
+        let (_sink, recording) = self
+            .take
+            .take()
+            .ok_or_else(|| "keine Aufnahme des Masters".to_owned())?;
+        recording.finish()
     }
 
     /// Schreibt den Ring als 32 Bit Float WAV nach `path` und liefert die Frames. Währenddessen
@@ -241,6 +288,8 @@ enum Msg {
     Attach(MasterTap),
     Minutes(u32),
     Save(PathBuf),
+    StartTake(PathBuf),
+    StopTake,
 }
 
 /// Der Thread des Audio Loggers. Mit dem Drop endet er (Drop wartet höchstens eine Runde).
@@ -248,6 +297,7 @@ enum Msg {
 pub struct CaptureWorker {
     tx: Option<Sender<Msg>>,
     done: Receiver<Result<Saved, String>>,
+    takes: Receiver<Result<record::Finished, String>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -256,6 +306,7 @@ impl CaptureWorker {
     pub fn spawn(minutes: u32, tap: Option<MasterTap>) -> std::io::Result<Self> {
         let (tx, rx) = channel::<Msg>();
         let (done_tx, done) = channel();
+        let (takes_tx, takes) = channel();
         let mut core = CaptureCore::new();
         core.set_minutes(minutes);
         if let Some(tap) = tap {
@@ -271,6 +322,16 @@ impl CaptureWorker {
                         Ok(Msg::Save(dir)) => {
                             let _ = done_tx.send(save_in(&mut core, &dir));
                         }
+                        Ok(Msg::StartTake(dir)) => {
+                            if let Err(why) = start_take_in(&mut core, &dir) {
+                                let _ = takes_tx.send(Err(why));
+                            }
+                        }
+                        Ok(Msg::StopTake) => {
+                            if core.taking() {
+                                let _ = takes_tx.send(core.finish_take());
+                            }
+                        }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
@@ -280,6 +341,7 @@ impl CaptureWorker {
         Ok(Self {
             tx: Some(tx),
             done,
+            takes,
             thread: Some(thread),
         })
     }
@@ -305,6 +367,22 @@ impl CaptureWorker {
         self.send(Msg::Save(dir));
     }
 
+    /// Beginnt eine Aufnahme des Masters in eine neue WAV im Ordner `dir`. Ein Fehler kommt über
+    /// [`Self::take_takes`].
+    pub fn start_take(&self, dir: PathBuf) {
+        self.send(Msg::StartTake(dir));
+    }
+
+    /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_takes`].
+    pub fn stop_take(&self) {
+        self.send(Msg::StopTake);
+    }
+
+    /// Die seit dem letzten Aufruf beendeten Aufnahmen des Masters (oder ihre Fehler).
+    pub fn take_takes(&self) -> Vec<Result<record::Finished, String>> {
+        self.takes.try_iter().collect()
+    }
+
     /// Die seit dem letzten Aufruf fertigen Sicherungen, in Reihenfolge der Bitten.
     pub fn take_saved(&self) -> Vec<Result<Saved, String>> {
         self.done.try_iter().collect()
@@ -318,6 +396,14 @@ impl Drop for CaptureWorker {
             let _ = thread.join();
         }
     }
+}
+
+fn start_take_in(core: &mut CaptureCore, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    core.start_take(&record::unique_path_named(dir, "resample", secs))
 }
 
 fn save_in(core: &mut CaptureCore, dir: &Path) -> Result<Saved, String> {
@@ -537,5 +623,104 @@ mod tests {
         assert!(matches!(worker.take_saved().as_slice(), [Err(_)]));
         drop(worker);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_master_take_is_the_exact_output_even_with_the_logger_off() {
+        let (mut e, tap) = busy_engine();
+        let mut core = CaptureCore::new();
+        core.attach(tap);
+        let dir = tmp("take");
+        let path = dir.join("t.wav");
+        assert!(!core.taking());
+        core.start_take(&path).unwrap();
+        assert!(core.taking());
+        let mut out = Vec::new();
+        for _ in 0..10 {
+            out.extend(render(&mut e, 0.2));
+            core.step();
+        }
+        // Der letzte Block liegt noch im Ring des Abgriffs, `finish_take` leert ihn.
+        out.extend(render(&mut e, 0.1));
+        let done = core.finish_take().unwrap();
+        assert!(!core.taking());
+        assert_eq!((done.path.as_path(), done.dropped), (path.as_path(), 0));
+        assert_eq!(done.frames as usize, out.len() / 2);
+        let (spec, got) = read(&path);
+        assert_eq!((spec.channels, spec.sample_rate), (2, 48_000));
+        assert!(out.iter().any(|s| s.abs() > 0.05), "der Lauf klingt");
+        assert!(
+            got.iter()
+                .zip(&out)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_eq!(core.frames(), 0, "der Logger blieb aus");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_master_take_and_the_logger_see_the_same_frames() {
+        let (mut e, tap) = busy_engine();
+        let mut core = CaptureCore::new();
+        core.set_minutes(1);
+        core.attach(tap);
+        let dir = tmp("both");
+        core.start_take(&dir.join("t.wav")).unwrap();
+        render(&mut e, 0.5);
+        core.step();
+        let frames = core.frames();
+        assert!(frames > 0);
+        assert_eq!(core.finish_take().unwrap().frames as usize, frames);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_worker_records_a_take_between_start_and_stop() {
+        let (mut e, tap) = busy_engine();
+        let worker = CaptureWorker::spawn(0, Some(tap)).unwrap();
+        let dir = tmp("wtake");
+        worker.start_take(dir.clone());
+        std::thread::sleep(Duration::from_millis(150));
+        render(&mut e, 0.3);
+        std::thread::sleep(Duration::from_millis(150));
+        worker.stop_take();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let done = loop {
+            if let Some(r) = worker.take_takes().into_iter().next() {
+                break r;
+            }
+            assert!(std::time::Instant::now() < until, "Zeit abgelaufen");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let done = done.unwrap();
+        assert_eq!(done.frames, (0.3 * 48_000.0) as u64);
+        assert!(done.path.starts_with(&dir));
+        assert!(
+            done.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("resample-")
+        );
+        // Zweimal stoppen ist harmlos, ein Start ohne Ordner meldet den Fehler.
+        worker.stop_take();
+        worker.start_take(PathBuf::from("/proc/no/such/dir"));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(matches!(worker.take_takes().as_slice(), [Err(_)]));
+        drop(worker);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_take_needs_a_tap_and_a_writable_path_and_finish_without_start_fails() {
+        let mut core = CaptureCore::new();
+        let dir = tmp("bad");
+        assert!(core.start_take(&dir.join("a.wav")).is_err(), "kein Abgriff");
+        assert!(core.finish_take().is_err());
+        let (_e, tap) = busy_engine();
+        core.attach(tap);
+        assert!(core.start_take(&dir.join("no/such/a.wav")).is_err());
+        assert!(!core.taking());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

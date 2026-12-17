@@ -24,6 +24,9 @@ pub enum Landing {
     /// Auf eine neue Audio Spur dieses Namens legen, sodass der Clip bei `start` endet (der
     /// Audio Logger bei laufender Wiedergabe, ADR 0030).
     NewTrackEnding(String),
+    /// Auf eine neue Audio Spur dieses Namens legen, sodass der Clip bei `start` beginnt (die
+    /// Aufnahme des Masters, ADR 0030).
+    NewTrackStarting(String),
     /// Nur sichern und den Pfad melden.
     SavedOnly,
 }
@@ -59,6 +62,11 @@ pub trait EngineLink: 'static {
     /// Beginnt die Aufnahme vom Eingabegerät (ADR 0027). Die Startposition liest die Engine
     /// in diesem Moment. Wer nicht aufnehmen kann, ignoriert es (Voreinstellung).
     fn start_recording(&mut self) {}
+
+    /// Beginnt die Aufnahme des Masters statt des Eingangs (Resampling, ADR 0030). Die Datei
+    /// kommt über [`Self::take_recordings`] mit [`Landing::NewTrackStarting`], beendet wird mit
+    /// [`Self::stop_recording`]. Wer das nicht kann, ignoriert es (Voreinstellung).
+    fn start_master_recording(&mut self) {}
 
     /// Beendet die Aufnahme. Die fertige Datei kommt später über [`Self::take_recordings`].
     fn stop_recording(&mut self) {}
@@ -230,6 +238,10 @@ mod recording {
 
         fn start_recording(&mut self) {
             self.0.borrow_mut().record_calls.push("start");
+        }
+
+        fn start_master_recording(&mut self) {
+            self.0.borrow_mut().record_calls.push("start_master");
         }
 
         fn stop_recording(&mut self) {
