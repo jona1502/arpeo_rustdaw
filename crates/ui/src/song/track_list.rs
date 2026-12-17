@@ -414,6 +414,7 @@ pub fn rows_with_ui(
 
 /// Eine Zeile "+ <Text>" am Ende einer Gruppe, der Aufrufer hängt den Klick an.
 fn add_row(id: &'static str, label: &'static str, width: f32, theme: &Theme) -> Stateful<Div> {
+    // Am Ende einer Gruppe: dickere, stärkere Linie (siehe `timeline::rows::group_end_rows`).
     let t = *theme;
     div()
         .id(id)
@@ -424,8 +425,8 @@ fn add_row(id: &'static str, label: &'static str, width: f32, theme: &Theme) -> 
         .w(px(width))
         .h(px(TRACK_ROW_H))
         .pl(px(TRACK_PAD_L))
-        .border_b_1()
-        .border_color(Hsla::from(t.border))
+        .border_b_2()
+        .border_color(Hsla::from(t.border_strong))
         .cursor_pointer()
         .text_size(px(FONT_CHIP))
         .text_color(Hsla::from(t.text_muted))
@@ -736,7 +737,7 @@ fn row(
             TRACK_ROW_H
         }))
         .border_b_1()
-        .border_color(Hsla::from(t.border))
+        .border_color(Hsla::from(t.row_separator))
         .text_color(Hsla::from(t.text))
         .when(frozen, |d| {
             d.bg(Hsla::from(t.accent).opacity(FROZEN_ROW_TINT))

@@ -80,6 +80,8 @@ pub struct Theme {
     pub panel: Color,
     /// Rahmen schwebender Flächen und stark abgesetzter Bereiche.
     pub border_strong: Color,
+    /// Trennlinie am unteren Rand jeder Spurzeile, in Liste und Zeitleiste.
+    pub row_separator: Color,
     /// Fläche des Lineals.
     pub ruler: Color,
     /// Taktlinien im Raster der Zeitleiste.
@@ -160,6 +162,7 @@ impl Theme {
             control: Color::hex(0xe6e9ef),
             panel: Color::hex(0xffffff),
             border_strong: Color::hex(0xa9b0bd),
+            row_separator: Color::hex(0xb7bdc9),
             ruler: Color::hex(0xeceef3),
             grid_bar: Color::hex(0xd5d9e1),
             grid_beat: Color::hex(0xe4e7ec),
@@ -218,6 +221,7 @@ impl Theme {
             control: Color::hex(0x23292d),
             panel: Color::hex(0x191e22),
             border_strong: Color::hex(0x3d444d),
+            row_separator: Color::hex(0x333a42),
             ruler: Color::hex(0x191e22),
             grid_bar: Color::hex(0x1f242a),
             grid_beat: Color::hex(0x1a1e23),
@@ -328,6 +332,17 @@ mod tests {
             assert_ne!(t.background, t.surface, "{mode:?}");
             assert_ne!(t.background, t.border, "{mode:?}");
             assert_ne!(t.surface, t.border, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn row_separator_is_clearer_than_border_and_weaker_than_border_strong() {
+        for mode in MODES {
+            let t = Theme::for_mode(mode);
+            let c = |x| Theme::contrast_ratio(x, t.surface);
+            assert!(c(t.row_separator) > c(t.border), "{mode:?}");
+            assert!(c(t.border_strong) > c(t.row_separator), "{mode:?}");
+            assert!(c(t.row_separator) >= 1.4, "{mode:?}");
         }
     }
 
