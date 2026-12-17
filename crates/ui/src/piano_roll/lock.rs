@@ -5,25 +5,32 @@
 use rustdaw_analysis::theory::{PitchClass, Scale as TheoryScale, ScaleKind, SnapMode};
 use rustdaw_model::Note;
 
-use super::notes::{Grid, move_notes};
+use super::notes::{Grid, move_with, valid};
 use super::scale::{Scale, ScaleSetting};
 
 /// Die Skala der Hervorhebung als Skala der Theorie.
 pub fn theory_scale(setting: ScaleSetting) -> TheoryScale {
-    let _ = setting;
-    TheoryScale::new(PitchClass::new(0), ScaleKind::Chromatic)
+    let kind = match setting.scale {
+        Scale::Chromatic => ScaleKind::Chromatic,
+        Scale::Major => ScaleKind::Major,
+        Scale::Minor => ScaleKind::NaturalMinor,
+        Scale::Dorian => ScaleKind::Dorian,
+        Scale::Mixolydian => ScaleKind::Mixolydian,
+        Scale::PentatonicMajor => ScaleKind::MajorPentatonic,
+        Scale::PentatonicMinor => ScaleKind::MinorPentatonic,
+        Scale::Blues => ScaleKind::Blues,
+    };
+    TheoryScale::new(PitchClass::new(setting.root), kind)
 }
 
 /// Die Sperre, die wirkt: `Some` nur, wenn sie an ist und die Skala etwas ausschließt.
 pub fn active(on: bool, setting: ScaleSetting) -> Option<ScaleSetting> {
-    let _ = (on, setting);
-    None
+    (on && setting.highlights()).then_some(setting)
 }
 
 /// Rastet die Tonhöhe auf die Skala ein, ohne Sperre bleibt sie.
 pub fn snap_pitch(lock: Option<ScaleSetting>, pitch: u8, mode: SnapMode) -> u8 {
-    let _ = (lock, mode);
-    pitch
+    lock.map_or(pitch, |s| theory_scale(s).snap(pitch, mode))
 }
 
 /// Rastet die Noten an `selected` auf die Skala ein, die übrigen bleiben. Der Rest der Note
@@ -34,14 +41,37 @@ pub fn snap_notes(
     setting: ScaleSetting,
     mode: SnapMode,
 ) -> Vec<Note> {
-    let _ = (selected, setting, mode);
-    notes.to_vec()
+    let lock = active(true, setting);
+    let idx = valid(notes, selected);
+    let mut out: Vec<Note> = notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            if idx.binary_search(&i).is_ok() {
+                Note {
+                    pitch: snap_pitch(lock, n.pitch, mode),
+                    ..*n
+                }
+            } else {
+                *n
+            }
+        })
+        .collect();
+    super::notes::sort_notes(&mut out);
+    out
 }
 
 /// Indizes der Noten außerhalb der Skala, leer bei chromatischer Skala.
 pub fn out_of_scale(notes: &[Note], setting: ScaleSetting) -> Vec<usize> {
-    let _ = (notes, setting);
-    Vec::new()
+    if !setting.highlights() {
+        return Vec::new();
+    }
+    notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| !setting.in_scale(n.pitch))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Wie [`super::notes::move_notes`], die verschobenen Noten rasten auf die Skala. Beim Ziehen
@@ -54,8 +84,14 @@ pub fn move_notes_locked(
     grid: Grid,
     lock: Option<ScaleSetting>,
 ) -> Vec<Note> {
-    let _ = lock;
-    move_notes(notes, selected, delta_tick, delta_pitch, grid)
+    let mode = match delta_pitch {
+        d if d > 0 => SnapMode::Up,
+        d if d < 0 => SnapMode::Down,
+        _ => SnapMode::Nearest,
+    };
+    move_with(notes, selected, delta_tick, delta_pitch, grid, |p| {
+        snap_pitch(lock, p, mode)
+    })
 }
 
 #[cfg(test)]
