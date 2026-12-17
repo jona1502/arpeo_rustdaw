@@ -212,9 +212,11 @@ fn dp_beats(flux: &[f64], period: f64) -> Vec<usize> {
     for t in 0..n {
         let mut best: Option<(f64, usize)> = None;
         if t >= near {
-            for p in t.saturating_sub(reach)..=t - near {
+            let lo = t.saturating_sub(reach);
+            for (k, &c) in cum[lo..=t - near].iter().enumerate() {
+                let p = lo + k;
                 let d = ((t - p) as f64 / period).ln();
-                let value = cum[p] - TIGHTNESS * d * d;
+                let value = c - TIGHTNESS * d * d;
                 if best.is_none_or(|(b, _)| value > b) {
                     best = Some((value, p));
                 }
