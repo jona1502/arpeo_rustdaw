@@ -33,6 +33,7 @@ use crate::assets::{Icon, icon};
 use crate::design::{CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, ICON_S};
 use crate::fx_params::{Control, FxKind};
 use crate::fx_values::defaults;
+use crate::fxdrop::{FxDrag, FxTarget};
 use crate::mixer::InsertChoice;
 use crate::mixer::full::eq_plot::{DB_TICKS, EqPlot, FREQ_TICKS, PLOT_POINTS, x_frac, y_frac};
 use crate::mixer::full::insert_move::reorder_edit;
@@ -304,6 +305,17 @@ impl FullMixerView {
 }
 
 impl SlotHost for FullMixerView {
+    fn drop_fx(&mut self, target: FxTarget, drag: &FxDrag, ctrl: bool, cx: &mut Context<Self>) {
+        self.emit_mixer(
+            MixerEvent::FxDrop {
+                target,
+                drag: drag.clone(),
+                ctrl,
+            },
+            cx,
+        );
+    }
+
     fn open_insert_effect(
         &mut self,
         track: TrackId,

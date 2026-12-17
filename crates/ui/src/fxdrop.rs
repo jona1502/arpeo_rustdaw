@@ -4,11 +4,17 @@
 //! Ereignisse daraus werden. Die Ereignisse laufen danach durch die vorhandenen Insert Edits
 //! und damit durch das Undo.
 
+use gpui::{
+    App, AppContext, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
 use rustdaw_model::{Project, Slot, TrackId};
 
+use crate::design::{CHIP_RADIUS, FONT_CHIP};
 use crate::mixer::InsertChoice;
 use crate::mixer::view::MixerEvent;
 use crate::song::inserts::EFFECTS;
+use crate::theme::Theme;
 
 /// Wem ein gezogener Insert Platz gehört.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +167,51 @@ pub fn plan_drop(
         });
     }
     plan
+}
+
+/// Vorschau unter dem Zeiger beim Ziehen eines Effekts.
+pub struct FxPreview {
+    label: SharedString,
+    theme: Theme,
+}
+
+impl Render for FxPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(CHIP_RADIUS))
+            .border_1()
+            .border_color(Hsla::from(t.accent))
+            .bg(Hsla::from(t.panel))
+            .text_size(px(FONT_CHIP))
+            .text_color(Hsla::from(t.text))
+            .child(self.label.clone())
+    }
+}
+
+/// Macht das Element zur Quelle eines Effekts.
+pub fn drag_source<E: StatefulInteractiveElement>(el: E, drag: FxDrag, theme: Theme) -> E {
+    el.on_drag(drag, move |drag, _, _, cx: &mut App| {
+        let label = SharedString::from(drag.label.clone());
+        cx.new(|_| FxPreview { label, theme })
+    })
+}
+
+/// Macht das Element zum Ziel für Effekte: es hebt sich beim Darüberziehen ab, `on_drop` bekommt
+/// die Nutzlast und ob Strg beim Loslassen gedrückt war.
+pub fn drop_zone<E: InteractiveElement>(
+    el: E,
+    theme: &Theme,
+    on_drop: impl Fn(&FxDrag, bool, &mut Window, &mut App) + 'static,
+) -> E {
+    let hot = Hsla::from(theme.accent).opacity(0.3);
+    el.drag_over::<FxDrag>(move |s, _, _, _| s.bg(hot))
+        .on_drop(move |drag: &FxDrag, window, cx| {
+            let ctrl = window.modifiers().control;
+            on_drop(drag, ctrl, window, cx);
+        })
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X,
     INSERT_MENU_W, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
 };
+use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
 use crate::mixer::layout::{
     FADER_H, SLOT_H, STRIP_W, fader_pixel, slot_rows_of, strip_opacity, thumb_top,
@@ -126,6 +127,16 @@ pub enum MixerEvent {
         slot: usize,
         /// Die Wahl.
         choice: InsertChoice,
+    },
+    /// Ein Effekt wurde auf eine Spur, einen Platz oder den Master gezogen. Die Shell macht
+    /// daraus Insert Ereignisse (siehe [`crate::fxdrop::plan_drop`]).
+    FxDrop {
+        /// Wohin er fiel.
+        target: crate::fxdrop::FxTarget,
+        /// Was gezogen wurde.
+        drag: crate::fxdrop::FxDrag,
+        /// Strg beim Loslassen: Platz verschieben statt kopieren.
+        ctrl: bool,
     },
     /// Linksklick auf einen belegten Insert Platz: die Shell zeigt das Effektfenster. Kein Edit.
     OpenEffect {
@@ -1159,6 +1170,19 @@ impl MixerView {
             .opacity(opacity)
     }
 
+    /// Macht ein Element zum Ziel für gezogene Effekte, sie gehen als `MixerEvent::FxDrop` an die
+    /// Shell.
+    fn fx_zone<E: InteractiveElement>(&self, el: E, target: FxTarget, cx: &mut Context<Self>) -> E {
+        let this = cx.entity().downgrade();
+        fxdrop::drop_zone(el, &self.theme, move |drag, ctrl, _, cx| {
+            let drag = drag.clone();
+            this.update(cx, |_, cx| {
+                cx.emit(MixerEvent::FxDrop { target, drag, ctrl })
+            })
+            .ok();
+        })
+    }
+
     fn strip(&self, track: &Track, project: &Project, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let id = track.id;
@@ -1167,8 +1191,10 @@ impl MixerView {
         let (window_toggle, slots) = self.slot_list(Some(id), &track.inserts, cx);
         let pan = self.pans.get(&id).cloned();
         let strip_meter = self.meters.track(id);
-        self.strip_frame(opacity)
-            .id(format!("mixer-strip-{}", id.0))
+        let frame = self
+            .strip_frame(opacity)
+            .id(format!("mixer-strip-{}", id.0));
+        self.fx_zone(frame, FxTarget::Track(id), cx)
             .pt_0()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1240,7 +1266,16 @@ impl MixerView {
                 };
                 let slot = row.slot;
                 let filled = row.plugin.is_some();
-                div()
+                let owner = track.map_or(FxOwner::Master, FxOwner::Track);
+                let drop_target = match track {
+                    Some(id) => FxTarget::Slot(id, slot),
+                    None => FxTarget::MasterSlot(slot),
+                };
+                let drag = row.plugin.as_ref().map(|name| FxDrag {
+                    source: FxSource::Slot { owner, slot },
+                    label: name.clone(),
+                });
+                let item = div()
                     .id(format!("mixer-insert-{key}-{slot}"))
                     .flex()
                     .flex_none()
@@ -1289,8 +1324,14 @@ impl MixerView {
                             cx.stop_propagation();
                             this.open_slot_menu(track, slot, e.position, cx);
                         }),
-                    )
-            });
+                    );
+                let item = match drag {
+                    Some(drag) => fxdrop::drag_source(item, drag, t),
+                    None => item,
+                };
+                self.fx_zone(item, drop_target, cx)
+            })
+            .collect::<Vec<_>>();
         let window_toggle = div()
             .id(format!("mixer-insert-window-{key}"))
             .cursor_pointer()
@@ -1313,7 +1354,8 @@ impl MixerView {
     fn master_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let (window_toggle, slots) = self.slot_list(None, &self.project.master_inserts, cx);
-        self.strip_frame(1.0)
+        let frame = self.strip_frame(1.0).id("mixer-strip-master");
+        self.fx_zone(frame, FxTarget::Master, cx)
             .border_l_1()
             .child(
                 div()

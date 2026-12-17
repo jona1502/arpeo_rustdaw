@@ -126,6 +126,16 @@ pub enum SongEvent {
     /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
     /// Der Edit ist schon angewendet.
     Insert(Box<InsertEdit>),
+    /// Ein Effekt wurde auf einen Spurkopf oder einen Insert Platz gezogen. Die Shell macht daraus
+    /// Insert Edits (siehe [`crate::fxdrop::plan_drop`]).
+    FxDrop {
+        /// Wohin er fiel.
+        target: crate::fxdrop::FxTarget,
+        /// Was gezogen wurde.
+        drag: crate::fxdrop::FxDrag,
+        /// Strg beim Loslassen: Platz verschieben statt kopieren.
+        ctrl: bool,
+    },
     /// Die Seite hat einen Send geändert (anlegen, ändern, entfernen). Schon angewendet.
     SetSend(SetSendEdit),
     /// Die Seite hat eine Send Spur samt Send angelegt, ein Schritt. Schon angewendet.
