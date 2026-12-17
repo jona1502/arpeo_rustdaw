@@ -75,6 +75,21 @@ pub fn nearest_bar_tick(map: &TempoMap, tick: Tick) -> Tick {
     }
 }
 
+/// Ob das Tempo `own` einer Datei merklich (über 2 %) vom Projekt Tempo abweicht. Das halbe und
+/// das doppelte Tempo gelten als gleich, die Erkennung wählt oft die andere Oktave.
+pub fn tempo_differs(own: f64, project: f64) -> bool {
+    let _ = (own, project);
+    false
+}
+
+/// Meldung der Statusleiste nach dem Ausrichten: wie viele Clips verschoben wurden, wie viele
+/// unsicher blieben und der Hinweis auf "Clip an Projekt Tempo anpassen", wenn die Datei ein
+/// anderes Tempo hat (`differing`: die Tempi dieser Dateien).
+pub fn align_status(aligned: usize, unsure: usize, differing: &[f64], project_bpm: f64) -> String {
+    let _ = (aligned, unsure, differing, project_bpm);
+    String::new()
+}
+
 /// Edit, der den ersten Taktanfang von `clip` auf eine Taktlinie legt: Beginn, Offset und Länge
 /// ändern sich, das Ende des Materials bleibt. `None` bei MIDI, unbekanntem Clip, schon
 /// ausgerichtetem Clip (Abstand unter [`SKIP_SECONDS`]) oder wenn der Taktanfang hinter dem Ende
@@ -402,6 +417,39 @@ mod tests {
     fn a_downbeat_behind_the_end_gives_none() {
         let p = project(0, 0, 960);
         assert_eq!(aligned(&p, &beats(5.0, 5.0)), None);
+    }
+
+    #[test]
+    fn a_tempo_off_by_more_than_two_percent_differs_but_octaves_do_not() {
+        assert!(tempo_differs(98.0, 120.0));
+        assert!(tempo_differs(90.0, 120.0));
+        assert!(!tempo_differs(120.0, 120.0));
+        assert!(!tempo_differs(121.5, 120.0));
+        assert!(!tempo_differs(60.0, 120.0));
+        assert!(!tempo_differs(240.5, 120.0));
+        assert!(!tempo_differs(f64::NAN, 120.0));
+    }
+
+    #[test]
+    fn the_status_names_the_result_and_hints_at_stretching() {
+        assert_eq!(
+            align_status(1, 0, &[], 120.0),
+            "1 Clip auf Takt ausgerichtet"
+        );
+        assert_eq!(
+            align_status(3, 0, &[], 120.0),
+            "3 Clips auf Takt ausgerichtet"
+        );
+        assert_eq!(align_status(0, 0, &[], 120.0), "Schon auf dem Takt");
+        assert_eq!(
+            align_status(0, 2, &[], 120.0),
+            "Takt nicht sicher erkannt, 2 Clips bleiben"
+        );
+        assert_eq!(
+            align_status(1, 0, &[98.0], 120.0),
+            "1 Clip auf Takt ausgerichtet. Tempo der Datei 98 BPM, Projekt 120 BPM: \
+             \"Clip an Projekt Tempo anpassen\" lässt sie passen"
+        );
     }
 
     #[test]

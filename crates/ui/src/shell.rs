@@ -100,6 +100,7 @@ use crate::tempo_detect::{
 };
 use crate::theme::{Theme, ThemeMode};
 use crate::timeline::edit::resize_edit;
+use crate::timeline::group::GroupClipEdit;
 use crate::timeline::loading::LOAD_FRAME;
 use crate::timeline::viewport::Snap;
 use crate::transients::TransientDetector;
@@ -474,6 +475,12 @@ impl ShellState {
             self.history.push(SetTempoEdit { from, to });
         }
         self.send(cmd);
+    }
+
+    /// Wie [`ShellState::set_bpm`], dazu die Ausrichtung der Clips (schon am Projekt angewendet)
+    /// als derselbe Schritt der Historie. Bleibt das Tempo gleich, ist es nur die Ausrichtung.
+    pub fn set_bpm_and_align(&mut self, bpm: f32, clips: GroupClipEdit) {
+        let _ = (bpm, clips);
     }
 
     /// Lässt den Pegel um `dt` Sekunden fallen und liest alle neuen Ereignisse der Engine.
@@ -4039,6 +4046,70 @@ mod tests {
         );
         assert_eq!(s.undo(), vec![Command::SetTempo { bpm: 120.0 }]);
         assert_eq!(probe.sent()[0], Command::SetTempo { bpm: 128.0 });
+    }
+
+    /// Eine Gruppe mit einem Clip, der von `from` nach `to` wandert.
+    fn move_group(project: &mut Project, to: u64) -> GroupClipEdit {
+        use crate::timeline::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit};
+        let track = project.tracks[0].id;
+        let before = project.tracks[0].clips[0].clone();
+        let mut after = before.clone();
+        after.start = Tick(to);
+        GroupClipEdit {
+            kind: ClipEditKind::Align,
+            edits: vec![ReplaceClipEdit {
+                kind: ClipEditKind::Align,
+                before: Some(ClipPlacement {
+                    track,
+                    index: 0,
+                    clip: before,
+                }),
+                after: Some(ClipPlacement {
+                    track,
+                    index: 0,
+                    clip: after,
+                }),
+                also: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn tempo_and_alignment_are_one_undo_step() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 120.0);
+        s.poll(0.0);
+        let mut project = crate::song::demo::demo_project();
+        let start = project.tracks[0].clips[0].start;
+        let group = move_group(&mut project, start.0 + 480);
+        group.apply_project(&mut project);
+        s.set_bpm_and_align(128.0, group);
+        assert_eq!(s.history().undo_len(), 1);
+        let label = s.history().undo_label().unwrap_or_default();
+        assert!(
+            label.contains("128") && label.contains("ausrichten"),
+            "{label}"
+        );
+        assert_eq!(
+            s.undo_in(&mut project),
+            vec![Command::SetTempo { bpm: 120.0 }]
+        );
+        assert_eq!(project.tracks[0].clips[0].start, start);
+    }
+
+    #[test]
+    fn alignment_alone_is_one_step_without_a_tempo_command() {
+        let (mut s, probe) = state();
+        confirm_tempo(&probe, 128.0);
+        s.poll(0.0);
+        let mut project = crate::song::demo::demo_project();
+        let start = project.tracks[0].clips[0].start;
+        let group = move_group(&mut project, start.0 + 480);
+        group.apply_project(&mut project);
+        s.set_bpm_and_align(128.0, group);
+        assert_eq!(s.history().undo_len(), 1);
+        assert_eq!(s.undo_in(&mut project), Vec::<Command>::new());
+        assert_eq!(project.tracks[0].clips[0].start, start);
     }
 
     #[test]

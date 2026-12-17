@@ -221,6 +221,7 @@ pub fn menu_items(
             items.push(ClipMenuItem::Crossfade);
         }
         items.push(ClipMenuItem::DetectTempo);
+        items.push(ClipMenuItem::AlignToBeat);
         items.push(ClipMenuItem::StretchToTempo);
     }
     items.push(ClipMenuItem::Delete);

@@ -461,6 +461,12 @@ pub fn default_registry() -> CommandRegistry {
             default_keys: &[],
         },
         CommandInfo {
+            id: EDIT_ALIGN_TO_BEAT,
+            title: "Auf Takt ausrichten",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
             id: TRACK_ADD_AUDIO,
             title: "Audio Spur hinzufügen",
             category: "Spur",

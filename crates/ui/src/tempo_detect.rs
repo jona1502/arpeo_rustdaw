@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use rustdaw_model::ClipId;
+
 use crate::transport::bpm_label;
 
 /// Lage der Schläge einer Audio Datei bei einem Tempo, das Ergebnis von
@@ -112,6 +114,31 @@ pub fn detect_with_beats(
     })
 }
 
+/// Die Schläge eines Clips für die Ausrichtung, dazu das eigene Tempo seiner Datei.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipBeats {
+    /// Der Clip.
+    pub clip: ClipId,
+    /// Schläge der Datei beim gefragten Tempo, `None` ohne Ergebnis.
+    pub beats: Option<BeatInfo>,
+    /// Tempo der Datei selbst, `None` ohne Ergebnis.
+    pub own_bpm: Option<f64>,
+}
+
+/// Fragt für jeden Clip in `targets` (Clip und Datei) die Schläge bei `bpm` und das eigene Tempo
+/// der Datei, jede Datei nur einmal. `known` ist eine Datei, die schon ausgewertet ist (Pfad,
+/// Tempo, Schläge), sie wird nicht noch einmal gefragt.
+pub fn beats_for_clips(
+    detector: &dyn TempoDetector,
+    targets: &[(ClipId, PathBuf)],
+    bpm: f64,
+    beats_per_bar: u32,
+    known: Option<(&Path, f64, Option<BeatInfo>)>,
+) -> Vec<ClipBeats> {
+    let _ = (detector, targets, bpm, beats_per_bar, known);
+    Vec::new()
+}
+
 /// Meldung der Titelleiste nach erfolgreicher Erkennung, etwa "Tempo erkannt: 128 BPM (kick.wav)".
 pub fn detected_message(bpm: f64, name: &str) -> String {
     format!("Tempo erkannt: {} BPM ({name})", bpm_label(bpm as f32))
@@ -216,6 +243,49 @@ mod tests {
         let found = detect_with_beats(&detector, &paths(&["kick.wav"]), 4).expect("found");
         assert_eq!((found.bpm, found.beats), (128.0, None));
         assert_eq!(detect_with_beats(&detector, &paths(&["x.wav"]), 4), None);
+    }
+
+    #[test]
+    fn beats_are_asked_once_per_file_and_a_known_file_is_reused() {
+        let detector = WithBeats {
+            asked: Default::default(),
+        };
+        let known = BeatInfo {
+            first_downbeat: 0.1,
+            first_audible: 0.1,
+            bar_seconds: 2.0,
+            confidence: 0.9,
+            downbeat_confidence: 0.8,
+        };
+        let targets = [
+            (ClipId(1), PathBuf::from("/m/pad.wav")),
+            (ClipId(2), PathBuf::from("/m/pad.wav")),
+            (ClipId(3), PathBuf::from("/m/kick.wav")),
+            (ClipId(4), PathBuf::from("/m/noise.wav")),
+        ];
+        let out = beats_for_clips(
+            &detector,
+            &targets,
+            128.0,
+            4,
+            Some((Path::new("/m/kick.wav"), 128.0, Some(known))),
+        );
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].own_bpm, Some(90.5));
+        assert_eq!(
+            out[1],
+            ClipBeats {
+                clip: ClipId(2),
+                ..out[0]
+            }
+        );
+        assert_eq!(out[2].beats, Some(known));
+        assert_eq!(out[2].own_bpm, Some(128.0));
+        assert_eq!(out[3].own_bpm, None, "no tempo for the noise file");
+        let asked = detector.asked.lock().unwrap();
+        let files: Vec<&str> = asked.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(files, ["pad.wav", "noise.wav"]);
+        assert!(asked.iter().all(|a| a.1 == 128.0 && a.2 == 4));
     }
 
     #[test]
