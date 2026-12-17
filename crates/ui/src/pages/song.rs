@@ -575,6 +575,25 @@ impl SongPage {
         .detach();
     }
 
+    /// Zeigt den wachsenden Clip der laufenden Aufnahme, siehe
+    /// [`TimelineView::apply_live_take`]. Nur Anzeige, kein Projekt, kein Undo.
+    pub fn apply_live_take(
+        &mut self,
+        batch: &crate::link::LiveTake,
+        punch: Option<(Tick, Tick)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.apply_live_take(batch, punch, cx)
+        });
+    }
+
+    /// Nimmt den wachsenden Clip weg.
+    pub fn clear_live_take(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.clear_live(cx));
+    }
+
     /// Legt eine fertige Aufnahme (ADR 0027) als Clip auf jede scharfe Audio Spur, ab `start`.
     /// Wie bei einer Ablage ist das ein Undo Schritt, aber ohne Tempo Frage.
     pub fn import_recording(
@@ -659,6 +678,7 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) {
         let Some(file) = probed.into_iter().next() else {
+            self.clear_live_take(cx);
             return;
         };
         // Latenzausgleich: der Clip beginnt um Ein plus Ausgabe Latenz früher.
@@ -685,6 +705,8 @@ impl SongPage {
                 "Aufnahme nicht angelegt: keine scharfe Audio Spur oder Datei unlesbar".to_owned()
             }
         };
+        // Der echte Clip steht jetzt am selben Platz (oder es gibt keinen): die Anzeige geht.
+        self.clear_live_take(cx);
         cx.emit(SongEvent::Status(text));
         self.project_edited(cx);
     }

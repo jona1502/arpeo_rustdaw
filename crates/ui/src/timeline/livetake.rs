@@ -9,6 +9,9 @@
 //! Speicher: 8 Byte je Paar zu [`LiveTake::frames_per_peak`] (256) Frames, bei 48 kHz rund
 //! 1,5 kB je Sekunde und 5,4 MB je Stunde.
 
+use std::cell::{Ref, RefCell};
+use std::rc::Rc;
+
 use rustdaw_model::{Project, Tick};
 
 use super::geometry::Rect;
@@ -133,6 +136,39 @@ impl LiveRecording {
             x += col_px;
         }
         out
+    }
+}
+
+/// Der geteilte Halter des wachsenden Clips: die Ansicht füttert ihn, der Zeichner liest mit.
+/// Geteilt, damit ein langes Take nicht pro Bild kopiert wird. Leer heißt: keine Aufnahme.
+#[derive(Clone, Debug, Default)]
+pub struct LiveFeed(Option<Rc<RefCell<LiveRecording>>>);
+
+impl LiveFeed {
+    /// Nimmt einen Stapel auf. Der erste legt den Clip an (`punch` gilt ab da), jeder weitere
+    /// hängt an.
+    pub fn apply(&mut self, batch: &LiveTake, punch: Option<(Tick, Tick)>) {
+        match &self.0 {
+            Some(live) => live.borrow_mut().apply(batch),
+            None => {
+                self.0 = Some(Rc::new(RefCell::new(LiveRecording::new(batch, punch))));
+            }
+        }
+    }
+
+    /// Nimmt den Clip weg, `true` wenn einer da war.
+    pub fn clear(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+
+    /// Ob gerade ein Clip gezeigt wird.
+    pub fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Der Clip zum Zeichnen.
+    pub fn get(&self) -> Option<Ref<'_, LiveRecording>> {
+        self.0.as_ref().map(|live| live.borrow())
     }
 }
 
@@ -278,6 +314,26 @@ mod tests {
         assert!(last.0 < 192.0 + 2.0);
         // Ein Ausschnitt weit rechts der Daten ist leer.
         assert!(live.columns(&p, &vp, (300.0, 400.0), 2.0).is_empty());
+    }
+
+    #[test]
+    fn the_feed_creates_on_the_first_batch_grows_and_clears_at_stop() {
+        let mut feed = LiveFeed::default();
+        assert!(!feed.is_active() && feed.get().is_none());
+        let punch = Some((Tick(0), Tick(SEC)));
+        feed.apply(&batch(0, 0, vec![(0.0, 0.1); 4], 0), punch);
+        // Der Punch Bereich gilt vom ersten Stapel an, spätere ändern ihn nicht.
+        feed.apply(&batch(0, 0, vec![(0.0, 0.1); 4], 0), None);
+        {
+            let live = feed.get().unwrap();
+            assert_eq!(live.len(), 8);
+            assert_eq!(live.punch, punch);
+        }
+        let shared = feed.clone();
+        assert!(feed.clear(), "removal at stop");
+        assert!(!feed.is_active());
+        assert!(!feed.clear());
+        assert!(shared.is_active(), "a clone drawn this frame stays valid");
     }
 
     #[test]
