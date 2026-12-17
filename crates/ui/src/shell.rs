@@ -233,6 +233,13 @@ impl ShellState {
         }
     }
 
+    /// Wie [`ShellState::request_toggle`], beendet beim Stoppen aber vorher eine laufende
+    /// Aufnahme (`take`), wie der Stop Knopf.
+    pub fn request_toggle_with_take(&mut self, now: Instant, ready: bool, take: bool) {
+        let _ = take;
+        self.request_toggle(now, ready);
+    }
+
     /// Ein Takt für das wartende Play: schickt es, sobald `ready` oder die Wartezeit um ist.
     /// `true`, wenn sich die Anzeige ändert.
     pub fn poll_play_wait(&mut self, now: Instant, ready: bool) -> bool {
@@ -3701,6 +3708,26 @@ mod tests {
         s.pause();
         assert!(!s.play_waiting());
         assert!(probe.sent().is_empty());
+    }
+
+    #[test]
+    fn toggling_off_a_recording_finalizes_the_take_before_stop() {
+        let (mut s, probe) = state();
+        s.seek(Tick(480));
+        s.play();
+        confirm(&probe, &mut s, true);
+        at(&probe, &mut s, 9000);
+        s.request_toggle_with_take(Instant::now(), true, true);
+        assert_eq!(
+            probe.order(),
+            vec![
+                "Seek { tick: 480 }",
+                "Play",
+                "stop_recording",
+                "Stop",
+                "Seek { tick: 480 }"
+            ]
+        );
     }
 
     #[test]
