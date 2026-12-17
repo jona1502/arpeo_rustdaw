@@ -142,6 +142,15 @@ impl ChromeState {
         known
     }
 
+    /// Stellt den Vorzähler in Takten ein (0, 1 oder 2). Andere Werte gelten nicht.
+    pub fn set_click_count_in(&mut self, bars: u8) -> bool {
+        let known = ClickSettings::COUNT_INS.contains(&bars);
+        if known {
+            self.click.count_in = bars;
+        }
+        known
+    }
+
     /// Schaltet den Akzent des Metronoms um.
     pub fn toggle_click_accent(&mut self) {
         self.click.accent = !self.click.accent;
@@ -249,6 +258,8 @@ mod tests {
         assert_eq!(s.click.volume_db, -6);
         s.toggle_click_accent();
         assert!(!s.click.accent);
+        assert!(s.set_click_count_in(2) && !s.set_click_count_in(3));
+        assert_eq!(s.click.count_in, 2);
     }
 
     #[test]

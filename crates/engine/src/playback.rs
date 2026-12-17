@@ -31,7 +31,7 @@
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
 use crate::meter::MeterWriter;
 use crate::notes::{NOTE_BLOCK, NoteBank};
-use crate::plan::{MAX_CLICK_FRAMES, Plan};
+use crate::plan::{AudioRegion, MAX_CLICK_FRAMES, Plan};
 use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
 use crate::position::SongPosition;
 use std::f32::consts::FRAC_PI_4;
@@ -52,6 +52,10 @@ pub(crate) struct Playback {
     loop_on: bool,
     /// Frames, die die laufende Ueberblendung noch dauert, 0 ohne Ueberblendung.
     fade_left: u32,
+    /// Frames, die der Vorzaehler noch dauert, 0 ohne Vorzaehler (`Plan::count_in`).
+    count_in_left: u64,
+    /// Frames des Vorzaehlers, die schon gespielt sind.
+    count_in_done: u64,
     tail: Option<Tail>,
     /// Rate der Engine in Hz, ein Plan fuer eine andere Rate spielt Stille.
     rate: u32,
@@ -68,6 +72,8 @@ impl Playback {
             pos: 0,
             loop_on: false,
             fade_left: 0,
+            count_in_left: 0,
+            count_in_done: 0,
             tail: None,
             rate: sample_rate.round() as u32,
             notes: NoteBank::new(sample_rate),
@@ -107,6 +113,10 @@ impl Playback {
         };
         let had_content = self.has_content();
         let old_pos = self.pos;
+        // Ein neuer Plan ohne Vorzaehler beendet ihn, sonst gilt der Rest weiter.
+        self.count_in_left = self
+            .count_in_left
+            .min(new.count_in_frames.saturating_sub(self.count_in_done));
         if let Some(old) = &self.plan
             && old.tempo != new.tempo
         {
@@ -124,12 +134,16 @@ impl Playback {
     /// `Play`: blendet ab der stehenden Position ein.
     pub(crate) fn play(&mut self, was_playing: bool, rx: &mut CommandReceiver) {
         if !was_playing {
+            // Aus dem Stand: erst der Vorzaehler des Plans, falls er einen hat.
+            self.count_in_left = self.plan.as_ref().map_or(0, |p| p.count_in_frames);
+            self.count_in_done = 0;
             self.begin_fade(0.0, None, self.pos, rx);
         }
     }
 
     /// `Stop`: blendet aus, die Position bleibt stehen.
     pub(crate) fn stop(&mut self, was_playing: bool, rx: &mut CommandReceiver) {
+        self.count_in_left = 0;
         if was_playing {
             let gain = self.stream_gain(true);
             self.begin_fade(gain, None, self.pos, rx);
@@ -142,6 +156,8 @@ impl Playback {
         let Some(target) = self.plan.as_ref().map(|p| p.tempo.tick_to_sample(tick)) else {
             return;
         };
+        // Ein Sprung bricht den Vorzaehler ab, die Wiedergabe laeuft ab dem Ziel.
+        self.count_in_left = 0;
         let gain = self.stream_gain(playing);
         self.begin_fade(gain, None, self.pos, rx);
         self.notes.release_all();
@@ -283,6 +299,34 @@ impl Playback {
         let mut off = 0;
         while off < n {
             let mut len = n - off;
+            // Vorzaehler: nur seine Klicks, die Position steht, Bereiche und Noten schweigen.
+            if self.count_in_left > 0 {
+                len = len.min(usize::try_from(self.count_in_left).unwrap_or(usize::MAX));
+                let (Some(sl), Some(sr), Some(kl), Some(kr)) = (
+                    l.get_mut(off..off + len),
+                    r.get_mut(off..off + len),
+                    cl.get_mut(off..off + len),
+                    cr.get_mut(off..off + len),
+                ) else {
+                    break; // kann nicht vorkommen, off + len ist hoechstens n
+                };
+                if let Some(plan) = self.plan.as_deref() {
+                    mix_click_list(
+                        &plan.count_in,
+                        plan.sample_rate == self.rate,
+                        self.count_in_done,
+                        (kl, kr),
+                        1.0,
+                        0.0,
+                    );
+                    self.mixer.begin(plan);
+                }
+                self.mixer.finish(sl, sr);
+                self.count_in_done += len as u64;
+                self.count_in_left -= len as u64;
+                off += len;
+                continue;
+            }
             // Ohne Schleife springt eine Position am oder hinter dem Songende sofort an den
             // Anfang (Seek dorthin, kuerzerer Plan, Schleife ausgeschaltet).
             let song_end = self.song_end(playing);
@@ -492,17 +536,35 @@ fn mix_clicks(
     g0: f32,
     dg: f32,
 ) {
-    if plan.sample_rate != rate {
+    mix_click_list(
+        &plan.clicks,
+        plan.sample_rate == rate,
+        pos,
+        (out_l, out_r),
+        g0,
+        dg,
+    );
+}
+
+/// Mischt die Klicks aus `list` (nach Beginn sortiert), die `[pos, pos + len)` treffen, in
+/// `out`. Nur wenn `same_rate` stimmt, sonst schweigen sie wie die Bereiche.
+fn mix_click_list(
+    list: &[AudioRegion],
+    same_rate: bool,
+    pos: u64,
+    (out_l, out_r): (&mut [f32], &mut [f32]),
+    g0: f32,
+    dg: f32,
+) {
+    if !same_rate {
         return;
     }
     let len = out_l.len().min(out_r.len());
     let end = pos.saturating_add(len as u64);
     // Ein Klick ist hoechstens `MAX_CLICK_FRAMES` lang, so faellt alles weit davor weg.
-    let first = plan
-        .clicks
-        .partition_point(|r| r.start_sample < pos.saturating_sub(MAX_CLICK_FRAMES));
-    let cut = plan.clicks.partition_point(|r| r.start_sample < end);
-    for click in plan.clicks.get(first..cut).unwrap_or_default() {
+    let first = list.partition_point(|r| r.start_sample < pos.saturating_sub(MAX_CLICK_FRAMES));
+    let cut = list.partition_point(|r| r.start_sample < end);
+    for click in list.get(first..cut).unwrap_or_default() {
         let c_end = click.start_sample.saturating_add(click.len_samples);
         if c_end <= pos {
             continue;

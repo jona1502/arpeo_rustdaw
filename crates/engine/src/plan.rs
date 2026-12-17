@@ -32,6 +32,8 @@ pub const MAX_TRACK_GAIN: f32 = 4.0;
 /// Laengster Klick des Metronoms in Frames (eine Sekunde bei 48 kHz). [`Plan::normalize`] kuerzt
 /// laengere, damit die Engine nur nahe Klicks pruefen muss.
 pub const MAX_CLICK_FRAMES: u64 = 48_000;
+/// Obergrenze des Vorzaehlers in Sekunden.
+pub const MAX_COUNT_IN_SECONDS: u64 = 30;
 
 /// Hoechste Tonhoehe einer Note (MIDI).
 const MAX_PITCH: u8 = 127;
@@ -416,6 +418,13 @@ pub struct Plan {
     /// direkt auf den Ausgang (die Lautheit misst sie nicht), `AudioRegion::track` ist ohne Wirkung. Die Quellen sind die kurzen Klick Puffer, die die
     /// app einmal baut und die sich alle Klicks teilen.
     pub clicks: Vec<AudioRegion>,
+    /// Vorzaehler: Klicks relativ zum Beginn des Vorzaehlers, nach `start_sample` sortiert (sorgt
+    /// [`Plan::normalize`] fuer). Startet die Wiedergabe aus dem Stand, spielt die Engine zuerst
+    /// `count_in_frames` Frames nur diese Klicks, die Position steht dabei still, Bereiche und
+    /// Noten schweigen. Leer oder 0 Frames: kein Vorzaehler.
+    pub count_in: Vec<AudioRegion>,
+    /// Laenge des Vorzaehlers in Frames, hoechstens [`MAX_COUNT_IN_SECONDS`] Sekunden (sorgt [`Plan::normalize`] fuer).
+    pub count_in_frames: u64,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
     pub loop_range: Option<(u64, u64)>,
     /// Songende in Samples: das Ende des letzten Clips ueber alle Spuren. Laeuft die Wiedergabe
@@ -492,6 +501,18 @@ impl Plan {
         }
         self.clicks.retain(|c| c.len_samples > 0);
         self.clicks.sort_by_key(|c| c.start_sample);
+        // Der Vorzaehler ist hoechstens `MAX_COUNT_IN_SECONDS` lang, Klicks dahinter fallen weg.
+        self.count_in_frames = self
+            .count_in_frames
+            .min(u64::from(self.sample_rate) * MAX_COUNT_IN_SECONDS);
+        let frames = self.count_in_frames;
+        for c in &mut self.count_in {
+            c.len_samples = c.len_samples.min(MAX_CLICK_FRAMES);
+            c.gain = finite_clamp(c.gain, 0.0, MAX_REGION_GAIN);
+        }
+        self.count_in
+            .retain(|c| c.len_samples > 0 && c.start_sample < frames);
+        self.count_in.sort_by_key(|c| c.start_sample);
         self.normalize_notes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
         self.song_end = self.song_end.filter(|&end| end > 0);

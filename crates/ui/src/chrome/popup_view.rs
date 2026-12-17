@@ -7,7 +7,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, anchored, deferred, div, px,
 };
 
-use super::popup::{TransportPopup, click_volume_label, grid_choices, signature_header};
+use super::popup::{
+    TransportPopup, click_volume_label, count_in_label, grid_choices, signature_header,
+};
 use crate::bpm_ask::{BpmAnswer, remembered_label};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_STATUS};
 use crate::shell::Shell;
@@ -202,8 +204,8 @@ pub fn grid_panel(
 
 /// Popup zum Metronom: Lautstärke in Stufen und der Schalter für den Akzent.
 pub fn click_panel(click: ClickSettings, t: &Theme, cx: &mut Context<Shell>) -> Stateful<Div> {
-    let mut panel = frame("popup-click", TransportPopup::Click, t, cx)
-        .child(note("Lautstärke des Metronoms".to_owned(), t));
+    let mut panel =
+        frame("popup-click", TransportPopup::Click, t, cx).child(note("Lautstärke".to_owned(), t));
     for (ix, db) in ClickSettings::VOLUMES.into_iter().enumerate() {
         let selected = db == click.volume_db;
         panel = panel.child(
@@ -214,6 +216,22 @@ pub fn click_panel(click: ClickSettings, t: &Theme, cx: &mut Context<Shell>) -> 
                 .child(if selected { "●" } else { "" })
                 .on_click(cx.listener(move |shell, _, _window, cx| {
                     shell.pick_click_volume(db, cx);
+                })),
+        );
+    }
+    panel = panel
+        .child(separator(t))
+        .child(note("Vorzähler".to_owned(), t));
+    for (ix, bars) in ClickSettings::COUNT_INS.into_iter().enumerate() {
+        let selected = bars == click.count_in;
+        panel = panel.child(
+            row(("popup-click-count-in", ix), t)
+                .justify_between()
+                .when(selected, |r| r.text_color(Hsla::from(t.accent)))
+                .child(count_in_label(bars))
+                .child(if selected { "●" } else { "" })
+                .on_click(cx.listener(move |shell, _, _window, cx| {
+                    shell.pick_click_count_in(bars, cx);
                 })),
         );
     }

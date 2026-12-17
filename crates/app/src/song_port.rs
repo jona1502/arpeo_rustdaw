@@ -28,7 +28,7 @@ use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
 use crate::master_model::master_slots;
 use crate::master_sync::MasterSlots;
-use crate::metronome::{Click, add_clicks};
+use crate::metronome::{Click, add_clicks, add_count_in};
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
@@ -253,6 +253,13 @@ impl SongOwner {
                 accent: snapshot.click.accent,
             };
             add_clicks(&mut plan, &snapshot.project, click);
+        }
+        if snapshot.click.count_in > 0 {
+            let click = Click {
+                gain: snapshot.click.gain(),
+                accent: snapshot.click.accent,
+            };
+            add_count_in(&mut plan, &snapshot.project, click, snapshot.click.count_in);
         }
         let tracks = plan_track_ids(&snapshot.project);
         self.baseline = Some(snapshot);
@@ -714,6 +721,23 @@ mod tests {
         o.receive(clip_snapshot(3, &a));
         let (without, _) = planned(o.next_update());
         assert!(without.clicks.is_empty());
+    }
+
+    #[test]
+    fn the_count_in_setting_builds_a_plan_with_a_count_in_even_without_the_metronome() {
+        let dir = temp_dir("countin");
+        let a = write_fixture(&dir, "a.wav", 480);
+        let mut o = owner();
+        o.receive(clip_snapshot(1, &a));
+        let (off, _) = planned(o.next_update());
+        assert!(off.count_in.is_empty() && off.count_in_frames == 0);
+        let mut counted = clip_snapshot(2, &a);
+        counted.click.count_in = 1;
+        o.receive(counted);
+        let (with, _) = planned(o.next_update());
+        assert_eq!(with.id, 2, "neuer Plan");
+        assert!(with.count_in_frames > 0 && !with.count_in.is_empty());
+        assert!(with.clicks.is_empty());
     }
 
     #[test]
