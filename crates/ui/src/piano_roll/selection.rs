@@ -72,6 +72,30 @@ pub fn of_pitch(notes: &[Note], pitch: u8) -> Vec<usize> {
         .collect()
 }
 
+/// Ein laufendes Gummiband: Anfasspunkt, Auswahl davor und ob es zu ihr hinzufügt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Band {
+    /// Ecke, an der der Zug begann: Tick und Tonhöhe.
+    pub origin: (Tick, u8),
+    /// Auswahl beim Anfassen, sie bleibt bei `additive`.
+    pub base: Vec<usize>,
+    /// Mit Umschalt: die Treffer kommen zur bisherigen Auswahl dazu, sonst ersetzen sie sie.
+    pub additive: bool,
+}
+
+impl Band {
+    /// Das Rechteck bis zum Zeigerstand `to`.
+    pub fn rect(&self, to: (Tick, u8)) -> NoteRect {
+        NoteRect::from_corners(self.origin, to)
+    }
+
+    /// Die Auswahl, wenn der Zeiger bei `to` steht.
+    pub fn selection(&self, notes: &[Note], to: (Tick, u8)) -> Vec<usize> {
+        let _ = (notes, to);
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +165,40 @@ mod tests {
         let notes = vec![n(0, 10, 60), n(10, 10, 62), n(20, 10, 60), n(30, 10, 61)];
         assert_eq!(of_pitch(&notes, 60), vec![0, 2]);
         assert!(of_pitch(&notes, 99).is_empty());
+    }
+
+    #[test]
+    fn a_band_replaces_the_selection_without_shift() {
+        let notes = vec![n(0, 100, 60), n(0, 100, 64), n(500, 100, 60)];
+        let band = Band {
+            origin: (Tick(0), 59),
+            base: vec![2],
+            additive: false,
+        };
+        assert_eq!(band.selection(&notes, (Tick(50), 61)), vec![0]);
+        // Zurück auf den Anfasspunkt: nichts getroffen, die alte Auswahl ist auch weg.
+        assert!(band.selection(&notes, (Tick(0), 59)).is_empty());
+    }
+
+    #[test]
+    fn a_band_with_shift_keeps_the_old_selection() {
+        let notes = vec![n(0, 100, 60), n(0, 100, 64), n(500, 100, 60)];
+        let band = Band {
+            origin: (Tick(0), 63),
+            base: vec![2],
+            additive: true,
+        };
+        assert_eq!(band.selection(&notes, (Tick(50), 65)), vec![1, 2]);
+        assert_eq!(band.selection(&notes, (Tick(0), 63)), vec![2]);
+    }
+
+    #[test]
+    fn the_band_rectangle_works_in_every_drag_direction() {
+        let band = Band {
+            origin: (Tick(100), 64),
+            base: Vec::new(),
+            additive: false,
+        };
+        assert_eq!(band.rect((Tick(20), 60)), rect(20, 100, 60, 64));
     }
 }
