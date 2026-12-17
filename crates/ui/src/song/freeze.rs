@@ -517,10 +517,7 @@ mod tests {
         assert_eq!(file.path, PathBuf::from("/x/frozen.wav"));
         assert!((file.duration_seconds - 2.0).abs() < 1e-9);
         // Der Clip deckt die ganze Datei: 2 s bei 120 bpm sind vier Schläge, dazu ein Tick.
-        assert_eq!(
-            t.clips[0].length,
-            Tick(4 * u64::from(rustdaw_model::PPQ) + 1)
-        );
+        assert_eq!(t.clips[0].length, Tick(4 * rustdaw_model::PPQ + 1));
         // Andere Spuren bleiben unberührt.
         assert_eq!(q.tracks[1], p.tracks[1]);
         assert_eq!(q.tracks[2], p.tracks[2]);

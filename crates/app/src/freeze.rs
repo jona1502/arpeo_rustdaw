@@ -354,7 +354,7 @@ mod tests {
         vec![AssetTiming {
             id: AssetId(1),
             duration_seconds: 2.0,
-            nominal_ticks: rustdaw_model::Tick(2 * 2 * u64::from(rustdaw_model::PPQ)),
+            nominal_ticks: rustdaw_model::Tick(2 * 2 * rustdaw_model::PPQ),
         }]
     }
 
