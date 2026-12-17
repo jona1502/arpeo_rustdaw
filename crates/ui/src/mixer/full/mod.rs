@@ -12,7 +12,6 @@ pub mod insert_move;
 pub mod inspector;
 pub mod inspector_state;
 pub mod layout;
-pub mod meter_view;
 pub mod rows;
 pub mod strip_menu;
 pub mod view;

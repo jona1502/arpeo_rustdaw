@@ -6,6 +6,7 @@ pub mod full;
 pub mod layout;
 pub mod master;
 pub mod menu;
+pub mod meter_view;
 pub mod meters;
 pub mod output;
 pub mod strip;
