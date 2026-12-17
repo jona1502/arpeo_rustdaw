@@ -132,7 +132,12 @@ mod tests {
 
     #[test]
     fn the_rubber_band_takes_notes_it_touches() {
-        let notes = vec![n(0, 100, 60), n(100, 100, 62), n(300, 100, 64), n(0, 100, 80)];
+        let notes = vec![
+            n(0, 100, 60),
+            n(100, 100, 62),
+            n(300, 100, 64),
+            n(0, 100, 80),
+        ];
         // Berührt Note 0 (Ende 100 liegt vor `from`? nein: 100 ist exklusiv) und Note 1.
         assert_eq!(in_rect(&notes, rect(50, 150, 60, 62)), vec![0, 1]);
         // Nur die Zeile 64 weit rechts.

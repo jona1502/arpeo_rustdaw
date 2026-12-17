@@ -227,10 +227,18 @@ mod tests {
         let notes = many();
         let out = humanize(&notes, &all(&notes), &[], with_length(30, 3), LEN);
         let lengths: Vec<u64> = out.notes.iter().map(|x| x.length.0).collect();
-        assert!(lengths.iter().all(|l| (70..=130).contains(l)), "{lengths:?}");
+        assert!(
+            lengths.iter().all(|l| (70..=130).contains(l)),
+            "{lengths:?}"
+        );
         assert!(lengths.iter().any(|l| *l < 100) && lengths.iter().any(|l| *l > 100));
         // Anfang und Velocity bleiben, wenn nur die Länge gewürfelt wird.
-        assert!(out.notes.iter().zip(&notes).all(|(a, b)| a.start == b.start));
+        assert!(
+            out.notes
+                .iter()
+                .zip(&notes)
+                .all(|(a, b)| a.start == b.start)
+        );
         assert!(out.notes.iter().all(|x| x.velocity == 64));
         // 100 Prozent können die Länge bis auf einen Tick drücken, nie auf null.
         let short = vec![Note {
@@ -252,9 +260,8 @@ mod tests {
             ..opts(20, 15, 5)
         };
         let both = humanize(&notes, &all(&notes), &[], long, LEN);
-        let strip = |v: &[Note]| -> Vec<(u64, u8)> {
-            v.iter().map(|x| (x.start.0, x.velocity)).collect()
-        };
+        let strip =
+            |v: &[Note]| -> Vec<(u64, u8)> { v.iter().map(|x| (x.start.0, x.velocity)).collect() };
         assert_eq!(strip(&plain.notes), strip(&both.notes));
     }
 }

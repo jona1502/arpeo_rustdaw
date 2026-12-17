@@ -165,10 +165,18 @@ mod tests {
         let out = snap_notes(&notes, &[0, 2], c_major(), SnapMode::Nearest);
         assert_eq!(out, vec![n(0, 60), n(0, 63), n(100, 65)]);
         // Ungültige Indizes tun nichts.
-        assert_eq!(snap_notes(&notes, &[9], c_major(), SnapMode::Nearest), notes);
+        assert_eq!(
+            snap_notes(&notes, &[9], c_major(), SnapMode::Nearest),
+            notes
+        );
         // Chromatisch ändert nichts.
         assert_eq!(
-            snap_notes(&notes, &[0, 1, 2], ScaleSetting::default(), SnapMode::Nearest),
+            snap_notes(
+                &notes,
+                &[0, 1, 2],
+                ScaleSetting::default(),
+                SnapMode::Nearest
+            ),
             notes
         );
     }

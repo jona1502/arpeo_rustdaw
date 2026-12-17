@@ -231,9 +231,7 @@ pub fn resize_selection(
         return notes.to_vec();
     };
     let single = resize_note(notes, anchor, new_end, grid);
-    let new = single
-        .get(anchor)
-        .map_or(old, |n| i128::from(n.length.0));
+    let new = single.get(anchor).map_or(old, |n| i128::from(n.length.0));
     let delta = new - old;
     let idx = valid(notes, selected);
     if idx.binary_search(&anchor).is_err() {

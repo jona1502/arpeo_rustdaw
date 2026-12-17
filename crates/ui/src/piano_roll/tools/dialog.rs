@@ -321,13 +321,8 @@ impl ToolSettings {
                 self.velocity_range = small(self.velocity_range, 1, 5, 0, MAX_VELOCITY_RANGE);
             }
             (ToolKind::Humanize, 2) => {
-                self.length_percent = small(
-                    self.length_percent,
-                    1,
-                    5,
-                    0,
-                    i64::from(MAX_LENGTH_PERCENT),
-                );
+                self.length_percent =
+                    small(self.length_percent, 1, 5, 0, i64::from(MAX_LENGTH_PERCENT));
             }
             (ToolKind::Humanize, 3) => {
                 let v = nudge(
@@ -1088,11 +1083,7 @@ mod tests {
         let out = s
             .apply_timed(ToolKind::Strum, &chord, &[], TimeSig::COMMON, LEN, time)
             .map(|(e, _)| e.notes);
-        let starts: Vec<u64> = out
-            .unwrap_or_default()
-            .iter()
-            .map(|x| x.start.0)
-            .collect();
+        let starts: Vec<u64> = out.unwrap_or_default().iter().map(|x| x.start.0).collect();
         assert_eq!(starts, vec![0, 50, 80, 90]);
     }
 }
