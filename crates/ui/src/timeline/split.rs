@@ -32,6 +32,8 @@ pub enum ClipMenuItem {
     Crossfade,
     /// Tempo aus der Audio Datei des Clips erkennen (nur Audio).
     DetectTempo,
+    /// Die gewählten Audio Clips auf den Takt ausrichten (nur Audio).
+    AlignToBeat,
     /// Transienten Anzeige ein oder aus (nur Audio).
     ToggleTransients,
     /// Die gewählten Audio Clips an ihren Transienten teilen (nur Audio, Anzeige an).
@@ -56,6 +58,7 @@ impl ClipMenuItem {
             Self::ResetGain => "Clip Gain zurücksetzen",
             Self::Crossfade => "Crossfade",
             Self::DetectTempo => "Tempo aus Clip erkennen",
+            Self::AlignToBeat => "Auf Takt ausrichten",
             Self::ToggleTransients => "Transienten anzeigen",
             Self::SplitAtTransients => "An Transienten teilen",
             Self::Quantize => "Quantisieren an Raster",
@@ -218,6 +221,7 @@ pub fn menu_items(
             items.push(ClipMenuItem::Crossfade);
         }
         items.push(ClipMenuItem::DetectTempo);
+        items.push(ClipMenuItem::AlignToBeat);
         items.push(ClipMenuItem::StretchToTempo);
     }
     items.push(ClipMenuItem::Delete);
@@ -425,6 +429,7 @@ mod tests {
                 SplitAtMouse,
                 ResetGain,
                 DetectTempo,
+                AlignToBeat,
                 StretchToTempo,
                 Delete
             ]
@@ -436,6 +441,7 @@ mod tests {
                 Duplicate,
                 ResetGain,
                 DetectTempo,
+                AlignToBeat,
                 StretchToTempo,
                 Delete
             ]
@@ -509,9 +515,10 @@ mod tests {
         let p = project();
         let audio = menu_items(&p, ClipId(10), Tick(0), Tick(1000));
         assert_eq!(
-            audio[audio.len() - 3..],
+            audio[audio.len() - 4..],
             [
                 ClipMenuItem::DetectTempo,
+                ClipMenuItem::AlignToBeat,
                 ClipMenuItem::StretchToTempo,
                 ClipMenuItem::Delete
             ]
@@ -519,5 +526,7 @@ mod tests {
         let midi = menu_items(&p, ClipId(20), Tick(0), Tick(0));
         assert!(!midi.contains(&ClipMenuItem::DetectTempo));
         assert_eq!(ClipMenuItem::DetectTempo.label(), "Tempo aus Clip erkennen");
+        assert!(!midi.contains(&ClipMenuItem::AlignToBeat));
+        assert_eq!(ClipMenuItem::AlignToBeat.label(), "Auf Takt ausrichten");
     }
 }

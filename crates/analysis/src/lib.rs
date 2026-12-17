@@ -5,6 +5,7 @@
 
 use realfft::RealFftPlanner;
 
+pub mod beats;
 pub mod chord_labels;
 pub mod chords;
 pub mod live_loudness;
@@ -12,6 +13,7 @@ pub mod peak_cache;
 pub mod theory;
 pub mod transients;
 
+pub use beats::{BeatGrid, track_beats};
 pub use chord_labels::{chord_label, key_label};
 pub use chords::{Chord, ChordAnalysis, ChordSegment, Key, Mode, Quality, analyze_chords};
 pub use live_loudness::{LiveLoudness, LiveReading};

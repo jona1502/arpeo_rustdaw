@@ -152,6 +152,9 @@ pub const VIEW_TOGGLE_MASTER_TRACK: CommandId = CommandId("view.toggle_master_tr
 pub const EDIT_SPLIT_TRANSIENTS: CommandId = CommandId("edit.split_at_transients");
 /// Kennung: die gewählten Audio Clips auf das Raster quantisieren.
 pub const EDIT_QUANTIZE_AUDIO: CommandId = CommandId("edit.quantize_audio");
+/// Kennung: die gewählten Audio Clips auf den Takt ausrichten (erster Taktanfang auf die
+/// Taktlinie, ADR 0048).
+pub const EDIT_ALIGN_TO_BEAT: CommandId = CommandId("edit.align_to_beat");
 /// Kennung: die zuletzt live gespielte Phrase als MIDI Clip erfassen (ADR 0044).
 pub const EDIT_CAPTURE_MIDI: CommandId = CommandId("edit.capture_midi");
 /// Kennung: die Zeitleiste auf den ganzen Song zoomen.
@@ -204,7 +207,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 60] = [
+    const DEFAULTS: [CommandInfo; 61] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -454,6 +457,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: EDIT_QUANTIZE_AUDIO,
             title: "Quantisieren an Raster",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_ALIGN_TO_BEAT,
+            title: "Auf Takt ausrichten",
             category: "Bearbeiten",
             default_keys: &[],
         },
@@ -1100,6 +1109,17 @@ mod tests {
             .filter(|c| c.default_keys.contains(&"f1"))
             .count();
         assert_eq!(f1, 1);
+    }
+
+    #[test]
+    fn default_registry_has_align_to_beat_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(EDIT_ALIGN_TO_BEAT).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "edit.align_to_beat");
+        assert_eq!(info.title, "Auf Takt ausrichten");
+        assert_eq!(info.category, "Bearbeiten");
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "takt").contains(&EDIT_ALIGN_TO_BEAT));
     }
 
     #[test]

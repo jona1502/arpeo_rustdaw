@@ -489,6 +489,8 @@ pub enum ClipEditKind {
     Quantize,
     /// An das Projekt Tempo angepasst (gedehnte Datei).
     Stretch,
+    /// Auf den Takt ausgerichtet: der erste Taktanfang der Datei liegt auf einer Taktlinie.
+    Align,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -616,6 +618,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Crossfade => "überblenden",
             ClipEditKind::Quantize => "quantisieren",
             ClipEditKind::Stretch => "an Projekt Tempo anpassen",
+            ClipEditKind::Align => "auf Takt ausrichten",
         };
         if name.is_empty() {
             format!("Clip {what}")

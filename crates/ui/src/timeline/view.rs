@@ -137,6 +137,12 @@ pub enum TimelineEvent {
         /// Der Clip.
         clip: ClipId,
     },
+    /// Eintrag "Auf Takt ausrichten" im Clip Menü oder der Befehl dazu: die Audio Clips, die
+    /// ausgerichtet werden sollen. Der Besitzer fragt die Schläge und richtet aus.
+    AlignClips {
+        /// Die Clips.
+        clips: Vec<ClipId>,
+    },
     /// Eintrag "Clip an Projekt Tempo anpassen" im Clip Menü eines Audio Clips. Der Besitzer
     /// fragt Tempo und Verfahren und dehnt.
     StretchClip {
@@ -508,6 +514,12 @@ impl TimelineView {
     /// Der Hauptclip der Auswahl: der zuletzt gewählte. Piano Roll und Taste S gelten ihm.
     pub fn selected(&self) -> Option<ClipId> {
         self.selection.primary()
+    }
+
+    /// Befehl "Auf Takt ausrichten": meldet die gewählten Clips dem Besitzer.
+    pub fn align_selection(&mut self, cx: &mut Context<Self>) {
+        let clips = self.selection.ids().to_vec();
+        cx.emit(TimelineEvent::AlignClips { clips });
     }
 
     /// Alle gewählten Clips.
@@ -1807,6 +1819,10 @@ impl TimelineView {
             ClipMenuItem::StretchToTempo => {
                 self.select_and_emit(track, clip, cx);
                 cx.emit(TimelineEvent::StretchClip { clip });
+            }
+            ClipMenuItem::AlignToBeat => {
+                let clips = self.targets_of(clip);
+                cx.emit(TimelineEvent::AlignClips { clips });
             }
             ClipMenuItem::ResetGain => self.reset_gain_of(clip, cx),
             ClipMenuItem::Crossfade => self.crossfade_clip(clip, cx),
