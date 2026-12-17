@@ -127,6 +127,14 @@ const INITIAL_PX_PER_TICK: f64 = 0.05;
 /// Ereignis der Piano Roll an ihren Besitzer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PianoRollEvent {
+    /// Eine Taste des Tastaturklaviers wurde gedrückt (`velocity` > 0) oder losgelassen (0).
+    /// Der Besitzer führt damit den Ring für "MIDI erfassen" (ADR 0044).
+    LiveNote {
+        /// MIDI Tonhöhe.
+        pitch: u8,
+        /// Anschlagstärke, 0 beim Loslassen.
+        velocity: u8,
+    },
     /// Die Noten eines Clips haben sich geändert. Die Ansicht zeigt `after` schon. Der Besitzer
     /// legt ein [`NotesEdit`] mit diesen Feldern in die Historie.
     Notes {
