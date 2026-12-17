@@ -39,7 +39,7 @@ use crate::mixer::full::layout::{
     READOUT_H, ROW_GAP, SECTION_GAP, SECTION_LABEL_H, SEND_ROW_H, STRIP_GAP, STRIP_PAD, STRIP_W,
     SUBBAR_H, area_height, fader_height, fader_ticks, fixed_height, list_height,
 };
-use crate::mixer::full::meter_view::MeterBars;
+use crate::mixer::meter_view::MeterBars;
 use crate::mixer::full::rows::{
     InsertRow, SendLine, db_label, insert_rows_of, lufs_text, pan_label, send_lines, true_peak_text,
 };
