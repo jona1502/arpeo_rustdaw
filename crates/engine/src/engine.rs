@@ -12,7 +12,7 @@ use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 use crate::playback::{MonitorBlock, Playback};
 use crate::position::{PositionReader, PositionWriter};
-use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap};
+use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap_pair};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
 use rustdaw_dsp::envelope::AdsrParams;
@@ -405,6 +405,8 @@ pub struct Engine {
     monitor_handles: Option<(MonitorInput, MonitorControl)>,
     /// Leseseite des Monitorings.
     monitor: MonitorReader,
+    /// Zweite Leseseite mit denselben Frames (Mitschnitt), bis `take_capture_tap` sie abholt.
+    capture_tap: Option<MasterTap>,
     limiter: Limiter,
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
     buf_l: Vec<f32>,
@@ -450,8 +452,8 @@ impl Engine {
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
         let latency = limiter.latency_samples();
-        let (tap, reader) = master_tap(sample_rate, TAP_FRAMES);
         let (mon_in, mon_ctl, mon_reader) = monitor_pair();
+        let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
         Self {
             sample_rate,
             bpm: 120.0,
@@ -478,6 +480,7 @@ impl Engine {
             master_tap: Some(reader),
             monitor_handles: Some((mon_in, mon_ctl)),
             monitor: mon_reader,
+            capture_tap: Some(capture),
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
@@ -524,6 +527,13 @@ impl Engine {
     /// Audio Callback holen. Der zweite Aufruf liefert `None`.
     pub fn take_master_tap(&mut self) -> Option<MasterTap> {
         self.master_tap.take()
+    }
+
+    /// Zweiter Abgriff mit denselben Frames wie `take_master_tap`, eigener Ring und eigener
+    /// Ueberlauf, fuer den Mitschnitt der letzten Minuten. Genau einmal, wie `take_master_tap`.
+    /// Wer ihn nicht holt, kostet nichts: der Ring laeuft voll und zaehlt nur noch.
+    pub fn take_capture_tap(&mut self) -> Option<MasterTap> {
+        self.capture_tap.take()
     }
 
     /// Latenz des Master Begrenzers in Frames.
@@ -1976,6 +1986,23 @@ mod tests {
                 .zip(&out)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
+    }
+
+    #[test]
+    fn capture_tap_is_a_second_bit_identical_copy_handed_out_once() {
+        let mut e = busy_engine();
+        let mut main = e.take_master_tap().unwrap();
+        let mut capture = e.take_capture_tap().expect("erster Abruf");
+        assert!(e.take_capture_tap().is_none());
+        let mut out = vec![0.0f32; 2 * 3000];
+        for block in out.chunks_mut(2 * 500) {
+            e.render(block);
+        }
+        let (mut a, mut b) = (vec![0.0f32; 2 * 3000], vec![0.0f32; 2 * 3000]);
+        assert_eq!(main.read(&mut a), 3000);
+        assert_eq!(capture.read(&mut b), 3000);
+        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+        assert_eq!(a, out);
     }
 
     #[test]

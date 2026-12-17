@@ -26,6 +26,7 @@ use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 
 #[cfg(feature = "audio")]
 use crate::audio_conf::AudioConf;
+use crate::capture::{CaptureWorker, Saved};
 use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::plan_link::PlanInbox;
 #[cfg(feature = "audio")]
@@ -609,11 +610,23 @@ pub struct EngineHandle {
     meters: MeterReader,
     position: PositionReader,
     tap: Option<MasterTap>,
+    capture_tap: Option<MasterTap>,
     sample_rate: u32,
     /// Verzögerung des Master Begrenzers in Frames.
     latency: usize,
     /// Eingang und Schalter des Monitorings (ADR 0027).
     monitor: Option<(MonitorInput, MonitorControl)>,
+}
+
+/// Ein fertiger Mitschnitt des Audio Loggers samt dem Stand beim Sichern.
+#[derive(Debug, PartialEq)]
+pub struct AudioLog {
+    /// Die Datei oder der Fehler.
+    pub result: Result<Saved, String>,
+    /// Songposition in Ticks, als gesichert wurde: hier endet der Mitschnitt.
+    pub end_tick: u64,
+    /// Ob die Wiedergabe da lief.
+    pub playing: bool,
 }
 
 impl EngineHandle {
@@ -633,6 +646,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let tap = engine.take_master_tap();
     let latency = engine.latency_samples();
     let monitor = engine.take_monitor();
+    let capture_tap = engine.take_capture_tap();
     (
         engine,
         EngineHandle {
@@ -643,6 +657,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
             meters,
             position,
             tap,
+            capture_tap,
             // `as` sättigt, eine Rate ist nie negativ oder größer als `u32`.
             sample_rate: sample_rate.round() as u32,
         },
@@ -698,6 +713,16 @@ pub struct BridgeCore {
     loudness_worker: Option<LoudnessWorker>,
     /// Abgriff der aktuellen Engine, solange kein Messthread ihn hat.
     loudness_tap: Option<MasterTap>,
+    /// Der Audio Logger (ADR 0030), erst ab dem ersten [`Self::set_audio_log`] mit Minuten.
+    capture_worker: Option<CaptureWorker>,
+    /// Zweiter Abgriff der aktuellen Engine, solange kein Logger ihn hat.
+    capture_tap: Option<MasterTap>,
+    /// Gewünschte Minuten des Audio Loggers, 0 ist aus.
+    audio_log_minutes: u32,
+    /// Bitten um eine Sicherung, deren Datei noch aussteht: Position und Wiedergabe der Bitte.
+    audio_log_pending: VecDeque<(u64, bool)>,
+    /// Sicherungen, die ohne den Thread des Loggers scheiterten.
+    audio_log_failed: Vec<AudioLog>,
     /// Gewähltes Eingabegerät für die Aufnahme (ADR 0027), `None` ist der Systemstandard.
     record_input: Option<String>,
     /// Rate der laufenden Engine in Hz.
@@ -756,6 +781,11 @@ impl BridgeCore {
             loudness: LoudnessReader::new(),
             loudness_worker: None,
             loudness_tap: engine.take_master_tap(),
+            capture_worker: None,
+            capture_tap: engine.take_capture_tap(),
+            audio_log_minutes: 0,
+            audio_log_pending: VecDeque::new(),
+            audio_log_failed: Vec::new(),
             meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
             master: Arc::default(),
@@ -802,6 +832,12 @@ impl BridgeCore {
         match (&self.loudness_worker, handle.tap) {
             (Some(worker), Some(tap)) => worker.attach(tap),
             (_, tap) => self.loudness_tap = tap,
+        }
+        // Der Mitschnitt beginnt mit der neuen Engine von vorn, Wartende der alten Engine
+        // bekommen noch ihre Datei.
+        match (&self.capture_worker, handle.capture_tap) {
+            (Some(worker), Some(tap)) => worker.attach(tap),
+            (_, tap) => self.capture_tap = tap,
         }
         self.last_position = None;
         self.resume = None;
@@ -924,6 +960,60 @@ impl BridgeCore {
             self.loudness_worker = LoudnessWorker::spawn(&self.loudness, tap).ok();
         }
         self.loudness.clone()
+    }
+
+    /// Stellt den Audio Logger auf `minutes` (0 ist aus). Der Thread startet beim ersten Mal mit
+    /// Minuten und hält danach den Abgriff, auch wenn er wieder aus ist (dann verwirft er nur).
+    pub fn set_audio_log(&mut self, minutes: u32) {
+        self.audio_log_minutes = minutes;
+        match &self.capture_worker {
+            Some(worker) => worker.set_minutes(minutes),
+            None if minutes > 0 => {
+                let tap = self.capture_tap.take();
+                self.capture_worker = CaptureWorker::spawn(minutes, tap).ok();
+            }
+            None => {}
+        }
+    }
+
+    /// Bittet den Logger, die letzten Minuten in den Ordner der Aufnahmen zu schreiben. Die
+    /// Datei kommt über [`Self::take_audio_logs`]. Ist der Logger aus, passiert nichts.
+    pub fn save_audio_log(&mut self) {
+        self.save_audio_log_in(crate::record::default_dir());
+    }
+
+    fn save_audio_log_in(&mut self, dir: Option<std::path::PathBuf>) {
+        let (end_tick, playing) = (self.position_tick(), self.playing);
+        let Some(worker) = &self.capture_worker else {
+            return;
+        };
+        match dir {
+            Some(dir) => {
+                worker.save(dir);
+                self.audio_log_pending.push_back((end_tick, playing));
+            }
+            None => self.audio_log_failed.push(AudioLog {
+                result: Err("kein Ordner für Aufnahmen (HOME fehlt)".to_owned()),
+                end_tick,
+                playing,
+            }),
+        }
+    }
+
+    /// Die seit dem letzten Aufruf fertigen Mitschnitte, in Reihenfolge der Bitten.
+    pub fn take_audio_logs(&mut self) -> Vec<AudioLog> {
+        let mut out = std::mem::take(&mut self.audio_log_failed);
+        if let Some(worker) = &self.capture_worker {
+            for result in worker.take_saved() {
+                let (end_tick, playing) = self.audio_log_pending.pop_front().unwrap_or((0, false));
+                out.push(AudioLog {
+                    result,
+                    end_tick,
+                    playing,
+                });
+            }
+        }
+        out
     }
 
     /// Ob der Messthread der Lautheit läuft.
@@ -1439,16 +1529,45 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         self.sync_monitor_stream();
     }
 
+    fn set_audio_log(&mut self, minutes: u32) {
+        self.core.borrow_mut().set_audio_log(minutes);
+    }
+
+    fn save_audio_log(&mut self) {
+        self.core.borrow_mut().save_audio_log();
+    }
+
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
+        use rustdaw_ui::link::{Landing, Recorded};
+        let logs = self.core.borrow_mut().take_audio_logs();
+        let logged = logs.into_iter().map(|log| {
+            let (path, note) = match log.result {
+                Ok(saved) => (Some(saved.path), None),
+                Err(why) => (None, Some(why)),
+            };
+            Recorded {
+                path,
+                start: rustdaw_model::Tick(log.end_tick),
+                lead_micros: 0,
+                note,
+                landing: if log.playing {
+                    Landing::NewTrackEnding("Audio Log".to_owned())
+                } else {
+                    Landing::SavedOnly
+                },
+            }
+        });
         self.record
             .take()
             .into_iter()
-            .map(|t| rustdaw_ui::link::Recorded {
+            .map(|t| Recorded {
                 path: t.path,
                 start: rustdaw_model::Tick(t.start_tick),
                 lead_micros: t.lead_micros,
                 note: t.note,
+                landing: Landing::Armed,
             })
+            .chain(logged)
             .collect()
     }
 
@@ -3058,6 +3177,46 @@ mod tests {
         assert_eq!(reader.resets(), start + 3, "Seek im Stop");
         core.send(Command::Play);
         assert_eq!(reader.resets(), start + 4);
+    }
+
+    #[test]
+    fn the_audio_log_starts_on_demand_follows_the_engine_and_reports_in_order() {
+        let (mut core, mut engine) = audible_demo(SR);
+        // Aus: Sichern tut nichts, es gibt keinen Thread.
+        core.save_audio_log();
+        assert!(core.capture_worker.is_none());
+        assert!(core.take_audio_logs().is_empty());
+        core.set_audio_log(1);
+        assert!(core.capture_worker.is_some());
+        core.send(Command::Play);
+        let mut buf = vec![0.0f32; 2 * 512];
+        for _ in 0..100 {
+            engine.render(&mut buf);
+        }
+        // Die neue Engine bekommt den Logger, der Mitschnitt läuft dort weiter.
+        let (mut fresh, handle) = new_engine(96_000.0);
+        core.adopt(handle);
+        for _ in 0..100 {
+            fresh.render(&mut buf);
+        }
+        let dir = std::env::temp_dir().join(format!("rustdaw-bridge-log-{}", std::process::id()));
+        core.save_audio_log_in(Some(dir.clone()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let logs = loop {
+            let logs = core.take_audio_logs();
+            if !logs.is_empty() || std::time::Instant::now() > until {
+                break logs;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let [log] = logs.as_slice() else {
+            panic!("eine Sicherung erwartet: {logs:?}");
+        };
+        assert!(log.playing);
+        let saved = log.result.as_ref().expect("gesichert");
+        assert_eq!(saved.sample_rate, 96_000);
+        assert!(saved.path.starts_with(&dir) && saved.frames > 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

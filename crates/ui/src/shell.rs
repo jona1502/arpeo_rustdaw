@@ -28,8 +28,8 @@ use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT,
     EDIT_REDO, EDIT_SPOT_CLIP, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
     MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
-    TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
-    TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PLAY, TRANSPORT_STOP,
     TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
     VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
     VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
@@ -55,7 +55,7 @@ use crate::history::{
     Commands, Edit, History, HistoryJump, HistoryNav, SetTempoEdit, ToggleStepEdit,
 };
 use crate::history_panel::{history_panel, reveal_current};
-use crate::link::EngineLink;
+use crate::link::{EngineLink, Landing};
 use crate::master_loudness::{LoudnessPoll, MasterLoudness};
 use crate::meter::MeterState;
 use crate::metering_view::MeteringView;
@@ -79,7 +79,7 @@ use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
-use crate::song::import::{AudioProbe, DropTarget, armed_audio_tracks};
+use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::publish::{SongFeed, SongKey, SongSink};
 use crate::song::track_manage_view::RenameTrack;
@@ -403,6 +403,16 @@ impl ShellState {
     /// Schaltet das Mithören der Plan Spur `track` (ADR 0027).
     pub fn set_monitor(&mut self, track: usize, on: bool) {
         self.link.set_monitor(track, on);
+    }
+
+    /// Stellt den Audio Logger auf `minutes` (0 ist aus), siehe [`EngineLink::set_audio_log`].
+    pub fn set_audio_log(&mut self, minutes: u32) {
+        self.link.set_audio_log(minutes);
+    }
+
+    /// Sichert den Mitschnitt des Audio Loggers, siehe [`EngineLink::save_audio_log`].
+    pub fn save_audio_log(&mut self) {
+        self.link.save_audio_log();
     }
 
     /// Die seit dem letzten Aufruf beendeten Aufnahmen.
@@ -872,6 +882,7 @@ impl Shell {
         let overview = self.prefs.overview_strip();
         self.song_page
             .update(cx, |page, cx| page.set_overview(overview, cx));
+        self.state.set_audio_log(self.prefs.audio_log_minutes());
         let inspector = self.prefs.mixer_inspector();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_inspector_open(inspector, cx));
@@ -1361,6 +1372,7 @@ impl Shell {
             Change::RemoveFavorite(_) => self
                 .browser
                 .update(cx, |browser, cx| browser.reload_favorites(cx)),
+            Change::AudioLog(minutes) => self.state.set_audio_log(*minutes),
         }
         cx.notify();
     }
@@ -1501,6 +1513,7 @@ impl Shell {
                 .song_page
                 .update(cx, |page, cx| page.seek_next_marker(cx)),
             TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
+            TOOLS_SAVE_AUDIO_LOG => self.save_audio_log(cx),
             FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
             FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
@@ -2000,14 +2013,37 @@ impl Shell {
         cx.notify();
     }
 
+    /// "Letzte Minuten sichern": bittet den Audio Logger um die Datei. Ist er aus, sagt die Leiste,
+    /// wo man ihn einschaltet.
+    fn save_audio_log(&mut self, cx: &mut Context<Self>) {
+        let text = if self.prefs.audio_log_minutes() == 0 {
+            "Audio Logger ist aus, in den Einstellungen unter Audio einschalten"
+        } else {
+            self.state.save_audio_log();
+            "Letzte Minuten werden gesichert ..."
+        };
+        self.status = Some((text.into(), Instant::now()));
+        cx.notify();
+    }
+
     /// Legt beendete Aufnahmen als Clips an oder meldet, warum es keine gibt.
     fn collect_recordings(&mut self, cx: &mut Context<Self>) {
         for take in self.state.take_recordings() {
             match take.path {
                 Some(path) => {
-                    self.song_page.update(cx, |page, cx| {
-                        page.import_recording(path, take.start, take.lead_micros, cx)
-                    });
+                    match take.landing {
+                        Landing::Armed => self.song_page.update(cx, |page, cx| {
+                            page.import_recording(path, take.start, take.lead_micros, cx)
+                        }),
+                        Landing::NewTrackEnding(name) => self.song_page.update(cx, |page, cx| {
+                            page.import_on_new_track(path, Anchor::Ends(take.start), name, cx);
+                        }),
+                        Landing::SavedOnly => {
+                            let text = format!("Mitschnitt gesichert: {}", path.display());
+                            self.status = Some((text.into(), Instant::now()));
+                            continue;
+                        }
+                    }
                     if let Some(note) = take.note {
                         self.status = Some((note.into(), Instant::now()));
                     }
@@ -2562,11 +2598,23 @@ mod tests {
             start: Tick(960),
             lead_micros: 0,
             note: None,
+            landing: crate::link::Landing::Armed,
         };
         probe.push_recorded(take.clone());
         assert_eq!(s.take_recordings(), [take]);
         assert!(s.take_recordings().is_empty());
         assert!(!s.history().can_undo(), "the clip edit comes later");
+    }
+
+    #[test]
+    fn the_audio_log_length_and_save_reach_the_link() {
+        let (mut s, probe) = state();
+        s.set_audio_log(5);
+        s.set_audio_log(0);
+        s.save_audio_log();
+        assert_eq!(probe.audio_log(), [5, 0]);
+        assert_eq!(probe.audio_log_saves(), 1);
+        assert!(!s.history().can_undo());
     }
 
     #[test]

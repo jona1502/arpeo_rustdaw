@@ -16,7 +16,8 @@
 //!   danach wird nur gezaehlt.
 //!
 //! Den Abnehmer holt man mit `Engine::take_master_tap`, bevor die Engine in den Audio Callback
-//! wandert, wie `meters` und `position`. Es gibt genau einen Abnehmer (SPSC).
+//! wandert, wie `meters` und `position`. Je Ring gibt es genau einen Abnehmer (SPSC). Die Engine hat zwei Ringe mit denselben
+//! Frames: `take_master_tap` (Lautheit) und `take_capture_tap` (Mitschnitt, Audio Logger).
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
@@ -58,16 +59,15 @@ impl MasterTap {
     }
 }
 
-/// Schreibseite, gehoert der Engine (Audio Thread).
+/// Eine Schreibseite eines Rings.
 #[derive(Debug)]
-pub(crate) struct TapWriter {
+struct Lane {
     producer: Producer<f32>,
     dropped: Arc<AtomicU64>,
 }
 
-impl TapWriter {
-    /// Schreibt die Frames eines Stuecks, ohne Allokation, Sperre oder Panic.
-    pub(crate) fn write(&mut self, frames: &[[f32; 2]]) {
+impl Lane {
+    fn write(&mut self, frames: &[[f32; 2]]) {
         if frames.is_empty() || self.producer.is_abandoned() {
             return;
         }
@@ -84,12 +84,11 @@ impl TapWriter {
     }
 }
 
-/// Legt den Ring an, ausserhalb des Audio Threads.
-pub(crate) fn master_tap(sample_rate: f32, frames: usize) -> (TapWriter, MasterTap) {
+fn lane(sample_rate: f32, frames: usize) -> (Lane, MasterTap) {
     let (producer, consumer) = RingBuffer::new(2 * frames.max(1));
     let dropped = Arc::new(AtomicU64::new(0));
     (
-        TapWriter {
+        Lane {
             producer,
             dropped: Arc::clone(&dropped),
         },
@@ -98,6 +97,54 @@ pub(crate) fn master_tap(sample_rate: f32, frames: usize) -> (TapWriter, MasterT
             dropped,
             sample_rate,
         },
+    )
+}
+
+/// Schreibseite, gehoert der Engine (Audio Thread). Schreibt in einen Ring oder in zwei
+/// unabhaengige (Lautheit und Mitschnitt), jeder mit eigenem Ueberlauf.
+#[derive(Debug)]
+pub(crate) struct TapWriter {
+    first: Lane,
+    second: Option<Lane>,
+}
+
+impl TapWriter {
+    /// Schreibt die Frames eines Stuecks, ohne Allokation, Sperre oder Panic.
+    pub(crate) fn write(&mut self, frames: &[[f32; 2]]) {
+        self.first.write(frames);
+        if let Some(second) = &mut self.second {
+            second.write(frames);
+        }
+    }
+}
+
+/// Legt einen Ring an, ausserhalb des Audio Threads (nur die Tests der Ringe brauchen ihn).
+#[cfg(test)]
+pub(crate) fn master_tap(sample_rate: f32, frames: usize) -> (TapWriter, MasterTap) {
+    let (first, tap) = lane(sample_rate, frames);
+    (
+        TapWriter {
+            first,
+            second: None,
+        },
+        tap,
+    )
+}
+
+/// Legt zwei unabhaengige Ringe fuer dieselben Frames an, ausserhalb des Audio Threads.
+pub(crate) fn master_tap_pair(
+    sample_rate: f32,
+    frames: usize,
+) -> (TapWriter, MasterTap, MasterTap) {
+    let (first, a) = lane(sample_rate, frames);
+    let (second, b) = lane(sample_rate, frames);
+    (
+        TapWriter {
+            first,
+            second: Some(second),
+        },
+        a,
+        b,
     )
 }
 
@@ -161,5 +208,32 @@ mod tests {
         w.write(&frames(0, 100));
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
         w.write(&[]);
+    }
+
+    #[test]
+    fn both_readers_get_every_frame_and_count_their_own_drops() {
+        let (mut w, mut a, mut b) = master_tap_pair(48_000.0, 16);
+        w.write(&frames(0, 10));
+        let mut out = vec![0.0; 2 * 32];
+        // Nur `a` leert: `b` laeuft beim naechsten Stueck voll und zaehlt allein.
+        assert_eq!(a.read(&mut out), 10);
+        w.write(&frames(10, 10));
+        assert_eq!(a.dropped_frames(), 0);
+        assert_eq!(b.dropped_frames(), 4);
+        assert_eq!(a.read(&mut out), 10);
+        assert_eq!(out[..20].as_chunks::<2>().0.to_vec(), frames(10, 10));
+        assert_eq!(b.read(&mut out), 16);
+        assert_eq!(out[..32].as_chunks::<2>().0.to_vec(), frames(0, 16));
+    }
+
+    #[test]
+    fn a_dropped_reader_leaves_the_other_one_running() {
+        let (mut w, a, mut b) = master_tap_pair(48_000.0, 16);
+        drop(a);
+        w.write(&frames(0, 5));
+        let mut out = vec![0.0; 2 * 8];
+        assert_eq!(b.read(&mut out), 5);
+        drop(b);
+        w.write(&frames(0, 100));
     }
 }

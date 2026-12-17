@@ -25,6 +25,8 @@ pub struct Settings {
     pub bpm_answer: Option<BpmAnswer>,
     /// Favoriten des Browsers in ihrer Reihenfolge.
     pub favorites: Vec<PathBuf>,
+    /// Minuten des Audio Loggers, 0 ist aus.
+    pub audio_log: u32,
 }
 
 /// Eine Änderung im Fenster.
@@ -42,6 +44,21 @@ pub enum Change {
     SnapOn(bool),
     /// Den Favoriten an dieser Stelle entfernen.
     RemoveFavorite(usize),
+    /// Länge des Audio Loggers in Minuten wählen, 0 schaltet ihn aus.
+    AudioLog(u32),
+}
+
+/// Die Längen zur Wahl für den Audio Logger in Minuten, 0 ist aus (Speicher je Minute: rund
+/// 23 MB bei 48 kHz).
+pub const AUDIO_LOG_CHOICES: [u32; 5] = [0, 1, 5, 10, 15];
+
+/// Beschriftung einer Länge des Audio Loggers.
+pub fn audio_log_label(minutes: u32) -> String {
+    if minutes == 0 {
+        "Aus".to_owned()
+    } else {
+        format!("{minutes} min")
+    }
 }
 
 impl Settings {
@@ -54,6 +71,7 @@ impl Settings {
             snap_on: prefs.default_snap_on(),
             bpm_answer: prefs.bpm_answer(),
             favorites: prefs.favorites(),
+            audio_log: prefs.audio_log_minutes(),
         }
     }
 
@@ -84,6 +102,12 @@ impl Settings {
             Change::RemoveFavorite(ix) if *ix < self.favorites.len() => {
                 self.favorites.remove(*ix);
                 prefs.set_favorites(&self.favorites);
+            }
+            Change::AudioLog(minutes)
+                if *minutes != self.audio_log && AUDIO_LOG_CHOICES.contains(minutes) =>
+            {
+                self.audio_log = *minutes;
+                prefs.set_audio_log_minutes(*minutes);
             }
             _ => return false,
         }
@@ -151,6 +175,22 @@ mod tests {
         assert_eq!(s.grid, Snap::Beat);
         assert_eq!(s.bpm_answer, Some(BpmAnswer::Skip));
         assert_eq!(prefs.favorites(), [p("/a"), p("/c")]);
+    }
+
+    #[test]
+    fn the_audio_log_is_off_by_default_and_only_takes_listed_lengths() {
+        let prefs = MemoryPreferences::default();
+        let mut s = Settings::load(&prefs);
+        assert_eq!(s.audio_log, 0);
+        assert!(s.apply(&Change::AudioLog(5), &prefs));
+        assert_eq!(prefs.audio_log_minutes(), 5);
+        assert!(!s.apply(&Change::AudioLog(5), &prefs));
+        assert!(!s.apply(&Change::AudioLog(7), &prefs));
+        assert_eq!(s.audio_log, 5);
+        assert!(s.apply(&Change::AudioLog(0), &prefs));
+        assert_eq!(prefs.audio_log_minutes(), 0);
+        assert_eq!(audio_log_label(0), "Aus");
+        assert_eq!(audio_log_label(5), "5 min");
     }
 
     #[test]

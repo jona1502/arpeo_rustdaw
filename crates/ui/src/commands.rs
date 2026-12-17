@@ -172,10 +172,12 @@ pub const MIXER_RESET_CLIPS: CommandId = CommandId("mixer.reset_clips");
 
 /// Kennung: Tempo aus dem gewählten Audio Clip erkennen.
 pub const TOOLS_DETECT_TEMPO: CommandId = CommandId("tools.detect_tempo");
+/// Kennung: die letzten Minuten des Audio Loggers sichern (ADR 0030).
+pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 47] = [
+    const DEFAULTS: [CommandInfo; 48] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -395,6 +397,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: TOOLS_DETECT_TEMPO,
             title: "Tempo erkennen",
+            category: "Audio",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: TOOLS_SAVE_AUDIO_LOG,
+            title: "Letzte Minuten sichern",
             category: "Audio",
             default_keys: &[],
         },
@@ -912,6 +920,16 @@ mod tests {
         assert_eq!(info.category, "Audio");
         assert!(info.default_keys.is_empty());
         assert!(search(&r, "tempo").contains(&TOOLS_DETECT_TEMPO));
+    }
+
+    #[test]
+    fn default_registry_has_the_audio_log_save_without_a_shortcut() {
+        let r = default_registry();
+        let info = r.get(TOOLS_SAVE_AUDIO_LOG).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "tools.save_audio_log");
+        assert_eq!(info.title, "Letzte Minuten sichern");
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "letzte min").contains(&TOOLS_SAVE_AUDIO_LOG));
     }
 
     #[test]

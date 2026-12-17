@@ -8,6 +8,7 @@ pub mod audio_probe;
 pub mod bridge;
 #[cfg(feature = "gui")]
 pub mod cached_probe;
+pub mod capture;
 pub mod clip_loader;
 #[cfg(feature = "gui")]
 pub mod clip_status;

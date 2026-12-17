@@ -32,6 +32,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0026 | Disk Streaming | [0026-disk-streaming.md](0026-disk-streaming.md) |
 | 0027 | Aufnahme vom Eingang (Vorschlag) | [0027-recording.md](0027-recording.md) |
 | 0029 | Transienten Erkennung (Vorschlag) | [0029-transients.md](0029-transients.md) |
+| 0030 | Audio Logger und Resampling (Vorschlag) | [0030-audio-logger-und-resampling.md](0030-audio-logger-und-resampling.md) |
 
 ## Vorlage
 

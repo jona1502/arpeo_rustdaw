@@ -902,6 +902,8 @@ fn render_into_the_master_tap_neither_allocates_nor_frees() {
     // verworfen, ohne dass `render` allokiert oder freigibt.
     let (mut engine, mut tx) = demo_engine(48_000.0);
     let mut tap = engine.take_master_tap().unwrap();
+    // Der zweite Ring (Mitschnitt) laeuft nebenher, nur einer der beiden wird gelesen.
+    let capture = engine.take_capture_tap().unwrap();
     tx.send(Command::SetBpm(400.0)).unwrap();
     for track in 0..3 {
         for step in 0..16 {
@@ -932,7 +934,8 @@ fn render_into_the_master_tap_neither_allocates_nor_frees() {
     assert_eq!(frees(), freed);
     assert!(got > 0);
     assert!(tap.dropped_frames() > 0);
-    unmeasured(|| drop(tap));
+    assert!(capture.dropped_frames() > tap.dropped_frames());
+    unmeasured(|| drop((tap, capture)));
     let before = allocs();
     for _ in 0..50 {
         engine.render(&mut large);
