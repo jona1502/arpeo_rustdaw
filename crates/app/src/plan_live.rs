@@ -11,6 +11,7 @@
 //! ([`crate::plan_build::build_plan`]), der Index im Plan ist der Index in `Project::tracks`.
 //! [`plan_track_ids`] liefert dazu die `TrackId` je Index, für die Pegel der Clip Spuren.
 
+use crate::plan_build::plan_sends;
 use rustdaw_engine::PlanTrackValue;
 use rustdaw_model::{Project, TrackId};
 
@@ -36,6 +37,9 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         t.mute = o.mute;
         t.solo = o.solo;
         t.inserts.clone_from(&o.inserts);
+        // Sends vergleicht die Schleife unten über ihre Plan Sends (Pegel und Mute sind Live
+        // Werte, Panorama und Sends ohne Wirkung brauchen nichts).
+        t.sends = o.sends;
     }
     // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan.
     rest.master_inserts.clone_from(&old.master_inserts);
@@ -55,6 +59,21 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         }
         if o.solo != n.solo {
             values.push((i, PlanTrackValue::Solo(n.solo)));
+        }
+        // Gleiche Plan Sends bis auf den Pegel: ein Live Wert je Platz. Ändert sich, welche
+        // Sends es im Plan gibt (Ziel, Abgriff, angelegt, entfernt), braucht die Engine einen
+        // neuen Plan.
+        let (os, ns) = (plan_sends(old, o), plan_sends(new, n));
+        for (slot, (a, b)) in os.iter().zip(&ns).enumerate() {
+            match (a, b) {
+                (Some(a), Some(b)) if a.target == b.target && a.pre_fader == b.pre_fader => {
+                    if a.level != b.level {
+                        values.push((i, PlanTrackValue::SendLevel(slot, b.level)));
+                    }
+                }
+                (None, None) => {}
+                _ => return None,
+            }
         }
     }
     Some(values)
@@ -173,6 +192,57 @@ mod tests {
         ] {
             assert_eq!(mix_changes(&old, &new), None, "{what}");
         }
+    }
+
+    #[test]
+    fn send_level_and_mute_are_live_values_and_structure_needs_a_plan() {
+        use rustdaw_model::Send;
+        let mut old = project();
+        old.tracks[2].kind = TrackKind::Bus;
+        let bus = old.tracks[2].id;
+        old.tracks[0].sends[1] = Send {
+            target: Some(bus),
+            level_db: -6.0,
+            ..Send::default()
+        };
+        let plan_of = |p: &Project| build_plan(1, 48_000, p, &[], |_| None);
+        // Pegel und Mute: ein Wert je Platz, linear wie im Plan Bauer.
+        let mut new = old.clone();
+        new.tracks[0].sends[1].level_db = -12.0;
+        let plan = plan_of(&new);
+        assert_eq!(
+            mix_changes(&old, &new),
+            Some(vec![(
+                0,
+                PlanTrackValue::SendLevel(1, plan.tracks[0].sends[1].unwrap().level)
+            )])
+        );
+        new.tracks[0].sends[1].mute = true;
+        assert_eq!(
+            mix_changes(&old, &new),
+            Some(vec![(0, PlanTrackValue::SendLevel(1, 0.0))])
+        );
+        // Das Panorama kennt die Engine nicht.
+        let mut panned = old.clone();
+        panned.tracks[0].sends[1].pan = 0.5;
+        assert_eq!(mix_changes(&old, &panned), Some(Vec::new()));
+        // Anlegen, Entfernen, Ziel und Abgriff ändern den Plan.
+        let mut created = old.clone();
+        created.tracks[0].sends[2] = old.tracks[0].sends[1];
+        let mut removed = old.clone();
+        removed.tracks[0].sends[1] = Send::default();
+        let mut pre = old.clone();
+        pre.tracks[0].sends[1].pre_fader = true;
+        for (what, p) in [("anlegen", created), ("entfernen", removed), ("Pre", pre)] {
+            assert_eq!(mix_changes(&old, &p), None, "{what}");
+        }
+        // Ein Send auf eine Spur, die kein Bus ist, kommt nie in den Plan: kein Wert, kein Plan.
+        let mut dead = old.clone();
+        dead.tracks[0].sends[3] = Send {
+            target: Some(dead.tracks[1].id),
+            ..Send::default()
+        };
+        assert_eq!(mix_changes(&old, &dead), Some(Vec::new()));
     }
 
     #[test]
