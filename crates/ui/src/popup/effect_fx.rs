@@ -15,10 +15,10 @@ use gpui::{
 
 use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::{FONT_SMALL, POPUP_RADIUS};
-use crate::eq_curve::{BandSetting, CURVE_MAX_HZ, CURVE_MIN_HZ, curve};
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
 use crate::popup::effect_logic::Key;
+use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -27,14 +27,8 @@ use crate::widgets::field_bg;
 use crate::widgets::knob::{KNOB_W, Knob, KnobEvent};
 use crate::widgets::segmented::segmented_sized;
 
-/// Breite der EQ Kurve in Pixeln.
+/// Breite der Sättigungskurve in Pixeln.
 const CURVE_W: f32 = 332.0;
-/// Höhe der EQ Kurve in Pixeln.
-const CURVE_H: f32 = 84.0;
-/// Pegel am oberen und unteren Rand der EQ Kurve in dB (plus und minus).
-const CURVE_DB: f32 = 24.0;
-/// Stützpunkte der EQ Kurve.
-const CURVE_POINTS: usize = 96;
 /// Kantenlänge der Kompressor Kennlinie in Pixeln.
 const COMP_SIDE: f32 = 132.0;
 /// Höhe der Sättigungskurve in Pixeln.
@@ -56,6 +50,8 @@ pub struct KnobSet {
     theme: Theme,
     /// Je Engine Index ein Regler, bei Schaltern `None`.
     knobs: Vec<Option<Entity<Knob>>>,
+    /// Beim EQ die Kurve mit Spektrum und Knoten (ADR 0049).
+    pub(crate) plot: Option<Entity<EqPlot>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,10 +88,22 @@ impl KnobSet {
             ));
             knobs.push(Some(knob));
         }
+        let plot = (kind == FxKind::Eq).then(|| {
+            let plot = cx.new(|_| EqPlot::new(*theme, values));
+            subscriptions.push(cx.subscribe(
+                &plot,
+                move |shell: &mut Shell, _, event: &EqPlotEvent, cx| {
+                    let EqPlotEvent::Param { index, value } = *event;
+                    shell.set_inspector_param(key, FxKind::Eq, index, value, cx);
+                },
+            ));
+            plot
+        });
         Self {
             kind,
             theme: *theme,
             knobs,
+            plot,
             _subscriptions: subscriptions,
         }
     }
@@ -109,6 +117,16 @@ impl KnobSet {
         for knob in self.knobs.iter().flatten() {
             knob.update(cx, |k, cx| k.set_theme(*theme, cx));
         }
+        if let Some(plot) = &self.plot {
+            plot.update(cx, |p, cx| p.set_theme(*theme, cx));
+        }
+    }
+
+    /// Zeigt den Wert `value` des Parameters `index` auch in der Kurve (nur EQ).
+    pub fn sync_plot(&self, index: usize, value: f32, cx: &mut Context<Shell>) {
+        if let Some(plot) = &self.plot {
+            plot.update(cx, |p, cx| p.set_value(index, value, cx));
+        }
     }
 
     /// Setzt den Regler mit dem Engine Index `index` von außen, ohne Ereignis.
@@ -120,6 +138,10 @@ impl KnobSet {
 
     /// Setzt alle Regler auf ihren Standard.
     pub fn reset(&self, cx: &mut Context<Shell>) {
+        if let Some(plot) = &self.plot {
+            let defaults = crate::fx_values::defaults(self.kind);
+            plot.update(cx, |p, cx| p.set_values(&defaults, cx));
+        }
         for (index, knob) in self.knobs.iter().enumerate() {
             let default = self.kind.param(index).map(|p| p.default_value());
             if let (Some(knob), Some(default)) = (knob, default) {
@@ -224,36 +246,37 @@ pub fn fx_body(
     };
     if kind == FxKind::Eq {
         let bands = eq_settings(&current);
-        let columns = (0..EQ_BANDS).fold(div().flex().flex_row().gap(px(2.0)), |row, band| {
-            let on = bands.get(band).is_some_and(|b| b.enabled);
-            let mut col = div().flex().flex_col().items_center().gap(px(4.0)).child(
-                div()
-                    .text_size(px(FONT_SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(Hsla::from(theme.text_muted))
-                    .child(eq_band_name(band)),
-            );
-            col = col.child(checkbox(
-                "fx-band-on",
-                "an",
-                on,
-                theme,
-                toggle(EQ_BANDS * 3 + band),
-            ));
-            for field in 0..3 {
-                if let Some(c) = cell(band * 3 + field) {
-                    col = col.child(c);
+        let columns = (0..EQ_BANDS).fold(
+            div().flex().flex_row().justify_between().w_full(),
+            |row, band| {
+                let on = bands.get(band).is_some_and(|b| b.enabled);
+                let mut col = div().flex().flex_col().items_center().gap(px(4.0)).child(
+                    div()
+                        .text_size(px(FONT_SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Hsla::from(theme.text_muted))
+                        .child(eq_band_name(band)),
+                );
+                col = col.child(checkbox(
+                    "fx-band-on",
+                    "an",
+                    on,
+                    theme,
+                    toggle(EQ_BANDS * 3 + band),
+                ));
+                for field in 0..3 {
+                    if let Some(c) = cell(band * 3 + field) {
+                        col = col.child(c);
+                    }
                 }
-            }
-            row.child(col)
-        });
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(eq_curve(bands, theme))
-            .child(columns)
-            .into_any_element();
+                row.child(col)
+            },
+        );
+        let mut body = div().flex().flex_col().gap(px(10.0));
+        if let Some(plot) = &set.plot {
+            body = body.child(plot.clone());
+        }
+        return body.child(columns).into_any_element();
     }
     let knobs = (0..kind.param_count()).filter_map(cell).fold(
         div()
@@ -279,48 +302,6 @@ pub fn fx_body(
             .into_any_element(),
         None => knobs.into_any_element(),
     }
-}
-
-/// Die Kurve des EQ: Fläche, Raster bei 100 Hz, 1 kHz und 10 kHz, 0 dB Linie und der
-/// Frequenzgang aus den Bandeinstellungen.
-fn eq_curve(bands: Vec<BandSetting>, theme: &Theme) -> AnyElement {
-    let bg = field_bg(theme);
-    let grid = Hsla::from(theme.border);
-    let line = Hsla::from(theme.accent);
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window: &mut Window, _| {
-            window.paint_quad(fill(bounds, bg));
-            let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            let span = (CURVE_MAX_HZ / CURVE_MIN_HZ).ln();
-            let x_of = |hz: f32| x0 + w * (hz / CURVE_MIN_HZ).ln() / span;
-            let y_of = |db: f32| y0 + h * (0.5 - db.clamp(-CURVE_DB, CURVE_DB) / (2.0 * CURVE_DB));
-            for hz in [100.0, 1000.0, 10_000.0] {
-                let r = Bounds::new(point(px(x_of(hz)), px(y0)), size(px(1.0), px(h)));
-                window.paint_quad(fill(r, grid));
-            }
-            let zero = Bounds::new(point(px(x0), px(y_of(0.0))), size(px(w), px(1.0)));
-            window.paint_quad(fill(zero, grid));
-            let mut path = gpui::PathBuilder::stroke(px(1.5));
-            for (i, (hz, db)) in curve(&bands, CURVE_POINTS).into_iter().enumerate() {
-                let p = point(px(x_of(hz)), px(y_of(db)));
-                if i == 0 {
-                    path.move_to(p);
-                } else {
-                    path.line_to(p);
-                }
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, line);
-            }
-        },
-    )
-    .flex_none()
-    .w(px(CURVE_W))
-    .h(px(CURVE_H))
-    .rounded(px(POPUP_RADIUS / 3.0))
-    .into_any_element()
 }
 
 /// Fläche, Raster und Linienfarben der Kurven.

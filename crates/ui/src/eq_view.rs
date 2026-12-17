@@ -1,4 +1,4 @@
-//! Rechnung zur interaktiven EQ Kurve mit Spektrum, ohne gpui (ADR 0047).
+//! Rechnung zur interaktiven EQ Kurve mit Spektrum, ohne gpui (ADR 0049).
 //!
 //! Die Achsen: waagerecht die Frequenz logarithmisch von [`CURVE_MIN_HZ`] bis [`CURVE_MAX_HZ`],
 //! senkrecht der EQ Gain von `+DB_VIEW` oben bis `-DB_VIEW` unten. Das Spektrum liegt mit eigener
@@ -40,7 +40,12 @@ pub const GAIN_GRID: [(f32, &str); 7] = [
     (-18.0, "-18"),
 ];
 /// Beschriftete Spektrumpegel in dBFS (rechter Rand).
-pub const SPEC_GRID: [(f32, &str); 4] = [(-20.0, "-20"), (-40.0, "-40"), (-60.0, "-60"), (-80.0, "-80")];
+pub const SPEC_GRID: [(f32, &str); 4] = [
+    (-20.0, "-20"),
+    (-40.0, "-40"),
+    (-60.0, "-60"),
+    (-80.0, "-80"),
+];
 
 /// Zeitkonstante der Spektrumglaettung beim Ansteigen in Sekunden.
 pub const ATTACK_S: f32 = 0.04;
@@ -161,7 +166,8 @@ fn eq_spec(field: usize) -> Option<KnobSpec> {
 
 /// Text fuer den Hinweis an einem Knoten: "Peak 2  1,5 kHz  +3,0 dB  Q 1,00".
 pub fn tooltip(name: &str, band: &BandSetting) -> String {
-    let part = |field: usize, value: f32| eq_spec(field).map_or_else(String::new, |s| s.format(value));
+    let part =
+        |field: usize, value: f32| eq_spec(field).map_or_else(String::new, |s| s.format(value));
     let mut text = format!(
         "{name}  {}  {}  Q {}",
         part(0, band.freq),
@@ -185,7 +191,11 @@ pub fn bins_to_columns(bins: &[f32], sample_rate: f32, out: &mut [f32]) {
     }
     let level = |i: usize| {
         let v = bins.get(i).copied().unwrap_or(SPEC_MIN_DB);
-        if v.is_finite() { v.clamp(SPEC_MIN_DB, 0.0) } else { SPEC_MIN_DB }
+        if v.is_finite() {
+            v.clamp(SPEC_MIN_DB, 0.0)
+        } else {
+            SPEC_MIN_DB
+        }
     };
     let last = bins.len() - 1;
     // Die FFT Groesse ist doppelt so gross wie die Zahl der Bins ohne den letzten.
@@ -395,12 +405,7 @@ mod tests {
             band(BandKind::Peak, 1100.0, 1.0, 6.0, false),
             band(BandKind::HighShelf, 8000.0, 0.7, -3.0, true),
         ];
-        let at = |i: usize| {
-            (
-                x_of_freq(bands[i].freq, w),
-                y_of_gain(bands[i].gain_db, h),
-            )
-        };
+        let at = |i: usize| (x_of_freq(bands[i].freq, w), y_of_gain(bands[i].gain_db, h));
         let (x, y) = at(1);
         assert_eq!(hit_node(&bands, (x, y), w, h), Some(1));
         assert_eq!(hit_node(&bands, (x + 3.0, y - 3.0), w, h), Some(1));
@@ -475,7 +480,11 @@ mod tests {
         for _ in 0..19 {
             s.update(&down, 0.1);
         }
-        assert!(s.levels()[0] < SPEC_MIN_DB + 0.05 * gap, "{}", s.levels()[0]);
+        assert!(
+            s.levels()[0] < SPEC_MIN_DB + 0.05 * gap,
+            "{}",
+            s.levels()[0]
+        );
     }
 
     #[test]
@@ -539,7 +548,10 @@ mod tests {
         let t = tooltip("Peak 2", &b);
         assert_eq!(t, "Peak 2  1,5 kHz  +3,0 dB  Q 1,00");
         let b = band(BandKind::LowShelf, 100.0, 0.707, -6.5, true);
-        assert_eq!(tooltip("Low Shelf", &b), "Low Shelf  100 Hz  -6,5 dB  Q 0,71");
+        assert_eq!(
+            tooltip("Low Shelf", &b),
+            "Low Shelf  100 Hz  -6,5 dB  Q 0,71"
+        );
         let off = band(BandKind::Peak, 1500.0, 1.0, 0.0, false);
         assert!(tooltip("Peak 1", &off).ends_with("(aus)"));
     }

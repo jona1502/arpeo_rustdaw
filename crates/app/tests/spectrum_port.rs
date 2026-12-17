@@ -1,4 +1,4 @@
-//! Die Spektrum Bruecke zwischen Engine Abgriff und Oberflaeche (ADR 0047).
+//! Die Spektrum Bruecke zwischen Engine Abgriff und Oberflaeche (ADR 0049).
 
 use rustdaw_analysis::spectrum::BINS;
 use rustdaw_app::spectrum_port::SpectrumPort;

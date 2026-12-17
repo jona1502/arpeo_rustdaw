@@ -403,7 +403,7 @@ pub struct Engine {
     tap: TapWriter,
     /// Leseseite des Abgriffs, bis `take_master_tap` sie abholt.
     master_tap: Option<MasterTap>,
-    /// Die Analyse Sonde fuer das Effektfenster (ADR 0047).
+    /// Die Analyse Sonde fuer das Effektfenster (ADR 0049).
     probe: ProbeControl,
     /// Leseseite der Sonde, bis `take_analysis_tap` sie abholt.
     analysis_tap: Option<AnalysisTap>,
@@ -554,7 +554,7 @@ impl Engine {
         self.master_tap.take()
     }
 
-    /// Abgriff fuer die Spektrum Anzeige eines Insert Platzes (ADR 0047), genau einmal. Er
+    /// Abgriff fuer die Spektrum Anzeige eines Insert Platzes (ADR 0049), genau einmal. Er
     /// schreibt nur, solange ein Platz angefordert ist ([`AnalysisTap::set_request`]).
     pub fn take_analysis_tap(&mut self) -> Option<AnalysisTap> {
         self.analysis_tap.take()

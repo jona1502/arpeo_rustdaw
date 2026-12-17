@@ -10,6 +10,7 @@ use rustdaw_model::{ParamId, Tick, TrackId};
 use rustdaw_protocol::{Command, Event};
 
 use crate::fx_params::FxKind;
+use crate::popup::effect_logic::InsertOwner;
 
 /// Reserviert für die Master Lautstärke: `Command::SetParam` mit diesem Parameter trägt als
 /// `value` die lineare Verstärkung von 0.0 (stumm) bis 2.0 (+6 dB). Das Protokoll hat noch
@@ -63,6 +64,18 @@ pub struct LiveTake {
     /// Paare, die verloren gingen (die Anzeige füllt sie mit Stille, damit der Rest an seinem
     /// Platz bleibt).
     pub lost: u64,
+}
+
+/// Ein Bild der Spektrum Anzeige eines Insert Platzes (ADR 0049). Nur Anzeige: nichts davon
+/// gelangt ins Projekt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpectrumFrame {
+    /// Rate der Engine in Hz.
+    pub sample_rate: f32,
+    /// Pegel in dBFS je FFT Bin (0 Hz bis Nyquist) am Eingang des Platzes.
+    pub pre_db: Vec<f32>,
+    /// Pegel in dBFS je FFT Bin am Ausgang des Platzes.
+    pub post_db: Vec<f32>,
 }
 
 /// Eine live gespielte Note fuer das Instrument einer Spur (ADR 0045). `track` ist der Index der
@@ -121,6 +134,19 @@ pub trait EngineLink: 'static {
     /// Aufnahme oder bevor der erste Block ankam. Wer sie nicht liefert, ignoriert es
     /// (Voreinstellung).
     fn poll_live_take(&mut self) -> Option<LiveTake> {
+        None
+    }
+
+    /// Wählt den Insert Platz, dessen Spektrum ein EQ Fenster zeigt, `None` schaltet den Abgriff
+    /// der Engine aus. Die Oberfläche ruft es nur bei einer Änderung auf und nur, solange ein
+    /// EQ Fenster offen ist. Wer kein Spektrum liefert, ignoriert es (Voreinstellung).
+    fn set_analyzer(&mut self, target: Option<(InsertOwner, usize)>) {
+        let _ = target;
+    }
+
+    /// Das neue Spektrum des gewählten Platzes, `None` ohne neues Bild. Wer keines liefert,
+    /// ignoriert es (Voreinstellung).
+    fn poll_spectrum(&mut self) -> Option<SpectrumFrame> {
         None
     }
 
@@ -234,6 +260,8 @@ mod recording {
         audio_log_saves: usize,
         recorded: Vec<Recorded>,
         live_takes: VecDeque<LiveTake>,
+        analyzers: Vec<Option<(InsertOwner, usize)>>,
+        spectra: VecDeque<SpectrumFrame>,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -268,6 +296,16 @@ mod recording {
 
         pub(crate) fn insert_params(&self) -> Vec<InsertParam> {
             self.0.borrow().insert_params.clone()
+        }
+
+        /// Die Aufrufe von `set_analyzer` in Reihenfolge.
+        pub(crate) fn analyzers(&self) -> Vec<Option<(InsertOwner, usize)>> {
+            self.0.borrow().analyzers.clone()
+        }
+
+        /// Stellt ein Spektrum für `poll_spectrum` bereit.
+        pub(crate) fn push_spectrum(&self, frame: SpectrumFrame) {
+            self.0.borrow_mut().spectra.push_back(frame);
         }
 
         /// Die Aufrufe von `set_live_target` in Reihenfolge.
@@ -369,6 +407,14 @@ mod recording {
 
         fn poll_live_take(&mut self) -> Option<LiveTake> {
             self.0.borrow_mut().live_takes.pop_front()
+        }
+
+        fn set_analyzer(&mut self, target: Option<(InsertOwner, usize)>) {
+            self.0.borrow_mut().analyzers.push(target);
+        }
+
+        fn poll_spectrum(&mut self) -> Option<SpectrumFrame> {
+            self.0.borrow_mut().spectra.pop_front()
         }
 
         fn take_recordings(&mut self) -> Vec<Recorded> {

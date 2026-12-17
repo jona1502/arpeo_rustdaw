@@ -26,7 +26,6 @@ pub mod insert_model;
 pub mod insert_sync;
 pub mod json;
 pub mod live_peaks;
-pub mod spectrum_port;
 pub mod loudness;
 #[cfg(feature = "gui")]
 pub mod loudness_port;
@@ -49,6 +48,7 @@ pub mod record_port;
 pub mod rt_priority;
 #[cfg(feature = "gui")]
 pub mod song_port;
+pub mod spectrum_port;
 #[cfg(feature = "audio")]
 pub mod stream_host;
 pub mod stream_source;

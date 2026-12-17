@@ -48,6 +48,19 @@ const DEFAULT_Y: f32 = 120.0;
 pub const EFFECT_W: f32 = 380.0;
 /// Höhe der Titelleiste in Pixeln.
 pub const EFFECT_TITLE_H: f32 = 30.0;
+/// Breite des EQ Fensters in Pixeln: Platz für Kurve, Spektrum und Beschriftung (ADR 0049).
+pub const EQ_WINDOW_W: f32 = 704.0;
+/// Höhe des EQ Fensters in Pixeln, geschätzt, damit es ganz auf den Bildschirm passt.
+pub const EQ_WINDOW_H: f32 = 690.0;
+
+/// Breite und Höhe des Fensters für den Effekt `effect`. Fenster ohne eigene Größe zählen nur
+/// mit ihrer Titelleiste, ihr Rumpf darf unten herausragen.
+pub fn window_size(effect: &str) -> (f32, f32) {
+    match effect {
+        "EQ" => (EQ_WINDOW_W, EQ_WINDOW_H),
+        _ => (EFFECT_W, EFFECT_TITLE_H),
+    }
+}
 
 /// Was die Ansicht über den Effekt eines Platzes wissen muss.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,9 +102,15 @@ pub fn param_labels(effect: &str) -> &'static [&'static str] {
 /// Setzt die linke obere Ecke so, dass die Titelleiste ganz im Fenster `view` (Breite, Höhe)
 /// liegt. Der Rumpf darf unten herausragen. Ungültige Werte (NaN) landen bei 0.
 pub fn clamp_position(pos: (f32, f32), view: (f32, f32)) -> (f32, f32) {
+    clamp_position_for(pos, view, (EFFECT_W, EFFECT_TITLE_H))
+}
+
+/// Wie [`clamp_position`] für ein Fenster der Größe `size` (Breite, Höhe): es liegt ganz im
+/// Hauptfenster, soweit es hineinpasst, sonst bleibt seine linke obere Ecke bei 0.
+pub fn clamp_position_for(pos: (f32, f32), view: (f32, f32), size: (f32, f32)) -> (f32, f32) {
     let fix = |v: f32| if v.is_nan() { 0.0 } else { v };
-    let max_x = fix((view.0 - EFFECT_W).max(0.0));
-    let max_y = fix((view.1 - EFFECT_TITLE_H).max(0.0));
+    let max_x = fix((view.0 - size.0).max(0.0));
+    let max_y = fix((view.1 - size.1).max(0.0));
     (fix(pos.0).clamp(0.0, max_x), fix(pos.1).clamp(0.0, max_y))
 }
 
@@ -121,6 +140,8 @@ pub struct EffectWindows {
     order: Vec<Key>,
     /// Zuletzt gewählte Position je Platz, auch von geschlossenen Fenstern.
     remembered: HashMap<Key, (f32, f32)>,
+    /// Größe der Fenster, die von der Standardgröße abweichen.
+    sizes: HashMap<Key, (f32, f32)>,
 }
 
 impl EffectWindows {
@@ -138,6 +159,24 @@ impl EffectWindows {
         self.remembered
             .entry(key)
             .or_insert_with(|| clamp_position(default, view));
+    }
+
+    /// Teilt dem Fenster seine Größe mit (siehe [`window_size`]), damit die Position es ganz auf
+    /// den Bildschirm hält.
+    pub fn set_size(&mut self, key: Key, size: (f32, f32)) {
+        if size == (EFFECT_W, EFFECT_TITLE_H) {
+            self.sizes.remove(&key);
+        } else {
+            self.sizes.insert(key, size);
+        }
+    }
+
+    /// Die Größe des Fensters, ohne Angabe die Standardgröße.
+    pub fn size(&self, key: Key) -> (f32, f32) {
+        self.sizes
+            .get(&key)
+            .copied()
+            .unwrap_or((EFFECT_W, EFFECT_TITLE_H))
     }
 
     /// Holt ein offenes Fenster nach vorn. `false`, wenn es nicht offen ist.
@@ -178,13 +217,17 @@ impl EffectWindows {
         if !self.is_open(key) {
             return None;
         }
-        self.remembered.get(&key).map(|&p| clamp_position(p, view))
+        self.remembered
+            .get(&key)
+            .map(|&p| clamp_position_for(p, view, self.size(key)))
     }
 
     /// Verschiebt das Fenster, die Position wird geklemmt und gemerkt.
     pub fn move_to(&mut self, key: Key, pos: (f32, f32), view: (f32, f32)) {
         if self.is_open(key) {
-            self.remembered.insert(key, clamp_position(pos, view));
+            let size = self.size(key);
+            self.remembered
+                .insert(key, clamp_position_for(pos, view, size));
         }
     }
 
@@ -382,5 +425,49 @@ mod tests {
         p.tracks.remove(1);
         assert_eq!(w.sync(&p), [B]);
         assert!(w.keys().is_empty());
+    }
+
+    #[test]
+    fn the_eq_window_is_larger_and_the_others_keep_the_small_size() {
+        assert_eq!(window_size("Comp"), (EFFECT_W, EFFECT_TITLE_H));
+        let (w, h) = window_size("EQ");
+        assert!(
+            w >= 640.0 + 40.0,
+            "Platz fuer die Kurve und ihre Beschriftung: {w}"
+        );
+        assert!(h >= 600.0);
+    }
+
+    #[test]
+    fn a_sized_window_stays_wholly_inside_the_view_when_it_fits() {
+        let size = window_size("EQ");
+        let at = clamp_position_for((9999.0, 9999.0), VIEW, size);
+        assert_eq!(at, (VIEW.0 - size.0, VIEW.1 - size.1));
+        assert_eq!(clamp_position_for((-5.0, -5.0), VIEW, size), (0.0, 0.0));
+        // Ist die Ansicht kleiner als das Fenster, bleibt die Titelleiste erreichbar.
+        let tiny = (500.0, 400.0);
+        assert_eq!(clamp_position_for((300.0, 300.0), tiny, size), (0.0, 0.0));
+        assert_eq!(
+            clamp_position_for((f32::NAN, f32::NAN), VIEW, size),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn windows_remember_their_size_for_the_position() {
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.move_to(A, (900.0, 300.0), VIEW);
+        assert_eq!(w.position(A, VIEW), Some((900.0, 300.0)));
+        w.set_size(A, window_size("EQ"));
+        let (ew, eh) = window_size("EQ");
+        assert_eq!(
+            w.position(A, VIEW),
+            Some((VIEW.0 - ew, 300.0f32.min(VIEW.1 - eh)))
+        );
+        assert_eq!(w.size(A), window_size("EQ"));
+        assert_eq!(w.size(B), (EFFECT_W, EFFECT_TITLE_H));
+        w.move_to(A, (0.0, 9999.0), VIEW);
+        assert_eq!(w.position(A, VIEW), Some((0.0, VIEW.1 - eh)));
     }
 }

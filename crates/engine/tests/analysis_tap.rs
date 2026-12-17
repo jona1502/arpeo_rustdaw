@@ -1,4 +1,4 @@
-//! Der Analyse Abgriff eines Insert Platzes (ADR 0047): Eingang und Ausgang eines Platzes
+//! Der Analyse Abgriff eines Insert Platzes (ADR 0049): Eingang und Ausgang eines Platzes
 //! gehen nur dann in einen Ring, wenn ein Fenster ihn anfordert.
 
 use rustdaw_engine::{Command, InsertKind, InsertTarget, demo_engine};
