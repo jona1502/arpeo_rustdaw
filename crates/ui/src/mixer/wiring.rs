@@ -11,7 +11,7 @@ use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
 use crate::mixer::master::{self, SetMasterSlotEdit};
-use crate::mixer::output::SetOutputEdit;
+use crate::mixer::output::{self, SetOutputEdit};
 use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
@@ -120,7 +120,9 @@ impl MixerEdit {
             MixerEvent::MasterBypass { slot } => {
                 MixerEdit::Master(master::master_bypass_edit(project, slot)?)
             }
-            MixerEvent::Output { .. } => return None,
+            MixerEvent::Output { track, output } => {
+                MixerEdit::Output(output::output_edit(project, track, output)?)
+            }
         };
         Some(edit)
     }
@@ -323,7 +325,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn output_event_routes_the_track_and_rejects_bad_targets() {
         let mut p = drums_and_room();
         let event = MixerEvent::Output {

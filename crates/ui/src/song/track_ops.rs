@@ -168,10 +168,20 @@ impl Edit for DeleteTrackEdit {
 
     fn apply_project(&self, project: &mut Project) {
         project.tracks.retain(|t| t.id != self.track.id);
+        for id in &self.rerouted {
+            if let Some(t) = project.track_mut(*id) {
+                t.output = None;
+            }
+        }
     }
 
     fn revert_project(&self, project: &mut Project) {
         insert_track(project, self.index, &self.track);
+        for id in &self.rerouted {
+            if let Some(t) = project.track_mut(*id) {
+                t.output = Some(self.track.id);
+            }
+        }
     }
 
     fn label(&self) -> String {
@@ -288,10 +298,11 @@ pub fn rename_edit(project: &Project, track: TrackId, raw: &str) -> Option<Renam
 pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit> {
     let index = project.tracks.iter().position(|t| t.id == track)?;
     let track = project.tracks.get(index)?.clone();
+    let rerouted = project.routed_to(track.id);
     Some(DeleteTrackEdit {
         index,
         track,
-        rerouted: Vec::new(),
+        rerouted,
     })
 }
 
@@ -802,7 +813,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn deleting_a_bus_sends_its_tracks_to_the_master_and_undo_reconnects_them() {
         let mut p = mixed();
         let room = id(&p, "Room");

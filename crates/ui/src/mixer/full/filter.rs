@@ -1,8 +1,7 @@
 //! Reiter, Ausgangsfilter und Bus Wahl des Vollbild Mixers ohne gpui.
 //!
-//! Das Modell kennt noch keinen Ausgang je Spur, alle Spuren gehen auf den Master ("Main").
-//! Der Filter "Output" zeigt deshalb für einen Bus die Spuren, die einen Send auf ihn haben,
-//! und den Bus selbst. Die Wahl "Bus" bestimmt, welcher Bus im Reiter Sends hervorgehoben wird.
+//! Der Filter "Output" zeigt für einen Bus die Spuren, deren Ausgang (`Track::output`) auf ihn
+//! zeigt, und den Bus selbst. Die Wahl "Bus" bestimmt, welcher Bus im Reiter Sends hervorgehoben wird.
 
 use rustdaw_model::{Project, Track, TrackId, TrackKind};
 
@@ -95,7 +94,7 @@ pub enum OutputFilter {
     /// Alle Kanalzüge.
     #[default]
     All,
-    /// Nur der Bus und die Spuren mit einem Send auf ihn.
+    /// Nur der Bus und die Spuren, die in ihn ausgeben.
     Bus(TrackId),
 }
 
@@ -147,7 +146,7 @@ pub fn visible_strips(project: &Project, filter: OutputFilter) -> Vec<TrackId> {
         OutputFilter::All => order,
         OutputFilter::Bus(bus) => order
             .into_iter()
-            .filter(|id| *id == bus || project.track(*id).is_some_and(|t| sends_to(t, bus)))
+            .filter(|id| *id == bus || project.track(*id).is_some_and(|t| t.output == Some(bus)))
             .collect(),
     }
 }
@@ -278,7 +277,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn bus_filter_shows_the_tracks_routed_to_it_and_itself() {
         let (mut p, [drums, bass, room, delay]) = project();
         // Drums hat nur einen Send auf Room, das ist kein Ausgang.
