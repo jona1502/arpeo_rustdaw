@@ -39,6 +39,11 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0035 | Akkord Erkennung (Vorschlag) | [0035-akkord-erkennung.md](0035-akkord-erkennung.md) |
 | 0036 | Arpeggiator (Vorschlag) | [0036-arpeggiator.md](0036-arpeggiator.md) |
 | 0037 | Transienten in der Zeitleiste (Vorschlag) | [0037-transienten-in-der-zeitleiste.md](0037-transienten-in-der-zeitleiste.md) |
+| 0038 | Takes und Comping (Vorschlag, braucht Spur A) | [0038-takes-und-comping.md](0038-takes-und-comping.md) |
+| 0039 | Arranger Spur und Scratch Pad (Vorschlag, braucht Spur A) | [0039-arranger-spur-und-scratch-pad.md](0039-arranger-spur-und-scratch-pad.md) |
+| 0040 | Automation (Vorschlag, braucht Spur A) | [0040-automation.md](0040-automation.md) |
+| 0041 | Tempo Spur und Original Tempo pro Clip (Vorschlag, braucht Spur A) | [0041-tempo-spur-und-original-tempo.md](0041-tempo-spur-und-original-tempo.md) |
+| 0042 | Akkord Spur (Vorschlag, braucht Spur A) | [0042-akkord-spur.md](0042-akkord-spur.md) |
 
 ## Vorlage
 
