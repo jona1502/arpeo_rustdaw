@@ -1840,6 +1840,7 @@ mod tests {
         plan.tempo = TempoTable::constant(120.0);
         plan.tracks = vec![PlanTrack::default()];
         let region = AudioRegion {
+            fade: Default::default(),
             start_sample: 5_000,
             len_samples: 3_000,
             source_offset_samples: 0,
@@ -1851,6 +1852,7 @@ mod tests {
             plan.clicks = vec![region];
             // Ein Bereich weit weg, damit der Plan Inhalt hat.
             plan.regions = vec![AudioRegion {
+                fade: Default::default(),
                 start_sample: 100_000,
                 len_samples: 10,
                 audio: Arc::new(ClipAudio::mono(vec![0.0; 10])),
