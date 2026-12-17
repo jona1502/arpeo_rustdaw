@@ -9,8 +9,9 @@
 //! veröffentlicht Generation, Ziel und diese Marke in einem Seqlock. Der Leser verwirft die
 //! veralteten Samples und liefert bis dahin nichts.
 //!
-//! Nicht enthalten: Resampling (die Datei muss die Rate der Engine haben, siehe `sample_rate`)
-//! und andere Formate als WAV.
+//! Formate: WAV über `hound`, FLAC, MP3 und OGG über `symphonia` (siehe `symstream`, Suchen mit
+//! Dekodieren und Verwerfen bis zum Zielframe). Nicht enthalten: Resampling, die Datei muss die
+//! Rate der Engine haben (siehe `sample_rate`).
 
 use std::fs::File;
 use std::io::BufReader;
@@ -23,6 +24,7 @@ use std::time::Duration;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::LoadError;
+use crate::symstream::SymReader;
 
 /// Frames je Dekodierschritt.
 const BLOCK: usize = 2048;
@@ -66,6 +68,84 @@ pub struct StreamReader {
 
 type Wav = hound::WavReader<BufReader<File>>;
 
+/// Eine geöffnete Datei: WAV (`hound`) oder ein anderes Format (`symphonia`).
+enum Source {
+    Wav(Wav),
+    Sym(Box<SymReader>),
+}
+
+fn is_wav(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+}
+
+impl Source {
+    fn open(path: &Path) -> Result<Self, LoadError> {
+        if is_wav(path) {
+            let wav = hound::WavReader::open(path).map_err(|e| match e {
+                hound::Error::IoError(e) => LoadError::Io(e),
+                hound::Error::FormatError(_) => LoadError::Unsupported,
+                other => LoadError::Decode(other.to_string()),
+            })?;
+            let spec = wav.spec();
+            if spec.sample_rate == 0 || spec.channels == 0 {
+                return Err(LoadError::InvalidRate);
+            }
+            Ok(Self::Wav(wav))
+        } else {
+            SymReader::open(path).map(|r| Self::Sym(Box::new(r)))
+        }
+    }
+
+    fn rate(&self) -> u32 {
+        match self {
+            Self::Wav(w) => w.spec().sample_rate,
+            Self::Sym(s) => s.rate(),
+        }
+    }
+
+    fn channels(&self) -> usize {
+        match self {
+            Self::Wav(w) => w.spec().channels as usize,
+            Self::Sym(s) => s.channels(),
+        }
+    }
+
+    /// Länge in Frames.
+    fn frames(&self) -> u64 {
+        match self {
+            Self::Wav(w) => u64::from(w.duration()),
+            Self::Sym(s) => s.frames(),
+        }
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<(), LoadError> {
+        match self {
+            Self::Wav(w) => w
+                .seek(frame as u32)
+                .map_err(|e| LoadError::Decode(e.to_string())),
+            Self::Sym(s) => s.seek(frame),
+        }
+    }
+
+    /// Liest höchstens `frames` Frames ab der Leseposition als `f32` nach `raw` (vorher geleert,
+    /// verschränkt in der Kanalzahl der Datei). Weniger Frames heißen Dateiende oder Fehler.
+    fn read(&mut self, frames: usize, raw: &mut Vec<f32>) -> Result<(), LoadError> {
+        raw.clear();
+        match self {
+            Self::Wav(w) => {
+                let want = frames * w.spec().channels as usize;
+                decode_into(w, want, raw).map_err(|e| LoadError::Decode(e.to_string()))
+            }
+            Self::Sym(s) => {
+                s.read(frames, raw);
+                Ok(())
+            }
+        }
+    }
+}
+
 impl DiskStream {
     /// Öffnet eine WAV Datei und startet den Lese Thread. `prefetch_secs` bestimmt die Größe des
     /// Rings.
@@ -73,23 +153,15 @@ impl DiskStream {
         path: impl AsRef<Path>,
         prefetch_secs: f32,
     ) -> Result<(Self, StreamReader), LoadError> {
-        let wav = hound::WavReader::open(path).map_err(|e| match e {
-            hound::Error::IoError(e) => LoadError::Io(e),
-            hound::Error::FormatError(_) => LoadError::Unsupported,
-            other => LoadError::Decode(other.to_string()),
-        })?;
-        let spec = wav.spec();
-        if spec.sample_rate == 0 || spec.channels == 0 {
-            return Err(LoadError::InvalidRate);
-        }
-        let frames = u64::from(wav.duration());
-        let rate = spec.sample_rate;
+        let source = Source::open(path.as_ref())?;
+        let frames = source.frames();
+        let rate = source.rate();
         let ring_frames = ((prefetch_secs.max(0.0) * rate as f32) as usize).max(2 * BLOCK);
         let (producer, consumer) = RingBuffer::new(ring_frames * 2);
         let shared = Arc::new(Shared::default());
         let worker = Worker {
             shared: Arc::clone(&shared),
-            wav,
+            source,
             ring: producer,
             pos: 0,
             pushed: 0,
@@ -117,13 +189,12 @@ impl DiskStream {
         Ok((stream, reader))
     }
 
-    /// Liest nur den Kopf einer WAV Datei: Rate und Länge in Frames. `None`, wenn sie sich
-    /// nicht als WAV öffnen lässt (dann streamt nichts, die Datei wird ganz geladen).
+    /// Liest nur den Kopf einer Datei: Rate und Länge in Frames. `None`, wenn sie sich nicht
+    /// öffnen lässt oder ihre Länge nicht aus dem Kopf kennt (dann streamt nichts, die Datei
+    /// wird ganz geladen).
     pub fn probe(path: impl AsRef<Path>) -> Option<(u32, u64)> {
-        let wav = hound::WavReader::open(path).ok()?;
-        let spec = wav.spec();
-        (spec.sample_rate != 0 && spec.channels != 0)
-            .then(|| (spec.sample_rate, u64::from(wav.duration())))
+        let source = Source::open(path.as_ref()).ok()?;
+        Some((source.rate(), source.frames()))
     }
 
     /// Springt zu `frame`. Daten davor werden verworfen, bis der Lese Thread am Ziel ist.
@@ -261,7 +332,7 @@ impl StreamReader {
 
 struct Worker {
     shared: Arc<Shared>,
-    wav: Wav,
+    source: Source,
     ring: Producer<f32>,
     pos: u64,
     /// Samples, die in den Ring geschoben wurden.
@@ -293,10 +364,10 @@ impl Worker {
     }
 
     fn seek(&mut self, generation: u64, target: u64) {
-        let total = u64::from(self.wav.duration());
+        let total = self.source.frames();
         self.pos = target.min(total);
         // Fehler lassen die Position stehen; der nächste Block meldet dann das Ende.
-        self.at_end = self.wav.seek(self.pos as u32).is_err() || self.pos >= total;
+        self.at_end = self.source.seek(self.pos).is_err() || self.pos >= total;
         self.gen_seen = generation;
         let sh = &self.shared;
         let s = sh.seq.load(Ordering::Relaxed);
@@ -310,11 +381,10 @@ impl Worker {
     }
 
     fn fill_block(&mut self) {
-        let spec = self.wav.spec();
-        let ch = spec.channels as usize;
-        let left = (u64::from(self.wav.duration()) - self.pos) as usize;
-        let want = BLOCK.min(left) * ch;
-        let ok = decode_into(&mut self.wav, want, &mut self.raw);
+        let total = self.source.frames();
+        let ch = self.source.channels();
+        let want = BLOCK.min((total - self.pos) as usize);
+        let ok = self.source.read(want, &mut self.raw);
         let frames = self.raw.len() / ch;
         let (l, r) = crate::to_stereo(&self.raw[..frames * ch], ch);
         let stereo: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
@@ -323,7 +393,7 @@ impl Worker {
             self.pushed += stereo.len() as u64;
             self.pos += frames as u64;
         }
-        if ok.is_err() || frames < want / ch || self.pos >= u64::from(self.wav.duration()) {
+        if ok.is_err() || frames < want || self.pos >= total {
             self.at_end = true;
             self.shared.eof.store(true, Ordering::Release);
         }
@@ -349,33 +419,25 @@ fn decode_into(wav: &mut Wav, want: usize, raw: &mut Vec<f32>) -> Result<(), hou
     }
 }
 
-/// Liest `frames` Frames ab Frame `start` einer WAV Datei als getrennte Kanäle (bitgleich zu dem,
-/// was der Strom an dieser Stelle liefert). Kürzer, wenn die Datei früher endet, leer hinter
-/// ihrem Ende. Für den Schleifen Kopf im Speicher (ADR 0031), nur auf der Steuerseite.
+/// Liest `frames` Frames ab Frame `start` einer Datei (WAV, FLAC, MP3, OGG) als getrennte Kanäle
+/// (bitgleich zu dem, was der Strom an dieser Stelle liefert). Kürzer, wenn die Datei früher
+/// endet, leer hinter ihrem Ende. Für den Schleifen Kopf im Speicher (ADR 0031), nur auf der
+/// Steuerseite.
 pub fn read_span(
     path: impl AsRef<Path>,
     start: u64,
     frames: usize,
 ) -> Result<(Vec<f32>, Vec<f32>), LoadError> {
-    let mut wav = hound::WavReader::open(path).map_err(|e| match e {
-        hound::Error::IoError(e) => LoadError::Io(e),
-        hound::Error::FormatError(_) => LoadError::Unsupported,
-        other => LoadError::Decode(other.to_string()),
-    })?;
-    let spec = wav.spec();
-    if spec.sample_rate == 0 || spec.channels == 0 {
-        return Err(LoadError::InvalidRate);
-    }
-    let total = u64::from(wav.duration());
+    let mut source = Source::open(path.as_ref())?;
+    let total = source.frames();
     if start >= total {
         return Ok((Vec::new(), Vec::new()));
     }
-    let ch = spec.channels as usize;
+    let ch = source.channels();
     let want = usize::try_from(total - start).map_or(frames, |left| left.min(frames));
-    wav.seek(start as u32)
-        .map_err(|e| LoadError::Decode(e.to_string()))?;
+    source.seek(start)?;
     let mut raw = Vec::with_capacity(want * ch);
-    decode_into(&mut wav, want * ch, &mut raw).map_err(|e| LoadError::Decode(e.to_string()))?;
+    source.read(want, &mut raw)?;
     Ok(crate::to_stereo(&raw[..raw.len() / ch * ch], ch))
 }
 

@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::Path;
 
 mod diskstream;
+mod symstream;
 mod write;
 
 pub use diskstream::{DiskStream, StreamReader, read_span};
