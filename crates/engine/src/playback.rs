@@ -370,7 +370,17 @@ impl Playback {
                     (1.0, 0.0)
                 };
                 if let Some(plan) = self.plan.as_deref() {
-                    mix(plan, self.rate, self.pos, sl, sr, &mut self.mixer, g0, dg);
+                    let may_seek = self.fade_left == 0;
+                    mix(
+                        plan,
+                        self.rate,
+                        self.pos,
+                        sl,
+                        sr,
+                        &mut self.mixer,
+                        (g0, dg),
+                        may_seek,
+                    );
                     mix_clicks(plan, self.rate, self.pos, kl, kr, g0, dg);
                 }
                 self.pos = self.pos.saturating_add(len as u64);
@@ -380,7 +390,16 @@ impl Playback {
                     let g0 = t.gain * (self.fade_left - 1) as f32 / fade;
                     let dg = -t.gain / fade;
                     if let Some(plan) = t.plan.as_deref().or(self.plan.as_deref()) {
-                        mix(plan, self.rate, t.pos, sl, sr, &mut self.mixer, g0, dg);
+                        mix(
+                            plan,
+                            self.rate,
+                            t.pos,
+                            sl,
+                            sr,
+                            &mut self.mixer,
+                            (g0, dg),
+                            false,
+                        );
                         mix_clicks(plan, self.rate, t.pos, kl, kr, g0, dg);
                     }
                     t.pos = t.pos.saturating_add(len as u64);
@@ -449,8 +468,8 @@ fn mix(
     out_l: &mut [f32],
     out_r: &mut [f32],
     mixer: &mut PlanMixer,
-    g0: f32,
-    dg: f32,
+    (g0, dg): (f32, f32),
+    may_seek: bool,
 ) {
     if plan.sample_rate != rate {
         return;
@@ -477,15 +496,8 @@ fn mix(
             continue;
         }
         // Beides ist hoechstens `len`, passt also in usize.
-        let count = (to - from).min(audio_len - src) as usize;
+        let mut count = (to - from).min(audio_len - src) as usize;
         let o = (from - pos) as usize;
-        let s = src as usize;
-        let (Some(al), Some(ar)) = (
-            region.audio.left().get(s..s + count),
-            region.audio.right().get(s..s + count),
-        ) else {
-            continue;
-        };
         let (dl, dr, gl, gr) = if region.track < PLAN_MIX_TRACKS {
             if mixer.is_silent(region.track) {
                 mixer.mark_content(region.track);
@@ -501,6 +513,26 @@ fn mix(
             }
             let (pl, pr) = pan_gains(track.pan, track.gain);
             (&mut *out_l, &mut *out_r, region.gain * pl, region.gain * pr)
+        };
+        // Gestreamte Quellen holen ihre Frames hier, danach laeuft dieselbe Schleife wie aus dem
+        // Speicher: Offset, Pegel und Blenden wirken gleich.
+        let block;
+        let (al, ar) = if let Some(stream) = region.audio.stream() {
+            let Some(b) = stream.fetch(src, count, may_seek) else {
+                continue;
+            };
+            block = b;
+            count = block.left().len();
+            (block.left(), block.right())
+        } else {
+            let s = src as usize;
+            let (Some(al), Some(ar)) = (
+                region.audio.left().get(s..s + count),
+                region.audio.right().get(s..s + count),
+            ) else {
+                continue;
+            };
+            (al, ar)
         };
         let (Some(dl), Some(dr)) = (dl.get_mut(o..o + count), dr.get_mut(o..o + count)) else {
             continue;
