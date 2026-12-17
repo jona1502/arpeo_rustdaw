@@ -8,8 +8,8 @@
 //! neuer Plan über den vorhandenen Weg.
 //!
 //! Die zwei Klick Puffer (Akzent und normal) werden hier einmal synthetisiert, im Thread des
-//! Songs. Die Engine kopiert sie nur sample genau in die Summe vor dem Master (ohne Spur, Fader,
-//! Mute, Solo und Inserts), im Audio Thread entsteht nichts.
+//! Songs. Die Engine kopiert sie nur sample genau hinter Master Kette und Master Abgriff auf den
+//! Ausgang (ohne Spur, Fader, Mute, Solo, Inserts und Lautheit), im Audio Thread entsteht nichts.
 //!
 //! Die Klicks reichen bis zum Songende (oder Ende der Schleife), ohne Clips
 //! [`DEFAULT_SECONDS`], und sind auf [`MAX_CLICKS`] begrenzt.
@@ -142,18 +142,18 @@ mod tests {
         plan.clicks.iter().take(n).map(|c| c.start_sample).collect()
     }
 
-    /// Rendert `frames` Frames ab Play, Latenz des Begrenzers abgezogen, nur links.
+    /// Rendert `frames` Frames ab Play, nur links. Die Klicks liegen hinter dem Begrenzer, ohne seine
+    /// Latenz.
     fn render(plan: Box<Plan>, frames: usize) -> Vec<f32> {
         let (mut engine, mut tx) = demo_engine(SR as f32);
         tx.send(Command::SetMaster(1.0)).unwrap();
         tx.set_plan(plan).unwrap();
         tx.send(Command::Play).unwrap();
-        let latency = engine.latency_samples();
-        let mut out = vec![0.0f32; 2 * (frames + latency)];
+        let mut out = vec![0.0f32; 2 * frames];
         for block in out.chunks_mut(2 * 256) {
             engine.render(block);
         }
-        out.chunks(2).skip(latency).map(|f| f[0]).collect()
+        out.chunks(2).map(|f| f[0]).collect()
     }
 
     fn peak(out: &[f32], from: usize, len: usize) -> f32 {

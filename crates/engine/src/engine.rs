@@ -409,6 +409,9 @@ pub struct Engine {
     // Getrennte Kanaele fuer den Begrenzer, im Konstruktor angelegt.
     buf_l: Vec<f32>,
     buf_r: Vec<f32>,
+    // Klicks des Metronoms, hinter dem Master Abgriff auf den Ausgang gelegt.
+    click_l: Vec<f32>,
+    click_r: Vec<f32>,
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
@@ -472,6 +475,8 @@ impl Engine {
             limiter,
             buf_l: vec![0.0; LIMITER_BLOCK],
             buf_r: vec![0.0; LIMITER_BLOCK],
+            click_l: vec![0.0; LIMITER_BLOCK],
+            click_r: vec![0.0; LIMITER_BLOCK],
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
             mon_l: vec![0.0; LIMITER_BLOCK],
@@ -772,6 +777,8 @@ impl Engine {
         // `take` ersetzt durch einen leeren Vec, das allokiert nicht.
         let mut buf_l = std::mem::take(&mut self.buf_l);
         let mut buf_r = std::mem::take(&mut self.buf_r);
+        let mut click_l = std::mem::take(&mut self.click_l);
+        let mut click_r = std::mem::take(&mut self.click_r);
         let mut scratch_l = std::mem::take(&mut self.scratch_l);
         let mut scratch_r = std::mem::take(&mut self.scratch_r);
         for chunk in frames.chunks_mut(LIMITER_BLOCK) {
@@ -782,6 +789,11 @@ impl Engine {
             let (Some(sl), Some(sr)) = (scratch_l.get_mut(..n), scratch_r.get_mut(..n)) else {
                 break; // wie oben
             };
+            let (Some(cl), Some(cr)) = (click_l.get_mut(..n), click_r.get_mut(..n)) else {
+                break; // wie oben
+            };
+            cl.fill(0.0);
+            cr.fill(0.0);
 
             // Steps im Stueck suchen. Der Zaehler laeuft wie zuvor je Frame, nur die Stimme
             // startet jetzt ueber den Versatz im Sampler statt ueber den Aufruf im Frame.
@@ -849,8 +861,14 @@ impl Engine {
             );
             let mask = self.monitor.pull(ml, mr);
             let monitor = MonitorBlock { mask, l: ml, r: mr };
-            self.playback
-                .render(self.playing, bl, br, monitor, &mut self.rx);
+            self.playback.render(
+                self.playing,
+                bl,
+                br,
+                monitor,
+                (&mut *cl, &mut *cr),
+                &mut self.rx,
+            );
             // Die Plan Spuren messen nach ihrem Fader, je Stueck wie die Spuren.
             self.playback.commit_meters(&mut self.meters, n);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
@@ -863,21 +881,32 @@ impl Engine {
             self.master_inserts
                 .process_keyed(bl, br, &self.key_l, &self.key_r);
             self.limiter.process(bl, br);
-            // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet. Das Meter des
-            // Masters misst genau diesen Ausgang.
-            let mut stats = ChunkStats::default();
+            // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
-                let (l, r) = (sanitize(l), sanitize(r));
-                *frame = [l, r];
-                stats.add(l, r);
+                *frame = [sanitize(l), sanitize(r)];
+            }
+            // Dieselben Frames gehen in den Abgriff fuer LUFS und True Peak, noch ohne die Klicks
+            // des Metronoms: sie sind nur zum Hoeren da und zaehlen nicht in die Lautheit.
+            self.tap.write(chunk);
+            // Klicks hinter Master Kette und Abgriff, auf Vollaussteuerung begrenzt. Ein Sample
+            // ohne Klick bleibt bitgleich. Das Meter des Masters misst genau diesen Ausgang.
+            let mut stats = ChunkStats::default();
+            for ((frame, &kl), &kr) in chunk.iter_mut().zip(cl.iter()).zip(cr.iter()) {
+                if kl != 0.0 {
+                    frame[0] = sanitize(frame[0] + kl).clamp(-1.0, 1.0);
+                }
+                if kr != 0.0 {
+                    frame[1] = sanitize(frame[1] + kr).clamp(-1.0, 1.0);
+                }
+                stats.add(frame[0], frame[1]);
             }
             let master = self.meters.master();
             self.meters.commit(master, &stats, n);
-            // Dieselben Frames gehen in den Abgriff fuer LUFS und True Peak.
-            self.tap.write(chunk);
         }
         self.buf_l = buf_l;
         self.buf_r = buf_r;
+        self.click_l = click_l;
+        self.click_r = click_r;
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
         self.position.write(self.playback.position());
@@ -1746,6 +1775,7 @@ mod tests {
         plan.tempo = TempoTable::constant(120.0);
         plan.tracks = vec![PlanTrack::default()];
         plan.regions = vec![AudioRegion {
+            fade: Default::default(),
             start_sample: 0,
             len_samples: 40_000,
             source_offset_samples: 0,
@@ -1757,6 +1787,7 @@ mod tests {
             let click = Arc::new(ClipAudio::mono(vec![0.9; 1_000]));
             plan.clicks = (0..20)
                 .map(|i| AudioRegion {
+                    fade: Default::default(),
                     start_sample: i * 2_000,
                     len_samples: 1_000,
                     source_offset_samples: 0,
