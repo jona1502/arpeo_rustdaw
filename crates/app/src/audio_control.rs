@@ -686,9 +686,9 @@ impl AudioController {
                     self.complete_restart(opened, handle);
                 } else {
                     self.complete_apply(wanted, opened, handle);
-                    if let (Some(failed), Some(now_open)) =
-                        (fallback_from, self.state.borrow().current.buffer)
-                    {
+                    // Erst kopieren: eine Leihe im `if let` hielte bis zum Ende des Blocks.
+                    let now_open = self.state.borrow().current.buffer;
+                    if let (Some(failed), Some(now_open)) = (fallback_from, now_open) {
                         self.state
                             .borrow_mut()
                             .queue
@@ -989,6 +989,37 @@ mod tests {
         // Und das nächste Anwenden ist wieder möglich.
         c.apply(&before);
         assert!(!wait(&c).is_empty());
+    }
+
+    #[test]
+    fn a_finished_fallback_reports_the_new_buffer_without_a_double_borrow() {
+        let (c, _core, _old) = controller(None);
+        let (_fresh, handle) = new_engine(48_000.0);
+        let opened = Opened {
+            host: "ALSA".into(),
+            device: "Intern".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            buffer: Some(32),
+        };
+        let (reply, started) = std::sync::mpsc::channel();
+        reply.send(Ok((opened, handle))).unwrap();
+        let selection = AudioSelection {
+            buffer: Some(32),
+            ..c.current()
+        };
+        c.state.borrow_mut().apply = Some(PendingApply {
+            reply: started,
+            selection,
+            restart: false,
+            fallback_from: Some(16),
+        });
+        let events = drain(&c);
+        assert!(
+            events.iter().any(|e| matches!(e, AudioEvent::Notice(_))),
+            "{events:?}"
+        );
+        assert_eq!(c.current().buffer, Some(32));
     }
 
     #[test]
