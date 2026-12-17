@@ -174,6 +174,48 @@ pub fn take_of(
     }
 }
 
+/// Neue Spitzenwerte der laufenden Aufnahme für die Anzeige (ADR 0027, Nachtrag Live Clip).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveBatch {
+    /// Songposition des ersten Callbacks in Ticks (ohne Latenzausgleich).
+    pub start_tick: u64,
+    /// Um so viele Mikrosekunden beginnt der Clip früher (wie bei [`Take::lead_micros`]).
+    pub lead_micros: u64,
+    /// Rate der Datei.
+    pub sample_rate: u32,
+    /// Frames je Paar.
+    pub frames_per_peak: u32,
+    /// Die neuen Paare (Minimum, Maximum) seit dem letzten Abruf.
+    pub peaks: Vec<(f32, f32)>,
+    /// Paare, die verloren gingen, weil die Oberfläche zu spät kam.
+    pub lost: u64,
+}
+
+/// Holt die neuen Spitzen von `recording`. `None`, solange der erste Eingabe Callback noch keine
+/// Startposition abgelegt hat (dann gibt es auch noch keine Frames). Nur im Thread der
+/// Oberfläche, nie im Audio Thread.
+pub fn collect_live(
+    recording: &mut Recording,
+    mark: &StartMark,
+    fallback_tick: u64,
+    output_frames: u32,
+) -> Option<LiveBatch> {
+    if !mark.is_set() {
+        return None;
+    }
+    let rate = recording.format().sample_rate;
+    let mut peaks = Vec::new();
+    let lost = recording.drain_peaks(&mut peaks);
+    Some(LiveBatch {
+        start_tick: mark.tick().unwrap_or(fallback_tick),
+        lead_micros: lead_micros(mark.input_micros(), output_frames, rate),
+        sample_rate: rate,
+        frames_per_peak: crate::live_peaks::FRAMES_PER_PEAK as u32,
+        peaks: peaks.into_iter().map(|p| (p.min, p.max)).collect(),
+        lost,
+    })
+}
+
 /// Zustand der Aufnahme auf der Seite der Oberfläche.
 pub struct RecordPort {
     /// Die laufende Aufnahme: Startposition beim Auftrag (gilt, wenn der erste Callback keine
@@ -393,6 +435,14 @@ impl RecordPort {
         });
     }
 
+    /// Die seit dem letzten Aufruf neu berechneten Spitzen der laufenden Aufnahme. `None` ohne
+    /// Aufnahme, vor dem ersten Callback und wenn der Schreiber gerade angelegt wird.
+    pub fn poll_live(&mut self) -> Option<LiveBatch> {
+        let (start_tick, output_frames, _) = self.active?;
+        let mut guard = self.shared.try_lock().ok()?;
+        collect_live(guard.as_mut()?, &self.mark, start_tick, output_frames)
+    }
+
     /// Die seit dem letzten Aufruf beendeten Aufnahmen.
     pub fn take(&mut self) -> Vec<Take> {
         self.done.try_iter().collect()
@@ -402,6 +452,44 @@ impl RecordPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_peaks_wait_for_the_first_callback_then_carry_start_and_lead() {
+        use crate::live_peaks::FRAMES_PER_PEAK;
+        let dir = std::env::temp_dir().join(format!("rustdaw-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fmt = Format {
+            channels: 1,
+            sample_rate: 48_000,
+        };
+        let (mut sink, mut rec) = record::start(&dir.join("l.wav"), fmt, 1 << 16).unwrap();
+        let mark = StartMark::default();
+        assert_eq!(collect_live(&mut rec, &mark, 77, 480), None);
+        mark.set_once(Some(960), 3_000);
+        sink.push(&vec![0.5; FRAMES_PER_PEAK * 2]);
+        let mut peaks = Vec::new();
+        for _ in 0..400 {
+            let b = collect_live(&mut rec, &mark, 77, 480).unwrap();
+            assert_eq!(b.start_tick, 960);
+            assert_eq!(b.lead_micros, 13_000);
+            assert_eq!((b.sample_rate, b.frames_per_peak), (48_000, 256));
+            peaks.extend(b.peaks);
+            if peaks.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(peaks, [(0.5, 0.5), (0.5, 0.5)]);
+        // Ohne lesbare Position gilt der Rückfall.
+        let blind = StartMark::default();
+        blind.set_once(None, 0);
+        assert_eq!(
+            collect_live(&mut rec, &blind, 77, 0).unwrap().start_tick,
+            77
+        );
+        rec.finish().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn the_lead_adds_input_and_output_latency() {
