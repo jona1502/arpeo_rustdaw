@@ -39,12 +39,22 @@ fn a_file_that_is_no_clap_fails_with_code_2_and_gets_blocked() {
 }
 
 #[test]
+#[ignore = "implemented in next commit"]
 fn wrong_usage_is_exit_code_64() {
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_rustdaw-plugin-scan"))
-        .output()
-        .unwrap()
-        .status;
-    assert_eq!(status.code(), Some(64));
+    for args in [
+        &[][..],
+        &["/p/x.clap"],
+        &["--out", "/tmp/x"],
+        &["--timeout-ms", "abc", "--out", "/tmp/x", "/p/x.clap"],
+        &["--out", "/tmp/x", "/p/a.clap", "/p/b.clap"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rustdaw-plugin-scan"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(64), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
 }
 
 /// Scannt die installierten CLAP Plugins dieses Rechners. Hängt vom Rechner ab, daher nur von

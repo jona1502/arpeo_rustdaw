@@ -226,6 +226,14 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn unknown_keys_in_a_block_are_skipped() {
+        let full = encode_scan(&[sample("a", &[])]);
+        let newer = full.replace("end\n", "latency=128\nend\n");
+        assert_eq!(decode_scan(&newer), decode_scan(&full));
+    }
+
+    #[test]
     fn truncated_or_foreign_output_is_refused() {
         let full = encode_scan(&[sample("a", &[])]);
         let cut = &full[..full.len() - "done\n".len()];

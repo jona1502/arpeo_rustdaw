@@ -19,7 +19,9 @@ fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let path = PathBuf::from(path);
-    match scan_clap_file(&path) {
+    // SAFETY: Dieses Programm ist der eigene Scanner Prozess, den `scan_clap_file` verlangt: es
+    // lädt genau eine Datei, schreibt das Ergebnis und endet.
+    match unsafe { scan_clap_file(&path) } {
         Ok(plugins) => {
             let mut out = std::io::stdout().lock();
             if out

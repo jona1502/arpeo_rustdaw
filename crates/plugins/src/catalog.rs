@@ -16,6 +16,13 @@ pub struct RefreshReport {
     pub from_cache: usize,
     /// Dateien, die bei dieser Suche gesperrt wurden, mit Grund.
     pub newly_blocked: Vec<(PathBuf, String)>,
+    /// Dateien, die nicht gescannt werden konnten, weil der Scanner nicht startete, mit Grund.
+    /// Sie werden nicht gesperrt, ein alter Eintrag bleibt stehen.
+    pub not_scanned: Vec<(PathBuf, String)>,
+    /// Dateien, deren Eintrag bei dieser Suche neu geschrieben wurde.
+    pub updated: Vec<PathBuf>,
+    /// Dateien, die aus dem Cache fielen, weil sie nicht mehr da sind.
+    pub removed: Vec<PathBuf>,
 }
 
 /// Bringt `cache` auf den Stand von `files`: unveränderte Dateien (gleicher [`FileStamp`])
@@ -158,6 +165,59 @@ mod tests {
         assert!(cache.unblock(&bad));
         let report = refresh(&mut cache, &files, |_| Ok(vec![]));
         assert_eq!(report.scanned, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_scanner_that_does_not_start_blocks_nothing() {
+        let dir = temp_dir("refresh-spawn");
+        let a = file(&dir, "a.clap");
+        let files = [a.clone()];
+        let mut cache = ScanCache::new();
+        refresh(&mut cache, &files, |_| Ok(vec![sample("a", &[])]));
+        set_mtime(&a, 1_700_000_300);
+        let report = refresh(&mut cache, &files, |_| {
+            Err(ScanFailure::Spawn("fehlt".into()))
+        });
+        assert_eq!(report.not_scanned, vec![(a.clone(), "fehlt".to_owned())]);
+        assert_eq!((report.scanned, report.newly_blocked.len()), (0, 0));
+        assert!(cache.blocked().is_empty());
+        // Der alte Eintrag bleibt stehen, passt aber nicht mehr und wird beim nächsten Mal gescannt.
+        assert_eq!(cache.plugins().len(), 1);
+        let retry = refresh(&mut cache, &files, |_| Ok(vec![]));
+        assert_eq!(retry.scanned, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn duplicate_paths_are_scanned_once() {
+        let dir = temp_dir("refresh-dup");
+        let a = file(&dir, "a.clap");
+        let mut cache = ScanCache::new();
+        let mut calls = 0;
+        let report = refresh(&mut cache, &[a.clone(), a.clone()], |_| {
+            calls += 1;
+            Ok(vec![])
+        });
+        assert_eq!((calls, report.scanned, report.from_cache), (1, 1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_report_names_updated_and_removed_files() {
+        let dir = temp_dir("refresh-report");
+        let a = file(&dir, "a.clap");
+        let b = file(&dir, "b.clap");
+        let mut cache = ScanCache::new();
+        let first = refresh(&mut cache, &[a.clone(), b.clone()], |_| Ok(vec![]));
+        assert_eq!(first.updated, vec![a.clone(), b.clone()]);
+        std::fs::remove_file(&b).unwrap();
+        let second = refresh(&mut cache, &[a.clone(), b.clone()], |_| Ok(vec![]));
+        assert!(second.updated.is_empty());
+        assert_eq!(second.removed, vec![b]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

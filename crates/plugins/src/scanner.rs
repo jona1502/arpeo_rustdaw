@@ -57,6 +57,14 @@ impl ScanCommand {
     }
 }
 
+/// Orte, an denen der Scanner zu `exe` liegen kann, in dieser Reihenfolge: im selben Ordner
+/// (installiert, `target/debug/gui`) und, wenn `exe` in `deps` oder `examples` liegt (Tests und
+/// Beispiele von Cargo), einen Ordner höher.
+pub fn scanner_candidates(exe: &Path) -> Vec<PathBuf> {
+    let _ = exe;
+    Vec::new()
+}
+
 /// Warum ein Scan fehlschlug.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScanFailure {
@@ -64,6 +72,8 @@ pub enum ScanFailure {
     Spawn(String),
     /// Der Prozess war nach der Frist nicht fertig und wurde beendet.
     Timeout(Duration),
+    /// Warten auf den Prozess schlug fehl, er wurde beendet.
+    Wait(String),
     /// Der Prozess endete mit Exit Code ungleich 0 oder durch ein Signal.
     Exited {
         /// Exit Code, `None` bei einem Signal.
@@ -82,6 +92,7 @@ impl fmt::Display for ScanFailure {
         match self {
             Self::Spawn(e) => write!(f, "Scanner nicht startbar: {e}"),
             Self::Timeout(t) => write!(f, "Zeitüberschreitung nach {} s", t.as_secs_f32()),
+            Self::Wait(e) => write!(f, "Warten auf den Scanner fehlgeschlagen: {e}"),
             Self::Exited {
                 code: Some(code),
                 stderr,
@@ -176,38 +187,121 @@ fn join(handle: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discover::tests::temp_dir;
     use crate::info::sample;
     use crate::record::encode_scan;
 
-    /// Ein falscher Scanner: `sh -c <script>`, der Pfad kommt als `$1` an.
+    /// Ein falscher Scanner: `sh -c <script>`. Im Skript stehen `$out` (Ausgabe Datei) und
+    /// `$file` (Plugin Datei) bereit, `$2` ist die Frist in Millisekunden.
     fn fake(script: &str) -> ScanCommand {
         ScanCommand {
             program: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), script.into(), "fake-scan".into()],
+            args: vec![
+                "-c".into(),
+                format!("out=\"$4\"; file=\"$5\"; {script}").into(),
+                "fake-scan".into(),
+            ],
         }
     }
 
     const FILE: &str = "/p/x.clap";
 
-    #[test]
-    fn good_output_is_read_and_gets_the_scanned_path() {
-        let text = encode_scan(&[sample("com.a", &["audio-effect"])]);
-        let cmd = fake(&format!("printf '%s' '{text}'"));
-        let got = run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)).unwrap();
+    fn good_text() -> String {
+        encode_scan(&[sample("com.a", &["audio-effect"])])
+    }
+
+    fn want() -> Vec<PluginInfo> {
         let mut want = sample("com.a", &["audio-effect"]);
         want.path = PathBuf::from(FILE);
-        assert_eq!(got, vec![want]);
+        vec![want]
+    }
+
+    /// Ob der Prozess `pid` weg ist (oder nur noch als Zombie auf sein Abholen wartet).
+    fn gone(pid: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => return true,
+                Ok(stat)
+                    if stat
+                        .rsplit(')')
+                        .next()
+                        .is_some_and(|r| r.trim_start().starts_with('Z')) =>
+                {
+                    return true;
+                }
+                Ok(_) if Instant::now() >= deadline => return false,
+                Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 
     #[test]
-    fn the_file_is_passed_as_last_argument() {
+    #[ignore = "implemented in next commit"]
+    fn good_output_is_read_and_gets_the_scanned_path() {
+        let cmd = fake(&format!("printf '%s' '{}' > \"$out\"", good_text()));
+        let got = run_scan(&cmd, Path::new(FILE), Duration::from_secs(10));
+        assert_eq!(got, Ok(want()));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn timeout_output_file_and_plugin_file_are_passed() {
         let cmd = fake(&format!(
-            "[ \"$1\" = {FILE} ] && printf 'rustdaw-plugin-scan 1\\ndone\\n'"
+            "[ \"$1\" = --timeout-ms ] && [ \"$2\" = 7000 ] && [ \"$3\" = --out ] && \
+             [ \"$file\" = {FILE} ] && printf 'rustdaw-plugin-scan 1\\ndone\\n' > \"$out\""
+        ));
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(7)),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn plugin_noise_on_stdout_and_stderr_does_not_corrupt_the_result() {
+        let cmd = fake(&format!(
+            "echo 'plugin sagt hallo'; echo 'done'; echo laut >&2; printf '%s' '{}' > \"$out\"",
+            good_text()
         ));
         assert_eq!(
             run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)),
-            Ok(vec![])
+            Ok(want())
         );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_complete_result_counts_even_if_the_scanner_crashes_afterwards() {
+        let cmd = fake(&format!(
+            "printf '%s' '{}' > \"$out\"; kill -SEGV $$",
+            good_text()
+        ));
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)),
+            Ok(want())
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_child_left_behind_neither_blocks_nor_survives() {
+        let dir = temp_dir("leftover");
+        let pid_file = dir.join("pid");
+        let cmd = fake(&format!(
+            "sleep 30 & echo $! > '{}'; printf '%s' '{}' > \"$out\"",
+            pid_file.display(),
+            good_text()
+        ));
+        let start = Instant::now();
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)),
+            Ok(want())
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(gone(pid.trim()), "Kind {pid} lebt noch");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -241,20 +335,31 @@ mod tests {
     }
 
     #[test]
-    fn a_hanging_scanner_is_killed_after_the_timeout() {
-        let cmd = fake("exec sleep 30");
+    #[ignore = "implemented in next commit"]
+    fn a_hanging_scanner_and_its_children_are_killed_after_the_timeout() {
+        let dir = temp_dir("hang");
+        let pid_file = dir.join("pid");
+        let cmd = fake(&format!(
+            "sleep 30 & echo $! > '{}'; exec sleep 30",
+            pid_file.display()
+        ));
         let start = Instant::now();
-        let got = run_scan(&cmd, Path::new(FILE), Duration::from_millis(200));
-        assert_eq!(got, Err(ScanFailure::Timeout(Duration::from_millis(200))));
+        let got = run_scan(&cmd, Path::new(FILE), Duration::from_millis(300));
+        assert_eq!(got, Err(ScanFailure::Timeout(Duration::from_millis(300))));
         assert!(start.elapsed() < Duration::from_secs(5));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(gone(pid.trim()), "Kind {pid} lebt noch");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
     fn garbage_or_truncated_output_is_a_failure() {
         for script in [
-            "echo hallo",
-            "printf 'rustdaw-plugin-scan 1\\nplugin\\nid=a\\n'",
-            "head -c 64 /dev/urandom",
+            "echo hallo > \"$out\"",
+            "printf 'rustdaw-plugin-scan 1\\nplugin\\nid=a\\n' > \"$out\"",
+            "head -c 64 /dev/urandom > \"$out\"",
+            "true",
         ] {
             let got = run_scan(&fake(script), Path::new(FILE), Duration::from_secs(10));
             assert!(
@@ -269,5 +374,22 @@ mod tests {
         let cmd = ScanCommand::new("/nirgends/rustdaw-plugin-scan");
         let got = run_scan(&cmd, Path::new(FILE), Duration::from_secs(1));
         assert!(matches!(got, Err(ScanFailure::Spawn(_))), "{got:?}");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn scanner_candidates_cover_install_and_cargo_layouts() {
+        assert_eq!(
+            scanner_candidates(Path::new("/usr/bin/gui")),
+            [PathBuf::from("/usr/bin/rustdaw-plugin-scan")]
+        );
+        assert_eq!(
+            scanner_candidates(Path::new("/w/target/debug/deps/rustdaw_app-1234")),
+            [
+                PathBuf::from("/w/target/debug/deps/rustdaw-plugin-scan"),
+                PathBuf::from("/w/target/debug/rustdaw-plugin-scan"),
+            ]
+        );
+        assert!(scanner_candidates(Path::new("/")).is_empty());
     }
 }

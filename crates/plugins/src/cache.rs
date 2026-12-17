@@ -120,6 +120,23 @@ impl ScanCache {
             .map(|(_, e)| e)
     }
 
+    /// Stempel und Eintrag zu `path`, egal ob er noch passt.
+    pub fn entry(&self, path: &Path) -> Option<(FileStamp, &CacheEntry)> {
+        let _ = path;
+        None
+    }
+
+    /// Alle Pfade im Cache, sortiert.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Vergisst den Eintrag zu `path`. `false`, wenn es keinen gab.
+    pub fn remove(&mut self, path: &Path) -> bool {
+        let _ = path;
+        false
+    }
+
     /// Legt den Eintrag zu `path` ab und ersetzt einen alten.
     pub fn insert(&mut self, path: PathBuf, stamp: FileStamp, entry: CacheEntry) {
         self.entries.insert(path, (stamp, entry));
@@ -390,6 +407,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_broken_entry_drops_alone() {
+        let mut cache = ScanCache::new();
+        cache.insert(
+            PathBuf::from("/p/a.clap"),
+            stamp(1),
+            CacheEntry::Scanned(vec![sample("a", &[])]),
+        );
+        cache.insert(
+            PathBuf::from("/p/c.clap"),
+            stamp(1),
+            CacheEntry::Blocked("x".into()),
+        );
+        let text = cache.render().replacen(
+            "file=/p/c.clap",
+            "file=/p/b.clap\nstamp=kaputt\nplugins=0\nfile=/p/c.clap",
+            1,
+        );
+        let loaded = ScanCache::parse(&text);
+        assert_eq!(loaded.cache, cache);
+        assert!(loaded.warning.is_some_and(|w| w.contains("1 kaputte")));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn entry_paths_and_remove() {
+        let mut cache = ScanCache::new();
+        let a = PathBuf::from("/p/a.clap");
+        cache.insert(a.clone(), stamp(1), CacheEntry::Blocked("x".into()));
+        assert_eq!(
+            cache.entry(&a),
+            Some((stamp(1), &CacheEntry::Blocked("x".into())))
+        );
+        assert_eq!(cache.paths(), vec![a.clone()]);
+        assert!(cache.remove(&a));
+        assert!(!cache.remove(&a));
+        assert_eq!(cache.entry(&a), None);
+    }
+
+    #[test]
     fn blocklist_lists_and_unblocks() {
         let mut cache = ScanCache::new();
         let bad = PathBuf::from("/p/bad.clap");
@@ -415,7 +472,15 @@ mod tests {
             CacheEntry::Scanned(vec![sample("a", &[])]),
         );
         cache.save(&path).unwrap();
+        cache.save(&path).unwrap();
         assert_eq!(ScanCache::load(&path).cache, cache);
+        // Keine temporären Dateien bleiben liegen.
+        let names: Vec<_> = std::fs::read_dir(dir.join("sub"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, ["plugins.cache"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

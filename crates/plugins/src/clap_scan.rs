@@ -14,7 +14,14 @@ use crate::info::{PluginFormat, PluginInfo};
 
 /// Lädt `path` und liefert alle Plugins seiner Plugin Fabrik. Plugins ohne ID werden übergangen.
 /// Die Audio Ports bleiben leer (siehe ADR 0023, braucht eine Instanz und clack-extensions).
-pub fn scan_clap_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
+///
+/// # Safety
+///
+/// Das Laden ruft fremden Code auf (`clap_entry.init` und die Plugin Fabrik), der gegen die
+/// CLAP Regeln verstoßen, abstürzen, hängen oder Speicher des Prozesses beliebig verändern kann.
+/// Das lässt sich vom Host aus nicht absichern. Aufrufen nur in einem eigenen Scanner Prozess,
+/// der nichts anderes tut und nach dem Auslesen endet, nie im Prozess der DAW.
+pub unsafe fn scan_clap_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
     // SAFETY: `PluginEntry::load` öffnet die Bibliothek und ruft ihren `clap_entry.init` auf,
     // also fremden Code, der gegen die CLAP Regeln verstoßen kann. Das lässt sich vom Host aus
     // nicht absichern. Deshalb läuft diese Funktion nur im eigenen Scanner Prozess, der nach dem
@@ -64,8 +71,12 @@ mod tests {
         let dir = temp_dir("notclap");
         let path = dir.join("fake.clap");
         std::fs::write(&path, b"kein ELF").unwrap();
-        assert!(scan_clap_file(&path).is_err());
-        assert!(scan_clap_file(&dir.join("fehlt.clap")).is_err());
+        // SAFETY: Keine der Dateien ist eine Bibliothek, `dlopen` scheitert, bevor fremder Code
+        // läuft. Der Test braucht deshalb keinen eigenen Prozess.
+        unsafe {
+            assert!(scan_clap_file(&path).is_err());
+            assert!(scan_clap_file(&dir.join("fehlt.clap")).is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
