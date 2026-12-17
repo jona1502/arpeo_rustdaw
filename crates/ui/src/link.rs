@@ -58,7 +58,7 @@ pub trait EngineLink: 'static {
     }
 
     /// Wie [`Self::set_insert_param`] für einen Master Platz (ADR 0019, Nachtrag "Master
-    /// Inserts"). Das Effektfenster öffnet noch keine Master Plätze, bis dahin ruft es niemand.
+    /// Inserts"). Das Effektfenster der Master Plätze ruft es für jeden Regler.
     /// Wer keine Effekte hat, ignoriert es (Voreinstellung).
     fn set_master_insert_param(&mut self, slot: usize, kind: FxKind, index: usize, value: f32) {
         let _ = (slot, kind, index, value);
@@ -83,6 +83,7 @@ mod recording {
         queued: VecDeque<Event>,
         loop_ranges: Vec<Option<(Tick, Tick)>>,
         insert_params: Vec<InsertParam>,
+        master_params: Vec<(usize, FxKind, usize, f32)>,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -111,6 +112,10 @@ mod recording {
         }
 
         /// Alle bisher mitgeteilten Reglerwerte der Inserts in Reihenfolge.
+        pub(crate) fn master_params(&self) -> Vec<(usize, FxKind, usize, f32)> {
+            self.0.borrow().master_params.clone()
+        }
+
         pub(crate) fn insert_params(&self) -> Vec<InsertParam> {
             self.0.borrow().insert_params.clone()
         }
@@ -142,6 +147,13 @@ mod recording {
                 .borrow_mut()
                 .insert_params
                 .push((track, slot, kind, index, value));
+        }
+
+        fn set_master_insert_param(&mut self, slot: usize, kind: FxKind, index: usize, value: f32) {
+            self.0
+                .borrow_mut()
+                .master_params
+                .push((slot, kind, index, value));
         }
 
         fn poll(&mut self, sink: &mut dyn FnMut(Event)) {

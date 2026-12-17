@@ -57,6 +57,7 @@ use crate::history_panel::{history_panel, reveal_current};
 use crate::link::EngineLink;
 use crate::master_loudness::{LoudnessPoll, MasterLoudness};
 use crate::meter::MeterState;
+use crate::mixer::InsertChoice;
 use crate::mixer::full::inspector_state::FxSnapshot;
 use crate::mixer::full::view::{FullMixerEvent, FullMixerView};
 use crate::mixer::view::{MixerEvent, MixerView};
@@ -70,7 +71,7 @@ use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
 use crate::piano_roll::wiring::{clip_meter, selected_clip};
 use crate::popup::effect::EffectLayer;
-use crate::popup::effect_logic::{self, EffectInfo, Key};
+use crate::popup::effect_logic::{self, EffectInfo, InsertOwner, Key};
 use crate::prefs::{MemoryPreferences, Preferences};
 use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
@@ -225,7 +226,12 @@ impl ShellState {
     /// [`EngineLink::set_insert_param`]). Wird nicht aufgezeichnet, die Werte sind Zustand der
     /// Sitzung ([`crate::fx_values`]).
     pub fn set_insert_param(&mut self, key: Key, kind: FxKind, index: usize, value: f32) {
-        self.link.set_insert_param(key.0, key.1, kind, index, value);
+        match key.0 {
+            InsertOwner::Track(track) => {
+                self.link.set_insert_param(track, key.1, kind, index, value)
+            }
+            InsertOwner::Master => {} // stub
+        }
     }
 
     /// Gibt alle Standardwerte der Art `kind` an die Engine, nach dem Zurücksetzen eines Fensters.
@@ -545,7 +551,9 @@ impl Shell {
                 }
                 SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
-                SongEvent::OpenEffect { track, slot } => shell.effects.request((*track, *slot)),
+                SongEvent::OpenEffect { track, slot } => {
+                    shell.effects.request((InsertOwner::Track(*track), *slot))
+                }
                 SongEvent::Seek(tick) => shell.seek(*tick, cx),
                 SongEvent::TrackView(view) => shell.prefs.set_track_view(*view),
             }
@@ -1480,7 +1488,12 @@ impl Shell {
     fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
         if let MixerEvent::OpenEffect { track, slot } = *event {
             // Das Fenster entsteht beim nächsten Zeichnen, dort gibt es das gpui Fenster.
-            self.effects.request((track, slot));
+            self.effects.request((InsertOwner::Track(track), slot));
+            cx.notify();
+            return;
+        }
+        if let MixerEvent::OpenMasterEffect { slot } = *event {
+            self.effects.request((InsertOwner::Master, slot));
             cx.notify();
             return;
         }
@@ -1523,7 +1536,11 @@ impl Shell {
 
     /// Legt den Bypass des Effekts im Platz `key` um, ein Undo Schritt wie in der Spurliste.
     pub(crate) fn effect_bypass(&mut self, key: Key, cx: &mut Context<Self>) {
-        let edit = inserts::bypass_edit(self.song_page.read(cx).project(), key.0, key.1);
+        let InsertOwner::Track(track) = key.0 else {
+            self.apply_mixer(&MixerEvent::MasterBypass { slot: key.1 }, cx);
+            return;
+        };
+        let edit = inserts::bypass_edit(self.song_page.read(cx).project(), track, key.1);
         if let Some(edit) = edit {
             self.apply_slot_edit(edit, cx);
         }
@@ -1532,7 +1549,15 @@ impl Shell {
     /// Entfernt den Effekt im Platz `key`, ein Undo Schritt. Das Fenster schließt beim nächsten
     /// Zeichnen, weil der Platz dann leer ist.
     pub(crate) fn effect_remove(&mut self, key: Key, cx: &mut Context<Self>) {
-        let edit = inserts::remove_edit(self.song_page.read(cx).project(), key.0, key.1);
+        let InsertOwner::Track(track) = key.0 else {
+            let event = MixerEvent::MasterInsert {
+                slot: key.1,
+                choice: InsertChoice::Remove,
+            };
+            self.apply_mixer(&event, cx);
+            return;
+        };
+        let edit = inserts::remove_edit(self.song_page.read(cx).project(), track, key.1);
         if let Some(edit) = edit {
             self.apply_slot_edit(edit, cx);
         }
@@ -2420,7 +2445,7 @@ mod tests {
     fn insert_knob_values_go_to_the_link() {
         let probe = RecordingLink::new();
         let mut state = ShellState::new(Box::new(probe.clone()));
-        state.set_insert_param((TrackId(3), 2), FxKind::Delay, 1, 0.4);
+        state.set_insert_param((InsertOwner::Track(TrackId(3)), 2), FxKind::Delay, 1, 0.4);
         assert_eq!(
             probe.insert_params(),
             vec![(TrackId(3), 2, FxKind::Delay, 1, 0.4)]
@@ -2430,10 +2455,19 @@ mod tests {
     }
 
     #[test]
+    fn master_knob_values_go_to_the_master_call() {
+        let probe = RecordingLink::new();
+        let mut state = ShellState::new(Box::new(probe.clone()));
+        state.set_insert_param((InsertOwner::Master, 4), FxKind::Delay, 1, 0.4);
+        assert_eq!(probe.master_params(), vec![(4, FxKind::Delay, 1, 0.4)]);
+        assert!(probe.insert_params().is_empty(), "nicht der Spur Weg");
+    }
+
+    #[test]
     fn resetting_an_effect_sends_every_default() {
         let probe = RecordingLink::new();
         let mut state = ShellState::new(Box::new(probe.clone()));
-        state.reset_insert_params((TrackId(1), 9), FxKind::Reverb);
+        state.reset_insert_params((InsertOwner::Track(TrackId(1)), 9), FxKind::Reverb);
         let sent = probe.insert_params();
         assert_eq!(sent.len(), FxKind::Reverb.param_count());
         for (index, &(track, slot, kind, i, value)) in sent.iter().enumerate() {

@@ -41,7 +41,7 @@ use crate::mixer::full::rows::{db_label, pan_label};
 use crate::mixer::full::view::{FullMixerEvent, FullMixerView};
 use crate::mixer::view::MixerEvent;
 use crate::mixer::{clamp_pan, full::rows::first_free_send};
-use crate::popup::effect_logic::Key;
+use crate::popup::effect_logic::{InsertOwner, Key};
 use crate::song::inserts::ChipAction;
 use crate::song::sends::{can_have_sends, send_targets};
 use crate::song::slot_widgets::{SlotHost, insert_slot_row};
@@ -179,7 +179,7 @@ impl FullMixerView {
         self.inspector.fx = fx;
         if let Some(tab) = &self.inspector.knobs
             && let Some(values) = self.inspector.fx.values(tab.key.1, tab.kind)
-            && self.inspector.fx.track == Some(tab.key.0)
+            && self.inspector.fx.track == tab.key.0.track()
         {
             for (index, knob) in &tab.knobs {
                 if let Some(&value) = values.get(*index) {
@@ -251,7 +251,7 @@ impl FullMixerView {
         }
         let fallback;
         let values = match self.inspector.fx.values(key.1, kind) {
-            Some(v) if self.inspector.fx.track == Some(key.0) => v,
+            Some(v) if self.inspector.fx.track == key.0.track() => v,
             _ => {
                 fallback = defaults(kind);
                 &fallback
@@ -896,7 +896,7 @@ fn effect_panel(
             .child(open_button)
             .into_any_element();
     };
-    let key = (id, slot);
+    let key = (InsertOwner::Track(id), slot);
     if kind == FxKind::Eq {
         let fallback;
         let values = match mixer.inspector.fx.values(slot, kind) {

@@ -144,8 +144,14 @@ mod tests {
     use crate::fx_params::EQ_BANDS;
     use rustdaw_model::TrackId;
 
-    const A: Key = (TrackId(0), 1);
-    const B: Key = (TrackId(1), 0);
+    const A: Key = (
+        crate::popup::effect_logic::InsertOwner::Track(TrackId(0)),
+        1,
+    );
+    const B: Key = (
+        crate::popup::effect_logic::InsertOwner::Track(TrackId(1)),
+        0,
+    );
 
     #[test]
     fn defaults_follow_the_table() {

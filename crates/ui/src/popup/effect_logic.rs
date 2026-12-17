@@ -8,8 +8,37 @@ use std::collections::HashMap;
 
 use rustdaw_model::{Project, Slot, TrackId};
 
-/// Ein Effektfenster gehört zu Spur und Insert Platz (0 bis 9).
-pub type Key = (TrackId, usize);
+/// Wem eine Insert Kette gehört: einer Spur oder dem Master.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InsertOwner {
+    /// Eine Spur.
+    Track(TrackId),
+    /// Der Master.
+    Master,
+}
+
+impl InsertOwner {
+    /// Die Spur, `None` beim Master.
+    pub fn track(self) -> Option<TrackId> {
+        match self {
+            Self::Track(id) => Some(id),
+            Self::Master => None,
+        }
+    }
+}
+
+impl std::fmt::Display for InsertOwner {
+    /// Für Element Ids: die Spurnummer oder "m".
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Track(id) => write!(f, "{}", id.0),
+            Self::Master => f.write_str("m"),
+        }
+    }
+}
+
+/// Ein Effektfenster gehört zu Besitzer und Insert Platz (0 bis 9).
+pub type Key = (InsertOwner, usize);
 
 /// Versatz neuer Fenster gegeneinander in Pixeln.
 const CASCADE: f32 = 28.0;
@@ -68,12 +97,18 @@ pub fn clamp_position(pos: (f32, f32), view: (f32, f32)) -> (f32, f32) {
 
 /// Die Angaben zum Effekt am Platz `key`, `None` bei fehlender Spur oder freiem Platz.
 pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
-    let Slot::Plugin { name, bypass } = project.track(key.0)?.inserts.get(key.1)? else {
+    let (owner_name, slots) = match key.0 {
+        InsertOwner::Track(id) => {
+            let track = project.track(id)?;
+            (track.name.as_str(), &track.inserts)
+        }
+        InsertOwner::Master => return None, // stub
+    };
+    let Slot::Plugin { name, bypass } = slots.get(key.1)? else {
         return None;
     };
-    let track = project.track(key.0)?;
     Some(EffectInfo {
-        title: effect_title(&track.name, key.1, name),
+        title: effect_title(owner_name, key.1, name),
         effect: name.clone(),
         bypass: *bypass,
     })
@@ -173,8 +208,8 @@ mod tests {
     use rustdaw_model::{Rgb, Track, TrackKind};
 
     const VIEW: (f32, f32) = (1280.0, 800.0);
-    const A: Key = (TrackId(0), 2);
-    const B: Key = (TrackId(1), 0);
+    const A: Key = (InsertOwner::Track(TrackId(0)), 2);
+    const B: Key = (InsertOwner::Track(TrackId(1)), 0);
 
     fn project() -> Project {
         let mut p = Project::new("T");
@@ -239,9 +274,29 @@ mod tests {
         assert_eq!(i.effect, "EQ");
         assert!(!i.bypass);
         assert!(info(&p, B).expect("belegt").bypass);
-        assert_eq!(info(&p, (TrackId(0), 3)), None);
-        assert_eq!(info(&p, (TrackId(9), 0)), None);
-        assert_eq!(info(&p, (TrackId(0), 99)), None);
+        assert_eq!(info(&p, (InsertOwner::Track(TrackId(0)), 3)), None);
+        assert_eq!(info(&p, (InsertOwner::Track(TrackId(9)), 0)), None);
+        assert_eq!(info(&p, (InsertOwner::Track(TrackId(0)), 99)), None);
+    }
+
+    #[test]
+    fn master_slots_open_as_master_windows() {
+        let mut p = project();
+        p.master_inserts[3] = Slot::Plugin {
+            name: "Limiter".into(),
+            bypass: true,
+        };
+        let m: Key = (InsertOwner::Master, 3);
+        let i = info(&p, m).expect("belegt");
+        assert_eq!(i.title, "Master \u{b7} Insert D \u{b7} Limiter");
+        assert!(i.bypass);
+        assert_eq!(info(&p, (InsertOwner::Master, 4)), None);
+        let mut w = EffectWindows::default();
+        w.open(A, VIEW);
+        w.open(m, VIEW);
+        assert_eq!(w.keys(), [A, m]);
+        p.master_inserts[3] = Slot::Empty;
+        assert_eq!(w.sync(&p), [m]);
     }
 
     #[test]
@@ -263,7 +318,7 @@ mod tests {
         w.open(B, VIEW);
         assert!(w.focus(A));
         assert_eq!(w.top(), Some(A));
-        assert!(!w.focus((TrackId(5), 5)));
+        assert!(!w.focus((InsertOwner::Track(TrackId(5)), 5)));
         assert!(w.close(A));
         assert!(!w.close(A));
         assert!(!w.is_open(A));
