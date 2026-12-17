@@ -4,6 +4,7 @@
 //! [`StreamHost`]. Die Oberfläche stößt nur an und holt später die fertigen Aufnahmen ab.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -28,8 +29,16 @@ pub fn ring_capacity(rate: u32, channels: u16) -> usize {
 
 /// Der Hinweis zu einer beendeten Aufnahme: verlorene Samples und ein Fehler des Eingabestreams.
 pub fn note_of(dropped: u64, stream_failed: bool) -> Option<String> {
-    let _ = (dropped, stream_failed);
-    None
+    let mut parts = Vec::new();
+    if dropped > 0 {
+        parts.push(format!("{dropped} Samples verloren (Schreiber zu langsam)"));
+    }
+    if stream_failed {
+        parts.push(
+            "der Eingabestream meldete einen Fehler, die Aufnahme kann Lücken haben".to_owned(),
+        );
+    }
+    (!parts.is_empty()).then(|| format!("Aufnahme: {}", parts.join(", ")))
 }
 
 /// Die [`Take`] zu einem Ergebnis des Schreibers.
@@ -58,6 +67,9 @@ pub struct RecordPort {
     active: Option<u64>,
     /// Die laufende Aufnahme, vom Start Auftrag gefüllt, vom Stopp Auftrag geleert.
     shared: Arc<Mutex<Option<Recording>>>,
+    /// Vom Fehler Callback des Eingabestreams gesetzt, ein Atomic, damit der Callback weder
+    /// sperrt noch allokiert.
+    failed: Arc<AtomicBool>,
     done_tx: Sender<Take>,
     done: Receiver<Take>,
 }
@@ -68,6 +80,7 @@ impl Default for RecordPort {
         Self {
             active: None,
             shared: Arc::default(),
+            failed: Arc::default(),
             done_tx,
             done,
         }
@@ -82,6 +95,8 @@ impl RecordPort {
             return;
         }
         self.active = Some(start_tick);
+        self.failed.store(false, Ordering::Relaxed);
+        let failed = Arc::clone(&self.failed);
         let shared = Arc::clone(&self.shared);
         let done = self.done_tx.clone();
         host.run(move |slot| {
@@ -116,9 +131,10 @@ impl RecordPort {
                     ),
                 }
             };
-            // Im Audio Thread nur zählen wäre Sache der Gesundheit des Ausgangs, hier genügt
-            // es, den Fehler nicht zu verschlucken: er endet den Stream, die Datei bleibt.
-            match open_input(input.as_deref(), Some(rate), make, |_err| {}) {
+            // Der Fehler Callback setzt nur ein Flag (kein Text, keine Sperre). Die Oberfläche
+            // meldet es mit der fertigen Aufnahme, die Datei enthält, was ankam.
+            let on_error = move |_err: cpal::Error| failed.store(true, Ordering::Relaxed);
+            match open_input(input.as_deref(), Some(rate), make, on_error) {
                 Ok((stream, Some(recording))) => {
                     slot.set_input(stream);
                     if let Ok(mut guard) = shared.lock() {
@@ -137,13 +153,18 @@ impl RecordPort {
             return;
         };
         let shared = Arc::clone(&self.shared);
+        let failed = Arc::clone(&self.failed);
         let done = self.done_tx.clone();
         host.run(move |slot| {
             // Erst der Stream, dann der Schreiber: kein Block geht nach dem Abschluss verloren.
             slot.stop_input();
             let recording = shared.lock().ok().and_then(|mut g| g.take());
             if let Some(recording) = recording {
-                let _ = done.send(take_of(recording.finish(), start_tick, false));
+                let _ = done.send(take_of(
+                    recording.finish(),
+                    start_tick,
+                    failed.load(Ordering::Relaxed),
+                ));
             }
         });
     }
