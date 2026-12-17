@@ -2,12 +2,13 @@
 //! Mithören geschaltet hat, und was davon die Engine hören soll.
 //!
 //! Der Schalter ist reiner Oberflächen Zustand (das Modell kennt ihn nicht, er wird nicht
-//! gespeichert und hat kein Undo). Gehört wird nur, wenn die Spur auch scharf ist: nimmt jemand
-//! die Aufnahme Taste weg, verstummt das Monitoring, ohne dass der Schalter fällt.
+//! gespeichert und hat kein Undo). Gehört wird jede Spur mit "I", unabhängig von der
+//! Aufnahme Taste (wie in anderen DAWs, Nachtrag in ADR 0027). Der Schalter sitzt auf jeder
+//! Audio Spur im Spurkopf, im Dock Mixer und im Voll Mixer, alle lesen denselben Zustand.
 
 use std::collections::HashSet;
 
-use rustdaw_model::{Project, TrackId};
+use rustdaw_model::{Project, Track, TrackId, TrackKind};
 
 /// Schalter und zuletzt an die Engine gemeldeter Stand.
 #[derive(Debug, Default)]
@@ -30,7 +31,7 @@ impl MonitorState {
         }
     }
 
-    /// Ob "I" der Spur an ist, auch wenn sie nicht scharf ist.
+    /// Ob "I" der Spur an ist.
     pub fn is_on(&self, track: TrackId) -> bool {
         self.on.contains(&track)
     }
@@ -41,7 +42,7 @@ impl MonitorState {
     }
 
     /// Die Änderungen `(Index der Plan Spur, an)`, die die Engine für `project` noch braucht.
-    /// Gehört wird eine Spur mit "I" und `rec_arm`. Spuren, die es nicht mehr gibt, fallen aus
+    /// Gehört wird jede Spur mit "I", ob scharf oder nicht. Spuren, die es nicht mehr gibt, fallen aus
     /// dem Schalter.
     pub fn changes(&mut self, project: &Project) -> Vec<(usize, bool)> {
         self.on
@@ -50,7 +51,7 @@ impl MonitorState {
             .tracks
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.rec_arm && self.on.contains(&t.id))
+            .filter(|(_, t)| self.on.contains(&t.id))
             .map(|(i, _)| i)
             .collect();
         let mut changes: Vec<(usize, bool)> = self
@@ -71,10 +72,18 @@ impl MonitorState {
     }
 }
 
+/// Tooltip des "I" Knopfs in allen drei Ansichten.
+pub const MONITOR_TIP: &str = "Eingang mithören";
+
+/// Ob die Spur einen "I" Knopf bekommt (Spurkopf, Dock Mixer, Voll Mixer).
+pub fn has_monitor_button(track: &Track) -> bool {
+    track.kind == TrackKind::Audio
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Project, Rgb, Track, TrackKind};
+    use rustdaw_model::{Project, Rgb};
 
     fn project(armed: &[bool]) -> Project {
         let mut p = Project::new("t");
@@ -101,32 +110,64 @@ mod tests {
     }
 
     #[test]
-    fn only_armed_tracks_with_the_switch_are_heard_and_changes_are_sent_once() {
-        let p = project(&[true, true, false]);
+    fn tracks_with_the_switch_are_heard_without_arm_and_changes_are_sent_once() {
+        let p = project(&[false, true, false]);
         let (a, b, c) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
         let mut m = MonitorState::default();
         m.toggle(a);
-        m.toggle(c);
-        assert_eq!(m.changes(&p), [(0, true)], "c ist nicht scharf");
+        assert_eq!(
+            m.changes(&p),
+            [(0, true)],
+            "a ist nicht scharf, wird aber gehört"
+        );
         assert!(m.changes(&p).is_empty(), "nichts Neues");
         m.toggle(b);
         assert_eq!(m.changes(&p), [(1, true)]);
         m.toggle(a);
         assert_eq!(m.changes(&p), [(0, false)]);
+        assert!(!m.is_on(c));
+        assert!(m.changes(&p).is_empty(), "c hat keinen Schalter");
     }
 
     #[test]
-    fn disarming_silences_the_monitor_without_dropping_the_switch() {
+    fn arming_and_disarming_does_not_change_what_is_heard() {
         let mut p = project(&[true]);
         let id = p.tracks[0].id;
         let mut m = MonitorState::default();
         m.toggle(id);
         assert_eq!(m.changes(&p), [(0, true)]);
         p.tracks[0].rec_arm = false;
-        assert_eq!(m.changes(&p), [(0, false)]);
+        assert!(m.changes(&p).is_empty());
         assert!(m.is_on(id));
         p.tracks[0].rec_arm = true;
-        assert_eq!(m.changes(&p), [(0, true)]);
+        assert!(m.changes(&p).is_empty());
+    }
+
+    #[test]
+    fn the_switch_is_one_state_for_all_views() {
+        let p = project(&[false, false]);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        let mut m = MonitorState::default();
+        // Ein Klick im Spurkopf, dann im Voll Mixer: jede Ansicht liest `on_set`.
+        m.toggle(a);
+        assert!(m.on_set().contains(&a) && !m.on_set().contains(&b));
+        m.toggle(b);
+        assert!(m.on_set().contains(&a) && m.on_set().contains(&b));
+        m.toggle(a);
+        assert_eq!(m.on_set().iter().copied().collect::<Vec<_>>(), [b]);
+        assert_eq!(m.changes(&p), [(1, true)]);
+    }
+
+    #[test]
+    fn only_audio_tracks_have_the_monitor_button() {
+        for (kind, want) in [
+            (TrackKind::Audio, true),
+            (TrackKind::Midi, false),
+            (TrackKind::Bus, false),
+        ] {
+            let t = Track::new(TrackId(1), "t", Rgb(1, 2, 3), kind);
+            assert_eq!(has_monitor_button(&t), want, "{kind:?}");
+        }
     }
 
     #[test]

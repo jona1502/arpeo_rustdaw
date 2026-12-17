@@ -99,6 +99,8 @@ mod transients;
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SongEvent {
+    /// "I" einer Spur im Spurkopf wurde geklickt. Die Shell schaltet den Zustand um.
+    ToggleMonitor(TrackId),
     /// Die Seite hat ihr Projekt geändert. Der Edit ist schon angewendet, die Shell zeichnet
     /// ihn nur noch in der Historie auf.
     Edit(TrackFlagEdit),
@@ -260,6 +262,8 @@ pub struct SongPage {
     frozen: FrozenTracks,
     /// Die Spuren, deren Datei gerade zu Inhalt und Tempo passt.
     frozen_ids: HashSet<TrackId>,
+    /// Die Spuren mit "I", von der Shell gesetzt (siehe [`crate::monitor::MonitorState`]).
+    monitored: HashSet<TrackId>,
     /// Spuren, die gerade gerendert werden.
     freezing: HashSet<TrackId>,
     /// Tempo der Transportleiste, wie es die Shell zuletzt gemeldet hat.
@@ -376,6 +380,7 @@ impl SongPage {
             freezer: Arc::new(NoFreezer),
             frozen: FrozenTracks::new(),
             frozen_ids: HashSet::new(),
+            monitored: HashSet::new(),
             freezing: HashSet::new(),
             tempo_bpm: 120.0,
             project,
@@ -899,6 +904,14 @@ impl SongPage {
     pub fn set_send_window(&mut self, window: SlotWindow, cx: &mut Context<Self>) {
         if self.send_window != window {
             self.send_window = window;
+            cx.notify();
+        }
+    }
+
+    /// Übernimmt die Spuren mit "I" von der Shell. Zeichnet nur bei Änderung neu.
+    pub fn set_monitored(&mut self, monitored: &HashSet<TrackId>, cx: &mut Context<Self>) {
+        if self.monitored != *monitored {
+            self.monitored.clone_from(monitored);
             cx.notify();
         }
     }
@@ -2004,6 +2017,7 @@ impl Render for SongPage {
             volume_hover: self.volume_hover,
             volume_bounds: Some(&self.volume_bounds),
             frozen: Some(&self.frozen_ids),
+            monitored: Some(&self.monitored),
         };
         let rows = track_list::rows_with_ui(
             &self.project,

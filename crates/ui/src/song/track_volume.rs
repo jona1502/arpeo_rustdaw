@@ -25,14 +25,14 @@ pub const MIN_SLIDER_W: f32 = 40.0;
 pub const SLIDER_PAD_R: f32 = 8.0;
 
 /// Was in der Spalte TRACK neben der Bahn fest belegt ist: Pfeil, Farbquadrat, Abstand zum
-/// Namen, die drei Knöpfe M, S, Rec mit ihren Abständen und der Abstand vor den Knöpfen.
+/// Namen, die vier Knöpfe M, S, Rec, I mit ihren Abständen und der Abstand vor den Knöpfen.
 const FIXED_W: f32 = CHEVRON_PAD_L
     + CHEVRON_W
     + CHEVRON_GAP
     + TRACK_SWATCH
     + TRACK_NAME_GAP
-    + 3.0 * TRACK_BUTTON
-    + 2.0 * TRACK_BUTTON_GAP
+    + 4.0 * TRACK_BUTTON
+    + 3.0 * TRACK_BUTTON_GAP
     + TRACK_BUTTON_PAD_R
     + SLIDER_PAD_R;
 

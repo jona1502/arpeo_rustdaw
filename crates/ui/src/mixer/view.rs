@@ -5,10 +5,11 @@
 //! Edits auf und gibt mit [`MixerView::set_project`] den maßgeblichen Stand zurück.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle,
     Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -92,6 +93,11 @@ impl Render for NameTip {
 /// Änderung, die der Nutzer im Mixer gemacht hat. Die Ansicht hat sie schon angewendet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MixerEvent {
+    /// "I" einer Spur wurde geklickt. Die Shell schaltet den Zustand um.
+    ToggleMonitor {
+        /// Die Spur.
+        track: TrackId,
+    },
     /// Lautstärke einer Spur in dB, `from` ist der Wert vor diesem Schritt.
     Volume {
         /// Die Spur.
@@ -288,6 +294,8 @@ struct OpenStripMenu {
 /// Der Mixer als gpui Ansicht.
 pub struct MixerView {
     project: Arc<Project>,
+    /// Die Spuren mit "I", von der Shell gesetzt.
+    monitored: HashSet<TrackId>,
     theme: Theme,
     /// Pegel, Peak Hold und Clip Anzeigen aller Kanalzüge und des Masters.
     meters: MixerMeters,
@@ -322,6 +330,7 @@ impl MixerView {
             theme,
             meters: MixerMeters::new(),
             meter_views: HashMap::new(),
+            monitored: HashSet::new(),
             faders: HashMap::new(),
             fader_bounds: HashMap::new(),
             pans: HashMap::new(),
@@ -369,6 +378,14 @@ impl MixerView {
             }
         }
         cx.notify();
+    }
+
+    /// Übernimmt die Spuren mit "I" von der Shell. Zeichnet nur bei Änderung neu.
+    pub fn set_monitored(&mut self, monitored: &HashSet<TrackId>, cx: &mut Context<Self>) {
+        if self.monitored != *monitored {
+            self.monitored.clone_from(monitored);
+            cx.notify();
+        }
     }
 
     /// Wechselt das Farbschema.
@@ -1034,6 +1051,43 @@ impl MixerView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(id, flag, cx)))
     }
 
+    /// "I" neben M und S: den Eingang der Audio Spur mithören (ADR 0027).
+    fn monitor_button(&self, id: TrackId, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let button = div()
+            .id(format!("mixer-monitor-{}", id.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(TRACK_BUTTON))
+            .rounded(px(CHIP_RADIUS))
+            .border_1()
+            .cursor_pointer()
+            .text_size(px(FONT_CHIP))
+            .child("I");
+        let button = if self.monitored.contains(&id) {
+            button
+                .bg(Hsla::from(t.status_ok))
+                .border_color(Hsla::from(t.status_ok))
+                .text_color(Hsla::from(t.background))
+        } else {
+            button
+                .bg(Hsla::from(t.control))
+                .border_color(Hsla::from(t.border))
+                .text_color(Hsla::from(t.text))
+        };
+        button
+            .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+            .tooltip(move |_, cx| {
+                cx.new(|_| NameTip(crate::monitor::MONITOR_TIP.into(), t))
+                    .into()
+            })
+            .on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(MixerEvent::ToggleMonitor { track: id })),
+            )
+    }
+
     /// Die Balken Ansicht des Kanalzugs, `None` ist der Master.
     fn meter(&self, key: Option<TrackId>) -> Option<Entity<MeterBars>> {
         self.meter_views.get(&key).cloned()
@@ -1228,7 +1282,10 @@ impl MixerView {
                     .flex()
                     .gap(px(4.0))
                     .child(self.flag_button(track, TrackFlag::Mute, cx))
-                    .child(self.flag_button(track, TrackFlag::Solo, cx)),
+                    .child(self.flag_button(track, TrackFlag::Solo, cx))
+                    .when(crate::monitor::has_monitor_button(track), |row| {
+                        row.child(self.monitor_button(id, cx))
+                    }),
             )
             .child(self.meter_readout(MeterTarget::Track(id), strip_meter, cx))
             .child(

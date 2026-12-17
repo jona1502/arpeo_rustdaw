@@ -52,3 +52,13 @@ Der Nachteil ist etwas mehr Arbeit im Callback, bei zwei Kanälen aus einem Ster
 Die Aufnahme läuft unverändert von Anfang an durch (Vorlauf hörbar, Mithören geht), die Datei behält alles. Beim Start hält die Shell den Bereich fest. Nach dem Stopp kürzt `plan_recording` den Clip jeder scharfen Spur zerstörungsfrei: Beginn, Länge und `offset` kommen über die Tempo Karte aus dem schon um die Latenz verschobenen Dateibeginn (`punch_trim`), es bleibt ein Undo Schritt. Beginnt die Datei im Bereich, bleibt ihr Beginn, endet sie darin, bleibt ihr Ende. Erreicht sie den Punch In nicht (oder beginnt sie nach dem Punch Out), entsteht kein Clip, die Datei bleibt auf der Platte.
 
 **Offen.** Kein automatisches Ein und Ausblenden am Rand, kein Punch mit mehreren Takes.
+
+## Nachtrag: Mithören unabhängig von der Aufnahme Taste
+
+**Entscheidung.** Eine Spur wird mitgehört, sobald ihr "I" an ist, ob sie scharf ist oder nicht (`MonitorState::changes` prüft `rec_arm` nicht mehr). Vorher verstummte das Mithören mit der Aufnahme Taste, und der Knopf erschien nur an scharfen Spuren. Das passt nicht zu dem, wie andere DAWs arbeiten, und man konnte sich nicht vor dem Scharfschalten einpegeln.
+
+Der Knopf "I" sitzt jetzt an jeder Audio Spur (nicht an MIDI und Bussen): im Spurkopf der Song Seite rechts neben der Aufnahme Taste (Tooltip "Eingang mithören"), im Dock Mixer neben M und S und im Voll Mixer neben der Aufnahme Taste. Alle drei lesen und schalten denselben `MonitorState` in der Shell, die ihn nach jedem Klick an die Ansichten zurückgibt, so bleiben sie gleich.
+
+Der Schalter bleibt reiner Zustand der Oberfläche (nicht im Projekt, nicht gespeichert, kein Undo). `model` und `protocol` bleiben unverändert.
+
+**Folge.** Ohne scharfe Spur gibt es keinen Eingangsstrom nur wegen "I": der Eingang läuft wie bisher nur, wenn mitgehört oder aufgenommen wird, ein Mithören ohne Aufnahme öffnet also das Eingabegerät. Rückkopplung bei Lautsprechern liegt wie vorher beim Nutzer.

@@ -664,6 +664,7 @@ impl Shell {
                 SongEvent::Seek(tick) => shell.seek(*tick, cx),
                 SongEvent::TrackView(view) => shell.prefs.set_track_view(*view),
                 SongEvent::FreezeRequest(track) => shell.begin_freeze(*track, cx),
+                SongEvent::ToggleMonitor(track) => shell.toggle_monitor(*track, cx),
             }
             cx.notify();
         });
@@ -714,8 +715,7 @@ impl Shell {
                 } => shell.set_inspector_param(*key, *kind, *index, *value, cx),
                 FullMixerEvent::InspectorOpen(open) => shell.prefs.set_mixer_inspector(*open),
                 FullMixerEvent::ToggleMonitor(track) => {
-                    shell.monitor.toggle(*track);
-                    shell.sync_monitor(cx);
+                    shell.toggle_monitor(*track, cx);
                 }
             },
         );
@@ -1875,6 +1875,12 @@ impl Shell {
     /// Gibt dem Vollbild Mixer die gewählte Spur der Spurliste. Zeichnet nur bei Änderung neu.
     /// Meldet der Engine, welche scharfen Spuren mit "I" mitgehört werden, und zeigt dem Mixer
     /// die Schalter. Nur Änderungen gehen hinaus.
+    /// Schaltet "I" der Spur um (aus Spurkopf, Dock Mixer oder Voll Mixer) und meldet es allen.
+    fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        self.monitor.toggle(track);
+        self.sync_monitor(cx);
+    }
+
     fn sync_monitor(&mut self, cx: &mut Context<Self>) {
         let changes = self.monitor.changes(self.song_page.read(cx).project());
         for (track, on) in changes {
@@ -1883,6 +1889,10 @@ impl Shell {
         let on = self.monitor.on_set().clone();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_monitored(&on, cx));
+        self.mixer
+            .update(cx, |mixer, cx| mixer.set_monitored(&on, cx));
+        self.song_page
+            .update(cx, |page, cx| page.set_monitored(&on, cx));
     }
 
     fn sync_full_mixer_selection(&mut self, cx: &mut Context<Self>) {
@@ -1918,6 +1928,10 @@ impl Shell {
             for step in &plan {
                 self.apply_mixer(step, cx);
             }
+            return;
+        }
+        if let MixerEvent::ToggleMonitor { track } = *event {
+            self.toggle_monitor(track, cx);
             return;
         }
         if let MixerEvent::OpenEffect { track, slot } = *event {
