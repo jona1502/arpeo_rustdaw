@@ -492,19 +492,18 @@ impl Playback {
                 && let Some(step) =
                     self.mixer
                         .next_step(plan, self.pos, self.pos.saturating_add(len as u64))
-            {
-                if let Some(cut) = step_cut(
+                && let Some(cut) = step_cut(
                     self.pos,
                     self.pos.saturating_add(len as u64),
                     step,
                     &mut self.step_hold,
-                ) {
-                    len = len.min(
-                        usize::try_from(cut.saturating_sub(self.pos))
-                            .unwrap_or(usize::MAX)
-                            .max(1),
-                    );
-                }
+                )
+            {
+                len = len.min(
+                    usize::try_from(cut.saturating_sub(self.pos))
+                        .unwrap_or(usize::MAX)
+                        .max(1),
+                );
             }
             let (Some(sl), Some(sr)) = (l.get_mut(off..off + len), r.get_mut(off..off + len))
             else {
