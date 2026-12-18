@@ -14,6 +14,7 @@ pub mod actions;
 pub mod arrange;
 pub mod autolane;
 pub mod autolane_edit;
+pub mod autorec;
 pub mod canvas;
 pub mod chordlane;
 pub mod edit;
