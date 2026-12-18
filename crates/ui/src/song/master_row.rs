@@ -195,7 +195,7 @@ mod tests {
         let p = project();
         let mut collapsed = Collapsed::default();
         collapsed.toggle(p.tracks[1].id);
-        let layout = row_layout(&p, &collapsed);
+        let layout = row_layout(&p, &collapsed, &Default::default());
         for chord in [false, true] {
             for tempo in [false, true] {
                 for scroll in [0.0, 13.0, 90.0] {

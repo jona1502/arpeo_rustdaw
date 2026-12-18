@@ -24,6 +24,10 @@
 //!   gibt), ladende Clips nutzen einen festen Text.
 //! * [`TimelineInput`] hält das Projekt als `Arc`, ein Frame kopiert nur den Zeiger.
 
+mod lanes;
+
+pub use lanes::{LaneInput, LaneTip};
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -73,6 +77,7 @@ use crate::design::{
 };
 use crate::song::clip_load::{ClipLoad, ClipLoads};
 use crate::song::import::armed_audio_tracks;
+use crate::song::wiring::{GAP_TRACK_ID, is_lane_row};
 use crate::theme::{Color, Theme};
 
 /// Abstand der Wellenform vom oberen und unteren Clip Rand in Pixel.
@@ -149,6 +154,8 @@ pub struct TimelineInput {
     pub chords: Option<ChordLaneInput>,
     /// Die Tempo Spur, wenn sie an ist.
     pub tempo: Option<TempoLaneInput>,
+    /// Zustand der Automation Zeilen: Auswahl, Vorschau beim Ziehen, Wert unter dem Zeiger.
+    pub lanes: LaneInput,
 }
 
 /// Was die Tempo Spur zum Zeichnen braucht.
@@ -335,11 +342,19 @@ fn paint_rows(
         .collect();
     let count = project.tracks.len() + input.extra_rows;
     let rows = &*input.rows;
+    // "+ Spur" ist die Platzhalter Zeile, die die Gruppen trennt. Automation Zeilen sind auch
+    // Platzhalter, deshalb zählt ihre Lage und nicht die Art der Spuren.
     let normal = project
         .tracks
         .iter()
-        .filter(|t| t.kind != TrackKind::Bus)
-        .count();
+        .position(|t| t.id == GAP_TRACK_ID)
+        .unwrap_or_else(|| {
+            project
+                .tracks
+                .iter()
+                .filter(|t| t.kind != TrackKind::Bus)
+                .count()
+        });
     let group_ends = group_end_rows(normal, project.tracks.len());
     let range = visible_rows(count, rows, input.scroll_y, rows_h);
     // Der Grund eines gescheiterten Clips unter dem Zeiger, zuletzt gezeichnet, damit kein
@@ -368,6 +383,11 @@ fn paint_rows(
         let Some(track) = project.tracks.get(index) else {
             continue;
         };
+        // Automation Zeilen sind Platzhalter Spuren ohne Clips, sie tragen ihre Lane.
+        if is_lane_row(track.id) {
+            lanes::paint_lane_row(track, (top, row_h), input, viewport, frame, window, cx);
+            continue;
+        }
         for clip in visible_clips(track, viewport) {
             // Ein gezogener Clip wird nur an seinem Ziel gezeichnet.
             if input
@@ -789,6 +809,18 @@ fn paint_tooltip(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_tooltip_with(text, t, t.rec, origin, window, cx);
+}
+
+/// Wie [`paint_tooltip`] mit der Farbe des Rahmens nach Wahl.
+fn paint_tooltip_with(
+    text: &SharedString,
+    t: &Theme,
+    border: Color,
+    origin: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let run = text_run(text.len(), FontWeight::MEDIUM, hsla(t.text));
     let line = window
         .text_system()
@@ -805,7 +837,7 @@ fn paint_tooltip(
         Corners::all(px(CLIP_RADIUS)),
         hsla(t.panel),
         Edges::all(px(1.0)),
-        hsla(t.rec),
+        hsla(border),
         BorderStyle::Solid,
     ));
     // Ein Fehler beim Zeichnen eines Textes ist nicht zu beheben, die Zeitleiste bleibt

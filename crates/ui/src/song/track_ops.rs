@@ -14,7 +14,7 @@
 use std::any::Any;
 use std::ops::Range;
 
-use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
+use rustdaw_model::{AutoTarget, Project, Rgb, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
 use crate::song::track_list::list_tracks;
@@ -324,10 +324,27 @@ pub fn duplicate_edit(
     for clip in &mut copy.clips {
         clip.id = project.next_clip_id();
     }
+    // Die Automation der Kopie gehört der Kopie: neue Kennungen, Ziele auf die neue Spur.
+    for lane in &mut copy.lanes {
+        lane.id = project.next_lane_id();
+        lane.target = retarget(lane.target, copy.id);
+    }
     Some(DuplicateTrackEdit {
         index: index.saturating_add(1),
         track: copy,
     })
+}
+
+/// Das Ziel einer Lane auf eine andere Spur gelegt (beim Duplizieren). Ziele des Masters bleiben.
+fn retarget(target: AutoTarget, track: TrackId) -> AutoTarget {
+    match target {
+        AutoTarget::TrackVolume(_) => AutoTarget::TrackVolume(track),
+        AutoTarget::TrackPan(_) => AutoTarget::TrackPan(track),
+        AutoTarget::TrackMute(_) => AutoTarget::TrackMute(track),
+        AutoTarget::Send { slot, .. } => AutoTarget::Send { track, slot },
+        AutoTarget::Insert { slot, param, .. } => AutoTarget::Insert { track, slot, param },
+        master @ (AutoTarget::MasterVolume | AutoTarget::MasterInsert { .. }) => master,
+    }
 }
 
 /// Die Kennungen in der Reihenfolge der Spurliste (erst normale Spuren, dann Send Spuren).
@@ -454,6 +471,10 @@ pub enum TrackMenuItem {
     Freeze,
     /// Die eingefrorene Spur wieder live spielen.
     Unfreeze,
+    /// Die Automation Zeilen unter der Spur zeigen (ADR 0040).
+    ShowAutomation,
+    /// Die Automation Zeilen unter der Spur verbergen.
+    HideAutomation,
 }
 
 impl TrackMenuItem {
@@ -469,15 +490,22 @@ impl TrackMenuItem {
             Self::Settings => "Spur Einstellungen\u{2026}",
             Self::Freeze => "Spur einfrieren",
             Self::Unfreeze => "Auftauen",
+            Self::ShowAutomation => "Automation zeigen",
+            Self::HideAutomation => "Automation verbergen",
         }
     }
 
-    /// Die Einträge des Menüs einer Spur: die drei festen und darunter je nach Zustand
-    /// "Spur einfrieren" oder "Auftauen".
-    pub fn for_track(frozen: bool) -> Vec<TrackMenuItem> {
+    /// Die Einträge des Menüs einer Spur: die drei festen, die Einstellungen und je nach Zustand
+    /// "Spur einfrieren" oder "Auftauen" und "Automation zeigen" oder "Automation verbergen".
+    pub fn for_track(frozen: bool, automation_shown: bool) -> Vec<TrackMenuItem> {
         let mut items = Self::ALL.to_vec();
         items.push(Self::Settings);
         items.push(if frozen { Self::Unfreeze } else { Self::Freeze });
+        items.push(if automation_shown {
+            Self::HideAutomation
+        } else {
+            Self::ShowAutomation
+        });
         items
     }
 }
@@ -1218,7 +1246,7 @@ mod tests {
     #[test]
     fn the_freeze_entry_follows_the_state_of_the_track() {
         let labels = |frozen| -> Vec<&'static str> {
-            TrackMenuItem::for_track(frozen)
+            TrackMenuItem::for_track(frozen, false)
                 .iter()
                 .map(|i| i.label())
                 .collect()
@@ -1230,7 +1258,8 @@ mod tests {
                 "Duplizieren",
                 "Löschen",
                 "Spur Einstellungen\u{2026}",
-                "Spur einfrieren"
+                "Spur einfrieren",
+                "Automation zeigen"
             ]
         );
         assert_eq!(
@@ -1240,8 +1269,56 @@ mod tests {
                 "Duplizieren",
                 "Löschen",
                 "Spur Einstellungen\u{2026}",
-                "Auftauen"
+                "Auftauen",
+                "Automation zeigen"
             ]
+        );
+    }
+
+    #[test]
+    fn the_automation_entry_follows_the_state_of_the_rows() {
+        let last = |shown| {
+            TrackMenuItem::for_track(false, shown)
+                .last()
+                .map(|i| i.label())
+        };
+        assert_eq!(last(false), Some("Automation zeigen"));
+        assert_eq!(last(true), Some("Automation verbergen"));
+    }
+
+    #[test]
+    fn a_duplicate_owns_its_automation_with_new_ids_and_targets() {
+        use rustdaw_model::{AutoLane, AutoPoint, PointCurve};
+        let mut p = mixed();
+        let bass = id(&p, "Bass");
+        let mut lane_ids = Vec::new();
+        for target in [AutoTarget::TrackVolume(bass), AutoTarget::TrackPan(bass)] {
+            let lane_id = p.next_lane_id();
+            lane_ids.push(lane_id);
+            let mut lane = AutoLane::new(lane_id, target);
+            lane.insert_point(AutoPoint {
+                tick: Tick(480),
+                value: 0.4,
+                curve: PointCurve::Hold,
+            });
+            if let Some(t) = p.track_mut(bass) {
+                t.lanes.push(lane);
+            }
+        }
+        let Some(edit) = duplicate_edit(&mut p, bass, Rgb(1, 2, 3)) else {
+            panic!("kein Edit")
+        };
+        let copy = &edit.track;
+        assert_eq!(copy.lanes.len(), 2);
+        assert_eq!(copy.lanes[0].target, AutoTarget::TrackVolume(copy.id));
+        assert_eq!(copy.lanes[1].target, AutoTarget::TrackPan(copy.id));
+        assert!(copy.lanes.iter().all(|l| !lane_ids.contains(&l.id)));
+        assert_ne!(copy.lanes[0].id, copy.lanes[1].id);
+        assert_eq!(copy.lanes[0].points, p.track(bass).unwrap().lanes[0].points);
+        // Das Original bleibt unberührt.
+        assert_eq!(
+            p.track(bass).unwrap().lanes[0].target,
+            AutoTarget::TrackVolume(bass)
         );
     }
 

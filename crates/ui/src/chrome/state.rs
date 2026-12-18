@@ -190,6 +190,15 @@ impl ChromeState {
         self.project_name == PLACEHOLDER_PROJECT_NAME
     }
 
+    /// Übernimmt die Tempo Karte des Projekts, nur bei Änderung. `true`, wenn sie sich geändert hat.
+    pub fn sync_tempo_map(&mut self, project: &TempoMap) -> bool {
+        if self.tempo_map == *project {
+            return false;
+        }
+        self.tempo_map = project.clone();
+        true
+    }
+
     /// Die Taktart zu Beginn des Songs.
     pub fn time_sig(&self) -> TimeSig {
         self.tempo_map.time_sig_at_bar(1)
@@ -246,6 +255,23 @@ impl ChromeState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_project_tempo_map_is_copied_only_on_change_and_undo_restores_it() {
+        let mut chrome = ChromeState::new(AudioInfo::mock());
+        let mut project = TempoMap::default();
+        assert!(!chrome.sync_tempo_map(&project), "gleich: keine Kopie");
+        project.set_time_sig(3, TimeSig::new(3, 4).unwrap());
+        assert!(chrome.sync_tempo_map(&project));
+        assert_eq!(
+            chrome.tempo_map.time_sig_at_bar(5),
+            TimeSig::new(3, 4).unwrap()
+        );
+        assert!(!chrome.sync_tempo_map(&project));
+        let undone = TempoMap::default();
+        assert!(chrome.sync_tempo_map(&undone));
+        assert_eq!(chrome.tempo_map, undone);
+    }
+
     use super::*;
 
     fn state() -> ChromeState {

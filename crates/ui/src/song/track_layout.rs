@@ -8,8 +8,9 @@ use std::collections::HashSet;
 
 use rustdaw_model::{Project, TrackId};
 
-use super::track_list::{ListRow, list_rows};
-use crate::design::{INSERTS_W, SENDS_W, TRACK_NAME_W, TRACK_ROW_H};
+use super::lane_rows::LanesShown;
+use super::track_list::{ListRow, list_rows_with};
+use crate::design::{INSERTS_W, LANE_ADD_ROW_H, LANE_ROW_H, SENDS_W, TRACK_NAME_W, TRACK_ROW_H};
 use crate::timeline::rows::RowLayout;
 
 /// Höhe einer eingeklappten Spurzeile: Pfeil, Farbe, Name und M, S, Rec bleiben sichtbar.
@@ -70,16 +71,45 @@ impl Collapsed {
 }
 
 /// Die Zeilenhöhen von Spurliste und Zeitleiste in der Reihenfolge der Spurliste: die
-/// normalen Spuren, "+ Spur", die Bus Spuren und "+ Send Spur". Eingeklappte Spuren sind
-/// [`COLLAPSED_ROW_H`] hoch, alles andere `TRACK_ROW_H`.
-pub fn row_layout(project: &Project, collapsed: &Collapsed) -> RowLayout {
-    let heights = list_rows(project)
+/// normalen Spuren, "+ Spur", die Bus Spuren und "+ Send Spur", dazu unter einer Spur in `shown`
+/// ihre Automation Zeilen. Eingeklappte Spuren sind [`COLLAPSED_ROW_H`] hoch, eine Automation
+/// Zeile `LANE_ROW_H`, "+ Lane" `LANE_ADD_ROW_H`, alles andere `TRACK_ROW_H`.
+pub fn row_layout(project: &Project, collapsed: &Collapsed, shown: &LanesShown) -> RowLayout {
+    let heights = list_rows_with(project, shown)
         .into_iter()
         .map(|row| match row {
             ListRow::Track(t) if collapsed.contains(t.id) => COLLAPSED_ROW_H,
+            ListRow::Lane { .. } => LANE_ROW_H,
+            ListRow::AddLane(_) => LANE_ADD_ROW_H,
             _ => TRACK_ROW_H,
         })
         .collect();
+    RowLayout::new(heights, TRACK_ROW_H)
+}
+
+/// Die Zeilenhöhen der Spuren als Blöcke: eine Spur samt ihren Automation Zeilen ist eine Zeile.
+/// Das Ziehen einer Spur setzt sie zwischen zwei Blöcke, nie mitten in die Zeilen einer Spur.
+/// Die Zeilen entsprechen denen von [`list_rows`] (ohne Automation Zeilen), die Höhen sind aber
+/// die der gezeigten Blöcke, damit `nearest_gap` und die Einfügemarke auf der richtigen Höhe
+/// liegen.
+pub fn track_blocks(project: &Project, collapsed: &Collapsed, shown: &LanesShown) -> RowLayout {
+    let mut heights: Vec<f32> = Vec::new();
+    for row in list_rows_with(project, shown) {
+        match row {
+            ListRow::Lane { .. } => {
+                if let Some(last) = heights.last_mut() {
+                    *last += LANE_ROW_H;
+                }
+            }
+            ListRow::AddLane(_) => {
+                if let Some(last) = heights.last_mut() {
+                    *last += LANE_ADD_ROW_H;
+                }
+            }
+            ListRow::Track(t) if collapsed.contains(t.id) => heights.push(COLLAPSED_ROW_H),
+            _ => heights.push(TRACK_ROW_H),
+        }
+    }
     RowLayout::new(heights, TRACK_ROW_H)
 }
 
@@ -416,7 +446,7 @@ mod tests {
         let mut c = Collapsed::default();
         c.toggle(p.tracks[2].id);
         c.toggle(p.tracks[1].id);
-        let l = row_layout(&p, &c);
+        let l = row_layout(&p, &c, &Default::default());
         assert_eq!(l.len(), 5);
         let h: Vec<f32> = (0..5).map(|i| (&l).height(i)).collect();
         assert_eq!(
@@ -434,7 +464,7 @@ mod tests {
     #[test]
     fn nothing_collapsed_gives_uniform_rows() {
         let p = project(&[TrackKind::Audio, TrackKind::Audio]);
-        let l = row_layout(&p, &Collapsed::default());
+        let l = row_layout(&p, &Collapsed::default(), &Default::default());
         assert_eq!(l, RowLayout::uniform(4, TRACK_ROW_H));
     }
 

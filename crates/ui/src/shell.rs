@@ -790,6 +790,9 @@ impl Shell {
                     shell.state.record_tempo((**edit).clone());
                     shell.forward_events(cx);
                 }
+                SongEvent::LaneEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
+                SongEvent::RemoveLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
@@ -996,7 +999,10 @@ impl Shell {
         self.last_poll = now;
         // Der Bereich ändert sich auch beim Ziehen im Lineal, ohne dass die Shell davon hört.
         self.sync_loop_range(cx);
-        let changed = self.state.poll(dt);
+        let mut changed = self.state.poll(dt);
+        // Anzeige folgt der Tempo Karte des Projekts (auch nach Undo, Neu, Laden).
+        let project_tempo = self.song_page.read(cx).project().tempo_map.clone();
+        changed |= self.chrome.sync_tempo_map(&project_tempo);
         self.forward_events(cx);
         self.publish_song(now, cx);
         let waiting_changed = self.sync_clip_loads(now, cx);
