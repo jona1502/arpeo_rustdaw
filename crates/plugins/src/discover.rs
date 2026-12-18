@@ -1,7 +1,8 @@
 //! Suche nach CLAP Dateien nach der CLAP Spezifikation für Linux.
 //!
 //! Gesucht wird in jedem Eintrag von `$CLAP_PATH` (durch `:` getrennt), dann in `~/.clap`,
-//! `/usr/lib/clap` und `/usr/local/lib/clap`, darin rekursiv nach Dateien mit der Endung `.clap`.
+//! `/usr/lib/clap` und `/usr/local/lib/clap`, dann in eigenen Ordnern des Nutzers
+//! ([`clap_search_paths_with`]), darin rekursiv nach Dateien mit der Endung `.clap`.
 //! Symbolische Links werden verfolgt, Schleifen und doppelte Treffer über Links fallen weg.
 //! Läuft nie im Audio Thread.
 
@@ -45,9 +46,31 @@ pub fn clap_search_paths(clap_path: Option<&OsStr>, home: Option<&OsStr>) -> Vec
 
 /// [`clap_search_paths`] aus der Umgebung des Prozesses.
 pub fn default_clap_search_paths() -> Vec<PathBuf> {
-    clap_search_paths(
+    default_clap_search_paths_with(&[])
+}
+
+/// [`clap_search_paths`] mit eigenen Ordnern des Nutzers nach den Standardordnern. Relative
+/// Pfade gelten nicht, Ordner, die schon in der Liste stehen, fallen weg.
+pub fn clap_search_paths_with(
+    clap_path: Option<&OsStr>,
+    home: Option<&OsStr>,
+    custom: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut dirs = clap_search_paths(clap_path, home);
+    for dir in custom {
+        if dir.is_absolute() && !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    dirs
+}
+
+/// [`clap_search_paths_with`] aus der Umgebung des Prozesses.
+pub fn default_clap_search_paths_with(custom: &[PathBuf]) -> Vec<PathBuf> {
+    clap_search_paths_with(
         std::env::var_os("CLAP_PATH").as_deref(),
         std::env::var_os("HOME").as_deref(),
+        custom,
     )
 }
 
@@ -152,6 +175,44 @@ pub(crate) mod tests {
             clap_search_paths(None, None),
             CLAP_SYSTEM_DIRS.map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn custom_dirs_come_after_the_defaults_without_duplicates_or_relative_paths() {
+        let custom = [
+            "/opt/mine",
+            "relativ",
+            "/usr/lib/clap",
+            "/opt/mine",
+            "/opt/other",
+        ]
+        .map(PathBuf::from);
+        let got = clap_search_paths_with(None, Some(OsStr::new("/home/u")), &custom);
+        assert_eq!(
+            got,
+            [
+                "/home/u/.clap",
+                "/usr/lib/clap",
+                "/usr/local/lib/clap",
+                "/opt/mine",
+                "/opt/other"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            clap_search_paths_with(None, None, &[]),
+            clap_search_paths(None, None)
+        );
+    }
+
+    #[test]
+    fn custom_dirs_are_searched() {
+        let root = temp_dir("custom");
+        let a = root.join("mine/a.clap");
+        touch(&a);
+        let dirs = clap_search_paths_with(None, None, &[root.join("mine")]);
+        assert!(find_clap_files(&dirs).contains(&a));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
