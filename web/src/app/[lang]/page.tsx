@@ -1,42 +1,56 @@
+import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { FeatureBlock } from "@/components/site/feature-section";
 import { Button } from "@/components/ui/button";
-import { featureSections } from "@/content/features";
+import { getFeatureSections } from "@/content/features";
+import { localePath } from "@/i18n/config";
+import { getDictionary } from "@/i18n/dictionaries";
+import { pageMetadata } from "@/i18n/metadata";
+import { resolveLocale } from "@/i18n/params";
 
-export default function Home() {
+export async function generateMetadata({
+  params,
+}: PageProps<"/[lang]">): Promise<Metadata> {
+  return pageMetadata(await resolveLocale(params), "/");
+}
+
+export default async function Home({ params }: PageProps<"/[lang]">) {
+  const locale = await resolveLocale(params);
+  const dict = getDictionary(locale);
+  const t = dict.home;
   return (
     <div className="space-y-20">
       <section aria-labelledby="hero-titel" className="space-y-8 pt-4">
         <div className="space-y-5">
-          <p className="text-sm font-medium text-primary">Pre Alpha</p>
+          <p className="text-sm font-medium text-primary">{t.stage}</p>
           <h1
             id="hero-titel"
             className="max-w-3xl text-4xl font-semibold tracking-tight sm:text-5xl"
           >
-            rustdaw – die DAW für Linux
+            {t.title}
           </h1>
-          <p className="max-w-2xl text-lg text-muted-foreground">
-            Schnell eine Idee festhalten, sauber aufnehmen, fertig mischen.
-            Gebaut in Rust, lokal und ohne Konto.
-          </p>
+          <p className="max-w-2xl text-lg text-muted-foreground">{t.lead}</p>
           <div className="flex flex-wrap gap-3">
-            <Button render={<Link href="/download" />} nativeButton={false}>
-              Beta herunterladen
+            <Button
+              render={<Link href={localePath(locale, "/download")} />}
+              nativeButton={false}
+            >
+              {t.ctaDownload}
             </Button>
             <Button
               variant="outline"
-              render={<Link href="/preise" />}
+              render={<Link href={localePath(locale, "/preise")} />}
               nativeButton={false}
             >
-              Preise ansehen
+              {t.ctaPricing}
             </Button>
           </div>
         </div>
         <figure>
           <Image
             src="/design/entwurf-song.png"
-            alt="Design Entwurf der Song Seite von rustdaw: dunkle Oberfläche, acht Spuren mit bunten Wellenformen, Transportleiste oben"
+            alt={t.heroAlt}
             width={1672}
             height={941}
             priority
@@ -44,8 +58,7 @@ export default function Home() {
             className="rounded-xl border border-border shadow-2xl shadow-primary/10"
           />
           <figcaption className="mt-2 text-xs text-muted-foreground">
-            Design Entwurf der Song Seite. Kein Screenshot, die fertige
-            Oberfläche kann abweichen.
+            {t.heroCaption}
           </figcaption>
         </figure>
       </section>
@@ -56,15 +69,17 @@ export default function Home() {
             id="funktionen-titel"
             className="text-3xl font-semibold tracking-tight"
           >
-            Funktionen
+            {t.featuresTitle}
           </h2>
-          <p className="max-w-2xl text-muted-foreground">
-            „läuft“ heißt: auf dem aktuellen Stand gebaut. „geplant“ heißt: noch
-            nicht da.
-          </p>
+          <p className="max-w-2xl text-muted-foreground">{t.featuresLead}</p>
         </div>
-        {featureSections.map((s, i) => (
-          <FeatureBlock key={s.id} section={s} flip={i % 2 === 1} />
+        {getFeatureSections(dict).map((s, i) => (
+          <FeatureBlock
+            key={s.id}
+            section={s}
+            flip={i % 2 === 1}
+            labels={dict.features}
+          />
         ))}
       </section>
 
@@ -73,22 +88,22 @@ export default function Home() {
         className="rounded-xl border border-border bg-card p-8 text-center"
       >
         <h2 id="cta-titel" className="text-2xl font-semibold tracking-tight">
-          Selbst ausprobieren
+          {t.tryTitle}
         </h2>
-        <p className="mx-auto mt-2 max-w-xl text-muted-foreground">
-          Die Beta ist kostenlos und hat alle Funktionen. Die Preise für eine
-          spätere Pro Version sind noch ein Entwurf.
-        </p>
+        <p className="mx-auto mt-2 max-w-xl text-muted-foreground">{t.tryLead}</p>
         <div className="mt-5 flex flex-wrap justify-center gap-3">
-          <Button render={<Link href="/download" />} nativeButton={false}>
-            Beta herunterladen
+          <Button
+            render={<Link href={localePath(locale, "/download")} />}
+            nativeButton={false}
+          >
+            {t.ctaDownload}
           </Button>
           <Button
             variant="outline"
-            render={<Link href="/preise" />}
+            render={<Link href={localePath(locale, "/preise")} />}
             nativeButton={false}
           >
-            Preise
+            {t.tryPricing}
           </Button>
         </div>
       </section>
