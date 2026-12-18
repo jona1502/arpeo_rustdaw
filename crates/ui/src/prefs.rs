@@ -24,6 +24,11 @@ pub trait Preferences {
     fn favorites(&self) -> Vec<PathBuf>;
     /// Merkt die Favoriten, ersetzt die bisherigen.
     fn set_favorites(&self, favorites: &[PathBuf]);
+    /// Eigene Plugin Ordner in ihrer Reihenfolge, ohne Angabe keine. Sie werden nach den
+    /// Standardordnern nach CLAP Plugins durchsucht.
+    fn plugin_dirs(&self) -> Vec<PathBuf>;
+    /// Merkt die eigenen Plugin Ordner, ersetzt die bisherigen.
+    fn set_plugin_dirs(&self, dirs: &[PathBuf]);
     /// Das Theme beim Start, ohne Angabe das dunkle.
     fn theme_mode(&self) -> ThemeMode;
     /// Merkt das Theme.
@@ -72,6 +77,7 @@ pub trait Preferences {
 pub struct MemoryPreferences {
     bpm: Cell<Option<BpmAnswer>>,
     favorites: RefCell<Vec<PathBuf>>,
+    plugin_dirs: RefCell<Vec<PathBuf>>,
     theme: Cell<ThemeMode>,
     auto_bpm: Cell<bool>,
     warp_import: Cell<bool>,
@@ -89,6 +95,7 @@ impl Default for MemoryPreferences {
         Self {
             bpm: Cell::new(None),
             favorites: RefCell::new(Vec::new()),
+            plugin_dirs: RefCell::new(Vec::new()),
             theme: Cell::new(ThemeMode::default()),
             auto_bpm: Cell::new(true),
             warp_import: Cell::new(true),
@@ -118,6 +125,14 @@ impl Preferences for MemoryPreferences {
 
     fn set_favorites(&self, favorites: &[PathBuf]) {
         *self.favorites.borrow_mut() = favorites.to_vec();
+    }
+
+    fn plugin_dirs(&self) -> Vec<PathBuf> {
+        self.plugin_dirs.borrow().clone()
+    }
+
+    fn set_plugin_dirs(&self, dirs: &[PathBuf]) {
+        *self.plugin_dirs.borrow_mut() = dirs.to_vec();
     }
 
     fn theme_mode(&self) -> ThemeMode {
@@ -286,6 +301,21 @@ mod tests {
         assert_eq!(prefs.bpm_answer(), Some(BpmAnswer::Skip));
         prefs.set_bpm_answer(None);
         assert_eq!(prefs.bpm_answer(), None);
+    }
+
+    #[test]
+    fn memory_preferences_keep_plugin_dirs_apart_from_favorites() {
+        let prefs = MemoryPreferences::default();
+        assert!(prefs.plugin_dirs().is_empty());
+        prefs.set_plugin_dirs(&[PathBuf::from("/p"), PathBuf::from("/q")]);
+        prefs.set_favorites(&[PathBuf::from("/f")]);
+        assert_eq!(
+            prefs.plugin_dirs(),
+            [PathBuf::from("/p"), PathBuf::from("/q")]
+        );
+        assert_eq!(prefs.favorites(), [PathBuf::from("/f")]);
+        prefs.set_plugin_dirs(&[]);
+        assert!(prefs.plugin_dirs().is_empty());
     }
 
     #[test]

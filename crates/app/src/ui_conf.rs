@@ -2,7 +2,8 @@
 //!
 //! Eine einfache Schlüssel=Wert Datei nur mit `std`, wie `audio.conf` (siehe [`crate::audio_conf`]):
 //! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen"), `favorite=<Pfad>` (eine Zeile
-//! je Favorit des Browsers in ihrer Reihenfolge) und die Einstellungen `theme` (`dark`, `light`),
+//! je Favorit des Browsers in ihrer Reihenfolge), `plugin_dir=<Pfad>` (eine Zeile je eigenem
+//! Plugin Ordner, nach den Standardordnern durchsucht) und die Einstellungen `theme` (`dark`, `light`),
 //! `auto_bpm`, `warp_import` (Loops beim Import ans Projekt Tempo anpassen) und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`), dazu
 //! die Ansicht der Spurliste mit `track_inserts` und `track_sends` (`on`, `off`) und `track_view`
 //! (`columns`, `sidebar`), sowie `mixer_inspector` (`on`, `off`) für den Inspektor im Vollbild Mixer und `audio_log`
@@ -114,6 +115,8 @@ pub struct UiConf {
     pub bpm_answer: Option<Answer>,
     /// Favoriten des Browsers (`favorite=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
     pub favorites: Vec<PathBuf>,
+    /// Eigene Plugin Ordner (`plugin_dir=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
+    pub plugin_dirs: Vec<PathBuf>,
     /// Theme beim Start (`theme=`), `None` heißt dunkel.
     pub theme: Option<ThemeSetting>,
     /// Auto BPM beim Start (`auto_bpm=on` oder `off`), `None` heißt an.
@@ -184,7 +187,16 @@ pub fn parse(text: &str) -> Loaded {
                     "ui.conf Zeile {line_no}: \"bpm_answer\" ist detect, skip oder leer, übergangen"
                 )),
             },
-            "favorite" => parse_favorite(&mut loaded, number, value),
+            "favorite" => {
+                let mut list = std::mem::take(&mut loaded.conf.favorites);
+                parse_path_line(&mut loaded.warnings, &mut list, "favorite", number, value);
+                loaded.conf.favorites = list;
+            }
+            "plugin_dir" => {
+                let mut list = std::mem::take(&mut loaded.conf.plugin_dirs);
+                parse_path_line(&mut loaded.warnings, &mut list, "plugin_dir", number, value);
+                loaded.conf.plugin_dirs = list;
+            }
             "theme" => match value {
                 "" => loaded.conf.theme = None,
                 "dark" => loaded.conf.theme = Some(ThemeSetting::Dark),
@@ -278,20 +290,26 @@ fn parse_switch(
     }
 }
 
-/// Nimmt einen Favoriten auf: leer wird übergangen, ein relativer Pfad ergibt eine Warnung,
-/// Doppelte fallen weg.
-fn parse_favorite(loaded: &mut Loaded, number: usize, value: &str) {
+/// Nimmt einen Pfad einer Zeile `key=<Pfad>` auf: leer wird übergangen, ein relativer Pfad
+/// ergibt eine Warnung, Doppelte fallen weg.
+fn parse_path_line(
+    warnings: &mut Vec<String>,
+    list: &mut Vec<PathBuf>,
+    key: &str,
+    number: usize,
+    value: &str,
+) {
     if value.is_empty() {
         return;
     }
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        loaded.warnings.push(format!(
-            "ui.conf Zeile {}: \"favorite\" braucht einen absoluten Pfad, übergangen",
+        warnings.push(format!(
+            "ui.conf Zeile {}: \"{key}\" braucht einen absoluten Pfad, übergangen",
             number + 1
         ));
-    } else if !loaded.conf.favorites.contains(&path) {
-        loaded.conf.favorites.push(path);
+    } else if !list.contains(&path) {
+        list.push(path);
     }
 }
 
@@ -311,6 +329,11 @@ pub fn render(conf: &UiConf) -> String {
     let mut text = format!("# Arpeo Oberfläche, leer heißt Standard\nbpm_answer={value}\n");
     for text_path in conf.favorites.iter().filter_map(|p| storable(p)) {
         text.push_str("favorite=");
+        text.push_str(text_path);
+        text.push('\n');
+    }
+    for text_path in conf.plugin_dirs.iter().filter_map(|p| storable(p)) {
+        text.push_str("plugin_dir=");
         text.push_str(text_path);
         text.push('\n');
     }
@@ -515,6 +538,14 @@ mod file_prefs {
             });
         }
 
+        fn plugin_dirs(&self) -> Vec<PathBuf> {
+            self.conf.borrow().plugin_dirs.clone()
+        }
+
+        fn set_plugin_dirs(&self, dirs: &[PathBuf]) {
+            self.update(|conf| conf.plugin_dirs = dirs.to_vec());
+        }
+
         fn theme_mode(&self) -> ThemeMode {
             match self.conf.borrow().theme {
                 Some(ThemeSetting::Light) => ThemeMode::Light,
@@ -669,6 +700,22 @@ mod file_prefs {
             let last = FilePreferences::open(Some(path));
             assert_eq!(last.bpm_answer(), Some(BpmAnswer::Detect));
             assert!(last.favorites().is_empty());
+        }
+
+        #[test]
+        fn plugin_dirs_persist_across_a_restart() {
+            let dir = TempDir::new("prefs-plugin-dirs");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert!(prefs.plugin_dirs().is_empty());
+            prefs.set_plugin_dirs(&[PathBuf::from("/opt/a"), PathBuf::from("/opt/b")]);
+            prefs.set_favorites(&[PathBuf::from("/fav")]);
+            let again = FilePreferences::open(Some(path));
+            assert_eq!(
+                again.plugin_dirs(),
+                [PathBuf::from("/opt/a"), PathBuf::from("/opt/b")]
+            );
+            assert_eq!(again.favorites(), [PathBuf::from("/fav")]);
         }
 
         #[test]
@@ -858,6 +905,21 @@ mod tests {
         let loaded = parse(&render(&original));
         assert_eq!(loaded.conf, original);
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn plugin_dirs_round_trip_apart_from_favorites_and_skip_bad_lines() {
+        let original = UiConf {
+            favorites: favs(&["/fav"]),
+            plugin_dirs: favs(&["/opt/Meine Plugins", "/data/clap"]),
+            ..UiConf::default()
+        };
+        let loaded = parse(&render(&original));
+        assert_eq!(loaded.conf, original);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let loaded = parse("plugin_dir=/a\nplugin_dir=\nplugin_dir=rel\nplugin_dir=/a\n");
+        assert_eq!(loaded.conf.plugin_dirs, favs(&["/a"]));
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
     }
 
     #[test]
