@@ -440,6 +440,54 @@ mod tests {
     }
 
     #[test]
+    fn output_files_live_in_a_private_directory() {
+        let dir = temp_dir("private");
+        let side = dir.join("mode");
+        let cmd = fake(&format!(
+            "stat -c %a \"$(dirname \"$out\")\" > '{}'; printf '%s' '{}' > \"$out\"",
+            side.display(),
+            good_text()
+        ));
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)),
+            Ok(want())
+        );
+        assert_eq!(std::fs::read_to_string(&side).unwrap().trim(), "700");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scanner_gets_a_minimal_environment() {
+        let dir = temp_dir("env");
+        let side = dir.join("env");
+        let cmd = fake(&format!(
+            "env > '{}'; printf '%s' '{}' > \"$out\"",
+            side.display(),
+            good_text()
+        ));
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)),
+            Ok(want())
+        );
+        let env = std::fs::read_to_string(&side).unwrap();
+        let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+        assert!(
+            !names.iter().any(|n| n.starts_with("CARGO")),
+            "Umgebung nicht bereinigt: {names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scanner_watchdog_exit_is_a_timeout() {
+        let cmd = fake("exit 124");
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(2)),
+            Err(ScanFailure::Timeout(Duration::from_secs(2)))
+        );
+    }
+
+    #[test]
     fn garbage_or_truncated_output_is_a_failure() {
         for script in [
             "echo hallo > \"$out\"",
