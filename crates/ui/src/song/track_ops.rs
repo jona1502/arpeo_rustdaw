@@ -448,6 +448,8 @@ pub enum TrackMenuItem {
     Duplicate,
     /// Spur samt Clips entfernen.
     Delete,
+    /// Das schwebende Fenster mit allen Einstellungen der Spur öffnen.
+    Settings,
     /// Spur offline rendern und die Datei statt Clips und Inserts spielen (ADR 0043).
     Freeze,
     /// Die eingefrorene Spur wieder live spielen.
@@ -464,6 +466,7 @@ impl TrackMenuItem {
             Self::Rename => "Umbenennen",
             Self::Duplicate => "Duplizieren",
             Self::Delete => "Löschen",
+            Self::Settings => "Spur Einstellungen\u{2026}",
             Self::Freeze => "Spur einfrieren",
             Self::Unfreeze => "Auftauen",
         }
@@ -473,6 +476,7 @@ impl TrackMenuItem {
     /// "Spur einfrieren" oder "Auftauen".
     pub fn for_track(frozen: bool) -> Vec<TrackMenuItem> {
         let mut items = Self::ALL.to_vec();
+        items.push(Self::Settings);
         items.push(if frozen { Self::Unfreeze } else { Self::Freeze });
         items
     }
@@ -1221,11 +1225,23 @@ mod tests {
         };
         assert_eq!(
             labels(false),
-            ["Umbenennen", "Duplizieren", "Löschen", "Spur einfrieren"]
+            [
+                "Umbenennen",
+                "Duplizieren",
+                "Löschen",
+                "Spur Einstellungen\u{2026}",
+                "Spur einfrieren"
+            ]
         );
         assert_eq!(
             labels(true),
-            ["Umbenennen", "Duplizieren", "Löschen", "Auftauen"]
+            [
+                "Umbenennen",
+                "Duplizieren",
+                "Löschen",
+                "Spur Einstellungen\u{2026}",
+                "Auftauen"
+            ]
         );
     }
 
