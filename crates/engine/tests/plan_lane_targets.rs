@@ -436,7 +436,7 @@ fn a_send_lane_on_a_free_slot_or_a_missing_send_changes_nothing() {
 }
 
 #[test]
-fn a_master_lane_replaces_the_master_stage() {
+fn a_master_lane_multiplies_the_master_stage() {
     for block in BLOCKS {
         let lanes = vec![lane(
             1,
@@ -444,11 +444,12 @@ fn a_master_lane_replaces_the_master_stage() {
             &[point(0, -6.0, PointCurve::Linear)],
         )];
         let (mut e, mut tx) = playing(plan(vec![left_track()], lanes));
-        // Die feste Master Stufe ist ohne Wirkung, solange die Lane Punkte hat.
+        // Die Lane multipliziert die feste Master Stufe (ADR 0040, Schritt 4), sie ersetzt
+        // sie nicht.
         tx.send(Command::SetMaster(0.2)).unwrap();
         let out = left(&mut e, 6_000, block);
         assert!(
-            close(out[5_000], DC * gain(-6.0), 1e-4),
+            close(out[5_000], DC * 0.2 * gain(-6.0), 1e-4),
             "Block {block}: {}",
             out[5_000]
         );

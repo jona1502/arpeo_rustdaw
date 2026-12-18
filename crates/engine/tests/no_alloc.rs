@@ -719,6 +719,36 @@ fn render_with_lanes_seek_loop_and_swaps_neither_allocates_nor_frees() {
                     .unwrap();
                 }
             }
+            // Override (ADR 0040, Schritt 4): an, aus und Rueckgleiten ueber Plan Tausch, Seek und
+            // Stop hinweg, auf Lanes aller Ziele (Kennungen aus `lane_plan`), dazu Live Werte.
+            let lane = if i % 2 == 0 { i % 6 } else { 200 + i % 40 };
+            tx.send(Command::SetLaneOverride {
+                lane,
+                on: i % 3 != 0,
+            })
+            .unwrap();
+            tx.send(Command::SetLaneOverride {
+                lane: 200 + (i * 7) % 40,
+                on: i % 4 == 0,
+            })
+            .unwrap();
+            if i % 4 == 1 {
+                tx.send(Command::SetPlanTrack {
+                    track: (i % 3) as usize,
+                    value: rustdaw_engine::PlanTrackValue::Gain(0.3 + (i % 5) as f32 * 0.2),
+                })
+                .unwrap();
+            }
+            // Alle Plaetze der Tabelle fuellen und ein Ueberzaehliger, dann wieder leeren.
+            if i == 50 || i == 150 {
+                for k in 0..300u32 {
+                    tx.send(Command::SetLaneOverride {
+                        lane: 1_000 + k,
+                        on: i == 50,
+                    })
+                    .unwrap();
+                }
+            }
             if i % 7 == 0 {
                 tx.set_plan(lane_plan(i + 2)).unwrap();
             }
