@@ -94,6 +94,7 @@ Menü "Clip an Projekt Tempo anpassen" setzt `follow` und `source_bpm` (statt Da
 4. `app`: Rampen Zerlegung in `tempo_table`.
 5. `ui`: `WarpEdit`, Clip Menü, "Original Tempo" Feld. Danach Tempo Spur mit `TempoEdit` (Spur B).
 6. Aufräumen des Caches (nach Alter und Größe).
+   * Stand 18.12.2026 (Issue #303), solange es den Cache noch nicht gibt und jedes Dehnen eine Datei schreibt: `app` führt Buch über die Dateien, die der Dehner selbst geschrieben hat (`StretchCache`), und löscht sie, sobald die `AssetTable` sie nicht mehr nennt, also weder ein Clip noch ein Undo Schritt sie braucht. Gelöscht wird nur direkt im Ausgabeordner, nur `.wav`, nur gewöhnliche Dateien, nie Nutzerdateien oder Dateien aus früheren Läufen. Eine frische Datei, die noch nie genutzt wurde, bleibt 10 Minuten geschützt. Aufräumen nach Alter und Größe bleibt offen.
 
 ## Umgesetzt Tempo Spur
 

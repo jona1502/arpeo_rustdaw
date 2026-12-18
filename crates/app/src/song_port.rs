@@ -404,7 +404,10 @@ mod tests {
         assert!(o.wait_idle(WAIT).is_empty());
         assert!(ready(&o, 1) && ready(&o, 2));
         assert_eq!(o.receive(snapshot(2, vec![source(2, &b)])), 0);
-        assert!(o.sync().loader().state(AssetId(1)).is_none());
+        // Quelle 1 braucht der Song nicht mehr: sie liegt höchstens als warmer Puffer da und
+        // geht, sobald das Budget sie braucht.
+        assert!(!o.sync().loader().is_needed(AssetId(1)));
+        assert!(o.sync().loader().is_needed(AssetId(2)));
         assert!(ready(&o, 2));
         assert_eq!(o.latest().map(|s| s.revision), Some(2));
     }

@@ -2,8 +2,9 @@
 //! vorbereitet).
 //!
 //! [`ClipSync::sync`] bekommt nach jedem neuen Song Stand die Liste der benutzten Quellen
-//! (`AssetId` und Pfad). Jede wird beim Lader verlangt, was nicht mehr vorkommt, entfernt
-//! [`ClipLoader::retain`]. Gescheiterte Ladevorgänge meldet [`ClipSync::poll`] je Quelle und Pfad
+//! (`AssetId` und Pfad). Jede wird beim Lader verlangt, was nicht mehr vorkommt, gibt
+//! [`ClipLoader::release_unused`] frei: fertige Puffer bleiben als warmer Puffer liegen (Undo und
+//! Redo laden nicht neu), bis das Budget des Laders sie braucht. Gescheiterte Ladevorgänge meldet [`ClipSync::poll`] je Quelle und Pfad
 //! nur einmal, auch wenn dieselbe Datei nach Undo und Redo wieder verlangt wird.
 //!
 //! Ohne gpui und ohne `ui`, damit es auch ohne das Feature `gui` getestet wird.
@@ -49,18 +50,23 @@ impl ClipSync {
     }
 
     /// Gleicht den Lader mit den Quellen eines neuen Stands ab: verlangt jede (eine schon
-    /// bekannte mit demselben Pfad lädt nicht neu) und entfernt alle anderen. Gibt die Zahl der
+    /// bekannte mit demselben Pfad lädt nicht neu) und gibt alle anderen frei (siehe
+    /// [`ClipLoader::release_unused`]). Gibt die Zahl der
     /// neu gestarteten Ladevorgänge zurück.
     pub fn sync<'a>(&mut self, sources: impl IntoIterator<Item = (AssetId, &'a Path)>) -> usize {
         let mut started = 0;
-        let mut paths = HashMap::new();
-        for (asset, path) in sources {
-            if self.loader.request(asset, path) {
+        let paths: HashMap<AssetId, PathBuf> = sources
+            .into_iter()
+            .map(|(asset, path)| (asset, path.to_path_buf()))
+            .collect();
+        // Zuerst sagen, was gebraucht wird: nur Puffer, die der Song noch braucht, zählen beim
+        // neuen Auftrag als belegt, die übrigen weichen ihm.
+        self.loader.release_unused(paths.keys().copied().collect());
+        for (asset, path) in &paths {
+            if self.loader.request(*asset, path) {
                 started += 1;
             }
-            paths.insert(asset, path.to_path_buf());
         }
-        self.loader.retain(|asset| paths.contains_key(&asset));
         self.paths = paths;
         started
     }
@@ -159,7 +165,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sources_no_longer_used_are_dropped() {
+    fn sources_no_longer_used_stay_warm_until_the_budget_needs_them() {
         let dir = temp_dir("retain");
         let a = write_fixture(&dir, "a.wav", 480);
         let b = write_fixture(&dir, "b.wav", 480);
@@ -167,10 +173,21 @@ pub(crate) mod tests {
         s.sync([(AssetId(1), a.as_path()), (AssetId(2), b.as_path())]);
         s.wait_idle(WAIT);
         s.sync([(AssetId(2), b.as_path())]);
-        assert!(s.loader().state(AssetId(1)).is_none());
-        assert!(ready(&s, AssetId(2)));
-        // Ein leerer Song lässt nichts übrig.
+        // Warm: der Puffer liegt noch da, der Song braucht ihn nicht.
+        assert!(ready(&s, AssetId(1)));
+        assert!(!s.loader().is_needed(AssetId(1)));
+        assert!(s.loader().is_needed(AssetId(2)));
+        // Redo: kein neuer Ladevorgang.
+        assert_eq!(
+            s.sync([(AssetId(1), a.as_path()), (AssetId(2), b.as_path())]),
+            0
+        );
+        assert_eq!(s.loader().loads_started(), 2);
+        // Ein leerer Song, dann kein Platz mehr: nichts bleibt übrig.
         s.sync(std::iter::empty());
+        assert_eq!(s.loader().total_bytes(), 480 * 2 * 2 * 4);
+        s.loader.set_budget_bytes(0);
+        assert!(s.loader().state(AssetId(1)).is_none());
         assert!(s.loader().state(AssetId(2)).is_none());
         assert_eq!(s.loader().total_bytes(), 0);
     }

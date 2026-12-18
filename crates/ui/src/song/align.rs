@@ -238,6 +238,10 @@ pub struct TempoAlignEdit {
 }
 
 impl Edit for TempoAlignEdit {
+    fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
+        self.clips.assets(out);
+    }
+
     fn apply(&self, out: &mut Commands) {
         self.tempo.apply(out);
     }

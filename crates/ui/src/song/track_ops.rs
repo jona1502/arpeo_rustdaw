@@ -12,9 +12,10 @@
 //! Undo Schritt auf den Master, denn ein Ausgang ins Leere wäre stumm. Undo hängt sie wieder an.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
-use rustdaw_model::{AutoTarget, Project, Rgb, Track, TrackId, TrackKind};
+use rustdaw_model::{AssetId, AutoTarget, Project, Rgb, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
 use crate::song::track_list::list_tracks;
@@ -162,6 +163,10 @@ impl Edit for RenameTrackEdit {
 }
 
 impl Edit for DeleteTrackEdit {
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        crate::song::import::track_assets(&self.track, out);
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
@@ -190,6 +195,10 @@ impl Edit for DeleteTrackEdit {
 }
 
 impl Edit for DuplicateTrackEdit {
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        crate::song::import::track_assets(&self.track, out);
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
@@ -228,6 +237,15 @@ impl Edit for MoveTrackEdit {
 }
 
 impl Edit for TrackManageEdit {
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        match self {
+            Self::Rename(e) => e.assets(out),
+            Self::Delete(e) => e.assets(out),
+            Self::Duplicate(e) => e.assets(out),
+            Self::Move(e) => e.assets(out),
+        }
+    }
+
     fn apply(&self, out: &mut Commands) {
         match self {
             Self::Rename(e) => e.apply(out),

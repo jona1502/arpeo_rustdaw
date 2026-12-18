@@ -50,6 +50,12 @@ impl GroupClipEdit {
 }
 
 impl Edit for GroupClipEdit {
+    fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
+        for edit in &self.edits {
+            edit.assets(out);
+        }
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}

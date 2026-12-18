@@ -867,6 +867,22 @@ impl Shell {
                 SongEvent::FreezeRequest(track) => shell.begin_freeze(*track, cx),
                 SongEvent::ToggleMonitor(track) => shell.toggle_monitor(*track, cx),
             }
+            // Ein neuer Edit kann Redo Schritte oder alte Schritte aus der Historie werfen und
+            // Clips entfernen: Dateien, die nichts mehr braucht, aus der AssetTable räumen.
+            if matches!(
+                event,
+                SongEvent::Edit(_)
+                    | SongEvent::ReplaceProject(_)
+                    | SongEvent::ImportAudio(_)
+                    | SongEvent::Manage(_)
+                    | SongEvent::ClipEdit(_)
+                    | SongEvent::ClipGroupEdit(_)
+            ) {
+                let used = shell.state.history().referenced_assets();
+                shell
+                    .song_page
+                    .update(cx, |page, _| page.sweep_assets(&used));
+            }
             cx.notify();
         });
         let mixer = cx.new(|_| MixerView::new(theme));

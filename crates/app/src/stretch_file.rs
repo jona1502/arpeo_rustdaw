@@ -5,8 +5,11 @@
 //! Thread. Die Datei hat die Abtastrate der Engine (ist sie unbekannt, die der Quelle, zuletzt
 //! [`FALLBACK_RATE`]) und die Kanalzahl der Quelle: Mono bleibt Mono, sonst Stereo.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 /// Abtastrate, wenn weder die Engine noch die Quelle eine nennt.
 pub const FALLBACK_RATE: u32 = 48_000;
@@ -158,18 +161,154 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// So lange schützt der Cache eine frische Datei, die noch nie in einem Projekt auftauchte
+/// (der Hintergrund Task hat sie geschrieben, die Oberfläche trägt sie erst danach ein).
+pub const PENDING_GRACE: Duration = Duration::from_secs(600);
+
+/// Eine Datei, die der Cache selbst geschrieben hat.
+#[derive(Debug)]
+struct Tracked {
+    path: PathBuf,
+    created: Instant,
+    /// Ein Projekt hat sie schon einmal genutzt.
+    seen: bool,
+}
+
+/// Buchführung über die gedehnten Dateien im Ordner `dir` (ADR 0041, Schritt 6, Issue #303).
+///
+/// Jedes Dehnen schreibt eine neue WAV. Der Cache merkt sich genau diese Dateien und löscht sie,
+/// sobald kein Clip und kein Undo Schritt mehr auf sie zeigt ([`StretchCache::release_unused`]).
+/// Gelöscht wird nur, was dieser Cache selbst geschrieben hat, direkt in `dir` liegt, auf `.wav`
+/// endet und eine gewöhnliche Datei ist (kein Link, kein Ordner). Nutzerdateien, Aufnahmen und
+/// alles aus früheren Läufen bleiben unberührt.
+#[derive(Debug)]
+pub struct StretchCache {
+    dir: PathBuf,
+    files: Mutex<Vec<Tracked>>,
+}
+
+impl StretchCache {
+    /// Cache für den Ordner `dir`.
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            files: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Merkt eine soeben geschriebene Datei. Pfade außerhalb von `dir` merkt der Cache nicht.
+    pub fn record(&self, path: &Path) {
+        if !self.is_cache_file_name(path) {
+            return;
+        }
+        let mut files = self.lock();
+        if files.iter().all(|t| t.path != path) {
+            files.push(Tracked {
+                path: path.to_path_buf(),
+                created: Instant::now(),
+                seen: false,
+            });
+        }
+    }
+
+    /// Zahl der gemerkten Dateien.
+    pub fn tracked(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Löscht gemerkte Dateien, die nicht in `referenced` stehen. Eine Datei, die noch nie
+    /// genutzt wurde, bleibt [`PENDING_GRACE`] lang liegen. Gibt die Zahl der gelöschten Dateien
+    /// zurück.
+    pub fn release_unused(&self, referenced: &HashSet<PathBuf>) -> usize {
+        self.release_unused_at(referenced, Instant::now())
+    }
+
+    fn release_unused_at(&self, referenced: &HashSet<PathBuf>, now: Instant) -> usize {
+        let mut files = self.lock();
+        if files.is_empty() {
+            return 0;
+        }
+        for t in files.iter_mut() {
+            if referenced.contains(&t.path) {
+                t.seen = true;
+            }
+        }
+        let candidate = |t: &Tracked| {
+            !referenced.contains(&t.path)
+                && (t.seen || now.saturating_duration_since(t.created) >= PENDING_GRACE)
+        };
+        if !files.iter().any(candidate) {
+            return 0;
+        }
+        // Derselbe Ort kann unter anderem Namen genannt sein (Link, `..`): erst kanonisch
+        // vergleichen, bevor etwas gelöscht wird.
+        let canonical: HashSet<PathBuf> = referenced
+            .iter()
+            .filter_map(|p| std::fs::canonicalize(p).ok())
+            .collect();
+        let mut removed = 0;
+        files.retain_mut(|t| {
+            if !candidate(t) {
+                return true;
+            }
+            if std::fs::canonicalize(&t.path).is_ok_and(|c| canonical.contains(&c)) {
+                t.seen = true;
+                return true;
+            }
+            self.delete(&t.path, &mut removed)
+        });
+        removed
+    }
+
+    /// Löscht `path`, wenn es eine gewöhnliche Cache Datei ist. `false`: aus der Liste nehmen.
+    fn delete(&self, path: &Path, removed: &mut usize) -> bool {
+        if !self.is_cache_file_name(path) {
+            return false;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => match std::fs::remove_file(path) {
+                Ok(()) => {
+                    *removed += 1;
+                    false
+                }
+                // Nicht löschbar jetzt: beim nächsten Mal noch einmal versuchen.
+                Err(_) => true,
+            },
+            // Schon weg, ein Link oder ein Ordner: nie anfassen, nicht mehr führen.
+            _ => false,
+        }
+    }
+
+    /// Liegt `path` direkt in `dir` und endet auf `.wav`?
+    fn is_cache_file_name(&self, path: &Path) -> bool {
+        let is_wav = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        is_wav && path.parent() == Some(self.dir.as_path()) && path.file_name().is_some()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Tracked>> {
+        self.files
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 /// Die Dehnung der Oberfläche: schreibt in den Ordner `dir` (siehe [`stretched_dir`]).
 #[cfg(feature = "gui")]
 #[derive(Clone, Debug)]
 pub struct FileStretcher {
     dir: PathBuf,
+    cache: std::sync::Arc<StretchCache>,
 }
 
 #[cfg(feature = "gui")]
 impl FileStretcher {
     /// Dehnung mit Ausgabeordner `dir`.
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        let cache = std::sync::Arc::new(StretchCache::new(dir.clone()));
+        Self { dir, cache }
     }
 
     /// Dehnung im Standardordner, `None` ohne `HOME` und `XDG_DATA_HOME`.
@@ -192,7 +331,13 @@ impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
             StretchAlgo::Beats => Algo::Wsola,
             StretchAlgo::Tonal => Algo::PhaseVocoder,
         };
-        stretch_to_file(source, ratio, algo, &self.dir, file_name, engine_rate())
+        let path = stretch_to_file(source, ratio, algo, &self.dir, file_name, engine_rate())?;
+        self.cache.record(&path);
+        Ok(path)
+    }
+
+    fn release_unused(&self, referenced: &std::collections::HashSet<PathBuf>) -> usize {
+        self.cache.release_unused(referenced)
     }
 }
 
@@ -338,5 +483,124 @@ mod tests {
         write_tone(&src, 48_000, 1.0);
         assert!(stretch_to_file(&src, 0.0, Algo::Wsola, &dir, "o.wav", None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- Cache aufräumen (Issue #303) ---
+
+    fn touch(path: &Path) {
+        std::fs::write(path, b"RIFF").unwrap();
+    }
+
+    fn refs(paths: &[&Path]) -> HashSet<PathBuf> {
+        paths.iter().map(|p| p.to_path_buf()).collect()
+    }
+
+    #[test]
+    fn unreferenced_cache_files_are_deleted_after_a_project_used_them() {
+        let dir = scratch("cache-del");
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        touch(&a);
+        touch(&b);
+        let cache = StretchCache::new(dir.clone());
+        cache.record(&a);
+        cache.record(&b);
+        assert_eq!(cache.tracked(), 2);
+        // Beide werden genutzt: nichts geht.
+        assert_eq!(cache.release_unused(&refs(&[&a, &b])), 0);
+        // b nutzt niemand mehr (kein Clip, kein Undo): weg. a bleibt.
+        assert_eq!(cache.release_unused(&refs(&[&a])), 1);
+        assert!(a.exists() && !b.exists());
+        assert_eq!(cache.tracked(), 1);
+        // Nichts mehr genutzt: a geht auch.
+        assert_eq!(cache.release_unused(&refs(&[])), 1);
+        assert!(!a.exists());
+        assert_eq!(cache.tracked(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_file_nobody_used_yet_is_protected_for_a_while() {
+        let dir = scratch("cache-pending");
+        let a = dir.join("a.wav");
+        touch(&a);
+        let cache = StretchCache::new(dir.clone());
+        cache.record(&a);
+        // Der Hintergrund Task hat die Datei geschrieben, die Oberfläche trägt sie noch nicht ein.
+        assert_eq!(cache.release_unused(&refs(&[])), 0);
+        assert!(a.exists());
+        // Nach der Schonfrist ist sie Abfall.
+        let later = Instant::now() + PENDING_GRACE + Duration::from_secs(1);
+        assert_eq!(cache.release_unused_at(&refs(&[]), later), 1);
+        assert!(!a.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_files_and_foreign_paths_are_never_deleted() {
+        let dir = scratch("cache-safe");
+        let outside = scratch("cache-outside");
+        let own = dir.join("own.wav");
+        let user = dir.join("aufnahme.wav");
+        let foreign = outside.join("meins.wav");
+        let sub = dir.join("sub");
+        let nested = sub.join("x.wav");
+        let not_wav = dir.join("notiz.txt");
+        std::fs::create_dir_all(&sub).unwrap();
+        for f in [&own, &user, &foreign, &nested, &not_wav] {
+            touch(f);
+        }
+        let cache = StretchCache::new(dir.clone());
+        // Nur was der Cache schreibt und im eigenen Ordner liegt, wird geführt.
+        cache.record(&own);
+        cache.record(&foreign);
+        cache.record(&nested);
+        cache.record(&not_wav);
+        cache.record(&dir.join("..").join("cache-outside").join("meins.wav"));
+        assert_eq!(cache.tracked(), 1);
+        assert_eq!(cache.release_unused(&refs(&[&own])), 0);
+        assert_eq!(cache.release_unused(&refs(&[])), 1);
+        for f in [&user, &foreign, &nested, &not_wav] {
+            assert!(f.exists(), "{f:?} darf nicht gelöscht werden");
+        }
+        assert!(!own.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_path_that_only_looks_different_is_still_referenced() {
+        let dir = scratch("cache-alias");
+        let own = dir.join("own.wav");
+        touch(&own);
+        let cache = StretchCache::new(dir.clone());
+        cache.record(&own);
+        cache.release_unused(&refs(&[&own]));
+        // Dieselbe Datei über `.` und `..` genannt: kanonisch gleich, also nicht löschen.
+        let alias = dir
+            .join("..")
+            .join(dir.file_name().unwrap())
+            .join("own.wav");
+        assert_eq!(cache.release_unused(&refs(&[&alias])), 0);
+        assert!(own.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_cache_folder_is_left_alone() {
+        let dir = scratch("cache-link");
+        let target_dir = scratch("cache-link-target");
+        let target = target_dir.join("echt.wav");
+        touch(&target);
+        let link = dir.join("link.wav");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let cache = StretchCache::new(dir.clone());
+        cache.record(&link);
+        cache.release_unused(&refs(&[&link]));
+        assert_eq!(cache.release_unused(&refs(&[])), 0);
+        assert!(target.exists(), "das Ziel des Links bleibt");
+        assert!(link.symlink_metadata().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&target_dir);
     }
 }

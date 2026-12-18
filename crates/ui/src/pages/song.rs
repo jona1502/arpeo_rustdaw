@@ -873,6 +873,22 @@ impl SongPage {
         result
     }
 
+    /// Räumt die [`AssetTable`] auf: behält nur Dateien, die ein Clip im Projekt nutzt oder die
+    /// `history` (Undo und Redo, siehe [`crate::history::History::referenced_assets`]) noch
+    /// braucht. Peaks und Detail Pyramide der übrigen fallen weg. Gibt die Zahl der entfernten
+    /// Einträge zurück. Die Shell ruft das nach jedem aufgezeichneten Edit.
+    pub fn sweep_assets(
+        &mut self,
+        history: &std::collections::BTreeSet<rustdaw_model::AssetId>,
+    ) -> usize {
+        crate::song::stretch::sweep_assets(
+            &mut self.assets.borrow_mut(),
+            &self.project,
+            history,
+            &*self.stretcher,
+        )
+    }
+
     /// Das Projekt hat sich geändert: gibt der Zeitleiste den neuen Stand, übernimmt deren
     /// neu geklemmte Scroll Position, verwirft eine Auswahl, die es nicht mehr gibt, und
     /// zeichnet die Seite neu.

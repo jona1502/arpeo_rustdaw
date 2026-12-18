@@ -23,13 +23,21 @@
 //! entfernten Eintrag still.
 //!
 //! Speicher: Der Lader meldet die Größe je Quelle ([`ClipLoader::bytes`]) und die Summe
-//! ([`ClipLoader::total_bytes`]). Eine Obergrenze gibt es in diesem Schritt nicht (ADR 0019,
-//! Antwort 9).
+//! ([`ClipLoader::total_bytes`]). Dafür gibt es ein Budget ([`DEFAULT_BUDGET_MB`], Issue #303):
+//!
+//! * Quellen, die der Song nicht mehr braucht ([`ClipLoader::release_unused`]), bleiben als
+//!   warmer Puffer liegen, damit Undo und Redo nicht neu dekodieren. Zählt die Summe über das
+//!   Budget, lässt der Lader die am längsten ungenutzten dieser Puffer los (LRU). Sein `Arc`
+//!   fällt weg, ein Plan, der den Puffer noch hält, bleibt gültig. Wird die Quelle wieder
+//!   verlangt, lädt sie neu.
+//! * Puffer, die der Song braucht, gibt der Lader nie frei. Passt eine solche Quelle nicht mehr
+//!   ins Budget, lädt sie stattdessen über den Strompfad (wie lange Dateien) und belegt kaum
+//!   Speicher. Nur Dateien, die sich nicht streamen lassen, dürfen das Budget überschreiten.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,6 +52,12 @@ use rustdaw_model::AssetId;
 
 /// Anzahl der Lader Threads, wenn die app nichts anderes wählt.
 pub const DEFAULT_WORKERS: usize = 2;
+
+/// Standard für das Speicherbudget der geladenen Puffer in MB (1 MB = 1024 * 1024 Bytes).
+pub const DEFAULT_BUDGET_MB: usize = 1024;
+
+/// Bytes je Frame eines Puffers (zwei Kanäle `f32`).
+const BYTES_PER_FRAME: u64 = 2 * std::mem::size_of::<f32>() as u64;
 
 /// Ab dieser Länge in Sekunden wird eine Datei (WAV, FLAC, MP3, OGG) gestreamt
 /// statt ganz dekodiert (ADR 0026, Nachträge).
@@ -137,6 +151,11 @@ struct Entry {
     path: PathBuf,
     ticket: u64,
     state: LoadState,
+    /// Zeitpunkt der letzten Nutzung (Wert der Uhr des Laders), für die LRU Freigabe.
+    last_used: AtomicU64,
+    /// Der Auftrag lädt auf jeden Fall über den Strom, wenn die Datei sich streamen lässt. Ein
+    /// Puffer wird dann auch über dem Budget angenommen, mehr lässt sich nicht tun.
+    forced: bool,
 }
 
 struct Job {
@@ -174,6 +193,17 @@ pub struct ClipLoader {
     generation: u64,
     loads_started: u64,
     stream_seconds: f64,
+    /// Obergrenze der Summe aller Puffer in Bytes.
+    budget_bytes: usize,
+    /// Quellen, die der Song braucht. `None`: alle Einträge (bis zum ersten
+    /// [`ClipLoader::release_unused`]).
+    needed: Option<HashSet<AssetId>>,
+    /// Uhr für `last_used`, zählt bei jeder Nutzung.
+    clock: AtomicU64,
+    /// Anzahl der Puffer, die das Budget freigegeben hat.
+    evictions: u64,
+    /// Anzahl der Quellen, die wegen des Budgets über den Strom laden.
+    budget_streams: u64,
 }
 
 impl ClipLoader {
@@ -212,7 +242,72 @@ impl ClipLoader {
             generation: 0,
             loads_started: 0,
             stream_seconds: DEFAULT_STREAM_SECONDS,
+            budget_bytes: DEFAULT_BUDGET_MB * 1024 * 1024,
+            needed: None,
+            clock: AtomicU64::new(0),
+            evictions: 0,
+            budget_streams: 0,
         })
+    }
+
+    /// Setzt das Budget in Bytes und gibt sofort frei, was darüber liegt (nur Puffer, die der
+    /// Song nicht braucht). Gilt für Aufträge ab jetzt auch für die Wahl des Strompfads.
+    pub fn set_budget_bytes(&mut self, bytes: usize) {
+        self.budget_bytes = bytes;
+        self.evict_over_budget();
+    }
+
+    /// Wie [`ClipLoader::set_budget_bytes`], in MB.
+    pub fn set_budget_mb(&mut self, megabytes: usize) {
+        self.set_budget_bytes(megabytes.saturating_mul(1024 * 1024));
+    }
+
+    /// Das Budget in Bytes.
+    pub fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+
+    /// Anzahl der Puffer, die der Lader wegen des Budgets losgelassen hat.
+    pub fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    /// Anzahl der Quellen, die wegen des Budgets über den Strom geladen wurden statt in den
+    /// Speicher.
+    pub fn budget_streams(&self) -> u64 {
+        self.budget_streams
+    }
+
+    /// Ob der Song die Quelle braucht. Ein Eintrag, der nur noch als warmer Puffer liegt, ist
+    /// es nicht. Ohne Eintrag `false`.
+    pub fn is_needed(&self, asset: AssetId) -> bool {
+        self.entries.contains_key(&asset) && self.needed_now(asset)
+    }
+
+    /// Meldet, welche Quellen der Song jetzt braucht. Einträge, die nicht dazugehören und noch
+    /// keinen Puffer halten (laden, gescheitert, gestreamt), entfallen. Fertige Puffer bleiben
+    /// als warmer Puffer liegen und werden erst bei Überschreitung des Budgets freigegeben, die
+    /// am längsten ungenutzten zuerst. Eine warme Quelle, die wieder gebraucht wird, steht dem
+    /// Plan ohne neues Dekodieren zur Verfügung.
+    pub fn release_unused(&mut self, needed: HashSet<AssetId>) {
+        let mut changed = false;
+        // Wieder gebrauchte warme Puffer gehören neu in den Plan.
+        for (asset, entry) in &self.entries {
+            if matches!(entry.state, LoadState::Ready(_))
+                && needed.contains(asset)
+                && !self.needed_now(*asset)
+            {
+                changed = true;
+            }
+        }
+        self.entries.retain(|asset, entry| {
+            needed.contains(asset) || matches!(entry.state, LoadState::Ready(_))
+        });
+        self.needed = Some(needed);
+        if changed {
+            self.generation += 1;
+        }
+        self.evict_over_budget();
     }
 
     /// Länge in Sekunden, ab der eine Datei gestreamt wird. Gilt für
@@ -239,6 +334,7 @@ impl ClipLoader {
         let path = path.as_ref();
         if let Some(entry) = self.entries.get(&asset) {
             if entry.path == path {
+                entry.last_used.store(self.tick(), Ordering::Relaxed);
                 return false;
             }
             if entry.state.is_ready() {
@@ -258,6 +354,10 @@ impl ClipLoader {
         }
         self.rate = sample_rate;
         self.shared_rate.store(sample_rate, Ordering::Relaxed);
+        // Warme Puffer in der alten Rate sind wertlos, sie laden nicht neu.
+        if let Some(needed) = &self.needed {
+            self.entries.retain(|asset, _| needed.contains(asset));
+        }
         let mut reload: Vec<(AssetId, PathBuf)> = Vec::with_capacity(self.entries.len());
         let mut dropped_ready = false;
         for (asset, entry) in &self.entries {
@@ -329,7 +429,10 @@ impl ClipLoader {
     /// Der Puffer, falls die Quelle bereit ist. Ein Klon des `Arc`, für den Plan.
     pub fn buffer(&self, asset: AssetId) -> Option<Arc<ClipAudio>> {
         match self.state(asset)? {
-            LoadState::Ready(buffer) => Some(Arc::clone(buffer)),
+            LoadState::Ready(buffer) => {
+                self.touch(asset);
+                Some(Arc::clone(buffer))
+            }
             _ => None,
         }
     }
@@ -337,7 +440,10 @@ impl ClipLoader {
     /// Die Quelle für den Plan: Puffer oder Strom, falls bereit.
     pub fn source(&self, asset: AssetId) -> Option<Source> {
         match self.state(asset)? {
-            LoadState::Ready(buffer) => Some(Source::Memory(Arc::clone(buffer))),
+            LoadState::Ready(buffer) => {
+                self.touch(asset);
+                Some(Source::Memory(Arc::clone(buffer)))
+            }
             LoadState::Streamed(info) => Some(Source::Stream(info.clone())),
             _ => None,
         }
@@ -386,12 +492,84 @@ impl ClipLoader {
         self.loads_started
     }
 
+    fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn touch(&self, asset: AssetId) {
+        if let Some(entry) = self.entries.get(&asset) {
+            entry.last_used.store(self.tick(), Ordering::Relaxed);
+        }
+    }
+
+    fn needed_now(&self, asset: AssetId) -> bool {
+        self.needed.as_ref().is_none_or(|n| n.contains(&asset))
+    }
+
+    /// Bytes der Puffer, die der Song braucht (die sich nicht freigeben lassen), ohne `except`.
+    fn pinned_bytes(&self, except: AssetId) -> usize {
+        self.entries
+            .iter()
+            .filter(|(asset, _)| **asset != except && self.needed_now(**asset))
+            .map(|(_, e)| match &e.state {
+                LoadState::Ready(buffer) => buffer_bytes(buffer),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Gibt warme Puffer frei, die am längsten ungenutzt sind, bis die Summe im Budget liegt.
+    /// Was der Song braucht, bleibt, auch über dem Budget.
+    fn evict_over_budget(&mut self) {
+        let mut total = self.total_bytes();
+        if total <= self.budget_bytes {
+            return;
+        }
+        let mut warm: Vec<(u64, AssetId, usize)> = self
+            .entries
+            .iter()
+            .filter(|(asset, _)| !self.needed_now(**asset))
+            .filter_map(|(asset, e)| match &e.state {
+                LoadState::Ready(buffer) => Some((
+                    e.last_used.load(Ordering::Relaxed),
+                    *asset,
+                    buffer_bytes(buffer),
+                )),
+                _ => None,
+            })
+            .collect();
+        warm.sort_unstable();
+        for (_, asset, bytes) in warm {
+            if total <= self.budget_bytes {
+                break;
+            }
+            self.entries.remove(&asset);
+            total -= bytes;
+            self.evictions += 1;
+        }
+    }
+
+    /// Frames, ab denen ein neuer Auftrag für `asset` streamt: die Stromschwelle, bei knappem
+    /// Budget weniger. Warme Puffer zählen als frei, sie gehen dafür weg.
+    fn stream_above_for(&self, asset: AssetId, forced: bool) -> u64 {
+        if forced {
+            return 0;
+        }
+        let by_time = (self.stream_seconds * f64::from(self.rate)) as u64;
+        let free = self.budget_bytes.saturating_sub(self.pinned_bytes(asset)) as u64;
+        by_time.min(free / BYTES_PER_FRAME)
+    }
+
     fn submit(&mut self, asset: AssetId, path: PathBuf) {
+        self.submit_with(asset, path, false);
+    }
+
+    fn submit_with(&mut self, asset: AssetId, path: PathBuf, forced: bool) {
         let ticket = self.next_ticket;
         self.next_ticket += 1;
         self.loads_started += 1;
         let job = Job {
-            stream_above: (self.stream_seconds * f64::from(self.rate)) as u64,
+            stream_above: self.stream_above_for(asset, forced),
             asset,
             path: path.clone(),
             rate: self.rate,
@@ -410,15 +588,31 @@ impl ClipLoader {
                 path,
                 ticket,
                 state,
+                last_used: AtomicU64::new(self.tick()),
+                forced,
             },
         );
     }
 
     fn apply(&mut self, done: Done) -> Option<LoadEvent> {
-        let entry = self.entries.get_mut(&done.asset)?;
+        let entry = self.entries.get(&done.asset)?;
         if entry.ticket != done.ticket || !matches!(entry.state, LoadState::Loading) {
             return None;
         }
+        let forced = entry.forced;
+        let path = entry.path.clone();
+        if let Ok(Loaded::Memory(buffer)) = &done.result {
+            let bytes = buffer_bytes(buffer);
+            // Warme Puffer weichen dem neuen. Reicht das nicht und lässt sich die Quelle
+            // streamen, lädt sie noch einmal über den Strom, statt das Budget zu sprengen.
+            let pinned = self.pinned_bytes(done.asset);
+            if !forced && pinned.saturating_add(bytes) > self.budget_bytes {
+                self.budget_streams += 1;
+                self.submit_with(done.asset, path, true);
+                return None;
+            }
+        }
+        let entry = self.entries.get_mut(&done.asset)?;
         let outcome = match done.result {
             Ok(Loaded::Memory(buffer)) => {
                 let bytes = buffer_bytes(&buffer);
@@ -434,7 +628,12 @@ impl ClipLoader {
                 LoadOutcome::Failed(reason)
             }
         };
+        entry.last_used.store(
+            self.clock.fetch_add(1, Ordering::Relaxed) + 1,
+            Ordering::Relaxed,
+        );
         self.generation += 1;
+        self.evict_over_budget();
         Some(LoadEvent {
             asset: done.asset,
             outcome,
@@ -806,6 +1005,197 @@ mod tests {
         assert_eq!(l.poll(), vec![]);
         assert!(l.state(AssetId(1)).is_none());
         assert_eq!(l.generation(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bytes eines Stereo Puffers mit `frames` Frames.
+    fn size(frames: usize) -> usize {
+        frames * 2 * 4
+    }
+
+    fn set(ids: &[u32]) -> HashSet<AssetId> {
+        ids.iter().map(|i| AssetId(*i)).collect()
+    }
+
+    /// Lädt `frames` lange Dateien als Quellen 1, 2, ... und wartet.
+    fn loaded_many(dir: &Path, frames: &[usize]) -> ClipLoader {
+        let mut l = loader(48_000);
+        for (i, f) in frames.iter().enumerate() {
+            let path = write_fixture(dir, &format!("{i}.wav"), 48_000, *f);
+            l.request(AssetId(i as u32 + 1), &path);
+        }
+        l.wait_idle(WAIT);
+        l
+    }
+
+    #[test]
+    fn the_default_budget_is_1024_mb() {
+        let l = loader(48_000);
+        assert_eq!(DEFAULT_BUDGET_MB, 1024);
+        assert_eq!(l.budget_bytes(), 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn over_budget_the_least_recently_used_warm_buffer_goes_first() {
+        let dir = temp_dir("budget-lru");
+        let mut l = loaded_many(&dir, &[1_000, 1_000, 1_000]);
+        assert_eq!(l.total_bytes(), size(3_000));
+        // Nutzung in der Reihenfolge 3, 1, 2: 3 ist am längsten ungenutzt.
+        for id in [3, 1, 2] {
+            assert!(l.buffer(AssetId(id)).is_some());
+        }
+        l.release_unused(set(&[]));
+        // Alle warm, alles im Budget: nichts geht.
+        assert_eq!(l.evictions(), 0);
+        assert_eq!(l.total_bytes(), size(3_000));
+        l.set_budget_bytes(size(2_000));
+        assert_eq!(l.evictions(), 1);
+        assert!(l.state(AssetId(3)).is_none());
+        assert!(l.state(AssetId(1)).is_some());
+        assert!(l.state(AssetId(2)).is_some());
+        l.set_budget_bytes(size(1_000));
+        assert!(l.state(AssetId(1)).is_none(), "1 ist älter als 2");
+        assert!(l.state(AssetId(2)).is_some());
+        assert_eq!(l.total_bytes(), size(1_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn needed_buffers_are_never_released() {
+        let dir = temp_dir("budget-needed");
+        let mut l = loaded_many(&dir, &[1_000, 1_000, 1_000]);
+        l.release_unused(set(&[2]));
+        l.set_budget_bytes(0);
+        assert!(l.state(AssetId(1)).is_none());
+        assert!(l.state(AssetId(3)).is_none());
+        assert!(matches!(l.state(AssetId(2)), Some(LoadState::Ready(_))));
+        assert!(l.is_needed(AssetId(2)));
+        assert_eq!(l.total_bytes(), size(1_000));
+        assert_eq!(l.evictions(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_released_buffer_stays_valid_for_a_plan_that_holds_it_and_reloads_on_demand() {
+        let dir = temp_dir("budget-reload");
+        let mut l = loaded_many(&dir, &[1_000]);
+        let held = l.buffer(AssetId(1)).unwrap();
+        l.release_unused(set(&[]));
+        l.set_budget_bytes(0);
+        assert!(l.state(AssetId(1)).is_none());
+        // Der Lader hat seinen Arc losgelassen, der Plan hält den einzigen.
+        assert_eq!(Arc::strong_count(&held), 1);
+        assert_eq!(held.len(), 1_000);
+        // Wird die Quelle wieder gebraucht, lädt sie neu.
+        l.set_budget_mb(DEFAULT_BUDGET_MB);
+        let started = l.loads_started();
+        l.release_unused(set(&[1]));
+        assert!(l.request(AssetId(1), dir.join("0.wav")));
+        assert_eq!(l.loads_started(), started + 1);
+        l.wait_idle(WAIT);
+        assert_eq!(l.buffer(AssetId(1)).unwrap().len(), 1_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_warm_buffer_needed_again_is_not_decoded_again_and_bumps_the_generation() {
+        let dir = temp_dir("budget-warm");
+        let mut l = loaded_many(&dir, &[1_000]);
+        l.release_unused(set(&[]));
+        let generation = l.generation();
+        let started = l.loads_started();
+        l.release_unused(set(&[1]));
+        assert!(!l.request(AssetId(1), dir.join("0.wav")));
+        assert_eq!(l.loads_started(), started);
+        assert!(
+            l.generation() > generation,
+            "der Plan muss neu gebaut werden"
+        );
+        assert!(l.is_needed(AssetId(1)));
+        assert!(l.buffer(AssetId(1)).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_load_pushes_warm_buffers_out_instead_of_streaming() {
+        let dir = temp_dir("budget-room");
+        let mut l = loader(48_000);
+        l.set_budget_bytes(size(1_500));
+        let a = write_fixture(&dir, "a.wav", 48_000, 1_000);
+        let b = write_fixture(&dir, "b.wav", 48_000, 1_000);
+        l.release_unused(set(&[1]));
+        l.request(AssetId(1), &a);
+        l.wait_idle(WAIT);
+        // Quelle 1 ist warm, Quelle 2 neu und gebraucht.
+        l.release_unused(set(&[2]));
+        l.request(AssetId(2), &b);
+        l.wait_idle(WAIT);
+        assert!(matches!(l.state(AssetId(2)), Some(LoadState::Ready(_))));
+        assert!(l.state(AssetId(1)).is_none());
+        assert_eq!(l.evictions(), 1);
+        assert_eq!(l.budget_streams(), 0);
+        assert!(l.total_bytes() <= l.budget_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn needed_sources_over_budget_load_through_the_stream_path() {
+        let dir = temp_dir("budget-stream");
+        let mut l = loader(48_000);
+        l.set_budget_bytes(size(1_500));
+        // Zu groß für das Budget: streamt von Anfang an.
+        let big = write_fixture(&dir, "big.wav", 48_000, 3_000);
+        l.request(AssetId(1), &big);
+        l.wait_idle(WAIT);
+        assert!(matches!(l.state(AssetId(1)), Some(LoadState::Streamed(_))));
+        assert!(l.source(AssetId(1)).is_some());
+        assert_eq!(l.total_bytes(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simultaneous_loads_cannot_overshoot_the_budget() {
+        let dir = temp_dir("budget-overshoot");
+        let mut l = loader(48_000);
+        // Jede Datei passt allein, zwei zusammen nicht: alle Aufträge sehen leeres Budget.
+        l.set_budget_bytes(size(1_500));
+        for i in 0..4 {
+            let path = write_fixture(&dir, &format!("{i}.wav"), 48_000, 1_000);
+            l.request(AssetId(i + 1), &path);
+        }
+        l.wait_idle(WAIT);
+        let ready = l
+            .states()
+            .filter(|(_, s)| matches!(s, LoadState::Ready(_)))
+            .count();
+        let streamed = l
+            .states()
+            .filter(|(_, s)| matches!(s, LoadState::Streamed(_)))
+            .count();
+        assert_eq!((ready, streamed), (1, 3));
+        assert_eq!(l.budget_streams(), 3);
+        assert!(l.total_bytes() <= l.budget_bytes());
+        // Jede Quelle liefert dem Plan etwas.
+        assert!((1..=4).all(|i| l.source(AssetId(i)).is_some()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unneeded_entries_without_a_buffer_are_dropped_at_once() {
+        let dir = temp_dir("budget-unneeded");
+        let mut l = loader(48_000);
+        let missing = dir.join("fehlt.wav");
+        l.request(AssetId(1), &missing);
+        l.request(AssetId(2), write_fixture(&dir, "b.wav", 48_000, 100));
+        l.wait_idle(WAIT);
+        assert!(matches!(l.state(AssetId(1)), Some(LoadState::Failed(_))));
+        l.release_unused(set(&[]));
+        assert!(l.state(AssetId(1)).is_none());
+        // Ein warmer Puffer in der alten Rate fällt beim Ratenwechsel weg, ohne neu zu laden.
+        let started = l.loads_started();
+        assert!(l.set_sample_rate(44_100));
+        assert_eq!(l.loads_started(), started);
+        assert!(l.state(AssetId(2)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
