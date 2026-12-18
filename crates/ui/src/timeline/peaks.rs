@@ -15,6 +15,7 @@ use rustdaw_model::{AssetId, Clip, ClipContent, ClipId, PPQ, Tick};
 
 use super::lru::ByteLru;
 use super::viewport::{MAX_PX_PER_TICK, MIN_PX_PER_TICK};
+use super::wave_cache::WaveCache;
 
 /// Gewünschter Abstand der Spalten in Pixel, bei der gerundeten Zoomstufe.
 pub const COLUMN_PX: f32 = 2.0;
@@ -187,6 +188,8 @@ struct PeakKey {
 pub struct PeakCache {
     source: Box<dyn PeakSource>,
     entries: ByteLru<PeakKey, Vec<f32>>,
+    /// Fertige Wellenform Formen, wird mit der Quelle ausgetauscht und verliert mit den Clips.
+    pub waves: WaveCache,
 }
 
 impl PeakCache {
@@ -200,6 +203,7 @@ impl PeakCache {
         Self {
             source,
             entries: ByteLru::new(budget),
+            waves: WaveCache::default(),
         }
     }
 
@@ -241,6 +245,7 @@ impl PeakCache {
     /// Wirft Einträge von Clips weg, die `keep` ablehnt, etwa nach einer Projektänderung.
     pub fn retain_clips(&mut self, keep: impl Fn(ClipId) -> bool) {
         self.entries.retain(|key| keep(key.clip));
+        self.waves.retain_clips(keep);
     }
 
     /// Zahl der gespeicherten Puffer.
