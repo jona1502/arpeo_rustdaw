@@ -569,7 +569,118 @@ fn lane_plan(id: u32) -> Box<rustdaw_engine::Plan> {
         points: Box::new([]),
         scale: None,
     });
+    add_target_lanes(&mut p);
     p
+}
+
+/// Lanes fuer Mute (Stufen), Sends, Master Lautstaerke und Insert Parameter (Spur und Master),
+/// dazu Stufen (`Hold`) in Send und Master. Spur 0 hat die Insert Kette 0 und einen Send auf
+/// Spur 3, Spur 1 einen auf Spur 3 ohne Lane, Spur 2 einen freien Platz mit Lane.
+fn add_target_lanes(p: &mut rustdaw_engine::Plan) {
+    use rustdaw_engine::{InsertKind, ParamScale, PlanLane, PlanPoint, PlanSend, PlanTarget};
+    use rustdaw_model::{ParamDescriptor, ParamId, PointCurve};
+    use std::sync::Arc;
+    p.tracks[0].inserts = Some(0);
+    for (t, track) in p.tracks.iter_mut().enumerate().take(2) {
+        track.sends[0] = Some(PlanSend {
+            target: 3,
+            level: 0.5,
+            pre_fader: t == 1,
+        });
+    }
+    let scale = || {
+        let d = ParamDescriptor::new(ParamId(0), "Ceiling", -60.0, 0.0, 0.0).unwrap();
+        Some(ParamScale::new(Arc::new(d), 0.0))
+    };
+    let curves = [PointCurve::Hold, PointCurve::Linear, PointCurve::SCurve];
+    let mut id = 200;
+    let mut add = |target: PlanTarget, scale: Option<ParamScale>, lo: f32, hi: f32, hold: bool| {
+        let points: Vec<PlanPoint> = (0..30u64)
+            .map(|n| PlanPoint {
+                sample: n * 1000 + 11 * (id as u64 % 7),
+                value: if n % 2 == 0 { lo } else { hi },
+                curve: if hold {
+                    PointCurve::Hold
+                } else {
+                    curves[n as usize % curves.len()]
+                },
+            })
+            .collect();
+        p.lanes.push(PlanLane {
+            id,
+            target,
+            points: points.into_boxed_slice(),
+            scale,
+        });
+        id += 1;
+    };
+    // Mute: jeder Punkt ist eine Stufe, auch auf Spuren, die ein Pegel Lane fuehrt.
+    for t in [0usize, 1, 2, 3] {
+        add(PlanTarget::TrackMute(t), None, 0.0, 1.0, true);
+    }
+    for (track, slot) in [(0usize, 0u8), (1, 0), (2, 0), (0, 3)] {
+        add(
+            PlanTarget::Send { track, slot },
+            None,
+            -40.0,
+            0.0,
+            track == 1,
+        );
+    }
+    add(PlanTarget::MasterVolume, None, -30.0, 3.0, false);
+    let limiter = |track: Option<usize>| match track {
+        Some(track) => PlanTarget::Insert {
+            track,
+            slot: 0,
+            param: 0,
+            kind: InsertKind::Limiter,
+        },
+        None => PlanTarget::MasterInsert {
+            slot: 1,
+            param: 0,
+            kind: InsertKind::Limiter,
+        },
+    };
+    add(limiter(Some(0)), scale(), 0.2, 1.0, false);
+    add(limiter(None), scale(), 0.4, 1.0, true);
+    // Eine Insert Lane auf einen Platz ohne diese Art und eine auf eine Spur ohne Kette.
+    add(
+        PlanTarget::Insert {
+            track: 0,
+            slot: 5,
+            param: 1,
+            kind: InsertKind::Reverb,
+        },
+        scale(),
+        0.0,
+        1.0,
+        false,
+    );
+    add(
+        PlanTarget::Insert {
+            track: 2,
+            slot: 0,
+            param: 0,
+            kind: InsertKind::Limiter,
+        },
+        scale(),
+        0.0,
+        1.0,
+        false,
+    );
+}
+
+/// Baut die Effekte, auf die `add_target_lanes` zielt (Sendeseite, allokiert).
+fn install_lane_effects(tx: &mut rustdaw_engine::CommandSender) {
+    use rustdaw_engine::{InsertKind, InsertTarget};
+    for (target, slot) in [(InsertTarget::Plan(0), 0), (InsertTarget::Master, 1)] {
+        tx.send(Command::SetInsertKind {
+            target,
+            slot,
+            kind: Some(InsertKind::Limiter),
+        })
+        .unwrap();
+    }
 }
 
 #[test]
@@ -577,6 +688,7 @@ fn render_with_lanes_seek_loop_and_swaps_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (mut engine, mut tx) = demo_engine(48_000.0);
     unmeasured(|| tx.set_plan(lane_plan(1))).unwrap();
+    unmeasured(|| install_lane_effects(&mut tx));
     tx.send(Command::SetLoop { on: true }).unwrap();
     tx.send(Command::Play).unwrap();
     let mut small = vec![0.0f32; 2 * 37];
@@ -586,8 +698,27 @@ fn render_with_lanes_seek_loop_and_swaps_neither_allocates_nor_frees() {
     let mut freed = 0;
     let mut sum = 0.0f32;
     for i in 0..400u32 {
-        // Plan Tausch, Seek (Cursor springt), Schleife an und aus, Stop und Play.
+        // Plan Tausch, Seek (Cursor springt), Schleife an und aus, Stop und Play, Befehle an die
+        // Ketten (die Lane sendet ihre Werte danach neu).
         unmeasured(|| {
+            if i % 9 == 0 {
+                for target in [
+                    rustdaw_engine::InsertTarget::Plan(0),
+                    rustdaw_engine::InsertTarget::Master,
+                ] {
+                    tx.send(Command::SetInsertParam {
+                        target,
+                        slot: if matches!(target, rustdaw_engine::InsertTarget::Master) {
+                            1
+                        } else {
+                            0
+                        },
+                        param: 0,
+                        value: -10.0,
+                    })
+                    .unwrap();
+                }
+            }
             if i % 7 == 0 {
                 tx.set_plan(lane_plan(i + 2)).unwrap();
             }
