@@ -6,11 +6,11 @@
 //! gleicht seine lokalen Spiegelzustände damit ab.
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use rustdaw_model::{Project, Rgb, Track, TrackId, TrackKind};
+use rustdaw_model::{AssetId, Project, Rgb, Track, TrackId, TrackKind};
 use rustdaw_protocol::Command;
 
 use crate::transport::bpm_label;
@@ -88,6 +88,12 @@ pub trait Edit: fmt::Debug {
 
     /// Nimmt die Änderung am Projekt zurück. Standard: ändert nichts.
     fn revert_project(&self, _project: &mut Project) {}
+
+    /// Trägt die Audio Dateien ein, auf die der Edit beim Undo oder Redo zugreift: Clips, die er
+    /// entfernt, anlegt oder ersetzt, samt Spuren und ganzen Projekten. Die `AssetTable` räumt
+    /// nur Einträge auf, die weder das Projekt noch ein Edit hier nennt. Standard: keine. Wer
+    /// Clips, Spuren oder Projekte hält, muss das überschreiben, sonst verliert Undo die Datei.
+    fn assets(&self, _out: &mut BTreeSet<AssetId>) {}
 
     /// Beschreibung für Statusleiste und späteren Verlauf, auf Deutsch.
     fn label(&self) -> String;
@@ -297,6 +303,10 @@ impl Edit for AddTrackEdit {
         project.tracks.retain(|t| t.id != self.track.id);
     }
 
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        crate::song::import::track_assets(&self.track, out);
+    }
+
     fn label(&self) -> String {
         format!("Spur {} anlegen", self.track.name)
     }
@@ -392,6 +402,11 @@ impl Edit for ReplaceProjectEdit {
 
     fn revert_project(&self, project: &mut Project) {
         project.clone_from(&self.old);
+    }
+
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        crate::song::import::project_assets(&self.old, out);
+        crate::song::import::project_assets(&self.new, out);
     }
 
     fn label(&self) -> String {
@@ -529,6 +544,15 @@ impl History {
     /// Zahl der Schritte, die sich wiederholen lassen.
     pub fn redo_len(&self) -> usize {
         self.redo.len()
+    }
+
+    /// Alle Audio Dateien, die ein Undo oder Redo noch braucht (siehe [`Edit::assets`]).
+    pub fn referenced_assets(&self) -> BTreeSet<AssetId> {
+        let mut out = BTreeSet::new();
+        for edit in self.undo.iter().chain(&self.redo) {
+            edit.assets(&mut out);
+        }
+        out
     }
 
     /// Die Verlaufsliste: Ausgangszustand, Undo Schritte, dann Redo Schritte.
@@ -1478,5 +1502,109 @@ mod tests {
         ] {
             assert_eq!(list.target(nav), 0);
         }
+    }
+
+    // --- Dateien, die Undo und Redo noch brauchen (Issue #303) ---
+
+    fn audio_clip(id: u32, asset: u32) -> rustdaw_model::Clip {
+        rustdaw_model::Clip {
+            id: rustdaw_model::ClipId(id),
+            start: rustdaw_model::Tick::ZERO,
+            length: rustdaw_model::Tick(960),
+            offset: rustdaw_model::Tick::ZERO,
+            name: String::new(),
+            color: None,
+            content: rustdaw_model::ClipContent::Audio {
+                asset: AssetId(asset),
+                gain_db: 0.0,
+                fades: rustdaw_model::Fades::NONE,
+            },
+        }
+    }
+
+    fn delete_clip_edit(clip: u32, asset: u32) -> crate::timeline::edit::ReplaceClipEdit {
+        use crate::timeline::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit};
+        ReplaceClipEdit {
+            kind: ClipEditKind::Delete,
+            before: Some(ClipPlacement {
+                track: TrackId(1),
+                index: 0,
+                clip: audio_clip(clip, asset),
+            }),
+            after: None,
+            also: None,
+        }
+    }
+
+    fn asset_ids(set: &BTreeSet<AssetId>) -> Vec<u32> {
+        set.iter().map(|a| a.0).collect()
+    }
+
+    #[test]
+    fn a_deleted_clip_keeps_its_file_for_undo_until_the_step_is_gone() {
+        let mut h = History::new();
+        assert!(h.referenced_assets().is_empty());
+        h.push(delete_clip_edit(1, 7));
+        h.push(ToggleStepEdit {
+            track: TrackId(1),
+            step: 0,
+        });
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![7]);
+        // Zurückgenommen liegt der Edit auf dem Redo Stapel und braucht die Datei weiter.
+        h.undo();
+        h.undo();
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![7]);
+        // Ein neuer Edit leert den Redo Stapel: nichts nennt die Datei mehr.
+        h.push(ToggleStepEdit {
+            track: TrackId(1),
+            step: 1,
+        });
+        assert!(h.referenced_assets().is_empty());
+    }
+
+    #[test]
+    fn steps_falling_out_of_the_capacity_release_their_files() {
+        let mut h = History::with_limits(2, Duration::ZERO);
+        let now = Instant::now();
+        h.push_at(delete_clip_edit(1, 7), now);
+        h.push_at(delete_clip_edit(2, 8), now + Duration::from_secs(1));
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![7, 8]);
+        h.push_at(delete_clip_edit(3, 9), now + Duration::from_secs(2));
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![8, 9]);
+    }
+
+    #[test]
+    fn tracks_and_whole_projects_in_edits_name_their_files() {
+        let mut with_clips = Track::new(
+            TrackId(2),
+            "Spur",
+            Rgb(1, 2, 3),
+            rustdaw_model::TrackKind::Audio,
+        );
+        with_clips.clips.push(audio_clip(1, 3));
+        with_clips.clips.push(audio_clip(2, 4));
+        let mut h = History::new();
+        h.push(crate::song::track_ops::DeleteTrackEdit {
+            index: 0,
+            track: with_clips.clone(),
+            rerouted: Vec::new(),
+        });
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![3, 4]);
+
+        let mut old = Project::new("alt");
+        old.tracks.push(with_clips.clone());
+        let mut new = Project::new("neu");
+        let mut other = with_clips;
+        other.id = TrackId(3);
+        other.clips.truncate(1);
+        other.clips[0] = audio_clip(9, 10);
+        new.tracks.push(other);
+        let mut h = History::new();
+        h.push(ReplaceProjectEdit {
+            label: "Ersetzen".to_string(),
+            old: Box::new(old),
+            new: Box::new(new),
+        });
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![3, 4, 10]);
     }
 }

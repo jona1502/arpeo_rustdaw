@@ -570,6 +570,15 @@ impl ReplaceClipEdit {
 }
 
 impl Edit for ReplaceClipEdit {
+    fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
+        for placement in [&self.before, &self.after, &self.also]
+            .into_iter()
+            .flatten()
+        {
+            crate::song::import::clip_assets(&placement.clip, out);
+        }
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}

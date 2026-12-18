@@ -227,6 +227,10 @@ pub struct AddSendTrackEdit {
 }
 
 impl Edit for AddSendTrackEdit {
+    fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
+        self.add.assets(out);
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}

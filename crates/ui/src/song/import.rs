@@ -10,7 +10,7 @@
 //! 3. [`plan_import`] baut daraus einen [`ImportAudioEdit`] und trägt die Dateien in die
 //!    [`AssetTable`] ein. Der Edit ist noch nicht angewendet.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rustdaw_model::{
@@ -160,6 +160,24 @@ impl AssetTable {
         self.assets.is_empty()
     }
 
+    /// Wirft alle Einträge weg, deren Kennung nicht in `keep` steht, samt Spitzenwerten und
+    /// Detail Pyramide. Gibt die Zahl der entfernten Einträge zurück. Die Zählung der Kennungen
+    /// bleibt, eine Kennung kommt nie zweimal vor.
+    pub fn retain_assets(&mut self, keep: &BTreeSet<AssetId>) -> usize {
+        let before = self.assets.len();
+        self.assets.retain(|id, _| keep.contains(id));
+        before - self.assets.len()
+    }
+
+    /// Räumt auf: behält nur Einträge, die ein Clip in `project` nutzt oder die `history`
+    /// nennt (die Dateien aus Undo und Redo, siehe [`crate::history::History::referenced_assets`]).
+    /// Gibt die Zahl der entfernten Einträge zurück.
+    pub fn sweep(&mut self, project: &Project, history: &BTreeSet<AssetId>) -> usize {
+        let mut keep = history.clone();
+        project_assets(project, &mut keep);
+        self.retain_assets(&keep)
+    }
+
     /// Trägt eine Datei ein und gibt ihre Kennung zurück. Steht der Pfad schon drin, bleibt es
     /// bei der alten Kennung. Zu viele Spitzenwerte werden auf [`MAX_ASSET_PEAKS`] gekürzt.
     pub fn register(&mut self, mut info: AssetInfo) -> AssetId {
@@ -171,6 +189,27 @@ impl AssetTable {
         self.next = self.next.saturating_add(1);
         self.assets.insert(id, info);
         id
+    }
+}
+
+/// Trägt die Audio Datei des Clips in `out` ein, bei MIDI nichts.
+pub fn clip_assets(clip: &Clip, out: &mut BTreeSet<AssetId>) {
+    if let ClipContent::Audio { asset, .. } = clip.content {
+        out.insert(asset);
+    }
+}
+
+/// Trägt die Audio Dateien aller Clips der Spur in `out` ein.
+pub fn track_assets(track: &Track, out: &mut BTreeSet<AssetId>) {
+    for clip in &track.clips {
+        clip_assets(clip, out);
+    }
+}
+
+/// Trägt die Audio Dateien aller Clips des Projekts in `out` ein.
+pub fn project_assets(project: &Project, out: &mut BTreeSet<AssetId>) {
+    for track in &project.tracks {
+        track_assets(track, out);
     }
 }
 
@@ -451,6 +490,15 @@ pub struct ImportAudioEdit {
 }
 
 impl Edit for ImportAudioEdit {
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        for entry in &self.entries {
+            if let Some(track) = &entry.new_track {
+                track_assets(track, out);
+            }
+            clip_assets(&entry.clip, out);
+        }
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
@@ -1712,6 +1760,48 @@ mod tests {
         assert_eq!(table.len(), 2);
         assert_eq!(table.get(a).map(|i| i.path.clone()), Some(p("/a/a.wav")));
         assert!(table.get(AssetId(999)).is_none());
+    }
+
+    #[test]
+    fn retain_assets_drops_unlisted_entries_and_never_reuses_an_id() {
+        let (project, mut table) = tempo_fixture();
+        let unused = table.register(AssetInfo {
+            detail: None,
+            ..info("/a/unused.wav", 4)
+        });
+        assert_eq!(table.len(), 3);
+        let mut keep = BTreeSet::new();
+        project_assets(&project, &mut keep);
+        // Der Eintrag ohne Datei (77) steht im Projekt, hat aber nichts zu entfernen.
+        assert_eq!(keep.len(), 3);
+        assert_eq!(table.retain_assets(&keep), 1);
+        assert!(table.get(unused).is_none());
+        assert_eq!(table.len(), 2);
+        assert!(table.get(AssetId(0)).is_some() && table.get(AssetId(1)).is_some());
+        // Die frei gewordene Kennung wird nicht noch einmal vergeben.
+        let again = table.register(info("/a/unused.wav", 4));
+        assert_ne!(again, unused);
+        // Ohne Verweise bleibt nichts.
+        assert_eq!(table.retain_assets(&BTreeSet::new()), 3);
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn sweep_keeps_what_the_project_or_the_history_needs() {
+        let (project, mut table) = tempo_fixture();
+        let in_history = table.register(info("/a/gone.wav", 4));
+        let nobody = table.register(info("/a/nobody.wav", 4));
+        assert_eq!(table.len(), 4);
+        let history = BTreeSet::from([in_history]);
+        assert_eq!(table.sweep(&project, &history), 1);
+        assert!(table.get(nobody).is_none());
+        assert!(table.get(in_history).is_some(), "Undo braucht die Datei");
+        assert_eq!(table.len(), 3);
+        // Ist die Historie weg, geht auch diese Datei.
+        assert_eq!(table.sweep(&project, &BTreeSet::new()), 1);
+        assert!(table.get(in_history).is_none());
+        // Ein zweiter Lauf findet nichts mehr.
+        assert_eq!(table.sweep(&project, &BTreeSet::new()), 0);
     }
 
     // --- Quelle für Tempo erkennen ---
