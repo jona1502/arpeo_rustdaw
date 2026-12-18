@@ -549,8 +549,10 @@ mod tests {
         let reader = LoudnessReader::new();
         let core = LoudnessCore::new(&reader);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reads_done = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let seen = {
             let stop = Arc::clone(&stop);
+            let reads_done = Arc::clone(&reads_done);
             let reader = reader.clone();
             std::thread::spawn(move || {
                 let mut reads = 0u64;
@@ -560,12 +562,25 @@ mod tests {
                     assert_eq!(r.integrated_lufs, r.momentary_lufs, "{r:?}");
                     assert_eq!(r.integrated_lufs, r.true_peak_dbtp, "{r:?}");
                     reads += 1;
+                    reads_done.store(reads, Ordering::Relaxed);
                 }
                 reads
             })
         };
-        for i in 0..200_000u32 {
+        // Schreiber startet erst nach dem ersten Lesevorgang und laeuft, bis
+        // genug Lesevorgaenge ueberlappt haben (hoechstens 2 s).
+        const MIN_READS: u64 = 1_000;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while reads_done.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let mut i = 0u32;
+        while i < 200_000
+            || (reads_done.load(Ordering::Relaxed) < MIN_READS
+                && std::time::Instant::now() < deadline)
+        {
             let v = -f64::from(i % 1000);
+            i = i.wrapping_add(1);
             let live = LiveReading {
                 integrated_lufs: v,
                 short_term_lufs: v,
@@ -575,6 +590,6 @@ mod tests {
             core.publish(reading_of(live, 0));
         }
         stop.store(true, Ordering::Relaxed);
-        assert!(seen.join().unwrap() > 0);
+        assert!(seen.join().unwrap() >= MIN_READS);
     }
 }

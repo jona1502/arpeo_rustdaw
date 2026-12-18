@@ -23,8 +23,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Without the secret both actions skip host key verification (MITM possible).
+      - name: Warn if host key is not pinned
+        env:
+          FP: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
+        run: |
+          if [ -z "$FP" ]; then
+            echo "::warning title=SSH host key not verified::Secret DEPLOY_HOST_FINGERPRINT is missing, so the server host key is not checked. See docs for ssh-keyscan + ssh-keygen -lf."
+          fi
+
       - name: Roll back to an immutable image
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         env:
           IMAGE_TAG_INPUT: ${{ inputs.image_tag }}
         with:
@@ -32,6 +41,7 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           port: ${{ secrets.SERVER_PORT }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
           envs: IMAGE_TAG_INPUT
           script: |
             set -eu
