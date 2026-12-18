@@ -820,3 +820,50 @@ fn dense_hold_steps_in_the_volume_stay_between_their_levels() {
         slope_changes(&out[4_100..5_500])
     );
 }
+
+/// Wie `playing`, aber mit einem Seek vor dem Start und ohne Play.
+fn seeking_to(p: Box<Plan>, tick: u64) -> (Engine, CommandSender) {
+    let (e, mut tx) = demo_engine(SR as f32);
+    tx.send(Command::SetMaster(1.0)).unwrap();
+    tx.set_plan(p).unwrap();
+    tx.send(Command::Seek { tick }).unwrap();
+    tx.send(Command::Play).unwrap();
+    (e, tx)
+}
+
+#[test]
+fn a_seek_into_the_hold_window_does_not_delay_a_lone_step() {
+    // Mute Punkte bei 500 (ohne Wirkung, aber eine Stufe: teilt und sperrt bis 532) und bei 515
+    // (stumm). Ein Block bis 505, dann Seek auf 510: die Sperrzeit von vorher darf die Stufe
+    // bei 515 nicht auf 532 schieben. Die Referenz startet frisch auf 510.
+    let lanes = || {
+        vec![lane(
+            1,
+            PlanTarget::TrackMute(0),
+            &[
+                point(0, 0.0, PointCurve::Hold),
+                point(500, 0.0, PointCurve::Hold),
+                point(515, 1.0, PointCurve::Hold),
+            ],
+        )]
+    };
+    let (mut a, mut tx) = playing(plan(vec![left_track()], lanes()));
+    let before = render(&mut a, 505, 505);
+    assert_eq!(before.len(), 505);
+    tx.send(Command::Seek { tick: 510 }).unwrap();
+    let a_out = render(&mut a, 1_200, 1_200);
+    let (mut b, _tx) = seeking_to(plan(vec![left_track()], lanes()), 510);
+    let b_out = render(&mut b, 1_200, 1_200);
+    // Hinter der Ueberblendung klingen beide gleich: die Rampe beginnt bei 515, nicht bei 532.
+    let lat = a.latency_samples();
+    for k in lat + FADE + 5..lat + 400 {
+        assert!(
+            close(a_out[k][0], b_out[k][0], 1e-4),
+            "{k} Frames nach dem Seek: {} gegen {}",
+            a_out[k][0],
+            b_out[k][0]
+        );
+    }
+    // Die Rampe faellt dort wirklich schon (Kontrolle, dass der Test etwas misst).
+    assert!(b_out[lat + 300][0] < b_out[lat + FADE + 5][0] - 1e-3);
+}
