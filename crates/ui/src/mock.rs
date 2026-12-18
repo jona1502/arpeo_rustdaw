@@ -433,6 +433,8 @@ impl<C: Clock> EngineLink for MockEngine<C> {
                 self.catch_up();
                 self.looping = on;
             }
+            // Die Mock Engine kennt keine Automation Lanes.
+            Command::SetLaneOverride { .. } => {}
             Command::ToggleStep { track, step } => {
                 if let Some(s) = self
                     .tracks
