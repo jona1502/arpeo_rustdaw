@@ -22,8 +22,8 @@ describe("nav", () => {
       expect(new Set(all).size).toBe(all.length);
     });
 
-    it(`verlinkt Impressum und Datenschutz im Fuß (${locale})`, () => {
-      expect(footerNav.map((l) => l.href)).toEqual(["/impressum", "/datenschutz"]);
+    it(`verlinkt Impressum, Datenschutz und Lizenzen im Fuß (${locale})`, () => {
+      expect(footerNav.map((l) => l.href)).toEqual(["/impressum", "/datenschutz", "/lizenzen"]);
     });
   }
 });

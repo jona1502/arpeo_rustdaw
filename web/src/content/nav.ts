@@ -15,6 +15,7 @@ export const mainNavHrefs = [
 export const footerNavHrefs = [
   { href: "/impressum", key: "imprint" },
   { href: "/datenschutz", key: "privacy" },
+  { href: "/lizenzen", key: "licenses" },
 ] as const satisfies readonly { href: string; key: keyof Dictionary["nav"] }[];
 
 export function getMainNav(nav: Dictionary["nav"]): NavLink[] {
