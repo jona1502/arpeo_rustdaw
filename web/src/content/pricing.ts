@@ -1,8 +1,11 @@
 /**
- * Preise und Fragen der Preis Seite.
+ * Preise der Preis Seite. Aufbau und Beträge stehen hier, die Texte je Sprache
+ * in den Wörterbüchern (src/i18n). Preis und Währung sind für alle Sprachen gleich.
  * Das Geschäftsmodell ist nicht entschieden (siehe docs/project/WEBSITE.md).
  * Alle Werte hier sind ein Entwurf und leicht zu ändern.
  */
+import type { Locale } from "@/i18n/config";
+import type { Dictionary, TierId } from "@/i18n/types";
 
 /** Solange true, zeigt die Seite den Hinweis "Preise sind ein Entwurf". */
 export const pricingIsDraft = true;
@@ -12,7 +15,7 @@ export type Price =
   | { kind: "once"; amountEur: number };
 
 export type Tier = {
-  id: "free" | "pro";
+  id: TierId;
   name: string;
   tagline: string;
   price: Price;
@@ -24,81 +27,61 @@ export type Tier = {
 
 export type FaqItem = { question: string; answer: string };
 
-export const tiers: Tier[] = [
+const tierStructure: {
+  id: TierId;
+  price: Price;
+  highlighted: boolean;
+  cta: { href: string | null; disabled: boolean };
+}[] = [
   {
     id: "free",
-    name: "Kostenlos",
-    tagline: "Beta mit allen Funktionen, solange die Beta läuft.",
     price: { kind: "free", amountEur: 0 },
-    priceNote: "Solange die Beta läuft",
-    features: [
-      "Alle Funktionen der Beta",
-      "Song Seite, Beat Maker und Mixer",
-      "Aufnahme mit Mithören",
-      "Kein Konto, kein Login",
-      "Projekte bleiben lokal",
-    ],
     highlighted: false,
-    cta: { label: "Beta herunterladen", href: "/download", disabled: false },
+    cta: { href: "/download", disabled: false },
   },
   {
     id: "pro",
-    name: "rustdaw Pro",
-    tagline: "Einmal kaufen, dauerhaft nutzen. Kein Abo.",
     // Platzhalter, nicht festgelegt.
     price: { kind: "once", amountEur: 49 },
-    priceNote: "Einmalzahlung, Platzhalter",
-    features: [
-      "Alles aus Kostenlos",
-      "Updates für die gekaufte Hauptversion",
-      "Unterstützt die Entwicklung",
-      "Was genau Pro enthält, ist offen",
-    ],
     highlighted: true,
-    cta: { label: "Bald verfügbar", href: null, disabled: true },
+    cta: { href: null, disabled: true },
   },
 ];
 
-export const faq: FaqItem[] = [
-  {
-    question: "Gibt es ein Abo?",
-    answer:
-      "Nein. Ein Abo Zwang ist ausgeschlossen. Falls es Pro gibt, ist es ein Einmalkauf.",
-  },
-  {
-    question: "Brauche ich einen Login?",
-    answer:
-      "Nein. rustdaw startet ohne Konto und läuft offline. Ein Konto würde höchstens Zusätze freischalten, nie Grundfunktionen.",
-  },
-  {
-    question: "Wie bekomme ich Updates?",
-    answer:
-      "Über dein Paket. Das Ziel ist ein AUR Paket für Arch und CachyOS. Ein Update ist dann ein normales Systemupdate.",
-  },
-  {
-    question: "Welche Linux Distributionen werden unterstützt?",
-    answer:
-      "Zuerst Arch und CachyOS über das AUR. Andere Wege wie AppImage oder Flatpak sind noch nicht entschieden.",
-  },
-  {
-    question: "Gibt es eine Rückerstattung?",
-    answer:
-      "Das regeln wir, bevor es etwas zu kaufen gibt. Der Kauf ist noch nicht möglich.",
-  },
-  {
-    question: "Wann stehen die Preise fest?",
-    answer:
-      "Noch offen. Lizenz und Geschäftsmodell sind nicht entschieden. Die Preise auf dieser Seite sind ein Entwurf.",
-  },
-];
+/** Stufen mit den Texten einer Sprache. Link ohne Sprachpräfix. */
+export function getTiers(dict: Dictionary): Tier[] {
+  return tierStructure.map((s) => {
+    const t = dict.pricing.tiers[s.id];
+    return {
+      id: s.id,
+      name: t.name,
+      tagline: t.tagline,
+      price: s.price,
+      priceNote: t.priceNote,
+      features: t.features,
+      highlighted: s.highlighted,
+      cta: { label: t.cta, ...s.cta },
+    };
+  });
+}
 
-/** Formatiert einen Preis auf Deutsch, zum Beispiel "49 €" oder "Kostenlos". */
-export function formatPrice(price: Price): string {
-  if (price.amountEur === 0) return "Kostenlos";
+export function getFaq(dict: Dictionary): FaqItem[] {
+  return dict.pricing.faq;
+}
+
+/**
+ * Formatiert einen Preis: Deutsch "49 €" und "Kostenlos", Englisch "€49" und "Free".
+ * Der Betrag ist in beiden Sprachen derselbe.
+ */
+export function formatPrice(price: Price, locale: Locale, freeLabel: string): string {
+  if (price.amountEur === 0) return freeLabel;
   const hasCents = !Number.isInteger(price.amountEur);
-  const number = price.amountEur.toLocaleString("de-DE", {
+  const options = {
     minimumFractionDigits: hasCents ? 2 : 0,
     maximumFractionDigits: 2,
-  });
-  return `${number} €`;
+  };
+  if (locale === "de") {
+    return `${price.amountEur.toLocaleString("de-DE", options)} €`;
+  }
+  return `€${price.amountEur.toLocaleString("en-US", options)}`;
 }
