@@ -8,19 +8,19 @@ Stand: nur das Gerüst. Kein Login, keine Datenbank, kein Shop.
 
 ```
 cd web
-pnpm install
-pnpm dev
+npm install
+npm run dev
 ```
 
-Node 24 oder neuer (siehe `.nvmrc`), pnpm als Paketmanager.
+Node 24 oder neuer (siehe `.nvmrc`), npm als Paketmanager.
 
 ## Skripte
 
-* `pnpm dev` Entwicklungsserver
-* `pnpm build` Produktionsbuild
-* `pnpm lint` ESLint
-* `pnpm typecheck` TypeScript ohne Ausgabe
-* `pnpm test` Vitest
+* `npm run dev` Entwicklungsserver
+* `npm run build` Produktionsbuild
+* `npm run lint` ESLint
+* `npm run typecheck` TypeScript ohne Ausgabe
+* `npm test` Vitest
 
 ## Aufbau
 
