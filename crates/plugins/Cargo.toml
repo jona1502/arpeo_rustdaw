@@ -9,8 +9,9 @@ publish.workspace = true
 [dependencies]
 clack-host.workspace = true
 clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "params", "latency"] }
-# fs und mm für den geteilten Speicher (memfd, mmap, Siegel), thread für futex, time für die Uhr
-rustix = { workspace = true, features = ["fs", "mm", "thread", "time"] }
+# fs und mm für den geteilten Speicher (memfd, mmap, Siegel), thread für futex und no_new_privs,
+# time für die Uhr, rand für unvorhersagbare Namen der privaten Scan Ordner
+rustix = { workspace = true, features = ["fs", "mm", "thread", "time", "rand"] }
 
 [dev-dependencies]
 # Nur für Tests: ein Plugin im selben Prozess, damit das Auslesen ohne installierte Plugins läuft

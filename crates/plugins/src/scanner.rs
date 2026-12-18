@@ -152,10 +152,10 @@ pub fn run_scan(
     file: &Path,
     timeout: Duration,
 ) -> Result<Vec<PluginInfo>, ScanFailure> {
-    let temp = TempPair::new();
     let spawn_error =
         |e: std::io::Error| ScanFailure::Spawn(format!("{}: {e}", command.program.display()));
-    let err_file = File::create(&temp.err).map_err(spawn_error)?;
+    let temp = PrivateDir::new().map_err(spawn_error)?;
+    let err_file = temp.create_err().map_err(spawn_error)?;
     let mut child = Command::new(&command.program)
         .args(&command.args)
         .arg("--timeout-ms")
@@ -243,38 +243,89 @@ fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
     (buf.len() as u64 <= max).then_some(buf)
 }
 
-/// Ausgabe und stderr Datei eines Scans im Temp Ordner, eindeutig je Prozess und Aufruf. Sie
-/// werden beim Ende des Scans gelöscht.
-struct TempPair {
+/// Privater Ordner eines Scans mit Ausgabe und stderr Datei. Der Ordner heißt unvorhersagbar,
+/// wird mit `mkdir` (Modus 0700, scheitert wenn es den Namen schon gibt) angelegt und samt Inhalt
+/// beim Ende des Scans gelöscht. Er liegt in `$XDG_RUNTIME_DIR` (nur für den Nutzer), sonst im
+/// Temp Ordner. So kann kein anderer Nutzer Namen vorab anlegen, Symlinks setzen oder Ergebnisse
+/// unterschieben.
+struct PrivateDir {
+    dir: PathBuf,
     out: PathBuf,
     err: PathBuf,
 }
 
-impl TempPair {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("arpeo-scan-{}-{n}", std::process::id()));
-        let with = |ext: &str| {
-            let mut path = base.clone().into_os_string();
-            path.push(ext);
-            PathBuf::from(path)
-        };
-        let pair = Self {
-            out: with(".out"),
-            err: with(".err"),
-        };
-        // Reste eines früheren Prozesses mit derselben PID dürfen nicht als Ergebnis gelten.
-        let _ = std::fs::remove_file(&pair.out);
-        pair
+impl PrivateDir {
+    fn new() -> std::io::Result<Self> {
+        Self::new_in(&scan_base_dir())
+    }
+
+    fn new_in(base: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut last = std::io::Error::other("kein freier Name");
+        for _ in 0..16 {
+            let dir = base.join(format!(
+                "arpeo-scan-{}-{:016x}",
+                std::process::id(),
+                random_u64()
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {
+                    return Ok(Self {
+                        out: dir.join("out"),
+                        err: dir.join("err"),
+                        dir,
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    /// Legt die stderr Datei neu an (`O_EXCL`, Modus 0600).
+    fn create_err(&self) -> std::io::Result<File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&self.err)
     }
 }
 
-impl Drop for TempPair {
+impl Drop for PrivateDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.out);
-        let _ = std::fs::remove_file(&self.err);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Wo die privaten Ordner liegen: `$XDG_RUNTIME_DIR`, wenn es ein absoluter Ordner des Nutzers
+/// ist, sonst der Temp Ordner.
+fn scan_base_dir() -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .filter(|dir| {
+            std::fs::metadata(dir)
+                .is_ok_and(|m| m.is_dir() && m.uid() == rustix::process::getuid().as_raw())
+        })
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// 64 zufällige Bits vom Kernel. Fällt das aus, mischen Zeit und Zähler den Namen, ein
+/// doppelter Name scheitert ohnehin am `mkdir`.
+fn random_u64() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut bytes = [0u8; 8];
+    if rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty()).is_ok() {
+        return u64::from_le_bytes(bytes);
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    nanos ^ NEXT.fetch_add(1, Ordering::Relaxed).rotate_left(48)
 }
 
 #[cfg(test)]
@@ -485,6 +536,33 @@ mod tests {
             run_scan(&cmd, Path::new(FILE), Duration::from_secs(2)),
             Err(ScanFailure::Timeout(Duration::from_secs(2)))
         );
+    }
+
+    #[test]
+    fn private_dir_is_0700_files_are_0600_and_names_differ() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_dir("privdir");
+        let a = PrivateDir::new_in(&base).unwrap();
+        let b = PrivateDir::new_in(&base).unwrap();
+        assert_ne!(a.dir, b.dir);
+        assert!(a.dir.starts_with(&base));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&a.dir), 0o700);
+        let err = a.create_err().unwrap();
+        drop(err);
+        assert_eq!(mode(&a.err), 0o600);
+        // O_EXCL: eine vorhandene Datei (oder ein untergeschobener Symlink) wird nie geöffnet.
+        std::os::unix::fs::symlink("/etc/passwd", &b.err).unwrap();
+        assert!(b.create_err().is_err());
+        let dir = a.dir.clone();
+        drop(a);
+        assert!(!dir.exists(), "Ordner nach dem Scan nicht gelöscht");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn private_dir_in_a_missing_base_is_an_error() {
+        assert!(PrivateDir::new_in(Path::new("/nirgends/da")).is_err());
     }
 
     #[test]
