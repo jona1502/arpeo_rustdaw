@@ -39,6 +39,30 @@ use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
 use crate::position::SongPosition;
 use std::f32::consts::FRAC_PI_4;
 
+/// Kleinster Abstand zwischen zwei Teilungen des Stuecks an Stufen von Lanes (Mute, `Hold`) in
+/// Frames, rund 0,7 ms bei 48 kHz. Eine Stufe, die weniger als so viele Frames nach der letzten
+/// Teilung liegt, wirkt erst nach dieser Zeit: sehr dichte Stufen (Issue #304) kosten sonst fuer
+/// jede einen eigenen Durchlauf von `begin_at`, Effekten und `finish` aller Spuren. Die erste
+/// Stufe nach Ruhe beginnt weiter auf ihrem Sample, ebenso jede, die mindestens so weit hinter
+/// der Teilung davor liegt. Mute und `Hold` laufen ohnehin ueber eine Rampe von mehreren Millisekunden,
+/// ein Versatz unter 0,7 ms ist dort nicht zu hoeren.
+pub const LANE_MIN_STEP_FRAMES: u64 = 32;
+
+/// Ort der Teilung des Stuecks `[pos, limit)` fuer die erste Stufe `step` darin, `None` ohne
+/// Teilung. `hold` ist das Ende der Sperrzeit nach der letzten Teilung an einer Stufe: liegt
+/// `step` davor, wird bis dorthin gewartet, die Stufe ist dann im naechsten Stueck sichtbar (die
+/// Auswertung am Anfang eines Stuecks sieht alle Stufen davor). Nur eine Teilung setzt die
+/// Sperrzeit neu.
+fn step_cut(pos: u64, limit: u64, step: u64, hold: &mut u64) -> Option<u64> {
+    let live = *hold > pos && *hold - pos <= LANE_MIN_STEP_FRAMES;
+    let cut = if live { step.max(*hold) } else { step };
+    if cut >= limit {
+        return None;
+    }
+    *hold = cut.saturating_add(LANE_MIN_STEP_FRAMES);
+    Some(cut)
+}
+
 /// Ein auslaufender Strom.
 struct Tail {
     /// Der Plan des Schweifs, `None` heisst: der aktuelle Plan (Seek, Schleife, Stop).
@@ -74,6 +98,10 @@ pub(crate) struct Playback {
     /// hoechstens 2,0), `None` ohne Lane. Die Engine multipliziert die feste Master Stufe damit
     /// und liest ihn nach [`Playback::render`].
     master_lane: Option<f32>,
+    /// Position, bis zu der weitere Stufen der Lanes zusammengefasst werden, siehe [`step_cut`].
+    /// Ein Wert, der nicht in `(pos, pos + LANE_MIN_STEP_FRAMES]` liegt, gilt nicht (Seek,
+    /// Schleife, Stillstand).
+    step_hold: u64,
 }
 
 impl Playback {
@@ -91,6 +119,7 @@ impl Playback {
             notes: NoteBank::new(sample_rate),
             mixer: PlanMixer::new(sample_rate),
             master_lane: None,
+            step_hold: 0,
         }
     }
 
@@ -455,7 +484,8 @@ impl Playback {
             }
             len = len.min(NOTE_BLOCK);
             // Eine Stufe einer Lane (Mute, `Hold`) beginnt genau auf ihrem Sample: das Stueck
-            // endet davor (ADR 0040).
+            // endet davor (ADR 0040). Stufen dichter als `LANE_MIN_STEP_FRAMES` fasst
+            // `step_cut` zusammen.
             if playing
                 && let Some(plan) = self.plan.as_deref()
                 && plan.sample_rate == self.rate
@@ -463,11 +493,18 @@ impl Playback {
                     self.mixer
                         .next_step(plan, self.pos, self.pos.saturating_add(len as u64))
             {
-                len = len.min(
-                    usize::try_from(step.saturating_sub(self.pos))
-                        .unwrap_or(usize::MAX)
-                        .max(1),
-                );
+                if let Some(cut) = step_cut(
+                    self.pos,
+                    self.pos.saturating_add(len as u64),
+                    step,
+                    &mut self.step_hold,
+                ) {
+                    len = len.min(
+                        usize::try_from(cut.saturating_sub(self.pos))
+                            .unwrap_or(usize::MAX)
+                            .max(1),
+                    );
+                }
             }
             let (Some(sl), Some(sr)) = (l.get_mut(off..off + len), r.get_mut(off..off + len))
             else {
@@ -796,5 +833,63 @@ fn mix_click_list(
             *dl += a * g;
             *dr += b * g;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lone_step_is_cut_on_its_sample() {
+        let mut hold = 0;
+        assert_eq!(step_cut(100, 1_000, 340, &mut hold), Some(340));
+        assert_eq!(hold, 340 + LANE_MIN_STEP_FRAMES);
+        // Ein Stueck, das vor der Stufe endet, teilt nicht und merkt nichts.
+        let mut hold = 0;
+        assert_eq!(step_cut(100, 300, 340, &mut hold), None);
+        assert_eq!(hold, 0);
+    }
+
+    #[test]
+    fn steps_inside_the_hold_wait_for_its_end() {
+        let min = LANE_MIN_STEP_FRAMES;
+        let mut hold = 0;
+        assert_eq!(step_cut(0, 10_000, 500, &mut hold), Some(500));
+        // Die naechste Stufe kommt 8 Frames spaeter: das Stueck ab 500 teilt erst am Ende der
+        // Sperrzeit, und die setzt sich von dort neu.
+        assert_eq!(step_cut(500, 10_000, 508, &mut hold), Some(500 + min));
+        assert_eq!(hold, 500 + 2 * min);
+        assert_eq!(
+            step_cut(500 + min, 10_000, 500 + min + 5, &mut hold),
+            Some(500 + 2 * min)
+        );
+        // Eine Stufe hinter der Sperrzeit teilt auf ihrem Sample.
+        assert_eq!(
+            step_cut(500 + 2 * min, 10_000, 2_000, &mut hold),
+            Some(2_000)
+        );
+        assert_eq!(hold, 2_000 + min);
+    }
+
+    #[test]
+    fn a_hold_beyond_the_piece_changes_nothing() {
+        let min = LANE_MIN_STEP_FRAMES;
+        let mut hold = 500 + min;
+        // Das Stueck endet vor dem Ende der Sperrzeit (Blockgrenze): keine Teilung, die
+        // Sperrzeit bleibt.
+        assert_eq!(step_cut(510, 520, 515, &mut hold), None);
+        assert_eq!(hold, 500 + min);
+    }
+
+    #[test]
+    fn a_stale_hold_does_not_hold_anything_back() {
+        let min = LANE_MIN_STEP_FRAMES;
+        // Nach einem Seek zurueck liegt die Sperrzeit weit voraus, nach dem Ende davor hinter uns.
+        let mut hold = 50_000;
+        assert_eq!(step_cut(100, 1_000, 105, &mut hold), Some(105));
+        let mut hold = 90;
+        assert_eq!(step_cut(100, 1_000, 105, &mut hold), Some(105));
+        assert_eq!(hold, 105 + min);
     }
 }

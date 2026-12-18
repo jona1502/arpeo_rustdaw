@@ -11,8 +11,8 @@
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget,
-    LANE_SILENT_DB, PARAM_RAMP_MS, PLAN_FADE_FRAMES, ParamScale, Plan, PlanLane, PlanPoint,
-    PlanSend, PlanTarget, PlanTrack, TempoTable, demo_engine,
+    LANE_MIN_STEP_FRAMES, LANE_SILENT_DB, PARAM_RAMP_MS, PLAN_FADE_FRAMES, ParamScale, Plan,
+    PlanLane, PlanPoint, PlanSend, PlanTarget, PlanTrack, TempoTable, demo_engine,
 };
 use rustdaw_model::{
     AutoLane, AutoPoint, AutoTarget, LaneId, ParamDescriptor, ParamId, PointCurve, Tick, TrackId,
@@ -683,8 +683,8 @@ fn lanes_beyond_the_cap_are_cut_but_the_first_ones_play() {
 
 // Dichte Stufen (Issue #304): Stufen, die naeher als `MIN_STEP` Frames hinter der letzten
 // Teilung liegen, wirken erst nach dieser Zeit und kosten keine eigenen Stuecke. Eine einzelne
-// Stufe beginnt weiter auf ihrem Sample. Der Wert ist `rustdaw_engine::LANE_MIN_STEP_FRAMES`.
-const MIN_STEP: usize = 32;
+// Stufe beginnt weiter auf ihrem Sample.
+const MIN_STEP: usize = LANE_MIN_STEP_FRAMES as usize;
 /// Grosse Bloecke, damit die Teilung an den Stufen und nicht am Block entscheidet.
 const BIG_BLOCK: usize = 1_000;
 

@@ -305,3 +305,24 @@ Normalisiert wird wie in der Lane Zeile: Pegel über `Scale::Level`, Pan über `
 * Das Fenster eines Effekts, das **nicht** im selben Fenster liegt, wäre für den Zeiger blind (heute liegen alle Fenster als Overlay in der Shell). Dann endet Touch nach der Ruhe von 300 ms.
 * Eine Strecke über den Rand des Songs (Seek hinter das Ende) wird wie jede andere geschrieben. Eine Lane mit Ziel "fehlt" nimmt nicht auf.
 * Kein Test mit gpui Fenster (das Projekt hat dafür noch keine Vorlage): das Anschließen in `Shell` ist über die Logik Tests und die Befehlsfolge am `RecordingLink` abgedeckt, nicht über echte Mausereignisse.
+
+## Nachtrag: dichte Stufen (Issue #304)
+
+Jede Stufe einer `Hold` oder Mute Lane teilte das Stück, danach liefen `begin_at` über alle Lanes, die Effektketten und `finish` aller Spuren für jedes Teilstück erneut. Bei dichten Lanes (64 Spuren mit je einer `Hold` Lane, ein Punkt alle 16 Samples, die Lanes gegeneinander versetzt) wuchs die Vereinigung aller Stufen auf einen Punkt je Sample, die Stücke schrumpften auf wenige Frames.
+
+* **Entscheidung.** `LANE_MIN_STEP_FRAMES` = 32 (rund 0,7 ms bei 48 kHz) ist der kleinste Abstand zwischen zwei Teilungen an Stufen (`playback.rs`, `step_cut`). Die Wiedergabe merkt sich das Ende der Sperrzeit nach der letzten Teilung an einer Stufe (`Playback::step_hold`). Eine Stufe **davor** teilt nicht, das Stück läuft bis zum Ende der Sperrzeit, dort sieht die Auswertung am Anfang des Stücks alle Stufen davor. Jede Teilung an einer Stufe setzt die Sperrzeit neu. Eine einzelne Stufe und jede, die mindestens 32 Frames hinter der letzten Teilung liegt, beginnt weiter **genau auf ihrem Sample**, unabhängig von der Lage zum Block.
+* **Abweichung von Punkt 3 der Entscheidung (Sample genau nur bei Bedarf).** Eine Stufe, die weniger als 32 Frames nach der letzten Teilung liegt, wirkt bis zu 31 Frames später. Mute und `Hold` laufen über eine Rampe von mehreren Millisekunden (10 ms bei Mute und Sends, bis 5 ms bei Pegel und Pan), der Versatz ist dort nicht zu hören. Bei Pegel und Pan werden mehrere Stufen in einem Stück zu einer linearen Fahrt vom Wert am Anfang zum Wert am Ende, bei Mute zählt der Zustand am Anfang des Stücks (ein Mute Puls unter 32 Frames fällt weg oder wird auf 32 Frames gedehnt). Kürzere Blöcke der Audio Schnittstelle als die Sperrzeit teilen weiter an der Blockgrenze und sehen die Stufen dann früher, die Kosten sind dort ohnehin die des Blocks.
+* **Verworfen.** (1) Eine Rampe von einem Sample je Lane im Stück statt Teilen: lässt `begin_at`, Effekte und Mixer einmal laufen, braucht aber eine sample genaue Fader Stufe im Mischer und in den Ketten und ändert die Regel für Mute (Tor) und Insert Parameter. (2) Teilungen pro Lane getrennt: die Effektketten laufen je Stück für alle Spuren, Teilen pro Lane geht nicht. (3) Vorberechnung im Plan: der Plan kennt die Blockgrenzen nicht, die Teilung hängt von Position und Blockgröße ab.
+* **Messung** (release, 48 kHz, Blöcke zu 128 Frames, 64 Spuren, `tests/dense_lanes_bench.rs`, ignoriert, Mittel je Block in Prozent des Budgets, der Rechner war ausgelastet, die Zahlen schwanken um einige Zehntel):
+
+  | Fall | ohne Lanes | vorher | nachher |
+  |---|---|---|---|
+  | `Hold` alle 16, gleich, ohne Effekte | 1,4 % | 4,5 % | 3,7 % |
+  | `Hold` alle 16, versetzt, ohne Effekte | 1,4 % | 50,2 % | 3,7 % |
+  | `Hold` und Mute, versetzt, ohne Effekte | 1,4 % | 67,8 % | 4,2 % |
+  | `Hold` alle 16, gleich, EQ und Kompressor | 25,5 % bis 26,5 % | 30,0 % | 28,0 % |
+  | `Hold` alle 16, versetzt, EQ und Kompressor | 25,5 % bis 26,5 % | 92,4 % | 28,0 % |
+  | `Hold` und Mute, versetzt, EQ und Kompressor | 25,5 % bis 26,5 % | 117,3 % | 28,9 % |
+
+  "Gleich" heißt: alle Lanes springen auf denselben Samples (Vereinigung alle 16 Samples), "versetzt": je Spur um 5 Samples verschoben (Vereinigung ein Punkt je Sample). Der zweite Fall war der teuerste, das Stück schrumpfte dort auf 1 Frame.
+* **Tests.** `plan_lane_targets.rs` (dichte Mute Stufen wechseln die Rampe nicht mehr bei jeder Stufe, eine einzelne Stufe nach der Gruppe bleibt sample genau, dichte Pegel Stufen überschreiten ihre Werte nicht), Tests von `step_cut` in `playback.rs`, `no_alloc.rs` (`render_with_dense_hold_and_mute_lanes_neither_allocates_nor_frees`). Die bestehenden Tests zur Stufe auf dem Sample (einzelne Stufen, Blöcke von 1 bis 300) laufen unverändert.
