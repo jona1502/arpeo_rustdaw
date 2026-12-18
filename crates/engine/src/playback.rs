@@ -356,6 +356,10 @@ impl Playback {
         pos: u64,
         rx: &mut CommandReceiver,
     ) {
+        // Jeder Sprung der Wiedergabe (Seek, Schleife, Songende, Plan Tausch, Play, Stop) macht
+        // die Sperrzeit der Stufen ungueltig: am neuen Ort beginnt eine einzelne Stufe wieder
+        // auf ihrem Sample.
+        self.step_hold = 0;
         let left = self.fade_left.min(PLAN_FADE_FRAMES);
         let old = self.tail.take();
         let old_gain = old.as_ref().map_or(0.0, |t| {
@@ -879,6 +883,36 @@ mod tests {
         // Sperrzeit bleibt.
         assert_eq!(step_cut(510, 520, 515, &mut hold), None);
         assert_eq!(hold, 500 + min);
+    }
+
+    #[test]
+    fn every_jump_of_the_playback_clears_the_hold() {
+        use crate::engine::command_queue;
+        use crate::plan::TempoTable;
+        let (mut tx, mut rx) = command_queue(48_000.0);
+        let mut p = Playback::new(48_000.0);
+        let mut plan = Plan::new(1, 48_000);
+        plan.tempo = TempoTable::constant(1.0);
+        p.plan = Some(Box::new(plan));
+        let held = |p: &mut Playback| p.step_hold = 532;
+        held(&mut p);
+        p.seek(510, true, &mut rx);
+        assert_eq!((p.pos, p.step_hold), (510, 0), "Seek");
+        held(&mut p);
+        p.wrap_to(0, true, &mut rx);
+        assert_eq!(p.step_hold, 0, "Schleife und Songende");
+        held(&mut p);
+        p.play(false, &mut rx);
+        assert_eq!(p.step_hold, 0, "Play aus dem Stand");
+        held(&mut p);
+        p.stop(true, &mut rx);
+        assert_eq!(p.step_hold, 0, "Stop");
+        held(&mut p);
+        let mut next = Plan::new(2, 48_000);
+        next.tempo = TempoTable::constant(1.0);
+        tx.set_plan(Box::new(next)).unwrap();
+        p.take_plans(&mut rx, true);
+        assert_eq!(p.step_hold, 0, "Plan Tausch");
     }
 
     #[test]
