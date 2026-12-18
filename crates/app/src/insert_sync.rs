@@ -614,11 +614,13 @@ mod tests {
         m.reconcile(&mut tx);
         let c = m.chain_of(TrackId(5)).expect("Kette");
         received(&mut rx);
+        // Eine Spur, die es in `all` nicht gibt, egal wie gross der Mixer ist.
+        let new = PLAN_MIX_TRACKS as u32 + 100;
         let mut next: Vec<u32> = all.iter().copied().filter(|&t| t != 5).collect();
-        next.push(100);
-        m.set_model(vec![model(100, &[(2, InsertKind::Delay, false)])]);
+        next.push(new);
+        m.set_model(vec![model(new, &[(2, InsertKind::Delay, false)])]);
         let _ = deliver(&mut m, &next);
-        assert_eq!(m.chain_of(TrackId(100)), Some(c), "die einzige freie Kette");
+        assert_eq!(m.chain_of(TrackId(new)), Some(c), "die einzige freie Kette");
         for _ in 0..COMMAND_CAPACITY {
             tx.send(Command::Play).unwrap();
         }

@@ -244,10 +244,7 @@ impl MeterWriter {
             self.commit(self.bank.tracks + track, stats, frames);
             let live = |v: &[f32; 2]| v.iter().any(|&x| x != 0.0);
             return live(&stats.peak)
-                || self
-                    .mean_sq
-                    .get(self.bank.tracks + track)
-                    .is_some_and(|ms| live(ms));
+                || self.mean_sq.get(self.bank.tracks + track).is_some_and(live);
         }
         false
     }

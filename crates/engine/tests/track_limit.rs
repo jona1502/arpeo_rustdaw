@@ -20,7 +20,7 @@ fn level(i: usize) -> f32 {
 }
 
 fn gain(i: usize) -> f32 {
-    if i % 2 == 0 { 1.0 } else { 0.5 }
+    if i.is_multiple_of(2) { 1.0 } else { 0.5 }
 }
 
 fn region(track: usize, level: f32) -> AudioRegion {
@@ -70,7 +70,9 @@ fn render_left(e: &mut Engine, frames: usize) -> f32 {
     for _ in 0..frames / 128 {
         e.render(&mut out);
     }
-    out.chunks_exact(2)
+    out.as_chunks::<2>()
+        .0
+        .iter()
         .rev()
         .take(32)
         .map(|f| f[0])
@@ -214,7 +216,7 @@ fn monitored(e: &mut Engine, input: &mut MonitorInput, blocks: usize, level: f32
         input.push(&block, 2);
         e.render(&mut out);
     }
-    out.chunks_exact(2).map(|f| f[0]).sum::<f32>() / 128.0
+    out.as_chunks::<2>().0.iter().map(|f| f[0]).sum::<f32>() / 128.0
 }
 
 #[test]

@@ -111,6 +111,11 @@ pub const TAIL_FLOOR: f32 = 1e-6;
 
 /// Plan Spuren mit eigenem Fader und Meter. Spuren ab diesem Index spielen mit den festen
 /// Werten ihres Plans, ohne Rampe und ohne Meter.
+///
+/// 128 seit Issue #298 (ADR 0053, vorher 64), damit "100 Spuren mit je zwei Effekten" aus der
+/// ROADMAP moeglich sind. Alle Tabellen haengen an dieser Konstante, keine nimmt eine feste Breite
+/// an (die Maske des Monitorings waechst in Woertern mit). Gerechnet werden nur die Spuren des
+/// Plans, siehe `PlanMixer::span`.
 pub const PLAN_MIX_TRACKS: usize = 128;
 
 /// Dauer des Rueckgleitens vom Live Wert zur Kurve nach dem Ende eines Overrides, in ms.
