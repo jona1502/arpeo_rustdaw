@@ -106,6 +106,7 @@ use crate::tempo_detect::{
     detected_message, file_names, missing_message,
 };
 use crate::theme::{Theme, ThemeMode};
+use crate::timeline::autorec::Recorder;
 use crate::timeline::edit::resize_edit;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::loading::LOAD_FRAME;
@@ -113,7 +114,7 @@ use crate::timeline::tempolane::TempoEdit;
 use crate::timeline::viewport::Snap;
 use crate::transients::TransientDetector;
 use crate::transport::{TogglePlay, TransportState};
-use rustdaw_model::{ClipId, TrackId};
+use rustdaw_model::{AutoTarget, ClipId, TrackId};
 use rustdaw_model::{Project, Slot, Tick, TrackKind};
 use rustdaw_protocol::{Command, Event};
 
@@ -616,6 +617,8 @@ impl ShellState {
     }
 }
 
+mod record;
+
 /// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -749,6 +752,8 @@ pub struct Shell {
     /// Hält den Timer am Leben, mit der Shell endet auch er.
     /// Der Platz, dessen Spektrum die Engine gerade liefert (ein offenes EQ Fenster).
     analyzed: Option<Key>,
+    /// Aufnahme von Automation (Touch, Latch, Write), siehe [`record`].
+    rec: Recorder,
     _poller: Task<()>,
 }
 
@@ -772,7 +777,10 @@ impl Shell {
         let song_page = cx.new(|cx| SongPage::new(theme, cx));
         let song_edits = cx.subscribe(&song_page, |shell, _page, event: &SongEvent, cx| {
             match event {
-                SongEvent::Edit(edit) => shell.state.record(edit.clone()),
+                SongEvent::Edit(edit) => {
+                    shell.rec_flag(edit, cx);
+                    shell.state.record(edit.clone());
+                }
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ReplaceProject(edit) => shell.state.record((**edit).clone()),
@@ -791,6 +799,7 @@ impl Shell {
                     shell.forward_events(cx);
                 }
                 SongEvent::LaneEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::RecordLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::RemoveLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
@@ -808,9 +817,19 @@ impl Shell {
                     },
                     cx,
                 ),
-                SongEvent::SetSend(edit) => shell.state.record(*edit),
+                SongEvent::SetSend(edit) => {
+                    shell.rec_send(edit, cx);
+                    shell.state.record(*edit);
+                }
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
-                SongEvent::Volume(edit) => shell.state.record(edit.clone()),
+                SongEvent::Volume(edit) => {
+                    shell.rec_control(
+                        AutoTarget::TrackVolume(edit.track),
+                        record::level_frac(edit.to),
+                        cx,
+                    );
+                    shell.state.record(edit.clone());
+                }
                 SongEvent::OpenMasterEffect { slot } => {
                     shell.effects.request((InsertOwner::Master, *slot));
                     cx.notify();
@@ -983,6 +1002,7 @@ impl Shell {
             clip_loads: ClipLoadFeed::default(),
             load_frame: Instant::now(),
             analyzed: None,
+            rec: Recorder::new(),
             _poller: poller,
         }
     }
@@ -1004,6 +1024,7 @@ impl Shell {
         let project_tempo = self.song_page.read(cx).project().tempo_map.clone();
         changed |= self.chrome.sync_tempo_map(&project_tempo);
         self.forward_events(cx);
+        self.rec_tick(cx);
         self.publish_song(now, cx);
         let waiting_changed = self.sync_clip_loads(now, cx);
         self.mixer.update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
@@ -2067,6 +2088,10 @@ impl Shell {
 
     fn send_volume(&mut self, cmd: Option<Command>, cx: &mut Context<Self>) {
         let master = self.chrome.master_db;
+        if cmd.is_some() {
+            // Vor dem Wert: der Override der Master Lane geht zuerst an die Engine.
+            self.rec_control(AutoTarget::MasterVolume, record::level_frac(master), cx);
+        }
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_master_db(master, cx));
         // Die Master Zeile der Spurliste zeigt denselben Pegel.
@@ -2329,6 +2354,8 @@ impl Shell {
 
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
     pub(crate) fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
+        // Pegel, Pan, Send und Mute sind Regler für die Aufnahme von Automation, vor dem Wert.
+        self.rec_mixer_event(event, cx);
         if let MixerEvent::FxDrop { target, drag, ctrl } = event {
             let plan =
                 crate::fxdrop::plan_drop(self.song_page.read(cx).project(), drag, *target, *ctrl);
@@ -2429,6 +2456,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(value) = self.effects.set_param(key, kind, index, value, cx) {
+            self.rec_insert(key, kind, index, value, cx);
             self.state.set_insert_param(key, kind, index, value);
         }
     }
@@ -2465,6 +2493,7 @@ impl Shell {
             .effects
             .set_param_from_inspector(key, kind, index, value, cx);
         if let Some(value) = changed {
+            self.rec_insert(key, kind, index, value, cx);
             self.state.set_insert_param(key, kind, index, value);
         }
     }
@@ -3024,6 +3053,8 @@ impl Shell {
 
     /// Schickt einen Sprung an die Engine. Die Zeitleiste zeigt den Kopf schon dort.
     pub(crate) fn seek(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        // Eine laufende Aufnahme von Automation endet an dieser Stelle und beginnt am Ziel neu.
+        self.rec_seek();
         self.state.seek(tick);
         self.forward_events(cx);
         cx.notify();
@@ -3374,6 +3405,10 @@ impl Render for Shell {
                 }
             }))
             .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, cx| {
+                // Die Taste wurde außerhalb des Fensters losgelassen: Touch endet.
+                if event.pressed_button != Some(MouseButton::Left) && shell.rec.pointer_is_down() {
+                    shell.rec_pointer(false, cx);
+                }
                 let Some(drag) = shell.drag else { return };
                 if event.pressed_button != Some(MouseButton::Left) {
                     // Die Taste wurde außerhalb des Fensters losgelassen.
@@ -3387,8 +3422,16 @@ impl Render for Shell {
                     cx.notify();
                 }
             }))
-            .capture_any_mouse_up(cx.listener(|shell, _: &MouseUpEvent, _window, _cx| {
+            .capture_any_mouse_up(cx.listener(|shell, event: &MouseUpEvent, _window, cx| {
                 shell.drag = None;
+                if event.button == MouseButton::Left {
+                    shell.rec_pointer(false, cx);
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|shell, event: &MouseDownEvent, _window, cx| {
+                if event.button == MouseButton::Left {
+                    shell.rec_pointer(true, cx);
+                }
             }))
             .on_action(
                 cx.listener(|shell, _: &OpenSettings, window, cx| {
