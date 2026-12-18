@@ -5,3 +5,4 @@ pub mod effect_fx;
 pub mod effect_logic;
 pub mod eq_plot;
 pub mod send;
+pub mod track_settings_logic;
