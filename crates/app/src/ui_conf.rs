@@ -425,18 +425,10 @@ pub fn load(path: &Path) -> Loaded {
     }
 }
 
-/// Schreibt die Datei über eine Nebendatei und `rename` und legt den Ordner an.
+/// Schreibt die Datei atomar mit Rechten 0600 und legt den Ordner mit 0700 an, siehe
+/// [`rustdaw_plugins::private_fs::write_atomic`].
 pub fn save(path: &Path, conf: &UiConf) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, render(conf))?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    rustdaw_plugins::private_fs::write_atomic(path, render(conf).as_bytes())
 }
 
 /// [`Preferences`] über einer Datei, nur mit Feature `gui`.
@@ -1167,5 +1159,42 @@ mod tests {
         let loaded = load(&dir.0);
         assert_eq!(loaded.conf, UiConf::default());
         assert_eq!(loaded.warnings.len(), 1);
+    }
+
+    #[test]
+    fn parallel_saves_never_fail_and_leave_a_valid_file() {
+        let dir = TempDir::new("parallel-save");
+        let path = dir.0.join("arpeo/ui.conf");
+        std::thread::scope(|s| {
+            for n in 0..4u32 {
+                let path = &path;
+                s.spawn(move || {
+                    for _ in 0..200 {
+                        let conf = UiConf {
+                            theme: Some(if n % 2 == 0 {
+                                ThemeSetting::Dark
+                            } else {
+                                ThemeSetting::Light
+                            }),
+                            ..UiConf::default()
+                        };
+                        save(path, &conf).unwrap();
+                        assert!(load(path).warnings.is_empty());
+                    }
+                });
+            }
+        });
+        assert!(load(&path).conf.theme.is_some());
+    }
+
+    #[test]
+    fn save_makes_the_file_0600_and_the_new_folder_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("perms");
+        let path = dir.0.join("arpeo/ui.conf");
+        save(&path, &UiConf::default()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 }

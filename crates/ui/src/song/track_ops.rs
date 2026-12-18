@@ -325,7 +325,7 @@ pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit>
 }
 
 /// Der Edit zum Duplizieren: die Kopie steht direkt hinter dem Original, heißt
-/// "<Name> Kopie", trägt `color` und bekommt eine neue Spur Kennung und neue Clip Kennungen aus
+/// "`<Name>` Kopie", trägt `color` und bekommt eine neue Spur Kennung und neue Clip Kennungen aus
 /// dem Projekt. Die Aufnahme Bereitschaft der Kopie ist aus. `None` ohne die Spur. Der Edit ist
 /// noch nicht angewendet, die Zähler des Projekts laufen aber weiter.
 pub fn duplicate_edit(

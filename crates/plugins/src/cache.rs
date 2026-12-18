@@ -21,9 +21,8 @@
 //! werden nicht abgelegt. Schreiben zwei Prozesse gleichzeitig, gewinnt der letzte.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::info::PluginInfo;
@@ -260,30 +259,10 @@ impl ScanCache {
         }
     }
 
-    /// Schreibt den Cache nach `path`: in eine temporäre Datei mit eindeutigem Namen (PID und
-    /// Zähler), auf die Platte gebracht und dann umbenannt. Ein Absturz mittendrin lässt die alte
-    /// Datei stehen. Schreiben mehrere gleichzeitig, gewinnt der letzte.
+    /// Schreibt den Cache nach `path` atomar und nur für den Nutzer lesbar, siehe
+    /// [`crate::private_fs::write_atomic`]. Schreiben mehrere gleichzeitig, gewinnt der letzte.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(
-            ".{}-{}.tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let tmp = PathBuf::from(tmp);
-        let written = std::fs::File::create(&tmp).and_then(|mut file| {
-            file.write_all(self.render().as_bytes())?;
-            file.sync_all()
-        });
-        written
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
+        crate::private_fs::write_atomic(path, self.render().as_bytes())
     }
 }
 
@@ -502,6 +481,12 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(names, ["plugins.cache"]);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(&dir.join("sub")), 0o700);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

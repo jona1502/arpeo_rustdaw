@@ -193,6 +193,7 @@ Entschieden: Die Website wird mit Next.js, TypeScript, Tailwind und React gebaut
 
 * Next.js, React, Tailwind CSS, shadcn/ui, Radix, Zod, Better Auth: MIT. Drizzle: Apache 2.0. Alles vor der Aufnahme prüfen
 * Die Website wird nicht ausgeliefert, sondern betrieben. Die GPL Regel aus CLAUDE.md gilt für den DAW Code. Trotzdem nur permissive Lizenzen (MIT, Apache 2.0, BSD, ISC) wählen. Ein `license-checker` Lauf in der CI hält das fest
+* Bekannte Ausnahme: `@img/sharp-libvips-*` (LGPL-3.0-or-later, dynamisch gelinkt, nur im Server-Image, Bildoptimierung von `next/image`). Begründung in `web/THIRD-PARTY.md`
 * TECHSTACK.md regelt nur Rust. Der Web Stack braucht einen eigenen Abschnitt dort (oder eine eigene Datei), vorher von beiden Personen bestätigt. Bis dahin ist dieses Dokument nur ein Vorschlag
 
 ### Repository: `web/` im Monorepo

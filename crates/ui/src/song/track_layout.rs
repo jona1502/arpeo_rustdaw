@@ -104,7 +104,7 @@ pub fn master_lanes_h(project: &Project, shown: &LanesShown) -> f32 {
 /// Die Zeilenhöhen der Spuren als Blöcke: eine Spur samt ihren Automation Zeilen ist eine Zeile.
 /// Die Automation Zeilen des Masters oben zählen nicht mit ([`master_lanes_h`]).
 /// Das Ziehen einer Spur setzt sie zwischen zwei Blöcke, nie mitten in die Zeilen einer Spur.
-/// Die Zeilen entsprechen denen von [`list_rows`] (ohne Automation Zeilen), die Höhen sind aber
+/// Die Zeilen entsprechen denen von `list_rows` (ohne Automation Zeilen), die Höhen sind aber
 /// die der gezeigten Blöcke, damit `nearest_gap` und die Einfügemarke auf der richtigen Höhe
 /// liegen.
 pub fn track_blocks(project: &Project, collapsed: &Collapsed, shown: &LanesShown) -> RowLayout {

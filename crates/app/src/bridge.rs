@@ -1466,7 +1466,7 @@ impl BridgeCore {
 
     /// Reicht einen neuen Plan an die Engine und gibt zurückgekommene Pläne frei (außerhalb des
     /// Audio Threads). Übergibt dann anstehende Ereignisse, die Songposition (siehe
-    /// [`Self::position_event`]), Playhead bei Änderung und die Pegel jeder Spur und des Masters
+    /// `Self::position_event`), Playhead bei Änderung und die Pegel jeder Spur und des Masters
     /// aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
         self.deliver_plans();

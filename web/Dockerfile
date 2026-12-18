@@ -1,11 +1,12 @@
-# Build context is the repository root: the roadmap page reads ../docs/project/ROADMAP.md.
+# Build context is the repository root: the roadmap page reads ../docs/project/ROADMAP.md at build time.
 # docker build -f web/Dockerfile .
-FROM node:26-alpine AS deps
+# Base image pinned by digest (tag: node:26-alpine). Update the digest deliberately, e.g. via Renovate/Dependabot.
+FROM node@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS deps
 WORKDIR /repo/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 
-FROM node:26-alpine AS build
+FROM node@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /repo/web
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 # NEXT_PUBLIC_* is baked in at build time.
@@ -14,13 +15,16 @@ ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 COPY --from=deps /repo/web/node_modules ./node_modules
 COPY web/ ./
 COPY docs/project/ROADMAP.md /repo/docs/project/ROADMAP.md
-RUN npm run build && npm prune --omit=dev
+# output: "standalone" (next.config.ts) writes a self-contained server to .next/standalone.
+RUN npm run build
 
-FROM node:26-alpine
-WORKDIR /repo/web
+# Runtime image: only the standalone server, static assets and public/, no sources.
+FROM node@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
+WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
-COPY --from=build /repo/docs/project/ROADMAP.md /repo/docs/project/ROADMAP.md
-COPY --from=build --chown=node:node /repo/web ./
+COPY --from=build --chown=node:node /repo/web/.next/standalone ./
+COPY --from=build --chown=node:node /repo/web/.next/static ./.next/static
+COPY --from=build --chown=node:node /repo/web/public ./public
 USER node
 EXPOSE 3000
-CMD ["node_modules/.bin/next", "start"]
+CMD ["node", "server.js"]

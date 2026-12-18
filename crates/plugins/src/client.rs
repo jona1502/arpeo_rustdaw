@@ -348,7 +348,7 @@ impl PluginControl {
         }
     }
 
-    /// Beendet den Host sauber und wartet auf sein Ende, nach [`SHUTDOWN_GRACE`] mit
+    /// Beendet den Host sauber und wartet auf sein Ende, nach `SHUTDOWN_GRACE` mit
     /// `SIGKILL`. Liefert den Exit Status, wenn er sich lesen ließ.
     pub fn shutdown(mut self) -> Option<ExitStatus> {
         self.stop()

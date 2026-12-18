@@ -68,7 +68,7 @@ pub fn reveal_current(list: &HistoryList, scroll: &ScrollHandle) -> bool {
 }
 
 /// Zeichnet die Verlaufsliste. Klick auf eine Zeile und die Tasten springen über
-/// [`Shell::jump_to_history`].
+/// `Shell::jump_to_history`.
 pub fn history_panel(
     list: &HistoryList,
     t: Theme,

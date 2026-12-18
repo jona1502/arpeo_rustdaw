@@ -19,6 +19,7 @@ pub mod discover;
 pub mod harden;
 pub mod info;
 pub mod plugin_host;
+pub mod private_fs;
 pub mod record;
 pub mod scanner;
 pub mod shm;

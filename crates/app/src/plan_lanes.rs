@@ -20,7 +20,7 @@
 //! * **Mute.** Stufen: ab 0,5 stumm (Wert 1), sonst hörbar (Wert 0), die Kurve der Punkte wird
 //!   `Hold`. Die Engine teilt das Stück an der Stufe.
 //! * **Insert Parameter.** Der Wert bleibt **normalisiert**, die Engine bildet ihn mit der
-//!   [`ParamScale`](rustdaw_engine::ParamScale) der Lane ab (siehe [`crate::insert_params`]:
+//!   [`ParamScale`] der Lane ab (siehe [`crate::insert_params`]:
 //!   `ParamDescriptor::denormalize` in der Kurve des Reglers). So läuft eine Frequenz Lane
 //!   logarithmisch wie der Regler. Nur Parameter mit `automatable` und nur Plätze mit einem
 //!   eingebauten Effekt (Name wie `FxKind::from_name`), die `ParamId` ist der Index der Engine
