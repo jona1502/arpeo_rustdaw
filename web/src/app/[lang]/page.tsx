@@ -79,7 +79,16 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
         </div>
         <div className="grid gap-6 md:grid-cols-2">
           {getFeatureSections(dict).map((s) => (
-            <FeatureBlock key={s.id} section={s} labels={dict.features} />
+            <FeatureBlock
+              key={s.id}
+              section={s}
+              labels={dict.features}
+              className={
+                s.id === "mixer"
+                  ? "md:col-span-2 md:mx-auto md:w-[calc(50%-0.75rem)]"
+                  : undefined
+              }
+            />
           ))}
         </div>
       </section>

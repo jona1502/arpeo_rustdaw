@@ -6,8 +6,10 @@ import type { Dictionary } from "@/i18n/types";
 export function FeatureBlock({
   section,
   labels,
+  className,
 }: {
   section: FeatureSection;
+  className?: string;
   labels: Dictionary["features"];
 }) {
   const { image } = section;
@@ -15,7 +17,7 @@ export function FeatureBlock({
     <section
       id={section.id}
       aria-labelledby={`${section.id}-titel`}
-      className="flex scroll-mt-8 flex-col gap-6 rounded-2xl border border-hairline bg-surface-card p-6 md:p-8"
+      className={`flex scroll-mt-8 flex-col gap-6 rounded-2xl border border-hairline bg-surface-card p-6 md:p-8 ${className ?? ""}`}
     >
       <div>
         <h3
