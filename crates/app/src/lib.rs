@@ -60,4 +60,5 @@ pub mod stretch_file;
 pub mod system_audio;
 #[cfg(feature = "gui")]
 pub mod tempo_decode;
+pub mod tempo_ramp;
 pub mod ui_conf;
