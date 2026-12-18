@@ -135,3 +135,24 @@ Bei 50 Bereichen: Plan Bau 5,6 auf 0,4 ms, `reclaim` 2,0 auf 0,04 ms, Leerlauf 4
 * Beim ersten Plan (und für jeden neuen Bereich) startet die Engine alle Zellen ohne Gegenstück beim Tausch, egal wie weit der Bereich von der Position entfernt ist. Bei 300 Bereichen öffnet und füllt der Pool dann alle Dateien und Ringe auf einmal (rund 230 MB). Offen: nur Bereiche nahe der Abspielposition (im Vorlauf) starten und die übrigen erst kurz vor ihrem Beginn. Das braucht eine Prüfung je Block im Audio Thread oder einen Vorlauf von der Steuerseite und ist hier nicht gebaut.
 * Ein Panic in einem Auftrag (Dekoder, Resampler, Öffnen einer kaputten Datei) beendet nur diesen Strom (Stille): der Pool Thread fängt ihn ab, gibt den Auftrag frei und liest die anderen weiter.
 * Die Freigabe im Pool Thread kann bis zu 20 ms nach dem `Drop` geschehen: Datei und Speicher eines verworfenen Stroms leben so lange weiter.
+
+## Nachtrag: Zelle ohne Suche (Issue 301)
+
+Gebaut ohne Änderung an `model` und `protocol`, ohne neue Abhängigkeit. Betrifft nur `crates/engine` (`plan.rs`, `playback.rs`). Die Struktur `AudioRegion` ist Teil der Engine, nicht von `model` oder `protocol`.
+
+**Befund.** `preseek_streams` (Seek, Sprung am Schleifenende, `SetLoop`) und `mix` suchten die Zelle jedes gestreamten Bereichs linear in `Plan::streams` (`iter_mut().find` über die Kennung). Das kostet im Audio Thread O(Bereiche × Zellen). Der Audit maß einen Block nach Seek bei 2000 Bereichen mit 50 %, bei 4000 mit 198 % des Blockbudgets (Aussetzer). Ohne Seek blieb es bei etwa 2 %, weil `mix` nur die Bereiche unter der Position prüft.
+
+**Index im Bereich.** `AudioRegion::stream_slot: Option<u32>` ist der Index der Zelle in `Plan::streams`. `Plan::normalize` (Steuerseite, vor dem Senden) setzt ihn, nachdem es die Zellen nach `StreamKey` und die Bereiche nach Beginn sortiert hat, über eine sortierte Hilfsliste aus Kennung und Index (Binärsuche je Bereich, Allokation nur auf der Steuerseite). Haben mehrere Zellen dieselbe Kennung, gilt die erste. Im Audio Thread ist der Zugriff `streams.get_mut(slot)`, `stream_cell` prüft zusätzlich, dass die Zelle dort die Kennung des Bereichs hat. `None`, ein Index außer Reichweite und eine fremde Kennung (ein Plan, der `normalize` umgeht) heißen alle: keine Zelle, der Bereich schweigt. Nie ein Panic, nie eine fremde Zelle. Wer einen `AudioRegion` baut, setzt `stream_slot: None`.
+
+**Messung.** Bench im Scratchpad (nicht im Repo): `demo_engine`, 64 Spuren, 128 Frames, 48 kHz, release, gestreamte Bereiche mit Quelle aus dem Speicher, größter Block nach einem Seek (Mittel zweier Läufe, vorher und nachher abwechselnd bei gleicher Last):
+
+| Bereiche | vorher | nachher |
+| --- | --- | --- |
+| 300 | 7 % | 4 % |
+| 1000 | 20 % | 6 % |
+| 2000 | 48 % | 8 % |
+| 4000 | 173 % | 8 % |
+
+Der Rest ist die feste Arbeit des Blocks (Überblendung, `preseek` je Zelle).
+
+**Grenzen.** `preseek_streams` ist weiter linear in der Zahl der Bereiche, nur nicht mehr quadratisch. Bereiche unter der Position werden in `mix` wie bisher einzeln geprüft.
