@@ -790,6 +790,9 @@ impl Shell {
                     shell.state.record_tempo((**edit).clone());
                     shell.forward_events(cx);
                 }
+                SongEvent::LaneEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
+                SongEvent::RemoveLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),

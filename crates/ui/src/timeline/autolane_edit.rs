@@ -323,7 +323,10 @@ mod tests {
         edit.apply_project(&mut p);
         history.push(edit);
         history.undo_in(&mut p);
-        assert_eq!(p.tracks[0].lanes[0], before, "ein Undo nimmt die ganze Geste");
+        assert_eq!(
+            p.tracks[0].lanes[0], before,
+            "ein Undo nimmt die ganze Geste"
+        );
         history.redo_in(&mut p);
         assert_eq!(p.tracks[0].lanes[0], after);
         history.undo_in(&mut p);

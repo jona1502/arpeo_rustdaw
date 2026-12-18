@@ -41,7 +41,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, anchored, deferred, div, px,
 };
-use rustdaw_model::{ClipId, Project, Rgb, SectionId, Tick, TrackId};
+use rustdaw_model::{ClipId, LaneId, Project, Rgb, SectionId, Tick, TrackId};
 use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
@@ -55,6 +55,7 @@ use super::arrange::{
     commit_name, delete_section_request, drag_section, finish_section_drag, header_hit,
     initial_text, next_section_name, plan_section,
 };
+use super::autolane_edit::LaneEdit;
 use super::canvas::{TimelineInput, timeline_canvas};
 use super::chordlane::header_height;
 use super::edit::{
@@ -194,6 +195,18 @@ pub enum TimelineEvent {
     /// nachgezogen, der Besitzer wendet ihn mit `apply_project` an, legt ihn in die Historie und
     /// sorgt dafür, dass die Engine das Tempo bekommt. Ein Zug ist ein Edit.
     TempoEdit(Box<TempoEdit>),
+    /// Eine Automation Lane wurde in ihrer Zeile bearbeitet (Punkt gesetzt, gezogen, gelöscht,
+    /// Kurvenform oder gebogen). Ein Zug ist ein Edit. Die Ansicht ändert ihre Kopie des
+    /// Projekts nicht, der Besitzer wendet den Edit an, legt ihn in die Historie und gibt der
+    /// Ansicht den neuen Stand.
+    LaneEdit(Box<LaneEdit>),
+    /// Menü "Lane entfernen" in einer Automation Zeile. Der Besitzer macht den Edit.
+    RemoveLane {
+        /// Die Spur, der die Lane gehört.
+        track: TrackId,
+        /// Die Lane.
+        lane: LaneId,
+    },
     /// Mitlaufen wurde ein oder aus geschaltet (Kürzel oder Aufruf von außen). Die Werkzeugleiste
     /// zeigt den Zustand, der Besitzer gibt ihn dorthin weiter.
     FollowChanged(bool),

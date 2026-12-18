@@ -8,10 +8,11 @@
 //! * Die senkrechte Scroll Position hat eine Quelle ([`SharedScroll`]), beide Spalten lesen sie.
 //! * Der Abspielkopf folgt der Engine ([`playhead_from_event`]).
 
-use rustdaw_model::{ClipId, Project, Rgb, Tick, Track, TrackId, TrackKind};
+use rustdaw_model::{AutoLane, ClipId, Project, Rgb, Tick, Track, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
-use super::track_list::{ListRow, list_rows};
+use super::lane_rows::LanesShown;
+use super::track_list::{ListRow, list_rows, list_rows_with};
 use crate::chrome::time_display::step_to_tick;
 use crate::design::{HEADER_H, RULER_H, TRACK_HEADER_H};
 use crate::timeline::rows::RowHeights;
@@ -45,23 +46,57 @@ pub fn list_row_top(index: usize, row_h: impl RowHeights, scroll_y: f32) -> f32 
     LIST_ROWS_TOP + row_h.top(index) - scroll_y
 }
 
+/// Die erste Kennung der Platzhalter Spuren für Automation Zeilen. Wie [`GAP_TRACK_ID`] liegen
+/// sie hinter allen echten Kennungen (die zählen von 0 hoch).
+pub const LANE_ROW_ID_BASE: u32 = 0xFFFF_0000;
+
+/// Ob `id` zu einer Platzhalter Spur der Zeitleiste gehört: der Zeile "+ Spur" oder einer
+/// Automation Zeile (auch "+ Lane"). Keine davon ist eine Spur des Projekts.
+pub fn is_placeholder(id: TrackId) -> bool {
+    id == GAP_TRACK_ID || is_lane_row(id)
+}
+
+/// Ob `id` zu einer Automation Zeile oder der Zeile "+ Lane" gehört.
+pub fn is_lane_row(id: TrackId) -> bool {
+    id.0 >= LANE_ROW_ID_BASE && id != GAP_TRACK_ID
+}
+
 /// Eine Kopie des Projekts, deren Spuren in der Reihenfolge der Spurliste liegen (normale
 /// Spuren, dann eine leere Platzhalter Spur für die Zeile "+ Spur", dann die Bus Spuren),
 /// damit die Zeitleiste dieselben Zeilen zeigt. Die Zeile "+ Send Spur" am Ende reserviert
-/// [`TRAILING_ROWS`].
-pub fn ordered_project(project: &Project) -> Project {
+/// [`TRAILING_ROWS`]. Unter einer Spur in `shown` liegt je Automation Zeile eine Platzhalter
+/// Spur mit genau dieser Lane (und Farbe und festem Wert der Spur), dazu eine leere für "+ Lane".
+pub fn ordered_project(project: &Project, shown: &LanesShown) -> Project {
     // Die Kopie braucht die Zähler des Projekts, die privat sind, daher erst klonen und dann
     // die Spuren in Listenreihenfolge neu legen.
     let mut ordered = project.clone();
-    ordered.tracks = list_rows(project)
+    let mut lane_rows = 0_u32;
+    let mut next_id = || {
+        let id = TrackId(LANE_ROW_ID_BASE + lane_rows);
+        lane_rows += 1;
+        id
+    };
+    ordered.tracks = list_rows_with(project, shown)
         .into_iter()
         .filter_map(|row| match row {
             ListRow::Track(track) => Some(track.clone()),
             ListRow::AddTrack => Some(gap_track()),
+            ListRow::Lane { track, lane } => Some(lane_row_track(next_id(), track, Some(lane))),
+            ListRow::AddLane(track) => Some(lane_row_track(next_id(), track, None)),
             ListRow::AddSend => None,
         })
         .collect();
     ordered
+}
+
+/// Die Platzhalter Spur einer Automation Zeile: ohne Clips, Art Bus (nimmt keine Clips), Farbe
+/// und fester Pegel und Pan der Spur, dazu die Lane. Die Spur der Lane steht in ihrem Ziel.
+fn lane_row_track(id: TrackId, owner: &Track, lane: Option<&AutoLane>) -> Track {
+    let mut row = Track::new(id, "", owner.color, TrackKind::Bus);
+    row.volume_db = owner.volume_db;
+    row.pan = owner.pan;
+    row.lanes = lane.cloned().into_iter().collect();
+    row
 }
 
 /// Die leere Platzhalter Spur für die Zeile "+ Spur": ohne Clips, die Zeitleiste zeichnet nur
@@ -141,6 +176,7 @@ mod tests {
     use crate::song::demo::demo_project;
     use crate::song::track_list::list_tracks;
     use crate::timeline::geometry::{max_scroll_y, row_top, rows_view_h};
+    use rustdaw_model::AutoLane;
 
     fn names(p: &Project) -> Vec<String> {
         p.tracks.iter().map(|t| t.name.clone()).collect()
@@ -183,7 +219,7 @@ mod tests {
     #[test]
     fn at_max_scroll_the_last_row_ends_at_the_bottom_of_both_columns() {
         let p = mixed();
-        let rows = ordered_project(&p).tracks.len() + TRAILING_ROWS;
+        let rows = ordered_project(&p, &Default::default()).tracks.len() + TRAILING_ROWS;
         // Gleiche Höhe der Spalten unter dem Kopf: die Zeitleiste ist so hoch wie die Spalte
         // der Spurliste, ihr Zeilenbereich ist rows_view_h hoch.
         let total_h = 500.0;
@@ -218,7 +254,7 @@ mod tests {
     fn every_list_row_has_a_timeline_row_at_the_same_height_and_place() {
         for p in layouts() {
             let rows = list_rows(&p);
-            let ordered = ordered_project(&p);
+            let ordered = ordered_project(&p, &Default::default());
             // Die Zeitleiste hat so viele Zeilen wie die Spurliste.
             assert_eq!(
                 ordered.tracks.len() + TRAILING_ROWS,
@@ -257,7 +293,7 @@ mod tests {
             for t in p.tracks.iter().step_by(2) {
                 collapsed.toggle(t.id);
             }
-            let layout = row_layout(&p, &collapsed);
+            let layout = row_layout(&p, &collapsed, &Default::default());
             let rows = list_rows(&p);
             assert_eq!(layout.len(), rows.len(), "{}", p.name);
             for (i, row) in rows.iter().enumerate() {
@@ -290,7 +326,7 @@ mod tests {
     #[test]
     fn the_gap_row_has_no_clips_and_no_real_track_id() {
         for p in layouts() {
-            let ordered = ordered_project(&p);
+            let ordered = ordered_project(&p, &Default::default());
             let gaps: Vec<_> = ordered
                 .tracks
                 .iter()
@@ -308,7 +344,7 @@ mod tests {
     fn no_clip_may_land_on_the_gap_row() {
         use crate::timeline::edit::compatible;
         for p in layouts() {
-            let ordered = ordered_project(&p);
+            let ordered = ordered_project(&p, &Default::default());
             let Some(gap) = ordered.track(GAP_TRACK_ID) else {
                 panic!("{}: keine Platzhalter Zeile", p.name)
             };
@@ -351,7 +387,7 @@ mod tests {
     fn timeline_rows_follow_the_track_list_order() {
         let p = mixed();
         let list: Vec<String> = list_tracks(&p).map(|t| t.name.clone()).collect();
-        let ordered = ordered_project(&p);
+        let ordered = ordered_project(&p, &Default::default());
         // Ohne die Platzhalter Zeile sind es dieselben Spuren in derselben Reihenfolge.
         let real: Vec<String> = ordered
             .tracks
@@ -370,7 +406,7 @@ mod tests {
     #[test]
     fn ordering_keeps_everything_but_the_track_order() {
         let p = mixed();
-        let ordered = ordered_project(&p);
+        let ordered = ordered_project(&p, &Default::default());
         assert_eq!(ordered.name, p.name);
         assert_eq!(ordered.tempo_map, p.tempo_map);
         assert_eq!(ordered.sections, p.sections);
@@ -384,11 +420,11 @@ mod tests {
     #[test]
     fn ordering_a_project_without_buses_only_appends_the_gap_row() {
         let p = demo_project();
-        let ordered = ordered_project(&p);
+        let ordered = ordered_project(&p, &Default::default());
         assert_eq!(&ordered.tracks[..p.tracks.len()], &p.tracks[..]);
         assert_eq!(ordered.tracks.len(), p.tracks.len() + 1);
         // Ein leeres Projekt hat nur die Platzhalter Zeile für "+ Spur".
-        let empty = ordered_project(&Project::new("leer"));
+        let empty = ordered_project(&Project::new("leer"), &Default::default());
         assert_eq!(empty.tracks.len(), 1);
         assert_eq!(empty.tracks[0].id, GAP_TRACK_ID);
     }
@@ -552,5 +588,182 @@ mod tests {
             playhead_from_event(&Event::Playhead { step: u16::MAX }),
             Some(Tick(u64::from(u16::MAX) * 240))
         );
+    }
+
+    // ---- Automation Zeilen ----
+
+    /// `mixed()` mit Lanes: Drums mit Lautstärke und Pan, Ende mit Pan, Room (Bus) mit
+    /// Lautstärke. Zeilen zeigen Drums, Ende und Room.
+    fn with_lanes() -> (Project, LanesShown) {
+        use rustdaw_model::AutoTarget;
+        let mut p = mixed();
+        let ids: Vec<(TrackId, &str)> = p.tracks.iter().map(|t| (t.id, t.name.as_str())).collect();
+        let find = |name: &str| ids.iter().find(|(_, n)| *n == name).map(|(id, _)| *id);
+        let (drums, ende, room) = (find("Drums"), find("Ende"), find("Room"));
+        let (Some(drums), Some(ende), Some(room)) = (drums, ende, room) else {
+            panic!("Spuren fehlen")
+        };
+        let add = |p: &mut Project, track: TrackId, target: AutoTarget| {
+            let id = p.next_lane_id();
+            if let Some(t) = p.track_mut(track) {
+                t.lanes.push(AutoLane::new(id, target));
+            }
+        };
+        add(&mut p, drums, AutoTarget::TrackVolume(drums));
+        add(&mut p, drums, AutoTarget::TrackPan(drums));
+        add(&mut p, ende, AutoTarget::TrackPan(ende));
+        add(&mut p, room, AutoTarget::TrackVolume(room));
+        let mut shown = LanesShown::default();
+        for t in [drums, ende, room] {
+            shown.show(t);
+        }
+        (p, shown)
+    }
+
+    #[test]
+    fn every_list_row_has_a_timeline_row_with_lane_rows_shown() {
+        let (p, shown) = with_lanes();
+        let rows = list_rows_with(&p, &shown);
+        let ordered = ordered_project(&p, &shown);
+        assert_eq!(ordered.tracks.len() + TRAILING_ROWS, rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let placeholder = ordered.tracks.get(i);
+            match (row, placeholder) {
+                (ListRow::Track(t), Some(o)) => assert_eq!(t.id, o.id, "Zeile {i}"),
+                (ListRow::AddTrack, Some(o)) => assert_eq!(o.id, GAP_TRACK_ID),
+                (ListRow::Lane { track, lane }, Some(o)) => {
+                    assert!(is_lane_row(o.id) && is_placeholder(o.id), "Zeile {i}");
+                    assert_eq!(o.lanes, [(*lane).clone()]);
+                    assert_eq!(o.color, track.color);
+                    assert!(o.clips.is_empty());
+                    assert_eq!(o.kind, TrackKind::Bus);
+                }
+                (ListRow::AddLane(track), Some(o)) => {
+                    assert!(is_lane_row(o.id), "Zeile {i}");
+                    assert!(o.lanes.is_empty());
+                    assert_eq!(o.color, track.color);
+                }
+                (ListRow::AddSend, None) => {}
+                (row, o) => panic!("Zeile {i}: {row:?} gegen {o:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn lane_rows_sit_directly_below_their_track_with_the_right_heights() {
+        use crate::design::{LANE_ADD_ROW_H, LANE_ROW_H};
+        use crate::song::track_layout::{Collapsed, row_layout};
+        use crate::timeline::rows::RowHeights;
+        let (p, shown) = with_lanes();
+        let rows = list_rows_with(&p, &shown);
+        let layout = row_layout(&p, &Collapsed::default(), &shown);
+        assert_eq!(layout.len(), rows.len());
+        let mut owner: Option<TrackId> = None;
+        for (i, row) in rows.iter().enumerate() {
+            let h = (&layout).height(i);
+            match row {
+                ListRow::Track(t) => {
+                    owner = Some(t.id);
+                    assert_eq!(h, TRACK_ROW_H);
+                }
+                ListRow::Lane { track, lane } => {
+                    assert_eq!(Some(track.id), owner, "Lane steht unter ihrer Spur");
+                    assert_eq!(h, LANE_ROW_H);
+                    assert_eq!(
+                        crate::timeline::autolane::LaneKind::of(lane.target).map(|(_, t)| t),
+                        Some(track.id)
+                    );
+                }
+                ListRow::AddLane(t) => {
+                    assert_eq!(Some(t.id), owner);
+                    assert_eq!(h, LANE_ADD_ROW_H);
+                }
+                ListRow::AddTrack | ListRow::AddSend => assert_eq!(h, TRACK_ROW_H),
+            }
+        }
+        // Drums hat beide Ziele belegt: keine Zeile "+ Lane".
+        let drums_rows = rows
+            .iter()
+            .filter(|r| matches!(r, ListRow::AddLane(t) if t.name == "Drums"))
+            .count();
+        assert_eq!(drums_rows, 0);
+    }
+
+    #[test]
+    fn lane_rows_stay_flush_between_list_and_timeline_with_chord_and_tempo_lane() {
+        use crate::song::master_row::{lane_h, list_rows_top};
+        use crate::song::track_layout::{Collapsed, row_layout};
+        use crate::timeline::chordlane::header_height;
+        use crate::timeline::rows::RowHeights;
+        let (p, shown) = with_lanes();
+        let mut collapsed = Collapsed::default();
+        collapsed.toggle(p.tracks[1].id);
+        let layout = row_layout(&p, &collapsed, &shown);
+        let count = list_rows_with(&p, &shown).len();
+        for chord in [false, true] {
+            for tempo in [false, true] {
+                for scroll in [0.0, 13.0, 90.0, 300.0] {
+                    for i in 0..count {
+                        let list = list_rows_top(chord, tempo) + (&layout).top(i) - scroll;
+                        let timeline =
+                            header_height(chord, tempo, lane_h()) + row_top(i, &layout, scroll);
+                        assert_eq!(list, timeline, "Zeile {i}, Akkord {chord}, Tempo {tempo}");
+                    }
+                }
+            }
+        }
+        // Ganz unten enden beide Spalten auf derselben Höhe.
+        let total_h = 400.0;
+        let view_h = rows_view_h(total_h);
+        let max = max_scroll_y(count, &layout, view_h);
+        if max > 0.0 {
+            let last = count - 1;
+            let bottom = list_row_top(last, &layout, max) + (&layout).height(last);
+            assert_eq!(bottom, total_h);
+        }
+    }
+
+    #[test]
+    fn hidden_lanes_add_no_rows_and_other_tracks_stay_as_they_were() {
+        let (p, _) = with_lanes();
+        let none = LanesShown::default();
+        assert_eq!(list_rows_with(&p, &none).len(), list_rows(&p).len());
+        assert_eq!(
+            ordered_project(&p, &none).tracks.len(),
+            p.tracks.len() + 1,
+            "nur die Zeile + Spur kommt dazu"
+        );
+    }
+
+    #[test]
+    fn lane_row_ids_are_placeholders_and_never_real_tracks() {
+        let (p, shown) = with_lanes();
+        let ordered = ordered_project(&p, &shown);
+        let mut seen = Vec::new();
+        for t in &ordered.tracks {
+            if is_lane_row(t.id) {
+                assert!(p.track(t.id).is_none());
+                assert!(!seen.contains(&t.id), "Kennungen sind eindeutig");
+                seen.push(t.id);
+            }
+        }
+        assert!(seen.len() >= 4);
+        assert!(is_placeholder(GAP_TRACK_ID));
+        assert!(!is_lane_row(GAP_TRACK_ID));
+        assert!(!is_placeholder(TrackId(0)));
+    }
+
+    #[test]
+    fn the_track_blocks_fold_the_lane_rows_into_their_track() {
+        use crate::song::track_layout::{Collapsed, row_layout, track_blocks};
+        use crate::timeline::rows::RowHeights;
+        let (p, shown) = with_lanes();
+        let collapsed = Collapsed::default();
+        let blocks = track_blocks(&p, &collapsed, &shown);
+        let plain = row_layout(&p, &collapsed, &LanesShown::default());
+        let full = row_layout(&p, &collapsed, &shown);
+        assert_eq!(blocks.len(), plain.len(), "ein Block je Zeile ohne Lanes");
+        assert_eq!(blocks.total(), full.total(), "gleiche Gesamthöhe");
+        assert!((&blocks).height(0) > (&plain).height(0));
     }
 }

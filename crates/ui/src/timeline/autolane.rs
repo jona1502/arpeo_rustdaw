@@ -120,7 +120,11 @@ fn plot_h(h: f32) -> f32 {
 }
 
 fn clamp01(v: f32) -> f32 {
-    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// Höhe von `value` lokal zur Zeile (0 ist der obere Rand): 1 liegt oben, 0 unten.
@@ -561,7 +565,10 @@ impl Marquee {
 pub fn click_selection(current: &[Tick], tick: Tick, extend: bool) -> (Vec<Tick>, bool) {
     let selected = current.contains(&tick);
     match (extend, selected) {
-        (true, true) => (current.iter().copied().filter(|t| *t != tick).collect(), false),
+        (true, true) => (
+            current.iter().copied().filter(|t| *t != tick).collect(),
+            false,
+        ),
         (true, false) => {
             let mut out = current.to_vec();
             out.push(tick);
@@ -829,10 +836,7 @@ mod tests {
     fn a_click_on_a_point_hits_it_and_one_far_away_does_not() {
         let l = lane(&[(0, 0.2), (3840, 0.8)]);
         let (x, y) = (x_of(3840), value_y(0.8, H));
-        assert_eq!(
-            hit(&l, &vp(), H, x + 3.0, y - 2.0),
-            Hit::Point(Tick(3840))
-        );
+        assert_eq!(hit(&l, &vp(), H, x + 3.0, y - 2.0), Hit::Point(Tick(3840)));
         assert_eq!(hit(&l, &vp(), H, f32::NAN, y), Hit::None);
         // Zu weit weg vom Punkt und nicht auf der Kurve (rechts vom letzten Punkt).
         assert_eq!(hit(&l, &vp(), H, x + HIT_R + 4.0, y), Hit::None);
@@ -925,7 +929,8 @@ mod tests {
         let l = lane(&[(960, 0.5)]);
         let none = add_point(&l, &project(), Snap::Div(4), false, &vp(), H, (25.0, 30.0));
         assert!(none.is_none());
-        let (out, _) = add_point(&l, &project(), Snap::Off, true, &vp(), H, (70.0, -500.0)).unwrap();
+        let (out, _) =
+            add_point(&l, &project(), Snap::Off, true, &vp(), H, (70.0, -500.0)).unwrap();
         assert_eq!(out.points.last().map(|p| p.value), Some(1.0));
         let (out, _) = add_point(&l, &project(), Snap::Off, true, &vp(), H, (70.0, 900.0)).unwrap();
         assert_eq!(out.points.last().map(|p| p.value), Some(0.0));
@@ -946,10 +951,7 @@ mod tests {
     fn clicking_selects_toggles_and_keeps_an_existing_selection() {
         let t = Tick;
         assert_eq!(click_selection(&[], t(10), false), (vec![t(10)], true));
-        assert_eq!(
-            click_selection(&[t(10)], t(20), false),
-            (vec![t(20)], true)
-        );
+        assert_eq!(click_selection(&[t(10)], t(20), false), (vec![t(20)], true));
         assert_eq!(
             click_selection(&[t(10), t(20)], t(20), false),
             (vec![t(10), t(20)], true),
@@ -1044,7 +1046,13 @@ mod tests {
         let l = lane(&[(960, 0.5)]);
         let mut d = drag_at(&l, &[Tick(960)], 960);
         let x = x_of(960 + 1000);
-        d.update(&project(), Snap::Div(4), true, &vp(), (x, value_y(0.5, H) + 8.0));
+        d.update(
+            &project(),
+            Snap::Div(4),
+            true,
+            &vp(),
+            (x, value_y(0.5, H) + 8.0),
+        );
         let out = d.finish().unwrap();
         assert_eq!(ticks(&out), [1960]);
     }
@@ -1089,7 +1097,13 @@ mod tests {
     fn a_group_cannot_move_before_tick_zero() {
         let l = lane(&[(480, 0.2), (1920, 0.9)]);
         let mut d = drag_at(&l, &[Tick(480), Tick(1920)], 1920);
-        d.update(&project(), Snap::Off, true, &vp(), (x_of(0), value_y(0.9, H)));
+        d.update(
+            &project(),
+            Snap::Off,
+            true,
+            &vp(),
+            (x_of(0), value_y(0.9, H)),
+        );
         let out = d.finish().unwrap();
         assert_eq!(ticks(&out), [0, 1440]);
     }
@@ -1192,10 +1206,7 @@ mod tests {
         let mut m = Marquee::begin((x_of(900), y - 10.0), vec![Tick(0)]);
         m.update((x_of(2000), y + 10.0));
         assert!(m.moved());
-        assert_eq!(
-            m.selection(&l, &vp(), H, false),
-            [Tick(960), Tick(1920)]
-        );
+        assert_eq!(m.selection(&l, &vp(), H, false), [Tick(960), Tick(1920)]);
         assert_eq!(
             m.selection(&l, &vp(), H, true),
             [Tick(0), Tick(960), Tick(1920)]
@@ -1229,7 +1240,10 @@ mod tests {
         assert_eq!(m.len(), 6);
         let checked: Vec<_> = m.iter().filter(|e| e.checked).collect();
         assert_eq!(checked.len(), 1);
-        assert_eq!(checked[0].action, Action::Curve(Tick::ZERO, PointCurve::EaseOut));
+        assert_eq!(
+            checked[0].action,
+            Action::Curve(Tick::ZERO, PointCurve::EaseOut)
+        );
         assert_eq!(m.last().map(|e| e.action), Some(Action::RemoveLane));
     }
 

@@ -22,7 +22,7 @@ use crate::dnd::is_audio_path;
 use crate::history::{Commands, Edit, insert_track_in_order};
 use crate::song::colors::free_color_among;
 use crate::song::peak_levels::PeakLevels;
-use crate::song::wiring::GAP_TRACK_ID;
+use crate::song::wiring::is_placeholder;
 use crate::theme::Theme;
 use crate::timeline::edit::edge_fade_ticks;
 use crate::timeline::geometry::row_at;
@@ -286,7 +286,7 @@ pub fn drop_target_in(
     let track = row_at(y - header_h, project.tracks.len(), row_h, scroll_y)
         .and_then(|index| project.tracks.get(index))
         .map(|t| t.id)
-        .filter(|&id| id != GAP_TRACK_ID);
+        .filter(|&id| !is_placeholder(id));
     DropTarget {
         track,
         tick,
@@ -666,7 +666,7 @@ pub fn armed_audio_tracks(project: &Project) -> Vec<TrackId> {
     project
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Audio && t.rec_arm && t.id != GAP_TRACK_ID)
+        .filter(|t| t.kind == TrackKind::Audio && t.rec_arm && !is_placeholder(t.id))
         .map(|t| t.id)
         .collect()
 }
@@ -1898,7 +1898,7 @@ mod tests {
 
     /// Das Projekt wie die Zeitleiste es sieht: mit der Platzhalter Zeile "+ Spur".
     fn timeline_view(project: &Project) -> Project {
-        crate::song::wiring::ordered_project(project)
+        crate::song::wiring::ordered_project(project, &Default::default())
     }
 
     #[test]
