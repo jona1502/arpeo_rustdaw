@@ -49,7 +49,7 @@ describe("formatPrice", () => {
   });
 
   it("formatiert Euro im deutschen Format", () => {
-    expect(formatPrice({ kind: "once", amountEur: 49 })).toBe("49 €");
-    expect(formatPrice({ kind: "once", amountEur: 49.5 })).toBe("49,50 €");
+    expect(formatPrice({ kind: "once", amountEur: 49 })).toBe("49\u00a0€");
+    expect(formatPrice({ kind: "once", amountEur: 49.5 })).toBe("49,50\u00a0€");
   });
 });
