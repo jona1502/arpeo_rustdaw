@@ -186,6 +186,7 @@ fn plan_clip_and_notes() {
         },
     ];
     p.regions = vec![AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 2_000,
         len_samples: 24_000,
@@ -253,6 +254,7 @@ fn plan_sends_into_a_reverb_bus() {
         notes,
     ];
     p.regions = vec![AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 2_000,
         len_samples: 24_000,

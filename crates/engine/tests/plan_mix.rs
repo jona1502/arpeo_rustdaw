@@ -21,6 +21,7 @@ const LONG: u64 = 2_000_000;
 /// Eine Gleichspannung `level` auf beiden Kanaelen ueber den ganzen Test.
 fn dc(track: usize, level: f32) -> AudioRegion {
     AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 0,
         len_samples: LONG,

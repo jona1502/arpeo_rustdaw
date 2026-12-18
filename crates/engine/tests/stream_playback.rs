@@ -127,6 +127,7 @@ fn fade() -> RegionFade {
 
 fn region(audio: Arc<ClipAudio>, offset: u64, len: u64, fade: RegionFade) -> AudioRegion {
     AudioRegion {
+        stream_slot: None,
         start_sample: 1_000,
         len_samples: len,
         source_offset_samples: offset,

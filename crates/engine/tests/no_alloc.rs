@@ -451,6 +451,7 @@ fn song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
     p.tracks = vec![PlanTrack::default(); 3];
     p.regions = (0..12)
         .map(|i| AudioRegion {
+            stream_slot: None,
             fade: RegionFade {
                 in_len: 500,
                 out_len: 700,
@@ -1436,6 +1437,7 @@ fn render_with_metronome_clicks_does_not_allocate() {
     // Klicks dicht gesetzt, damit jeder Block welche trifft.
     plan.clicks = (0..400)
         .map(|i| AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: i * 1_000,
             len_samples: 1_440,
@@ -1542,6 +1544,7 @@ fn render_with_a_count_in_does_not_allocate() {
     plan.tracks = vec![PlanTrack::default()];
     plan.count_in = (0..40)
         .map(|i| AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: i * 1_000,
             len_samples: 1_440,
@@ -1553,6 +1556,7 @@ fn render_with_a_count_in_does_not_allocate() {
         .collect();
     plan.count_in_frames = 40_000;
     plan.regions = vec![AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 0,
         len_samples: 1_440,
@@ -1617,6 +1621,7 @@ fn streamed_song_plan(id: u32, len: usize) -> Box<rustdaw_engine::Plan> {
         let frames: Vec<f32> = (0..len * 2).map(|i| (i % 91) as f32 * 0.003).collect();
         let audio = Arc::new(ClipAudio::streamed(len));
         p.regions.push(AudioRegion {
+            stream_slot: None,
             fade: RegionFade {
                 in_len: 400,
                 out_len: 600,
@@ -1714,6 +1719,7 @@ fn many_streams_plan(id: u32, n: usize, shift: usize) -> Box<rustdaw_engine::Pla
         let offset = 10 * (i + shift) as u64;
         let audio = Arc::new(ClipAudio::streamed(20_000));
         p.regions.push(AudioRegion {
+            stream_slot: None,
             fade: RegionFade::NONE,
             start_sample: 0,
             len_samples: 15_000,
@@ -1767,6 +1773,47 @@ fn swapping_hundreds_of_streams_neither_allocates_nor_frees() {
     }
     assert_eq!(allocated, 0);
     assert_eq!(freed, 0);
+}
+
+/// Seek, Sprung am Schleifenende und `SetLoop` mit tausend gestreamten Bereichen, deren Zellen
+/// in umgekehrter Schluesselreihenfolge im Plan liegen (`Plan::normalize` ordnet sie, die
+/// Bereiche finden ihre Zelle ueber `stream_slot`).
+#[test]
+fn seek_and_loop_with_many_streamed_regions_neither_allocate_nor_free() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let mut plan = many_streams_plan(1, 1000, 0);
+    plan.streams.reverse();
+    plan.regions.reverse();
+    plan.loop_range = Some((4_000, 9_000));
+    unmeasured(|| tx.set_plan(plan)).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    for i in 0..120u32 {
+        unmeasured(|| {
+            if i % 2 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 97 % 4000),
+                })
+                .unwrap();
+            }
+            if i % 5 == 0 {
+                tx.send(Command::SetLoop { on: i % 10 == 0 }).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    unmeasured(|| tx.reclaim());
 }
 
 #[test]
@@ -1858,6 +1905,7 @@ fn full_mixer_plan(id: u32, tracks: usize) -> Box<rustdaw_engine::Plan> {
         .collect();
     p.regions = (0..tracks)
         .map(|track| AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: (track as u64 % 7) * 500,
             len_samples: 25_000,

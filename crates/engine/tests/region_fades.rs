@@ -26,6 +26,7 @@ fn plan(fade: RegionFade) -> Box<Plan> {
         ..PlanTrack::default()
     }];
     p.regions = vec![AudioRegion {
+        stream_slot: None,
         fade,
         start_sample: START,
         len_samples: LEN,

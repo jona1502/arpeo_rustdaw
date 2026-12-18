@@ -25,6 +25,7 @@ fn gain(i: usize) -> f32 {
 
 fn region(track: usize, level: f32) -> AudioRegion {
     AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 0,
         len_samples: LONG,

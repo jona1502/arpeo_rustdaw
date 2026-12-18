@@ -92,6 +92,7 @@ fn setup(tracks: usize, kinds: &[InsertKind]) -> (Engine, CommandSender) {
         .collect();
     p.regions = (0..tracks)
         .map(|track| AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: 0,
             len_samples: LEN as u64,

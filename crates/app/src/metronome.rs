@@ -109,6 +109,7 @@ pub fn add_clicks(plan: &mut Plan, project: &Project, cfg: Click) {
             };
             let gain = gain * cfg.gain;
             plan.clicks.push(AudioRegion {
+                stream_slot: None,
                 fade: Default::default(),
                 start_sample: sample,
                 len_samples: audio.len() as u64,
@@ -150,6 +151,7 @@ pub fn add_count_in(plan: &mut Plan, project: &Project, click: Click, bars: u8) 
                 (&beat, BEAT_GAIN)
             };
             plan.count_in.push(AudioRegion {
+                stream_slot: None,
                 fade: Default::default(),
                 start_sample: sample,
                 len_samples: audio.len() as u64,
@@ -186,6 +188,7 @@ mod tests {
         let mut plan = build_plan(1, SR, project, &[], |_| None);
         plan.tracks = vec![PlanTrack::default()];
         plan.regions.push(AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: 0,
             len_samples: 10,
