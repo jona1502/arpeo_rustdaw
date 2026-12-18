@@ -8,7 +8,8 @@ const linkClass = "rounded-sm text-body-sm text-body hover:text-ink";
 
 export function Footer({ locale, dict }: { locale: Locale; dict: Dictionary }) {
   const main = getMainNav(dict.nav);
-  const byHref = (hrefs: string[]) => main.filter((l) => hrefs.includes(l.href));
+  const byHref = (hrefs: string[]) =>
+    main.filter((l) => hrefs.includes(l.href));
   const columns = [
     {
       title: dict.footer.columns.product,
@@ -25,8 +26,12 @@ export function Footer({ locale, dict }: { locale: Locale; dict: Dictionary }) {
       <div className="container-page py-16">
         <div className="grid gap-10 md:grid-cols-2 lg:grid-cols-5">
           <div>
-            <p className="font-display text-[28px] leading-none text-ink">Arpeo</p>
-            <p className="mt-4 max-w-sm text-body-sm text-body">{dict.footer.note}</p>
+            <p className="font-display text-[28px] leading-none text-ink">
+              Arpeo
+            </p>
+            <p className="mt-4 max-w-sm text-body-sm text-body">
+              {dict.footer.note}
+            </p>
           </div>
           <nav
             aria-label={dict.nav.footer}
@@ -40,7 +45,10 @@ export function Footer({ locale, dict }: { locale: Locale; dict: Dictionary }) {
                 <ul className="mt-4 space-y-3">
                   {c.links.map((l) => (
                     <li key={l.href}>
-                      <Link href={localePath(locale, l.href)} className={linkClass}>
+                      <Link
+                        href={localePath(locale, l.href)}
+                        className={linkClass}
+                      >
                         {l.label}
                       </Link>
                     </li>
@@ -50,13 +58,13 @@ export function Footer({ locale, dict }: { locale: Locale; dict: Dictionary }) {
             ))}
           </nav>
           <div>
-              <h2 className="font-sans! text-caption-up font-semibold tracking-[0.96px] text-body uppercase">
-                {dict.footer.columns.language}
-              </h2>
-              <div className="mt-4">
-                <LanguageSwitcher locale={locale} labels={dict.switcher} />
-              </div>
+            <h2 className="font-sans! text-caption-up font-semibold tracking-[0.96px] text-body uppercase">
+              {dict.footer.columns.language}
+            </h2>
+            <div className="mt-4">
+              <LanguageSwitcher locale={locale} labels={dict.switcher} />
             </div>
+          </div>
         </div>
       </div>
     </footer>
