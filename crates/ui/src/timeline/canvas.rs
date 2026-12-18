@@ -107,7 +107,7 @@ pub struct TimelineInput {
     pub rows: Arc<RowLayout>,
     /// Snap Raster, bestimmt die feinen Rasterlinien.
     pub snap: Snap,
-    /// Höhe des Kopfbereichs über den Zeilen, siehe [`super::arrange::header_h`].
+    /// Höhe des Kopfbereichs über den Zeilen, siehe `super::arrange::header_h`.
     pub header_h: f32,
     /// Höhe der leeren Master Spur am Ende des Kopfbereichs, 0 wenn aus.
     pub master_lane_h: f32,

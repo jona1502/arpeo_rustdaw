@@ -1,6 +1,6 @@
 //! Parameter Glaettung und Eingabepruefung fuer die Modulationseffekte.
 //!
-//! [`Smoothed`] ist eine Einpol Glaettung, die sich dem Ziel nur annaehert. [`Ramp`] ist eine
+//! `Smoothed` ist eine Einpol Glaettung, die sich dem Ziel nur annaehert. `Ramp` ist eine
 //! lineare Rampe mit fester Laenge in Samples: sie erreicht das Ziel genau und steht danach
 //! still, ihr groesster Schritt ist die Aenderung geteilt durch die Laenge.
 

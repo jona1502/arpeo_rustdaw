@@ -23,7 +23,7 @@
 //!
 //! Stereo: eine Gewichtung fuer beide Kanaele, das Stereobild wandert nicht.
 //!
-//! Latenz: [`Denoise::latency_samples`] (die FFT Groesse). Die Engine gleicht Insert Latenz
+//! Latenz: `Denoise::latency_samples` (die FFT Groesse). Die Engine gleicht Insert Latenz
 //! derzeit nicht aus. Ein stationaerer Ton (Orgel, Brummen) gilt nach zwei Sekunden als
 //! Rauschen: der Effekt ist fuer Sprache und Gesang gedacht.
 //!

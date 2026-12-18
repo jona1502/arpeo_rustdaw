@@ -5,7 +5,7 @@
 //! [`TrackSettingsLayer`] und zeichnet sie über der Oberfläche, wie die Effektfenster
 //! ([`crate::popup::effect`], ADR 0017). Ein Fenster hält keine eigenen Werte: es liest bei
 //! jedem Zeichnen aus dem Projekt der Song Seite. Jede Bedienung geht als
-//! [`MixerEvent`](crate::mixer::view::MixerEvent) an `Shell::apply_mixer` und wird dort zu
+//! [`MixerEvent`] an `Shell::apply_mixer` und wird dort zu
 //! demselben Edit mit Undo wie im Mixer. Die Regler sind Ansichten, die vor dem Zeichnen auf den
 //! Stand des Projekts gestellt werden (ihre Ereignisse sind nur Bedienung, nie Quelle).
 

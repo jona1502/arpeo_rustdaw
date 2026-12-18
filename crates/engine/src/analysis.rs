@@ -1,7 +1,7 @@
 //! Analyse Abgriff eines Insert Platzes (ADR 0050): Eingang und Ausgang eines Platzes fuer die
 //! Spektrum Anzeige im Effektfenster, ausserhalb des Audio Threads gerechnet.
 //!
-//! Die Engine besitzt genau eine Sonde ([`Probe`]), im Konstruktor angelegt. Sie sitzt in der
+//! Die Engine besitzt genau eine Sonde (`Probe`), im Konstruktor angelegt. Sie sitzt in der
 //! Insert Kette, deren Platz ein Fenster angefordert hat, und schreibt dort je Stueck den Mittelwert
 //! beider Kanaele vor und nach dem Platz als Paar (Eingang, Ausgang) in einen rtrb Ring fester
 //! Groesse. Der Audio Thread allokiert nicht, sperrt nicht, gibt nichts aus und paniked nicht.

@@ -96,7 +96,7 @@ impl EffectLayer {
 
     /// Ein Regler oder Schalter hat einen neuen Wert. Die Werte merken ihn, der EQ zeichnet
     /// seine Kurve beim nächsten Mal daraus. Liefert den gemerkten (geklemmten) Wert, wenn er
-    /// sich geändert hat, für die Engine ([`Shell::set_effect_param`]).
+    /// sich geändert hat, für die Engine (`Shell::set_effect_param`).
     pub fn set_param(
         &mut self,
         key: Key,

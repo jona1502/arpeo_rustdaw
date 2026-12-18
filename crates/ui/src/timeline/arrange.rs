@@ -106,7 +106,7 @@ pub enum SectionDrag {
 /// einen Takt (frei: einen Tick) lang. `None` bei unbekannter Kennung.
 ///
 /// `snap` ist das Raster des Zugs: [`Snap::Bar`] rastet auf Takte, [`Snap::Off`] (Alt gedrückt,
-/// siehe [`drag_snap`]) macht den Zug Tick genau mit einem Tick als Mindestlänge.
+/// siehe `drag_snap`) macht den Zug Tick genau mit einem Tick als Mindestlänge.
 pub fn drag_section(
     project: &Project,
     id: SectionId,

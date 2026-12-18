@@ -191,12 +191,12 @@ pub fn target_value(route: &Route) -> &str {
 /// Legt [`TARGET_VAR`] leer an, falls es fehlt. Nur am Anfang von `main` aufrufen, bevor es
 /// weitere Threads gibt.
 ///
-/// Danach ändert [`set_target`] nur noch den Wert eines vorhandenen Eintrags der Umgebung. glibc
+/// Danach ändert `set_target` nur noch den Wert eines vorhandenen Eintrags der Umgebung. glibc
 /// ersetzt dabei einen Zeiger in der bestehenden Liste und gibt alte Texte nie frei, ein Thread,
 /// der gleichzeitig `getenv` ruft, sieht den alten oder den neuen Wert. Ein neuer Eintrag
 /// dagegen kann die Liste neu anlegen und die alte freigeben.
 ///
-/// Legt ebenso [`LATENCY_VAR`] leer an, aus demselben Grund (siehe [`set_latency`]).
+/// Legt ebenso [`LATENCY_VAR`] leer an, aus demselben Grund (siehe `set_latency`).
 pub fn prepare_target() {
     for var in [TARGET_VAR, LATENCY_VAR] {
         if std::env::var_os(var).is_none() {

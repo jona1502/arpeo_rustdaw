@@ -57,7 +57,7 @@ pub struct KnobSet {
 
 impl KnobSet {
     /// Baut die Regler der Art `kind` auf die Startwerte `values`. Jede Änderung eines Reglers
-    /// geht an [`Shell::set_effect_param`] und von dort an die Engine.
+    /// geht an `Shell::set_effect_param` und von dort an die Engine.
     pub fn build(
         key: Key,
         kind: FxKind,
