@@ -24,7 +24,9 @@ Node 24 oder neuer (siehe `.nvmrc`), npm als Paketmanager.
 
 ## Aufbau
 
-* `src/app/` Seiten: Start, `download`, `docs` (MDX), `roadmap`
+* `src/app/` Seiten: Start (Showcase), `preise`, `download`, `docs` (MDX), `roadmap`, `impressum`, `datenschutz`
+* `src/content/` Daten der Seiten: `pricing.ts` (Preise und FAQ, Entwurf), `features.ts`, `nav.ts`
+* `public/design/` Design Entwürfe aus `docs/design`, keine Screenshots
 * `src/components/ui/` shadcn/ui Bausteine
 * `src/components/site/` Kopf und Fuß der Seite
 * `src/lib/roadmap.ts` liest `docs/project/ROADMAP.md` zur Build-Zeit, die Datei wird nicht kopiert
