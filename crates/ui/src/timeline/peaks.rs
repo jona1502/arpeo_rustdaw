@@ -8,12 +8,12 @@
 //!
 //! Der Cache hält je Clip und Zoomstufe einen fertigen Puffer. Die Zoomstufe ist grob
 //! (eine halbe Oktave), damit sich der Puffer beim Zoomen nicht in jedem Frame ändert. Beim
-//! Zeichnen wird der Puffer auf die tatsächliche Breite gestreckt.
+//! Zeichnen wird der Puffer auf die tatsächliche Breite gestreckt. Der Speicher ist in Bytes
+//! begrenzt, bei Überschuss fliegen die am längsten unbenutzten Puffer raus (siehe [`ByteLru`]).
 
-use std::collections::HashMap;
+use rustdaw_model::{AssetId, Clip, ClipContent, ClipId, PPQ, Tick};
 
-use rustdaw_model::{Clip, ClipId, PPQ, Tick};
-
+use super::lru::ByteLru;
 use super::viewport::{MAX_PX_PER_TICK, MIN_PX_PER_TICK};
 
 /// Gewünschter Abstand der Spalten in Pixel, bei der gerundeten Zoomstufe.
@@ -23,8 +23,12 @@ pub const COLUMN_PX: f32 = 2.0;
 /// langen Clips und starkem Zoom.
 pub const MAX_COLUMNS: usize = 8192;
 
-/// Obergrenze für die Einträge im Cache. Ist sie erreicht, wird der Cache geleert.
-pub const MAX_ENTRIES: usize = 4096;
+/// Byte Budget des Caches. Ein Puffer hat höchstens [`MAX_COLUMNS`] Werte zu 4 Byte, also 32 KB,
+/// das Budget reicht damit für gut 500 solche Puffer oder entsprechend mehr kleine.
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Geschätzter Zusatz je Eintrag für Vec Kopf, Schlüssel und Verwaltung.
+const ENTRY_OVERHEAD: usize = 96;
 
 /// Quelle der Spitzenwerte eines Audio Clips.
 pub trait PeakSource {
@@ -169,42 +173,62 @@ pub fn column_count(length: Tick, level: i32) -> usize {
     (columns.ceil() as usize).clamp(1, MAX_COLUMNS)
 }
 
-/// Cache der Spitzenwerte je Clip, gültig für eine Zoomstufe.
+/// Schlüssel eines Puffers: alles, was die Spitzenwerte bestimmt. Die Zoomstufe steckt in der
+/// Spaltenzahl, Verschiebung im Clip (`offset`) und Datei (`asset`) ändern den Ausschnitt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PeakKey {
+    clip: ClipId,
+    columns: usize,
+    offset: u64,
+    asset: Option<AssetId>,
+}
+
+/// Cache der Spitzenwerte je Clip und Zoomstufe, mit Byte Budget und LRU Verdrängung.
 pub struct PeakCache {
     source: Box<dyn PeakSource>,
-    level: Option<i32>,
-    entries: HashMap<(ClipId, usize), Vec<f32>>,
+    entries: ByteLru<PeakKey, Vec<f32>>,
 }
 
 impl PeakCache {
-    /// Legt einen leeren Cache über einer Quelle an.
+    /// Legt einen leeren Cache über einer Quelle an, mit dem Budget [`MAX_BYTES`].
     pub fn new(source: Box<dyn PeakSource>) -> Self {
+        Self::with_budget(source, MAX_BYTES)
+    }
+
+    /// Wie [`PeakCache::new`], mit eigenem Byte Budget.
+    pub fn with_budget(source: Box<dyn PeakSource>, budget: usize) -> Self {
         Self {
             source,
-            level: None,
-            entries: HashMap::new(),
+            entries: ByteLru::new(budget),
         }
     }
 
     /// Spitzenwerte des Clips für den Maßstab `px_per_tick`. Beim ersten Aufruf je Clip und
-    /// Stufe wird gerechnet, danach nur gelesen. Wechselt die Stufe, wird der Cache geleert.
-    /// Bei Clips ohne Länge ist das Ergebnis leer.
+    /// Stufe wird gerechnet, danach nur gelesen. Ist das Byte Budget überschritten, geht der am
+    /// längsten unbenutzte Puffer zuerst, ein Zoomwechsel leert den Cache nicht mehr. Bei Clips
+    /// ohne Länge ist das Ergebnis leer.
     pub fn get(&mut self, clip: &Clip, px_per_tick: f64) -> &[f32] {
         let level = zoom_level(px_per_tick);
-        if self.level != Some(level) || self.entries.len() >= MAX_ENTRIES {
-            self.entries.clear();
-            self.level = Some(level);
-        }
         let columns = column_count(clip.length, level);
         if columns == 0 {
             return &[];
         }
-        let source = &self.source;
-        self.entries.entry((clip.id, columns)).or_insert_with(|| {
+        let key = PeakKey {
+            clip: clip.id,
+            columns,
+            offset: clip.offset.0,
+            asset: match clip.content {
+                ClipContent::Audio { asset, .. } => Some(asset),
+                ClipContent::Midi { .. } => None,
+            },
+        };
+        if !self.entries.touch(&key) {
             let mut buffer = Vec::new();
-            source.peaks(clip, columns, &mut buffer);
-            buffer
-        })
+            self.source.peaks(clip, columns, &mut buffer);
+            let bytes = buffer.len() * size_of::<f32>() + ENTRY_OVERHEAD;
+            self.entries.insert(key, buffer, bytes);
+        }
+        self.entries.peek(&key).map_or(&[], Vec::as_slice)
     }
 
     /// Feine Min/Max Spalten der Quelle, siehe [`PeakSource::detail`]. Nicht gepuffert: die
@@ -216,12 +240,17 @@ impl PeakCache {
 
     /// Wirft Einträge von Clips weg, die `keep` ablehnt, etwa nach einer Projektänderung.
     pub fn retain_clips(&mut self, keep: impl Fn(ClipId) -> bool) {
-        self.entries.retain(|(id, _), _| keep(*id));
+        self.entries.retain(|key| keep(key.clip));
     }
 
     /// Zahl der gespeicherten Puffer.
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Geschätzte Bytes aller gespeicherten Puffer.
+    pub fn bytes(&self) -> usize {
+        self.entries.bytes()
     }
 
     /// Ob der Cache leer ist.
@@ -359,13 +388,76 @@ mod tests {
     }
 
     #[test]
-    fn cache_is_cleared_when_the_level_changes() {
+    fn a_level_change_keeps_the_old_buffers() {
         let (mut cache, calls) = counting_cache();
         let c = clip(1, 38_400);
         cache.get(&c, 0.0135);
         cache.get(&c, 0.05);
         assert_eq!(calls.get(), 2);
-        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.len(), 2);
+        // Zurück auf die erste Stufe: Treffer, kein neues Rechnen.
+        cache.get(&c, 0.0135);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn cache_recomputes_when_the_offset_changes() {
+        let (mut cache, calls) = counting_cache();
+        let mut c = clip(1, 38_400);
+        cache.get(&c, 0.0135);
+        c.offset = Tick(960);
+        cache.get(&c, 0.0135);
+        assert_eq!(calls.get(), 2);
+    }
+
+    fn one_buffer_bytes() -> usize {
+        column_count(Tick(38_400), zoom_level(0.0135)) * size_of::<f32>() + ENTRY_OVERHEAD
+    }
+
+    #[test]
+    fn cache_stays_within_the_byte_budget() {
+        let calls = Rc::new(Cell::new(0));
+        let budget = one_buffer_bytes() * 3;
+        let mut cache = PeakCache::with_budget(Box::new(Counting(calls.clone())), budget);
+        for id in 1..=10 {
+            cache.get(&clip(id, 38_400), 0.0135);
+            assert!(cache.bytes() <= budget, "{} > {budget}", cache.bytes());
+        }
+        assert_eq!(cache.len(), 3);
+        assert_eq!(calls.get(), 10);
+    }
+
+    #[test]
+    fn cache_drops_the_least_recently_used_buffer_first() {
+        let calls = Rc::new(Cell::new(0));
+        let budget = one_buffer_bytes() * 3;
+        let mut cache = PeakCache::with_budget(Box::new(Counting(calls.clone())), budget);
+        for id in 1..=3 {
+            cache.get(&clip(id, 38_400), 0.0135);
+        }
+        // Clip 1 wird erneut gebraucht, damit ist Clip 2 der älteste.
+        cache.get(&clip(1, 38_400), 0.0135);
+        cache.get(&clip(4, 38_400), 0.0135);
+        assert_eq!(calls.get(), 4);
+        cache.get(&clip(1, 38_400), 0.0135);
+        cache.get(&clip(3, 38_400), 0.0135);
+        assert_eq!(calls.get(), 4, "Clip 1 und 3 sind noch da");
+        cache.get(&clip(2, 38_400), 0.0135);
+        assert_eq!(calls.get(), 5, "Clip 2 wurde verdrängt");
+    }
+
+    #[test]
+    fn a_full_cache_does_not_recompute_everything() {
+        // Früher leerte das Erreichen der Grenze den ganzen Cache.
+        let (mut cache, calls) = counting_cache();
+        for id in 1..=50 {
+            cache.get(&clip(id, 3840), 0.0135);
+        }
+        assert_eq!(calls.get(), 50);
+        for id in 1..=50 {
+            cache.get(&clip(id, 3840), 0.0135);
+        }
+        assert_eq!(calls.get(), 50);
     }
 
     #[test]
