@@ -66,7 +66,8 @@ use crate::song::track_keys::{
     Fold, MoveDir, Step, fold_change, move_step, reveal_scroll, row_index,
 };
 use crate::song::track_layout::{
-    BORDER_HIT_W, Border, BorderDrag, Collapsed, ColumnWidths, borders, row_layout, track_blocks,
+    BORDER_HIT_W, Border, BorderDrag, Collapsed, ColumnWidths, borders, master_lanes_h, row_layout,
+    track_blocks,
 };
 use crate::song::track_list::{self, SlotWindow, has_rec_button, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
@@ -341,6 +342,8 @@ pub struct SongPage {
     collapsed: Collapsed,
     /// Die Spuren, deren Automation Zeilen gezeigt werden (Sitzungszustand).
     lanes_shown: LanesShown,
+    /// Das offene Menü "+ Lane" (Sitzungszustand).
+    lane_menu: Option<crate::song::lane_rows::LaneMenu<Point<Pixels>>>,
     /// Breiten der Spalten der Spurliste, wie der Nutzer sie gezogen hat.
     cols: ColumnWidths,
     /// Laufendes Ziehen einer Spaltengrenze.
@@ -468,6 +471,7 @@ impl SongPage {
             rows_top: Rc::new(Cell::new(0.0)),
             collapsed: Collapsed::default(),
             lanes_shown: LanesShown::default(),
+            lane_menu: None,
             cols: ColumnWidths::default(),
             col_drag: None,
             page_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -1739,11 +1743,12 @@ impl SongPage {
             cx.notify();
             return;
         }
+        // Die Automation Zeilen des Masters oben gehören zu keinem Block.
         let content_y = content_y(
             f32::from(event.position.y),
             self.rows_top.get(),
             self.scroll.y(),
-        );
+        ) - master_lanes_h(&self.project, &self.lanes_shown);
         let rows = track_blocks(&self.project, &self.collapsed, &self.lanes_shown);
         drag.update(&self.project, f32::from(event.position.y), content_y, &rows);
         self.drag = Some(drag);
@@ -2094,7 +2099,7 @@ impl SongPage {
             // Die Zeitleiste hat eine Lane gezeichnet und gezogen: der Edit gilt erst hier am
             // Projekt der Seite, danach folgt der neue Stand der Zeitleiste.
             TimelineEvent::LaneEdit(edit) => self.apply_lane_edit((**edit).clone(), cx),
-            TimelineEvent::RemoveLane { track, lane } => self.remove_lane(*track, *lane, cx),
+            TimelineEvent::RemoveLane { owner, lane } => self.remove_lane(*owner, *lane, cx),
             // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
             // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
             TimelineEvent::Edit(edit) => {
@@ -2184,6 +2189,10 @@ impl Render for SongPage {
             cx,
         );
         let master_menu = master_row_view::menu(&self.project, &self.master, &t, cx);
+        let master_auto_menu =
+            master_row_view::automation_menu(&self.master, self.lanes_shown.master(), &t, cx);
+        let lane_menu =
+            crate::song::lane_rows_view::menu(&self.project, self.lane_menu.as_ref(), &t, cx);
         let ui = RowUi {
             selected: self.selected_track(),
             rename: self
@@ -2213,7 +2222,8 @@ impl Render for SongPage {
         let marker = self.drag.filter(TrackDrag::is_active).map(|d| {
             let line = line_for_gap(&self.project, d.track, d.gap());
             let rows = track_blocks(&self.project, &self.collapsed, &self.lanes_shown);
-            track_manage_view::drop_marker(line, &rows, cols.total(), &t)
+            let master_h = master_lanes_h(&self.project, &self.lanes_shown);
+            track_manage_view::drop_marker(line, &rows, master_h, cols.total(), &t)
         });
         let track_menu = match self.menu {
             OpenMenu::Track(track, at) => {
@@ -2434,6 +2444,8 @@ impl Render for SongPage {
                     ),
             )
             .children(track_menu)
+            .children(master_auto_menu)
+            .children(lane_menu)
             .children(self.send_overlay(window, cx))
     }
 }

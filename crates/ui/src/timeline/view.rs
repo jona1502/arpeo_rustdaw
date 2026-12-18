@@ -71,6 +71,7 @@ use super::geometry::{
 };
 use super::group::{GroupClipEdit, group_delete_edit, group_recolor_edit};
 use super::input::{Hit, WHEEL_LINE_PX, Wheel, apply_wheel, hit_test_in, seek_tick, wheel_action};
+use super::lane_target::LaneOwner;
 use super::livetake::LiveFeed;
 use super::loading::load_phase;
 use super::looprange::LoopRange;
@@ -203,8 +204,8 @@ pub enum TimelineEvent {
     LaneEdit(Box<LaneEdit>),
     /// Menü "Lane entfernen" in einer Automation Zeile. Der Besitzer macht den Edit.
     RemoveLane {
-        /// Die Spur, der die Lane gehört.
-        track: TrackId,
+        /// Der Besitzer der Lane: eine Spur oder der Master.
+        owner: LaneOwner,
         /// Die Lane.
         lane: LaneId,
     },
@@ -284,7 +285,7 @@ enum MenuTarget {
     TempoSig(u32),
     /// Eine Automation Lane: Punkt, Segment oder leere Stelle unter dem Zeiger.
     Lane {
-        track: TrackId,
+        owner: LaneOwner,
         lane: LaneId,
         hit: crate::timeline::autolane::Hit,
     },
@@ -2231,8 +2232,8 @@ impl Render for TimelineView {
                 MenuTarget::TempoPoint(_) | MenuTarget::TempoSig(_) => {
                     root.child(self.render_tempo_menu(menu.at, menu.target, cx))
                 }
-                MenuTarget::Lane { track, lane, hit } => {
-                    root.child(self.render_lane_menu(menu.at, track, lane, hit, cx))
+                MenuTarget::Lane { owner, lane, hit } => {
+                    root.child(self.render_lane_menu(menu.at, owner, lane, hit, cx))
                 }
                 MenuTarget::Section(_) => root.child(self.render_menu(menu.at, cx)),
                 MenuTarget::Marker(_) => root.child(self.render_marker_menu(menu.at, cx)),

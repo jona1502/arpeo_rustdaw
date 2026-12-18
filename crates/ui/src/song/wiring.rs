@@ -83,6 +83,8 @@ pub fn ordered_project(project: &Project, shown: &LanesShown) -> Project {
             ListRow::AddTrack => Some(gap_track()),
             ListRow::Lane { track, lane } => Some(lane_row_track(next_id(), track, Some(lane))),
             ListRow::AddLane(track) => Some(lane_row_track(next_id(), track, None)),
+            ListRow::MasterLane(lane) => Some(master_row_track(next_id(), Some(lane))),
+            ListRow::MasterAddLane => Some(master_row_track(next_id(), None)),
             ListRow::AddSend => None,
         })
         .collect();
@@ -95,6 +97,16 @@ fn lane_row_track(id: TrackId, owner: &Track, lane: Option<&AutoLane>) -> Track 
     let mut row = Track::new(id, "", owner.color, TrackKind::Bus);
     row.volume_db = owner.volume_db;
     row.pan = owner.pan;
+    row.lanes = lane.cloned().into_iter().collect();
+    row
+}
+
+/// Die Farbe der Automation Zeilen des Masters (wie das neutrale Quadrat der Master Zeile).
+pub const MASTER_LANE_COLOR: Rgb = Rgb(150, 150, 160);
+
+/// Die Platzhalter Spur einer Automation Zeile des Masters, wie [`lane_row_track`].
+fn master_row_track(id: TrackId, lane: Option<&AutoLane>) -> Track {
+    let mut row = Track::new(id, "", MASTER_LANE_COLOR, TrackKind::Bus);
     row.lanes = lane.cloned().into_iter().collect();
     row
 }
@@ -613,10 +625,18 @@ mod tests {
         add(&mut p, drums, AutoTarget::TrackPan(drums));
         add(&mut p, ende, AutoTarget::TrackPan(ende));
         add(&mut p, room, AutoTarget::TrackVolume(room));
+        p.master_inserts[0] = rustdaw_model::Slot::Plugin {
+            name: "Limiter".to_owned(),
+            bypass: false,
+        };
+        let id = p.next_lane_id();
+        p.master_lanes
+            .push(AutoLane::new(id, AutoTarget::MasterVolume));
         let mut shown = LanesShown::default();
         for t in [drums, ende, room] {
             shown.show(t);
         }
+        shown.toggle_master();
         (p, shown)
     }
 
@@ -642,6 +662,14 @@ mod tests {
                     assert!(is_lane_row(o.id), "Zeile {i}");
                     assert!(o.lanes.is_empty());
                     assert_eq!(o.color, track.color);
+                }
+                (ListRow::MasterLane(lane), Some(o)) => {
+                    assert!(is_lane_row(o.id), "Zeile {i}");
+                    assert_eq!(o.lanes, [(*lane).clone()]);
+                    assert_eq!(o.kind, TrackKind::Bus);
+                }
+                (ListRow::MasterAddLane, Some(o)) => {
+                    assert!(is_lane_row(o.id) && o.lanes.is_empty(), "Zeile {i}");
                 }
                 (ListRow::AddSend, None) => {}
                 (row, o) => panic!("Zeile {i}: {row:?} gegen {o:?}"),
@@ -670,9 +698,17 @@ mod tests {
                     assert_eq!(Some(track.id), owner, "Lane steht unter ihrer Spur");
                     assert_eq!(h, LANE_ROW_H);
                     assert_eq!(
-                        crate::timeline::autolane::LaneKind::of(lane.target).map(|(_, t)| t),
-                        Some(track.id)
+                        crate::timeline::lane_target::owner_of(lane.target),
+                        crate::timeline::lane_target::LaneOwner::Track(track.id)
                     );
+                }
+                ListRow::MasterLane(_) => {
+                    assert_eq!(owner, None, "die Master Zeilen stehen vor der ersten Spur");
+                    assert_eq!(h, LANE_ROW_H);
+                }
+                ListRow::MasterAddLane => {
+                    assert_eq!(owner, None);
+                    assert_eq!(h, LANE_ADD_ROW_H);
                 }
                 ListRow::AddLane(t) => {
                     assert_eq!(Some(t.id), owner);
@@ -681,12 +717,15 @@ mod tests {
                 ListRow::AddTrack | ListRow::AddSend => assert_eq!(h, TRACK_ROW_H),
             }
         }
-        // Drums hat beide Ziele belegt: keine Zeile "+ Lane".
+        // Mute ist bei Drums noch frei: die Zeile "+ Lane" bleibt.
         let drums_rows = rows
             .iter()
             .filter(|r| matches!(r, ListRow::AddLane(t) if t.name == "Drums"))
             .count();
-        assert_eq!(drums_rows, 0);
+        assert_eq!(drums_rows, 1);
+        // Die Master Zeilen stehen ganz oben.
+        assert!(matches!(rows.first(), Some(ListRow::MasterLane(_))));
+        assert!(matches!(rows.get(1), Some(ListRow::MasterAddLane)));
     }
 
     #[test]
@@ -763,7 +802,13 @@ mod tests {
         let plain = row_layout(&p, &collapsed, &LanesShown::default());
         let full = row_layout(&p, &collapsed, &shown);
         assert_eq!(blocks.len(), plain.len(), "ein Block je Zeile ohne Lanes");
-        assert_eq!(blocks.total(), full.total(), "gleiche Gesamthöhe");
+        let master = crate::song::track_layout::master_lanes_h(&p, &shown);
+        assert!(master > 0.0);
+        assert_eq!(
+            blocks.total() + master,
+            full.total(),
+            "gleiche Gesamthöhe, die Master Zeilen stehen über den Blöcken"
+        );
         assert!((&blocks).height(0) > (&plain).height(0));
         // Die Lücke zwischen zwei Spuren liegt an der Grenze des Blocks, nie mitten in seinen
         // Automation Zeilen: eine Höhe knapp über dem Ende von Drums samt Lanes ist Lücke 1.

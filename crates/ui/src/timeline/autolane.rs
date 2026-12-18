@@ -7,17 +7,15 @@
 //! `after`, der Besitzer wendet es an und legt es in die Historie. Ein Zug ist ein Schritt, die
 //! Vorschau ändert das Projekt nicht.
 //!
-//! Werte der Lane sind normalisiert (0 bis 1). Lautstärke läuft über [`Scale::Level`] (dieselbe
-//! Kennlinie wie Fader und Spurkopf Regler, der Wert ist der Anteil der Bahn), Pan über
-//! [`Scale::Pan`] (`pan = 2 * Wert - 1`).
+//! Werte der Lane sind normalisiert (0 bis 1). Wie sie sich in die Einheit des Ziels übersetzen
+//! (Lautstärke über `Scale::Level`, Pan, Mute, Send, Insert Parameter), steht in
+//! [`super::lane_target`].
 
-use rustdaw_model::{AutoLane, AutoMode, AutoPoint, AutoTarget, PointCurve, Project, Tick, Track};
+use rustdaw_model::{AutoLane, AutoMode, AutoPoint, PointCurve, Project, Tick};
 
 use super::looprange::snap_tick;
 use super::viewport::{Snap, Viewport};
 use crate::design::LANE_PAD;
-use crate::mixer::format_db;
-use crate::widgets::slider::Scale;
 
 /// Radius des Punkt Markers in Pixel.
 pub const POINT_R: f32 = 4.0;
@@ -36,83 +34,6 @@ pub const EMPTY_HINT: &str = "Klick setzt einen Punkt";
 const LINE_STEP_PX: f32 = 2.0;
 /// Wie weit die Linie über den sichtbaren Rand hinaus gerechnet wird.
 const LINE_MARGIN_PX: f32 = 50.0;
-
-/// Ziele, die die Oberfläche als Zeile anbietet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LaneKind {
-    /// Lautstärke der Spur.
-    Volume,
-    /// Pan der Spur.
-    Pan,
-}
-
-impl LaneKind {
-    /// Alle Arten in der Reihenfolge des Menüs.
-    pub const ALL: [LaneKind; 2] = [LaneKind::Volume, LaneKind::Pan];
-
-    /// Art und Spur des Ziels, `None` für Ziele, die diese Oberfläche nicht zeigt.
-    pub fn of(target: AutoTarget) -> Option<(LaneKind, rustdaw_model::TrackId)> {
-        match target {
-            AutoTarget::TrackVolume(t) => Some((LaneKind::Volume, t)),
-            AutoTarget::TrackPan(t) => Some((LaneKind::Pan, t)),
-            _ => None,
-        }
-    }
-
-    /// Das Ziel dieser Art auf `track`.
-    pub fn target(self, track: rustdaw_model::TrackId) -> AutoTarget {
-        match self {
-            Self::Volume => AutoTarget::TrackVolume(track),
-            Self::Pan => AutoTarget::TrackPan(track),
-        }
-    }
-
-    /// Name für Zeile und Menü.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Volume => "Lautstärke",
-            Self::Pan => "Pan",
-        }
-    }
-
-    /// Die Kennlinie der Anzeige.
-    pub fn scale(self) -> Scale {
-        match self {
-            Self::Volume => Scale::Level,
-            Self::Pan => Scale::Pan,
-        }
-    }
-
-    /// Der normalisierte Wert, den die Spur ohne Lane hat (fester Wert des Faders oder Pans).
-    pub fn fixed_value(self, track: &Track) -> f32 {
-        match self {
-            Self::Volume => Scale::Level.to_frac(track.volume_db),
-            Self::Pan => Scale::Pan.to_frac(track.pan),
-        }
-    }
-
-    /// Der Wert in der Einheit des Ziels als Text: `-6.0 dB`, `-inf dB` oder `L 35 %`, `C`,
-    /// `R 100 %`.
-    pub fn value_text(self, value: f32) -> String {
-        match self {
-            Self::Volume => format!("{} dB", format_db(Scale::Level.from_frac(value))),
-            Self::Pan => {
-                let pan = Scale::Pan.from_frac(value);
-                let percent = (pan.abs() * 100.0).round() as u32;
-                match percent {
-                    0 => "C".to_owned(),
-                    n if pan < 0.0 => format!("L {n} %"),
-                    n => format!("R {n} %"),
-                }
-            }
-        }
-    }
-}
-
-/// Art der Lane, `None` bei einem Ziel, das die Oberfläche nicht zeigt.
-pub fn kind_of(lane: &AutoLane) -> Option<LaneKind> {
-    LaneKind::of(lane.target).map(|(kind, _)| kind)
-}
 
 /// Höhe der Fläche, in der die Kurve liegt, bei einer Zeile der Höhe `h`.
 fn plot_h(h: f32) -> f32 {
@@ -722,7 +643,7 @@ pub fn polyline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{LaneId, TrackId};
+    use rustdaw_model::{AutoTarget, LaneId, TrackId};
 
     const H: f32 = 64.0;
 
@@ -777,57 +698,6 @@ mod tests {
         assert_eq!(y_value(500.0, H), 0.0);
         assert_eq!(y_value(f32::NAN, H), 0.0);
         assert_eq!(value_y(f32::NAN, H), value_y(0.0, H));
-    }
-
-    #[test]
-    fn volume_text_follows_the_fader_curve() {
-        let k = LaneKind::Volume;
-        // 0,75 der Bahn sind 0 dB, 0,5 sind -12 dB, 1 sind +6 dB, 0 ist minus unendlich.
-        assert_eq!(k.value_text(0.75), "0.0 dB");
-        assert_eq!(k.value_text(0.5), "-12.0 dB");
-        assert_eq!(k.value_text(1.0), "+6.0 dB");
-        assert_eq!(k.value_text(0.0), "-inf dB");
-        for v in [0.1, 0.33, 0.6, 0.9] {
-            let db = Scale::Level.from_frac(v);
-            assert_eq!(k.value_text(v), format!("{} dB", format_db(db)), "{v}");
-        }
-    }
-
-    #[test]
-    fn pan_text_is_two_times_value_minus_one() {
-        let k = LaneKind::Pan;
-        assert_eq!(k.value_text(0.5), "C");
-        assert_eq!(k.value_text(0.0), "L 100 %");
-        assert_eq!(k.value_text(1.0), "R 100 %");
-        assert_eq!(k.value_text(0.325), "L 35 %");
-        assert_eq!(k.value_text(0.75), "R 50 %");
-        for v in [0.1, 0.3, 0.8] {
-            assert!(close(Scale::Pan.from_frac(v), 2.0 * v - 1.0));
-        }
-    }
-
-    #[test]
-    fn the_fixed_value_is_the_normalised_track_value() {
-        let mut t = Track::new(
-            TrackId(0),
-            "A",
-            rustdaw_model::Rgb(0, 0, 0),
-            rustdaw_model::TrackKind::Audio,
-        );
-        t.volume_db = -12.0;
-        t.pan = -0.5;
-        assert!(close(LaneKind::Volume.fixed_value(&t), 0.5));
-        assert!(close(LaneKind::Pan.fixed_value(&t), 0.25));
-    }
-
-    #[test]
-    fn kinds_map_to_their_targets_and_back() {
-        for kind in LaneKind::ALL {
-            let target = kind.target(TrackId(7));
-            assert_eq!(LaneKind::of(target), Some((kind, TrackId(7))));
-        }
-        assert_eq!(LaneKind::of(AutoTarget::MasterVolume), None);
-        assert_eq!(LaneKind::of(AutoTarget::TrackMute(TrackId(1))), None);
     }
 
     // ---- Treffertest ----

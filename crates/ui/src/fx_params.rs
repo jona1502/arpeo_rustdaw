@@ -160,6 +160,103 @@ impl FxKind {
     }
 }
 
+impl FxParam {
+    /// Der Wert zum normalisierten Anteil `frac` (0 bis 1) einer Automation Lane: bei Reglern
+    /// über [`KnobSpec::from_frac`] (linear oder logarithmisch wie der Regler), bei Schaltern 0
+    /// oder 1, bei einer Wahl der Wert des Segments. Dieselbe Abbildung wie in `app`
+    /// (`insert_params`, `Curve::Stepped` verteilt die Stufen gleichmäßig).
+    pub fn value_at(&self, frac: f32) -> f32 {
+        let frac = if frac.is_finite() {
+            frac.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        match self.control {
+            Control::Knob(spec) => spec.from_frac(frac),
+            Control::Toggle { .. } => f32::from(u8::from(frac >= 0.5)),
+            Control::Choice { values, .. } => values
+                .get(step_index(frac, values.len()))
+                .copied()
+                .unwrap_or(0.0),
+        }
+    }
+
+    /// Der Wert zu `frac` als Text mit Einheit: "1,5 kHz", "-3,0 dB", "an", "aus" oder die
+    /// Beschriftung des Segments.
+    pub fn value_text(&self, frac: f32) -> String {
+        let frac = if frac.is_finite() {
+            frac.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        match self.control {
+            Control::Knob(spec) => spec.format(spec.from_frac(frac)),
+            Control::Toggle { .. } => if frac >= 0.5 { "an" } else { "aus" }.to_owned(),
+            Control::Choice { labels, values, .. } => labels
+                .get(step_index(frac, values.len()))
+                .copied()
+                .unwrap_or("?")
+                .to_owned(),
+        }
+    }
+
+    /// Der Anteil 0 bis 1 des Standardwerts, der Wert einer leeren Lane (sie zeigt den Regler).
+    pub fn default_frac(&self) -> f32 {
+        match self.control {
+            Control::Knob(spec) => spec.to_frac(spec.default),
+            Control::Toggle { default } => f32::from(u8::from(default)),
+            Control::Choice {
+                values, default, ..
+            } => {
+                let last = values.len().saturating_sub(1).max(1);
+                default.min(last) as f32 / last as f32
+            }
+        }
+    }
+
+    /// Anzahl der Stufen bei Schalter (2) und Wahl, `None` bei einem Regler.
+    pub fn steps(&self) -> Option<usize> {
+        match self.control {
+            Control::Knob(_) => None,
+            Control::Toggle { .. } => Some(2),
+            Control::Choice { values, .. } => Some(values.len().max(2)),
+        }
+    }
+}
+
+/// Index der Stufe von `n` gleichmäßig verteilten, zu `frac` (0 bis 1).
+fn step_index(frac: f32, n: usize) -> usize {
+    let last = n.saturating_sub(1);
+    ((frac * last as f32).round() as usize).min(last)
+}
+
+impl FxKind {
+    /// Ob der Parameter `index` automatisierbar ist, wie `ParamDescriptor::automatable` in
+    /// `app` (`insert_params`): nicht die Stufenzahl des Phasers (4, 6, 8, 12 liegen nicht
+    /// gleichmäßig), nicht das 2x Oversampling der Sättigung (ändert den Rechenweg) und nicht der
+    /// Hörmodus des De Essers (Abhörhilfe). Jenseits der Tabelle `false`.
+    pub fn automatable(self, index: usize) -> bool {
+        if index >= self.param_count() {
+            return false;
+        }
+        !matches!(
+            (self, index),
+            (Self::Phaser, 6) | (Self::Saturation, 5) | (Self::DeEsser, 8)
+        )
+    }
+
+    /// Name des Parameters für Menü und Lane: beim EQ mit dem Band ("Peak 1 Freq"), sonst die
+    /// Beschriftung des Reglers. `None` jenseits der Tabelle.
+    pub fn param_label(self, index: usize) -> Option<String> {
+        let name = self.param(index)?.name;
+        Some(match self {
+            Self::Eq if index < EQ_BANDS * 3 => format!("{} {name}", eq_band_name(index / 3)),
+            Self::Eq => format!("{} {}", eq_band_name(index - EQ_BANDS * 3), name),
+            _ => name.to_owned(),
+        })
+    }
+}
+
 /// Anzahl der EQ Bänder.
 pub const EQ_BANDS: usize = 5;
 
@@ -862,5 +959,67 @@ mod tests {
         assert_eq!(k.param(0).expect("Stärke").name, "Stärke");
         check(k, 0, (0.0, 1.0, 0.5, Linear, Percent));
         check(k, 1, (0.0, 1.0, 0.0, Linear, Percent));
+    }
+
+    #[test]
+    fn exactly_three_params_are_not_automatable() {
+        let kinds = [
+            FxKind::Eq,
+            FxKind::Delay,
+            FxKind::Reverb,
+            FxKind::Limiter,
+            FxKind::Compressor,
+            FxKind::Chorus,
+            FxKind::Flanger,
+            FxKind::Phaser,
+            FxKind::Saturation,
+            FxKind::Bitcrusher,
+            FxKind::Gate,
+            FxKind::DeEsser,
+            FxKind::Denoise,
+        ];
+        let mut fixed = Vec::new();
+        for kind in kinds {
+            for i in 0..kind.param_count() {
+                if !kind.automatable(i) {
+                    fixed.push((kind, i));
+                }
+            }
+            assert!(!kind.automatable(kind.param_count()), "{kind:?} jenseits");
+        }
+        assert_eq!(
+            fixed,
+            [
+                (FxKind::Phaser, 6),
+                (FxKind::Saturation, 5),
+                (FxKind::DeEsser, 8)
+            ]
+        );
+    }
+
+    #[test]
+    fn lane_values_map_like_the_engine_table() {
+        // Regler: log (Compressor Attack 0,01 bis 500 ms), Mitte des Bereichs im Logarithmus.
+        let attack = FxKind::Compressor.param(3).expect("Attack");
+        assert!((attack.value_at(0.0) - 0.01).abs() < 1e-5);
+        assert!((attack.value_at(1.0) - 500.0).abs() < 1e-2);
+        let mid = (0.01_f32 * 500.0).sqrt();
+        assert!((attack.value_at(0.5) - mid).abs() < 1e-2);
+        // Schalter und Wahl: gleichmäßige Stufen.
+        let toggle = FxKind::Compressor.param(7).expect("Auto Release");
+        assert_eq!((toggle.value_at(0.49), toggle.value_at(0.5)), (0.0, 1.0));
+        assert_eq!(toggle.steps(), Some(2));
+        let kennlinie = FxKind::Saturation.param(0).expect("Kennlinie");
+        assert_eq!(kennlinie.steps(), Some(4));
+        let values: Vec<f32> = [0.0, 0.34, 0.67, 1.0]
+            .iter()
+            .map(|&f| kennlinie.value_at(f))
+            .collect();
+        assert_eq!(values, [0.0, 1.0, 2.0, 3.0]);
+        assert!(FxKind::Delay.param(0).expect("Zeit").steps().is_none());
+        // Standard als Anteil: Delay Rückkopplung 0,35 von 0 bis 0,95.
+        let fb = FxKind::Delay.param(1).expect("Feedback");
+        assert!((fb.default_frac() - 0.35 / 0.95).abs() < 1e-5);
+        assert_eq!(toggle.value_at(f32::NAN), 0.0);
     }
 }

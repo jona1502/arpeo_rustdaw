@@ -10,11 +10,12 @@
 use super::*;
 use crate::song::wiring::is_lane_row;
 use crate::timeline::autolane::{
-    self as lane_logic, Action, BendDrag, Entry, LaneKind, Marquee as LaneMarquee, PointDrag,
-    add_point, apply, click_selection, delete_points, kind_of, menu, value_y, y_value,
+    self as lane_logic, Action, BendDrag, Entry, Marquee as LaneMarquee, PointDrag, add_point,
+    apply, click_selection, delete_points, menu, value_y, y_value,
 };
 use crate::timeline::canvas::{LaneInput, LaneTip};
 use crate::timeline::geometry::{row_at, row_top};
+use crate::timeline::lane_target::{LaneOwner, describe, normalize_steps, owner_of};
 use rustdaw_model::AutoLane;
 
 /// Breite des Menüs einer Automation Zeile.
@@ -28,8 +29,8 @@ pub(super) struct LaneRow {
     h: f32,
     /// Die Lane, `None` bei der Zeile "+ Lane".
     lane: Option<AutoLane>,
-    /// Die Spur, der die Lane gehört.
-    owner: Option<TrackId>,
+    /// Der Besitzer der Lane: eine Spur oder der Master.
+    owner: Option<LaneOwner>,
 }
 
 /// Was der laufende Zug tut.
@@ -49,7 +50,7 @@ enum Gesture {
 
 /// Ein laufender Zug in einer Lane.
 pub(super) struct LaneDrag {
-    owner: TrackId,
+    owner: LaneOwner,
     /// Die Lane vor dem Zug, `before` des Edits.
     before: AutoLane,
     gesture: Gesture,
@@ -80,10 +81,7 @@ impl TimelineView {
             return None;
         }
         let lane = track.lanes.first().cloned();
-        let owner = lane
-            .as_ref()
-            .and_then(|l| LaneKind::of(l.target))
-            .map(|(_, t)| t);
+        let owner = lane.as_ref().map(|l| owner_of(l.target));
         Some(LaneRow {
             top: header + row_top(index, &*self.rows, self.scroll_y),
             h: (&*self.rows).height(index),
@@ -135,15 +133,22 @@ impl TimelineView {
     }
 
     /// Meldet die Änderung der Lane als einen Edit.
+    ///
+    /// Eine gestufte Lane (Mute, Schalter, Wahl) bekommt dabei auf jedem Punkt eine Stufe und
+    /// `Hold`. Ändert sich dadurch nichts mehr, wird auch nichts gemeldet.
     fn emit_lane(
         &mut self,
-        owner: TrackId,
+        owner: LaneOwner,
         before: AutoLane,
         after: AutoLane,
         cx: &mut Context<Self>,
     ) {
+        let after = normalize_steps(&self.project, &after);
+        if after == before {
+            return;
+        }
         cx.emit(TimelineEvent::LaneEdit(Box::new(LaneEdit {
-            track: owner,
+            owner,
             before,
             after,
         })));
@@ -319,9 +324,9 @@ impl TimelineView {
             .find(|l| l.id == lane_id)
             .cloned();
         if let Some(before) = found
-            && let Some((_, owner)) = LaneKind::of(before.target)
             && let Some(after) = delete_points(&before, &ticks)
         {
+            let owner = owner_of(before.target);
             self.lane_sel = Some((lane_id, Vec::new()));
             self.emit_lane(owner, before, after, cx);
             cx.notify();
@@ -344,7 +349,7 @@ impl TimelineView {
         self.menu = Some(Menu {
             at: event.position,
             target: MenuTarget::Lane {
-                track: owner,
+                owner,
                 lane: lane.id,
                 hit,
             },
@@ -354,7 +359,7 @@ impl TimelineView {
     /// Wählt einen Eintrag im Menü einer Lane.
     fn on_lane_menu(
         &mut self,
-        track: TrackId,
+        owner: LaneOwner,
         lane: LaneId,
         action: Action,
         cx: &mut Context<Self>,
@@ -372,9 +377,9 @@ impl TimelineView {
             return;
         };
         if action == Action::RemoveLane {
-            cx.emit(TimelineEvent::RemoveLane { track, lane });
+            cx.emit(TimelineEvent::RemoveLane { owner, lane });
         } else if let Some(after) = apply(&before, action, &self.lane_selection(lane)) {
-            self.emit_lane(track, before, after, cx);
+            self.emit_lane(owner, before, after, cx);
         }
         cx.notify();
     }
@@ -384,7 +389,7 @@ impl TimelineView {
     pub(super) fn update_lane_hover(&mut self, x: f32, y: f32) -> bool {
         let tip = self.lane_row_at(y).and_then(|row| {
             let lane = row.lane?;
-            let kind = kind_of(&lane)?;
+            let scale = describe(&self.project, lane.target).scale;
             let ly = y - row.top;
             let value = match lane_logic::hit(&lane, &self.viewport, row.h, x, ly) {
                 lane_logic::Hit::Point(tick) => lane.points.iter().find(|p| p.tick == tick)?.value,
@@ -395,7 +400,7 @@ impl TimelineView {
                 LaneTip {
                     x,
                     y: ly,
-                    text: kind.value_text(value),
+                    text: scale.value_text(value),
                 },
             ))
         });
@@ -425,11 +430,11 @@ impl TimelineView {
                     let (tick, value) = points.current();
                     input.preview = Some(points.preview());
                     input.active_point = Some(tick);
-                    let kind = kind_of(&drag.before);
-                    input.tip = kind.map(|k| LaneTip {
+                    let scale = describe(&self.project, drag.before.target).scale;
+                    input.tip = Some(LaneTip {
                         x: self.viewport.tick_to_x(tick) as f32,
                         y: value_y(value, h),
-                        text: k.value_text(value),
+                        text: scale.value_text(value),
                     });
                     input.selected_lane = Some(drag.lane());
                     input.selected = points.selection();
@@ -450,7 +455,7 @@ impl TimelineView {
     pub(super) fn render_lane_menu(
         &self,
         at: Point<Pixels>,
-        track: TrackId,
+        owner: LaneOwner,
         lane: LaneId,
         hit: lane_logic::Hit,
         cx: &mut Context<Self>,
@@ -490,7 +495,7 @@ impl TimelineView {
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.on_lane_menu(track, lane, action, cx);
+                            this.on_lane_menu(owner, lane, action, cx);
                         }),
                     )
                     .child(format!("{mark}{}", entry.label)),
