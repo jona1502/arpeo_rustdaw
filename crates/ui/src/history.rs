@@ -8,6 +8,7 @@
 use std::any::Any;
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rustdaw_model::{AssetId, Project, Rgb, Track, TrackId, TrackKind};
@@ -75,6 +76,31 @@ impl HistoryList {
             HistoryNav::Down => (self.current + 1).min(last),
             HistoryNav::Home => 0,
             HistoryNav::End => last,
+        }
+    }
+}
+
+/// Merkt sich die Verlaufsliste für den Stand ([`History::revision`]), für den sie gebaut wurde,
+/// damit die Oberfläche sie nicht in jedem Bild aus allen Edits neu baut (Issue #306).
+///
+/// Gehört zu genau einer [`History`]: Der Zwischenspeicher vergleicht nur die Revision, nicht
+/// die Historie.
+#[derive(Debug, Default)]
+pub struct HistoryListCache {
+    cached: Option<(u64, Rc<HistoryList>)>,
+}
+
+impl HistoryListCache {
+    /// Die Liste für den jetzigen Stand von `history`, neu gebaut nur bei geänderter Revision.
+    pub fn get(&mut self, history: &History) -> Rc<HistoryList> {
+        let revision = history.revision();
+        match &self.cached {
+            Some((cached, list)) if *cached == revision => Rc::clone(list),
+            _ => {
+                let list = Rc::new(history.list());
+                self.cached = Some((revision, Rc::clone(&list)));
+                list
+            }
         }
     }
 }
@@ -1986,5 +2012,28 @@ mod tests {
         h.undo();
         assert_ne!(h.revision(), rev);
         assert_ne!(h.list(), list);
+    }
+
+    #[test]
+    fn the_list_cache_rebuilds_only_for_a_new_revision() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 100)));
+        let mut cache = HistoryListCache::default();
+        let first = cache.get(&h);
+        assert_eq!(*first, h.list());
+        // Gleicher Stand: dieselbe Liste, nicht neu gebaut.
+        assert!(Rc::ptr_eq(&first, &cache.get(&h)));
+        let _ = (h.can_undo(), h.undo_label(), h.jump_steps(1));
+        assert!(Rc::ptr_eq(&first, &cache.get(&h)));
+        // Jede Änderung baut sie neu, und sie stimmt mit der frischen Liste überein.
+        h.undo();
+        let after_undo = cache.get(&h);
+        assert!(!Rc::ptr_eq(&first, &after_undo));
+        assert_eq!(*after_undo, h.list());
+        h.redo();
+        assert_eq!(*cache.get(&h), h.list());
+        push_all(&mut h, [sized(9, 100)]);
+        assert_eq!(*cache.get(&h), h.list());
+        assert_eq!(cache.get(&h).labels.last().unwrap(), "Schritt 9");
     }
 }
