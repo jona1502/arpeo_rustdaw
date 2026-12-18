@@ -652,7 +652,8 @@ pub struct Plan {
     /// Die Stroeme der gestreamten Bereiche (`ClipAudio::streamed`), je Bereich einer. Sie
     /// gehoeren dem Plan und damit dem Audio Thread. Ein neuer Plan uebernimmt die laufenden
     /// Stroeme des alten, die dieselbe Datei und denselben Offset haben (`StreamKey`), so
-    /// entsteht bei einer Bearbeitung keine Luecke.
+    /// entsteht bei einer Bearbeitung keine Luecke. Ohne Gegenstueck wird ein Strom beim Tausch
+    /// auf seinen Offset gestellt. [`Plan::normalize`] sortiert die Liste nach Schluessel.
     pub streams: Vec<StreamCell>,
     /// Schleife `(start, ende)` in Samples, `ende` ausgeschlossen.
     pub loop_range: Option<(u64, u64)>,
@@ -727,6 +728,9 @@ impl Plan {
         }
         self.regions.retain(|r| r.len_samples > 0);
         self.regions.sort_by_key(|r| r.start_sample);
+        // Die Stroeme nach Schluessel, stabil: die Uebergabe an den naechsten Plan ordnet beide
+        // Listen dann in einem Durchgang zu (`hand_over_streams`).
+        self.streams.sort_by_key(StreamCell::key);
         // Klicks haben keine Spur, sonst gilt dasselbe wie fuer Bereiche.
         for c in &mut self.clicks {
             c.len_samples = c.len_samples.min(MAX_CLICK_FRAMES);

@@ -510,7 +510,7 @@ fn probes(n: usize) -> Vec<Arc<Probe>> {
 fn plan_swap_hands_over_every_stream_also_beyond_64() {
     const N: usize = 150;
     let (running, fresh) = (probes(N), probes(N));
-    let mut play = |swap: bool| {
+    let play = |swap: bool| {
         let (mut e, mut tx) = demo_engine(SR as f32);
         tx.send(Command::SetMaster(1.0)).unwrap();
         tx.set_plan(many_plan(1, many(N, &running, false))).unwrap();
