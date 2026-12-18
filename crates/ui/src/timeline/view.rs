@@ -85,6 +85,7 @@ use super::shuffle::{
 use super::slip::ContentSlip;
 use super::split::{ClipMenuItem, can_split, menu_items, split_edit, split_tick};
 use super::spot::{SPOT_HINT, parse_position, spot_edit, spot_preview, spot_text};
+use super::tempolane::{TempoDrag, TempoEdit};
 use super::toolstrip::{FitKind, Tool, ToolstripEvent, zoom_step};
 use super::transients::{
     DEFAULT_STRENGTH, Magnets, STRENGTH_STEP, TransientMap, magnet_radius, menu_extras,
@@ -104,6 +105,7 @@ mod fade;
 mod gain;
 mod looping;
 mod markers;
+mod tempolane;
 mod tools;
 mod transients;
 
@@ -187,6 +189,11 @@ pub enum TimelineEvent {
         /// Die gewählte Bezugsspur, `None` heißt die erste Audio Spur.
         choice: Option<TrackId>,
     },
+    /// Die Tempo Karte wurde in der Tempo Spur bearbeitet (Punkt gesetzt, gezogen, gelöscht,
+    /// Verlauf oder Taktart geändert). Die Ansicht hat den Edit schon in ihrer Kopie des Projekts
+    /// nachgezogen, der Besitzer wendet ihn mit `apply_project` an, legt ihn in die Historie und
+    /// sorgt dafür, dass die Engine das Tempo bekommt. Ein Zug ist ein Edit.
+    TempoEdit(Box<TempoEdit>),
     /// Mitlaufen wurde ein oder aus geschaltet (Kürzel oder Aufruf von außen). Die Werkzeugleiste
     /// zeigt den Zustand, der Besitzer gibt ihn dorthin weiter.
     FollowChanged(bool),
@@ -236,6 +243,8 @@ enum EditSubject {
     Clip(ClipId),
     /// Die Startposition eines Clips (Edit Modus Spot).
     Spot(ClipId),
+    /// Das Tempo des Punkts der Tempo Karte bei diesem Tick.
+    Tempo(Tick),
 }
 
 /// Die Eingabe an Ort und Stelle.
@@ -255,6 +264,10 @@ enum MenuTarget {
     Marker(MarkerId),
     /// Die Akkord Spur: Wahl der Bezugsspur.
     ChordLane,
+    /// Ein Punkt der Tempo Spur: Verlauf und Löschen.
+    TempoPoint(Tick),
+    /// Taktart ab diesem Takt (Tempo Spur).
+    TempoSig(u32),
     /// Ein Clip. `playhead` und `split` (gerasteter Tick unter dem Zeiger) gelten für den
     /// Moment des Rechtsklicks, damit das Menü beim Zeichnen nicht springt.
     Clip {
@@ -379,6 +392,10 @@ pub struct TimelineView {
     /// Höhe der Master Spur unter dem Kopf (leere Spur, bündig zur Zeile der Spurliste), 0 wenn
     /// sie aus ist.
     master_lane_h: f32,
+    /// Die Tempo Spur ist an.
+    tempo_on: bool,
+    /// Laufender Zug an einem Tempo Punkt, die Karte des Projekts bleibt bis zum Loslassen.
+    tempo_drag: Option<TempoDrag>,
     /// Die Akkord Spur ist an.
     chord_on: bool,
     /// Gewählte Bezugsspur (Sitzungszustand), `None` heißt die erste Audio Spur.
@@ -491,6 +508,8 @@ impl TimelineView {
             transient_map: Arc::new(TransientMap::default()),
             quantize_pct: DEFAULT_STRENGTH,
             master_lane_h: 0.0,
+            tempo_on: false,
+            tempo_drag: None,
             chord_on: false,
             chord_choice: None,
             chord_reference: None,
@@ -544,12 +563,13 @@ impl TimelineView {
     }
 
     /// Höhe des Kopfbereichs (Lineal, Sektionen, bei eingeschalteter Akkord Spur diese) über den
-    /// Zeilen: [`HEADER_H`] plus [`CHORD_LANE_H`] plus die Master Spur (eine Spurzeile).
+    /// Zeilen: [`HEADER_H`] plus [`CHORD_LANE_H`] plus die Tempo Spur plus die Master Spur (eine
+    /// Spurzeile).
     ///
     /// [`HEADER_H`]: crate::design::HEADER_H
     /// [`CHORD_LANE_H`]: crate::design::CHORD_LANE_H
     pub fn header_h(&self) -> f32 {
-        header_height(self.chord_on, self.master_lane_h)
+        header_height(self.chord_on, self.tempo_on, self.master_lane_h)
     }
 
     /// Tauscht das Projekt, etwa nach einem Edit. Cache Einträge entfernter Clips verfallen,
@@ -557,6 +577,7 @@ impl TimelineView {
     /// Ereignis.
     pub fn set_project(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         self.drag.cancel();
+        self.tempo_drag = None;
         self.peaks.borrow_mut().retain_clips(|id| {
             project
                 .tracks
@@ -994,9 +1015,15 @@ impl TimelineView {
             || self.arrange_drag.is_some()
             || self.marker_drag.is_some()
             || self.loop_drag.is_some()
+            || self.tempo_drag.is_some()
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.tempo_drag.is_some() {
+            self.sync_width();
+            self.on_tempo_move(event, cx);
+            return;
+        }
         if self.marker_drag.is_some() {
             self.sync_width();
             self.on_marker_move(event, cx);
@@ -1090,6 +1117,10 @@ impl TimelineView {
     /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Strg beim Loslassen
     /// macht aus dem Verschieben eine Kopie.
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.tempo_drag.is_some() {
+            self.finish_tempo_drag(cx);
+            return;
+        }
         if self.marker_drag.is_some() {
             self.finish_marker_drag(cx);
             return;
@@ -1283,6 +1314,12 @@ impl TimelineView {
         // den Bereich des Akkords.
         if self.is_chord_lane(y) && x.is_finite() {
             self.on_chord_down(x, event.click_count, event.modifiers.alt, cx);
+            cx.notify();
+            return;
+        }
+        // Die Tempo Spur gehört den Punkten und Taktart Markern.
+        if self.is_tempo_lane(y) && x.is_finite() {
+            self.on_tempo_down(event, x, y, window, cx);
             cx.notify();
             return;
         }
@@ -1509,6 +1546,11 @@ impl TimelineView {
             cx.notify();
             return;
         }
+        if self.is_tempo_lane(y) {
+            self.on_tempo_right(event, x, y);
+            cx.notify();
+            return;
+        }
         if let Some(id) = self.marker_at(x, y) {
             self.menu = Some(Menu {
                 at: event.position,
@@ -1578,6 +1620,7 @@ impl TimelineView {
             EditSubject::Spot(id) => placement_of(&self.project, id)
                 .map(|p| spot_text(p.clip.start, &self.project.tempo_map))
                 .unwrap_or_default(),
+            EditSubject::Tempo(tick) => self.tempo_input_text(tick),
         };
         self.editing = Some(Editing {
             target,
@@ -1622,6 +1665,9 @@ impl TimelineView {
                     {
                         self.apply_spot(id, start, cx);
                     }
+                }
+                EditSubject::Tempo(tick) => {
+                    self.commit_tempo_text(tick, editing.field.text(), cx);
                 }
             }
             cx.notify();
@@ -1868,6 +1914,7 @@ impl TimelineView {
                 Some((r.x, r.y, r.w.max(MIN_INPUT_W), r.h))
             }
             EditSubject::Marker(id) => self.marker_input_rect(id),
+            EditSubject::Tempo(tick) => Some(self.tempo_input_rect(tick)),
             EditSubject::Clip(id) | EditSubject::Spot(id) => {
                 let min_w = if matches!(target, EditSubject::Spot(_)) {
                     SPOT_INPUT_W
@@ -1936,6 +1983,7 @@ impl Render for TimelineView {
             load_phase: load_phase(self.load_epoch.elapsed()),
             transients: self.transient_on.then(|| self.transient_map.clone()),
             chords: self.chord_input(),
+            tempo: self.tempo_input(),
             frozen: self.frozen.clone(),
         };
         let t = self.theme;
@@ -2115,6 +2163,9 @@ impl Render for TimelineView {
         if let Some(menu) = &self.menu {
             root = match menu.target {
                 MenuTarget::ChordLane => root.child(self.render_chord_menu(menu.at, cx)),
+                MenuTarget::TempoPoint(_) | MenuTarget::TempoSig(_) => {
+                    root.child(self.render_tempo_menu(menu.at, menu.target, cx))
+                }
                 MenuTarget::Section(_) => root.child(self.render_menu(menu.at, cx)),
                 MenuTarget::Marker(_) => root.child(self.render_marker_menu(menu.at, cx)),
                 MenuTarget::Clip {
