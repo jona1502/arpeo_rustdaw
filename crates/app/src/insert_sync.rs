@@ -145,6 +145,39 @@ impl InsertMirror {
         self.dirty = true;
     }
 
+    /// Holt den festen Wert eines Parameters in die Engine zurück, nachdem eine Automation Lane ihn
+    /// dort verstellt hat (ADR 0040): der Ist Stand des Parameters gilt als unbekannt, der
+    /// nächste Abgleich schickt den letzten Wert der Oberfläche neu.
+    ///
+    /// Kennt die Oberfläche den Wert nicht (der Regler wurde nie bewegt, es gilt der Startwert
+    /// der Instanz), geht das nur über eine frische Instanz: mit `rebuild` leert der Abgleich den
+    /// Platz und baut ihn neu auf (Art, dann alle Reglerwerte, ein Hall verliert dabei seine
+    /// Fahne), ohne `rebuild` bleibt der Wert der Lane stehen. Ein Platz ohne Kette oder ohne
+    /// Effekt tut nichts.
+    pub fn restore_param(&mut self, track: TrackId, slot: usize, param: u8, rebuild: bool) {
+        let Some(sent) = self
+            .chains
+            .get(&track)
+            .and_then(|&c| self.engine.get_mut(c))
+            .and_then(|slots| slots.get_mut(slot))
+        else {
+            return;
+        };
+        let known = self.params.get(&(track, slot)).is_some_and(|(kind, v)| {
+            sent.kind == Some(*kind) && v.get(usize::from(param)).copied().flatten().is_some()
+        });
+        if known {
+            if let Some(v) = sent.params.get_mut(usize::from(param)) {
+                *v = None;
+            }
+        } else if rebuild && sent.kind.is_some() {
+            sent.kind = None;
+        } else {
+            return;
+        }
+        self.dirty = true;
+    }
+
     /// Trägt die Kette jeder Spur in den Plan ein, `tracks` ist die `TrackId` je Plan Spur. Eine
     /// Spur, die schon eine Kette hat, behält sie, eine neue bekommt eine freie (bevorzugt eine,
     /// die im laufenden Plan der Engine niemandem gehört). Spuren, die im Plan fehlen, geben ihre
