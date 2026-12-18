@@ -396,8 +396,10 @@ pub enum PlanTarget {
     /// ohne Ziel bleibt still, ein stummer Send (Pegel 0 im Plan) bekommt keine Lane vom Plan Bau.
     Send { track: usize, slot: u8 },
     /// Master Lautstaerke, Werte in **Dezibel** ([`LANE_SILENT_DB`] bis [`LANE_MASTER_MAX_DB`]).
-    /// Sie ersetzen die Master Stufe der Engine (`Command::SetMaster`), die Master Verstaerkung
-    /// der Bruecke (`MasterGain`) wirkt weiter dahinter.
+    /// Sie **multiplizieren** die feste Master Stufe der Engine (0,8 ohne `Command::SetMaster`).
+    /// Die Bruecke steht dann auf 1,0 (ADR 0040, Schritt 4), eine Lane bei 0 dB klingt wie der
+    /// Fader bei 0 dB. Bei Override gilt statt der Lane der Fader der Oberflaeche
+    /// (`Command::SetMasterLive`).
     MasterVolume,
     /// Parameter `param` im Insert Platz `slot` der Plan Spur. Die Werte sind **normalisiert**
     /// (0 bis 1), die Engine bildet sie mit der [`ParamScale`] der Lane auf den Wert des Effekts
@@ -503,7 +505,8 @@ pub struct PlanPoint {
 /// begrenzt die Werte und verwirft nicht endliche.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanLane {
-    /// Kennung der Lane im Modell (`LaneId`), nur zur Zuordnung bei Fehlersuche.
+    /// Kennung der Lane im Modell (`LaneId`). Die Engine ordnet damit den Override einer Lane zu
+    /// (`Command::SetLaneOverride`), er ueberlebt also einen Wechsel des Plans.
     pub id: u32,
     pub target: PlanTarget,
     pub points: Box<[PlanPoint]>,

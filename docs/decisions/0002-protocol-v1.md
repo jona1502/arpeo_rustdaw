@@ -37,3 +37,11 @@ Mit der Annahme von [0019](0019-clip-playback.md) durch beide Personen geht `PRO
 * `Event::Position { tick: u64, plan: u32 }`: Position der Wiedergabe in Ticks, etwa 60 mal pro Sekunde während der Wiedergabe und nach `Stop` und `Seek`. `plan` nennt den Plan, zu dessen Tempo Karte der Wert gehört, 0 heißt ohne Plan.
 
 `Event::Playhead { step }` bleibt für den Übergang, solange die Beat Seite das Testmuster nutzt, und entfällt mit 0016 (Abweichung im Nachtrag von 0019). Bestehende Varianten ändern sich nicht. `Command` wächst durch `Seek` von 12 auf 16 Bytes und erreicht damit die Grenze, `Event` bleibt bei 24 Bytes, beide `Copy` ohne Heap, die Tests decken die neuen Varianten ab.
+
+## Nachtrag: Version 3 (18.12.2026)
+
+Mit der Annahme von [0040](0040-automation.md) durch beide Personen geht `PROTOCOL_VERSION` auf 3. Neue Variante:
+
+* `Command::SetLaneOverride { lane: u32, on: bool }`: schaltet den Override einer Automation Lane (Kennung `LaneId::0`). Solange er an ist, folgt die Engine dem Live Wert, bei `on: false` gleitet sie in rund 50 ms zur Kurve zurück.
+
+Bestehende Varianten ändern sich nicht, `Command` bleibt bei 16 Bytes, `Copy` ohne Heap.

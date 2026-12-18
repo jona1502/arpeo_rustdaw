@@ -31,7 +31,7 @@ pub use plan::{
     ParamScale, Plan, PlanLane, PlanPoint, PlanSend, PlanTarget, PlanTrack, RegionFade,
     TempoSegment, TempoTable,
 };
-pub use plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
+pub use plan_mix::{OVERRIDE_RELEASE_MS, PLAN_MIX_TRACKS, PlanTrackValue};
 pub use position::{PositionReader, SongPosition};
 pub use rustdaw_dsp::denormal::enable_ftz_daz;
 pub use stream::{StreamCell, StreamKey};

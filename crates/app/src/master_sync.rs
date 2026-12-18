@@ -168,6 +168,29 @@ impl MasterMirror {
         }
     }
 
+    /// Wie `InsertMirror::restore_param` für den Master Platz `slot`: holt den festen Wert eines
+    /// Parameters zurück, nachdem eine Automation Lane ihn verstellt hat (ADR 0040). Ohne
+    /// bekannten Reglerwert geht es nur mit `rebuild` über eine frische Instanz.
+    pub fn restore_param(&mut self, slot: usize, param: u8, rebuild: bool) {
+        let Some(sent) = self.engine.get_mut(slot) else {
+            return;
+        };
+        let known = self
+            .params
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|(kind, v)| {
+                sent.kind == Some(*kind) && v.get(usize::from(param)).copied().flatten().is_some()
+            });
+        if known {
+            if let Some(v) = sent.params.get_mut(usize::from(param)) {
+                *v = None;
+            }
+        } else if rebuild && sent.kind.is_some() {
+            sent.kind = None;
+        }
+    }
+
     /// Die Befehle, die der nächste Abgleich schicken würde, in seiner Reihenfolge: je Platz
     /// erst die Art, dann der Bypass. Ein leerer Platz braucht keinen Bypass.
     pub fn pending(&self) -> Vec<MasterChange> {
@@ -266,6 +289,49 @@ mod tests {
             engine.insert_kind(InsertTarget::Master, 9),
             Some(InsertKind::Reverb)
         );
+    }
+
+    #[test]
+    fn a_restored_param_is_sent_again_and_an_unknown_one_rebuilds_the_slot() {
+        let (_engine, mut tx) = demo_engine(48_000.0);
+        let mut m = MasterMirror::new();
+        m.set_model(slots(&[(3, InsertKind::Limiter, false)]));
+        m.set_param(3, InsertKind::Limiter, 0, -12.0);
+        m.reconcile(&mut tx);
+        assert_eq!(m.pending(), Vec::new());
+        // Bekannter Wert: nur er geht noch einmal an die Engine.
+        m.restore_param(3, 0, true);
+        assert_eq!(
+            m.pending(),
+            vec![MasterChange::Param {
+                slot: 3,
+                param: 0,
+                value: -12.0
+            }]
+        );
+        m.reconcile(&mut tx);
+        // Unbekannter Wert: nur ohne `rebuild` bleibt alles stehen, sonst kommt eine frische
+        // Instanz mit dem bekannten Wert.
+        m.restore_param(3, 1, false);
+        assert_eq!(m.pending(), Vec::new());
+        m.restore_param(3, 1, true);
+        assert_eq!(
+            m.pending(),
+            vec![
+                MasterChange::Kind {
+                    slot: 3,
+                    kind: Some(InsertKind::Limiter)
+                },
+                MasterChange::Param {
+                    slot: 3,
+                    param: 0,
+                    value: -12.0
+                }
+            ]
+        );
+        // Ein leerer Platz oder einer außerhalb tut nichts.
+        m.restore_param(5, 0, true);
+        m.restore_param(99, 0, true);
     }
 
     #[test]

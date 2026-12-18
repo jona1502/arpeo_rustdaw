@@ -22,13 +22,24 @@
 //! `deliver` gleicht sie nach Plan und Live Werten mit der Engine ab (siehe
 //! [`crate::master_sync`]).
 //!
+//! **Override der Lanes (ADR 0040, Schritt 4).** [`PlanInbox::lane_override_changed`] hält fest,
+//! welche Lanes im Override sind, und kennt die Lanes des zuletzt übergebenen Plans
+//! ([`LaneKind`]). Es stellt dafür drei Dinge her: (1) Bei einer Insert Lane holt ein neuer
+//! Override den festen Wert des Parameters in die Engine zurück (der Effekt steht sonst auf dem
+//! letzten Wert der Lane). (2) Ein neuer Plan, dem eine Insert Lane der letzten fehlt (entfernt,
+//! Modus Aus), holt ebenfalls den festen Wert zurück, nötigenfalls über eine frische Instanz
+//! (siehe `InsertMirror::restore_param`). (3) Die Brücke fragt über
+//! [`PlanInbox::has_master_lane`], ob der Plan eine Master Lautstärke Lane hat.
+//!
 //! In die andere Richtung meldet die Brücke über [`PlanInbox::engine_changed`] die Rate einer neu
 //! eingehängten Engine. Der Thread des Songs lädt dann auf diese Rate und baut den Plan neu, denn
 //! die neue Engine hat noch keinen.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use rustdaw_engine::{Command, CommandSender, Plan, PlanTrack, PlanTrackValue, TempoTable};
+use rustdaw_engine::{
+    Command, CommandSender, Plan, PlanTarget, PlanTrack, PlanTrackValue, TempoTable,
+};
 use rustdaw_model::TrackId;
 
 use crate::insert_sync::{InsertMirror, TrackInserts};
@@ -48,6 +59,64 @@ enum Message {
     Inserts(Vec<TrackInserts>),
     /// Art und Bypass der Master Plätze aus dem Modell.
     Master(MasterSlots),
+}
+
+/// Ziel einer Lane des übergebenen Plans, soweit die Brücke es für den Override braucht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneKind {
+    /// Master Lautstärke.
+    MasterVolume,
+    /// Parameter `param` im Insert Platz `slot` der Spur.
+    Insert {
+        /// Die Spur.
+        track: TrackId,
+        /// Platz, 0 bis 9.
+        slot: u8,
+        /// Parameter der Art, Tabelle in der Engine.
+        param: u8,
+    },
+    /// Parameter `param` im Insert Platz `slot` des Masters.
+    MasterInsert {
+        /// Platz, 0 bis 9.
+        slot: u8,
+        /// Parameter der Art.
+        param: u8,
+    },
+    /// Alle anderen Ziele (Pegel, Pan, Mute, Send): der Live Wert steckt im Plan der Engine.
+    Other,
+}
+
+/// Eine Lane des zuletzt übergebenen Plans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LaneInfo {
+    id: u32,
+    kind: LaneKind,
+}
+
+/// Die Lanes von `plan`, `tracks` ist die `TrackId` je Plan Spur.
+fn lane_infos(plan: &Plan, tracks: &[TrackId]) -> Vec<LaneInfo> {
+    plan.lanes
+        .iter()
+        .map(|lane| LaneInfo {
+            id: lane.id,
+            kind: match lane.target {
+                PlanTarget::MasterVolume => LaneKind::MasterVolume,
+                PlanTarget::Insert {
+                    track, slot, param, ..
+                } => tracks
+                    .get(track)
+                    .map_or(LaneKind::Other, |&track| LaneKind::Insert {
+                        track,
+                        slot,
+                        param,
+                    }),
+                PlanTarget::MasterInsert { slot, param, .. } => {
+                    LaneKind::MasterInsert { slot, param }
+                }
+                _ => LaneKind::Other,
+            },
+        })
+        .collect()
 }
 
 /// Seite des Songs: schickt fertige Pläne und Live Werte an die Brücke. Kehrt sofort zurück.
@@ -104,6 +173,10 @@ pub struct PlanInbox {
     inserts: InsertMirror,
     /// Abgleich der Master Inserts mit der Engine.
     master: MasterMirror,
+    /// Lanes des zuletzt übergebenen Plans.
+    lanes: Vec<LaneInfo>,
+    /// Lanes, deren Override an ist (wie die Oberfläche ihn geschaltet hat).
+    overrides: Vec<u32>,
 }
 
 /// Ein neuer Kanal für Pläne.
@@ -120,6 +193,8 @@ pub fn plan_channel() -> (PlanOutbox, PlanInbox) {
             rate_listener: None,
             inserts: InsertMirror::new(),
             master: MasterMirror::new(),
+            lanes: Vec::new(),
+            overrides: Vec::new(),
         },
     )
 }
@@ -175,11 +250,16 @@ impl PlanInbox {
                 let id = plan.id;
                 let tempo = (plan.tempo.clone(), plan.sample_rate);
                 self.inserts.assign(&mut plan, &tracks);
+                // Die Lanes nach dem Normalisieren, wie die Engine sie bekommt (`set_plan` tut es
+                // noch einmal, ohne Wirkung).
+                plan.normalize();
+                let lanes = lane_infos(&plan, &tracks);
                 match tx.set_plan(plan) {
                     Ok(()) => {
                         self.tempo = Some(tempo);
                         self.inserts.delivered(&tracks);
                         self.tracks = tracks;
+                        self.lanes_changed(tx, lanes);
                         Some(id)
                     }
                     Err(plan) => {
@@ -198,6 +278,85 @@ impl PlanInbox {
         self.master.reconcile(tx);
         tx.reclaim();
         delivered
+    }
+
+    /// Der Plan mit den Lanes `new` ist bei der Engine angekommen. Fehlt ihm eine Insert Lane der
+    /// letzten, holt die Brücke den festen Wert ihres Parameters zurück (die Engine lässt den
+    /// Effekt sonst auf dem letzten Wert der Lane stehen). Overrides von Lanes, die der Plan nicht
+    /// mehr hat, gehen aus.
+    fn lanes_changed(&mut self, tx: &mut CommandSender, new: Vec<LaneInfo>) {
+        let old = std::mem::replace(&mut self.lanes, new);
+        let kept = |kind: LaneKind| self.lanes.iter().any(|l| l.kind == kind);
+        for lane in &old {
+            if kept(lane.kind) {
+                continue;
+            }
+            match lane.kind {
+                LaneKind::Insert { track, slot, param } => {
+                    self.inserts
+                        .restore_param(track, usize::from(slot), param, true);
+                }
+                LaneKind::MasterInsert { slot, param } => {
+                    self.master.restore_param(usize::from(slot), param, true);
+                }
+                LaneKind::MasterVolume | LaneKind::Other => {}
+            }
+        }
+        // Ein Override ohne Lane hielte einen Platz der Engine für immer: ausschalten.
+        let lanes = &self.lanes;
+        self.overrides.retain(|id| {
+            let alive = lanes.iter().any(|l| l.id == *id);
+            if !alive {
+                let _ = tx.send(Command::SetLaneOverride {
+                    lane: *id,
+                    on: false,
+                });
+            }
+            alive
+        });
+    }
+
+    /// Die Oberfläche hat den Override der Lane `lane` geschaltet (der Befehl `SetLaneOverride`
+    /// ist schon an die Engine gegangen). Merkt ihn für eine neue Engine und den Master, und holt
+    /// bei einer Insert Lane mit neuem Override den festen Wert des Parameters zurück: ohne ihn
+    /// bliebe der Effekt auf dem Wert der Lane, bis der Regler sich bewegt. Ein Parameter, den die
+    /// Oberfläche nie gesetzt hat, behält den Wert der Lane (eine neue Instanz würde die Fahne
+    /// kappen).
+    pub fn lane_override_changed(&mut self, tx: &mut CommandSender, lane: u32, on: bool) {
+        self.receive();
+        self.overrides.retain(|&id| id != lane);
+        if !on {
+            return;
+        }
+        // Auch für eine Lane, die der Engine erst mit dem nächsten Plan kommt: der Plan Wechsel
+        // wirft Overrides ohne Lane wieder hinaus (`lanes_changed`).
+        self.overrides.push(lane);
+        match self.lanes.iter().find(|l| l.id == lane).map(|l| l.kind) {
+            Some(LaneKind::Insert { track, slot, param }) => {
+                self.inserts
+                    .restore_param(track, usize::from(slot), param, false);
+                self.inserts.reconcile(tx);
+            }
+            Some(LaneKind::MasterInsert { slot, param }) => {
+                self.master.restore_param(usize::from(slot), param, false);
+                self.master.reconcile(tx);
+            }
+            Some(LaneKind::MasterVolume | LaneKind::Other) | None => {}
+        }
+    }
+
+    /// Ob der Plan der Engine eine Master Lautstärke Lane hat. Dann wirkt der Master Fader der
+    /// Oberfläche in der Engine (als Live Wert der Lane) und nicht in der Brücke (ADR 0040,
+    /// Schritt 4). Ohne Plan, auch nach einer neuen Engine bis zu ihrem ersten Plan, `false`.
+    pub fn has_master_lane(&self) -> bool {
+        self.lanes.iter().any(|l| l.kind == LaneKind::MasterVolume)
+    }
+
+    /// Schickt die Overrides einer neu eingehängten Engine noch einmal.
+    pub fn resend_overrides(&self, tx: &mut CommandSender) {
+        for &lane in &self.overrides {
+            let _ = tx.send(Command::SetLaneOverride { lane, on: true });
+        }
     }
 
     /// Ein Reglerwert der Oberfläche für den Insert Platz `slot` der Spur `track` mit der Art
@@ -250,6 +409,8 @@ impl PlanInbox {
 
     /// Meldet eine neu eingehängte Engine mit ihrer Rate an den Thread des Songs.
     pub fn engine_changed(&mut self, sample_rate: u32) {
+        // Die neue Engine hat keinen Plan, also auch keine Lanes, bis der nächste ankommt.
+        self.lanes.clear();
         // Die neue Engine hat leere Ketten, der nächste Abgleich baut sie aus dem Soll neu auf.
         self.inserts.engine_reset();
         // Die neue Engine hat eine leere Master Kette, der nächste Abgleich baut sie neu auf.
@@ -448,6 +609,217 @@ mod tests {
         assert_eq!(
             fresh.insert_kind(InsertTarget::Master, 9),
             Some(InsertKind::Limiter)
+        );
+    }
+
+    // Override und fester Wert (ADR 0040, Schritt 4)
+
+    use rustdaw_engine::{InsertKind, ParamScale, PlanLane, PlanPoint, command_queue as queue};
+    use std::sync::Arc;
+
+    /// Plan mit einer Spur und, mit `lane`, einer Insert Lane (Kennung 5) auf Platz 0, Parameter
+    /// `param` des Limiters.
+    fn insert_plan(id: u32, lane: Option<u8>) -> Box<Plan> {
+        let mut p = plan_with_tracks(id, 1);
+        if let Some(param) = lane {
+            let d = rustdaw_model::ParamDescriptor::new(
+                rustdaw_model::ParamId(0),
+                "p",
+                -60.0,
+                0.0,
+                0.0,
+            )
+            .unwrap();
+            p.lanes.push(PlanLane {
+                id: 5,
+                target: PlanTarget::Insert {
+                    track: 0,
+                    slot: 0,
+                    param,
+                    kind: InsertKind::Limiter,
+                },
+                points: Box::new([PlanPoint {
+                    sample: 0,
+                    value: 0.5,
+                    curve: rustdaw_model::PointCurve::Hold,
+                }]),
+                scale: Some(ParamScale::new(Arc::new(d), 0.0)),
+            });
+        }
+        p
+    }
+
+    fn limiter_slot() -> Vec<TrackInserts> {
+        let mut slots = [None; rustdaw_engine::INSERT_SLOTS];
+        slots[0] = Some((InsertKind::Limiter, false));
+        vec![TrackInserts {
+            track: TrackId(4),
+            slots,
+        }]
+    }
+
+    fn drain(rx: &mut rustdaw_engine::CommandReceiver) -> Vec<Command> {
+        std::iter::from_fn(|| rx.try_recv()).collect()
+    }
+
+    fn params(cmds: &[Command]) -> Vec<(u8, f32)> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::SetInsertParam { param, value, .. } => Some((*param, *value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn kinds(cmds: &[Command]) -> Vec<Option<InsertKind>> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::SetInsertKind { kind, .. } => Some(*kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Eingang, Ausgang, Sender und Empfänger mit einer Limiter Spur samt Lane auf `param` und
+    /// einem gesetzten Reglerwert für Parameter 0.
+    fn with_insert_lane(
+        param: u8,
+    ) -> (
+        PlanOutbox,
+        PlanInbox,
+        CommandSender,
+        rustdaw_engine::CommandReceiver,
+    ) {
+        let (out, mut inbox) = plan_channel();
+        let (mut tx, mut rx) = queue(48_000.0);
+        out.send_inserts(limiter_slot());
+        out.send_plan(insert_plan(1, Some(param)), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        inbox.set_insert_param(&mut tx, TrackId(4), 0, InsertKind::Limiter, 0, -12.0);
+        drain(&mut rx);
+        (out, inbox, tx, rx)
+    }
+
+    #[test]
+    fn a_new_override_on_an_insert_lane_brings_the_fixed_value_back() {
+        let (_out, mut inbox, mut tx, mut rx) = with_insert_lane(0);
+        inbox.lane_override_changed(&mut tx, 5, true);
+        let sent = drain(&mut rx);
+        assert_eq!(params(&sent), vec![(0, -12.0)]);
+        assert!(kinds(&sent).is_empty(), "keine neue Instanz");
+        // Aus tut nichts weiter.
+        inbox.lane_override_changed(&mut tx, 5, false);
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn an_override_without_a_known_fixed_value_leaves_the_effect_alone() {
+        // Die Lane führt Parameter 1, den die Oberfläche nie gesetzt hat.
+        let (_out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
+        inbox.lane_override_changed(&mut tx, 5, true);
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn a_plan_without_the_insert_lane_brings_the_fixed_value_back() {
+        let (out, mut inbox, mut tx, mut rx) = with_insert_lane(0);
+        out.send_plan(insert_plan(2, None), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        let sent = drain(&mut rx);
+        assert_eq!(params(&sent), vec![(0, -12.0)]);
+        assert!(kinds(&sent).is_empty());
+        // Und nur einmal.
+        inbox.deliver(&mut tx);
+        assert!(params(&drain(&mut rx)).is_empty());
+    }
+
+    #[test]
+    fn a_plan_that_keeps_the_insert_lane_sends_no_value() {
+        let (out, mut inbox, mut tx, mut rx) = with_insert_lane(0);
+        out.send_plan(insert_plan(2, Some(0)), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        assert!(params(&drain(&mut rx)).is_empty());
+    }
+
+    #[test]
+    fn a_removed_lane_without_a_known_fixed_value_rebuilds_the_effect() {
+        let (out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
+        out.send_plan(insert_plan(2, None), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        let sent = drain(&mut rx);
+        // Eine frische Instanz mit Startwerten, dann der bekannte Wert von Parameter 0.
+        assert_eq!(kinds(&sent), vec![Some(InsertKind::Limiter)]);
+        assert_eq!(params(&sent), vec![(0, -12.0)]);
+    }
+
+    #[test]
+    fn the_master_lane_is_known_until_its_removal_or_a_new_engine() {
+        let (out, mut inbox) = plan_channel();
+        let (mut tx, mut rx) = queue(48_000.0);
+        let lane = PlanLane {
+            id: 8,
+            target: PlanTarget::MasterVolume,
+            points: Box::new([PlanPoint {
+                sample: 0,
+                value: 0.0,
+                curve: rustdaw_model::PointCurve::Linear,
+            }]),
+            scale: None,
+        };
+        assert!(!inbox.has_master_lane(), "ohne Plan");
+        let mut with = plan(1);
+        with.lanes.push(lane);
+        out.send_plan(with, Vec::new());
+        inbox.deliver(&mut tx);
+        assert!(inbox.has_master_lane());
+        // Der Override ändert nichts: der Fader wirkt dann in der Engine, die Brücke bleibt.
+        inbox.lane_override_changed(&mut tx, 8, true);
+        assert!(inbox.has_master_lane());
+        inbox.lane_override_changed(&mut tx, 8, false);
+        assert!(inbox.has_master_lane());
+        drain(&mut rx);
+        // Ein Override ohne Lane im nächsten Plan geht aus (sonst hielte er einen Platz).
+        inbox.lane_override_changed(&mut tx, 8, true);
+        inbox.lane_override_changed(&mut tx, 99, true);
+        out.send_plan(plan(2), Vec::new());
+        inbox.deliver(&mut tx);
+        assert!(!inbox.has_master_lane(), "keine Lane mehr");
+        let off: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter(|c| matches!(c, Command::SetLaneOverride { on: false, .. }))
+            .collect();
+        assert_eq!(off.len(), 2, "{off:?}");
+        // Eine neue Engine hat keinen Plan, also keine Lane, bis ihr Plan da ist.
+        let mut with = plan(3);
+        with.lanes.push(PlanLane {
+            id: 8,
+            target: PlanTarget::MasterVolume,
+            points: Box::new([PlanPoint {
+                sample: 0,
+                value: 0.0,
+                curve: rustdaw_model::PointCurve::Linear,
+            }]),
+            scale: None,
+        });
+        out.send_plan(with, Vec::new());
+        inbox.deliver(&mut tx);
+        assert!(inbox.has_master_lane());
+        inbox.engine_changed(48_000);
+        assert!(!inbox.has_master_lane());
+    }
+
+    #[test]
+    fn overrides_go_to_a_new_engine_again() {
+        let (_out, mut inbox, mut tx, _rx) = with_insert_lane(0);
+        inbox.lane_override_changed(&mut tx, 5, true);
+        let (mut fresh_tx, mut fresh_rx) = queue(48_000.0);
+        inbox.engine_changed(48_000);
+        inbox.resend_overrides(&mut fresh_tx);
+        let got = drain(&mut fresh_rx);
+        assert!(
+            got.iter()
+                .any(|c| matches!(c, Command::SetLaneOverride { lane: 5, on: true })),
+            "{got:?}"
         );
     }
 

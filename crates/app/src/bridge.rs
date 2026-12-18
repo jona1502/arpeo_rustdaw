@@ -256,6 +256,8 @@ pub fn translate(cmd: Command) -> Option<EngineCommand> {
         // Die Engine rechnet mit der Tempo Tabelle ihres Plans um, ohne Plan wirkt beides nicht.
         Command::Seek { tick } => Some(EngineCommand::Seek { tick }),
         Command::SetLoop { on } => Some(EngineCommand::SetLoop { on }),
+        // Die Engine ordnet den Override der Lane an ihrer Kennung zu (ADR 0040, Schritt 4).
+        Command::SetLaneOverride { lane, on } => Some(EngineCommand::SetLaneOverride { lane, on }),
     }
 }
 
@@ -776,6 +778,9 @@ pub struct BridgeCore {
     /// Ids der Spuren in der Reihenfolge der Engine, für die Pegel.
     meter_tracks: Vec<TrackId>,
     master: Arc<MasterGain>,
+    /// Letzter Wert des Master Reglers der Oberfläche (Verstärkung), auch wenn eine Master Lane
+    /// führt und die Brücke auf 1.0 steht (siehe [`Self::apply_master_gain`]).
+    master_fader: f32,
     playing: bool,
     bpm: f32,
     last_playhead: usize,
@@ -911,6 +916,7 @@ impl BridgeCore {
             meter_tracks: initial.iter().map(|t| t.id).collect(),
             tx,
             master: Arc::default(),
+            master_fader: 1.0,
             playing: false,
             bpm: ENGINE_DEFAULT_BPM,
             last_playhead: 0,
@@ -997,7 +1003,11 @@ impl BridgeCore {
         // Die neue Engine hat keinen Plan: der Thread des Songs lädt auf ihre Rate und baut neu.
         if let Some(plans) = &mut self.plans {
             plans.engine_changed(handle.sample_rate);
+            plans.resend_overrides(&mut self.tx);
         }
+        // Die neue Engine hat noch keinen Plan, also keine Master Lane: der Fader wirkt wieder in
+        // der Brücke, bis ihr Plan da ist.
+        self.apply_master_gain();
     }
 
     /// Wie [`Self::adopt`], aber die Wiedergabe geht an der zuletzt gemeldeten Songposition
@@ -1146,6 +1156,18 @@ impl BridgeCore {
     /// die Rate einer neuen Engine.
     pub fn connect_plans(&mut self, plans: PlanInbox) {
         self.plans = Some(plans);
+    }
+
+    /// Schaltet den Override der Automation Lane `lane` (`LaneId::0`, ADR 0040): an, solange die
+    /// Oberfläche einen Regler hält (Touch, Latch, Write), aus, wenn die Kurve wieder gelten soll.
+    /// Dasselbe wie [`Self::send`] mit [`Command::SetLaneOverride`], das ist der Weg der
+    /// Oberfläche. Reglerwerte laufen danach wie ohne Lane (Spur Regler über den Mixer, Effekt
+    /// Regler über `set_insert_param`, der Master Regler über [`Command::SetParam`] mit
+    /// [`MASTER_VOLUME`]). **Reihenfolge:** erst den Override einschalten, dann den ersten Wert
+    /// senden, und den Override erst nach dem letzten Wert ausschalten (die Engine gleitet vom
+    /// zuletzt gesendeten Wert zur Kurve).
+    pub fn set_lane_override(&mut self, lane: u32, on: bool) {
+        self.send(Command::SetLaneOverride { lane, on });
     }
 
     /// Die Spuren der Engine zum Zeitpunkt der Erzeugung, noch vor dem Audio Thread.
@@ -1307,7 +1329,10 @@ impl BridgeCore {
         } = cmd
         {
             // Der Oberflächen Thread ist der einzige Schreiber, der Callback liest nur.
-            self.master.set(value);
+            if !value.is_nan() {
+                self.master_fader = value.clamp(MASTER_GAIN_MIN, MASTER_GAIN_MAX);
+            }
+            self.apply_master_gain();
         }
         if let Command::ToggleStep { track, step } = cmd
             && let Some(on) = self
@@ -1336,6 +1361,14 @@ impl BridgeCore {
             Command::SetTempo { .. } | Command::ToggleStep { .. } | Command::SetParam { .. } => {}
             Command::SetLoop { on } => self.looping = on,
             Command::Seek { .. } => {}
+            // Der Befehl ist an die Engine gegangen, jetzt folgt, was die Brücke dazu tut: der
+            // feste Wert eines Effekts und der Master Regler.
+            Command::SetLaneOverride { lane, on } => {
+                if let Some(plans) = &mut self.plans {
+                    plans.lane_override_changed(&mut self.tx, lane, on);
+                }
+                self.apply_master_gain();
+            }
         }
         if matches!(cmd, Command::Stop | Command::Seek { .. }) {
             self.position_forced = true;
@@ -1353,6 +1386,22 @@ impl BridgeCore {
                 bpm: self.bpm,
             });
         }
+    }
+
+    /// Setzt die Master Verstärkung der Brücke (ADR 0040, Schritt 4): der Fader der Oberfläche,
+    /// außer der Plan der Engine hat eine Master Lautstärke Lane. Dann wirkt die Lane **als Master
+    /// Fader** in der Engine (sie multipliziert deren feste Stufe), die Brücke steht auf 1,0 und
+    /// nichts wirkt doppelt. Den Fader bekommt die Engine als Live Wert der Lane
+    /// (`SetMasterLive`): bei Override der Lane gilt er dort statt der Lane, beim Rückgleiten ist
+    /// er der Ausgangspunkt. Die Brücke ändert sich dabei beim Override nie, der Gesamtpegel
+    /// (Brücke mal Engine) geht ohne Sprung vom Fader zur Kurve und zurück.
+    fn apply_master_gain(&mut self) {
+        let lane = self.plans.as_ref().is_some_and(PlanInbox::has_master_lane);
+        self.master.set(if lane { 1.0 } else { self.master_fader });
+        // Ein voller Ring verliert den Wert, der nächste Aufruf schickt ihn wieder.
+        let _ = self
+            .tx
+            .send(EngineCommand::SetMasterLive(self.master_fader));
     }
 
     /// Ein Reglerwert eines Insert Effekts der Song Spur `track` im Platz `slot` mit der Art
@@ -1446,11 +1495,13 @@ impl BridgeCore {
         match &mut self.plans {
             Some(plans) => {
                 // Der Sprung folgt dem Plan im Ring, die Engine nimmt den Plan vor den Befehlen.
-                if plans.deliver(&mut self.tx).is_some()
-                    && let Some(tick) = self.resume.take()
-                {
-                    let _ = self.tx.send(EngineCommand::Seek { tick });
-                    self.position_forced = true;
+                if plans.deliver(&mut self.tx).is_some() {
+                    if let Some(tick) = self.resume.take() {
+                        let _ = self.tx.send(EngineCommand::Seek { tick });
+                        self.position_forced = true;
+                    }
+                    // Der neue Plan kann eine Master Lane bringen oder nehmen.
+                    self.apply_master_gain();
                 }
             }
             None => self.tx.reclaim(),
@@ -1767,6 +1818,11 @@ impl EngineBridge {
     /// [`BridgeCore::connect_plans`]).
     pub fn connect_plans(&self, plans: PlanInbox) {
         self.core.borrow_mut().connect_plans(plans);
+    }
+
+    /// Schaltet den Override einer Automation Lane (siehe [`BridgeCore::set_lane_override`]).
+    pub fn set_lane_override(&self, lane: u32, on: bool) {
+        self.core.borrow_mut().set_lane_override(lane, on);
     }
 
     /// Brücke ohne Gerät. Transport und Tempo werden bestätigt, gerendert wird nichts und der
@@ -3863,5 +3919,206 @@ mod tests {
         });
         // Ein zweiter Leser sieht dasselbe, es gibt nur einen Messthread.
         assert_eq!(core.loudness().resets(), reader.resets());
+    }
+
+    // Override der Automation Lanes und die Master Lane als Master Fader (ADR 0040, Schritt 4)
+
+    /// Plan mit Gleichspannung links und einer Master Lautstärke Lane (Kennung 11) bei `db`.
+    fn master_lane_plan(id: u32, db: f32) -> Box<rustdaw_engine::Plan> {
+        let mut plan = dc_plan(id);
+        plan.lanes.push(rustdaw_engine::PlanLane {
+            id: 11,
+            target: rustdaw_engine::PlanTarget::MasterVolume,
+            points: Box::new([rustdaw_engine::PlanPoint {
+                sample: 0,
+                value: db,
+                curve: rustdaw_model::PointCurve::Linear,
+            }]),
+            scale: None,
+        });
+        plan
+    }
+
+    /// Letzter linker Wert nach `frames` Frames durch Engine und Master Stufe der Brücke.
+    fn through_master(core: &BridgeCore, engine: &mut Engine, frames: usize) -> f32 {
+        let mut master = core.master_stage(SR);
+        let mut scratch = [0.0f32; SCRATCH_LEN];
+        let mut buf = vec![0.0f32; 2 * frames];
+        for block in buf.chunks_mut(512) {
+            render_block(engine, &mut scratch, block, 2, &mut master);
+        }
+        buf[2 * frames - 2]
+    }
+
+    fn song_core(
+        plan: Box<rustdaw_engine::Plan>,
+    ) -> (BridgeCore, Engine, crate::plan_link::PlanOutbox) {
+        let (mut core, engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_plan(plan, vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        (core, engine, out)
+    }
+
+    #[test]
+    fn a_master_lane_at_0_db_sounds_like_the_fader_at_0_db() {
+        // Ohne Lane: Fader bei 0 dB (Verstärkung 1.0) vor der festen Stufe 0.8 der Engine.
+        let (mut plain, mut engine, _out) = song_core(dc_plan(1));
+        plain.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 1.0,
+        });
+        let want = through_master(&plain, &mut engine, 9_600);
+        assert!((want - 0.4 * 0.8).abs() < 1e-3, "{want}");
+        // Mit der Lane bei 0 dB und dem Fader der Oberfläche woanders: die Lane führt, die Brücke
+        // steht auf 1.0 und der Fader wirkt nicht doppelt.
+        let (mut core, mut engine, _out) = song_core(master_lane_plan(1, 0.0));
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(core.master.get(), 1.0);
+        let got = through_master(&core, &mut engine, 9_600);
+        assert!((got - want).abs() < 1e-4, "{got} gegen {want}");
+    }
+
+    /// Linke Werte der nächsten `frames` Frames durch Engine und eine fortlaufende Master Stufe.
+    fn left_through(
+        engine: &mut Engine,
+        master: &mut MasterStage,
+        frames: usize,
+        block: usize,
+    ) -> Vec<f32> {
+        let mut scratch = [0.0f32; SCRATCH_LEN];
+        let mut buf = vec![0.0f32; 2 * frames];
+        for b in buf.chunks_mut(2 * block) {
+            render_block(engine, &mut scratch, b, 2, master);
+        }
+        buf.chunks(2).map(|f| f[0]).collect()
+    }
+
+    #[test]
+    fn an_override_of_the_master_lane_gives_the_fader_to_the_engine_and_the_bridge_stays() {
+        let (mut core, mut engine, _out) = song_core(master_lane_plan(1, 0.0));
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 0.5,
+        });
+        let lane = through_master(&core, &mut engine, 9_600);
+        core.send(Command::SetLaneOverride { lane: 11, on: true });
+        // Die Brücke bleibt auf 1.0, der Fader wirkt als Live Wert der Lane in der Engine.
+        assert_eq!(core.master.get(), 1.0);
+        let held = through_master(&core, &mut engine, 9_600);
+        assert!(
+            (held - lane * 0.5).abs() < 1e-3,
+            "{held} gegen {}",
+            lane * 0.5
+        );
+        // Der Fader bewegt sich: die Engine folgt.
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 0.25,
+        });
+        assert_eq!(core.master.get(), 1.0);
+        let moved = through_master(&core, &mut engine, 9_600);
+        assert!((moved - lane * 0.25).abs() < 1e-3, "{moved}");
+        // Aus: die Lane führt wieder.
+        core.send(Command::SetLaneOverride {
+            lane: 11,
+            on: false,
+        });
+        assert_eq!(core.master.get(), 1.0);
+        let back = through_master(&core, &mut engine, 9_600);
+        assert!((back - lane).abs() < 1e-3, "{back} gegen {lane}");
+    }
+
+    #[test]
+    fn the_master_level_glides_from_the_fader_to_the_curve_without_a_jump() {
+        // Lane bei -20 dB, Fader bei -6 dB (0.5): Brücke mal Engine geht in rund 50 ms von
+        // 0.5 auf die Kurve, ohne erst auf 0 dB zu springen.
+        let (mut core, mut engine, _out) = song_core(master_lane_plan(1, -20.0));
+        let mut master = core.master_stage(SR);
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 0.5,
+        });
+        core.send(Command::SetLaneOverride { lane: 11, on: true });
+        let held = left_through(&mut engine, &mut master, 9_600, 128);
+        let (fader, curve) = (0.4 * 0.8 * 0.5, 0.4 * 0.8 * 0.1);
+        assert!((held[9_000] - fader).abs() < 1e-3, "{}", held[9_000]);
+        core.send(Command::SetLaneOverride {
+            lane: 11,
+            on: false,
+        });
+        let out = left_through(&mut engine, &mut master, 6_000, 128);
+        assert!((out[5_000] - curve).abs() < 1e-3, "{}", out[5_000]);
+        assert!(
+            out[..8].iter().all(|v| (v - fader).abs() < 0.01),
+            "beginnt beim Fader: {:?}",
+            &out[..8]
+        );
+        let jump = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(jump < 5e-4, "Sprung {jump}");
+        // Ohne Überschwingen: nie über den Fader, nie unter die Kurve.
+        assert!(out.iter().all(|v| *v <= fader + 1e-3 && *v >= curve - 1e-3));
+    }
+
+    #[test]
+    fn a_new_engine_without_a_plan_gives_the_master_back_to_the_bridge() {
+        let (mut core, _old, _out) = song_core(master_lane_plan(1, 0.0));
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(core.master.get(), 1.0);
+        let (_fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        // Die neue Engine hat noch keinen Plan und keine Lane: der Fader wirkt in der Brücke.
+        assert_eq!(core.master.get(), 0.5);
+        // Mit dem ersten Plan der neuen Engine führt wieder die Lane.
+        _out.send_plan(master_lane_plan(2, 0.0), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        assert_eq!(core.master.get(), 1.0);
+    }
+
+    #[test]
+    fn a_plan_without_the_master_lane_returns_the_master_to_the_fader() {
+        let (mut core, mut engine, out) = song_core(master_lane_plan(1, -6.0));
+        core.send(Command::SetParam {
+            param: MASTER_VOLUME,
+            value: 0.5,
+        });
+        assert_eq!(core.master.get(), 1.0);
+        out.send_plan(dc_plan(2), vec![TrackId(4)]);
+        let _ = events(&mut core);
+        assert_eq!(core.master.get(), 0.5);
+        let heard = through_master(&core, &mut engine, 9_600);
+        assert!((heard - 0.4 * 0.8 * 0.5).abs() < 1e-3, "{heard}");
+    }
+
+    #[test]
+    fn the_override_command_reaches_the_engine_and_a_new_engine_gets_it_again() {
+        let (mut core, mut old, out) = song_core(master_lane_plan(1, -20.0));
+        // Ohne Override führt die Lane: -20 dB vor der festen Stufe.
+        let led = through_master(&core, &mut old, 9_600);
+        assert!((led - 0.4 * 0.8 * 0.1).abs() < 1e-3, "{led}");
+        core.send(Command::SetLaneOverride { lane: 11, on: true });
+        let held = through_master(&core, &mut old, 9_600);
+        assert!((held - 0.4 * 0.8).abs() < 1e-3, "{held}");
+        // Eine neue Engine bekommt den Override wieder, der Plan kommt mit dem Plan der Brücke.
+        let (mut fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        out.send_plan(master_lane_plan(2, -20.0), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let again = through_master(&core, &mut fresh, 9_600);
+        assert!((again - 0.4 * 0.8).abs() < 1e-3, "{again}");
+        assert_eq!(core.master.get(), 1.0, "Override an, Fader auf Standard");
     }
 }

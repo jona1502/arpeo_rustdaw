@@ -139,6 +139,17 @@ pub enum Command {
         track: usize,
         value: PlanTrackValue,
     },
+    /// Schaltet den Override einer Automation Lane (Kennung `PlanLane::id`) ein oder aus, siehe
+    /// `plan_mix` (ADR 0040). Eine unbekannte Kennung wirkt erst, wenn der Plan die Lane hat.
+    SetLaneOverride {
+        lane: u32,
+        on: bool,
+    },
+    /// Meldet den Master Fader der Oberflaeche (linear, 0 bis 2) als Live Wert der Master Lane:
+    /// bei deren Override gilt er statt der Lane, beim Rueckgleiten ist er der Ausgangspunkt. Er
+    /// multipliziert die feste Master Stufe nur im Zusammenspiel mit einer Master Lane im Plan
+    /// (sonst wirkt der Fader in der Bruecke), siehe `plan_mix`.
+    SetMasterLive(f32),
 }
 
 /// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
@@ -780,10 +791,22 @@ impl Engine {
                     if let Some(chain) = self.chain_mut(target) {
                         chain.set_param(slot, param, value);
                     }
+                    // Der Live Wert gilt fuer das Rueckgleiten eines Lane Overrides.
+                    match target {
+                        InsertTarget::Plan(c) => {
+                            self.playback.note_insert_value(Some(c), slot, param, value);
+                        }
+                        InsertTarget::Master => {
+                            self.playback.note_insert_value(None, slot, param, value);
+                        }
+                        InsertTarget::Track(_) => {}
+                    }
                 }
                 Command::Seek { tick } => self.playback.seek(tick, self.playing, &mut self.rx),
                 Command::SetLoop { on } => self.playback.set_loop(on),
                 Command::SetPlanTrack { track, value } => self.playback.set_track(track, value),
+                Command::SetLaneOverride { lane, on } => self.playback.set_lane_override(lane, on),
+                Command::SetMasterLive(g) => self.playback.set_master_live(g),
             }
         }
     }
@@ -956,10 +979,10 @@ impl Engine {
             // Die Plan Spuren messen nach ihrem Fader, je Stueck wie die Spuren.
             self.playback.commit_meters(&mut self.meters, n);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
-            // Eine Master Lane (ADR 0040) ersetzt die Master Stufe: der Faktor laeuft linear
-            // vom Stand der Stufe zum Wert der Lane am Ende des Stuecks, danach steht die Stufe
-            // dort. Ohne Lane gilt die Rampe zu `self.master`.
-            let lane = self.playback.master_lane();
+            // Eine Master Lane (ADR 0040) multipliziert die feste Master Stufe: der Faktor laeuft
+            // linear vom Stand der Stufe zu `master * Lane` am Ende des Stuecks, danach steht die
+            // Stufe dort. Ohne Lane (oder bei Override) gilt die Rampe zu `self.master`.
+            let lane = self.playback.master_lane().map(|m| self.master * m);
             let start = self.master_ramp.get();
             let inv = 1.0 / n.max(1) as f32;
             for (k, (dl, dr)) in bl.iter_mut().zip(br.iter_mut()).enumerate() {

@@ -32,7 +32,7 @@
 
 use rustdaw_model::{ParamId, TrackId};
 
-/// Version des Protokolls, hier Version 2.
+/// Version des Protokolls, hier Version 3.
 ///
 /// Neue Varianten in [`Command`] oder [`Event`] erhöhen den Wert. Siehe die Crate
 /// Dokumentation zur Versionierung.
@@ -40,7 +40,8 @@ use rustdaw_model::{ParamId, TrackId};
 /// * Version 1: Transport, Tempo, Parameter, Steps, Playhead und Pegel (ADR 0002).
 /// * Version 2: [`Command::Seek`], [`Command::SetLoop`] und [`Event::Position`] für die
 ///   Wiedergabe über den ganzen Song (ADR 0019). [`Event::Playhead`] bleibt für den Übergang.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// * Version 3: [`Command::SetLaneOverride`], der Override einer Automation Lane (ADR 0040).
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Befehl von der Oberfläche an die Engine.
 ///
@@ -84,6 +85,19 @@ pub enum Command {
     /// Wiedergabeplan, nicht aus diesem Befehl.
     SetLoop {
         /// `true` schaltet die Schleife ein.
+        on: bool,
+    },
+    /// Schaltet den Override einer Automation Lane an oder aus (ADR 0040). Solange er an ist,
+    /// ignoriert die Engine die Lane und folgt dem Live Wert des Ziels (Regler, Pan, Mute, Send,
+    /// Effekt Parameter über die vorhandenen Befehle). Mit `on: false` gleitet sie in rund
+    /// 50 ms vom Live Wert zur Kurve zurück. Die Modus Logik (Touch, Latch, Write) liegt in der
+    /// Oberfläche, dieser eine Befehl gilt für alle Modi. Die Lane kennt die Engine an ihrer
+    /// Kennung (`LaneId` des Modells), ein Override überlebt einen Wechsel des Plans, solange die
+    /// Lane darin vorkommt. Eine unbekannte Kennung ist wirkungslos.
+    SetLaneOverride {
+        /// Kennung der Lane (`LaneId::0` aus `rustdaw_model`).
+        lane: u32,
+        /// `true` schaltet den Override ein, `false` aus.
         on: bool,
     },
 }
@@ -240,8 +254,30 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_is_2() {
-        assert_eq!(PROTOCOL_VERSION, 2);
+    fn protocol_version_is_3() {
+        assert_eq!(PROTOCOL_VERSION, 3);
+    }
+
+    #[test]
+    fn lane_override_compares_by_value_and_stays_copy() {
+        let on = Command::SetLaneOverride { lane: 7, on: true };
+        let copied = on;
+        assert_eq!(on, copied);
+        assert_ne!(on, Command::SetLaneOverride { lane: 7, on: false });
+        assert_ne!(on, Command::SetLaneOverride { lane: 8, on: true });
+        assert_ne!(on, Command::Stop);
+        // Die volle Breite der Kennung passt.
+        assert_eq!(
+            Command::SetLaneOverride {
+                lane: u32::MAX,
+                on: false
+            },
+            Command::SetLaneOverride {
+                lane: u32::MAX,
+                on: false
+            }
+        );
+        assert!(std::mem::size_of::<Command>() <= 16);
     }
 
     #[test]
