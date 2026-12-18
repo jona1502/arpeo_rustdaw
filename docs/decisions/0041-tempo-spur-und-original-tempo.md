@@ -103,3 +103,14 @@ Menü "Clip an Projekt Tempo anpassen" setzt `follow` und `source_bpm` (statt Da
 * Gedehnter Cache oder weiter eine Datei im Projekt? Der Cache hält das Projekt klein und macht Tempo Änderungen billig, kostet aber die Rechenzeit beim Öffnen.
 * ~~Rampen Zerlegung in `app` oder `TempoTable` lernt Rampen?~~ **Entschieden am 18.12.2026:** Zerlegung im Plan Bau in `app`, Engine unverändert.
 * Marker (Text) gleich mit aufnehmen oder in ADR 0039 Abschnitte als Marker verwenden?
+
+## Umgesetzt Schritt 4
+
+`crates/app/src/tempo_ramp.rs` (`tempo_changes`) zerlegt jede `Linear` Strecke der `TempoMap` in höchstens `PPQ/16` Ticks (1/64 Note) lange Stücke, höchstens 2048 je Rampe (darüber gröber). Das Tempo eines Stücks ist das mittlere Tempo, gerechnet aus der exakten Dauer von `TempoMap::tick_to_seconds`, die Stückgrenzen stimmen also exakt mit der geschlossenen Rechnung überein. `plan_build::tempo_table` ruft nur diese Funktion auf, `Step` Karten ergeben dieselbe Tabelle wie vorher. Die Engine ist unverändert. Das Metronom und das Zählen vor der Aufnahme lesen `plan.tempo` und folgen damit den Rampen ohne eigene Änderung, Clip Offsets nutzen schon `tick_to_seconds`.
+
+Gemessen bei 48 kHz, Abstand zwischen Tabelle und exakter Rechnung an jedem Schlag:
+
+* Rampen 60 zu 180, 180 zu 60, 20 zu 400 bpm über 16 Schläge (64 Stücke je 4 Schläge): höchstens 0,50 Sample (Rundung auf ganze Samples), gleiche bpm: 0.
+* 60 zu 180 bpm über 1000 Schläge (2048 Stücke, gröber als 1/64): höchstens 3,04 Samples innerhalb eines Stücks, kein Aufsummieren. Der Test begrenzt auf 4 Samples.
+
+Offen: `bridge.rs` hält für den Positionsbalken weiter ein einzelnes `bpm` (SetBpm, `latency::heard_tick`), das ist die konstante Transport Näherung und nicht Teil dieses Schritts.
