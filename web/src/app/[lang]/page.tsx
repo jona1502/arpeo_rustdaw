@@ -77,13 +77,8 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
           </h2>
           <p className="mt-4 text-body-md text-body">{t.featuresLead}</p>
         </div>
-        {getFeatureSections(dict).map((s, i) => (
-          <FeatureBlock
-            key={s.id}
-            section={s}
-            flip={i % 2 === 1}
-            labels={dict.features}
-          />
+        {getFeatureSections(dict).map((s) => (
+          <FeatureBlock key={s.id} section={s} labels={dict.features} />
         ))}
       </section>
 

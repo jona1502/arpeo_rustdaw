@@ -5,11 +5,9 @@ import type { Dictionary } from "@/i18n/types";
 
 export function FeatureBlock({
   section,
-  flip,
   labels,
 }: {
   section: FeatureSection;
-  flip: boolean;
   labels: Dictionary["features"];
 }) {
   const { image } = section;
@@ -17,9 +15,9 @@ export function FeatureBlock({
     <section
       id={section.id}
       aria-labelledby={`${section.id}-titel`}
-      className="grid scroll-mt-8 items-center gap-10 lg:grid-cols-2"
+      className="flex scroll-mt-8 flex-col gap-8"
     >
-      <div className={flip && image ? "lg:order-2" : undefined}>
+      <div className="max-w-3xl">
         <h3
           id={`${section.id}-titel`}
           className="text-display-md md:text-display-lg"
@@ -46,8 +44,7 @@ export function FeatureBlock({
         <FigureCard
           src={image.src}
           alt={image.alt}
-          sizes="(min-width: 1200px) 560px, 100vw"
-          className={flip ? "lg:order-1" : undefined}
+          sizes="(min-width: 1200px) 1152px, 100vw"
         />
       ) : null}
     </section>
