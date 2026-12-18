@@ -462,6 +462,8 @@ pub struct History {
     last_push: Option<Instant>,
     /// Zahl der wegen der Obergrenze verworfenen Schritte.
     dropped: usize,
+    /// Steigt bei jeder Änderung der Schritte, siehe [`History::revision`].
+    revision: u64,
 }
 
 impl Default for History {
@@ -487,6 +489,7 @@ impl History {
             merge_window,
             last_push: None,
             dropped: 0,
+            revision: 0,
         }
     }
 
@@ -502,6 +505,7 @@ impl History {
     /// fortlaufend ändert, bekommt so einen einzigen Schritt. Nach einem Undo oder Redo
     /// fasst nichts mehr zusammen: der nächste Edit ist immer ein eigener Schritt.
     pub fn push_at(&mut self, edit: impl Edit + 'static, now: Instant) {
+        self.revision += 1;
         self.bytes -= self.redo.iter().map(|s| s.bytes).sum::<usize>();
         self.redo.clear();
         let close = self
@@ -564,6 +568,7 @@ impl History {
         step.edit.revert(&mut out);
         step.edit.revert_project(project);
         self.redo.push(step);
+        self.revision += 1;
         self.last_push = None;
         Some(out)
     }
@@ -575,6 +580,7 @@ impl History {
         step.edit.apply(&mut out);
         step.edit.apply_project(project);
         self.undo.push_back(step);
+        self.revision += 1;
         self.last_push = None;
         Some(out)
     }
@@ -622,10 +628,12 @@ impl History {
         self.bytes
     }
 
-    /// Zähler, der bei jeder Änderung der Historie steigt (Aufzeichnen, Undo, Redo, Kappen,
-    /// Leeren). Wer die Verlaufsliste zwischenspeichert, baut sie nur bei neuem Stand neu.
+    /// Zähler, der bei jeder Änderung der Schritte steigt: Aufzeichnen (auch wenn der Edit mit dem
+    /// letzten zusammengefasst wird), Undo, Redo, Kappen und Leeren. Abfragen und ein Undo oder
+    /// Redo ohne Schritt ändern ihn nicht. Wer die Verlaufsliste zwischenspeichert, baut sie nur
+    /// bei einem neuen Stand neu (Issue #306).
     pub fn revision(&self) -> u64 {
-        0
+        self.revision
     }
 
     /// Alle Audio Dateien, die ein Undo oder Redo noch braucht (siehe [`Edit::assets`]).
@@ -665,6 +673,9 @@ impl History {
 
     /// Verwirft beide Stapel.
     pub fn clear(&mut self) {
+        if !self.undo.is_empty() || !self.redo.is_empty() || self.dropped > 0 {
+            self.revision += 1;
+        }
         self.undo.clear();
         self.redo.clear();
         self.bytes = 0;
@@ -1890,7 +1901,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn revision_rises_with_every_change_and_only_then() {
         /// Ob die Revision seit dem letzten Aufruf gestiegen ist, und merkt sich den neuen Stand.
         fn rose(h: &History, last: &mut u64) -> bool {
@@ -1932,7 +1942,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_merge_changes_the_revision() {
         let t0 = Instant::now();
         let mut h = History::new();
@@ -1944,7 +1953,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn cutting_by_capacity_or_bytes_changes_the_revision() {
         let mut h = History::with_limits(1, Duration::ZERO);
         push_all(&mut h, [sized(1, 1)]);
@@ -1961,7 +1969,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn zero_capacity_still_counts_as_a_change() {
         let mut h = History::with_limits(0, Duration::ZERO);
         let before = h.revision();
@@ -1971,7 +1978,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_list_is_the_same_while_the_revision_is_the_same() {
         let mut h = budgeted(1000);
         push_all(&mut h, (0..3).map(|i| sized(i, 100)));
