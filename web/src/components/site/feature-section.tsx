@@ -19,7 +19,7 @@ export function FeatureBlock({
       aria-labelledby={`${section.id}-titel`}
       className={`flex scroll-mt-8 flex-col gap-6 ${image ? "" : "rounded-2xl border border-hairline bg-surface-card p-6 md:p-8"} ${className ?? ""}`}
     >
-      <div>
+      <div className={image ? "text-center" : undefined}>
         <h3
           id={`${section.id}-titel`}
           className="text-display-sm md:text-display-md"
@@ -27,7 +27,9 @@ export function FeatureBlock({
           {section.title}
         </h3>
         <p className="mt-3 text-body-md text-body">{section.intro}</p>
-        <ul className="mt-6 space-y-3 text-body-sm">
+        <ul
+          className={`mt-6 space-y-3 text-body-sm ${image ? "mx-auto w-fit text-left" : ""}`}
+        >
           {section.items.map((item) => (
             <li key={item.text} className="flex items-start gap-3">
               <Badge
