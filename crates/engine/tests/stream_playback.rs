@@ -127,6 +127,7 @@ fn fade() -> RegionFade {
 
 fn region(audio: Arc<ClipAudio>, offset: u64, len: u64, fade: RegionFade) -> AudioRegion {
     AudioRegion {
+        stream_slot: None,
         start_sample: 1_000,
         len_samples: len,
         source_offset_samples: offset,
@@ -603,4 +604,92 @@ fn first_plan_starts_its_streams_on_their_offset() {
     e.render(&mut [0.0; 2]);
     e.render(&mut [0.0; 2]);
     assert_eq!(probe.seeks.load(Ordering::Relaxed), 1);
+}
+
+/// `n` gestreamte Bereiche mit den Schluesseln `offset = i * 50`. `order` bestimmt die
+/// Reihenfolge, in der die Zellen in `Plan::streams` stehen (die Bereiche bleiben nach Beginn
+/// sortiert). `dup` legt je zwei Bereiche denselben Schluessel (und eigene Zellen) an.
+fn keyed(
+    n: usize,
+    probes: &[Arc<Probe>],
+    reversed: bool,
+    dup: bool,
+) -> (Vec<AudioRegion>, Vec<StreamCell>) {
+    let mut regions = Vec::new();
+    let mut cells = Vec::new();
+    for (i, probe) in probes.iter().enumerate().take(n) {
+        let offset = (if dup { i / 2 } else { i }) as u64 * 50;
+        let audio = Arc::new(ClipAudio::streamed(LEN));
+        cells.push(
+            StreamCell::new(
+                &audio,
+                StreamKey { file: 1, offset },
+                Box::new(MemSource::new(offset, 0, Arc::clone(probe))),
+                Box::new(()),
+            )
+            .unwrap(),
+        );
+        let mut r = region(audio, offset, 100_000, RegionFade::NONE);
+        r.start_sample = 1_000 + i as u64;
+        r.gain = 0.01 * (1 + i % 3) as f32;
+        regions.push(r);
+    }
+    if reversed {
+        cells.reverse();
+    }
+    (regions, cells)
+}
+
+/// Seek und Schleife stellen jeden Strom, gleich in welcher Reihenfolge `Plan::streams` ihn
+/// fuehrt und ob Schluessel doppelt vorkommen: Ausgabe und Zahl der Suchen sind gleich.
+#[test]
+fn seek_and_loop_serve_every_region_whatever_the_stream_order() {
+    const N: usize = 90;
+    for dup in [false, true] {
+        let run = |reversed: bool| {
+            let ps = probes(N);
+            let (mut e, mut tx) = demo_engine(SR as f32);
+            tx.send(Command::SetMaster(1.0)).unwrap();
+            let mut p = many_plan(1, keyed(N, &ps, reversed, dup));
+            p.loop_range = Some((20_000, 30_000));
+            tx.set_plan(p).unwrap();
+            tx.send(Command::SetLoop { on: true }).unwrap();
+            e.render(&mut [0.0; 2]);
+            tx.send(Command::Play).unwrap();
+            let mut out = render(&mut e, 2_000, 128);
+            tx.send(Command::Seek { tick: 15_000 }).unwrap();
+            out.extend(render(&mut e, 20_000, 128));
+            let seeks: Vec<u64> = ps.iter().map(|p| p.seeks.load(Ordering::Relaxed)).collect();
+            (out, seeks)
+        };
+        let (a, sa) = run(false);
+        let (b, sb) = run(true);
+        assert!(energy(&a) > 10.0, "dup {dup}: Referenz ist nicht still");
+        assert_eq!(a, b, "dup {dup}: Ausgabe");
+        assert!(
+            sa.iter().all(|&s| s >= 1),
+            "dup {dup}: jeder Strom wird gesucht: {sa:?}"
+        );
+        assert_eq!(sa.iter().sum::<u64>(), sb.iter().sum::<u64>(), "dup {dup}");
+    }
+}
+
+/// Ein gestreamter Bereich ohne Zelle schweigt, ohne Panic, auch bei Seek und Schleife.
+#[test]
+fn streamed_region_without_a_cell_is_silent_on_seek_and_loop() {
+    let ps = probes(3);
+    let (regions, mut cells) = keyed(3, &ps, false, false);
+    cells.remove(1);
+    let (mut e, mut tx) = demo_engine(SR as f32);
+    tx.send(Command::SetMaster(1.0)).unwrap();
+    let mut p = many_plan(1, (regions, cells));
+    p.loop_range = Some((20_000, 30_000));
+    tx.set_plan(p).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let _ = render(&mut e, 2_000, 128);
+    tx.send(Command::Seek { tick: 15_000 }).unwrap();
+    let out = render(&mut e, 20_000, 128);
+    assert!(energy(&out) > 1.0);
+    assert_eq!(ps[1].seeks.load(Ordering::Relaxed), 0);
 }

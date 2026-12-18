@@ -1909,6 +1909,7 @@ mod tests {
         plan.tempo = TempoTable::constant(120.0);
         plan.tracks = vec![PlanTrack::default()];
         plan.regions = vec![AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: 0,
             len_samples: 40_000,
@@ -1921,6 +1922,7 @@ mod tests {
             let click = Arc::new(ClipAudio::mono(vec![0.9; 1_000]));
             plan.clicks = (0..20)
                 .map(|i| AudioRegion {
+                    stream_slot: None,
                     fade: Default::default(),
                     start_sample: i * 2_000,
                     len_samples: 1_000,
@@ -1951,6 +1953,7 @@ mod tests {
         plan.tempo = TempoTable::constant(120.0);
         plan.tracks = vec![PlanTrack::default()];
         let region = AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: 5_000,
             len_samples: 3_000,
@@ -1963,6 +1966,7 @@ mod tests {
             plan.clicks = vec![region];
             // Ein Bereich weit weg, damit der Plan Inhalt hat.
             plan.regions = vec![AudioRegion {
+                stream_slot: None,
                 fade: Default::default(),
                 start_sample: 100_000,
                 len_samples: 10,
@@ -1997,6 +2001,7 @@ mod tests {
         plan.tempo = TempoTable::constant(120.0);
         plan.tracks = vec![PlanTrack::default()];
         let region = |start, len, v: f32| AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: start,
             len_samples: len,

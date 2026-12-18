@@ -24,6 +24,7 @@ const BLOCKS: [usize; 4] = [1, 64, 256, 300];
 
 fn dc(track: usize) -> AudioRegion {
     AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 0,
         len_samples: LONG,

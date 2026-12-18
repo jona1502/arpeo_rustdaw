@@ -48,6 +48,7 @@ fn plan(id: u32, tracks: Vec<PlanTrack>, notes: Vec<NoteEvent>) -> Box<Plan> {
 /// Ein stiller Bereich weit hinten: Inhalt, damit das Testmuster schweigt, ohne Klang.
 fn far_region(track: usize) -> AudioRegion {
     AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 100_000_000,
         len_samples: 10,
@@ -192,6 +193,7 @@ fn notes_follow_gain_pan_mute_and_solo_of_their_track() {
 #[test]
 fn notes_and_regions_play_into_the_same_mix() {
     let region = AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 0,
         len_samples: 10_000,

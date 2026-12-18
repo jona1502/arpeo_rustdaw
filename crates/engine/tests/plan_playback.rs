@@ -51,6 +51,7 @@ fn region_from(
     audio: Arc<ClipAudio>,
 ) -> AudioRegion {
     AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: start,
         len_samples: len,

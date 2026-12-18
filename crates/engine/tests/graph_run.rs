@@ -19,6 +19,7 @@ fn region(track: usize, level: f32) -> AudioRegion {
         .map(|i| level * ((i as f32) * 0.01 * (track as f32 + 1.0)).sin())
         .collect();
     AudioRegion {
+        stream_slot: None,
         fade: Default::default(),
         start_sample: 0,
         len_samples: LONG,

@@ -603,6 +603,26 @@ pub struct AudioRegion {
     /// Index in `Plan::tracks`.
     pub track: usize,
     pub audio: Arc<ClipAudio>,
+    /// Index der [`StreamCell`] dieses Bereichs in `Plan::streams`, wenn `audio` gestreamt wird.
+    /// [`Plan::normalize`] setzt ihn nach dem Sortieren der Zellen (ADR 0026, Nachtrag "Zelle
+    /// ohne Suche"), der Audio Thread greift damit direkt zu statt die Zelle ueber die Kennung
+    /// zu suchen. Wer ihn selbst baut, setzt `None`. `None`, ein Index ausser Reichweite und eine
+    /// Zelle mit anderer Kennung heissen alle: keine Zelle, der Bereich schweigt.
+    pub stream_slot: Option<u32>,
+}
+
+/// Die Zelle von `region` in `streams` (`Plan::streams`) ueber `AudioRegion::stream_slot`, ohne
+/// Suche. Nur fuer gestreamte Bereiche; `None`, wenn es keine Zelle gibt, der Index ausser
+/// Reichweite liegt oder die Zelle dort eine andere Kennung hat (ein Plan, der `normalize`
+/// umgeht): nie ein Panic, nie eine fremde Zelle.
+pub(crate) fn stream_cell<'a>(
+    streams: &'a mut [StreamCell],
+    region: &AudioRegion,
+) -> Option<&'a mut StreamCell> {
+    let id = region.audio.stream_id()?;
+    streams
+        .get_mut(region.stream_slot? as usize)
+        .filter(|c| c.id() == id)
 }
 
 /// Noten Ereignis eines MIDI oder Pattern Clips (ADR 0019 Schritt 6), in Samples der Engine Rate.
@@ -731,6 +751,7 @@ impl Plan {
         // Die Stroeme nach Schluessel, stabil: die Uebergabe an den naechsten Plan ordnet beide
         // Listen dann in einem Durchgang zu (`hand_over_streams`).
         self.streams.sort_by_key(StreamCell::key);
+        self.assign_stream_slots();
         // Klicks haben keine Spur, sonst gilt dasselbe wie fuer Bereiche.
         for c in &mut self.clicks {
             c.len_samples = c.len_samples.min(MAX_CLICK_FRAMES);
@@ -754,6 +775,28 @@ impl Plan {
         self.normalize_lanes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
         self.song_end = self.song_end.filter(|&end| end > 0);
+    }
+
+    /// Legt in jedem gestreamten Bereich den Index seiner Zelle in `streams` ab
+    /// (`AudioRegion::stream_slot`), alle anderen bekommen `None`. Steuerseite, darf allozieren.
+    /// Haben mehrere Zellen dieselbe Kennung, gilt die erste in der Liste. Muss nach dem
+    /// Sortieren von `streams` laufen, denn der Index gilt fuer die sortierte Liste.
+    fn assign_stream_slots(&mut self) {
+        let mut ids: Vec<(u64, u32)> = self
+            .streams
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((c.id(), u32::try_from(i).ok()?)))
+            .collect();
+        ids.sort_unstable();
+        for r in &mut self.regions {
+            r.stream_slot = r.audio.stream_id().and_then(|id| {
+                let at = ids.partition_point(|&(i, _)| i < id);
+                ids.get(at)
+                    .filter(|&&(i, _)| i == id)
+                    .map(|&(_, slot)| slot)
+            });
+        }
     }
 
     /// Lanes stimmig machen, siehe [`Plan::normalize`]: Lanes auf eine Spur, die es nicht gibt
@@ -1140,6 +1183,7 @@ mod tests {
 
     fn region(start: u64, len: u64, track: usize, gain: f32) -> AudioRegion {
         AudioRegion {
+            stream_slot: None,
             fade: Default::default(),
             start_sample: start,
             len_samples: len,
@@ -1686,5 +1730,122 @@ mod tests {
         assert_eq!(s.value(f32::NAN), 5.0, "NaN gibt den Standardwert");
         let shifted = ParamScale::new(s.descriptor.clone(), 1.0);
         assert_eq!(shifted.value(0.0), -1.0);
+    }
+
+    struct Silent;
+
+    impl FrameSource for Silent {
+        fn position(&mut self) -> u64 {
+            0
+        }
+        fn ready(&mut self) -> bool {
+            true
+        }
+        fn seek(&mut self, _: u64) {}
+        fn read(&mut self, _: &mut [f32]) -> usize {
+            0
+        }
+    }
+
+    /// Gestreamter Bereich ab `start` mit seiner Zelle unter dem Schluessel `(file, offset)`.
+    fn streamed_region(start: u64, file: u64, offset: u64) -> (AudioRegion, StreamCell) {
+        let mut r = region(start, 100, 0, 1.0);
+        r.audio = Arc::new(ClipAudio::streamed(100));
+        let key = crate::stream::StreamKey { file, offset };
+        let cell = StreamCell::new(&r.audio, key, Box::new(Silent), Box::new(())).unwrap();
+        (r, cell)
+    }
+
+    fn plan_with(parts: Vec<(AudioRegion, StreamCell)>) -> Plan {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default()];
+        for (r, c) in parts {
+            p.regions.push(r);
+            p.streams.push(c);
+        }
+        p
+    }
+
+    /// Jeder gestreamte Bereich zeigt auf die Zelle mit seiner Kennung.
+    fn assert_slots_match(p: &mut Plan) {
+        for r in &p.regions {
+            let id = r.audio.stream_id().expect("gestreamt");
+            let slot = r.stream_slot.expect("Zelle") as usize;
+            assert_eq!(p.streams[slot].id(), id);
+            assert!(stream_cell(&mut p.streams, r).is_some());
+        }
+    }
+
+    #[test]
+    fn normalize_points_each_region_at_its_sorted_cell() {
+        // Eingabe unsortiert: Schluessel fallen, Bereiche steigen. Nach dem Sortieren der Zellen
+        // liegt die Zelle des ersten Bereichs hinten.
+        let parts = (0..6u64)
+            .map(|i| streamed_region(i * 10, 1, 500 - i * 50))
+            .collect();
+        let mut p = plan_with(parts);
+        p.normalize();
+        let keys: Vec<_> = p.streams.iter().map(StreamCell::key).collect();
+        assert!(keys.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(p.regions[0].stream_slot, Some(5));
+        assert_eq!(p.regions[5].stream_slot, Some(0));
+        assert_slots_match(&mut p);
+    }
+
+    #[test]
+    fn normalize_keeps_the_mapping_with_duplicate_keys_and_resorted_regions() {
+        // Je zwei Zellen mit demselben Schluessel, Bereiche in falscher Reihenfolge: auch das
+        // Sortieren der Bereiche (nach Beginn) darf die Zuordnung nicht verschieben.
+        let parts = [(30, 7), (10, 7), (20, 3), (0, 3), (40, 7)]
+            .map(|(start, offset)| streamed_region(start, 2, offset))
+            .into();
+        let mut p = plan_with(parts);
+        p.normalize();
+        assert_eq!(p.regions.len(), 5);
+        assert!(
+            p.regions
+                .windows(2)
+                .all(|w| w[0].start_sample <= w[1].start_sample)
+        );
+        assert_slots_match(&mut p);
+        // Verschiedene Bereiche, verschiedene Zellen, auch bei gleichem Schluessel.
+        let mut slots: Vec<_> = p.regions.iter().map(|r| r.stream_slot).collect();
+        slots.sort();
+        slots.dedup();
+        assert_eq!(slots.len(), 5);
+    }
+
+    #[test]
+    fn normalize_gives_regions_without_a_cell_or_stream_no_slot() {
+        let (mut orphan, _unused) = streamed_region(0, 1, 0);
+        orphan.stream_slot = Some(0);
+        let mut mem = region(10, 100, 0, 1.0);
+        mem.stream_slot = Some(0);
+        let mut p = plan_with(vec![]);
+        p.regions = vec![orphan, mem];
+        p.normalize();
+        assert_eq!(p.regions[0].stream_slot, None, "gestreamt ohne Zelle");
+        assert_eq!(p.regions[1].stream_slot, None, "aus dem Speicher");
+        assert!(stream_cell(&mut p.streams, &p.regions[0]).is_none());
+    }
+
+    #[test]
+    fn a_bad_slot_means_no_cell_never_a_panic_or_a_foreign_cell() {
+        let mut p = plan_with(vec![streamed_region(0, 1, 0), streamed_region(10, 1, 100)]);
+        p.normalize();
+        let mut r = p.regions[0].clone();
+        let own = r.stream_slot;
+        r.stream_slot = Some(u32::MAX);
+        assert!(
+            stream_cell(&mut p.streams, &r).is_none(),
+            "ausser Reichweite"
+        );
+        r.stream_slot = None;
+        assert!(stream_cell(&mut p.streams, &r).is_none(), "ohne Index");
+        // Der Index der anderen Zelle: andere Kennung, also keine Zelle.
+        r.stream_slot = own.map(|s| 1 - s);
+        assert!(stream_cell(&mut p.streams, &r).is_none(), "fremde Zelle");
+        r.stream_slot = own;
+        assert!(stream_cell(&mut p.streams, &r).is_some());
     }
 }

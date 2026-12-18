@@ -34,7 +34,7 @@ use crate::live::LiveNote;
 use crate::meter::MeterWriter;
 use crate::monitor::{MonitorMask, mask_is_empty};
 use crate::notes::{NOTE_BLOCK, NoteBank};
-use crate::plan::{AudioRegion, MAX_CLICK_FRAMES, Plan};
+use crate::plan::{AudioRegion, MAX_CLICK_FRAMES, Plan, stream_cell};
 use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
 use crate::position::SongPosition;
 use std::f32::consts::FRAC_PI_4;
@@ -241,15 +241,15 @@ impl Playback {
             regions, streams, ..
         } = plan;
         for region in regions.iter() {
-            let Some(id) = region.audio.stream_id() else {
+            if !region.audio.is_streamed() {
                 continue;
-            };
+            }
             let end = region.start_sample.saturating_add(region.len_samples);
             if pos >= end {
                 continue;
             }
             let src = region.source_offset_samples + pos.saturating_sub(region.start_sample);
-            if let Some(cell) = streams.iter_mut().find(|c| c.id() == id) {
+            if let Some(cell) = stream_cell(streams, region) {
                 cell.preseek(src);
             }
         }
@@ -679,8 +679,8 @@ fn mix(
         };
         // Gestreamte Quellen holen ihre Frames hier, danach laeuft dieselbe Schleife wie aus dem
         // Speicher: Offset, Pegel und Blenden wirken gleich.
-        let (al, ar) = if let Some(id) = region.audio.stream_id() {
-            let Some(cell) = streams.iter_mut().find(|c| c.id() == id) else {
+        let (al, ar) = if region.audio.is_streamed() {
+            let Some(cell) = stream_cell(streams, region) else {
                 continue;
             };
             let Some(got) = cell.fetch(src, count, may_seek) else {

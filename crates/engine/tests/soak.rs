@@ -146,6 +146,7 @@ fn plan() -> Box<Plan> {
             gain: 1.0,
             track: i,
             audio: Arc::clone(&sources[i % 4]),
+            stream_slot: None,
         })
         .collect();
     p.loop_range = Some((0, end));

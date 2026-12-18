@@ -156,6 +156,7 @@ pub fn build_plan(
             }
             plan.streams.extend(cell);
             plan.regions.push(AudioRegion {
+                stream_slot: None,
                 fade: region_fade(&plan.tempo, clip, fades, start, end),
                 start_sample: start,
                 len_samples: len,
