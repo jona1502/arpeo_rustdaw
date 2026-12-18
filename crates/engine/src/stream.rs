@@ -129,9 +129,11 @@ impl StreamCell {
     }
 
     /// Stellt einen Strom ohne laufendes Gegenstueck im alten Plan auf den Offset seines
-    /// Schluessels (wie [`StreamCell::preseek`] dorthin). Ein Strom, den niemand startet, bleibt
-    /// untaetig (die app oeffnet ihn aufgeschoben): so kostet ein neuer Plan nur die Strome, die
-    /// er wirklich braucht. Nur Atomics, ohne Wecken, ohne Allokation.
+    /// Schluessels (wie [`StreamCell::preseek`] dorthin). Das tut `hand_over_streams` fuer jede
+    /// Zelle des neuen Plans, die keinen laufenden Strom bekommt (neuer Bereich, anderer Offset,
+    /// erster Plan), unabhaengig davon, wie weit der Bereich von der Position entfernt ist: der
+    /// Pool oeffnet und fuellt diese Stroeme alle auf einmal. Zellen mit Gegenstueck bleiben
+    /// untaetig, ihr frischer Strom wird nie gelesen. Nur Atomics, ohne Wecken, ohne Allokation.
     pub(crate) fn start(&mut self) {
         self.preseek(self.key.offset);
     }
