@@ -97,3 +97,39 @@ Ohne Suche läuft der Resampler durch, der Zustand bleibt über Lesevorgänge er
 * Eine Suche hat bei MP3 und OGG weiter die Kosten aus dem vorigen Nachtrag, jetzt zusätzlich eine Einheit Eingabe Vorlauf.
 * Nach einer Suche über das Ende der Datei verhält sich der Strom wie im Format Nachtrag (Ende, keine Daten). Liefert der Dekoder weniger Frames als der Kopf behauptet, rechnet der Resampler Stille nach, die Länge bleibt die des Kopfes.
 * Der `StreamReader` ist unverändert, die `no_alloc` Tests des Audio Thread Pfads gelten damit weiter.
+
+## Nachtrag: Pool der Lese Threads und aufgeschobenes Öffnen (Issues 299, 300, 302)
+
+Gebaut ohne Änderung an `model` und `protocol`, ohne neue Abhängigkeit. Betrifft `crates/io` (`streampool.rs`, `diskstream.rs`), in der Engine `playback.rs`, `stream.rs`, `plan.rs` und in der app `stream_source.rs`. Der `StreamReader` und damit der Pfad im Audio Thread sind unverändert (nur Atomics und Ring, kein Wecken, keine Allokation).
+
+**Befund.** Jeder gestreamte Bereich öffnete beim Plan Bau einen eigenen `DiskStream` mit Lese Thread, Datei und Ring von 2 s, und jeder neue Plan öffnete alle neu. Die Engine übergibt beim Tausch zwar die laufenden Ströme an den neuen Plan (gleicher `StreamKey`), aber die frischen waren dann schon geöffnet, gefüllt und kamen mit dem alten Plan zum Verwerfen in den UI Thread zurück, wo jedes `Drop` seinen Thread joinen musste. Gemessen (release, 48 kHz, Last ~14 auf 24 Kernen, 300 Bereiche): 301 Threads und 233 MB je Plan, 62 bis 99 ms Plan Bau, 13 ms Freigabe im UI Thread, 25 % eines Kerns im Leerlauf.
+
+**Pool.** Alle Ströme teilen einen Pool von drei Lese Threads (`arpeo-diskstream-N`, Prozess weit, beim ersten Strom gestartet). Ein Strom ist ein Auftrag (`Job`) im Pool. Jeder Pool Thread geht die Liste reihum durch und liest je Auftrag und Runde höchstens einen Block (2 048 Frames, gleiche Füllschwelle wie vorher). Ein Auftrag, den gerade ein anderer Thread bedient (`try_lock`), wird übersprungen: eine langsame Suche in einer MP3 Datei hält so nur sich selbst auf, nicht alle Ströme eines Threads. Gab eine Runde keine Arbeit, verlängert sich die Wartezeit von 5 auf höchstens 20 ms, ohne Aufträge schläft der Thread, bis ein neuer kommt. Die Wartezeit ist Polling, aber einmal je Pool Thread und nicht je Strom. Weckt die Steuerseite (`DiskStream::seek`, `set_paused`, neuer Auftrag), geht es sofort. Der Audio Thread weckt weiter nie (Syscall verboten), eine Suche des Lesers bemerkt der Pool darum nach höchstens 20 statt 5 ms. Das liegt weit unter dem Vorsprung der Engine (`SEEK_MARGIN` 100 ms) und dem Ring von 2 s. Ein Test (`diskstream_no_alloc`) und die `no_alloc` Tests der Engine gelten unverändert.
+
+**Drop ohne Warten (Issue 300).** `Drop for DiskStream` setzt nur ein Flag, ohne Join und ohne Wecken (bei hunderten Strömen wären das hunderte Syscalls). Der Pool bemerkt es im nächsten Durchgang (höchstens 20 ms), schließt die Datei und gibt Dekoder und Producer Seite des Rings in einem Pool Thread frei. Damit ist auch die Freigabe von Plänen im UI Thread (`reclaim`, `PlanInbox::take`) billig geworden, ein eigener Aufräum Thread für Pläne war nicht nötig (siehe Messung). Der Strom überlebt nie sein `Drop`: wer den Leser noch hält, liest einen Ring, den niemand mehr füllt (Unterläufe, keine Daten).
+
+**Aufgeschobenes Öffnen.** `DiskStream::open_deferred(pfad, prefetch, zielrate, frames)` legt Ring und Auftrag an, öffnet aber die Datei nicht und liest nichts. Der Leser meldet `poll() == false` (eine Suche steht offen, nie quittiert), bis die erste Suche kommt (Steuerseite oder Leser). Erst dann öffnet der Pool die Datei, im Pool Thread. Misslingt das, endet der Strom wie hinter dem Dateiende (Stille), die app prüft beim Anlegen nur, dass die Datei da ist. Ein Strom, den niemand sucht, kostet einen Eintrag im Pool, die Zelle und einen Ring, dessen Seiten das Betriebssystem erst beim Füllen belegt (`rtrb` nutzt `Vec::with_capacity`).
+
+**Wiederverwenden statt neu öffnen.** `open_region` legt jetzt aufgeschobene Ströme an und sucht nicht mehr voraus. Wer zu lesen anfängt, entscheidet die Engine beim Tausch (`hand_over_streams`): die Zellen des neuen Plans werden denen des alten über den `StreamKey` (Datei und Offset) zugeordnet, eine Zelle mit Gegenstück übernimmt den laufenden Strom (Zeigertausch wie bisher), eine ohne Gegenstück (neuer Bereich, anderer Offset, erster Plan) wird auf den Offset ihres Schlüssels gestellt (`StreamCell::start`, `preseek` dorthin, nur Atomics). Die frischen Zellen, die mit dem alten Plan zurückgehen, haben nie gelesen. Damit hängen Threads und gelesener Speicher nur noch an den Strömen des laufenden Plans, nicht an der Zahl der lebenden Pläne (laufend, Schweif, wartend, zurückkommend).
+
+**Zuordnung ohne Grenze (Issue 302).** Die Zuordnung hatte eine Bitmaske in einem `u64` und `.take(64)`: ab 65 gestreamten Bereichen fingen alle weiteren nach jedem Tausch neu an und schwiegen bis zur Quittung, auch Bereiche, die gerade liefen. Jetzt sortiert `Plan::normalize` (Steuerseite, vor dem Senden) `Plan::streams` stabil nach `StreamKey` (Ordnung: Datei, dann Offset), und die Übergabe ist ein Durchgang über zwei sortierte Listen wie das Mischen zweier Listen: linear in der Zahl der Zellen, ohne Grenze, ohne Speicher. Doppelte Schlüssel (dasselbe Material mehrfach) paaren sich der Reihe nach. Ist eine Liste nicht sortiert (ein Plan, der `normalize` umgeht), bleibt eine Zelle frisch und wird gestartet: falsch wird es nie, höchstens ohne Übergabe.
+
+**Messung.** Bench im Scratchpad (nicht im Repo): 50 und 300 Bereiche aus einer Datei mit je eigenem Offset, `build_plan` mit `Source::Stream`, `demo_engine` ohne Audio Gerät, release, Last ~14. Vorher / nachher:
+
+| 300 Bereiche | vorher | nachher |
+| --- | --- | --- |
+| Threads, ein Plan / drei lebende Pläne | +300 / +900 | +3 / +3 |
+| RSS, drei lebende Pläne ohne Engine | +687 MB | +10 MB |
+| Plan Bau | 45 bis 99 ms | 2 bis 4 ms |
+| Drop dreier Pläne im aufrufenden Thread | 41 ms | 1,2 ms |
+| `reclaim` nach einem Wechsel | 12,4 ms | 0,2 ms |
+| Spitze bei sechs Wechseln (Threads / RSS) | +600 / +691 MB | +3 / +234 MB |
+| Leerlauf, Engine steht | 24,7 % eines Kerns | 0,7 % |
+
+Bei 50 Bereichen: Plan Bau 5,6 auf 0,4 ms, `reclaim` 2,0 auf 0,04 ms, Leerlauf 4,0 auf 0,3 %. Die rund 230 MB bei 300 Bereichen im Lauf sind die Ringe der gespielten Ströme (je 2 s Stereo, 0,77 MB), kein Plan Aufschlag.
+
+**Grenzen.**
+
+* Je gespieltem Strom bleibt der Ring von 2 s. Ein kleinerer Vorrat für Bereiche, die erst in Minuten beginnen, wäre die nächste Stufe (braucht die Position im Strom Bau), ist hier nicht gebaut.
+* Drei Pool Threads teilen die Dekodierarbeit: bei hunderten gleichzeitigen Suchen (Sprung im Song mit 300 Bereichen) füllen sie die Ringe reihum, jeder bekommt zuerst einen Block. Auf einem Debug Build mit 70 Strömen dauert das sichtbar länger als mit je einem Thread (die Tests takten das Rendern deshalb im Echtzeit Raster).
+* Die Freigabe im Pool Thread kann bis zu 20 ms nach dem `Drop` geschehen: Datei und Speicher eines verworfenen Stroms leben so lange weiter.
