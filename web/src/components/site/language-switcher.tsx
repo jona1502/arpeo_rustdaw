@@ -15,7 +15,7 @@ export function LanguageSwitcher({
   const pathname = usePathname();
   return (
     <nav aria-label={labels.label}>
-      <ul className="flex gap-2 text-sm">
+      <ul className="flex gap-3 text-[15px]">
         {locales.map((l) => (
           <li key={l}>
             <a
@@ -25,8 +25,8 @@ export function LanguageSwitcher({
               aria-current={l === locale ? "true" : undefined}
               className={
                 l === locale
-                  ? "rounded-sm font-medium text-foreground"
-                  : "rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+                  ? "rounded-sm font-medium text-ink"
+                  : "rounded-sm text-body hover:text-ink"
               }
             >
               {labels[l]}

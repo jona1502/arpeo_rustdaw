@@ -14,10 +14,13 @@ export const en: Dictionary = {
     roadmap: "Roadmap",
     imprint: "Legal notice",
     privacy: "Privacy",
+    cta: "Get the beta",
+    menu: "Menu",
   },
   switcher: { label: "Language", de: "Deutsch", en: "English" },
   footer: {
     note: "Arpeo is in pre-alpha. Local, no sign-in. Images on this site are design mockups or illustrations.",
+    columns: { product: "Product", resources: "Resources", legal: "Legal", language: "Language" },
   },
   home: {
     stage: "Pre-alpha",
@@ -101,6 +104,7 @@ export const en: Dictionary = {
     title: "Pricing",
     lead: "No subscription, no login. If you want to buy Arpeo later, you pay once.",
     draftNote: "Prices are a draft and not final.",
+    draftBadge: "Draft",
     tiersTitle: "Tiers",
     faqTitle: "Frequently asked questions",
     free: "Free",

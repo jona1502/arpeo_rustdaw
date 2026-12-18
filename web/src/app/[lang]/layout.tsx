@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { EB_Garamond, Inter } from "next/font/google";
 import { notFound } from "next/navigation";
 import { Footer } from "@/components/site/footer";
 import { Header } from "@/components/site/header";
@@ -8,14 +8,17 @@ import { hasLocale, locales } from "@/i18n/config";
 import { getDictionary } from "@/i18n/dictionaries";
 import "../globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const garamond = EB_Garamond({
+  variable: "--font-garamond",
   subsets: ["latin"],
+  weight: "400",
+  display: "swap",
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const inter = Inter({
+  variable: "--font-inter",
   subsets: ["latin"],
+  display: "swap",
 });
 
 export function generateStaticParams() {
@@ -45,14 +48,11 @@ export default async function RootLayout({
   return (
     <html
       lang={lang}
-      className={`dark ${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${garamond.variable} ${inter.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <Header locale={lang} dict={dict} />
-        <main
-          id="inhalt"
-          className="mx-auto w-full max-w-6xl flex-1 px-6 py-12"
-        >
+        <main id="inhalt" className="flex-1">
           {children}
         </main>
         <Footer locale={lang} dict={dict} />
