@@ -21,6 +21,10 @@ pub type Commands = Vec<Command>;
 /// Größte Zahl an Schritten, die die Historie behält. Ältere fallen heraus.
 pub const DEFAULT_CAPACITY: usize = 500;
 
+/// Größe, bis zu der die Historie Speicher für ihre Schritte belegen darf, geschätzt über
+/// [`Edit::approx_bytes`]. Ältere Schritte fallen heraus, wenn die Summe darüber liegt.
+pub const DEFAULT_BYTE_BUDGET: usize = 256 * 1024 * 1024;
+
 /// Zeitspanne, in der aufeinanderfolgende gleichartige Edits zu einem Schritt werden.
 pub const DEFAULT_MERGE_WINDOW: Duration = Duration::from_millis(500);
 
@@ -94,6 +98,13 @@ pub trait Edit: fmt::Debug {
     /// nur Einträge auf, die weder das Projekt noch ein Edit hier nennt. Standard: keine. Wer
     /// Clips, Spuren oder Projekte hält, muss das überschreiben, sonst verliert Undo die Datei.
     fn assets(&self, _out: &mut BTreeSet<AssetId>) {}
+
+    /// Geschätzte Größe des Edits im Speicher in Bytes, samt dem, was er auf dem Heap hält. Die
+    /// Historie begrenzt damit ihren Speicher (siehe [`DEFAULT_BYTE_BUDGET`]). Standard: die
+    /// Größe der Struktur selbst. Wer ganze Lanes, Spuren oder Projekte hält, überschreibt das.
+    fn approx_bytes(&self) -> usize {
+        0
+    }
 
     /// Beschreibung für Statusleiste und späteren Verlauf, auf Deutsch.
     fn label(&self) -> String;
@@ -544,6 +555,23 @@ impl History {
     /// Zahl der Schritte, die sich wiederholen lassen.
     pub fn redo_len(&self) -> usize {
         self.redo.len()
+    }
+
+    /// Setzt das Speicherbudget für die Schritte in Bytes, siehe [`DEFAULT_BYTE_BUDGET`].
+    #[must_use]
+    pub fn with_byte_budget(self, _bytes: usize) -> Self {
+        self
+    }
+
+    /// Geschätzte Größe aller Schritte in Bytes, Undo und Redo zusammen.
+    pub fn approx_bytes(&self) -> usize {
+        0
+    }
+
+    /// Zähler, der bei jeder Änderung der Historie steigt (Aufzeichnen, Undo, Redo, Kappen,
+    /// Leeren). Wer die Verlaufsliste zwischenspeichert, baut sie nur bei neuem Stand neu.
+    pub fn revision(&self) -> u64 {
+        0
     }
 
     /// Alle Audio Dateien, die ein Undo oder Redo noch braucht (siehe [`Edit::assets`]).
@@ -1606,5 +1634,309 @@ mod tests {
             new: Box::new(new),
         });
         assert_eq!(asset_ids(&h.referenced_assets()), vec![3, 4, 10]);
+    }
+
+    // --- Speicherbudget und Revision (Issues #309, #306) ---
+
+    /// Ein Edit mit frei gewählter geschätzter Größe, ohne Wirkung.
+    #[derive(Debug)]
+    struct Weighted {
+        bytes: usize,
+        id: u32,
+    }
+
+    impl Edit for Weighted {
+        fn apply(&self, _out: &mut Commands) {}
+
+        fn revert(&self, _out: &mut Commands) {}
+
+        fn approx_bytes(&self) -> usize {
+            self.bytes
+        }
+
+        fn label(&self) -> String {
+            format!("Schritt {}", self.id)
+        }
+    }
+
+    fn sized(id: u32, bytes: usize) -> Weighted {
+        Weighted { bytes, id }
+    }
+
+    /// Historie ohne Zusammenfassen, mit dem Budget `budget`.
+    fn budgeted(budget: usize) -> History {
+        History::with_limits(DEFAULT_CAPACITY, Duration::ZERO).with_byte_budget(budget)
+    }
+
+    fn push_all(h: &mut History, edits: impl IntoIterator<Item = Weighted>) {
+        let t0 = Instant::now();
+        for (i, edit) in edits.into_iter().enumerate() {
+            h.push_at(edit, ms(t0, i as u64 * 1000));
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn default_byte_budget_is_256_mib() {
+        assert_eq!(DEFAULT_BYTE_BUDGET, 256 * 1024 * 1024);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn edits_below_the_budget_all_stay() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..4).map(|i| sized(i, 250)));
+        assert_eq!(h.undo_len(), 4);
+        assert_eq!(h.approx_bytes(), 1000);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_oldest_steps_fall_first_when_the_sum_exceeds_the_budget() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..5).map(|i| sized(i, 300)));
+        // 5 * 300 = 1500 > 1000: die zwei ältesten fallen, 3 * 300 = 900 bleiben.
+        assert_eq!(h.undo_len(), 3);
+        assert_eq!(h.approx_bytes(), 900);
+        let labels: Vec<_> = h.list().labels;
+        assert_eq!(
+            labels,
+            [INITIAL_LABEL, "Schritt 2", "Schritt 3", "Schritt 4"]
+        );
+        assert!(h.list().truncated);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn one_big_step_pushes_out_several_small_ones() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..4).map(|i| sized(i, 100)));
+        push_all(&mut h, [sized(9, 800)]);
+        // 400 + 800 > 1000: so lange die ältesten fallen lassen, bis es passt.
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 9"));
+        assert_eq!(h.undo_len(), 3);
+        assert!(h.approx_bytes() <= 1000);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_newest_step_stays_even_if_it_alone_exceeds_the_budget() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, [sized(1, 100), sized(2, 5000)]);
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 2"));
+        assert!(h.undo().is_some());
+        assert!(h.redo().is_some());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_merged_step_counts_with_its_new_size() {
+        let t0 = Instant::now();
+        let mut h = History::new().with_byte_budget(10_000);
+        h.push_at(tempo(100.0, 110.0), t0);
+        let before = h.approx_bytes();
+        h.push_at(tempo(110.0, 120.0), ms(t0, 100));
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.approx_bytes(), before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn undo_and_redo_keep_the_sum_and_work_after_a_cut() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..5).map(|i| sized(i, 300)));
+        assert_eq!(h.undo_len(), 3);
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 4"));
+        assert!(h.undo().is_some());
+        assert!(h.undo().is_some());
+        assert_eq!(h.approx_bytes(), 900);
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 2"));
+        assert_eq!(h.redo_label().as_deref(), Some("Schritt 3"));
+        assert!(h.redo().is_some());
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 3"));
+        // Älter als Schritt 2 gibt es nach der Kappung nichts mehr.
+        assert!(h.undo().is_some());
+        assert!(h.undo().is_some());
+        assert!(h.undo().is_none());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_edit_after_undo_drops_the_redo_bytes() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 300)));
+        h.undo();
+        h.undo();
+        assert_eq!(h.approx_bytes(), 900);
+        push_all(&mut h, [sized(7, 100)]);
+        assert_eq!(h.approx_bytes(), 400);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn fallen_steps_release_their_files() {
+        let mut h = History::new().with_byte_budget(1000);
+        let now = Instant::now();
+        h.push_at(delete_clip_edit(1, 7), now);
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![7]);
+        h.push_at(sized(1, 5000), now + Duration::from_secs(1));
+        assert!(h.referenced_assets().is_empty());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn clear_resets_the_sum() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 300)));
+        h.clear();
+        assert_eq!(h.approx_bytes(), 0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_default_estimate_is_not_zero() {
+        assert!(toggle(0, 0).approx_bytes() > 0);
+        assert!(tempo(100.0, 120.0).approx_bytes() > 0);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_whole_project_is_estimated_by_its_content() {
+        let small = ReplaceProjectEdit {
+            label: "klein".into(),
+            old: Box::new(Project::new("a")),
+            new: Box::new(Project::new("b")),
+        };
+        let mut big_project = Project::new("groß");
+        for i in 0..20 {
+            let mut track = Track::new(
+                TrackId(i),
+                "Spur",
+                Rgb(1, 2, 3),
+                rustdaw_model::TrackKind::Audio,
+            );
+            track.clips.extend((0..50).map(|c| audio_clip(c, c)));
+            big_project.tracks.push(track);
+        }
+        let big = ReplaceProjectEdit {
+            label: "groß".into(),
+            old: Box::new(big_project.clone()),
+            new: Box::new(big_project),
+        };
+        let clip = std::mem::size_of::<rustdaw_model::Clip>();
+        assert!(big.approx_bytes() >= 2 * 20 * 50 * clip);
+        assert!(big.approx_bytes() > 100 * small.approx_bytes());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_whole_track_is_estimated_by_its_clips() {
+        let mut track = Track::new(
+            TrackId(1),
+            "Spur",
+            Rgb(1, 2, 3),
+            rustdaw_model::TrackKind::Audio,
+        );
+        let empty = AddTrackEdit {
+            track: track.clone(),
+        }
+        .approx_bytes();
+        track.clips.extend((0..100).map(|c| audio_clip(c, c)));
+        let full = AddTrackEdit { track }.approx_bytes();
+        assert!(full >= empty + 100 * std::mem::size_of::<rustdaw_model::Clip>());
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn revision_rises_with_every_change_and_only_then() {
+        /// Ob die Revision seit dem letzten Aufruf gestiegen ist, und merkt sich den neuen Stand.
+        fn rose(h: &History, last: &mut u64) -> bool {
+            let now = h.revision();
+            let rose = now > *last;
+            assert!(now >= *last, "die Revision sinkt nie");
+            *last = now;
+            rose
+        }
+        let t0 = Instant::now();
+        let mut h = History::with_limits(DEFAULT_CAPACITY, Duration::ZERO);
+        let mut last = h.revision();
+        // Leere Stapel: nichts ändert sich.
+        assert!(h.undo().is_none());
+        assert!(h.redo().is_none());
+        h.clear();
+        assert!(!rose(&h, &mut last), "Undo, Redo, Leeren ohne Schritte");
+        // Reine Abfragen ändern nichts.
+        let _ = (
+            h.list(),
+            h.can_undo(),
+            h.undo_label(),
+            h.referenced_assets(),
+        );
+        assert!(!rose(&h, &mut last), "Abfragen");
+
+        h.push_at(toggle(0, 1), t0);
+        assert!(rose(&h, &mut last), "Aufzeichnen");
+        assert!(h.undo().is_some());
+        assert!(rose(&h, &mut last), "Undo");
+        assert!(h.redo().is_some());
+        assert!(rose(&h, &mut last), "Redo");
+        h.undo();
+        rose(&h, &mut last);
+        h.push_at(toggle(0, 2), ms(t0, 1000));
+        assert!(rose(&h, &mut last), "Aufzeichnen leert Redo");
+        h.clear();
+        assert!(rose(&h, &mut last), "Leeren");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_merge_changes_the_revision() {
+        let t0 = Instant::now();
+        let mut h = History::new();
+        h.push_at(tempo(100.0, 110.0), t0);
+        let first = h.revision();
+        h.push_at(tempo(110.0, 120.0), ms(t0, 100));
+        assert_eq!(h.undo_len(), 1);
+        assert!(h.revision() > first);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn cutting_by_capacity_or_bytes_changes_the_revision() {
+        let mut h = History::with_limits(1, Duration::ZERO);
+        push_all(&mut h, [sized(1, 1)]);
+        let before = h.revision();
+        push_all(&mut h, [sized(2, 1)]);
+        assert!(h.revision() > before);
+
+        let mut h = budgeted(10);
+        push_all(&mut h, [sized(1, 8)]);
+        let before = h.revision();
+        push_all(&mut h, [sized(2, 8)]);
+        assert_eq!(h.undo_len(), 1);
+        assert!(h.revision() > before);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn zero_capacity_still_counts_as_a_change() {
+        let mut h = History::with_limits(0, Duration::ZERO);
+        let before = h.revision();
+        h.push(toggle(0, 0));
+        assert!(h.revision() > before);
+        assert!(h.list().truncated);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_list_is_the_same_while_the_revision_is_the_same() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 100)));
+        let (rev, list) = (h.revision(), h.list());
+        assert_eq!((h.revision(), h.list()), (rev, list.clone()));
+        h.undo();
+        assert_ne!(h.revision(), rev);
+        assert_ne!(h.list(), list);
     }
 }
