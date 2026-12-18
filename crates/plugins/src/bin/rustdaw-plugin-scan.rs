@@ -7,7 +7,10 @@
 //! Exit Codes: 0 bei Erfolg, 2 wenn die Datei sich nicht laden lässt, 3 wenn die Ausgabe sich
 //! nicht schreiben lässt, 64 bei falschem Aufruf, 124 wenn die Frist abläuft. Der Prozess endet
 //! auch, wenn die DAW stirbt (`PR_SET_PDEATHSIG`) oder nach der Frist (Wachhund), falls die DAW
-//! ihn nicht mehr beenden kann. Die DAW startet dieses Programm je Datei und sperrt die Datei
+//! ihn nicht mehr beenden kann. Vor dem Laden setzt er `no_new_privs`, Grenzen für CPU Zeit,
+//! Dateigröße, Adressraum und offene Dateien und wird Subreaper. Vor jedem Ende, auch dem des
+//! Wachhundes, beendet er alle Nachkommen des Plugins, auch per `setsid` gelöste (siehe
+//! `rustdaw_plugins::harden`). Die DAW startet dieses Programm je Datei und sperrt die Datei
 //! bei jedem Fehlschlag (ADR 0023).
 
 use std::ffi::OsString;
@@ -49,16 +52,26 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    rustdaw_plugins::harden::kill_descendants();
+    code
+}
+
+fn run() -> ExitCode {
     let Some(args) = parse_args(std::env::args_os().skip(1)) else {
         eprintln!("Aufruf: rustdaw-plugin-scan [--timeout-ms <ms>] --out <ausgabe> <datei.clap>");
         return ExitCode::from(64);
     };
     // Stirbt die DAW, soll kein Scanner übrig bleiben. Scheitert das, bleibt der Wachhund.
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL));
+    for step in rustdaw_plugins::harden::harden_scanner(args.timeout) {
+        eprintln!("Härtung {step} fehlgeschlagen");
+    }
     if let Some(timeout) = args.timeout {
         std::thread::spawn(move || {
             std::thread::sleep(timeout);
             eprintln!("Frist abgelaufen");
+            rustdaw_plugins::harden::kill_descendants();
             std::process::exit(124);
         });
     }

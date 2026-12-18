@@ -8,8 +8,13 @@
 //! stdout schreibt, es nicht verfälscht. stdout geht ins Leere, stderr in eine zweite Datei für
 //! die Fehlermeldung. Es gibt also keine Rohre, die Kinder des Scanners offen halten könnten.
 //!
-//! Der Scanner läuft in einer eigenen Prozessgruppe. Nach dem Ende und nach der Frist wird die
-//! ganze Gruppe beendet, damit keine Kinder eines Plugins übrig bleiben.
+//! Der Scanner läuft in einer eigenen Prozessgruppe und mit minimaler Umgebung (nur `PATH`,
+//! `HOME`, `USER`, Sprache und `XDG_*`, nichts von Tokens oder Sitzungsdaten der DAW). Nach dem
+//! Ende und nach der Frist wird die ganze Gruppe beendet, damit keine Kinder eines Plugins übrig
+//! bleiben. Wer sich per `setsid` aus der Gruppe löst, entgeht dem: Der Scanner selbst beendet
+//! deshalb vor seinem Ende und beim Ablauf seines Wachhundes alle Nachkommen, auch verwaiste
+//! (siehe [`crate::harden`]). Die DAW wartet dafür [`GRACE`] länger als die Frist, bevor sie den
+//! Scanner mit `SIGKILL` beendet. Grenzen und Restrisiko stehen in [`crate::harden`].
 //!
 //! Ein vollständiges Ergebnis (Kopfzeile bis `done`) gilt auch dann, wenn der Scanner danach
 //! abstürzt, etwa beim Aufräumen des Plugins. Sonst sind Absturz, Signal, Exit Code ungleich 0,
@@ -41,6 +46,21 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_OUT: u64 = 4 << 20;
 /// Höchstens so viele Bytes von stderr werden für die Meldung behalten.
 const MAX_STDERR: u64 = 16 << 10;
+/// Schonfrist nach der Frist, in der der Wachhund des Scanners aufräumen und mit Code 124 enden
+/// kann, bevor die DAW die Gruppe mit `SIGKILL` beendet.
+const GRACE: Duration = Duration::from_millis(500);
+/// Exit Code des Wachhundes im Scanner, gilt als Fristüberschreitung.
+const WATCHDOG_EXIT: i32 = 124;
+/// Umgebungsvariablen, die der Scanner erbt. Alles andere (Tokens, Sitzungsdaten, `LD_*`) nicht.
+const ENV_ALLOW: [&str; 7] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+];
 /// Abstand der Prüfungen, ob der Prozess fertig ist.
 const POLL: Duration = Duration::from_millis(5);
 
@@ -158,6 +178,8 @@ pub fn run_scan(
     let err_file = temp.create_err().map_err(spawn_error)?;
     let mut child = Command::new(&command.program)
         .args(&command.args)
+        .env_clear()
+        .envs(minimal_env())
         .arg("--timeout-ms")
         .arg(timeout.as_millis().to_string())
         .arg("--out")
@@ -171,11 +193,14 @@ pub fn run_scan(
         .map_err(spawn_error)?;
     // Mit `process_group(0)` ist die Gruppe die PID des Scanners.
     let group = Pid::from_child(&child);
-    let waited = wait_until(&mut child, Instant::now() + timeout);
+    let waited = wait_until(&mut child, Instant::now() + timeout + GRACE);
     // In jedem Fall die ganze Gruppe beenden: nach der Frist den Scanner samt Kindern, nach dem
     // Ende übrig gebliebene Kinder. Eine leere Gruppe meldet nur einen Fehler, der egal ist.
     let _ = kill_process_group(group, Signal::KILL);
     let status = match waited {
+        Waited::Exited(status) if status.code() == Some(WATCHDOG_EXIT) => {
+            return Err(ScanFailure::Timeout(timeout));
+        }
         Waited::Exited(status) => status,
         Waited::Timeout => {
             let _ = child.wait();
@@ -209,6 +234,22 @@ pub fn run_scan(
         }
         Err(e) => Err(ScanFailure::Garbage(e)),
     }
+}
+
+/// Die Umgebungsvariablen aus [`ENV_ALLOW`], dazu `LC_*`, `XDG_*` Ordner und Co. nur wenn gesetzt.
+fn minimal_env() -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(name, _)| {
+            name.to_str().is_some_and(|n| {
+                ENV_ALLOW.contains(&n)
+                    || n.starts_with("LC_")
+                    || matches!(
+                        n,
+                        "XDG_CONFIG_HOME" | "XDG_DATA_HOME" | "XDG_CACHE_HOME" | "XDG_DATA_DIRS"
+                    )
+            })
+        })
+        .collect()
 }
 
 enum Waited {
