@@ -289,18 +289,6 @@ impl MixerMeters {
         changed
     }
 
-    /// Zustand der Zahlenanzeigen und Clip Lampen, `None` ist der Master. Gleicher Wert vor und
-    /// nach einem Takt heißt: außer den Balken muss nichts neu gezeichnet werden.
-    pub fn readout_state(&self) -> HashMap<Option<TrackId>, (bool, String)> {
-        let mut state: HashMap<_, _> = self
-            .tracks
-            .iter()
-            .map(|(id, s)| (Some(*id), (s.clipped(), s.readout())))
-            .collect();
-        state.insert(None, (self.master.clipped(), self.master.readout()));
-        state
-    }
-
     /// Der Meter einer Spur, `None` solange noch kein Pegel kam.
     pub fn track(&self, id: TrackId) -> Option<&StripMeter> {
         self.tracks.get(&id)
@@ -425,21 +413,34 @@ mod tests {
     }
 
     #[test]
-    fn readout_state_ignores_bar_only_changes() {
+    fn tick_never_changes_readouts_or_clip_lamps() {
+        // Der Mixer zeichnet nach einem Takt nur die Balken neu, weil `tick` Zahlenanzeige und
+        // Clip Lampe nie anfasst. Das hier hält diese Annahme fest.
         let mut m = MixerMeters::new();
         m.apply(&Event::Level {
             target: MeterTarget::Master,
             level: lvl(0.5),
         });
-        let before = m.readout_state();
-        assert_eq!(before.len(), 1);
-        m.tick(0.01);
-        assert_eq!(m.readout_state(), before);
+        m.apply(&Event::Level {
+            target: MeterTarget::Track(TrackId(1)),
+            level: lvl(1.5),
+        });
+        let state = |m: &MixerMeters| {
+            (
+                m.master().readout(),
+                m.master().clipped(),
+                m.track(TrackId(1)).map(|s| (s.readout(), s.clipped())),
+            )
+        };
+        let before = state(&m);
+        assert!(m.tick(0.01));
+        assert!(m.tick(5.0));
+        assert_eq!(state(&m), before);
         m.apply(&Event::Level {
             target: MeterTarget::Master,
             level: lvl(1.5),
         });
-        assert_ne!(m.readout_state(), before);
+        assert_ne!(state(&m), before);
     }
 
     // --- Peak Hold ---

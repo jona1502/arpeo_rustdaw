@@ -12,11 +12,15 @@
 //! * Nur sichtbare Zeilen und Clips werden gezeichnet, ein Clip nur im sichtbaren
 //!   Spaltenbereich seiner Wellenform.
 //! * Spitzenwerte kommen aus dem [`PeakCache`], ohne Neuberechnung bei gleicher Zoomstufe.
+//! * Fertige Wellenform Formen liegen im [`WaveCache`](super::wave_cache::WaveCache) und werden
+//!   nur neu gebaut, wenn sich Clip, Ausschnitt, Zoom, Lage oder Gain ändern.
 //!
 //! Was noch allokiert:
 //!
-//! * Jede Wellenform baut einen `PathBuilder` und einen `Path` (gpui tesselliert Pfade pro
-//!   Frame, einen Pfad zu verschieben ist in gpui 0.3.0 nicht möglich).
+//! * Eine Wellenform baut nur bei einem Fehlschlag im Form Cache einen `PathBuilder` und einen
+//!   `Path`. gpui zerlegt jeden gezeichneten Pfad trotzdem in jedem Frame in Kacheln, und einen
+//!   gebauten Pfad zu verschieben ist in gpui 0.3.0 nicht möglich: beim Scrollen trifft der
+//!   Cache nicht, die Form wird dort wie vorher pro Frame gebaut.
 //! * Jeder Text (Taktzahlen, Sektionsnamen) legt einen `SharedString` an, das
 //!   Satzergebnis selbst cached gpui.
 //! * Das Dreieck der Sektionen und der Abspielkopf bauen je einen kleinen Pfad.
@@ -60,12 +64,13 @@ use super::livetake::{LiveFeed, LiveRecording, live_rect};
 use super::loading::{LOADING_LABEL, failed_label, load_bar};
 use super::looprange::{LOOP_STRIP_H, LoopRange};
 use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
-use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window};
+use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window, zoom_level};
 use super::rows::{ROW_SEPARATOR_H, RowHeights, RowLayout, group_end_rows, separator_height};
 use super::scissors::Cut;
 use super::tempolane::{EMPTY_HINT, POINT_R, Scale as TempoScale, sig_strip_top};
 use super::transients::TransientMap;
 use super::viewport::{GridKind, Snap, Viewport};
+use super::wave_cache::{WaveKey, WaveShape};
 use crate::assets::FONT_FAMILY;
 use crate::chords::ChordBlock;
 use crate::design::{
@@ -603,16 +608,33 @@ fn paint_clip(
         ClipContent::Audio { .. } => {
             let mut cache = peaks.borrow_mut();
             let linear = gain.map_or(1.0, |g| db_to_linear(g.db));
-            // Mit Feindaten (importierte Datei) zeichnet der Clip echte Min/Max Spalten nur
-            // für den sichtbaren Ausschnitt, bei jedem Zoom. Sonst bleibt die grobe Hüllkurve.
-            let mut ranges = Vec::new();
-            let grid = detail_window(rect.x, rect.w, viewport.width_px() as f32);
-            if let Some(grid) = grid.filter(|g| cache.detail(clip, g, &mut ranges)) {
-                paint_range_waveform(&ranges, &grid, rect, color, linear, t, frame, window);
-            } else if grid.is_some() {
-                let columns = cache.get(clip, viewport.px_per_tick());
-                paint_waveform(columns, rect, color, linear, t, viewport, frame, window);
-            }
+            let view_w = viewport.width_px() as f32;
+            let Some(grid) = detail_window(rect.x, rect.w, view_w) else {
+                return;
+            };
+            // Fertige Form wiederverwenden: im Stillstand und bei laufender Wiedergabe ohne
+            // Scrollen ändert sich nichts, dann sparen wir Spalten holen und Pfad bauen.
+            let level = zoom_level(viewport.px_per_tick());
+            let origin = (frame.origin.x.as_f32(), frame.origin.y.as_f32());
+            let key = WaveKey::new(clip, rect, origin, view_w, level, linear);
+            let shape = if let Some(shape) = cache.waves.get(&key) {
+                shape
+            } else {
+                // Mit Feindaten (importierte Datei) zeichnet der Clip echte Min/Max Spalten nur
+                // für den sichtbaren Ausschnitt, bei jedem Zoom. Sonst bleibt die grobe Hüllkurve.
+                let mut ranges = Vec::new();
+                let built = if cache.detail(clip, &grid, &mut ranges) {
+                    range_shape(&ranges, &grid, rect, linear, frame)
+                } else {
+                    let columns = cache.get(clip, viewport.px_per_tick());
+                    coarse_shape(columns, rect, linear, view_w, frame)
+                };
+                let built = Rc::new(built);
+                cache.waves.insert(key, built.clone());
+                built
+            };
+            drop(cache);
+            paint_shape(&shape, color, t, window);
         }
         ClipContent::Midi { notes } => {
             paint_notes(notes, rect, color, viewport, frame, window);
@@ -994,21 +1016,17 @@ fn paint_gain_handle(
     }
 }
 
-/// Füllt den echten Verlauf aus Minimum und Maximum je Spalte als Polygon. Die Spalten liegen
+/// Baut den echten Verlauf aus Minimum und Maximum je Spalte als Polygon. Die Spalten liegen
 /// auf dem Raster von `grid`, der Clip Gain skaliert beide Ränder.
-#[allow(clippy::too_many_arguments)]
-fn paint_range_waveform(
+fn range_shape(
     ranges: &[(f32, f32)],
     grid: &DetailWindow,
     rect: Rect,
-    color: Color,
     linear: f32,
-    t: &Theme,
     frame: &Frame,
-    window: &mut Window,
-) {
+) -> WaveShape {
     if ranges.len() < 2 {
-        return;
+        return WaveShape::new(None, Vec::new(), 0);
     }
     let cy = rect.y + rect.h / 2.0;
     let amp = (rect.h / 2.0 - WAVE_PAD).max(1.0);
@@ -1033,36 +1051,23 @@ fn paint_range_waveform(
         path.line_to(frame.pt(x_of(i), e.1));
     }
     path.close();
-    if let Ok(path) = path.build() {
-        window.paint_path(path, hsla(color));
-    }
+    let mut marks = Vec::new();
     if linear > 1.0 {
-        let mut warn = hsla(t.meter_clip);
-        warn.a = 0.7;
         for (i, _) in edges.iter().enumerate().filter(|(_, e)| e.2) {
             let x = x_of(i) - COLUMN_PX / 2.0;
             for y in [cy - amp, cy + amp - 2.0] {
-                window.paint_quad(fill(frame.bounds(Rect::new(x, y, COLUMN_PX, 2.0)), warn));
+                marks.push(frame.bounds(Rect::new(x, y, COLUMN_PX, 2.0)));
             }
         }
     }
+    WaveShape::new(path.build().ok(), marks, edges.len() * 2)
 }
 
-/// Füllt die Hüllkurve der Spitzenwerte als gespiegeltes Polygon.
-#[allow(clippy::too_many_arguments)]
-fn paint_waveform(
-    peaks: &[f32],
-    rect: Rect,
-    color: Color,
-    linear: f32,
-    t: &Theme,
-    viewport: &Viewport,
-    frame: &Frame,
-    window: &mut Window,
-) {
-    let range = visible_columns(rect.x, rect.w, peaks.len(), 0.0, viewport.width_px() as f32);
+/// Baut die Hüllkurve der Spitzenwerte als gespiegeltes Polygon.
+fn coarse_shape(peaks: &[f32], rect: Rect, linear: f32, view_w: f32, frame: &Frame) -> WaveShape {
+    let range = visible_columns(rect.x, rect.w, peaks.len(), 0.0, view_w);
     let Some(visible) = peaks.get(range.clone()).filter(|v| v.len() >= 2) else {
-        return;
+        return WaveShape::new(None, Vec::new(), 0);
     };
     let col_w = rect.w / peaks.len() as f32;
     let cy = rect.y + rect.h / 2.0;
@@ -1081,24 +1086,32 @@ fn paint_waveform(
         path.line_to(frame.pt(x_of(first + k), cy + half(*p)));
     }
     path.close();
-    if let Ok(path) = path.build() {
-        window.paint_path(path, hsla(color));
-    }
     // Wo die Spitze über Vollaussteuerung läge, markiert ein blasser roter Strich den Rand.
+    let mut marks = Vec::new();
     if linear > 1.0 {
-        let mut warn = hsla(t.meter_clip);
-        warn.a = 0.7;
         for (k, p) in visible.iter().enumerate() {
             if !scale_peak(*p, linear).1 {
                 continue;
             }
             let x = x_of(first + k) - col_w.max(1.0) / 2.0;
             for y in [cy - amp, cy + amp - 2.0] {
-                window.paint_quad(fill(
-                    frame.bounds(Rect::new(x, y, col_w.max(1.0), 2.0)),
-                    warn,
-                ));
+                marks.push(frame.bounds(Rect::new(x, y, col_w.max(1.0), 2.0)));
             }
+        }
+    }
+    WaveShape::new(path.build().ok(), marks, visible.len() * 2)
+}
+
+/// Zeichnet eine fertige Wellenform: das Polygon, dann die Marker der übersteuerten Spalten.
+fn paint_shape(shape: &WaveShape, color: Color, t: &Theme, window: &mut Window) {
+    if let Some(path) = &shape.path {
+        window.paint_path(path.clone(), hsla(color));
+    }
+    if !shape.marks.is_empty() {
+        let mut warn = hsla(t.meter_clip);
+        warn.a = 0.7;
+        for bounds in &shape.marks {
+            window.paint_quad(fill(*bounds, warn));
         }
     }
 }

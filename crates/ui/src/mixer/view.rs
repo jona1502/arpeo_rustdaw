@@ -428,15 +428,13 @@ impl MixerView {
         self.restore_focus = None;
     }
 
-    /// Lässt Balken, Peak Linien und Clip Anzeigen um `dt` Sekunden altern und zeichnet nur
-    /// neu, wenn sich etwas geändert hat.
+    /// Lässt Balken und Peak Linien um `dt` Sekunden altern und gibt sie an die Meter, nur wenn
+    /// sich etwas geändert hat. Zahlenanzeige und Clip Lampe ändert ein Takt nie, sie kommen
+    /// mit dem Pegel Ereignis der Engine und beim Zurücksetzen, deshalb braucht der Mixer selbst keinen
+    /// Neuzeichnen Aufruf und der Takt baut keine Zustandskopie.
     pub fn tick_meters(&mut self, dt: f32, cx: &mut Context<Self>) {
-        let before = self.meters.readout_state();
         if self.meters.tick(dt) {
             self.push_meters(cx);
-            if self.meters.readout_state() != before {
-                cx.notify();
-            }
         }
     }
 
