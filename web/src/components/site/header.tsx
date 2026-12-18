@@ -18,7 +18,7 @@ export function Header({ locale, dict }: { locale: Locale; dict: Dictionary }) {
           href={localePath(locale, "/")}
           className="rounded-sm text-lg font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
         >
-          rust<span className="text-primary">daw</span>
+          Arp<span className="text-primary">eo</span>
         </Link>
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
           <nav aria-label={dict.nav.main}>
