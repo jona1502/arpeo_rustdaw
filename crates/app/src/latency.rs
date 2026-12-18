@@ -21,6 +21,7 @@
 
 use std::time::Duration;
 
+use rustdaw_engine::TempoTable;
 use rustdaw_model::PPQ;
 
 /// Zeitlage des Ausgabestreams zum Messzeitpunkt.
@@ -79,6 +80,18 @@ pub fn heard_tick(raw: u64, lag_micros: u64, bpm: f32) -> u64 {
     }
     let ticks = lag_micros as f64 * f64::from(bpm) * PPQ as f64 / 60_000_000.0;
     raw.saturating_sub(ticks.round() as u64)
+}
+
+/// Wie [`heard_tick`], aber mit der Tempo Tabelle des laufenden Plans (Tempo Wechsel und
+/// Rampen): `raw` wird in Samples der Tabelle gerechnet, die Laufzeit abgezogen und zurück in
+/// einen Tick gerechnet. Nie unter 0. Ohne Rate bleibt `raw` unverändert.
+pub fn heard_tick_in(raw: u64, lag_micros: u64, table: &TempoTable, sample_rate: u32) -> u64 {
+    if sample_rate == 0 {
+        return raw;
+    }
+    let lag_samples = (lag_micros as f64 * f64::from(sample_rate) / 1e6).round() as u64;
+    let sample = table.tick_to_sample(raw).saturating_sub(lag_samples);
+    table.sample_to_tick(sample).min(raw)
 }
 
 /// Hält den angezeigten Tick während der Wiedergabe monoton.
@@ -193,6 +206,50 @@ mod tests {
         assert_eq!(heard_tick(100, 1_000_000, 120.0), 0, "nie unter 0");
         assert_eq!(heard_tick(500, 10_000, f32::NAN), 500);
         assert_eq!(heard_tick(500, 10_000, 0.0), 500);
+    }
+
+    fn map_table(map: &rustdaw_model::TempoMap) -> rustdaw_engine::TempoTable {
+        let changes = crate::tempo_ramp::tempo_changes(map, PPQ);
+        rustdaw_engine::TempoTable::from_bpm(RATE, PPQ as u32, &changes)
+    }
+
+    /// Referenz: Sekunden der Position minus Laufzeit, zurück in Ticks (exakt, Modell).
+    fn reference(map: &rustdaw_model::TempoMap, raw: u64, lag: u64) -> u64 {
+        let secs = map.tick_to_seconds(rustdaw_model::Tick(raw)) - lag as f64 / 1e6;
+        map.seconds_to_tick(secs).0
+    }
+
+    #[test]
+    fn heard_tick_in_constant_tempo_matches_the_bpm_form() {
+        let map = rustdaw_model::TempoMap::new(120.0, rustdaw_model::TimeSig::COMMON);
+        let table = map_table(&map);
+        assert_eq!(
+            heard_tick_in(10_000, 100_000, &table, RATE),
+            heard_tick(10_000, 100_000, 120.0)
+        );
+        assert_eq!(heard_tick_in(100, 1_000_000, &table, RATE), 0);
+    }
+
+    #[test]
+    fn heard_tick_in_follows_a_tempo_change_and_a_ramp() {
+        use rustdaw_model::{TempoCurve, Tick};
+        let mut map = rustdaw_model::TempoMap::new(120.0, rustdaw_model::TimeSig::COMMON);
+        map.set_tempo(Tick(3_840), 60.0);
+        map.set_tempo(Tick(7_680), 180.0);
+        map.set_curve(Tick(3_840), TempoCurve::Linear);
+        let table = map_table(&map);
+        for raw in [1_000u64, 3_900, 5_000, 7_000, 7_700, 12_000] {
+            for lag in [0u64, 20_000, 120_000, 400_000] {
+                let got = heard_tick_in(raw, lag, &table, RATE);
+                let want = reference(&map, raw, lag);
+                assert!(
+                    got.abs_diff(want) <= 1,
+                    "raw {raw} lag {lag}: {got} statt {want}"
+                );
+            }
+        }
+        // Über den Wechsel hinweg: bei 60 bpm ist dieselbe Zeit nur halb so viele Ticks.
+        assert!(heard_tick_in(3_900, 100_000, &table, RATE) > 3_900 - 192);
     }
 
     #[test]

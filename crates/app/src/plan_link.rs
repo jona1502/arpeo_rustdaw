@@ -28,7 +28,7 @@
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use rustdaw_engine::{Command, CommandSender, Plan, PlanTrack, PlanTrackValue};
+use rustdaw_engine::{Command, CommandSender, Plan, PlanTrack, PlanTrackValue, TempoTable};
 use rustdaw_model::TrackId;
 
 use crate::insert_sync::{InsertMirror, TrackInserts};
@@ -96,6 +96,8 @@ pub struct PlanInbox {
     live: Vec<(usize, PlanTrackValue)>,
     /// Ids der Spuren des zuletzt übergebenen Plans.
     tracks: Vec<TrackId>,
+    /// Tempo Tabelle und Rate des zuletzt übergebenen Plans, für die Anzeige der Position.
+    tempo: Option<(TempoTable, u32)>,
     /// Bekommt die Rate jeder neu eingehängten Engine.
     rate_listener: Option<Box<dyn FnMut(u32)>>,
     /// Abgleich der Inserts mit der Engine.
@@ -114,6 +116,7 @@ pub fn plan_channel() -> (PlanOutbox, PlanInbox) {
             pending: None,
             live: Vec::new(),
             tracks: Vec::new(),
+            tempo: None,
             rate_listener: None,
             inserts: InsertMirror::new(),
             master: MasterMirror::new(),
@@ -170,9 +173,11 @@ impl PlanInbox {
         let delivered = match self.pending.take() {
             Some((mut plan, tracks)) => {
                 let id = plan.id;
+                let tempo = (plan.tempo.clone(), plan.sample_rate);
                 self.inserts.assign(&mut plan, &tracks);
                 match tx.set_plan(plan) {
                     Ok(()) => {
+                        self.tempo = Some(tempo);
                         self.inserts.delivered(&tracks);
                         self.tracks = tracks;
                         Some(id)
@@ -227,6 +232,11 @@ impl PlanInbox {
         self.master.reconcile(tx);
     }
 
+    /// Tempo Tabelle des Plans, den die Engine zuletzt bekam, und seine Rate. Ohne Plan `None`.
+    pub fn tempo(&self) -> Option<(&TempoTable, u32)> {
+        self.tempo.as_ref().map(|(t, r)| (t, *r))
+    }
+
     /// Die Insert Kette der Spur, `None` ohne Kette.
     pub fn insert_chain(&self, track: TrackId) -> Option<usize> {
         self.inserts.chain_of(track)
@@ -277,6 +287,20 @@ mod tests {
 
     fn plan(id: u32) -> Box<Plan> {
         Box::new(Plan::new(id, 48_000))
+    }
+
+    #[test]
+    fn the_inbox_keeps_the_tempo_of_the_delivered_plan() {
+        let (out, mut inbox) = plan_channel();
+        let (mut tx, _rx) = command_queue(48_000.0);
+        assert!(inbox.tempo().is_none());
+        let mut p = plan(1);
+        p.tempo = rustdaw_engine::TempoTable::constant(12.5);
+        let want = p.tempo.clone();
+        out.send(p);
+        inbox.deliver(&mut tx);
+        let (table, rate) = inbox.tempo().unwrap();
+        assert_eq!((table, rate), (&want, 48_000));
     }
 
     #[test]
