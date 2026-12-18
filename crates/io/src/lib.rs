@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::Path;
 
 mod diskstream;
+mod streampool;
 mod streamresample;
 mod symstream;
 mod write;
