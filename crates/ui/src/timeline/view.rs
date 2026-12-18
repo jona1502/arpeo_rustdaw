@@ -41,7 +41,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, anchored, deferred, div, px,
 };
-use rustdaw_model::{ClipId, LaneId, Project, Rgb, SectionId, Tick, TrackId};
+use rustdaw_model::{AutoLane, ClipId, LaneId, Project, Rgb, SectionId, Tick, TrackId};
 use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
@@ -419,6 +419,8 @@ pub struct TimelineView {
     lane_drag: Option<autolane::LaneDrag>,
     /// Wert unter dem Zeiger in einer Automation Zeile.
     lane_hover: Option<(LaneId, LaneTip)>,
+    /// Lanes mit laufender Aufnahme samt der neuen Strecke (Vorschau, nicht im Projekt).
+    lane_recording: Vec<AutoLane>,
     /// Die Tempo Spur ist an.
     tempo_on: bool,
     /// Laufender Zug an einem Tempo Punkt, die Karte des Projekts bleibt bis zum Loslassen.
@@ -538,6 +540,7 @@ impl TimelineView {
             lane_sel: None,
             lane_drag: None,
             lane_hover: None,
+            lane_recording: Vec::new(),
             tempo_on: false,
             tempo_drag: None,
             chord_on: false,
@@ -623,6 +626,16 @@ impl TimelineView {
         self.retain_lane_selection();
         self.scroll_y = self.clamped_scroll(self.scroll_y);
         cx.notify();
+    }
+
+    /// Setzt die Vorschau der laufenden Aufnahme von Automation: die Lanes mit der neuen Strecke
+    /// darin. Sie gelten beim Zeichnen statt der Lanes des Projekts, das sich nicht ändert. Leer
+    /// beendet die Vorschau. Meldet kein Ereignis und zeichnet nur bei einer Änderung neu.
+    pub fn set_lane_recording(&mut self, lanes: Vec<AutoLane>, cx: &mut Context<Self>) {
+        if self.lane_recording != lanes {
+            self.lane_recording = lanes;
+            cx.notify();
+        }
     }
 
     /// Tauscht die Quelle der Wellenformen, etwa gegen die Spitzenwerte importierter Dateien.

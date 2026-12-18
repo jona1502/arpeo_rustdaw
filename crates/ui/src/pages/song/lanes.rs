@@ -9,10 +9,10 @@
 use super::*;
 use crate::history::Edit;
 use crate::song::lane_rows::{LaneMenu, LaneMenuPick};
-use crate::timeline::autolane::toggle_mode;
-use crate::timeline::autolane_edit::{add_lane_edit, remove_lane_edit};
+use crate::timeline::autolane::cycle_mode;
+use crate::timeline::autolane_edit::{RecordLaneEdit, add_lane_edit, remove_lane_edit};
 use crate::timeline::lane_target::{LaneOwner, lanes_of, owner_of};
-use rustdaw_model::{AutoTarget, LaneId};
+use rustdaw_model::{AutoLane, AutoTarget, LaneId};
 
 impl SongPage {
     /// Ob die Automation Zeilen der Spur gezeigt werden.
@@ -40,12 +40,30 @@ impl SongPage {
         self.sync_rows(cx);
     }
 
+    /// Wendet eine fertige Strecke der Aufnahme von Automation an und meldet sie der Shell: ein
+    /// Durchlauf ist ein Undo Schritt ([`RecordLaneEdit`]). Die Zeitleiste bekommt den neuen
+    /// Stand, die Revision steigt, damit der Song mit der neuen Lane als Plan an die app geht.
+    pub fn apply_recorded_lane(&mut self, edit: LaneEdit, cx: &mut Context<Self>) {
+        let edit = RecordLaneEdit(edit);
+        edit.apply_project(&mut self.project);
+        cx.emit(SongEvent::RecordLane(Box::new(edit)));
+        self.project_edited(cx);
+    }
+
     /// Wendet den Edit der Zeitleiste an, meldet ihn der Shell für die Historie und gibt der
     /// Zeitleiste den neuen Stand.
     pub(super) fn apply_lane_edit(&mut self, edit: LaneEdit, cx: &mut Context<Self>) {
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::LaneEdit(Box::new(edit)));
         self.project_edited(cx);
+    }
+
+    /// Gibt der Zeitleiste die Vorschau der laufenden Aufnahme von Automation: die Lanes mit der
+    /// neuen Strecke darin. Das Projekt, die Revision und die Historie bleiben unberührt, es
+    /// entsteht auch kein Plan. Eine leere Liste beendet die Vorschau.
+    pub fn set_lane_recording(&mut self, lanes: Vec<AutoLane>, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_lane_recording(lanes, cx));
     }
 
     /// Zeigt oder verbirgt die Automation Zeilen des Masters (Ansicht, ohne Undo).
@@ -79,8 +97,9 @@ impl SongPage {
         self.project_edited(cx);
     }
 
-    /// Schaltet den Modus der Lane zwischen Aus und Lesen um.
-    pub fn toggle_lane_mode(&mut self, owner: LaneOwner, lane: LaneId, cx: &mut Context<Self>) {
+    /// Schaltet den Modus der Lane weiter: Lesen, Touch, Latch, Write, Aus (siehe
+    /// [`cycle_mode`]).
+    pub fn cycle_lane_mode(&mut self, owner: LaneOwner, lane: LaneId, cx: &mut Context<Self>) {
         let Some(before) = lanes_of(&self.project, owner)
             .iter()
             .find(|l| l.id == lane)
@@ -88,7 +107,7 @@ impl SongPage {
         else {
             return;
         };
-        let after = toggle_mode(&before);
+        let after = cycle_mode(&before);
         self.apply_lane_edit(
             LaneEdit {
                 owner,
