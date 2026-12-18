@@ -23,6 +23,7 @@ pub mod freeze;
 pub mod input_channels;
 #[cfg(feature = "gui")]
 pub mod insert_model;
+pub mod insert_params;
 pub mod insert_sync;
 pub mod json;
 pub mod latency;
