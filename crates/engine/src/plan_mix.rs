@@ -90,6 +90,7 @@ use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
 use crate::meter::{ChunkStats, MeterWriter};
+use crate::monitor::{MonitorMask, mask_tracks};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{
     LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_LANES, Plan, PlanTarget,
@@ -110,7 +111,7 @@ pub const TAIL_FLOOR: f32 = 1e-6;
 
 /// Plan Spuren mit eigenem Fader und Meter. Spuren ab diesem Index spielen mit den festen
 /// Werten ihres Plans, ohne Rampe und ohne Meter.
-pub const PLAN_MIX_TRACKS: usize = 64;
+pub const PLAN_MIX_TRACKS: usize = 128;
 
 /// Dauer des Rueckgleitens vom Live Wert zur Kurve nach dem Ende eines Overrides, in ms.
 pub const OVERRIDE_RELEASE_MS: f32 = 50.0;
@@ -187,8 +188,24 @@ pub(crate) struct PlanMixer {
     /// Frames je Millisekunde, fuer die Haltezeit.
     frames_per_ms: f32,
     /// Reihenfolge der Busse im laufenden Stueck, aus `Plan::mix_order`, danach die uebrigen
-    /// Busse nach Index. Immer eine Anordnung von `0..PLAN_MIX_TRACKS`.
+    /// Busse nach Index. Die ersten `span` Eintraege sind immer eine Anordnung von `0..span`,
+    /// dahinter steht Altes.
     order: Box<[usize]>,
+    /// Wie viele Spuren das laufende Stueck rechnet: die des Plans (hoechstens
+    /// `PLAN_MIX_TRACKS`) und die, die im Stueck davor noch liefen und jetzt einmal aufgeraeumt
+    /// werden (Fader auf 0, Meter). Alles dahinter ist aufgeraeumt und kostet nichts, ein Projekt
+    /// mit 8 Spuren rechnet 8 Busse und nicht `PLAN_MIX_TRACKS`. [`PlanMixer::bus`] hebt den Wert
+    /// fuer einen Bus dahinter (Monitoring auf einer Spur, die der Plan nicht kennt).
+    span: usize,
+    /// Der Wert, den `span` im naechsten Stueck mindestens hat: die Spuren des Plans, dazu
+    /// [`PlanMixer::bus`].
+    next_span: usize,
+    /// Die Spuren davor koennen noch einen Meter mit Nachklang haben (der RMS gleitet). Hinter
+    /// dem Wert ist er auf 0.
+    meter_span: usize,
+    /// Ob eine Kette zum Loeschen ihrer Puffer ansteht (siehe `stale`), spart den Lauf ueber alle
+    /// Ketten in jedem Stueck.
+    stale_pending: bool,
     /// Ausgang je Spur im laufenden Stueck, `None` in die Summe.
     output: Box<[Option<usize>]>,
     /// Ob die Spur selbst Solo hat oder eine Solo Spur in sie ausgibt (Puffer fuer
@@ -265,6 +282,10 @@ impl PlanMixer {
             stale: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             frames_per_ms: ramp_frames_per_ms(sample_rate),
             order: (0..PLAN_MIX_TRACKS).collect(),
+            span: 0,
+            next_span: 0,
+            meter_span: 0,
+            stale_pending: false,
             output: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             soloed: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             feeds_solo: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
@@ -408,10 +429,11 @@ impl PlanMixer {
         chunk: usize,
         mut master: Option<&mut InsertChain>,
     ) {
-        self.lane_gain.fill(None);
-        self.lane_pan.fill(None);
-        self.lane_mute.fill(None);
-        self.lane_send.fill(None);
+        let span = self.span;
+        clear(&mut self.lane_gain, span);
+        clear(&mut self.lane_pan, span);
+        clear(&mut self.lane_mute, span);
+        clear(&mut self.lane_send, span * MAX_SENDS);
         self.master_gain = None;
         let Some((pos, frames)) = at else {
             self.advance_overrides(chunk);
@@ -550,14 +572,17 @@ impl PlanMixer {
     /// Weg an einem Solo haengen. Ein Plan, dessen `mix_order` nicht zu seinen Spuren passt
     /// (nicht normalisiert), laeuft nach Index und ohne Ausgaenge.
     fn wire(&mut self, plan: &Plan) {
+        let span = self.span;
         let mixed = plan.tracks.len().min(PLAN_MIX_TRACKS);
         let valid = plan.mix_order.len() == mixed;
-        for (i, out) in self.output.iter_mut().enumerate() {
+        // Ein Ziel hinter den Spuren des Plans gibt es nicht (`Plan::normalize` verwirft es), und
+        // sein Bus liefe nicht im Stueck.
+        for (i, out) in self.output.iter_mut().enumerate().take(span) {
             *out = plan
                 .tracks
                 .get(i)
                 .and_then(|t| t.output)
-                .filter(|&b| valid && b < PLAN_MIX_TRACKS);
+                .filter(|&b| valid && b < mixed);
         }
         let mut n = 0;
         if valid {
@@ -571,16 +596,16 @@ impl PlanMixer {
                 n += 1;
             }
         }
-        for (slot, i) in self.order.iter_mut().skip(n).zip(mixed..PLAN_MIX_TRACKS) {
+        for (slot, i) in self.order.iter_mut().skip(n).zip(mixed..span) {
             *slot = i;
         }
-        for (i, routes) in self.send_to.chunks_mut(MAX_SENDS).enumerate() {
+        for (i, routes) in self.send_to.chunks_mut(MAX_SENDS).enumerate().take(span) {
             for (k, route) in routes.iter_mut().enumerate() {
                 *route = plan
                     .tracks
                     .get(i)
                     .and_then(|t| t.sends.get(k).copied().flatten())
-                    .filter(|s| valid && s.target < PLAN_MIX_TRACKS)
+                    .filter(|s| valid && s.target < mixed)
                     .map(|s| (s.target, s.pre_fader));
             }
         }
@@ -593,12 +618,13 @@ impl PlanMixer {
             .iter_mut()
             .zip(self.feeds_solo.iter_mut())
             .enumerate()
+            .take(span)
         {
             let solo = plan.tracks.get(i).is_some_and(|t| t.solo);
             *up = solo;
             *down = solo;
         }
-        for k in 0..PLAN_MIX_TRACKS {
+        for k in 0..span {
             let Some(&i) = self.order.get(k) else { break };
             if let (Some(true), Some(Some(b))) =
                 (self.soloed.get(i).copied(), self.output.get(i).copied())
@@ -615,7 +641,7 @@ impl PlanMixer {
                 }
             }
         }
-        for k in (0..PLAN_MIX_TRACKS).rev() {
+        for k in (0..span).rev() {
             let Some(&i) = self.order.get(k) else {
                 continue;
             };
@@ -707,14 +733,24 @@ impl PlanMixer {
         chunk: usize,
         master: Option<&mut InsertChain>,
     ) {
+        // Die Spuren des Plans, dazu die des Stuecks davor, die nicht mehr im Plan sind: sie
+        // werden einmal aufgeraeumt (Fader und Sends auf 0, Meter), danach kosten sie nichts.
+        let span = plan.tracks.len().min(PLAN_MIX_TRACKS);
+        self.span = span.max(self.next_span);
+        self.next_span = span;
+        let span = self.span;
         self.eval_lanes(plan, at, chunk, master);
         let solo = plan.tracks.iter().any(|t| t.solo);
-        for (i, route) in self.route.iter_mut().enumerate() {
+        for (i, route) in self.route.iter_mut().enumerate().take(span) {
             *route = plan.tracks.get(i).and_then(|t| t.inserts);
         }
         self.wire(plan);
-        for (i, ((fl, fr), &had_content)) in
-            self.faders.iter_mut().zip(self.content.iter()).enumerate()
+        for (i, ((fl, fr), &had_content)) in self
+            .faders
+            .iter_mut()
+            .zip(self.content.iter())
+            .enumerate()
+            .take(span)
         {
             let on_solo_path = self.soloed.get(i).copied() == Some(true)
                 || self.feeds_solo.get(i).copied() == Some(true);
@@ -806,8 +842,8 @@ impl PlanMixer {
                 }
             }
         }
-        self.used.fill(false);
-        self.content.fill(false);
+        clear(&mut self.used, span);
+        clear(&mut self.content, span);
     }
 
     /// Merkt, dass die Spur im laufenden Stueck Inhalt hat, ohne in ihren Bus zu mischen (der
@@ -838,10 +874,26 @@ impl PlanMixer {
     /// geleert. `None` fuer Spuren ab `PLAN_MIX_TRACKS`.
     pub(crate) fn bus(&mut self, track: usize, n: usize) -> Option<(&mut [f32], &mut [f32])> {
         let n = n.min(NOTE_BLOCK);
-        let used = self.used.get_mut(track)?;
         let at = track.checked_mul(NOTE_BLOCK)?;
         let l = self.bus_l.get_mut(at..at + n)?;
         let r = self.bus_r.get_mut(at..at + n)?;
+        if track >= self.span {
+            // Ein Bus hinter den Spuren des Stuecks (Monitoring einer Spur, die der Plan nicht
+            // kennt): er laeuft mit, die Plaetze dazwischen in Index Reihenfolge, und wird im
+            // naechsten Stueck wieder aufgeraeumt.
+            for (k, slot) in self
+                .order
+                .iter_mut()
+                .enumerate()
+                .take(track + 1)
+                .skip(self.span)
+            {
+                *slot = k;
+            }
+            self.span = track + 1;
+            self.next_span = self.next_span.max(self.span);
+        }
+        let used = self.used.get_mut(track)?;
         if !*used {
             l.fill(0.0);
             r.fill(0.0);
@@ -855,9 +907,9 @@ impl PlanMixer {
 
     /// Mischt den Eingang des Monitorings in den Bus jeder Spur, deren Bit in `mask` steht
     /// (ADR 0027). Der Bus laeuft danach wie jeder andere durch Kette, Fader, Mute und Solo.
-    pub(crate) fn add_input(&mut self, mask: u64, in_l: &[f32], in_r: &[f32]) {
+    pub(crate) fn add_input(&mut self, mask: MonitorMask, in_l: &[f32], in_r: &[f32]) {
         let n = in_l.len().min(in_r.len());
-        for track in (0..PLAN_MIX_TRACKS).filter(|t| mask & (1u64 << t) != 0) {
+        for track in mask_tracks(mask) {
             if let Some((bl, br)) = self.bus(track, n) {
                 for (d, s) in bl.iter_mut().zip(in_l) {
                     *d += s;
@@ -891,6 +943,10 @@ impl PlanMixer {
             stale,
             frames_per_ms,
             order,
+            span,
+            next_span: _,
+            meter_span: _,
+            stale_pending,
             output,
             soloed: _,
             feeds_solo: _,
@@ -913,7 +969,7 @@ impl PlanMixer {
         } = self;
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
-        for &i in order.iter() {
+        for &i in order.iter().take(*span) {
             let (Some(&is_used), Some(&chain_no), Some(&target), Some((fl, fr)), Some(stats)) = (
                 used.get(i),
                 route.get(i),
@@ -990,6 +1046,7 @@ impl PlanMixer {
                             *asleep = true;
                             chain.reset_light();
                             *stale = true;
+                            *stale_pending = true;
                         }
                     }
                 }
@@ -1038,26 +1095,40 @@ impl PlanMixer {
             }
         }
         // Puffer eingeschlafener Ketten nach und nach loeschen, nie alle in einem Stueck.
-        let mut budget = BUFFER_RESETS_PER_CHUNK;
-        for ((ch, stale), &asleep) in chains.iter_mut().zip(stale.iter_mut()).zip(asleep.iter()) {
-            if budget == 0 {
-                break;
+        // Der Lauf ueber alle Ketten nur, wenn eine ansteht. Er hoert erst auf, wenn er ohne
+        // Abbruch durch ist (dann steht keine mehr an).
+        if *stale_pending {
+            let mut budget = BUFFER_RESETS_PER_CHUNK;
+            let mut cut = false;
+            for ((ch, stale), &asleep) in chains.iter_mut().zip(stale.iter_mut()).zip(asleep.iter())
+            {
+                if budget == 0 {
+                    cut = true;
+                    break;
+                }
+                if *stale && asleep {
+                    ch.reset_buffers();
+                    *stale = false;
+                    budget -= 1;
+                }
             }
-            if *stale && asleep {
-                ch.reset_buffers();
-                *stale = false;
-                budget -= 1;
-            }
+            *stale_pending = cut;
         }
     }
 
     /// Schreibt die seit dem letzten Aufruf gesammelten Werte in die Meter der Plan Spuren, als
     /// ein Stueck von `frames` Frames. Spuren ohne Signal messen Stille.
     pub(crate) fn commit_meters(&mut self, meters: &mut MeterWriter, frames: usize) {
-        for (i, stats) in self.stats.iter_mut().enumerate() {
-            meters.commit_plan(i, stats, frames);
+        // Die Spuren des Stuecks und die davor, deren Meter noch ausklingt.
+        let end = self.span.max(self.meter_span);
+        let mut live = 0;
+        for (i, stats) in self.stats.iter_mut().enumerate().take(end) {
+            if meters.commit_plan(i, stats, frames) {
+                live = i + 1;
+            }
             *stats = ChunkStats::default();
         }
+        self.meter_span = live;
     }
 }
 
@@ -1202,6 +1273,13 @@ fn db_gain(db: f32, max: f32) -> f32 {
 
 /// Setzt `slot` auf `value`, wenn es ihn gibt und noch nichts drin steht: je Ziel gilt die erste
 /// Lane.
+/// Setzt die ersten `n` Eintraege auf den Standardwert (`None`, `false`), der Rest bleibt.
+fn clear<T: Default>(slice: &mut [T], n: usize) {
+    for v in slice.iter_mut().take(n) {
+        *v = T::default();
+    }
+}
+
 fn set_first<T>(slot: Option<&mut Option<T>>, value: T) {
     if let Some(slot) = slot
         && slot.is_none()
@@ -1349,6 +1427,46 @@ mod tests {
 
     fn count(m: &PlanMixer) -> usize {
         m.override_len
+    }
+
+    fn plan_of(tracks: usize) -> Plan {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); tracks];
+        p
+    }
+
+    #[test]
+    fn only_the_tracks_of_the_plan_run_and_lost_ones_are_cleaned_up_once() {
+        let mut m = PlanMixer::new(48_000.0);
+        let mut p = plan_of(8);
+        m.begin(&p);
+        assert_eq!(m.span, 8, "ein Plan mit 8 Spuren rechnet 8 Busse");
+        p = plan_of(PLAN_MIX_TRACKS + 5);
+        m.begin(&p);
+        assert_eq!(m.span, PLAN_MIX_TRACKS, "nie mehr als der Mixer fasst");
+        p = plan_of(8);
+        m.begin(&p);
+        assert_eq!(
+            m.span, PLAN_MIX_TRACKS,
+            "die verlorenen Spuren werden aufgeraeumt"
+        );
+        m.begin(&p);
+        assert_eq!(m.span, 8, "danach kosten sie nichts");
+    }
+
+    #[test]
+    fn a_bus_past_the_span_runs_along_and_is_cleaned_up_in_the_next_chunk() {
+        let mut m = PlanMixer::new(48_000.0);
+        let p = plan_of(4);
+        m.begin(&p);
+        assert!(m.bus(20, 16).is_some());
+        assert_eq!(m.span, 21);
+        assert_eq!(&m.order[..21], &(0..21).collect::<Vec<_>>()[..]);
+        m.begin(&p);
+        assert_eq!(m.span, 21, "aufgeraeumt wird im naechsten Stueck");
+        assert!(m.used.iter().all(|&u| !u));
+        m.begin(&p);
+        assert_eq!(m.span, 4);
     }
 
     #[test]
