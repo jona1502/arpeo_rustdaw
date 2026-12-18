@@ -48,6 +48,8 @@ pub struct TransportBarProps<'a> {
     pub paused: bool,
     /// Position des Abspielkopfs, derselbe Tick, den die Zeitleiste zeichnet.
     pub playhead: Tick,
+    /// Tempo der Tempo Karte an der Abspielposition (ADR 0041), siehe [`shown_bpm`].
+    pub bpm_at_playhead: f32,
     /// Aktive Seite für den Umschalter.
     pub page: Page,
     /// Welche Docks sichtbar sind.
@@ -60,6 +62,17 @@ pub struct TransportBarProps<'a> {
     pub compact: bool,
     /// Ob der Vollbild Mixer offen ist, der Knopf Mixer leuchtet dann im Akzent.
     pub full_mixer: bool,
+}
+
+/// Das Tempo der Anzeige: das der Karte an der Abspielposition, wenn es endlich ist, sonst das
+/// bestätigte Tempo der Engine. Am Songanfang gilt immer das Tempo der Engine, es ist der Punkt bei
+/// Tick 0.
+pub fn shown_bpm(engine: f32, at_playhead: f32, playhead: Tick) -> f32 {
+    if playhead == Tick::ZERO || !at_playhead.is_finite() {
+        engine
+    } else {
+        at_playhead
+    }
 }
 
 /// Zeichnet die Transportleiste.
@@ -205,7 +218,11 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
             div()
                 .text_size(px(FONT_TITLE))
                 .font_features(tabular_nums())
-                .child(bpm_text(props.transport.bpm)),
+                .child(bpm_text(shown_bpm(
+                    props.transport.bpm,
+                    props.bpm_at_playhead,
+                    props.playhead,
+                ))),
         );
     let tempo = anchored_below(
         tempo,
@@ -448,4 +465,16 @@ fn dock_button(
                     .child(label),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_display_follows_the_tempo_map_away_from_the_start() {
+        assert_eq!(shown_bpm(120.0, 90.0, Tick(3840)), 90.0);
+        assert_eq!(shown_bpm(120.0, 90.0, Tick::ZERO), 120.0, "Anfang: Engine");
+        assert_eq!(shown_bpm(120.0, f32::NAN, Tick(3840)), 120.0);
+    }
 }

@@ -47,6 +47,14 @@ pub const HEADER_H: f32 = SECTION_TOP + SECTION_H;
 /// Höhe der Akkord Spur (erkannte Akkorde der Bezugsspur) unter den Sektionen. Sie vergrößert
 /// den Kopfbereich der Zeitleiste und der Spurliste nur, solange sie eingeschaltet ist.
 pub const CHORD_LANE_H: f32 = 20.0;
+/// Höhe der Tempo Spur (Tempo Punkte und Taktart Wechsel, ADR 0041) unter der Akkord Spur. Sie
+/// vergrößert den Kopfbereich der Zeitleiste und der Spurliste nur, solange sie eingeschaltet
+/// ist.
+pub const TEMPO_LANE_H: f32 = 52.0;
+/// Höhe des Streifens für Taktart Wechsel am unteren Rand der Tempo Spur.
+pub const TEMPO_SIG_H: f32 = 12.0;
+/// Rand oben und unten um die Tempo Linie in der Tempo Spur.
+pub const TEMPO_PAD: f32 = 7.0;
 /// Lücke zwischen zwei Sektionsblöcken (Entwurf: Block endet bei x=864, nächster beginnt 866).
 pub const SECTION_GAP: f32 = 2.0;
 /// Eckenradius der Sektionsblöcke.

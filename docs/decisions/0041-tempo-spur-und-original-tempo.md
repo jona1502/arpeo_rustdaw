@@ -95,6 +95,17 @@ Menü "Clip an Projekt Tempo anpassen" setzt `follow` und `source_bpm` (statt Da
 5. `ui`: `WarpEdit`, Clip Menü, "Original Tempo" Feld. Danach Tempo Spur mit `TempoEdit` (Spur B).
 6. Aufräumen des Caches (nach Alter und Größe).
 
+## Umgesetzt Tempo Spur
+
+Stand 18.12.2026, `ui` (Spur B), ohne Änderung an `model`, `protocol` und `engine`.
+
+* **Streifen** `timeline/tempolane.rs` (Logik ohne gpui) und `timeline/view/tempolane.rs` (Ansicht): unter der Akkord Spur, über der Master Spur, `TEMPO_LANE_H` 52 Pixel mit 12 Pixel Streifen für Taktart Wechsel. Aus dem Menü Ansicht oder der Befehlspalette "Tempo Spur anzeigen" (`view.toggle_tempo_track`) ein und ausblendbar, standardmäßig aus. Die Spurliste rückt mit (`header_height(chord, tempo, master)`).
+* **Zeichnung:** Punkte mit Zahl, Linie waagrecht mit Sprung bei Step, schräg bei Linear. Maßstab aus Minimum und Maximum der Punkte (mindestens 20 BPM Spanne). Mit nur dem Punkt bei Tick 0 steht der Hinweis "Doppelklick setzt einen Tempo Punkt".
+* **Bedienung:** Doppelklick ins Leere setzt einen Punkt (Raster, Tempo wie dort gültig), Doppelklick auf einen Punkt öffnet die Zahleneingabe (Komma oder Punkt, 20 bis 400), Ziehen ändert das Tempo in ganzen BPM, Alt+Ziehen verschiebt den Punkt in der Zeit (Raster, nicht auf belegte Ticks und nicht auf Tick 0, der Punkt bei Tick 0 bleibt zeitlich fest), Escape bricht einen Zug ab. Rechtsklick auf einen Punkt: Step, Linear (nicht beim letzten Punkt), Löschen (nicht bei Tick 0). Rechtsklick auf einen Taktart Marker oder eine freie Stelle: Taktart ab diesem Takt (2/4 bis 12/8) und "Wechsel entfernen" (nicht bei Takt 1). Ein einfacher Klick ins Leere setzt den Abspielkopf.
+* **Undo:** `TempoEdit { before, after }`. Ein Zug ist ein Edit beim Loslassen, das Projekt der Seite bleibt bis dahin unberührt.
+* **Weg zur Engine:** Die Karte liegt in `Project::tempo_map` der Song Seite und geht mit jedem Stand des Songs (`SongSnapshot`) an die app, dort baut `plan_build` die `TempoTable`. Das Tempo bei Tick 0 zeigt zusätzlich die Transportleiste: `TempoEdit::apply` und `revert` erzeugen dafür `Command::SetTempo` (nur wenn sich der Wert bei Tick 0 ändert), die Shell schickt es nach dem Aufzeichnen ohne zweiten Historien Schritt. Umgekehrt zieht `SongPage::set_tempo` den Punkt bei Tick 0 nach, wenn die Transportleiste ein neues Tempo meldet. `build_snapshot` setzt Tick 0 weiter auf das Tempo der Transportleiste, beide stimmen damit überein.
+* **Transportleiste:** zeigt das Tempo der Karte an der Abspielposition, am Songanfang das bestätigte Tempo der Engine.
+
 ## Offen (Fragen an Spur A)
 
 * `Warp` als `Option` am Audio Clip (Vorschlag) oder `source_bpm: Option<f64>` direkt? Die direkte Form ist einfacher, die Struktur trägt aber M5 besser.

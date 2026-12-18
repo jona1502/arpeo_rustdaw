@@ -38,7 +38,7 @@ use crate::commands::{
     VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
     VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
     VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
+    VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -109,6 +109,7 @@ use crate::theme::{Theme, ThemeMode};
 use crate::timeline::edit::resize_edit;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::loading::LOAD_FRAME;
+use crate::timeline::tempolane::TempoEdit;
 use crate::timeline::viewport::Snap;
 use crate::transients::TransientDetector;
 use crate::transport::{TogglePlay, TransportState};
@@ -484,6 +485,18 @@ impl ShellState {
         self.send(cmd);
     }
 
+    /// Zeichnet eine Änderung der Tempo Karte auf (schon am Projekt angewendet). Ändert sich das
+    /// Tempo bei Tick 0, bekommt die Engine es als `SetTempo`, ohne zweiten Schritt in der
+    /// Historie: die Transportleiste zeigt dann dasselbe wie die Karte. Die übrigen Punkte
+    /// gehen mit dem nächsten Stand des Songs an die app.
+    pub fn record_tempo(&mut self, edit: TempoEdit) {
+        let start = edit.after.tempo_at(Tick::ZERO) as f32;
+        self.history.push(edit);
+        if start != self.transport.bpm {
+            self.send(self.transport.set_bpm(start));
+        }
+    }
+
     /// Wie [`ShellState::set_bpm`], dazu die Ausrichtung der Clips (schon am Projekt angewendet)
     /// als derselbe Schritt der Historie. Bleibt das Tempo gleich, ist es nur die Ausrichtung.
     pub fn set_bpm_and_align(&mut self, bpm: f32, clips: GroupClipEdit) {
@@ -773,6 +786,10 @@ impl Shell {
                 }
                 SongEvent::AudioImported(paths) => shell.on_audio_imported(paths, cx),
                 SongEvent::Arrange(edit) => shell.state.record(edit.clone()),
+                SongEvent::TempoEdit(edit) => {
+                    shell.state.record_tempo((**edit).clone());
+                    shell.forward_events(cx);
+                }
                 SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
@@ -2150,6 +2167,9 @@ impl Shell {
             VIEW_TOGGLE_CHORD_TRACK if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.toggle_chord_lane(cx)),
+            VIEW_TOGGLE_TEMPO_TRACK if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.toggle_tempo_lane(cx)),
             EDIT_SPLIT_TRANSIENTS if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.split_at_transients(cx)),
@@ -3259,6 +3279,10 @@ impl Render for Shell {
                 play_waiting: self.state.play_waiting(),
                 paused: self.state.paused(),
                 playhead: self.song_page.read(cx).playhead_at(Instant::now(), cx),
+                bpm_at_playhead: {
+                    let page = self.song_page.read(cx);
+                    page.tempo_at(page.playhead_at(Instant::now(), cx))
+                },
                 page: self.page,
                 docks: self.docks,
                 snap: self.song_page.read(cx).snap(cx),

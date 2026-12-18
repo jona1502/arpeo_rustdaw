@@ -29,7 +29,7 @@ use gpui::{
 use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
-use crate::design::{CHORD_LANE_H, RULER_H, TRACK_HEADER_H};
+use crate::design::{CHORD_LANE_H, RULER_H, TEMPO_LANE_H, TRACK_HEADER_H};
 use crate::history::{
     AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
 };
@@ -85,6 +85,7 @@ use crate::timeline::editmode::EditMode;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
 use crate::timeline::overview_strip::{OverviewEvent, OverviewStrip};
+use crate::timeline::tempolane::TempoEdit;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
 use crate::timeline::view::{FilesDropped, TimelineEvent, TimelineView};
 use crate::timeline::viewport::Snap;
@@ -97,6 +98,7 @@ mod align;
 mod chords;
 mod freeze;
 mod master;
+mod tempo;
 mod transients;
 
 /// Ereignis der Song Seite an die Shell.
@@ -131,6 +133,10 @@ pub enum SongEvent {
     /// Die Seite hat eine Sektion angelegt, geändert oder gelöscht (Zeitleiste).
     /// Der Edit ist schon angewendet.
     Arrange(ArrangeEdit),
+    /// Die Seite hat die Tempo Karte geändert (Tempo Spur). Der Edit ist schon angewendet. Die
+    /// Shell zeichnet ihn auf und gleicht das Tempo der Transportleiste (Punkt bei Tick 0) ab, die
+    /// Karte selbst geht mit dem nächsten Stand des Songs an die app.
+    TempoEdit(Box<TempoEdit>),
     /// Die Seite hat eine Spur umbenannt, gelöscht, dupliziert oder verschoben. Der Edit ist
     /// schon angewendet.
     Manage(Box<TrackManageEdit>),
@@ -2055,6 +2061,13 @@ impl SongPage {
             }
             TimelineEvent::ViewportChanged(_) => {}
             TimelineEvent::Arrange(request) => self.apply_arrange(request.clone(), cx),
+            // Die Zeitleiste hat die Karte in ihrer Kopie schon geändert, das Projekt der Seite
+            // folgt. Das Tempo bei Tick 0 gleicht die Shell mit der Transportleiste ab.
+            TimelineEvent::TempoEdit(edit) => {
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::TempoEdit(edit.clone()));
+                self.project_edited(cx);
+            }
             // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
             // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
             TimelineEvent::Edit(edit) => {
@@ -2123,7 +2136,13 @@ impl Render for SongPage {
         let border = Hsla::from(t.border);
         // Bei eingeschalteter Akkord Spur ist der Kopf der Zeitleiste um sie höher, die Zeilen der
         // Spurliste rücken mit.
-        let header_h = TRACK_HEADER_H + if self.chord_on { CHORD_LANE_H } else { 0.0 };
+        let header_h = TRACK_HEADER_H
+            + if self.chord_on { CHORD_LANE_H } else { 0.0 }
+            + if self.timeline.read(cx).tempo_lane_on() {
+                TEMPO_LANE_H
+            } else {
+                0.0
+            };
         let cols = self.column_widths();
         let header =
             track_list::header(&t, header_h, self.insert_window, self.send_window, cols, cx);

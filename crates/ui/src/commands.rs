@@ -145,6 +145,9 @@ pub const VIEW_TOGGLE_TRANSIENTS: CommandId = CommandId("view.toggle_transients"
 /// Kennung: die Akkord Spur (erkannte Akkorde der Bezugsspur) in der Zeitleiste zeigen oder
 /// ausblenden.
 pub const VIEW_TOGGLE_CHORD_TRACK: CommandId = CommandId("view.toggle_chord_track");
+/// Kennung: die Tempo Spur (Tempo Punkte und Taktart Wechsel, ADR 0041) in der Zeitleiste zeigen
+/// oder ausblenden.
+pub const VIEW_TOGGLE_TEMPO_TRACK: CommandId = CommandId("view.toggle_tempo_track");
 /// Kennung: die Master Spur (Lautstärke und Inserts des Masters) ganz oben in der Spurliste
 /// zeigen oder ausblenden.
 /// Kennung: die gewählten Audio Clips an ihren Transienten teilen.
@@ -208,7 +211,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 61] = [
+    const DEFAULTS: [CommandInfo; 62] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -368,6 +371,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: VIEW_TOGGLE_CHORD_TRACK,
             title: "Akkord Spur anzeigen",
+            category: "Ansicht",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: VIEW_TOGGLE_TEMPO_TRACK,
+            title: "Tempo Spur anzeigen",
             category: "Ansicht",
             default_keys: &[],
         },
@@ -929,6 +938,17 @@ mod tests {
         assert_eq!(info.category, "Ansicht");
         assert!(info.default_keys.is_empty());
         assert!(search(&r, "akkord spur").contains(&VIEW_TOGGLE_CHORD_TRACK));
+    }
+
+    #[test]
+    fn default_registry_has_the_tempo_track_toggle_without_keys() {
+        let r = default_registry();
+        let info = r.get(VIEW_TOGGLE_TEMPO_TRACK).expect("Befehl fehlt");
+        assert_eq!(info.id.as_str(), "view.toggle_tempo_track");
+        assert_eq!(info.title, "Tempo Spur anzeigen");
+        assert_eq!(info.category, "Ansicht");
+        assert!(info.default_keys.is_empty());
+        assert!(search(&r, "tempo spur").contains(&VIEW_TOGGLE_TEMPO_TRACK));
     }
 
     #[test]

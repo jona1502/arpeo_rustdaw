@@ -74,7 +74,17 @@ impl TimelineView {
 
     /// Ob ein Punkt bei `y` in der sichtbaren Akkord Spur liegt.
     pub(super) fn is_chord_lane(&self, y: f32) -> bool {
-        self.chord_on && lane_contains(y, self.header_h() - self.master_lane_h, CHORD_LANE_H)
+        let tempo_h = if self.tempo_on {
+            crate::design::TEMPO_LANE_H
+        } else {
+            0.0
+        };
+        self.chord_on
+            && lane_contains(
+                y,
+                self.header_h() - self.master_lane_h - tempo_h,
+                CHORD_LANE_H,
+            )
     }
 
     /// Ob die Master Spur an ist.

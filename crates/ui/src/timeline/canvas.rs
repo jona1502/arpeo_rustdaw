@@ -35,7 +35,8 @@ use gpui::{
     font, point, px, quad, size, transparent_black,
 };
 use rustdaw_model::{
-    Clip, ClipContent, ClipId, Fades, Project, Rgb, Tick, TimeSig, Track, TrackId, TrackKind,
+    Clip, ClipContent, ClipId, Fades, Project, Rgb, TempoCurve, TempoMap, Tick, TimeSig, Track,
+    TrackId, TrackKind,
 };
 
 use super::arrange::ArrangePreview;
@@ -58,6 +59,7 @@ use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
 use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window};
 use super::rows::{ROW_SEPARATOR_H, RowHeights, RowLayout, group_end_rows, separator_height};
 use super::scissors::Cut;
+use super::tempolane::{EMPTY_HINT, POINT_R, Scale as TempoScale, sig_strip_top};
 use super::transients::TransientMap;
 use super::viewport::{GridKind, Snap, Viewport};
 use crate::assets::FONT_FAMILY;
@@ -66,7 +68,8 @@ use crate::design::{
     CHORD_LANE_H, CLIP_RADIUS, CLIP_SELECTED_BORDER, FONT_LABEL, FONT_RULER, FONT_SMALL, HEADER_H,
     MARKER_LANE_H, MARKER_LANE_TOP, NOTE_H, PLAYHEAD_TRI_H, PLAYHEAD_TRI_TOP, PLAYHEAD_TRI_W,
     PLAYHEAD_W, RULER_H, RULER_LABEL_CY, RULER_TICK_H, RULER_TICK_TOP, SECTION_H, SECTION_RADIUS,
-    SECTION_TEXT_X, SECTION_TOP, SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X,
+    SECTION_TEXT_X, SECTION_TOP, SECTION_TRI_H, SECTION_TRI_W, SECTION_TRI_X, TEMPO_LANE_H,
+    TEMPO_SIG_H,
 };
 use crate::song::clip_load::{ClipLoad, ClipLoads};
 use crate::song::import::armed_audio_tracks;
@@ -144,6 +147,21 @@ pub struct TimelineInput {
     pub frozen: Arc<HashSet<TrackId>>,
     /// Die Akkord Spur, wenn sie an ist.
     pub chords: Option<ChordLaneInput>,
+    /// Die Tempo Spur, wenn sie an ist.
+    pub tempo: Option<TempoLaneInput>,
+}
+
+/// Was die Tempo Spur zum Zeichnen braucht.
+#[derive(Clone)]
+pub struct TempoLaneInput {
+    /// Die Tempo Karte, bei einem Zug die Vorschau.
+    pub map: TempoMap,
+    /// Maßstab der Tempo Linie.
+    pub scale: TempoScale,
+    /// Der Punkt, der gerade gezogen wird (sein aktueller Tick).
+    pub active: Option<Tick>,
+    /// Obere Kante der Spur im Kopfbereich.
+    pub top: f32,
 }
 
 /// Was die Akkord Spur zum Zeichnen braucht.
@@ -1179,6 +1197,9 @@ fn paint_header(
     if let Some(chords) = &input.chords {
         paint_chord_lane(chords, input, viewport, frame, window, cx);
     }
+    if let Some(tempo) = &input.tempo {
+        paint_tempo_lane(tempo, input, viewport, frame, window, cx);
+    }
     if input.master_lane_h > 0.0 {
         // Leere Spur der Master Zeile: nur Fläche und Trennlinie, es liegen keine Clips darin.
         let top = input.header_h - input.master_lane_h;
@@ -1192,6 +1213,136 @@ fn paint_header(
         ));
     }
 }
+
+/// Die Tempo Spur: die Tempo Linie (waagrecht mit Sprung bei Step, schräg bei Linear), die Punkte
+/// mit ihrer Zahl und unten der Streifen der Taktart Wechsel.
+fn paint_tempo_lane(
+    tempo: &TempoLaneInput,
+    input: &TimelineInput,
+    viewport: &Viewport,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = &input.theme;
+    let top = tempo.top;
+    let lane = frame.bounds(Rect::new(0.0, top, frame.width, TEMPO_LANE_H));
+    window.paint_quad(fill(lane, hsla(t.ruler)));
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(0.0, top + TEMPO_LANE_H - 1.0, frame.width, 1.0)),
+        hsla(t.border),
+    ));
+    let strip_top = top + sig_strip_top();
+    window.paint_quad(fill(
+        frame.bounds(Rect::new(0.0, strip_top, frame.width, TEMPO_SIG_H - 1.0)),
+        hsla(t.surface),
+    ));
+    let points = tempo.map.tempo_points();
+    window.with_content_mask(Some(ContentMask { bounds: lane }), |window| {
+        // Linie: bei Step waagrecht und mit senkrechtem Sprung am nächsten Punkt, bei Linear
+        // schräg zum nächsten Punkt, nach dem letzten Punkt waagrecht bis zum Rand.
+        let pos = |p: &rustdaw_model::TempoPoint| {
+            (
+                viewport.tick_to_x(p.tick) as f32,
+                top + tempo.scale.y(p.bpm),
+            )
+        };
+        let mut line = PathBuilder::stroke(px(1.5));
+        let mut started = false;
+        for (ix, p) in points.iter().enumerate() {
+            let (x, y) = pos(p);
+            if !(x.is_finite() && y.is_finite()) {
+                continue;
+            }
+            if started {
+                line.line_to(frame.pt(x.clamp(-1.0e6, 1.0e6), y));
+            } else {
+                line.move_to(frame.pt(x.clamp(-1.0e6, 1.0e6), y));
+                started = true;
+            }
+            match points.get(ix + 1) {
+                Some(next) => {
+                    let (nx, ny) = pos(next);
+                    if p.curve == TempoCurve::Step && nx.is_finite() && ny.is_finite() {
+                        line.line_to(frame.pt(nx.clamp(-1.0e6, 1.0e6), y));
+                    }
+                }
+                None => line.line_to(frame.pt(frame.width.max(x), y)),
+            }
+        }
+        if started && let Ok(path) = line.build() {
+            window.paint_path(path, hsla(t.accent));
+        }
+        for p in points {
+            let (x, y) = pos(p);
+            if !(x.is_finite() && y.is_finite()) || x < -40.0 || x > frame.width + 40.0 {
+                continue;
+            }
+            let active = tempo.active == Some(p.tick);
+            let r = if active { POINT_R + 1.5 } else { POINT_R };
+            window.paint_quad(quad(
+                frame.bounds(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r)),
+                Corners::all(px(r)),
+                if active {
+                    hsla(t.text)
+                } else {
+                    hsla(t.surface)
+                },
+                Edges::all(px(1.5)),
+                hsla(t.accent),
+                BorderStyle::Solid,
+            ));
+            let label_y = if y - top < 15.0 { y + 10.0 } else { y - 10.0 };
+            paint_text(
+                &SharedString::from(crate::transport::bpm_label(p.bpm as f32)),
+                FONT_SMALL,
+                FontWeight::MEDIUM,
+                hsla(t.text),
+                frame.pt(x + 7.0, label_y),
+                window,
+                cx,
+            );
+        }
+        if points.len() <= 1 {
+            let x0 = points
+                .first()
+                .map_or(0.0, |p| viewport.tick_to_x(p.tick) as f32)
+                .max(0.0);
+            paint_text(
+                &SharedString::from(EMPTY_HINT),
+                FONT_SMALL,
+                FontWeight::NORMAL,
+                hsla(t.text_muted),
+                frame.pt(x0 + 54.0, top + TEMPO_PAD_HINT),
+                window,
+                cx,
+            );
+        }
+        // Taktart Wechsel: ein Strich am Taktanfang und die Taktart daneben.
+        for change in tempo.map.time_sigs() {
+            let x = viewport.tick_to_x(tempo.map.bar_start_tick(change.bar)) as f32;
+            if !x.is_finite() || x < -40.0 || x > frame.width {
+                continue;
+            }
+            window.paint_quad(fill(
+                frame.bounds(Rect::new(x, strip_top, 1.0, TEMPO_SIG_H - 1.0)),
+                hsla(t.border_strong),
+            ));
+            paint_text(
+                &SharedString::from(format!("{}/{}", change.sig.num(), change.sig.den())),
+                FONT_SMALL,
+                FontWeight::MEDIUM,
+                hsla(t.text_muted),
+                frame.pt(x + 4.0, strip_top + (TEMPO_SIG_H - 1.0) / 2.0),
+                window,
+                cx,
+            );
+        }
+    });
+}
+
+/// Mitte der Hinweiszeile in der Tempo Spur, von deren Oberkante.
+const TEMPO_PAD_HINT: f32 = 14.0;
 
 /// Höhe der Schrift der Akkordnamen.
 const CHORD_FONT: f32 = 12.0;

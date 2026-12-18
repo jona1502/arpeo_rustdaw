@@ -48,6 +48,7 @@ impl SongPage {
     pub fn set_tempo(&mut self, bpm: f32, cx: &mut Context<Self>) {
         if self.tempo_bpm.to_bits() != bpm.to_bits() {
             self.tempo_bpm = bpm;
+            self.sync_tempo_map(bpm, cx);
             self.refresh_frozen(cx);
         }
     }
