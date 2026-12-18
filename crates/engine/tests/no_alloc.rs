@@ -2003,3 +2003,95 @@ fn a_full_mixer_of_every_plan_track_neither_allocates_nor_frees() {
     assert!(sum > 0.0, "die Spuren klingen");
     unmeasured(|| tx.reclaim());
 }
+
+/// `song_plan` mit dichten Stufen (Issue #304): auf jeder der `PLAN_MIX_TRACKS` Spuren eine
+/// `Hold` Lane fuer den Pegel und eine Mute Lane, ein Punkt alle 7 beziehungsweise 11 Samples,
+/// je Spur versetzt. Dazu auf Spur 0 eine Hold Lane fuer Pan und einen Send, damit auch die
+/// anderen Ziele dicht teilen.
+fn dense_step_plan(id: u32) -> Box<rustdaw_engine::Plan> {
+    use rustdaw_engine::{PLAN_MIX_TRACKS, PlanLane, PlanPoint, PlanTarget, PlanTrack};
+    use rustdaw_model::PointCurve;
+    let mut p = song_plan(id, 30_000);
+    p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS];
+    let lane = |id: u32, target: PlanTarget, step: u64, offset: u64, f: fn(u64) -> f32| PlanLane {
+        id,
+        target,
+        points: (0..30_000 / step)
+            .map(|n| PlanPoint {
+                sample: n * step + offset,
+                value: f(n),
+                curve: PointCurve::Hold,
+            })
+            .collect(),
+        scale: None,
+    };
+    for t in 0..PLAN_MIX_TRACKS {
+        p.lanes.push(lane(
+            2 * t as u32,
+            PlanTarget::TrackVolume(t),
+            7,
+            (t as u64 * 3) % 7,
+            |n| -18.0 + (n % 4) as f32 * 6.0,
+        ));
+        p.lanes.push(lane(
+            2 * t as u32 + 1,
+            PlanTarget::TrackMute(t),
+            11,
+            (t as u64 * 5) % 11 + 1,
+            |n| (n % 2) as f32,
+        ));
+    }
+    p.lanes
+        .push(lane(1_000, PlanTarget::TrackPan(0), 5, 2, |n| {
+            (n % 3) as f32 - 1.0
+        }));
+    p
+}
+
+#[test]
+fn render_with_dense_hold_and_mute_lanes_neither_allocates_nor_frees() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    unmeasured(|| tx.set_plan(dense_step_plan(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut sum = 0.0f32;
+    for i in 0..300u32 {
+        // Plan Tausch, Seek, Schleife an und aus, Stop und Play zwischen den dichten Stufen.
+        unmeasured(|| {
+            if i % 8 == 0 {
+                tx.set_plan(dense_step_plan(i + 2)).unwrap();
+            }
+            if i % 5 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 1311 % 30_000),
+                })
+                .unwrap();
+            }
+            if i % 11 == 0 {
+                tx.send(Command::SetLoop { on: i % 22 == 0 }).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Stop).unwrap();
+            }
+            if i % 13 == 2 {
+                tx.send(Command::Play).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += large.iter().map(|x| x.abs()).sum::<f32>();
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(sum > 0.0 && sum.is_finite(), "es klingt: {sum}");
+    unmeasured(|| tx.reclaim());
+}

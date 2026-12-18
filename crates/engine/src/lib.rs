@@ -32,6 +32,7 @@ pub use plan::{
     TempoSegment, TempoTable,
 };
 pub use plan_mix::{OVERRIDE_RELEASE_MS, PLAN_MIX_TRACKS, PlanTrackValue};
+pub use playback::LANE_MIN_STEP_FRAMES;
 pub use position::{PositionReader, SongPosition};
 pub use rustdaw_dsp::denormal::enable_ftz_daz;
 pub use stream::{StreamCell, StreamKey};

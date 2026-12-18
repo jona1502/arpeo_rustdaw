@@ -61,7 +61,8 @@
 //!   `PARAM_RAMP_MS`), nicht ueber den Verlauf des Stuecks.
 //! * **Mute** (Stufen): die Lane ersetzt `PlanTrack::mute`, Solo bleibt. Die Wiedergabe teilt das
 //!   Stueck an jedem Punkt ([`PlanMixer::next_step`]), die Stufe beginnt auf ihrem Sample, danach
-//!   laeuft die Rampe von `PARAM_RAMP_MS`.
+//!   laeuft die Rampe von `PARAM_RAMP_MS`. Stufen dichter als `LANE_MIN_STEP_FRAMES` fasst die
+//!   Wiedergabe zusammen (Issue #304, ADR 0040).
 //! * **Sends**: der Pegel (dB am Ende des Stuecks) geht an die Rampe des Send Platzes.
 //! * **Insert Parameter** der Plan Spuren (ueber `PlanTrack::inserts`) und des Masters: ein
 //!   Zielwert je Stueck an `InsertChain::set_param`, die Effekte glaetten selbst (`rustdaw_dsp`).
