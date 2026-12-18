@@ -385,7 +385,16 @@ fn paint_rows(
         };
         // Automation Zeilen sind Platzhalter Spuren ohne Clips, sie tragen ihre Lane.
         if is_lane_row(track.id) {
-            lanes::paint_lane_row(track, (top, row_h), input, viewport, frame, window, cx);
+            lanes::paint_lane_row(
+                project,
+                track,
+                (top, row_h),
+                input,
+                viewport,
+                frame,
+                window,
+                cx,
+            );
             continue;
         }
         for clip in visible_clips(track, viewport) {

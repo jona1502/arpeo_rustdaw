@@ -6,15 +6,23 @@
 //! Plan der Engine (ADR 0019). Die Edits ändern deshalb nur das Projekt, `apply` und `revert`
 //! liefern keine Befehle.
 
-use rustdaw_model::{AutoLane, Project, TrackId};
+use rustdaw_model::{AutoLane, AutoTarget, LaneId, Project};
 
+use super::lane_target::LaneOwner;
 use crate::history::{Commands, Edit};
 
-/// Ersetzt die Lane mit der Kennung von `lane` in der Spur, legt sie nicht an.
-fn replace_lane(project: &mut Project, track: TrackId, lane: &AutoLane) {
-    if let Some(slot) = project
-        .track_mut(track)
-        .and_then(|t| t.lanes.iter_mut().find(|l| l.id == lane.id))
+/// Die Lanes des Besitzers zum Ändern, `None` ohne die Spur.
+fn lanes_mut(project: &mut Project, owner: LaneOwner) -> Option<&mut Vec<AutoLane>> {
+    match owner {
+        LaneOwner::Master => Some(&mut project.master_lanes),
+        LaneOwner::Track(id) => project.track_mut(id).map(|t| &mut t.lanes),
+    }
+}
+
+/// Ersetzt die Lane mit der Kennung von `lane` beim Besitzer, legt sie nicht an.
+fn replace_lane(project: &mut Project, owner: LaneOwner, lane: &AutoLane) {
+    if let Some(slot) =
+        lanes_mut(project, owner).and_then(|l| l.iter_mut().find(|l| l.id == lane.id))
     {
         *slot = lane.clone();
     }
@@ -23,8 +31,8 @@ fn replace_lane(project: &mut Project, track: TrackId, lane: &AutoLane) {
 /// Eine Änderung an einer Lane, ein Schritt der Historie.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneEdit {
-    /// Die Spur, die die Lane besitzt.
-    pub track: TrackId,
+    /// Der Besitzer der Lane: eine Spur oder der Master.
+    pub owner: LaneOwner,
     /// Die Lane vor der Änderung.
     pub before: AutoLane,
     /// Die Lane danach.
@@ -37,11 +45,11 @@ impl Edit for LaneEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        replace_lane(project, self.track, &self.after);
+        replace_lane(project, self.owner, &self.after);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        replace_lane(project, self.track, &self.before);
+        replace_lane(project, self.owner, &self.before);
     }
 
     fn label(&self) -> String {
@@ -68,26 +76,26 @@ impl Edit for LaneEdit {
 /// Eine neue Lane an einer Spur.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddLaneEdit {
-    /// Die Spur.
-    pub track: TrackId,
+    /// Der Besitzer der Lane.
+    pub owner: LaneOwner,
     /// Die Lane.
     pub lane: AutoLane,
     /// Platz in `Track::lanes`.
     pub index: usize,
 }
 
-fn insert_lane(project: &mut Project, track: TrackId, lane: &AutoLane, index: usize) {
-    if let Some(t) = project.track_mut(track)
-        && !t.lanes.iter().any(|l| l.id == lane.id)
+fn insert_lane(project: &mut Project, owner: LaneOwner, lane: &AutoLane, index: usize) {
+    if let Some(lanes) = lanes_mut(project, owner)
+        && !lanes.iter().any(|l| l.id == lane.id)
     {
-        let at = index.min(t.lanes.len());
-        t.lanes.insert(at, lane.clone());
+        let at = index.min(lanes.len());
+        lanes.insert(at, lane.clone());
     }
 }
 
-fn remove_lane(project: &mut Project, track: TrackId, lane: &AutoLane) {
-    if let Some(t) = project.track_mut(track) {
-        t.lanes.retain(|l| l.id != lane.id);
+fn remove_lane(project: &mut Project, owner: LaneOwner, lane: &AutoLane) {
+    if let Some(lanes) = lanes_mut(project, owner) {
+        lanes.retain(|l| l.id != lane.id);
     }
 }
 
@@ -97,11 +105,11 @@ impl Edit for AddLaneEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        insert_lane(project, self.track, &self.lane, self.index);
+        insert_lane(project, self.owner, &self.lane, self.index);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        remove_lane(project, self.track, &self.lane);
+        remove_lane(project, self.owner, &self.lane);
     }
 
     fn label(&self) -> String {
@@ -112,8 +120,8 @@ impl Edit for AddLaneEdit {
 /// Eine entfernte Lane samt Punkten, damit Undo sie ganz zurückbringt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoveLaneEdit {
-    /// Die Spur.
-    pub track: TrackId,
+    /// Der Besitzer der Lane.
+    pub owner: LaneOwner,
     /// Die Lane mit allen Punkten.
     pub lane: AutoLane,
     /// Platz in `Track::lanes`.
@@ -126,11 +134,11 @@ impl Edit for RemoveLaneEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        remove_lane(project, self.track, &self.lane);
+        remove_lane(project, self.owner, &self.lane);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        insert_lane(project, self.track, &self.lane, self.index);
+        insert_lane(project, self.owner, &self.lane, self.index);
     }
 
     fn label(&self) -> String {
@@ -138,38 +146,47 @@ impl Edit for RemoveLaneEdit {
     }
 }
 
-/// Der Edit, der eine neue, leere Lane für `target` an die Spur legt. `None` ohne die Spur oder
-/// wenn sie für dieses Ziel schon eine Lane hat (höchstens eine je Ziel). Die Kennung kommt aus
+/// Der Edit, der eine neue, leere Lane für `target` an den Besitzer legt. `None` ohne die Spur,
+/// wenn das Ziel nicht zum Besitzer gehört (ein Master Ziel an einer Spur und umgekehrt) oder
+/// wenn er für dieses Ziel schon eine Lane hat (höchstens eine je Ziel). Die Kennung kommt aus
 /// dem Zähler des Projekts, der Edit ist noch nicht angewendet.
 pub fn add_lane_edit(
     project: &mut Project,
-    track: TrackId,
-    target: rustdaw_model::AutoTarget,
+    owner: LaneOwner,
+    target: AutoTarget,
 ) -> Option<AddLaneEdit> {
-    let t = project.track(track)?;
-    if t.lanes.iter().any(|l| l.target == target) {
+    if super::lane_target::owner_of(target) != owner {
         return None;
     }
-    let index = t.lanes.len();
+    let index = {
+        let lanes = super::lane_target::lanes_of(project, owner);
+        if let LaneOwner::Track(id) = owner {
+            project.track(id)?;
+        }
+        if lanes.iter().any(|l| l.target == target) {
+            return None;
+        }
+        lanes.len()
+    };
     let id = project.next_lane_id();
     Some(AddLaneEdit {
-        track,
+        owner,
         lane: AutoLane::new(id, target),
         index,
     })
 }
 
-/// Der Edit, der die Lane `lane` der Spur entfernt. `None` ohne die Spur oder die Lane.
+/// Der Edit, der die Lane `lane` des Besitzers entfernt. `None` ohne die Spur oder die Lane.
 pub fn remove_lane_edit(
     project: &Project,
-    track: TrackId,
-    lane: rustdaw_model::LaneId,
+    owner: LaneOwner,
+    lane: LaneId,
 ) -> Option<RemoveLaneEdit> {
-    let t = project.track(track)?;
-    let index = t.lanes.iter().position(|l| l.id == lane)?;
+    let lanes = super::lane_target::lanes_of(project, owner);
+    let index = lanes.iter().position(|l| l.id == lane)?;
     Some(RemoveLaneEdit {
-        track,
-        lane: t.lanes.get(index)?.clone(),
+        owner,
+        lane: lanes.get(index)?.clone(),
         index,
     })
 }
@@ -190,8 +207,12 @@ mod tests {
         p
     }
 
-    fn track(p: &Project) -> TrackId {
+    fn track(p: &Project) -> rustdaw_model::TrackId {
         p.tracks[0].id
+    }
+
+    fn own(p: &Project) -> LaneOwner {
+        LaneOwner::Track(track(p))
     }
 
     fn with_point(mut lane: AutoLane, tick: u64, value: f32) -> AutoLane {
@@ -207,12 +228,12 @@ mod tests {
     fn a_lane_edit_applies_and_reverts_the_whole_lane() {
         let mut p = project();
         let t = track(&p);
-        let add = add_lane_edit(&mut p, t, AutoTarget::TrackVolume(t)).unwrap();
+        let add = add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::TrackVolume(t)).unwrap();
         add.apply_project(&mut p);
         let before = p.tracks[0].lanes[0].clone();
         let after = with_point(before.clone(), 480, 0.4);
         let edit = LaneEdit {
-            track: t,
+            owner: LaneOwner::Track(t),
             before: before.clone(),
             after: after.clone(),
         };
@@ -228,13 +249,13 @@ mod tests {
         let snapshot = p.clone();
         let lane = AutoLane::new(LaneId(9), AutoTarget::MasterVolume);
         let edit = LaneEdit {
-            track: track(&p),
+            owner: own(&p),
             before: lane.clone(),
             after: with_point(lane.clone(), 1, 0.5),
         };
         edit.apply_project(&mut p);
         let other = LaneEdit {
-            track: TrackId(99),
+            owner: LaneOwner::Track(rustdaw_model::TrackId(99)),
             ..edit
         };
         other.apply_project(&mut p);
@@ -246,22 +267,22 @@ mod tests {
         let mut p = project();
         let t = track(&p);
         let vol = AutoTarget::TrackVolume(t);
-        let a = add_lane_edit(&mut p, t, vol).unwrap();
+        let a = add_lane_edit(&mut p, LaneOwner::Track(t), vol).unwrap();
         a.apply_project(&mut p);
-        assert!(add_lane_edit(&mut p, t, vol).is_none());
-        let b = add_lane_edit(&mut p, t, AutoTarget::TrackPan(t)).unwrap();
+        assert!(add_lane_edit(&mut p, LaneOwner::Track(t), vol).is_none());
+        let b = add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::TrackPan(t)).unwrap();
         b.apply_project(&mut p);
         assert_ne!(a.lane.id, b.lane.id);
         assert_eq!(b.index, 1);
         assert_eq!(p.tracks[0].lanes.len(), 2);
-        assert!(add_lane_edit(&mut p, TrackId(99), vol).is_none());
+        assert!(add_lane_edit(&mut p, LaneOwner::Track(rustdaw_model::TrackId(99)), vol).is_none());
     }
 
     #[test]
     fn add_reverts_to_no_lane_and_redo_keeps_the_id() {
         let mut p = project();
         let t = track(&p);
-        let add = add_lane_edit(&mut p, t, AutoTarget::TrackPan(t)).unwrap();
+        let add = add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::TrackPan(t)).unwrap();
         add.apply_project(&mut p);
         add.revert_project(&mut p);
         assert!(p.tracks[0].lanes.is_empty());
@@ -277,27 +298,29 @@ mod tests {
         let mut p = project();
         let t = track(&p);
         for target in [AutoTarget::TrackVolume(t), AutoTarget::TrackPan(t)] {
-            let add = add_lane_edit(&mut p, t, target).unwrap();
+            let add = add_lane_edit(&mut p, LaneOwner::Track(t), target).unwrap();
             add.apply_project(&mut p);
         }
         let lane = with_point(p.tracks[0].lanes[0].clone(), 960, 0.9);
         p.tracks[0].lanes[0] = lane.clone();
-        let rm = remove_lane_edit(&p, t, lane.id).unwrap();
+        let rm = remove_lane_edit(&p, own(&p), lane.id).unwrap();
         rm.apply_project(&mut p);
         assert_eq!(p.tracks[0].lanes.len(), 1);
         assert_eq!(p.tracks[0].lanes[0].target, AutoTarget::TrackPan(t));
         rm.revert_project(&mut p);
         assert_eq!(p.tracks[0].lanes[0], lane);
         assert_eq!(p.tracks[0].lanes.len(), 2);
-        assert!(remove_lane_edit(&p, t, LaneId(77)).is_none());
-        assert!(remove_lane_edit(&p, TrackId(99), lane.id).is_none());
+        assert!(remove_lane_edit(&p, own(&p), LaneId(77)).is_none());
+        assert!(
+            remove_lane_edit(&p, LaneOwner::Track(rustdaw_model::TrackId(99)), lane.id).is_none()
+        );
     }
 
     #[test]
     fn the_edits_send_no_engine_commands() {
         let mut p = project();
         let t = track(&p);
-        let add = add_lane_edit(&mut p, t, AutoTarget::TrackVolume(t)).unwrap();
+        let add = add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::TrackVolume(t)).unwrap();
         let mut out = Commands::new();
         add.apply(&mut out);
         add.revert(&mut out);
@@ -308,7 +331,7 @@ mod tests {
     fn one_gesture_is_one_undo_step() {
         let mut p = project();
         let t = track(&p);
-        let add = add_lane_edit(&mut p, t, AutoTarget::TrackVolume(t)).unwrap();
+        let add = add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::TrackVolume(t)).unwrap();
         add.apply_project(&mut p);
         let mut history = History::new();
         history.push(add);
@@ -316,7 +339,7 @@ mod tests {
         // Ein Zug über viele Zwischenstände meldet erst beim Loslassen einen einzigen Edit.
         let after = with_point(with_point(before.clone(), 0, 0.2), 960, 0.8);
         let edit = LaneEdit {
-            track: t,
+            owner: LaneOwner::Track(t),
             before: before.clone(),
             after: after.clone(),
         };
@@ -335,12 +358,80 @@ mod tests {
     }
 
     #[test]
+    fn master_lanes_add_edit_and_remove_with_undo() {
+        let mut p = project();
+        let mut history = History::new();
+        let add = add_lane_edit(&mut p, LaneOwner::Master, AutoTarget::MasterVolume).unwrap();
+        add.apply_project(&mut p);
+        history.push(add);
+        assert_eq!(p.master_lanes.len(), 1);
+        assert!(p.tracks[0].lanes.is_empty(), "die Spur bleibt unberührt");
+        // Höchstens eine Lane je Ziel.
+        assert!(add_lane_edit(&mut p, LaneOwner::Master, AutoTarget::MasterVolume).is_none());
+        let before = p.master_lanes[0].clone();
+        let after = with_point(before.clone(), 480, 0.6);
+        let edit = LaneEdit {
+            owner: LaneOwner::Master,
+            before: before.clone(),
+            after: after.clone(),
+        };
+        edit.apply_project(&mut p);
+        history.push(edit);
+        assert_eq!(p.master_lanes[0], after);
+        let rm = remove_lane_edit(&p, LaneOwner::Master, after.id).unwrap();
+        rm.apply_project(&mut p);
+        history.push(rm);
+        assert!(p.master_lanes.is_empty());
+        history.undo_in(&mut p);
+        assert_eq!(
+            p.master_lanes,
+            std::slice::from_ref(&after),
+            "Undo bringt die Punkte zurück"
+        );
+        history.undo_in(&mut p);
+        assert_eq!(p.master_lanes, [before]);
+        history.undo_in(&mut p);
+        assert!(p.master_lanes.is_empty());
+        history.redo_in(&mut p);
+        assert_eq!(p.master_lanes[0].id, after.id);
+    }
+
+    #[test]
+    fn targets_only_go_to_their_own_owner() {
+        let mut p = project();
+        let t = track(&p);
+        // Ein Master Ziel an einer Spur und ein Spurziel am Master gibt es nicht.
+        assert!(add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::MasterVolume).is_none());
+        assert!(add_lane_edit(&mut p, LaneOwner::Master, AutoTarget::TrackMute(t)).is_none());
+        // Mute, Send und Insert an der eigenen Spur gehen.
+        for target in [
+            AutoTarget::TrackMute(t),
+            AutoTarget::Send { track: t, slot: 0 },
+            AutoTarget::Insert {
+                track: t,
+                slot: 1,
+                param: rustdaw_model::ParamId(3),
+            },
+        ] {
+            let add = add_lane_edit(&mut p, LaneOwner::Track(t), target).unwrap();
+            add.apply_project(&mut p);
+        }
+        assert_eq!(p.tracks[0].lanes.len(), 3);
+        // Ein Master Insert nur am Master.
+        let mi = AutoTarget::MasterInsert {
+            slot: 0,
+            param: rustdaw_model::ParamId(0),
+        };
+        assert!(add_lane_edit(&mut p, LaneOwner::Master, mi).is_some());
+    }
+
+    #[test]
     fn labels_name_the_change() {
         let base = AutoLane::new(LaneId(0), AutoTarget::MasterVolume);
         let one = with_point(base.clone(), 0, 0.5);
         let label = |b: &AutoLane, a: &AutoLane| {
             LaneEdit {
-                track: TrackId(0),
+                owner: LaneOwner::Master,
                 before: b.clone(),
                 after: a.clone(),
             }

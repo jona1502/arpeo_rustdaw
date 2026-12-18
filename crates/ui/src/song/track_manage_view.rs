@@ -209,12 +209,12 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
 
 /// Die Einfügemarke beim Ziehen: eine Linie in Akzentfarbe an der Linie `line` der Zeilen
 /// (0 über der ersten Zeile, siehe [`line_for_gap`](crate::song::track_ops::line_for_gap)),
-/// `width` breit.
-pub fn drop_marker(line: usize, rows: &RowLayout, width: f32, t: &Theme) -> Div {
+/// `width` breit. `offset` ist die Höhe der Automation Zeilen des Masters über der ersten Spur.
+pub fn drop_marker(line: usize, rows: &RowLayout, offset: f32, width: f32, t: &Theme) -> Div {
     div()
         .absolute()
         .left_0()
-        .top(px(rows.top(line) - DROP_LINE_H / 2.0))
+        .top(px(offset + rows.top(line) - DROP_LINE_H / 2.0))
         .w(px(width))
         .h(px(DROP_LINE_H))
         .bg(Hsla::from(t.accent))

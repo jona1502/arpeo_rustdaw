@@ -27,7 +27,7 @@ use crate::monitor::{MONITOR_TIP, has_monitor_button};
 use crate::pages::song::{InsertMenu, SongEvent, SongPage};
 use crate::song::colors::swatches;
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
-use crate::song::lane_rows::{LanesShown, has_add_row, visible_lanes};
+use crate::song::lane_rows::{LanesShown, has_add_row, visible_lanes, visible_master_lanes};
 use crate::song::lane_rows_view;
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{can_have_sends, nth_free_slot};
@@ -38,6 +38,7 @@ use crate::song::track_volume;
 use crate::song::track_volume_view;
 use crate::theme::Theme;
 use crate::timeline::arrange::{SECTION_HINT, SECTION_LANE_LABEL};
+use crate::timeline::lane_target::LaneOwner;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
 pub const VISIBLE_SLOTS: usize = 5;
@@ -121,6 +122,10 @@ pub enum ListRow<'a> {
     },
     /// Die Zeile "+ Lane" unter den Automation Zeilen einer Spur.
     AddLane(&'a Track),
+    /// Eine Automation Zeile des Masters, ganz oben unter der Master Zeile.
+    MasterLane(&'a AutoLane),
+    /// Die Zeile "+ Lane" des Masters.
+    MasterAddLane,
     /// Die Zeile "+ Spur" hinter der letzten normalen Spur.
     AddTrack,
     /// Die Zeile "+ Send Spur" ganz unten.
@@ -135,18 +140,25 @@ pub fn list_rows(project: &Project) -> Vec<ListRow<'_>> {
 }
 
 /// Wie [`list_rows`], dazu die Automation Zeilen der Spuren in `shown`: je Lane eine Zeile und
-/// darunter "+ Lane", solange die Spur noch ein freies Ziel hat.
+/// darunter "+ Lane", solange die Spur noch ein freies Ziel hat. Zeigt `shown` den Master, stehen
+/// seine Zeilen ganz oben, vor der ersten Spur (unter der festen Master Zeile).
 pub fn list_rows_with<'a>(project: &'a Project, shown: &LanesShown) -> Vec<ListRow<'a>> {
     let push_track = |rows: &mut Vec<ListRow<'a>>, t: &'a Track| {
         rows.push(ListRow::Track(t));
         if shown.contains(t.id) {
             rows.extend(visible_lanes(t).map(|lane| ListRow::Lane { track: t, lane }));
-            if has_add_row(t) {
+            if has_add_row(project, LaneOwner::Track(t.id)) {
                 rows.push(ListRow::AddLane(t));
             }
         }
     };
     let mut rows: Vec<ListRow<'a>> = Vec::new();
+    if shown.master() {
+        rows.extend(visible_master_lanes(project).map(ListRow::MasterLane));
+        if has_add_row(project, LaneOwner::Master) {
+            rows.push(ListRow::MasterAddLane);
+        }
+    }
     for t in list_tracks(project).filter(|t| t.kind != TrackKind::Bus) {
         push_track(&mut rows, t);
     }
@@ -423,8 +435,24 @@ pub fn rows_with_ui(
         .into_iter()
         .map(|entry| match entry {
             ListRow::Track(track) => row(project, track, theme, inserts, sends, ui, send_ui, cx),
-            ListRow::Lane { track, lane } => lane_rows_view::lane_row(track, lane, ui, theme, cx),
-            ListRow::AddLane(track) => lane_rows_view::add_lane_row(track, ui, theme, cx),
+            ListRow::Lane { track, lane } => lane_rows_view::lane_row(
+                project,
+                LaneOwner::Track(track.id),
+                lane,
+                Some(track.color),
+                ui,
+                theme,
+                cx,
+            ),
+            ListRow::AddLane(track) => {
+                lane_rows_view::add_lane_row(project, LaneOwner::Track(track.id), ui, theme, cx)
+            }
+            ListRow::MasterLane(lane) => {
+                lane_rows_view::lane_row(project, LaneOwner::Master, lane, None, ui, theme, cx)
+            }
+            ListRow::MasterAddLane => {
+                lane_rows_view::add_lane_row(project, LaneOwner::Master, ui, theme, cx)
+            }
             ListRow::AddTrack => add_row("add-track", "Spur", ui.cols.total(), theme)
                 .on_click(cx.listener(|page, _, _window, cx| page.add_track(TrackKind::Audio, cx))),
             ListRow::AddSend => add_row("add-send-track", "Send Spur", ui.cols.total(), theme)
@@ -1137,6 +1165,8 @@ mod tests {
                 ListRow::Track(t) => t.name.clone(),
                 ListRow::Lane { lane, .. } => format!("~{}", lane.id.0),
                 ListRow::AddLane(t) => format!("+Lane {}", t.name),
+                ListRow::MasterLane(l) => format!("M~{}", l.id.0),
+                ListRow::MasterAddLane => "M+Lane".to_string(),
                 ListRow::AddTrack => "+Spur".to_string(),
                 ListRow::AddSend => "+Send".to_string(),
             })

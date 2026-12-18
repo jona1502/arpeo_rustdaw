@@ -79,15 +79,30 @@ pub fn row_layout(project: &Project, collapsed: &Collapsed, shown: &LanesShown) 
         .into_iter()
         .map(|row| match row {
             ListRow::Track(t) if collapsed.contains(t.id) => COLLAPSED_ROW_H,
-            ListRow::Lane { .. } => LANE_ROW_H,
-            ListRow::AddLane(_) => LANE_ADD_ROW_H,
+            ListRow::Lane { .. } | ListRow::MasterLane(_) => LANE_ROW_H,
+            ListRow::AddLane(_) | ListRow::MasterAddLane => LANE_ADD_ROW_H,
             _ => TRACK_ROW_H,
         })
         .collect();
     RowLayout::new(heights, TRACK_ROW_H)
 }
 
+/// Die Höhe der Automation Zeilen des Masters, die über der ersten Spur stehen (0 ohne sie). Sie
+/// gehören zu keinem Block von [`track_blocks`]: wer eine Höhe im Block rechnet, zieht sie vorher
+/// von der Höhe über dem Listenanfang ab.
+pub fn master_lanes_h(project: &Project, shown: &LanesShown) -> f32 {
+    list_rows_with(project, shown)
+        .into_iter()
+        .map(|row| match row {
+            ListRow::MasterLane(_) => LANE_ROW_H,
+            ListRow::MasterAddLane => LANE_ADD_ROW_H,
+            _ => 0.0,
+        })
+        .sum()
+}
+
 /// Die Zeilenhöhen der Spuren als Blöcke: eine Spur samt ihren Automation Zeilen ist eine Zeile.
+/// Die Automation Zeilen des Masters oben zählen nicht mit ([`master_lanes_h`]).
 /// Das Ziehen einer Spur setzt sie zwischen zwei Blöcke, nie mitten in die Zeilen einer Spur.
 /// Die Zeilen entsprechen denen von [`list_rows`] (ohne Automation Zeilen), die Höhen sind aber
 /// die der gezeigten Blöcke, damit `nearest_gap` und die Einfügemarke auf der richtigen Höhe
@@ -96,6 +111,7 @@ pub fn track_blocks(project: &Project, collapsed: &Collapsed, shown: &LanesShown
     let mut heights: Vec<f32> = Vec::new();
     for row in list_rows_with(project, shown) {
         match row {
+            ListRow::MasterLane(_) | ListRow::MasterAddLane => {}
             ListRow::Lane { .. } => {
                 if let Some(last) = heights.last_mut() {
                     *last += LANE_ROW_H;
