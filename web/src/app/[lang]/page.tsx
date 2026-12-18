@@ -57,7 +57,7 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
             </Button>
           </div>
           <FigureCard
-            src="/design/entwurf-song.png"
+            src="/design/entwurf-song.webp"
             alt={t.heroAlt}
             priority
             sizes="(min-width: 1200px) 1152px, 100vw"
