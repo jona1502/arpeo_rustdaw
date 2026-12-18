@@ -40,6 +40,7 @@ pub mod monitor;
 pub mod pages;
 pub mod palette;
 pub mod piano_roll;
+pub mod plugin_settings;
 pub mod popup;
 pub mod prefs;
 pub mod sat_curve;
@@ -230,6 +231,7 @@ pub fn run_with_detector(
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
+            plugins: Rc::new(plugin_settings::NoPlugins),
         },
     );
 }
@@ -265,6 +267,9 @@ pub struct Ports {
     pub stretcher: Arc<dyn song::stretch::ClipStretcher>,
     /// Rendert Spuren offline für "Spur einfrieren" (siehe [`song::freeze::TrackFreezer`]).
     pub freezer: Arc<dyn song::freeze::TrackFreezer>,
+    /// Suche nach fremden Plugins für den Bereich "Plugins" der Einstellungen (siehe
+    /// [`plugin_settings::PluginPort`]).
+    pub plugins: Rc<dyn plugin_settings::PluginPort>,
 }
 
 impl Default for Ports {
@@ -285,6 +290,7 @@ impl Default for Ports {
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
+            plugins: Rc::new(plugin_settings::NoPlugins),
         }
     }
 }
@@ -311,6 +317,7 @@ pub fn run_with_ports(
         chords,
         stretcher,
         freezer,
+        plugins,
     } = ports;
     application()
         .with_assets(assets::Assets)
@@ -350,6 +357,7 @@ pub fn run_with_ports(
                         shell.set_chord_analyzer(chords, cx);
                         shell.set_clip_stretcher(stretcher, cx);
                         shell.set_track_freezer(freezer, cx);
+                        shell.set_plugin_port(plugins);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

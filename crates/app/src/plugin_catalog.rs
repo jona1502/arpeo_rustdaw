@@ -7,9 +7,14 @@
 //! [`PluginCatalog::rescan`] blockiert bis alle neuen Dateien gescannt sind, gehört also in einen
 //! Hintergrund Task.
 //!
-//! TODO(M6 Spur B): Die Insert Auswahl der Oberfläche (Effektfenster, `rustdaw_ui::popup::effect`) soll
-//! hier die Effekt Plugins auflisten. Dafür zieht der Port wie `AudioDevices` mit eigenen Typen
-//! nach `ui` um, weil `ui` die Crate `plugins` nicht kennen darf.
+//! Die Oberfläche kennt `plugins` nie: für die Einstellungen setzt
+//! [`crate::plugin_port::UiPluginPort`] den Port `rustdaw_ui::plugin_settings::PluginPort` mit
+//! eigenen Typen über diesen Katalog um, so wie `AudioDevices` über cpal. Zu den Standardordnern
+//! kommen eigene Ordner des Nutzers ([`ScannedCatalog::set_custom_dirs`]).
+//!
+//! TODO(M6 Spur B): Die Insert Auswahl der Oberfläche (Effektfenster, `rustdaw_ui::popup::effect`)
+//! soll hier die Effekt Plugins auflisten ([`PluginCatalog::effects`]). Dafür braucht sie einen
+//! eigenen Port in `ui`, die Einstellungen sind schon angebunden.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -100,6 +105,8 @@ pub fn default_cache_path() -> Option<PathBuf> {
 /// [`PluginCatalog`] über Suchordner, Scanner Prozess und Cache Datei.
 pub struct ScannedCatalog {
     search_dirs: Vec<PathBuf>,
+    /// Eigene Ordner des Nutzers, nach `search_dirs` durchsucht.
+    custom_dirs: Mutex<Vec<PathBuf>>,
     command: ScanCommand,
     timeout: Duration,
     cache_path: Option<PathBuf>,
@@ -135,6 +142,7 @@ impl ScannedCatalog {
         };
         Self {
             search_dirs,
+            custom_dirs: Mutex::new(Vec::new()),
             command,
             timeout,
             cache_path,
@@ -155,6 +163,29 @@ impl ScannedCatalog {
             DEFAULT_TIMEOUT,
             default_cache_path(),
         )
+    }
+
+    /// Setzt die eigenen Ordner, die die nächste Suche nach den Standardordnern durchsucht.
+    /// Relative Pfade und schon bekannte Ordner zählen nicht. Scannt nicht.
+    pub fn set_custom_dirs(&self, dirs: &[PathBuf]) {
+        *self.custom_dirs.lock().unwrap_or_else(|e| e.into_inner()) = dirs.to_vec();
+    }
+
+    /// Alle Ordner der nächsten Suche: die Standardordner, dann die eigenen.
+    pub fn search_dirs(&self) -> Vec<PathBuf> {
+        let custom = self.custom_dirs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dirs = self.search_dirs.clone();
+        for dir in custom.iter() {
+            if dir.is_absolute() && !dirs.contains(dir) {
+                dirs.push(dir.clone());
+            }
+        }
+        dirs
+    }
+
+    /// Die Standardordner, die immer durchsucht werden.
+    pub fn default_dirs(&self) -> &[PathBuf] {
+        &self.search_dirs
     }
 
     fn lock(&self) -> MutexGuard<'_, ScanCache> {
@@ -197,7 +228,7 @@ impl PluginCatalog for ScannedCatalog {
 
     fn rescan(&self) -> RefreshReport {
         let _turn = self.rescan_turn.lock().unwrap_or_else(|e| e.into_inner());
-        let files = find_clap_files(&self.search_dirs);
+        let files = find_clap_files(&self.search_dirs());
         // Der Scan dauert, deshalb läuft er auf einer Kopie, damit `plugins` solange antwortet.
         // Danach kommen nur die geänderten Einträge in den gültigen Cache, so überlebt ein
         // `unblock` während des Scans.
@@ -296,6 +327,22 @@ mod tests {
             Duration::from_secs(10),
             Some(root.join("config/plugins.cache")),
         )
+    }
+
+    #[test]
+    fn custom_dirs_are_searched_after_the_defaults_and_can_be_dropped_again() {
+        let (root, command) = setup("custom-dirs");
+        let extra = root.join("extra");
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::write(extra.join("more.clap"), b"x").unwrap();
+        let cat = catalog(&root, command);
+        cat.set_custom_dirs(&[extra.clone(), PathBuf::from("relativ"), root.join("clap")]);
+        assert_eq!(cat.search_dirs(), [root.join("clap"), extra.clone()]);
+        let report = cat.rescan();
+        assert_eq!(report.scanned, 3);
+        cat.set_custom_dirs(&[]);
+        let report = cat.rescan();
+        assert_eq!(report.removed, vec![extra.join("more.clap")]);
     }
 
     #[test]

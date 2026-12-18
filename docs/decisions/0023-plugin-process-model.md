@@ -70,3 +70,12 @@ Umgesetzt in `crates/plugins`, ohne Engine, `protocol` und `model`.
 * **Fenster.** Plugin GUI (`clap.gui`) im Host Prozess, Einbettung oder schwebendes Fenster unter Wayland und X11, und Rückrufe auf den Haupt Thread (`request_callback`, Timer, `posix-fd`), die Stufe 2 noch ignoriert.
 * **Weitere Layouts.** Sidechain Eingänge, Mono Effekte (auf Stereo verteilen), Instrumente mit Noten Ereignissen über einen Ereignis Ring im geteilten Speicher, `f64` Puffer.
 * **Thread für `spawn`.** Wegen `PR_SET_PDEATHSIG` braucht die App einen langlebigen Thread, der Host Prozesse startet.
+
+## Nachtrag Suchordner
+
+Die Einstellungen zeigen, wo nach Plugins gesucht wird, und nehmen eigene Ordner an (Stand 18.12.2026, nur CLAP).
+
+* **Suchordner.** `discover::clap_search_paths_with` hängt eigene Ordner an die Standardordner (`$CLAP_PATH`, `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`). Relative Pfade und Ordner, die schon in der Liste stehen, fallen weg. Die Standardordner lassen sich nicht abschalten, sie stehen in der Oberfläche nur zum Lesen ("automatisch").
+* **Speicher.** Die eigenen Ordner liegen in `ui.conf` als `plugin_dir=<Pfad>` (eine Zeile je Ordner, über das Trait `Preferences`). Der Plugin Cache bleibt in `plugins.cache`. Entfällt ein Ordner, fallen seine Plugins beim nächsten Scan aus dem Cache.
+* **Port.** `rustdaw_ui::plugin_settings::PluginPort` mit eigenen Typen (`PluginEntry`, `BlockedEntry`, `ScanReport`) löst das TODO aus `plugin_catalog.rs` für die Einstellungen ein: `ui` kennt `plugins` weiter nicht, die app setzt den Port in `plugin_port::UiPluginPort` über `ScannedCatalog` um. Der Scan blockiert und läuft deshalb auf einem eigenen Thread (`start_scan`), die Oberfläche fragt mit `poll` nach dem Ergebnis, nie blockierend, nie im Audio Thread. Ändern sich die Ordner während eines Scans, folgt ein weiterer mit dem letzten Stand. Die Insert Auswahl im Effektfenster ist weiter offen (Stufe 3, Oberfläche).
+* **Oberfläche.** Bereich "Plugins" in den Einstellungen: Standardordner, eigene Ordner (hinzufügen über die Ordnerauswahl des Systems, `prompt_for_paths`, entfernen), "Neu scannen" mit Ergebnis (neu, entfernt, gesperrt), gefundene und gesperrte Plugins mit "Freigeben". Jede Änderung der Ordner und jedes Freigeben scannt neu.
