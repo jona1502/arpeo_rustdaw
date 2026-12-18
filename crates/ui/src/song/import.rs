@@ -495,6 +495,18 @@ pub struct ImportAudioEdit {
 }
 
 impl Edit for ImportAudioEdit {
+    fn approx_bytes(&self) -> usize {
+        let entries = std::mem::size_of_val(self.entries.as_slice());
+        let heap = |e: &ImportEntry| {
+            e.new_track
+                .as_ref()
+                .map_or(0, crate::history_size::track_heap)
+                + crate::history_size::clip_heap(&e.clip)
+                + e.rename.as_ref().map_or(0, |r| r.from.len() + r.to.len())
+        };
+        std::mem::size_of_val(self) + entries + self.entries.iter().map(heap).sum::<usize>()
+    }
+
     fn assets(&self, out: &mut BTreeSet<AssetId>) {
         for entry in &self.entries {
             if let Some(track) = &entry.new_track {

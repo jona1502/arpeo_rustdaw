@@ -102,6 +102,12 @@ impl NotesEdit {
 }
 
 impl Edit for NotesEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+            + crate::history_size::notes_heap(&self.before)
+            + crate::history_size::notes_heap(&self.after)
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}

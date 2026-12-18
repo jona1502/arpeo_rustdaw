@@ -238,6 +238,10 @@ pub struct TempoAlignEdit {
 }
 
 impl Edit for TempoAlignEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + self.clips.approx_bytes()
+    }
+
     fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
         self.clips.assets(out);
     }

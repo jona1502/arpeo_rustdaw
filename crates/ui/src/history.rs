@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use rustdaw_model::{AssetId, Project, Rgb, Track, TrackId, TrackKind};
 use rustdaw_protocol::Command;
 
+use crate::history_size as size;
 use crate::transport::bpm_label;
 
 /// Die Befehle, die ein Undo oder Redo erzeugt, in der Reihenfolge, in der sie gelten.
@@ -101,9 +102,10 @@ pub trait Edit: fmt::Debug {
 
     /// Geschätzte Größe des Edits im Speicher in Bytes, samt dem, was er auf dem Heap hält. Die
     /// Historie begrenzt damit ihren Speicher (siehe [`DEFAULT_BYTE_BUDGET`]). Standard: die
-    /// Größe der Struktur selbst. Wer ganze Lanes, Spuren oder Projekte hält, überschreibt das.
+    /// Größe der Struktur selbst, das reicht für Edits aus Zahlen. Wer Texte, ganze Lanes,
+    /// Spuren, Clips oder Projekte hält, überschreibt das (Hilfen in [`crate::history_size`]).
     fn approx_bytes(&self) -> usize {
-        0
+        std::mem::size_of_val(self)
     }
 
     /// Beschreibung für Statusleiste und späteren Verlauf, auf Deutsch.
@@ -318,6 +320,10 @@ impl Edit for AddTrackEdit {
         crate::song::import::track_assets(&self.track, out);
     }
 
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + size::track_heap(&self.track)
+    }
+
     fn label(&self) -> String {
         format!("Spur {} anlegen", self.track.name)
     }
@@ -420,16 +426,38 @@ impl Edit for ReplaceProjectEdit {
         crate::song::import::project_assets(&self.new, out);
     }
 
+    fn approx_bytes(&self) -> usize {
+        let project = |p: &Project| std::mem::size_of::<Project>() + size::project_heap(p);
+        std::mem::size_of_val(self) + self.label.len() + project(&self.old) + project(&self.new)
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }
 }
 
+/// Ein Schritt der Historie: der Edit und seine geschätzte Größe, einmal beim Aufzeichnen
+/// gemessen, damit das Kappen nicht jedes Mal alle Projekte durchläuft.
+struct Step {
+    edit: Box<dyn Edit>,
+    bytes: usize,
+}
+
+impl Step {
+    fn new(edit: Box<dyn Edit>) -> Self {
+        let bytes = edit.approx_bytes();
+        Self { edit, bytes }
+    }
+}
+
 /// Zwei Stapel mit Edits: was sich rückgängig machen lässt und was sich wiederholen lässt.
 pub struct History {
-    undo: VecDeque<Box<dyn Edit>>,
-    redo: Vec<Box<dyn Edit>>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     capacity: usize,
+    byte_budget: usize,
+    /// Summe der geschätzten Größen aller Schritte, Undo und Redo.
+    bytes: usize,
     merge_window: Duration,
     last_push: Option<Instant>,
     /// Zahl der wegen der Obergrenze verworfenen Schritte.
@@ -454,6 +482,8 @@ impl History {
             undo: VecDeque::new(),
             redo: Vec::new(),
             capacity,
+            byte_budget: DEFAULT_BYTE_BUDGET,
+            bytes: 0,
             merge_window,
             last_push: None,
             dropped: 0,
@@ -472,6 +502,7 @@ impl History {
     /// fortlaufend ändert, bekommt so einen einzigen Schritt. Nach einem Undo oder Redo
     /// fasst nichts mehr zusammen: der nächste Edit ist immer ein eigener Schritt.
     pub fn push_at(&mut self, edit: impl Edit + 'static, now: Instant) {
+        self.bytes -= self.redo.iter().map(|s| s.bytes).sum::<usize>();
         self.redo.clear();
         let close = self
             .last_push
@@ -479,13 +510,34 @@ impl History {
         self.last_push = Some(now);
         if close
             && let Some(last) = self.undo.back_mut()
-            && last.merge(&edit)
+            && last.edit.merge(&edit)
         {
+            // Der zusammengefasste Edit kann größer geworden sein.
+            let bytes = last.edit.approx_bytes();
+            self.bytes = self.bytes - last.bytes + bytes;
+            last.bytes = bytes;
+            self.trim();
             return;
         }
-        self.undo.push_back(Box::new(edit));
-        while self.undo.len() > self.capacity {
-            self.undo.pop_front();
+        let step = Step::new(Box::new(edit));
+        self.bytes += step.bytes;
+        self.undo.push_back(step);
+        self.trim();
+    }
+
+    /// Lässt die ältesten Schritte fallen, solange es mehr als `capacity` sind oder ihre
+    /// geschätzte Größe über dem Budget liegt. Der neueste Schritt bleibt immer, auch wenn er
+    /// allein über dem Budget liegt: Er ist schon im Speicher, und ohne ihn ließe sich die letzte
+    /// Änderung nicht zurücknehmen. Fallende Schritte geben ihre Dateien frei, siehe
+    /// [`History::referenced_assets`].
+    fn trim(&mut self) {
+        while self.undo.len() > self.capacity
+            || (self.undo.len() > 1 && self.bytes > self.byte_budget)
+        {
+            let Some(step) = self.undo.pop_front() else {
+                break;
+            };
+            self.bytes -= step.bytes;
             self.dropped += 1;
         }
     }
@@ -507,22 +559,22 @@ impl History {
 
     /// Wie [`History::undo`], nimmt aber auch die Änderung am Projekt zurück.
     pub fn undo_in(&mut self, project: &mut Project) -> Option<Commands> {
-        let edit = self.undo.pop_back()?;
+        let step = self.undo.pop_back()?;
         let mut out = Commands::new();
-        edit.revert(&mut out);
-        edit.revert_project(project);
-        self.redo.push(edit);
+        step.edit.revert(&mut out);
+        step.edit.revert_project(project);
+        self.redo.push(step);
         self.last_push = None;
         Some(out)
     }
 
     /// Wie [`History::redo`], wendet aber auch die Änderung am Projekt erneut an.
     pub fn redo_in(&mut self, project: &mut Project) -> Option<Commands> {
-        let edit = self.redo.pop()?;
+        let step = self.redo.pop()?;
         let mut out = Commands::new();
-        edit.apply(&mut out);
-        edit.apply_project(project);
-        self.undo.push_back(edit);
+        step.edit.apply(&mut out);
+        step.edit.apply_project(project);
+        self.undo.push_back(step);
         self.last_push = None;
         Some(out)
     }
@@ -539,12 +591,12 @@ impl History {
 
     /// Beschreibung des Edits, den [`History::undo`] als Nächstes zurücknimmt.
     pub fn undo_label(&self) -> Option<String> {
-        self.undo.back().map(|edit| edit.label())
+        self.undo.back().map(|step| step.edit.label())
     }
 
     /// Beschreibung des Edits, den [`History::redo`] als Nächstes anwendet.
     pub fn redo_label(&self) -> Option<String> {
-        self.redo.last().map(|edit| edit.label())
+        self.redo.last().map(|step| step.edit.label())
     }
 
     /// Zahl der Schritte, die sich zurücknehmen lassen.
@@ -557,15 +609,17 @@ impl History {
         self.redo.len()
     }
 
-    /// Setzt das Speicherbudget für die Schritte in Bytes, siehe [`DEFAULT_BYTE_BUDGET`].
+    /// Setzt das Speicherbudget für die Schritte in Bytes, siehe [`DEFAULT_BYTE_BUDGET`]. Gilt
+    /// ab dem nächsten Aufzeichnen.
     #[must_use]
-    pub fn with_byte_budget(self, _bytes: usize) -> Self {
+    pub fn with_byte_budget(mut self, bytes: usize) -> Self {
+        self.byte_budget = bytes;
         self
     }
 
     /// Geschätzte Größe aller Schritte in Bytes, Undo und Redo zusammen.
     pub fn approx_bytes(&self) -> usize {
-        0
+        self.bytes
     }
 
     /// Zähler, der bei jeder Änderung der Historie steigt (Aufzeichnen, Undo, Redo, Kappen,
@@ -577,8 +631,8 @@ impl History {
     /// Alle Audio Dateien, die ein Undo oder Redo noch braucht (siehe [`Edit::assets`]).
     pub fn referenced_assets(&self) -> BTreeSet<AssetId> {
         let mut out = BTreeSet::new();
-        for edit in self.undo.iter().chain(&self.redo) {
-            edit.assets(&mut out);
+        for step in self.undo.iter().chain(&self.redo) {
+            step.edit.assets(&mut out);
         }
         out
     }
@@ -586,9 +640,9 @@ impl History {
     /// Die Verlaufsliste: Ausgangszustand, Undo Schritte, dann Redo Schritte.
     pub fn list(&self) -> HistoryList {
         let labels = std::iter::once(INITIAL_LABEL.to_string())
-            .chain(self.undo.iter().map(|edit| edit.label()))
+            .chain(self.undo.iter().map(|step| step.edit.label()))
             // Der Redo Stapel hat den nächsten Schritt oben, die Liste braucht ihn zuerst.
-            .chain(self.redo.iter().rev().map(|edit| edit.label()))
+            .chain(self.redo.iter().rev().map(|step| step.edit.label()))
             .collect();
         HistoryList {
             labels,
@@ -613,6 +667,7 @@ impl History {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.bytes = 0;
         self.last_push = None;
         self.dropped = 0;
     }
@@ -1676,13 +1731,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn default_byte_budget_is_256_mib() {
         assert_eq!(DEFAULT_BYTE_BUDGET, 256 * 1024 * 1024);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn edits_below_the_budget_all_stay() {
         let mut h = budgeted(1000);
         push_all(&mut h, (0..4).map(|i| sized(i, 250)));
@@ -1691,7 +1744,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_oldest_steps_fall_first_when_the_sum_exceeds_the_budget() {
         let mut h = budgeted(1000);
         push_all(&mut h, (0..5).map(|i| sized(i, 300)));
@@ -1707,7 +1759,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn one_big_step_pushes_out_several_small_ones() {
         let mut h = budgeted(1000);
         push_all(&mut h, (0..4).map(|i| sized(i, 100)));
@@ -1719,7 +1770,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_newest_step_stays_even_if_it_alone_exceeds_the_budget() {
         let mut h = budgeted(1000);
         push_all(&mut h, [sized(1, 100), sized(2, 5000)]);
@@ -1730,7 +1780,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_merged_step_counts_with_its_new_size() {
         let t0 = Instant::now();
         let mut h = History::new().with_byte_budget(10_000);
@@ -1742,7 +1791,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn undo_and_redo_keep_the_sum_and_work_after_a_cut() {
         let mut h = budgeted(1000);
         push_all(&mut h, (0..5).map(|i| sized(i, 300)));
@@ -1762,7 +1810,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_edit_after_undo_drops_the_redo_bytes() {
         let mut h = budgeted(1000);
         push_all(&mut h, (0..3).map(|i| sized(i, 300)));
@@ -1774,7 +1821,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn fallen_steps_release_their_files() {
         let mut h = History::new().with_byte_budget(1000);
         let now = Instant::now();
@@ -1785,7 +1831,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn clear_resets_the_sum() {
         let mut h = budgeted(1000);
         push_all(&mut h, (0..3).map(|i| sized(i, 300)));
@@ -1794,14 +1839,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_default_estimate_is_not_zero() {
         assert!(toggle(0, 0).approx_bytes() > 0);
         assert!(tempo(100.0, 120.0).approx_bytes() > 0);
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_whole_project_is_estimated_by_its_content() {
         let small = ReplaceProjectEdit {
             label: "klein".into(),
@@ -1830,7 +1873,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_whole_track_is_estimated_by_its_clips() {
         let mut track = Track::new(
             TrackId(1),
