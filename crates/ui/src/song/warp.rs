@@ -150,6 +150,29 @@ pub fn plan_drop(
         .collect()
 }
 
+/// Die Clips mit Datei, die nicht gedehnt werden (sie richtet die normale Ausrichtung aus).
+pub fn without_stretched(
+    jobs: Vec<(ClipId, PathBuf)>,
+    warps: &[WarpItem],
+) -> Vec<(ClipId, PathBuf)> {
+    jobs.into_iter()
+        .filter(|(clip, _)| {
+            !warps
+                .iter()
+                .any(|w| w.clip == *clip && matches!(w.plan, WarpPlan::Stretch { .. }))
+        })
+        .collect()
+}
+
+/// Text der Statusleiste, wenn `count` Loops ans Tempo gedehnt werden.
+pub fn warp_message(count: usize, bpm: f64) -> String {
+    let bpm = crate::transport::bpm_label(bpm as f32);
+    match count {
+        1 => format!("1 Loop wird auf {bpm} BPM gedehnt"),
+        n => format!("{n} Loops werden auf {bpm} BPM gedehnt"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,12 +328,38 @@ mod tests {
             WarpPlan::Keep
         );
         // 70 gegen 130: 140 (Faktor 1,08) statt 70 (0,54).
-        let WarpPlan::Stretch { source_bpm, .. } =
-            plan_for(&d, &target("slow.wav", 8.0), 130.0, 4)
+        let WarpPlan::Stretch { source_bpm, .. } = plan_for(&d, &target("slow.wav", 8.0), 130.0, 4)
         else {
             panic!("stretch")
         };
         assert_eq!(source_bpm, 140.0);
+    }
+
+    #[test]
+    fn stretched_clips_leave_the_plain_alignment() {
+        let jobs = vec![
+            (ClipId(1), PathBuf::from("/a")),
+            (ClipId(2), PathBuf::from("/b")),
+        ];
+        let warps = [
+            WarpItem {
+                clip: ClipId(1),
+                plan: WarpPlan::Stretch {
+                    source_bpm: 90.0,
+                    beats: None,
+                },
+            },
+            WarpItem {
+                clip: ClipId(2),
+                plan: WarpPlan::Keep,
+            },
+        ];
+        assert_eq!(
+            without_stretched(jobs, &warps),
+            vec![(ClipId(2), PathBuf::from("/b"))]
+        );
+        assert_eq!(warp_message(1, 120.0), "1 Loop wird auf 120 BPM gedehnt");
+        assert_eq!(warp_message(3, 120.0), "3 Loops werden auf 120 BPM gedehnt");
     }
 
     #[test]

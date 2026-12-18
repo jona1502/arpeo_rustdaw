@@ -497,6 +497,21 @@ impl SongPage {
         algo: StretchAlgo,
         cx: &mut Context<Self>,
     ) {
+        self.start_stretch_aligned(clip, source_bpm, project_bpm, algo, None, cx);
+    }
+
+    /// Wie [`SongPage::start_stretch`]. Mit `beats` (Schläge der Original Datei) richtet der
+    /// Clip sich danach auf den Takt aus, beides ist derselbe Undo Schritt (Loops beim Import,
+    /// ADR 0048 Nachtrag).
+    pub fn start_stretch_aligned(
+        &mut self,
+        clip: ClipId,
+        source_bpm: f64,
+        project_bpm: f64,
+        algo: StretchAlgo,
+        beats: Option<crate::tempo_detect::BeatInfo>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ratio) = stretch_ratio(source_bpm, project_bpm) else {
             cx.emit(SongEvent::Status(
                 "Dehnen nicht möglich: Tempo ungültig oder Verhältnis außerhalb 0,25 bis 4"
@@ -528,8 +543,11 @@ impl SongPage {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             // Schlägt das fehl, ist die Seite weg und es gibt nichts umzustellen.
-            this.update(cx, |page, cx| page.finish_stretch(clip, ratio, result, cx))
-                .ok();
+            this.update(cx, |page, cx| {
+                let align = beats.map(|b| (crate::song::warp::scale_beats(&b, ratio), project_bpm));
+                page.finish_stretch(clip, ratio, align, result, cx)
+            })
+            .ok();
         })
         .detach();
     }
@@ -540,6 +558,7 @@ impl SongPage {
         &mut self,
         clip: ClipId,
         ratio: f64,
+        align: Option<(crate::tempo_detect::BeatInfo, f64)>,
         result: Result<(PathBuf, Vec<crate::song::import::Probed>), String>,
         cx: &mut Context<Self>,
     ) {
@@ -558,8 +577,11 @@ impl SongPage {
                     )
                 });
                 match edit {
-                    Some(edit) => {
+                    Some(mut edit) => {
                         edit.apply_project(&mut self.project);
+                        if let Some((beats, bpm)) = align {
+                            self.align_after_stretch(&mut edit, clip, bpm, &beats);
+                        }
                         cx.emit(SongEvent::ClipEdit(Box::new(edit)));
                         self.project_edited(cx);
                         "Clip an Projekt Tempo angepasst".to_owned()
@@ -569,6 +591,38 @@ impl SongPage {
             }
         };
         cx.emit(SongEvent::Status(text));
+    }
+
+    /// Richtet den gerade gedehnten Clip nach den umgerechneten Schlägen aus und fasst das in
+    /// `edit` zusammen (derselbe Clip, also ein Edit von vorher nach nachher). Der gedehnte Stand
+    /// ist schon angewendet, der Ausrichten Edit wird es hier auch.
+    fn align_after_stretch(
+        &mut self,
+        edit: &mut ReplaceClipEdit,
+        clip: ClipId,
+        bpm: f64,
+        beats: &crate::tempo_detect::BeatInfo,
+    ) {
+        use crate::song::align::{align_edit, tempo_map_at};
+        let map = tempo_map_at(&self.project, bpm);
+        let aligned = {
+            let assets = self.assets.borrow();
+            let asset = self
+                .project
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .find(|c| c.id == clip)
+                .and_then(|c| match c.content {
+                    rustdaw_model::ClipContent::Audio { asset, .. } => assets.get(asset),
+                    rustdaw_model::ClipContent::Midi { .. } => None,
+                });
+            asset.and_then(|a| align_edit(&self.project, &map, a, clip, beats))
+        };
+        if let Some(aligned) = aligned {
+            aligned.apply_project(&mut self.project);
+            edit.after = aligned.after;
+        }
     }
 
     /// Legt aus abgelegten Dateien Spuren und Clips an: je Datei eine neue Audio Spur mit dem

@@ -32,6 +32,10 @@ pub trait Preferences {
     fn auto_bpm(&self) -> bool;
     /// Merkt, ob Auto BPM beim Start an ist.
     fn set_auto_bpm(&self, on: bool);
+    /// Ob importierte Loops ans Projekt Tempo angepasst werden, ohne Angabe an.
+    fn warp_import(&self) -> bool;
+    /// Merkt, ob importierte Loops ans Projekt Tempo angepasst werden.
+    fn set_warp_import(&self, on: bool);
     /// Das Standard Raster neuer Sitzungen, nie [`Snap::Off`], ohne Angabe [`Snap::DEFAULT`].
     fn default_grid(&self) -> Snap;
     /// Merkt das Standard Raster. [`Snap::Off`] ist kein Raster und wird übergangen.
@@ -70,6 +74,7 @@ pub struct MemoryPreferences {
     favorites: RefCell<Vec<PathBuf>>,
     theme: Cell<ThemeMode>,
     auto_bpm: Cell<bool>,
+    warp_import: Cell<bool>,
     grid: Cell<Snap>,
     snap_on: Cell<bool>,
     track_view: Cell<TrackView>,
@@ -86,6 +91,7 @@ impl Default for MemoryPreferences {
             favorites: RefCell::new(Vec::new()),
             theme: Cell::new(ThemeMode::default()),
             auto_bpm: Cell::new(true),
+            warp_import: Cell::new(true),
             grid: Cell::new(Snap::DEFAULT),
             snap_on: Cell::new(true),
             track_view: Cell::new(TrackView::default()),
@@ -128,6 +134,14 @@ impl Preferences for MemoryPreferences {
 
     fn set_auto_bpm(&self, on: bool) {
         self.auto_bpm.set(on);
+    }
+
+    fn warp_import(&self) -> bool {
+        self.warp_import.get()
+    }
+
+    fn set_warp_import(&self, on: bool) {
+        self.warp_import.set(on);
     }
 
     fn default_grid(&self) -> Snap {
