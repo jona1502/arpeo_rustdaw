@@ -97,6 +97,7 @@ fn lanes(
             id: 1,
             target,
             points: plan_points.into_boxed_slice(),
+            scale: None,
         },
     )
 }
@@ -218,6 +219,7 @@ fn a_lane_without_points_and_a_lane_on_a_missing_track_change_nothing() {
         id: 1,
         target: PlanTarget::TrackVolume(0),
         points: Box::new([]),
+        scale: None,
     };
     let missing = PlanLane {
         id: 2,
@@ -227,6 +229,7 @@ fn a_lane_without_points_and_a_lane_on_a_missing_track_change_nothing() {
             value: 1.0,
             curve: PointCurve::Linear,
         }]),
+        scale: None,
     };
     let (mut e, mut tx, _) = setup(plan(1, vec![empty, missing]));
     tx.send(Command::Play).unwrap();
@@ -361,6 +364,7 @@ fn a_plan_swap_with_the_same_lane_does_not_jump() {
             value: 0.0,
             curve: PointCurve::Linear,
         }]),
+        scale: None,
     };
     tx.set_plan(plan(3, vec![other, lane])).unwrap();
     out.extend(render(&mut e, 6_000, 128));

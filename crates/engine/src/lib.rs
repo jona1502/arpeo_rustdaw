@@ -26,9 +26,9 @@ pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
 pub use monitor::{MonitorControl, MonitorInput, MonitorStats};
 pub use notes::NOTE_VOICES;
 pub use plan::{
-    AudioRegion, ClipAudio, FadeShape, FrameSource, LANE_MAX_DB, LANE_SILENT_DB, MAX_CLICK_FRAMES,
+    AudioRegion, ClipAudio, FadeShape, FrameSource, LANE_MASTER_MAX_DB, LANE_MAX_DB, LANE_SILENT_DB, MAX_CLICK_FRAMES,
     MAX_COUNT_IN_SECONDS, MAX_SENDS, NoteEvent, PLAN_MAX_LANES, Plan, PlanLane, PlanPoint,
-    PlanSend, PlanTarget, PlanTrack, RegionFade, TempoSegment, TempoTable,
+    ParamScale, PlanSend, PlanTarget, PlanTrack, RegionFade, TempoSegment, TempoTable,
 };
 pub use plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 pub use position::{PositionReader, SongPosition};

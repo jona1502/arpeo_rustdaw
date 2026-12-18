@@ -559,6 +559,7 @@ fn lane_plan(id: u32) -> Box<rustdaw_engine::Plan> {
                 id: (track * 2 + k) as u32,
                 target,
                 points: points.into_boxed_slice(),
+                scale: None,
             });
         }
     }
@@ -566,6 +567,7 @@ fn lane_plan(id: u32) -> Box<rustdaw_engine::Plan> {
         id: 99,
         target: PlanTarget::TrackPan(5),
         points: Box::new([]),
+        scale: None,
     });
     p
 }

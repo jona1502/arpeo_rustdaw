@@ -29,6 +29,7 @@
 //! mehr braucht.
 
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
+use crate::insert::InsertChain;
 use crate::live::LiveNote;
 use crate::meter::MeterWriter;
 use crate::notes::{NOTE_BLOCK, NoteBank};
@@ -68,6 +69,9 @@ pub(crate) struct Playback {
     notes: NoteBank,
     /// Busse und Fader der Plan Spuren.
     mixer: PlanMixer,
+    /// Master Lautstaerke der Lane am Ende des zuletzt gerenderten Blocks (linear), `None` ohne
+    /// Lane. Die Engine liest sie nach [`Playback::render`].
+    master_lane: Option<f32>,
 }
 
 impl Playback {
@@ -84,7 +88,19 @@ impl Playback {
             rate: sample_rate.round() as u32,
             notes: NoteBank::new(sample_rate),
             mixer: PlanMixer::new(sample_rate),
+            master_lane: None,
         }
+    }
+
+    /// Master Lautstaerke der Lane am Ende des Blocks, den [`Playback::render`] zuletzt
+    /// gerendert hat (linear), `None` ohne Lane im Plan.
+    pub(crate) fn master_lane(&self) -> Option<f32> {
+        self.master_lane
+    }
+
+    /// Vergisst die an die Effekte gesendeten Lane Werte, siehe `PlanMixer::invalidate_lanes`.
+    pub(crate) fn invalidate_lanes(&mut self) {
+        self.mixer.invalidate_lanes();
     }
 
     /// Ob ein Plan mit Bereichen oder Noten da ist. Dann schweigt das Testmuster.
@@ -137,6 +153,8 @@ impl Playback {
             hand_over_streams(old, &mut new);
         }
         let old = self.plan.replace(new);
+        // Andere Lanes im Feld: alle Effekt Werte neu senden.
+        self.mixer.invalidate_lanes();
         self.begin_fade(gain, old, old_pos, rx);
         !had_content && self.has_content()
     }
@@ -330,8 +348,10 @@ impl Playback {
         r: &mut [f32],
         monitor: MonitorBlock<'_>,
         (cl, cr): (&mut [f32], &mut [f32]),
+        master_chain: &mut InsertChain,
         rx: &mut CommandReceiver,
     ) {
+        self.master_lane = None;
         if self.plan.is_none() {
             return;
         }
@@ -373,7 +393,9 @@ impl Playback {
                     self.mixer.begin_at(
                         plan,
                         (plan.sample_rate == self.rate).then_some((self.pos, 0)),
+                        Some(&mut *master_chain),
                     );
+                    self.master_lane = self.mixer.master_gain_end();
                 }
                 self.mixer.finish(sl, sr);
                 self.count_in_done += len as u64;
@@ -401,6 +423,23 @@ impl Playback {
                 len = len.min(self.fade_left as usize);
             }
             len = len.min(NOTE_BLOCK);
+            // Eine Stufe einer Lane (Mute, `Hold`) beginnt genau auf ihrem Sample: das Stueck
+            // endet davor (ADR 0040).
+            if playing
+                && let Some(plan) = self.plan.as_deref()
+                && plan.sample_rate == self.rate
+                && let Some(step) = self.mixer.next_step(
+                    plan,
+                    self.pos,
+                    self.pos.saturating_add(len as u64),
+                )
+            {
+                len = len.min(
+                    usize::try_from(step.saturating_sub(self.pos))
+                        .unwrap_or(usize::MAX)
+                        .max(1),
+                );
+            }
             let (Some(sl), Some(sr)) = (l.get_mut(off..off + len), r.get_mut(off..off + len))
             else {
                 break; // kann nicht vorkommen, off + len ist hoechstens n
@@ -417,7 +456,9 @@ impl Playback {
                 self.mixer.begin_at(
                     plan,
                     (plan.sample_rate == self.rate).then_some((start, frames)),
+                    Some(&mut *master_chain),
                 );
+                self.master_lane = self.mixer.master_gain_end();
             }
             if playing {
                 let (g0, dg) = if self.fade_left > 0 {
