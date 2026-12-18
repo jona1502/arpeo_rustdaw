@@ -1,6 +1,6 @@
 //! Ansicht der Automation Zeilen in der Spurliste (ADR 0040): der Kopf einer Lane mit Name,
-//! Schalter Aus und Lesen und Entfernen, die Zeile "+ Lane" und das Menü, das ihr Knopf öffnet.
-//! Die Zeile in der Zeitleiste zeichnet `timeline::canvas`, beide sind gleich hoch und liegen auf
+//! Modus Schalter (Aus, Lesen, Touch, Latch, Write) und Entfernen, die Zeile "+ Lane" und das
+//! Menü, das ihr Knopf öffnet. Die Zeile in der Zeitleiste zeichnet `timeline::canvas`, beide sind gleich hoch und liegen auf
 //! gleicher Höhe.
 
 use gpui::{
@@ -21,6 +21,7 @@ use crate::song::track_list::{CHEVRON_PAD_L, CHEVRON_W, rgb_hsla};
 use crate::song::track_manage_view::RowUi;
 use crate::song::wiring::MASTER_LANE_COLOR;
 use crate::theme::Theme;
+use crate::timeline::autolane::mode_label;
 use crate::timeline::lane_target::{
     LaneOwner, MenuEntry, add_menu, describe, entry_at, has_free_target, head_label,
 };
@@ -33,9 +34,9 @@ const COLOR_BAR_W: f32 = 3.0;
 const SMALL_BTN_H: f32 = 20.0;
 
 /// Der Kopf einer Lane in der Spurliste: Farbstreifen der Spur (beim Master grau), Name des
-/// Ziels, Modus (Aus oder Lesen) und Entfernen. Fehlt das Ziel, steht "Ziel fehlt" im Namen und
-/// die Zeile ist gedimmt, entfernen geht weiter. Touch, Latch und Write gibt es noch nicht, sie
-/// werden nicht angeboten.
+/// Ziels, Modus und Entfernen. Ein Klick auf den Modus schaltet weiter (Lesen, Touch, Latch,
+/// Write, Aus), die aufnehmenden Modi stehen in der Farbe der scharfen Aufnahme. Fehlt das Ziel,
+/// steht "Ziel fehlt" im Namen und die Zeile ist gedimmt, entfernen geht weiter.
 pub fn lane_row(
     project: &Project,
     owner: LaneOwner,
@@ -51,6 +52,19 @@ pub fn lane_row(
     let info = describe(project, lane.target);
     let name = head_label(&info);
     let off = lane.mode == AutoMode::Off || info.missing;
+    // Aufnehmende Modi (Touch, Latch, Write) leuchten in der Farbe der scharfen Aufnahme.
+    let recording = !info.missing
+        && matches!(
+            lane.mode,
+            AutoMode::Touch | AutoMode::Latch | AutoMode::Write
+        );
+    let mode_color = if recording {
+        t.rec_armed
+    } else if off {
+        t.text_dim
+    } else {
+        t.accent
+    };
     let mode = div()
         .id(format!("lane-mode-{key}-{}", lane_id.0))
         .flex()
@@ -62,14 +76,14 @@ pub fn lane_row(
         .border_1()
         .cursor_pointer()
         .text_size(px(FONT_SMALL))
-        .border_color(Hsla::from(if off { t.border } else { t.accent }))
-        .text_color(Hsla::from(if off { t.text_dim } else { t.accent }))
-        .child(if off { "Aus" } else { "Lesen" })
+        .border_color(Hsla::from(if off { t.border } else { mode_color }))
+        .text_color(Hsla::from(mode_color))
+        .child(mode_label(lane.mode))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |page, _, _, cx| {
                 cx.stop_propagation();
-                page.toggle_lane_mode(owner, lane_id, cx);
+                page.cycle_lane_mode(owner, lane_id, cx);
             }),
         );
     let remove = div()

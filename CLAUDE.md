@@ -28,5 +28,8 @@ Bei Widerspruch gilt [ORCHESTRA.md](docs/project/ORCHESTRA.md) für das Vorgehen
 ```
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test
+cargo test --workspace --all-features
+cargo test -p rustdaw-app --no-default-features
 ```

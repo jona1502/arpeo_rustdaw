@@ -83,6 +83,16 @@ const SECTIONS: [(&str, u64); 5] = [
 /// Länge eines Abschnitts in Takten.
 const SECTION_BARS: u64 = 4;
 
+/// Ein Projekt, das die Oberfläche **lädt** (Demo, Neu, später eine Datei): die Aufnahme Modi der
+/// Automation Lanes (Touch, Latch, Write) werden zu `Read`, damit ein Projekt nie schreibend
+/// startet (ADR 0040, Normalisierung beim Laden). `Off` bleibt. Jeder Weg, der ein ganzes Projekt
+/// in die Oberfläche bringt, geht hierdurch.
+#[must_use]
+pub fn loaded(mut project: Project) -> Project {
+    project.normalise_lane_modes();
+    project
+}
+
 /// Das Demo Projekt der Song Seite: 124 bpm in 4/4, acht Spuren mit Clips, fünf Sektionen.
 ///
 /// Die Effekte im Entwurf (Inserts, Sends, Bus Spuren) zeigen nur, wie eine Spurliste mit
@@ -214,6 +224,44 @@ mod tests {
         "Harmony",
         "Strings",
     ];
+
+    #[test]
+    fn loading_turns_recording_modes_into_read_and_keeps_off() {
+        use rustdaw_model::{AutoLane, AutoMode, AutoTarget, LaneId, TrackId};
+        let mut p = empty_project();
+        let mut track = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
+        for (i, mode) in [
+            AutoMode::Touch,
+            AutoMode::Latch,
+            AutoMode::Write,
+            AutoMode::Off,
+            AutoMode::Read,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut lane = AutoLane::new(LaneId(i as u32), AutoTarget::TrackVolume(TrackId(1)));
+            lane.mode = mode;
+            track.lanes.push(lane);
+        }
+        p.tracks.push(track);
+        let mut master = AutoLane::new(LaneId(9), AutoTarget::MasterVolume);
+        master.mode = AutoMode::Write;
+        p.master_lanes.push(master);
+        let p = loaded(p);
+        let modes: Vec<AutoMode> = p.tracks[0].lanes.iter().map(|l| l.mode).collect();
+        assert_eq!(
+            modes,
+            [
+                AutoMode::Read,
+                AutoMode::Read,
+                AutoMode::Read,
+                AutoMode::Off,
+                AutoMode::Read
+            ]
+        );
+        assert_eq!(p.master_lanes[0].mode, AutoMode::Read);
+    }
 
     #[test]
     fn project_has_name_tempo_and_time_signature() {

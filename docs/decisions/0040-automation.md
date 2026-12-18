@@ -174,7 +174,7 @@ Schritt 1 steht in `crates/model/src/automation/`. Kurvenformeln und Referenz Au
 
 ## Umgesetzt Schritt 5a: Automation Zeilen für Lautstärke und Pan
 
-Die Song Seite zeigt Automation Zeilen unter einer Spur, zum Zeichnen. Aufnahme Modi (Touch, Latch, Write) und weitere Ziele (Stumm, Sends, Inserts, Master) sind Schritt 5b und später und werden nicht angeboten.
+Die Song Seite zeigt Automation Zeilen unter einer Spur, zum Zeichnen. Aufnahme Modi (Touch, Latch, Write) und weitere Ziele (Stumm, Sends, Inserts, Master) folgten in Schritt 5b und 5c.
 
 * **Zeigen:** Kontextmenü der Spur, Eintrag "Automation zeigen" oder "Automation verbergen". Das ist Zustand der Ansicht (`LanesShown` in `song::lane_rows`), nicht des Projekts, nicht gespeichert, ohne Undo. Unter der Spur steht je Lane eine Zeile (`LANE_ROW_H`) und, solange ein Ziel frei ist, die Zeile "+ Lane" mit je einem Knopf für "Lautstärke" und "Pan". Höchstens eine Lane je Ziel und Spur.
 * **Zeilen in beiden Spalten:** die Spurliste bekommt `ListRow::Lane` und `ListRow::AddLane`, die Zeitleiste für jede dieser Zeilen eine Platzhalter Spur (`song::wiring`, Kennungen ab `LANE_ROW_ID_BASE`, Art Bus, ohne Clips, mit der Lane und der Farbe und dem festen Wert der Spur). So kommen beide Spalten aus derselben Liste und bleiben bündig (auch mit Akkord und Tempo Spur an). Platzhalter sind keine Spuren: Import und Aufnahme überspringen sie (`is_placeholder`). Das Ziehen einer Spur rechnet mit Blöcken (`track_layout::track_blocks`): eine Spur samt ihren Lane Zeilen ist eine Zeile.
@@ -253,3 +253,55 @@ Die Automation Zeilen bieten jetzt alle Ziele an, die die Engine abspielt (Schri
   * **Plugin Parameter** (Schritt 6) und Aufnahme Modi.
   * Der EQ Eintrag im Menü hat 20 Parameter, das Menü scrollt ab 360 Pixel Höhe.
   * Die Master Zeilen scrollen mit (sie liegen im scrollenden Teil, nicht im festen Kopf): bei vielen Spuren sind sie oben aus dem Bild.
+
+## Umgesetzt Schritt 5c (Aufnahme)
+
+Touch, Latch und Write schreiben Automation per Regler. Alles liegt in `crates/ui`, `model`, `protocol` und `engine` bleiben unverändert, `app` braucht nichts (der Befehl `SetLaneOverride` kommt über `EngineLink::send` an die Brücke, Schritt 4).
+
+### Bedienung
+
+* Der Schalter im Kopf der Lane schaltet bei jedem Klick weiter: **Lesen, Touch, Latch, Write, Aus**, dann wieder Lesen. Die aufnehmenden Modi stehen in der Farbe der scharfen Aufnahme (`Theme::rec_armed`). Der Modus ist ein `LaneEdit` wie bisher (undo bar).
+* Aufgenommen wird nur bei **laufendem Transport**. Bei stehendem Transport tut kein Regler etwas Besonderes.
+* **Touch:** der erste Wert beim Greifen schaltet den Override der Lane an, die Strecke läuft bis zum Loslassen, dann geht der Override aus und die Strecke wird geschrieben. Loslassen ist der Zeiger (linke Maustaste, im ganzen Fenster erfasst, auch in den Effektfenstern, die als Overlay im selben Fenster liegen) oder, bei Mausrad und Tasten ohne gehaltenen Zeiger, [`IDLE_RELEASE`] = 300 ms ohne neuen Wert. Hält der Zeiger still, bleibt die Berührung; dabei schreibt die Lane den gehaltenen Wert weiter.
+* **Latch:** wie Touch ab der ersten Berührung, aber Override und Schreiben des letzten Werts laufen bis zum **Stopp** (auch Pause). Loslassen ändert nichts.
+* **Write:** ab Play schreibt die Lane durchgehend den aktuellen Reglerwert, der Override bleibt bis zum Stopp an. Der Anfangswert ist der Stand des Reglers (Spur Regler aus dem Projekt, Master Fader, Effekt Regler aus `fx_values`, Standard solange nie bewegt). Ist er unbekannt (Send ohne Ziel), beginnt die Strecke mit der ersten Bewegung.
+* Ein Durchlauf ist ein Undo Schritt (`RecordLaneEdit`, Name "Automation aufnehmen"): bei Touch je Berührung, bei Latch und Write je Durchlauf bis Stopp.
+* Während der Aufnahme zeigt die Zeile die neue Strecke live (Vorschau), das Projekt, die Revision und der Plan ändern sich erst beim Abschluss.
+
+### Wo die Regler eingehängt sind
+
+Die gemeinsame Stelle ist die Shell (`shell/record.rs`): jede Quelle ruft `Shell::rec_control` **vor** dem Weitergeben des Werts, damit `SetLaneOverride { on: true }` vor dem ersten Wert bei der Engine ist (Reihenfolge aus Schritt 4).
+
+| Regler | Stelle in der Shell |
+|---|---|
+| Fader, Pan, Send Pegel, Mute im Dock Mixer, im Vollbild Mixer und im Fenster der Spur | `apply_mixer` (`MixerEvent::Volume`, `Pan`, `SendLevel`, `Flag`) |
+| Fader im Spurkopf, Send Pegel der Spurliste, Mute Knopf | `SongEvent::Volume`, `SetSend`, `Edit` |
+| Master Fader (Transportleiste, Vollbild Mixer, Master Zeile) | `send_volume` |
+| Regler der Effekte (Fenster und Inspektor des Vollbild Mixers, Spur und Master) | `set_effect_param`, `set_inspector_param` |
+
+Normalisiert wird wie in der Lane Zeile: Pegel über `Scale::Level`, Pan über `Scale::Pan`, Effekt Regler über `FxParam::frac_of` (Umkehrung von `value_at`), Mute 0 oder 1. Parameter, die `app` nicht automatisiert (`FxKind::automatable`), geben kein Ziel. Das Zurücksetzen eines Fensters und Befehle wie `FxDrop` sind keine Regler Gesten und werden nicht aufgenommen. Der Spurkopf hat keinen Pan Regler (Pan geht über Mixer und Spurfenster).
+
+### Position und Strecken
+
+* Die Position ist die des Abspielkopfs der Oberfläche (`SongPage::playhead_at`, tempotreu seit PR 278), je Bild des 16 ms Takts und bei jedem Reglerwert abgetastet. Gleiche Werte in Folge bleiben ein Segment, damit ein langes Halten nichts anhäuft. Ab `COMPACT_AT` = 2048 Messpunkten vereinfacht der Recorder die Strecke zwischendurch.
+* **Rücksprung** der Position um mehr als `BACK_JUMP` (eine Viertelnote, Schleife) oder ein **Seek** (`Shell::seek`) schließt die Strecke ab und beginnt eine neue. Beim Schreiben gewinnt die spätere Strecke (Overdub), eine Lücke wird nicht überbrückt.
+* **Stopp** holt den Kopf zurück an den Start. Die Strecke endet deshalb an der letzten gespielten Position, nicht an der zurückgeholten.
+* **Vereinfachung** beim Abschluss: Ramer Douglas Peucker im Tick/Wert Raum (`autorec::simplify`). Der Raum ist so skaliert, dass ein Takt (4/4) auf der Zeitachse eine Einheit und der Wertebereich eine Einheit lang ist. Die Toleranz ist die Konstante `RDP_EPSILON` = 0,01: höchstens ein Hundertstel des Wertebereichs oder ein Hundertstel Takt Abweichung. Auf das Raster der Oberfläche wird nicht gerundet (eigene Entscheidung des Auftrags), bei gestuften Zielen (Mute, Schalter, Wahl) setzt `normalize_steps` die Stufen.
+* **Schreiben** (`autorec::punch`): die neuen Punkte ersetzen alle alten im Bereich `[Start, Ende]` der Strecke. Links liegt ein Übergangspunkt einen Tick vor dem Start (Wert der alten Kurve dort, `Hold`), rechts einer einen Tick nach dem Ende (Wert und Verlauf der alten Kurve dort). Ein alter Punkt auf einem dieser Ticks bleibt. Bei `Linear` und `Hold` Segmenten ist die Kurve außerhalb des Bereichs danach genau die alte, bei gekrümmten Segmenten (Ease, S Kurve, Bend), die der Bereich anschneidet, läuft der Rest als Linie vom Übergangspunkt weiter. Eine leere Lane bekommt nur die neuen Punkte.
+
+### Normalisierung der Modi beim Laden
+
+`Project::normalise_lane_modes` macht aus Touch, Latch und Write `Read`. Eine Projektdatei gibt es noch nicht (kein `Deserialize` im Modell), den einzigen Weg, ein ganzes Projekt in die Oberfläche zu bringen, gehen heute Demo und "Neues Projekt": beide laufen durch `song::demo::loaded`. Ein späterer Datei Lader muss denselben Weg nehmen.
+
+### Tests
+
+`timeline/autorec/` (44 Tests): Vereinfachung (gerade Linie, Knick, Zittern, Toleranz, Reihenfolge), Schreiben (Ersetzen, Ränder bei Linear und Hold, vor dem ersten und nach dem letzten Punkt, Punkte auf den Übergangs Ticks, Tick 0), Abläufe mit simulierter Position und Reglerwerten (Override an vor dem Wert und aus am Ende, je einmal, Touch Loslassen und Ruhe, gehaltener Zeiger, Latch bis Stopp, Write mit und ohne Anfangswert, nichts bei stehendem Transport, Stopp an der letzten gespielten Position, Schleife und Seek, Modus Wechsel und entfernte Lane mitten im Lauf, ein Undo Schritt je Geste, Vorschau, kein Anwachsen bei langem Halten, Stufen, NaN). `shell/record.rs`: Zuordnung der Regler zu Zielen und Werten, die Befehlsfolge eines Master Zugs am `RecordingLink` (an, drei Werte, aus). `autolane`: Modus Reihenfolge. `fx_params`: `frac_of`. `song::demo`: Normalisierung. `autolane_edit`: Name des Undo Schritts.
+
+### Offen
+
+* **Rückgleiten in der Kurve.** Die Engine gleitet beim Loslassen in 50 ms zur alten Kurve zurück, die geschriebene Strecke endet dagegen mit einer Stufe (`Hold` bis einen Tick nach dem Ende). Wer die Aufnahme wieder abspielt, hört an dieser Stelle einen Sprung statt der Rampe. Eine Rampe von `OVERRIDE_RELEASE_MS` im rechten Übergangspunkt wäre der nächste Schritt.
+* Mute ist aufnehmbar, Touch auf einer Mute Lane schreibt aber nur die Zeit zwischen Klick und Loslassen beziehungsweise Ruhe (ein Knopf hat keine Geste). Für Mute ist Latch oder Write die brauchbare Wahl.
+* Die Position kommt mit der Verzögerung der Ereignis Ringe und der Interpolation der Anzeige (wie im Entwurf), für Handbewegungen unkritisch. Der genauere Weg (die Engine liefert die Punkte zurück) bleibt offen.
+* Das Fenster eines Effekts, das **nicht** im selben Fenster liegt, wäre für den Zeiger blind (heute liegen alle Fenster als Overlay in der Shell). Dann endet Touch nach der Ruhe von 300 ms.
+* Eine Strecke über den Rand des Songs (Seek hinter das Ende) wird wie jede andere geschrieben. Eine Lane mit Ziel "fehlt" nimmt nicht auf.
+* Kein Test mit gpui Fenster (das Projekt hat dafür noch keine Vorlage): das Anschließen in `Shell` ist über die Logik Tests und die Befehlsfolge am `RecordingLink` abgedeckt, nicht über echte Mausereignisse.
