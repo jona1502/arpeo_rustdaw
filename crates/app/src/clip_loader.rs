@@ -35,7 +35,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustdaw_engine::{ClipAudio, StreamCell};
-use rustdaw_io::{DiskStream, load_audio};
+use rustdaw_io::{
+    DiskStream, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, default_max_frames, load_audio_limited,
+};
 
 use crate::stream_source::{StreamInfo, open_region};
 use rustdaw_model::AssetId;
@@ -475,10 +477,16 @@ fn decode(path: &Path, rate: u32, stream_above: u64) -> Result<Loaded, String> {
     // Lange Dateien bleiben auf der Platte, auch mit anderer Rate (der Strom wandelt im Lese
     // Thread). Die Länge zählt in Frames der Engine Rate. Eine Panik im Dekoder beim Lesen des
     // Kopfes zählt wie eine Datei, die nicht streamt.
-    if let Some((_, frames)) =
-        catch_unwind(AssertUnwindSafe(|| DiskStream::probe_resampled(path, rate)))
-            .ok()
-            .flatten()
+    let probed = catch_unwind(AssertUnwindSafe(|| DiskStream::probe_resampled(path, rate)))
+        .ok()
+        .flatten();
+    // Absurde Dateiraten gelten auch für den Strom nicht (1 Hz würde 48000 fach aufgeblasen).
+    if let Some((file_rate, _)) = probed
+        && !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&file_rate)
+    {
+        return Err(rustdaw_io::LoadError::InvalidRate.to_string());
+    }
+    if let Some((_, frames)) = probed
         && frames > stream_above
     {
         return Ok(Loaded::Stream(StreamInfo {
@@ -487,8 +495,19 @@ fn decode(path: &Path, rate: u32, stream_above: u64) -> Result<Loaded, String> {
             rate,
         }));
     }
-    let loaded = catch_unwind(AssertUnwindSafe(|| load_audio(path, rate)))
-        .map_err(|_| "Dekoder abgebrochen".to_string())?;
+    // Der Kopf der Datei kann lügen (zu kleine Länge). Gilt die Datei danach als kurz, darf der
+    // Dekoder nicht viel mehr liefern, als der Kopf sagt (eine Sekunde Spielraum für
+    // ungenaue Längen), und nie mehr als die allgemeine Obergrenze.
+    let max_frames = match probed {
+        Some((_, frames)) => frames
+            .saturating_add(u64::from(rate))
+            .min(default_max_frames(rate)),
+        None => default_max_frames(rate),
+    };
+    let loaded = catch_unwind(AssertUnwindSafe(|| {
+        load_audio_limited(path, rate, max_frames)
+    }))
+    .map_err(|_| "Dekoder abgebrochen".to_string())?;
     let buffer = loaded.map_err(|e| e.to_string())?;
     // Einmal hier wandeln, nicht bei jedem Plan. `ClipAudio` gibt überschüssige Kapazität
     // zurück, der Puffer lebt lange und wird gezählt.
@@ -498,7 +517,7 @@ fn decode(path: &Path, rate: u32, stream_above: u64) -> Result<Loaded, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_io::{AudioBuffer, WavFormat, write_wav};
+    use rustdaw_io::{AudioBuffer, WavFormat, load_audio, write_wav};
     use std::path::PathBuf;
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -605,6 +624,44 @@ mod tests {
         // Gescheitert bleibt gescheitert, ohne erneuten Versuch bei gleichem Pfad.
         assert!(!l.request(AssetId(2), &corrupt));
         assert_eq!(l.loads_started(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forged_flac_length_and_absurd_wav_fail_with_a_message() {
+        let dir = temp_dir("forged");
+        // FLAC mit gefälschter Länge im Kopf (1000 Frames), echt viel länger.
+        let flac = Path::new(env!("CARGO_MANIFEST_DIR")).join("../io/tests/fixtures/s.flac");
+        let mut bytes = std::fs::read(flac).unwrap();
+        bytes[21] &= 0xF0;
+        bytes[22..26].copy_from_slice(&1000u32.to_be_bytes());
+        let forged = dir.join("falsch.flac");
+        std::fs::write(&forged, &bytes).unwrap();
+        // WAV mit 1 Hz.
+        let slow = dir.join("langsam.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 1,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&slow, spec).unwrap();
+        for _ in 0..20_000 {
+            w.write_sample(0i16).unwrap();
+        }
+        w.finalize().unwrap();
+        let mut l = loader(48_000);
+        l.request(AssetId(1), &forged);
+        l.request(AssetId(2), &slow);
+        l.wait_idle(WAIT);
+        for asset in [AssetId(1), AssetId(2)] {
+            assert!(
+                matches!(l.state(asset), Some(LoadState::Failed(r)) if !r.is_empty()),
+                "{asset:?}: {:?}",
+                l.state(asset)
+            );
+            assert!(l.buffer(asset).is_none());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
