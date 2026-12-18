@@ -69,7 +69,7 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
       <section
         id="funktionen"
         aria-labelledby="funktionen-titel"
-        className="container-page scroll-mt-8 space-y-20 py-16 md:py-section"
+        className="scroll-mt-8 space-y-20 px-4 py-16 md:px-8 md:py-section"
       >
         <div className="mx-auto max-w-2xl text-center">
           <h2 id="funktionen-titel" className="text-display-md md:text-display-xl">
@@ -77,7 +77,7 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
           </h2>
           <p className="mt-4 text-body-md text-body">{t.featuresLead}</p>
         </div>
-        <div className="grid gap-6 md:grid-cols-2">
+        <div className="mx-auto grid w-full max-w-[1920px] gap-6 md:grid-cols-2">
           {getFeatureSections(dict).map((s) => (
             <FeatureBlock
               key={s.id}

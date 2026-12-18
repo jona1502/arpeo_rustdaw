@@ -46,7 +46,7 @@ export function FeatureBlock({
         <FigureCard
           src={image.src}
           alt={image.alt}
-          sizes="(min-width: 1200px) 560px, (min-width: 768px) 50vw, 100vw"
+          sizes="(min-width: 768px) 50vw, 100vw"
           className="mt-auto"
         />
       ) : null}
