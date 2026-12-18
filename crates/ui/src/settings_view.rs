@@ -5,17 +5,20 @@
 //! Änderungen stehen in [`crate::settings`], die Ansicht schreibt jede Änderung gleich in den
 //! Speicher und meldet sie als [`SettingsEvent`], damit die Shell sie sofort anwendet.
 
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::chrome::popup::grid_choices;
 use crate::chrome::popup_view::check_row;
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_POPUP_TITLE, POPUP_RADIUS};
+use crate::plugin_settings::{PluginPort, PluginSettings};
 use crate::prefs::Preferences;
 use crate::settings::{
     AUDIO_LOG_CHOICES, Change, Settings, audio_log_label, bpm_answer_choices, theme_label,
@@ -28,6 +31,8 @@ const WINDOW_W: f32 = 540.0;
 const CONTENT_MAX_H: f32 = 460.0;
 /// Höhe der Knöpfe in Pixeln.
 const BUTTON_H: f32 = 28.0;
+/// Abstand, in dem das Fenster nach dem Ergebnis eines Plugin Scans fragt.
+const SCAN_POLL: Duration = Duration::from_millis(250);
 
 /// Was das Fenster seinem Besitzer meldet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,19 +49,84 @@ pub enum SettingsEvent {
 pub struct SettingsWindow {
     settings: Settings,
     prefs: Rc<dyn Preferences>,
+    plugins: PluginSettings,
+    /// Ob schon ein Timer auf das Ergebnis des Scans wartet.
+    polling: bool,
     theme: Theme,
     focus: FocusHandle,
 }
 
 impl SettingsWindow {
-    /// Neues Fenster mit den Werten aus `prefs`.
-    pub fn new(prefs: Rc<dyn Preferences>, theme: Theme, cx: &mut Context<Self>) -> Self {
+    /// Neues Fenster mit den Werten aus `prefs` und der Plugin Suche `plugins`.
+    pub fn new(
+        prefs: Rc<dyn Preferences>,
+        plugins: Rc<dyn PluginPort>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             settings: Settings::load(&*prefs),
             prefs,
+            plugins: PluginSettings::new(plugins),
+            polling: false,
             theme,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Scannt neu und wartet auf das Ergebnis, ohne zu blockieren.
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.plugins.rescan(&self.settings.plugin_dirs);
+        self.watch_scan(cx);
+        cx.notify();
+    }
+
+    /// Fragt im Takt nach dem Ergebnis, bis kein Scan mehr läuft. Höchstens ein Timer.
+    fn watch_scan(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.plugins.scanning() {
+            return;
+        }
+        self.polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SCAN_POLL).await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if this.plugins.poll() {
+                            cx.notify();
+                        }
+                        let scanning = this.plugins.scanning();
+                        if !scanning {
+                            this.polling = false;
+                        }
+                        scanning
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Öffnet die Ordnerauswahl und nimmt den gewählten Ordner als eigenen Plugin Ordner auf.
+    fn pick_plugin_dir(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Plugin Ordner wählen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(dirs))) = chosen.await {
+                for dir in dirs {
+                    this.update(cx, |this, cx| this.change(Change::AddPluginDir(dir), cx))
+                        .ok();
+                }
+            }
+        })
+        .detach();
     }
 
     /// Setzt das Theme, damit das Fenster zum Modus der Shell passt.
@@ -70,7 +140,12 @@ impl SettingsWindow {
             if let Change::Theme(mode) = &change {
                 self.theme = Theme::for_mode(*mode);
             }
+            let folders_changed =
+                matches!(change, Change::AddPluginDir(_) | Change::RemovePluginDir(_));
             cx.emit(SettingsEvent::Changed(change));
+            if folders_changed {
+                self.rescan(cx);
+            }
             cx.notify();
         }
     }
@@ -152,6 +227,176 @@ fn chip(
             .border_1()
             .border_color(Hsla::from(t.border_strong))
             .text_color(Hsla::from(t.text))
+    }
+}
+
+/// Eine Zeile mit Text links und Knöpfen rechts.
+fn list_row(t: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .min_h(px(30.0))
+        .text_size(px(FONT_CHIP))
+        .text_color(Hsla::from(t.text))
+}
+
+/// Ein Pfad, der in der Zeile gekürzt wird.
+fn path_cell(text: String) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(text)
+}
+
+/// Kleine Zwischenüberschrift im Bereich.
+fn subhead(text: &str, t: &Theme) -> gpui::Div {
+    div()
+        .pt(px(8.0))
+        .text_size(px(FONT_CHIP))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(Hsla::from(t.text_muted))
+        .child(text.to_owned())
+}
+
+impl SettingsWindow {
+    /// Der Bereich "Plugins": Suchordner, Scan, gefundene und gesperrte Plugins.
+    fn render_plugins(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let muted = Hsla::from(t.text_muted);
+        let mut body = div().flex().flex_col().child(subhead("Standardordner", t));
+        for dir in self.plugins.defaults() {
+            body = body.child(
+                list_row(t)
+                    .child(path_cell(dir.display().to_string()))
+                    .child(div().text_color(muted).child("automatisch")),
+            );
+        }
+        body = body.child(subhead("Eigene Ordner", t));
+        if self.settings.plugin_dirs.is_empty() {
+            body = body.child(
+                div()
+                    .py(px(4.0))
+                    .text_size(px(FONT_CHIP))
+                    .text_color(muted)
+                    .child("Keine eigenen Ordner."),
+            );
+        }
+        for (ix, dir) in self.settings.plugin_dirs.iter().enumerate() {
+            body = body.child(
+                list_row(t)
+                    .child(path_cell(dir.display().to_string()))
+                    .child(
+                        chip(("settings-plugin-dir-remove", ix), "Entfernen", false, t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.change(Change::RemovePluginDir(ix), cx)
+                            }),
+                        ),
+                    ),
+            );
+        }
+        let scanning = self.plugins.scanning();
+        body = body.child(
+            list_row(t)
+                .pt(px(6.0))
+                .child(
+                    chip("settings-plugin-dir-add", "Ordner hinzufügen …", false, t)
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_plugin_dir(cx))),
+                )
+                .child(
+                    chip(
+                        "settings-plugin-rescan",
+                        if scanning {
+                            "Scannt …"
+                        } else {
+                            "Neu scannen"
+                        },
+                        false,
+                        t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+                )
+                .child(div().text_color(muted).child(self.plugins.status())),
+        );
+        body = body.child(subhead(
+            &format!("Gefundene Plugins ({})", self.plugins.plugins().len()),
+            t,
+        ));
+        if self.plugins.plugins().is_empty() {
+            body = body.child(
+                div()
+                    .py(px(4.0))
+                    .text_size(px(FONT_CHIP))
+                    .text_color(muted)
+                    .child("Keine Plugins gefunden."),
+            );
+        }
+        for entry in self.plugins.plugins() {
+            let vendor = if entry.vendor.is_empty() {
+                String::new()
+            } else {
+                format!("{} · ", entry.vendor)
+            };
+            body = body.child(
+                list_row(t)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(format!("{} ", entry.name))
+                            .child(div().text_color(muted).child(format!(
+                                "{vendor}{} · {}",
+                                entry.kind.label(),
+                                entry.format.label()
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .w(px(160.0))
+                            .flex_none()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(muted)
+                            .child(entry.path.display().to_string()),
+                    ),
+            );
+        }
+        if !self.plugins.blocked().is_empty() {
+            body = body.child(subhead(
+                &format!("Gesperrt ({})", self.plugins.blocked().len()),
+                t,
+            ));
+        }
+        for (ix, blocked) in self.plugins.blocked().iter().enumerate() {
+            let path: PathBuf = blocked.path.clone();
+            body = body.child(
+                list_row(t)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(path.display().to_string())
+                            .child(div().text_color(muted).child(blocked.reason.clone())),
+                    )
+                    .child(
+                        chip(("settings-plugin-unblock", ix), "Freigeben", false, t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let dirs = this.settings.plugin_dirs.clone();
+                                if this.plugins.unblock(&path, &dirs) {
+                                    this.watch_scan(cx);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    ),
+            );
+        }
+        body
     }
 }
 
@@ -245,6 +490,8 @@ impl Render for SettingsWindow {
             );
         }
 
+        let plugins = self.render_plugins(&t, cx);
+
         let content = div()
             .id("settings-content")
             .flex()
@@ -294,6 +541,8 @@ impl Render for SettingsWindow {
             )
             .child(section("Browser", &t))
             .child(favorites)
+            .child(section("Plugins", &t))
+            .child(plugins)
             .child(section("Audio", &t))
             .child(log_row)
             .child(

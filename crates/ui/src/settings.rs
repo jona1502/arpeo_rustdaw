@@ -29,6 +29,8 @@ pub struct Settings {
     pub favorites: Vec<PathBuf>,
     /// Minuten des Audio Loggers, 0 ist aus.
     pub audio_log: u32,
+    /// Eigene Plugin Ordner in ihrer Reihenfolge, nach den Standardordnern durchsucht.
+    pub plugin_dirs: Vec<PathBuf>,
 }
 
 /// Eine Änderung im Fenster.
@@ -50,6 +52,10 @@ pub enum Change {
     RemoveFavorite(usize),
     /// Länge des Audio Loggers in Minuten wählen, 0 schaltet ihn aus.
     AudioLog(u32),
+    /// Einen eigenen Plugin Ordner hinzufügen (nur absolut, keine Doppelten).
+    AddPluginDir(PathBuf),
+    /// Den eigenen Plugin Ordner an dieser Stelle entfernen.
+    RemovePluginDir(usize),
 }
 
 /// Die Längen zur Wahl für den Audio Logger in Minuten, 0 ist aus (Speicher je Minute: rund
@@ -77,6 +83,7 @@ impl Settings {
             bpm_answer: prefs.bpm_answer(),
             favorites: prefs.favorites(),
             audio_log: prefs.audio_log_minutes(),
+            plugin_dirs: prefs.plugin_dirs(),
         }
     }
 
@@ -117,6 +124,14 @@ impl Settings {
             {
                 self.audio_log = *minutes;
                 prefs.set_audio_log_minutes(*minutes);
+            }
+            Change::AddPluginDir(dir) if dir.is_absolute() && !self.plugin_dirs.contains(dir) => {
+                self.plugin_dirs.push(dir.clone());
+                prefs.set_plugin_dirs(&self.plugin_dirs);
+            }
+            Change::RemovePluginDir(ix) if *ix < self.plugin_dirs.len() => {
+                self.plugin_dirs.remove(*ix);
+                prefs.set_plugin_dirs(&self.plugin_dirs);
             }
             _ => return false,
         }
@@ -201,6 +216,22 @@ mod tests {
         assert_eq!(prefs.audio_log_minutes(), 0);
         assert_eq!(audio_log_label(0), "Aus");
         assert_eq!(audio_log_label(5), "5 min");
+    }
+
+    #[test]
+    fn plugin_dirs_are_added_removed_and_stored() {
+        let prefs = MemoryPreferences::default();
+        let mut s = Settings::load(&prefs);
+        assert!(s.plugin_dirs.is_empty());
+        assert!(s.apply(&Change::AddPluginDir(p("/opt/a")), &prefs));
+        assert!(s.apply(&Change::AddPluginDir(p("/opt/b")), &prefs));
+        assert_eq!(prefs.plugin_dirs(), [p("/opt/a"), p("/opt/b")]);
+        assert!(!s.apply(&Change::AddPluginDir(p("/opt/a")), &prefs));
+        assert!(!s.apply(&Change::AddPluginDir(p("relativ")), &prefs));
+        assert!(!s.apply(&Change::RemovePluginDir(2), &prefs));
+        assert!(s.apply(&Change::RemovePluginDir(0), &prefs));
+        assert_eq!(s.plugin_dirs, [p("/opt/b")]);
+        assert_eq!(s, Settings::load(&prefs));
     }
 
     #[test]

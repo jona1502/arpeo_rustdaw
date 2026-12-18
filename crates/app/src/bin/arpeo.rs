@@ -34,6 +34,7 @@ use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::freeze::FileFreezer;
 use rustdaw_app::plan_link::plan_channel;
+use rustdaw_app::plugin_port::UiPluginPort;
 use rustdaw_app::song_port;
 use rustdaw_app::stretch_file::{self, FileStretcher};
 use rustdaw_app::tempo_decode::{AnalysisDetector, AnalysisTransients};
@@ -45,6 +46,7 @@ use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::master_loudness::{MasterLoudness, NoLoudness};
 use rustdaw_ui::mock::{MockEngine, demo_rows};
+use rustdaw_ui::plugin_settings::{NoPlugins, PluginPort};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::song::clip_load::{ClipLoadPort, NoLoads};
 use rustdaw_ui::song::freeze::{NoFreezer, TrackFreezer};
@@ -226,6 +228,13 @@ fn main() {
         Some(f) => Arc::new(f),
         None => Arc::new(NoFreezer),
     };
+    // Die Suche nach Plugins liest nur den Cache und scannt auf Wunsch im Hintergrund. Die Mock
+    // Engine legt keinen Cache an und scannt nichts.
+    let plugins: Rc<dyn PluginPort> = if mock_requested() {
+        Rc::new(NoPlugins)
+    } else {
+        Rc::new(UiPluginPort::for_user())
+    };
     rustdaw_ui::run_with_ports(
         link,
         rows,
@@ -245,6 +254,7 @@ fn main() {
             chords,
             stretcher,
             freezer,
+            plugins,
         },
     );
 }

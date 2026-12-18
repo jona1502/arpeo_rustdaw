@@ -83,6 +83,7 @@ use crate::piano_roll::NotesEdit;
 use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
 use crate::piano_roll::wiring::{clip_meter, selected_clip};
+use crate::plugin_settings::{NoPlugins, PluginPort};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, InsertOwner, Key};
 use crate::prefs::{MemoryPreferences, Preferences};
@@ -702,6 +703,8 @@ pub struct Shell {
     shortcuts: Option<(Entity<ShortcutsOverlay>, Subscription)>,
     /// Das offene Einstellungsfenster samt Abo auf seine Meldungen.
     settings: Option<(Entity<SettingsWindow>, Subscription)>,
+    /// Suche nach fremden Plugins für die Einstellungen.
+    plugin_port: Rc<dyn PluginPort>,
     /// Ein Befehl will das Einstellungsfenster öffnen, geöffnet wird beim nächsten Zeichnen.
     settings_requested: bool,
     /// Wo die Oberfläche Einstellungen merkt (die Antwort auf "BPM automatisch erkennen?").
@@ -941,6 +944,7 @@ impl Shell {
             palette: None,
             shortcuts: None,
             settings: None,
+            plugin_port: Rc::new(NoPlugins),
             settings_requested: false,
             shortcuts_requested: false,
             prefs: Rc::new(MemoryPreferences::default()),
@@ -1113,6 +1117,11 @@ impl Shell {
     ) {
         self.song_page
             .update(cx, |page, _| page.set_clip_stretcher(stretcher));
+    }
+
+    /// Setzt die Suche nach fremden Plugins für den Bereich "Plugins" der Einstellungen.
+    pub fn set_plugin_port(&mut self, port: Rc<dyn PluginPort>) {
+        self.plugin_port = port;
     }
 
     /// Reicht das Einfrieren von Spuren an die Song Seite weiter (siehe [`TrackFreezer`]).
@@ -1942,8 +1951,8 @@ impl Shell {
         // Palette und Übersicht würden sonst unter dem Fenster offen bleiben.
         self.close_palette(window, cx);
         self.close_shortcuts(window, cx);
-        let (theme, prefs) = (self.theme, self.prefs.clone());
-        let view = cx.new(|cx| SettingsWindow::new(prefs, theme, cx));
+        let (theme, prefs, plugins) = (self.theme, self.prefs.clone(), self.plugin_port.clone());
+        let view = cx.new(|cx| SettingsWindow::new(prefs, plugins, theme, cx));
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -1994,6 +2003,8 @@ impl Shell {
                 .browser
                 .update(cx, |browser, cx| browser.reload_favorites(cx)),
             Change::AudioLog(minutes) => self.state.set_audio_log(*minutes),
+            // Das Fenster scannt selbst neu, die Shell hat nichts anzuwenden.
+            Change::AddPluginDir(_) | Change::RemovePluginDir(_) => {}
         }
         cx.notify();
     }
