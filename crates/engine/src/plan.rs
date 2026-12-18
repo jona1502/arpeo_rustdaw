@@ -22,6 +22,7 @@ use crate::stream::StreamCell;
 
 use crate::graph::{Edge, Graph, GraphError, NodeId, Ports};
 use crate::plan_mix::PLAN_MIX_TRACKS;
+use rustdaw_model::PointCurve;
 
 /// Samples je Tick, wenn eine Tempo Tabelle ohne brauchbaren Abschnitt gebaut wird:
 /// 120 BPM bei 960 Ticks je Viertel und 48 kHz.
@@ -361,8 +362,71 @@ impl Default for PlanTrack {
     }
 }
 
-/// Kurvenform einer Blende des Plans (spiegelt `rustdaw_model::FadeCurve`, die Engine kennt
-/// `model` nicht).
+/// Hoechstens so viele Automation Lanes wertet die Engine aus (ADR 0040). [`Plan::normalize`]
+/// behaelt die ersten, der Rest faellt weg. Wie viele es waren, meldet der Plan Bau ausserhalb
+/// des Audio Threads.
+pub const PLAN_MAX_LANES: usize = 256;
+
+/// Leisester Wert einer Lautstaerke Lane in dB. Dieser Wert und alles darunter gilt als stumm
+/// (lineare Verstaerkung 0), wie der Pegel Regler der Oberflaeche.
+pub const LANE_SILENT_DB: f32 = -72.0;
+/// Lautester Wert einer Lautstaerke Lane in dB, entspricht [`MAX_TRACK_GAIN`] (rund +12 dB).
+pub const LANE_MAX_DB: f32 = 12.041_2;
+
+/// Was eine Lane des Plans steuert, schon auf den Index der Plan Spur aufgeloest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanTarget {
+    /// Pegel der Plan Spur. Die Werte der Lane sind **Dezibel** ([`LANE_SILENT_DB`] bis
+    /// [`LANE_MAX_DB`]), die Engine blendet also linear in dB. Sie ersetzen `PlanTrack::gain`.
+    TrackVolume(usize),
+    /// Pan der Plan Spur, Werte von -1.0 links bis 1.0 rechts. Sie ersetzen `PlanTrack::pan`.
+    TrackPan(usize),
+}
+
+impl PlanTarget {
+    /// Index der Plan Spur.
+    pub fn track(self) -> usize {
+        match self {
+            Self::TrackVolume(t) | Self::TrackPan(t) => t,
+        }
+    }
+
+    /// Bereich der Werte in der Einheit des Ziels.
+    fn range(self) -> (f32, f32) {
+        match self {
+            Self::TrackVolume(_) => (LANE_SILENT_DB, LANE_MAX_DB),
+            Self::TrackPan(_) => (-1.0, 1.0),
+        }
+    }
+}
+
+/// Ein Punkt einer Lane des Plans.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanPoint {
+    /// Sample auf der Zeitleiste (Tick ueber die Tempo Tabelle umgerechnet).
+    pub sample: u64,
+    /// Wert in der Einheit des Ziels (nicht normalisiert), siehe [`PlanTarget`].
+    pub value: f32,
+    /// Verlauf von diesem Punkt zum naechsten, dieselben Formeln wie im Modell
+    /// (`PointCurve::shape`).
+    pub curve: PointCurve,
+}
+
+/// Eine Automation Lane des Plans: unveraenderliche Tabelle, die der Audio Thread nur liest.
+///
+/// Eine Lane mit Punkten ersetzt den konstanten Wert der Spur, eine ohne Punkte aendert nichts.
+/// [`Plan::normalize`] sortiert die Punkte nach Sample (am selben Sample gewinnt der letzte),
+/// begrenzt die Werte und verwirft nicht endliche.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanLane {
+    /// Kennung der Lane im Modell (`LaneId`), nur zur Zuordnung bei Fehlersuche.
+    pub id: u32,
+    pub target: PlanTarget,
+    pub points: Box<[PlanPoint]>,
+}
+
+/// Kurvenform einer Blende des Plans (spiegelt `rustdaw_model::FadeCurve`, damit der Plan kein
+/// Modell Typ ist, anders als `PlanPoint::curve`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FadeShape {
     /// Gerade Linie von 0 nach 1.
@@ -511,6 +575,9 @@ pub struct Plan {
     /// jede Spur vor dem Bus, in den sie ausgibt, sonst nach Index (aus `graph::Graph`). Berechnet
     /// [`Plan::normalize`] auf der Sendeseite, die Engine rechnet nichts davon im Audio Thread.
     pub mix_order: Vec<usize>,
+    /// Automation Lanes fuer Pegel und Pan der Spuren (ADR 0040), hoechstens
+    /// [`PLAN_MAX_LANES`]. Pro Ziel gilt die erste Lane (sorgt [`Plan::normalize`] fuer).
+    pub lanes: Vec<PlanLane>,
 }
 
 impl Plan {
@@ -590,8 +657,49 @@ impl Plan {
             .retain(|c| c.len_samples > 0 && c.start_sample < frames);
         self.count_in.sort_by_key(|c| c.start_sample);
         self.normalize_notes();
+        self.normalize_lanes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
         self.song_end = self.song_end.filter(|&end| end > 0);
+    }
+
+    /// Lanes stimmig machen, siehe [`Plan::normalize`]: Lanes auf eine Spur, die es nicht gibt
+    /// oder die keinen Bus hat (ab `PLAN_MIX_TRACKS`), fallen weg, ebenso Lanes ohne brauchbaren
+    /// Punkt und jede weitere Lane auf dasselbe Ziel. Punkte mit nicht endlichem Wert fallen weg,
+    /// die Werte werden auf den Bereich des Ziels begrenzt, die Punkte stabil nach Sample
+    /// sortiert, bei gleichem Sample gewinnt der letzte. Mehr als [`PLAN_MAX_LANES`] Lanes werden
+    /// gekuerzt.
+    fn normalize_lanes(&mut self) {
+        let mixed = self.tracks.len().min(PLAN_MIX_TRACKS);
+        let mut taken: Vec<PlanTarget> = Vec::with_capacity(self.lanes.len().min(PLAN_MAX_LANES));
+        self.lanes.retain_mut(|lane| {
+            if lane.target.track() >= mixed || taken.len() >= PLAN_MAX_LANES {
+                return false;
+            }
+            let (lo, hi) = lane.target.range();
+            let mut points: Vec<PlanPoint> = lane
+                .points
+                .iter()
+                .filter(|p| p.value.is_finite())
+                .map(|p| PlanPoint {
+                    value: p.value.clamp(lo, hi),
+                    ..*p
+                })
+                .collect();
+            points.sort_by_key(|p| p.sample);
+            let mut out: Vec<PlanPoint> = Vec::with_capacity(points.len());
+            for p in points {
+                match out.last_mut() {
+                    Some(last) if last.sample == p.sample => *last = p,
+                    _ => out.push(p),
+                }
+            }
+            if out.is_empty() || taken.contains(&lane.target) {
+                return false;
+            }
+            lane.points = out.into_boxed_slice();
+            taken.push(lane.target);
+            true
+        });
     }
 
     /// Ausgaenge stimmig machen und die Reihenfolge der Busse berechnen, siehe
@@ -1271,5 +1379,91 @@ mod tests {
         p.normalize();
         let got: Vec<(u64, bool)> = p.notes.iter().map(|n| (n.sample, n.on)).collect();
         assert_eq!(got, [(0, true), (50, false), (50, true), (51, false)]);
+    }
+
+    fn lane(id: u32, target: PlanTarget, pts: &[(u64, f32)]) -> PlanLane {
+        PlanLane {
+            id,
+            target,
+            points: pts
+                .iter()
+                .map(|&(sample, value)| PlanPoint {
+                    sample,
+                    value,
+                    curve: PointCurve::Linear,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn normalize_sorts_lane_points_keeps_the_last_of_a_sample_and_clamps_values() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); 2];
+        p.lanes = vec![
+            lane(
+                1,
+                PlanTarget::TrackVolume(0),
+                &[
+                    (300, 1.0),
+                    (100, -200.0),
+                    (100, f32::NAN),
+                    (200, 50.0),
+                    (200, 3.0),
+                ],
+            ),
+            lane(
+                2,
+                PlanTarget::TrackPan(1),
+                &[(0, -3.0), (10, f32::INFINITY), (20, 2.0)],
+            ),
+        ];
+        p.normalize();
+        let pts = |l: &PlanLane| {
+            l.points
+                .iter()
+                .map(|q| (q.sample, q.value))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            pts(&p.lanes[0]),
+            vec![(100, LANE_SILENT_DB), (200, 3.0), (300, 1.0)]
+        );
+        assert_eq!(pts(&p.lanes[1]), vec![(0, -1.0), (20, 1.0)]);
+    }
+
+    #[test]
+    fn normalize_drops_lanes_without_points_on_missing_or_unmixed_tracks_and_repeated_targets() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS + 3];
+        p.lanes = vec![
+            lane(1, PlanTarget::TrackVolume(0), &[]),
+            lane(2, PlanTarget::TrackVolume(0), &[(0, f32::NAN)]),
+            lane(3, PlanTarget::TrackVolume(0), &[(0, 0.0)]),
+            lane(4, PlanTarget::TrackVolume(0), &[(0, -6.0)]),
+            lane(5, PlanTarget::TrackPan(0), &[(0, 0.5)]),
+            lane(6, PlanTarget::TrackPan(PLAN_MIX_TRACKS), &[(0, 0.5)]),
+            lane(7, PlanTarget::TrackPan(PLAN_MIX_TRACKS + 3), &[(0, 0.5)]),
+        ];
+        p.normalize();
+        let ids: Vec<u32> = p.lanes.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![3, 5]);
+    }
+
+    #[test]
+    fn normalize_keeps_every_lane_of_the_mixed_tracks_within_the_cap() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS];
+        for t in 0..PLAN_MIX_TRACKS {
+            p.lanes
+                .push(lane(t as u32, PlanTarget::TrackVolume(t), &[(0, 0.0)]));
+            p.lanes
+                .push(lane(1000 + t as u32, PlanTarget::TrackPan(t), &[(0, 0.0)]));
+        }
+        // Mit Pegel und Pan sind es hoechstens 2 * `PLAN_MIX_TRACKS` = 128 Ziele, die Grenze von
+        // 256 greift erst, wenn Mute, Sends und Inserts dazukommen (Schritt 3).
+        p.normalize();
+        assert_eq!(p.lanes.len(), 2 * PLAN_MIX_TRACKS);
+        assert!(p.lanes.len() <= PLAN_MAX_LANES);
     }
 }

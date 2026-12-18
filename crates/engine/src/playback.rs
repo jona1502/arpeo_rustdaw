@@ -369,7 +369,11 @@ impl Playback {
                         1.0,
                         0.0,
                     );
-                    self.mixer.begin(plan);
+                    // Der Vorzaehler steht an der Startposition, dort gelten die Lanes.
+                    self.mixer.begin_at(
+                        plan,
+                        (plan.sample_rate == self.rate).then_some((self.pos, 0)),
+                    );
                 }
                 self.mixer.finish(sl, sr);
                 self.count_in_done += len as u64;
@@ -408,7 +412,12 @@ impl Playback {
 
             let start = self.pos;
             if let Some(plan) = self.plan.as_deref() {
-                self.mixer.begin(plan);
+                // Lanes ab der Position, bei stehendem Transport mit Laenge 0 (Wert an der Stelle).
+                let frames = if playing { len as u64 } else { 0 };
+                self.mixer.begin_at(
+                    plan,
+                    (plan.sample_rate == self.rate).then_some((start, frames)),
+                );
             }
             if playing {
                 let (g0, dg) = if self.fade_left > 0 {

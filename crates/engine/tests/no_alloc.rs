@@ -523,6 +523,101 @@ fn render_with_plan_seek_loop_and_swaps_neither_allocates_nor_frees() {
     unmeasured(|| tx.reclaim());
 }
 
+/// `song_plan` mit Lanes fuer Pegel und Pan aller Spuren (Hold, Kurven, Bend), dazu eine Lane auf
+/// eine Spur ohne Bus und je eine ohne Punkte.
+fn lane_plan(id: u32) -> Box<rustdaw_engine::Plan> {
+    use rustdaw_engine::{PLAN_MIX_TRACKS, PlanLane, PlanPoint, PlanTarget, PlanTrack};
+    use rustdaw_model::PointCurve;
+    let mut p = song_plan(id, 30_000);
+    p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS + 2];
+    let curves = [
+        PointCurve::Hold,
+        PointCurve::Linear,
+        PointCurve::EaseIn,
+        PointCurve::EaseOut,
+        PointCurve::SCurve,
+        PointCurve::Bend(0.7),
+        PointCurve::Bend(-0.9),
+    ];
+    for track in [0usize, 1, 2, PLAN_MIX_TRACKS + 1] {
+        for (k, target) in [PlanTarget::TrackVolume(track), PlanTarget::TrackPan(track)]
+            .into_iter()
+            .enumerate()
+        {
+            let points: Vec<PlanPoint> = (0..24)
+                .map(|n| PlanPoint {
+                    sample: n * 1300 + (track as u64) * 7,
+                    value: if k == 0 {
+                        -20.0 + (n % 5) as f32 * 8.0
+                    } else {
+                        (n % 3) as f32 - 1.0
+                    },
+                    curve: curves[(n as usize + track) % curves.len()],
+                })
+                .collect();
+            p.lanes.push(PlanLane {
+                id: (track * 2 + k) as u32,
+                target,
+                points: points.into_boxed_slice(),
+            });
+        }
+    }
+    p.lanes.push(PlanLane {
+        id: 99,
+        target: PlanTarget::TrackPan(5),
+        points: Box::new([]),
+    });
+    p
+}
+
+#[test]
+fn render_with_lanes_seek_loop_and_swaps_neither_allocates_nor_frees() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    unmeasured(|| tx.set_plan(lane_plan(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut sum = 0.0f32;
+    for i in 0..400u32 {
+        // Plan Tausch, Seek (Cursor springt), Schleife an und aus, Stop und Play.
+        unmeasured(|| {
+            if i % 7 == 0 {
+                tx.set_plan(lane_plan(i + 2)).unwrap();
+            }
+            if i % 5 == 0 {
+                tx.send(Command::Seek {
+                    tick: u64::from(i * 1311 % 30_000),
+                })
+                .unwrap();
+            }
+            if i % 11 == 0 {
+                tx.send(Command::SetLoop { on: i % 22 == 0 }).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Stop).unwrap();
+            }
+            if i % 13 == 2 {
+                tx.send(Command::Play).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += large.iter().map(|x| x.abs()).sum::<f32>();
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(sum > 0.0 && sum.is_finite(), "es klingt: {sum}");
+    unmeasured(|| tx.reclaim());
+}
+
 #[test]
 fn render_with_song_end_wraps_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

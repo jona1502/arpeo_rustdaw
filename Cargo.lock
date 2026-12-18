@@ -4754,6 +4754,7 @@ dependencies = [
  "hound",
  "rtrb",
  "rustdaw-dsp",
+ "rustdaw-model",
 ]
 
 [[package]]

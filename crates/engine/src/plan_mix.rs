@@ -49,11 +49,23 @@
 //! Spur liegt, die in sie ausgibt (der Bus einer Solo Spur), oder auf einem Bus, in den sie
 //! ausgibt (die Quellen eines Solo Busses). Mute eines Busses macht alle seine Eingaenge stumm.
 
+//!
+//! **Automation (ADR 0040, Schritt 2).** Eine Lane im Plan (`Plan::lanes`) ersetzt Pegel oder
+//! Pan ihrer Spur, solange sie Punkte hat. [`PlanMixer::begin_at`] wertet sie am Anfang und am
+//! Ende des Stuecks aus (Cursor je Lane in einem beim Anlegen reservierten Feld, bei Seek,
+//! Schleife und Plan Wechsel Binaersuche) und der Fader laeuft **linear** vom aktuellen Wert zum
+//! Endwert ueber das Stueck (hoechstens `NOTE_BLOCK` Frames, rund 5 ms), statt ueber die feste
+//! Rampe `PARAM_RAMP_MS`. Mute und Solo wirken weiter ueber den Fader, `SetPlanTrack` fuer
+//! Pegel und Pan der Spur ist solange wirkungslos (der Override kommt mit Schritt 4).
+
 use crate::engine::PARAM_RAMP_MS;
 use crate::insert::InsertChain;
+use crate::lane_eval::lane_value;
 use crate::meter::{ChunkStats, MeterWriter};
 use crate::notes::NOTE_BLOCK;
-use crate::plan::{MAX_SENDS, MAX_TRACK_GAIN, Plan, PlanTrack};
+use crate::plan::{
+    LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_LANES, Plan, PlanTarget, PlanTrack,
+};
 use crate::playback::pan_gains;
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
 
@@ -139,6 +151,22 @@ pub(crate) struct PlanMixer {
     send_to: Box<[SendRoute]>,
     /// Pegel je Send Platz als Rampe (auf 0 bei Mute, Solo anderswo oder freiem Platz).
     send_ramps: Box<[Ramp]>,
+    /// Cursor je Lane des Plans (Index im Feld `Plan::lanes`), siehe `lane_eval`.
+    lane_cursor: Box<[usize]>,
+    /// Pegel Lane je Spur im laufenden Stueck: dB am Anfang und am Ende des Stuecks.
+    lane_gain: Box<[Option<(f32, f32)>]>,
+    /// Pan Lane je Spur im laufenden Stueck: Pan am Anfang und am Ende des Stuecks.
+    lane_pan: Box<[Option<(f32, f32)>]>,
+    /// Fader Verlauf je Spur im laufenden Stueck, wenn eine Lane sie fuehrt: Faktor links und
+    /// rechts am Anfang und am Ende (nach Mute und Solo).
+    sweep: Box<[Option<Sweep>]>,
+}
+
+/// Linearer Verlauf der Fader Faktoren ueber ein Stueck.
+#[derive(Clone, Copy)]
+struct Sweep {
+    left: (f32, f32),
+    right: (f32, f32),
 }
 
 impl PlanMixer {
@@ -173,6 +201,46 @@ impl PlanMixer {
             feeds_solo: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             send_to: vec![None; PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
             send_ramps: vec![Ramp::new(0.0, ramp); PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
+            lane_cursor: vec![0; PLAN_MAX_LANES].into_boxed_slice(),
+            lane_gain: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
+            lane_pan: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
+            sweep: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
+        }
+    }
+
+    /// Wertet die Lanes von `plan` fuer das Stueck `[pos, pos + frames)` aus und legt je Spur
+    /// Anfangs und Endwert ab. Ohne Lanes oder bei fremder Rate (`at` ist `None`) bleiben alle
+    /// Felder leer und die Spuren gelten mit ihren festen Werten.
+    fn eval_lanes(&mut self, plan: &Plan, at: Option<(u64, u64)>) {
+        self.lane_gain.fill(None);
+        self.lane_pan.fill(None);
+        let Some((pos, frames)) = at else {
+            return;
+        };
+        let end = pos.saturating_add(frames);
+        for (lane, cursor) in plan
+            .lanes
+            .iter()
+            .zip(self.lane_cursor.iter_mut())
+            .take(PLAN_MAX_LANES)
+        {
+            let Some(v0) = lane_value(&lane.points, cursor, pos) else {
+                continue;
+            };
+            let v1 = if end == pos {
+                v0
+            } else {
+                lane_value(&lane.points, cursor, end).unwrap_or(v0)
+            };
+            let slot = match lane.target {
+                PlanTarget::TrackVolume(t) => self.lane_gain.get_mut(t),
+                PlanTarget::TrackPan(t) => self.lane_pan.get_mut(t),
+            };
+            if let Some(slot) = slot
+                && slot.is_none()
+            {
+                *slot = Some((v0, v1));
+            }
         }
     }
 
@@ -319,7 +387,15 @@ impl PlanMixer {
     /// Bereich oder eine Note sofort mit dem vollen Pegel. Lief Inhalt nur ungemischt (Fader auf
     /// 0, etwa stumm), faehrt die Rampe, das Einschalten knackt nicht. Danach gelten alle Busse
     /// als leer.
+    #[cfg(test)]
     pub(crate) fn begin(&mut self, plan: &Plan) {
+        self.begin_at(plan, None);
+    }
+
+    /// Wie [`PlanMixer::begin`], dazu die Automation: `at` ist Beginn und Laenge des Stuecks in
+    /// Samples des Plans (Laenge 0, wenn die Position steht), `None` ohne Lanes (fremde Rate).
+    pub(crate) fn begin_at(&mut self, plan: &Plan, at: Option<(u64, u64)>) {
+        self.eval_lanes(plan, at);
         let solo = plan.tracks.iter().any(|t| t.solo);
         for (i, route) in self.route.iter_mut().enumerate() {
             *route = plan.tracks.get(i).and_then(|t| t.inserts);
@@ -330,10 +406,43 @@ impl PlanMixer {
         {
             let on_solo_path = self.soloed.get(i).copied() == Some(true)
                 || self.feeds_solo.get(i).copied() == Some(true);
+            let audible = plan
+                .tracks
+                .get(i)
+                .is_some_and(|t| !t.mute && (!solo || on_solo_path));
+            let lanes = (
+                self.lane_gain.get(i).copied().flatten(),
+                self.lane_pan.get(i).copied().flatten(),
+            );
             let (gl, gr) = match plan.tracks.get(i) {
-                Some(t) if !t.mute && (!solo || on_solo_path) => pan_gains(t.pan, t.gain),
+                Some(t) if audible => match lanes {
+                    (None, None) => pan_gains(t.pan, t.gain),
+                    // Das Ziel ist der Endwert, der Fader laeuft ueber das Stueck dorthin.
+                    (g, p) => lane_factors(t, g, p).1,
+                },
                 _ => (0.0, 0.0),
             };
+            let mut sweep = None;
+            if let Some(t) = plan.tracks.get(i)
+                && lanes != (None, None)
+            {
+                // Anfang: wo der Fader steht. Hatte die Spur im letzten Stueck keinen Inhalt,
+                // springt er auf den Wert der Lane (wie bei den festen Werten).
+                let start = if had_content {
+                    (fl.get(), fr.get())
+                } else if audible {
+                    lane_factors(t, lanes.0, lanes.1).0
+                } else {
+                    (0.0, 0.0)
+                };
+                sweep = Some(Sweep {
+                    left: (start.0, gl),
+                    right: (start.1, gr),
+                });
+            }
+            if let Some(slot) = self.sweep.get_mut(i) {
+                *slot = sweep;
+            }
             fl.set_target(gl);
             fr.set_target(gr);
             if !had_content {
@@ -341,10 +450,6 @@ impl PlanMixer {
                 fr.snap();
             }
             // Sends folgen Mute und Solo der Spur, auch vor dem Fader (ADR 0046).
-            let audible = plan
-                .tracks
-                .get(i)
-                .is_some_and(|t| !t.mute && (!solo || on_solo_path));
             let at = i * MAX_SENDS;
             let (Some(routes), Some(ramps)) = (
                 self.send_to.get(at..at + MAX_SENDS),
@@ -458,6 +563,10 @@ impl PlanMixer {
             feeds_solo: _,
             send_to,
             send_ramps,
+            lane_cursor: _,
+            lane_gain: _,
+            lane_pan: _,
+            sweep,
         } = self;
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
@@ -557,7 +666,7 @@ impl PlanMixer {
                 else {
                     continue; // kann nicht vorkommen
                 };
-                apply_fader(bl, br, fl, fr, stats);
+                apply_fader(bl, br, fl, fr, stats, sweep.get(i).copied().flatten());
             }
             match target {
                 None => {
@@ -620,18 +729,70 @@ fn hold_frames(ms: f32, frames_per_ms: f32) -> u32 {
 }
 
 /// Fuehrt den Bus ueber die Fader (an Ort und Stelle) und sammelt die Werte nach dem Fader.
+///
+/// Mit `sweep` (eine Lane fuehrt die Spur) laeuft der Faktor linear vom Anfangs zum Endwert: der
+/// erste Frame hat den Anfangswert, der Endwert gilt im ersten Frame des naechsten Stuecks (das
+/// den Endwert als Anfangswert nimmt). Danach steht die Rampe auf dem Endwert. Sonst geht sie
+/// ihren Weg.
 fn apply_fader(
     bl: &mut [f32],
     br: &mut [f32],
     fl: &mut Ramp,
     fr: &mut Ramp,
     stats: &mut ChunkStats,
+    sweep: Option<Sweep>,
 ) {
-    for (l, r) in bl.iter_mut().zip(br.iter_mut()) {
-        *l *= fl.tick();
-        *r *= fr.tick();
+    let Some(sweep) = sweep else {
+        for (l, r) in bl.iter_mut().zip(br.iter_mut()) {
+            *l *= fl.tick();
+            *r *= fr.tick();
+            stats.add(*l, *r);
+        }
+        return;
+    };
+    let n = bl.len().min(br.len());
+    let inv = 1.0 / n.max(1) as f32;
+    let ((l0, l1), (r0, r1)) = (sweep.left, sweep.right);
+    for (k, (l, r)) in bl.iter_mut().zip(br.iter_mut()).enumerate() {
+        let x = k as f32 * inv;
+        *l *= l0 + (l1 - l0) * x;
+        *r *= r0 + (r1 - r0) * x;
         stats.add(*l, *r);
     }
+    fl.set_target(l1);
+    fl.snap();
+    fr.set_target(r1);
+    fr.snap();
+}
+
+/// Anfangs und Endfaktor (links, rechts) einer Spur, deren Pegel (dB) oder Pan eine Lane fuehrt:
+/// `gain` und `pan` sind je (Anfang, Ende), `None` heisst der feste Wert der Spur. Pegel unter
+/// [`LANE_SILENT_DB`] ist stumm, ueber `MAX_TRACK_GAIN` wird begrenzt, nicht endliche Werte
+/// zaehlen als 0 dB und Mitte.
+fn lane_factors(
+    track: &PlanTrack,
+    gain: Option<(f32, f32)>,
+    pan: Option<(f32, f32)>,
+) -> ((f32, f32), (f32, f32)) {
+    let gain_of = |db: f32| {
+        if !db.is_finite() {
+            1.0
+        } else if db <= LANE_SILENT_DB {
+            0.0
+        } else {
+            10.0f32.powf(db / 20.0).min(MAX_TRACK_GAIN)
+        }
+    };
+    let pan_of = |p: f32| {
+        if p.is_finite() {
+            p.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let (g0, g1) = gain.map_or((track.gain, track.gain), |(a, b)| (gain_of(a), gain_of(b)));
+    let (p0, p1) = pan.map_or((track.pan, track.pan), |(a, b)| (pan_of(a), pan_of(b)));
+    (pan_gains(p0, g0), pan_gains(p1, g1))
 }
 
 /// Addiert `src` in `dst`.
