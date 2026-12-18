@@ -11,9 +11,10 @@
 //! ([`crate::plan_build::build_plan`]), der Index im Plan ist der Index in `Project::tracks`.
 //! [`plan_track_ids`] liefert dazu die `TrackId` je Index, für die Pegel der Clip Spuren.
 
+use crate::insert_params::kind_from_name;
 use crate::plan_build::plan_sends;
-use rustdaw_engine::PlanTrackValue;
-use rustdaw_model::{Project, TrackId};
+use rustdaw_engine::{InsertKind, PlanTrackValue};
+use rustdaw_model::{AutoLane, AutoTarget, Project, Slot, TrackId};
 
 /// Die `TrackId` jeder Plan Spur, Index wie `Plan::tracks`.
 pub fn plan_track_ids(project: &Project) -> Vec<TrackId> {
@@ -25,6 +26,10 @@ pub fn plan_track_ids(project: &Project) -> Vec<TrackId> {
 /// (Inserts ergeben keinen Wert). `None`, wenn sich
 /// noch etwas anderes geändert hat, dann braucht die Engine einen neuen Plan. Je Spur in der
 /// Reihenfolge Pegel, Pan, Mute, Solo, Pegel linear wie im Plan Bauer.
+///
+/// Automation Lanes (ADR 0040) hängen am Plan: wechselt die Art eines Effekts unter einer Insert
+/// Lane, oder schaltet ein Send um, dessen Pegel eine Lane führt (sie ersetzt den Pegel, auch
+/// den Wert 0 des Stumm), braucht die Engine einen neuen Plan (`None`).
 pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrackValue)>> {
     if old.tracks.len() != new.tracks.len() {
         return None;
@@ -41,9 +46,11 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         // Werte, Panorama und Sends ohne Wirkung brauchen nichts).
         t.sends = o.sends;
     }
-    // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan.
+    // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan, solange
+    // keine Master Lane an der Art ihres Effekts hängt.
     rest.master_inserts.clone_from(&old.master_inserts);
-    if rest != *old {
+    if rest != *old || kinds_under_lane(&old.master_lanes, &old.master_inserts, &new.master_inserts)
+    {
         return None;
     }
     let mut values = Vec::new();
@@ -56,6 +63,17 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         }
         if o.mute != n.mute {
             values.push((i, PlanTrackValue::Mute(n.mute)));
+        }
+        if kinds_under_lane(&o.lanes, &o.inserts, &n.inserts) {
+            return None;
+        }
+        if o.sends
+            .iter()
+            .zip(&n.sends)
+            .enumerate()
+            .any(|(slot, (a, b))| a.mute != b.mute && send_lane(&o.lanes, slot))
+        {
+            return None;
         }
         if o.solo != n.solo {
             values.push((i, PlanTrackValue::Solo(n.solo)));
@@ -79,6 +97,32 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
     Some(values)
 }
 
+/// Ob die Art eines Effekts in einem Platz wechselt, auf den eine Insert Lane aus `lanes` zielt.
+fn kinds_under_lane(lanes: &[AutoLane], old: &[Slot], new: &[Slot]) -> bool {
+    let kind = |s: &Slot| -> Option<InsertKind> {
+        match s {
+            Slot::Plugin { name, .. } => kind_from_name(name),
+            Slot::Empty => None,
+        }
+    };
+    lanes.iter().any(|l| {
+        let slot = match l.target {
+            AutoTarget::Insert { slot, .. } | AutoTarget::MasterInsert { slot, .. } => {
+                usize::from(slot)
+            }
+            _ => return false,
+        };
+        old.get(slot).map(kind) != new.get(slot).map(kind)
+    })
+}
+
+/// Ob eine Lane aus `lanes` den Pegel des Sends auf dem Platz `slot` führt.
+fn send_lane(lanes: &[AutoLane], slot: usize) -> bool {
+    lanes
+        .iter()
+        .any(|l| matches!(l.target, AutoTarget::Send { slot: s, .. } if usize::from(s) == slot))
+}
+
 /// Dezibel in lineare Verstärkung, dieselbe Rechnung wie im Plan Bauer (ein Test vergleicht).
 fn db_to_gain(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
@@ -88,7 +132,7 @@ fn db_to_gain(db: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::plan_build::build_plan;
-    use rustdaw_model::{Clip, ClipContent, ClipId, Rgb, Tick, Track, TrackKind};
+    use rustdaw_model::{Clip, ClipContent, ClipId, Rgb, Slot, Tick, Track, TrackKind};
 
     fn project() -> Project {
         let mut p = Project::new("t");
@@ -261,5 +305,83 @@ mod tests {
             mix_changes(&old, &new),
             Some(vec![(1, PlanTrackValue::Pan(0.5))])
         );
+    }
+
+    #[test]
+    fn lanes_on_sends_and_inserts_need_a_plan_when_their_ground_moves() {
+        use rustdaw_model::{AutoLane, AutoTarget, LaneId, ParamId, Send};
+        let mut old = project();
+        old.tracks[2].kind = TrackKind::Bus;
+        let bus = old.tracks[2].id;
+        old.tracks[0].sends[1] = Send {
+            target: Some(bus),
+            ..Send::default()
+        };
+        old.tracks[0].inserts[2] = Slot::Plugin {
+            name: "Limiter".into(),
+            bypass: false,
+        };
+        // Ohne Lanes sind Stumm und Effektwechsel Live Sache.
+        let mut muted = old.clone();
+        muted.tracks[0].sends[1].mute = true;
+        let mut swapped = old.clone();
+        swapped.tracks[0].inserts[2] = Slot::Plugin {
+            name: "Comp".into(),
+            bypass: false,
+        };
+        assert!(mix_changes(&old, &muted).is_some());
+        assert!(mix_changes(&old, &swapped).is_some());
+        // Mit Lanes auf dem Send und dem Platz braucht die Engine einen Plan.
+        let id = old.tracks[0].id;
+        old.tracks[0].lanes = vec![
+            AutoLane::new(LaneId(1), AutoTarget::Send { track: id, slot: 1 }),
+            AutoLane::new(
+                LaneId(2),
+                AutoTarget::Insert {
+                    track: id,
+                    slot: 2,
+                    param: ParamId(0),
+                },
+            ),
+        ];
+        let (mut muted, mut swapped) = (muted, swapped);
+        muted.tracks[0].lanes = old.tracks[0].lanes.clone();
+        swapped.tracks[0].lanes = old.tracks[0].lanes.clone();
+        assert_eq!(mix_changes(&old, &muted), None);
+        assert_eq!(mix_changes(&old, &swapped), None);
+        // Bypass ändert die Art nicht, der Pegel des Sends bleibt ein Live Wert (ohne Wirkung,
+        // solange die Lane ihn ersetzt).
+        let mut bypass = old.clone();
+        bypass.tracks[0].inserts[2] = Slot::Plugin {
+            name: "Limiter".into(),
+            bypass: true,
+        };
+        bypass.tracks[0].sends[1].level_db = -3.0;
+        assert!(mix_changes(&old, &bypass).is_some());
+        // Eine Lane auf einen anderen Platz hält die Plätze nicht fest.
+        let mut other = old.clone();
+        other.tracks[0].inserts[5] = swapped.tracks[0].inserts[2].clone();
+        assert!(mix_changes(&old, &other).is_some());
+        // Master: ein Effektwechsel unter einer Master Lane braucht einen Plan.
+        let mut master_old = project();
+        master_old.master_lanes = vec![AutoLane::new(
+            LaneId(3),
+            AutoTarget::MasterInsert {
+                slot: 4,
+                param: ParamId(0),
+            },
+        )];
+        let mut master_new = master_old.clone();
+        master_new.master_inserts[4] = Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        assert_eq!(mix_changes(&master_old, &master_new), None);
+        master_new.master_inserts[4] = Slot::Empty;
+        master_new.master_inserts[1] = Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+        };
+        assert!(mix_changes(&master_old, &master_new).is_some());
     }
 }

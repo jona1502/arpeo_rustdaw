@@ -50,13 +50,29 @@
 //! ausgibt (die Quellen eines Solo Busses). Mute eines Busses macht alle seine Eingaenge stumm.
 
 //!
-//! **Automation (ADR 0040, Schritt 2).** Eine Lane im Plan (`Plan::lanes`) ersetzt Pegel oder
-//! Pan ihrer Spur, solange sie Punkte hat. [`PlanMixer::begin_at`] wertet sie am Anfang und am
-//! Ende des Stuecks aus (Cursor je Lane in einem beim Anlegen reservierten Feld, bei Seek,
-//! Schleife und Plan Wechsel Binaersuche) und der Fader laeuft **linear** vom aktuellen Wert zum
-//! Endwert ueber das Stueck (hoechstens `NOTE_BLOCK` Frames, rund 5 ms), statt ueber die feste
-//! Rampe `PARAM_RAMP_MS`. Mute und Solo wirken weiter ueber den Fader, `SetPlanTrack` fuer
-//! Pegel und Pan der Spur ist solange wirkungslos (der Override kommt mit Schritt 4).
+//! **Automation (ADR 0040, Schritte 2 und 3).** Eine Lane im Plan (`Plan::lanes`) ersetzt den
+//! festen Wert ihres Ziels, solange sie Punkte hat. [`PlanMixer::begin_at`] wertet sie am Anfang
+//! und am Ende des Stuecks aus (Cursor je Lane in einem beim Anlegen reservierten Feld, bei Seek,
+//! Schleife und Plan Wechsel Binaersuche):
+//!
+//! * **Pegel und Pan** der Spur: der Fader laeuft **linear** vom aktuellen Wert zum Endwert ueber
+//!   das Stueck (hoechstens `NOTE_BLOCK` Frames, rund 5 ms), statt ueber die feste Rampe
+//!   `PARAM_RAMP_MS`. Mute und Solo wirken dann ueber ein eigenes Tor (Rampe ueber
+//!   `PARAM_RAMP_MS`), nicht ueber den Verlauf des Stuecks.
+//! * **Mute** (Stufen): die Lane ersetzt `PlanTrack::mute`, Solo bleibt. Die Wiedergabe teilt das
+//!   Stueck an jedem Punkt ([`PlanMixer::next_step`]), die Stufe beginnt auf ihrem Sample, danach
+//!   laeuft die Rampe von `PARAM_RAMP_MS`.
+//! * **Sends**: der Pegel (dB am Ende des Stuecks) geht an die Rampe des Send Platzes.
+//! * **Insert Parameter** der Plan Spuren (ueber `PlanTrack::inserts`) und des Masters: ein
+//!   Zielwert je Stueck an `InsertChain::set_param`, die Effekte glaetten selbst (`rustdaw_dsp`).
+//!   Gleiche Werte werden nicht noch einmal gesendet ([`PlanMixer::invalidate_lanes`] leert den
+//!   Merker nach jedem Befehl an eine Kette und jedem Planwechsel).
+//! * **Master Lautstaerke**: [`PlanMixer::master_gain_end`], die Engine laesst ihre Master Stufe
+//!   dorthin laufen.
+//!
+//! `Hold` Abschnitte teilen das Stueck ebenfalls an der Stufe, der Endwert eines Stuecks vor einer
+//! Stufe ist noch der alte Wert (`lane_value_before`). `SetPlanTrack` fuer Pegel, Pan und Mute
+//! einer Spur mit Lane ist wirkungslos (der Override kommt mit Schritt 4).
 
 use crate::engine::PARAM_RAMP_MS;
 use crate::insert::InsertChain;
