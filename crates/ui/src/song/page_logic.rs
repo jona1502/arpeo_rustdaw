@@ -73,3 +73,85 @@ pub fn recording_status(tracks: Option<usize>, punch: bool) -> String {
         None => "Aufnahme nicht angelegt: keine scharfe Audio Spur oder Datei unlesbar".to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::demo::demo_project;
+
+    #[test]
+    fn enter_escape_and_backspace_control_the_field() {
+        assert_eq!(
+            rename_key("enter", Some("\n"), false, false, false),
+            RenameKey::Commit
+        );
+        assert_eq!(
+            rename_key("escape", None, false, false, false),
+            RenameKey::Cancel
+        );
+        assert_eq!(
+            rename_key("backspace", None, false, false, false),
+            RenameKey::Backspace
+        );
+    }
+
+    #[test]
+    fn plain_characters_are_typed() {
+        assert_eq!(
+            rename_key("a", Some("a"), false, false, false),
+            RenameKey::Type("a".into())
+        );
+        assert_eq!(
+            rename_key("a", Some("A"), false, false, false),
+            RenameKey::Type("A".into())
+        );
+    }
+
+    #[test]
+    fn shortcuts_and_keys_without_a_character_are_ignored() {
+        for (c, a, p) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert_eq!(rename_key("a", Some("a"), c, a, p), RenameKey::Ignore);
+        }
+        assert_eq!(
+            rename_key("left", None, false, false, false),
+            RenameKey::Ignore
+        );
+    }
+
+    #[test]
+    fn leaving_another_track_keeps_the_hover() {
+        let (a, b) = (TrackId(1), TrackId(2));
+        assert_eq!(hover_next(None, a, true), Some(a));
+        assert_eq!(hover_next(Some(a), b, true), Some(b));
+        assert_eq!(hover_next(Some(a), a, false), None);
+        // Das späte Verlassen von b darf das neue Hover von a nicht löschen.
+        assert_eq!(hover_next(Some(a), b, false), Some(a));
+        assert_eq!(hover_next(None, b, false), None);
+    }
+
+    #[test]
+    fn clip_name_finds_the_clip_in_any_track_and_defaults_to_empty() {
+        let project = demo_project();
+        let clip = project.tracks.iter().flat_map(|t| &t.clips).last().unwrap();
+        assert_eq!(clip_name(&project, clip.id), clip.name);
+        assert_eq!(clip_name(&project, ClipId(u32::MAX)), "");
+    }
+
+    #[test]
+    fn recording_status_names_the_reason_when_nothing_was_created() {
+        assert_eq!(
+            recording_status(Some(2), false),
+            "Aufnahme auf 2 Spur(en) angelegt"
+        );
+        assert_eq!(
+            recording_status(Some(1), true),
+            "Aufnahme auf 1 Spur(en) angelegt"
+        );
+        assert!(recording_status(None, true).contains("Punch Bereich"));
+        assert!(recording_status(None, false).contains("keine scharfe Audio Spur"));
+    }
+}
