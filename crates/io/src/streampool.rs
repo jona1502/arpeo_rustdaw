@@ -17,8 +17,9 @@
 //! Flag, der Pool räumt den Auftrag beim nächsten Durchgang ab (Datei schließen, Ring freigeben).
 //! Niemand wartet darauf.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
@@ -124,6 +125,13 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Gibt den Auftrag frei. Panict sein Drop, wird das verschluckt: der Pool Thread lebt weiter.
+fn discard(job: &mut Option<Box<dyn Job>>) {
+    if let Some(job) = job.take() {
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(job)));
+    }
+}
+
 fn run(shared: &Shared) {
     let mut local: Vec<Arc<Task>> = Vec::new();
     let mut seen = u64::MAX;
@@ -147,18 +155,29 @@ fn run(shared: &Shared) {
                 continue;
             }
             // Belegt heißt: ein anderer Thread bedient den Auftrag gerade.
-            let Ok(mut guard) = task.job.try_lock() else {
-                continue;
+            let mut guard = match task.job.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::WouldBlock) => continue,
+                // Vergiftet kann nur ein Auftrag sein, dessen Drop gepanict hat: abräumen.
+                Err(TryLockError::Poisoned(p)) => {
+                    let mut guard = p.into_inner();
+                    discard(&mut guard);
+                    task.dead.store(true, Ordering::Release);
+                    finished = true;
+                    continue;
+                }
             };
             let Some(job) = guard.as_mut() else {
                 continue;
             };
-            match job.step() {
-                Step::Idle => {}
-                Step::Worked => worked = true,
-                Step::Done => {
+            // Ein Panic im Auftrag (Dekoder oder Resampler an einer kaputten Datei) darf den
+            // Pool Thread nicht beenden: der Strom endet (Stille), die anderen lesen weiter.
+            match catch_unwind(AssertUnwindSafe(|| job.step())) {
+                Ok(Step::Idle) => {}
+                Ok(Step::Worked) => worked = true,
+                Ok(Step::Done) | Err(_) => {
                     // Freigeben hier im Pool Thread, nie im Thread des Aufrufers.
-                    *guard = None;
+                    discard(&mut guard);
                     task.dead.store(true, Ordering::Release);
                     finished = true;
                 }
@@ -253,5 +272,49 @@ mod tests {
             "Liste leer, {} übrig",
             pool.tasks()
         );
+    }
+
+    struct Panicker {
+        on: &'static str,
+        fired: Arc<AtomicBool>,
+    }
+
+    impl Job for Panicker {
+        fn step(&mut self) -> Step {
+            self.fired.store(true, Ordering::Release);
+            panic!("{}", self.on);
+        }
+    }
+
+    #[test]
+    fn a_panicking_job_ends_alone_and_the_pool_keeps_serving() {
+        // Mehr kaputte Aufträge als Threads: früher wären alle Threads tot gewesen.
+        let pool = Pool::new(2).unwrap();
+        let fired: Vec<_> = (0..6).map(|_| Arc::new(AtomicBool::new(false))).collect();
+        for f in &fired {
+            pool.add(Box::new(Panicker {
+                on: "kaputte Datei (Test)",
+                fired: Arc::clone(f),
+            }));
+        }
+        assert!(wait(|| fired.iter().all(|f| f.load(Ordering::Acquire))));
+        assert!(
+            wait(|| pool.tasks() == 0),
+            "{} Aufträge übrig",
+            pool.tasks()
+        );
+        let steps = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        pool.add(Box::new(Counter {
+            steps: Arc::clone(&steps),
+            stop: Arc::clone(&stop),
+            dropped: Arc::new(AtomicBool::new(false)),
+        }));
+        assert!(
+            wait(|| steps.load(Ordering::Relaxed) >= 3),
+            "Pool liest weiter"
+        );
+        stop.store(true, Ordering::Release);
+        assert!(wait(|| pool.tasks() == 0));
     }
 }
