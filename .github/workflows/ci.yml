@@ -41,7 +41,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2
+        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 dbus
       - uses: actions/checkout@v5
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
@@ -56,6 +56,8 @@ jobs:
             clippy-${{ runner.os }}-
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo clippy (all features)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
     name: test
@@ -63,7 +65,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 cargo-nextest
+        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 dbus cargo-nextest
       - uses: actions/checkout@v5
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
@@ -78,6 +80,8 @@ jobs:
             test-${{ runner.os }}-
       - name: cargo nextest
         run: cargo nextest run --workspace --locked --profile ci
+      - name: cargo nextest (all features)
+        run: cargo nextest run --workspace --all-features --locked --profile ci
       # nextest does not run doctests.
       - name: cargo test --doc
         run: cargo test --workspace --doc --locked
