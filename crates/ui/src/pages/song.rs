@@ -2445,3 +2445,100 @@ impl Render for SongPage {
             .children(self.send_overlay(window, cx))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// Eine Seite mit dem Demo Projekt und alle Ereignisse, die sie meldet.
+    fn page(cx: &mut TestAppContext) -> (Entity<SongPage>, Rc<RefCell<Vec<SongEvent>>>) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let page = cx.new(|cx| SongPage::with_project(demo_project(), Theme::dark(), cx));
+        let sink = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&page, move |_, event: &SongEvent, _| {
+                sink.borrow_mut().push(event.clone())
+            })
+            .detach();
+        });
+        (page, events)
+    }
+
+    #[gpui::test]
+    fn rename_commits_the_typed_name_and_reports_one_edit(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let track = page.read_with(cx, |p, _| p.project().tracks[0].id);
+        page.update(cx, |p, cx| {
+            p.begin_rename(track, cx);
+            p.type_text("Neu", cx);
+            p.commit_rename(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert!(p.project().track(track).unwrap().name.ends_with("Neu"));
+        });
+        let manage = events
+            .borrow()
+            .iter()
+            .filter(|e| matches!(e, SongEvent::Manage(_)))
+            .count();
+        assert_eq!(manage, 1);
+    }
+
+    #[gpui::test]
+    fn cancelled_rename_changes_nothing(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let (track, name) = page.read_with(cx, |p, _| {
+            (p.project().tracks[0].id, p.project().tracks[0].name.clone())
+        });
+        page.update(cx, |p, cx| {
+            p.begin_rename(track, cx);
+            p.type_text("X", cx);
+            p.cancel_rename(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.project().track(track).unwrap().name, name);
+        });
+        assert!(events.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn delete_selected_removes_the_track_and_moves_the_selection(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let (first, count) = page.read_with(cx, |p, _| {
+            (p.project().tracks[0].id, p.project().tracks.len())
+        });
+        page.update(cx, |p, cx| {
+            p.select_track(Some(first), cx);
+            p.delete_selected(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.project().tracks.len(), count - 1);
+            assert!(p.project().track(first).is_none());
+            assert_ne!(p.selected_track(), Some(first));
+        });
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, SongEvent::Manage(_)))
+        );
+    }
+
+    #[gpui::test]
+    fn duplicate_selected_selects_the_copy(cx: &mut TestAppContext) {
+        let (page, _events) = page(cx);
+        let (first, count) = page.read_with(cx, |p, _| {
+            (p.project().tracks[0].id, p.project().tracks.len())
+        });
+        page.update(cx, |p, cx| {
+            p.select_track(Some(first), cx);
+            p.duplicate_selected(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.project().tracks.len(), count + 1);
+            let copy = p.selected_track().unwrap();
+            assert_ne!(copy, first);
+        });
+    }
+}
