@@ -1,6 +1,6 @@
-# rustdaw Website
+# Arpeo Website
 
-Website von rustdaw. Next.js (App Router), TypeScript, Tailwind, shadcn/ui, MDX. Plan und Hintergründe: [docs/project/WEBSITE.md](../docs/project/WEBSITE.md).
+Website von Arpeo (Arbeitsname, der Code heißt weiter rustdaw). Next.js (App Router), TypeScript, Tailwind, shadcn/ui, MDX. Plan und Hintergründe: [docs/project/WEBSITE.md](../docs/project/WEBSITE.md).
 
 Stand: Gerüst und Showcase. Kein Login, keine Datenbank, kein Shop.
 
