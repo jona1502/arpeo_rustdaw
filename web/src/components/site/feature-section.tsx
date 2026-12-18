@@ -15,12 +15,12 @@ export function FeatureBlock({
     <section
       id={section.id}
       aria-labelledby={`${section.id}-titel`}
-      className="flex scroll-mt-8 flex-col gap-8"
+      className="flex scroll-mt-8 flex-col gap-6 rounded-2xl border border-hairline bg-surface-card p-6 md:p-8"
     >
-      <div className="max-w-3xl">
+      <div>
         <h3
           id={`${section.id}-titel`}
-          className="text-display-md md:text-display-lg"
+          className="text-display-sm md:text-display-md"
         >
           {section.title}
         </h3>
@@ -44,7 +44,8 @@ export function FeatureBlock({
         <FigureCard
           src={image.src}
           alt={image.alt}
-          sizes="(min-width: 1200px) 1152px, 100vw"
+          sizes="(min-width: 1200px) 560px, (min-width: 768px) 50vw, 100vw"
+          className="mt-auto"
         />
       ) : null}
     </section>

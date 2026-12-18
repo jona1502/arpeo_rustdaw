@@ -77,9 +77,11 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
           </h2>
           <p className="mt-4 text-body-md text-body">{t.featuresLead}</p>
         </div>
-        {getFeatureSections(dict).map((s) => (
-          <FeatureBlock key={s.id} section={s} labels={dict.features} />
-        ))}
+        <div className="grid gap-6 md:grid-cols-2">
+          {getFeatureSections(dict).map((s) => (
+            <FeatureBlock key={s.id} section={s} labels={dict.features} />
+          ))}
+        </div>
       </section>
 
       <section aria-labelledby="cta-titel" className="container-page pb-16 md:pb-section">
