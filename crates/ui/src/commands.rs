@@ -176,6 +176,8 @@ pub const TRACK_ADD_SEND: CommandId = CommandId("track.add_send");
 pub const TRACK_RENAME: CommandId = CommandId("track.rename");
 /// Kennung: gewählte Spur duplizieren.
 pub const TRACK_DUPLICATE: CommandId = CommandId("track.duplicate");
+/// Kennung: Einstellungsfenster der gewählten Spur öffnen.
+pub const TRACK_SETTINGS: CommandId = CommandId("track.settings");
 /// Kennung: gewählte Spur löschen.
 pub const TRACK_DELETE: CommandId = CommandId("track.delete");
 /// Kennung: Audio Spur hinzufügen.
@@ -206,7 +208,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 60] = [
+    const DEFAULTS: [CommandInfo; 61] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -518,6 +520,12 @@ pub fn default_registry() -> CommandRegistry {
             title: "Spur umbenennen",
             category: "Spur",
             default_keys: &["f2"],
+        },
+        CommandInfo {
+            id: TRACK_SETTINGS,
+            title: "Spur Einstellungen\u{2026}",
+            category: "Spur",
+            default_keys: &[],
         },
         CommandInfo {
             id: TRACK_DUPLICATE,

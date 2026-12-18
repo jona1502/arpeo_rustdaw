@@ -32,13 +32,13 @@ use crate::commands::{
     FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV,
     MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
     TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRANSPORT_PAUSE, TRANSPORT_PLAY,
-    TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH,
-    VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER,
-    VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
-    VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
-    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_THEME,
-    VIEW_TOGGLE_TRANSIENTS, default_registry,
+    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRACK_SETTINGS, TRANSPORT_PAUSE,
+    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
+    TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
+    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
+    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
+    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
+    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -85,6 +85,8 @@ use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
 use crate::piano_roll::wiring::{clip_meter, selected_clip};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, InsertOwner, Key};
+use crate::popup::track_settings::TrackSettingsLayer;
+use crate::popup::track_settings_logic::{TrackSettingsInfo, info as settings_info};
 use crate::prefs::{MemoryPreferences, Preferences};
 use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
@@ -644,7 +646,7 @@ pub struct Shell {
     grid: Entity<StepGrid>,
     /// Aktive Seite des Hauptbereichs, beim Start Song.
     page: Page,
-    song_page: Entity<SongPage>,
+    pub(crate) song_page: Entity<SongPage>,
     beat_page: Entity<BeatPage>,
     browser: Entity<Browser>,
     /// Letzte Meldung (etwa nach einem Drop) mit Zeitpunkt, die Titelleiste zeigt sie kurz.
@@ -696,6 +698,8 @@ pub struct Shell {
     _browser_status: Subscription,
     /// Die offenen Effektfenster der Insert Plätze.
     pub(crate) effects: EffectLayer,
+    /// Die offenen Spur Einstellungsfenster (ADR 0011 Nachtrag).
+    pub(crate) track_settings: TrackSettingsLayer,
     /// Die offene Befehlspalette samt Abo auf ihre Ereignisse, `None` wenn geschlossen.
     palette: Option<(Entity<Palette>, Subscription)>,
     /// Die offene Übersicht der Tastenkürzel samt Abo, `None` wenn geschlossen.
@@ -812,6 +816,7 @@ impl Shell {
                 } => shell.begin_stretch(*clip, name, path, cx),
                 SongEvent::StretchRequest { path: None, .. } => shell.report_no_tempo_source(cx),
                 SongEvent::OpenPianoRoll => shell.open_piano_roll(cx),
+                SongEvent::OpenTrackSettings(track) => shell.track_settings.request(*track),
                 SongEvent::OpenEffect { track, slot } => {
                     shell.effects.request((InsertOwner::Track(*track), *slot))
                 }
@@ -938,6 +943,7 @@ impl Shell {
             _bottom_subscriptions: bottom_subscriptions,
             _browser_status: browser_status,
             effects: EffectLayer::default(),
+            track_settings: TrackSettingsLayer::default(),
             palette: None,
             shortcuts: None,
             settings: None,
@@ -2166,6 +2172,9 @@ impl Shell {
             TRACK_DUPLICATE if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.duplicate_selected(cx)),
+            TRACK_SETTINGS if self.page == Page::Song => self
+                .song_page
+                .update(cx, |page, cx| page.open_settings_selected(cx)),
             TRACK_DELETE if self.page == Page::Song => self
                 .song_page
                 .update(cx, |page, cx| page.delete_selected(cx)),
@@ -2237,7 +2246,7 @@ impl Shell {
     /// Meldet der Engine, welche scharfen Spuren mit "I" mitgehört werden, und zeigt dem Mixer
     /// die Schalter. Nur Änderungen gehen hinaus.
     /// Schaltet "I" der Spur um (aus Spurkopf, Dock Mixer oder Voll Mixer) und meldet es allen.
-    fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
         self.monitor.toggle(track);
         self.sync_monitor(cx);
     }
@@ -2282,7 +2291,7 @@ impl Shell {
     }
 
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
-    fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
+    pub(crate) fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
         if let MixerEvent::FxDrop { target, drag, ctrl } = event {
             let plan =
                 crate::fxdrop::plan_drop(self.song_page.read(cx).project(), drag, *target, *ctrl);
@@ -2437,6 +2446,47 @@ impl Shell {
         });
         self.state.record(edit);
         cx.notify();
+    }
+
+    /// Öffnet vorgemerkte Spur Einstellungsfenster und schließt die, deren Spur weg ist
+    /// (gelöscht, auch per Undo).
+    fn sync_track_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for track in self.track_settings.take_requests() {
+            if self.song_page.read(cx).project().track(track).is_some() {
+                self.track_settings.open(track, window, cx);
+            }
+        }
+        let closed = self
+            .track_settings
+            .close_stale(self.song_page.read(cx).project());
+        if !closed.is_empty() {
+            let focus = self.focus.clone();
+            self.track_settings.after_close(&closed, &focus, window, cx);
+        }
+    }
+
+    /// Die Angaben zu den offenen Spur Einstellungsfenstern, in Zeichenreihenfolge.
+    fn track_settings_infos(&self, cx: &Context<Self>) -> Vec<TrackSettingsInfo> {
+        let page = self.song_page.read(cx);
+        let monitored = self.monitor.on_set();
+        self.track_settings
+            .tracks()
+            .iter()
+            .filter_map(|&t| {
+                settings_info(page.project(), t, page.is_frozen(t), monitored.contains(&t))
+            })
+            .collect()
+    }
+
+    /// Friert die Spur ein oder taut sie auf, wie im Kontextmenü des Spurkopfs.
+    pub(crate) fn settings_freeze(&mut self, track: TrackId, frozen: bool, cx: &mut Context<Self>) {
+        self.song_page.update(cx, |page, cx| {
+            if frozen {
+                page.unfreeze(track, cx);
+            } else {
+                page.request_freeze(track, cx);
+            }
+        });
     }
 
     /// Öffnet vorgemerkte Effektfenster und schließt die, deren Platz leer wurde.
@@ -3207,11 +3257,20 @@ impl Render for Shell {
             },
             cx,
         );
+        self.sync_track_settings(window, cx);
         self.sync_effects(window, cx);
         self.sync_full_mixer_fx(cx);
         let effect_infos = self.effect_infos(cx);
         self.effects.prepare(&effect_infos, &t, cx);
         let effect_windows = self.effects.render(&effect_infos, &t, window, cx);
+        let settings_infos = self.track_settings_infos(cx);
+        let settings_windows = {
+            let project = self.song_page.read(cx).project().clone();
+            self.track_settings
+                .prepare(&settings_infos, &project, &t, cx);
+            self.track_settings
+                .render(&settings_infos, &project, &t, window, cx)
+        };
         let frame_overlay = frame::overlay(window, &t, cx);
         let page_view = match self.page {
             Page::Song => self.song_page.clone().into_any_element(),
@@ -3405,6 +3464,7 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Undo, _window, cx| shell.undo(cx)))
             .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
             .child(root)
+            .children(settings_windows)
             .children(effect_windows)
             // Effektfenster sind verzögert gezeichnet (Priorität 3). Palette, Tastenkürzel und
             // Audio Einstellungen sind modal und liegen deshalb mit höherer Priorität darüber.

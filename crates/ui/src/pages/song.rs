@@ -200,6 +200,9 @@ pub enum SongEvent {
         /// Seine Datei.
         path: Option<PathBuf>,
     },
+    /// Die Spur Einstellungen wurden verlangt (Kontextmenü des Spurkopfs oder Befehl): die Shell
+    /// zeigt das Fenster der Spur oder holt es nach vorn.
+    OpenTrackSettings(TrackId),
     /// Linksklick auf einen belegten Insert Chip: die Shell zeigt das Effektfenster.
     OpenEffect {
         /// Spur des Platzes.
@@ -1599,6 +1602,13 @@ impl SongPage {
         }
     }
 
+    /// Öffnet das Einstellungsfenster der gewählten Spur (Befehl `track.settings`).
+    pub fn open_settings_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected_track() {
+            cx.emit(SongEvent::OpenTrackSettings(id));
+        }
+    }
+
     /// Löscht die Spur samt Clips. War sie gewählt, rückt die Auswahl auf die nächste Spur der
     /// Liste, sonst auf die davor, sonst auf keine.
     pub fn delete_track(&mut self, track: TrackId, cx: &mut Context<Self>) {
@@ -1664,6 +1674,7 @@ impl SongPage {
             TrackMenuItem::Rename => self.begin_rename(track, cx),
             TrackMenuItem::Duplicate => self.duplicate_track(track, cx),
             TrackMenuItem::Delete => self.delete_track(track, cx),
+            TrackMenuItem::Settings => cx.emit(SongEvent::OpenTrackSettings(track)),
             TrackMenuItem::Freeze => self.request_freeze(track, cx),
             TrackMenuItem::Unfreeze => self.unfreeze(track, cx),
         }
