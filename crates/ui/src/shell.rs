@@ -62,7 +62,8 @@ use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::fx_params::FxKind;
 use crate::history::{
-    Commands, Edit, History, HistoryJump, HistoryNav, SetTempoEdit, ToggleStepEdit,
+    Commands, Edit, History, HistoryJump, HistoryListCache, HistoryNav, SetTempoEdit,
+    ToggleStepEdit,
 };
 use crate::history_panel::{history_panel, reveal_current};
 use crate::link::{EngineLink, Landing};
@@ -654,6 +655,8 @@ pub struct Shell {
     history_scroll: ScrollHandle,
     /// Die Zeile, auf die die Liste zuletzt gescrollt wurde.
     history_revealed: Option<usize>,
+    /// Die Verlaufsliste für die Revision der Historie, damit sie nicht jedes Bild neu entsteht.
+    history_list: HistoryListCache,
     last_poll: Instant,
     docks: DockLayout,
     /// Der sichtbare Reiter im unteren Dock.
@@ -964,6 +967,7 @@ impl Shell {
             mixer_shown: false,
             history_scroll: ScrollHandle::new(),
             history_revealed: None,
+            history_list: HistoryListCache::default(),
             last_poll: Instant::now(),
             docks: DockLayout::default(),
             bottom_tab: BottomTab::default(),
@@ -2869,7 +2873,7 @@ impl Shell {
                 .min_h_0()
                 .child(self.chords.clone()),
             BottomTab::History => {
-                let list = self.state.history().list();
+                let list = self.history_list.get(self.state.history());
                 // Nur beim Wechsel der aktuellen Zeile, damit Scrollen mit dem Rad möglich bleibt.
                 if self.history_revealed != Some(list.current) {
                     if reveal_current(&list, &self.history_scroll) {
@@ -3268,7 +3272,7 @@ impl Shell {
 
     /// Bewegt die Position im Verlauf per Taste (Pfeile, Pos1, Ende).
     pub(crate) fn navigate_history(&mut self, nav: HistoryNav, cx: &mut Context<Self>) {
-        let target = self.state.history().list().target(nav);
+        let target = self.history_list.get(self.state.history()).target(nav);
         self.jump_to_history(target, cx);
     }
 

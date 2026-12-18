@@ -40,6 +40,12 @@ pub struct LaneEdit {
 }
 
 impl Edit for LaneEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+            + crate::history_size::lane_heap(&self.before)
+            + crate::history_size::lane_heap(&self.after)
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
@@ -79,6 +85,10 @@ impl Edit for LaneEdit {
 pub struct RecordLaneEdit(pub LaneEdit);
 
 impl Edit for RecordLaneEdit {
+    fn approx_bytes(&self) -> usize {
+        self.0.approx_bytes()
+    }
+
     fn apply(&self, out: &mut Commands) {
         self.0.apply(out);
     }
@@ -127,6 +137,10 @@ fn remove_lane(project: &mut Project, owner: LaneOwner, lane: &AutoLane) {
 }
 
 impl Edit for AddLaneEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + crate::history_size::lane_heap(&self.lane)
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
@@ -156,6 +170,10 @@ pub struct RemoveLaneEdit {
 }
 
 impl Edit for RemoveLaneEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + crate::history_size::lane_heap(&self.lane)
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
@@ -249,6 +267,35 @@ mod tests {
             curve: PointCurve::Linear,
         });
         lane
+    }
+
+    #[test]
+    fn lane_edits_are_estimated_by_their_points() {
+        let mut p = project();
+        let t = track(&p);
+        let add = add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::TrackVolume(t)).unwrap();
+        let mut lane = add.lane.clone();
+        for i in 0..1000 {
+            lane = with_point(lane, i * 10, 0.5);
+        }
+        let point = std::mem::size_of::<AutoPoint>();
+        let edit = LaneEdit {
+            owner: LaneOwner::Track(t),
+            before: lane.clone(),
+            after: with_point(lane.clone(), 1_000_000, 0.1),
+        };
+        assert!(edit.approx_bytes() >= 2000 * point);
+        assert_eq!(
+            RecordLaneEdit(edit.clone()).approx_bytes(),
+            edit.approx_bytes()
+        );
+        let remove = RemoveLaneEdit {
+            owner: LaneOwner::Track(t),
+            lane,
+            index: 0,
+        };
+        assert!(remove.approx_bytes() >= 1000 * point);
+        assert!(remove.approx_bytes() < edit.approx_bytes());
     }
 
     #[test]

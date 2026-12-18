@@ -141,6 +141,10 @@ fn move_track(project: &mut Project, from: usize, to: usize) {
 }
 
 impl Edit for RenameTrackEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + self.from.len() + self.to.len()
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
@@ -163,6 +167,12 @@ impl Edit for RenameTrackEdit {
 }
 
 impl Edit for DeleteTrackEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+            + crate::history_size::track_heap(&self.track)
+            + std::mem::size_of_val(self.rerouted.as_slice())
+    }
+
     fn assets(&self, out: &mut BTreeSet<AssetId>) {
         crate::song::import::track_assets(&self.track, out);
     }
@@ -195,6 +205,10 @@ impl Edit for DeleteTrackEdit {
 }
 
 impl Edit for DuplicateTrackEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + crate::history_size::track_heap(&self.track)
+    }
+
     fn assets(&self, out: &mut BTreeSet<AssetId>) {
         crate::song::import::track_assets(&self.track, out);
     }
@@ -237,6 +251,15 @@ impl Edit for MoveTrackEdit {
 }
 
 impl Edit for TrackManageEdit {
+    fn approx_bytes(&self) -> usize {
+        match self {
+            Self::Rename(e) => e.approx_bytes(),
+            Self::Delete(e) => e.approx_bytes(),
+            Self::Duplicate(e) => e.approx_bytes(),
+            Self::Move(e) => e.approx_bytes(),
+        }
+    }
+
     fn assets(&self, out: &mut BTreeSet<AssetId>) {
         match self {
             Self::Rename(e) => e.assets(out),

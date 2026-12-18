@@ -25,6 +25,7 @@ pub mod fx_values;
 pub mod fxdrop;
 pub mod history;
 pub mod history_panel;
+pub mod history_size;
 pub mod keys_piano;
 pub mod layer;
 pub mod layout;

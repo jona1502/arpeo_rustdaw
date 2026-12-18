@@ -227,6 +227,10 @@ pub struct AddSendTrackEdit {
 }
 
 impl Edit for AddSendTrackEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + crate::history_size::track_heap(&self.add.track)
+    }
+
     fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
         self.add.assets(out);
     }

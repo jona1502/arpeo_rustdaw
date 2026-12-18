@@ -570,6 +570,16 @@ impl ReplaceClipEdit {
 }
 
 impl Edit for ReplaceClipEdit {
+    fn approx_bytes(&self) -> usize {
+        let placements = [&self.before, &self.after, &self.also]
+            .into_iter()
+            .flatten();
+        std::mem::size_of_val(self)
+            + placements
+                .map(|p| crate::history_size::clip_heap(&p.clip))
+                .sum::<usize>()
+    }
+
     fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
         for placement in [&self.before, &self.after, &self.also]
             .into_iter()

@@ -8,11 +8,13 @@
 use std::any::Any;
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rustdaw_model::{AssetId, Project, Rgb, Track, TrackId, TrackKind};
 use rustdaw_protocol::Command;
 
+use crate::history_size as size;
 use crate::transport::bpm_label;
 
 /// Die Befehle, die ein Undo oder Redo erzeugt, in der Reihenfolge, in der sie gelten.
@@ -20,6 +22,10 @@ pub type Commands = Vec<Command>;
 
 /// Größte Zahl an Schritten, die die Historie behält. Ältere fallen heraus.
 pub const DEFAULT_CAPACITY: usize = 500;
+
+/// Größe, bis zu der die Historie Speicher für ihre Schritte belegen darf, geschätzt über
+/// [`Edit::approx_bytes`]. Ältere Schritte fallen heraus, wenn die Summe darüber liegt.
+pub const DEFAULT_BYTE_BUDGET: usize = 256 * 1024 * 1024;
 
 /// Zeitspanne, in der aufeinanderfolgende gleichartige Edits zu einem Schritt werden.
 pub const DEFAULT_MERGE_WINDOW: Duration = Duration::from_millis(500);
@@ -74,6 +80,31 @@ impl HistoryList {
     }
 }
 
+/// Merkt sich die Verlaufsliste für den Stand ([`History::revision`]), für den sie gebaut wurde,
+/// damit die Oberfläche sie nicht in jedem Bild aus allen Edits neu baut (Issue #306).
+///
+/// Gehört zu genau einer [`History`]: Der Zwischenspeicher vergleicht nur die Revision, nicht
+/// die Historie.
+#[derive(Debug, Default)]
+pub struct HistoryListCache {
+    cached: Option<(u64, Rc<HistoryList>)>,
+}
+
+impl HistoryListCache {
+    /// Die Liste für den jetzigen Stand von `history`, neu gebaut nur bei geänderter Revision.
+    pub fn get(&mut self, history: &History) -> Rc<HistoryList> {
+        let revision = history.revision();
+        match &self.cached {
+            Some((cached, list)) if *cached == revision => Rc::clone(list),
+            _ => {
+                let list = Rc::new(history.list());
+                self.cached = Some((revision, Rc::clone(&list)));
+                list
+            }
+        }
+    }
+}
+
 /// Eine rückgängig zu machende Änderung des Nutzers.
 pub trait Edit: fmt::Debug {
     /// Hängt die Befehle an `out`, die die Änderung (erneut) anwenden.
@@ -94,6 +125,14 @@ pub trait Edit: fmt::Debug {
     /// nur Einträge auf, die weder das Projekt noch ein Edit hier nennt. Standard: keine. Wer
     /// Clips, Spuren oder Projekte hält, muss das überschreiben, sonst verliert Undo die Datei.
     fn assets(&self, _out: &mut BTreeSet<AssetId>) {}
+
+    /// Geschätzte Größe des Edits im Speicher in Bytes, samt dem, was er auf dem Heap hält. Die
+    /// Historie begrenzt damit ihren Speicher (siehe [`DEFAULT_BYTE_BUDGET`]). Standard: die
+    /// Größe der Struktur selbst, das reicht für Edits aus Zahlen. Wer Texte, ganze Lanes,
+    /// Spuren, Clips oder Projekte hält, überschreibt das (Hilfen in [`crate::history_size`]).
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+    }
 
     /// Beschreibung für Statusleiste und späteren Verlauf, auf Deutsch.
     fn label(&self) -> String;
@@ -307,6 +346,10 @@ impl Edit for AddTrackEdit {
         crate::song::import::track_assets(&self.track, out);
     }
 
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + size::track_heap(&self.track)
+    }
+
     fn label(&self) -> String {
         format!("Spur {} anlegen", self.track.name)
     }
@@ -409,20 +452,44 @@ impl Edit for ReplaceProjectEdit {
         crate::song::import::project_assets(&self.new, out);
     }
 
+    fn approx_bytes(&self) -> usize {
+        let project = |p: &Project| std::mem::size_of::<Project>() + size::project_heap(p);
+        std::mem::size_of_val(self) + self.label.len() + project(&self.old) + project(&self.new)
+    }
+
     fn label(&self) -> String {
         self.label.clone()
     }
 }
 
+/// Ein Schritt der Historie: der Edit und seine geschätzte Größe, einmal beim Aufzeichnen
+/// gemessen, damit das Kappen nicht jedes Mal alle Projekte durchläuft.
+struct Step {
+    edit: Box<dyn Edit>,
+    bytes: usize,
+}
+
+impl Step {
+    fn new(edit: Box<dyn Edit>) -> Self {
+        let bytes = edit.approx_bytes();
+        Self { edit, bytes }
+    }
+}
+
 /// Zwei Stapel mit Edits: was sich rückgängig machen lässt und was sich wiederholen lässt.
 pub struct History {
-    undo: VecDeque<Box<dyn Edit>>,
-    redo: Vec<Box<dyn Edit>>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     capacity: usize,
+    byte_budget: usize,
+    /// Summe der geschätzten Größen aller Schritte, Undo und Redo.
+    bytes: usize,
     merge_window: Duration,
     last_push: Option<Instant>,
     /// Zahl der wegen der Obergrenze verworfenen Schritte.
     dropped: usize,
+    /// Steigt bei jeder Änderung der Schritte, siehe [`History::revision`].
+    revision: u64,
 }
 
 impl Default for History {
@@ -443,9 +510,12 @@ impl History {
             undo: VecDeque::new(),
             redo: Vec::new(),
             capacity,
+            byte_budget: DEFAULT_BYTE_BUDGET,
+            bytes: 0,
             merge_window,
             last_push: None,
             dropped: 0,
+            revision: 0,
         }
     }
 
@@ -461,6 +531,8 @@ impl History {
     /// fortlaufend ändert, bekommt so einen einzigen Schritt. Nach einem Undo oder Redo
     /// fasst nichts mehr zusammen: der nächste Edit ist immer ein eigener Schritt.
     pub fn push_at(&mut self, edit: impl Edit + 'static, now: Instant) {
+        self.revision += 1;
+        self.bytes -= self.redo.iter().map(|s| s.bytes).sum::<usize>();
         self.redo.clear();
         let close = self
             .last_push
@@ -468,13 +540,34 @@ impl History {
         self.last_push = Some(now);
         if close
             && let Some(last) = self.undo.back_mut()
-            && last.merge(&edit)
+            && last.edit.merge(&edit)
         {
+            // Der zusammengefasste Edit kann größer geworden sein.
+            let bytes = last.edit.approx_bytes();
+            self.bytes = self.bytes - last.bytes + bytes;
+            last.bytes = bytes;
+            self.trim();
             return;
         }
-        self.undo.push_back(Box::new(edit));
-        while self.undo.len() > self.capacity {
-            self.undo.pop_front();
+        let step = Step::new(Box::new(edit));
+        self.bytes += step.bytes;
+        self.undo.push_back(step);
+        self.trim();
+    }
+
+    /// Lässt die ältesten Schritte fallen, solange es mehr als `capacity` sind oder ihre
+    /// geschätzte Größe über dem Budget liegt. Der neueste Schritt bleibt immer, auch wenn er
+    /// allein über dem Budget liegt: Er ist schon im Speicher, und ohne ihn ließe sich die letzte
+    /// Änderung nicht zurücknehmen. Fallende Schritte geben ihre Dateien frei, siehe
+    /// [`History::referenced_assets`].
+    fn trim(&mut self) {
+        while self.undo.len() > self.capacity
+            || (self.undo.len() > 1 && self.bytes > self.byte_budget)
+        {
+            let Some(step) = self.undo.pop_front() else {
+                break;
+            };
+            self.bytes -= step.bytes;
             self.dropped += 1;
         }
     }
@@ -496,22 +589,24 @@ impl History {
 
     /// Wie [`History::undo`], nimmt aber auch die Änderung am Projekt zurück.
     pub fn undo_in(&mut self, project: &mut Project) -> Option<Commands> {
-        let edit = self.undo.pop_back()?;
+        let step = self.undo.pop_back()?;
         let mut out = Commands::new();
-        edit.revert(&mut out);
-        edit.revert_project(project);
-        self.redo.push(edit);
+        step.edit.revert(&mut out);
+        step.edit.revert_project(project);
+        self.redo.push(step);
+        self.revision += 1;
         self.last_push = None;
         Some(out)
     }
 
     /// Wie [`History::redo`], wendet aber auch die Änderung am Projekt erneut an.
     pub fn redo_in(&mut self, project: &mut Project) -> Option<Commands> {
-        let edit = self.redo.pop()?;
+        let step = self.redo.pop()?;
         let mut out = Commands::new();
-        edit.apply(&mut out);
-        edit.apply_project(project);
-        self.undo.push_back(edit);
+        step.edit.apply(&mut out);
+        step.edit.apply_project(project);
+        self.undo.push_back(step);
+        self.revision += 1;
         self.last_push = None;
         Some(out)
     }
@@ -528,12 +623,12 @@ impl History {
 
     /// Beschreibung des Edits, den [`History::undo`] als Nächstes zurücknimmt.
     pub fn undo_label(&self) -> Option<String> {
-        self.undo.back().map(|edit| edit.label())
+        self.undo.back().map(|step| step.edit.label())
     }
 
     /// Beschreibung des Edits, den [`History::redo`] als Nächstes anwendet.
     pub fn redo_label(&self) -> Option<String> {
-        self.redo.last().map(|edit| edit.label())
+        self.redo.last().map(|step| step.edit.label())
     }
 
     /// Zahl der Schritte, die sich zurücknehmen lassen.
@@ -546,11 +641,32 @@ impl History {
         self.redo.len()
     }
 
+    /// Setzt das Speicherbudget für die Schritte in Bytes, siehe [`DEFAULT_BYTE_BUDGET`]. Gilt
+    /// ab dem nächsten Aufzeichnen.
+    #[must_use]
+    pub fn with_byte_budget(mut self, bytes: usize) -> Self {
+        self.byte_budget = bytes;
+        self
+    }
+
+    /// Geschätzte Größe aller Schritte in Bytes, Undo und Redo zusammen.
+    pub fn approx_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Zähler, der bei jeder Änderung der Schritte steigt: Aufzeichnen (auch wenn der Edit mit dem
+    /// letzten zusammengefasst wird), Undo, Redo, Kappen und Leeren. Abfragen und ein Undo oder
+    /// Redo ohne Schritt ändern ihn nicht. Wer die Verlaufsliste zwischenspeichert, baut sie nur
+    /// bei einem neuen Stand neu (Issue #306).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Alle Audio Dateien, die ein Undo oder Redo noch braucht (siehe [`Edit::assets`]).
     pub fn referenced_assets(&self) -> BTreeSet<AssetId> {
         let mut out = BTreeSet::new();
-        for edit in self.undo.iter().chain(&self.redo) {
-            edit.assets(&mut out);
+        for step in self.undo.iter().chain(&self.redo) {
+            step.edit.assets(&mut out);
         }
         out
     }
@@ -558,9 +674,9 @@ impl History {
     /// Die Verlaufsliste: Ausgangszustand, Undo Schritte, dann Redo Schritte.
     pub fn list(&self) -> HistoryList {
         let labels = std::iter::once(INITIAL_LABEL.to_string())
-            .chain(self.undo.iter().map(|edit| edit.label()))
+            .chain(self.undo.iter().map(|step| step.edit.label()))
             // Der Redo Stapel hat den nächsten Schritt oben, die Liste braucht ihn zuerst.
-            .chain(self.redo.iter().rev().map(|edit| edit.label()))
+            .chain(self.redo.iter().rev().map(|step| step.edit.label()))
             .collect();
         HistoryList {
             labels,
@@ -583,8 +699,12 @@ impl History {
 
     /// Verwirft beide Stapel.
     pub fn clear(&mut self) {
+        if !self.undo.is_empty() || !self.redo.is_empty() || self.dropped > 0 {
+            self.revision += 1;
+        }
         self.undo.clear();
         self.redo.clear();
+        self.bytes = 0;
         self.last_push = None;
         self.dropped = 0;
     }
@@ -1606,5 +1726,314 @@ mod tests {
             new: Box::new(new),
         });
         assert_eq!(asset_ids(&h.referenced_assets()), vec![3, 4, 10]);
+    }
+
+    // --- Speicherbudget und Revision (Issues #309, #306) ---
+
+    /// Ein Edit mit frei gewählter geschätzter Größe, ohne Wirkung.
+    #[derive(Debug)]
+    struct Weighted {
+        bytes: usize,
+        id: u32,
+    }
+
+    impl Edit for Weighted {
+        fn apply(&self, _out: &mut Commands) {}
+
+        fn revert(&self, _out: &mut Commands) {}
+
+        fn approx_bytes(&self) -> usize {
+            self.bytes
+        }
+
+        fn label(&self) -> String {
+            format!("Schritt {}", self.id)
+        }
+    }
+
+    fn sized(id: u32, bytes: usize) -> Weighted {
+        Weighted { bytes, id }
+    }
+
+    /// Historie ohne Zusammenfassen, mit dem Budget `budget`.
+    fn budgeted(budget: usize) -> History {
+        History::with_limits(DEFAULT_CAPACITY, Duration::ZERO).with_byte_budget(budget)
+    }
+
+    fn push_all(h: &mut History, edits: impl IntoIterator<Item = Weighted>) {
+        let t0 = Instant::now();
+        for (i, edit) in edits.into_iter().enumerate() {
+            h.push_at(edit, ms(t0, i as u64 * 1000));
+        }
+    }
+
+    #[test]
+    fn default_byte_budget_is_256_mib() {
+        assert_eq!(DEFAULT_BYTE_BUDGET, 256 * 1024 * 1024);
+    }
+
+    #[test]
+    fn edits_below_the_budget_all_stay() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..4).map(|i| sized(i, 250)));
+        assert_eq!(h.undo_len(), 4);
+        assert_eq!(h.approx_bytes(), 1000);
+    }
+
+    #[test]
+    fn the_oldest_steps_fall_first_when_the_sum_exceeds_the_budget() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..5).map(|i| sized(i, 300)));
+        // 5 * 300 = 1500 > 1000: die zwei ältesten fallen, 3 * 300 = 900 bleiben.
+        assert_eq!(h.undo_len(), 3);
+        assert_eq!(h.approx_bytes(), 900);
+        let labels: Vec<_> = h.list().labels;
+        assert_eq!(
+            labels,
+            [INITIAL_LABEL, "Schritt 2", "Schritt 3", "Schritt 4"]
+        );
+        assert!(h.list().truncated);
+    }
+
+    #[test]
+    fn one_big_step_pushes_out_several_small_ones() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..4).map(|i| sized(i, 100)));
+        push_all(&mut h, [sized(9, 800)]);
+        // 400 + 800 > 1000: so lange die ältesten fallen lassen, bis es passt.
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 9"));
+        assert_eq!(h.undo_len(), 3);
+        assert!(h.approx_bytes() <= 1000);
+    }
+
+    #[test]
+    fn the_newest_step_stays_even_if_it_alone_exceeds_the_budget() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, [sized(1, 100), sized(2, 5000)]);
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 2"));
+        assert!(h.undo().is_some());
+        assert!(h.redo().is_some());
+    }
+
+    #[test]
+    fn a_merged_step_counts_with_its_new_size() {
+        let t0 = Instant::now();
+        let mut h = History::new().with_byte_budget(10_000);
+        h.push_at(tempo(100.0, 110.0), t0);
+        let before = h.approx_bytes();
+        h.push_at(tempo(110.0, 120.0), ms(t0, 100));
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.approx_bytes(), before);
+    }
+
+    #[test]
+    fn undo_and_redo_keep_the_sum_and_work_after_a_cut() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..5).map(|i| sized(i, 300)));
+        assert_eq!(h.undo_len(), 3);
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 4"));
+        assert!(h.undo().is_some());
+        assert!(h.undo().is_some());
+        assert_eq!(h.approx_bytes(), 900);
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 2"));
+        assert_eq!(h.redo_label().as_deref(), Some("Schritt 3"));
+        assert!(h.redo().is_some());
+        assert_eq!(h.undo_label().as_deref(), Some("Schritt 3"));
+        // Älter als Schritt 2 gibt es nach der Kappung nichts mehr.
+        assert!(h.undo().is_some());
+        assert!(h.undo().is_some());
+        assert!(h.undo().is_none());
+    }
+
+    #[test]
+    fn a_new_edit_after_undo_drops_the_redo_bytes() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 300)));
+        h.undo();
+        h.undo();
+        assert_eq!(h.approx_bytes(), 900);
+        push_all(&mut h, [sized(7, 100)]);
+        assert_eq!(h.approx_bytes(), 400);
+    }
+
+    #[test]
+    fn fallen_steps_release_their_files() {
+        let mut h = History::new().with_byte_budget(1000);
+        let now = Instant::now();
+        h.push_at(delete_clip_edit(1, 7), now);
+        assert_eq!(asset_ids(&h.referenced_assets()), vec![7]);
+        h.push_at(sized(1, 5000), now + Duration::from_secs(1));
+        assert!(h.referenced_assets().is_empty());
+    }
+
+    #[test]
+    fn clear_resets_the_sum() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 300)));
+        h.clear();
+        assert_eq!(h.approx_bytes(), 0);
+    }
+
+    #[test]
+    fn the_default_estimate_is_not_zero() {
+        assert!(toggle(0, 0).approx_bytes() > 0);
+        assert!(tempo(100.0, 120.0).approx_bytes() > 0);
+    }
+
+    #[test]
+    fn a_whole_project_is_estimated_by_its_content() {
+        let small = ReplaceProjectEdit {
+            label: "klein".into(),
+            old: Box::new(Project::new("a")),
+            new: Box::new(Project::new("b")),
+        };
+        let mut big_project = Project::new("groß");
+        for i in 0..20 {
+            let mut track = Track::new(
+                TrackId(i),
+                "Spur",
+                Rgb(1, 2, 3),
+                rustdaw_model::TrackKind::Audio,
+            );
+            track.clips.extend((0..50).map(|c| audio_clip(c, c)));
+            big_project.tracks.push(track);
+        }
+        let big = ReplaceProjectEdit {
+            label: "groß".into(),
+            old: Box::new(big_project.clone()),
+            new: Box::new(big_project),
+        };
+        let clip = std::mem::size_of::<rustdaw_model::Clip>();
+        assert!(big.approx_bytes() >= 2 * 20 * 50 * clip);
+        assert!(big.approx_bytes() > 100 * small.approx_bytes());
+    }
+
+    #[test]
+    fn a_whole_track_is_estimated_by_its_clips() {
+        let mut track = Track::new(
+            TrackId(1),
+            "Spur",
+            Rgb(1, 2, 3),
+            rustdaw_model::TrackKind::Audio,
+        );
+        let empty = AddTrackEdit {
+            track: track.clone(),
+        }
+        .approx_bytes();
+        track.clips.extend((0..100).map(|c| audio_clip(c, c)));
+        let full = AddTrackEdit { track }.approx_bytes();
+        assert!(full >= empty + 100 * std::mem::size_of::<rustdaw_model::Clip>());
+    }
+
+    #[test]
+    fn revision_rises_with_every_change_and_only_then() {
+        /// Ob die Revision seit dem letzten Aufruf gestiegen ist, und merkt sich den neuen Stand.
+        fn rose(h: &History, last: &mut u64) -> bool {
+            let now = h.revision();
+            let rose = now > *last;
+            assert!(now >= *last, "die Revision sinkt nie");
+            *last = now;
+            rose
+        }
+        let t0 = Instant::now();
+        let mut h = History::with_limits(DEFAULT_CAPACITY, Duration::ZERO);
+        let mut last = h.revision();
+        // Leere Stapel: nichts ändert sich.
+        assert!(h.undo().is_none());
+        assert!(h.redo().is_none());
+        h.clear();
+        assert!(!rose(&h, &mut last), "Undo, Redo, Leeren ohne Schritte");
+        // Reine Abfragen ändern nichts.
+        let _ = (
+            h.list(),
+            h.can_undo(),
+            h.undo_label(),
+            h.referenced_assets(),
+        );
+        assert!(!rose(&h, &mut last), "Abfragen");
+
+        h.push_at(toggle(0, 1), t0);
+        assert!(rose(&h, &mut last), "Aufzeichnen");
+        assert!(h.undo().is_some());
+        assert!(rose(&h, &mut last), "Undo");
+        assert!(h.redo().is_some());
+        assert!(rose(&h, &mut last), "Redo");
+        h.undo();
+        rose(&h, &mut last);
+        h.push_at(toggle(0, 2), ms(t0, 1000));
+        assert!(rose(&h, &mut last), "Aufzeichnen leert Redo");
+        h.clear();
+        assert!(rose(&h, &mut last), "Leeren");
+    }
+
+    #[test]
+    fn a_merge_changes_the_revision() {
+        let t0 = Instant::now();
+        let mut h = History::new();
+        h.push_at(tempo(100.0, 110.0), t0);
+        let first = h.revision();
+        h.push_at(tempo(110.0, 120.0), ms(t0, 100));
+        assert_eq!(h.undo_len(), 1);
+        assert!(h.revision() > first);
+    }
+
+    #[test]
+    fn cutting_by_capacity_or_bytes_changes_the_revision() {
+        let mut h = History::with_limits(1, Duration::ZERO);
+        push_all(&mut h, [sized(1, 1)]);
+        let before = h.revision();
+        push_all(&mut h, [sized(2, 1)]);
+        assert!(h.revision() > before);
+
+        let mut h = budgeted(10);
+        push_all(&mut h, [sized(1, 8)]);
+        let before = h.revision();
+        push_all(&mut h, [sized(2, 8)]);
+        assert_eq!(h.undo_len(), 1);
+        assert!(h.revision() > before);
+    }
+
+    #[test]
+    fn zero_capacity_still_counts_as_a_change() {
+        let mut h = History::with_limits(0, Duration::ZERO);
+        let before = h.revision();
+        h.push(toggle(0, 0));
+        assert!(h.revision() > before);
+        assert!(h.list().truncated);
+    }
+
+    #[test]
+    fn the_list_is_the_same_while_the_revision_is_the_same() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 100)));
+        let (rev, list) = (h.revision(), h.list());
+        assert_eq!((h.revision(), h.list()), (rev, list.clone()));
+        h.undo();
+        assert_ne!(h.revision(), rev);
+        assert_ne!(h.list(), list);
+    }
+
+    #[test]
+    fn the_list_cache_rebuilds_only_for_a_new_revision() {
+        let mut h = budgeted(1000);
+        push_all(&mut h, (0..3).map(|i| sized(i, 100)));
+        let mut cache = HistoryListCache::default();
+        let first = cache.get(&h);
+        assert_eq!(*first, h.list());
+        // Gleicher Stand: dieselbe Liste, nicht neu gebaut.
+        assert!(Rc::ptr_eq(&first, &cache.get(&h)));
+        let _ = (h.can_undo(), h.undo_label(), h.jump_steps(1));
+        assert!(Rc::ptr_eq(&first, &cache.get(&h)));
+        // Jede Änderung baut sie neu, und sie stimmt mit der frischen Liste überein.
+        h.undo();
+        let after_undo = cache.get(&h);
+        assert!(!Rc::ptr_eq(&first, &after_undo));
+        assert_eq!(*after_undo, h.list());
+        h.redo();
+        assert_eq!(*cache.get(&h), h.list());
+        push_all(&mut h, [sized(9, 100)]);
+        assert_eq!(*cache.get(&h), h.list());
+        assert_eq!(cache.get(&h).labels.last().unwrap(), "Schritt 9");
     }
 }

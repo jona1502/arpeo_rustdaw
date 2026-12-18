@@ -50,6 +50,10 @@ impl GroupClipEdit {
 }
 
 impl Edit for GroupClipEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + self.edits.iter().map(|e| e.approx_bytes()).sum::<usize>()
+    }
+
     fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
         for edit in &self.edits {
             edit.assets(out);

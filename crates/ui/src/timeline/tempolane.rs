@@ -411,6 +411,12 @@ impl TempoEdit {
 }
 
 impl Edit for TempoEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+            + crate::history_size::tempo_map_heap(&self.before)
+            + crate::history_size::tempo_map_heap(&self.after)
+    }
+
     fn apply(&self, out: &mut Commands) {
         if Self::start_bpm(&self.before) != Self::start_bpm(&self.after) {
             out.push(Command::SetTempo {
