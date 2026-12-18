@@ -3853,12 +3853,25 @@ mod tests {
             1,
             "ein zweiter Start gilt nicht"
         );
+        // Der Start läuft im Capture Thread, und was die Engine davor rendert, gehört nicht zur
+        // Aufnahme (der Ring wird beim Start geleert). Der Thread bearbeitet seine Bitten der
+        // Reihe nach: Die Antwort auf eine Bitte um einen Mitschnitt (hier ein Fehler, der Logger
+        // ist aus) kommt also erst nach dem Start und zeigt, dass die Aufnahme läuft.
+        core.save_audio_log_in(Some(dir.clone()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.take_audio_logs().is_empty() {
+            assert!(
+                std::time::Instant::now() < until,
+                "Capture Thread antwortet nicht"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         core.send(Command::Play);
         let mut buf = vec![0.0f32; 2 * 512];
         for _ in 0..100 {
             engine.render(&mut buf);
         }
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        // Der Stopp leert den Abgriff ein letztes Mal, ein Warten auf den Takt ist unnötig.
         core.stop_master_take();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let takes = loop {
