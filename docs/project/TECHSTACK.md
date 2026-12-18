@@ -127,7 +127,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 ### Plugins
 * CLAP über clack host 0.2.0 für das Hosting, bei eigenen Plugins clack plugin 0.2.0, beide MIT oder Apache 2.0
 * clack extensions 0.2.0, MIT oder Apache 2.0, Hüllen für die Standard Erweiterungen von CLAP wie Audio Ports, Parameter, Zustand und Latenz, Aufnahme vom Nutzer am 2026-12-17 freigegeben
-* rustix 1.1.6, Apache 2.0 mit LLVM Ausnahme oder Apache 2.0 oder MIT, sichere Hüllen für Linux Systemaufrufe, heute für Prozessgruppen und `PR_SET_PDEATHSIG` beim Plugin Scan, später für geteilten Speicher (`memfd_create`, `mmap`) und `futex` zwischen Engine und Plugin Prozess, Aufnahme vom Nutzer am 2026-12-17 freigegeben
+* rustix 1.1.6, Apache 2.0 mit LLVM Ausnahme oder Apache 2.0 oder MIT, sichere Hüllen für Linux Systemaufrufe, heute für Prozessgruppen, `PR_SET_PDEATHSIG`, `no_new_privs`, `setrlimit`, Subreaper und Zufallszahlen (`getrandom`) beim Plugin Scan, später für geteilten Speicher (`memfd_create`, `mmap`) und `futex` zwischen Engine und Plugin Prozess, Aufnahme vom Nutzer am 2026-12-17 freigegeben
 * clack host zieht libloading mit der Lizenz ISC
 * VST3 über die Crate vst3 0.3.0, MIT oder Apache 2.0. Die Lizenz des zugrunde liegenden SDK vor Einsatz prüfen
 * LV2 über livi 0.9.0 für das Hosting, lv2 0.6.0 für eigene Plugins, beide MIT
