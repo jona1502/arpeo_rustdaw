@@ -32,6 +32,7 @@ use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
 use crate::insert::InsertChain;
 use crate::live::LiveNote;
 use crate::meter::MeterWriter;
+use crate::monitor::{MonitorMask, mask_is_empty};
 use crate::notes::{NOTE_BLOCK, NoteBank};
 use crate::plan::{AudioRegion, MAX_CLICK_FRAMES, Plan};
 use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
@@ -547,7 +548,7 @@ impl Playback {
                 self.notes.render(plan, play, start, &mut self.mixer, len);
             }
             // Der Eingang des Monitorings in die Busse der ueberwachten Spuren.
-            if monitor.mask != 0
+            if !mask_is_empty(&monitor.mask)
                 && let (Some(ml), Some(mr)) =
                     (monitor.l.get(off..off + len), monitor.r.get(off..off + len))
             {
@@ -571,7 +572,7 @@ impl Playback {
 #[derive(Clone, Copy)]
 pub(crate) struct MonitorBlock<'a> {
     pub(crate) live: &'a [LiveNote],
-    pub(crate) mask: u64,
+    pub(crate) mask: MonitorMask,
     pub(crate) l: &'a [f32],
     pub(crate) r: &'a [f32],
 }

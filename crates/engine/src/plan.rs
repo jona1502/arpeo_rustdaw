@@ -1180,13 +1180,13 @@ mod tests {
             ..PlanTrack::default()
         };
         p.tracks = vec![
-            to(Some(3)),               // 0 in den Bus 3
-            to(Some(1)),               // 1 auf sich selbst
-            to(Some(99)),              // 2 Ziel fehlt
-            to(None),                  // 3 Bus auf den Master
-            to(Some(5)),               // 4 Kreis mit 5
-            to(Some(4)),               // 5 Kreis mit 4
-            to(Some(PLAN_MIX_TRACKS)), // 6 Ziel hinter dem Mixer
+            to(Some(3)),                    // 0 in den Bus 3
+            to(Some(1)),                    // 1 auf sich selbst
+            to(Some(PLAN_MIX_TRACKS + 40)), // 2 Ziel fehlt
+            to(None),                       // 3 Bus auf den Master
+            to(Some(5)),                    // 4 Kreis mit 5
+            to(Some(4)),                    // 5 Kreis mit 4
+            to(Some(PLAN_MIX_TRACKS)),      // 6 Ziel hinter dem Mixer
         ];
         p.tracks.resize(PLAN_MIX_TRACKS + 1, PlanTrack::default());
         p.tracks[PLAN_MIX_TRACKS].output = Some(3); // Spur hinter dem Mixer

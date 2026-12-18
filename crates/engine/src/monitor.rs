@@ -18,8 +18,26 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Plan Spuren mit Bus, also die Breite der Maske.
-const MAX_TRACKS: usize = 64;
+use crate::plan_mix::PLAN_MIX_TRACKS;
+
+/// Spuren je Wort der Maske.
+const WORD_BITS: usize = u64::BITS as usize;
+
+/// Wie viele `u64` die Maske der Plan Spuren mit Bus braucht, ein Bit je Spur.
+pub(crate) const MASK_WORDS: usize = PLAN_MIX_TRACKS.div_ceil(WORD_BITS);
+
+/// Die ueberwachten Plan Spuren, Bit `i % 64` im Wort `i / 64`.
+pub(crate) type MonitorMask = [u64; MASK_WORDS];
+
+/// Ob keine Spur in der Maske steht.
+pub(crate) fn mask_is_empty(mask: &MonitorMask) -> bool {
+    mask.iter().all(|&w| w == 0)
+}
+
+/// Die Spuren in der Maske, aufsteigend.
+pub(crate) fn mask_tracks(mask: MonitorMask) -> impl Iterator<Item = usize> {
+    (0..PLAN_MIX_TRACKS).filter(move |&t| mask[t / WORD_BITS] & (1u64 << (t % WORD_BITS)) != 0)
+}
 
 /// Stereo Frames, die der Ring fasst.
 pub const MONITOR_FRAMES: usize = 1 << 13;
@@ -43,11 +61,21 @@ pub struct MonitorStats {
 
 #[derive(Debug, Default)]
 struct Shared {
-    /// Bit `i` gesetzt: Plan Spur `i` wird überwacht.
-    mask: AtomicU64,
+    /// Bit `i % 64` im Wort `i / 64` gesetzt: Plan Spur `i` wird überwacht.
+    mask: [AtomicU64; MASK_WORDS],
     overflow: AtomicU64,
     underrun: AtomicU64,
     dropped: AtomicU64,
+}
+
+impl Shared {
+    fn load_mask(&self) -> MonitorMask {
+        let mut mask = [0; MASK_WORDS];
+        for (m, w) in mask.iter_mut().zip(&self.mask) {
+            *m = w.load(Ordering::Relaxed);
+        }
+        mask
+    }
 }
 
 /// Schreibseite für den Eingabe Callback.
@@ -100,7 +128,7 @@ impl MonitorInput {
     /// ein Kanal geht auf beide Seiten, sonst die ersten beiden. Ohne überwachte Spur passiert
     /// nichts. Was nicht mehr hineinpasst, geht verloren und wird gezählt.
     pub fn push(&mut self, data: &[f32], channels: usize) {
-        if self.shared.mask.load(Ordering::Relaxed) == 0 || channels == 0 {
+        if channels == 0 || mask_is_empty(&self.shared.load_mask()) {
             return;
         }
         let frames = data.len() / channels;
@@ -129,20 +157,23 @@ impl MonitorControl {
     /// Schaltet die Überwachung der Plan Spur `track` (Index im Plan). Spuren ab
     /// `PLAN_MIX_TRACKS` haben keinen Bus und werden ignoriert.
     pub fn set_track(&self, track: usize, on: bool) {
-        if track >= MAX_TRACKS {
+        let Some(word) = self.shared.mask.get(track / WORD_BITS) else {
             return;
-        }
-        let bit = 1u64 << track;
+        };
+        let bit = 1u64 << (track % WORD_BITS);
         if on {
-            self.shared.mask.fetch_or(bit, Ordering::Relaxed);
+            word.fetch_or(bit, Ordering::Relaxed);
         } else {
-            self.shared.mask.fetch_and(!bit, Ordering::Relaxed);
+            word.fetch_and(!bit, Ordering::Relaxed);
         }
     }
 
     /// Ob die Plan Spur überwacht wird.
     pub fn is_monitored(&self, track: usize) -> bool {
-        track < MAX_TRACKS && self.shared.mask.load(Ordering::Relaxed) & (1u64 << track) != 0
+        self.shared
+            .mask
+            .get(track / WORD_BITS)
+            .is_some_and(|w| w.load(Ordering::Relaxed) & (1u64 << (track % WORD_BITS)) != 0)
     }
 
     /// Die Zähler seit dem Anlegen.
@@ -158,13 +189,13 @@ impl MonitorControl {
 impl MonitorReader {
     /// Füllt `l` und `r` mit den nächsten Frames des Eingangs und liefert die Maske der
     /// überwachten Spuren. Bei Maske 0 bleiben `l` und `r` unberührt.
-    pub(crate) fn pull(&mut self, l: &mut [f32], r: &mut [f32]) -> u64 {
-        let mask = self.shared.mask.load(Ordering::Relaxed);
+    pub(crate) fn pull(&mut self, l: &mut [f32], r: &mut [f32]) -> MonitorMask {
+        let mask = self.shared.load_mask();
         let mut avail = self.consumer.slots() / 2;
-        if mask == 0 {
+        if mask_is_empty(&mask) {
             self.skip(avail);
             self.primed = false;
-            return 0;
+            return [0; MASK_WORDS];
         }
         let n = l.len().min(r.len());
         if avail > MAX_LAG_FRAMES {
@@ -228,7 +259,7 @@ impl MonitorReader {
 mod tests {
     use super::*;
 
-    fn pull(reader: &mut MonitorReader, n: usize) -> (u64, Vec<f32>, Vec<f32>) {
+    fn pull(reader: &mut MonitorReader, n: usize) -> (MonitorMask, Vec<f32>, Vec<f32>) {
         let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
         let mask = reader.pull(&mut l, &mut r);
         (mask, l, r)
@@ -238,25 +269,40 @@ mod tests {
     fn without_a_monitored_track_nothing_is_written_and_the_ring_is_drained() {
         let (mut input, ctl, mut reader) = monitor_pair();
         input.push(&[0.5; 64], 2);
-        assert_eq!(pull(&mut reader, 8).0, 0);
+        assert!(mask_is_empty(&pull(&mut reader, 8).0));
         ctl.set_track(1, true);
         // Nichts blieb liegen: erst neue Frames füllen den Ring.
         input.push(&[0.25; 2 * 600], 2);
         let (mask, l, _) = pull(&mut reader, 256);
-        assert_eq!(mask, 0b10);
+        assert_eq!(mask_tracks(mask).collect::<Vec<_>>(), [1]);
         assert!(l.iter().all(|&s| s == 0.25));
     }
 
     #[test]
     fn tracks_are_switched_by_index_and_out_of_range_is_ignored() {
         let (_input, ctl, _reader) = monitor_pair();
+        let last = PLAN_MIX_TRACKS - 1;
         ctl.set_track(0, true);
-        ctl.set_track(63, true);
-        ctl.set_track(64, true);
-        assert!(ctl.is_monitored(0) && ctl.is_monitored(63));
-        assert!(!ctl.is_monitored(64) && !ctl.is_monitored(1));
+        ctl.set_track(last, true);
+        ctl.set_track(PLAN_MIX_TRACKS, true);
+        assert!(ctl.is_monitored(0) && ctl.is_monitored(last));
+        assert!(!ctl.is_monitored(PLAN_MIX_TRACKS) && !ctl.is_monitored(1));
         ctl.set_track(0, false);
         assert!(!ctl.is_monitored(0));
+    }
+
+    #[test]
+    fn the_mask_spans_every_plan_track_across_word_boundaries() {
+        let (mut input, ctl, mut reader) = monitor_pair();
+        let tracks = [0, 1, 63, 64, 65, PLAN_MIX_TRACKS - 1];
+        for t in tracks {
+            ctl.set_track(t, true);
+        }
+        input.push(&[0.25; 2 * 600], 2);
+        let (mask, _, _) = pull(&mut reader, 256);
+        assert_eq!(mask_tracks(mask).collect::<Vec<_>>(), tracks);
+        ctl.set_track(64, false);
+        assert!(!ctl.is_monitored(64) && ctl.is_monitored(63) && ctl.is_monitored(65));
     }
 
     #[test]
@@ -280,7 +326,7 @@ mod tests {
         input.push(&[0.5; 2 * 300], 2);
         // 300 Frames sind weniger als zwei Stücke zu 256: Stille, kein Zählen.
         let (mask, l, _) = pull(&mut reader, 256);
-        assert_eq!(mask, 1);
+        assert_eq!(mask_tracks(mask).collect::<Vec<_>>(), [0]);
         assert!(l.iter().all(|&s| s == 0.0));
         assert_eq!(ctl.stats().underrun, 0);
         input.push(&[0.5; 2 * 300], 2);

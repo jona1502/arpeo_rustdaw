@@ -54,6 +54,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0050 | EQ Analyse: Live Spektrum und greifbare Kurve (Vorschlag, braucht Spur A) | [0050-eq-analyse.md](0050-eq-analyse.md) |
 | 0051 | Projekt Ordner mit Audio Files, Backup und Bounced Files (Vorschlag, braucht beide) | [0051-projekt-ordner.md](0051-projekt-ordner.md) |
 | 0052 | Unterspuren und Ordner Spuren (Vorschlag, braucht beide) | [0052-unterspuren.md](0052-unterspuren.md) |
+| 0053 | Spurlimit 128 und paralleles Rendern (Teil 1 umgesetzt, Teil 2 Vorschlag, braucht Spur A) | [0053-spurlimit-und-paralleles-rendern.md](0053-spurlimit-und-paralleles-rendern.md) |
 
 ## Vorlage
 

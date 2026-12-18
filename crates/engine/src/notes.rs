@@ -84,6 +84,10 @@ pub(crate) struct NoteBank {
     dropped: Box<[[u128; 2]]>,
     scratch_l: Box<[f32]>,
     scratch_r: Box<[f32]>,
+    /// Hinter diesem Index (Anzahl) ist kein Instrument eingeplant oder klingend, `render`
+    /// schaut dort nicht nach. Ein Projekt mit 8 Spuren prueft 8 Instrumente, nicht
+    /// `PLAN_NOTE_TRACKS`.
+    span: usize,
     /// Ausklingzeit von `release_all` in Sekunden.
     cut_seconds: f32,
 }
@@ -105,6 +109,7 @@ impl NoteBank {
             dropped: vec![[0; 2]; PLAN_NOTE_TRACKS].into_boxed_slice(),
             scratch_l: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             scratch_r: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
+            span: 0,
             cut_seconds: PLAN_FADE_FRAMES as f32 / sample_rate,
         }
     }
@@ -137,15 +142,18 @@ impl NoteBank {
         else {
             return; // kann nicht vorkommen, n ist hoechstens NOTE_BLOCK
         };
+        let mut busy = 0;
         for (track, (s, pending)) in self
             .instruments
             .iter_mut()
             .zip(self.pending.iter_mut())
             .enumerate()
+            .take(self.span)
         {
             if !*pending && s.active_voices() == 0 {
                 continue;
             }
+            busy = track + 1;
             *pending = false;
             s.render(sl, sr);
             let Some((bl, br)) = mixer.bus(track, n) else {
@@ -161,6 +169,8 @@ impl NoteBank {
                 *dr += r;
             }
         }
+        // Was jetzt noch klingt, schaut das naechste Stueck wieder an, der Rest ist fertig.
+        self.span = busy;
     }
 
     /// Reicht die Ereignisse in `[pos, pos + n)` mit Versatz an die Instrumente (siehe `apply`).
@@ -247,6 +257,7 @@ impl NoteBank {
             s.note_off(pitch, offset);
         }
         *pending = true;
+        self.span = self.span.max(track + 1);
     }
 
     /// Tonhoehen der Spur `track`, deren Ein verworfen wurde und deren Aus noch aussteht.
