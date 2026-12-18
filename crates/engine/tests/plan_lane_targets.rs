@@ -680,3 +680,143 @@ fn lanes_beyond_the_cap_are_cut_but_the_first_ones_play() {
     let out = left(&mut e, 4_000, 128);
     assert!(close(out[3_000], DC * gain(-6.0), 1e-4), "{}", out[3_000]);
 }
+
+// Dichte Stufen (Issue #304): Stufen, die naeher als `MIN_STEP` Frames hinter der letzten
+// Teilung liegen, wirken erst nach dieser Zeit und kosten keine eigenen Stuecke. Eine einzelne
+// Stufe beginnt weiter auf ihrem Sample. Der Wert ist `rustdaw_engine::LANE_MIN_STEP_FRAMES`.
+const MIN_STEP: usize = 32;
+/// Grosse Bloecke, damit die Teilung an den Stufen und nicht am Block entscheidet.
+const BIG_BLOCK: usize = 1_000;
+
+/// Mute Lane mit `count` Stufen im Abstand `gap` ab `start`: die erste schaltet stumm, jede
+/// weitere wechselt. Bei ungerader Zahl endet sie stumm.
+fn mute_cluster(start: u64, gap: u64, count: u64) -> Vec<PlanPoint> {
+    let mut points = vec![point(0, 0.0, PointCurve::Hold)];
+    points
+        .extend((0..count).map(|n| point(start + n * gap, ((n + 1) % 2) as f32, PointCurve::Hold)));
+    points
+}
+
+/// Wie oft die Steigung des Signals ihr Vorzeichen wechselt.
+fn slope_changes(v: &[f32]) -> usize {
+    let mut last = 0.0f32;
+    let mut changes = 0;
+    for w in v.windows(2) {
+        let d = w[1] - w[0];
+        if d.abs() < 1e-8 {
+            continue;
+        }
+        if last != 0.0 && d.signum() != last.signum() {
+            changes += 1;
+        }
+        last = d;
+    }
+    changes
+}
+
+#[test]
+fn dense_mute_steps_are_merged_into_pieces_of_the_minimum_length() {
+    // 41 Stufen im Abstand von 8 Frames: ohne Zusammenfassen wechselt die Rampe 40 Mal die
+    // Richtung, mit ihr hoechstens alle `MIN_STEP` Frames (dazu die Grenzen der Stuecke von
+    // 256 Frames).
+    let (start, gap, count) = (5_100u64, 8u64, 41u64);
+    let end = (start + gap * (count - 1)) as usize;
+    let lane = lane(
+        1,
+        PlanTarget::TrackMute(0),
+        &mute_cluster(start, gap, count),
+    );
+    let (mut e, _tx) = playing(plan(vec![left_track()], vec![lane]));
+    let out = left(&mut e, end + 3_000, BIG_BLOCK);
+    let changes = slope_changes(&out[start as usize - 50..end + 100]);
+    assert!(
+        changes <= 16,
+        "{changes} Richtungswechsel, erwartet hoechstens 16 (ohne Zusammenfassen 40)"
+    );
+    // Die letzte Stufe schaltet stumm: sie wirkt hoechstens `MIN_STEP` Frames spaeter, danach
+    // faellt die Rampe monoton bis Stille.
+    let settled = end + MIN_STEP + RAMP + 2;
+    for t in end + MIN_STEP..settled {
+        assert!(out[t + 1] <= out[t] + 1e-6, "Sample {t} faellt nicht");
+    }
+    for t in settled..settled + 2_000 {
+        assert!(out[t].abs() < 1e-5, "Sample {t} stumm: {}", out[t]);
+    }
+    // Kein Klick: der groesste Sprung ist ein Schritt der Rampe.
+    let step = DC / RAMP as f32;
+    assert!(
+        max_jump(&out[FADE..]) <= step * 1.5,
+        "Sprung {}",
+        max_jump(&out[FADE..])
+    );
+}
+
+#[test]
+fn a_lone_step_after_a_dense_cluster_is_still_sample_exact() {
+    let (start, gap, count) = (5_100u64, 8u64, 41u64);
+    let end = start + gap * (count - 1);
+    let mut points = mute_cluster(start, gap, count);
+    // Lange nach der Teilung, die letzte Stufe der Gruppe schaltete stumm: hier wieder hoerbar.
+    let off = (end + 3_000) as usize;
+    points.push(point(off as u64, 0.0, PointCurve::Hold));
+    for block in [64, 300, BIG_BLOCK] {
+        let lane = lane(1, PlanTarget::TrackMute(0), &points);
+        let (mut e, _tx) = playing(plan(vec![left_track()], vec![lane]));
+        let out = left(&mut e, off + 1_000, block);
+        assert!(
+            out[off - 1].abs() < 1e-5,
+            "Block {block}: vor der Stufe {}",
+            out[off - 1]
+        );
+        assert!(
+            out[off] <= DC * 0.01,
+            "Block {block}: erster Frame {}",
+            out[off]
+        );
+        // Die Rampe beginnt auf dem Sample: schon zehn Frames danach ist das Signal da.
+        assert!(
+            out[off + 10] >= DC * 8.0 / RAMP as f32,
+            "Block {block}: Sample {} nach der Stufe: {}",
+            10,
+            out[off + 10]
+        );
+        for t in off..off + RAMP {
+            assert!(
+                out[t + 1] >= out[t] - 1e-6,
+                "Block {block}: Sample {t} steigt nicht"
+            );
+        }
+    }
+}
+
+#[test]
+fn dense_hold_steps_in_the_volume_stay_between_their_levels() {
+    // Pegel springt alle 8 Frames zwischen -12 und 0 dB. Die zusammengefassten Stuecke fahren
+    // linear zwischen den Werten, nichts uebersteigt sie.
+    let points: Vec<PlanPoint> = (0..200)
+        .map(|n| {
+            point(
+                4_000 + n * 8,
+                if n % 2 == 0 { -12.0 } else { 0.0 },
+                PointCurve::Hold,
+            )
+        })
+        .collect();
+    let lane = lane(1, PlanTarget::TrackVolume(0), &points);
+    let (mut e, _tx) = playing(plan(vec![left_track()], vec![lane]));
+    let out = left(&mut e, 7_000, BIG_BLOCK);
+    let (lo, hi) = (DC * gain(-12.0), DC);
+    for t in 4_000..5_600 {
+        assert!(
+            out[t] >= lo - 1e-4 && out[t] <= hi + 1e-4,
+            "Sample {t}: {} ausserhalb {lo}..{hi}",
+            out[t]
+        );
+    }
+    // Viele Stufen fallen in ein Stueck: die Pegel Spruenge von 8 Frames werden verschliffen.
+    assert!(
+        slope_changes(&out[4_100..5_500]) <= 100,
+        "{} Richtungswechsel",
+        slope_changes(&out[4_100..5_500])
+    );
+}
