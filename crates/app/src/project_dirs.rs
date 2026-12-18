@@ -56,13 +56,24 @@ impl ProjectDirs {
         self.root.join(BOUNCED_FILES)
     }
 
-    /// Legt Wurzel und die drei Unterordner an, vorhandene bleiben unberührt.
+    /// Legt Wurzel und die drei Unterordner mit 0700 an, vorhandene bleiben unberührt.
     pub fn create(&self) -> std::io::Result<()> {
         for dir in [self.audio_files(), self.backup(), self.bounced_files()] {
-            std::fs::create_dir_all(dir)?;
+            private_dir_all(&dir)?;
         }
         Ok(())
     }
+}
+
+/// Legt einen Ordner samt fehlenden Eltern mit 0700 an, damit Aufnahmen privat bleiben.
+fn private_dir_all(dir: &Path) -> std::io::Result<()> {
+    rustdaw_plugins::private_fs::create_private_dir_all(dir)
+}
+
+/// Legt genau einen neuen Ordner mit 0700 an, ein vorhandener ist `AlreadyExists`.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)
 }
 
 /// Wurzel der Sitzungen: `$XDG_DATA_HOME/arpeo/unsaved`, sonst
@@ -98,7 +109,7 @@ pub fn timestamp_name(unix_secs: u64) -> String {
 /// Legt einen neuen Sitzungs Ordner `<unsaved>/<Zeitstempel>` mit den drei Unterordnern an.
 /// Ein vorhandener Name wird nie wiederverwendet, es kommt `-2`, `-3` dazu.
 pub fn create_session(unsaved: &Path, unix_secs: u64) -> std::io::Result<ProjectDirs> {
-    std::fs::create_dir_all(unsaved)?;
+    private_dir_all(unsaved)?;
     let stamp = timestamp_name(unix_secs);
     for n in 1u32.. {
         let name = if n == 1 {
@@ -107,7 +118,7 @@ pub fn create_session(unsaved: &Path, unix_secs: u64) -> std::io::Result<Project
             format!("{stamp}-{n}")
         };
         let root = unsaved.join(name);
-        match std::fs::create_dir(&root) {
+        match private_dir(&root) {
             Ok(()) => {
                 let dirs = ProjectDirs::new(root);
                 dirs.create()?;
@@ -288,5 +299,26 @@ mod tests {
             Some(PathBuf::from("/old"))
         );
         assert_eq!(audio_dir_or(None), None);
+    }
+
+    #[test]
+    fn new_session_folders_are_0700_but_the_existing_parent_is_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let base = tmp("perms");
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let unsaved = base.join("arpeo/unsaved");
+        let s = create_session(&unsaved, 5).unwrap();
+        assert_eq!(mode(&base), 0o755);
+        for d in [
+            unsaved.parent().unwrap().to_path_buf(),
+            unsaved,
+            s.root().to_path_buf(),
+            s.audio_files(),
+            s.backup(),
+            s.bounced_files(),
+        ] {
+            assert_eq!(mode(&d), 0o700, "{}", d.display());
+        }
     }
 }

@@ -211,21 +211,12 @@ pub fn load(path: &Path) -> Loaded {
     }
 }
 
-/// Schreibt die Datei und legt den Ordner an. Zuerst in eine Nachbardatei, dann umbenannt,
-/// damit ein Abbruch keine halbe Datei hinterlässt.
+/// Schreibt die Datei atomar mit Rechten 0600 und legt den Ordner mit 0700 an, siehe
+/// [`rustdaw_plugins::private_fs::write_atomic`]. Fremde Zeilen der Datei bleiben erhalten.
 pub fn save(path: &Path, conf: &AudioConf) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
     // Eine Datei, die sich nicht lesen lässt, wird ersetzt wie bisher.
     let existing = std::fs::read_to_string(path).unwrap_or_default();
-    std::fs::write(&tmp, render_onto(&existing, conf))?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    rustdaw_plugins::private_fs::write_atomic(path, render_onto(&existing, conf).as_bytes())
 }
 
 #[cfg(test)]
@@ -520,5 +511,35 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# meins\nfarbe=rot\noutput="), "{text}");
         assert_eq!(load(&path).conf, full());
+    }
+
+    #[test]
+    fn parallel_saves_never_fail_and_leave_a_valid_file() {
+        let dir = TempDir::new("parallel-save");
+        let path = dir.0.join("arpeo/audio.conf");
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                let path = &path;
+                s.spawn(move || {
+                    for _ in 0..200 {
+                        save(path, &full()).unwrap();
+                        let loaded = load(path);
+                        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+                        assert_eq!(loaded.conf, full());
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn save_makes_the_file_0600_and_the_new_folder_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("perms");
+        let path = dir.0.join("arpeo/audio.conf");
+        save(&path, &full()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 }
