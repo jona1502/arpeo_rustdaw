@@ -13,6 +13,7 @@
 
 #![deny(missing_docs)]
 
+mod automation;
 mod clip;
 mod id;
 mod param;
@@ -21,6 +22,7 @@ mod route;
 mod time;
 mod track;
 
+pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCurve};
 pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
 pub use id::{AssetId, ClipId, ParamId, SectionId, TrackId};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};

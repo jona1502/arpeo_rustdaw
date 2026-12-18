@@ -1,5 +1,6 @@
 //! Spuren des Songs mit Mixer Zustand, Inserts und Sends.
 
+use crate::automation::AutoLane;
 use crate::clip::Clip;
 use crate::id::TrackId;
 use crate::time::Tick;
@@ -100,6 +101,8 @@ pub struct Track {
     pub output: Option<TrackId>,
     /// Clips in der Reihenfolge, in der sie angelegt wurden, nicht nach Zeit sortiert.
     pub clips: Vec<Clip>,
+    /// Automation Lanes mit Zielen dieser Spur, Standard leer.
+    pub lanes: Vec<AutoLane>,
 }
 
 impl Track {
@@ -121,6 +124,7 @@ impl Track {
             sends: [Send::default(); SEND_SLOTS],
             output: None,
             clips: Vec::new(),
+            lanes: Vec::new(),
         }
     }
 
