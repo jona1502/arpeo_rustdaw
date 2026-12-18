@@ -1,7 +1,7 @@
 import type { Dictionary } from "@/i18n/types";
 
 export const en: Dictionary = {
-  meta: { description: "rustdaw is a DAW for Linux, written in Rust." },
+  meta: { description: "Arpeo is a DAW for Linux, written in Rust." },
   nav: {
     skip: "Skip to content",
     main: "Main navigation",
@@ -17,16 +17,16 @@ export const en: Dictionary = {
   },
   switcher: { label: "Language", de: "Deutsch", en: "English" },
   footer: {
-    note: "rustdaw is in pre-alpha. Local, no sign-in. Images on this site are design mockups or illustrations.",
+    note: "Arpeo is in pre-alpha. Local, no sign-in. Images on this site are design mockups or illustrations.",
   },
   home: {
     stage: "Pre-alpha",
-    title: "rustdaw – the DAW for Linux",
+    title: "Arpeo – the DAW for Linux",
     lead: "Capture an idea fast, record cleanly, finish the mix. Built in Rust, local, no account.",
     ctaDownload: "Download the beta",
     ctaPricing: "See pricing",
     heroAlt:
-      "Design mockup of the rustdaw song page: dark interface, eight tracks with colored waveforms, transport bar on top",
+      "Design mockup of the Arpeo song page: dark interface, eight tracks with colored waveforms, transport bar on top",
     heroCaption:
       "Design mockup of the song page. Not a screenshot, the final interface may differ.",
     featuresTitle: "Features",
@@ -77,7 +77,7 @@ export const en: Dictionary = {
       },
       analyse: {
         title: "Analysis",
-        intro: "rustdaw listens along and helps with setup.",
+        intro: "Arpeo listens along and helps with setup.",
         items: [
           { text: "Tempo detection for loaded files", status: "running" },
           { text: "Chord detection from audio and key estimation", status: "running" },
@@ -99,7 +99,7 @@ export const en: Dictionary = {
   },
   pricing: {
     title: "Pricing",
-    lead: "No subscription, no login. If you want to buy rustdaw later, you pay once.",
+    lead: "No subscription, no login. If you want to buy Arpeo later, you pay once.",
     draftNote: "Prices are a draft and not final.",
     tiersTitle: "Tiers",
     faqTitle: "Frequently asked questions",
@@ -119,7 +119,7 @@ export const en: Dictionary = {
         cta: "Download the beta",
       },
       pro: {
-        name: "rustdaw Pro",
+        name: "Arpeo Pro",
         tagline: "Buy once, use it for good. No subscription.",
         priceNote: "One-time payment, placeholder",
         features: [
@@ -139,7 +139,7 @@ export const en: Dictionary = {
       {
         question: "Do I need a login?",
         answer:
-          "No. rustdaw starts without an account and runs offline. An account could at most unlock extras, never core features.",
+          "No. Arpeo starts without an account and runs offline. An account could at most unlock extras, never core features.",
       },
       {
         question: "How do I get updates?",
@@ -164,7 +164,7 @@ export const en: Dictionary = {
   },
   download: {
     title: "Download",
-    text: "rustdaw is not released yet. The AUR package for Arch and CachyOS follows once the first beta is ready.",
+    text: "Arpeo is not released yet. The AUR package for Arch and CachyOS follows once the first beta is ready.",
   },
   docs: { title: "Documentation" },
   roadmap: {

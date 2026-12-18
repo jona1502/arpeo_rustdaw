@@ -29,7 +29,7 @@ export async function generateMetadata({
   if (!hasLocale(lang)) return {};
   return {
     metadataBase: new URL(env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
-    title: { default: "rustdaw", template: "%s | rustdaw" },
+    title: { default: "Arpeo", template: "%s | Arpeo" },
     description: getDictionary(lang).meta.description,
   };
 }

@@ -10,6 +10,7 @@ Hinweis zu Zahlen: Versionen, Preise und Lizenzen der genannten Werkzeuge stamme
 
 * rustdaw ist eine DAW für Linux (Arch, CachyOS), in Rust, gebaut von zwei Personen. Stand: Pre Alpha, M1 bis M7 laufen noch
 * Lizenz von rustdaw ist offen. Keine GPL Abhängigkeiten, solange das so bleibt
+* Produktname: Arpeo (Arbeitsname, entschieden am 18.12.2026). Code, Crates und Repository heißen weiter rustdaw
 * Leitbild: lokal, ohne Anmeldung, ohne Cloud Zwang. BESTOF.md lehnt Anmeldung bei jedem Start und Abo Zwang ausdrücklich ab
 * Ziel von M7: ein Dritter installiert rustdaw per AUR. Ein PKGBUILD und ein Release Prozess sind dort geplant
 * "Danach" in der ROADMAP nennt eine optionale Cloud Sicherung, selbst gehostet oder mit eigenem Speicher
