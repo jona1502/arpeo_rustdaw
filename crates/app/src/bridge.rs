@@ -1500,7 +1500,12 @@ impl BridgeCore {
             &health.output_timing(self.engine_latency, self.output_buffer),
             self.sample_rate,
         );
-        let heard = crate::latency::heard_tick(raw, lag, self.bpm);
+        // Mit dem Plan folgt die Anzeige der ganzen Tempo Karte (Wechsel, Rampen), ohne ihn
+        // gilt das Transport Tempo als konstante Näherung.
+        let heard = match self.plans.as_ref().and_then(PlanInbox::tempo) {
+            Some((table, rate)) => crate::latency::heard_tick_in(raw, lag, table, rate),
+            None => crate::latency::heard_tick(raw, lag, self.bpm),
+        };
         self.monotonic.filter(raw, heard)
     }
 
