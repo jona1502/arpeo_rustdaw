@@ -38,7 +38,7 @@ use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
 use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
-use crate::song::demo::{demo_project, empty_project};
+use crate::song::demo::{demo_project, empty_project, loaded};
 use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
@@ -82,7 +82,7 @@ use crate::song::track_volume_view::VolumeBounds;
 use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_project};
 use crate::theme::Theme;
 use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
-use crate::timeline::autolane_edit::{AddLaneEdit, LaneEdit, RemoveLaneEdit};
+use crate::timeline::autolane_edit::{AddLaneEdit, LaneEdit, RecordLaneEdit, RemoveLaneEdit};
 use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::editmode::EditMode;
 use crate::timeline::group::GroupClipEdit;
@@ -144,6 +144,9 @@ pub enum SongEvent {
     /// Die Seite hat eine Automation Lane geändert (Punkte, Kurvenform, Modus). Der Edit ist
     /// schon angewendet, die Shell zeichnet ihn nur auf.
     LaneEdit(Box<LaneEdit>),
+    /// Die Aufnahme von Automation hat eine Strecke in eine Lane geschrieben (Touch, Latch,
+    /// Write). Schon angewendet, die Shell zeichnet sie als einen Schritt auf.
+    RecordLane(Box<RecordLaneEdit>),
     /// Die Seite hat eine Automation Lane angelegt. Schon angewendet.
     AddLane(Box<AddLaneEdit>),
     /// Die Seite hat eine Automation Lane entfernt. Schon angewendet.
@@ -1224,7 +1227,7 @@ impl SongPage {
         let edit = ReplaceProjectEdit {
             label: "Demo Projekt laden".to_string(),
             old: Box::new(self.project.clone()),
-            new: Box::new(demo_project()),
+            new: Box::new(loaded(demo_project())),
         };
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
@@ -1240,7 +1243,7 @@ impl SongPage {
         let edit = ReplaceProjectEdit {
             label: "Neues Projekt".to_string(),
             old: Box::new(self.project.clone()),
-            new: Box::new(empty_project()),
+            new: Box::new(loaded(empty_project())),
         };
         edit.apply_project(&mut self.project);
         self.track_sel = None;

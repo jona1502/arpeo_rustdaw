@@ -165,16 +165,35 @@ pub fn set_curve(lane: &AutoLane, tick: Tick, curve: PointCurve) -> Option<AutoL
     (out != *lane).then_some(out)
 }
 
-/// Neue Lane mit dem anderen Modus: `Off` wird `Read` und umgekehrt (Touch, Latch und Write
-/// gibt es in dieser Oberfläche nicht, sie zählen als `Read`).
-pub fn toggle_mode(lane: &AutoLane) -> AutoLane {
+/// Der nächste Modus im Schalter des Lane Kopfs: Lesen, Touch, Latch, Write, Aus, dann wieder
+/// Lesen. Aufnehmen (Touch, Latch, Write) steht in der Mitte, damit ein Klick auf "Lesen" nie
+/// gleich aufnimmt, aber die Modi mit wenigen Klicken erreichbar sind.
+pub fn next_mode(mode: AutoMode) -> AutoMode {
+    match mode {
+        AutoMode::Read => AutoMode::Touch,
+        AutoMode::Touch => AutoMode::Latch,
+        AutoMode::Latch => AutoMode::Write,
+        AutoMode::Write => AutoMode::Off,
+        AutoMode::Off => AutoMode::Read,
+    }
+}
+
+/// Neue Lane mit dem nächsten Modus, siehe [`next_mode`].
+pub fn cycle_mode(lane: &AutoLane) -> AutoLane {
     let mut out = lane.clone();
-    out.mode = if lane.mode == AutoMode::Off {
-        AutoMode::Read
-    } else {
-        AutoMode::Off
-    };
+    out.mode = next_mode(lane.mode);
     out
+}
+
+/// Beschriftung des Modus im Kopf der Lane.
+pub fn mode_label(mode: AutoMode) -> &'static str {
+    match mode {
+        AutoMode::Off => "Aus",
+        AutoMode::Read => "Lesen",
+        AutoMode::Touch => "Touch",
+        AutoMode::Latch => "Latch",
+        AutoMode::Write => "Write",
+    }
 }
 
 /// Ein Zug an einem oder mehreren Punkten. Der Tick des Hauptpunkts folgt dem Zeiger (auf das
@@ -857,14 +876,35 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_toggles_between_off_and_read() {
+    fn the_mode_cycles_through_all_five_and_back() {
         let mut l = lane(&[]);
         assert_eq!(l.mode, AutoMode::Read);
-        l = toggle_mode(&l);
-        assert_eq!(l.mode, AutoMode::Off);
-        assert_eq!(toggle_mode(&l).mode, AutoMode::Read);
-        l.mode = AutoMode::Write;
-        assert_eq!(toggle_mode(&l).mode, AutoMode::Off);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            l = cycle_mode(&l);
+            seen.push(l.mode);
+        }
+        assert_eq!(
+            seen,
+            [
+                AutoMode::Touch,
+                AutoMode::Latch,
+                AutoMode::Write,
+                AutoMode::Off,
+                AutoMode::Read
+            ]
+        );
+        assert_eq!(mode_label(AutoMode::Off), "Aus");
+        assert_eq!(mode_label(AutoMode::Write), "Write");
+    }
+
+    #[test]
+    fn cycling_changes_only_the_mode() {
+        let mut l = lane(&[(100, 0.5)]);
+        l.mode = AutoMode::Latch;
+        let out = cycle_mode(&l);
+        assert_eq!(out.points, l.points);
+        assert_eq!((out.id, out.target), (l.id, l.target));
     }
 
     // ---- Ziehen ----

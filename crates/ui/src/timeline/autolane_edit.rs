@@ -73,6 +73,33 @@ impl Edit for LaneEdit {
     }
 }
 
+/// Eine Strecke, die die Aufnahme von Automation (Touch, Latch, Write) in eine Lane geschrieben
+/// hat: ein [`LaneEdit`] mit eigenem Namen in der Historie. Ein Durchlauf ist ein Schritt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordLaneEdit(pub LaneEdit);
+
+impl Edit for RecordLaneEdit {
+    fn apply(&self, out: &mut Commands) {
+        self.0.apply(out);
+    }
+
+    fn revert(&self, out: &mut Commands) {
+        self.0.revert(out);
+    }
+
+    fn apply_project(&self, project: &mut Project) {
+        self.0.apply_project(project);
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        self.0.revert_project(project);
+    }
+
+    fn label(&self) -> String {
+        "Automation aufnehmen".into()
+    }
+}
+
 /// Eine neue Lane an einer Spur.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddLaneEdit {
@@ -241,6 +268,26 @@ mod tests {
         assert_eq!(p.tracks[0].lanes[0], after);
         edit.revert_project(&mut p);
         assert_eq!(p.tracks[0].lanes[0], before);
+    }
+
+    #[test]
+    fn a_recording_is_a_lane_edit_with_its_own_name() {
+        let mut p = project();
+        let t = track(&p);
+        let add = add_lane_edit(&mut p, LaneOwner::Track(t), AutoTarget::TrackVolume(t)).unwrap();
+        add.apply_project(&mut p);
+        let before = p.tracks[0].lanes[0].clone();
+        let after = with_point(before.clone(), 480, 0.4);
+        let edit = RecordLaneEdit(LaneEdit {
+            owner: LaneOwner::Track(t),
+            before: before.clone(),
+            after: after.clone(),
+        });
+        edit.apply_project(&mut p);
+        assert_eq!(p.tracks[0].lanes[0], after);
+        edit.revert_project(&mut p);
+        assert_eq!(p.tracks[0].lanes[0], before);
+        assert_eq!(edit.label(), "Automation aufnehmen");
     }
 
     #[test]

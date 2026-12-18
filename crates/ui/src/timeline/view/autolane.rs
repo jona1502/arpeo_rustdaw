@@ -418,6 +418,7 @@ impl TimelineView {
                 .as_ref()
                 .map(|(_, t)| t.clone())
                 .unwrap_or_default(),
+            recording: self.lane_recording.clone(),
             ..LaneInput::default()
         };
         if let Some(drag) = &self.lane_drag {

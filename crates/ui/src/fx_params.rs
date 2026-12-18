@@ -181,6 +181,20 @@ impl FxParam {
         }
     }
 
+    /// Der Anteil 0 bis 1 zum Wert `value` des Reglers: die Umkehrung von [`FxParam::value_at`]
+    /// für die Aufnahme von Automation. Bei Reglern [`KnobSpec::to_frac`], bei Schaltern 0 oder
+    /// 1 (ab 0,5 an), bei einer Wahl die Stufe des nächsten Segments.
+    pub fn frac_of(&self, value: f32) -> f32 {
+        match self.control {
+            Control::Knob(spec) => spec.to_frac(value),
+            Control::Toggle { .. } => f32::from(u8::from(value >= 0.5)),
+            Control::Choice { values, .. } => {
+                let last = values.len().saturating_sub(1).max(1);
+                self.control.choice_index(value).min(last) as f32 / last as f32
+            }
+        }
+    }
+
     /// Der Wert zu `frac` als Text mit Einheit: "1,5 kHz", "-3,0 dB", "an", "aus" oder die
     /// Beschriftung des Segments.
     pub fn value_text(&self, frac: f32) -> String {
@@ -1021,5 +1035,21 @@ mod tests {
         let fb = FxKind::Delay.param(1).expect("Feedback");
         assert!((fb.default_frac() - 0.35 / 0.95).abs() < 1e-5);
         assert_eq!(toggle.value_at(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn frac_of_is_the_inverse_of_value_at() {
+        let attack = FxKind::Compressor.param(3).expect("Attack");
+        for frac in [0.0, 0.2, 0.5, 0.9, 1.0] {
+            let back = attack.frac_of(attack.value_at(frac));
+            assert!((back - frac).abs() < 1e-3, "{frac} -> {back}");
+        }
+        let toggle = FxKind::Compressor.param(7).expect("Auto Release");
+        assert_eq!((toggle.frac_of(0.0), toggle.frac_of(1.0)), (0.0, 1.0));
+        let kennlinie = FxKind::Saturation.param(0).expect("Kennlinie");
+        for step in 0..4 {
+            let value = kennlinie.value_at(step as f32 / 3.0);
+            assert!((kennlinie.frac_of(value) - step as f32 / 3.0).abs() < 1e-6);
+        }
     }
 }
