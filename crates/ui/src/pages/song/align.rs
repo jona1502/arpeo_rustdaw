@@ -64,6 +64,41 @@ impl SongPage {
             .collect()
     }
 
+    /// Von den Clips `clips` die Audio Clips mit Datei und Dauer, für das Anpassen beim Import.
+    pub fn warp_targets(&self, clips: &[ClipId]) -> Vec<crate::song::warp::WarpTarget> {
+        let assets = self.assets.borrow();
+        clips
+            .iter()
+            .filter_map(|c| {
+                let clip = self
+                    .project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| &t.clips)
+                    .find(|x| x.id == *c)?;
+                let ClipContent::Audio { asset, .. } = clip.content else {
+                    return None;
+                };
+                let info = assets.get(asset)?;
+                Some(crate::song::warp::WarpTarget {
+                    clip: *c,
+                    path: info.path.clone(),
+                    duration_seconds: info.duration_seconds,
+                })
+            })
+            .collect()
+    }
+
+    /// Ob das Projekt außer den Clips `clips` noch Audio Clips hat (dann ist es nicht leer und
+    /// sein Tempo gilt).
+    pub fn has_audio_besides(&self, clips: &[ClipId]) -> bool {
+        self.project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .any(|c| matches!(c.content, ClipContent::Audio { .. }) && !clips.contains(&c.id))
+    }
+
     /// Schläge je Takt der Taktart in Takt 1.
     pub fn bar_beats(&self) -> u32 {
         beats_per_bar(self.project.tempo_map.time_sig_at_bar(1))

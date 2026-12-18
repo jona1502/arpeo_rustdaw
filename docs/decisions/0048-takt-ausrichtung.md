@@ -50,3 +50,15 @@ Das Ergebnis `BeatGrid` hat die Zeit des ersten Taktanfangs (`first_downbeat`), 
 * Ein importierter Loop oder Song liegt nach "BPM erkennen" auf den Taktlinien, ohne dass man von Hand schneidet oder den Inhalt verschiebt.
 * `TempoDetector` bekommt eine Methode mit Vorgabe: bestehende Umsetzungen (Mock, Tests) bleiben gültig und richten nicht aus.
 * Ein neuer Edit Typ in der Historie (`TempoAlignEdit`), eine neue Clip Edit Art (`Align`), ein neuer Befehl.
+
+## Nachtrag: Loops beim Import ans Projekt Tempo anpassen
+
+Bisher bekam nur die erste Datei einer Ablage ihren Takt, jede weitere behielt ihr eigenes Tempo und lief von den Taktlinien weg. Mit mehreren Loops wurde so nichts mehr synchron. Jetzt passt der Import jeden Loop ans Projekt Tempo an (Einstellung "Loops beim Import ans Projekt Tempo anpassen", Vorgabe an, `warp_import` in `ui.conf`, Fenster Einstellungen, Abschnitt Allgemein). Rechnung und Entscheidung stehen in `ui::song::warp`, `model` und `protocol` bleiben unberührt.
+
+* **Projekt Tempo:** ist das Projekt leer (kein Audio außer der Ablage), setzt die erste Datei mit Tempo es wie bisher (Auto BPM und gemerkte Antwort gelten). Hat das Projekt schon Audio, bleibt sein Tempo, es gibt keine Frage, und alle neuen Dateien werden daran angepasst.
+* **Tempo je Datei:** zuerst der Dateiname ("_120bpm", "120 BPM"), sonst die Schätzung. Eine Schätzung zählt nur, wenn die Schläge bei diesem Tempo sicher sitzen (`confidence` ab 0,5, siehe oben), ein Tempo aus dem Namen ist immer sicher.
+* **Halbes und doppeltes Tempo:** aus Tempo, halbem und doppeltem Tempo gilt das, dessen Verhältnis zum Projekt 1 am nächsten liegt (70 gegen 140 bleibt ungedehnt, 70 gegen 130 wird als 140 gedehnt).
+* **Dehnen:** weicht das Tempo um mehr als 0,5 % ab, wird die Datei mit der vorhandenen Dehnung (`start_stretch`, Verfahren "Beats", WSOLA) in eine neue Datei geschrieben, danach liegt der erste Taktanfang wie in diesem ADR auf der Taktlinie. Die Schläge der Original Datei (beim eigenen Tempo bestimmt) werden mit dem Verhältnis auf die gedehnte Datei umgerechnet, es braucht keine zweite Analyse. Sind sie unsicher (nur bei Tempo aus dem Namen möglich), wird gedehnt, aber nicht ausgerichtet.
+* **Unberührt bleiben** Dateien ohne Tempo, mit unsicherer Schätzung, über 60 Sekunden ohne Tempo im Namen oder mit einem Verhältnis außerhalb 0,25 bis 4. Sie werden wie bisher am Takt ausgerichtet.
+* **Undo:** Tempo und Ausrichtung der nicht gedehnten Clips sind ein Schritt (`TempoAlignEdit`). Jeder gedehnte Loop ist ein eigener Schritt (Dehnung und Ausrichtung zusammen, Art `Stretch`), weil die Dehnungen im Hintergrund laufen und nacheinander fertig werden. Eine Ablage mit n gedehnten Loops hat also bis zu n + 1 Schritte. Während der Dehnung läuft die Statusleiste "wird gedehnt…", die Oberfläche bleibt frei, der Clip spielt bis dahin die Original Datei.
+* **Grenzen:** das Verfahren ist immer "Beats". Tonales Material (Flächen, Akkorde) klingt damit gedehnt unsauberer, "Clip an Projekt Tempo anpassen" lässt das Verfahren wählen. Dateien mit schwankendem Tempo bleiben ein Fall für die Tempo Karte.

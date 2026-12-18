@@ -266,6 +266,18 @@ impl Render for SettingsWindow {
                 })),
             )
             .child(answer_row)
+            .child(
+                check_row(
+                    "settings-warp-import",
+                    "Loops beim Import ans Projekt Tempo anpassen",
+                    s.warp_import,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let on = !this.settings.warp_import;
+                    this.change(Change::WarpImport(on), cx)
+                })),
+            )
             .child(section("Bearbeiten", &t))
             .child(grid_row)
             .child(

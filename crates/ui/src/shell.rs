@@ -43,7 +43,8 @@ use crate::commands::{
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
 use crate::song::freeze::{SlotValues, TrackFreezer};
-use crate::song::stretch::{ClipStretcher, prefill_bpm};
+use crate::song::stretch::{ClipStretcher, StretchAlgo, prefill_bpm};
+use crate::song::warp::{WarpItem, WarpPlan, plan_drop, warp_message, without_stretched};
 use crate::stretch_dialog::{StretchDialog, StretchDialogEvent};
 use crate::timeline::editmode::EditMode;
 
@@ -800,7 +801,7 @@ impl Shell {
                 SongEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
                 SongEvent::DetectTempo(Some(path)) => {
                     let targets = shell.song_page.read(cx).tempo_target_clips(path);
-                    shell.detect_tempo(std::slice::from_ref(path), targets, cx)
+                    shell.detect_tempo(std::slice::from_ref(path), targets, false, cx)
                 }
                 SongEvent::AlignRequest(clips) => shell.begin_align(clips, cx),
                 SongEvent::DetectTempo(None) => shell.report_no_tempo_source(cx),
@@ -1315,12 +1316,18 @@ impl Shell {
     /// Audio Dateien sind importiert (ein Undo Schritt ist schon aufgezeichnet). Fragt je nach
     /// Auto BPM und gemerkter Antwort, erkennt gleich oder tut nichts (siehe [`decide`]).
     fn on_audio_imported(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let warp = self.prefs.warp_import();
+        // Hat das Projekt schon Audio, gilt sein Tempo: die neuen Loops werden daran angepasst,
+        // ohne Frage und ohne das Tempo zu ändern (ADR 0048, Nachtrag).
+        let targets = self.song_page.read(cx).imported_clips();
+        if warp && self.song_page.read(cx).has_audio_besides(&targets) {
+            self.warp_imported(targets, cx);
+            cx.notify();
+            return;
+        }
         match decide(self.chrome.auto_bpm, self.prefs.bpm_answer()) {
             Decision::Ask => self.bpm_request = Some(paths.to_vec()),
-            Decision::Detect => {
-                let targets = self.song_page.read(cx).imported_clips();
-                self.detect_tempo(paths, targets, cx)
-            }
+            Decision::Detect => self.detect_tempo(paths, targets, warp, cx),
             Decision::Skip => {}
         }
         cx.notify();
@@ -1330,7 +1337,16 @@ impl Shell {
     /// und Analyse dauern, die Oberfläche bleibt frei). Die erste Datei mit Tempo gewinnt, das
     /// Tempo wird danach als ein Edit gesetzt, zusammen mit der Ausrichtung der Clips `targets`
     /// auf den Takt (siehe [`Shell::finish_detect`]).
-    fn detect_tempo(&mut self, paths: &[PathBuf], targets: Vec<ClipId>, cx: &mut Context<Self>) {
+    ///
+    /// Mit `warp` werden die übrigen Dateien der Ablage, deren Tempo abweicht, ans neue Tempo
+    /// gedehnt (siehe [`crate::song::warp`]).
+    fn detect_tempo(
+        &mut self,
+        paths: &[PathBuf],
+        targets: Vec<ClipId>,
+        warp: bool,
+        cx: &mut Context<Self>,
+    ) {
         let names = file_names(paths);
         self.status = Some((
             format!("Tempo wird erkannt: {}", names.join(", ")).into(),
@@ -1340,8 +1356,21 @@ impl Shell {
         let paths = paths.to_vec();
         let page = self.song_page.read(cx);
         let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(&targets));
+        let warp_targets = if warp {
+            page.warp_targets(&targets)
+        } else {
+            Vec::new()
+        };
         let work = cx.background_spawn(async move {
             let found = detect_with_beats(detector.as_ref(), &paths, beats_per_bar)?;
+            let warps = plan_drop(
+                detector.as_ref(),
+                &warp_targets,
+                found.bpm,
+                beats_per_bar,
+                Some(&found.path),
+            );
+            let jobs = without_stretched(jobs, &warps);
             let clips = beats_for_clips(
                 detector.as_ref(),
                 &jobs,
@@ -1349,7 +1378,7 @@ impl Shell {
                 beats_per_bar,
                 Some((&found.path, found.bpm, found.beats)),
             );
-            Some((found, clips))
+            Some((found, clips, warps))
         });
         cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -1367,7 +1396,7 @@ impl Shell {
         match self.song_page.read(cx).tempo_source() {
             Some(path) => {
                 let targets = self.song_page.read(cx).tempo_target_clips(&path);
-                self.detect_tempo(&[path], targets, cx)
+                self.detect_tempo(&[path], targets, false, cx)
             }
             None => self.report_no_tempo_source(cx),
         }
@@ -1438,12 +1467,12 @@ impl Shell {
     /// machbar) und meldet, oder meldet, dass keine Datei ein Tempo hatte.
     fn finish_detect(
         &mut self,
-        found: Option<(Detected, Vec<ClipBeats>)>,
+        found: Option<(Detected, Vec<ClipBeats>, Vec<WarpItem>)>,
         names: &[String],
         cx: &mut Context<Self>,
     ) {
         let message = match found {
-            Some((detected, clips)) => {
+            Some((detected, clips, warps)) => {
                 let bpm = detected.bpm;
                 let outcome = self
                     .song_page
@@ -1464,10 +1493,83 @@ impl Shell {
                         bpm,
                     ));
                 }
+                if let Some(text) = self.start_warps(&warps, bpm, cx) {
+                    message.push_str(". ");
+                    message.push_str(&text);
+                }
                 message
             }
             None => missing_message(names),
         };
+        self.status = Some((message.into(), Instant::now()));
+        cx.notify();
+    }
+
+    /// Stößt die Dehnung aller Clips mit [`WarpPlan::Stretch`] an (Hintergrund, je Clip ein
+    /// Undo Schritt samt Ausrichtung) und gibt den Text für die Statusleiste zurück, `None`
+    /// wenn nichts gedehnt wird.
+    fn start_warps(
+        &mut self,
+        warps: &[WarpItem],
+        bpm: f64,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let mut count = 0;
+        for item in warps {
+            if let WarpPlan::Stretch { source_bpm, beats } = &item.plan {
+                let (clip, source, beats) = (item.clip, *source_bpm, *beats);
+                self.song_page.update(cx, |page, cx| {
+                    page.start_stretch_aligned(clip, source, bpm, StretchAlgo::Beats, beats, cx);
+                });
+                count += 1;
+            }
+        }
+        (count > 0).then(|| warp_message(count, bpm))
+    }
+
+    /// Loops einer Ablage in ein Projekt mit Audio: das Projekt Tempo bleibt, jede Datei mit
+    /// abweichendem Tempo wird gedehnt, die übrigen am Takt ausgerichtet (siehe
+    /// [`Shell::finish_warp`]).
+    fn warp_imported(&mut self, targets: Vec<ClipId>, cx: &mut Context<Self>) {
+        let page = self.song_page.read(cx);
+        let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(&targets));
+        let warp_targets = page.warp_targets(&targets);
+        let bpm = f64::from(self.state.transport.bpm);
+        self.status = Some(("Loops werden ans Tempo angepasst…".into(), Instant::now()));
+        let detector = self.detector.clone();
+        let work = cx.background_spawn(async move {
+            let warps = plan_drop(detector.as_ref(), &warp_targets, bpm, beats_per_bar, None);
+            let jobs = without_stretched(jobs, &warps);
+            let clips = beats_for_clips(detector.as_ref(), &jobs, bpm, beats_per_bar, None);
+            (clips, warps)
+        });
+        cx.spawn(async move |this, cx| {
+            let (clips, warps) = work.await;
+            this.update(cx, |shell, cx| shell.finish_warp(bpm, &clips, &warps, cx))
+                .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Zweiter Teil von [`Shell::warp_imported`] im UI Thread.
+    fn finish_warp(
+        &mut self,
+        bpm: f64,
+        clips: &[ClipBeats],
+        warps: &[WarpItem],
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = self
+            .song_page
+            .update(cx, |page, cx| page.apply_alignment(bpm, clips, cx));
+        if let Some(edit) = outcome.edit {
+            self.state.set_bpm_and_align(bpm as f32, edit);
+            self.forward_events(cx);
+        }
+        let message = self
+            .start_warps(warps, bpm, cx)
+            .unwrap_or_else(|| "Loops passen schon zum Projekt Tempo".to_owned());
         self.status = Some((message.into(), Instant::now()));
         cx.notify();
     }
@@ -1561,7 +1663,8 @@ impl Shell {
         }
         if answer == BpmAnswer::Detect {
             let targets = self.song_page.read(cx).imported_clips();
-            self.detect_tempo(paths, targets, cx);
+            let warp = self.prefs.warp_import();
+            self.detect_tempo(paths, targets, warp, cx);
         }
         cx.notify();
     }
@@ -1874,7 +1977,7 @@ impl Shell {
             Change::Theme(mode) => self.set_theme_mode(*mode, cx),
             Change::AutoBpm(on) => self.chrome.auto_bpm = *on,
             // Die gemerkte Antwort liest die Shell bei jedem Import aus dem Speicher.
-            Change::BpmAnswer(_) => {}
+            Change::BpmAnswer(_) | Change::WarpImport(_) => {}
             Change::Grid(grid) => {
                 if self.song_page.read(cx).snap(cx) == Snap::Off {
                     self.chrome.remember_grid(*grid);

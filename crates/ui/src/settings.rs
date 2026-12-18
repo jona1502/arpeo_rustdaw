@@ -17,6 +17,8 @@ pub struct Settings {
     pub theme: ThemeMode,
     /// Auto BPM an, wenn eine Sitzung beginnt.
     pub auto_bpm: bool,
+    /// Loops beim Import ans Projekt Tempo anpassen.
+    pub warp_import: bool,
     /// Standard Raster, nie [`Snap::Off`].
     pub grid: Snap,
     /// Einrasten an, wenn eine Sitzung beginnt.
@@ -36,6 +38,8 @@ pub enum Change {
     Theme(ThemeMode),
     /// Auto BPM Vorgabe ein oder aus.
     AutoBpm(bool),
+    /// Loops beim Import ans Projekt Tempo anpassen, ein oder aus.
+    WarpImport(bool),
     /// Gemerkte Antwort ändern, `None` vergisst sie.
     BpmAnswer(Option<BpmAnswer>),
     /// Standard Raster wählen.
@@ -67,6 +71,7 @@ impl Settings {
         Self {
             theme: prefs.theme_mode(),
             auto_bpm: prefs.auto_bpm(),
+            warp_import: prefs.warp_import(),
             grid: prefs.default_grid(),
             snap_on: prefs.default_snap_on(),
             bpm_answer: prefs.bpm_answer(),
@@ -86,6 +91,10 @@ impl Settings {
             Change::AutoBpm(on) if *on != self.auto_bpm => {
                 self.auto_bpm = *on;
                 prefs.set_auto_bpm(*on);
+            }
+            Change::WarpImport(on) if *on != self.warp_import => {
+                self.warp_import = *on;
+                prefs.set_warp_import(*on);
             }
             Change::BpmAnswer(answer) if *answer != self.bpm_answer => {
                 self.bpm_answer = *answer;
@@ -152,7 +161,7 @@ mod tests {
     fn load_reads_the_defaults_of_an_empty_store() {
         let s = Settings::load(&MemoryPreferences::default());
         assert_eq!(s.theme, ThemeMode::Dark);
-        assert!(s.auto_bpm && s.snap_on);
+        assert!(s.auto_bpm && s.snap_on && s.warp_import);
         assert_eq!(s.grid, Snap::DEFAULT);
         assert_eq!(s.bpm_answer, None);
         assert!(s.favorites.is_empty());
@@ -165,13 +174,14 @@ mod tests {
         let mut s = Settings::load(&prefs);
         assert!(s.apply(&Change::Theme(ThemeMode::Light), &prefs));
         assert!(s.apply(&Change::AutoBpm(false), &prefs));
+        assert!(s.apply(&Change::WarpImport(false), &prefs));
         assert!(s.apply(&Change::Grid(Snap::Beat), &prefs));
         assert!(s.apply(&Change::SnapOn(false), &prefs));
         assert!(s.apply(&Change::BpmAnswer(Some(BpmAnswer::Skip)), &prefs));
         assert!(s.apply(&Change::RemoveFavorite(1), &prefs));
         assert_eq!(s, Settings::load(&prefs));
         assert_eq!(s.theme, ThemeMode::Light);
-        assert!(!s.auto_bpm && !s.snap_on);
+        assert!(!s.auto_bpm && !s.snap_on && !s.warp_import);
         assert_eq!(s.grid, Snap::Beat);
         assert_eq!(s.bpm_answer, Some(BpmAnswer::Skip));
         assert_eq!(prefs.favorites(), [p("/a"), p("/c")]);
