@@ -7,9 +7,9 @@ export const featureStructure: {
   id: FeatureId;
   image?: { src: string; key: "song" | "beat" | "mixer" };
 }[] = [
-  { id: "song", image: { src: "/design/entwurf-song.png", key: "song" } },
-  { id: "beat", image: { src: "/design/entwurf-beat.png", key: "beat" } },
-  { id: "mixer", image: { src: "/design/entwurf-mixer.png", key: "mixer" } },
+  { id: "song", image: { src: "/design/entwurf-song.webp", key: "song" } },
+  { id: "beat", image: { src: "/design/entwurf-beat.webp", key: "beat" } },
+  { id: "mixer", image: { src: "/design/entwurf-mixer.webp", key: "mixer" } },
   { id: "analyse" },
   { id: "linux" },
 ];
