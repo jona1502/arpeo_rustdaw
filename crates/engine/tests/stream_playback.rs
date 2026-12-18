@@ -438,3 +438,31 @@ fn head_cache_covers_a_starved_stream_until_it_ends() {
     let (from, to) = (2 * (31_000 + 500), 2 * (31_000 + 8_500));
     assert_eq!(x[from..to], y[from..to]);
 }
+
+#[test]
+fn a_starved_stream_stays_locked_to_the_song_position_afterwards() {
+    // Mehrere Bereiche, einer davon mit spaetem Lese Thread: nach dem Unterlauf muss er
+    // Sample genau auf der Position des Stuecks liegen, nicht um die Dauer der Stille versetzt.
+    for (starve_from, starve_len) in [(3_000usize, 700usize), (3_000, 3_000), (3_000, 8_000)] {
+        let probe = Arc::new(Probe::default());
+        let len = 100_000;
+        let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+        let (mut b, mut tb) = setup(strm(0, 0, &probe, len, RegionFade::NONE), None);
+        for tx in [&mut ta, &mut tb] {
+            tx.send(Command::Play).unwrap();
+        }
+        let mut x = render(&mut a, starve_from, 256);
+        let mut y = render(&mut b, starve_from, 256);
+        probe.starved.store(true, Ordering::Relaxed);
+        x.extend(render(&mut a, starve_len, 256));
+        y.extend(render(&mut b, starve_len, 256));
+        probe.starved.store(false, Ordering::Relaxed);
+        x.extend(render(&mut a, 30_000, 256));
+        y.extend(render(&mut b, 30_000, 256));
+        // Ab dem Ende der Stille plus Aufholen (Verwerfen, hoechstens eine Suche) ist alles
+        // gleich, Sample fuer Sample.
+        let from = 2 * (starve_from + starve_len + 12_000);
+        assert!(energy(&y[from..]) > 100.0, "Unterlauf {starve_len}");
+        assert_eq!(x[from..], y[from..], "Unterlauf {starve_len}");
+    }
+}
