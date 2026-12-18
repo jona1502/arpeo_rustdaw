@@ -13,7 +13,7 @@
 //! Ende und nach der Frist wird die ganze Gruppe beendet, damit keine Kinder eines Plugins übrig
 //! bleiben. Wer sich per `setsid` aus der Gruppe löst, entgeht dem: Der Scanner selbst beendet
 //! deshalb vor seinem Ende und beim Ablauf seines Wachhundes alle Nachkommen, auch verwaiste
-//! (siehe [`crate::harden`]). Die DAW wartet dafür [`GRACE`] länger als die Frist, bevor sie den
+//! (siehe [`crate::harden`]). Die DAW wartet dafür `GRACE` länger als die Frist, bevor sie den
 //! Scanner mit `SIGKILL` beendet. Grenzen und Restrisiko stehen in [`crate::harden`].
 //!
 //! Ein vollständiges Ergebnis (Kopfzeile bis `done`) gilt auch dann, wenn der Scanner danach
