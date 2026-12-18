@@ -367,6 +367,12 @@ mod tests {
     use super::*;
     use gpui::{KeyContext, Keystroke};
 
+    #[test]
+    fn the_main_window_starts_maximized_and_restores_to_the_default_size() {
+        let restore = Bounds::new(gpui::point(px(10.0), px(20.0)), size(px(1280.0), px(800.0)));
+        assert_eq!(main_window_bounds(restore), WindowBounds::Maximized(restore));
+    }
+
     /// Ob eine der Bindungen `keys` im Kontext der Shell ganz trifft und etwas auslöst.
     fn bound_in_shell(bindings: &[KeyBinding], keys: &'static str) -> bool {
         let typed = [Keystroke::parse(keys).expect("Kürzel lässt sich lesen")];
