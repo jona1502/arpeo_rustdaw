@@ -141,7 +141,10 @@ Vor jedem Merge müssen diese Prüfungen grün sein.
 ```
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test
+cargo test --workspace --all-features
+cargo test -p rustdaw-app --no-default-features
 ```
 
 Dazu bei Audio Änderungen der Offline Render Test und bei größeren Änderungen der Dauertest aus Phase 2 der Roadmap.
