@@ -183,12 +183,14 @@ Entschieden: Die Website wird mit Next.js, TypeScript, Tailwind und React gebaut
 * Die Website wird nicht ausgeliefert, sondern betrieben. Die GPL Regel aus CLAUDE.md gilt für den DAW Code. Trotzdem nur permissive Lizenzen (MIT, Apache 2.0, BSD, ISC) wählen. Ein `license-checker` Lauf in der CI hält das fest
 * TECHSTACK.md regelt nur Rust. Der Web Stack braucht einen eigenen Abschnitt dort (oder eine eigene Datei), vorher von beiden Personen bestätigt. Bis dahin ist dieses Dokument nur ein Vorschlag
 
-### Repository: eigenes Repo oder `web/`
+### Repository: `web/` im Monorepo
 
-* Empfehlung: **eigenes Repository** (zum Beispiel `rustdaw-web`)
+* **Entschieden (18.12.2026, Entscheidung des Nutzers): `web/` Ordner in diesem Repository.** Das Gerüst liegt in `web/`, die Web CI in `.github/workflows/web.yml`, die Rust CI ignoriert `web/**`
+* Die folgende Abwägung bleibt als Hintergrund stehen.
+* Alternative war ein eigenes Repository (zum Beispiel `rustdaw-web`)
 * Folgen eigenes Repo: Node Toolchain, Abhängigkeits Updates und Deploy Geheimnisse bleiben vom Rust Workspace getrennt. Eigene CI und eigener Release Takt. Bei einem privaten Shop Teil lässt sich der Zugriff getrennt regeln. Nachteil: Roadmap, ADRs und Status aus `docs` müssen beim Build geholt werden (Git Submodul oder Abruf der Dateien aus dem Hauptrepository), und Änderungen über beide Repositories brauchen zwei Pull Requests
 * Folgen `web/` Ordner im Monorepo: Docs und Seite liegen zusammen, ein Pull Request kann beides ändern, kein Abruf nötig. Rust CI bleibt unberührt, wenn sie nur auf Rust Pfade und die Web CI nur auf `web/**` läuft (Pfadfilter in GitHub Actions). Nachteil: Node Update Lärm im Hauptrepository, Deploy Geheimnisse und Bezahl Code im selben Repository, `cargo` und `npm` Befehle im selben Baum
-* Entscheidung offen, beide Wege sind machbar. CLAUDE.md und ORCHESTRA.md (ein Branch pro Aufgabe, Pull Requests, Conventional Commits) gelten in beiden Fällen sinngemäß
+* CLAUDE.md und ORCHESTRA.md (ein Branch pro Aufgabe, Pull Requests, Conventional Commits) gelten in beiden Fällen sinngemäß
 
 ## 5. Hosting und Betrieb
 
@@ -229,7 +231,7 @@ Deutsches und EU Recht gelten (Annahme: Betreiber sitzen in Deutschland). Das is
 
 ### Phase 0, jetzt: öffentliche Seiten ohne Login
 Ziel: Auffindbar sein, Stand zeigen, nichts verwalten.
-* Next.js Projekt mit TypeScript, Tailwind, shadcn/ui und MDX (eigenes Repo oder `web/`, offen). Gerüst für CI, Lint, Typprüfung, Tests
+* Next.js Projekt mit TypeScript, Tailwind, shadcn/ui und MDX (`web/` im Monorepo, entschieden). Gerüst für CI, Lint, Typprüfung, Tests
 * Theme im Stil der DAW (Inter lokal, Lucide, dunkel und hell)
 * Seiten: Start, Features, Roadmap, News, Entwickler, Download Hinweis ("noch nicht verfügbar"), Impressum, Datenschutz
 * Roadmap Seite aus `docs/project/ROADMAP.md` erzeugen
@@ -270,7 +272,7 @@ Ziel: Verkauf, falls gewünscht, und optionale Anbindung der DAW.
 5. **Wer betreibt**: wer trägt Server, Updates, Backups und Datenschutzanfragen, wer ist im Impressum
 6. **Paddle oder Lemon Squeezy**: Gebühren, Lizenzschlüssel, Zugang für Privatpersonen, Lage vor der Wahl prüfen
 7. **Drizzle oder Prisma**: Vorschlag Drizzle
-8. **Eigenes Repo oder `web/` Ordner**: Vorschlag eigenes Repo. Dazu der Web Abschnitt in TECHSTACK.md, von beiden bestätigt
+8. **Eigenes Repo oder `web/` Ordner**: entschieden, `web/` im Monorepo (18.12.2026). Offen bleibt noch der Web Abschnitt in TECHSTACK.md, von beiden bestätigt
 9. **Download Wege**: nur AUR oder auch AppImage und Flatpak
 10. **Community Kanal**: GitHub Discussions, Forum oder Chat
 11. **Statistik**: keine oder Plausible oder Umami
