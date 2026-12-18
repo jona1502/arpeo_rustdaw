@@ -54,7 +54,7 @@ Hero `h1`: 32px, ab 768px 48px, ab 1024px 64px.
 * `ui/button.tsx`: `default` (Tinte, 40px, Pille), `outline`, `outline-dark`, `light` (auf Dunkel), `ghost`, `link`
 * `ui/badge.tsx`: Status Pille, `surface-strong`
 * `ui/card.tsx`: weiße Karte, 16px, 24px Innenabstand
-* `site/orb.tsx`, `site/figure-card.tsx` (Entwurf in Karte mit 14px Bildunterschrift), `site/waveform-card.tsx` (nur Dekoration, `aria-hidden`, kein Player)
+* `site/orb.tsx`, `site/figure-card.tsx` (Entwurf in Karte mit 14px Bildunterschrift)
 * `site/header.tsx` (64px, Hamburger unter 768px über `nav-disclosure.tsx`), `site/footer.tsx`
 
 ## Barrierefreiheit
