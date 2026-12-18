@@ -1,6 +1,6 @@
 # Design System
 
-Ruhiger, redaktioneller Stil: heller Grund, Serifen Display, wenig Farbe. Alle Tokens stehen an einer Stelle, im `@theme` Block in `src/app/globals.css`. Die Seite übernimmt nur die visuelle Sprache, keine Marken, Texte oder Bilder Dritter.
+Ruhiger, redaktioneller Stil: heller Grund, Grotesk Display, wenig Farbe. Alle Tokens stehen an einer Stelle, im `@theme` Block in `src/app/globals.css`. Die Seite übernimmt nur die visuelle Sprache, keine Marken, Texte oder Bilder Dritter.
 
 ## Farben
 
@@ -24,7 +24,7 @@ Keine gesättigte Markenfarbe. Die dunkle Pille ist der CTA.
 
 ## Typografie
 
-* Display: EB Garamond über `next/font/google`, Ersatz für eine lizenzierte helle Serife. Google liefert EB Garamond erst ab Gewicht 400, deshalb 400 statt 300, nie fett. Gilt für `h1` bis `h4` (Basisregel)
+* Display: Space Grotesk über `next/font/google`, Gewicht 500, nie fett (Wunsch des Nutzers am 18.12.2026, ersetzt EB Garamond). Gilt für `h1` bis `h4` (Basisregel), Wortmarke und Preise
 * Text, Navigation, Labels: Inter
 
 | Utility | Größe / Zeilenhöhe / Laufweite |

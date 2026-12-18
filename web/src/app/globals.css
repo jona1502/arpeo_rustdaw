@@ -40,7 +40,7 @@
   --color-orb-rose: #e8b8c4;
 
   /* Schriften */
-  --font-display: var(--font-garamond), "EB Garamond", Georgia, serif;
+  --font-display: var(--font-grotesk), "Space Grotesk", system-ui, sans-serif;
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-heading: var(--font-display);
 
@@ -158,7 +158,7 @@
   h3,
   h4 {
     font-family: var(--font-display);
-    font-weight: 400;
+    font-weight: 500;
     color: var(--color-ink);
   }
   :focus-visible {
