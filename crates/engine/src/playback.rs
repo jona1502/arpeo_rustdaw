@@ -180,9 +180,7 @@ impl Playback {
         // Spuren des neuen (seine Startwerte ersetzen alle Live Werte, siehe `plan_mix`).
         self.notes.release_all();
         let mut new = new;
-        if let Some(old) = self.plan.as_deref_mut() {
-            hand_over_streams(old, &mut new);
-        }
+        hand_over_streams(self.plan.as_deref_mut(), &mut new);
         let old = self.plan.replace(new);
         // Andere Lanes im Feld: alle Effekt Werte neu senden.
         self.mixer.invalidate_lanes();
@@ -582,22 +580,23 @@ pub(crate) struct MonitorBlock<'a> {
 /// Uebergibt die laufenden Stroeme von `old` an `new`: zu jeder Zelle von `new` die erste noch
 /// freie Zelle von `old` mit demselben Schluessel (Datei und Offset). Getauscht werden nur die
 /// Zeiger auf Strom und Puffer, nichts wird angelegt oder freigegeben. Die frischen Zellen
-/// wandern mit dem alten Plan (dem Schweif) zurueck zur Steuerseite. Mehr als 64 Zellen im
-/// alten Plan: der Rest bleibt frisch.
-fn hand_over_streams(old: &mut Plan, new: &mut Plan) {
-    let mut taken: u64 = 0;
+/// wandern mit dem alten Plan (dem Schweif) zurueck zur Steuerseite, ohne je gelesen zu haben.
+///
+/// Beide Listen sind nach Schluessel sortiert (`Plan::normalize`), die Zuordnung ist ein
+/// Durchgang wie beim Mischen zweier sortierter Listen: ohne Grenze, ohne Speicher, linear in der
+/// Zahl der Zellen. Doppelte Schluessel paaren sich der Reihe nach. Eine Zelle von `new` ohne
+/// Gegenstueck (neuer Bereich, anderer Offset, oder kein alter Plan) wird auf ihren Offset
+/// gestellt, damit sie bereit steht, wenn der Bereich beginnt.
+fn hand_over_streams(old: Option<&mut Plan>, new: &mut Plan) {
+    let mut olds = old
+        .into_iter()
+        .flat_map(|p| p.streams.iter_mut())
+        .peekable();
     for n in &mut new.streams {
-        let found = old
-            .streams
-            .iter()
-            .take(64)
-            .enumerate()
-            .position(|(j, o)| taken & (1 << j) == 0 && o.key() == n.key());
-        if let Some(j) = found
-            && let Some(o) = old.streams.get_mut(j)
-        {
-            n.swap_inner(o);
-            taken |= 1 << j;
+        while olds.next_if(|o| o.key() < n.key()).is_some() {}
+        match olds.next_if(|o| o.key() == n.key()) {
+            Some(o) => n.swap_inner(o),
+            None => n.start(),
         }
     }
 }

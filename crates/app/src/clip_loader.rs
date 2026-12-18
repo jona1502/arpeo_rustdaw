@@ -54,8 +54,8 @@ pub enum LoadState {
     Loading,
     /// Dekodiert, auf die Rate des Laders gewandelt und fertig für den Plan.
     Ready(Arc<ClipAudio>),
-    /// Lange Datei in der Engine Rate: nicht dekodiert, jeder Bereich öffnet beim Planbau
-    /// seinen eigenen Strom ([`Source::open`]).
+    /// Lange Datei in der Engine Rate: nicht dekodiert, jeder Bereich legt beim Planbau seinen
+    /// Strom an ([`Source::open`]), geöffnet und gelesen wird erst, wenn die Engine ihn braucht.
     Streamed(StreamInfo),
     /// Laden ist gescheitert, mit lesbarem Grund. Bleibt so, bis Pfad oder Rate wechseln oder
     /// der Eintrag entfernt wird.
@@ -90,8 +90,9 @@ impl Source {
     }
 
     /// Das Audio für einen Bereich, der bei Frame `offset` der Quelle beginnt. Ein Puffer wird
-    /// geteilt, ein Strom je Bereich neu geöffnet (Steuerseite, nicht der Audio Thread). `None`,
-    /// wenn die Datei sich nicht mehr öffnen lässt: der Bereich spielt dann Stille.
+    /// geteilt, ein Strom je Bereich neu angelegt, aufgeschoben und ohne die Datei zu öffnen
+    /// (Steuerseite, nicht der Audio Thread). `None`, wenn es die Datei nicht mehr gibt: der
+    /// Bereich spielt dann Stille.
     pub fn open(&self, offset: u64) -> Option<(Arc<ClipAudio>, Option<StreamCell>)> {
         match self {
             Self::Memory(a) => Some((Arc::clone(a), None)),

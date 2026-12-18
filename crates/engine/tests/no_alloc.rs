@@ -1704,6 +1704,71 @@ fn streamed_regions_with_seek_loop_and_swaps_neither_allocate_nor_free() {
     unmeasured(|| tx.reclaim());
 }
 
+/// Plan mit `n` gestreamten Bereichen, die alle gleichzeitig spielen: Strom `i` hat den Schluessel
+/// `(5, 10 * (i + shift))`, so ueberlappen zwei Plaene mit verschobenem `shift` zum Teil.
+fn many_streams_plan(id: u32, n: usize, shift: usize) -> Box<rustdaw_engine::Plan> {
+    use rustdaw_engine::{AudioRegion, ClipAudio, RegionFade, StreamCell, StreamKey};
+    use std::sync::Arc;
+    let mut p = song_plan(id, 20_000);
+    for i in 0..n {
+        let offset = 10 * (i + shift) as u64;
+        let audio = Arc::new(ClipAudio::streamed(20_000));
+        p.regions.push(AudioRegion {
+            fade: RegionFade::NONE,
+            start_sample: 0,
+            len_samples: 15_000,
+            source_offset_samples: offset,
+            gain: 0.01,
+            track: 0,
+            audio: Arc::clone(&audio),
+        });
+        p.streams.push(
+            StreamCell::new(
+                &audio,
+                StreamKey { file: 5, offset },
+                Box::new(RamSource {
+                    frames: (0..40_000).map(|i| (i % 91) as f32 * 0.003).collect(),
+                    pos: 0,
+                    want: None,
+                }),
+                Box::new(()),
+            )
+            .unwrap(),
+        );
+    }
+    p
+}
+
+#[test]
+fn swapping_hundreds_of_streams_neither_allocates_nor_frees() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    unmeasured(|| tx.set_plan(many_streams_plan(1, 300, 0))).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    for i in 0..60u32 {
+        unmeasured(|| {
+            // Jeder dritte Plan verschiebt die Schluessel: ein Teil wird uebergeben, der Rest
+            // frisch gestartet.
+            let shift = if i % 3 == 0 { 40 } else { 0 };
+            tx.set_plan(many_streams_plan(i + 2, 300, shift)).unwrap();
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        unmeasured(|| tx.reclaim());
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+}
+
 #[test]
 fn the_analysis_tap_neither_allocates_nor_frees_while_moving_and_overflowing() {
     use rustdaw_engine::{InsertKind, InsertTarget};

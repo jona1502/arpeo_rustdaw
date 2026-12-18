@@ -14,8 +14,10 @@ const SKIP_MAX: u64 = 9_600;
 const DISCARD_PER_BLOCK: u64 = 4 * NOTE_BLOCK as u64;
 
 /// Identifiziert einen Strom fuer die Uebergabe an einen neuen Plan: dieselbe Datei und derselbe
-/// Offset der Quelle. Die app waehlt `file` (etwa ein Hash des Pfads).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Offset der Quelle. Die app waehlt `file` (etwa ein Hash des Pfads). Die Ordnung (erst `file`,
+/// dann `offset`) sortiert `Plan::streams`, so ordnet die Uebergabe zwei Plaene in einem Durchgang
+/// ohne Grenze und ohne Speicher zu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StreamKey {
     pub file: u64,
     pub offset: u64,
@@ -124,6 +126,16 @@ impl StreamCell {
 
     pub(crate) fn key(&self) -> StreamKey {
         self.key
+    }
+
+    /// Stellt einen Strom ohne laufendes Gegenstueck im alten Plan auf den Offset seines
+    /// Schluessels (wie [`StreamCell::preseek`] dorthin). Das tut `hand_over_streams` fuer jede
+    /// Zelle des neuen Plans, die keinen laufenden Strom bekommt (neuer Bereich, anderer Offset,
+    /// erster Plan), unabhaengig davon, wie weit der Bereich von der Position entfernt ist: der
+    /// Pool oeffnet und fuellt diese Stroeme alle auf einmal. Zellen mit Gegenstueck bleiben
+    /// untaetig, ihr frischer Strom wird nie gelesen. Nur Atomics, ohne Wecken, ohne Allokation.
+    pub(crate) fn start(&mut self) {
+        self.preseek(self.key.offset);
     }
 
     pub(crate) fn left(&self, frames: usize) -> &[f32] {

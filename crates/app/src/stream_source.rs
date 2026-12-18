@@ -1,10 +1,14 @@
-//! Gestreamte Quellen für den Plan (ADR 0026, Nachtrag "Einbindung in den Plan").
+//! Gestreamte Quellen für den Plan (ADR 0026, Nachtrag "Einbindung in den Plan"; Nachtrag
+//! "Pool und aufgeschobenes Öffnen").
 //!
-//! Lange Dateien (WAV, FLAC, MP3, OGG) in der Engine Rate werden nicht ganz dekodiert. Statt dessen öffnet die
-//! app je Bereich einen [`DiskStream`] (eigener Lese Thread, Ring) und reicht den
-//! [`StreamReader`] als [`FrameSource`] in `ClipAudio::streamed`. Der Lese Thread gehört dem
-//! `ClipAudio` (als `keep_alive`) und endet, wenn der Plan über den Rückgabe Ring zur Steuerseite
-//! kommt und dort fällt, nie im Audio Thread.
+//! Lange Dateien (WAV, FLAC, MP3, OGG) in der Engine Rate werden nicht ganz dekodiert. Statt dessen
+//! legt die app je Bereich einen aufgeschobenen [`DiskStream`] an (Ring und ein Eintrag im Pool der
+//! Lese Threads, keine Datei, kein Thread) und reicht den [`StreamReader`] als [`FrameSource`] in
+//! `ClipAudio::streamed`. Gelesen wird erst, wenn die Engine den Strom beim Plan Tausch auf seinen
+//! Offset stellt (`StreamCell::start`). Hat der alte Plan denselben Strom (gleiche Datei, gleicher
+//! Offset, `StreamKey`), übernimmt der neue Plan den laufenden und der frische bleibt leer. Der
+//! `DiskStream` gehört dem `ClipAudio` (als `keep_alive`) und wird freigegeben, wenn der Plan über
+//! den Rückgabe Ring zur Steuerseite kommt und dort fällt, nie im Audio Thread.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -46,20 +50,22 @@ impl FrameSource for ReaderSource {
     }
 }
 
-/// Wie ein `DiskStream` als `keep_alive` mitreist: nur Atomics und der Thread, nichts wird je
-/// über eine Referenz geteilt.
+/// Wie ein `DiskStream` als `keep_alive` mitreist: nur Atomics und der Pool Eintrag, nichts wird
+/// je über eine Referenz geteilt. Beim Fallen meldet er den Auftrag nur ab, ohne zu warten.
 #[allow(dead_code)]
 struct KeepAlive(DiskStream);
 
-/// Öffnet einen Strom für einen Bereich und lässt ihn schon auf `offset` suchen, damit er beim
-/// Beginn des Bereichs bereit steht. Liefert das Audio für den Bereich und den Strom für
-/// `Plan::streams`. `None`, wenn die Datei sich nicht öffnen lässt.
+/// Legt einen Strom für einen Bereich an, der bei Frame `offset` der Quelle beginnt. Die Datei
+/// wird erst geöffnet und gelesen, wenn die Engine den Strom startet (siehe oben): das Anlegen
+/// kostet Mikrosekunden und keinen Speicher, auch für hunderte Bereiche in jedem Plan. Liefert das
+/// Audio für den Bereich und den Strom für `Plan::streams`. `None`, wenn es die Datei nicht (mehr)
+/// gibt oder kein Lese Thread läuft: der Bereich spielt dann Stille.
 pub fn open_region(info: &StreamInfo, offset: u64) -> Option<(Arc<ClipAudio>, StreamCell)> {
-    let (stream, reader) =
-        DiskStream::open_resampled(&info.path, PREFETCH_SECONDS, info.rate).ok()?;
-    if offset > 0 {
-        stream.seek(offset);
+    if !std::fs::metadata(&info.path).is_ok_and(|m| m.is_file()) {
+        return None;
     }
+    let (stream, reader) =
+        DiskStream::open_deferred(&info.path, PREFETCH_SECONDS, info.rate, info.frames).ok()?;
     let frames = usize::try_from(info.frames).ok()?;
     let audio = Arc::new(ClipAudio::streamed(frames));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

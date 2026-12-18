@@ -466,3 +466,141 @@ fn a_starved_stream_stays_locked_to_the_song_position_afterwards() {
         assert_eq!(x[from..], y[from..], "Unterlauf {starve_len}");
     }
 }
+
+/// `n` Bereiche, die alle bei Frame 1 000 beginnen und aus verschiedenen Offsets (`i * 50`) der
+/// Quelle spielen, je mit eigenem Strom (Schluessel `file 1, offset i * 50`). Die Quelle steht auf
+/// `at(offset)`: der Offset ("laeuft schon") oder Frame 0 ("frisch").
+fn many(n: usize, probes: &[Arc<Probe>], fresh: bool) -> (Vec<AudioRegion>, Vec<StreamCell>) {
+    let mut regions = Vec::new();
+    let mut cells = Vec::new();
+    for (i, probe) in probes.iter().enumerate().take(n) {
+        let offset = i as u64 * 50;
+        let audio = Arc::new(ClipAudio::streamed(LEN));
+        let at = if fresh { 0 } else { offset };
+        cells.push(
+            StreamCell::new(
+                &audio,
+                StreamKey { file: 1, offset },
+                Box::new(MemSource::new(at, 0, Arc::clone(probe))),
+                Box::new(()),
+            )
+            .unwrap(),
+        );
+        let mut r = region(audio, offset, 100_000, RegionFade::NONE);
+        r.gain = 0.01;
+        regions.push(r);
+    }
+    (regions, cells)
+}
+
+fn many_plan(id: u32, parts: (Vec<AudioRegion>, Vec<StreamCell>)) -> Box<Plan> {
+    let mut p = Plan::new(id, SR);
+    p.tempo = TempoTable::constant(1.0);
+    p.tracks = vec![PlanTrack::default()];
+    p.regions = parts.0;
+    p.streams = parts.1;
+    Box::new(p)
+}
+
+fn probes(n: usize) -> Vec<Arc<Probe>> {
+    (0..n).map(|_| Arc::new(Probe::default())).collect()
+}
+
+#[test]
+fn plan_swap_hands_over_every_stream_also_beyond_64() {
+    const N: usize = 150;
+    let (running, fresh) = (probes(N), probes(N));
+    let play = |swap: bool| {
+        let (mut e, mut tx) = demo_engine(SR as f32);
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        tx.set_plan(many_plan(1, many(N, &running, false))).unwrap();
+        e.render(&mut [0.0; 2]);
+        tx.send(Command::Play).unwrap();
+        let mut out = render(&mut e, 3_000, 256);
+        if swap {
+            tx.set_plan(many_plan(2, many(N, &fresh, true))).unwrap();
+        }
+        out.extend(render(&mut e, 6_000, 256));
+        out
+    };
+    let straight = play(false);
+    let swapped = play(true);
+    // Ab dem Ende der Ueberblendung klingt es wie ohne Tausch: jeder laufende Strom ist beim
+    // neuen Plan angekommen, auch die hinter Index 64.
+    let from = 2 * (3_000 + 300);
+    assert!(energy(&swapped[from..]) > 10.0);
+    assert_eq!(straight[from..], swapped[from..]);
+    for (i, p) in fresh.iter().enumerate() {
+        assert_eq!(
+            p.seeks.load(Ordering::Relaxed),
+            0,
+            "frischer Strom {i} blieb ungenutzt"
+        );
+    }
+}
+
+#[test]
+fn plan_swap_matches_streams_by_key_in_any_order_and_starts_the_unmatched() {
+    let (old, new) = (probes(5), probes(5));
+    let (mut e, mut tx) = demo_engine(SR as f32);
+    tx.send(Command::SetMaster(1.0)).unwrap();
+    // Alt: Offsets 0, 50, 100, 150, 200. Neu, in anderer Reihenfolge: 200, 100, 999, 0, 123.
+    tx.set_plan(many_plan(1, many(5, &old, false))).unwrap();
+    e.render(&mut [0.0; 2]);
+    let offsets = [200, 100, 999, 0, 123];
+    let cells = offsets
+        .iter()
+        .zip(&new)
+        .map(|(&offset, probe)| {
+            let audio = Arc::new(ClipAudio::streamed(LEN));
+            StreamCell::new(
+                &audio,
+                StreamKey { file: 1, offset },
+                Box::new(MemSource::new(0, 0, Arc::clone(probe))),
+                Box::new(()),
+            )
+            .unwrap()
+        })
+        .collect();
+    tx.set_plan(many_plan(2, (Vec::new(), cells))).unwrap();
+    e.render(&mut [0.0; 2]);
+    // Wer im alten Plan einen Strom hat (200, 100, 0), bekommt ihn und bleibt unberuehrt. Wer
+    // keinen hat (999, 123), startet genau einmal auf seinem Offset.
+    let seeks: Vec<u64> = new
+        .iter()
+        .map(|p| p.seeks.load(Ordering::Relaxed))
+        .collect();
+    assert_eq!(seeks, [0, 0, 1, 0, 1]);
+    for p in &old {
+        assert_eq!(p.seeks.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn first_plan_starts_its_streams_on_their_offset() {
+    let probe = Arc::new(Probe::default());
+    // Die Quelle steht auf Frame 0, der Schluessel sagt 777: die Engine stellt sie vor.
+    let audio = Arc::new(ClipAudio::streamed(LEN));
+    let cell = StreamCell::new(
+        &audio,
+        StreamKey {
+            file: 1,
+            offset: 777,
+        },
+        Box::new(MemSource::new(0, 0, Arc::clone(&probe))),
+        Box::new(()),
+    )
+    .unwrap();
+    let (mut e, mut tx) = demo_engine(SR as f32);
+    tx.set_plan(many_plan(
+        1,
+        (
+            vec![region(audio, 777, 100_000, RegionFade::NONE)],
+            vec![cell],
+        ),
+    ))
+    .unwrap();
+    e.render(&mut [0.0; 2]);
+    e.render(&mut [0.0; 2]);
+    assert_eq!(probe.seeks.load(Ordering::Relaxed), 1);
+}

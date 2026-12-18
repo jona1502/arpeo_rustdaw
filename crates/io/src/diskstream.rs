@@ -1,8 +1,15 @@
-//! Streaming von langen Dateien: ein Hintergrund Thread dekodiert voraus in einen Ringpuffer.
+//! Streaming von langen Dateien: Hintergrund Threads dekodieren voraus in einen Ringpuffer.
 //!
-//! Der Lese Thread (`DiskStream`) öffnet die Datei, dekodiert Blöcke und schiebt sie als
-//! verschränktes Stereo (`f32`, wie `load_audio` bitgleich) in einen `rtrb` Ring. Der Audio
-//! Thread hält nur den `StreamReader`, der aus dem Ring liest und sonst nichts tut.
+//! Die Lese Threads gehören einem festen Pool (siehe `streampool`), den sich alle Ströme teilen.
+//! Ein `DiskStream` ist die Steuerseite eines Auftrags im Pool: der Pool dekodiert Blöcke und
+//! schiebt sie als verschränktes Stereo (`f32`, wie `load_audio` bitgleich) in einen `rtrb` Ring.
+//! Der Audio Thread hält nur den `StreamReader`, der aus dem Ring liest und sonst nichts tut.
+//! Das Verwerfen eines `DiskStream` wartet auf keinen Thread, der Pool räumt den Auftrag ab.
+//!
+//! Aufgeschoben ([`DiskStream::open_deferred`]): Der Strom öffnet die Datei nicht und liest
+//! nichts, bis die erste Suche kommt (die Steuerseite oder der Leser). Ein Strom, den nie jemand
+//! sucht, kostet nur den Ring (der Speicher wird erst beim Füllen belegt) und einen leeren Eintrag
+//! im Pool.
 //!
 //! Suchen: die Steuerseite setzt Ziel und erhöht die Generation. Der Lese Thread springt, merkt
 //! sich, wie viele Samples er bis dahin geschoben hat (alles davor ist veraltet), und
@@ -16,23 +23,19 @@
 
 use std::fs::File;
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::LoadError;
+use crate::streampool::{Job, Pool, Step};
 use crate::streamresample::{Resampled, resampled_frames};
 use crate::symstream::SymReader;
 
 /// Frames je Dekodierschritt.
 const BLOCK: usize = 2048;
-/// Wartezeit des Lese Threads, wenn der Ring voll ist. Der Leser weckt ihn nicht (kein Syscall
-/// im Audio Thread), der Vorrat reicht für viele Wartezeiten.
-const IDLE: Duration = Duration::from_millis(5);
 
 #[derive(Default)]
 struct Shared {
@@ -51,10 +54,11 @@ struct Shared {
     underruns: AtomicU64,
 }
 
-/// Steuerseite eines Datenstroms. Beim Verwerfen endet der Lese Thread.
+/// Steuerseite eines Datenstroms. Beim Verwerfen räumt der Pool den Auftrag ab, ohne dass
+/// jemand wartet.
 pub struct DiskStream {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    pool: &'static Pool,
     rate: u32,
     frames: u64,
 }
@@ -187,31 +191,73 @@ impl DiskStream {
         Self::open_with(path.as_ref(), prefetch_secs, Some(target_rate))
     }
 
+    /// Wie [`open_resampled`](Self::open_resampled), öffnet die Datei aber erst bei der ersten
+    /// Suche, im Pool (Issue #299). `frames` ist die Länge in Frames der Zielrate, die der Aufrufer
+    /// schon kennt (etwa aus [`probe_resampled`](Self::probe_resampled)). Bis zur ersten Suche
+    /// meldet der Leser [`poll`](StreamReader::poll) `false`, der Pool liest nichts und der Ring
+    /// belegt keinen Speicher. Lässt sich die Datei dann nicht öffnen, endet der Strom wie hinter
+    /// dem Dateiende (Stille, kein Fehler).
+    pub fn open_deferred(
+        path: impl AsRef<Path>,
+        prefetch_secs: f32,
+        target_rate: u32,
+        frames: u64,
+    ) -> Result<(Self, StreamReader), LoadError> {
+        if target_rate == 0 {
+            return Err(LoadError::InvalidRate);
+        }
+        let lazy = Lazy {
+            path: path.as_ref().to_path_buf(),
+            target: target_rate,
+        };
+        Self::start(Opened::Deferred(lazy), target_rate, frames, prefetch_secs)
+    }
+
     fn open_with(
         path: &Path,
         prefetch_secs: f32,
         target: Option<u32>,
     ) -> Result<(Self, StreamReader), LoadError> {
         let source = Source::open_at(path, target)?;
-        let frames = source.frames();
-        let rate = source.rate();
+        let (frames, rate) = (source.frames(), source.rate());
+        Self::start(Opened::Now(source), rate, frames, prefetch_secs)
+    }
+
+    /// Legt Ring und Auftrag an und gibt den Auftrag in den Pool.
+    fn start(
+        opened: Opened,
+        rate: u32,
+        frames: u64,
+        prefetch_secs: f32,
+    ) -> Result<(Self, StreamReader), LoadError> {
+        let pool = Pool::global()
+            .ok_or_else(|| LoadError::Io(std::io::Error::other("kein Lese Thread gestartet")))?;
         let ring_frames = ((prefetch_secs.max(0.0) * rate as f32) as usize).max(2 * BLOCK);
         let (producer, consumer) = RingBuffer::new(ring_frames * 2);
         let shared = Arc::new(Shared::default());
+        let deferred = matches!(opened, Opened::Deferred(_));
+        // Ein aufgeschobener Strom hat schon eine Suche offen (Generation 1, nie quittiert): der
+        // Leser ist nicht bereit, und der Pool tut nichts, bis die erste echte Suche kommt.
+        let start_gen = u64::from(deferred);
+        shared.want_gen.store(start_gen, Ordering::Relaxed);
+        let (source, lazy) = match opened {
+            Opened::Now(source) => (Some(source), None),
+            Opened::Deferred(lazy) => (None, Some(lazy)),
+        };
         let worker = Worker {
             shared: Arc::clone(&shared),
             source,
+            lazy,
+            total: frames,
             ring: producer,
             pos: 0,
             pushed: 0,
-            gen_seen: 0,
+            gen_seen: start_gen,
             at_end: false,
+            active: !deferred,
             raw: Vec::new(),
         };
-        let thread = thread::Builder::new()
-            .name("arpeo-diskstream".into())
-            .spawn(move || worker.run())
-            .map_err(LoadError::Io)?;
+        pool.add(Box::new(worker));
         let reader = StreamReader {
             shared: Arc::clone(&shared),
             ring: consumer,
@@ -221,7 +267,7 @@ impl DiskStream {
         };
         let stream = Self {
             shared,
-            thread: Some(thread),
+            pool,
             rate,
             frames,
         };
@@ -275,19 +321,16 @@ impl DiskStream {
     }
 
     fn wake(&self) {
-        if let Some(t) = &self.thread {
-            t.thread().unpark();
-        }
+        self.pool.wake();
     }
 }
 
 impl Drop for DiskStream {
+    /// Meldet den Auftrag als beendet und kehrt sofort zurück. Der Pool schließt die Datei und
+    /// gibt den Ring beim nächsten Durchgang frei (spätestens nach `TICK_MAX`), ohne dass der
+    /// Aufrufer wartet. Kein Wecken: bei hunderten Strömen wären das hunderte Syscalls.
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take() {
-            t.thread().unpark();
-            t.join().ok();
-        }
     }
 }
 
@@ -326,7 +369,7 @@ impl StreamReader {
     }
 
     /// Fordert eine Suche an, ohne den Lese Thread zu wecken (kein Syscall, für den Audio
-    /// Thread). Der Lese Thread schaut spätestens nach `IDLE` (5 ms) nach. Bis [`poll`] wieder
+    /// Thread). Der Pool schaut spätestens nach `TICK_MAX` (20 ms) nach. Bis [`poll`] wieder
     /// `true` meldet, liefert `read` nichts.
     ///
     /// [`poll`]: StreamReader::poll
@@ -380,44 +423,76 @@ impl StreamReader {
     }
 }
 
+/// Wie ein aufgeschobener Strom seine Datei öffnet.
+struct Lazy {
+    path: PathBuf,
+    target: u32,
+}
+
+enum Opened {
+    Now(Source),
+    Deferred(Lazy),
+}
+
+/// Der Auftrag im Pool: die Leseseite des Rings samt Datei.
 struct Worker {
     shared: Arc<Shared>,
-    source: Source,
+    /// `None`, solange ein aufgeschobener Strom nicht gesucht wurde (oder die Datei sich nicht
+    /// öffnen ließ).
+    source: Option<Source>,
+    lazy: Option<Lazy>,
+    /// Länge in Frames, bis die Datei offen ist: der Wert des Aufrufers, danach der der Datei.
+    total: u64,
     ring: Producer<f32>,
     pos: u64,
     /// Samples, die in den Ring geschoben wurden.
     pushed: u64,
     gen_seen: u64,
     at_end: bool,
+    /// Ein aufgeschobener Strom liest erst nach der ersten Suche.
+    active: bool,
     raw: Vec<f32>,
 }
 
-impl Worker {
-    fn run(mut self) {
+impl Job for Worker {
+    fn step(&mut self) -> Step {
         let sh = Arc::clone(&self.shared);
-        while !sh.stop.load(Ordering::Acquire) {
-            if sh.paused.load(Ordering::Acquire) {
-                thread::park_timeout(IDLE);
-                continue;
-            }
-            let want = sh.want_gen.load(Ordering::Acquire);
-            if want != self.gen_seen {
-                self.seek(want, sh.want_pos.load(Ordering::Relaxed));
-                continue;
-            }
-            if self.at_end || self.ring.slots() < BLOCK * 2 {
-                thread::park_timeout(IDLE);
-                continue;
-            }
-            self.fill_block();
+        if sh.stop.load(Ordering::Acquire) {
+            return Step::Done;
         }
+        if sh.paused.load(Ordering::Acquire) {
+            return Step::Idle;
+        }
+        let want = sh.want_gen.load(Ordering::Acquire);
+        if want != self.gen_seen {
+            self.seek(want, sh.want_pos.load(Ordering::Relaxed));
+            return Step::Worked;
+        }
+        if !self.active || self.at_end || self.ring.slots() < BLOCK * 2 {
+            return Step::Idle;
+        }
+        self.fill_block();
+        Step::Worked
     }
+}
 
+impl Worker {
     fn seek(&mut self, generation: u64, target: u64) {
-        let total = self.source.frames();
+        self.active = true;
+        if self.source.is_none()
+            && let Some(lazy) = self.lazy.take()
+        {
+            // Misslingt das Öffnen, bleibt `source` leer: der Strom endet wie hinter dem Ende.
+            self.source = Source::open_at(&lazy.path, Some(lazy.target)).ok();
+            self.total = self.source.as_ref().map_or(0, Source::frames);
+        }
+        let total = self.total;
         self.pos = target.min(total);
         // Fehler lassen die Position stehen; der nächste Block meldet dann das Ende.
-        self.at_end = self.source.seek(self.pos).is_err() || self.pos >= total;
+        self.at_end = match self.source.as_mut() {
+            Some(source) => source.seek(self.pos).is_err() || self.pos >= total,
+            None => true,
+        };
         self.gen_seen = generation;
         let sh = &self.shared;
         let s = sh.seq.load(Ordering::Relaxed);
@@ -431,10 +506,15 @@ impl Worker {
     }
 
     fn fill_block(&mut self) {
-        let total = self.source.frames();
-        let ch = self.source.channels();
+        let Some(source) = self.source.as_mut() else {
+            self.at_end = true;
+            self.shared.eof.store(true, Ordering::Release);
+            return;
+        };
+        let total = source.frames();
+        let ch = source.channels();
         let want = BLOCK.min((total - self.pos) as usize);
-        let ok = self.source.read(want, &mut self.raw);
+        let ok = source.read(want, &mut self.raw);
         let frames = self.raw.len() / ch;
         let (l, r) = crate::to_stereo(&self.raw[..frames * ch], ch);
         let stereo: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
@@ -649,13 +729,73 @@ mod tests {
     }
 
     #[test]
-    fn drop_joins_the_thread() {
+    fn drop_does_not_wait_for_the_pool() {
         let path = temp_wav(30_000, 2);
         let (s, r) = DiskStream::open(&path, 0.1).unwrap();
         let t = Instant::now();
         drop(s);
-        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(t.elapsed() < Duration::from_millis(50));
         drop(r);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn deferred_stream_is_idle_until_the_first_seek() {
+        let path = temp_wav(30_000, 2);
+        let expect = reference(&path);
+        let (s, mut r) = DiskStream::open_deferred(&path, 0.1, RATE, 30_000).unwrap();
+        // Die Datei wird erst bei der Suche geöffnet: ohne sie geht es auch ohne Datei.
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!r.poll(), "ohne Suche nicht bereit");
+        assert_eq!(r.read(&mut [0.0; 8]), 0);
+        assert_eq!(r.ring.slots(), 0, "nichts gelesen");
+        s.seek(12_000);
+        assert_eq!(read_frames(&mut r, 400), expect[24_000..24_800]);
+        assert_eq!(r.position(), 12_400);
+        // Ein zweites Mal vom Anfang, auch vom Leser aus ohne Wecken.
+        r.seek(0);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !r.poll() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(read_frames(&mut r, 30_000), expect);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn deferred_stream_reader_can_start_it_without_waking() {
+        let path = temp_wav(30_000, 2);
+        let expect = reference(&path);
+        let (_s, mut r) = DiskStream::open_deferred(&path, 0.1, RATE, 30_000).unwrap();
+        r.seek(5_000);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !r.poll() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(read_frames(&mut r, 300), expect[10_000..10_600]);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn deferred_stream_of_a_missing_file_ends_like_end_of_file() {
+        let (s, mut r) =
+            DiskStream::open_deferred("/nonexistent/long.wav", 0.1, RATE, 30_000).unwrap();
+        s.seek(0);
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(r.poll());
+        assert_eq!(r.read(&mut [0.0; 64]), 0);
+        assert!(DiskStream::open_deferred("x.wav", 0.1, 0, 10).is_err());
+    }
+
+    #[test]
+    fn deferred_stream_matches_the_resampled_stream() {
+        let path = temp_wav(30_000, 2);
+        let (_s, mut eager) = DiskStream::open_resampled(&path, 0.1, 48_000).unwrap();
+        let frames = DiskStream::probe_resampled(&path, 48_000).unwrap().1;
+        let (s, mut lazy) = DiskStream::open_deferred(&path, 0.1, 48_000, frames).unwrap();
+        s.seek(0);
+        let n = frames as usize;
+        assert_eq!(read_frames(&mut lazy, n), read_frames(&mut eager, n));
         std::fs::remove_file(path).ok();
     }
 
