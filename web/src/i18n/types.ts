@@ -31,6 +31,7 @@ export type Dictionary = {
     roadmap: string;
     imprint: string;
     privacy: string;
+    licenses: string;
     cta: string;
     menu: string;
   };
@@ -78,4 +79,11 @@ export type Dictionary = {
   };
   imprint: { title: string; text: string };
   privacy: { title: string; text: string };
+  licenses: {
+    title: string;
+    lead: string;
+    fullText: string;
+    oflTitle: string;
+    lucideTitle: string;
+  };
 };

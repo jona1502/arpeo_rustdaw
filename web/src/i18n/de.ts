@@ -14,6 +14,7 @@ export const de: Dictionary = {
     roadmap: "Roadmap",
     imprint: "Impressum",
     privacy: "Datenschutz",
+    licenses: "Lizenzen",
     cta: "Beta laden",
     menu: "Menü",
   },
@@ -178,5 +179,12 @@ export const de: Dictionary = {
   privacy: {
     title: "Datenschutz",
     text: "Folgt. Dieser Text wird ergänzt, bevor die Seite öffentlich geht.",
+  },
+  licenses: {
+    title: "Lizenzen",
+    lead: "Die Website nutzt Schriften und Icons Dritter. Hier stehen ihre Lizenzen und Urheberhinweise.",
+    fullText: "Vollständiger Lizenztext (Textdatei)",
+    oflTitle: "SIL Open Font License 1.1 (Space Grotesk, Inter)",
+    lucideTitle: "Lucide: ISC Lizenz und Feather (MIT)",
   },
 };
