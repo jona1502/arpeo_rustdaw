@@ -31,9 +31,14 @@ export type Dictionary = {
     roadmap: string;
     imprint: string;
     privacy: string;
+    cta: string;
+    menu: string;
   };
   switcher: { label: string; de: string; en: string };
-  footer: { note: string };
+  footer: {
+    note: string;
+    columns: { product: string; resources: string; legal: string; language: string };
+  };
   home: {
     stage: string;
     title: string;
@@ -59,6 +64,7 @@ export type Dictionary = {
     title: string;
     lead: string;
     draftNote: string;
+    draftBadge: string;
     tiersTitle: string;
     faqTitle: string;
     free: string;

@@ -33,7 +33,7 @@ Node 24 oder neuer (siehe `.nvmrc`), npm als Paketmanager.
 * `src/content/docs/` Doku als MDX, eine Datei je Sprache (`de.mdx`, `en.mdx`)
 * `public/design/` Design Entwürfe aus `docs/design`, keine Screenshots
 * `src/components/ui/` shadcn/ui Bausteine
-* `src/components/site/` Kopf, Fuß und Sprachumschalter
+* `src/components/site/` Kopf, Fuß, Sprachumschalter, Orbs, Karten. Designsystem: [DESIGN.md](DESIGN.md)
 * `src/lib/roadmap.ts` liest `docs/project/ROADMAP.md` zur Build-Zeit, die Datei wird nicht kopiert
 * `src/env.ts` prüft Umgebungsvariablen mit Zod, Vorlage in `.env.example`
 

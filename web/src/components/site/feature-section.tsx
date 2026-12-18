@@ -1,4 +1,5 @@
-import Image from "next/image";
+import { FigureCard } from "@/components/site/figure-card";
+import { Badge } from "@/components/ui/badge";
 import type { FeatureSection } from "@/content/features";
 import type { Dictionary } from "@/i18n/types";
 
@@ -16,47 +17,39 @@ export function FeatureBlock({
     <section
       id={section.id}
       aria-labelledby={`${section.id}-titel`}
-      className="grid scroll-mt-8 items-center gap-8 lg:grid-cols-2"
+      className="grid scroll-mt-8 items-center gap-10 lg:grid-cols-2"
     >
       <div className={flip && image ? "lg:order-2" : undefined}>
         <h3
           id={`${section.id}-titel`}
-          className="text-2xl font-semibold tracking-tight"
+          className="text-display-md md:text-display-lg"
         >
           {section.title}
         </h3>
-        <p className="mt-2 text-muted-foreground">{section.intro}</p>
-        <ul className="mt-4 space-y-2 text-sm">
+        <p className="mt-3 text-body-md text-body">{section.intro}</p>
+        <ul className="mt-6 space-y-3 text-body-sm">
           {section.items.map((item) => (
-            <li key={item.text} className="flex items-start gap-2">
-              <span
+            <li key={item.text} className="flex items-start gap-3">
+              <Badge
                 className={
-                  item.status === "running"
-                    ? "mt-0.5 shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary"
-                    : "mt-0.5 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+                  item.status === "running" ? "bg-ink text-on-dark" : undefined
                 }
               >
                 {labels.status[item.status]}
-              </span>
-              <span>{item.text}</span>
+              </Badge>
+              <span className="pt-0.5 text-body-strong">{item.text}</span>
             </li>
           ))}
         </ul>
       </div>
       {image ? (
-        <figure className={flip ? "lg:order-1" : undefined}>
-          <Image
-            src={image.src}
-            alt={image.alt}
-            width={1672}
-            height={941}
-            sizes="(min-width: 1024px) 560px, 100vw"
-            className="rounded-xl border border-border"
-          />
-          <figcaption className="mt-2 text-xs text-muted-foreground">
-            {labels.imageCaption}
-          </figcaption>
-        </figure>
+        <FigureCard
+          src={image.src}
+          alt={image.alt}
+          caption={labels.imageCaption}
+          sizes="(min-width: 1200px) 560px, 100vw"
+          className={flip ? "lg:order-1" : undefined}
+        />
       ) : null}
     </section>
   );

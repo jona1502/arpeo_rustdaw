@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import Link from "next/link";
 import { FeatureBlock } from "@/components/site/feature-section";
+import { FigureCard } from "@/components/site/figure-card";
+import { Orb } from "@/components/site/orb";
+import { WaveformCard } from "@/components/site/waveform-card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getFeatureSections } from "@/content/features";
 import { localePath } from "@/i18n/config";
@@ -20,18 +23,26 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
   const dict = getDictionary(locale);
   const t = dict.home;
   return (
-    <div className="space-y-20">
-      <section aria-labelledby="hero-titel" className="space-y-8 pt-4">
-        <div className="space-y-5">
-          <p className="text-sm font-medium text-primary">{t.stage}</p>
+    <>
+      <section
+        aria-labelledby="hero-titel"
+        className="relative isolate overflow-hidden"
+      >
+        <Orb color="mint" className="top-0 left-[8%] h-72 w-72 md:h-96 md:w-96" />
+        <Orb color="lavender" className="top-10 right-[8%] h-72 w-72 md:h-[26rem] md:w-[26rem]" />
+        <Orb color="peach" className="top-52 left-[38%] h-56 w-72" />
+        <div className="container-page pt-16 text-center md:pt-section">
+          <Badge>{t.stage}</Badge>
           <h1
             id="hero-titel"
-            className="max-w-3xl text-4xl font-semibold tracking-tight sm:text-5xl"
+            className="mx-auto mt-6 max-w-4xl text-display-md md:text-display-xl lg:text-display-mega"
           >
             {t.title}
           </h1>
-          <p className="max-w-2xl text-lg text-muted-foreground">{t.lead}</p>
-          <div className="flex flex-wrap gap-3">
+          <p className="mx-auto mt-6 max-w-2xl text-title-sm text-body-strong">
+            {t.lead}
+          </p>
+          <div className="mt-8 flex flex-wrap justify-center gap-3">
             <Button
               render={<Link href={localePath(locale, "/download")} />}
               nativeButton={false}
@@ -46,32 +57,30 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
               {t.ctaPricing}
             </Button>
           </div>
-        </div>
-        <figure>
-          <Image
+          <div className="mt-12">
+            <WaveformCard />
+          </div>
+          <FigureCard
             src="/design/entwurf-song.png"
             alt={t.heroAlt}
-            width={1672}
-            height={941}
+            caption={t.heroCaption}
             priority
-            sizes="(min-width: 1152px) 1104px, 100vw"
-            className="rounded-xl border border-border shadow-2xl shadow-primary/10"
+            sizes="(min-width: 1200px) 1152px, 100vw"
+            className="mx-auto mt-12 max-w-[1152px] text-left"
           />
-          <figcaption className="mt-2 text-xs text-muted-foreground">
-            {t.heroCaption}
-          </figcaption>
-        </figure>
+        </div>
       </section>
 
-      <section id="funktionen" aria-labelledby="funktionen-titel" className="scroll-mt-8 space-y-14">
-        <div className="space-y-2">
-          <h2
-            id="funktionen-titel"
-            className="text-3xl font-semibold tracking-tight"
-          >
+      <section
+        id="funktionen"
+        aria-labelledby="funktionen-titel"
+        className="container-page scroll-mt-8 space-y-20 py-16 md:py-section"
+      >
+        <div className="mx-auto max-w-2xl text-center">
+          <h2 id="funktionen-titel" className="text-display-md md:text-display-xl">
             {t.featuresTitle}
           </h2>
-          <p className="max-w-2xl text-muted-foreground">{t.featuresLead}</p>
+          <p className="mt-4 text-body-md text-body">{t.featuresLead}</p>
         </div>
         {getFeatureSections(dict).map((s, i) => (
           <FeatureBlock
@@ -83,30 +92,31 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
         ))}
       </section>
 
-      <section
-        aria-labelledby="cta-titel"
-        className="rounded-xl border border-border bg-card p-8 text-center"
-      >
-        <h2 id="cta-titel" className="text-2xl font-semibold tracking-tight">
-          {t.tryTitle}
-        </h2>
-        <p className="mx-auto mt-2 max-w-xl text-muted-foreground">{t.tryLead}</p>
-        <div className="mt-5 flex flex-wrap justify-center gap-3">
-          <Button
-            render={<Link href={localePath(locale, "/download")} />}
-            nativeButton={false}
-          >
-            {t.ctaDownload}
-          </Button>
-          <Button
-            variant="outline"
-            render={<Link href={localePath(locale, "/preise")} />}
-            nativeButton={false}
-          >
-            {t.tryPricing}
-          </Button>
+      <section aria-labelledby="cta-titel" className="container-page pb-16 md:pb-section">
+        <div className="relative isolate overflow-hidden rounded-2xl bg-canvas-soft px-8 py-16 text-center">
+          <Orb color="sky" className="-top-10 left-[10%] h-64 w-64" />
+          <Orb color="rose" className="-bottom-10 right-[10%] h-64 w-64" />
+          <h2 id="cta-titel" className="text-display-md md:text-display-lg">
+            {t.tryTitle}
+          </h2>
+          <p className="mx-auto mt-4 max-w-xl text-body-md text-body">{t.tryLead}</p>
+          <div className="mt-8 flex flex-wrap justify-center gap-3">
+            <Button
+              render={<Link href={localePath(locale, "/download")} />}
+              nativeButton={false}
+            >
+              {t.ctaDownload}
+            </Button>
+            <Button
+              variant="outline"
+              render={<Link href={localePath(locale, "/preise")} />}
+              nativeButton={false}
+            >
+              {t.tryPricing}
+            </Button>
+          </div>
         </div>
       </section>
-    </div>
+    </>
   );
 }

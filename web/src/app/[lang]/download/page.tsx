@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PageShell } from "@/components/site/page-shell";
 import { getDictionary } from "@/i18n/dictionaries";
 import { pageMetadata } from "@/i18n/metadata";
 import { resolveLocale } from "@/i18n/params";
@@ -14,9 +15,9 @@ export default async function Page({ params }: PageProps<"/[lang]/download">) {
   const locale = await resolveLocale(params);
   const t = getDictionary(locale).download;
   return (
-    <div className="space-y-4">
-      <h1 className="text-3xl font-semibold tracking-tight">{t.title}</h1>
-      <p className="text-muted-foreground">{t.text}</p>
-    </div>
+    <PageShell narrow className="space-y-4">
+      <h1 className="text-display-md md:text-display-xl">{t.title}</h1>
+      <p className="text-body-md text-body">{t.text}</p>
+    </PageShell>
   );
 }
