@@ -11,6 +11,18 @@ targets = ["x86_64-unknown-linux-gnu"]
 version = 2
 # Default advisory database (RustSec).
 yanked = "deny"
+# Ungepflegte Crates auch als transitive Abhängigkeit melden, Ausnahmen stehen in ignore.
+unmaintained = "all"
+# Bewusste Ausnahmen (Issue #297): ungepflegte Crates ohne bekannte Schwachstelle.
+# Bei jedem gpui Update prüfen, ob sie entfallen oder ersetzt wurden, und die
+# Einträge dann entfernen.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste 1.0.15 ist ungepflegt, keine Schwachstelle bekannt, nur in der Lockdatei für andere Plattformen als Linux (#297)" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 ist ungepflegt, kommt über die Schriften von gpui, keine Schwachstelle bekannt (#297)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4.3.5 ist ungepflegt, kommt über gpui (accesskit_unix), keine Schwachstelle bekannt (#297)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 ist ungepflegt, kommt über gpui (accesskit_unix), keine Schwachstelle bekannt (#297)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5.15.1 ist ungepflegt, kommt über gpui (accesskit_unix), keine Schwachstelle bekannt (#297)" },
+]
 
 [licenses]
 version = 2
