@@ -110,6 +110,29 @@ impl SongPage {
         cx.notify();
     }
 
+    /// Öffnet das Kontextmenü der Master Zeile ("Automation zeigen") an der Stelle `at`.
+    pub(crate) fn open_master_auto_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = OpenMenu::None;
+        self.master.menu = None;
+        self.lane_menu = None;
+        self.master.auto_menu = Some(at);
+        cx.notify();
+    }
+
+    /// Schließt das Kontextmenü der Master Zeile.
+    pub(crate) fn close_master_auto_menu(&mut self, cx: &mut Context<Self>) {
+        if self.master.auto_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Wählt im Kontextmenü der Master Zeile: zeigt oder verbirgt die Automation Zeilen.
+    pub(crate) fn pick_master_auto_menu(&mut self, cx: &mut Context<Self>) {
+        if self.master.auto_menu.take().is_some() {
+            self.toggle_master_lanes(cx);
+        }
+    }
+
     /// Schließt das Menü des Master Platzes.
     pub(crate) fn close_master_menu(&mut self, cx: &mut Context<Self>) {
         if self.master.menu.take().is_some() {

@@ -8,9 +8,11 @@
 
 use super::*;
 use crate::history::Edit;
-use crate::timeline::autolane::{LaneKind, toggle_mode};
+use crate::song::lane_rows::{LaneMenu, LaneMenuPick};
+use crate::timeline::autolane::toggle_mode;
 use crate::timeline::autolane_edit::{add_lane_edit, remove_lane_edit};
-use rustdaw_model::LaneId;
+use crate::timeline::lane_target::{LaneOwner, lanes_of, owner_of};
+use rustdaw_model::{AutoTarget, LaneId};
 
 impl SongPage {
     /// Ob die Automation Zeilen der Spur gezeigt werden.
@@ -46,21 +48,30 @@ impl SongPage {
         self.project_edited(cx);
     }
 
-    /// Legt eine leere Lane für die Art `kind` an der Spur an und zeigt die Zeilen. Höchstens
-    /// eine Lane je Ziel: gibt es sie schon, ändert sich nichts.
-    pub fn add_lane(&mut self, track: TrackId, kind: LaneKind, cx: &mut Context<Self>) {
-        let Some(edit) = add_lane_edit(&mut self.project, track, kind.target(track)) else {
+    /// Zeigt oder verbirgt die Automation Zeilen des Masters (Ansicht, ohne Undo).
+    pub fn toggle_master_lanes(&mut self, cx: &mut Context<Self>) {
+        self.lanes_shown.toggle_master();
+        self.refresh_lane_rows(cx);
+        cx.notify();
+    }
+
+    /// Legt eine leere Lane für `target` an und zeigt die Zeilen des Besitzers (die Spur im
+    /// Ziel, bei Master Zielen der Master). Höchstens eine Lane je Ziel: gibt es sie schon,
+    /// ändert sich nichts.
+    pub fn add_lane(&mut self, target: AutoTarget, cx: &mut Context<Self>) {
+        let owner = owner_of(target);
+        let Some(edit) = add_lane_edit(&mut self.project, owner, target) else {
             return;
         };
         edit.apply_project(&mut self.project);
-        self.lanes_shown.show(track);
+        self.lanes_shown.show_owner(owner);
         cx.emit(SongEvent::AddLane(Box::new(edit)));
         self.project_edited(cx);
     }
 
     /// Entfernt die Lane samt Punkten, ein Undo bringt sie zurück.
-    pub fn remove_lane(&mut self, track: TrackId, lane: LaneId, cx: &mut Context<Self>) {
-        let Some(edit) = remove_lane_edit(&self.project, track, lane) else {
+    pub fn remove_lane(&mut self, owner: LaneOwner, lane: LaneId, cx: &mut Context<Self>) {
+        let Some(edit) = remove_lane_edit(&self.project, owner, lane) else {
             return;
         };
         edit.apply_project(&mut self.project);
@@ -69,11 +80,10 @@ impl SongPage {
     }
 
     /// Schaltet den Modus der Lane zwischen Aus und Lesen um.
-    pub fn toggle_lane_mode(&mut self, track: TrackId, lane: LaneId, cx: &mut Context<Self>) {
-        let Some(before) = self
-            .project
-            .track(track)
-            .and_then(|t| t.lanes.iter().find(|l| l.id == lane))
+    pub fn toggle_lane_mode(&mut self, owner: LaneOwner, lane: LaneId, cx: &mut Context<Self>) {
+        let Some(before) = lanes_of(&self.project, owner)
+            .iter()
+            .find(|l| l.id == lane)
             .cloned()
         else {
             return;
@@ -81,11 +91,61 @@ impl SongPage {
         let after = toggle_mode(&before);
         self.apply_lane_edit(
             LaneEdit {
-                track,
+                owner,
                 before,
                 after,
             },
             cx,
         );
+    }
+
+    /// Öffnet das Menü "+ Lane" des Besitzers an der Stelle `at`.
+    pub(crate) fn open_lane_menu(
+        &mut self,
+        owner: LaneOwner,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = OpenMenu::None;
+        self.master.menu = None;
+        self.lane_menu = Some(LaneMenu {
+            owner,
+            at,
+            path: Vec::new(),
+        });
+        cx.notify();
+    }
+
+    /// Schließt das Menü "+ Lane".
+    pub(crate) fn close_lane_menu(&mut self, cx: &mut Context<Self>) {
+        if self.lane_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Geht im Menü "+ Lane" ein Untermenü zurück.
+    pub(crate) fn lane_menu_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = self.lane_menu.as_mut()
+            && menu.back()
+        {
+            cx.notify();
+        }
+    }
+
+    /// Wählt den Eintrag `index` der offenen Liste des Menüs "+ Lane": ein Untermenü öffnet sich,
+    /// ein freies Ziel legt die Lane an und schließt das Menü, ein belegtes tut nichts.
+    pub(crate) fn pick_lane_menu_entry(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(menu) = self.lane_menu.as_mut() else {
+            return;
+        };
+        match menu.pick(&self.project, index) {
+            LaneMenuPick::Entered => cx.notify(),
+            LaneMenuPick::Target(target) => {
+                self.lane_menu = None;
+                self.add_lane(target, cx);
+                cx.notify();
+            }
+            LaneMenuPick::Ignored => {}
+        }
     }
 }

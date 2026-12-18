@@ -5,12 +5,12 @@
 use gpui::{
     App, BorderStyle, ContentMask, Corners, Edges, FontWeight, PathBuilder, Window, fill, px, quad,
 };
-use rustdaw_model::{AutoLane, AutoMode, LaneId, Tick, Track};
+use rustdaw_model::{AutoLane, AutoMode, LaneId, Project, Tick, Track};
 
 use super::{Frame, Rect, TimelineInput, Viewport, hsla, paint_text, paint_tooltip_with, rgb};
 use crate::design::FONT_SMALL;
-use crate::timeline::autolane::{EMPTY_HINT, LaneKind, POINT_R, kind_of, polyline, value_y};
-use crate::widgets::slider::Scale;
+use crate::timeline::autolane::{EMPTY_HINT, POINT_R, polyline, value_y};
+use crate::timeline::lane_target::{describe, fixed_value};
 
 /// Der Wert unter dem Zeiger oder am gezogenen Punkt.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +47,10 @@ const DASH: f32 = 5.0;
 const DASH_GAP: f32 = 4.0;
 
 /// Zeichnet die Zeile `track` (eine Platzhalter Spur mit höchstens einer Lane) bei `top`.
-/// Die Zeile "+ Lane" hat keine Lane und bleibt leer.
+/// Die Zeile "+ Lane" hat keine Lane und bleibt leer. Fehlt das Ziel der Lane, ist sie gedimmt.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_lane_row(
+    project: &Project,
     track: &Track,
     (top, row_h): (f32, f32),
     input: &TimelineInput,
@@ -68,8 +70,8 @@ pub(super) fn paint_lane_row(
     let area = Rect::new(0.0, top, frame.width, row_h - 1.0);
     window.paint_quad(fill(frame.bounds(area), hsla(t.surface).opacity(0.55)));
     let color = rgb(track.color);
-    let kind = kind_of(lane);
-    let dim = if lane.mode == AutoMode::Off {
+    let info = describe(project, lane.target);
+    let dim = if lane.mode == AutoMode::Off || info.missing {
         0.35
     } else {
         1.0
@@ -80,17 +82,13 @@ pub(super) fn paint_lane_row(
         }),
         |window| {
             // Hilfslinie beim neutralen Wert: 0 dB beziehungsweise die Mitte.
-            let neutral = kind.map(|k| match k {
-                LaneKind::Volume => Scale::Level.to_frac(0.0),
-                LaneKind::Pan => Scale::Pan.to_frac(0.0),
-            });
-            if let Some(v) = neutral {
+            if let Some(v) = info.scale.neutral() {
                 window.paint_quad(fill(
                     frame.bounds(Rect::new(0.0, top + value_y(v, h), frame.width, 1.0)),
                     hsla(t.grid_beat),
                 ));
             }
-            let fixed = kind.map_or(0.5, |k| k.fixed_value(track));
+            let fixed = fixed_value(project, lane.target);
             let line = polyline(lane, viewport, h, frame.width, fixed);
             if lane.points.is_empty() {
                 // Der feste Wert der Spur, gestrichelt, dazu der Hinweis.

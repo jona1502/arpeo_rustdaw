@@ -46,6 +46,8 @@ pub struct MasterState {
     pub bounds: Rc<Cell<(f32, f32)>>,
     /// Das offene Menü eines Platzes: Platz und Stelle.
     pub menu: Option<(usize, Point<Pixels>)>,
+    /// Das offene Kontextmenü der Zeile ("Automation zeigen"): die Stelle.
+    pub auto_menu: Option<Point<Pixels>>,
 }
 
 impl Default for MasterState {
@@ -55,6 +57,7 @@ impl Default for MasterState {
             drag: None,
             bounds: Rc::new(Cell::new((0.0, 0.0))),
             menu: None,
+            auto_menu: None,
         }
     }
 }
@@ -117,10 +120,17 @@ pub fn row(
     // Statt Pfeil und Farbe ein neutrales Quadrat, statt M, S, Rec, I freier Platz: so liegen
     // Name und Regler genau unter denen der Spuren.
     let name_cell = div()
+        .id("master-name-cell")
         .flex()
         .flex_none()
         .items_center()
         .w(px(cols.track))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|page, event: &MouseDownEvent, _, cx| {
+                page.open_master_auto_menu(event.position, cx);
+            }),
+        )
         .h_full()
         .pl(px(CHEVRON_PAD_L + CHEVRON_W + CHEVRON_GAP))
         .pr(px(TRACK_BUTTON_PAD_R))
@@ -391,6 +401,68 @@ pub fn menu(
                 .on_click(cx.listener(move |page, _, _, cx| page.pick_master_item(item, cx))),
         );
     }
+    Some(
+        deferred(
+            anchored()
+                .position(at)
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(panel),
+        )
+        .with_priority(4)
+        .into_any_element(),
+    )
+}
+
+/// Das Kontextmenü der Master Zeile: "Automation zeigen" oder "Automation verbergen" (`shown`
+/// sagt, ob die Zeilen gerade da sind). `None`, wenn es nicht offen ist.
+pub fn automation_menu(
+    state: &MasterState,
+    shown: bool,
+    theme: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Option<AnyElement> {
+    let t = *theme;
+    let at = state.auto_menu?;
+    let label = if shown {
+        "Automation verbergen"
+    } else {
+        "Automation zeigen"
+    };
+    let panel = div()
+        .id("master-auto-menu")
+        .flex()
+        .flex_col()
+        .w(px(INSERT_MENU_W))
+        .py_1()
+        .occlude()
+        .rounded(px(FIELD_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border_strong))
+        .bg(Hsla::from(t.panel))
+        .on_mouse_down_out(cx.listener(|page, _: &MouseDownEvent, _, cx| {
+            page.close_master_auto_menu(cx);
+        }))
+        .child(
+            div()
+                .id("master-auto-menu-toggle")
+                .flex()
+                .items_center()
+                .h(px(INSERT_MENU_ITEM_H))
+                .px(px(INSERT_MENU_PAD_X))
+                .text_size(px(FONT_CHIP))
+                .cursor_pointer()
+                .text_color(Hsla::from(t.text))
+                .hover(move |s| s.bg(Hsla::from(t.control)))
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|page, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        page.pick_master_auto_menu(cx);
+                    }),
+                ),
+        );
     Some(
         deferred(
             anchored()
