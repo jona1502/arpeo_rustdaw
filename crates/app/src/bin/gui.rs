@@ -208,6 +208,12 @@ fn main() {
     } else {
         Arc::new(AnalysisChords)
     };
+    // Sitzungs Ordner des ungespeicherten Projekts (ADR 0051): Aufnahmen, gedehnte und
+    // eingefrorene Dateien landen in dessen `Audio Files`. Muss vor den Ports stehen, sie lesen
+    // den Ordner beim Anlegen. Die Mock Engine legt nichts im Datenordner an.
+    if !mock_requested() {
+        let _ = rustdaw_app::project_dirs::start_session();
+    }
     // Gedehnte Dateien liegen im Datenordner des Nutzers. Ohne ihn (kein HOME) dehnt nichts.
     let stretcher: Arc<dyn ClipStretcher> = match FileStretcher::for_user() {
         Some(s) => Arc::new(s),

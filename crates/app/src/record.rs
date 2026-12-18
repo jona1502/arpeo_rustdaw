@@ -252,8 +252,14 @@ pub fn recordings_dir(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathB
     Some(base.join("rustdaw").join("recordings"))
 }
 
-/// [`recordings_dir`] aus der Umgebung.
+/// Zielordner für Aufnahmen und Mitschnitte der Erfassung: `Audio Files` der Sitzung (ADR 0051,
+/// [`crate::project_dirs`]), ohne Sitzung der alte globale Ordner ([`global_dir`]).
 pub fn default_dir() -> Option<PathBuf> {
+    crate::project_dirs::audio_dir_or(global_dir())
+}
+
+/// Der alte globale Ordner [`recordings_dir`] aus der Umgebung, nur noch Rückfall ohne Sitzung.
+pub fn global_dir() -> Option<PathBuf> {
     recordings_dir(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
