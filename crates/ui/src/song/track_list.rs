@@ -10,7 +10,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-use rustdaw_model::{Project, Rgb, Slot, Track, TrackId, TrackKind};
+use rustdaw_model::{AutoLane, Project, Rgb, Slot, Track, TrackId, TrackKind};
 
 use crate::assets::{Icon, icon};
 use crate::design::{
@@ -27,6 +27,8 @@ use crate::monitor::{MONITOR_TIP, has_monitor_button};
 use crate::pages::song::{InsertMenu, SongEvent, SongPage};
 use crate::song::colors::swatches;
 use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
+use crate::song::lane_rows::{LanesShown, has_add_row, visible_lanes};
+use crate::song::lane_rows_view;
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{can_have_sends, nth_free_slot};
 use crate::song::slot_widgets;
@@ -110,6 +112,15 @@ pub fn list_tracks(project: &Project) -> impl Iterator<Item = &Track> {
 pub enum ListRow<'a> {
     /// Eine Spur, normal oder Bus.
     Track(&'a Track),
+    /// Eine Automation Zeile unter ihrer Spur (ADR 0040).
+    Lane {
+        /// Die Spur, der die Lane gehört.
+        track: &'a Track,
+        /// Die Lane.
+        lane: &'a AutoLane,
+    },
+    /// Die Zeile "+ Lane" unter den Automation Zeilen einer Spur.
+    AddLane(&'a Track),
     /// Die Zeile "+ Spur" hinter der letzten normalen Spur.
     AddTrack,
     /// Die Zeile "+ Send Spur" ganz unten.
@@ -118,18 +129,31 @@ pub enum ListRow<'a> {
 
 /// Alle Zeilen der Spurliste von oben nach unten: die normalen Spuren, "+ Spur", die Bus
 /// Spuren und "+ Send Spur". Die Ansicht und die Zeitleiste (siehe `song::wiring`) legen ihre
-/// Zeilen nach dieser einen Liste.
+/// Zeilen nach dieser einen Liste. Ohne Automation Zeilen, siehe [`list_rows_with`].
 pub fn list_rows(project: &Project) -> Vec<ListRow<'_>> {
-    let mut rows: Vec<ListRow<'_>> = list_tracks(project)
-        .filter(|t| t.kind != TrackKind::Bus)
-        .map(ListRow::Track)
-        .collect();
+    list_rows_with(project, &LanesShown::default())
+}
+
+/// Wie [`list_rows`], dazu die Automation Zeilen der Spuren in `shown`: je Lane eine Zeile und
+/// darunter "+ Lane", solange die Spur noch ein freies Ziel hat.
+pub fn list_rows_with<'a>(project: &'a Project, shown: &LanesShown) -> Vec<ListRow<'a>> {
+    let push_track = |rows: &mut Vec<ListRow<'a>>, t: &'a Track| {
+        rows.push(ListRow::Track(t));
+        if shown.contains(t.id) {
+            rows.extend(visible_lanes(t).map(|lane| ListRow::Lane { track: t, lane }));
+            if has_add_row(t) {
+                rows.push(ListRow::AddLane(t));
+            }
+        }
+    };
+    let mut rows: Vec<ListRow<'a>> = Vec::new();
+    for t in list_tracks(project).filter(|t| t.kind != TrackKind::Bus) {
+        push_track(&mut rows, t);
+    }
     rows.push(ListRow::AddTrack);
-    rows.extend(
-        list_tracks(project)
-            .filter(|t| t.kind == TrackKind::Bus)
-            .map(ListRow::Track),
-    );
+    for t in list_tracks(project).filter(|t| t.kind == TrackKind::Bus) {
+        push_track(&mut rows, t);
+    }
     rows.push(ListRow::AddSend);
     rows
 }
@@ -395,10 +419,12 @@ pub fn rows_with_ui(
     send_ui: &SendUi,
     cx: &mut Context<SongPage>,
 ) -> Vec<Stateful<Div>> {
-    list_rows(project)
+    list_rows_with(project, ui.lanes.unwrap_or(&LanesShown::default()))
         .into_iter()
         .map(|entry| match entry {
             ListRow::Track(track) => row(project, track, theme, inserts, sends, ui, send_ui, cx),
+            ListRow::Lane { track, lane } => lane_rows_view::lane_row(track, lane, ui, theme, cx),
+            ListRow::AddLane(track) => lane_rows_view::add_lane_row(track, ui, theme, cx),
             ListRow::AddTrack => add_row("add-track", "Spur", ui.cols.total(), theme)
                 .on_click(cx.listener(|page, _, _window, cx| page.add_track(TrackKind::Audio, cx))),
             ListRow::AddSend => add_row("add-send-track", "Send Spur", ui.cols.total(), theme)
@@ -1109,6 +1135,8 @@ mod tests {
             .into_iter()
             .map(|r| match r {
                 ListRow::Track(t) => t.name.clone(),
+                ListRow::Lane { lane, .. } => format!("~{}", lane.id.0),
+                ListRow::AddLane(t) => format!("+Lane {}", t.name),
                 ListRow::AddTrack => "+Spur".to_string(),
                 ListRow::AddSend => "+Send".to_string(),
             })

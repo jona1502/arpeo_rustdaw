@@ -8,7 +8,8 @@
 
 use rustdaw_model::{Project, TrackId};
 
-use crate::song::track_list::{ListRow, list_rows};
+use crate::song::lane_rows::LanesShown;
+use crate::song::track_list::{ListRow, list_rows_with};
 use crate::song::track_ops::{MoveTrackEdit, display_order, move_edit};
 use crate::timeline::rows::{RowHeights, RowLayout};
 
@@ -73,8 +74,8 @@ pub fn move_step(project: &Project, track: TrackId, dir: MoveDir) -> Option<Move
 
 /// Die Zeile der Spur in der Spurliste samt "+ Spur" Zeile, also der Index in
 /// [`crate::song::track_layout::row_layout`]. `None` ohne die Spur.
-pub fn row_index(project: &Project, track: TrackId) -> Option<usize> {
-    list_rows(project)
+pub fn row_index(project: &Project, shown: &LanesShown, track: TrackId) -> Option<usize> {
+    list_rows_with(project, shown)
         .iter()
         .position(|row| matches!(row, ListRow::Track(t) if t.id == track))
 }
@@ -292,12 +293,24 @@ mod tests {
     #[test]
     fn row_index_counts_the_add_track_row_before_buses() {
         let p = mixed();
-        assert_eq!(row_index(&p, id_of(&p, "Drums")), Some(0));
-        assert_eq!(row_index(&p, id_of(&p, "Piano")), Some(2));
+        assert_eq!(
+            row_index(&p, &Default::default(), id_of(&p, "Drums")),
+            Some(0)
+        );
+        assert_eq!(
+            row_index(&p, &Default::default(), id_of(&p, "Piano")),
+            Some(2)
+        );
         // Zeile 3 ist "+ Spur", die Send Spuren folgen danach.
-        assert_eq!(row_index(&p, id_of(&p, "Room")), Some(4));
-        assert_eq!(row_index(&p, id_of(&p, "Delay")), Some(5));
-        assert_eq!(row_index(&p, TrackId(999)), None);
+        assert_eq!(
+            row_index(&p, &Default::default(), id_of(&p, "Room")),
+            Some(4)
+        );
+        assert_eq!(
+            row_index(&p, &Default::default(), id_of(&p, "Delay")),
+            Some(5)
+        );
+        assert_eq!(row_index(&p, &Default::default(), TrackId(999)), None);
     }
 
     #[test]
@@ -325,8 +338,8 @@ mod tests {
         let p = mixed();
         let mut collapsed = Collapsed::default();
         collapsed.toggle(id_of(&p, "Drums"));
-        let rows = row_layout(&p, &collapsed);
-        let index = row_index(&p, id_of(&p, "Bass")).unwrap();
+        let rows = row_layout(&p, &collapsed, &Default::default());
+        let index = row_index(&p, &Default::default(), id_of(&p, "Bass")).unwrap();
         // Bass beginnt nach der eingeklappten Zeile und ist normal hoch.
         let top = COLLAPSED_ROW_H;
         let h = rows.height(index);

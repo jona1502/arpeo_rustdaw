@@ -14,6 +14,7 @@ use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_TRACK, TRACK_NAME_GAP, TRACK_SW
 use crate::pages::song::SongPage;
 use crate::palette::OpenCommandPalette;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
+use crate::song::lane_rows::LanesShown;
 use crate::song::track_layout::{Collapsed, ColumnWidths};
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_ops::TrackMenuItem;
@@ -62,6 +63,8 @@ pub struct RowUi<'a> {
     pub frozen: Option<&'a std::collections::HashSet<TrackId>>,
     /// Die Spuren mit "I" (Eingang mithören), `None` heißt: keine.
     pub monitored: Option<&'a std::collections::HashSet<TrackId>>,
+    /// Die Spuren mit gezeigten Automation Zeilen, `None` heißt: keine.
+    pub lanes: Option<&'a LanesShown>,
 }
 
 impl RowUi<'_> {
@@ -73,6 +76,11 @@ impl RowUi<'_> {
     /// Ob die Spur eingefroren ist.
     pub fn is_frozen(&self, track: TrackId) -> bool {
         self.frozen.is_some_and(|f| f.contains(&track))
+    }
+
+    /// Ob die Automation Zeilen der Spur gezeigt werden.
+    pub fn lanes_shown(&self, track: TrackId) -> bool {
+        self.lanes.is_some_and(|l| l.contains(track))
     }
 
     /// Ob die Spur eingeklappt ist.
@@ -220,11 +228,12 @@ pub fn context_menu(
     at: Point<gpui::Pixels>,
     frozen: bool,
     blocked: bool,
+    automation: bool,
     t: &Theme,
     cx: &mut Context<SongPage>,
 ) -> AnyElement {
     let t = *t;
-    let items = TrackMenuItem::for_track(frozen)
+    let items = TrackMenuItem::for_track(frozen, automation)
         .into_iter()
         .enumerate()
         .map(|(i, item)| {

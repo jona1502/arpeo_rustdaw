@@ -46,6 +46,7 @@ use crate::song::import::{
     shift_earlier, target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
+use crate::song::lane_rows::LanesShown;
 use crate::song::master_row_view;
 use crate::song::new_track::new_track_edit;
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
@@ -65,7 +66,7 @@ use crate::song::track_keys::{
     Fold, MoveDir, Step, fold_change, move_step, reveal_scroll, row_index,
 };
 use crate::song::track_layout::{
-    BORDER_HIT_W, Border, BorderDrag, Collapsed, ColumnWidths, borders, row_layout,
+    BORDER_HIT_W, Border, BorderDrag, Collapsed, ColumnWidths, borders, row_layout, track_blocks,
 };
 use crate::song::track_list::{self, SlotWindow, has_rec_button, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
@@ -80,6 +81,7 @@ use crate::song::track_volume_view::VolumeBounds;
 use crate::song::wiring::{SharedScroll, TRAILING_ROWS, clip_exists, ordered_project};
 use crate::theme::Theme;
 use crate::timeline::arrange::{ArrangeEdit, ArrangeRequest};
+use crate::timeline::autolane_edit::{AddLaneEdit, LaneEdit, RemoveLaneEdit};
 use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::editmode::EditMode;
 use crate::timeline::group::GroupClipEdit;
@@ -97,6 +99,7 @@ use crate::widgets::slider::{Scale, SliderState};
 mod align;
 mod chords;
 mod freeze;
+mod lanes;
 mod master;
 mod tempo;
 mod transients;
@@ -137,6 +140,13 @@ pub enum SongEvent {
     /// Shell zeichnet ihn auf und gleicht das Tempo der Transportleiste (Punkt bei Tick 0) ab, die
     /// Karte selbst geht mit dem nächsten Stand des Songs an die app.
     TempoEdit(Box<TempoEdit>),
+    /// Die Seite hat eine Automation Lane geändert (Punkte, Kurvenform, Modus). Der Edit ist
+    /// schon angewendet, die Shell zeichnet ihn nur auf.
+    LaneEdit(Box<LaneEdit>),
+    /// Die Seite hat eine Automation Lane angelegt. Schon angewendet.
+    AddLane(Box<AddLaneEdit>),
+    /// Die Seite hat eine Automation Lane entfernt. Schon angewendet.
+    RemoveLane(Box<RemoveLaneEdit>),
     /// Die Seite hat eine Spur umbenannt, gelöscht, dupliziert oder verschoben. Der Edit ist
     /// schon angewendet.
     Manage(Box<TrackManageEdit>),
@@ -329,6 +339,8 @@ pub struct SongPage {
     rows_top: Rc<Cell<f32>>,
     /// Die eingeklappten Spuren, Zustand der Ansicht und nicht des Projekts.
     collapsed: Collapsed,
+    /// Die Spuren, deren Automation Zeilen gezeigt werden (Sitzungszustand).
+    lanes_shown: LanesShown,
     /// Breiten der Spalten der Spurliste, wie der Nutzer sie gezogen hat.
     cols: ColumnWidths,
     /// Laufendes Ziehen einer Spaltengrenze.
@@ -389,11 +401,17 @@ impl SongPage {
         let toolstrip = cx.new(|_| Toolstrip::new(theme));
         let assets = Rc::new(RefCell::new(AssetTable::seeded_from(&project)));
         let timeline = cx.new(|cx| {
-            let mut view = TimelineView::new(Arc::new(ordered_project(&project)), theme);
+            let mut view = TimelineView::new(
+                Arc::new(ordered_project(&project, &LanesShown::default())),
+                theme,
+            );
             view.set_extra_rows(TRAILING_ROWS, cx);
             // Die Master Zeile der Spurliste ist immer da, die Zeitleiste hält Platz frei.
             view.set_master_lane(true, cx);
-            view.set_rows(row_layout(&project, &Collapsed::default()), cx);
+            view.set_rows(
+                row_layout(&project, &Collapsed::default(), &LanesShown::default()),
+                cx,
+            );
             // Importierte Clips zeigen die Wellenform ihrer Datei.
             view.set_peak_source(Box::new(AssetPeaks::new(assets.clone())), cx);
             view
@@ -449,6 +467,7 @@ impl SongPage {
             master: Default::default(),
             rows_top: Rc::new(Cell::new(0.0)),
             collapsed: Collapsed::default(),
+            lanes_shown: LanesShown::default(),
             cols: ColumnWidths::default(),
             col_drag: None,
             page_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -857,10 +876,11 @@ impl SongPage {
         self.refresh_transient_map(cx);
         self.start_chord_jobs(cx);
         self.refresh_chord_lane(cx);
-        let snapshot = Arc::new(ordered_project(&self.project));
+        let snapshot = Arc::new(ordered_project(&self.project, &self.lanes_shown));
         self.timeline
             .update(cx, |timeline, cx| timeline.set_project(snapshot, cx));
         self.collapsed.retain_existing(&self.project);
+        self.lanes_shown.retain_existing(&self.project);
         self.sidebar.retain_existing(&self.project);
         self.sync_rows(cx);
         self.refresh_frozen(cx);
@@ -1469,11 +1489,11 @@ impl SongPage {
     fn reveal_selected(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self
             .selected_track()
-            .and_then(|id| row_index(&self.project, id))
+            .and_then(|id| row_index(&self.project, &self.lanes_shown, id))
         else {
             return;
         };
-        let rows = row_layout(&self.project, &self.collapsed);
+        let rows = row_layout(&self.project, &self.collapsed, &self.lanes_shown);
         let view_h = self.timeline.read(cx).rows_view_h();
         let wanted = reveal_scroll(&rows, index, self.scroll.y(), view_h);
         let current = self.scroll.y();
@@ -1683,6 +1703,9 @@ impl SongPage {
             TrackMenuItem::Settings => cx.emit(SongEvent::OpenTrackSettings(track)),
             TrackMenuItem::Freeze => self.request_freeze(track, cx),
             TrackMenuItem::Unfreeze => self.unfreeze(track, cx),
+            TrackMenuItem::ShowAutomation | TrackMenuItem::HideAutomation => {
+                self.toggle_lanes(track, cx);
+            }
         }
         cx.notify();
     }
@@ -1721,7 +1744,7 @@ impl SongPage {
             self.rows_top.get(),
             self.scroll.y(),
         );
-        let rows = row_layout(&self.project, &self.collapsed);
+        let rows = track_blocks(&self.project, &self.collapsed, &self.lanes_shown);
         drag.update(&self.project, f32::from(event.position.y), content_y, &rows);
         self.drag = Some(drag);
         cx.notify();
@@ -1767,7 +1790,7 @@ impl SongPage {
     /// Gibt der Zeitleiste die Zeilenhöhen, die zu den eingeklappten Spuren passen, und
     /// übernimmt deren neu geklemmte Scroll Position.
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
-        let rows = row_layout(&self.project, &self.collapsed);
+        let rows = row_layout(&self.project, &self.collapsed, &self.lanes_shown);
         self.timeline
             .update(cx, |timeline, cx| timeline.set_rows(rows, cx));
         let y = self.timeline.read(cx).scroll_y();
@@ -2068,6 +2091,10 @@ impl SongPage {
                 cx.emit(SongEvent::TempoEdit(edit.clone()));
                 self.project_edited(cx);
             }
+            // Die Zeitleiste hat eine Lane gezeichnet und gezogen: der Edit gilt erst hier am
+            // Projekt der Seite, danach folgt der neue Stand der Zeitleiste.
+            TimelineEvent::LaneEdit(edit) => self.apply_lane_edit((**edit).clone(), cx),
+            TimelineEvent::RemoveLane { track, lane } => self.remove_lane(*track, *lane, cx),
             // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
             // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
             TimelineEvent::Edit(edit) => {
@@ -2172,6 +2199,7 @@ impl Render for SongPage {
             volume_bounds: Some(&self.volume_bounds),
             frozen: Some(&self.frozen_ids),
             monitored: Some(&self.monitored),
+            lanes: Some(&self.lanes_shown),
         };
         let rows = track_list::rows_with_ui(
             &self.project,
@@ -2184,14 +2212,17 @@ impl Render for SongPage {
         );
         let marker = self.drag.filter(TrackDrag::is_active).map(|d| {
             let line = line_for_gap(&self.project, d.track, d.gap());
-            let rows = row_layout(&self.project, &self.collapsed);
+            let rows = track_blocks(&self.project, &self.collapsed, &self.lanes_shown);
             track_manage_view::drop_marker(line, &rows, cols.total(), &t)
         });
         let track_menu = match self.menu {
             OpenMenu::Track(track, at) => {
                 let frozen = self.is_frozen(track);
                 let blocked = !frozen && self.freeze_blocker(track).is_some();
-                Some(track_manage_view::context_menu(at, frozen, blocked, &t, cx))
+                let lanes = self.lanes_shown.contains(track);
+                Some(track_manage_view::context_menu(
+                    at, frozen, blocked, lanes, &t, cx,
+                ))
             }
             _ => None,
         };

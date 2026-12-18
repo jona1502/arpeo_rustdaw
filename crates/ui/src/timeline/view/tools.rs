@@ -45,6 +45,7 @@ impl TimelineView {
     pub(super) fn cancel_or_deselect(&mut self, cx: &mut Context<Self>) {
         let cancelled = self.menu.take().is_some()
             || self.cancel_tempo_drag()
+            || self.cancel_lane_gesture()
             || self.cancel_marker_drag()
             || self.cancel_loop_drag()
             || self.drag.cancel()
