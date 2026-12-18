@@ -21,8 +21,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::stream::StreamCell;
 
 use crate::graph::{Edge, Graph, GraphError, NodeId, Ports};
+use crate::insert::{INSERT_SLOTS, InsertKind};
 use crate::plan_mix::PLAN_MIX_TRACKS;
-use rustdaw_model::PointCurve;
+use rustdaw_model::{ParamDescriptor, PointCurve};
 
 /// Samples je Tick, wenn eine Tempo Tabelle ohne brauchbaren Abschnitt gebaut wird:
 /// 120 BPM bei 960 Ticks je Viertel und 48 kHz.
@@ -373,7 +374,12 @@ pub const LANE_SILENT_DB: f32 = -72.0;
 /// Lautester Wert einer Lautstaerke Lane in dB, entspricht [`MAX_TRACK_GAIN`] (rund +12 dB).
 pub const LANE_MAX_DB: f32 = 12.041_2;
 
+/// Lautester Wert der Master Lane in dB, entspricht dem Master Maximum 2,0 linear (rund +6 dB).
+pub const LANE_MASTER_MAX_DB: f32 = 6.020_6;
+
 /// Was eine Lane des Plans steuert, schon auf den Index der Plan Spur aufgeloest.
+///
+/// Die Einheit der Punkt Werte (`PlanPoint::value`) hangt vom Ziel ab, siehe die Varianten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanTarget {
     /// Pegel der Plan Spur. Die Werte der Lane sind **Dezibel** ([`LANE_SILENT_DB`] bis
@@ -381,22 +387,100 @@ pub enum PlanTarget {
     TrackVolume(usize),
     /// Pan der Plan Spur, Werte von -1.0 links bis 1.0 rechts. Sie ersetzen `PlanTrack::pan`.
     TrackPan(usize),
+    /// Mute der Plan Spur, Stufen: Werte 0.0 (hoerbar) und 1.0 (stumm), ab 0.5 ist die Spur
+    /// stumm. Die Engine teilt das Stueck an der Stufe. Sie ersetzen `PlanTrack::mute`. Der Plan
+    /// Bau setzt die Kurve der Punkte auf `Hold`.
+    TrackMute(usize),
+    /// Pegel des Sends auf dem Platz `slot` (0 bis [`MAX_SENDS`]) der Plan Spur. Die Werte sind
+    /// **Dezibel** wie bei [`PlanTarget::TrackVolume`]. Sie ersetzen `PlanSend::level`, ein Send
+    /// ohne Ziel bleibt still, ein stummer Send (Pegel 0 im Plan) bekommt keine Lane vom Plan Bau.
+    Send { track: usize, slot: u8 },
+    /// Master Lautstaerke, Werte in **Dezibel** ([`LANE_SILENT_DB`] bis [`LANE_MASTER_MAX_DB`]).
+    /// Sie ersetzen die Master Stufe der Engine (`Command::SetMaster`), die Master Verstaerkung
+    /// der Bruecke (`MasterGain`) wirkt weiter dahinter.
+    MasterVolume,
+    /// Parameter `param` im Insert Platz `slot` der Plan Spur. Die Werte sind **normalisiert**
+    /// (0 bis 1), die Engine bildet sie mit der [`ParamScale`] der Lane auf den Wert des Effekts
+    /// ab. Gilt nur, solange im Platz ein Effekt der Art `kind` steckt.
+    Insert {
+        track: usize,
+        slot: u8,
+        param: u8,
+        kind: InsertKind,
+    },
+    /// Wie [`PlanTarget::Insert`], im Insert Platz des Masters.
+    MasterInsert {
+        slot: u8,
+        param: u8,
+        kind: InsertKind,
+    },
 }
 
 impl PlanTarget {
-    /// Index der Plan Spur.
-    pub fn track(self) -> usize {
+    /// Index der Plan Spur, `None` bei den Master Zielen.
+    pub fn track(self) -> Option<usize> {
         match self {
-            Self::TrackVolume(t) | Self::TrackPan(t) => t,
+            Self::TrackVolume(t)
+            | Self::TrackPan(t)
+            | Self::TrackMute(t)
+            | Self::Send { track: t, .. }
+            | Self::Insert { track: t, .. } => Some(t),
+            Self::MasterVolume | Self::MasterInsert { .. } => None,
+        }
+    }
+
+    /// Ob die Lane eine Stufen Lane ist: jeder Punkt ist eine Stufe (Mute).
+    pub(crate) fn is_step(self) -> bool {
+        matches!(self, Self::TrackMute(_))
+    }
+
+    /// Ob das Ziel in sich stimmig ist: Platz, Parameter und Art passen zusammen.
+    fn is_valid(self) -> bool {
+        match self {
+            Self::Send { slot, .. } => usize::from(slot) < MAX_SENDS,
+            Self::Insert {
+                slot, param, kind, ..
+            }
+            | Self::MasterInsert { slot, param, kind } => {
+                usize::from(slot) < INSERT_SLOTS && param < kind.param_count()
+            }
+            _ => true,
         }
     }
 
     /// Bereich der Werte in der Einheit des Ziels.
     fn range(self) -> (f32, f32) {
         match self {
-            Self::TrackVolume(_) => (LANE_SILENT_DB, LANE_MAX_DB),
+            Self::TrackVolume(_) | Self::Send { .. } => (LANE_SILENT_DB, LANE_MAX_DB),
             Self::TrackPan(_) => (-1.0, 1.0),
+            Self::MasterVolume => (LANE_SILENT_DB, LANE_MASTER_MAX_DB),
+            Self::TrackMute(_) | Self::Insert { .. } | Self::MasterInsert { .. } => (0.0, 1.0),
         }
+    }
+}
+
+/// Abbildung eines normalisierten Lane Werts (0 bis 1) auf den Wert eines Effekt Parameters.
+///
+/// Der Plan Bau legt den `ParamDescriptor` des Parameters an (`denormalize`), die Engine ruft
+/// ihn im Audio Thread nur lesend auf: reine Rechnung, keine Allokation. `offset` ist die
+/// Verschiebung einer logarithmischen Kennlinie, deren Minimum bei 0 oder darunter liegt (der
+/// Descriptor kennt nur `min > 0`): der Descriptor deckt dann `min + offset` bis `max + offset`
+/// ab, die Engine zieht `offset` wieder ab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamScale {
+    descriptor: Arc<ParamDescriptor>,
+    offset: f32,
+}
+
+impl ParamScale {
+    pub fn new(descriptor: Arc<ParamDescriptor>, offset: f32) -> Self {
+        Self { descriptor, offset }
+    }
+
+    /// Wert des Parameters zum normalisierten Wert `norm`. Nicht endliche Werte geben den
+    /// Standardwert des Descriptors (abzueglich `offset`).
+    pub fn value(&self, norm: f32) -> f32 {
+        self.descriptor.denormalize(norm) - self.offset
     }
 }
 
@@ -405,7 +489,7 @@ impl PlanTarget {
 pub struct PlanPoint {
     /// Sample auf der Zeitleiste (Tick ueber die Tempo Tabelle umgerechnet).
     pub sample: u64,
-    /// Wert in der Einheit des Ziels (nicht normalisiert), siehe [`PlanTarget`].
+    /// Wert in der Einheit des Ziels (bei Inserts normalisiert), siehe [`PlanTarget`].
     pub value: f32,
     /// Verlauf von diesem Punkt zum naechsten, dieselben Formeln wie im Modell
     /// (`PointCurve::shape`).
@@ -423,6 +507,8 @@ pub struct PlanLane {
     pub id: u32,
     pub target: PlanTarget,
     pub points: Box<[PlanPoint]>,
+    /// Abbildung auf den Parameter, nur bei Insert Zielen. Fehlt sie dort, ist die Lane wirkungslos.
+    pub scale: Option<ParamScale>,
 }
 
 /// Kurvenform einer Blende des Plans (spiegelt `rustdaw_model::FadeCurve`, damit der Plan kein
@@ -575,8 +661,9 @@ pub struct Plan {
     /// jede Spur vor dem Bus, in den sie ausgibt, sonst nach Index (aus `graph::Graph`). Berechnet
     /// [`Plan::normalize`] auf der Sendeseite, die Engine rechnet nichts davon im Audio Thread.
     pub mix_order: Vec<usize>,
-    /// Automation Lanes fuer Pegel und Pan der Spuren (ADR 0040), hoechstens
-    /// [`PLAN_MAX_LANES`]. Pro Ziel gilt die erste Lane (sorgt [`Plan::normalize`] fuer).
+    /// Automation Lanes (ADR 0040) fuer Pegel, Pan, Mute, Sends, Master und Insert Parameter,
+    /// hoechstens [`PLAN_MAX_LANES`]. Pro Ziel gilt die erste Lane (sorgt [`Plan::normalize`]
+    /// fuer).
     pub lanes: Vec<PlanLane>,
 }
 
@@ -663,8 +750,9 @@ impl Plan {
     }
 
     /// Lanes stimmig machen, siehe [`Plan::normalize`]: Lanes auf eine Spur, die es nicht gibt
-    /// oder die keinen Bus hat (ab `PLAN_MIX_TRACKS`), fallen weg, ebenso Lanes ohne brauchbaren
-    /// Punkt und jede weitere Lane auf dasselbe Ziel. Punkte mit nicht endlichem Wert fallen weg,
+    /// oder die keinen Bus hat (ab `PLAN_MIX_TRACKS`), fallen weg, ebenso Lanes auf einen Send
+    /// Platz oder Insert Platz ausserhalb, einen Parameter jenseits der Art, Insert Lanes ohne
+    /// [`ParamScale`], Lanes ohne brauchbaren Punkt und jede weitere Lane auf dasselbe Ziel. Punkte mit nicht endlichem Wert fallen weg,
     /// die Werte werden auf den Bereich des Ziels begrenzt, die Punkte stabil nach Sample
     /// sortiert, bei gleichem Sample gewinnt der letzte. Mehr als [`PLAN_MAX_LANES`] Lanes werden
     /// gekuerzt.
@@ -672,7 +760,16 @@ impl Plan {
         let mixed = self.tracks.len().min(PLAN_MIX_TRACKS);
         let mut taken: Vec<PlanTarget> = Vec::with_capacity(self.lanes.len().min(PLAN_MAX_LANES));
         self.lanes.retain_mut(|lane| {
-            if lane.target.track() >= mixed || taken.len() >= PLAN_MAX_LANES {
+            let on_missing = lane.target.track().is_some_and(|t| t >= mixed);
+            let insert = matches!(
+                lane.target,
+                PlanTarget::Insert { .. } | PlanTarget::MasterInsert { .. }
+            );
+            if on_missing
+                || !lane.target.is_valid()
+                || insert != lane.scale.is_some()
+                || taken.len() >= PLAN_MAX_LANES
+            {
                 return false;
             }
             let (lo, hi) = lane.target.range();
@@ -1393,6 +1490,7 @@ mod tests {
                     curve: PointCurve::Linear,
                 })
                 .collect(),
+            scale: None,
         }
     }
 
@@ -1460,10 +1558,126 @@ mod tests {
             p.lanes
                 .push(lane(1000 + t as u32, PlanTarget::TrackPan(t), &[(0, 0.0)]));
         }
-        // Mit Pegel und Pan sind es hoechstens 2 * `PLAN_MIX_TRACKS` = 128 Ziele, die Grenze von
-        // 256 greift erst, wenn Mute, Sends und Inserts dazukommen (Schritt 3).
+        // Pegel und Pan allein sind hoechstens 2 * `PLAN_MIX_TRACKS` = 128 Ziele.
         p.normalize();
         assert_eq!(p.lanes.len(), 2 * PLAN_MIX_TRACKS);
         assert!(p.lanes.len() <= PLAN_MAX_LANES);
+    }
+
+    #[test]
+    fn normalize_cuts_the_lanes_at_the_cap_and_keeps_the_first() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); PLAN_MIX_TRACKS];
+        let mut id = 0;
+        // 64 Spuren mit Pegel, Pan, Mute und zehn Sends: 832 verschiedene Ziele.
+        for t in 0..PLAN_MIX_TRACKS {
+            let mut targets = vec![
+                PlanTarget::TrackVolume(t),
+                PlanTarget::TrackPan(t),
+                PlanTarget::TrackMute(t),
+            ];
+            targets.extend((0..MAX_SENDS as u8).map(|slot| PlanTarget::Send { track: t, slot }));
+            for target in targets {
+                p.lanes.push(lane(id, target, &[(0, 0.0)]));
+                id += 1;
+            }
+        }
+        assert!(p.lanes.len() > PLAN_MAX_LANES);
+        p.normalize();
+        assert_eq!(p.lanes.len(), PLAN_MAX_LANES);
+        let ids: Vec<u32> = p.lanes.iter().map(|l| l.id).collect();
+        assert_eq!(ids, (0..PLAN_MAX_LANES as u32).collect::<Vec<_>>());
+    }
+
+    fn scale() -> ParamScale {
+        let d = ParamDescriptor::new(rustdaw_model::ParamId(0), "p", 0.0, 10.0, 5.0).unwrap();
+        ParamScale::new(Arc::new(d), 0.0)
+    }
+
+    #[test]
+    fn normalize_checks_send_slots_insert_targets_and_scales() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default(); 2];
+        let eq = InsertKind::Eq;
+        let insert = |track, slot, param, kind| PlanTarget::Insert {
+            track,
+            slot,
+            param,
+            kind,
+        };
+        let with_scale = |id, target| {
+            let mut l = lane(id, target, &[(0, 0.5)]);
+            l.scale = Some(scale());
+            l
+        };
+        p.lanes = vec![
+            lane(1, PlanTarget::Send { track: 0, slot: 9 }, &[(0, 0.0)]),
+            lane(2, PlanTarget::Send { track: 0, slot: 10 }, &[(0, 0.0)]),
+            lane(3, PlanTarget::Send { track: 2, slot: 0 }, &[(0, 0.0)]),
+            with_scale(4, insert(0, 0, 19, eq)),
+            with_scale(5, insert(0, 0, 20, eq)),
+            with_scale(6, insert(0, 10, 0, eq)),
+            with_scale(7, insert(5, 0, 0, eq)),
+            lane(8, insert(1, 0, 0, eq), &[(0, 0.5)]),
+            with_scale(
+                9,
+                PlanTarget::MasterInsert {
+                    slot: 9,
+                    param: 1,
+                    kind: InsertKind::Limiter,
+                },
+            ),
+            with_scale(
+                10,
+                PlanTarget::MasterInsert {
+                    slot: 9,
+                    param: 2,
+                    kind: InsertKind::Limiter,
+                },
+            ),
+            lane(11, PlanTarget::MasterVolume, &[(0, 100.0)]),
+            // Eine Skala an einer Pegel Lane ist falsch.
+            with_scale(12, PlanTarget::TrackVolume(0)),
+        ];
+        p.normalize();
+        let ids: Vec<u32> = p.lanes.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![1, 4, 9, 11]);
+        let master = p.lanes.last().unwrap();
+        assert_eq!(master.points[0].value, LANE_MASTER_MAX_DB);
+    }
+
+    #[test]
+    fn normalize_limits_mute_and_insert_values_to_the_unit_range() {
+        let mut p = Plan::new(1, 48_000);
+        p.tracks = vec![PlanTrack::default()];
+        let mut ins = lane(
+            2,
+            PlanTarget::Insert {
+                track: 0,
+                slot: 0,
+                param: 0,
+                kind: InsertKind::Delay,
+            },
+            &[(0, -3.0), (10, 7.0)],
+        );
+        ins.scale = Some(scale());
+        p.lanes = vec![
+            lane(1, PlanTarget::TrackMute(0), &[(0, -1.0), (10, 9.0)]),
+            ins,
+        ];
+        p.normalize();
+        for l in &p.lanes {
+            let v: Vec<f32> = l.points.iter().map(|q| q.value).collect();
+            assert_eq!(v, vec![0.0, 1.0], "lane {}", l.id);
+        }
+    }
+
+    #[test]
+    fn param_scale_maps_through_the_descriptor_and_takes_the_offset_off() {
+        let s = scale();
+        assert_eq!((s.value(0.0), s.value(0.5), s.value(1.0)), (0.0, 5.0, 10.0));
+        assert_eq!(s.value(f32::NAN), 5.0, "NaN gibt den Standardwert");
+        let shifted = ParamScale::new(s.descriptor.clone(), 1.0);
+        assert_eq!(shifted.value(0.0), -1.0);
     }
 }

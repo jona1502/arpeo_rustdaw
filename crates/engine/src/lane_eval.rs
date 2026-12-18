@@ -4,6 +4,7 @@
 //! den Werten in der Einheit des Ziels. Reine Funktion, keine Allokation, keine Panics.
 
 use crate::plan::PlanPoint;
+use rustdaw_model::PointCurve;
 
 /// So viele Punkte schiebt der Cursor vorwaerts, bevor die Binaersuche uebernimmt. Im Normalfall
 /// (Wiedergabe von Block zu Block) reicht ein Schritt.
@@ -62,11 +63,58 @@ pub(crate) fn lane_value(points: &[PlanPoint], cursor: &mut usize, sample: u64) 
     Some(a.value + (b.value - a.value) * a.curve.shape(t))
 }
 
+/// Wie [`lane_value`], aber der Wert **vor** `sample`, wenn dort eine Stufe liegt: endet am
+/// Sample genau ein `Hold` Abschnitt, gilt noch dessen Wert, nicht der neue Punkt. So endet ein
+/// Stueck, das vor einer Stufe aufhoert, auf dem alten Wert, und die Stufe beginnt mit dem
+/// naechsten Stueck. Ohne Stufe am Sample dasselbe wie [`lane_value`].
+pub(crate) fn lane_value_before(
+    points: &[PlanPoint],
+    cursor: &mut usize,
+    sample: u64,
+) -> Option<f32> {
+    let value = lane_value(points, cursor, sample)?;
+    // Nach `lane_value` zeigt der Cursor auf den linken Punkt, bei einem Treffer auf den Punkt
+    // selbst.
+    let i = *cursor;
+    if i > 0
+        && let (Some(a), Some(before)) = (points.get(i), points.get(i - 1))
+        && a.sample == sample
+        && before.curve == PointCurve::Hold
+    {
+        return Some(before.value);
+    }
+    Some(value)
+}
+
+/// Erstes Sample im Bereich `(pos, limit)`, an dem die Lane springt: der Punkt am Ende eines
+/// `Hold` Abschnitts oder, mit `every_point`, jeder Punkt (Stufen Lanes wie Mute). `None`, wenn
+/// im Bereich keine Stufe liegt. Binaersuche plus Schritte bis `limit`, keine Allokation.
+///
+/// Vor dem ersten Punkt gilt dessen Wert, dort springt nichts.
+pub(crate) fn next_step(
+    points: &[PlanPoint],
+    pos: u64,
+    limit: u64,
+    every_point: bool,
+) -> Option<u64> {
+    let first = points.partition_point(|p| p.sample <= pos).max(1);
+    for i in first..points.len() {
+        let (Some(p), Some(before)) = (points.get(i), points.get(i - 1)) else {
+            break;
+        };
+        if p.sample >= limit {
+            break;
+        }
+        if every_point || before.curve == PointCurve::Hold {
+            return Some(p.sample);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::PointCurve;
-
     fn p(sample: u64, value: f32, curve: PointCurve) -> PlanPoint {
         PlanPoint {
             sample,
@@ -142,5 +190,49 @@ mod tests {
         assert_eq!(c, 2);
         lane_value(&pts, &mut c, 120);
         assert_eq!(c, 0);
+    }
+
+    #[test]
+    fn value_before_a_hold_step_is_the_old_value() {
+        let pts = lane();
+        let mut c = 0;
+        // Der Hold Abschnitt 200..300 endet bei 300: davor gilt 3.0, ab 300 gilt 2.0.
+        assert_eq!(lane_value_before(&pts, &mut c, 300), Some(3.0));
+        assert_eq!(lane_value(&pts, &mut c, 300), Some(2.0));
+        // Ohne Stufe am Sample dasselbe wie `lane_value`.
+        assert_eq!(lane_value_before(&pts, &mut c, 200), Some(3.0));
+        assert_eq!(lane_value_before(&pts, &mut c, 150), Some(2.0));
+        assert_eq!(lane_value_before(&pts, &mut c, 400), Some(0.0));
+        assert_eq!(lane_value_before(&pts, &mut c, 0), Some(1.0));
+        assert_eq!(lane_value_before(&[], &mut c, 5), None);
+    }
+
+    #[test]
+    fn next_step_finds_the_end_of_a_hold_segment() {
+        let pts = lane();
+        assert_eq!(next_step(&pts, 0, 1000, false), Some(300));
+        assert_eq!(next_step(&pts, 250, 1000, false), Some(300));
+        // Genau auf der Stufe: die ist schon erreicht, es zaehlt nur, was dahinter liegt.
+        assert_eq!(next_step(&pts, 300, 1000, false), None);
+        assert_eq!(
+            next_step(&pts, 0, 300, false),
+            None,
+            "limit ist ausgeschlossen"
+        );
+        assert_eq!(next_step(&pts, 0, 301, false), Some(300));
+        assert_eq!(next_step(&[], 0, 100, true), None);
+    }
+
+    #[test]
+    fn next_step_of_a_step_lane_stops_at_every_point_but_not_before_the_first() {
+        let pts = lane();
+        assert_eq!(next_step(&pts, 0, 1000, true), Some(200));
+        assert_eq!(next_step(&pts, 200, 1000, true), Some(300));
+        assert_eq!(next_step(&pts, 399, 1000, true), Some(400));
+        assert_eq!(next_step(&pts, 400, 1000, true), None);
+        // Vor dem ersten Punkt ist nichts zu schalten, auch nicht an ihm.
+        assert_eq!(next_step(&pts, 0, 101, true), None);
+        let one = [p(50, 1.0, PointCurve::Hold)];
+        assert_eq!(next_step(&one, 0, 1000, true), None);
     }
 }

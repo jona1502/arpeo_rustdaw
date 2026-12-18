@@ -22,8 +22,8 @@
 //!   von Audio und MIDI Spuren, nur auf Bus Spuren, die es gibt (nie auf die Spur selbst). Alles
 //!   andere fällt weg. Ein stummer Send bleibt mit Pegel 0 im Plan, so ist Mute ein Live Wert.
 //!   Das Panorama des Sends gibt es in der Engine nicht (ADR 0046).
-//! * Automation Lanes (`Track::lanes`) für Pegel und Pan werden zu `Plan::lanes`, siehe
-//!   [`crate::plan_lanes`].
+//! * Automation Lanes (`Track::lanes`, `Project::master_lanes`) für Pegel, Pan, Mute, Sends,
+//!   Master und Insert Parameter werden zu `Plan::lanes`, siehe [`crate::plan_lanes`].
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
 //!   Generation meldet, baut die app den Plan neu.
 //! * MIDI Clips (Schritt 6) werden zu Noten Ereignissen: Beginn des Clips plus Tick der Note,

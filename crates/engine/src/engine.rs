@@ -658,7 +658,11 @@ impl Engine {
         match target {
             InsertTarget::Track(i) => self.inserts.get_mut(i),
             InsertTarget::Plan(c) => self.playback.chain_mut(c),
-            InsertTarget::Master => Some(&mut self.master_inserts),
+            InsertTarget::Master => {
+                // Ein Befehl an die Master Kette kann Werte der Lanes ersetzt haben.
+                self.playback.invalidate_lanes();
+                Some(&mut self.master_inserts)
+            }
         }
     }
 
@@ -946,15 +950,29 @@ impl Engine {
                 br,
                 monitor,
                 (&mut *cl, &mut *cr),
+                &mut self.master_inserts,
                 &mut self.rx,
             );
             // Die Plan Spuren messen nach ihrem Fader, je Stueck wie die Spuren.
             self.playback.commit_meters(&mut self.meters, n);
             // NaN oder inf aus einem Sample soll den Begrenzer gar nicht erst erreichen.
-            for (dl, dr) in bl.iter_mut().zip(br.iter_mut()) {
-                let master = self.master_ramp.tick();
+            // Eine Master Lane (ADR 0040) ersetzt die Master Stufe: der Faktor laeuft linear
+            // vom Stand der Stufe zum Wert der Lane am Ende des Stuecks, danach steht die Stufe
+            // dort. Ohne Lane gilt die Rampe zu `self.master`.
+            let lane = self.playback.master_lane();
+            let start = self.master_ramp.get();
+            let inv = 1.0 / n.max(1) as f32;
+            for (k, (dl, dr)) in bl.iter_mut().zip(br.iter_mut()).enumerate() {
+                let master = match lane {
+                    Some(end) => start + (end - start) * (k as f32 * inv),
+                    None => self.master_ramp.tick(),
+                };
                 *dl = sanitize(*dl * master);
                 *dr = sanitize(*dr * master);
+            }
+            if let Some(end) = lane {
+                self.master_ramp.set_target(end);
+                self.master_ramp.snap();
             }
             // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
             self.master_inserts
