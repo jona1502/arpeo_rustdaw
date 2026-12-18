@@ -133,6 +133,17 @@ Entschieden: Die Website wird mit Next.js, TypeScript, Tailwind und React gebaut
 | Shop | Merchant of Record (Paddle oder Lemon Squeezy) | siehe Shop |
 | Tests | Vitest (Einheit), Playwright (Ende zu Ende) | |
 
+### Sprachen und Routing
+
+* **Entschieden (Dezember 2026): Deutsch und Englisch.** Pfadpräfix `/de/...` und `/en/...` für alle Seiten, umgesetzt mit dem Next.js `[lang]` Segment und `proxy.ts`, ohne zusätzliche Bibliothek
+* `/` und Pfade ohne Präfix leiten nach `Accept-Language` um: Deutsch nach `/de`, alles andere nach `/en`
+* Die Pfadnamen hinter dem Präfix sind in beiden Sprachen gleich (`/en/preise`). Übersetzte Adressen wurden bewusst nicht gebaut, weil sie Umleitungen und eine Pfadtabelle brauchen
+* Texte liegen in typisierten Wörterbüchern (`web/src/i18n/de.ts`, `en.ts`) mit demselben Typ, ein fehlender Schlüssel bricht die Typprüfung. Preise und Währung bleiben in allen Sprachen gleich
+* `<html lang>` je Sprache, hreflang Alternativen und kanonische Adresse je Seite, Sprachumschalter im Kopf bleibt auf der aktuellen Seite
+* Roadmap bleibt nur auf Deutsch (Quelle `docs/project/ROADMAP.md`), `/en/roadmap` zeigt sie mit Hinweis ohne maschinelle Übersetzung
+* Docs (MDX) gibt es je Sprache als eigene Datei unter `web/src/content/docs/`
+* Rechtstexte (Impressum, Datenschutz) sind Platzhalter. Die verbindliche Fassung ist deutsch, eine englische ist eine Übersetzung und vor Veröffentlichung rechtlich zu prüfen
+
 ### Inhalte: MDX
 
 * Docs, News und Changelog liegen als MDX Dateien im Repository und gehen durch Pull Requests wie Code
