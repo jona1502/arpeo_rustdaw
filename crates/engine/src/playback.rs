@@ -341,6 +341,7 @@ impl Playback {
     /// `monitor` ist der Eingang des Monitorings fuer dieselben Frames (siehe `monitor`), dazu die Live Noten des Stuecks.
     /// Die Klicks des Metronoms gehen nicht dorthin, sondern in `cl` und `cr` (additiv): die
     /// Engine legt sie erst hinter dem Master Abgriff dazu, damit die Lautheit sie nicht misst.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render(
         &mut self,
         playing: bool,
@@ -428,11 +429,9 @@ impl Playback {
             if playing
                 && let Some(plan) = self.plan.as_deref()
                 && plan.sample_rate == self.rate
-                && let Some(step) = self.mixer.next_step(
-                    plan,
-                    self.pos,
-                    self.pos.saturating_add(len as u64),
-                )
+                && let Some(step) =
+                    self.mixer
+                        .next_step(plan, self.pos, self.pos.saturating_add(len as u64))
             {
                 len = len.min(
                     usize::try_from(step.saturating_sub(self.pos))

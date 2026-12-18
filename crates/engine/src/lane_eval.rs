@@ -214,7 +214,11 @@ mod tests {
         assert_eq!(next_step(&pts, 250, 1000, false), Some(300));
         // Genau auf der Stufe: die ist schon erreicht, es zaehlt nur, was dahinter liegt.
         assert_eq!(next_step(&pts, 300, 1000, false), None);
-        assert_eq!(next_step(&pts, 0, 300, false), None, "limit ist ausgeschlossen");
+        assert_eq!(
+            next_step(&pts, 0, 300, false),
+            None,
+            "limit ist ausgeschlossen"
+        );
         assert_eq!(next_step(&pts, 0, 301, false), Some(300));
         assert_eq!(next_step(&[], 0, 100, true), None);
     }

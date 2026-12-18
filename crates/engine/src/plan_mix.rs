@@ -60,10 +60,10 @@
 
 use crate::engine::PARAM_RAMP_MS;
 use crate::insert::InsertChain;
+use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
 use crate::meter::{ChunkStats, MeterWriter};
 use crate::notes::NOTE_BLOCK;
-use crate::insert::InsertKind;
 use crate::plan::{
     LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_LANES, Plan, PlanTarget, PlanTrack,
 };
@@ -159,8 +159,13 @@ pub(crate) struct PlanMixer {
     /// Pan Lane je Spur im laufenden Stueck: Pan am Anfang und am Ende des Stuecks.
     lane_pan: Box<[Option<(f32, f32)>]>,
     /// Fader Verlauf je Spur im laufenden Stueck, wenn eine Lane sie fuehrt: Faktor links und
-    /// rechts am Anfang und am Ende (nach Mute und Solo).
+    /// rechts am Anfang und am Ende (ohne Mute und Solo, das macht `gates`).
     sweep: Box<[Option<Sweep>]>,
+    /// Tor je Spur (1 hoerbar, 0 stumm) als Rampe ueber `PARAM_RAMP_MS`: gilt nur, solange eine
+    /// Lane die Spur fuehrt (`sweep`), sonst steckt Mute und Solo im Fader und das Tor folgt nur.
+    gates: Box<[Ramp]>,
+    /// Laenge der Rampen in Frames.
+    ramp_len: u32,
     /// Mute Lane je Spur im laufenden Stueck: stumm oder nicht.
     lane_mute: Box<[Option<bool>]>,
     /// Pegel Lane je Send Platz (`MAX_SENDS` je Spur hintereinander) im laufenden Stueck: dB am
@@ -216,6 +221,8 @@ impl PlanMixer {
             lane_gain: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             lane_pan: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             sweep: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
+            gates: vec![Ramp::new(1.0, ramp); PLAN_MIX_TRACKS].into_boxed_slice(),
+            ramp_len: ramp,
             lane_mute: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             lane_send: vec![None; PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
             master_gain: None,
@@ -269,10 +276,7 @@ impl PlanMixer {
                     let index = track
                         .checked_mul(MAX_SENDS)
                         .and_then(|i| i.checked_add(usize::from(slot)));
-                    set_first(
-                        index.and_then(|i| self.lane_send.get_mut(i)),
-                        (v0, v1),
-                    );
+                    set_first(index.and_then(|i| self.lane_send.get_mut(i)), (v0, v1));
                 }
                 PlanTarget::MasterVolume => set_first(Some(&mut self.master_gain), (v0, v1)),
                 PlanTarget::Insert {
@@ -507,31 +511,43 @@ impl PlanMixer {
                 self.lane_gain.get(i).copied().flatten(),
                 self.lane_pan.get(i).copied().flatten(),
             );
+            let was_sweep = self.sweep.get(i).is_some_and(Option::is_some);
+            let mut sweep = None;
             let (gl, gr) = match plan.tracks.get(i) {
-                Some(t) if audible => match lanes {
-                    (None, None) => pan_gains(t.pan, t.gain),
-                    // Das Ziel ist der Endwert, der Fader laeuft ueber das Stueck dorthin.
-                    (g, p) => lane_factors(t, g, p).1,
-                },
+                // Eine Lane fuehrt die Spur: der Fader laeuft ueber das Stueck vom Stand zum
+                // Endwert der Lane. Mute und Solo wirken ueber das Tor, nicht ueber den Fader,
+                // sonst spraenge ein kurzes Stueck (Stufe kurz vor dem Blockende) hart.
+                Some(t) if lanes != (None, None) => {
+                    let (first, end) = lane_factors(t, lanes.0, lanes.1);
+                    // Anfang: wo der Fader steht. Hatte die Spur im letzten Stueck keinen
+                    // Inhalt, springt er auf den Wert der Lane (wie bei den festen Werten).
+                    let start = if had_content {
+                        (fl.get(), fr.get())
+                    } else {
+                        first
+                    };
+                    sweep = Some(Sweep {
+                        left: (start.0, end.0),
+                        right: (start.1, end.1),
+                    });
+                    end
+                }
+                Some(t) if audible => pan_gains(t.pan, t.gain),
                 _ => (0.0, 0.0),
             };
-            let mut sweep = None;
-            if let Some(t) = plan.tracks.get(i)
-                && lanes != (None, None)
-            {
-                // Anfang: wo der Fader steht. Hatte die Spur im letzten Stueck keinen Inhalt,
-                // springt er auf den Wert der Lane (wie bei den festen Werten).
-                let start = if had_content {
-                    (fl.get(), fr.get())
-                } else if audible {
-                    lane_factors(t, lanes.0, lanes.1).0
-                } else {
-                    (0.0, 0.0)
-                };
-                sweep = Some(Sweep {
-                    left: (start.0, gl),
-                    right: (start.1, gr),
-                });
+            if let Some(gate) = self.gates.get_mut(i) {
+                if was_sweep && sweep.is_none() {
+                    // Die Lane endet: der Fader uebernimmt das Tor, sonst spraenge er von stumm
+                    // auf den Wert der Spur.
+                    let g = gate.get();
+                    *fl = Ramp::new(fl.get() * g, self.ramp_len);
+                    *fr = Ramp::new(fr.get() * g, self.ramp_len);
+                }
+                gate.set_target(if audible { 1.0 } else { 0.0 });
+                // Ohne Lane steckt Mute und Solo im Fader, das Tor folgt nur.
+                if sweep.is_none() || !had_content {
+                    gate.snap();
+                }
             }
             if let Some(slot) = self.sweep.get_mut(i) {
                 *slot = sweep;
@@ -667,6 +683,8 @@ impl PlanMixer {
             lane_gain: _,
             lane_pan: _,
             sweep,
+            gates,
+            ramp_len: _,
             lane_mute: _,
             lane_send: _,
             master_gain: _,
@@ -770,7 +788,14 @@ impl PlanMixer {
                 else {
                     continue; // kann nicht vorkommen
                 };
-                apply_fader(bl, br, fl, fr, stats, sweep.get(i).copied().flatten());
+                let gate = gates.get_mut(i);
+                apply_fader(
+                    bl,
+                    br,
+                    (fl, fr),
+                    stats,
+                    sweep.get(i).copied().flatten().zip(gate),
+                );
             }
             match target {
                 None => {
@@ -836,17 +861,16 @@ fn hold_frames(ms: f32, frames_per_ms: f32) -> u32 {
 ///
 /// Mit `sweep` (eine Lane fuehrt die Spur) laeuft der Faktor linear vom Anfangs zum Endwert: der
 /// erste Frame hat den Anfangswert, der Endwert gilt im ersten Frame des naechsten Stuecks (das
-/// den Endwert als Anfangswert nimmt). Danach steht die Rampe auf dem Endwert. Sonst geht sie
-/// ihren Weg.
+/// den Endwert als Anfangswert nimmt), dazu das Tor von Mute und Solo (eigene Rampe, nicht ans
+/// Stueck gebunden). Danach steht die Rampe auf dem Endwert. Sonst geht sie ihren Weg.
 fn apply_fader(
     bl: &mut [f32],
     br: &mut [f32],
-    fl: &mut Ramp,
-    fr: &mut Ramp,
+    (fl, fr): (&mut Ramp, &mut Ramp),
     stats: &mut ChunkStats,
-    sweep: Option<Sweep>,
+    sweep: Option<(Sweep, &mut Ramp)>,
 ) {
-    let Some(sweep) = sweep else {
+    let Some((sweep, gate)) = sweep else {
         for (l, r) in bl.iter_mut().zip(br.iter_mut()) {
             *l *= fl.tick();
             *r *= fr.tick();
@@ -859,8 +883,9 @@ fn apply_fader(
     let ((l0, l1), (r0, r1)) = (sweep.left, sweep.right);
     for (k, (l, r)) in bl.iter_mut().zip(br.iter_mut()).enumerate() {
         let x = k as f32 * inv;
-        *l *= l0 + (l1 - l0) * x;
-        *r *= r0 + (r1 - r0) * x;
+        let g = gate.tick();
+        *l *= (l0 + (l1 - l0) * x) * g;
+        *r *= (r0 + (r1 - r0) * x) * g;
         stats.add(*l, *r);
     }
     fl.set_target(l1);
