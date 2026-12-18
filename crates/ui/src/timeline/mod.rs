@@ -41,6 +41,7 @@ pub mod slip;
 pub mod split;
 pub mod spot;
 pub mod stretch;
+pub mod tempolane;
 pub mod toolstrip;
 pub mod transients;
 pub mod view;
