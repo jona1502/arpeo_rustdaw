@@ -12,7 +12,7 @@ use rustdaw_model::{AutoLane, ClipId, Project, Rgb, Tick, Track, TrackId, TrackK
 use rustdaw_protocol::Event;
 
 use super::lane_rows::LanesShown;
-use super::track_list::{ListRow, list_rows, list_rows_with};
+use super::track_list::{ListRow, list_rows_with};
 use crate::chrome::time_display::step_to_tick;
 use crate::design::{HEADER_H, RULER_H, TRACK_HEADER_H};
 use crate::timeline::rows::RowHeights;
@@ -174,7 +174,7 @@ mod tests {
     use crate::chrome::time_display::{format_position, step_to_tick};
     use crate::design::TRACK_ROW_H;
     use crate::song::demo::demo_project;
-    use crate::song::track_list::list_tracks;
+    use crate::song::track_list::{list_rows, list_tracks};
     use crate::timeline::geometry::{max_scroll_y, row_top, rows_view_h};
     use rustdaw_model::AutoLane;
 
@@ -765,5 +765,13 @@ mod tests {
         assert_eq!(blocks.len(), plain.len(), "ein Block je Zeile ohne Lanes");
         assert_eq!(blocks.total(), full.total(), "gleiche Gesamthöhe");
         assert!((&blocks).height(0) > (&plain).height(0));
+        // Die Lücke zwischen zwei Spuren liegt an der Grenze des Blocks, nie mitten in seinen
+        // Automation Zeilen: eine Höhe knapp über dem Ende von Drums samt Lanes ist Lücke 1.
+        use crate::song::track_ops::nearest_gap;
+        let drums_block = (&blocks).height(0);
+        let rows = plain.len();
+        assert_eq!(nearest_gap(drums_block - 1.0, &blocks, rows), 1);
+        assert_eq!(nearest_gap(1.0, &blocks, rows), 0);
+        assert_eq!(nearest_gap(drums_block + 1.0, &blocks, rows), 1);
     }
 }

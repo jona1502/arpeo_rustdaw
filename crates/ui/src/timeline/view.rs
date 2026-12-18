@@ -56,7 +56,7 @@ use super::arrange::{
     initial_text, next_section_name, plan_section,
 };
 use super::autolane_edit::LaneEdit;
-use super::canvas::{TimelineInput, timeline_canvas};
+use super::canvas::{LaneTip, TimelineInput, timeline_canvas};
 use super::chordlane::header_height;
 use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
@@ -101,6 +101,7 @@ use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
 
+mod autolane;
 mod chordlane;
 mod fade;
 mod gain;
@@ -281,6 +282,12 @@ enum MenuTarget {
     TempoPoint(Tick),
     /// Taktart ab diesem Takt (Tempo Spur).
     TempoSig(u32),
+    /// Eine Automation Lane: Punkt, Segment oder leere Stelle unter dem Zeiger.
+    Lane {
+        track: TrackId,
+        lane: LaneId,
+        hit: crate::timeline::autolane::Hit,
+    },
     /// Ein Clip. `playhead` und `split` (gerasteter Tick unter dem Zeiger) gelten für den
     /// Moment des Rechtsklicks, damit das Menü beim Zeichnen nicht springt.
     Clip {
@@ -405,6 +412,12 @@ pub struct TimelineView {
     /// Höhe der Master Spur unter dem Kopf (leere Spur, bündig zur Zeile der Spurliste), 0 wenn
     /// sie aus ist.
     master_lane_h: f32,
+    /// Gewählte Punkte einer Automation Lane (Lane und Ticks), Zustand der Ansicht.
+    lane_sel: Option<(LaneId, Vec<Tick>)>,
+    /// Laufender Zug in einer Automation Zeile.
+    lane_drag: Option<autolane::LaneDrag>,
+    /// Wert unter dem Zeiger in einer Automation Zeile.
+    lane_hover: Option<(LaneId, LaneTip)>,
     /// Die Tempo Spur ist an.
     tempo_on: bool,
     /// Laufender Zug an einem Tempo Punkt, die Karte des Projekts bleibt bis zum Loslassen.
@@ -521,6 +534,9 @@ impl TimelineView {
             transient_map: Arc::new(TransientMap::default()),
             quantize_pct: DEFAULT_STRENGTH,
             master_lane_h: 0.0,
+            lane_sel: None,
+            lane_drag: None,
+            lane_hover: None,
             tempo_on: false,
             tempo_drag: None,
             chord_on: false,
@@ -591,6 +607,8 @@ impl TimelineView {
     pub fn set_project(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         self.drag.cancel();
         self.tempo_drag = None;
+        self.lane_drag = None;
+        self.lane_hover = None;
         self.peaks.borrow_mut().retain_clips(|id| {
             project
                 .tracks
@@ -601,6 +619,7 @@ impl TimelineView {
         // Die Songlänge folgt den Clips, die Wiedergabe schleift am Ende des letzten.
         self.clock.set_song_len(song_length(&project));
         self.project = project;
+        self.retain_lane_selection();
         self.scroll_y = self.clamped_scroll(self.scroll_y);
         cx.notify();
     }
@@ -1029,9 +1048,15 @@ impl TimelineView {
             || self.marker_drag.is_some()
             || self.loop_drag.is_some()
             || self.tempo_drag.is_some()
+            || self.lane_drag.is_some()
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.lane_drag.is_some() {
+            self.sync_width();
+            self.on_lane_move(event, cx);
+            return;
+        }
         if self.tempo_drag.is_some() {
             self.sync_width();
             self.on_tempo_move(event, cx);
@@ -1121,7 +1146,8 @@ impl TimelineView {
         let gain_hover = self.update_gain_hover(x, y);
         let fade_hover = self.update_fade_hover(x, y);
         let chord_hover = self.update_chord_hover(x, y);
-        if edge != self.hover_edge || gain_hover || fade_hover || chord_hover {
+        let lane_hover = self.update_lane_hover(x, y);
+        if edge != self.hover_edge || gain_hover || fade_hover || chord_hover || lane_hover {
             self.hover_edge = edge;
             cx.notify();
         }
@@ -1130,6 +1156,10 @@ impl TimelineView {
     /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Strg beim Loslassen
     /// macht aus dem Verschieben eine Kopie.
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.lane_drag.is_some() {
+            self.finish_lane_drag(event.modifiers.shift, cx);
+            return;
+        }
         if self.tempo_drag.is_some() {
             self.finish_tempo_drag(cx);
             return;
@@ -1175,6 +1205,10 @@ impl TimelineView {
     /// Löscht die gewählten Clips in einem Schritt.
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
         if self.drag.is_dragging() {
+            return;
+        }
+        // Gewählte Punkte einer Automation Lane gehen vor.
+        if self.delete_lane_points(cx) {
             return;
         }
         match self.selection.ids() {
@@ -1312,6 +1346,10 @@ impl TimelineView {
         // Ein Klick außerhalb der Eingabe übernimmt sie.
         self.commit_editing(cx);
         let (x, y) = self.local(event.position);
+        // Ein Klick außerhalb der Automation Zeilen hebt die Wahl der Punkte auf.
+        if self.lane_row_at(y).is_none() {
+            self.lane_sel = None;
+        }
         // Die Master Spur ist leer: ein Klick darin tut nichts.
         if self.is_master_lane(y) {
             cx.notify();
@@ -1341,6 +1379,12 @@ impl TimelineView {
             && let Some(id) = self.marker_at(x, y)
         {
             self.on_marker_down(id, x, event.click_count, window, cx);
+            cx.notify();
+            return;
+        }
+        // Eine Automation Zeile gehört ihren Punkten, Klicks dort erreichen keinen Clip.
+        if let Some(row) = self.lane_row_at(y) {
+            self.on_lane_down(event, row, x, y);
             cx.notify();
             return;
         }
@@ -1569,6 +1613,11 @@ impl TimelineView {
                 at: event.position,
                 target: MenuTarget::Marker(id),
             });
+            cx.notify();
+            return;
+        }
+        if let Some(row) = self.lane_row_at(y) {
+            self.on_lane_right(event, row, x, y);
             cx.notify();
             return;
         }
@@ -1997,6 +2046,7 @@ impl Render for TimelineView {
             transients: self.transient_on.then(|| self.transient_map.clone()),
             chords: self.chord_input(),
             tempo: self.tempo_input(),
+            lanes: self.lane_input(),
             frozen: self.frozen.clone(),
         };
         let t = self.theme;
@@ -2065,11 +2115,13 @@ impl Render for TimelineView {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered
                     && (this.hover_clip.is_some()
+                        || this.lane_hover.is_some()
                         || this.hover_handle
                         || this.hover_fade
                         || this.chord_hover.is_some())
                 {
                     this.chord_hover = None;
+                    this.lane_hover = None;
                     this.hover_clip = None;
                     this.hover_handle = false;
                     this.hover_fade = false;
@@ -2178,6 +2230,9 @@ impl Render for TimelineView {
                 MenuTarget::ChordLane => root.child(self.render_chord_menu(menu.at, cx)),
                 MenuTarget::TempoPoint(_) | MenuTarget::TempoSig(_) => {
                     root.child(self.render_tempo_menu(menu.at, menu.target, cx))
+                }
+                MenuTarget::Lane { track, lane, hit } => {
+                    root.child(self.render_lane_menu(menu.at, track, lane, hit, cx))
                 }
                 MenuTarget::Section(_) => root.child(self.render_menu(menu.at, cx)),
                 MenuTarget::Marker(_) => root.child(self.render_marker_menu(menu.at, cx)),
