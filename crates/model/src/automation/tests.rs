@@ -127,7 +127,10 @@ fn remove_point_returns_the_point() {
     let mut l = lane();
     l.insert_point(p(10, 0.5, PointCurve::Linear));
     assert_eq!(l.remove_point(Tick(5)), None);
-    assert_eq!(l.remove_point(Tick(10)), Some(p(10, 0.5, PointCurve::Linear)));
+    assert_eq!(
+        l.remove_point(Tick(10)),
+        Some(p(10, 0.5, PointCurve::Linear))
+    );
     assert!(l.points.is_empty());
 }
 

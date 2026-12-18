@@ -1,6 +1,6 @@
-# 0040 Automation (Vorschlag)
+# 0040 Automation
 
-Status: Vorschlag, **an Spur A zur Zustimmung**. Ändert `model` (neue Typen, Felder an `Track` und `Project`) und `protocol` (ein neuer Befehl, Protokoll Version 3). Baut auf [0010-song-data-model.md](0010-song-data-model.md), [0019-clip-playback.md](0019-clip-playback.md) (Plan als Schnappschuss) und [0024-graph-in-callback.md](0024-graph-in-callback.md) auf. Roadmap M4: "Automation Engine mit Kurven und den Modi Touch, Latch und Write" und "Tempo Automation" (Spur A), "Automation Spuren zum Zeichnen mit Punkten und Kurven" (Spur B).
+Status: Angenommen am 18.12.2026, vom Nutzer für beide Personen freigegeben. Ändert `model` (neue Typen, Felder an `Track` und `Project`) und `protocol` (ein neuer Befehl, Protokoll Version 3). Baut auf [0010-song-data-model.md](0010-song-data-model.md), [0019-clip-playback.md](0019-clip-playback.md) (Plan als Schnappschuss) und [0024-graph-in-callback.md](0024-graph-in-callback.md) auf. Roadmap M4: "Automation Engine mit Kurven und den Modi Touch, Latch und Write" und "Tempo Automation" (Spur A), "Automation Spuren zum Zeichnen mit Punkten und Kurven" (Spur B).
 
 ## Kontext
 
@@ -120,11 +120,15 @@ Automation Spuren (Spur B) als Zeilen unter der Spur: Auswahl des Ziels, Punkte 
 5. `ui`: Automation Zeilen, Edits, danach Aufnahme Modi (Spur B).
 6. Plugin Parameter (nach ADR 0023, Stufe 3).
 
-## Offen (Fragen an Spur A)
+## Entschieden (18.12.2026): wie vorgeschlagen
 
-* Sind normalisierte Werte im Modell richtig, oder lieber Einheiten (dB, Hz)? Normalisiert ist stabil gegen Bereichsänderungen, Einheiten sind lesbarer in Testdaten.
-* Blockweise mit Glättung statt sample genau: ausreichend für Fader, Pan und Filter? Für Gate und Sidechain Schwellen ja, für Choppy Effekte (schnelle Mute Muster) wird die Stufen Regel nötig, die schon vorgesehen ist.
-* `SetLaneOverride` (ein Befehl, Logik in der Oberfläche) oder drei Befehle (Touch Start, Touch Ende, Modus) mit Logik in der Engine? Erstes ist kleiner, zweites präziser bei hoher Last der Oberfläche.
-* Wo hängen Plugin Parameter: `ParamId` im Insert `Slot::Plugin` (heute nur `name`, `bypass`), oder eigener Typ? Hängt von ADR 0023 ab.
-* Obergrenze `PLAN_MAX_LANES` (Vorschlag 256) und was bei Überschreitung passiert.
-* Soll `mode` je Lane oder global je Spur gelten (wie in Pro Tools "Auto Mode")?
+* Werte im Modell sind normalisiert (0 bis 1). Entschieden: wie vorgeschlagen.
+* Blockweise Auswertung mit Glättung, Stufen Regel für `Hold` und Mute. Entschieden: wie vorgeschlagen.
+* Ein Befehl `SetLaneOverride`, Modus Logik in der Oberfläche. Entschieden: wie vorgeschlagen.
+* Plugin Parameter: `ParamId` je Insert, Details mit ADR 0023. Entschieden: wie vorgeschlagen.
+* `PLAN_MAX_LANES` ist 256, Überzählige entfallen mit Zähler (Engine, später). Entschieden: wie vorgeschlagen.
+* `mode` gilt je Lane. Entschieden: wie vorgeschlagen.
+
+## Umgesetzt
+
+Schritt 1 steht in `crates/model/src/automation/`. Kurvenformeln und Referenz Auswertung: `PointCurve::shape` und `AutoLane::value_at`. `Bend(b)` ist `t^(4^b)`.

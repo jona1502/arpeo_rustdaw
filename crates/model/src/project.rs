@@ -1,5 +1,6 @@
 //! Das Projekt: Tempo Karte, Spuren, Abschnitte und Akkorde.
 
+use crate::automation::{AutoLane, LaneId};
 use crate::id::{ClipId, SectionId, TrackId};
 use crate::time::{TempoMap, Tick};
 use crate::track::{INSERT_SLOTS, Rgb, Slot, Track};
@@ -58,9 +59,12 @@ pub struct Project {
     /// Insert Plätze A bis J des Masters, hinter der Summe aller Spuren. Ein Projekt ohne
     /// diese Angabe (älterer Stand) hat lauter freie Plätze, siehe [`Default`].
     pub master_inserts: [Slot; INSERT_SLOTS],
+    /// Automation Lanes des Masters (Pegel, Master Inserts), Standard leer.
+    pub master_lanes: Vec<AutoLane>,
     next_track: u32,
     next_clip: u32,
     next_section: u32,
+    next_lane: u32,
 }
 
 impl Project {
@@ -86,6 +90,20 @@ impl Project {
     /// Vergibt die nächste freie [`SectionId`], ab 0, sättigend.
     pub fn next_section_id(&mut self) -> SectionId {
         SectionId(take_id(&mut self.next_section))
+    }
+
+    /// Vergibt die nächste freie [`LaneId`], ab 0, sättigend.
+    pub fn next_lane_id(&mut self) -> LaneId {
+        LaneId(take_id(&mut self.next_lane))
+    }
+
+    /// Setzt beim Laden alle Aufnahme Modi (Touch, Latch, Write) der Lanes auf `Read`, damit
+    /// ein Projekt nie schreibend startet. `Off` bleibt.
+    pub fn normalise_lane_modes(&mut self) {
+        let tracks = self.tracks.iter_mut().flat_map(|t| t.lanes.iter_mut());
+        for lane in tracks.chain(self.master_lanes.iter_mut()) {
+            lane.normalise_mode();
+        }
     }
 
     /// Findet eine Spur über ihre Kennung.
@@ -172,6 +190,41 @@ mod tests {
         assert_eq!(project.next_track_id(), TrackId(u32::MAX));
         assert_eq!(project.next_clip_id(), ClipId(u32::MAX));
         assert_eq!(project.next_section_id(), SectionId(u32::MAX));
+    }
+
+    #[test]
+    fn lane_ids_are_handed_out_in_order_and_saturate() {
+        let mut project = Project::new("x");
+        assert_eq!(project.next_lane_id(), LaneId(0));
+        assert_eq!(project.next_lane_id(), LaneId(1));
+        project.next_lane = u32::MAX;
+        assert_eq!(project.next_lane_id(), LaneId(u32::MAX));
+        assert_eq!(project.next_lane_id(), LaneId(u32::MAX));
+    }
+
+    #[test]
+    fn new_project_and_track_have_no_lanes() {
+        let project = project_with_tracks(&[1]);
+        assert!(project.master_lanes.is_empty());
+        assert!(project.tracks.iter().all(|t| t.lanes.is_empty()));
+    }
+
+    #[test]
+    fn normalise_lane_modes_covers_tracks_and_master() {
+        use crate::automation::{AutoMode, AutoTarget};
+        let mut project = project_with_tracks(&[1]);
+        let mut a = AutoLane::new(LaneId(0), AutoTarget::TrackVolume(TrackId(1)));
+        a.mode = AutoMode::Latch;
+        let mut b = AutoLane::new(LaneId(1), AutoTarget::MasterVolume);
+        b.mode = AutoMode::Write;
+        let mut c = AutoLane::new(LaneId(2), AutoTarget::TrackPan(TrackId(1)));
+        c.mode = AutoMode::Off;
+        project.tracks[0].lanes = vec![a, c];
+        project.master_lanes = vec![b];
+        project.normalise_lane_modes();
+        assert_eq!(project.tracks[0].lanes[0].mode, AutoMode::Read);
+        assert_eq!(project.tracks[0].lanes[1].mode, AutoMode::Off);
+        assert_eq!(project.master_lanes[0].mode, AutoMode::Read);
     }
 
     #[test]
