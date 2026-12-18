@@ -31,21 +31,43 @@ pub struct Format {
 pub struct InputSink {
     producer: Producer<f32>,
     dropped: Arc<AtomicU64>,
+    /// Verlorene Samples, die als Stille nachgeholt werden, sobald im Ring wieder Platz ist.
+    /// Ohne sie rückte alles nach einem Verlust früher und die Aufnahme passte nicht mehr zur
+    /// Zeitleiste.
+    owed: usize,
 }
 
 impl InputSink {
     /// Legt einen Block interleaved Samples in den Ring und liefert, wie viele hineinpassten.
-    /// Der Rest geht verloren und wird gezählt.
+    /// Der Rest geht verloren und wird gezählt. Der Verlust wird später als Stille eingefügt
+    /// (zuerst, vor neuen Daten), damit die Dauer der Datei der der Aufnahme entspricht.
     pub fn push(&mut self, data: &[f32]) -> usize {
+        if self.owed > 0 {
+            let k = self.owed.min(self.producer.slots());
+            if k > 0
+                && let Ok(chunk) = self.producer.write_chunk_uninit(k)
+            {
+                chunk.fill_from_iter(std::iter::repeat_n(0.0f32, k));
+                self.owed -= k;
+            }
+            if self.owed > 0 {
+                // Noch kein Platz für die Stille: die neuen Daten gehen ebenfalls verloren.
+                let lost = data.len();
+                self.owed = self.owed.saturating_add(lost);
+                self.dropped.fetch_add(lost as u64, Ordering::Relaxed);
+                return 0;
+            }
+        }
         let n = data.len().min(self.producer.slots());
         if n > 0
             && let Ok(chunk) = self.producer.write_chunk_uninit(n)
         {
             chunk.fill_from_iter(data[..n].iter().copied());
         }
-        let lost = (data.len() - n) as u64;
+        let lost = data.len() - n;
         if lost > 0 {
-            self.dropped.fetch_add(lost, Ordering::Relaxed);
+            self.owed = self.owed.saturating_add(lost);
+            self.dropped.fetch_add(lost as u64, Ordering::Relaxed);
         }
         n
     }
@@ -57,16 +79,20 @@ impl InputSink {
 pub struct StartMark {
     tick: AtomicU64,
     input_micros: AtomicU64,
+    /// Wie weit der Ton bei diesem Callback hinter der Engine Position lag.
+    lag_micros: AtomicU64,
     set: AtomicBool,
 }
 
 impl StartMark {
-    /// Legt Songposition und Eingabe Latenz (Mikrosekunden) ab, nur beim ersten Mal.
-    pub fn set_once(&self, tick: Option<u64>, input_micros: u64) {
+    /// Legt Songposition, Eingabe Latenz und Ausgabe Lag (Mikrosekunden, siehe
+    /// [`crate::latency`]) ab, nur beim ersten Mal.
+    pub fn set_once(&self, tick: Option<u64>, input_micros: u64, lag_micros: u64) {
         if self.set.load(Ordering::Acquire) {
             return;
         }
         self.input_micros.store(input_micros, Ordering::Relaxed);
+        self.lag_micros.store(lag_micros, Ordering::Relaxed);
         self.tick.store(tick.unwrap_or(u64::MAX), Ordering::Relaxed);
         self.set.store(true, Ordering::Release);
     }
@@ -82,6 +108,13 @@ impl StartMark {
             return None;
         }
         Some(self.tick.load(Ordering::Relaxed)).filter(|&t| t != u64::MAX)
+    }
+
+    /// Ausgabe Lag in Mikrosekunden, `None` solange der erste Callback nicht lief.
+    pub fn lag_micros(&self) -> Option<u64> {
+        self.set
+            .load(Ordering::Acquire)
+            .then(|| self.lag_micros.load(Ordering::Relaxed))
     }
 
     /// Eingabe Latenz in Mikrosekunden, 0 ohne Angabe.
@@ -149,6 +182,7 @@ pub fn start(
         InputSink {
             producer,
             dropped: Arc::clone(&dropped),
+            owed: 0,
         },
         Recording {
             path: path.to_owned(),
@@ -304,11 +338,15 @@ mod tests {
     fn the_start_mark_keeps_the_first_values_only() {
         let mark = StartMark::default();
         assert_eq!((mark.tick(), mark.input_micros()), (None, 0));
-        mark.set_once(Some(960), 3_000);
-        mark.set_once(Some(2_000), 9_000);
+        mark.set_once(Some(960), 3_000, 7_000);
+        mark.set_once(Some(2_000), 9_000, 1);
         assert_eq!((mark.tick(), mark.input_micros()), (Some(960), 3_000));
+        assert_eq!(
+            (mark.lag_micros(), StartMark::default().lag_micros()),
+            (Some(7_000), None)
+        );
         let unread = StartMark::default();
-        unread.set_once(None, 4_000);
+        unread.set_once(None, 4_000, 0);
         assert_eq!((unread.tick(), unread.input_micros()), (None, 4_000));
         assert!(!StartMark::default().is_set());
         assert!(mark.is_set() && unread.is_set());
@@ -324,14 +362,13 @@ mod tests {
         };
         let (mut sink, rec) = start(&path, fmt, 1024).unwrap();
         let all: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.001).sin()).collect();
-        // Der Test ist ein Erzeuger, der wartet: ein Rest geht erneut hinein, nichts fällt weg.
+        // Der Test ist ein Erzeuger, der wartet: er schreibt erst, wenn der Block hineinpasst,
+        // nichts fällt weg.
         for block in all.chunks(256) {
-            let mut rest = block;
-            while !rest.is_empty() {
-                let n = sink.push(rest);
-                rest = &rest[n..];
+            while sink.producer.slots() < block.len() {
                 std::thread::sleep(std::time::Duration::from_micros(100));
             }
+            assert_eq!(sink.push(block), block.len());
         }
         let done = rec.finish().unwrap();
         let (spec, got) = read(&path);
@@ -414,6 +451,42 @@ mod tests {
         let (_, got) = read(&path);
         assert_eq!(got.len() as u64, done.frames);
         assert!(got.iter().all(|s| *s == 0.5));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_loss_is_filled_with_silence_so_later_audio_keeps_its_place() {
+        let dir = tmp("gap");
+        let path = dir.join("g.wav");
+        let fmt = Format {
+            channels: 1,
+            sample_rate: 48_000,
+        };
+        let (mut sink, rec) = start(&path, fmt, 8).unwrap();
+        // 8 Samples passen, 12 gehen verloren, dann ist der Ring leer zu räumen.
+        assert_eq!(sink.push(&[1.0; 20]), 8);
+        // Schreiber abwarten, bis der Ring frei ist.
+        while sink.producer.slots() < 8 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Zuerst die geschuldeten 12 Samples Stille (nur 8 passen), neue Daten gehen verloren.
+        assert_eq!(sink.push(&[2.0; 4]), 0);
+        while sink.producer.slots() < 8 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(sink.push(&[2.0; 4]), 0, "der Rest der Stille kommt zuerst");
+        while sink.producer.slots() < 8 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(sink.push(&[3.0; 4]), 4);
+        let done = rec.finish().unwrap();
+        let (_, got) = read(&path);
+        assert_eq!(got.len() as u64, done.frames);
+        // 8 Daten + 12 Lücke + 4 + 4 verlorene (zu Stille) + 4 Daten = 32, die Position der
+        // letzten Daten ist die der Zeitleiste: Samples 28..32.
+        assert_eq!(&got[28..], &[3.0; 4]);
+        assert!(got[8..28].iter().all(|s| *s == 0.0));
+        assert_eq!(got.len(), 32);
         let _ = std::fs::remove_dir_all(dir);
     }
 

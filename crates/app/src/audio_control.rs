@@ -20,7 +20,7 @@ use rustdaw_ui::chrome::AudioInfo;
 use crate::audio_conf::SYSTEM_DEFAULT;
 use crate::audio_conf::{self, AudioConf};
 use crate::bridge::{BridgeParts, EngineHandle, StallWatch, Started, start_output};
-use crate::buffer_watch::{BufferWatch, Verdict, fallback_notice};
+use crate::buffer_watch::{BufferWatch, SpeedWatch, Verdict, fallback_notice};
 use crate::input_channels::InputChannels;
 use crate::stream_host::{ConfigRange, Opened, SAFE_BUFFER, StreamPlan, step_up};
 use crate::system_audio::{self, Node, SystemNodes};
@@ -267,6 +267,8 @@ struct State {
     watch: StallWatch,
     /// Prüft, ob ein kleiner Puffer (16, 32) wirklich Blöcke liefert.
     proof: BufferWatch,
+    /// Prüft, dass die Engine nicht schneller rendert als die Zeit vergeht.
+    speed: SpeedWatch,
 }
 
 /// Die Steuerung der Ausgabe, wie die Oberfläche sie sieht.
@@ -312,10 +314,14 @@ impl AudioController {
             },
             watch: StallWatch::default(),
             proof: BufferWatch::default(),
+            speed: SpeedWatch::default(),
         };
         let mut state = state;
         if let Some(n) = running.buffer {
             state.proof.arm(n, Instant::now(), parts.health.blocks());
+            state
+                .speed
+                .arm(n, Instant::now(), parts.health.frames_rendered());
         }
         Self {
             parts,
@@ -449,7 +455,14 @@ impl AudioController {
             return;
         }
         let blocks = self.parts.health.blocks();
-        if let Verdict::Failed(failed) = state.proof.check(now, blocks) {
+        let mut verdict = state.proof.check(now, blocks);
+        if verdict == Verdict::Waiting {
+            let rate = state.info.sample_rate;
+            verdict = state
+                .speed
+                .check(now, self.parts.health.frames_rendered(), rate);
+        }
+        if let Verdict::Failed(failed) = verdict {
             let current = state.current.clone();
             self.start_fallback(&mut state, current, failed);
         }
@@ -511,6 +524,11 @@ impl AudioController {
                 .borrow_mut()
                 .proof
                 .arm(n, Instant::now(), self.parts.health.blocks());
+            self.state.borrow_mut().speed.arm(
+                n,
+                Instant::now(),
+                self.parts.health.frames_rendered(),
+            );
         }
         self.commit(selection, info);
     }
@@ -580,6 +598,7 @@ impl AudioDevices for AudioController {
             return;
         }
         state.proof.disarm();
+        state.speed.disarm();
         let plan = StreamPlan {
             output: selection.output.clone(),
             sample_rate: selection.sample_rate,
