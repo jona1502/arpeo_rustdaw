@@ -16,6 +16,7 @@ pub mod clap_scan;
 pub mod client;
 pub mod control;
 pub mod discover;
+pub mod harden;
 pub mod info;
 pub mod plugin_host;
 pub mod record;
