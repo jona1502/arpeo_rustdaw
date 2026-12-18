@@ -49,6 +49,7 @@ use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::lane_rows::LanesShown;
 use crate::song::master_row_view;
 use crate::song::new_track::new_track_edit;
+use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status, rename_key};
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
@@ -819,15 +820,9 @@ impl SongPage {
                 let tracks = edit.entries.len();
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ImportAudio(Box::new(edit)));
-                format!("Aufnahme auf {tracks} Spur(en) angelegt")
+                recording_status(Some(tracks), punch.is_some())
             }
-            None if punch.is_some() => {
-                "Aufnahme nicht angelegt: sie erreicht den Punch Bereich nicht, die Datei bleibt"
-                    .to_owned()
-            }
-            None => {
-                "Aufnahme nicht angelegt: keine scharfe Audio Spur oder Datei unlesbar".to_owned()
-            }
+            None => recording_status(None, punch.is_some()),
         };
         // Der echte Clip steht jetzt am selben Platz (oder es gibt keinen): die Anzeige geht.
         self.clear_live_take(cx);
@@ -1180,13 +1175,7 @@ impl SongPage {
 
     /// Die Maus betritt oder verlässt den Lautstärke Regler der Spur.
     pub(crate) fn hover_volume(&mut self, track: TrackId, hovered: bool, cx: &mut Context<Self>) {
-        let next = if hovered {
-            Some(track)
-        } else if self.volume_hover == Some(track) {
-            None
-        } else {
-            self.volume_hover
-        };
+        let next = hover_next(self.volume_hover, track, hovered);
         if next != self.volume_hover {
             self.volume_hover = next;
             cx.notify();
@@ -1625,22 +1614,17 @@ impl SongPage {
     pub(crate) fn on_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = &k.modifiers;
-        match k.key.as_str() {
-            "enter" => self.commit_rename(cx),
-            "escape" => self.cancel_rename(cx),
-            "backspace" => {
+        match rename_key(&k.key, k.key_char.as_deref(), m.control, m.alt, m.platform) {
+            RenameKey::Commit => self.commit_rename(cx),
+            RenameKey::Cancel => self.cancel_rename(cx),
+            RenameKey::Backspace => {
                 if let Some(renaming) = &mut self.rename {
                     renaming.input.backspace();
                 }
                 cx.notify();
             }
-            _ => {
-                if !(m.control || m.alt || m.platform)
-                    && let Some(text) = &k.key_char
-                {
-                    self.type_text(text, cx);
-                }
-            }
+            RenameKey::Type(text) => self.type_text(&text, cx),
+            RenameKey::Ignore => {}
         }
     }
 
@@ -2087,14 +2071,7 @@ impl SongPage {
             TimelineEvent::AlignClips { clips } => cx.emit(SongEvent::AlignRequest(clips.clone())),
             TimelineEvent::StretchClip { clip } => {
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
-                let name = self
-                    .project
-                    .tracks
-                    .iter()
-                    .flat_map(|t| &t.clips)
-                    .find(|c| c.id == *clip)
-                    .map(|c| c.name.clone())
-                    .unwrap_or_default();
+                let name = clip_name(&self.project, *clip);
                 cx.emit(SongEvent::StretchRequest {
                     clip: *clip,
                     name,
@@ -2466,5 +2443,102 @@ impl Render for SongPage {
             .children(master_auto_menu)
             .children(lane_menu)
             .children(self.send_overlay(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// Eine Seite mit dem Demo Projekt und alle Ereignisse, die sie meldet.
+    fn page(cx: &mut TestAppContext) -> (Entity<SongPage>, Rc<RefCell<Vec<SongEvent>>>) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let page = cx.new(|cx| SongPage::with_project(demo_project(), Theme::dark(), cx));
+        let sink = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&page, move |_, event: &SongEvent, _| {
+                sink.borrow_mut().push(event.clone())
+            })
+            .detach();
+        });
+        (page, events)
+    }
+
+    #[gpui::test]
+    fn rename_commits_the_typed_name_and_reports_one_edit(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let track = page.read_with(cx, |p, _| p.project().tracks[0].id);
+        page.update(cx, |p, cx| {
+            p.begin_rename(track, cx);
+            p.type_text("Neu", cx);
+            p.commit_rename(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert!(p.project().track(track).unwrap().name.ends_with("Neu"));
+        });
+        let manage = events
+            .borrow()
+            .iter()
+            .filter(|e| matches!(e, SongEvent::Manage(_)))
+            .count();
+        assert_eq!(manage, 1);
+    }
+
+    #[gpui::test]
+    fn cancelled_rename_changes_nothing(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let (track, name) = page.read_with(cx, |p, _| {
+            (p.project().tracks[0].id, p.project().tracks[0].name.clone())
+        });
+        page.update(cx, |p, cx| {
+            p.begin_rename(track, cx);
+            p.type_text("X", cx);
+            p.cancel_rename(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.project().track(track).unwrap().name, name);
+        });
+        assert!(events.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn delete_selected_removes_the_track_and_moves_the_selection(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let (first, count) = page.read_with(cx, |p, _| {
+            (p.project().tracks[0].id, p.project().tracks.len())
+        });
+        page.update(cx, |p, cx| {
+            p.select_track(Some(first), cx);
+            p.delete_selected(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.project().tracks.len(), count - 1);
+            assert!(p.project().track(first).is_none());
+            assert_ne!(p.selected_track(), Some(first));
+        });
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, SongEvent::Manage(_)))
+        );
+    }
+
+    #[gpui::test]
+    fn duplicate_selected_selects_the_copy(cx: &mut TestAppContext) {
+        let (page, _events) = page(cx);
+        let (first, count) = page.read_with(cx, |p, _| {
+            (p.project().tracks[0].id, p.project().tracks.len())
+        });
+        page.update(cx, |p, cx| {
+            p.select_track(Some(first), cx);
+            p.duplicate_selected(cx);
+        });
+        page.read_with(cx, |p, _| {
+            assert_eq!(p.project().tracks.len(), count + 1);
+            let copy = p.selected_track().unwrap();
+            assert_ne!(copy, first);
+        });
     }
 }

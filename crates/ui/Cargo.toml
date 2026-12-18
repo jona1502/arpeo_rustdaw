@@ -12,3 +12,6 @@ gpui_platform.workspace = true
 rustdaw-model = { path = "../model" }
 rustdaw-protocol = { path = "../protocol" }
 rustdaw-analysis = { path = "../analysis" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
