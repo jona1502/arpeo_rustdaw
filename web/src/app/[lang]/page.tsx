@@ -3,7 +3,6 @@ import Link from "next/link";
 import { FeatureBlock } from "@/components/site/feature-section";
 import { FigureCard } from "@/components/site/figure-card";
 import { Orb } from "@/components/site/orb";
-import { WaveformCard } from "@/components/site/waveform-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getFeatureSections } from "@/content/features";
@@ -56,9 +55,6 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
             >
               {t.ctaPricing}
             </Button>
-          </div>
-          <div className="mt-12">
-            <WaveformCard />
           </div>
           <FigureCard
             src="/design/entwurf-song.png"
