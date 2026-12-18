@@ -392,7 +392,7 @@ impl Drop for MidiHub {
 pub struct MidirBackend;
 
 #[cfg(feature = "audio")]
-const CLIENT_NAME: &str = "rustdaw";
+const CLIENT_NAME: &str = "Arpeo";
 
 #[cfg(feature = "audio")]
 struct MidirConnection(#[allow(dead_code)] midir::MidiInputConnection<()>);
@@ -427,7 +427,7 @@ impl MidiBackend for MidirBackend {
         let conn = input
             .connect(
                 &found,
-                "rustdaw Eingang",
+                "Arpeo Eingang",
                 move |_us, bytes, _| on_message(bytes),
                 (),
             )

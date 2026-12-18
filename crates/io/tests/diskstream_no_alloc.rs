@@ -31,8 +31,7 @@ static A: Counting = Counting;
 
 #[test]
 fn reader_does_not_allocate() {
-    let path =
-        std::env::temp_dir().join(format!("rustdaw-diskstream-na-{}.wav", std::process::id()));
+    let path = std::env::temp_dir().join(format!("arpeo-diskstream-na-{}.wav", std::process::id()));
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate: 48_000,

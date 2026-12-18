@@ -3,7 +3,7 @@
 //! Datei erneut, entfallen Dekodieren und Analyse.
 //!
 //! Nur `std`, kein Zugriff auf die Umgebung: den Ordner gibt der Aufrufer vor (die app nimmt
-//! `$XDG_CACHE_HOME/rustdaw/peaks`). Lesen und Schreiben blockieren und gehören in einen
+//! `$XDG_CACHE_HOME/arpeo/peaks`). Lesen und Schreiben blockieren und gehören in einen
 //! Hintergrund Thread, nie in den Audio Thread und nie in den UI Thread.
 //!
 //! # Schlüssel
@@ -434,8 +434,8 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("rustdaw-peakcache-{}-{name}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("arpeo-peakcache-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)

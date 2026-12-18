@@ -3,7 +3,7 @@
 //! Spitzenwerte und feine Wellenform jeder Datei im [`PeakCache`] aus `rustdaw-analysis`.
 //! Ein zweiter Import derselben, unveränderten Datei liest nur noch die kleine Cache Datei.
 //!
-//! Der Cache liegt in `$XDG_CACHE_HOME/rustdaw/peaks`, sonst `~/.cache/rustdaw/peaks`, und ist
+//! Der Cache liegt in `$XDG_CACHE_HOME/arpeo/peaks`, sonst `~/.cache/arpeo/peaks`, und ist
 //! auf [`DEFAULT_MAX_BYTES`] begrenzt. Alles läuft im Hintergrund Task des Imports, in dem auch
 //! dekodiert wird, nie im UI Thread und nie im Audio Thread. Fehler des Caches sind nie Fehler
 //! des Imports: dann wird wie ohne Cache dekodiert.
@@ -20,14 +20,14 @@ use rustdaw_ui::song::peak_levels::PeakLevels;
 /// feinste Ebene, siehe [`crate::peak_detail::MAX_BASE_BLOCKS`]), meist viel kleiner.
 pub const DEFAULT_MAX_BYTES: u64 = 512 << 20;
 
-/// Ordner des Caches: `$XDG_CACHE_HOME/rustdaw/peaks`, sonst `~/.cache/rustdaw/peaks`. Ein
+/// Ordner des Caches: `$XDG_CACHE_HOME/arpeo/peaks`, sonst `~/.cache/arpeo/peaks`. Ein
 /// relativer oder leerer `xdg` Wert gilt nicht. `None`, wenn beides fehlt.
 pub fn cache_dir(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
         Some(dir) => dir.to_path_buf(),
         None => Path::new(home.filter(|h| !h.is_empty())?).join(".cache"),
     };
-    Some(base.join("rustdaw").join("peaks"))
+    Some(base.join("arpeo").join("peaks"))
 }
 
 /// [`cache_dir`] aus der Umgebung des Prozesses.
@@ -134,7 +134,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir()
-                .join(format!("rustdaw-cachedprobe-{}-{name}", std::process::id()));
+                .join(format!("arpeo-cachedprobe-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -211,19 +211,19 @@ mod tests {
         let os = |s: &'static str| Some(OsStr::new(s));
         assert_eq!(
             cache_dir(os("/x/cache"), os("/home/j")),
-            Some(PathBuf::from("/x/cache/rustdaw/peaks"))
+            Some(PathBuf::from("/x/cache/arpeo/peaks"))
         );
         assert_eq!(
             cache_dir(os("relativ"), os("/home/j")),
-            Some(PathBuf::from("/home/j/.cache/rustdaw/peaks"))
+            Some(PathBuf::from("/home/j/.cache/arpeo/peaks"))
         );
         assert_eq!(
             cache_dir(os(""), os("/home/j")),
-            Some(PathBuf::from("/home/j/.cache/rustdaw/peaks"))
+            Some(PathBuf::from("/home/j/.cache/arpeo/peaks"))
         );
         assert_eq!(
             cache_dir(None, os("/home/j")),
-            Some(PathBuf::from("/home/j/.cache/rustdaw/peaks"))
+            Some(PathBuf::from("/home/j/.cache/arpeo/peaks"))
         );
         assert_eq!(cache_dir(None, os("")), None);
         assert_eq!(cache_dir(None, None), None);

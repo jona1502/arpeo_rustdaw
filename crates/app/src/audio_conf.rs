@@ -1,4 +1,4 @@
-//! Gemerkte Audio Auswahl in `$XDG_CONFIG_HOME/rustdaw/audio.conf`.
+//! Gemerkte Audio Auswahl in `$XDG_CONFIG_HOME/arpeo/audio.conf`.
 //!
 //! Eine einfache Schlüssel=Wert Datei, nur mit `std`: `output`, `input`, `sample_rate`,
 //! `buffer`, `input_channels` (`mono1`, `stereo1`, …) und `midi_input` (Name des MIDI Eingangs). Sie enthält nur Gerätenamen und
@@ -118,7 +118,7 @@ fn number_value(value: &str) -> Option<Option<u32>> {
 
 /// Der Inhalt der Datei für `conf`. Zeilenumbrüche in Namen werden zu Leerzeichen.
 pub fn render(conf: &AudioConf) -> String {
-    let mut out = String::from("# rustdaw Audio Auswahl, leer heißt Standard\n");
+    let mut out = String::from("# Arpeo Audio Auswahl, leer heißt Standard\n");
     let mut line = |key: &str, value: Option<String>| {
         out.push_str(key);
         out.push('=');
@@ -177,14 +177,14 @@ pub fn render_onto(existing: &str, conf: &AudioConf) -> String {
     out
 }
 
-/// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/audio.conf`, sonst `~/.config/rustdaw/audio.conf`.
+/// Pfad der Datei: `$XDG_CONFIG_HOME/arpeo/audio.conf`, sonst `~/.config/arpeo/audio.conf`.
 /// Ein relativer oder leerer `xdg` Wert gilt nicht (XDG Spezifikation). `None`, wenn beides fehlt.
 pub fn conf_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
         Some(dir) => dir.to_path_buf(),
         None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
     };
-    Some(base.join("rustdaw").join("audio.conf"))
+    Some(base.join("arpeo").join("audio.conf"))
 }
 
 /// [`conf_path`] aus der Umgebung des Prozesses.
@@ -238,7 +238,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> Self {
             let dir =
-                std::env::temp_dir().join(format!("rustdaw-conf-{}-{name}", std::process::id()));
+                std::env::temp_dir().join(format!("arpeo-conf-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -402,14 +402,14 @@ mod tests {
     #[test]
     fn path_prefers_an_absolute_xdg_dir_then_home() {
         let p = conf_path(Some(OsStr::new("/x/cfg")), Some(OsStr::new("/home/u")));
-        assert_eq!(p, Some(PathBuf::from("/x/cfg/rustdaw/audio.conf")));
+        assert_eq!(p, Some(PathBuf::from("/x/cfg/arpeo/audio.conf")));
         let p = conf_path(None, Some(OsStr::new("/home/u")));
-        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/audio.conf")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/arpeo/audio.conf")));
         // Relativ oder leer gilt nicht, sagt die Spezifikation.
         let p = conf_path(Some(OsStr::new("rel")), Some(OsStr::new("/home/u")));
-        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/audio.conf")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/arpeo/audio.conf")));
         let p = conf_path(Some(OsStr::new("")), Some(OsStr::new("/home/u")));
-        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/audio.conf")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/arpeo/audio.conf")));
         assert_eq!(conf_path(None, None), None);
         assert_eq!(conf_path(None, Some(OsStr::new(""))), None);
     }
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn save_creates_the_folder_and_load_reads_it_back() {
         let dir = TempDir::new("roundtrip");
-        let path = dir.0.join("neu").join("rustdaw").join("audio.conf");
+        let path = dir.0.join("neu").join("arpeo").join("audio.conf");
         save(&path, &full()).unwrap();
         let loaded = load(&path);
         assert_eq!(loaded.conf, full());

@@ -316,7 +316,7 @@ mod tests {
 
     /// Eindeutiger Pfad im Temp Ordner, damit parallele Tests sich nicht stören.
     fn temp_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("rustdaw-io-{}-{name}", std::process::id()))
+        std::env::temp_dir().join(format!("arpeo-io-{}-{name}", std::process::id()))
     }
 
     /// Schreibt eine Sekunde Sinus (440 Hz) als 16 Bit WAV.

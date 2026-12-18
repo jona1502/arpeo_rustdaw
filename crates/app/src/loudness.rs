@@ -279,7 +279,7 @@ impl LoudnessWorker {
             core.attach(tap);
         }
         let thread = std::thread::Builder::new()
-            .name("rustdaw-loudness".into())
+            .name("arpeo-loudness".into())
             .spawn(move || {
                 loop {
                     match rx.recv_timeout(DRAIN_INTERVAL) {

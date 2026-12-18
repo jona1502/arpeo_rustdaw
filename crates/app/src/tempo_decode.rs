@@ -214,8 +214,7 @@ mod tests {
     impl TempWav {
         fn new(name: &str) -> Self {
             Self(
-                std::env::temp_dir()
-                    .join(format!("rustdaw-tempo-{}-{name}.wav", std::process::id())),
+                std::env::temp_dir().join(format!("arpeo-tempo-{}-{name}.wav", std::process::id())),
             )
         }
     }

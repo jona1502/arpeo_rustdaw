@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn text_with_an_audio_extension_is_not_readable() {
-        let path = std::env::temp_dir().join(format!("rustdaw-fake-{}.mp3", std::process::id()));
+        let path = std::env::temp_dir().join(format!("arpeo-fake-{}.mp3", std::process::id()));
         std::fs::write(&path, b"das ist kein MP3").unwrap();
         let result = SymphoniaProbe.probe(&path);
         let _ = std::fs::remove_file(&path);

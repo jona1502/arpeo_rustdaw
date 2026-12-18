@@ -106,7 +106,7 @@ pub(crate) mod tests {
     /// Eigener Ordner im Temp Ordner je Test, damit parallele Tests sich nicht stören.
     pub(crate) fn temp_dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("rustdaw-clipsync-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("arpeo-clipsync-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

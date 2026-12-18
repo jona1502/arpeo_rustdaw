@@ -324,8 +324,9 @@ pub fn run_with_ports(
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(main_window_bounds(bounds)),
+                    app_id: Some("arpeo".into()),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("rustdaw".into()),
+                        title: Some("Arpeo".into()),
                         ..Default::default()
                     }),
                     window_decorations: Some(WindowDecorations::Client),

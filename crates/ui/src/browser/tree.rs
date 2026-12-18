@@ -328,7 +328,7 @@ mod tests {
             static N: AtomicUsize = AtomicUsize::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir()
-                .join(format!("rustdaw-browser-{}-{n}-{tag}", std::process::id()));
+                .join(format!("arpeo-browser-{}-{n}-{tag}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }

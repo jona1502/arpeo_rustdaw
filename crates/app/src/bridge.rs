@@ -1672,7 +1672,7 @@ impl EngineBridge {
         match Self::open(&StreamPlan::default()) {
             Ok(bridge) => bridge,
             Err(err) => {
-                eprintln!("rustdaw: kein Audio ({err}), die Oberflaeche laeuft ohne Ton");
+                eprintln!("arpeo: kein Audio ({err}), die Oberflaeche laeuft ohne Ton");
                 Self::silent()
             }
         }
@@ -1797,7 +1797,7 @@ impl EngineBridge {
         core.set_output_buffer(opened.buffer);
         core.set_health(Arc::clone(&health));
         eprintln!(
-            "rustdaw: Ausgabe {} mit {} Hz, {} Kanaele",
+            "arpeo: Ausgabe {} mit {} Hz, {} Kanaele",
             opened.device, opened.sample_rate, opened.channels
         );
         let record = crate::record_port::RecordPort::with_monitor(core.monitor_slot());
@@ -2001,7 +2001,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             self.error_reported = true;
             let what = self.health.last_fault().map_or("", StreamFault::text);
             eprintln!(
-                "rustdaw: der Audio Stream hat einen Fehler gemeldet ({what}), der Ton kann fehlen"
+                "arpeo: der Audio Stream hat einen Fehler gemeldet ({what}), der Ton kann fehlen"
             );
         }
         self.core.borrow_mut().poll(sink);
@@ -3758,7 +3758,7 @@ mod tests {
         for _ in 0..100 {
             fresh.render(&mut buf);
         }
-        let dir = std::env::temp_dir().join(format!("rustdaw-bridge-log-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-bridge-log-{}", std::process::id()));
         core.save_audio_log_in(Some(dir.clone()));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let logs = loop {
@@ -3781,7 +3781,7 @@ mod tests {
     #[test]
     fn a_master_take_runs_without_the_logger_and_reports_its_start_tick_once() {
         let (mut core, mut engine) = audible_demo(SR);
-        let dir = std::env::temp_dir().join(format!("rustdaw-bridge-take-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-bridge-take-{}", std::process::id()));
         // Der Logger ist aus (0 Minuten), die Aufnahme startet den Thread trotzdem.
         core.start_master_take_in(Some(dir.clone()));
         assert!(core.capture_worker.is_some() && core.master_take_active);

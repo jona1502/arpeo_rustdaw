@@ -219,7 +219,7 @@ pub fn run_tool(program: &str, args: &[&str], timeout: Duration) -> Result<Strin
     // sobald ihr Puffer voll ist. Er endet, wenn das Programm endet oder beendet wird.
     let mut stdout = child.stdout.take();
     let reader = std::thread::Builder::new()
-        .name("rustdaw-tool".to_owned())
+        .name("arpeo-tool".to_owned())
         .spawn(move || {
             let mut out = Vec::new();
             if let Some(pipe) = stdout.as_mut() {

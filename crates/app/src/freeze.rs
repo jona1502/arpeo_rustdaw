@@ -13,7 +13,7 @@
 //! Die Rechnung steht ohne `ui` hier, damit sie ohne das Feature `gui` getestet wird. Die
 //! Anbindung an die Oberfläche ([`FileFreezer`]) lädt die Dateien in den Speicher (nie als Strom,
 //! ein Strom braucht den Lese Thread und die Rechenzeit ist hier egal) und schreibt eine
-//! 32 Bit Float WAV Datei in `~/.local/share/rustdaw/frozen/`.
+//! 32 Bit Float WAV Datei in `~/.local/share/arpeo/frozen/`.
 
 use rustdaw_engine::{Command, Engine, INSERT_SLOTS, InsertKind, InsertTarget, command_queue};
 use rustdaw_io::AudioBuffer;
@@ -196,8 +196,8 @@ pub fn render_track(
     })
 }
 
-/// Ordner der eingefrorenen Dateien: `$XDG_DATA_HOME/rustdaw/frozen`, sonst
-/// `~/.local/share/rustdaw/frozen`.
+/// Ordner der eingefrorenen Dateien: `$XDG_DATA_HOME/arpeo/frozen`, sonst
+/// `~/.local/share/arpeo/frozen`.
 pub fn frozen_dir(
     xdg: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
@@ -205,7 +205,7 @@ pub fn frozen_dir(
     let absolute =
         |v: Option<&std::ffi::OsStr>| v.map(std::path::PathBuf::from).filter(|p| p.is_absolute());
     let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
-    Some(base.join("rustdaw").join("frozen"))
+    Some(base.join("arpeo").join("frozen"))
 }
 
 /// Zielordner: `Audio Files` der Sitzung (ADR 0051, [`crate::project_dirs`]), ohne Sitzung der
@@ -782,7 +782,7 @@ mod ui_tests {
 
     #[test]
     fn the_file_freezer_writes_a_float_wav_and_reports_progress() {
-        let dir = std::env::temp_dir().join(format!("rustdaw-freeze-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-freeze-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("in.wav");
@@ -845,11 +845,11 @@ mod ui_tests {
         use std::ffi::OsStr;
         assert_eq!(
             frozen_dir(Some(OsStr::new("/data")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/data/rustdaw/frozen"))
+            Some(PathBuf::from("/data/arpeo/frozen"))
         );
         assert_eq!(
             frozen_dir(None, Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/share/rustdaw/frozen"))
+            Some(PathBuf::from("/home/u/.local/share/arpeo/frozen"))
         );
         assert_eq!(frozen_dir(Some(OsStr::new("rel")), None), None);
     }

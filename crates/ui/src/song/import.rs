@@ -339,7 +339,7 @@ fn probe_one(probe: &dyn AudioProbe, path: &Path) -> Result<AudioInfo, Skip> {
 
 /// Zeile für stderr, wenn eine Ablage von `count` Dateien im UI Thread ankommt.
 pub fn drop_log_line(count: usize) -> String {
-    format!("rustdaw: Ablage: {count} Datei(en)")
+    format!("arpeo: Ablage: {count} Datei(en)")
 }
 
 /// Was ein Import erreicht hat, für die Meldung in der Titelleiste.
@@ -1571,8 +1571,8 @@ mod tests {
 
     #[test]
     fn drop_log_line_names_the_file_count() {
-        assert_eq!(drop_log_line(1), "rustdaw: Ablage: 1 Datei(en)");
-        assert_eq!(drop_log_line(0), "rustdaw: Ablage: 0 Datei(en)");
+        assert_eq!(drop_log_line(1), "arpeo: Ablage: 1 Datei(en)");
+        assert_eq!(drop_log_line(0), "arpeo: Ablage: 0 Datei(en)");
     }
 
     // --- Edit ---

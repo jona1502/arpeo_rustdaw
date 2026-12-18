@@ -1,7 +1,7 @@
 //! Zeit Dehnung einer Audio Datei in eine neue 32 Bit Float WAV Datei.
 //!
 //! Die Original Datei bleibt unberührt, die gedehnte Datei liegt im Ordner
-//! `~/.local/share/rustdaw/stretched/`. Läuft im Hintergrund Task der Oberfläche, nie im Audio
+//! `~/.local/share/arpeo/stretched/`. Läuft im Hintergrund Task der Oberfläche, nie im Audio
 //! Thread. Die Datei hat die Abtastrate der Engine (ist sie unbekannt, die der Quelle, zuletzt
 //! [`FALLBACK_RATE`]) und die Kanalzahl der Quelle: Mono bleibt Mono, sonst Stereo.
 
@@ -46,15 +46,15 @@ pub enum Algo {
     PhaseVocoder,
 }
 
-/// Ordner für gedehnte Dateien: `$XDG_DATA_HOME/rustdaw/stretched`, sonst
-/// `~/.local/share/rustdaw/stretched`.
+/// Ordner für gedehnte Dateien: `$XDG_DATA_HOME/arpeo/stretched`, sonst
+/// `~/.local/share/arpeo/stretched`.
 pub fn stretched_dir(
     xdg: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
 ) -> Option<PathBuf> {
     let absolute = |v: Option<&std::ffi::OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
     let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
-    Some(base.join("rustdaw").join("stretched"))
+    Some(base.join("arpeo").join("stretched"))
 }
 
 /// Zielordner: `Audio Files` der Sitzung (ADR 0051, [`crate::project_dirs`]), ohne Sitzung der
@@ -202,7 +202,7 @@ mod tests {
     use std::ffi::OsStr;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rustdaw-stretch-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("arpeo-stretch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -234,11 +234,11 @@ mod tests {
     fn the_dir_is_below_xdg_data_or_home() {
         assert_eq!(
             stretched_dir(Some(OsStr::new("/x/data")), Some(OsStr::new("/h"))),
-            Some(PathBuf::from("/x/data/rustdaw/stretched"))
+            Some(PathBuf::from("/x/data/arpeo/stretched"))
         );
         assert_eq!(
             stretched_dir(Some(OsStr::new("rel")), Some(OsStr::new("/h"))),
-            Some(PathBuf::from("/h/.local/share/rustdaw/stretched"))
+            Some(PathBuf::from("/h/.local/share/arpeo/stretched"))
         );
         assert_eq!(stretched_dir(None, None), None);
     }

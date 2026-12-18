@@ -1,6 +1,6 @@
 //! Projekt Ordner (ADR 0051, Schritt 1): feste Gliederung mit `Audio Files`, `Backup` und
 //! `Bounced Files`, dazu der Sitzungs Ordner des noch nicht gespeicherten Projekts unter
-//! `$XDG_DATA_HOME/rustdaw/unsaved/<Zeitstempel>/`.
+//! `$XDG_DATA_HOME/arpeo/unsaved/<Zeitstempel>/`.
 //!
 //! Aufnahme, Dehnen, Einfrieren und die Mitschnitte der Erfassung schreiben nach
 //! `<Sitzung>/Audio Files/`, sobald die Sitzung mit [`start_session`] angelegt ist. Ohne
@@ -65,12 +65,12 @@ impl ProjectDirs {
     }
 }
 
-/// Wurzel der Sitzungen: `$XDG_DATA_HOME/rustdaw/unsaved`, sonst
-/// `~/.local/share/rustdaw/unsaved`. Ein relativer oder leerer Wert gilt nicht.
+/// Wurzel der Sitzungen: `$XDG_DATA_HOME/arpeo/unsaved`, sonst
+/// `~/.local/share/arpeo/unsaved`. Ein relativer oder leerer Wert gilt nicht.
 pub fn unsaved_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let absolute = |v: Option<&OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
     let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
-    Some(base.join("rustdaw").join("unsaved"))
+    Some(base.join("arpeo").join("unsaved"))
 }
 
 /// Zeitstempel `YYYY-MM-DD_HH-MM-SS` (UTC) aus Unix Sekunden.
@@ -197,7 +197,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustdaw-pd-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-pd-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -225,9 +225,9 @@ mod tests {
     #[test]
     fn unsaved_root_prefers_absolute_xdg_then_home() {
         let r = unsaved_root(Some(OsStr::new("/x")), Some(OsStr::new("/h"))).unwrap();
-        assert_eq!(r, PathBuf::from("/x/rustdaw/unsaved"));
+        assert_eq!(r, PathBuf::from("/x/arpeo/unsaved"));
         let r = unsaved_root(Some(OsStr::new("rel")), Some(OsStr::new("/h"))).unwrap();
-        assert_eq!(r, PathBuf::from("/h/.local/share/rustdaw/unsaved"));
+        assert_eq!(r, PathBuf::from("/h/.local/share/arpeo/unsaved"));
         assert_eq!(unsaved_root(Some(OsStr::new("")), None), None);
     }
 
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn cleanup_without_the_folder_does_nothing() {
-        let none = std::env::temp_dir().join("rustdaw-pd-no-such-dir");
+        let none = std::env::temp_dir().join("arpeo-pd-no-such-dir");
         assert!(cleanup_unused(&none, &none, Duration::ZERO).is_empty());
     }
 

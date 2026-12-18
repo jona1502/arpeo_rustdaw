@@ -267,7 +267,7 @@ pub fn font_data() -> Vec<Cow<'static, [u8]>> {
 /// Oberfläche fällt dann auf die Systemschrift zurück.
 pub fn install_fonts(cx: &App) {
     if let Err(err) = cx.text_system().add_fonts(font_data()) {
-        eprintln!("rustdaw: Schrift Inter konnte nicht geladen werden: {err}");
+        eprintln!("arpeo: Schrift Inter konnte nicht geladen werden: {err}");
     }
 }
 

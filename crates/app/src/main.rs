@@ -18,6 +18,7 @@ Befehle
   quit";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    rustdaw_app::migrate::run_from_env();
     let host = cpal::default_host();
     let device = host
         .default_output_device()

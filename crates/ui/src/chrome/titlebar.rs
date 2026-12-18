@@ -114,7 +114,7 @@ pub fn view(
                     .text_size(px(FONT_LOGO))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(Hsla::from(t.accent))
-                    .child("rustdaw"),
+                    .child("Arpeo"),
             ),
         )
         .child(drag_area(csd, cx).mx(px(28.0)).child(divider(&t, 21.0)))

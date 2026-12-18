@@ -18,9 +18,10 @@ path = "src/main.rs"
 required-features = ["audio"]
 
 # Oberfläche steht hinter dem Feature gui und zieht Audio mit, sie spielt über die Engine
+# Produktname Arpeo (früher Binary `gui`)
 [[bin]]
-name = "gui"
-path = "src/bin/gui.rs"
+name = "arpeo"
+path = "src/bin/arpeo.rs"
 required-features = ["gui"]
 
 [features]

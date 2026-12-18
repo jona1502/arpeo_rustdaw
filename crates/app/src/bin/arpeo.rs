@@ -6,7 +6,7 @@
 //! * Startet das Audio Gerät oder der Stream nicht, fällt das Programm selbst darauf zurück
 //!   und meldet das auf stderr.
 //!
-//! Die gemerkte Audio Auswahl liegt in `$XDG_CONFIG_HOME/rustdaw/audio.conf` (siehe
+//! Die gemerkte Audio Auswahl liegt in `$XDG_CONFIG_HOME/arpeo/audio.conf` (siehe
 //! [`rustdaw_app::audio_conf`]). Fehlt das Gerät beim Start, nimmt das Programm das Standardgerät
 //! und meldet das auf stderr und in der Statusleiste. Das Fenster "Audio Einstellungen" wechselt
 //! Gerät, Rate und Puffer im Betrieb, mit der Mock Engine über Beispielgeräte.
@@ -113,7 +113,7 @@ fn song_sink(bridge: &EngineBridge, sample_rate: u32) -> Song {
             (Rc::new(sink), Rc::new(status))
         }
         Err(err) => {
-            eprintln!("rustdaw: kein Clip Lader ({err}), Audio Clips werden nicht geladen");
+            eprintln!("arpeo: kein Clip Lader ({err}), Audio Clips werden nicht geladen");
             no_song()
         }
     }
@@ -139,7 +139,7 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
     let (bridge, mut notices) = EngineBridge::try_start_with(&loaded.conf)?;
     notices.splice(0..0, loaded.warnings);
     for notice in &notices {
-        eprintln!("rustdaw: {notice}");
+        eprintln!("arpeo: {notice}");
     }
     let rows = bridge
         .initial_tracks()
@@ -167,17 +167,19 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
 }
 
 fn main() {
+    // Vor allem, was Konfiguration oder Daten liest: alte rustdaw Ordner nach arpeo übernehmen.
+    rustdaw_app::migrate::run_from_env();
     // Vor jedem weiteren Thread: das Ziel für PipeWire anlegen, das der Stream Thread später
     // beim Wechsel des Geräts setzt.
     rustdaw_app::stream_host::prepare_target();
     let (link, rows, audio, devices, (song, clip_loads), loudness): Started = if mock_requested() {
-        eprintln!("rustdaw: Mock Engine (kein Audio), angefordert");
+        eprintln!("arpeo: Mock Engine (kein Audio), angefordert");
         mock()
     } else {
         match real(audio_conf::default_path()) {
             Ok(started) => started,
             Err(err) => {
-                eprintln!("rustdaw: kein Audio ({err}), die Oberflaeche nutzt die Mock Engine");
+                eprintln!("arpeo: kein Audio ({err}), die Oberflaeche nutzt die Mock Engine");
                 mock()
             }
         }
