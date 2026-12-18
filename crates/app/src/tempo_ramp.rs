@@ -7,7 +7,7 @@
 //! Zeit also exakt, und es läuft kein Fehler auf. Reine Funktion, keine Allokation außer dem
 //! Ergebnis, keine Panics.
 
-use rustdaw_model::{TempoCurve, TempoMap, Tick};
+use rustdaw_model::{TempoCurve, TempoMap, Tick, TimeSig};
 
 /// Höchstens 1/64 Note je Stück (PPQ/16 Ticks).
 const MAX_PIECE_DIVISOR: u64 = 16;
@@ -22,20 +22,39 @@ pub fn tempo_changes(map: &TempoMap, ppq: u64) -> Vec<(u64, f64)> {
     let points = map.tempo_points();
     let max_piece = (ppq / MAX_PIECE_DIVISOR).max(1);
     let mut out = Vec::with_capacity(points.len());
+    // Sekunden bis zum Anfang des aktuellen Abschnitts, in derselben Reihenfolge aufsummiert wie
+    // in `TempoMap::tick_to_seconds`. So bleibt das Ergebnis bitgleich, kostet aber je Abschnitt
+    // nur O(1) statt einen Lauf über alle früheren Punkte.
+    let mut base = 0.0_f64;
     for (i, p) in points.iter().enumerate() {
         let next = points.get(i + 1);
+        // Der Abschnitt allein als Mini Karte (Punkt bei 0, Ziel bei `span`): Ihre Rechnung ist
+        // dieselbe wie die des Abschnitts in der vollen Karte.
+        let section = next.map(|n| {
+            let mut m = TempoMap::new(p.bpm, TimeSig::COMMON);
+            m.set_tempo(Tick(n.tick.0.saturating_sub(p.tick.0)), n.bpm);
+            m.set_curve(Tick::ZERO, p.curve);
+            m
+        });
+        let section_end = section
+            .as_ref()
+            .zip(next)
+            .map(|(m, n)| m.tick_to_seconds(Tick(n.tick.0.saturating_sub(p.tick.0))));
         let (start, end) = match (p.curve, next) {
             (TempoCurve::Linear, Some(n)) => (p.tick.0, n.tick.0),
             _ => {
                 out.push((p.tick.0, p.bpm));
+                base += section_end.unwrap_or(0.0);
                 continue;
             }
         };
         let span = end.saturating_sub(start);
         if span == 0 {
             out.push((p.tick.0, p.bpm));
+            base += section_end.unwrap_or(0.0);
             continue;
         }
+        let local = section.as_ref();
         let pieces = span.div_ceil(max_piece).clamp(1, MAX_PIECES_PER_RAMP);
         for k in 0..pieces {
             // u128 gegen Überlauf bei sehr langen Rampen.
@@ -44,7 +63,8 @@ pub fn tempo_changes(map: &TempoMap, ppq: u64) -> Vec<(u64, f64)> {
             if t1 <= t0 {
                 continue;
             }
-            let secs = map.tick_to_seconds(Tick(t1)) - map.tick_to_seconds(Tick(t0));
+            let at = |t: u64| base + local.map_or(0.0, |m| m.tick_to_seconds(Tick(t - start)));
+            let secs = at(t1) - at(t0);
             let bpm = if secs.is_finite() && secs > 0.0 {
                 (t1 - t0) as f64 * 60.0 / (ppq as f64 * secs)
             } else {
@@ -52,6 +72,7 @@ pub fn tempo_changes(map: &TempoMap, ppq: u64) -> Vec<(u64, f64)> {
             };
             out.push((t0, bpm));
         }
+        base += section_end.unwrap_or(0.0);
     }
     out
 }
