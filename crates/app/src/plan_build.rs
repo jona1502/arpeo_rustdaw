@@ -22,6 +22,8 @@
 //!   von Audio und MIDI Spuren, nur auf Bus Spuren, die es gibt (nie auf die Spur selbst). Alles
 //!   andere fällt weg. Ein stummer Send bleibt mit Pegel 0 im Plan, so ist Mute ein Live Wert.
 //!   Das Panorama des Sends gibt es in der Engine nicht (ADR 0046).
+//! * Automation Lanes (`Track::lanes`) für Pegel und Pan werden zu `Plan::lanes`, siehe
+//!   [`crate::plan_lanes`].
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
 //!   Generation meldet, baut die app den Plan neu.
 //! * MIDI Clips (Schritt 6) werden zu Noten Ereignissen: Beginn des Clips plus Tick der Note,
@@ -97,6 +99,16 @@ pub fn build_plan(
             sends: plan_sends(project, t),
         })
         .collect();
+    // Automation Lanes für Pegel und Pan (ADR 0040), eigenes Modul.
+    let lanes = crate::plan_lanes::build(project, &plan.tempo);
+    if lanes.dropped > 0 {
+        eprintln!(
+            "arpeo: {} Automation Lanes über der Grenze von {} fehlen im Plan",
+            lanes.dropped,
+            rustdaw_engine::PLAN_MAX_LANES
+        );
+    }
+    plan.lanes = lanes.lanes;
     plan.loop_range = project.loop_range.map(|(a, b)| {
         (
             plan.tempo.tick_to_sample(a.0),
