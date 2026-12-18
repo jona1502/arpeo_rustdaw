@@ -1,12 +1,15 @@
 import Image from "next/image";
 import type { FeatureSection } from "@/content/features";
+import type { Dictionary } from "@/i18n/types";
 
 export function FeatureBlock({
   section,
   flip,
+  labels,
 }: {
   section: FeatureSection;
   flip: boolean;
+  labels: Dictionary["features"];
 }) {
   const { image } = section;
   return (
@@ -28,12 +31,12 @@ export function FeatureBlock({
             <li key={item.text} className="flex items-start gap-2">
               <span
                 className={
-                  item.status === "läuft"
+                  item.status === "running"
                     ? "mt-0.5 shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary"
                     : "mt-0.5 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
                 }
               >
-                {item.status}
+                {labels.status[item.status]}
               </span>
               <span>{item.text}</span>
             </li>
@@ -51,7 +54,7 @@ export function FeatureBlock({
             className="rounded-xl border border-border"
           />
           <figcaption className="mt-2 text-xs text-muted-foreground">
-            Design Entwurf, kein Screenshot.
+            {labels.imageCaption}
           </figcaption>
         </figure>
       ) : null}
