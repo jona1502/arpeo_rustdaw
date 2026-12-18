@@ -379,6 +379,18 @@ pub struct StreamHealth {
     delay_nanos: AtomicU64,
     /// Gerenderte Blöcke seit dem Start, für [`StallWatch`].
     blocks: AtomicU64,
+    /// Beginn des letzten Callbacks in Nanosekunden seit [`mono_nanos`] plus 1, 0 heißt
+    /// unbekannt.
+    block_start: AtomicU64,
+    /// Frames, die der Callback seit dem Start oder [`StreamHealth::reset`] gerendert hat.
+    frames_total: AtomicU64,
+}
+
+/// Monotone Nanosekunden seit dem ersten Aufruf, ohne Allokation (auch im Audio Thread).
+pub fn mono_nanos() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let epoch = EPOCH.get_or_init(std::time::Instant::now);
+    u64::try_from(epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl StreamHealth {
@@ -442,6 +454,46 @@ impl StreamHealth {
         self.xruns.store(0, Ordering::Relaxed);
         self.block_frames.store(0, Ordering::Relaxed);
         self.delay_nanos.store(0, Ordering::Relaxed);
+        self.block_start.store(0, Ordering::Relaxed);
+        self.frames_total.store(0, Ordering::Relaxed);
+    }
+
+    /// Frames, die der Callback seit dem Start oder dem letzten [`StreamHealth::reset`]
+    /// gerendert hat. Gegen die Wanduhr ergibt das die Geschwindigkeit der Wiedergabe.
+    pub fn frames_rendered(&self) -> u64 {
+        self.frames_total.load(Ordering::Relaxed)
+    }
+
+    /// Audio Thread: merkt den Beginn eines Callbacks, VOR dem Rendern. Dann sieht ein Leser,
+    /// der die neue Zeit mit der alten Position paart, die Anzeige kurz zurückfallen (das
+    /// fängt [`crate::latency::Monotonic`]) statt vorauszulaufen.
+    pub fn begin_block(&self) {
+        self.block_start
+            .store(mono_nanos().saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// Zeit seit dem Beginn des letzten Callbacks, `None` vor dem ersten Block.
+    pub fn since_block(&self) -> Option<std::time::Duration> {
+        let start = self.block_start.load(Ordering::Relaxed).checked_sub(1)?;
+        Some(std::time::Duration::from_nanos(
+            mono_nanos().saturating_sub(start),
+        ))
+    }
+
+    /// Die Zeitlage des Ausgabestreams jetzt, für [`crate::latency::output_lag_micros`].
+    /// `engine_frames` und `buffer_frames` kennt der Aufrufer (Engine, geöffneter Stream).
+    pub fn output_timing(
+        &self,
+        engine_frames: u32,
+        buffer_frames: u32,
+    ) -> crate::latency::OutputTiming {
+        crate::latency::OutputTiming {
+            engine_frames,
+            block_frames: self.block_frames().unwrap_or(0),
+            delay_micros: self.output_delay().map_or(0, crate::latency::micros_of),
+            buffer_frames,
+            since_block_micros: self.since_block().map(crate::latency::micros_of),
+        }
     }
 
     /// Audio Thread: merkt Frames und Ausgabe Latenz eines Blocks, wie der Treiber sie meldet.
@@ -450,6 +502,8 @@ impl StreamHealth {
         let frames = u32::try_from(frames).unwrap_or(u32::MAX);
         let nanos = delay.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
         self.block_frames.store(frames, Ordering::Relaxed);
+        self.frames_total
+            .fetch_add(u64::from(frames), Ordering::Relaxed);
         // Ein leerer Block sagt nichts über die Latenz.
         let nanos = if frames == 0 { 0 } else { nanos };
         self.delay_nanos.store(nanos, Ordering::Relaxed);
@@ -737,6 +791,12 @@ pub struct BridgeCore {
     last_position: Option<(SongPosition, std::time::Instant)>,
     /// Nach `Stop` und `Seek` wird die nächste Position ohne Drosselung gemeldet.
     position_forced: bool,
+    /// Zustand des Ausgabestreams für die Laufzeit bis zum Ohr, ohne Stream `None`.
+    health: Option<Arc<StreamHealth>>,
+    /// Zuletzt gemeldeter (angezeigter) Tick.
+    last_shown: u64,
+    /// Hält die angezeigte Position während der Wiedergabe monoton.
+    monotonic: crate::latency::Monotonic,
     /// Tick, an dem eine neue Engine nach [`Self::adopt_resuming`] weiterspielt, sobald ihr
     /// erster Plan übergeben ist.
     resume: Option<u64>,
@@ -830,6 +890,9 @@ impl BridgeCore {
             position: engine.position(),
             last_position: None,
             position_forced: false,
+            health: None,
+            last_shown: 0,
+            monotonic: crate::latency::Monotonic::default(),
             resume: None,
             looping: false,
             loudness: LoudnessReader::new(),
@@ -912,6 +975,7 @@ impl BridgeCore {
         // Abruf wieder angefordert.
         self.spectrum = handle.analysis.map(SpectrumPort::new);
         self.last_position = None;
+        self.monotonic.reset();
         self.resume = None;
         // Die neue Abspielposition beginnt bei 0, das ist kein Sprung für die Anzeige.
         self.last_playhead = 0;
@@ -986,9 +1050,16 @@ impl BridgeCore {
         self.output_buffer = frames.unwrap_or(0);
     }
 
-    /// Ausgabe Latenz in Frames: Puffer des Streams plus Begrenzer der Engine.
-    pub fn output_latency_frames(&self) -> u32 {
-        self.output_buffer.saturating_add(self.engine_latency)
+    #[cfg(feature = "audio")]
+    /// Die Uhr der Ausgabe für den Latenzausgleich der Aufnahme: gemessen wird erst im ersten
+    /// Eingabe Callback, wenn Position und Block zueinander passen.
+    pub fn output_clock(&self) -> crate::record_port::OutputClock {
+        crate::record_port::OutputClock {
+            health: self.health.clone(),
+            engine_frames: self.engine_latency,
+            buffer_frames: self.output_buffer,
+            rate: self.sample_rate,
+        }
     }
 
     /// Der Platz des Eingangs vom Monitoring, den der Port für die Aufnahme leiht.
@@ -1395,11 +1466,13 @@ impl BridgeCore {
         if position.plan == 0 {
             return None;
         }
+        let shown = self.shown_tick(position.tick);
         let due = match self.last_position {
             None => true,
             Some((last, at)) => {
                 self.position_forced
-                    || (last != position && now.duration_since(at) >= POSITION_INTERVAL)
+                    || ((last != position || shown != self.last_shown)
+                        && now.duration_since(at) >= POSITION_INTERVAL)
             }
         };
         if !due {
@@ -1407,10 +1480,46 @@ impl BridgeCore {
         }
         self.position_forced = false;
         self.last_position = Some((position, now));
+        self.last_shown = shown;
         Some(Event::Position {
-            tick: position.tick,
+            tick: shown,
             plan: position.plan,
         })
+    }
+
+    /// Der Tick, den der Spieler jetzt hört, für die Anzeige des Abspielkopfes: die Position
+    /// der Engine abzüglich der Laufzeit bis zum Ohr ([`crate::latency`]). Zwischen zwei
+    /// Blöcken läuft er mit der Zeit weiter, die Anzeige ruckelt so nicht im Takt der Blöcke.
+    /// Im Stillstand und ohne Ausgabestream gilt die Position der Engine unverändert.
+    fn shown_tick(&mut self, raw: u64) -> u64 {
+        let Some(health) = self.health.as_ref().filter(|_| self.playing) else {
+            self.monotonic.reset();
+            return raw;
+        };
+        let lag = crate::latency::output_lag_micros(
+            &health.output_timing(self.engine_latency, self.output_buffer),
+            self.sample_rate,
+        );
+        let heard = crate::latency::heard_tick(raw, lag, self.bpm);
+        self.monotonic.filter(raw, heard)
+    }
+
+    /// Hängt den Zustand des Ausgabestreams ein, aus dem die Laufzeit bis zum Ohr kommt.
+    pub fn set_health(&mut self, health: Arc<StreamHealth>) {
+        self.health = Some(health);
+    }
+
+    /// Wie weit der Ton jetzt hinter der Position der Engine liegt, in Mikrosekunden. Ohne
+    /// Ausgabestream nur die Latenz der Engine.
+    pub fn output_lag_micros(&self) -> u64 {
+        let timing = match &self.health {
+            Some(h) => h.output_timing(self.engine_latency, self.output_buffer),
+            None => crate::latency::OutputTiming {
+                engine_frames: self.engine_latency,
+                ..Default::default()
+            },
+        };
+        crate::latency::output_lag_micros(&timing, self.sample_rate)
     }
 }
 
@@ -1487,6 +1596,7 @@ pub fn start_output(
                     enable_ftz_daz();
                     denormals_off = true;
                 }
+                health.begin_block();
                 let begin = std::time::Instant::now();
                 render_block(&mut engine, &mut scratch, data, channels, &mut master);
                 let frames = data.len().checked_div(channels).unwrap_or(0);
@@ -1685,6 +1795,7 @@ impl EngineBridge {
         core.adopt(handle);
         core.set_midi_backend(Box::new(crate::midi_input::MidirBackend));
         core.set_output_buffer(opened.buffer);
+        core.set_health(Arc::clone(&health));
         eprintln!(
             "rustdaw: Ausgabe {} mit {} Hz, {} Kanaele",
             opened.device, opened.sample_rate, opened.channels
@@ -1759,7 +1870,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             core.record_channels(),
             core.sample_rate(),
             (core.position_tick(), core.position_reader()),
-            core.output_latency_frames(),
+            core.output_clock(),
         );
     }
 
@@ -2216,6 +2327,44 @@ mod tests {
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 0, &mut master);
         render_block(&mut engine, &mut scratch, &mut [0.0; 16], 1, &mut master);
         render_block(&mut engine, &mut scratch, &mut [0.0; 7], 2, &mut master);
+    }
+
+    #[test]
+    fn the_shown_tick_lags_the_engine_while_playing_and_follows_it_when_stopped() {
+        let (mut core, _engine) = BridgeCore::demo(48_000.0);
+        let health = Arc::new(StreamHealth::default());
+        core.set_health(Arc::clone(&health));
+        health.begin_block();
+        health.note_block(4_800, Some(std::time::Duration::from_millis(50)));
+        // Gestoppt: die Position der Engine unverändert.
+        assert_eq!(core.shown_tick(10_000), 10_000);
+        core.playing = true;
+        core.bpm = 120.0;
+        // Erster Wert nach dem Start: bleibt bei der Position, nicht dahinter.
+        assert_eq!(core.shown_tick(10_000), 10_000);
+        // Später: 100 ms Block + 50 ms Treiber hinter der Position (kaum Zeit vergangen),
+        // das sind etwa 288 Ticks bei 120 BPM. Die Anzeige läuft nie rückwärts.
+        let shown = core.shown_tick(20_000);
+        assert!((19_600..20_000).contains(&shown), "{shown}");
+        let again = core.shown_tick(20_000);
+        assert!(again >= shown);
+        // Stop setzt zurück.
+        core.playing = false;
+        assert_eq!(core.shown_tick(20_000), 20_000);
+    }
+
+    #[test]
+    fn the_health_counts_rendered_frames_until_reset() {
+        let health = StreamHealth::default();
+        assert_eq!(health.since_block(), None);
+        health.begin_block();
+        assert!(health.since_block().is_some());
+        health.note_block(64, None);
+        health.note_block(64, None);
+        assert_eq!(health.frames_rendered(), 128);
+        health.reset();
+        assert_eq!(health.frames_rendered(), 0);
+        assert_eq!(health.since_block(), None);
     }
 
     #[test]
