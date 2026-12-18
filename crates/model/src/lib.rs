@@ -27,7 +27,7 @@ pub use param::{Curve, ParamDescriptor, ParamError, Unit};
 pub use project::{ChordMark, Project, Section};
 pub use route::RouteError;
 pub use time::{
-    BarBeat, DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, TempoMap, TempoPoint, Tick, TimeSig,
+    BarBeat, DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, TempoCurve, TempoMap, TempoPoint, Tick, TimeSig,
     TimeSigChange, TimeSigError,
 };
 pub use track::{INSERT_SLOTS, Rgb, SEND_SLOTS, Send, Slot, Track, TrackKind};

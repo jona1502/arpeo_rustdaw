@@ -1,6 +1,6 @@
 # 0041 Tempo Spur und Original Tempo pro Clip (Vorschlag)
 
-Status: Vorschlag, **an Spur A zur Zustimmung**. Ändert `model` (Feld an `ClipContent::Audio`, Erweiterung von `TempoPoint` und `TempoMap`), `protocol` und `engine` bleiben unberührt. Baut auf [0025-time-stretch.md](0025-time-stretch.md), [0033-zeit-dehnung-v2.md](0033-zeit-dehnung-v2.md), [0010-song-data-model.md](0010-song-data-model.md) (Tempo Karte) und [0040-automation.md](0040-automation.md) auf. Roadmap M4: "Tempo Automation" (Spur A), "Tempo Spur und Marker" (Spur B). Das Warp System mit Modi ist M5 und nicht Teil hier.
+Status: Schritt 2 angenommen am 18.12.2026, vom Nutzer für beide Personen freigegeben (Schritt 1 und 3 bis 6 weiter Vorschlag, an Spur A zur Zustimmung). Ändert `model` (Feld an `ClipContent::Audio`, Erweiterung von `TempoPoint` und `TempoMap`), `protocol` und `engine` bleiben unberührt. Baut auf [0025-time-stretch.md](0025-time-stretch.md), [0033-zeit-dehnung-v2.md](0033-zeit-dehnung-v2.md), [0010-song-data-model.md](0010-song-data-model.md) (Tempo Karte) und [0040-automation.md](0040-automation.md) auf. Roadmap M4: "Tempo Automation" (Spur A), "Tempo Spur und Marker" (Spur B). Das Warp System mit Modi ist M5 und nicht Teil hier.
 
 ## Kontext
 
@@ -101,5 +101,5 @@ Menü "Clip an Projekt Tempo anpassen" setzt `follow` und `source_bpm` (statt Da
 * Verhalten bei Tempo Wechsel *im* Clip: nur Beginn zählt (erste Version) oder stückweise?
 * Soll es Clips geben, die an die **Zeit** statt an die Ticks gebunden sind ("Zeit Sperre", Klangflächen, Sprache), damit sie bei Tempo Änderung nicht wandern?
 * Gedehnter Cache oder weiter eine Datei im Projekt? Der Cache hält das Projekt klein und macht Tempo Änderungen billig, kostet aber die Rechenzeit beim Öffnen.
-* Rampen Zerlegung in `app` (Vorschlag) oder `TempoTable` lernt Rampen (Engine Änderung, genauer, aufwändiger)?
+* ~~Rampen Zerlegung in `app` oder `TempoTable` lernt Rampen?~~ **Entschieden am 18.12.2026:** Zerlegung im Plan Bau in `app`, Engine unverändert.
 * Marker (Text) gleich mit aufnehmen oder in ADR 0039 Abschnitte als Marker verwenden?

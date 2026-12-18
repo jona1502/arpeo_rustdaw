@@ -140,13 +140,26 @@ pub struct BarBeat {
     pub tick: u32,
 }
 
-/// Ein Tempo ab einem Tick, gültig bis zum nächsten Punkt.
+/// Verlauf des Tempos von einem [`TempoPoint`] zum nächsten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TempoCurve {
+    /// Das Tempo bleibt bis zum nächsten Punkt konstant und springt dort.
+    #[default]
+    Step,
+    /// Das Tempo ändert sich über die Ticks linear zum Tempo des nächsten Punkts. Beim letzten
+    /// Punkt gibt es kein Ziel, dort gilt das Tempo konstant weiter.
+    Linear,
+}
+
+/// Ein Tempo ab einem Tick, gültig bis zum nächsten Punkt (oder als Rampe zu ihm).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TempoPoint {
     /// Ab wann das Tempo gilt.
     pub tick: Tick,
     /// Viertelnoten pro Minute, zwischen [`MIN_BPM`] und [`MAX_BPM`].
     pub bpm: f64,
+    /// Verlauf zum nächsten Punkt, Standard [`TempoCurve::Step`].
+    pub curve: TempoCurve,
 }
 
 /// Eine Taktart ab einem Takt, gültig bis zum nächsten Wechsel.
@@ -186,10 +199,50 @@ fn seconds_per_tick(bpm: f64) -> f64 {
     60.0 / (bpm * PPQ as f64)
 }
 
+/// Sekunden für `x` Ticks eines Abschnitts mit linearem Tempo von `b0` bis `b1` über `span`
+/// Ticks (`0 <= x <= span`).
+///
+/// Mit `bpm(t) = b0 + s t`, `s = (b1 - b0) / span` und `k = 60 / PPQ` ist
+/// `sekunden(x) = k * ln(bpm(x) / b0) / s = k * x / b0 * ln(1 + u) / u` mit `u = s x / b0`.
+/// Für `u -> 0` (gleiche Tempi) geht der Faktor gegen 1, dann ist es die konstante Rechnung.
+fn ramp_seconds(b0: f64, b1: f64, span: f64, x: f64) -> f64 {
+    let k = 60.0 / PPQ as f64;
+    let u = (b1 - b0) / span * x / b0;
+    k * x / b0 * ln1p_over(u)
+}
+
+/// `ln(1 + u) / u`, stetig fortgesetzt mit 1 bei `u = 0`.
+fn ln1p_over(u: f64) -> f64 {
+    if u.abs() < 1e-9 {
+        1.0 - u / 2.0
+    } else {
+        u.ln_1p() / u
+    }
+}
+
+/// `expm1(w) / w`, stetig fortgesetzt mit 1 bei `w = 0`.
+fn expm1_over(w: f64) -> f64 {
+    if w.abs() < 1e-9 {
+        1.0 + w / 2.0
+    } else {
+        w.exp_m1() / w
+    }
+}
+
+/// Umkehrung von [`ramp_seconds`]: Ticks nach `secs` Sekunden im Abschnitt.
+///
+/// `x = secs / k * b0 * expm1(w) / w` mit `w = s secs / k`.
+fn ramp_ticks(b0: f64, b1: f64, span: f64, secs: f64) -> f64 {
+    let k = 60.0 / PPQ as f64;
+    let w = (b1 - b0) / span * secs / k;
+    secs / k * b0 * expm1_over(w)
+}
+
 /// Tempo und Taktart über den Song.
 ///
 /// Immer vorhanden sind ein Tempo bei Tick 0 und eine Taktart ab Takt 1, beide Listen sind
-/// aufsteigend sortiert. Das Tempo ist zwischen zwei Punkten konstant. Tempo Werte werden auf
+/// aufsteigend sortiert. Das Tempo ist zwischen zwei Punkten konstant ([`TempoCurve::Step`])
+/// oder ändert sich linear ([`TempoCurve::Linear`]). Tempo Werte werden auf
 /// [`MIN_BPM`] bis [`MAX_BPM`] geklemmt, nicht endliche Werte werden zu [`DEFAULT_BPM`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TempoMap {
@@ -211,6 +264,7 @@ impl TempoMap {
             tempos: vec![TempoPoint {
                 tick: Tick::ZERO,
                 bpm: sanitize_bpm(bpm),
+                curve: TempoCurve::Step,
             }],
             sigs: vec![TimeSigChange { bar: 1, sig }],
         }
@@ -228,15 +282,97 @@ impl TempoMap {
         &self.sigs
     }
 
-    /// Setzt das Tempo ab `tick`. Liegt dort schon ein Punkt, wird er ersetzt.
+    /// Setzt das Tempo ab `tick`. Liegt dort schon ein Punkt, wird sein Tempo ersetzt und sein
+    /// Verlauf bleibt, ein neuer Punkt bekommt [`TempoCurve::Step`].
     pub fn set_tempo(&mut self, tick: Tick, bpm: f64) {
-        let point = TempoPoint {
-            tick,
-            bpm: sanitize_bpm(bpm),
-        };
+        let bpm = sanitize_bpm(bpm);
         match self.tempos.binary_search_by_key(&tick, |p| p.tick) {
-            Ok(i) => self.tempos[i] = point,
-            Err(i) => self.tempos.insert(i, point),
+            Ok(i) => self.tempos[i].bpm = bpm,
+            Err(i) => self.tempos.insert(
+                i,
+                TempoPoint {
+                    tick,
+                    bpm,
+                    curve: TempoCurve::Step,
+                },
+            ),
+        }
+    }
+
+    /// Entfernt den Tempo Punkt bei `tick`. Gibt `false` zurück, wenn dort keiner liegt oder
+    /// `tick` 0 ist (der erste Punkt bleibt immer).
+    pub fn remove_tempo(&mut self, tick: Tick) -> bool {
+        if tick == Tick::ZERO {
+            return false;
+        }
+        match self.tempos.binary_search_by_key(&tick, |p| p.tick) {
+            Ok(i) => {
+                self.tempos.remove(i);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Verschiebt den Tempo Punkt von `from` nach `to`, Tempo und Verlauf bleiben. Der Punkt darf
+    /// an anderen Punkten vorbei wandern, die Liste bleibt sortiert.
+    ///
+    /// Gibt `false` zurück und ändert nichts, wenn bei `from` kein Punkt liegt, `from` der
+    /// erste Punkt (Tick 0) ist oder `to` schon von einem anderen Punkt belegt ist (das
+    /// schließt `to == 0` ein). `from == to` bei einem verschiebbaren Punkt ist ein Erfolg ohne
+    /// Wirkung (`true`).
+    pub fn move_tempo(&mut self, from: Tick, to: Tick) -> bool {
+        if from == Tick::ZERO {
+            return false;
+        }
+        let Ok(i) = self.tempos.binary_search_by_key(&from, |p| p.tick) else {
+            return false;
+        };
+        if from == to {
+            return true;
+        }
+        if self.tempos.binary_search_by_key(&to, |p| p.tick).is_ok() {
+            return false;
+        }
+        let mut point = self.tempos.remove(i);
+        point.tick = to;
+        let at = self
+            .tempos
+            .binary_search_by_key(&to, |p| p.tick)
+            .unwrap_or_else(|e| e);
+        self.tempos.insert(at, point);
+        true
+    }
+
+    /// Setzt den Verlauf des Punkts bei `tick`. Liegt dort kein Punkt, passiert nichts.
+    pub fn set_curve(&mut self, tick: Tick, curve: TempoCurve) {
+        if let Ok(i) = self.tempos.binary_search_by_key(&tick, |p| p.tick) {
+            self.tempos[i].curve = curve;
+        }
+    }
+
+    /// Entfernt den Taktart Wechsel bei `bar`. Gibt `false` zurück, wenn dort keiner liegt oder
+    /// `bar` 1 (oder 0) ist (die erste Taktart bleibt immer).
+    pub fn remove_time_sig(&mut self, bar: u32) -> bool {
+        if bar <= 1 {
+            return false;
+        }
+        match self.sigs.binary_search_by_key(&bar, |c| c.bar) {
+            Ok(i) => {
+                self.sigs.remove(i);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Ziel Tempo einer Rampe ab Punkt `i`: das Tempo des nächsten Punkts bei `Linear`, sonst
+    /// `None` (konstant).
+    fn ramp_target(&self, i: usize) -> Option<f64> {
+        let p = self.tempos.get(i)?;
+        match (p.curve, self.tempos.get(i + 1)) {
+            (TempoCurve::Linear, Some(next)) => Some(next.bpm),
+            _ => None,
         }
     }
 
@@ -253,14 +389,22 @@ impl TempoMap {
         }
     }
 
-    /// Das Tempo, das bei `tick` gilt.
+    /// Das Tempo, das bei `tick` gilt. In einer Rampe ist es linear zwischen den Punkten
+    /// interpoliert.
     #[must_use]
     pub fn tempo_at(&self, tick: Tick) -> f64 {
-        self.tempos
-            .iter()
-            .rev()
-            .find(|p| p.tick <= tick)
-            .map_or(DEFAULT_BPM, |p| p.bpm)
+        let Some(i) = self.tempos.iter().rposition(|p| p.tick <= tick) else {
+            return DEFAULT_BPM;
+        };
+        let p = self.tempos[i];
+        match (self.ramp_target(i), self.tempos.get(i + 1)) {
+            (Some(b1), Some(next)) => {
+                let span = next.tick.saturating_sub(p.tick).0 as f64;
+                let x = tick.saturating_sub(p.tick).0 as f64;
+                p.bpm + (b1 - p.bpm) * (x / span)
+            }
+            _ => p.bpm,
+        }
     }
 
     /// Die Taktart, die im Takt `bar` gilt (0 zählt als 1).
@@ -274,17 +418,32 @@ impl TempoMap {
             .map_or(TimeSig::COMMON, |c| c.sig)
     }
 
-    /// Rechnet eine Position in Sekunden seit Songbeginn um.
+    /// Rechnet eine Position in Sekunden seit Songbeginn um. Rampen werden geschlossen
+    /// gerechnet (Logarithmus), nicht abgetastet.
     #[must_use]
     pub fn tick_to_seconds(&self, tick: Tick) -> f64 {
         let mut seconds = 0.0;
         for (i, point) in self.tempos.iter().enumerate() {
             let per_tick = seconds_per_tick(point.bpm);
+            let ramp = self.ramp_target(i);
             match self.tempos.get(i + 1) {
                 Some(next) if tick >= next.tick => {
-                    seconds += next.tick.saturating_sub(point.tick).0 as f64 * per_tick;
+                    let span = next.tick.saturating_sub(point.tick).0 as f64;
+                    seconds += match ramp {
+                        Some(b1) => ramp_seconds(point.bpm, b1, span, span),
+                        None => span * per_tick,
+                    };
                 }
-                _ => return seconds + tick.saturating_sub(point.tick).0 as f64 * per_tick,
+                Some(next) => {
+                    let span = next.tick.saturating_sub(point.tick).0 as f64;
+                    let x = tick.saturating_sub(point.tick).0 as f64;
+                    return seconds
+                        + match ramp {
+                            Some(b1) => ramp_seconds(point.bpm, b1, span, x),
+                            None => x * per_tick,
+                        };
+                }
+                None => return seconds + tick.saturating_sub(point.tick).0 as f64 * per_tick,
             }
         }
         seconds
@@ -300,17 +459,30 @@ impl TempoMap {
         let mut rest = seconds;
         for (i, point) in self.tempos.iter().enumerate() {
             let per_tick = seconds_per_tick(point.bpm);
-            // Die Umwandlung von f64 nach u64 sättigt (unendlich wird u64::MAX, negativ 0).
-            let ticks_here = (rest / per_tick).round();
+            let ramp = self.ramp_target(i);
             match self.tempos.get(i + 1) {
                 Some(next) => {
                     let span = next.tick.saturating_sub(point.tick).0 as f64;
-                    if ticks_here < span {
+                    let seg_secs = match ramp {
+                        Some(b1) => ramp_seconds(point.bpm, b1, span, span),
+                        None => span * per_tick,
+                    };
+                    let ticks_here = match ramp {
+                        Some(b1) if rest < seg_secs => {
+                            ramp_ticks(point.bpm, b1, span, rest).round()
+                        }
+                        _ => (rest / per_tick).round(),
+                    };
+                    if rest < seg_secs && ticks_here < span {
                         return point.tick.saturating_add(Tick(ticks_here as u64));
                     }
-                    rest -= span * per_tick;
+                    rest -= seg_secs;
                 }
-                None => return point.tick.saturating_add(Tick(ticks_here as u64)),
+                // Die Umwandlung von f64 nach u64 sättigt (unendlich wird u64::MAX).
+                None => {
+                    let ticks_here = (rest / per_tick).round();
+                    return point.tick.saturating_add(Tick(ticks_here as u64));
+                }
             }
         }
         Tick::ZERO
@@ -782,5 +954,211 @@ mod tests {
             }
         );
         assert_eq!(map.bar_start_tick(1), Tick::ZERO);
+    }
+
+    /// 120 bpm bis Tick 3840, dann Rampe 120 -> 60 bpm bis Tick 3840 + 7680, dann 60 bpm.
+    fn ramp_map() -> TempoMap {
+        let mut map = TempoMap::default();
+        map.set_tempo(Tick(3840), 120.0);
+        map.set_tempo(Tick(11_520), 60.0);
+        map.set_curve(Tick(3840), TempoCurve::Linear);
+        map
+    }
+
+    /// Numerische Summe der Sekunden von `a` bis `b` Ticks in feinen Schritten (Mittelpunkt).
+    fn numeric_seconds(map: &TempoMap, a: u64, b: u64) -> f64 {
+        (a..b)
+            .map(|t| {
+                let bpm = map.tempo_at(Tick(t));
+                // Mittelpunkt des Ticks: Tempo bei t + 0.5 nachbilden.
+                let next = map.tempo_at(Tick(t + 1));
+                let mid = (bpm + next) / 2.0;
+                60.0 / (mid * PPQ as f64)
+            })
+            .sum()
+    }
+
+    #[test]
+    fn step_is_the_default_curve() {
+        let map = TempoMap::default();
+        assert_eq!(map.tempo_points()[0].curve, TempoCurve::Step);
+        assert_eq!(TempoCurve::default(), TempoCurve::Step);
+    }
+
+    #[test]
+    fn ramp_duration_matches_numeric_sum() {
+        let map = ramp_map();
+        let exact = map.tick_to_seconds(Tick(11_520)) - map.tick_to_seconds(Tick(3840));
+        let sum = numeric_seconds(&map, 3840, 11_520);
+        assert!((exact - sum).abs() < 1e-5, "{exact} vs {sum}");
+        // Abschnitt mitten in der Rampe.
+        let exact = map.tick_to_seconds(Tick(7000)) - map.tick_to_seconds(Tick(4500));
+        let sum = numeric_seconds(&map, 4500, 7000);
+        assert!((exact - sum).abs() < 1e-5, "{exact} vs {sum}");
+    }
+
+    #[test]
+    fn ramp_closed_form_value() {
+        // k * span / (b1 - b0) * ln(b1 / b0), k = 60 / PPQ.
+        let map = ramp_map();
+        let expected = 60.0 / 960.0 * 7680.0 / (60.0 - 120.0) * (60.0f64 / 120.0).ln();
+        let got = map.tick_to_seconds(Tick(11_520)) - map.tick_to_seconds(Tick(3840));
+        assert_close(got, expected);
+    }
+
+    #[test]
+    fn ramp_up_duration_matches_numeric_sum() {
+        let mut map = TempoMap::new(60.0, TimeSig::COMMON);
+        map.set_tempo(Tick(9600), 240.0);
+        map.set_curve(Tick::ZERO, TempoCurve::Linear);
+        let exact = map.tick_to_seconds(Tick(9600));
+        let sum = numeric_seconds(&map, 0, 9600);
+        assert!((exact - sum).abs() < 1e-5, "{exact} vs {sum}");
+    }
+
+    #[test]
+    fn tempo_at_interpolates_in_ramp_and_holds_after() {
+        let map = ramp_map();
+        assert_close(map.tempo_at(Tick(3839)), 120.0);
+        assert_close(map.tempo_at(Tick(3840)), 120.0);
+        assert_close(map.tempo_at(Tick(7680)), 90.0);
+        assert_close(map.tempo_at(Tick(11_520)), 60.0);
+        assert_close(map.tempo_at(Tick(50_000)), 60.0);
+    }
+
+    #[test]
+    fn last_point_holds_even_if_linear() {
+        let mut map = TempoMap::default();
+        map.set_curve(Tick::ZERO, TempoCurve::Linear);
+        assert_close(map.tempo_at(Tick(10_000)), 120.0);
+        assert_close(map.tick_to_seconds(Tick(1920)), 1.0);
+        assert_eq!(map.seconds_to_tick(1.0), Tick(1920));
+    }
+
+    #[test]
+    fn ramp_round_trip_tick_seconds_tick() {
+        let mut map = ramp_map();
+        map.set_tempo(Tick(20_000), 300.0);
+        map.set_curve(Tick(11_520), TempoCurve::Linear);
+        for t in (0..40_000u64).step_by(41) {
+            let back = map.seconds_to_tick(map.tick_to_seconds(Tick(t)));
+            assert!(back.0.abs_diff(t) <= 1, "tick {t} came back as {}", back.0);
+        }
+    }
+
+    #[test]
+    fn equal_bpm_ramp_equals_step() {
+        let mut step = TempoMap::default();
+        step.set_tempo(Tick(3840), 120.0);
+        step.set_tempo(Tick(9000), 90.0);
+        let mut ramp = step.clone();
+        ramp.set_curve(Tick::ZERO, TempoCurve::Linear);
+        for t in (0..20_000u64).step_by(97) {
+            assert_close(ramp.tick_to_seconds(Tick(t)), step.tick_to_seconds(Tick(t)));
+            assert_close(ramp.tempo_at(Tick(t)), step.tempo_at(Tick(t)));
+        }
+        assert_eq!(ramp.seconds_to_tick(1.234), step.seconds_to_tick(1.234));
+    }
+
+    #[test]
+    fn nearly_equal_bpm_ramp_is_stable() {
+        let mut map = TempoMap::default();
+        map.set_tempo(Tick(3840), 120.0 + 1e-12);
+        map.set_curve(Tick::ZERO, TempoCurve::Linear);
+        assert_close(map.tick_to_seconds(Tick(3840)), 2.0);
+        assert_eq!(map.seconds_to_tick(2.0), Tick(3840));
+    }
+
+    #[test]
+    fn step_behaviour_is_unchanged_next_to_a_ramp() {
+        let mut map = ramp_map();
+        map.set_tempo(Tick(1000), 100.0);
+        // Vor der Rampe konstant.
+        assert_close(map.tempo_at(Tick(2000)), 100.0);
+        assert_close(
+            map.tick_to_seconds(Tick(1000)),
+            1000.0 * 60.0 / (120.0 * 960.0),
+        );
+    }
+
+    #[test]
+    fn set_tempo_keeps_the_curve_of_an_existing_point() {
+        let mut map = ramp_map();
+        map.set_tempo(Tick(3840), 100.0);
+        assert_eq!(map.tempo_points()[1].curve, TempoCurve::Linear);
+        assert_close(map.tempo_points()[1].bpm, 100.0);
+        map.set_tempo(Tick(5000), 80.0);
+        assert_eq!(map.tempo_points()[2].curve, TempoCurve::Step);
+    }
+
+    #[test]
+    fn remove_tempo_keeps_the_first_point() {
+        let mut map = ramp_map();
+        assert!(!map.remove_tempo(Tick::ZERO));
+        assert!(!map.remove_tempo(Tick(123)));
+        assert!(map.remove_tempo(Tick(3840)));
+        assert_eq!(map.tempo_points().len(), 2);
+        assert!(map.remove_tempo(Tick(11_520)));
+        assert!(!map.remove_tempo(Tick(11_520)));
+        assert_eq!(map.tempo_points().len(), 1);
+    }
+
+    #[test]
+    fn move_tempo_resorts_and_refuses_bad_moves() {
+        let mut map = ramp_map();
+        map.set_tempo(Tick(20_000), 200.0);
+        // Über den Nachbarn hinweg, Tempo und Verlauf bleiben.
+        assert!(map.move_tempo(Tick(3840), Tick(15_000)));
+        let ticks: Vec<u64> = map.tempo_points().iter().map(|p| p.tick.0).collect();
+        assert_eq!(ticks, vec![0, 11_520, 15_000, 20_000]);
+        assert_eq!(map.tempo_points()[2].curve, TempoCurve::Linear);
+        assert_close(map.tempo_points()[2].bpm, 120.0);
+        // Erster Punkt, fehlender Punkt, belegtes Ziel, Ziel Tick 0.
+        assert!(!map.move_tempo(Tick::ZERO, Tick(5)));
+        assert!(!map.move_tempo(Tick(777), Tick(5)));
+        assert!(!map.move_tempo(Tick(11_520), Tick(20_000)));
+        assert!(!map.move_tempo(Tick(11_520), Tick::ZERO));
+        assert_eq!(map.tempo_points().len(), 4);
+        // Kein Verschieben nötig.
+        assert!(map.move_tempo(Tick(11_520), Tick(11_520)));
+        assert!(!map.move_tempo(Tick(777), Tick(777)));
+    }
+
+    #[test]
+    fn set_curve_on_missing_point_does_nothing() {
+        let mut map = TempoMap::default();
+        let before = map.clone();
+        map.set_curve(Tick(5), TempoCurve::Linear);
+        assert_eq!(map, before);
+    }
+
+    #[test]
+    fn remove_time_sig_keeps_the_first_signature() {
+        let mut map = mixed_map();
+        assert!(!map.remove_time_sig(1));
+        assert!(!map.remove_time_sig(0));
+        assert!(!map.remove_time_sig(4));
+        assert!(map.remove_time_sig(3));
+        assert_eq!(map.time_sigs().len(), 2);
+        assert_eq!(map.time_sig_at_bar(4), sig(4, 4));
+        assert!(map.remove_time_sig(6));
+        assert!(!map.remove_time_sig(6));
+        assert_eq!(map.time_sigs().len(), 1);
+    }
+
+    #[test]
+    fn extreme_ramps_do_not_panic() {
+        let mut map = TempoMap::new(MIN_BPM, TimeSig::COMMON);
+        map.set_tempo(Tick(1), MAX_BPM);
+        map.set_tempo(Tick(u64::MAX - 1), MIN_BPM);
+        map.set_curve(Tick::ZERO, TempoCurve::Linear);
+        map.set_curve(Tick(1), TempoCurve::Linear);
+        for t in [0, 1, 2, 1 << 20, 1 << 50, u64::MAX - 2, u64::MAX] {
+            let s = map.tick_to_seconds(Tick(t));
+            assert!(s.is_finite() && s >= 0.0);
+            let _ = map.tempo_at(Tick(t));
+            let _ = map.seconds_to_tick(s);
+        }
+        assert_eq!(map.seconds_to_tick(f64::INFINITY), Tick(u64::MAX));
     }
 }
