@@ -71,9 +71,8 @@ pub struct Step {
 struct Session {
     owner: LaneOwner,
     lane: LaneId,
-    target: AutoTarget,
-    /// Wird gerade geschrieben (Touch: gegriffen, Latch: nach der ersten Berührung, Write: seit
-    /// Play).
+    /// Der Override der Lane ist an (Touch: gegriffen, Latch: nach der ersten Berührung, Write:
+    /// seit Play). Der Befehl zum Ausschalten steht aus, bis die Sitzung endet.
     override_on: bool,
     /// Der letzte Wert des Reglers, `None`, solange er unbekannt ist (Write ohne Anfangswert).
     value: Option<f32>,
@@ -97,8 +96,8 @@ pub struct Recorder {
     was_playing: bool,
     /// Letzte Position, die ein laufender Transport meldete (Stopp holt den Kopf zurück).
     last_tick: Tick,
-    /// Nach einem Seek oder Rücksprung beginnt die nächste Messung eine neue Strecke.
-    broken: bool,
+    /// Ein Seek hat die Strecken abgeschlossen, die nächste Position prüft keinen Rücksprung.
+    seeked: bool,
     dirty: bool,
 }
 
@@ -108,9 +107,199 @@ impl Recorder {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
+/// Ob ein Modus aufnimmt.
+fn records(mode: AutoMode) -> bool {
+    matches!(mode, AutoMode::Touch | AutoMode::Latch | AutoMode::Write)
+}
+
+/// Die Lane des Ziels samt Besitzer.
+fn find_lane(project: &Project, target: AutoTarget) -> Option<(LaneOwner, &AutoLane)> {
+    let owner = owner_of(target);
+    let lane = lanes_of(project, owner)
+        .iter()
+        .find(|l| l.target == target)?;
+    Some((owner, lane))
+}
+
+/// Alle Lanes des Projekts mit Besitzer: Spuren, dann Master.
+fn all_lanes(project: &Project) -> impl Iterator<Item = (LaneOwner, &AutoLane)> {
+    let tracks = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.lanes.iter().map(move |l| (LaneOwner::Track(t.id), l)));
+    tracks.chain(project.master_lanes.iter().map(|l| (LaneOwner::Master, l)))
+}
+
+fn override_cmd(lane: LaneId, on: bool) -> Command {
+    Command::SetLaneOverride { lane: lane.0, on }
+}
+
+/// Hängt einen Messpunkt an. Gleicher Tick ersetzt den Wert, ein früherer Tick (Zittern der
+/// Anzeige) wird ignoriert, und eine waagrechte Folge gleicher Werte bleibt ein Segment (nur
+/// das Ende rückt). `true`, wenn sich die Strecke änderte.
+fn push_sample(samples: &mut Vec<(Tick, f32)>, tick: Tick, value: f32) -> bool {
+    if let Some(last) = samples.last_mut()
+        && tick <= last.0
+    {
+        if tick == last.0 && last.1 != value {
+            last.1 = value;
+            return true;
+        }
+        return false;
+    }
+    let flat = samples.len() >= 2 && samples.iter().rev().take(2).all(|&(_, v)| v == value);
+    if flat && let Some(last) = samples.last_mut() {
+        *last = (tick, value);
+    } else {
+        samples.push((tick, value));
+    }
+    true
+}
+
+impl Session {
+    fn push(&mut self, tick: Tick, value: f32) -> bool {
+        let changed = push_sample(&mut self.current, tick, value);
+        if self.current.len() >= self.compact_at {
+            self.current = simplify(&self.current);
+            self.compact_at = COMPACT_AT.max(self.current.len() * 2);
+        }
+        changed
+    }
+
+    /// Schließt die laufende Strecke ab (Schleife, Seek). Eine einzelne Messung ist keine Strecke.
+    fn close_pass(&mut self) {
+        let pass = std::mem::take(&mut self.current);
+        if pass.len() >= 2 {
+            self.passes.push(pass);
+        }
+    }
+
+    /// Alle Strecken, die geschrieben werden: die fertigen und die laufende.
+    fn all_passes(&self) -> impl Iterator<Item = &Vec<(Tick, f32)>> {
+        self.passes.iter().chain(std::iter::once(&self.current))
+    }
+
+    /// Die Lane mit allen Strecken darin, vereinfacht und mit Stufen bei gestuften Zielen.
+    fn written(&self, project: &Project) -> Option<(AutoLane, AutoLane)> {
+        let lane = lanes_of(project, self.owner)
+            .iter()
+            .find(|l| l.id == self.lane)?;
+        let mut after = lane.clone();
+        for pass in self.all_passes() {
+            after = punch(&after, &simplify(pass));
+        }
+        Some((lane.clone(), normalize_steps(project, &after)))
+    }
+
+    /// Der Edit der Aufnahme, `None` ohne Änderung (zu kurze Strecke) oder ohne die Lane.
+    fn edit(&self, project: &Project) -> Option<LaneEdit> {
+        let (before, after) = self.written(project)?;
+        (before != after).then_some(LaneEdit {
+            owner: self.owner,
+            before,
+            after,
+        })
+    }
+}
+
+impl Recorder {
+    fn session(&self, lane: LaneId) -> Option<usize> {
+        self.sessions.iter().position(|s| s.lane == lane)
+    }
+
+    /// Eine neue Sitzung: der Override geht an.
+    fn start(
+        &mut self,
+        owner: LaneOwner,
+        lane: LaneId,
+        value: Option<f32>,
+        at: Frame,
+        step: &mut Step,
+    ) -> usize {
+        step.commands.push(override_cmd(lane, true));
+        self.sessions.push(Session {
+            owner,
+            lane,
+            override_on: true,
+            value,
+            passes: Vec::new(),
+            current: Vec::new(),
+            compact_at: COMPACT_AT,
+            last_control: at.now,
+        });
+        self.dirty = true;
+        self.sessions.len() - 1
+    }
+
+    /// Beendet die Sitzung `index`: letzter Messpunkt bei `tick`, Edit, Override aus.
+    fn finish(&mut self, index: usize, project: &Project, tick: Tick, step: &mut Step) {
+        let mut session = self.sessions.remove(index);
+        if let Some(value) = session.value {
+            session.push(tick, value);
+        }
+        step.edits.extend(session.edit(project));
+        if session.override_on {
+            step.commands.push(override_cmd(session.lane, false));
+        }
+        self.dirty = true;
+    }
+
+    /// Prüft die Position gegen die letzte: ein weiter Rücksprung (Schleife) schließt die
+    /// laufenden Strecken ab.
+    fn track_position(&mut self, tick: Tick) {
+        if std::mem::take(&mut self.seeked) {
+            self.last_tick = tick;
+            return;
+        }
+        if tick.0.saturating_add(BACK_JUMP) <= self.last_tick.0 {
+            self.close_passes();
+        }
+        self.last_tick = tick;
+    }
+
+    fn close_passes(&mut self) {
+        for session in &mut self.sessions {
+            session.close_pass();
+        }
+    }
+
+    /// Der Transport steht: alle Sitzungen enden an der letzten gespielten Position.
+    fn stop(&mut self, project: &Project, step: &mut Step) {
+        let tick = self.last_tick;
+        while !self.sessions.is_empty() {
+            self.finish(0, project, tick, step);
+        }
+    }
+
+    /// Sitzungen, deren Lane fehlt oder nicht mehr aufnimmt, enden.
+    fn drop_stale(&mut self, project: &Project, tick: Tick, step: &mut Step) {
+        let mut i = 0;
+        while let Some(session) = self.sessions.get(i) {
+            let lane = lanes_of(project, session.owner)
+                .iter()
+                .find(|l| l.id == session.lane);
+            match lane {
+                Some(l) if records(l.mode) => i += 1,
+                Some(_) => self.finish(i, project, tick, step),
+                None => {
+                    let gone = self.sessions.remove(i);
+                    if gone.override_on {
+                        step.commands.push(override_cmd(gone.lane, false));
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+}
+
+impl Recorder {
     /// Ein Regler hat `value` (normalisiert 0 bis 1) bekommen. Der Aufruf kommt **vor**, dass
     /// die Shell den Wert weitergibt: schaltet er den Override an, steht der Befehl im Schritt.
+    /// Bei stehendem Transport, bei einer Lane im Modus `Off` oder `Read` und ohne Lane für das
+    /// Ziel geschieht nichts (der Wert wird nur gemerkt).
     pub fn control(
         &mut self,
         project: &Project,
@@ -118,14 +307,57 @@ impl Recorder {
         value: f32,
         at: Frame,
     ) -> Step {
-        let _ = (project, target, value, at);
-        todo!("Schritt: Regler")
+        let mut step = Step::default();
+        if value.is_nan() {
+            return step;
+        }
+        let value = value.clamp(0.0, 1.0);
+        self.last_values.insert(target, value);
+        if !at.playing {
+            return step;
+        }
+        self.track_position(at.tick);
+        let Some((owner, lane)) = find_lane(project, target) else {
+            return step;
+        };
+        if !records(lane.mode) || describe(project, target).missing {
+            return step;
+        }
+        let index = match self.session(lane.id) {
+            Some(i) => i,
+            None => self.start(owner, lane.id, Some(value), at, &mut step),
+        };
+        if let Some(session) = self.sessions.get_mut(index) {
+            session.value = Some(value);
+            session.last_control = at.now;
+            if session.push(at.tick, value) {
+                self.dirty = true;
+            }
+        }
+        step
     }
 
     /// Der Zeiger (linke Maustaste) wurde gedrückt oder losgelassen. Loslassen beendet ein Touch.
     pub fn pointer(&mut self, project: &Project, down: bool, at: Frame) -> Step {
-        let _ = (project, down, at);
-        todo!("Schritt: Zeiger")
+        let mut step = Step::default();
+        self.pointer_down = down;
+        if down {
+            return step;
+        }
+        let tick = if at.playing { at.tick } else { self.last_tick };
+        let mut i = 0;
+        while let Some(session) = self.sessions.get(i) {
+            let touch = lanes_of(project, session.owner)
+                .iter()
+                .find(|l| l.id == session.lane)
+                .is_some_and(|l| l.mode == AutoMode::Touch);
+            if touch {
+                self.finish(i, project, tick, &mut step);
+            } else {
+                i += 1;
+            }
+        }
+        step
     }
 
     /// Ein Bild: Position und Transport. Startet Write Strecken mit Play, schreibt den letzten
@@ -137,33 +369,87 @@ impl Recorder {
         at: Frame,
         current: &dyn Fn(AutoTarget) -> Option<f32>,
     ) -> Step {
-        let _ = (project, at, current);
-        todo!("Schritt: Bild")
+        let mut step = Step::default();
+        if !at.playing {
+            self.stop(project, &mut step);
+            self.was_playing = false;
+            return step;
+        }
+        if !self.was_playing {
+            self.was_playing = true;
+            self.last_tick = at.tick;
+            self.seeked = false;
+        }
+        self.track_position(at.tick);
+        self.drop_stale(project, at.tick, &mut step);
+        // Write: ab Play schreibt die Lane den Wert des Reglers.
+        for (owner, lane) in all_lanes(project) {
+            if lane.mode != AutoMode::Write
+                || self.session(lane.id).is_some()
+                || describe(project, lane.target).missing
+            {
+                continue;
+            }
+            let value = current(lane.target)
+                .or_else(|| self.last_values.get(&lane.target).copied())
+                .map(|v| v.clamp(0.0, 1.0));
+            self.start(owner, lane.id, value, at, &mut step);
+        }
+        // Der letzte Wert läuft weiter, auch wenn der Regler still hält.
+        for session in &mut self.sessions {
+            if let Some(value) = session.value
+                && session.push(at.tick, value)
+            {
+                self.dirty = true;
+            }
+        }
+        // Touch ohne Zeiger (Mausrad, Tasten) endet nach der Ruhe.
+        if !self.pointer_down {
+            let mut i = 0;
+            while let Some(session) = self.sessions.get(i) {
+                let touch = lanes_of(project, session.owner)
+                    .iter()
+                    .find(|l| l.id == session.lane)
+                    .is_some_and(|l| l.mode == AutoMode::Touch);
+                let idle = at.now.saturating_duration_since(session.last_control) >= IDLE_RELEASE;
+                if touch && idle {
+                    self.finish(i, project, at.tick, &mut step);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        step
     }
 
     /// Die Position springt (Seek): die nächste Messung beginnt eine neue Strecke, dazwischen
     /// wird nichts geschrieben.
     pub fn discontinuity(&mut self) {
-        todo!("Seek")
+        self.close_passes();
+        self.seeked = true;
     }
 
     /// Ob irgendeine Lane gerade aufnimmt.
     #[must_use]
     pub fn is_recording(&self) -> bool {
-        todo!("is_recording")
+        !self.sessions.is_empty()
     }
 
     /// Ob sich die Vorschau seit dem letzten Aufruf geändert hat (auch beim Ende), einmalig.
     pub fn take_dirty(&mut self) -> bool {
-        todo!("dirty")
+        std::mem::take(&mut self.dirty)
     }
 
     /// Die Lanes mit der laufenden Aufnahme darin, zur Vorschau in der Zeitleiste. Das Projekt
     /// ändert sich nicht. Leer ohne Aufnahme.
     #[must_use]
     pub fn previews(&self, project: &Project) -> Vec<AutoLane> {
-        let _ = project;
-        todo!("previews")
+        self.sessions
+            .iter()
+            .filter_map(|s| s.written(project))
+            .filter(|(before, after)| before != after)
+            .map(|(_, after)| after)
+            .collect()
     }
 }
 

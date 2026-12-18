@@ -28,8 +28,54 @@ pub fn simplify(points: &[(Tick, f32)]) -> Vec<(Tick, f32)> {
 /// [`RDP_EPSILON`]). Die Reihenfolge bleibt, Punkte mit gleichem Tick sind nicht zu erwarten.
 #[must_use]
 pub fn simplify_with(points: &[(Tick, f32)], epsilon: f64) -> Vec<(Tick, f32)> {
-    let _ = epsilon;
-    points.to_vec()
+    let n = points.len();
+    if n <= 2 {
+        return points.to_vec();
+    }
+    let xy: Vec<(f64, f64)> = points
+        .iter()
+        .map(|&(tick, value)| (tick.0 as f64 / RDP_BAR_TICKS, f64::from(value)))
+        .collect();
+    let mut keep = vec![false; n];
+    if let Some(first) = keep.first_mut() {
+        *first = true;
+    }
+    if let Some(last) = keep.last_mut() {
+        *last = true;
+    }
+    // Ohne Rekursion, damit eine lange Strecke den Stapel nicht füllt.
+    let mut stack = vec![(0, n - 1)];
+    while let Some((a, b)) = stack.pop() {
+        let mut far = None;
+        let mut widest = epsilon;
+        for i in (a + 1)..b {
+            let d = distance(xy[i], xy[a], xy[b]);
+            if d > widest {
+                widest = d;
+                far = Some(i);
+            }
+        }
+        if let Some(i) = far {
+            keep[i] = true;
+            stack.push((a, i));
+            stack.push((i, b));
+        }
+    }
+    points
+        .iter()
+        .zip(&keep)
+        .filter_map(|(point, &kept)| kept.then_some(*point))
+        .collect()
+}
+
+/// Abstand des Punkts `p` von der Geraden durch `a` und `b`, bei `a == b` vom Punkt.
+fn distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy);
+    if len == 0.0 {
+        return (p.0 - a.0).hypot(p.1 - a.1);
+    }
+    (dx * (a.1 - p.1) - (a.0 - p.0) * dy).abs() / len
 }
 
 #[cfg(test)]

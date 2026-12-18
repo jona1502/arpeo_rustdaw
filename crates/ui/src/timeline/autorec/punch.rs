@@ -2,7 +2,7 @@
 //! ersetzen die alten im Bereich der Geste, an den Rändern entstehen Übergangspunkte, damit die
 //! Kurve außerhalb unverändert bleibt.
 
-use rustdaw_model::{AutoLane, Tick};
+use rustdaw_model::{AutoLane, AutoPoint, PointCurve, Tick};
 
 /// Schreibt `points` (mindestens zwei, streng aufsteigende Ticks) in `lane`.
 ///
@@ -23,8 +23,58 @@ use rustdaw_model::{AutoLane, Tick};
 /// Weniger als zwei Punkte oder nicht aufsteigende Ticks ändern nichts.
 #[must_use]
 pub fn punch(lane: &AutoLane, points: &[(Tick, f32)]) -> AutoLane {
-    let _ = points;
-    lane.clone()
+    let (Some(&(start, _)), Some(&(end, _))) = (points.first(), points.last()) else {
+        return lane.clone();
+    };
+    if points.len() < 2 || points.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return lane.clone();
+    }
+    let mut out = lane.clone();
+    if !lane.points.is_empty() {
+        out.points.retain(|p| p.tick < start || p.tick > end);
+        if let Some(left) = start.0.checked_sub(1).map(Tick) {
+            let value = lane.value_at(left).unwrap_or(0.0);
+            match out.points.iter_mut().find(|p| p.tick == left) {
+                Some(existing) => existing.curve = PointCurve::Hold,
+                None => out.insert_point(AutoPoint {
+                    tick: left,
+                    value,
+                    curve: PointCurve::Hold,
+                }),
+            }
+        }
+        let right = Tick(end.0.saturating_add(1));
+        if !out.points.iter().any(|p| p.tick == right) {
+            out.insert_point(AutoPoint {
+                tick: right,
+                value: lane.value_at(right).unwrap_or(0.0),
+                curve: curve_at(lane, right),
+            });
+        }
+    }
+    let last = points.len() - 1;
+    for (i, &(tick, value)) in points.iter().enumerate() {
+        out.insert_point(AutoPoint {
+            tick,
+            value,
+            curve: if i == last {
+                PointCurve::Hold
+            } else {
+                PointCurve::Linear
+            },
+        });
+    }
+    out
+}
+
+/// Der Verlauf des alten Segments, in dem `tick` liegt: der des letzten Punkts bis dahin.
+/// Vor dem ersten Punkt ist die Kurve waagrecht, `Linear` genügt.
+fn curve_at(lane: &AutoLane, tick: Tick) -> PointCurve {
+    let after = lane.points.partition_point(|p| p.tick <= tick);
+    after
+        .checked_sub(1)
+        .and_then(|i| lane.points.get(i))
+        .map_or(PointCurve::Linear, |p| p.curve)
 }
 
 #[cfg(test)]
