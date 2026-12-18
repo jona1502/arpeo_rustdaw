@@ -2,7 +2,8 @@ name: Deploy web (GHCR)
 
 # Builds web/ into ghcr.io/jona1502/arpeo-web and deploys it to
 # /home/jona/apps/arpeo on the Hetzner server (127.0.0.1:3023 -> nginx -> arpeo.muhrindustries.com).
-# Secrets: SERVER_HOST, SERVER_USER, SERVER_PORT, SSH_PRIVATE_KEY.
+# Secrets: SERVER_HOST, SERVER_USER, SERVER_PORT, SSH_PRIVATE_KEY,
+# DEPLOY_HOST_FINGERPRINT (SHA256 host key fingerprint; without it the host key is not verified).
 
 on:
   push:
@@ -41,18 +42,18 @@ jobs:
       DOCKER_BUILD_SUMMARY: false
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       # Context is the repository root: the roadmap page reads docs/project/ROADMAP.md.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: web/Dockerfile
@@ -69,28 +70,39 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # Without the secret both actions skip host key verification (MITM possible).
+      - name: Warn if host key is not pinned
+        env:
+          FP: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
+        run: |
+          if [ -z "$FP" ]; then
+            echo "::warning title=SSH host key not verified::Secret DEPLOY_HOST_FINGERPRINT is missing, so the server host key is not checked. See docs for ssh-keyscan + ssh-keygen -lf."
+          fi
 
       # Overwrites only docker-compose.yml; .env on the server stays untouched.
       - name: Copy Docker Compose configuration to server
-        uses: appleboy/scp-action@v1.0.0
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           port: ${{ secrets.SERVER_PORT }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
           source: deploy/docker-compose.yml
           strip_components: 1
           target: /home/${{ secrets.SERVER_USER }}/apps/arpeo
           overwrite: true
 
       - name: Deploy on server
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           port: ${{ secrets.SERVER_PORT }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
+          fingerprint: ${{ secrets.DEPLOY_HOST_FINGERPRINT }}
           script: |
             set -eu
             cd /home/${{ secrets.SERVER_USER }}/apps/arpeo

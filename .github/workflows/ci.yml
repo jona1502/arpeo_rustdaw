@@ -29,7 +29,7 @@ jobs:
     steps:
       - name: Install system packages
         run: pacman -Syu --noconfirm --needed base-devel git rustup
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
       - name: cargo fmt
@@ -42,10 +42,10 @@ jobs:
     steps:
       - name: Install system packages
         run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 dbus
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -66,10 +66,10 @@ jobs:
     steps:
       - name: Install system packages
         run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 dbus cargo-nextest
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -89,7 +89,7 @@ jobs:
         run: cargo build --workspace --no-default-features --locked
       - name: Upload JUnit report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: junit
           path: target/nextest/ci/junit.xml
@@ -102,10 +102,10 @@ jobs:
     steps:
       - name: Install system packages
         run: pacman -Syu --noconfirm --needed base-devel git rustup cargo-deny
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
