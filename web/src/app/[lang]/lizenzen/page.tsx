@@ -35,6 +35,13 @@ const components = [
       "Copyright (c) 2026 Lucide Icons and Contributors; Copyright (c) 2013-present Cole Bemis",
     file: "lucide-ISC-MIT.txt",
   },
+  {
+    name: "sharp-libvips (@img/sharp-libvips-*)",
+    license: "LGPL-3.0-or-later",
+    copyright:
+      "Copyright Lovell Fuller and contributors. Dynamisch gelinkt, nur im Server-Image der Website (Bildoptimierung von next/image), nicht in der DAW.",
+    href: "https://www.gnu.org/licenses/lgpl-3.0.txt",
+  },
 ] as const;
 
 function readLicense(file: string) {
@@ -72,7 +79,7 @@ export default async function Page({
             <p className="mt-1 text-body-sm text-body">{c.copyright}</p>
             <p className="mt-3 text-body-sm">
               <a
-                href={`/licenses/${c.file}`}
+                href={"file" in c ? `/licenses/${c.file}` : c.href}
                 className="rounded-sm text-ink underline underline-offset-4"
               >
                 {t.fullText}
