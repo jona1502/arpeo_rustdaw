@@ -1,6 +1,6 @@
 import Image from "next/image";
 
-/** Bild in weißer Karte, Bildunterschrift optional. */
+/** Bild in weißer Karte, Bildunterschrift optional. `plain` lässt die Karte weg. */
 export function FigureCard({
   src,
   alt,
@@ -8,6 +8,7 @@ export function FigureCard({
   priority,
   sizes,
   className,
+  plain,
 }: {
   src: string;
   alt: string;
@@ -15,10 +16,11 @@ export function FigureCard({
   priority?: boolean;
   sizes: string;
   className?: string;
+  plain?: boolean;
 }) {
   return (
     <figure
-      className={`rounded-xl border border-hairline bg-surface-card p-3 ${className ?? ""}`}
+      className={`${plain ? "" : "rounded-xl border border-hairline bg-surface-card p-3"} ${className ?? ""}`}
     >
       <Image
         src={src}
