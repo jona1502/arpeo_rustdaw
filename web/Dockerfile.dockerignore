@@ -1,0 +1,9 @@
+# Applies to web/Dockerfile (context = repository root): send only web/ and the roadmap.
+*
+!web/
+!docs/project/ROADMAP.md
+web/node_modules
+web/.next
+web/.env
+web/.env.*
+web/*.log

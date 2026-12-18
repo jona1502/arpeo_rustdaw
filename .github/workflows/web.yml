@@ -1,12 +1,8 @@
 name: Web
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "web/**"
-      - "docs/project/ROADMAP.md"
-      - ".github/workflows/web.yml"
+  # On main this runs as the gate of deploy-web.yml, not on its own.
+  workflow_call:
   pull_request:
     branches: [main]
     paths:
