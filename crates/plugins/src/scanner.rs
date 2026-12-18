@@ -8,8 +8,13 @@
 //! stdout schreibt, es nicht verfälscht. stdout geht ins Leere, stderr in eine zweite Datei für
 //! die Fehlermeldung. Es gibt also keine Rohre, die Kinder des Scanners offen halten könnten.
 //!
-//! Der Scanner läuft in einer eigenen Prozessgruppe. Nach dem Ende und nach der Frist wird die
-//! ganze Gruppe beendet, damit keine Kinder eines Plugins übrig bleiben.
+//! Der Scanner läuft in einer eigenen Prozessgruppe und mit minimaler Umgebung (nur `PATH`,
+//! `HOME`, `USER`, Sprache und `XDG_*`, nichts von Tokens oder Sitzungsdaten der DAW). Nach dem
+//! Ende und nach der Frist wird die ganze Gruppe beendet, damit keine Kinder eines Plugins übrig
+//! bleiben. Wer sich per `setsid` aus der Gruppe löst, entgeht dem: Der Scanner selbst beendet
+//! deshalb vor seinem Ende und beim Ablauf seines Wachhundes alle Nachkommen, auch verwaiste
+//! (siehe [`crate::harden`]). Die DAW wartet dafür `GRACE` länger als die Frist, bevor sie den
+//! Scanner mit `SIGKILL` beendet. Grenzen und Restrisiko stehen in [`crate::harden`].
 //!
 //! Ein vollständiges Ergebnis (Kopfzeile bis `done`) gilt auch dann, wenn der Scanner danach
 //! abstürzt, etwa beim Aufräumen des Plugins. Sonst sind Absturz, Signal, Exit Code ungleich 0,
@@ -41,6 +46,21 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_OUT: u64 = 4 << 20;
 /// Höchstens so viele Bytes von stderr werden für die Meldung behalten.
 const MAX_STDERR: u64 = 16 << 10;
+/// Schonfrist nach der Frist, in der der Wachhund des Scanners aufräumen und mit Code 124 enden
+/// kann, bevor die DAW die Gruppe mit `SIGKILL` beendet.
+const GRACE: Duration = Duration::from_millis(500);
+/// Exit Code des Wachhundes im Scanner, gilt als Fristüberschreitung.
+const WATCHDOG_EXIT: i32 = 124;
+/// Umgebungsvariablen, die der Scanner erbt. Alles andere (Tokens, Sitzungsdaten, `LD_*`) nicht.
+const ENV_ALLOW: [&str; 7] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+];
 /// Abstand der Prüfungen, ob der Prozess fertig ist.
 const POLL: Duration = Duration::from_millis(5);
 
@@ -152,12 +172,14 @@ pub fn run_scan(
     file: &Path,
     timeout: Duration,
 ) -> Result<Vec<PluginInfo>, ScanFailure> {
-    let temp = TempPair::new();
     let spawn_error =
         |e: std::io::Error| ScanFailure::Spawn(format!("{}: {e}", command.program.display()));
-    let err_file = File::create(&temp.err).map_err(spawn_error)?;
+    let temp = PrivateDir::new().map_err(spawn_error)?;
+    let err_file = temp.create_err().map_err(spawn_error)?;
     let mut child = Command::new(&command.program)
         .args(&command.args)
+        .env_clear()
+        .envs(minimal_env())
         .arg("--timeout-ms")
         .arg(timeout.as_millis().to_string())
         .arg("--out")
@@ -171,11 +193,14 @@ pub fn run_scan(
         .map_err(spawn_error)?;
     // Mit `process_group(0)` ist die Gruppe die PID des Scanners.
     let group = Pid::from_child(&child);
-    let waited = wait_until(&mut child, Instant::now() + timeout);
+    let waited = wait_until(&mut child, Instant::now() + timeout + GRACE);
     // In jedem Fall die ganze Gruppe beenden: nach der Frist den Scanner samt Kindern, nach dem
     // Ende übrig gebliebene Kinder. Eine leere Gruppe meldet nur einen Fehler, der egal ist.
     let _ = kill_process_group(group, Signal::KILL);
     let status = match waited {
+        Waited::Exited(status) if status.code() == Some(WATCHDOG_EXIT) => {
+            return Err(ScanFailure::Timeout(timeout));
+        }
         Waited::Exited(status) => status,
         Waited::Timeout => {
             let _ = child.wait();
@@ -211,6 +236,22 @@ pub fn run_scan(
     }
 }
 
+/// Die Umgebungsvariablen aus [`ENV_ALLOW`], dazu `LC_*`, `XDG_*` Ordner und Co. nur wenn gesetzt.
+fn minimal_env() -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(name, _)| {
+            name.to_str().is_some_and(|n| {
+                ENV_ALLOW.contains(&n)
+                    || n.starts_with("LC_")
+                    || matches!(
+                        n,
+                        "XDG_CONFIG_HOME" | "XDG_DATA_HOME" | "XDG_CACHE_HOME" | "XDG_DATA_DIRS"
+                    )
+            })
+        })
+        .collect()
+}
+
 enum Waited {
     Exited(ExitStatus),
     Timeout,
@@ -243,38 +284,89 @@ fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
     (buf.len() as u64 <= max).then_some(buf)
 }
 
-/// Ausgabe und stderr Datei eines Scans im Temp Ordner, eindeutig je Prozess und Aufruf. Sie
-/// werden beim Ende des Scans gelöscht.
-struct TempPair {
+/// Privater Ordner eines Scans mit Ausgabe und stderr Datei. Der Ordner heißt unvorhersagbar,
+/// wird mit `mkdir` (Modus 0700, scheitert wenn es den Namen schon gibt) angelegt und samt Inhalt
+/// beim Ende des Scans gelöscht. Er liegt in `$XDG_RUNTIME_DIR` (nur für den Nutzer), sonst im
+/// Temp Ordner. So kann kein anderer Nutzer Namen vorab anlegen, Symlinks setzen oder Ergebnisse
+/// unterschieben.
+struct PrivateDir {
+    dir: PathBuf,
     out: PathBuf,
     err: PathBuf,
 }
 
-impl TempPair {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("arpeo-scan-{}-{n}", std::process::id()));
-        let with = |ext: &str| {
-            let mut path = base.clone().into_os_string();
-            path.push(ext);
-            PathBuf::from(path)
-        };
-        let pair = Self {
-            out: with(".out"),
-            err: with(".err"),
-        };
-        // Reste eines früheren Prozesses mit derselben PID dürfen nicht als Ergebnis gelten.
-        let _ = std::fs::remove_file(&pair.out);
-        pair
+impl PrivateDir {
+    fn new() -> std::io::Result<Self> {
+        Self::new_in(&scan_base_dir())
+    }
+
+    fn new_in(base: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut last = std::io::Error::other("kein freier Name");
+        for _ in 0..16 {
+            let dir = base.join(format!(
+                "arpeo-scan-{}-{:016x}",
+                std::process::id(),
+                random_u64()
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {
+                    return Ok(Self {
+                        out: dir.join("out"),
+                        err: dir.join("err"),
+                        dir,
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    /// Legt die stderr Datei neu an (`O_EXCL`, Modus 0600).
+    fn create_err(&self) -> std::io::Result<File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&self.err)
     }
 }
 
-impl Drop for TempPair {
+impl Drop for PrivateDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.out);
-        let _ = std::fs::remove_file(&self.err);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Wo die privaten Ordner liegen: `$XDG_RUNTIME_DIR`, wenn es ein absoluter Ordner des Nutzers
+/// ist, sonst der Temp Ordner.
+fn scan_base_dir() -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .filter(|dir| {
+            std::fs::metadata(dir)
+                .is_ok_and(|m| m.is_dir() && m.uid() == rustix::process::getuid().as_raw())
+        })
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// 64 zufällige Bits vom Kernel. Fällt das aus, mischen Zeit und Zähler den Namen, ein
+/// doppelter Name scheitert ohnehin am `mkdir`.
+fn random_u64() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut bytes = [0u8; 8];
+    if rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty()).is_ok() {
+        return u64::from_le_bytes(bytes);
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    nanos ^ NEXT.fetch_add(1, Ordering::Relaxed).rotate_left(48)
 }
 
 #[cfg(test)]
@@ -437,6 +529,81 @@ mod tests {
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         assert!(gone(pid.trim()), "Kind {pid} lebt noch");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn output_files_live_in_a_private_directory() {
+        let dir = temp_dir("private");
+        let side = dir.join("mode");
+        let cmd = fake(&format!(
+            "stat -c %a \"$(dirname \"$out\")\" > '{}'; printf '%s' '{}' > \"$out\"",
+            side.display(),
+            good_text()
+        ));
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)),
+            Ok(want())
+        );
+        assert_eq!(std::fs::read_to_string(&side).unwrap().trim(), "700");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scanner_gets_a_minimal_environment() {
+        let dir = temp_dir("env");
+        let side = dir.join("env");
+        let cmd = fake(&format!(
+            "env > '{}'; printf '%s' '{}' > \"$out\"",
+            side.display(),
+            good_text()
+        ));
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(10)),
+            Ok(want())
+        );
+        let env = std::fs::read_to_string(&side).unwrap();
+        let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+        assert!(
+            !names.iter().any(|n| n.starts_with("CARGO")),
+            "Umgebung nicht bereinigt: {names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scanner_watchdog_exit_is_a_timeout() {
+        let cmd = fake("exit 124");
+        assert_eq!(
+            run_scan(&cmd, Path::new(FILE), Duration::from_secs(2)),
+            Err(ScanFailure::Timeout(Duration::from_secs(2)))
+        );
+    }
+
+    #[test]
+    fn private_dir_is_0700_files_are_0600_and_names_differ() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_dir("privdir");
+        let a = PrivateDir::new_in(&base).unwrap();
+        let b = PrivateDir::new_in(&base).unwrap();
+        assert_ne!(a.dir, b.dir);
+        assert!(a.dir.starts_with(&base));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&a.dir), 0o700);
+        let err = a.create_err().unwrap();
+        drop(err);
+        assert_eq!(mode(&a.err), 0o600);
+        // O_EXCL: eine vorhandene Datei (oder ein untergeschobener Symlink) wird nie geöffnet.
+        std::os::unix::fs::symlink("/etc/passwd", &b.err).unwrap();
+        assert!(b.create_err().is_err());
+        let dir = a.dir.clone();
+        drop(a);
+        assert!(!dir.exists(), "Ordner nach dem Scan nicht gelöscht");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn private_dir_in_a_missing_base_is_an_error() {
+        assert!(PrivateDir::new_in(Path::new("/nirgends/da")).is_err());
     }
 
     #[test]
