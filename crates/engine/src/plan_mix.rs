@@ -71,8 +71,19 @@
 //!   dorthin laufen.
 //!
 //! `Hold` Abschnitte teilen das Stueck ebenfalls an der Stufe, der Endwert eines Stuecks vor einer
-//! Stufe ist noch der alte Wert (`lane_value_before`). `SetPlanTrack` fuer Pegel, Pan und Mute
-//! einer Spur mit Lane ist wirkungslos (der Override kommt mit Schritt 4).
+//! Stufe ist noch der alte Wert (`lane_value_before`).
+//!
+//! **Override (ADR 0040, Schritt 4).** `Command::SetLaneOverride` schaltet eine Lane (Kennung
+//! `PlanLane::id`) auf den Live Wert: solange er an ist, ignoriert [`PlanMixer::begin_at`] die
+//! Lane, Pegel, Pan, Mute und Sends der Spur folgen `PlanTrack` (`SetPlanTrack`), Insert
+//! Parameter den Befehlen an die Kette, der Master seiner festen Stufe. Mit `on: false` gleitet
+//! der Wert ueber `OVERRIDE_RELEASE_MS` (50 ms) vom Live Wert zur Kurve zurueck: je Stueck wird
+//! zwischen beiden gemischt (Pegel, Send und Master in dB, Pan und Insert Parameter in ihrer
+//! Einheit), Mute (Stufen) folgt der Lane sofort. Den Zustand haelt ein beim Anlegen reserviertes
+//! Feld, **nach Kennung** und nicht nach Index im Plan: ein Planwechsel (andere Reihenfolge der
+//! Lanes) aendert nichts am Override. Der Live Wert eines Insert Parameters ist der letzte
+//! `SetInsertParam` seit dem Einschalten (die Ketten haben keinen Lesezugriff), fehlt er, springt
+//! der Wert zur Kurve (die Effekte glaetten selbst).
 
 use crate::engine::PARAM_RAMP_MS;
 use crate::insert::InsertChain;
@@ -81,7 +92,8 @@ use crate::lane_eval::{lane_value, lane_value_before, next_step};
 use crate::meter::{ChunkStats, MeterWriter};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{
-    LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_LANES, Plan, PlanTarget, PlanTrack,
+    LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_LANES, Plan, PlanTarget,
+    PlanTrack,
 };
 use crate::playback::pan_gains;
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
@@ -99,6 +111,28 @@ pub const TAIL_FLOOR: f32 = 1e-6;
 /// Plan Spuren mit eigenem Fader und Meter. Spuren ab diesem Index spielen mit den festen
 /// Werten ihres Plans, ohne Rampe und ohne Meter.
 pub const PLAN_MIX_TRACKS: usize = 64;
+
+/// Dauer des Rueckgleitens vom Live Wert zur Kurve nach dem Ende eines Overrides, in ms.
+pub const OVERRIDE_RELEASE_MS: f32 = 50.0;
+
+/// Zustand des Overrides einer Lane, nach der Kennung `PlanLane::id`.
+#[derive(Clone, Copy, Debug)]
+struct LaneOverride {
+    id: u32,
+    /// An: die Lane schweigt. Aus: der Live Wert gleitet zur Kurve (`weight` faellt auf 0).
+    on: bool,
+    /// Anteil des Live Werts am Ergebnis, 1 bis 0.
+    weight: f32,
+    /// Letzter Live Wert eines Insert Parameters (Einheit des Effekts), NaN ohne.
+    live: f32,
+}
+
+const NO_OVERRIDE: LaneOverride = LaneOverride {
+    id: 0,
+    on: false,
+    weight: 0.0,
+    live: f32::NAN,
+};
 
 /// Ein Live Wert fuer eine Plan Spur, siehe `Command::SetPlanTrack`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,6 +226,11 @@ pub(crate) struct PlanMixer {
     /// Letzter an einen Effekt gesendeter Wert je Lane (Index im Feld `Plan::lanes`), NaN fuer
     /// "noch keiner". Spart gleiche `set_param` Aufrufe, [`PlanMixer::invalidate_lanes`] leert es.
     lane_last: Box<[f32]>,
+    /// Overrides nach Kennung der Lane, die ersten `override_len` Eintraege gelten.
+    overrides: Box<[LaneOverride]>,
+    override_len: usize,
+    /// Laenge des Rueckgleitens in Frames (mindestens 1).
+    release_frames: f32,
 }
 
 /// Linearer Verlauf der Fader Faktoren ueber ein Stueck.
@@ -220,13 +259,7 @@ impl PlanMixer {
             quiet: vec![0; PLAN_MIX_TRACKS].into_boxed_slice(),
             asleep: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             stale: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
-            // Eine kaputte Rate (die Engine prueft sie schon) nimmt 48 kHz statt einer Haltezeit
-            // von 0 oder unendlich.
-            frames_per_ms: if sample_rate.is_finite() && sample_rate > 0.0 {
-                sample_rate.min(1.0e6) / 1000.0
-            } else {
-                48.0
-            },
+            frames_per_ms: ramp_frames_per_ms(sample_rate),
             order: (0..PLAN_MIX_TRACKS).collect(),
             output: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             soloed: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
@@ -243,6 +276,106 @@ impl PlanMixer {
             lane_send: vec![None; PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
             master_gain: None,
             lane_last: vec![f32::NAN; PLAN_MAX_LANES].into_boxed_slice(),
+            overrides: vec![NO_OVERRIDE; PLAN_MAX_LANES].into_boxed_slice(),
+            override_len: 0,
+            release_frames: (OVERRIDE_RELEASE_MS * ramp_frames_per_ms(sample_rate)).max(1.0),
+        }
+    }
+
+    /// Schaltet den Override der Lane `id` ein oder aus. Aus gleitet zur Kurve (siehe
+    /// Moduldoku), eine Lane ohne Override bleibt unberuehrt. Sind alle `PLAN_MAX_LANES` Plaetze
+    /// belegt, bleibt ein neuer Override ohne Wirkung.
+    pub(crate) fn set_override(&mut self, id: u32, on: bool) {
+        let len = self.override_len;
+        let found = self
+            .overrides
+            .get(..len)
+            .and_then(|o| o.iter().position(|e| e.id == id));
+        match (found, on) {
+            (Some(i), _) => {
+                if let Some(e) = self.overrides.get_mut(i) {
+                    e.on = on;
+                    if on {
+                        e.weight = 1.0;
+                    }
+                }
+            }
+            (None, true) => {
+                if let Some(slot) = self.overrides.get_mut(len) {
+                    *slot = LaneOverride {
+                        id,
+                        on: true,
+                        weight: 1.0,
+                        live: f32::NAN,
+                    };
+                    self.override_len = len + 1;
+                }
+            }
+            (None, false) => {}
+        }
+    }
+
+    /// Merkt den Live Wert eines Insert Parameters fuer alle Lanes mit Override, die genau ihn
+    /// fuehren. `chain` ist die Nummer der Plan Kette (`PlanTrack::inserts`), `None` der Master.
+    pub(crate) fn note_insert_value(
+        &mut self,
+        plan: &Plan,
+        (chain, slot, param): (Option<usize>, u8, u8),
+        value: f32,
+    ) {
+        if self.override_len == 0 || !value.is_finite() {
+            return;
+        }
+        for lane in plan.lanes.iter().take(PLAN_MAX_LANES) {
+            let hit = match lane.target {
+                PlanTarget::Insert {
+                    track,
+                    slot: s,
+                    param: p,
+                    ..
+                } => {
+                    s == slot
+                        && p == param
+                        && chain.is_some()
+                        && plan.tracks.get(track).and_then(|t| t.inserts) == chain
+                }
+                PlanTarget::MasterInsert {
+                    slot: s, param: p, ..
+                } => s == slot && p == param && chain.is_none(),
+                _ => false,
+            };
+            if hit
+                && let Some(e) = self
+                    .overrides
+                    .get_mut(..self.override_len)
+                    .and_then(|o| o.iter_mut().find(|e| e.id == lane.id))
+            {
+                e.live = value;
+            }
+        }
+    }
+
+    /// Schiebt das Rueckgleiten um `frames` weiter und entfernt fertige Overrides.
+    fn advance_overrides(&mut self, frames: usize) {
+        let step = frames as f32 / self.release_frames;
+        let mut i = 0;
+        while i < self.override_len {
+            let done = self.overrides.get_mut(i).is_some_and(|e| {
+                if !e.on {
+                    e.weight -= step;
+                }
+                !e.on && e.weight <= 0.0
+            });
+            if done {
+                self.override_len -= 1;
+                if let Some(last) = self.overrides.get(self.override_len).copied()
+                    && let Some(slot) = self.overrides.get_mut(i)
+                {
+                    *slot = last;
+                }
+            } else {
+                i += 1;
+            }
         }
     }
 
@@ -258,6 +391,7 @@ impl PlanMixer {
         &mut self,
         plan: &Plan,
         at: Option<(u64, u64)>,
+        chunk: usize,
         mut master: Option<&mut InsertChain>,
     ) {
         self.lane_gain.fill(None);
@@ -266,9 +400,12 @@ impl PlanMixer {
         self.lane_send.fill(None);
         self.master_gain = None;
         let Some((pos, frames)) = at else {
+            self.advance_overrides(chunk);
             return;
         };
         let end = pos.saturating_add(frames);
+        // Anteil des Live Werts am Anfang und am Ende dieses Stuecks beim Rueckgleiten.
+        let step = chunk as f32 / self.release_frames;
         for ((lane, cursor), last) in plan
             .lanes
             .iter()
@@ -276,6 +413,19 @@ impl PlanMixer {
             .zip(self.lane_last.iter_mut())
             .take(PLAN_MAX_LANES)
         {
+            // Override: an heisst die Lane schweigt, der Live Wert gilt.
+            let release = match self
+                .overrides
+                .get(..self.override_len)
+                .and_then(|o| o.iter().find(|e| e.id == lane.id))
+            {
+                Some(e) if e.on => continue,
+                Some(e) => Some(Release {
+                    w: (e.weight.clamp(0.0, 1.0), (e.weight - step).clamp(0.0, 1.0)),
+                    live: e.live,
+                }),
+                None => None,
+            };
             let Some(v0) = lane_value(&lane.points, cursor, pos) else {
                 continue;
             };
@@ -284,17 +434,41 @@ impl PlanMixer {
             } else {
                 lane_value_before(&lane.points, cursor, end).unwrap_or(v0)
             };
+            let track_of = |t: usize| plan.tracks.get(t);
             match lane.target {
-                PlanTarget::TrackVolume(t) => set_first(self.lane_gain.get_mut(t), (v0, v1)),
-                PlanTarget::TrackPan(t) => set_first(self.lane_pan.get_mut(t), (v0, v1)),
+                PlanTarget::TrackVolume(t) => {
+                    let live = track_of(t).map_or(LANE_SILENT_DB, |t| gain_db(t.gain));
+                    set_first(
+                        self.lane_gain.get_mut(t),
+                        release.map_or((v0, v1), |r| r.mix((v0, v1), live)),
+                    );
+                }
+                PlanTarget::TrackPan(t) => {
+                    let live = track_of(t).map_or(0.0, |t| t.pan);
+                    set_first(
+                        self.lane_pan.get_mut(t),
+                        release.map_or((v0, v1), |r| r.mix((v0, v1), live)),
+                    );
+                }
+                // Stufen gleiten nicht: nach dem Override gilt die Lane sofort.
                 PlanTarget::TrackMute(t) => set_first(self.lane_mute.get_mut(t), v0 >= 0.5),
                 PlanTarget::Send { track, slot } => {
                     let index = track
                         .checked_mul(MAX_SENDS)
                         .and_then(|i| i.checked_add(usize::from(slot)));
-                    set_first(index.and_then(|i| self.lane_send.get_mut(i)), (v0, v1));
+                    let live = track_of(track)
+                        .and_then(|t| t.sends.get(usize::from(slot)).copied().flatten())
+                        .map_or(LANE_SILENT_DB, |s| gain_db(s.level));
+                    set_first(
+                        index.and_then(|i| self.lane_send.get_mut(i)),
+                        release.map_or((v0, v1), |r| r.mix((v0, v1), live)),
+                    );
                 }
-                PlanTarget::MasterVolume => set_first(Some(&mut self.master_gain), (v0, v1)),
+                // Der Live Wert des Masters ist die feste Stufe: 0 dB gegen sie.
+                PlanTarget::MasterVolume => set_first(
+                    Some(&mut self.master_gain),
+                    release.map_or((v0, v1), |r| r.mix((v0, v1), 0.0)),
+                ),
                 PlanTarget::Insert {
                     track,
                     slot,
@@ -307,17 +481,20 @@ impl PlanMixer {
                         .and_then(|t| t.inserts)
                         .and_then(|c| self.chains.get_mut(c));
                     if let (Some(chain), Some(scale)) = (chain, lane.scale.as_ref()) {
-                        push_param(chain, last, (slot, param, kind), scale.value(v1));
+                        let value = release.map_or(scale.value(v1), |r| r.insert(scale.value(v1)));
+                        push_param(chain, last, (slot, param, kind), value);
                     }
                 }
                 PlanTarget::MasterInsert { slot, param, kind } => {
                     if let (Some(chain), Some(scale)) = (master.as_deref_mut(), lane.scale.as_ref())
                     {
-                        push_param(chain, last, (slot, param, kind), scale.value(v1));
+                        let value = release.map_or(scale.value(v1), |r| r.insert(scale.value(v1)));
+                        push_param(chain, last, (slot, param, kind), value);
                     }
                 }
             }
         }
+        self.advance_overrides(chunk);
     }
 
     /// Master Lautstaerke der Lane am Ende des Stuecks, linear (hoechstens 2,0), `None` ohne
@@ -494,19 +671,22 @@ impl PlanMixer {
     /// als leer.
     #[cfg(test)]
     pub(crate) fn begin(&mut self, plan: &Plan) {
-        self.begin_at(plan, None, None);
+        self.begin_at(plan, None, 0, None);
     }
 
     /// Wie [`PlanMixer::begin`], dazu die Automation: `at` ist Beginn und Laenge des Stuecks in
     /// Samples des Plans (Laenge 0, wenn die Position steht), `None` ohne Lanes (fremde Rate).
-    /// `master` ist die Insert Kette des Masters fuer dessen Parameter Lanes.
+    /// `chunk` ist die Laenge des Stuecks in Frames (auch bei stehender Position, das Rueckgleiten
+    /// eines Overrides laeuft in Echtzeit). `master` ist die Insert Kette des Masters fuer dessen
+    /// Parameter Lanes.
     pub(crate) fn begin_at(
         &mut self,
         plan: &Plan,
         at: Option<(u64, u64)>,
+        chunk: usize,
         master: Option<&mut InsertChain>,
     ) {
-        self.eval_lanes(plan, at, master);
+        self.eval_lanes(plan, at, chunk, master);
         let solo = plan.tracks.iter().any(|t| t.solo);
         for (i, route) in self.route.iter_mut().enumerate() {
             *route = plan.tracks.get(i).and_then(|t| t.inserts);
@@ -705,6 +885,9 @@ impl PlanMixer {
             lane_send: _,
             master_gain: _,
             lane_last: _,
+            overrides: _,
+            override_len: _,
+            release_frames: _,
         } = self;
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
@@ -867,6 +1050,16 @@ fn wake(chain: &mut InsertChain, asleep: &mut bool, quiet: &mut u32, stale: &mut
     *quiet = 0;
 }
 
+/// Frames je Millisekunde. Eine kaputte Rate (die Engine prueft sie schon) nimmt 48 kHz statt einer
+/// Haltezeit von 0 oder unendlich.
+fn ramp_frames_per_ms(sample_rate: f32) -> f32 {
+    if sample_rate.is_finite() && sample_rate > 0.0 {
+        sample_rate.min(1.0e6) / 1000.0
+    } else {
+        48.0
+    }
+}
+
 /// Eine Zeit in ms als Frames, gesaettigt.
 fn hold_frames(ms: f32, frames_per_ms: f32) -> u32 {
     // `as` saettigt, beide Werte sind endlich und nicht negativ.
@@ -934,6 +1127,44 @@ fn lane_factors(
 
 /// Hoechste Verstaerkung der Master Stufe (+6 dB), wie `MASTER_GAIN_MAX` der Bruecke.
 const MASTER_MAX_GAIN: f32 = 2.0;
+
+/// Ein Override, der gerade zur Kurve zurueckgleitet.
+#[derive(Clone, Copy)]
+struct Release {
+    /// Anteil des Live Werts am Anfang und am Ende des Stuecks (1 bis 0).
+    w: (f32, f32),
+    /// Live Wert eines Insert Parameters, NaN ohne.
+    live: f32,
+}
+
+impl Release {
+    /// Mischt Anfang und Ende der Kurve mit dem Live Wert.
+    fn mix(self, (v0, v1): (f32, f32), live: f32) -> (f32, f32) {
+        (
+            live * self.w.0 + v0 * (1.0 - self.w.0),
+            live * self.w.1 + v1 * (1.0 - self.w.1),
+        )
+    }
+
+    /// Wert eines Insert Parameters am Ende des Stuecks. Ohne bekannten Live Wert gilt die Kurve.
+    fn insert(self, curve: f32) -> f32 {
+        if self.live.is_finite() {
+            self.live * self.w.1 + curve * (1.0 - self.w.1)
+        } else {
+            curve
+        }
+    }
+}
+
+/// Lineare Verstaerkung als Pegel in dB, begrenzt auf [`LANE_SILENT_DB`] bis
+/// [`MAX_TRACK_GAIN`] in dB. Stille und nicht endliche Werte geben [`LANE_SILENT_DB`].
+fn gain_db(gain: f32) -> f32 {
+    if gain.is_finite() && gain > 0.0 {
+        (20.0 * gain.log10()).clamp(LANE_SILENT_DB, LANE_MAX_DB)
+    } else {
+        LANE_SILENT_DB
+    }
+}
 
 /// Pegel einer Lane in dB als lineare Verstaerkung, hoechstens `max`. Pegel bis
 /// [`LANE_SILENT_DB`] ist stumm, nicht endliche Werte zaehlen als 0 dB.
@@ -1087,5 +1318,71 @@ pub(crate) fn apply(track: &mut PlanTrack, value: PlanTrackValue) {
         PlanTrackValue::Gain(_) | PlanTrackValue::Pan(_) | PlanTrackValue::SendLevel(..) => {}
         PlanTrackValue::Mute(m) => track.mute = m,
         PlanTrackValue::Solo(s) => track.solo = s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count(m: &PlanMixer) -> usize {
+        m.override_len
+    }
+
+    #[test]
+    fn an_override_is_kept_by_id_until_its_release_is_over() {
+        let mut m = PlanMixer::new(48_000.0);
+        m.set_override(5, true);
+        m.set_override(5, true);
+        assert_eq!(count(&m), 1, "dieselbe Kennung gilt einmal");
+        // Aus ohne vorherigen Override tut nichts.
+        m.set_override(6, false);
+        assert_eq!(count(&m), 1);
+        m.set_override(5, false);
+        // Halbe Gleitzeit: noch da, mit halbem Anteil.
+        m.advance_overrides((m.release_frames / 2.0) as usize);
+        assert_eq!(count(&m), 1);
+        assert!(m.overrides[0].weight > 0.4 && m.overrides[0].weight < 0.6);
+        // Wieder an: voller Anteil, ohne Gleiten.
+        m.set_override(5, true);
+        m.advance_overrides(100_000);
+        assert_eq!(count(&m), 1);
+        assert_eq!(m.overrides[0].weight, 1.0);
+        // Aus und lange genug: weg.
+        m.set_override(5, false);
+        m.advance_overrides(m.release_frames as usize + 1);
+        assert_eq!(count(&m), 0);
+    }
+
+    #[test]
+    fn a_full_table_ignores_further_overrides_and_frees_places_in_any_order() {
+        let mut m = PlanMixer::new(48_000.0);
+        for id in 0..PLAN_MAX_LANES as u32 + 20 {
+            m.set_override(id, true);
+        }
+        assert_eq!(count(&m), PLAN_MAX_LANES);
+        for id in (0..PLAN_MAX_LANES as u32).step_by(2) {
+            m.set_override(id, false);
+        }
+        m.advance_overrides(m.release_frames as usize + 1);
+        assert_eq!(count(&m), PLAN_MAX_LANES / 2);
+        // Die uebrigen haben nur ungerade Kennungen und sind noch an.
+        assert!(
+            m.overrides[..count(&m)]
+                .iter()
+                .all(|e| e.id % 2 == 1 && e.on)
+        );
+        m.set_override(1_000, true);
+        assert_eq!(count(&m), PLAN_MAX_LANES / 2 + 1);
+    }
+
+    #[test]
+    fn gain_db_inverts_db_gain_inside_the_range() {
+        for db in [-60.0f32, -20.0, -6.0, 0.0, 6.0, 12.0] {
+            let back = gain_db(db_gain(db, MAX_TRACK_GAIN));
+            assert!((back - db).abs() < 1e-3, "{db}: {back}");
+        }
+        assert_eq!(gain_db(0.0), LANE_SILENT_DB);
+        assert_eq!(gain_db(f32::NAN), LANE_SILENT_DB);
     }
 }

@@ -503,7 +503,8 @@ pub struct PlanPoint {
 /// begrenzt die Werte und verwirft nicht endliche.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanLane {
-    /// Kennung der Lane im Modell (`LaneId`), nur zur Zuordnung bei Fehlersuche.
+    /// Kennung der Lane im Modell (`LaneId`). Die Engine ordnet damit den Override einer Lane zu
+    /// (`Command::SetLaneOverride`), er ueberlebt also einen Wechsel des Plans.
     pub id: u32,
     pub target: PlanTarget,
     pub points: Box<[PlanPoint]>,

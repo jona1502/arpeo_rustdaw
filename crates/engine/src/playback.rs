@@ -69,8 +69,9 @@ pub(crate) struct Playback {
     notes: NoteBank,
     /// Busse und Fader der Plan Spuren.
     mixer: PlanMixer,
-    /// Master Lautstaerke der Lane am Ende des zuletzt gerenderten Blocks (linear), `None` ohne
-    /// Lane. Die Engine liest sie nach [`Playback::render`].
+    /// Faktor der Master Lautstaerke Lane am Ende des zuletzt gerenderten Blocks (linear,
+    /// hoechstens 2,0), `None` ohne Lane. Die Engine multipliziert die feste Master Stufe damit
+    /// und liest ihn nach [`Playback::render`].
     master_lane: Option<f32>,
 }
 
@@ -92,10 +93,33 @@ impl Playback {
         }
     }
 
-    /// Master Lautstaerke der Lane am Ende des Blocks, den [`Playback::render`] zuletzt
-    /// gerendert hat (linear), `None` ohne Lane im Plan.
+    /// Faktor der Master Lautstaerke Lane am Ende des Blocks, den [`Playback::render`] zuletzt
+    /// gerendert hat (linear, hoechstens 2,0), `None` ohne Lane im Plan oder bei Override. Die
+    /// Engine multipliziert damit ihre feste Master Stufe.
     pub(crate) fn master_lane(&self) -> Option<f32> {
         self.master_lane
+    }
+
+    /// `SetLaneOverride`: schaltet den Override der Lane mit der Kennung `lane` (siehe
+    /// `PlanMixer::set_override`).
+    pub(crate) fn set_lane_override(&mut self, lane: u32, on: bool) {
+        self.mixer.set_override(lane, on);
+    }
+
+    /// Merkt den Live Wert eines Insert Parameters fuer Lanes mit Override, siehe
+    /// `PlanMixer::note_insert_value`. `chain` ist die Nummer der Plan Kette, `None` der Master.
+    pub(crate) fn note_insert_value(
+        &mut self,
+        chain: Option<usize>,
+        slot: usize,
+        param: u8,
+        value: f32,
+    ) {
+        let (Some(plan), Ok(slot)) = (self.plan.as_deref(), u8::try_from(slot)) else {
+            return;
+        };
+        self.mixer
+            .note_insert_value(plan, (chain, slot, param), value);
     }
 
     /// Vergisst die an die Effekte gesendeten Lane Werte, siehe `PlanMixer::invalidate_lanes`.
@@ -394,6 +418,7 @@ impl Playback {
                     self.mixer.begin_at(
                         plan,
                         (plan.sample_rate == self.rate).then_some((self.pos, 0)),
+                        len,
                         Some(&mut *master_chain),
                     );
                     self.master_lane = self.mixer.master_gain_end();
@@ -455,6 +480,7 @@ impl Playback {
                 self.mixer.begin_at(
                     plan,
                     (plan.sample_rate == self.rate).then_some((start, frames)),
+                    len,
                     Some(&mut *master_chain),
                 );
                 self.master_lane = self.mixer.master_gain_end();
