@@ -43,6 +43,8 @@ pub mod plan_build;
 pub mod plan_link;
 pub mod plan_live;
 pub mod plugin_catalog;
+#[cfg(feature = "gui")]
+pub mod plugin_port;
 pub mod proc_load;
 pub mod project_dirs;
 pub mod record;
