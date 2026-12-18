@@ -1,75 +1,96 @@
+import Image from "next/image";
 import Link from "next/link";
+import { FeatureBlock } from "@/components/site/feature-section";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-
-const features = [
-  {
-    title: "Beats in Minuten",
-    text: "Step Sequencer und Piano Roll, angelehnt an den schnellen Einstieg in FL Studio.",
-  },
-  {
-    title: "Aufnehmen und schneiden",
-    text: "Sauberes Recording, Comping und Latenzausgleich, wie man es von Pro Tools kennt.",
-  },
-  {
-    title: "Live spielen",
-    text: "Clips, Warping und Racks zum Ausprobieren, inspiriert von Ableton Live.",
-  },
-  {
-    title: "Ein Fenster für alles",
-    text: "Arrangement, Mixer und Editor an einem Ort, mit Drag and Drop.",
-  },
-  {
-    title: "Linux zuerst",
-    text: "PipeWire und JACK, offene Formate wie CLAP und DAWproject.",
-  },
-  {
-    title: "Lokal",
-    text: "Keine Anmeldung, kein Cloud Zwang. Deine Projekte bleiben bei dir.",
-  },
-];
+import { featureSections } from "@/content/features";
 
 export default function Home() {
   return (
-    <div className="space-y-16">
-      <section className="space-y-6 py-8">
-        <p className="text-sm font-medium text-primary">Pre Alpha</p>
-        <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
-          rustdaw – DAW für Linux
-        </h1>
-        <p className="max-w-2xl text-lg text-muted-foreground">
-          Eine Digital Audio Workstation in Rust. Sie soll schnell Ideen
-          festhalten, sauber aufnehmen und schneiden, live spielbar sein und
-          am Ende fertige Musik ausgeben.
+    <div className="space-y-20">
+      <section aria-labelledby="hero-titel" className="space-y-8 pt-4">
+        <div className="space-y-5">
+          <p className="text-sm font-medium text-primary">Pre Alpha</p>
+          <h1
+            id="hero-titel"
+            className="max-w-3xl text-4xl font-semibold tracking-tight sm:text-5xl"
+          >
+            rustdaw – die DAW für Linux
+          </h1>
+          <p className="max-w-2xl text-lg text-muted-foreground">
+            Schnell eine Idee festhalten, sauber aufnehmen, fertig mischen.
+            Gebaut in Rust, lokal und ohne Konto.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <Button render={<Link href="/download" />} nativeButton={false}>
+              Beta herunterladen
+            </Button>
+            <Button
+              variant="outline"
+              render={<Link href="/preise" />}
+              nativeButton={false}
+            >
+              Preise ansehen
+            </Button>
+          </div>
+        </div>
+        <figure>
+          <Image
+            src="/design/entwurf-song.png"
+            alt="Design Entwurf der Song Seite von rustdaw: dunkle Oberfläche, acht Spuren mit bunten Wellenformen, Transportleiste oben"
+            width={1672}
+            height={941}
+            priority
+            sizes="(min-width: 1152px) 1104px, 100vw"
+            className="rounded-xl border border-border shadow-2xl shadow-primary/10"
+          />
+          <figcaption className="mt-2 text-xs text-muted-foreground">
+            Design Entwurf der Song Seite. Kein Screenshot, die fertige
+            Oberfläche kann abweichen.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section id="funktionen" aria-labelledby="funktionen-titel" className="scroll-mt-8 space-y-14">
+        <div className="space-y-2">
+          <h2
+            id="funktionen-titel"
+            className="text-3xl font-semibold tracking-tight"
+          >
+            Funktionen
+          </h2>
+          <p className="max-w-2xl text-muted-foreground">
+            „läuft“ heißt: auf dem aktuellen Stand gebaut. „geplant“ heißt: noch
+            nicht da.
+          </p>
+        </div>
+        {featureSections.map((s, i) => (
+          <FeatureBlock key={s.id} section={s} flip={i % 2 === 1} />
+        ))}
+      </section>
+
+      <section
+        aria-labelledby="cta-titel"
+        className="rounded-xl border border-border bg-card p-8 text-center"
+      >
+        <h2 id="cta-titel" className="text-2xl font-semibold tracking-tight">
+          Selbst ausprobieren
+        </h2>
+        <p className="mx-auto mt-2 max-w-xl text-muted-foreground">
+          Die Beta ist kostenlos und hat alle Funktionen. Die Preise für eine
+          spätere Pro Version sind noch ein Entwurf.
         </p>
-        <div className="flex gap-3">
-          <Button render={<Link href="/roadmap" />} nativeButton={false}>
-            Roadmap ansehen
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <Button render={<Link href="/download" />} nativeButton={false}>
+            Beta herunterladen
           </Button>
           <Button
             variant="outline"
-            render={<Link href="/download" />}
+            render={<Link href="/preise" />}
             nativeButton={false}
           >
-            Download
+            Preise
           </Button>
         </div>
-      </section>
-
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {features.map((f) => (
-          <Card key={f.title}>
-            <CardHeader>
-              <CardTitle>{f.title}</CardTitle>
-              <CardDescription>{f.text}</CardDescription>
-            </CardHeader>
-          </Card>
-        ))}
       </section>
     </div>
   );
