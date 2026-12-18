@@ -34,6 +34,10 @@ pub struct LaneInput {
     pub active: Option<LaneId>,
     /// Vorschau der Lane beim Ziehen, sie gilt statt der des Projekts.
     pub preview: Option<AutoLane>,
+    /// Lanes mit laufender Aufnahme samt der neuen Strecke darin (siehe
+    /// [`crate::timeline::autorec`]). Sie gelten statt der Lane des Projekts, solange die Lane
+    /// nicht gezogen wird.
+    pub recording: Vec<AutoLane>,
     /// Der Punkt, der gerade gezogen wird.
     pub active_point: Option<Tick>,
     /// Rahmen der Rahmenauswahl `(links, oben, rechts, unten)`, lokal zur Zeile.
@@ -65,7 +69,13 @@ pub(super) fn paint_lane_row(
     let t = &input.theme;
     let lanes = &input.lanes;
     let active = lanes.active == Some(base.id);
-    let lane = lanes.preview.as_ref().filter(|_| active).unwrap_or(base);
+    let recording = lanes.recording.iter().find(|l| l.id == base.id);
+    let lane = lanes
+        .preview
+        .as_ref()
+        .filter(|_| active)
+        .or(recording)
+        .unwrap_or(base);
     let h = row_h;
     let area = Rect::new(0.0, top, frame.width, row_h - 1.0);
     window.paint_quad(fill(frame.bounds(area), hsla(t.surface).opacity(0.55)));

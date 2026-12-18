@@ -429,6 +429,12 @@ impl Recorder {
         self.seeked = true;
     }
 
+    /// Ob der Zeiger (linke Maustaste) laut letzter Meldung gedrückt ist.
+    #[must_use]
+    pub fn pointer_is_down(&self) -> bool {
+        self.pointer_down
+    }
+
     /// Ob irgendeine Lane gerade aufnimmt.
     #[must_use]
     pub fn is_recording(&self) -> bool {
