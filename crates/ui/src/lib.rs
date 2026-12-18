@@ -323,7 +323,7 @@ pub fn run_with_ports(
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(main_window_bounds(bounds)),
                     titlebar: Some(TitlebarOptions {
                         title: Some("rustdaw".into()),
                         ..Default::default()
@@ -362,10 +362,25 @@ pub fn run_with_ports(
         });
 }
 
+/// Das Hauptfenster startet maximiert. `restore` ist die Größe, auf die es beim Verkleinern
+/// zurückgeht.
+fn main_window_bounds(restore: Bounds<gpui::Pixels>) -> WindowBounds {
+    WindowBounds::Maximized(restore)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{KeyContext, Keystroke};
+
+    #[test]
+    fn the_main_window_starts_maximized_and_restores_to_the_default_size() {
+        let restore = Bounds::new(gpui::point(px(10.0), px(20.0)), size(px(1280.0), px(800.0)));
+        assert_eq!(
+            main_window_bounds(restore),
+            WindowBounds::Maximized(restore)
+        );
+    }
 
     /// Ob eine der Bindungen `keys` im Kontext der Shell ganz trifft und etwas auslöst.
     fn bound_in_shell(bindings: &[KeyBinding], keys: &'static str) -> bool {
