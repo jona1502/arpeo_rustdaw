@@ -1037,8 +1037,10 @@ impl Shell {
         self.sync_loop_range(cx);
         let mut changed = self.state.poll(dt);
         // Anzeige folgt der Tempo Karte des Projekts (auch nach Undo, Neu, Laden).
-        let project_tempo = self.song_page.read(cx).project().tempo_map.clone();
-        changed |= self.chrome.sync_tempo_map(&project_tempo);
+        // Per Referenz: `sync_tempo_map` vergleicht und kopiert nur bei einer Änderung.
+        changed |= self
+            .chrome
+            .sync_tempo_map(&self.song_page.read(cx).project().tempo_map);
         self.forward_events(cx);
         self.rec_tick(cx);
         self.publish_song(now, cx);
@@ -1280,7 +1282,6 @@ impl Shell {
         }
         let page = self.song_page.read(cx);
         let request = page.chord_request();
-        let tempo = page.project().tempo_map.clone();
         if let (Some(key), Some(req)) = (self.chord_flow.update(request.as_ref()), &request) {
             let analyzer = self.chord_analyzer.clone();
             let (path, start, len) = (req.path.clone(), req.src_start_sec, req.len_sec);
@@ -1295,7 +1296,18 @@ impl Shell {
             })
             .detach();
         }
-        let panel = self.chord_flow.panel().clone();
+        // Erst vergleichen, kopiert wird nur bei einer Änderung (sonst 62,5 Klone der Tempo
+        // Karte je Sekunde).
+        let panel = self.chord_flow.panel();
+        let tempo = &self.song_page.read(cx).project().tempo_map;
+        if self
+            .chords
+            .read(cx)
+            .is_current(panel, request.as_ref(), tempo)
+        {
+            return;
+        }
+        let (panel, tempo) = (panel.clone(), tempo.clone());
         self.chords.update(cx, |view, cx| {
             view.set_state(&panel, request.as_ref(), &tempo, cx)
         });

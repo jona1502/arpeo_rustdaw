@@ -58,6 +58,16 @@ impl ChordsView {
         cx.notify();
     }
 
+    /// Ob `set_state` mit diesen Werten nichts ändern würde.
+    pub fn is_current(
+        &self,
+        panel: &ChordPanel,
+        request: Option<&ChordRequest>,
+        tempo: &TempoMap,
+    ) -> bool {
+        self.panel == *panel && self.request.as_ref() == request && self.tempo == *tempo
+    }
+
     /// Übernimmt Stand, Anfrage und Tempo Karte. Zeichnet nur bei einer Änderung neu.
     pub fn set_state(
         &mut self,
@@ -66,7 +76,7 @@ impl ChordsView {
         tempo: &TempoMap,
         cx: &mut Context<Self>,
     ) {
-        if self.panel == *panel && self.request.as_ref() == request && self.tempo == *tempo {
+        if self.is_current(panel, request, tempo) {
             return;
         }
         self.panel = panel.clone();
