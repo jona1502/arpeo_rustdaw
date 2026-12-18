@@ -1,5 +1,7 @@
 # rustdaw
 
+Produktname: Arpeo, Code heißt weiter rustdaw.
+
 ## Bauen und Starten
 
 Voraussetzung für das Live Binary ist die Bibliothek `alsa-lib` (Arch: `sudo pacman -S alsa-lib`).
@@ -12,7 +14,7 @@ cargo run --release -p rustdaw-app --bin render beat.wav 4 128
 cargo run --release -p rustdaw-app --bin daw
 
 # Oberfläche mit Transport und Pegel über der Engine (Feature gui, Leertaste ist Play und Stop)
-cargo run -p rustdaw-app --features gui --bin gui
+cargo run -p rustdaw-app --features gui --bin arpeo
 
 # Tests
 cargo test --workspace

@@ -278,7 +278,7 @@ pub fn spawn_with_status(
     let (sink, rx) = ChannelSink::channel();
     let mut owner = SongOwner::new(loader);
     let thread = std::thread::Builder::new()
-        .name("rustdaw-song".to_string())
+        .name("arpeo-song".to_string())
         .spawn(move || run(&mut owner, &rx, &plans, &status))?;
     Ok((sink, thread))
 }
@@ -323,7 +323,7 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox, st
             owner.receive(snapshot);
         }
         for line in owner.poll() {
-            eprintln!("rustdaw: Audio Datei nicht geladen: {line}");
+            eprintln!("arpeo: Audio Datei nicht geladen: {line}");
         }
         // Ist die Brücke weg, hört niemand mehr zu, der Thread endet mit dem Sender. Die Inserts
         // vor dem Plan, damit eine neue Spur ihre Effekte mit ihrem Plan bekommt.

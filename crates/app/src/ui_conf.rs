@@ -1,4 +1,4 @@
-//! Gemerkte Einstellungen der Oberfläche in `$XDG_CONFIG_HOME/rustdaw/ui.conf`.
+//! Gemerkte Einstellungen der Oberfläche in `$XDG_CONFIG_HOME/arpeo/ui.conf`.
 //!
 //! Eine einfache Schlüssel=Wert Datei nur mit `std`, wie `audio.conf` (siehe [`crate::audio_conf`]):
 //! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen"), `favorite=<Pfad>` (eine Zeile
@@ -308,7 +308,7 @@ pub fn render(conf: &UiConf) -> String {
         Some(Answer::Detect) => "detect",
         Some(Answer::Skip) => "skip",
     };
-    let mut text = format!("# rustdaw Oberfläche, leer heißt Standard\nbpm_answer={value}\n");
+    let mut text = format!("# Arpeo Oberfläche, leer heißt Standard\nbpm_answer={value}\n");
     for text_path in conf.favorites.iter().filter_map(|p| storable(p)) {
         text.push_str("favorite=");
         text.push_str(text_path);
@@ -372,14 +372,14 @@ pub fn render(conf: &UiConf) -> String {
     text
 }
 
-/// Pfad der Datei: `$XDG_CONFIG_HOME/rustdaw/ui.conf`, sonst `~/.config/rustdaw/ui.conf`.
+/// Pfad der Datei: `$XDG_CONFIG_HOME/arpeo/ui.conf`, sonst `~/.config/arpeo/ui.conf`.
 /// Ein relativer oder leerer `xdg` Wert gilt nicht. `None`, wenn beides fehlt.
 pub fn conf_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
         Some(dir) => dir.to_path_buf(),
         None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
     };
-    Some(base.join("rustdaw").join("ui.conf"))
+    Some(base.join("arpeo").join("ui.conf"))
 }
 
 /// [`conf_path`] aus der Umgebung des Prozesses.
@@ -462,7 +462,7 @@ mod file_prefs {
         pub fn open(path: Option<PathBuf>) -> Self {
             let loaded = path.as_deref().map(load).unwrap_or_default();
             for warning in &loaded.warnings {
-                eprintln!("rustdaw: {warning}");
+                eprintln!("arpeo: {warning}");
             }
             Self {
                 path,
@@ -482,7 +482,7 @@ mod file_prefs {
                 && let Err(err) = save(path, &conf)
             {
                 eprintln!(
-                    "rustdaw: ui.conf ({}) nicht schreibbar: {err}",
+                    "arpeo: ui.conf ({}) nicht schreibbar: {err}",
                     path.display()
                 );
             }
@@ -792,8 +792,7 @@ mod tests {
 
     impl TempDir {
         pub(crate) fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("rustdaw-ui-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("arpeo-ui-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -1071,11 +1070,11 @@ mod tests {
     #[test]
     fn path_prefers_an_absolute_xdg_dir_then_home() {
         let p = conf_path(Some(OsStr::new("/x/cfg")), Some(OsStr::new("/home/u")));
-        assert_eq!(p, Some(PathBuf::from("/x/cfg/rustdaw/ui.conf")));
+        assert_eq!(p, Some(PathBuf::from("/x/cfg/arpeo/ui.conf")));
         let p = conf_path(None, Some(OsStr::new("/home/u")));
-        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/ui.conf")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/arpeo/ui.conf")));
         let p = conf_path(Some(OsStr::new("rel")), Some(OsStr::new("/home/u")));
-        assert_eq!(p, Some(PathBuf::from("/home/u/.config/rustdaw/ui.conf")));
+        assert_eq!(p, Some(PathBuf::from("/home/u/.config/arpeo/ui.conf")));
         assert_eq!(conf_path(None, None), None);
         assert_eq!(conf_path(None, Some(OsStr::new(""))), None);
     }
@@ -1090,7 +1089,7 @@ mod tests {
     #[test]
     fn save_creates_the_folder_and_load_reads_it_back() {
         let dir = TempDir::new("save");
-        let path = dir.0.join("rustdaw").join("ui.conf");
+        let path = dir.0.join("arpeo").join("ui.conf");
         save(&path, &conf(Some(Answer::Skip))).unwrap();
         assert_eq!(load(&path).conf, conf(Some(Answer::Skip)));
         assert!(

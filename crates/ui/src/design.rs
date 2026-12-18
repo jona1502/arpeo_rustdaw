@@ -199,7 +199,7 @@ pub const FONT_POPUP_TITLE: f32 = 15.5;
 // Kopf der Song Seite (Titelleiste und Transportleiste), gemessen am Entwurf. Die Mitten und
 // Abstände der Elemente stehen in `chrome::titlebar` und `chrome::transport_bar`.
 
-/// Schriftgröße des Logos "rustdaw" (Breite 77 Pixel, Inter Medium).
+/// Schriftgröße des Logos "Arpeo" (Breite 77 Pixel, Inter Medium).
 pub const FONT_LOGO: f32 = 20.0;
 /// Schriftgröße der Audio Anzeige in der Titelleiste (Breite von "PipeWire" 63 Pixel).
 pub const FONT_STATUS: f32 = 15.0;

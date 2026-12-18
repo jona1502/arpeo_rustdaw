@@ -189,7 +189,7 @@ impl ClipLoader {
             let done_tx = done_tx.clone();
             let shared_rate = Arc::clone(&shared_rate);
             let spawned = std::thread::Builder::new()
-                .name(format!("rustdaw-clip-loader-{index}"))
+                .name(format!("arpeo-clip-loader-{index}"))
                 .spawn(move || worker(&job_rx, &done_tx, &shared_rate));
             match spawned {
                 Ok(_) => started += 1,
@@ -506,7 +506,7 @@ mod tests {
     /// Eigener Ordner im Temp Ordner je Test, damit parallele Tests sich nicht stören.
     fn temp_dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("rustdaw-cliploader-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("arpeo-cliploader-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

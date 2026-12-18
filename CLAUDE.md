@@ -1,5 +1,7 @@
 # rustdaw
 
+Produktname: Arpeo, Code heißt weiter rustdaw.
+
 DAW in Rust für Linux (Arch, CachyOS), gebaut von zwei Personen in zwei Spuren.
 
 ## Pflichtlektüre vor jeder Arbeit

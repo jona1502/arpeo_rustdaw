@@ -209,7 +209,7 @@ impl DiskStream {
             raw: Vec::new(),
         };
         let thread = thread::Builder::new()
-            .name("rustdaw-diskstream".into())
+            .name("arpeo-diskstream".into())
             .spawn(move || worker.run())
             .map_err(LoadError::Io)?;
         let reader = StreamReader {
@@ -523,7 +523,7 @@ mod tests {
     fn temp_wav(frames: usize, channels: u16) -> std::path::PathBuf {
         static N: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "rustdaw-diskstream-{}-{}.wav",
+            "arpeo-diskstream-{}-{}.wav",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));

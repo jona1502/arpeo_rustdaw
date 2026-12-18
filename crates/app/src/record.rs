@@ -174,7 +174,7 @@ pub fn start(
     let thread = {
         let stop = Arc::clone(&stop);
         std::thread::Builder::new()
-            .name("rustdaw-record".to_owned())
+            .name("arpeo-record".to_owned())
             .spawn(move || drain(consumer, writer, &stop, channels, peak_tx))
             .map_err(|e| format!("Schreiber startet nicht: {e}"))?
     };
@@ -278,12 +278,12 @@ impl Recording {
     }
 }
 
-/// Ordner für Aufnahmen: `$XDG_DATA_HOME/rustdaw/recordings`, sonst
-/// `~/.local/share/rustdaw/recordings`. Ein relativer oder leerer Wert gilt nicht.
+/// Ordner für Aufnahmen: `$XDG_DATA_HOME/arpeo/recordings`, sonst
+/// `~/.local/share/arpeo/recordings`. Ein relativer oder leerer Wert gilt nicht.
 pub fn recordings_dir(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let absolute = |v: Option<&OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
     let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
-    Some(base.join("rustdaw").join("recordings"))
+    Some(base.join("arpeo").join("recordings"))
 }
 
 /// Zielordner für Aufnahmen und Mitschnitte der Erfassung: `Audio Files` der Sitzung (ADR 0051,
@@ -323,7 +323,7 @@ mod tests {
     use std::ffi::OsStr;
 
     fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustdaw-rec-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-rec-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -546,11 +546,11 @@ mod tests {
     #[test]
     fn recordings_dir_prefers_absolute_xdg_then_home() {
         let d = recordings_dir(Some(OsStr::new("/x/data")), Some(OsStr::new("/h"))).unwrap();
-        assert_eq!(d, PathBuf::from("/x/data/rustdaw/recordings"));
+        assert_eq!(d, PathBuf::from("/x/data/arpeo/recordings"));
         let d = recordings_dir(Some(OsStr::new("rel")), Some(OsStr::new("/h"))).unwrap();
-        assert_eq!(d, PathBuf::from("/h/.local/share/rustdaw/recordings"));
+        assert_eq!(d, PathBuf::from("/h/.local/share/arpeo/recordings"));
         let d = recordings_dir(Some(OsStr::new("")), Some(OsStr::new("/h"))).unwrap();
-        assert_eq!(d, PathBuf::from("/h/.local/share/rustdaw/recordings"));
+        assert_eq!(d, PathBuf::from("/h/.local/share/arpeo/recordings"));
         assert_eq!(recordings_dir(None, None), None);
     }
 

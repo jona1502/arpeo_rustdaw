@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn live_peaks_wait_for_the_first_callback_then_carry_start_and_lead() {
         use crate::live_peaks::FRAMES_PER_PEAK;
-        let dir = std::env::temp_dir().join(format!("rustdaw-live-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-live-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fmt = Format {
             channels: 1,

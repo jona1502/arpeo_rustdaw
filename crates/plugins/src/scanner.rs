@@ -254,7 +254,7 @@ impl TempPair {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("rustdaw-scan-{}-{n}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("arpeo-scan-{}-{n}", std::process::id()));
         let with = |ext: &str| {
             let mut path = base.clone().into_os_string();
             path.push(ext);

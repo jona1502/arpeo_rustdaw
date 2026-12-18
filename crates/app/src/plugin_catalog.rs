@@ -2,8 +2,8 @@
 //! über `rustdaw-plugins` (Stufe 1 aus ADR 0023).
 //!
 //! Gescannt wird jede CLAP Datei in einem eigenen Prozess (`rustdaw-plugin-scan`) mit Frist.
-//! Ergebnisse und Sperrliste liegen in `$XDG_CONFIG_HOME/rustdaw/plugins.cache`, sonst
-//! `~/.config/rustdaw/plugins.cache`. Nichts davon läuft im Audio Thread, und
+//! Ergebnisse und Sperrliste liegen in `$XDG_CONFIG_HOME/arpeo/plugins.cache`, sonst
+//! `~/.config/arpeo/plugins.cache`. Nichts davon läuft im Audio Thread, und
 //! [`PluginCatalog::rescan`] blockiert bis alle neuen Dateien gescannt sind, gehört also in einen
 //! Hintergrund Task.
 //!
@@ -78,15 +78,15 @@ impl PluginCatalog for NoPlugins {
     }
 }
 
-/// Pfad des Caches: `$XDG_CONFIG_HOME/rustdaw/plugins.cache`, sonst
-/// `~/.config/rustdaw/plugins.cache`. Ein relativer oder leerer `xdg` Wert gilt nicht. `None`,
+/// Pfad des Caches: `$XDG_CONFIG_HOME/arpeo/plugins.cache`, sonst
+/// `~/.config/arpeo/plugins.cache`. Ein relativer oder leerer `xdg` Wert gilt nicht. `None`,
 /// wenn beides fehlt.
 pub fn cache_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let base = match xdg.map(Path::new).filter(|p| p.is_absolute()) {
         Some(dir) => dir.to_path_buf(),
         None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
     };
-    Some(base.join("rustdaw").join("plugins.cache"))
+    Some(base.join("arpeo").join("plugins.cache"))
 }
 
 /// [`cache_path`] aus der Umgebung des Prozesses.
@@ -127,7 +127,7 @@ impl ScannedCatalog {
             Some(path) => {
                 let loaded = ScanCache::load(path);
                 if let Some(warning) = loaded.warning {
-                    eprintln!("rustdaw: {warning}");
+                    eprintln!("arpeo: {warning}");
                 }
                 loaded.cache
             }
@@ -172,7 +172,7 @@ impl ScannedCatalog {
         let snapshot = self.lock().clone();
         if let Err(e) = snapshot.save(path) {
             eprintln!(
-                "rustdaw: Plugin Cache {} nicht geschrieben: {e}",
+                "arpeo: Plugin Cache {} nicht geschrieben: {e}",
                 path.display()
             );
         }
@@ -217,10 +217,7 @@ impl PluginCatalog for ScannedCatalog {
             }
         }
         for (path, reason) in &report.not_scanned {
-            eprintln!(
-                "rustdaw: Plugin {} nicht gescannt: {reason}",
-                path.display()
-            );
+            eprintln!("arpeo: Plugin {} nicht gescannt: {reason}", path.display());
         }
         self.save();
         report
@@ -241,8 +238,7 @@ mod tests {
     use rustdaw_plugins::record::encode_scan;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("rustdaw-catalog-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-catalog-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -306,11 +302,11 @@ mod tests {
     fn cache_path_follows_xdg_config_home() {
         assert_eq!(
             cache_path(Some(OsStr::new("/x")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/x/rustdaw/plugins.cache"))
+            Some(PathBuf::from("/x/arpeo/plugins.cache"))
         );
         assert_eq!(
             cache_path(Some(OsStr::new("rel")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.config/rustdaw/plugins.cache"))
+            Some(PathBuf::from("/home/u/.config/arpeo/plugins.cache"))
         );
         assert_eq!(cache_path(None, Some(OsStr::new(""))), None);
         assert_eq!(cache_path(None, None), None);

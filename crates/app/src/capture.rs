@@ -313,7 +313,7 @@ impl CaptureWorker {
             core.attach(tap);
         }
         let thread = std::thread::Builder::new()
-            .name("rustdaw-capture".into())
+            .name("arpeo-capture".into())
             .spawn(move || {
                 loop {
                     match rx.recv_timeout(DRAIN_INTERVAL) {
@@ -507,7 +507,7 @@ mod tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustdaw-cap-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("arpeo-cap-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

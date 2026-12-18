@@ -138,7 +138,7 @@ pub fn guard(sample_rate: u32) -> Publisher<fn() -> Option<Info>> {
                 await_and_promote(&control, &mut rtkit, sample_rate, Duration::from_millis(10))
             {
                 eprintln!(
-                    "rustdaw: keine Echtzeit Priorität für den Audio Thread ({why}), läuft mit normaler Priorität"
+                    "arpeo: keine Echtzeit Priorität für den Audio Thread ({why}), läuft mit normaler Priorität"
                 );
             }
         });

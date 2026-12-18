@@ -325,8 +325,8 @@ unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Loaded, Reply> {
         return Err(error(format!("Plugin {} nicht in der Datei", args.id)));
     }
     let host_info = HostInfo::new(
-        "rustdaw",
-        "rustdaw",
+        "Arpeo",
+        "Arpeo",
         "https://github.com/jona1502/rustdaw",
         "0.1.0",
     )

@@ -153,6 +153,9 @@ pub const TARGET_VAR: &str = "PIPEWIRE_NODE";
 /// Die Umgebungsvariable von libpipewire für die Latenz eines Streams (`node.latency`).
 pub const LATENCY_VAR: &str = "PIPEWIRE_LATENCY";
 
+/// Die Umgebungsvariable von libpipewire für zusätzliche Eigenschaften des Clients.
+pub const PROPS_VAR: &str = "PIPEWIRE_PROPS";
+
 /// Wohin der Stream geht.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -201,6 +204,11 @@ pub fn prepare_target() {
             // liest und schreibt niemand gleichzeitig die Umgebung.
             unsafe { std::env::set_var(var, "") };
         }
+    }
+    // Der Name, unter dem der Stream in pavucontrol und qpwgraph steht.
+    if std::env::var_os(PROPS_VAR).is_none() {
+        // SAFETY: wie oben, am Anfang von `main` ohne weitere Threads.
+        unsafe { std::env::set_var(PROPS_VAR, "application.name=Arpeo") };
     }
 }
 
@@ -271,7 +279,7 @@ impl StreamHost {
     pub fn spawn() -> Self {
         let (tx, rx) = channel::<Job>();
         let thread = std::thread::Builder::new()
-            .name("rustdaw-streams".to_owned())
+            .name("arpeo-streams".to_owned())
             .spawn(move || {
                 let mut slot = Slot::default();
                 // Endet, wenn der Host fällt und alle Aufträge abgearbeitet sind.
