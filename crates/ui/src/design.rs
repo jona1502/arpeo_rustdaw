@@ -55,6 +55,12 @@ pub const TEMPO_LANE_H: f32 = 52.0;
 pub const TEMPO_SIG_H: f32 = 12.0;
 /// Rand oben und unten um die Tempo Linie in der Tempo Spur.
 pub const TEMPO_PAD: f32 = 7.0;
+/// Höhe einer Automation Zeile unter einer Spur (ADR 0040), Spurliste und Zeitleiste gleich.
+pub const LANE_ROW_H: f32 = 64.0;
+/// Höhe der Zeile "+ Lane" unter den Automation Zeilen einer Spur.
+pub const LANE_ADD_ROW_H: f32 = 28.0;
+/// Rand oben und unten um die Kurve einer Automation Zeile.
+pub const LANE_PAD: f32 = 8.0;
 /// Lücke zwischen zwei Sektionsblöcken (Entwurf: Block endet bei x=864, nächster beginnt 866).
 pub const SECTION_GAP: f32 = 2.0;
 /// Eckenradius der Sektionsblöcke.
