@@ -59,7 +59,6 @@ export default async function Home({ params }: PageProps<"/[lang]">) {
           <FigureCard
             src="/design/entwurf-song.png"
             alt={t.heroAlt}
-            caption={t.heroCaption}
             priority
             sizes="(min-width: 1200px) 1152px, 100vw"
             className="mx-auto mt-12 max-w-[1152px] text-left"

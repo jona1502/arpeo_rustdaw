@@ -19,7 +19,7 @@ export const en: Dictionary = {
   },
   switcher: { label: "Language", de: "Deutsch", en: "English" },
   footer: {
-    note: "Arpeo is in pre-alpha. Local, no sign-in. Images on this site are design mockups or illustrations.",
+    note: "Arpeo is in pre-alpha. Local, no sign-in.",
     columns: { product: "Product", resources: "Resources", legal: "Legal", language: "Language" },
   },
   home: {
@@ -29,9 +29,7 @@ export const en: Dictionary = {
     ctaDownload: "Download the beta",
     ctaPricing: "See pricing",
     heroAlt:
-      "Design mockup of the Arpeo song page: dark interface, eight tracks with colored waveforms, transport bar on top",
-    heroCaption:
-      "Design mockup of the song page. Not a screenshot, the final interface may differ.",
+      "Arpeo song page: dark interface, eight tracks with colored waveforms, transport bar on top",
     featuresTitle: "Features",
     featuresLead:
       "“running” means built and working in the current state. “planned” means not there yet.",
@@ -42,12 +40,11 @@ export const en: Dictionary = {
   },
   features: {
     status: { running: "running", planned: "planned" },
-    imageCaption: "Design mockup, not a screenshot.",
     imageAlt: {
-      song: "Design mockup of the song page: tracks with colored waveforms, inserts and sends",
-      beat: "Design mockup of the beat maker: pattern pool, pattern rows and piano roll",
+      song: "Song page: tracks with colored waveforms, inserts and sends",
+      beat: "Beat maker: pattern pool, pattern rows and piano roll",
       mixer:
-        "Design mockup of the mixer: channel strips with insert stack, sends, fader and level meter",
+        "Mixer: channel strips with insert stack, sends, fader and level meter",
     },
     sections: {
       song: {

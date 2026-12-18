@@ -46,7 +46,6 @@ export function FeatureBlock({
         <FigureCard
           src={image.src}
           alt={image.alt}
-          caption={labels.imageCaption}
           sizes="(min-width: 1200px) 560px, 100vw"
           className={flip ? "lg:order-1" : undefined}
         />

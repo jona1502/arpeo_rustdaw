@@ -46,7 +46,6 @@ export type Dictionary = {
     ctaDownload: string;
     ctaPricing: string;
     heroAlt: string;
-    heroCaption: string;
     featuresTitle: string;
     featuresLead: string;
     tryTitle: string;
@@ -55,8 +54,7 @@ export type Dictionary = {
   };
   features: {
     status: Record<FeatureStatus, string>;
-    imageCaption: string;
-    /** Alt Texte der Design Entwürfe, nach Bild. */
+    /** Alt Texte der Bilder, nach Bild. */
     imageAlt: Record<"song" | "beat" | "mixer", string>;
     sections: Record<FeatureId, FeatureTexts>;
   };
