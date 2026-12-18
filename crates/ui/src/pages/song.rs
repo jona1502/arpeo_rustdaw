@@ -881,7 +881,12 @@ impl SongPage {
         &mut self,
         history: &std::collections::BTreeSet<rustdaw_model::AssetId>,
     ) -> usize {
-        self.assets.borrow_mut().sweep(&self.project, history)
+        crate::song::stretch::sweep_assets(
+            &mut self.assets.borrow_mut(),
+            &self.project,
+            history,
+            &*self.stretcher,
+        )
     }
 
     /// Das Projekt hat sich geändert: gibt der Zeitleiste den neuen Stand, übernimmt deren

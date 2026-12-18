@@ -10,7 +10,7 @@
 //! 3. [`plan_import`] baut daraus einen [`ImportAudioEdit`] und trägt die Dateien in die
 //!    [`AssetTable`] ein. Der Edit ist noch nicht angewendet.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rustdaw_model::{
@@ -167,6 +167,11 @@ impl AssetTable {
         let before = self.assets.len();
         self.assets.retain(|id, _| keep.contains(id));
         before - self.assets.len()
+    }
+
+    /// Die Pfade aller Dateien in der Tabelle.
+    pub fn paths(&self) -> HashSet<PathBuf> {
+        self.assets.values().map(|a| a.path.clone()).collect()
     }
 
     /// Räumt auf: behält nur Einträge, die ein Clip in `project` nutzt oder die `history`

@@ -141,6 +141,28 @@ pub trait ClipStretcher: Send + Sync {
         algo: StretchAlgo,
         file_name: &str,
     ) -> Result<PathBuf, String>;
+
+    /// Löscht gedehnte Dateien, die `stretch` geschrieben hat und die in `referenced` nicht mehr
+    /// vorkommen (kein Clip und kein Undo Schritt nutzt sie). Gibt die Zahl der gelöschten
+    /// Dateien zurück. Andere Dateien rührt es nie an. Standard: löscht nichts.
+    fn release_unused(&self, _referenced: &std::collections::HashSet<PathBuf>) -> usize {
+        0
+    }
+}
+
+/// Räumt die [`AssetTable`] auf (siehe [`AssetTable::sweep`]) und lässt den `stretcher` die
+/// gedehnten Dateien löschen, die danach kein Eintrag mehr nennt. Gibt die Zahl der entfernten
+/// Einträge zurück. Der Stretcher bekommt auch dann alle Pfade, wenn nichts entfernt wurde:
+/// so merkt er sich, welche seiner Dateien schon ein Projekt genutzt hat.
+pub fn sweep_assets(
+    assets: &mut AssetTable,
+    project: &Project,
+    history: &std::collections::BTreeSet<rustdaw_model::AssetId>,
+    stretcher: &dyn ClipStretcher,
+) -> usize {
+    let removed = assets.sweep(project, history);
+    stretcher.release_unused(&assets.paths());
+    removed
 }
 
 /// Dehnung, die nichts tut. Vorgabe, bis die app eine echte einspeist.
@@ -334,5 +356,56 @@ mod input_tests {
         }
         assert_eq!(bpm_input_text(120.0), "120");
         assert_eq!(bpm_input_text(93.54), "93.5");
+    }
+
+    // --- Aufräumen (Issue #303) ---
+
+    /// Merkt, was `release_unused` an Pfaden bekam.
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<std::collections::HashSet<PathBuf>>>);
+
+    impl ClipStretcher for Recorder {
+        fn stretch(&self, _: &Path, _: f64, _: StretchAlgo, _: &str) -> Result<PathBuf, String> {
+            Err("nicht gebraucht".to_owned())
+        }
+
+        fn release_unused(&self, referenced: &std::collections::HashSet<PathBuf>) -> usize {
+            self.0.lock().unwrap().push(referenced.clone());
+            0
+        }
+    }
+
+    #[test]
+    fn the_sweep_tells_the_stretcher_which_files_are_still_used() {
+        let project = Project::new("T");
+        let mut assets = AssetTable::new();
+        let info = |path: &str| AssetInfo {
+            path: PathBuf::from(path),
+            duration_seconds: 1.0,
+            nominal_ticks: Tick(960),
+            peaks: vec![0.5],
+            detail: None,
+        };
+        let old = assets.register(info("/cache/old.wav"));
+        let undo = assets.register(info("/cache/undo.wav"));
+        let rec = Recorder::default();
+        let history = std::collections::BTreeSet::from([undo]);
+        let removed = sweep_assets(&mut assets, &project, &history, &rec);
+        assert_eq!(
+            removed, 1,
+            "{old:?} hat keinen Clip und keinen Undo Schritt"
+        );
+        let calls = rec.0.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0],
+            std::collections::HashSet::from([PathBuf::from("/cache/undo.wav")])
+        );
+        drop(calls);
+        // Auch ohne Änderung wird gemeldet, damit der Stretcher "schon genutzt" vermerkt.
+        assert_eq!(sweep_assets(&mut assets, &project, &history, &rec), 0);
+        assert_eq!(rec.0.lock().unwrap().len(), 2);
+        // Der Standard der Schnittstelle löscht nichts.
+        assert_eq!(NoStretcher.release_unused(&assets.paths()), 0);
     }
 }
