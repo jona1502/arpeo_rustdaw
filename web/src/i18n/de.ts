@@ -19,7 +19,7 @@ export const de: Dictionary = {
   },
   switcher: { label: "Sprache", de: "Deutsch", en: "English" },
   footer: {
-    note: "Arpeo ist in Pre Alpha. Lokal, ohne Anmeldung. Bilder auf dieser Seite sind Design Entwürfe oder Illustrationen.",
+    note: "Arpeo ist in Pre Alpha. Lokal, ohne Anmeldung.",
     columns: { product: "Produkt", resources: "Ressourcen", legal: "Rechtliches", language: "Sprache" },
   },
   home: {
@@ -29,9 +29,7 @@ export const de: Dictionary = {
     ctaDownload: "Beta herunterladen",
     ctaPricing: "Preise ansehen",
     heroAlt:
-      "Design Entwurf der Song Seite von Arpeo: dunkle Oberfläche, acht Spuren mit bunten Wellenformen, Transportleiste oben",
-    heroCaption:
-      "Design Entwurf der Song Seite. Kein Screenshot, die fertige Oberfläche kann abweichen.",
+      "Song Seite von Arpeo: dunkle Oberfläche, acht Spuren mit bunten Wellenformen, Transportleiste oben",
     featuresTitle: "Funktionen",
     featuresLead:
       "„läuft“ heißt: auf dem aktuellen Stand gebaut. „geplant“ heißt: noch nicht da.",
@@ -42,14 +40,13 @@ export const de: Dictionary = {
   },
   features: {
     status: { running: "läuft", planned: "geplant" },
-    imageCaption: "Design Entwurf, kein Screenshot.",
     imageAlt: {
       song:
-        "Design Entwurf der Song Seite: Spuren mit bunten Wellenformen, Inserts und Sends",
+        "Song Seite: Spuren mit bunten Wellenformen, Inserts und Sends",
       beat:
-        "Design Entwurf des Beat Makers: Pattern Pool, Pattern Zeilen und Piano Roll",
+        "Beat Maker: Pattern Pool, Pattern Zeilen und Piano Roll",
       mixer:
-        "Design Entwurf des Mixers: Kanalzüge mit Insert Stack, Sends, Fader und Pegelanzeige",
+        "Mixer: Kanalzüge mit Insert Stack, Sends, Fader und Pegelanzeige",
     },
     sections: {
       song: {

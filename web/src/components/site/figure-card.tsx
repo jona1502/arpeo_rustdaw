@@ -1,6 +1,6 @@
 import Image from "next/image";
 
-/** Design Entwurf in weißer Karte mit Bildunterschrift. */
+/** Bild in weißer Karte, Bildunterschrift optional. */
 export function FigureCard({
   src,
   alt,
@@ -11,7 +11,7 @@ export function FigureCard({
 }: {
   src: string;
   alt: string;
-  caption: string;
+  caption?: string;
   priority?: boolean;
   sizes: string;
   className?: string;
@@ -29,9 +29,11 @@ export function FigureCard({
         sizes={sizes}
         className="rounded-lg"
       />
-      <figcaption className="px-1 pt-3 pb-1 text-caption text-ink-muted">
-        {caption}
-      </figcaption>
+      {caption ? (
+        <figcaption className="px-1 pt-3 pb-1 text-caption text-ink-muted">
+          {caption}
+        </figcaption>
+      ) : null}
     </figure>
   );
 }
