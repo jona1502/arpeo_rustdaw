@@ -145,6 +145,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test
 cargo test --workspace --all-features
 cargo test -p rustdaw-app --no-default-features
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 ```
 
 Dazu bei Audio Änderungen der Offline Render Test und bei größeren Änderungen der Dauertest aus Phase 2 der Roadmap.

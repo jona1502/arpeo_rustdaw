@@ -388,7 +388,7 @@ impl SlotHost for FullMixerView {
     }
 
     /// Das "+" der Sends im Inspektor öffnet die Auswahl selbst an der Klickstelle
-    /// ([`FullMixerView::open_add_send_menu`]), dieser Weg ohne Stelle bleibt ungenutzt.
+    /// (`FullMixerView::open_add_send_menu`), dieser Weg ohne Stelle bleibt ungenutzt.
     fn open_send_add(
         &mut self,
         _track: TrackId,

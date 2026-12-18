@@ -103,7 +103,7 @@ impl ProcSampler {
     }
 
     /// Eine Messung zum Zeitpunkt `now` aus den Texten von `stat` und `statm`. Näher als
-    /// [`MIN_INTERVAL`] an der letzten Messung bleibt der alte Wert stehen.
+    /// `MIN_INTERVAL` an der letzten Messung bleibt der alte Wert stehen.
     pub fn sample_texts(&mut self, now: Instant, stat: &str, statm: &str) -> Sample {
         if let Some((at, _)) = self.last
             && now.saturating_duration_since(at) < MIN_INTERVAL

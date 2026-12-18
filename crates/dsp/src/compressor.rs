@@ -1,7 +1,7 @@
 //! Stereo Kompressor (Feed Forward) mit weichem Knie, Sidechain und Parallelmix.
 //!
-//! Verfahren pro Sample: Das Schluesselsignal (bei [`Effect::process`] das
-//! Eingangssignal selbst, bei [`Compressor::process_sidechain`] ein externes
+//! Verfahren pro Sample: Das Schluesselsignal (bei `Effect::process` das
+//! Eingangssignal selbst, bei `Compressor::process_sidechain` ein externes
 //! Signal) laeuft optional durch einen Hochpass und in den Detektor (Spitze
 //! oder Effektivwert). Der Pegel beider Kanaele wird nach dem Link Faktor
 //! gemischt, in dB umgerechnet und durch die statische Kennlinie (Schwelle,

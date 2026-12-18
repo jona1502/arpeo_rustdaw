@@ -1,7 +1,7 @@
 //! Noise Gate und Expander mit Hold, Hysterese, Detektor Filtern und externem Schluessel.
 //!
-//! Verfahren pro Sample: Das Schluesselsignal (bei [`Effect::process`] das Eingangssignal
-//! selbst, bei [`Gate::process_sidechain`] ein externes Signal) laeuft optional durch Hoch und
+//! Verfahren pro Sample: Das Schluesselsignal (bei `Effect::process` das Eingangssignal
+//! selbst, bei `Gate::process_sidechain` ein externes Signal) laeuft optional durch Hoch und
 //! Tiefpass in einen Spitzen Detektor (sofortiger Anstieg, feste Abfallzeit von 5 ms), beide
 //! Kanaele werden gekoppelt (der lautere zaehlt). Der Pegel in dB steuert einen Zustand
 //! offen/zu: Ueber der Schwelle oeffnet das Gate. Es schliesst erst, wenn der Pegel

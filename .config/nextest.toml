@@ -5,6 +5,10 @@ fail-fast = false
 [profile.ci]
 fail-fast = false
 retries = 0
+# Ein haengender Test (Thread Join, Plugin Prozess) bricht nach 5 Perioden
+# zu 60 s ab, also nach 300 s, statt den Job bis zum Limit des Runners
+# zu blockieren. Der langsamste heutige Test braucht wenige Sekunden.
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 # Written to target/nextest/ci/junit.xml.

@@ -1,6 +1,6 @@
 //! Steuerung der Audio Ausgabe für die Oberfläche: setzt [`AudioDevices`] mit cpal um.
 //!
-//! Geräte abfragen und Streams öffnen läuft im Thread des [`StreamHost`], die Oberfläche
+//! Geräte abfragen und Streams öffnen läuft im Thread des `StreamHost`, die Oberfläche
 //! fragt die Antworten bei jedem Takt ab (`poll`) und blockiert nie. Ein Anwenden baut einen
 //! neuen Stream mit einer neuen Engine, erst wenn er spielt, hängt der Kern sie ein und die
 //! Auswahl wird gespeichert. Scheitert es, bleiben Stream, Engine, Anzeige und Datei wie sie

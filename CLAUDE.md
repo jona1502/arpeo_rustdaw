@@ -32,4 +32,5 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test
 cargo test --workspace --all-features
 cargo test -p rustdaw-app --no-default-features
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 ```

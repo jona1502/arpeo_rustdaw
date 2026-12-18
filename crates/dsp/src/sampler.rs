@@ -5,7 +5,7 @@
 //! sind One Shot, Gate und Loop mit optionalem Crossfade am Loop Ende.
 //! Ereignisse tragen einen Sample Versatz wie beim Synth.
 //!
-//! Das Sample wird ueber [`Sampler::set_sample`] gesetzt. Die Methode gibt das
+//! Das Sample wird ueber `Sampler::set_sample` gesetzt. Die Methode gibt das
 //! vorherige Sample zurueck, damit der Aufrufer es nicht im Audio Thread
 //! freigibt, sondern an einen Collector uebergibt (siehe TECHSTACK, basedrop).
 //! Stimmen, die das alte Sample spielen, werden dabei sofort gestoppt.
