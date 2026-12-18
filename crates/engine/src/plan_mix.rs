@@ -76,7 +76,7 @@
 //! **Override (ADR 0040, Schritt 4).** `Command::SetLaneOverride` schaltet eine Lane (Kennung
 //! `PlanLane::id`) auf den Live Wert: solange er an ist, ignoriert [`PlanMixer::begin_at`] die
 //! Lane, Pegel, Pan, Mute und Sends der Spur folgen `PlanTrack` (`SetPlanTrack`), Insert
-//! Parameter den Befehlen an die Kette, der Master seiner festen Stufe. Mit `on: false` gleitet
+//! Parameter den Befehlen an die Kette, der Master dem Fader der Oberflaeche (`SetMasterLive`). Mit `on: false` gleitet
 //! der Wert ueber `OVERRIDE_RELEASE_MS` (50 ms) vom Live Wert zur Kurve zurueck: je Stueck wird
 //! zwischen beiden gemischt (Pegel, Send und Master in dB, Pan und Insert Parameter in ihrer
 //! Einheit), Mute (Stufen) folgt der Lane sofort. Den Zustand haelt ein beim Anlegen reserviertes
@@ -223,6 +223,10 @@ pub(crate) struct PlanMixer {
     lane_send: Box<[Option<(f32, f32)>]>,
     /// Master Lautstaerke Lane im laufenden Stueck: dB am Anfang und am Ende.
     master_gain: Option<(f32, f32)>,
+    /// Fader der Oberflaeche fuer den Master (linear, 0 bis 2), Live Wert der Master Lane, siehe
+    /// [`PlanMixer::set_master_live`]. Ohne Lane im Plan ohne Wirkung (dann wirkt der Fader in
+    /// der Bruecke).
+    master_live: f32,
     /// Letzter an einen Effekt gesendeter Wert je Lane (Index im Feld `Plan::lanes`), NaN fuer
     /// "noch keiner". Spart gleiche `set_param` Aufrufe, [`PlanMixer::invalidate_lanes`] leert es.
     lane_last: Box<[f32]>,
@@ -275,10 +279,20 @@ impl PlanMixer {
             lane_mute: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             lane_send: vec![None; PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
             master_gain: None,
+            master_live: 1.0,
             lane_last: vec![f32::NAN; PLAN_MAX_LANES].into_boxed_slice(),
             overrides: vec![NO_OVERRIDE; PLAN_MAX_LANES].into_boxed_slice(),
             override_len: 0,
             release_frames: (OVERRIDE_RELEASE_MS * ramp_frames_per_ms(sample_rate)).max(1.0),
+        }
+    }
+
+    /// Setzt den Fader der Oberflaeche fuer den Master (linear, begrenzt auf 0 bis 2, nicht
+    /// endlich wird ignoriert). Er ist der Live Wert der Master Lane: bei Override gilt er statt
+    /// der Lane, beim Rueckgleiten ist er der Ausgangspunkt.
+    pub(crate) fn set_master_live(&mut self, gain: f32) {
+        if gain.is_finite() {
+            self.master_live = gain.clamp(0.0, MASTER_MAX_GAIN);
         }
     }
 
@@ -413,13 +427,19 @@ impl PlanMixer {
             .zip(self.lane_last.iter_mut())
             .take(PLAN_MAX_LANES)
         {
-            // Override: an heisst die Lane schweigt, der Live Wert gilt.
+            // Override: an heisst die Lane schweigt, der Live Wert gilt. Beim Master ist der Live
+            // Wert der Fader der Oberflaeche (`master_live`): die Lane laeuft dann mit Gewicht 1
+            // weiter, damit der Fader in der Engine wirkt und die Bruecke auf 1,0 stehen kann.
             let release = match self
                 .overrides
                 .get(..self.override_len)
                 .and_then(|o| o.iter().find(|e| e.id == lane.id))
             {
-                Some(e) if e.on => continue,
+                Some(e) if e.on && !matches!(lane.target, PlanTarget::MasterVolume) => continue,
+                Some(e) if e.on => Some(Release {
+                    w: (1.0, 1.0),
+                    live: e.live,
+                }),
                 Some(e) => Some(Release {
                     w: (e.weight.clamp(0.0, 1.0), (e.weight - step).clamp(0.0, 1.0)),
                     live: e.live,
@@ -464,10 +484,11 @@ impl PlanMixer {
                         release.map_or((v0, v1), |r| r.mix((v0, v1), live)),
                     );
                 }
-                // Der Live Wert des Masters ist die feste Stufe: 0 dB gegen sie.
+                // Der Live Wert des Masters ist der Fader der Oberflaeche (`master_live`, als
+                // Faktor gegen die feste Stufe), in dB wie die Lane.
                 PlanTarget::MasterVolume => set_first(
                     Some(&mut self.master_gain),
-                    release.map_or((v0, v1), |r| r.mix((v0, v1), 0.0)),
+                    release.map_or((v0, v1), |r| r.mix((v0, v1), gain_db(self.master_live))),
                 ),
                 PlanTarget::Insert {
                     track,
@@ -884,6 +905,7 @@ impl PlanMixer {
             lane_mute: _,
             lane_send: _,
             master_gain: _,
+            master_live: _,
             lane_last: _,
             overrides: _,
             override_len: _,

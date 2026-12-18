@@ -732,6 +732,8 @@ fn render_with_lanes_seek_loop_and_swaps_neither_allocates_nor_frees() {
                 on: i % 4 == 0,
             })
             .unwrap();
+            tx.send(Command::SetMasterLive(0.1 + (i % 7) as f32 * 0.3))
+                .unwrap();
             if i % 4 == 1 {
                 tx.send(Command::SetPlanTrack {
                     track: (i % 3) as usize,

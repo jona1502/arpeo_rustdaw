@@ -29,7 +29,7 @@
 //! letzten Wert der Lane). (2) Ein neuer Plan, dem eine Insert Lane der letzten fehlt (entfernt,
 //! Modus Aus), holt ebenfalls den festen Wert zurück, nötigenfalls über eine frische Instanz
 //! (siehe `InsertMirror::restore_param`). (3) Die Brücke fragt über
-//! [`PlanInbox::master_lane_drives`], ob eine Master Lautstärke Lane den Master führt.
+//! [`PlanInbox::has_master_lane`], ob der Plan eine Master Lautstärke Lane hat.
 //!
 //! In die andere Richtung meldet die Brücke über [`PlanInbox::engine_changed`] die Rate einer neu
 //! eingehängten Engine. Der Thread des Songs lädt dann auf diese Rate und baut den Plan neu, denn
@@ -345,12 +345,11 @@ impl PlanInbox {
         }
     }
 
-    /// Ob eine Master Lautstärke Lane den Master führt: der Plan hat eine und ihr Override ist
-    /// aus. Dann wirkt der Fader der Oberfläche nicht noch einmal (ADR 0040, Schritt 4).
-    pub fn master_lane_drives(&self) -> bool {
-        self.lanes
-            .iter()
-            .any(|l| l.kind == LaneKind::MasterVolume && !self.overrides.contains(&l.id))
+    /// Ob der Plan der Engine eine Master Lautstärke Lane hat. Dann wirkt der Master Fader der
+    /// Oberfläche in der Engine (als Live Wert der Lane) und nicht in der Brücke (ADR 0040,
+    /// Schritt 4). Ohne Plan, auch nach einer neuen Engine bis zu ihrem ersten Plan, `false`.
+    pub fn has_master_lane(&self) -> bool {
+        self.lanes.iter().any(|l| l.kind == LaneKind::MasterVolume)
     }
 
     /// Schickt die Overrides einer neu eingehängten Engine noch einmal.
@@ -410,6 +409,8 @@ impl PlanInbox {
 
     /// Meldet eine neu eingehängte Engine mit ihrer Rate an den Thread des Songs.
     pub fn engine_changed(&mut self, sample_rate: u32) {
+        // Die neue Engine hat keinen Plan, also auch keine Lanes, bis der nächste ankommt.
+        self.lanes.clear();
         // Die neue Engine hat leere Ketten, der nächste Abgleich baut sie aus dem Soll neu auf.
         self.inserts.engine_reset();
         // Die neue Engine hat eine leere Master Kette, der nächste Abgleich baut sie neu auf.
@@ -752,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn the_master_lane_drives_until_its_override_or_its_removal() {
+    fn the_master_lane_is_known_until_its_removal_or_a_new_engine() {
         let (out, mut inbox) = plan_channel();
         let (mut tx, mut rx) = queue(48_000.0);
         let lane = PlanLane {
@@ -765,28 +766,46 @@ mod tests {
             }]),
             scale: None,
         };
-        assert!(!inbox.master_lane_drives(), "ohne Plan");
+        assert!(!inbox.has_master_lane(), "ohne Plan");
         let mut with = plan(1);
         with.lanes.push(lane);
         out.send_plan(with, Vec::new());
         inbox.deliver(&mut tx);
-        assert!(inbox.master_lane_drives());
+        assert!(inbox.has_master_lane());
+        // Der Override ändert nichts: der Fader wirkt dann in der Engine, die Brücke bleibt.
         inbox.lane_override_changed(&mut tx, 8, true);
-        assert!(!inbox.master_lane_drives(), "Override: der Fader gilt");
+        assert!(inbox.has_master_lane());
         inbox.lane_override_changed(&mut tx, 8, false);
-        assert!(inbox.master_lane_drives());
+        assert!(inbox.has_master_lane());
         drain(&mut rx);
         // Ein Override ohne Lane im nächsten Plan geht aus (sonst hielte er einen Platz).
         inbox.lane_override_changed(&mut tx, 8, true);
         inbox.lane_override_changed(&mut tx, 99, true);
         out.send_plan(plan(2), Vec::new());
         inbox.deliver(&mut tx);
-        assert!(!inbox.master_lane_drives(), "keine Lane mehr");
+        assert!(!inbox.has_master_lane(), "keine Lane mehr");
         let off: Vec<_> = drain(&mut rx)
             .into_iter()
             .filter(|c| matches!(c, Command::SetLaneOverride { on: false, .. }))
             .collect();
         assert_eq!(off.len(), 2, "{off:?}");
+        // Eine neue Engine hat keinen Plan, also keine Lane, bis ihr Plan da ist.
+        let mut with = plan(3);
+        with.lanes.push(PlanLane {
+            id: 8,
+            target: PlanTarget::MasterVolume,
+            points: Box::new([PlanPoint {
+                sample: 0,
+                value: 0.0,
+                curve: rustdaw_model::PointCurve::Linear,
+            }]),
+            scale: None,
+        });
+        out.send_plan(with, Vec::new());
+        inbox.deliver(&mut tx);
+        assert!(inbox.has_master_lane());
+        inbox.engine_changed(48_000);
+        assert!(!inbox.has_master_lane());
     }
 
     #[test]

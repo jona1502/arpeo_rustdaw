@@ -386,6 +386,39 @@ fn a_master_lane_at_zero_db_equals_the_master_stage_and_an_override_returns_it()
     assert!(max_jump(&out) < 0.005, "Sprung {}", max_jump(&out));
 }
 
+#[test]
+fn the_master_override_follows_the_live_fader_and_glides_from_it_without_a_jump() {
+    // Die Bruecke steht bei einer Master Lane auf 1,0, der Fader der Oberflaeche kommt als
+    // Live Wert in die Engine: Override an gilt er, aus gleitet der Pegel von ihm zur Kurve.
+    let lane = lane(
+        6,
+        PlanTarget::MasterVolume,
+        &[point(0, -20.0, PointCurve::Linear)],
+    );
+    let (mut e, mut tx) = playing(plan(vec![left_track()], vec![lane]));
+    tx.send(Command::SetMasterLive(0.5)).unwrap();
+    over(&mut tx, 6, true);
+    let held = left(&mut e, 6_000, 128);
+    assert!(close(held[5_000], DC * 0.5, 1e-4), "{}", held[5_000]);
+    // Der Fader bewegt sich waehrend des Overrides.
+    tx.send(Command::SetMasterLive(0.25)).unwrap();
+    let held = left(&mut e, 6_000, 128);
+    assert!(close(held[5_000], DC * 0.25, 1e-4), "{}", held[5_000]);
+    over(&mut tx, 6, false);
+    let out = left(&mut e, RELEASE + 4_000, 128);
+    let curve = DC * gain(-20.0);
+    assert!(out[0] > DC * 0.2, "beginnt beim Fader: {}", out[0]);
+    assert!(
+        close(out[RELEASE + 3_000], curve, 1e-4),
+        "{}",
+        out[RELEASE + 3_000]
+    );
+    for w in out.windows(2) {
+        assert!(w[1] <= w[0] + 1e-5, "nicht monoton");
+    }
+    assert!(max_jump(&out) < 0.002, "Sprung {}", max_jump(&out));
+}
+
 fn ceiling_scale() -> ParamScale {
     let d = ParamDescriptor::new(ParamId(0), "Ceiling", -60.0, 0.0, 0.0).unwrap();
     ParamScale::new(Arc::new(d), 0.0)

@@ -145,6 +145,11 @@ pub enum Command {
         lane: u32,
         on: bool,
     },
+    /// Meldet den Master Fader der Oberflaeche (linear, 0 bis 2) als Live Wert der Master Lane:
+    /// bei deren Override gilt er statt der Lane, beim Rueckgleiten ist er der Ausgangspunkt. Er
+    /// multipliziert die feste Master Stufe nur im Zusammenspiel mit einer Master Lane im Plan
+    /// (sonst wirkt der Fader in der Bruecke), siehe `plan_mix`.
+    SetMasterLive(f32),
 }
 
 /// Anzahl Befehle, die in der Warteschlange zur Engine Platz haben.
@@ -801,6 +806,7 @@ impl Engine {
                 Command::SetLoop { on } => self.playback.set_loop(on),
                 Command::SetPlanTrack { track, value } => self.playback.set_track(track, value),
                 Command::SetLaneOverride { lane, on } => self.playback.set_lane_override(lane, on),
+                Command::SetMasterLive(g) => self.playback.set_master_live(g),
             }
         }
     }

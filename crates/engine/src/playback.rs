@@ -94,10 +94,16 @@ impl Playback {
     }
 
     /// Faktor der Master Lautstaerke Lane am Ende des Blocks, den [`Playback::render`] zuletzt
-    /// gerendert hat (linear, hoechstens 2,0), `None` ohne Lane im Plan oder bei Override. Die
-    /// Engine multipliziert damit ihre feste Master Stufe.
+    /// gerendert hat (linear, hoechstens 2,0), `None` ohne Lane im Plan. Bei Override der Lane ist
+    /// es der Fader der Oberflaeche (`SetMasterLive`). Die Engine multipliziert damit ihre feste
+    /// Master Stufe.
     pub(crate) fn master_lane(&self) -> Option<f32> {
         self.master_lane
+    }
+
+    /// `SetMasterLive`: der Fader der Oberflaeche als Live Wert der Master Lane.
+    pub(crate) fn set_master_live(&mut self, gain: f32) {
+        self.mixer.set_master_live(gain);
     }
 
     /// `SetLaneOverride`: schaltet den Override der Lane mit der Kennung `lane` (siehe

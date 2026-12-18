@@ -398,7 +398,8 @@ pub enum PlanTarget {
     /// Master Lautstaerke, Werte in **Dezibel** ([`LANE_SILENT_DB`] bis [`LANE_MASTER_MAX_DB`]).
     /// Sie **multiplizieren** die feste Master Stufe der Engine (0,8 ohne `Command::SetMaster`).
     /// Die Bruecke steht dann auf 1,0 (ADR 0040, Schritt 4), eine Lane bei 0 dB klingt wie der
-    /// Fader bei 0 dB. Bei Override der Lane folgt die Bruecke wieder dem Fader.
+    /// Fader bei 0 dB. Bei Override gilt statt der Lane der Fader der Oberflaeche
+    /// (`Command::SetMasterLive`).
     MasterVolume,
     /// Parameter `param` im Insert Platz `slot` der Plan Spur. Die Werte sind **normalisiert**
     /// (0 bis 1), die Engine bildet sie mit der [`ParamScale`] der Lane auf den Wert des Effekts
