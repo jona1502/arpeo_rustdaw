@@ -57,7 +57,7 @@ pub const PLAN_FADE_FRAMES: u32 = 64;
 
 /// Plan Spuren mit eigenem Instrument fuer Noten (ADR 0019 Schritt 6). Noten auf Spuren ab
 /// diesem Index bleiben still.
-pub const PLAN_NOTE_TRACKS: usize = 64;
+pub const PLAN_NOTE_TRACKS: usize = 128;
 
 /// Release des eingebauten Instruments der Plan Spuren in Sekunden: so lange klingt eine Note
 /// nach ihrem Aus Ereignis nach.

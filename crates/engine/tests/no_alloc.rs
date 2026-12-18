@@ -1757,3 +1757,136 @@ fn the_analysis_tap_neither_allocates_nor_frees_while_moving_and_overflowing() {
     }
     assert_eq!(allocs(), before);
 }
+
+/// Plan mit `tracks` Spuren, je einem Bereich und einer Kette (Nummer = Index), ein Teil der
+/// Spuren in Busse an den letzten Plaetzen und mit Sends.
+fn full_mixer_plan(id: u32, tracks: usize) -> Box<rustdaw_engine::Plan> {
+    use rustdaw_engine::{AudioRegion, ClipAudio, PLAN_MIX_TRACKS, Plan, PlanSend, PlanTrack};
+    use std::sync::Arc;
+    let audio = Arc::new(ClipAudio::mono(
+        (0..30_000).map(|i| (i % 100) as f32 * 0.0002).collect(),
+    ));
+    let mut p = Plan::new(id, 48_000);
+    p.tempo = rustdaw_engine::TempoTable::constant(1.0);
+    let bus = tracks.min(PLAN_MIX_TRACKS).saturating_sub(1);
+    p.tracks = (0..tracks)
+        .map(|i| {
+            let mut t = PlanTrack {
+                gain: 0.5 + (i % 3) as f32 * 0.25,
+                pan: (i % 5) as f32 * 0.5 - 1.0,
+                inserts: (i < PLAN_MIX_TRACKS).then_some(i),
+                mute: i % 17 == 5,
+                ..PlanTrack::default()
+            };
+            if i + 1 < bus && i % 4 == 0 {
+                t.output = Some(bus);
+            }
+            if i + 2 < bus && i % 4 == 1 {
+                t.sends[0] = Some(PlanSend {
+                    target: bus,
+                    level: 0.5,
+                    pre_fader: i % 8 == 1,
+                });
+            }
+            t
+        })
+        .collect();
+    p.regions = (0..tracks)
+        .map(|track| AudioRegion {
+            fade: Default::default(),
+            start_sample: (track as u64 % 7) * 500,
+            len_samples: 25_000,
+            source_offset_samples: 0,
+            gain: 0.1,
+            track,
+            audio: Arc::clone(&audio),
+        })
+        .collect();
+    Box::new(p)
+}
+
+#[test]
+fn a_full_mixer_of_every_plan_track_neither_allocates_nor_frees() {
+    use rustdaw_engine::{INSERT_SLOTS, InsertKind, InsertTarget, PLAN_MIX_TRACKS, PlanTrackValue};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let (mut input, ctl) = engine.take_monitor().unwrap();
+    let meters = engine.meters();
+    unmeasured(|| {
+        tx.set_plan(full_mixer_plan(1, PLAN_MIX_TRACKS)).unwrap();
+        // Jede Kette bekommt zwei Effekte.
+        for chain in 0..PLAN_MIX_TRACKS {
+            for (slot, kind) in [InsertKind::Eq, InsertKind::Compressor]
+                .into_iter()
+                .enumerate()
+            {
+                let cmd = Command::SetInsertKind {
+                    target: InsertTarget::Plan(chain),
+                    slot: slot % INSERT_SLOTS,
+                    kind: Some(kind),
+                };
+                while tx.send(cmd).is_err() {
+                    engine.render(&mut vec![0.0f32; 2 * 64]);
+                }
+            }
+        }
+    });
+    for track in [0, 63, 64, 100, PLAN_MIX_TRACKS - 1] {
+        ctl.set_track(track, true);
+    }
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let block = vec![0.1f32; 2 * 300];
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    let mut sum = 0.0f32;
+    for i in 0..300usize {
+        unmeasured(|| {
+            // Live Werte auf den hohen Spuren, Plan Tausch auf wenige und zurueck auf alle Spuren
+            // (die verlorenen werden aufgeraeumt), Monitor an und aus, Seek.
+            let track = PLAN_MIX_TRACKS - 1 - i % 5;
+            for value in [
+                PlanTrackValue::Gain(0.2 + (i % 7) as f32 * 0.1),
+                PlanTrackValue::Pan((i % 9) as f32 / 4.0 - 1.0),
+                PlanTrackValue::Mute(i % 6 == 0),
+                PlanTrackValue::Solo(i % 23 == 0),
+            ] {
+                tx.send(Command::SetPlanTrack { track, value }).unwrap();
+            }
+            match i % 40 {
+                10 => tx.set_plan(full_mixer_plan(i as u32 + 2, 8)).unwrap(),
+                30 => tx
+                    .set_plan(full_mixer_plan(i as u32 + 2, PLAN_MIX_TRACKS + 3))
+                    .unwrap(),
+                _ => {}
+            }
+            if i % 13 == 0 {
+                ctl.set_track(PLAN_MIX_TRACKS - 1 - i % 3, i % 2 == 0);
+            }
+            if i % 11 == 0 {
+                tx.send(Command::Seek {
+                    tick: (i * 131 % 3000) as u64,
+                })
+                .unwrap();
+            }
+            tx.reclaim();
+        });
+        input.push(&block, 2);
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += large.iter().map(|s| s.abs()).sum::<f32>();
+        for t in [0, 64, PLAN_MIX_TRACKS - 1] {
+            std::hint::black_box(meters.plan_track(t));
+        }
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(sum > 0.0, "die Spuren klingen");
+    unmeasured(|| tx.reclaim());
+}

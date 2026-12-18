@@ -236,10 +236,17 @@ impl MeterWriter {
 
     /// Schreibt die Werte eines Stuecks in den Platz der Plan Spur `track`, wie [`Self::commit`].
     /// Eine Plan Spur ohne Meter wird ignoriert.
-    pub(crate) fn commit_plan(&mut self, track: usize, stats: &ChunkStats, frames: usize) {
+    ///
+    /// Liefert, ob der Platz danach noch Pegel hat (geglaetteter RMS oder Spitze nicht 0). Ohne
+    /// Pegel und ohne neues Signal aendert ein weiterer Aufruf mit Stille nichts mehr.
+    pub(crate) fn commit_plan(&mut self, track: usize, stats: &ChunkStats, frames: usize) -> bool {
         if track < self.bank.plan_tracks {
             self.commit(self.bank.tracks + track, stats, frames);
+            let live = |v: &[f32; 2]| v.iter().any(|&x| x != 0.0);
+            return live(&stats.peak)
+                || self.mean_sq.get(self.bank.tracks + track).is_some_and(live);
         }
+        false
     }
 
     /// Schreibt die Werte eines Stuecks von `frames` Frames in den Platz `slot`.
