@@ -240,8 +240,30 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_is_2() {
-        assert_eq!(PROTOCOL_VERSION, 2);
+    fn protocol_version_is_3() {
+        assert_eq!(PROTOCOL_VERSION, 3);
+    }
+
+    #[test]
+    fn lane_override_compares_by_value_and_stays_copy() {
+        let on = Command::SetLaneOverride { lane: 7, on: true };
+        let copied = on;
+        assert_eq!(on, copied);
+        assert_ne!(on, Command::SetLaneOverride { lane: 7, on: false });
+        assert_ne!(on, Command::SetLaneOverride { lane: 8, on: true });
+        assert_ne!(on, Command::Stop);
+        // Die volle Breite der Kennung passt.
+        assert_eq!(
+            Command::SetLaneOverride {
+                lane: u32::MAX,
+                on: false
+            },
+            Command::SetLaneOverride {
+                lane: u32::MAX,
+                on: false
+            }
+        );
+        assert!(std::mem::size_of::<Command>() <= 16);
     }
 
     #[test]
