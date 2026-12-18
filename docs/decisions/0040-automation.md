@@ -167,10 +167,10 @@ Schritt 1 steht in `crates/model/src/automation/`. Kurvenformeln und Referenz Au
 * **Tests.** `crates/engine/tests/plan_lane_targets.rs` (Rendern gegen `AutoLane::value_at` und gegen genaue Pegel): `Hold` bei Pegel und Pan beginnt auf dem Sample, Mute Stufe sample genau (Stufe bei 5000, 5119, 5120, 5121, 5375, Blöcke von 1 bis 300), monoton fallende Rampe von höchstens 480 Frames, größter Sprung ein Rampenschritt (mit und ohne Pegel Lane), Mute Lane ersetzt das feste Mute und Solo bleibt, Send Lane ersetzt den Pegel (feste 0, Lane -6 dB) und bleibt auf einem freien Platz wirkungslos, Master Lane ersetzt die Stufe und folgt der Referenz (dB, Toleranz 4e-3), Rückkehr zur festen Stufe ohne Sprung, Insert Parameter in Spur und Master Kette, falsche Art ohne Wirkung, Befehl an die Kette und Lane gewinnt neu, Kappung bei 256. Dazu die Tests in `lane_eval.rs` (`lane_value_before`, `next_step`), `plan.rs` (Normalisierung), `plan_lanes.rs`, `insert_params.rs`, `plan_live.rs`.
 * **Abweichung von der Referenz.** Wie bei Schritt 2 blockweise linear. `Hold` ist jetzt nicht mehr verschliffen, sondern beginnt auf dem Sample und läuft dann in höchstens einem Stück (bis 256 Frames, rund 5 ms) zum neuen Wert (Pegel, Pan) oder über die 10 ms Rampe (Sends, Mute). Ein `Hold` Sprung bei Pegel oder Pan ist also eine kurze Rampe, kein harter Sprung (ein Stück von einem Frame vor dem Blockende ist dort ein harter Sprung, das gilt als die Stufe selbst). Der Verlauf der Sends und des Masters ist wie bei Pegel in dB linear.
 * **Offen.**
-  * **Master Lautstärke und Brücke.** Die Master Lautstärke der Oberfläche (`MASTER_VOLUME`, Regler der Titelleiste, Mixer und Master Zeile) wirkt in der Brücke (`MasterGain`, nach `Engine::render`), nicht in der Engine. Die Lane ersetzt die Master Stufe **der Engine**, die Brücke wirkt dahinter weiter: beide Werte multiplizieren sich, solange die Oberfläche den Fader nicht auf 0 dB stellt. Außerdem steht die Master Stufe der Engine ohne `SetMaster` auf 0,8 (`Engine::new`), die app schickt `SetMaster` nur in Tests. Eine Lane bei 0 dB klingt dadurch um 1,9 dB lauter als der Fader auf 0 dB. Wer die Master Stufe besitzen soll (Engine statt Brücke, oder Kopplung beim Override), gehört zu Schritt 4 (`SetLaneOverride`, der Regler der Oberfläche sendet `SetParam` an die Brücke, nicht an die Engine).
+  * **(erledigt in Schritt 4) Master Lautstärke und Brücke.** Die Master Lautstärke der Oberfläche (`MASTER_VOLUME`, Regler der Titelleiste, Mixer und Master Zeile) wirkt in der Brücke (`MasterGain`, nach `Engine::render`), nicht in der Engine. Die Lane ersetzt die Master Stufe **der Engine**, die Brücke wirkt dahinter weiter: beide Werte multiplizieren sich, solange die Oberfläche den Fader nicht auf 0 dB stellt. Außerdem steht die Master Stufe der Engine ohne `SetMaster` auf 0,8 (`Engine::new`), die app schickt `SetMaster` nur in Tests. Eine Lane bei 0 dB klingt dadurch um 1,9 dB lauter als der Fader auf 0 dB. Wer die Master Stufe besitzen soll (Engine statt Brücke, oder Kopplung beim Override), gehört zu Schritt 4 (`SetLaneOverride`, der Regler der Oberfläche sendet `SetParam` an die Brücke, nicht an die Engine).
   * **Pegel Kennlinie in `model`** (siehe Schritt 2): jetzt drei Verbraucher in `app` (Spur, Send, Master), und die Titelleiste hat eine eigene Bahn.
   * **Plugin Parameter** (Schritt 6): `ParamId` als Index der Engine Tabelle gilt nur für die eingebauten Effekte.
-  * **Send Pegel unter einer Lane** ist als Live Wert (`SendLevel`) wirkungslos, bis der Override da ist.
+  * **(erledigt in Schritt 4) Send Pegel unter einer Lane** ist als Live Wert (`SendLevel`) wirkungslos, bis der Override da ist.
 
 ## Umgesetzt Schritt 5a: Automation Zeilen für Lautstärke und Pan
 
@@ -185,3 +185,54 @@ Die Song Seite zeigt Automation Zeilen unter einer Spur, zum Zeichnen. Aufnahme 
 * **Duplizieren** einer Spur kopiert ihre Lanes mit neuen Kennungen und dem neuen Ziel.
 
 Offen: Zeilenhöhe änderbar, Zeigen per Knopf im Spurkopf (heute nur im Menü, der Spurkopf hat keinen Platz für einen fünften Knopf), Lanes für Stumm, Sends, Inserts und Master, Aufnahme Modi.
+
+## Umgesetzt Schritt 4 (Override, Master Besitz, fester Insert Wert)
+
+`protocol` hat `Command::SetLaneOverride { lane: u32, on: bool }`, `PROTOCOL_VERSION` ist 3, `Command` bleibt `Copy` und 16 Bytes (Nachtrag in [0002](0002-protocol-v1.md)). Die Mock Engine der Oberfläche (`ui::mock`) ignoriert den Befehl. Das ist die einzige Änderung in `crates/ui`.
+
+### Engine
+
+* **Zustand nach Kennung.** `PlanMixer::overrides` ist ein beim Anlegen reserviertes Feld mit `PLAN_MAX_LANES` Einträgen (`id`, `on`, `weight`, `live`), die ersten `override_len` gelten. Der Zustand hängt an `PlanLane::id`, nicht am Index im Plan: ein Planwechsel mit anderer Reihenfolge der Lanes ändert nichts am Override. Das Feld ist nicht wie `lane_cursor` nach Index geordnet, weil der Index mit jedem Plan wechselt und sonst bei jedem Tausch umgerechnet werden müsste. Je Stück und Lane kostet das eine Suche über die belegten Einträge, bei keinem Override ein Vergleich. Sind alle 256 Plätze belegt, bleibt ein weiterer Override ohne Wirkung. Ein Eintrag verschwindet, wenn sein Rückgleiten fertig ist, auch ohne Lane im Plan.
+* **An.** Die Lane wird in `PlanMixer::eval_lanes` übersprungen, als gäbe es sie nicht. Pegel, Pan, Mute und Send folgen `PlanTrack` (`SetPlanTrack`), Insert Parameter den Befehlen an die Kette, der Master der festen Stufe. Der Übergang vom Wert der Lane zum Live Wert läuft über die vorhandenen Wege (Rampe oder Verlauf über das Stück, Lane Ende macht der Fader über das Tor ohne Sprung).
+* **Aus.** `weight` fällt von 1 auf 0, in `OVERRIDE_RELEASE_MS` = 50 ms (Echtzeit, auch bei stehendem Transport). Je Stück mischt `Release::mix` zwischen Live Wert und Kurve, am Anfang und am Ende des Stücks (damit der Verlauf stetig ist): Pegel und Send in **dB**, Master in dB gegen 0 dB, Pan in seiner Einheit, Insert Parameter in der Einheit des Effekts. **Mute** (Stufen) gleitet nicht, die Lane gilt nach dem Override sofort.
+* **Live Wert eines Insert Parameters.** Die Ketten haben keinen Lesezugriff. Die Engine merkt sich deshalb den Wert des letzten `SetInsertParam` für jede Lane mit Eintrag, die genau diesen Parameter führt (`Playback::note_insert_value`, Suche über die Lanes des Plans, nur wenn ein Override besteht). Fehlt er (der Befehl kam vor dem Override), springt der Wert zur Kurve, die Effekte glätten selbst. **Reihenfolge für die Oberfläche: erst Override an, dann der Wert.**
+* **Master.** `Playback::master_lane` ist jetzt ein **Faktor**: die Engine setzt `master * Faktor` (feste Stufe `Engine::master`, 0,8 ohne `SetMaster`), vorher ersetzte die Lane die Stufe. Der Faktor ist höchstens 2,0 (`MASTER_MAX_GAIN`), mit der Stufe also höchstens 1,6. Die Engine kennt den Fader der Oberfläche nicht, ihr Live Wert des Masters ist 0 dB gegen die Stufe.
+* **Audio Thread.** Alle Felder entstehen in `PlanMixer::new`. `set_override`, `note_insert_value`, `advance_overrides` und `eval_lanes` allokieren nicht, sperren nicht und laufen über `get`, `get_mut`, `iter` und `max(1)`, `swap` per Zuweisung beim Entfernen. `tests/no_alloc.rs` (`render_with_lanes_seek_loop_and_swaps_neither_allocates_nor_frees`) schaltet Overrides an und aus (Lanes aller Ziele), dazu Live Werte, Plan Tausch, Seek, Schleife, Stop und Play, und füllt die Tabelle über ihre Grenze.
+
+### Master Besitz (Entscheidung des Orchestrators)
+
+Der Fader der Oberfläche (`MASTER_VOLUME`) wirkt in der Brücke (`MasterGain`, nach `Engine::render`), die feste Stufe 0,8 bleibt in der Engine.
+
+* Eine Master Lautstärke Lane wirkt **als Master Fader**: die Engine multipliziert die feste Stufe mit ihr (siehe oben).
+* Solange der zuletzt übergebene Plan eine Master Lautstärke Lane hat (der Plan Bau lässt Lanes mit Modus `Off` und ohne Punkte weg, `Read`, `Touch`, `Latch` und `Write` zählen) **und ihr Override aus ist**, setzt die Brücke `MasterGain` auf **1,0** (`BridgeCore::apply_master_gain`, geschaltet durch `PlanInbox::master_lane_drives`). Der Fader wirkt dann nicht doppelt. Bei Override an, nach einem Plan ohne die Lane und ohne Plan folgt die Brücke wieder dem Fader. Der Wert des Faders steht in `BridgeCore::master_fader`, auch solange die Brücke auf 1,0 steht.
+* **Folge:** eine Lane bei 0 dB klingt genau so laut wie der Fader bei 0 dB (Test `a_master_lane_at_0_db_sounds_like_the_fader_at_0_db`). Beim Umschalten laufen Brücke (15 ms) und Engine (Rampe oder 50 ms Gleiten) stetig, es gibt keinen Sprung. Das Gleiten vom Fader zur Lane ist wegen der Brücken Rampe grob 15 ms bis 50 ms lang, nicht genau 50 ms.
+
+### Fester Insert Wert zurück
+
+Die Engine hat keinen festen Wert der Effekt Parameter, er steckt in der Oberfläche und im Abgleich der Brücke (`InsertMirror::params`, `MasterMirror::params`, jeweils der letzte Reglerwert). `PlanInbox` kennt die Lanes des zuletzt übergebenen Plans (`LaneKind`).
+
+* **Lane entfällt** (neuer Plan ohne sie, Modus `Off`, Lane entfernt): `PlanInbox::lanes_changed` ruft `restore_param` des Abgleichs mit `rebuild`. Ist der Reglerwert bekannt, gilt der Ist Stand des Parameters als unbekannt und der nächste Abgleich schickt `SetInsertParam` mit dem Wert neu. Ist er unbekannt (der Regler wurde nie bewegt, es gilt der Startwert der Instanz), baut der Abgleich den Platz neu auf: `SetInsertKind` mit der Art, dann alle bekannten Werte, der Bypass bleibt. Das kappt die Fahne eines Halls, ist aber der einzige Weg zum Startwert, solange die Ketten keine Werte lesen oder zurücksetzen können.
+* **Override an** (`lane_override_changed`): derselbe Weg ohne `rebuild`. Ein bekannter Wert geht sofort zurück (der Effekt springt nicht auf dem Wert der Lane stehen, bis der Regler sich bewegt), ein unbekannter bleibt auf dem Wert der Lane (eine neue Instanz mitten in einer Geste würde knacken).
+* Der Befehl `SetLaneOverride` geht vor diesen Befehlen in den Ring, die Engine merkt sich den zurückgeschickten Wert als Live Wert für das Rückgleiten.
+* Overrides von Lanes, die der nächste Plan nicht mehr hat, schaltet die Brücke aus (`SetLaneOverride { on: false }`), sonst hielten sie Plätze der Engine.
+
+### API für die Oberfläche (nächster Schritt: Touch, Latch, Write)
+
+Die Oberfläche schickt `Command::SetLaneOverride { lane, on }` über `EngineLink::send`, `lane` ist `AutoLane::id.0`. Dazu `BridgeCore::set_lane_override(lane, on)` und `EngineBridge::set_lane_override(lane, on)` als Abkürzung. Die Brücke setzt den Befehl um (Engine, fester Insert Wert, Master Fader, neue Engine bekommt Overrides wieder).
+
+* **Reihenfolge:** erst Override an, dann die Reglerwerte (`SetParam` für `MASTER_VOLUME`, Mixer Werte über das Modell mit `plan_live`, `set_insert_param`, `set_master_insert_param`), zum Schluss den Override aus. Die Engine gleitet vom **zuletzt gesendeten** Wert zur Kurve in rund 50 ms.
+* **Spur Regler** (Pegel, Pan, Mute, Send Pegel) kommen als Live Werte wie bisher über die Änderung des Projekts (`plan_live::mix_changes`, `SetPlanTrack`). Eine Spur Lane braucht dafür keinen Plan Wechsel.
+* **Modus Logik:** Touch: an beim Greifen, aus beim Loslassen. Latch: an beim Greifen, aus beim Stopp. Write: an mit dem Start des Transports, aus beim Stopp. Beim Stopp gleitet die Engine auch bei stehendem Transport zur Kurve zurück.
+* Die Lane muss im zuletzt übergebenen Plan stehen (Modus nicht `Off`, mindestens ein Punkt). Beim ersten Aufnehmen in eine leere Lane gibt es noch nichts zu überschreiben.
+* **Schreiben der Punkte:** der Verlauf der Geste (`Event::Position` und Reglerwert) ist Sache der Oberfläche, ein Undo Schritt je Geste (siehe oben, "Aufnahme von Automation"). Nach dem Schreiben baut der Song einen neuen Plan, der Override überlebt ihn per Lane Kennung.
+
+### Tests
+
+`crates/engine/tests/lane_override.rs` (Override an folgt dem Fader, Rückgleiten in 50 ms ohne Sprung und monoton, bei stehendem Transport, Planwechsel mit anderer Reihenfolge, andere Lanes bleiben, unbekannte Kennung, Pan, Mute, Send, Master gleich laut wie die Stufe und Rückgleiten, Insert mit und ohne Live Wert), `plan_lane_targets.rs` (Master Lane multipliziert), `no_alloc.rs`, Tests in `plan_mix.rs` (Tabelle). In `app`: `bridge.rs` (Master Lane gleich Fader, Override gibt den Master dem Fader, Plan ohne Lane, neue Engine), `plan_link.rs` (fester Wert bei Override und Lane Ende, Neubau ohne bekannten Wert, Master führt, neue Engine), `master_sync.rs`. Protokoll: `protocol_version_is_3`.
+
+### Offen
+
+* Insert Parameter ohne bekannten Reglerwert bleiben bei einem **neuen Override** auf dem Wert der Lane. Behebbar, wenn die Oberfläche beim Öffnen eines Effektfensters alle Reglerwerte meldet oder die Ketten Werte lesen können.
+* Das Rückgleiten eines Insert Parameters mischt in der Einheit des Effekts (linear), nicht im normalisierten Raum der Lane (bei Frequenzen also nicht logarithmisch). Für 50 ms unhörbar.
+* Der Master Override gleitet über Brücke (15 ms) und Engine zugleich, nicht über genau 50 ms.
+* Master Insert Reglerwerte sind unbekannt, solange das Effektfenster keine Master Plätze öffnet: dort greift beim Entfernen einer Lane immer der Neubau.

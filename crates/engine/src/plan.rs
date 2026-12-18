@@ -396,8 +396,9 @@ pub enum PlanTarget {
     /// ohne Ziel bleibt still, ein stummer Send (Pegel 0 im Plan) bekommt keine Lane vom Plan Bau.
     Send { track: usize, slot: u8 },
     /// Master Lautstaerke, Werte in **Dezibel** ([`LANE_SILENT_DB`] bis [`LANE_MASTER_MAX_DB`]).
-    /// Sie ersetzen die Master Stufe der Engine (`Command::SetMaster`), die Master Verstaerkung
-    /// der Bruecke (`MasterGain`) wirkt weiter dahinter.
+    /// Sie **multiplizieren** die feste Master Stufe der Engine (0,8 ohne `Command::SetMaster`).
+    /// Die Bruecke steht dann auf 1,0 (ADR 0040, Schritt 4), eine Lane bei 0 dB klingt wie der
+    /// Fader bei 0 dB. Bei Override der Lane folgt die Bruecke wieder dem Fader.
     MasterVolume,
     /// Parameter `param` im Insert Platz `slot` der Plan Spur. Die Werte sind **normalisiert**
     /// (0 bis 1), die Engine bildet sie mit der [`ParamScale`] der Lane auf den Wert des Effekts
