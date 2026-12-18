@@ -72,15 +72,22 @@ pub struct WarpItem {
 /// Vom Tempo `source`, `source / 2` und `source * 2` das, dessen Verhältnis zu `project` 1 am
 /// nächsten liegt (im Logarithmus gemessen, 70 gegen 140 ist ebenso weit weg wie 280 gegen 140).
 pub fn fold_source_bpm(source: f64, project: f64) -> f64 {
-    let _ = (source, project);
-    todo!("fold_source_bpm")
+    let distance = |c: f64| (c / project).ln().abs();
+    [source, source / 2.0, source * 2.0]
+        .into_iter()
+        .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+        .unwrap_or(source)
 }
 
 /// Rechnet die Schläge der Original Datei auf die gedehnte Datei um (`ratio` ist neue durch alte
 /// Dauer, siehe [`stretch_ratio`]).
 pub fn scale_beats(beats: &BeatInfo, ratio: f64) -> BeatInfo {
-    let _ = (beats, ratio);
-    todo!("scale_beats")
+    BeatInfo {
+        first_downbeat: beats.first_downbeat * ratio,
+        first_audible: beats.first_audible * ratio,
+        bar_seconds: beats.bar_seconds * ratio,
+        ..*beats
+    }
 }
 
 /// Entscheidet für eine Datei, siehe [`WarpPlan`].
@@ -90,9 +97,35 @@ pub fn plan_for(
     project_bpm: f64,
     beats_per_bar: u32,
 ) -> WarpPlan {
-    let _ = (detector, target, project_bpm, beats_per_bar, stretch_ratio);
-    let _ = (bpm_from_name, is_reliable, file_names);
-    todo!("plan_for")
+    let name = file_names(std::slice::from_ref(&target.path))
+        .pop()
+        .and_then(|n| bpm_from_name(&n));
+    if name.is_none() && target.duration_seconds > MAX_LOOP_SECONDS {
+        return WarpPlan::Skip(SkipReason::TooLong);
+    }
+    let raw = match name {
+        Some(bpm) => bpm,
+        None => match detector.detect(&target.path) {
+            Ok(bpm) => bpm,
+            Err(_) => return WarpPlan::Skip(SkipReason::NoTempo),
+        },
+    };
+    let source_bpm = fold_source_bpm(raw, project_bpm);
+    if (source_bpm / project_bpm - 1.0).abs() <= TOLERANCE {
+        return WarpPlan::Keep;
+    }
+    if stretch_ratio(source_bpm, project_bpm).is_none() {
+        return WarpPlan::Skip(SkipReason::OutOfRange);
+    }
+    let beats = detector
+        .beats(&target.path, source_bpm, beats_per_bar)
+        .ok()
+        .filter(is_reliable);
+    // Ein Tempo aus dem Namen ist sicher, eine Schätzung nur mit sicheren Schlägen.
+    if name.is_none() && beats.is_none() {
+        return WarpPlan::Skip(SkipReason::Unsure);
+    }
+    WarpPlan::Stretch { source_bpm, beats }
 }
 
 /// Plan für alle Dateien einer Ablage. Die Datei `except` (die, die das Projekt Tempo setzt)
@@ -104,8 +137,17 @@ pub fn plan_drop(
     beats_per_bar: u32,
     except: Option<&Path>,
 ) -> Vec<WarpItem> {
-    let _ = (detector, targets, project_bpm, beats_per_bar, except);
-    todo!("plan_drop")
+    targets
+        .iter()
+        .map(|target| WarpItem {
+            clip: target.clip,
+            plan: if except == Some(target.path.as_path()) {
+                WarpPlan::Keep
+            } else {
+                plan_for(detector, target, project_bpm, beats_per_bar)
+            },
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -168,7 +210,7 @@ mod tests {
         // 85 gegen 120: 85 (0,71) liegt näher an 1 als 170 (1,42).
         assert_eq!(fold_source_bpm(85.0, 120.0), 85.0);
         assert_eq!(fold_source_bpm(95.0, 120.0), 95.0);
-        assert_eq!(fold_source_bpm(160.0, 100.0), 160.0);
+        assert_eq!(fold_source_bpm(160.0, 100.0), 80.0);
         assert_eq!(fold_source_bpm(180.0, 100.0), 90.0);
     }
 
