@@ -110,6 +110,7 @@ mod fade;
 mod gain;
 mod looping;
 mod markers;
+mod project;
 mod tempolane;
 mod tools;
 mod transients;

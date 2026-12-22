@@ -22,7 +22,7 @@ use crate::design::{
     MASTER_METER_H, MASTER_METER_W, STATUS_DOT, TITLEBAR_H, WINDOW_BUTTON_W,
 };
 use crate::meter::MeterState;
-use crate::shell::Shell;
+use crate::shell::{FileCommand, Shell};
 use crate::system_load::LoadView;
 use crate::theme::{Color, Theme};
 
@@ -61,7 +61,15 @@ pub fn view(
     let menus = Menu::ALL.map(|menu| {
         let is_open = open == Some(menu);
         let dropdown = is_open.then(|| {
-            deferred(dropdown::view(menu, &registry, &props.history, &t, cx)).with_priority(4)
+            deferred(dropdown::view(
+                menu,
+                &registry,
+                &props.history,
+                &props.chrome.recent,
+                &t,
+                cx,
+            ))
+            .with_priority(4)
         });
         div()
             .id(menu.label())
@@ -127,7 +135,11 @@ pub fn view(
                 .when(props.chrome.is_untitled(), |d| {
                     d.text_color(Hsla::from(t.text_muted))
                 })
-                .child(SharedString::from(props.chrome.project_name.clone())),
+                .child(SharedString::from(if props.chrome.unsaved {
+                    format!("{} •", props.chrome.project_name)
+                } else {
+                    props.chrome.project_name.clone()
+                })),
         )
         .children(menus)
         // Der freie Raum zieht das Fenster und trägt die kurzzeitige Meldung.
@@ -160,7 +172,7 @@ pub fn view(
         .border_color(Hsla::from(t.border))
         .text_color(Hsla::from(t.text))
         .child(content)
-        .when(csd, |bar| bar.child(window_buttons(&t)))
+        .when(csd, |bar| bar.child(window_buttons(&t, cx)))
 }
 
 /// Fläche, an der sich das Fenster ziehen lässt (Doppelklick maximiert). Ohne eigene
@@ -311,7 +323,7 @@ fn cpu_bar(fraction: f32, t: &Theme) -> impl IntoElement + use<> {
 }
 
 /// Minimieren, Maximieren und Schließen für ein Fenster mit eigener Dekoration.
-fn window_buttons(t: &Theme) -> impl IntoElement + use<> {
+fn window_buttons(t: &Theme, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_none()
@@ -328,9 +340,10 @@ fn window_buttons(t: &Theme) -> impl IntoElement + use<> {
             }),
         )
         .child(
-            window_button("win-close", Icon::Close, t).on_click(|_, window, _| {
-                window.remove_window();
-            }),
+            // Über die Shell: ungespeicherte Änderungen werden erst erfragt.
+            window_button("win-close", Icon::Close, t).on_click(
+                cx.listener(|shell, _, _window, cx| shell.file_command(FileCommand::Close, cx)),
+            ),
         )
 }
 

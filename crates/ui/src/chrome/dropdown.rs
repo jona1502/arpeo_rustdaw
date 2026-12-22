@@ -1,5 +1,7 @@
 //! Aufklappmenü unter einem Menünamen der Titelleiste.
 
+use std::path::{Path, PathBuf};
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, Div, Hsla, InteractiveElement, IntoElement, MouseDownEvent, ParentElement,
@@ -7,9 +9,9 @@ use gpui::{
 };
 
 use super::menu::{Menu, MenuItem, shortcut_text};
-use crate::commands::{CommandRegistry, EDIT_REDO, EDIT_UNDO};
+use crate::commands::{CommandRegistry, EDIT_REDO, EDIT_UNDO, FILE_OPEN};
 use crate::design::{FIELD_RADIUS, FONT_STATUS, TITLEBAR_H};
-use crate::shell::Shell;
+use crate::shell::{FileCommand, Shell};
 use crate::theme::Theme;
 
 /// Höhe einer Zeile im Menü.
@@ -33,6 +35,7 @@ pub fn view(
     menu: Menu,
     registry: &CommandRegistry,
     labels: &HistoryLabels,
+    recent: &[PathBuf],
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> gpui::Anchored {
@@ -83,6 +86,20 @@ pub fn view(
             }
         })
         .collect();
+    let mut rows = rows;
+    // Die zuletzt benutzten Projekte stehen direkt unter "Projekt öffnen".
+    if let Some(at) = menu
+        .items()
+        .iter()
+        .position(|item| *item == MenuItem::Command(FILE_OPEN))
+    {
+        let entries = recent
+            .iter()
+            .enumerate()
+            .map(|(ix, file)| recent_row(ix, file, &t, cx).into_any_element());
+        let entries: Vec<_> = entries.collect();
+        rows.splice(at + 1..at + 1, entries);
+    }
     let panel = div()
         .id("menu-dropdown")
         .min_w(px(MIN_W))
@@ -132,4 +149,39 @@ fn row(ix: usize, label: String, keys: String, enabled: bool, t: &Theme) -> gpui
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(hover_bg)))
         .child(label)
         .child(div().text_color(Hsla::from(t.text_dim)).child(keys))
+}
+
+/// Eine Zeile für ein zuletzt benutztes Projekt: Name links, rechts der Ordner, in dem sein
+/// Projekt Ordner liegt.
+fn recent_row(ix: usize, file: &Path, t: &Theme, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+    let name = file
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let place = file
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let chosen = file.to_path_buf();
+    let hover_bg = Hsla::from(t.control);
+    div()
+        .id(("menu-recent", ix))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(24.0))
+        .h(px(ROW_H))
+        .pl(px(28.0))
+        .pr(px(12.0))
+        .mx(px(4.0))
+        .rounded(px(4.0))
+        .text_color(Hsla::from(t.text))
+        .cursor_pointer()
+        .hover(|s| s.bg(hover_bg))
+        .child(name)
+        .child(div().text_color(Hsla::from(t.text_dim)).child(place))
+        .on_click(cx.listener(move |shell, _, _window, cx| {
+            shell.chrome.close_menu();
+            shell.file_command(FileCommand::Open(Some(chosen.clone())), cx);
+        }))
 }

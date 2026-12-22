@@ -22,6 +22,7 @@ use rustdaw_model::{
 };
 
 use crate::fx_params::FxKind;
+use crate::persist::Moved;
 use crate::song::publish::AssetSource;
 
 /// Eine eingefrorene Spur: die gerenderte Datei und der Inhalt, aus dem sie entstand.
@@ -105,6 +106,20 @@ impl FrozenTracks {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// Die gerenderten Dateien aller Einträge.
+    pub fn paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.map.values().map(|f| f.path.clone())
+    }
+
+    /// Stellt die Pfade nach dem Verschieben von Dateien um.
+    pub fn relocate(&mut self, moved: &[Moved]) {
+        for frozen in self.map.values_mut() {
+            if let Some(m) = moved.iter().find(|m| m.from == frozen.path) {
+                frozen.path.clone_from(&m.to);
+            }
+        }
     }
 
     /// Vergisst Einträge von Spuren, die es nicht mehr gibt.

@@ -29,17 +29,17 @@ use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_COPY, EDIT_CUT,
     EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_PASTE,
     EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP,
-    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
-    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
-    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
-    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRACK_SETTINGS, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
-    TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION,
-    VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW,
-    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
-    default_registry,
+    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, FILE_OPEN, FILE_SAVE,
+    FILE_SAVE_AS, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS,
+    RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO,
+    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
+    TRACK_EXPAND_ALL, TRACK_RENAME, TRACK_SETTINGS, TRANSPORT_PAUSE, TRANSPORT_PLAY,
+    TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH,
+    VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER,
+    VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK,
+    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -155,6 +155,12 @@ actions!(
         ToggleMixerFull,
         /// Zeigt die Piano Roll im unteren Bereich oder blendet sie aus (F7).
         ShowPianoRoll,
+        /// Öffnet ein Projekt (Strg+O).
+        OpenProject,
+        /// Speichert das Projekt (Strg+S).
+        SaveProject,
+        /// Speichert das Projekt unter einem neuen Namen (Strg+Umschalt+S).
+        SaveProjectAs,
     ]
 );
 
@@ -317,6 +323,17 @@ impl ShellState {
     /// Die Historie der Änderungen des Nutzers, etwa für die Anzeige in der Statusleiste.
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// Setzt das Tempo eines anderen Projekts, ohne es aufzuzeichnen. Gibt das Tempo zurück, das
+    /// an die Engine ging.
+    pub fn load_tempo(&mut self, bpm: f32) -> f32 {
+        let cmd = self.transport.set_bpm(bpm);
+        self.send(cmd);
+        let Command::SetTempo { bpm: sent } = cmd else {
+            return bpm;
+        };
+        sent
     }
 
     /// Schickt Play oder Stop, je nach bestätigtem Zustand, und holt die Antwort sofort ab.
@@ -619,7 +636,11 @@ impl ShellState {
     }
 }
 
+mod project;
 mod record;
+
+pub use project::FileCommand;
+use project::ProjectFiles;
 
 /// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
@@ -758,6 +779,8 @@ pub struct Shell {
     analyzed: Option<Key>,
     /// Aufnahme von Automation (Touch, Latch, Write), siehe [`record`].
     rec: Recorder,
+    /// Projektdatei, gespeicherter Stand und laufende Abläufe, siehe [`project`].
+    files: ProjectFiles,
     _poller: Task<()>,
 }
 
@@ -787,11 +810,7 @@ impl Shell {
                 }
                 SongEvent::AddTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
-                SongEvent::ReplaceProject(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ToggleLoop => shell.toggle_looping(cx),
-                SongEvent::NewProject => {
-                    shell.chrome.project_name = PLACEHOLDER_PROJECT_NAME.to_owned();
-                }
                 SongEvent::ImportAudio(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Status(text) => {
                     shell.status = Some((text.clone().into(), Instant::now()));
@@ -876,7 +895,6 @@ impl Shell {
             if matches!(
                 event,
                 SongEvent::Edit(_)
-                    | SongEvent::ReplaceProject(_)
                     | SongEvent::ImportAudio(_)
                     | SongEvent::Manage(_)
                     | SongEvent::ClipEdit(_)
@@ -956,7 +974,7 @@ impl Shell {
                 }
             }
         });
-        Self {
+        let mut shell = Self {
             capturing: false,
             record_master: false,
             punch_take: None,
@@ -1025,8 +1043,11 @@ impl Shell {
             load_frame: Instant::now(),
             analyzed: None,
             rec: Recorder::new(),
+            files: ProjectFiles::new(),
             _poller: poller,
-        }
+        };
+        shell.reset_saved_state(cx);
+        shell
     }
 
     /// Der Fokus, an dem die Tastenkürzel (Leertaste) hängen.
@@ -1071,6 +1092,7 @@ impl Shell {
         self.sync_spectrum(dt, cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
+        changed |= self.project_tick(now, cx);
         let expired = self
             .status
             .as_ref()
@@ -1233,6 +1255,7 @@ impl Shell {
     pub fn set_preferences(&mut self, prefs: Rc<dyn Preferences>, cx: &mut Context<Self>) {
         self.browser
             .update(cx, |browser, cx| browser.set_preferences(prefs.clone(), cx));
+        self.chrome.recent = prefs.recent_projects();
         self.prefs = prefs;
         self.apply_startup_settings(cx);
     }
@@ -1473,11 +1496,16 @@ impl Shell {
             );
             Some((found, clips, warps))
         });
+        let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
             let found = work.await;
             // Schlägt das fehl, ist die Shell weg und es gibt nichts mehr zu setzen.
-            this.update(cx, |shell, cx| shell.finish_detect(found, &names, cx))
-                .ok();
+            this.update(cx, |shell, cx| {
+                if shell.song_page.read(cx).epoch() == epoch {
+                    shell.finish_detect(found, &names, cx);
+                }
+            })
+            .ok();
         })
         .detach();
         cx.notify();
@@ -1506,9 +1534,13 @@ impl Shell {
         let path = path.clone();
         let name = name.to_owned();
         let work = cx.background_spawn(async move { detector.detect(&path).ok() });
+        let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
             let estimate = work.await;
             this.update(cx, |shell, cx| {
+                if shell.song_page.read(cx).epoch() != epoch {
+                    return;
+                }
                 shell.stretch_request = Some((clip, name, prefill_bpm(&file, estimate)));
                 cx.notify();
             })
@@ -1636,10 +1668,15 @@ impl Shell {
             let clips = beats_for_clips(detector.as_ref(), &jobs, bpm, beats_per_bar, None);
             (clips, warps)
         });
+        let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
             let (clips, warps) = work.await;
-            this.update(cx, |shell, cx| shell.finish_warp(bpm, &clips, &warps, cx))
-                .ok();
+            this.update(cx, |shell, cx| {
+                if shell.song_page.read(cx).epoch() == epoch {
+                    shell.finish_warp(bpm, &clips, &warps, cx);
+                }
+            })
+            .ok();
         })
         .detach();
         cx.notify();
@@ -1684,10 +1721,15 @@ impl Shell {
         let work = cx.background_spawn(async move {
             beats_for_clips(detector.as_ref(), &jobs, bpm, beats_per_bar, None)
         });
+        let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
             let found = work.await;
-            this.update(cx, |shell, cx| shell.finish_align(bpm, &found, cx))
-                .ok();
+            this.update(cx, |shell, cx| {
+                if shell.song_page.read(cx).epoch() == epoch {
+                    shell.finish_align(bpm, &found, cx);
+                }
+            })
+            .ok();
         })
         .detach();
         cx.notify();
@@ -2268,8 +2310,11 @@ impl Shell {
             TOOLS_SAVE_AUDIO_LOG => self.save_audio_log(cx),
             EDIT_CAPTURE_MIDI => self.capture_midi(cx),
             RECORD_MASTER_TOGGLE => self.toggle_record_master(cx),
-            FILE_LOAD_DEMO => self.song_page.update(cx, |page, cx| page.load_demo(cx)),
-            FILE_NEW_PROJECT => self.song_page.update(cx, |page, cx| page.new_project(cx)),
+            FILE_LOAD_DEMO => self.file_command(FileCommand::Demo, cx),
+            FILE_NEW_PROJECT => self.file_command(FileCommand::New, cx),
+            FILE_OPEN => self.file_command(FileCommand::Open(None), cx),
+            FILE_SAVE => self.file_command(FileCommand::Save, cx),
+            FILE_SAVE_AS => self.file_command(FileCommand::SaveAs, cx),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
             TRACK_RENAME if self.page == Page::Song => self
                 .song_page
@@ -2945,6 +2990,12 @@ impl Shell {
     /// Master, auch ohne scharfe Spur. Die Wiedergabe startet, wenn sie nicht läuft. Beim Ausschalten
     /// bleibt die Wiedergabe, die fertige Datei wird in [`Self::collect_recordings`] zum Clip.
     pub(crate) fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        // Beim Speichern ziehen Dateien um, so lange beginnt keine Aufnahme.
+        if !self.chrome.recording && self.is_saving() {
+            self.status = Some(("Erst wird noch gespeichert".into(), Instant::now()));
+            cx.notify();
+            return;
+        }
         self.chrome.recording = !self.chrome.recording;
         if self.chrome.recording && self.record_master {
             self.capturing = true;
@@ -3321,6 +3372,7 @@ impl Render for Shell {
         if let Some(paths) = self.bpm_request.take() {
             self.open_bpm_dialog(paths, window, cx);
         }
+        self.run_file_requests(window, cx);
         let area = Self::dock_area(window);
         let left_w = self.docks.visible_size(DockSide::Left, area);
         let right_w = self.docks.visible_size(DockSide::Right, area);
@@ -3590,6 +3642,15 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
             .on_action(cx.listener(|shell, _: &Undo, _window, cx| shell.undo(cx)))
             .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))
+            .on_action(cx.listener(|shell, _: &OpenProject, _window, cx| {
+                shell.file_command(FileCommand::Open(None), cx)
+            }))
+            .on_action(cx.listener(|shell, _: &SaveProject, _window, cx| {
+                shell.file_command(FileCommand::Save, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &SaveProjectAs, _window, cx| {
+                shell.file_command(FileCommand::SaveAs, cx)
+            }))
             .child(root)
             .children(settings_windows)
             .children(effect_windows)

@@ -1,0 +1,442 @@
+//! Projekt anlegen, öffnen und speichern in der Shell (ADR 0051, ADR 0056).
+//!
+//! Die Shell besitzt, was neben dem Projekt der Song Seite in die Datei gehört (Reglerwerte,
+//! Master, Tempo), deshalb laufen die Abläufe hier. Dateien liest und schreibt nur der
+//! [`ProjectStore`] der app, immer in einem Hintergrund Task.
+//!
+//! "Ungespeichert" ist ein Vergleich des aktuellen Stands mit dem gespeicherten. Vor allem, was
+//! das Projekt wegwirft (Neu, Öffnen, Demo, Fenster schließen), fragt die Shell dann nach.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{AsyncWindowContext, PathPromptOptions, PromptButton, PromptLevel, WeakEntity};
+use rustdaw_model::ProjectDocument;
+
+use super::*;
+use crate::fx_values::defaults;
+use crate::persist::document::{asset_table, changed, effect_slots, fx_values};
+use crate::persist::recent::with_recent;
+use crate::persist::{NoStore, Opened, ProjectStore, Release, SaveRequest, Saved};
+use crate::song::demo::{demo_project, empty_project, loaded};
+use crate::song::import::{Probed, probe_files};
+
+/// So lange nach einem Projektwechsel gehen die Reglerwerte noch einmal an die Engine: erst
+/// dann kennt die app die neuen Spuren sicher.
+const RESEND_AFTER: Duration = Duration::from_millis(400);
+
+/// So lange nach dem Verschieben bleiben die alten Dateien, nachdem die app den neuen Stand hat.
+const RELEASE_AFTER: Duration = Duration::from_secs(2);
+
+/// Ein Befehl aus dem Menü "Datei" oder vom Fenster.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileCommand {
+    /// Neues, leeres Projekt.
+    New,
+    /// Das Demo Projekt laden.
+    Demo,
+    /// Ein Projekt öffnen, ohne Pfad fragt ein Dialog.
+    Open(Option<PathBuf>),
+    /// Speichern.
+    Save,
+    /// Speichern unter.
+    SaveAs,
+    /// Das Fenster schließen.
+    Close,
+}
+
+/// Woran sich billig erkennen lässt, ob der Stand neu zu vergleichen ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirtyKey {
+    page: u64,
+    history: u64,
+    effects: u64,
+    master: u32,
+    bpm: u32,
+    loop_range: Option<(Tick, Tick)>,
+}
+
+/// Was die Shell über die Projektdatei weiß.
+pub(super) struct ProjectFiles {
+    store: Arc<dyn ProjectStore>,
+    /// Die Projektdatei, `None` solange nie gespeichert.
+    file: Option<PathBuf>,
+    /// Der gespeicherte (oder frisch geladene) Stand.
+    saved: ProjectDocument,
+    /// Stand der Historie beim letzten Wechsel des Projekts.
+    history_base: u64,
+    /// Der Schlüssel, für den `chrome.unsaved` gilt.
+    checked: Option<DirtyKey>,
+    /// Ein Ablauf läuft (Dialog oder Dateizugriff).
+    busy: bool,
+    /// Gerade wird geschrieben, dabei beginnt keine Aufnahme.
+    saving: bool,
+    /// Ein Befehl wartet auf das nächste Zeichnen, dort gibt es das Fenster.
+    request: Option<FileCommand>,
+    /// Alte Dateien eines Verschiebens, und seit wann die app den neuen Stand hat.
+    release: Option<(Release, Option<Instant>)>,
+    /// Ab wann die Reglerwerte noch einmal an die Engine gehen.
+    resend: Option<Instant>,
+    /// Ob das Schließen beim Fenster angemeldet ist.
+    close_hooked: bool,
+}
+
+impl ProjectFiles {
+    /// Der Zustand beim Start: nie gespeichert und ohne Store. Den Stand, gegen den verglichen
+    /// wird, setzt [`Shell::reset_saved_state`].
+    pub(super) fn new() -> Self {
+        Self {
+            store: Arc::new(NoStore),
+            file: None,
+            saved: ProjectDocument {
+                project: Project::new(PLACEHOLDER_PROJECT_NAME),
+                assets: Vec::new(),
+                inserts: Vec::new(),
+                master_volume_db: 0.0,
+            },
+            history_base: 0,
+            checked: None,
+            busy: false,
+            saving: false,
+            request: None,
+            release: None,
+            resend: None,
+            close_hooked: false,
+        }
+    }
+}
+
+/// Der Name eines Projekts zu seiner Datei.
+fn project_name(file: &Path) -> String {
+    file.file_stem().map_or_else(
+        || PLACEHOLDER_PROJECT_NAME.to_owned(),
+        |s| s.to_string_lossy().into_owned(),
+    )
+}
+
+/// Die ersten Zeilen einer Liste für eine Meldung, der Rest als Zahl.
+fn listing(lines: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut text = lines
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if lines.len() > SHOWN {
+        text.push_str(&format!("\n… und {} weitere", lines.len() - SHOWN));
+    }
+    text
+}
+
+impl Shell {
+    /// Setzt die Dateizugriffe für Projekte (siehe [`ProjectStore`]). Ohne sie meldet Speichern,
+    /// dass nichts angebunden ist.
+    pub fn set_project_store(&mut self, store: Arc<dyn ProjectStore>) {
+        self.files.store = store;
+    }
+
+    /// Der Stand der Oberfläche gilt als gespeichert.
+    pub(super) fn reset_saved_state(&mut self, cx: &App) {
+        self.files.saved = self.current_document(cx);
+        self.files.history_base = self.state.history().revision();
+        self.files.checked = None;
+        self.chrome.unsaved = false;
+    }
+
+    /// Die Datei des laufenden Projekts.
+    pub fn project_file(&self) -> Option<&Path> {
+        self.files.file.as_deref()
+    }
+
+    /// Führt einen Befehl aus dem Menü "Datei" beim nächsten Zeichnen aus.
+    pub(crate) fn file_command(&mut self, command: FileCommand, cx: &mut Context<Self>) {
+        self.files.request = Some(command);
+        cx.notify();
+    }
+
+    /// Teil von `render`: meldet das Schließen an und beginnt einen wartenden Befehl.
+    pub(super) fn run_file_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.files.close_hooked, true) {
+            let shell = cx.weak_entity();
+            window.on_window_should_close(cx, move |_, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.may_close(cx))
+                    .unwrap_or(true)
+            });
+        }
+        let Some(command) = self.files.request.take() else {
+            return;
+        };
+        if self.files.busy {
+            self.say("Bitte warten, ein Dateivorgang läuft noch", cx);
+            return;
+        }
+        if let Some(reason) = self.blocked(&command, cx) {
+            self.say(reason, cx);
+            return;
+        }
+        self.files.busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            run(&this, command, cx).await;
+            // Schlägt das fehl, ist das Fenster zu.
+            this.update(cx, |shell, cx| {
+                shell.files.busy = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ob das Fenster jetzt zugehen darf. Sonst läuft der Ablauf "Schließen" an.
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.files.busy {
+            self.say("Bitte warten, ein Dateivorgang läuft noch", cx);
+            return false;
+        }
+        if self.capturing || self.files.release.is_some() || self.is_unsaved(cx) {
+            self.file_command(FileCommand::Close, cx);
+            return false;
+        }
+        true
+    }
+
+    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.status = Some((text.into(), Instant::now()));
+        cx.notify();
+    }
+
+    /// Warum der Befehl gerade nicht geht, `None` wenn er geht.
+    fn blocked(&self, command: &FileCommand, cx: &App) -> Option<&'static str> {
+        // Ein Speichern in den eigenen Ordner bewegt keine Datei, es geht immer.
+        if *command == FileCommand::Save && self.files.file.is_some() {
+            return None;
+        }
+        if self.capturing {
+            return Some("Erst die Aufnahme stoppen");
+        }
+        if *command != FileCommand::Close && self.song_page.read(cx).is_busy() {
+            return Some("Erst läuft noch ein Import, Dehnen oder Einfrieren");
+        }
+        None
+    }
+
+    /// Ob gerade geschrieben wird. Solange beginnt keine Aufnahme.
+    pub(super) fn is_saving(&self) -> bool {
+        self.files.saving
+    }
+
+    /// Der Stand der Oberfläche als Inhalt der Projektdatei.
+    pub(super) fn current_document(&self, cx: &App) -> ProjectDocument {
+        self.song_page.read(cx).project_document(
+            self.effects.values(),
+            self.chrome.master_db,
+            self.state.transport.bpm,
+            cx,
+        )
+    }
+
+    fn dirty_key(&self, cx: &App) -> DirtyKey {
+        let page = self.song_page.read(cx);
+        DirtyKey {
+            page: page.revision(),
+            history: self.state.history().revision(),
+            effects: self.effects.values().revision(),
+            master: self.chrome.master_db.to_bits(),
+            bpm: self.state.transport.bpm.to_bits(),
+            loop_range: page.loop_range(cx),
+        }
+    }
+
+    /// Ob sich seit dem letzten Speichern etwas geändert hat.
+    pub(super) fn is_unsaved(&self, cx: &App) -> bool {
+        let now = self.current_document(cx);
+        let saved = &self.files.saved;
+        // Ein nie gespeichertes, unberührtes Projekt ist nichts wert: die Engine meldet etwa
+        // erst nach dem Start ihr Tempo.
+        if self.files.file.is_none()
+            && self.state.history().revision() == self.files.history_base
+            && saved.inserts == now.inserts
+            && saved.master_volume_db == now.master_volume_db
+        {
+            return false;
+        }
+        changed(saved, &now)
+    }
+
+    /// Führt die Marke "ungespeichert" der Titelleiste nach. `true`, wenn sie sich ändert.
+    fn refresh_unsaved(&mut self, cx: &App) -> bool {
+        // Während eines Zugs ändert sich der Stand in jedem Bild, danach reicht einmal.
+        if self.chrome.volume_dragging || self.song_page.read(cx).is_dragging(cx) {
+            return false;
+        }
+        let key = self.dirty_key(cx);
+        if self.files.checked == Some(key) {
+            return false;
+        }
+        self.files.checked = Some(key);
+        let unsaved = self.is_unsaved(cx);
+        std::mem::replace(&mut self.chrome.unsaved, unsaved) != unsaved
+    }
+
+    /// Ein Takt des Timers: Marke, Reglerwerte nach einem Wechsel und das Aufräumen nach einem
+    /// Verschieben. `true`, wenn neu zu zeichnen ist.
+    pub(super) fn project_tick(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
+        let settled = self.song_feed.is_current(self.song_key(cx));
+        if settled && self.files.resend.is_some_and(|at| now >= at) {
+            self.files.resend = None;
+            self.send_all_params(cx);
+        }
+        let loading = self.clip_loads.loads().any_loading();
+        if let Some((_, since)) = &mut self.files.release {
+            if !settled || loading {
+                *since = None;
+            } else if since.get_or_insert(now).elapsed() >= RELEASE_AFTER
+                && let Some((release, _)) = self.files.release.take()
+            {
+                let store = self.files.store.clone();
+                cx.background_spawn(async move { store.release(&release) })
+                    .detach();
+            }
+        }
+        self.refresh_unsaved(cx)
+    }
+
+    /// Gibt alle Reglerwerte aller eingebauten Effekte an die Engine, auch die Standardwerte:
+    /// die app merkt sie je Spur, und Kennungen kommen in jedem Projekt wieder vor.
+    fn send_all_params(&mut self, cx: &mut Context<Self>) {
+        for (key, kind) in effect_slots(self.song_page.read(cx).project()) {
+            let mut values = self.effects.values().values(key, kind);
+            values.resize(defaults(kind).len(), 0.0);
+            for (index, value) in values.into_iter().enumerate() {
+                self.state.set_insert_param(key, kind, index, value);
+            }
+        }
+    }
+
+    /// Ersetzt das laufende Projekt durch `document`. `file` ist seine Datei.
+    fn apply_document(
+        &mut self,
+        document: &ProjectDocument,
+        probed: Vec<Probed>,
+        file: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop(cx);
+        self.rec_tick(cx);
+        self.close_project_windows(window, cx);
+        let assets = asset_table(document, probed);
+        self.song_page
+            .update(cx, |page, cx| page.replace_document(document, assets, cx));
+        self.state.history.clear();
+        let values = fx_values(self.song_page.read(cx).project(), &document.inserts);
+        self.effects.set_values(values);
+        let bpm = self
+            .song_page
+            .read(cx)
+            .project()
+            .tempo_map
+            .tempo_at(Tick::ZERO) as f32;
+        let bpm = self.state.load_tempo(bpm);
+        self.forward_events(cx);
+        self.chrome.looping = false;
+        self.song_page
+            .update(cx, |page, cx| page.set_looping(false, cx));
+        self.set_master_db(document.master_volume_db, cx);
+        self.monitor.clear();
+        self.sync_monitor(cx);
+        self.capture = CaptureRing::new();
+        self.punch_take = None;
+        self.rec = Recorder::new();
+        self.chord_flow = ChordFlow::new();
+        self.piano_key = None;
+        self.mixer_revision = None;
+        self.full_mixer_fx = None;
+        self.history_revealed = None;
+        self.history_list = HistoryListCache::default();
+        self.chrome.project_name = file
+            .as_deref()
+            .map_or_else(|| PLACEHOLDER_PROJECT_NAME.to_owned(), project_name);
+        self.sync_mixer(cx);
+        self.sync_full_mixer_selection(cx);
+        self.send_all_params(cx);
+        self.files.resend = Some(Instant::now() + RESEND_AFTER);
+        self.files.file = file;
+        self.reset_saved_state(cx);
+        // Die Engine bestätigt das Tempo erst später, gespeichert ist das verlangte.
+        self.files.saved = self.song_page.read(cx).project_document(
+            self.effects.values(),
+            self.chrome.master_db,
+            bpm,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Schließt alle Fenster, die zum alten Projekt gehören.
+    fn close_project_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.focus.clone();
+        for key in self.effects.keys().to_vec() {
+            self.effects.close(key, &focus, window, cx);
+        }
+        for track in self.track_settings.tracks().to_vec() {
+            self.track_settings.close(track, &focus, window, cx);
+        }
+        self.bpm_request = None;
+        self.stretch_request = None;
+        let asked = self.bpm_dialog.take().is_some();
+        if self.stretch_dialog.take().is_some() || asked {
+            self.restore_focus(window, cx);
+        }
+    }
+
+    /// Was zu speichern ist, für die Datei `file`.
+    fn save_request(&self, file: PathBuf, cx: &App) -> SaveRequest {
+        let mut document = self.current_document(cx);
+        document.project.name = project_name(&file);
+        SaveRequest {
+            file,
+            previous: self.files.file.clone(),
+            document,
+            files: self.song_page.read(cx).known_files(),
+        }
+    }
+
+    /// Übernimmt ein gelungenes Speichern nach `file`.
+    fn finish_save(&mut self, saved: Saved, file: PathBuf, cx: &mut Context<Self>) {
+        let other_folder = self.files.file.as_deref().and_then(Path::parent) != file.parent();
+        let name = project_name(&file);
+        self.song_page.update(cx, |page, cx| {
+            page.set_project_name(&name);
+            if other_folder {
+                page.forget_stretched_files();
+            }
+            page.relocate_files(&saved.moved, cx);
+        });
+        self.chrome.project_name = name.clone();
+        self.files.saved = saved.document;
+        self.files.history_base = self.state.history().revision();
+        self.files.file = Some(file.clone());
+        self.files.release = saved.release.map(|r| (r, None));
+        self.files.checked = None;
+        self.refresh_unsaved(cx);
+        self.remember_recent(&file);
+        self.say(format!("Projekt {name} gespeichert"), cx);
+    }
+
+    /// Setzt `file` an den Anfang der zuletzt geöffneten Projekte.
+    fn remember_recent(&mut self, file: &Path) {
+        let recent = with_recent(&self.prefs.recent_projects(), file);
+        self.prefs.set_recent_projects(&recent);
+        self.chrome.recent = recent;
+    }
+}
+
+/// Der Ablauf zu einem Befehl.
+async fn run(this: &WeakEntity<Shell>, command: FileCommand, cx: &mut AsyncWindowContext) {
+    let _ = (this, command, cx);
+}
+
+#[cfg(test)]
+mod tests;

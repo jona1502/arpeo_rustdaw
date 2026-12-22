@@ -2,14 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use rustdaw_model::{
-    AssetEntry, InsertValues, Project, ProjectDocument, Slot, Tick, TrackId,
-};
+use rustdaw_model::{AssetEntry, InsertValues, Project, ProjectDocument, Slot, Tick, TrackId};
 
 use crate::fx_params::FxKind;
 use crate::fx_values::{FxValues, defaults};
 use crate::popup::effect_logic::{InsertOwner, Key};
-use crate::song::import::{AssetTable, project_assets};
+use crate::song::import::{AssetInfo, AssetTable, Probed, length_in_ticks, project_assets};
 
 /// Die Plätze einer Kette mit einem eingebauten Effekt.
 fn chain_effects(slots: &[Slot]) -> impl Iterator<Item = (usize, &str, FxKind)> {
@@ -97,7 +95,9 @@ pub fn build(parts: &Parts<'_>) -> ProjectDocument {
     let mut project = parts.project.clone();
     // Nur bei Abweichung: das gelesene Tempo ist genauer als das der Transportleiste.
     if project.tempo_map.tempo_at(Tick::ZERO) as f32 != parts.bpm {
-        project.tempo_map.set_tempo(Tick::ZERO, f64::from(parts.bpm));
+        project
+            .tempo_map
+            .set_tempo(Tick::ZERO, f64::from(parts.bpm));
     }
     project.loop_range = parts.loop_range;
     let mut used = BTreeSet::new();
@@ -115,6 +115,28 @@ pub fn build(parts: &Parts<'_>) -> ProjectDocument {
         assets,
         project,
     }
+}
+
+/// Die Tabelle der Dateien zu einem gelesenen Inhalt. `probed` sind die Angaben der Leseschicht.
+/// Eine Datei, die fehlt oder sich nicht lesen lässt, behält ihren Eintrag ohne Länge: ihre
+/// Clips bleiben stumm im Projekt, der Pfad geht beim Speichern nicht verloren.
+pub fn asset_table(document: &ProjectDocument, probed: Vec<Probed>) -> AssetTable {
+    let entries = document.assets.iter().map(|entry| {
+        let info = probed
+            .iter()
+            .find(|p| p.path == entry.path)
+            .and_then(|p| p.result.as_ref().ok());
+        let seconds = info.map_or(0.0, |i| i.duration_seconds);
+        let asset = AssetInfo {
+            path: entry.path.clone(),
+            duration_seconds: seconds,
+            nominal_ticks: length_in_ticks(&document.project, Tick::ZERO, seconds),
+            peaks: info.map_or_else(Vec::new, |i| i.peaks.clone()),
+            detail: info.and_then(|i| i.detail.clone()),
+        };
+        (entry.id, asset)
+    });
+    AssetTable::restore(entries, document.next_asset_id())
 }
 
 /// Ob sich seit `saved` etwas geändert hat. Der Name zählt nicht, er folgt der Datei.

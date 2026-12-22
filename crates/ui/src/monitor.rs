@@ -31,6 +31,12 @@ impl MonitorState {
         }
     }
 
+    /// Schaltet alle "I" aus, beim Wechsel des Projekts. [`MonitorState::changes`] meldet der
+    /// Engine danach, was abzuschalten ist.
+    pub fn clear(&mut self) {
+        self.on.clear();
+    }
+
     /// Ob "I" der Spur an ist.
     pub fn is_on(&self, track: TrackId) -> bool {
         self.on.contains(&track)
