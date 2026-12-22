@@ -142,6 +142,10 @@ pub trait ClipStretcher: Send + Sync {
         file_name: &str,
     ) -> Result<PathBuf, String>;
 
+    /// Vergisst alle geschriebenen Dateien, ohne eine zu löschen: beim Wechsel des Projekts
+    /// gehören sie zum alten, sie darf kein Aufräumen mehr anfassen.
+    fn forget_all(&self) {}
+
     /// Löscht gedehnte Dateien, die `stretch` geschrieben hat und die in `referenced` nicht mehr
     /// vorkommen (kein Clip und kein Undo Schritt nutzt sie). Gibt die Zahl der gelöschten
     /// Dateien zurück. Andere Dateien rührt es nie an. Standard: löscht nichts.

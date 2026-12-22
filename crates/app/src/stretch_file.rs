@@ -217,7 +217,9 @@ impl StretchCache {
     }
 
     /// Vergisst alle gemerkten Dateien, ohne eine zu löschen (Wechsel des Projekts).
-    pub fn forget_all(&self) {}
+    pub fn forget_all(&self) {
+        self.lock().clear();
+    }
 
     /// Zahl der gemerkten Dateien.
     pub fn tracked(&self) -> usize {
@@ -357,6 +359,10 @@ impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
 
     fn release_unused(&self, referenced: &std::collections::HashSet<PathBuf>) -> usize {
         self.cache.release_unused(referenced)
+    }
+
+    fn forget_all(&self) {
+        self.cache.forget_all();
     }
 }
 
