@@ -4,7 +4,7 @@ use rustdaw_model::{
     AssetEntry, AssetId, AutoLane, AutoMode, AutoPoint, AutoTarget, ChordEvent, ChordSym, Clip,
     ClipContent, ClipId, FadeCurve, Fades, InsertValues, KeyChange, KeyMode, Note, ParamId,
     PointCurve, Project, Rgb, Section, Send, Slot, TempoCurve, TempoMap, Tick, TimeSig, Track,
-    TrackId, TrackKind,
+    TrackId, TrackKind, Warp, WarpQuality,
 };
 
 const FIXTURE_V1: &str = include_str!("../../tests/fixtures/project_v1.rustdaw");
@@ -100,7 +100,15 @@ fn random_lane(r: &mut Rng, project: &mut Project, target: AutoTarget) -> AutoLa
 fn random_clip(r: &mut Rng, project: &mut Project) -> Clip {
     let content = if r.flag() {
         ClipContent::Audio {
-            warp: None,
+            warp: r.flag().then(|| Warp {
+                source_bpm: 20.0 + r.below(38_000) as f64 / 100.0,
+                follow: r.flag(),
+                quality: if r.flag() {
+                    WarpQuality::Beats
+                } else {
+                    WarpQuality::Tonal
+                },
+            }),
             asset: AssetId(r.below(6) as u32),
             gain_db: r.db(),
             fades: Fades {
@@ -758,7 +766,6 @@ fn scratch_pads_survive_the_round_trip() {
 
 #[test]
 fn the_source_tempo_survives_the_round_trip_and_defaults_to_none() {
-    use rustdaw_model::{Warp, WarpQuality};
     let old = decode(FIXTURE_V1.as_bytes(), &root())
         .expect("fixture")
         .document;
