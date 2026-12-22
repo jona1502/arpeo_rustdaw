@@ -392,3 +392,19 @@ fn a_longer_path_than_the_lines_saturates_and_is_reported() {
     assert_eq!(hits(&out, 0), [early]);
     assert_eq!(hits(&out, 1), [late]);
 }
+
+#[test]
+fn the_position_anchor_counts_the_latency_of_the_inserts() {
+    // Die Master Aufnahme beginnt am Frame des Ankers: es muss die Inserts mitzaehlen.
+    let p = plan_of(
+        1,
+        vec![track(-1.0, 0), track(1.0, 1)],
+        vec![impulse(0), impulse(1)],
+    );
+    let (mut e, _tx) = start(p, &[(1, InsertKind::Denoise)]);
+    let position = e.position();
+    let latency = (base_latency() + DENOISE) as u64;
+    assert_eq!(position.anchor().frame, latency);
+    render(&mut e, 3_000, 256);
+    assert_eq!(position.anchor().frame, 3_000 + latency);
+}
