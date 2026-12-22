@@ -1,9 +1,10 @@
 //! Wer eine gedehnte Datei außer dem laufenden Projekt und seiner Historie noch braucht
-//! (Issue #334): gespeicherte Stände im Projekt Ordner. Der [`crate::stretch_file::StretchCache`]
-//! fragt hier, bevor er löscht. Läuft nie im Audio Thread.
+//! (Issue #334): gespeicherte Stände im Projekt Ordner und laufende Aufträge. Der
+//! [`crate::stretch_file::StretchCache`] fragt hier, bevor er löscht. Läuft nie im Audio Thread.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::project_dirs::{AUDIO_FILES, BACKUP};
 
@@ -12,14 +13,48 @@ const PROJECT_EXTENSION: &str = "rustdaw";
 /// Größer ist kein Stand, den das Lesen wert ist, er gilt als nicht lesbar.
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Die Dateien laufender Aufträge, je Auftrag ein Eintrag.
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn held() -> MutexGuard<'static, Vec<PathBuf>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Derselbe Ort unter jedem Namen (Link, `..`).
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Solange er lebt, löscht kein Cache seine Dateien.
+#[cfg(any(feature = "gui", test))]
 #[derive(Debug)]
 #[must_use = "die Dateien sind nur gehalten, solange der Wert lebt"]
-pub(crate) struct Hold;
+pub(crate) struct Hold(Vec<PathBuf>);
+
+#[cfg(any(feature = "gui", test))]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut held = held();
+        for path in &self.0 {
+            if let Some(i) = held.iter().position(|p| p == path) {
+                held.swap_remove(i);
+            }
+        }
+    }
+}
 
 /// Ein Auftrag liest `paths` und braucht sie bis zu seinem Ende.
-pub(crate) fn hold(_paths: impl IntoIterator<Item = PathBuf>) -> Hold {
-    Hold
+#[cfg(any(feature = "gui", test))]
+pub(crate) fn hold(paths: impl IntoIterator<Item = PathBuf>) -> Hold {
+    let paths: Vec<PathBuf> = paths.into_iter().map(|p| real(&p)).collect();
+    held().extend(paths.iter().cloned());
+    Hold(paths)
+}
+
+/// Ob ein laufender Auftrag `path` liest.
+pub(crate) fn is_held(path: &Path) -> bool {
+    let held = held();
+    !held.is_empty() && held.contains(&real(path))
 }
 
 /// Die Texte aller gespeicherten Stände eines Projekts.

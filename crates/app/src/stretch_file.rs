@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::stretch_refs::SavedStates;
+use crate::stretch_refs::{self, SavedStates};
 
 /// Abtastrate, wenn weder die Engine noch die Quelle eine nennt.
 pub const FALLBACK_RATE: u32 = 48_000;
@@ -262,6 +262,10 @@ impl StretchCache {
                 t.seen = true;
                 return true;
             }
+            // Ein Auftrag liest sie noch: beim nächsten Mal.
+            if stretch_refs::is_held(&t.path) {
+                return true;
+            }
             let Some(dir) = t.path.parent() else {
                 return true;
             };
@@ -350,6 +354,8 @@ impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
             StretchAlgo::Beats => Algo::Wsola,
             StretchAlgo::Tonal => Algo::PhaseVocoder,
         };
+        // Die Quelle ist oft selbst eine gedehnte Datei.
+        let _held = stretch_refs::hold([source.to_path_buf()]);
         let path = stretch_to_file(source, ratio, algo, &self.dir, file_name, engine_rate())?;
         self.cache.record(&path);
         Ok(path)
