@@ -3048,7 +3048,7 @@ impl Shell {
                     let Some(wait_micros) = take.wait_micros else {
                         self.song_page
                             .update(cx, |page, cx| page.clear_live_take(cx));
-                        let text = recording_not_played_status(&path);
+                        let text = recording_not_played_status(&path, take.note.as_deref());
                         self.status = Some((text.into(), Instant::now()));
                         continue;
                     };

@@ -75,12 +75,18 @@ pub fn recording_status(tracks: Option<usize>, punch: bool) -> String {
 }
 
 /// Meldung nach einer Aufnahme, während der die Songposition nie lief (Stopp im Vorzähler oder
-/// beim Laden): ihr Material gehört an keine Stelle im Song.
-pub fn recording_not_played_status(path: &std::path::Path) -> String {
-    format!(
+/// beim Laden): ihr Material gehört an keine Stelle im Song. `note` ist der Hinweis zur Datei
+/// (verlorene Samples, Fehler des Eingangs), er steht dahinter.
+pub fn recording_not_played_status(path: &std::path::Path, note: Option<&str>) -> String {
+    let mut text = format!(
         "Aufnahme ohne Clip: die Wiedergabe lief noch nicht, die Datei bleibt: {}",
         path.display()
-    )
+    );
+    if let Some(note) = note {
+        text.push_str(". ");
+        text.push_str(note);
+    }
+    text
 }
 
 #[cfg(test)]
@@ -162,7 +168,10 @@ mod tests {
         );
         assert!(recording_status(None, true).contains("Punch Bereich"));
         assert!(recording_status(None, false).contains("keine scharfe Audio Spur"));
-        let text = recording_not_played_status(std::path::Path::new("/r/rec-1.wav"));
-        assert!(text.contains("/r/rec-1.wav") && text.contains("lief noch nicht"));
+        let path = std::path::Path::new("/r/rec-1.wav");
+        let text = recording_not_played_status(path, None);
+        assert!(text.ends_with("/r/rec-1.wav") && text.contains("lief noch nicht"));
+        let text = recording_not_played_status(path, Some("Aufnahme: Lücken"));
+        assert!(text.ends_with("/r/rec-1.wav. Aufnahme: Lücken"), "{text}");
     }
 }
