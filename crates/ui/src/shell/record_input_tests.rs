@@ -62,3 +62,23 @@ fn recording_from_stop_still_starts_the_playback(cx: &mut TestAppContext) {
         assert!(probe.sent().contains(&Command::Play) || shell.state.play_waiting());
     });
 }
+
+/// Eine Aufnahme ohne Lauf der Position, deren Schreiber etwas zu melden hat.
+#[gpui::test]
+fn a_take_without_a_clip_still_reports_lost_samples(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(cx);
+    probe.push_recorded(crate::link::Recorded {
+        path: Some("/r/rec-7.wav".into()),
+        start: Tick(0),
+        lead_micros: 0,
+        wait_micros: None,
+        note: Some("Aufnahme: 12 Samples verloren (Schreiber zu langsam)".into()),
+        landing: crate::link::Landing::Armed,
+    });
+    shell.update(cx, |shell, cx| {
+        shell.collect_recordings(cx);
+        let (text, _) = shell.status.as_ref().expect("Meldung");
+        assert!(text.contains("/r/rec-7.wav"), "{text}");
+        assert!(text.contains("12 Samples verloren"), "{text}");
+    });
+}
