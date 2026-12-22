@@ -716,20 +716,27 @@ impl Compensation {
     }
 
     /// Liest den Send `k` der Spur aus der Leitung seines Abgriffs, nach [`Feed::Delayed`].
+    /// Frames vor dem Anfang der Leitung bleiben weg: die Rampe des Pegels wartet auf das Signal.
     pub(crate) fn read_send(
         &mut self,
         track: usize,
         k: usize,
         pre: bool,
         n: usize,
-        sink: impl FnMut(usize, f32, f32),
+        mut sink: impl FnMut(usize, f32, f32),
     ) {
         let slot = self.slot_of(track);
         let bank = if pre { &self.pre } else { &self.post };
         if let (Some(tap), Some(line)) =
             (self.send_taps.get_mut(slot * MAX_SENDS + k), bank.get(slot))
         {
-            tap.read(line, n, self.fade_len, sink);
+            let heard = line.filled().saturating_sub(tap.current());
+            let silent = n.saturating_sub(heard);
+            tap.read(line, n, self.fade_len, |f, l, r| {
+                if f >= silent {
+                    sink(f, l, r);
+                }
+            });
         }
     }
 
