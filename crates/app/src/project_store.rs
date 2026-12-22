@@ -215,7 +215,10 @@ impl ProjectStore for FileStore {
                     .collect();
                 // Eine fehlende Datei des alten Ordners zeigt danach in den neuen.
                 let old_root = session.clone().or_else(|| {
-                    request.previous.as_deref().map(|p| folder_of(p).to_path_buf())
+                    request
+                        .previous
+                        .as_deref()
+                        .map(|p| folder_of(p).to_path_buf())
                 });
                 for asset in &mut document.assets {
                     if let Some(to) = new_path.get(asset.path.as_path()) {

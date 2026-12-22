@@ -392,7 +392,10 @@ mod tests {
         current.start_new(3);
         let second = current.unsaved_session().unwrap();
         assert_ne!(second, first);
-        assert!(first.audio_files().join("rec-1.wav").exists(), "bleibt liegen");
+        assert!(
+            first.audio_files().join("rec-1.wav").exists(),
+            "bleibt liegen"
+        );
     }
 
     #[test]

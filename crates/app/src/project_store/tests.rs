@@ -88,7 +88,10 @@ fn an_existing_or_foreign_project_is_only_replaced_after_asking() {
     fs::write(&file, b"fremd").unwrap();
     let target = store.target(&t.path("Song"), None).unwrap();
     assert!(target.question.unwrap().contains("Song"));
-    assert_eq!(store.target(&t.path("Song"), Some(&file)).unwrap().question, None);
+    assert_eq!(
+        store.target(&t.path("Song"), Some(&file)).unwrap().question,
+        None
+    );
     fs::rename(&file, t.path("Song/Anderes.rustdaw")).unwrap();
     let target = store.target(&t.path("Song"), None).unwrap();
     assert!(target.question.unwrap().contains("Anderes"));
@@ -106,7 +109,9 @@ fn first_save_moves_the_session_and_rewrites_the_paths() {
     fs::write(&outside, b"extern").unwrap();
     let file = t.path("Song/Song.rustdaw");
 
-    let saved = store.save(&request(&file, None, &[&take, &outside])).unwrap();
+    let saved = store
+        .save(&request(&file, None, &[&take, &outside]))
+        .unwrap();
 
     let new_take = t.path("Song").join(AUDIO_FILES).join("rec-1.wav");
     assert_eq!(saved.document.assets[0].path, new_take);
@@ -121,7 +126,10 @@ fn first_save_moves_the_session_and_rewrites_the_paths() {
     let loaded = crate::project_file::load(&file).unwrap();
     assert_eq!(loaded.document.assets[0].path, new_take);
     let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("\"Audio Files/rec-1.wav\""), "relativ: {text}");
+    assert!(
+        text.contains("\"Audio Files/rec-1.wav\""),
+        "relativ: {text}"
+    );
 
     store.release(saved.release.as_ref().unwrap());
     assert!(!session_root.exists());
@@ -221,14 +229,22 @@ fn save_as_copies_and_leaves_the_old_project_complete() {
     req.files.push(undo_only.clone());
     let as_new = store.save(&req).unwrap();
 
-    assert!(as_new.release.is_none(), "nie Dateien des alten Projekts löschen");
+    assert!(
+        as_new.release.is_none(),
+        "nie Dateien des alten Projekts löschen"
+    );
     assert_eq!(fs::read(&old).unwrap(), old_text);
     assert_eq!(fs::read(&path).unwrap(), b"aufnahme");
     assert_eq!(as_new.moved.len(), 2);
     let copy = t.path("Neu").join(AUDIO_FILES).join("rec-1.wav");
     assert_eq!(as_new.document.assets[0].path, copy);
     assert_eq!(fs::read(&copy).unwrap(), b"aufnahme");
-    assert!(t.path("Neu").join(AUDIO_FILES).join("nur-undo.wav").exists());
+    assert!(
+        t.path("Neu")
+            .join(AUDIO_FILES)
+            .join("nur-undo.wav")
+            .exists()
+    );
     assert_eq!(current.dirs().unwrap().root(), t.path("Neu"));
 }
 
