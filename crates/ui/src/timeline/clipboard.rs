@@ -62,8 +62,22 @@ pub fn skipped_status(skipped: usize) -> Option<String> {
 
 impl Clipboard {
     /// Kopiert die Clips `ids` mit Inhalt und Spur. Unbekannte Kennungen fehlen.
-    pub fn copy(_project: &Project, _ids: &[ClipId]) -> Self {
-        Self::default()
+    pub fn copy(project: &Project, ids: &[ClipId]) -> Self {
+        let mut entries: Vec<Entry> = ids
+            .iter()
+            .filter_map(|id| {
+                let place = placement_of(project, *id)?;
+                let row = project.tracks.iter().position(|t| t.id == place.track)?;
+                Some(Entry {
+                    track: place.track,
+                    row,
+                    kind: project.tracks.get(row)?.kind,
+                    clip: place.clip,
+                })
+            })
+            .collect();
+        entries.sort_by_key(|e| (e.row, e.clip.start, e.clip.id.0));
+        Self { entries }
     }
 
     /// Ob nichts kopiert ist.
@@ -72,21 +86,68 @@ impl Clipboard {
     }
 
     /// Trägt die Dateien der kopierten Audio Clips in `out` ein.
-    pub fn assets(&self, _out: &mut BTreeSet<AssetId>) {}
+    pub fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        for entry in &self.entries {
+            crate::song::import::clip_assets(&entry.clip, out);
+        }
+    }
 
     /// Fügt die Clips bei `playhead` (auf `snap` gerastet) ein, mit der obersten Quellspur auf
     /// `track`. Die Kennungen kommen aus `new_id`.
     pub fn paste(
         &self,
-        _project: &Project,
-        _playhead: Tick,
-        _snap: Snap,
-        _track: Option<TrackId>,
-        _new_id: impl FnMut() -> ClipId,
+        project: &Project,
+        playhead: Tick,
+        snap: Snap,
+        track: Option<TrackId>,
+        mut new_id: impl FnMut() -> ClipId,
     ) -> Paste {
+        let first_start = self.entries.iter().map(|e| e.clip.start.0).min();
+        let first_row = self.entries.first().map(|e| e.row);
+        let (Some(first_start), Some(first_row)) = (first_start, first_row) else {
+            return Paste {
+                edit: None,
+                skipped: 0,
+            };
+        };
+        let at = snap_at(project, snap, playhead).0;
+        let base = track.and_then(|id| project.tracks.iter().position(|t| t.id == id));
+        let mut scratch = project.clone();
+        let mut edits = Vec::new();
+        let mut skipped = 0;
+        for entry in &self.entries {
+            let target = match base {
+                // Die Einträge sind nach Spur sortiert, keiner liegt über der ersten.
+                Some(base) => scratch.tracks.get(base + (entry.row - first_row)),
+                None => scratch.track(entry.track),
+            };
+            let Some(target) = target.filter(|t| compatible(entry.kind, t.kind)) else {
+                skipped += 1;
+                continue;
+            };
+            let edit = ReplaceClipEdit {
+                kind: ClipEditKind::Paste,
+                before: None,
+                after: Some(ClipPlacement {
+                    track: target.id,
+                    index: target.clips.len(),
+                    clip: Clip {
+                        id: new_id(),
+                        start: Tick(at.saturating_add(entry.clip.start.0 - first_start)),
+                        ..entry.clip.clone()
+                    },
+                }),
+                also: None,
+            };
+            edit.apply_project(&mut scratch);
+            edits.push(edit);
+        }
         Paste {
-            edit: None,
-            skipped: 0,
+            edit: (!edits.is_empty()).then_some(GroupClipEdit {
+                kind: ClipEditKind::Paste,
+                edits,
+            }),
+            skipped,
         }
     }
 }
