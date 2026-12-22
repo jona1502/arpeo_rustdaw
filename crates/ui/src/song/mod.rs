@@ -8,6 +8,7 @@ pub mod clip_load;
 pub mod colors;
 pub mod comp;
 pub mod comp_edit;
+pub mod comp_actions;
 pub mod take_rows;
 pub mod demo;
 pub mod export;
