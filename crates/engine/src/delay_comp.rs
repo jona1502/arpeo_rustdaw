@@ -499,10 +499,14 @@ impl Compensation {
     pub(crate) fn begin(
         &mut self,
         span: usize,
+        frames: usize,
         pre: impl Fn(usize, usize) -> Option<bool>,
     ) -> bool {
         let started = std::mem::replace(&mut self.started, true);
-        let wait = std::mem::take(&mut self.wait);
+        // `wait` ist eine Frist: sie gilt auch fuer Ziele, die ein Abgriff erst spaeter bekommt
+        // (nach seiner Ueberblendung, durch einen weiteren Planwechsel).
+        let wait = self.wait;
+        self.wait = wait.saturating_sub(frames);
         if !self.wanted && !self.active {
             return false;
         }

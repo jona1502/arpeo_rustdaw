@@ -1076,7 +1076,7 @@ impl PlanMixer {
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
         // Latenzausgleich: ohne latente Effekte bleibt `delays` falsch und alles wie vorher.
-        let delays = comp.begin(*span, |i, k| {
+        let delays = comp.begin(*span, n, |i, k| {
             send_to
                 .get(i * MAX_SENDS + k)
                 .copied()
