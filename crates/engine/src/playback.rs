@@ -321,6 +321,15 @@ impl Playback {
         self.preseek_due = true;
     }
 
+    /// Rechnet den Latenzausgleich des aktuellen Plans, siehe `PlanMixer::update_latency`.
+    /// Ohne Plan ist nichts verzoegert.
+    pub(crate) fn update_latency(&mut self) -> (usize, bool) {
+        match self.plan.as_deref() {
+            Some(plan) => self.mixer.update_latency(plan),
+            None => (0, false),
+        }
+    }
+
     /// Insert Kette der Plan Spuren mit der Nummer `chain` (siehe `plan_mix`).
     pub(crate) fn chain(&self, chain: usize) -> Option<&crate::insert::InsertChain> {
         self.mixer.chain(chain)

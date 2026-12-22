@@ -725,6 +725,12 @@ impl InsertChain {
         gaps + self.latency() as f32 * 1000.0 / self.sample_rate.max(1.0)
     }
 
+    /// Vergisst den Ausgleich eines Pegelsprungs, fuer Ketten, die zu keiner Spur gehoeren: ihr
+    /// letzter Ausgang stammt von einer Spur, die es nicht mehr gibt.
+    pub(crate) fn forget_declick(&mut self) {
+        self.declick.reset();
+    }
+
     /// Loescht den Zustand aller Effekte ohne grosse Puffer (Huellkurven von Kompressor, Gate,
     /// Limiter und De Esser, Filterspeicher). Billig, ohne Allokation.
     pub fn reset_light(&mut self) {

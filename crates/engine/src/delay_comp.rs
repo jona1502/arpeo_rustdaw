@@ -1,7 +1,26 @@
-//! Latenzausgleich der Plan Spuren (ADR 0055): vorerst nur, wie die Latenz der Engine gelesen wird.
+//! Latenzausgleich der Plan Spuren (ADR 0055).
+//!
+//! **Rechnung.** `A(i)` ist die Ankunft an Spur `i`: die groesste Latenz aller Wege, die in ihren
+//! Bus fuehren (Ausgaenge und Sends), 0 ohne Eingang. Hinter ihrer Insert Kette ist das Signal
+//! `O(i) = A(i) + Kette(i)` alt. Der eigene Inhalt eines Busses wird vor der Summe um `A(i)`
+//! verzoegert, jede Kante nach `b` um `A(b) - O(i)`, jede Kante in die Summe um `M - O(i)`, mit
+//! `M` als laengstem Weg. So treffen an jeder Summe alle Signale gleich alt ein.
+//!
+//! **Leitungen.** Je Spur gibt es eine Leitung fuer den eigenen Inhalt, eine hinter dem Fader
+//! (Ausgang und Post Sends) und eine davor (Pre Sends). Sie gehoeren zur Nummer der Insert Kette
+//! und nicht zum Index im Plan: ein neuer Plan mit anderer Reihenfolge behaelt so die Signale.
+//! Alles wird beim Anlegen reserviert.
+//!
+//! **Ohne latente Effekte** sind alle Verzoegerungen 0, [`Compensation::begin`] liefert `false`
+//! und die Mischung geht den Weg ohne Leitungen: bitgleich und ohne messbare Kosten.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use crate::delay_line::{Line, Tap};
+use crate::notes::NOTE_BLOCK;
+use crate::plan::{MAX_SENDS, Plan};
+use crate::plan_mix::PLAN_MIX_TRACKS;
 
 /// Groesste Verzoegerung je Leitung in Frames (rund 170 ms bei 48 kHz, acht
 /// Rauschunterdrueckungen in Reihe). Ein groesserer Unterschied wird nur bis hierhin
@@ -37,4 +56,482 @@ impl LatencyReader {
         self.cell.frames.store(frames, Ordering::Relaxed);
         self.cell.saturated.store(saturated, Ordering::Relaxed);
     }
+}
+
+/// Die Leitungen einer Stelle im Signalweg, eine je Platz (`PLAN_MIX_TRACKS`).
+fn bank() -> Box<[Line]> {
+    (0..PLAN_MIX_TRACKS)
+        .map(|_| Line::new(MAX_COMPENSATION_FRAMES, NOTE_BLOCK))
+        .collect()
+}
+
+/// Verzoegerungen, Leitungen und Abgriffe, gehoert dem Mixer (Audio Thread).
+pub(crate) struct Compensation {
+    content: Box<[Line]>,
+    post: Box<[Line]>,
+    pre: Box<[Line]>,
+    /// Fuer das, was ohne Bus direkt in die Summe geht (Spuren ab `PLAN_MIX_TRACKS`).
+    direct: Line,
+    content_taps: Box<[Tap]>,
+    out_taps: Box<[Tap]>,
+    /// `MAX_SENDS` je Platz hintereinander.
+    send_taps: Box<[Tap]>,
+    direct_tap: Tap,
+    /// Platz der Leitungen je Spur (Index im Plan), eine Anordnung aller Plaetze.
+    slot: Box<[usize]>,
+    /// Plaetze vor dem letzten Planwechsel.
+    slot_was: Box<[usize]>,
+    /// Je Spur der Index, den ihre Leitungen vor dem letzten [`Compensation::recompute`] hatten.
+    from: Box<[usize]>,
+    /// Plaetze, die eine Insert Kette belegt.
+    claimed: Box<[bool]>,
+    arrival: Box<[usize]>,
+    goal_content: Box<[usize]>,
+    goal_out: Box<[usize]>,
+    goal_send: Box<[usize]>,
+    goal_direct: usize,
+    /// Laengster Weg in die Summe in Frames.
+    longest: usize,
+    saturated: bool,
+    /// Ob irgendein Ziel groesser als 0 ist.
+    wanted: bool,
+    /// Ob noch Abgriffe verzoegern.
+    active: bool,
+    /// Ob schon ein Stueck lief. Davor springen die Abgriffe auf ihr Ziel.
+    started: bool,
+    fade_len: u32,
+}
+
+impl Compensation {
+    pub(crate) fn new(fade_len: u32) -> Self {
+        let zero = || vec![0; PLAN_MIX_TRACKS].into_boxed_slice();
+        let taps = |n: usize| vec![Tap::default(); n].into_boxed_slice();
+        Self {
+            content: bank(),
+            post: bank(),
+            pre: bank(),
+            direct: Line::new(MAX_COMPENSATION_FRAMES, NOTE_BLOCK),
+            content_taps: taps(PLAN_MIX_TRACKS),
+            out_taps: taps(PLAN_MIX_TRACKS),
+            send_taps: taps(PLAN_MIX_TRACKS * MAX_SENDS),
+            direct_tap: Tap::default(),
+            slot: (0..PLAN_MIX_TRACKS).collect(),
+            slot_was: (0..PLAN_MIX_TRACKS).collect(),
+            from: (0..PLAN_MIX_TRACKS).collect(),
+            claimed: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            arrival: zero(),
+            goal_content: zero(),
+            goal_out: zero(),
+            goal_send: vec![0; PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
+            goal_direct: 0,
+            longest: 0,
+            saturated: false,
+            wanted: false,
+            active: false,
+            started: false,
+            fade_len,
+        }
+    }
+
+    /// Laengster Weg durch die Plan Spuren in Frames.
+    pub(crate) fn longest(&self) -> usize {
+        self.longest
+    }
+
+    pub(crate) fn saturated(&self) -> bool {
+        self.saturated
+    }
+
+    /// Rechnet alle Verzoegerungen aus `plan` neu. `latency(i)` ist die Latenz der Insert Kette
+    /// der Spur `i`. Ohne Allokation.
+    pub(crate) fn recompute(&mut self, plan: &Plan, latency: impl Fn(usize) -> usize) {
+        let mixed = plan.tracks.len().min(PLAN_MIX_TRACKS);
+        let valid = plan.mix_order.len() == mixed;
+        self.slot_was.copy_from_slice(&self.slot);
+        self.assign_slots(plan, mixed);
+        for (from, slot) in self.from.iter_mut().zip(self.slot.iter()) {
+            *from = self.slot_was.iter().position(|s| s == slot).unwrap_or(0);
+        }
+        self.arrival.fill(0);
+        self.longest = 0;
+        for pos in 0..mixed {
+            let i = if valid {
+                plan.mix_order.get(pos).copied().unwrap_or(pos)
+            } else {
+                pos
+            };
+            let Some(track) = plan.tracks.get(i) else {
+                continue;
+            };
+            let out = self.arrival.get(i).copied().unwrap_or(0) + latency(i);
+            let arrive = |arrival: &mut [usize], to: usize| {
+                if let Some(a) = arrival.get_mut(to) {
+                    *a = (*a).max(out);
+                }
+            };
+            match track.output.filter(|&b| valid && b < mixed) {
+                Some(b) => arrive(&mut self.arrival, b),
+                None => self.longest = self.longest.max(out),
+            }
+            for s in track.sends.iter().flatten() {
+                if valid && s.target < mixed {
+                    arrive(&mut self.arrival, s.target);
+                }
+            }
+        }
+        let mut saturated = false;
+        let mut wanted = false;
+        let mut clamp = |frames: usize| {
+            saturated |= frames > MAX_COMPENSATION_FRAMES;
+            wanted |= frames > 0;
+            frames.min(MAX_COMPENSATION_FRAMES)
+        };
+        let longest = self.longest;
+        let arrival = &self.arrival;
+        let at = |i: usize| arrival.get(i).copied().unwrap_or(0);
+        for (i, ((content, out), sends)) in self
+            .goal_content
+            .iter_mut()
+            .zip(self.goal_out.iter_mut())
+            .zip(self.goal_send.chunks_mut(MAX_SENDS))
+            .enumerate()
+        {
+            let track = plan.tracks.get(i).filter(|_| i < mixed);
+            // Eine Spur, die der Plan nicht kennt (Monitoring), geht ohne Kette in die Summe.
+            let Some(track) = track else {
+                *content = 0;
+                *out = clamp(longest);
+                sends.fill(0);
+                continue;
+            };
+            let own = at(i) + latency(i);
+            *content = clamp(at(i));
+            *out = clamp(match track.output.filter(|&b| valid && b < mixed) {
+                Some(b) => at(b).saturating_sub(own),
+                None => longest.saturating_sub(own),
+            });
+            for (goal, send) in sends.iter_mut().zip(track.sends.iter()) {
+                *goal = match send {
+                    Some(s) if valid && s.target < mixed => clamp(at(s.target).saturating_sub(own)),
+                    _ => 0,
+                };
+            }
+        }
+        self.goal_direct = clamp(longest);
+        self.saturated = saturated;
+        self.wanted = wanted;
+    }
+
+    /// Legt Werte je Spur (`stride` je Spur hintereinander) nach einem Planwechsel so um, dass
+    /// sie ihren Leitungen folgen, `was` ist gleich gross. Sonst wirkte die Rampe einer anderen
+    /// Spur auf das Signal und knackte verzoegert aus der Leitung. Ohne Latenzausgleich bleibt
+    /// alles, wie es ist.
+    pub(crate) fn follow<T: Copy>(&self, values: &mut [T], was: &mut [T], stride: usize) {
+        if (!self.wanted && !self.active) || values.len() != was.len() || stride == 0 {
+            return;
+        }
+        was.copy_from_slice(values);
+        for (now, &from) in values.chunks_mut(stride).zip(self.from.iter()) {
+            if let Some(old) = was.get(from * stride..from * stride + now.len()) {
+                now.copy_from_slice(old);
+            }
+        }
+    }
+
+    /// Verteilt die Plaetze der Leitungen: eine Spur mit Insert Kette nimmt deren Nummer, die
+    /// anderen die uebrigen. Ein Platz, den eine Kette neu belegt, beginnt leer.
+    fn assign_slots(&mut self, plan: &Plan, mixed: usize) {
+        let mut taken = [false; PLAN_MIX_TRACKS];
+        let mut placed = [false; PLAN_MIX_TRACKS];
+        for (i, t) in plan.tracks.iter().enumerate().take(mixed) {
+            if let Some(c) = t.inserts
+                && taken.get(c) == Some(&false)
+                && let (Some(slot), Some(done), Some(used)) =
+                    (self.slot.get_mut(i), placed.get_mut(i), taken.get_mut(c))
+            {
+                *slot = c;
+                *done = true;
+                *used = true;
+            }
+        }
+        for (c, &now) in taken.iter().enumerate() {
+            let before = self.claimed.get_mut(c).map(|b| std::mem::replace(b, now));
+            if now && before == Some(false) {
+                self.reset_slot(c);
+            }
+        }
+        let mut free = 0;
+        for (i, (slot, &done)) in self.slot.iter_mut().zip(placed.iter()).enumerate() {
+            if done {
+                continue;
+            }
+            // Der eigene Index, wenn er frei ist, sonst der naechste freie Platz.
+            let own = taken.get(i) == Some(&false);
+            let pick = if own {
+                i
+            } else {
+                while taken.get(free) == Some(&true) {
+                    free += 1;
+                }
+                free
+            };
+            if let Some(used) = taken.get_mut(pick) {
+                *used = true;
+                *slot = pick;
+            }
+        }
+        // Plaetze ohne Spur behalten nichts, was spaeter wieder auftauchen koennte.
+        for i in mixed..PLAN_MIX_TRACKS {
+            let slot = self.slot_of(i);
+            self.reset_slot(slot);
+        }
+    }
+
+    /// Leert die Leitungen eines Platzes und stellt seine Abgriffe auf 0.
+    fn reset_slot(&mut self, slot: usize) {
+        for bank in [&mut self.content, &mut self.post, &mut self.pre] {
+            if let Some(line) = bank.get_mut(slot) {
+                line.clear();
+            }
+        }
+        for tap in [self.content_taps.get_mut(slot), self.out_taps.get_mut(slot)]
+            .into_iter()
+            .flatten()
+        {
+            tap.snap(0);
+        }
+        if let Some(sends) = self
+            .send_taps
+            .get_mut(slot * MAX_SENDS..(slot + 1) * MAX_SENDS)
+        {
+            sends.iter_mut().for_each(|tap| tap.snap(0));
+        }
+    }
+
+    /// Stellt die Abgriffe der ersten `span` Spuren auf ihre Ziele ein, `pre(i, k)` sagt, ob der
+    /// Send vor dem Fader abgreift (`None` fuer einen freien Platz). `false`, wenn nichts zu
+    /// verzoegern ist: dann gehen alle Wege ohne Leitungen.
+    pub(crate) fn begin(
+        &mut self,
+        span: usize,
+        pre: impl Fn(usize, usize) -> Option<bool>,
+    ) -> bool {
+        let started = std::mem::replace(&mut self.started, true);
+        if !self.wanted && !self.active {
+            return false;
+        }
+        let set = |tap: &mut Tap, goal: usize, filled: usize| {
+            if started {
+                tap.retarget(goal, filled);
+            } else {
+                tap.snap(goal);
+            }
+        };
+        let mut busy = false;
+        set(&mut self.direct_tap, self.goal_direct, self.direct.filled());
+        busy |= self.direct_tap.busy();
+        for i in 0..span.min(PLAN_MIX_TRACKS) {
+            let slot = self.slot_of(i);
+            if let (Some(tap), Some(&goal), Some(line)) = (
+                self.content_taps.get_mut(slot),
+                self.goal_content.get(i),
+                self.content.get(slot),
+            ) {
+                set(tap, goal, line.filled());
+                busy |= tap.busy();
+            }
+            if let (Some(tap), Some(&goal), Some(line)) = (
+                self.out_taps.get_mut(slot),
+                self.goal_out.get(i),
+                self.post.get(slot),
+            ) {
+                set(tap, goal, line.filled());
+                busy |= tap.busy();
+            }
+            for k in 0..MAX_SENDS {
+                let Some(tap) = self.send_taps.get_mut(slot * MAX_SENDS + k) else {
+                    continue;
+                };
+                let Some(is_pre) = pre(i, k) else {
+                    tap.snap(0);
+                    continue;
+                };
+                let line = if is_pre { &self.pre } else { &self.post };
+                if let (Some(&goal), Some(line)) =
+                    (self.goal_send.get(i * MAX_SENDS + k), line.get(slot))
+                {
+                    set(tap, goal, line.filled());
+                    busy |= tap.busy();
+                }
+            }
+        }
+        // Zurueck auf 0 und verklungen: die Leitungen vergessen ihren Inhalt.
+        if self.active && !busy {
+            self.direct.clear();
+            for bank in [&mut self.content, &mut self.post, &mut self.pre] {
+                bank.iter_mut().for_each(Line::clear);
+            }
+        }
+        self.active = busy;
+        busy
+    }
+
+    fn slot_of(&self, track: usize) -> usize {
+        self.slot.get(track).copied().unwrap_or(0)
+    }
+
+    /// Verzoegert, was schon direkt in der Summe liegt, an Ort und Stelle.
+    pub(crate) fn delay_direct(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if !self.direct_tap.busy() {
+            self.direct.clear();
+            return;
+        }
+        let n = left.len().min(right.len());
+        self.direct.write(left, right);
+        self.direct_tap
+            .read(&self.direct, n, self.fade_len, |k, l, r| {
+                if let (Some(dl), Some(dr)) = (left.get_mut(k), right.get_mut(k)) {
+                    *dl = l;
+                    *dr = r;
+                }
+            });
+    }
+
+    /// Verzoegert den eigenen Inhalt der Spur an Ort und Stelle. `used` sagt, ob der Bus Signal
+    /// hat, sonst gilt sein Inhalt als Stille. Liefert `true`, wenn der Bus jetzt das
+    /// verzoegerte Signal traegt.
+    pub(crate) fn delay_content(
+        &mut self,
+        track: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        used: bool,
+    ) -> bool {
+        let slot = self.slot_of(track);
+        let goal = self.goal_content.get(track).copied().unwrap_or(0);
+        let (Some(line), Some(tap)) = (self.content.get_mut(slot), self.content_taps.get_mut(slot))
+        else {
+            return false;
+        };
+        if !tap.busy() {
+            line.clear();
+            return false;
+        }
+        let n = left.len().min(right.len());
+        if used {
+            line.write(left, right);
+        } else if !line.drain(n, tap.reach()) {
+            tap.snap(goal);
+            return false;
+        }
+        tap.read(line, n, self.fade_len, |k, l, r| {
+            if let (Some(dl), Some(dr)) = (left.get_mut(k), right.get_mut(k)) {
+                *dl = l;
+                *dr = r;
+            }
+        });
+        true
+    }
+
+    /// Schreibt das Signal vor (`pre`) oder hinter dem Fader in seine Leitung, `None` ist Stille
+    /// von `n` Frames. Liefert, wie die Abgriffe dahinter zu bedienen sind.
+    pub(crate) fn feed(
+        &mut self,
+        track: usize,
+        pre: bool,
+        sends: impl Fn(usize) -> Option<bool>,
+        signal: Option<(&[f32], &[f32])>,
+        n: usize,
+    ) -> Feed {
+        let slot = self.slot_of(track);
+        let mut reach = 0;
+        if !pre && let Some(tap) = self.out_taps.get(slot) {
+            reach = tap.reach();
+        }
+        for k in 0..MAX_SENDS {
+            if sends(k) == Some(pre)
+                && let Some(tap) = self.send_taps.get(slot * MAX_SENDS + k)
+            {
+                reach = reach.max(tap.reach());
+            }
+        }
+        let direct = if signal.is_some() {
+            Feed::Direct
+        } else {
+            Feed::Nothing
+        };
+        let bank = if pre { &mut self.pre } else { &mut self.post };
+        let Some(line) = bank.get_mut(slot) else {
+            return direct;
+        };
+        if reach == 0 {
+            line.clear();
+            return direct;
+        }
+        match signal {
+            Some((l, r)) => {
+                line.write(l, r);
+                Feed::Delayed
+            }
+            None if line.drain(n, reach) => Feed::Delayed,
+            None => Feed::Nothing,
+        }
+    }
+
+    /// Liest den Ausgang der Spur aus der Leitung hinter dem Fader, nach [`Feed::Delayed`].
+    pub(crate) fn read_out(&mut self, track: usize, n: usize, sink: impl FnMut(usize, f32, f32)) {
+        let slot = self.slot_of(track);
+        if let (Some(tap), Some(line)) = (self.out_taps.get_mut(slot), self.post.get(slot)) {
+            tap.read(line, n, self.fade_len, sink);
+        }
+    }
+
+    /// Liest den Send `k` der Spur aus der Leitung seines Abgriffs, nach [`Feed::Delayed`].
+    pub(crate) fn read_send(
+        &mut self,
+        track: usize,
+        k: usize,
+        pre: bool,
+        n: usize,
+        sink: impl FnMut(usize, f32, f32),
+    ) {
+        let slot = self.slot_of(track);
+        let bank = if pre { &self.pre } else { &self.post };
+        if let (Some(tap), Some(line)) =
+            (self.send_taps.get_mut(slot * MAX_SENDS + k), bank.get(slot))
+        {
+            tap.read(line, n, self.fade_len, sink);
+        }
+    }
+
+    /// Ein Send, der still ist, springt auf sein Ziel: es gibt nichts zu ueberblenden.
+    pub(crate) fn snap_send(&mut self, track: usize, k: usize) {
+        let slot = self.slot_of(track);
+        let goal = self.goal_send.get(track * MAX_SENDS + k).copied();
+        if let (Some(tap), Some(goal)) = (self.send_taps.get_mut(slot * MAX_SENDS + k), goal) {
+            tap.snap(goal);
+        }
+    }
+
+    /// Die Spur ist still und ihre Leitungen sind leer: die Abgriffe springen auf ihr Ziel.
+    pub(crate) fn snap_track(&mut self, track: usize) {
+        let slot = self.slot_of(track);
+        let goal = self.goal_out.get(track).copied().unwrap_or(0);
+        if self.post.get(slot).is_some_and(|l| l.filled() == 0)
+            && let Some(tap) = self.out_taps.get_mut(slot)
+        {
+            tap.snap(goal);
+        }
+    }
+}
+
+/// Wie die Abgriffe einer Leitung zu bedienen sind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Feed {
+    /// Nichts verzoegert: die Wege nehmen das Signal selbst.
+    Direct,
+    /// Die Wege lesen aus der Leitung.
+    Delayed,
+    /// Kein Signal und nichts mehr in der Leitung.
+    Nothing,
 }

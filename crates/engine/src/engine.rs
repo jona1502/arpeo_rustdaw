@@ -6,7 +6,8 @@
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
 use crate::analysis::{ANALYSIS_FRAMES, AnalysisTap, ProbeControl, probe_pair};
-use crate::delay_comp::LatencyReader;
+use crate::delay_comp::{LatencyReader, MAX_COMPENSATION_FRAMES};
+use crate::delay_line::{Line, Tap};
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::live::{LIVE_BLOCK_EVENTS, LiveNote, LiveNoteInput, LiveNoteReader, live_pair};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
@@ -440,12 +441,18 @@ pub struct Engine {
     // Klicks des Metronoms, hinter dem Master Abgriff auf den Ausgang gelegt.
     click_l: Vec<f32>,
     click_r: Vec<f32>,
-    // Verzoegerung der Klicks um die Latenz des Begrenzers, damit sie auf dem Ausgang genau mit der
-    // Musik zusammenfallen (Ring, Laenge = Latenz, im Konstruktor angelegt).
-    click_delay_l: Vec<f32>,
-    click_delay_r: Vec<f32>,
-    click_delay_at: usize,
-    // Latenz des Ausgangs, wie andere Threads sie lesen.
+    // Verzoegerung der Klicks um die Latenz des Ausgangs, damit sie genau mit der Musik
+    // zusammenfallen (Leitung, im Konstruktor angelegt).
+    click_line: Line,
+    click_tap: Tap,
+    click_delay_max: usize,
+    // Ob schon ein Stueck Klicks lief, davor springt die Verzoegerung ohne Ueberblendung.
+    clicks_started: bool,
+    // Laenge der Ueberblendung einer geaenderten Verzoegerung in Frames.
+    delay_fade: u32,
+    // Latenz des Ausgangs in Frames (Begrenzer, Latenzausgleich, Master Inserts) und wie andere
+    // Threads sie lesen.
+    latency: usize,
     latency_out: LatencyReader,
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
@@ -524,9 +531,14 @@ impl Engine {
             buf_r: vec![0.0; LIMITER_BLOCK],
             click_l: vec![0.0; LIMITER_BLOCK],
             click_r: vec![0.0; LIMITER_BLOCK],
-            click_delay_l: vec![0.0; latency],
-            click_delay_r: vec![0.0; latency],
-            click_delay_at: 0,
+            // Laengster Weg durch die Plan Spuren, dahinter Master Kette und Begrenzer. Mehr
+            // Latenz als das verzoegert die Klicks nicht weiter.
+            click_line: Line::new(2 * MAX_COMPENSATION_FRAMES + latency, LIMITER_BLOCK),
+            click_delay_max: 2 * MAX_COMPENSATION_FRAMES + latency,
+            click_tap: Tap::default(),
+            clicks_started: false,
+            delay_fade: ramp,
+            latency,
             latency_out,
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
@@ -608,14 +620,15 @@ impl Engine {
         self.capture_tap.take()
     }
 
-    /// Latenz des Master Begrenzers in Frames.
+    /// Latenz des Ausgangs in Frames: Master Begrenzer, dazu der laengste Weg durch die Inserts
+    /// der Plan Spuren und die Master Inserts (ADR 0055).
     ///
-    /// Der ganze Ausgang ist um diese Zahl verspaetet, ein Step klingt also
-    /// so viele Frames nach dem Wechsel des Playheads. Bei 44.1 kHz und 2 ms
-    /// sind das 88 Frames. Die Pegelanzeige liest den begrenzten Ausgang und
-    /// zeigt, was das Geraet bekommt.
+    /// Der ganze Ausgang ist um diese Zahl verspaetet, ein Step klingt also so viele Frames nach
+    /// dem Wechsel des Playheads. Ohne latente Effekte ist es nur der Begrenzer, bei 44.1 kHz
+    /// und 2 ms sind das 88 Frames. Der Wert gilt nach dem letzten [`Engine::render`] oder
+    /// [`Engine::prepare`], Befehle und Plaene davor zaehlen erst dann.
     pub fn latency_samples(&self) -> usize {
-        self.limiter.latency_samples()
+        self.latency
     }
 
     /// [`Engine::latency_samples`] fuer andere Threads. Wie `meters` vor dem Verschieben der
@@ -628,6 +641,13 @@ impl Engine {
     /// [`Engine::latency_samples`], das braucht ein Offline Render vor dem ersten Block.
     pub fn prepare(&mut self) {
         self.render(&mut []);
+    }
+
+    /// Rechnet die Latenz des Ausgangs nach Befehlen und Planwechsel neu.
+    fn update_latency(&mut self) {
+        let (tracks, saturated) = self.playback.update_latency();
+        self.latency = self.limiter.latency_samples() + tracks + self.master_inserts.latency();
+        self.latency_out.publish(self.latency, saturated);
     }
 
     /// Aktueller Swing, 0.0 bis 1.0.
@@ -870,6 +890,7 @@ impl Engine {
         }
         self.drain_commands();
         self.update_probe();
+        self.update_latency();
 
         // Ziele einmal pro Block, die Rampen laufen je Sample darauf zu. Ein Ziel, das sich nicht
         // geaendert hat, laesst eine laufende Rampe weiterlaufen.
@@ -1031,22 +1052,23 @@ impl Engine {
             self.tap.write(chunk);
             // Klicks hinter Master Kette und Abgriff, auf Vollaussteuerung begrenzt. Ein Sample
             // ohne Klick bleibt bitgleich. Das Meter des Masters misst genau diesen Ausgang.
-            let (dl, dr) = (&mut self.click_delay_l, &mut self.click_delay_r);
-            let mut stats = ChunkStats::default();
-            for ((frame, kl), kr) in chunk.iter_mut().zip(cl.iter_mut()).zip(cr.iter_mut()) {
-                // Durch den Ring um die Latenz des Begrenzers verzoegert, wie die Musik.
-                if let (Some(a), Some(b)) = (
-                    dl.get_mut(self.click_delay_at),
-                    dr.get_mut(self.click_delay_at),
-                ) {
-                    std::mem::swap(a, kl);
-                    std::mem::swap(b, kr);
-                    self.click_delay_at += 1;
-                    if self.click_delay_at >= dl.len() {
-                        self.click_delay_at = 0;
+            // Die Leitung verzoegert sie um die Latenz des Ausgangs, wie die Musik.
+            self.click_line.write(cl, cr);
+            let delay = self.latency.min(self.click_delay_max);
+            if std::mem::replace(&mut self.clicks_started, true) {
+                self.click_tap.retarget(delay, self.click_line.filled());
+            } else {
+                self.click_tap.snap(delay);
+            }
+            self.click_tap
+                .read(&self.click_line, n, self.delay_fade, |k, l, r| {
+                    if let (Some(kl), Some(kr)) = (cl.get_mut(k), cr.get_mut(k)) {
+                        *kl = l;
+                        *kr = r;
                     }
-                }
-                let (kl, kr) = (*kl, *kr);
+                });
+            let mut stats = ChunkStats::default();
+            for ((frame, &kl), &kr) in chunk.iter_mut().zip(cl.iter()).zip(cr.iter()) {
                 if kl != 0.0 {
                     frame[0] = sanitize(frame[0] + kl).clamp(-1.0, 1.0);
                 }
