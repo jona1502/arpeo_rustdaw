@@ -1,10 +1,11 @@
 //! Takes und Comp auf der Song Seite (ADR 0038): die Loop Aufnahme legt Gruppen an.
 
 use gpui::Context;
-use rustdaw_model::Tick;
+use rustdaw_model::{TakeGroupId, TakeId, Tick, TrackId};
 
 use super::{SongEvent, SongPage};
 use crate::history::Edit;
+use crate::song::comp_edit::CompEdit;
 use crate::song::import::Probed;
 use crate::song::loop_takes::LoopTiming;
 use crate::song::record_takes::{LoopRecording, plan_loop_recording};
@@ -52,3 +53,47 @@ impl SongPage {
         true
     }
 }
+
+impl SongPage {
+    /// Ob die Take Zeilen der Spur offen sind, `None` ohne Takes.
+    pub(super) fn takes_menu_state(&self, track: TrackId) -> Option<bool> {
+        let _ = track;
+        None
+    }
+
+    /// Klappt die Take Zeilen auf oder zu.
+    pub fn toggle_takes(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let _ = (track, cx);
+    }
+
+    /// "Comp auflösen".
+    pub fn dissolve_comp(&mut self, track: TrackId, group: TakeGroupId, cx: &mut Context<Self>) {
+        let _ = (track, group, cx);
+    }
+
+    /// "Take löschen".
+    pub fn delete_take(
+        &mut self,
+        track: TrackId,
+        group: TakeGroupId,
+        take: TakeId,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = (track, group, take, cx);
+    }
+
+    /// "Take als eigene Spur".
+    pub fn take_as_track(
+        &mut self,
+        track: TrackId,
+        group: TakeGroupId,
+        take: TakeId,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = (track, group, take, cx);
+    }
+}
+
+#[cfg(test)]
+#[path = "takes_tests.rs"]
+mod tests;

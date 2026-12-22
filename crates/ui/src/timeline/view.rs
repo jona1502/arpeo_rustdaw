@@ -41,7 +41,9 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, anchored, deferred, div, px,
 };
-use rustdaw_model::{AutoLane, ClipId, LaneId, Project, Rgb, SectionId, Tick, TrackId};
+use rustdaw_model::{
+    AutoLane, ClipId, LaneId, Project, Rgb, SectionId, TakeGroup, TakeGroupId, Tick, TrackId,
+};
 use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
@@ -98,6 +100,7 @@ use crate::design::{FONT_LABEL, FONT_SMALL};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::clip_load::ClipLoads;
+use crate::song::comp_edit::CompKind;
 use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
@@ -110,6 +113,7 @@ mod fade;
 mod gain;
 mod looping;
 mod markers;
+mod takes;
 mod tempolane;
 mod tools;
 mod transients;
@@ -175,6 +179,23 @@ pub enum TimelineEvent {
     /// Eintrag "Einfügen" im Clip Menü. Der Besitzer kennt die gewählte Spur und ruft
     /// [`TimelineView::paste_clipboard`].
     PasteRequest,
+    /// Das Comp einer Take Gruppe wurde in den Take Zeilen geändert (ADR 0038). Die Zeitleiste
+    /// ändert nichts selbst, der Besitzer baut den Edit.
+    Comp {
+        /// Die Spur der Gruppe.
+        track: TrackId,
+        /// Die Gruppe, wie sie sein soll.
+        group: Box<TakeGroup>,
+        /// Art der Änderung.
+        kind: CompKind,
+    },
+    /// Eintrag "Comp auflösen" im Clip Menü.
+    DissolveComp {
+        /// Die Spur der Gruppe.
+        track: TrackId,
+        /// Die Gruppe.
+        group: TakeGroupId,
+    },
     /// Mehrere Clips wurden gemeinsam bewegt, kopiert oder gelöscht, ein Schritt für die
     /// Historie. Sonst wie [`TimelineEvent::Edit`], bei Kopien folgt ein
     /// [`TimelineEvent::Select`] auf den Hauptclip.
@@ -1974,6 +1995,7 @@ impl TimelineView {
                 self.quantize_clips(&clips, cx);
             }
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
+            ClipMenuItem::DissolveComp => {}
             ClipMenuItem::Copy if multi => self.copy_selection(),
             ClipMenuItem::Copy => self.copy_to_clipboard(&[clip]),
             ClipMenuItem::Cut if multi => self.cut_selection(cx),

@@ -621,6 +621,8 @@ impl ShellState {
 
 mod export;
 mod record;
+#[cfg(test)]
+mod takes_tests;
 
 /// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(16);

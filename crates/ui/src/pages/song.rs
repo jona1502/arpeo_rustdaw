@@ -2090,6 +2090,7 @@ impl SongPage {
                 cx.emit(SongEvent::DetectTempo(path));
             }
             TimelineEvent::AlignClips { clips } => cx.emit(SongEvent::AlignRequest(clips.clone())),
+            TimelineEvent::Comp { .. } | TimelineEvent::DissolveComp { .. } => {}
             TimelineEvent::StretchClip { clip } => {
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 let name = clip_name(&self.project, *clip);

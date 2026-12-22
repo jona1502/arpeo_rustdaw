@@ -66,6 +66,11 @@ impl LanesShown {
         self.master
     }
 
+    /// Klappt die Take Zeilen auf (ADR 0038).
+    pub fn show_takes(&mut self, track: TrackId) {
+        let _ = track;
+    }
+
     /// Vergisst Spuren, die es im Projekt nicht mehr gibt.
     pub fn retain_existing(&mut self, project: &Project) {
         self.tracks.retain(|id| project.track(*id).is_some());
