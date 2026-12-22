@@ -435,7 +435,294 @@ impl Shell {
 
 /// Der Ablauf zu einem Befehl.
 async fn run(this: &WeakEntity<Shell>, command: FileCommand, cx: &mut AsyncWindowContext) {
-    let _ = (this, command, cx);
+    match command {
+        FileCommand::Save => {
+            save(this, false, cx).await;
+        }
+        FileCommand::SaveAs => {
+            save(this, true, cx).await;
+        }
+        FileCommand::New => replace_with(this, loaded(empty_project()), cx).await,
+        FileCommand::Demo => replace_with(this, loaded(demo_project()), cx).await,
+        FileCommand::Open(path) => open(this, path, cx).await,
+        FileCommand::Close => {
+            if confirm_discard(this, cx).await {
+                flush_release(this, cx).await;
+                this.update_in(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+        }
+    }
+}
+
+/// Meldet einen Fehler in einem Fenster und wartet, bis es zu ist.
+async fn alert(cx: &mut AsyncWindowContext, level: PromptLevel, message: &str, detail: &str) {
+    cx.prompt(level, message, Some(detail), &[PromptButton::ok("OK")])
+        .await
+        .ok();
+}
+
+/// Fragt bei ungespeicherten Änderungen: speichern, verwerfen oder abbrechen. `true`, wenn der
+/// Stand weg darf.
+async fn confirm_discard(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
+    let Ok((unsaved, name)) = this.update(cx, |shell, cx| {
+        (shell.is_unsaved(cx), shell.chrome.project_name.clone())
+    }) else {
+        return false;
+    };
+    if !unsaved {
+        return true;
+    }
+    let answer = cx
+        .prompt(
+            PromptLevel::Warning,
+            &format!("Änderungen an „{name}“ speichern?"),
+            Some("Ohne Speichern gehen sie verloren."),
+            &[
+                PromptButton::ok("Speichern"),
+                PromptButton::new("Verwerfen"),
+                PromptButton::cancel("Abbrechen"),
+            ],
+        )
+        .await;
+    match answer {
+        Ok(0) => save(this, false, cx).await,
+        Ok(1) => true,
+        _ => false,
+    }
+}
+
+/// Entfernt die alten Dateien eines Verschiebens sofort.
+async fn flush_release(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
+    let Ok(Some((store, release))) = this.update(cx, |shell, _| {
+        let release = shell.files.release.take();
+        release.map(|(release, _)| (shell.files.store.clone(), release))
+    }) else {
+        return;
+    };
+    cx.background_spawn(async move { store.release(&release) })
+        .await;
+}
+
+/// Neues Projekt oder Demo.
+async fn replace_with(this: &WeakEntity<Shell>, project: Project, cx: &mut AsyncWindowContext) {
+    if !confirm_discard(this, cx).await {
+        return;
+    }
+    flush_release(this, cx).await;
+    let Ok(store) = this.update(cx, |shell, _| shell.files.store.clone()) else {
+        return;
+    };
+    cx.background_spawn(async move { store.start_new() }).await;
+    let document = ProjectDocument {
+        project,
+        assets: Vec::new(),
+        inserts: Vec::new(),
+        master_volume_db: 0.0,
+    };
+    this.update_in(cx, |shell, window, cx| {
+        shell.apply_document(&document, Vec::new(), None, window, cx);
+    })
+    .ok();
+}
+
+/// Öffnet ein Projekt: erst lesen, dann erst fragen, ob der alte Stand weg darf.
+async fn open(this: &WeakEntity<Shell>, path: Option<PathBuf>, cx: &mut AsyncWindowContext) {
+    let chosen = match path {
+        Some(path) => path,
+        None => {
+            let Ok(paths) = cx.update(|_, cx| {
+                cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Öffnen".into()),
+                })
+            }) else {
+                return;
+            };
+            match paths.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => path,
+                    None => return,
+                },
+                Ok(Err(e)) => {
+                    let detail = e.to_string();
+                    alert(cx, PromptLevel::Critical, "Keine Dateiauswahl", &detail).await;
+                    return;
+                }
+                _ => return,
+            }
+        }
+    };
+    let Ok((store, probe)) = this.update(cx, |shell, cx| {
+        (
+            shell.files.store.clone(),
+            shell.song_page.read(cx).audio_probe(),
+        )
+    }) else {
+        return;
+    };
+    let reading = cx.background_spawn(async move {
+        let opened = store.load(&chosen)?;
+        let paths: Vec<PathBuf> = opened
+            .document
+            .assets
+            .iter()
+            .map(|a| a.path.clone())
+            .collect();
+        let probed = probe_files(probe.as_ref(), &paths);
+        Ok::<_, String>((opened, probed))
+    });
+    let (opened, probed) = match reading.await {
+        Ok(read) => read,
+        Err(e) => {
+            alert(cx, PromptLevel::Critical, "Öffnen fehlgeschlagen", &e).await;
+            return;
+        }
+    };
+    if !confirm_discard(this, cx).await {
+        return;
+    }
+    flush_release(this, cx).await;
+    let Opened {
+        file,
+        document,
+        repairs,
+        missing,
+    } = opened;
+    let applied = this.update_in(cx, |shell, window, cx| {
+        // Während des Dialogs kann eine Aufnahme oder ein Import begonnen haben.
+        if let Some(reason) = shell.blocked(&FileCommand::Open(None), cx) {
+            shell.say(reason, cx);
+            return false;
+        }
+        shell.files.store.adopt(&file);
+        shell.apply_document(&document, probed, Some(file.clone()), window, cx);
+        shell.remember_recent(&file);
+        true
+    });
+    if !matches!(applied, Ok(true)) {
+        return;
+    }
+    if !missing.is_empty() {
+        let lines: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
+        let detail = format!(
+            "Die Clips bleiben im Projekt, sind aber stumm:\n{}",
+            listing(&lines)
+        );
+        alert(cx, PromptLevel::Warning, "Audiodateien fehlen", &detail).await;
+    }
+    if !repairs.is_empty() {
+        let detail = listing(&repairs);
+        let message = "Beim Öffnen wurde die Datei repariert";
+        alert(cx, PromptLevel::Warning, message, &detail).await;
+    }
+}
+
+/// Speichert, mit Dialog bei `save_as` oder wenn es noch keine Datei gibt. `true`, wenn der
+/// Stand jetzt auf der Platte ist.
+async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowContext) -> bool {
+    let Ok((store, current, name)) = this.update(cx, |shell, _| {
+        (
+            shell.files.store.clone(),
+            shell.files.file.clone(),
+            shell.chrome.project_name.clone(),
+        )
+    }) else {
+        return false;
+    };
+    let file = match current.clone() {
+        Some(file) if !save_as => file,
+        current => {
+            let blocked = this.update(cx, |shell, cx| {
+                let reason = shell.blocked(&FileCommand::SaveAs, cx);
+                if let Some(reason) = reason {
+                    shell.say(reason, cx);
+                }
+                reason.is_some()
+            });
+            if !matches!(blocked, Ok(false)) {
+                return false;
+            }
+            // Der Projekt Ordner liegt neben dem bisherigen, nicht darin.
+            let folder = current
+                .as_deref()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .map_or_else(|| store.folder(), Path::to_path_buf);
+            let Ok(chosen) = cx.update(|_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else {
+                return false;
+            };
+            let chosen = match chosen.await {
+                Ok(Ok(Some(chosen))) => chosen,
+                Ok(Err(e)) => {
+                    let detail = e.to_string();
+                    alert(cx, PromptLevel::Critical, "Keine Dateiauswahl", &detail).await;
+                    return false;
+                }
+                _ => return false,
+            };
+            let checking = store.clone();
+            let target = cx
+                .background_spawn(async move { checking.target(&chosen, current.as_deref()) })
+                .await;
+            let target = match target {
+                Ok(target) => target,
+                Err(e) => {
+                    alert(cx, PromptLevel::Critical, "Speichern geht dort nicht", &e).await;
+                    return false;
+                }
+            };
+            if let Some(question) = &target.question {
+                let answer = cx
+                    .prompt(
+                        PromptLevel::Warning,
+                        question,
+                        Some(&target.file.display().to_string()),
+                        &[
+                            PromptButton::new("Überschreiben"),
+                            PromptButton::cancel("Abbrechen"),
+                        ],
+                    )
+                    .await;
+                if !matches!(answer, Ok(0)) {
+                    return false;
+                }
+            }
+            target.file
+        }
+    };
+    // Ein älteres Verschieben erst abschließen.
+    flush_release(this, cx).await;
+    let Ok(request) = this.update(cx, |shell, cx| {
+        shell.files.saving = true;
+        shell.save_request(file.clone(), cx)
+    }) else {
+        return false;
+    };
+    let writing = store.clone();
+    let result = cx
+        .background_spawn(async move { writing.save(&request) })
+        .await;
+    let done = this.update(cx, |shell, cx| {
+        shell.files.saving = false;
+        match result {
+            Ok(saved) => {
+                shell.finish_save(saved, file, cx);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    });
+    match done {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            alert(cx, PromptLevel::Critical, "Speichern fehlgeschlagen", &e).await;
+            false
+        }
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]
