@@ -96,6 +96,12 @@ pub const VIEW_TOGGLE_THEME: CommandId = CommandId("view.toggle_theme");
 pub const EDIT_UNDO: CommandId = CommandId("edit.undo");
 /// Kennung: zurückgenommene Änderung wiederholen.
 pub const EDIT_REDO: CommandId = CommandId("edit.redo");
+/// Befehl: die gewählten Clips ausschneiden.
+pub const EDIT_CUT: CommandId = CommandId("edit.cut");
+/// Befehl: die gewählten Clips kopieren.
+pub const EDIT_COPY: CommandId = CommandId("edit.copy");
+/// Befehl: die kopierten Clips am Abspielkopf einfügen.
+pub const EDIT_PASTE: CommandId = CommandId("edit.paste");
 /// Kennung: Edit Modus Grid (Clips rasten auf das Snap Raster).
 pub const EDIT_MODE_GRID: CommandId = CommandId("edit.mode_grid");
 /// Kennung: Edit Modus Slip (Clips frei ablegen).
@@ -707,6 +713,18 @@ mod tests {
         );
         assert_eq!(mixer.category, "Ansicht");
         assert_eq!(piano.category, "Ansicht");
+    }
+
+    #[test]
+    fn default_registry_has_cut_copy_and_paste() {
+        let r = default_registry();
+        for id in [EDIT_CUT, EDIT_COPY, EDIT_PASTE] {
+            let info = r.get(id).expect("Befehl");
+            // Die Kürzel bindet die Song Seite, im Shell Kontext nähmen sie der Piano Roll
+            // die Tasten weg.
+            assert!(info.default_keys.is_empty());
+            assert_eq!(info.category, "Bearbeiten");
+        }
     }
 
     #[test]
