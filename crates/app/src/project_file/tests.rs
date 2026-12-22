@@ -550,3 +550,46 @@ fn older_versions_run_through_every_step() {
         Err(ProjectFileError::Damaged(_))
     ));
 }
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn markers_input_and_frozen_state_survive_the_round_trip() {
+    let mut p = Project::new("x");
+    let mut track = Track::new(p.next_track_id(), "a", Rgb(0, 0, 0), TrackKind::Audio);
+    track.input = Some(rustdaw_model::InputChannels::Mono(1));
+    track.frozen = Some(rustdaw_model::FrozenTrack {
+        path: "/proj/Audio Files/a_frozen.wav".into(),
+        hash: u64::MAX,
+        bpm: 96.3,
+        frames: 48_000,
+        sample_rate: 48_000,
+    });
+    p.tracks.push(track);
+    p.markers.add(Tick(960));
+    p.markers.add(Tick(0));
+    let doc = ProjectDocument {
+        project: p,
+        ..ProjectDocument::default()
+    };
+    let text = encode(&doc, &root()).expect("encode");
+    assert!(text.contains(r#""Audio Files/a_frozen.wav""#), "{text}");
+    let loaded = decode(text.as_bytes(), &root()).expect("decode");
+    assert_eq!(loaded.repairs, []);
+    assert_eq!(loaded.document, doc);
+    let escaping = text.replace("Audio Files/a_frozen.wav", "../a_frozen.wav");
+    assert!(matches!(
+        decode(escaping.as_bytes(), &root()),
+        Err(ProjectFileError::Damaged(_))
+    ));
+}
+
+#[test]
+fn a_version_1_file_without_the_new_fields_still_loads() {
+    let doc = decode(FIXTURE_V1.as_bytes(), &root())
+        .expect("fixture")
+        .document;
+    assert!(doc.project.markers.all().is_empty());
+    for t in &doc.project.tracks {
+        assert_eq!((t.input, &t.frozen), (None, &None));
+    }
+}

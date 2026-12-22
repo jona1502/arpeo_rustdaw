@@ -1,4 +1,5 @@
 use super::*;
+use crate::MarkerId;
 use crate::{
     AutoLane, AutoMode, AutoPoint, AutoTarget, Clip, ClipContent, Fades, InsertValues, Note,
     PointCurve, Project, Rgb, Send, Track, TrackKind,
@@ -244,4 +245,47 @@ fn id_counters_continue_above_the_highest_used_id() {
     assert_eq!(doc.project.next_lane_id(), LaneId(9));
     assert_eq!(doc.project.next_section_id(), SectionId(4));
     assert_eq!(doc.next_asset_id(), AssetId(6));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn markers_on_one_tick_are_tidied_and_bad_ones_rejected() {
+    let mut doc = document();
+    let marker = |id, tick| format!(r#"{{"id":{id},"name":"m","tick":{tick}}}"#);
+    let markers = |list: &[String]| -> crate::Markers {
+        serde_json::from_str(&format!(r#"{{"items":[{}]}}"#, list.join(","))).expect("markers")
+    };
+    doc.project.markers = markers(&[marker(4, 960), marker(1, 0), marker(2, 960)]);
+    assert_eq!(doc.repair(), [Repair::Marker(MarkerId(2))]);
+    let ticks: Vec<u64> = doc.project.markers.all().iter().map(|m| m.tick.0).collect();
+    assert_eq!(ticks, [0, 960]);
+    let mut p = doc.project.clone();
+    assert_eq!(
+        p.markers.add(Tick(5)),
+        Some(MarkerId(5)),
+        "über der höchsten"
+    );
+
+    doc.project.markers = markers(&[marker(3, 0), marker(3, 960)]);
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateMarker(MarkerId(3))));
+    doc.project.markers = markers(&[marker(0, u64::MAX)]);
+    assert!(matches!(doc.check(), Err(ProjectError::OutOfRange(_))));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_frozen_state_without_audio_is_dropped_and_its_tempo_must_be_finite() {
+    let frozen = |sample_rate, bpm| crate::FrozenTrack {
+        path: "/a.wav".into(),
+        hash: 1,
+        bpm,
+        frames: 10,
+        sample_rate,
+    };
+    let mut doc = document();
+    doc.project.tracks[0].frozen = Some(frozen(0, 120.0));
+    assert_eq!(doc.repair(), [Repair::Frozen(TrackId(0))]);
+    assert_eq!(doc.project.tracks[0].frozen, None);
+    doc.project.tracks[0].frozen = Some(frozen(48_000, f32::NAN));
+    assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
 }

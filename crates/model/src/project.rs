@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{AutoLane, LaneId};
 use crate::id::{ClipId, SectionId, TrackId};
+use crate::marker::Markers;
 use crate::serde_util::slots;
 use crate::time::{TempoMap, Tick};
 use crate::track::{INSERT_SLOTS, Rgb, Slot, Track};
@@ -63,6 +64,8 @@ pub struct Project {
     pub sections: Vec<Section>,
     /// Akkorde, nicht notwendig sortiert.
     pub chords: Vec<ChordMark>,
+    /// Marker auf der Zeitleiste.
+    pub markers: Markers,
     /// Schleife als `[start, ende)`, `None` ohne Schleife.
     pub loop_range: Option<(Tick, Tick)>,
     /// Insert Plätze A bis J des Masters, hinter der Summe aller Spuren. Ein Projekt ohne

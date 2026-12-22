@@ -38,6 +38,10 @@ pub struct AssetId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SectionId(pub u32);
 
+/// Kennung eines Markers, im Projekt eindeutig ([`crate::Markers::add`] vergibt sie).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MarkerId(pub u32);
+
 #[cfg(test)]
 mod tests {
     use super::*;

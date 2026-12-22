@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::AutoLane;
 use crate::clip::Clip;
+use crate::frozen::FrozenTrack;
 use crate::id::TrackId;
+use crate::input::InputChannels;
 use crate::serde_util::{db, slots};
 use crate::time::Tick;
 
@@ -126,6 +128,12 @@ pub struct Track {
     /// Automation Lanes mit Zielen dieser Spur, Standard leer.
     #[serde(default)]
     pub lanes: Vec<AutoLane>,
+    /// Eingangskanäle der Aufnahme, `None` für die globale Wahl der Audio Einstellungen.
+    #[serde(default)]
+    pub input: Option<InputChannels>,
+    /// Eingefrorene Fassung der Spur (ADR 0043), `None` wenn sie live läuft.
+    #[serde(default)]
+    pub frozen: Option<FrozenTrack>,
 }
 
 impl Track {
@@ -148,6 +156,8 @@ impl Track {
             output: None,
             clips: Vec::new(),
             lanes: Vec::new(),
+            input: None,
+            frozen: None,
         }
     }
 
