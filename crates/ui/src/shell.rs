@@ -2958,9 +2958,7 @@ impl Shell {
         if self.chrome.recording && self.record_master {
             self.capturing = true;
             self.state.record_start_master();
-            if !self.state.transport.playing {
-                self.play(cx);
-            }
+            self.play_for_take(cx);
         } else if self.chrome.recording {
             if armed_audio_tracks(self.song_page.read(cx).project()).is_empty() {
                 self.status = Some((
@@ -2978,15 +2976,21 @@ impl Shell {
                     .then(|| self.song_page.read(cx).loop_range(cx))
                     .flatten();
                 self.state.record_start();
-                if !self.state.transport.playing {
-                    self.play(cx);
-                }
+                self.play_for_take(cx);
             }
         } else if self.capturing {
             self.capturing = false;
             self.state.record_stop();
         }
         cx.notify();
+    }
+
+    /// Die Wiedergabe für eine Aufnahme: startet sie, wenn sie steht. Ein schon wartendes Play
+    /// bleibt stehen, die Aufnahme wartet mit ihm (noch ein Play bräche es ab).
+    fn play_for_take(&mut self, cx: &mut Context<Self>) {
+        if !self.state.transport.playing && !self.state.play_waiting() {
+            self.play(cx);
+        }
     }
 
     /// Schaltet um, ob die Aufnahme den Master statt des Eingangs aufnimmt. Wirkt ab der
