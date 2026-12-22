@@ -307,3 +307,43 @@ fn loading_takes_the_folder_too_and_changes_nothing() {
     fs::write(t.path("leer.rustdaw"), b"kein Projekt").unwrap();
     assert!(store.load(&t.path("leer.rustdaw")).is_err());
 }
+
+#[test]
+fn files_stay_when_the_new_file_is_in_place_but_the_write_reports_an_error() {
+    let t = Tmp::new("dirsync");
+    let (store, _, take) = session(&t);
+    let root = t.path("Song");
+    fs::create_dir(&root).unwrap();
+    // Schreiben und Umbenennen gehen, erst das Sichern des Ordners scheitert (nicht lesbar).
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o300)).unwrap();
+    let file = root.join("Song.rustdaw");
+
+    let result = store.save(&request(&file, None, &[&take]));
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(result.is_err(), "nicht sicher auf der Platte");
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(written.contains("Audio Files/rec-1.wav"), "{written}");
+    let target = t.path("Song/Audio Files/rec-1.wav");
+    assert_eq!(fs::read(&target).unwrap(), b"aufnahme");
+    assert!(take.exists(), "die Quelle bleibt auch");
+}
+
+#[test]
+fn a_missing_file_of_the_session_is_reported_as_moved() {
+    let t = Tmp::new("missing-moved");
+    let (store, current, take) = session(&t);
+    let gone = current
+        .unsaved_session()
+        .unwrap()
+        .audio_files()
+        .join("weg.wav");
+    let file = t.path("Song/Song.rustdaw");
+    let saved = store.save(&request(&file, None, &[&take, &gone])).unwrap();
+    // Sonst gälte das gespeicherte Projekt in der Oberfläche sofort wieder als geändert.
+    let to = t.path("Song/Audio Files/weg.wav");
+    assert_eq!(saved.document.assets[1].path, to);
+    assert!(saved.moved.iter().any(|m| m.from == gone && m.to == to));
+    let release = saved.release.expect("die Sitzung zieht um");
+    assert!(release.moved.iter().all(|m| m.from != gone));
+}
