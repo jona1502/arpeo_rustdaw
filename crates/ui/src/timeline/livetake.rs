@@ -18,7 +18,7 @@ use super::geometry::Rect;
 use super::viewport::Viewport;
 use crate::design::CLIP_INSET_Y;
 use crate::link::LiveTake;
-use crate::song::import::shift_earlier;
+use crate::song::record_place::{Placement, TakeTiming, place};
 
 /// Obergrenze für das Auffüllen verlorener Paare in einem Stapel (eine Stunde bei 48 kHz), damit
 /// ein fehlerhafter Wert den Speicher nicht sprengt.
@@ -32,6 +32,8 @@ pub type Column = (f32, f32, f32);
 pub struct LiveRecording {
     raw_start: Tick,
     lead_micros: u64,
+    /// Wartezeit vor dem Lauf, `None`, solange die Position noch steht.
+    wait_micros: Option<u64>,
     sample_rate: u32,
     frames_per_peak: u32,
     peaks: Vec<(f32, f32)>,
@@ -45,6 +47,7 @@ impl LiveRecording {
         let mut live = Self {
             raw_start: first.start,
             lead_micros: first.lead_micros,
+            wait_micros: first.wait_micros,
             sample_rate: first.sample_rate.max(1),
             frames_per_peak: first.frames_per_peak.max(1),
             peaks: Vec::new(),
@@ -57,6 +60,11 @@ impl LiveRecording {
     /// Hängt einen Stapel an. Verlorene Paare werden mit Stille aufgefüllt, damit der Rest an
     /// seinem Platz bleibt.
     pub fn apply(&mut self, batch: &LiveTake) {
+        // Bis die Position läuft, ist der Beginn noch offen.
+        if batch.wait_micros.is_some() {
+            self.raw_start = batch.start;
+            self.wait_micros = batch.wait_micros;
+        }
         let lost = usize::try_from(batch.lost).unwrap_or(usize::MAX);
         self.peaks.resize(
             self.peaks.len().saturating_add(lost.min(MAX_FILL)),
@@ -75,13 +83,30 @@ impl LiveRecording {
         self.peaks.is_empty()
     }
 
+    /// Platz der Datei wie in `finish_recording`.
+    fn placement(&self, project: &Project) -> Placement {
+        place(
+            project,
+            TakeTiming {
+                start: self.raw_start,
+                lead_micros: self.lead_micros,
+                wait_micros: self.wait_micros.unwrap_or(0),
+            },
+        )
+    }
+
     /// Beginn und Ende des Clips auf der Zeitleiste: der um den Latenzausgleich verschobene
-    /// Beginn (wie in `finish_recording`) und das Ende der bisher aufgenommenen Frames.
+    /// Beginn (wie in `finish_recording`) und das Ende der bisher aufgenommenen Frames. Solange
+    /// die Position steht (Vorzähler, Laden), ist er leer.
     pub fn span(&self, project: &Project) -> (Tick, Tick) {
         let map = &project.tempo_map;
-        let start = shift_earlier(project, self.raw_start, self.lead_micros as f64 / 1e6);
-        let end_s = map.tick_to_seconds(start) + self.seconds(self.peaks.len() as f64);
-        (start, map.seconds_to_tick(end_s).max(start))
+        let at = self.placement(project);
+        if self.wait_micros.is_none() {
+            return (at.start, at.start);
+        }
+        let shown = (self.seconds(self.peaks.len() as f64) - at.skip_seconds).max(0.0);
+        let end_s = map.tick_to_seconds(at.start) + shown;
+        (at.start, map.seconds_to_tick(end_s).max(at.start))
     }
 
     /// Der Teil von [`Self::span`] im Punch Bereich, `None` ohne Punch oder ohne Überschneidung.
@@ -109,7 +134,12 @@ impl LiveRecording {
         let col_px = col_px.max(0.5);
         let map = &project.tempo_map;
         let (start, end) = self.span(project);
+        if end <= start {
+            return Vec::new();
+        }
         let start_s = map.tick_to_seconds(start);
+        // So weit in der Datei beginnt der Clip.
+        let skip = self.placement(project).skip_seconds;
         let pair_s = self.seconds(1.0);
         let n = self.peaks.len();
         let x_end = viewport.tick_to_x(end) as f32;
@@ -121,8 +151,8 @@ impl LiveRecording {
         while x < to_x && x < x_end {
             let t0 = map.tick_to_seconds(viewport.x_to_tick(f64::from(x)));
             let t1 = map.tick_to_seconds(viewport.x_to_tick(f64::from(x + col_px)));
-            let first = (((t0 - start_s) / pair_s).floor().max(0.0) as usize).min(n);
-            let last = (((t1 - start_s) / pair_s).ceil().max(0.0) as usize)
+            let first = ((((t0 - start_s).max(0.0) + skip) / pair_s).floor() as usize).min(n);
+            let last = ((((t1 - start_s).max(0.0) + skip) / pair_s).ceil() as usize)
                 .max(first + 1)
                 .min(n);
             if let Some(window) = self.peaks.get(first..last).filter(|w| !w.is_empty()) {
@@ -213,7 +243,10 @@ mod tests {
         // 3 ms Eingabe plus 10 ms Ausgabe.
         let live = LiveRecording::new(&batch(4 * SEC, 13_000, vec![(0.0, 0.1); 10], 0), None);
         let (start, _) = live.span(&p);
-        assert_eq!(start, shift_earlier(&p, Tick(4 * SEC), 0.013));
+        assert_eq!(
+            start,
+            crate::song::import::shift_earlier(&p, Tick(4 * SEC), 0.013)
+        );
         assert!(start < Tick(4 * SEC));
     }
 

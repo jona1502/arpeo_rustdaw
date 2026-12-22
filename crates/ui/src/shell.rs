@@ -98,6 +98,7 @@ use crate::song::align::{TempoAlignEdit, align_status, differing_tempi};
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
+use crate::song::page_logic::recording_not_played_status;
 use crate::song::publish::{SongFeed, SongKey, SongSink};
 use crate::song::record_place::TakeTiming;
 use crate::song::track_manage_view::RenameTrack;
@@ -3038,16 +3039,23 @@ impl Shell {
             };
             match take.path {
                 Some(path) => {
+                    let Some(wait_micros) = take.wait_micros else {
+                        self.song_page
+                            .update(cx, |page, cx| page.clear_live_take(cx));
+                        let text = recording_not_played_status(&path);
+                        self.status = Some((text.into(), Instant::now()));
+                        continue;
+                    };
                     match take.landing {
                         Landing::Armed => self.song_page.update(cx, |page, cx| {
-                            let times = (take.lead_micros, take.wait_micros.unwrap_or(0));
+                            let times = (take.lead_micros, wait_micros);
                             page.import_recording(path, take.start, times, punch, cx)
                         }),
                         Landing::NewTrackStarting(name) => self.song_page.update(cx, |page, cx| {
                             let anchor = Anchor::Take(TakeTiming {
                                 start: take.start,
                                 lead_micros: take.lead_micros,
-                                wait_micros: take.wait_micros.unwrap_or(0),
+                                wait_micros,
                             });
                             page.import_on_new_track(path, anchor, name, cx);
                         }),

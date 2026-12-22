@@ -35,14 +35,18 @@ impl From<Tick> for Placement {
     }
 }
 
-/// Der Platz der Datei zu `timing`.
+/// Der Platz der Datei zu `timing`. Der Clip beginnt um den Latenzausgleich vor dem Start der
+/// Wiedergabe. Was die Datei davor hat, bleibt in ihr: die Wartezeit vor dem Lauf, und am
+/// Songanfang auch der Teil des Latenzausgleichs, der vor Tick 0 läge. So zählt die Latenz genau
+/// einmal.
 #[must_use]
 pub fn place(project: &Project, timing: TakeTiming) -> Placement {
-    Placement::from(shift_earlier(
-        project,
-        timing.start,
-        timing.lead_micros as f64 / 1e6,
-    ))
+    let lead = timing.lead_micros as f64 / 1e6;
+    let before_song = (lead - project.tempo_map.tick_to_seconds(timing.start)).max(0.0);
+    Placement {
+        start: shift_earlier(project, timing.start, lead),
+        skip_seconds: timing.wait_micros as f64 / 1e6 + before_song,
+    }
 }
 
 #[cfg(test)]
