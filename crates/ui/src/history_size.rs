@@ -45,7 +45,7 @@ pub fn clip_heap(clip: &Clip) -> usize {
 }
 
 /// Heap einer Take Gruppe: Takes samt Namen und das Comp.
-fn take_group_heap(group: &TakeGroup) -> usize {
+pub fn take_group_heap(group: &TakeGroup) -> usize {
     std::mem::size_of_val(group.takes.as_slice())
         + group.takes.iter().map(|t| t.name.len()).sum::<usize>()
         + std::mem::size_of_val(group.comp.as_slice())
