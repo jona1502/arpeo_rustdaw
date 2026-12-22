@@ -10,7 +10,7 @@
 //! `Event::Position { tick, plan }`. Der Audio Thread selbst sendet keine Ereignisse.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 /// Position der Wiedergabe in Ticks, mit der Kennung des Plans.
 ///
@@ -30,6 +30,10 @@ struct Cell {
     plan: AtomicU32,
     /// Frame im Abgriff, in dem `tick` klingt (siehe [`TapAnchor`]).
     frame: AtomicU64,
+    /// Ob die Position lief, Frames des Stehens und Tick des Laufbeginns (siehe [`Motion`]).
+    moving: AtomicBool,
+    held: AtomicU64,
+    from: AtomicU64,
 }
 
 /// Songposition samt der Stelle im Abgriff des Masters, an der sie klingt.
@@ -41,6 +45,24 @@ struct Cell {
 pub struct TapAnchor {
     pub tick: u64,
     pub frame: u64,
+}
+
+/// Songposition samt der Auskunft, ob sie läuft: eine Aufnahme schreibt schon, während Vorzähler
+/// oder Laden die Position noch halten (ADR 0027, Nachtrag Vorzähler). Alle Werte stammen aus
+/// demselben Block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Motion {
+    /// Wie [`SongPosition::tick`].
+    pub tick: u64,
+    /// Wie [`TapAnchor::frame`].
+    pub frame: u64,
+    /// Ob die Position am Ende des Blocks lief (nicht bei Stop, Vorzähler oder ohne Plan).
+    pub moving: bool,
+    /// Frames seit dem Anlegen der Engine, in denen die Position stand. Die Differenz zweier
+    /// Werte ist die Zeit, die dazwischen ohne Fortschritt im Song verging.
+    pub held: u64,
+    /// Tick, an dem der letzte Lauf begann.
+    pub from: u64,
 }
 
 /// Lesezugriff auf die Songposition, fuer jeden Thread. Klonen kopiert nur den `Arc`.
@@ -62,6 +84,23 @@ impl PositionReader {
         let plan = c.plan.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
         (c.seq.load(Ordering::Relaxed) == before).then_some(SongPosition { tick, plan })
+    }
+
+    /// Wie [`Self::try_read`], für [`Motion`]: ein Versuch ohne Warten.
+    pub fn try_motion(&self) -> Option<Motion> {
+        let c = &*self.cell;
+        let before = c.seq.load(Ordering::Acquire);
+        if before % 2 == 1 {
+            return None;
+        }
+        let motion = load_motion(c);
+        fence(Ordering::Acquire);
+        (c.seq.load(Ordering::Relaxed) == before).then_some(motion)
+    }
+
+    /// Wie [`Self::read`], für [`Motion`].
+    pub fn motion(&self) -> Motion {
+        self.consistent(load_motion)
     }
 
     /// Liest Tick und Stelle im Abgriff als zusammengehoeriges Paar, wartet wie [`Self::read`]
@@ -97,6 +136,16 @@ impl PositionReader {
                 return value;
             }
         }
+    }
+}
+
+fn load_motion(c: &Cell) -> Motion {
+    Motion {
+        tick: c.tick.load(Ordering::Relaxed),
+        frame: c.frame.load(Ordering::Relaxed),
+        moving: c.moving.load(Ordering::Relaxed),
+        held: c.held.load(Ordering::Relaxed),
+        from: c.from.load(Ordering::Relaxed),
     }
 }
 
