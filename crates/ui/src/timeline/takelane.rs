@@ -37,8 +37,53 @@ pub enum TakeHit {
 /// Die Grenzen gelten in jeder Zeile der Gruppe.
 #[must_use]
 pub fn take_hit(group: &TakeGroup, viewport: &Viewport, x: f32, y: f32) -> Option<TakeHit> {
-    let _ = (group, viewport, x, y);
-    None
+    let at = |t: Tick| viewport.tick_to_x(t) as f32;
+    let inside = x.is_finite()
+        && y.is_finite()
+        && x >= at(group.start) - EDGE_PX
+        && x <= at(group.end()) + EDGE_PX;
+    if !inside {
+        return None;
+    }
+    let comp = group.playable_comp();
+    let touches_previous =
+        |i: usize| i > 0 && comp.get(i - 1).map(|p| p.end()) == comp.get(i).map(|s| s.start);
+    let mut nearest: Option<(f32, TakeHit)> = None;
+    let mut offer = |edge: f32, hit: TakeHit| {
+        let distance = (x - edge).abs();
+        if distance <= EDGE_PX && nearest.is_none_or(|(d, _)| distance < d) {
+            nearest = Some((distance, hit));
+        }
+    };
+    for (index, s) in comp.iter().enumerate() {
+        // Der Griff der Überblendung reicht so weit wie sie selbst.
+        if y < FADE_STRIP_H && touches_previous(index) {
+            let half = (s.fade_in.0 as f64 * viewport.px_per_tick() / 2.0) as f32;
+            if (x - at(s.start)).abs() <= half.max(EDGE_PX) {
+                return Some(TakeHit::Crossfade { index });
+            }
+        }
+        offer(
+            at(s.start),
+            TakeHit::Edge {
+                index,
+                side: Side::Start,
+            },
+        );
+        if !touches_previous(index + 1) {
+            offer(
+                at(s.end()),
+                TakeHit::Edge {
+                    index,
+                    side: Side::End,
+                },
+            );
+        }
+    }
+    if let Some((_, hit)) = nearest {
+        return Some(hit);
+    }
+    (x >= at(group.start) && x <= at(group.end())).then_some(TakeHit::Body)
 }
 
 /// Ein laufender Zug in einer Take Zeile.
@@ -81,17 +126,37 @@ impl TakeDrag {
     /// Beginnt den Zug für den Treffer `hit` bei `tick`.
     #[must_use]
     pub fn begin(group: &TakeGroup, hit: TakeHit, tick: Tick) -> Self {
-        let _ = (group, hit);
-        Self::Range {
-            anchor: tick,
-            current: tick,
-            moved: false,
+        match hit {
+            TakeHit::Body => Self::Range {
+                anchor: tick,
+                current: tick,
+                moved: false,
+            },
+            TakeHit::Edge { index, side } => Self::Edge {
+                index,
+                side,
+                current: tick,
+                moved: false,
+            },
+            TakeHit::Crossfade { index } => Self::Crossfade {
+                index,
+                boundary: group.playable_comp().get(index).map_or(tick, |s| s.start),
+                current: tick,
+                moved: false,
+            },
         }
     }
 
     /// Nimmt eine neue Stelle auf. `far`: der Zeiger hat die Klickschwelle verlassen.
     pub fn update(&mut self, tick: Tick, far: bool) {
-        let _ = (tick, far);
+        match self {
+            Self::Range { current, moved, .. }
+            | Self::Edge { current, moved, .. }
+            | Self::Crossfade { current, moved, .. } => {
+                *current = tick;
+                *moved |= far;
+            }
+        }
     }
 
     /// Die Gruppe, wie sie beim Loslassen wäre. `snap` rastet Grenzen und Bereiche ein, `fade`
@@ -106,14 +171,48 @@ impl TakeDrag {
         fade: Tick,
         min_len: Tick,
     ) -> TakeGroup {
-        let _ = (take, snap(Tick::ZERO), fade, min_len);
-        group.clone()
+        match *self {
+            Self::Range {
+                anchor,
+                moved: false,
+                ..
+            } => put_at(group, take, anchor, fade),
+            Self::Range {
+                anchor, current, ..
+            } => put_range(
+                group,
+                take,
+                snap(anchor.min(current)),
+                snap(anchor.max(current)),
+                fade,
+            ),
+            Self::Edge {
+                index,
+                side,
+                current,
+                moved: true,
+            } => move_edge(group, index, side, snap(current), min_len),
+            Self::Crossfade {
+                index,
+                boundary,
+                current,
+                moved: true,
+            } => {
+                let half = current.0.abs_diff(boundary.0);
+                set_crossfade(group, index, Tick(half.saturating_mul(2)))
+            }
+            Self::Edge { .. } | Self::Crossfade { .. } => group.clone(),
+        }
     }
 
     /// Die Art des Edits, den der Zug ergibt.
     #[must_use]
     pub fn kind(&self) -> CompKind {
-        CompKind::Select
+        match self {
+            Self::Range { .. } => CompKind::Select,
+            Self::Edge { .. } => CompKind::Boundary,
+            Self::Crossfade { .. } => CompKind::Crossfade,
+        }
     }
 }
 
@@ -163,7 +262,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_boundary_has_a_fade_strip_above_and_a_move_zone_below() {
         let (g, v) = (group(), viewport());
         assert_eq!(
@@ -202,7 +300,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_click_swaps_the_piece_and_a_drag_takes_the_snapped_range() {
         let g = group();
         let round = |t: Tick| Tick((t.0 + 500) / 1000 * 1000);
@@ -220,7 +317,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_an_edge_moves_it_snapped() {
         let g = group();
         let round = |t: Tick| Tick((t.0 + 500) / 1000 * 1000);
@@ -237,7 +333,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dragging_the_fade_handle_sets_twice_the_distance() {
         let g = group();
         let none = |t: Tick| t;
