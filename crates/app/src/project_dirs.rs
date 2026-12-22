@@ -131,8 +131,9 @@ pub fn create_session(unsaved: &Path, unix_secs: u64) -> std::io::Result<Project
     unreachable!("die Schleife endet nur mit return")
 }
 
-/// Hat der Ordner `Audio Files` mindestens eine Datei (auch in Unterordnern)?
-fn has_audio(session: &Path) -> bool {
+/// Hat die Sitzung mindestens eine Datei in `Audio Files` oder `Bounced Files` (auch in
+/// Unterordnern)? Exporte sind das Einzige, was man nie wieder verlieren darf.
+fn has_files(session: &Path) -> bool {
     fn any_file(dir: &Path) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return false;
@@ -143,12 +144,15 @@ fn has_audio(session: &Path) -> bool {
             Err(_) => true,
         })
     }
-    any_file(&session.join(AUDIO_FILES))
+    [AUDIO_FILES, BOUNCED_FILES]
+        .iter()
+        .any(|d| any_file(&session.join(d)))
 }
 
-/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files`. Ausgenommen sind
-/// `current`, Ordner mit Audio (sie bleiben zur Wiederherstellung) und Ordner, die jünger als
-/// `min_age` sind. Gibt die gelöschten Ordner zurück.
+/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files` und
+/// `Bounced Files`. Ausgenommen sind `current`, Ordner mit Audio (sie bleiben zur
+/// Wiederherstellung) oder Exporten und Ordner, die jünger als `min_age` sind. Gibt die
+/// gelöschten Ordner zurück.
 pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(unsaved) else {
         return Vec::new();
@@ -157,7 +161,7 @@ pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<
     let mut removed = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path == current || !entry.file_type().is_ok_and(|t| t.is_dir()) || has_audio(&path) {
+        if path == current || !entry.file_type().is_ok_and(|t| t.is_dir()) || has_files(&path) {
             continue;
         }
         let old_enough = entry
@@ -196,6 +200,11 @@ pub fn start_session() -> Option<&'static ProjectDirs> {
 /// Der `Audio Files` Ordner der laufenden Sitzung, `None` ohne [`start_session`].
 pub fn session_audio_dir() -> Option<PathBuf> {
     SESSION.get().map(ProjectDirs::audio_files)
+}
+
+/// Der `Bounced Files` Ordner der laufenden Sitzung, `None` ohne [`start_session`].
+pub fn session_bounced_dir() -> Option<PathBuf> {
+    SESSION.get().map(ProjectDirs::bounced_files)
 }
 
 /// Der Zielordner für Audiodateien: die Sitzung, sonst `fallback` (der alte globale Ordner).
@@ -274,6 +283,20 @@ mod tests {
         assert!(current.root().is_dir(), "die laufende Sitzung bleibt");
         assert!(with_audio.root().is_dir(), "Audio bleibt");
         assert!(!empty.root().exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_sessions_with_exports() {
+        let unsaved = tmp("bounced");
+        let current = create_session(&unsaved, 1).unwrap();
+        let exported = create_session(&unsaved, 2).unwrap();
+        std::fs::write(exported.bounced_files().join("Song.wav"), b"x").unwrap();
+
+        assert!(cleanup_unused(&unsaved, current.root(), Duration::ZERO).is_empty());
+        assert!(
+            exported.root().is_dir(),
+            "ein Export wird nie mit weggeräumt"
+        );
     }
 
     #[test]

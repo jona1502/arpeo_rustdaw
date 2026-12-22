@@ -1238,6 +1238,88 @@ fn sends_with_live_level_changes_and_plan_swaps_neither_allocate_nor_free() {
 }
 
 #[test]
+fn latency_compensation_with_changing_inserts_neither_allocates_nor_frees() {
+    use rustdaw_engine::{InsertKind, InsertTarget, PlanSend, PlanTrack, PlanTrackValue};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    // Quellen 0 bis 2 auf Bus 3 (Ausgang und Sends), Effekte mit Latenz kommen und gehen auf den
+    // Quellen, dem Bus und dem Master, dazu Bypass, Plan Tausche und Live Werte.
+    let wired = |id: u32| {
+        let mut p = note_plan(id);
+        p.tracks = vec![PlanTrack::default(); 5];
+        for (i, t) in p.tracks.iter_mut().enumerate() {
+            t.inserts = Some((i + id as usize) % 5);
+        }
+        p.tracks[1].output = Some(3);
+        for (i, pre) in [(0, false), (2, true)] {
+            p.tracks[i].sends[0] = Some(PlanSend {
+                target: 3,
+                level: 0.5,
+                pre_fader: pre,
+                pan: 0.25,
+            });
+        }
+        for (i, r) in p.regions.iter_mut().enumerate() {
+            r.track = [0, 1, 2, 3][i % 4];
+        }
+        p
+    };
+    unmeasured(|| tx.set_plan(wired(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let mut allocated = 0;
+    let mut freed = 0;
+    for i in 0..400u32 {
+        unmeasured(|| {
+            let chain = (i / 3 % 5) as usize;
+            let target = if i % 13 == 0 {
+                InsertTarget::Master
+            } else {
+                InsertTarget::Plan(chain)
+            };
+            let slot = (i % 2) as usize;
+            let kind = match i % 5 {
+                0 => Some(InsertKind::Denoise),
+                1 => Some(InsertKind::Limiter),
+                2 => None,
+                _ => Some(InsertKind::Eq),
+            };
+            if i % 3 == 0 {
+                tx.send(Command::SetInsertKind { target, slot, kind })
+                    .unwrap();
+            }
+            tx.send(Command::SetInsertBypass {
+                target,
+                slot,
+                bypass: i % 7 < 3,
+            })
+            .unwrap();
+            tx.send(Command::SetPlanTrack {
+                track: (i % 3) as usize,
+                value: PlanTrackValue::SendLevel(0, (i % 4) as f32 / 4.0),
+            })
+            .unwrap();
+            if i % 29 == 0 {
+                tx.set_plan(wired(i + 2)).unwrap();
+            }
+            tx.reclaim();
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut small);
+        engine.render(&mut large);
+        allocated += allocs() - a;
+        freed += frees() - f;
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(engine.latency_samples() > 0);
+    unmeasured(|| tx.reclaim());
+}
+
+#[test]
 fn render_into_the_master_tap_neither_allocates_nor_frees() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Der Abgriff laeuft voll (Ueberlauf wird gezaehlt), wird zwischendurch geleert und am Ende
