@@ -5137,6 +5137,8 @@ dependencies = [
  "rustdaw-plugins",
  "rustdaw-protocol",
  "rustdaw-ui",
+ "serde",
+ "serde_json",
  "symphonia",
 ]
 
@@ -5170,6 +5172,9 @@ dependencies = [
 [[package]]
 name = "rustdaw-model"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "rustdaw-plugins"

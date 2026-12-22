@@ -1,0 +1,255 @@
+use super::*;
+use crate::{
+    AutoLane, AutoMode, AutoPoint, AutoTarget, Clip, ClipContent, Fades, InsertValues, Note,
+    PointCurve, Project, Rgb, Send, Track, TrackKind,
+};
+
+/// Drums (0, Audio), Hall (1, Bus), Gruppe (2, Bus).
+fn document() -> ProjectDocument {
+    let mut project = Project::new("Test");
+    for (name, kind) in [
+        ("Drums", TrackKind::Audio),
+        ("Hall", TrackKind::Bus),
+        ("Gruppe", TrackKind::Bus),
+    ] {
+        let id = project.next_track_id();
+        project
+            .tracks
+            .push(Track::new(id, name, Rgb(1, 2, 3), kind));
+    }
+    ProjectDocument {
+        project,
+        ..ProjectDocument::default()
+    }
+}
+
+fn clip(id: u32, content: ClipContent) -> Clip {
+    Clip {
+        id: ClipId(id),
+        start: Tick(0),
+        length: Tick(960),
+        offset: Tick(0),
+        name: String::new(),
+        color: None,
+        content,
+    }
+}
+
+fn midi(id: u32, pitch: u8) -> Clip {
+    clip(
+        id,
+        ClipContent::Midi {
+            notes: vec![Note {
+                start: Tick(0),
+                length: Tick(1),
+                pitch,
+                velocity: 100,
+            }],
+        },
+    )
+}
+
+fn audio(id: u32, asset: u32) -> Clip {
+    clip(
+        id,
+        ClipContent::Audio {
+            asset: AssetId(asset),
+            gain_db: 0.0,
+            fades: Fades::NONE,
+        },
+    )
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_clean_document_needs_no_repair_and_passes() {
+    let mut doc = document();
+    doc.project.tracks[0].output = Some(TrackId(2));
+    doc.project.tracks[0].sends[0] = Send {
+        target: Some(TrackId(1)),
+        ..Send::default()
+    };
+    assert_eq!(doc.repair(), []);
+    assert_eq!(doc.check(), Ok(()));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn dangling_sends_and_outputs_are_cleared() {
+    let mut doc = document();
+    doc.project.tracks[0].output = Some(TrackId(9));
+    doc.project.tracks[0].sends[3] = Send {
+        target: Some(TrackId(8)),
+        ..Send::default()
+    };
+    doc.project.tracks[2].output = Some(TrackId(0)); // kein Bus
+    assert_eq!(
+        doc.repair(),
+        [
+            Repair::Output(TrackId(0)),
+            Repair::Send {
+                track: TrackId(0),
+                slot: 3
+            },
+            Repair::Output(TrackId(2)),
+        ]
+    );
+    assert_eq!(doc.project.tracks[0].output, None);
+    assert_eq!(doc.project.tracks[0].sends[3], Send::default());
+    assert_eq!(doc.check(), Ok(()));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn lanes_notes_loops_and_insert_values_are_tidied() {
+    let mut doc = document();
+    let mut gone = AutoLane::new(LaneId(0), AutoTarget::TrackVolume(TrackId(7)));
+    gone.mode = AutoMode::Read;
+    let slot = AutoLane::new(
+        LaneId(1),
+        AutoTarget::Send {
+            track: TrackId(0),
+            slot: 10,
+        },
+    );
+    let mut kept = AutoLane::new(LaneId(2), AutoTarget::TrackPan(TrackId(0)));
+    let point = |tick, value| AutoPoint {
+        tick: Tick(tick),
+        value,
+        curve: PointCurve::Linear,
+    };
+    kept.points = vec![point(20, 2.0), point(10, 0.5), point(20, 0.25)];
+    doc.project.tracks[0].lanes = vec![gone, slot, kept];
+    doc.project.tracks[0].clips = vec![midi(0, 200)];
+    doc.project.loop_range = Some((Tick(10), Tick(10)));
+    let values = |track, slot| InsertValues {
+        track,
+        slot,
+        effect: "EQ".into(),
+        values: vec![1.0],
+    };
+    doc.inserts = vec![
+        values(None, 0),
+        values(Some(TrackId(9)), 0),
+        values(None, 10),
+    ];
+    let repairs = doc.repair();
+    assert!(repairs.contains(&Repair::Lane(LaneId(0))), "{repairs:?}");
+    assert!(repairs.contains(&Repair::Lane(LaneId(1))));
+    assert!(repairs.contains(&Repair::Note(ClipId(0))));
+    assert!(repairs.contains(&Repair::LoopRange));
+    assert_eq!(doc.inserts, [values(None, 0)]);
+    assert_eq!(doc.project.loop_range, None);
+    let lanes = &doc.project.tracks[0].lanes;
+    assert_eq!(lanes.len(), 1);
+    assert_eq!(lanes[0].points, [point(10, 0.5), point(20, 0.25)]);
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn duplicate_ids_are_an_error() {
+    let mut doc = document();
+    doc.project.tracks[2].id = TrackId(1);
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateTrack(TrackId(1))));
+
+    let mut doc = document();
+    doc.project.tracks[0].clips = vec![audio(4, 0)];
+    doc.project.tracks[1].clips = vec![audio(4, 0)];
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateClip(ClipId(4))));
+
+    let mut doc = document();
+    doc.project.tracks[0].lanes = vec![AutoLane::new(LaneId(3), AutoTarget::MasterVolume)];
+    doc.project.master_lanes = vec![AutoLane::new(LaneId(3), AutoTarget::MasterVolume)];
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateLane(LaneId(3))));
+
+    let mut doc = document();
+    let asset = crate::AssetEntry {
+        id: AssetId(1),
+        path: "/a".into(),
+    };
+    doc.assets = vec![asset.clone(), asset];
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateAsset(AssetId(1))));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn cycles_over_outputs_and_sends_are_an_error() {
+    let mut doc = document();
+    doc.project.tracks[1].output = Some(TrackId(2));
+    doc.project.tracks[2].output = Some(TrackId(1));
+    assert!(matches!(doc.check(), Err(ProjectError::RoutingCycle(_))));
+
+    let mut doc = document();
+    doc.project.tracks[1].output = Some(TrackId(2));
+    doc.project.tracks[2].sends[0] = Send {
+        target: Some(TrackId(1)),
+        ..Send::default()
+    };
+    assert!(matches!(doc.check(), Err(ProjectError::RoutingCycle(_))));
+
+    let mut doc = document();
+    doc.project.tracks[0].sends[0] = Send {
+        target: Some(TrackId(0)),
+        ..Send::default()
+    };
+    assert_eq!(doc.check(), Err(ProjectError::RoutingCycle(TrackId(0))));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn unusable_numbers_are_an_error_and_sanitizing_removes_them() {
+    let mut doc = document();
+    doc.project.tracks[0].volume_db = f32::NEG_INFINITY;
+    doc.master_volume_db = f32::NEG_INFINITY;
+    assert_eq!(doc.check(), Ok(()), "stumm ist erlaubt");
+
+    for bad in [f32::NAN, f32::INFINITY] {
+        let mut doc = document();
+        doc.project.tracks[0].volume_db = bad;
+        assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
+        doc.sanitize_numbers();
+        assert_eq!(doc.check(), Ok(()));
+        assert_eq!(doc.project.tracks[0].volume_db, 0.0);
+    }
+    let mut doc = document();
+    doc.project.tracks[0].pan = f32::NEG_INFINITY;
+    assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
+    doc.sanitize_numbers();
+    assert_eq!(doc.project.tracks[0].pan, 0.0);
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn huge_positions_and_ids_are_an_error() {
+    let mut doc = document();
+    let mut c = audio(0, 0);
+    c.start = Tick(u64::MAX - 1);
+    doc.project.tracks[0].clips = vec![c];
+    assert!(matches!(doc.check(), Err(ProjectError::OutOfRange(_))));
+
+    let mut doc = document();
+    doc.project.tracks[0].id = TrackId(u32::MAX);
+    assert_eq!(doc.check(), Err(ProjectError::IdTooLarge(u32::MAX)));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn id_counters_continue_above_the_highest_used_id() {
+    let mut doc = document();
+    doc.project.tracks[0].id = TrackId(40);
+    doc.project.tracks[0].clips = vec![audio(17, 5)];
+    doc.project.tracks[0].lanes = vec![AutoLane::new(LaneId(8), AutoTarget::TrackPan(TrackId(40)))];
+    doc.project.sections.push(crate::Section {
+        id: SectionId(3),
+        name: "A".into(),
+        start: Tick(0),
+        length: Tick(1),
+        color: Rgb(0, 0, 0),
+    });
+    doc.repair();
+    assert_eq!(doc.project.next_track_id(), TrackId(41));
+    assert_eq!(doc.project.next_clip_id(), ClipId(18));
+    assert_eq!(doc.project.next_lane_id(), LaneId(9));
+    assert_eq!(doc.project.next_section_id(), SectionId(4));
+    assert_eq!(doc.next_asset_id(), AssetId(6));
+}

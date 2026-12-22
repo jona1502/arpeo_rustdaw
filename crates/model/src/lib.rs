@@ -14,7 +14,9 @@
 #![deny(missing_docs)]
 
 mod automation;
+mod check;
 mod clip;
+mod document;
 mod id;
 mod param;
 mod project;
@@ -23,7 +25,9 @@ mod time;
 mod track;
 
 pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCurve};
+pub use check::{MAX_ID, MAX_TICK, ProjectError, Repair};
 pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
+pub use document::{AssetEntry, InsertValues, ProjectDocument};
 pub use id::{AssetId, ClipId, ParamId, SectionId, TrackId};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
 pub use project::{ChordMark, Project, Section};
