@@ -67,6 +67,15 @@ fn import_chords(analysis: &ChordAnalysis, clip: &Clip, tempo: &TempoMap, opts: 
 
 `model` (`chord.rs`): `ChordSym`, `ChordEvent`, `KeyMode`, `KeyChange`, `ChordId`, `Project::chords` und `keys`, `insert_chord`, `chord_at`, `set_key`, `key_at`, `transposed`. `ChordMark` ist entfernt. Die offenen Fragen nach dem Vorschlag entschieden: `kind: u8` mit fester Tabelle (Test in `analysis/tests/theory.rs`), nur Dur und Moll, Ereignisse mit Dauer, Akkorde hängen an der Zeitleiste. Akkorde und Tonarten klingen nicht und bauen keinen neuen Plan. Die Projektdatei hat dafür Version 2 (ADR 0056).
 
+## Umgesetzt Schritte 2 bis 4
+
+* **Umwandlung** (`ui`, `song::chord_names`): `ChordSym` zu `theory::Chord` und zurück liegt in `ui` statt in `app`, weil die Oberfläche die Namen braucht und laut TECHSTACK `analysis::theory` nutzen darf. Eine unbekannte Art bleibt unverändert und zeigt sich als `D(?200)/F#`. Die Schreibweise (Kreuze oder Been) folgt der Tonart an der Stelle.
+* **Import** (`ui`, `song::chord_import`): Die Oberfläche bekommt die Erkennung nur über ihren Bericht, deshalb liefert `app` darin jetzt auch Akkorde und Tonart als Zahlen (`chord_decode`), und die reine Import Funktion liegt in `ui`. Reihenfolge: unsichere Abschnitte (unter 0,5) und "kein Akkord" werden Lücken, Abschnitte unter einer Viertel gehen im angrenzenden Nachbarn auf (ohne Nachbarn fallen sie weg), dann rasten die inneren Grenzen auf Schlag oder Takt. Der Bereich des Clips wird ersetzt, angeschnittene Akkorde außerhalb bleiben. Die erkannte Tonart gilt ab dem Clip Anfang, hinter dem Clip wieder die vorige. Alles ist ein Schritt.
+* **Edits:** `ChordEdit` und `KeyEdit` halten die ganze Liste davor und danach (die Listen sind klein). Ein `ChordEdit` kann beim Import den `KeyEdit` mitführen.
+* **Erkannt oder im Projekt:** Es bleibt eine Spur. Akkorde des Projekts sind gefüllte, bearbeitbare Blöcke. Erkannte Akkorde der Bezugsspur erscheinen nur als gestrichelter Umriss mit "?" darunter, also in den Lücken des Projekts. Sie sind nie bearbeitbar. Ein neuer Akkord an einer erkannten Stelle schlägt den erkannten vor.
+* **Bedienung:** Oben in der Spur liegt ein Streifen für die Tonarten. Klick wählt (Strg oder Umschalt: mehrere) und zieht, an den Rändern ändert der Zug die Länge, mit Alt ohne Raster. Doppelklick legt an oder öffnet die Wahl, Rechtsklick das Menü (Löschen, Transponieren, Tonart, Schleife, Bezugsspur). Entf löscht die gewählten Akkorde. Der Zug zeigt eine Vorschau und wird beim Loslassen genau ein Edit. Der frühere Doppelklick (Bereich als Schleife) ist in das Menü gewandert. Das Panel hat "Als Akkord Spur übernehmen" mit dem Raster Schlag oder Takt.
+* "Alle transponieren" ändert die Akkorde, nicht die Tonarten.
+
 ## Folgen
 
 ### Rückwärts Kompatibilität
