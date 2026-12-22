@@ -24,6 +24,9 @@ struct FakeState {
     projects: HashMap<PathBuf, (ProjectDocument, Vec<PathBuf>)>,
     adopted: Vec<PathBuf>,
     started: usize,
+    /// Ob das Speichern alte Dateien zum späteren Entfernen zurückgibt.
+    moves: bool,
+    released: usize,
 }
 
 #[derive(Default)]
@@ -54,14 +57,20 @@ impl ProjectStore for FakeStore {
             return Err(reason);
         }
         state.saves.push(request.clone());
+        let release = state.moves.then(|| Release {
+            moved: Vec::new(),
+            folder: PathBuf::from("/sitzung"),
+        });
         Ok(Saved {
             document: request.document.clone(),
             moved: Vec::new(),
-            release: None,
+            release,
         })
     }
 
-    fn release(&self, _release: &Release) {}
+    fn release(&self, _release: &Release) {
+        self.state().released += 1;
+    }
 
     fn load(&self, chosen: &Path) -> Result<Opened, String> {
         let state = self.state();
@@ -449,4 +458,100 @@ fn saving_while_recording_only_writes_into_the_own_folder(cx: &mut TestAppContex
     assert_eq!(store.state().saves.len(), 2);
     command(&shell, cx, FileCommand::SaveAs);
     assert!(!cx.did_prompt_for_new_path());
+}
+
+// Was sich ändert, während ein Dialog oder ein Zugriff läuft.
+
+fn capture(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, _| s.capturing = true);
+}
+
+/// Führt Tasks einzeln aus, bis `done` gilt: was danach kommt, steht noch aus.
+fn run_until(cx: &mut VisualTestContext, done: impl Fn() -> bool) {
+    while !done() {
+        assert!(cx.executor().tick(), "nichts mehr zu tun");
+    }
+}
+
+#[gpui::test]
+fn a_recording_begun_during_the_dialogs_stops_the_first_save(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    add_track(&shell, cx);
+    command(&shell, cx, FileCommand::Save);
+    capture(&shell, cx);
+    pick(cx, "/projects/Song");
+    assert!(store.state().saves.is_empty(), "nach dem Dateidialog");
+
+    shell.update(cx, |s, _| s.capturing = false);
+    store.state().question = Some("Überschreiben?".to_owned());
+    command(&shell, cx, FileCommand::Save);
+    pick(cx, "/projects/Song");
+    capture(&shell, cx);
+    answer(cx, "Überschreiben");
+    assert!(store.state().saves.is_empty(), "nach der Rückfrage");
+    assert!(unsaved(&shell, cx));
+}
+
+#[gpui::test]
+fn a_recording_begun_during_the_question_keeps_the_project(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    add_track(&shell, cx);
+    command(&shell, cx, FileCommand::New);
+    capture(&shell, cx);
+    answer(cx, "Verwerfen");
+    assert_eq!(track_count(&shell, cx), 1);
+    assert_eq!(store.state().started, 0);
+}
+
+#[gpui::test]
+fn a_recording_begun_during_the_question_keeps_the_window(cx: &mut TestAppContext) {
+    let (shell, cx, _) = shell(cx);
+    add_track(&shell, cx);
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    capture(&shell, cx);
+    answer(cx, "Verwerfen");
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+}
+
+#[gpui::test]
+fn the_new_folder_and_the_new_project_start_together(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    add_track(&shell, cx);
+    command(&shell, cx, FileCommand::New);
+    cx.simulate_prompt_answer("Verwerfen");
+    run_until(cx, || store.state().started == 1);
+    assert_eq!(track_count(&shell, cx), 0, "kein Spalt für eine Aufnahme");
+}
+
+#[gpui::test]
+fn edits_made_while_the_question_saves_are_asked_about_again(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    command(&shell, cx, FileCommand::Save);
+    pick(cx, "/projects/Song");
+    add_track(&shell, cx);
+
+    command(&shell, cx, FileCommand::New);
+    cx.simulate_prompt_answer("Speichern");
+    run_until(cx, || store.state().saves.len() == 2);
+    add_track(&shell, cx);
+    assert_eq!(track_count(&shell, cx), 2, "noch nicht ersetzt");
+    assert!(prompt_text(cx).contains("speichern"));
+    answer(cx, "Verwerfen");
+    assert_eq!(track_count(&shell, cx), 0);
+}
+
+#[gpui::test]
+fn edits_made_while_old_files_are_removed_are_asked_about_again(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    store.state().moves = true;
+    add_track(&shell, cx);
+    command(&shell, cx, FileCommand::New);
+    cx.simulate_prompt_answer("Speichern");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(PathBuf::from("/projects/Song")));
+    run_until(cx, || store.state().released == 1);
+    add_track(&shell, cx);
+    assert_eq!(track_count(&shell, cx), 2, "noch nicht ersetzt");
+    assert!(prompt_text(cx).contains("speichern"));
 }
