@@ -83,6 +83,12 @@ pub struct StartMark {
     /// Wie weit der Ton bei diesem Callback hinter der Engine Position lag.
     lag_micros: AtomicU64,
     set: AtomicBool,
+    /// Ob die Position schon beobachtet wurde, und wie lange sie da schon gestanden hatte.
+    seen: AtomicBool,
+    held_at_start: AtomicU64,
+    /// Ob die Position seit Beginn der Aufnahme lief, und wie lange sie davor stand.
+    rolled: AtomicBool,
+    waited: AtomicU64,
 }
 
 impl StartMark {
@@ -118,15 +124,44 @@ impl StartMark {
             .then(|| self.lag_micros.load(Ordering::Relaxed))
     }
 
-    /// Beobachtet die Position, bis sie läuft. `true`, sobald nichts mehr zu beobachten ist.
-    pub fn observe(&self, _motion: Motion) -> bool {
-        false
+    /// Beobachtet die Position, bis sie läuft: die Datei wächst schon, während Vorzähler oder
+    /// Laden sie noch halten. Der erste Aufruf gilt für den Anfang der Datei. `true`, sobald sie
+    /// läuft, dann ändert sich nichts mehr. Nur Atomics, ein Schreiber.
+    ///
+    /// Solange sie steht, folgt [`Self::tick`] ihr (ein Sprung beim Warten zählt). Läuft sie dann,
+    /// gilt der Tick, an dem der Lauf begann.
+    pub fn observe(&self, motion: Motion) -> bool {
+        if self.rolled.load(Ordering::Acquire) {
+            return true;
+        }
+        let first = !self.seen.load(Ordering::Relaxed);
+        if first {
+            self.held_at_start.store(motion.held, Ordering::Relaxed);
+            self.seen.store(true, Ordering::Release);
+        }
+        let tick = if motion.moving && !first {
+            motion.from
+        } else {
+            motion.tick
+        };
+        self.tick.store(tick, Ordering::Relaxed);
+        if motion.moving {
+            let held = self.held_at_start.load(Ordering::Relaxed);
+            self.waited
+                .store(motion.held.saturating_sub(held), Ordering::Relaxed);
+            self.rolled.store(true, Ordering::Release);
+        }
+        motion.moving
     }
 
     /// Frames der Engine, die die Datei vor dem Lauf der Position hat, `None`, wenn die Position
-    /// noch nie lief.
+    /// noch nie lief. Ohne jede Beobachtung 0.
     pub fn waited_frames(&self) -> Option<u64> {
-        Some(0)
+        if self.rolled.load(Ordering::Acquire) {
+            Some(self.waited.load(Ordering::Relaxed))
+        } else {
+            (!self.seen.load(Ordering::Acquire)).then_some(0)
+        }
     }
 
     /// Eingabe Latenz in Mikrosekunden, 0 ohne Angabe.
