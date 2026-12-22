@@ -4,12 +4,14 @@ use std::fmt;
 use std::path::Path;
 
 mod diskstream;
+mod flac;
 mod streampool;
 mod streamresample;
 mod symstream;
 mod write;
 
 pub use diskstream::{DiskStream, StreamReader, read_span, read_span_resampled};
+pub use flac::{FlacDepth, write_flac};
 pub use streamresample::resampled_frames;
 pub use write::{WavFormat, WriteError, WriteOptions, write_wav, write_wav_with};
 
