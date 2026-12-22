@@ -82,7 +82,10 @@ impl ExportFormat {
 
     /// Die Auflösungen, die das Format kann. FLAC kennt nur Ganzzahl.
     pub fn depths(self) -> &'static [ExportDepth] {
-        todo!()
+        match self {
+            Self::Wav => &ExportDepth::ALL,
+            Self::Flac => &[ExportDepth::Pcm16, ExportDepth::Pcm24],
+        }
     }
 }
 
@@ -132,13 +135,16 @@ impl ExportSettings {
     }
 
     /// Wechselt das Format. Kann es die Auflösung nicht, gilt die Vorgabe.
-    pub fn set_format(&mut self, _format: ExportFormat) {
-        todo!()
+    pub fn set_format(&mut self, format: ExportFormat) {
+        self.format = format;
+        if !format.depths().contains(&self.depth) {
+            self.depth = ExportDepth::default();
+        }
     }
 
     /// Der Dateiname mit Endung.
     pub fn file_name(&self) -> String {
-        todo!()
+        format!("{}.{}", self.file_stem(), self.format.extension())
     }
 
     /// Der Dateiname ohne Endung: Name, Rate und Auflösung.
