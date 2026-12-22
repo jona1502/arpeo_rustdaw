@@ -20,7 +20,7 @@ use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
 use crate::freeze::InsertSetting;
 use crate::insert_model::insert_kind;
 use crate::plan_build::AssetTiming;
-use crate::project_dirs::{session_bounced_dir, timestamp_name};
+use crate::project_dirs::{CurrentProject, session_bounced_dir, timestamp_name};
 use crate::stretch_file::engine_rate;
 
 /// So lange wartet der Export höchstens auf das Laden der Dateien.
@@ -44,6 +44,11 @@ impl FileExporter {
     /// Export mit dem Zielordner `dir` als Vorschlag.
     pub fn new(dir: Option<PathBuf>) -> Self {
         Self { dir }
+    }
+
+    /// Export in den Ordner des Projekts `current`, ohne Ordner nach `fallback`.
+    pub fn following(current: CurrentProject, fallback: Option<PathBuf>) -> Self {
+        Self::new(current.dirs().map(|d| d.bounced_files()).or(fallback))
     }
 
     /// `Bounced Files` der Sitzung (ADR 0051), ohne Sitzung `~/.local/share/arpeo/bounced`.

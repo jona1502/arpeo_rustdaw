@@ -555,3 +555,34 @@ fn edits_made_while_old_files_are_removed_are_asked_about_again(cx: &mut TestApp
     assert_eq!(track_count(&shell, cx), 2, "noch nicht ersetzt");
     assert!(prompt_text(cx).contains("speichern"));
 }
+
+#[gpui::test]
+fn an_open_export_blocks_moving_and_replacing_the_project(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    add_track(&shell, cx);
+    shell.update(cx, |s, cx| s.run_command(FILE_EXPORT, cx));
+    cx.run_until_parked();
+    for blocked in [FileCommand::New, FileCommand::SaveAs, FileCommand::Save] {
+        command(&shell, cx, blocked.clone());
+        assert!(!cx.has_pending_prompt(), "{blocked:?}");
+        assert!(!cx.did_prompt_for_new_path(), "{blocked:?}");
+    }
+    assert_eq!(track_count(&shell, cx), 1);
+    assert_eq!(store.state().started, 0);
+    assert!(store.state().saves.is_empty());
+}
+
+#[gpui::test]
+fn the_export_waits_until_a_file_command_is_done(cx: &mut TestAppContext) {
+    let (shell, cx, _) = shell(cx);
+    add_track(&shell, cx);
+    command(&shell, cx, FileCommand::New);
+    assert!(cx.has_pending_prompt());
+    shell.update(cx, |s, cx| s.run_command(FILE_EXPORT, cx));
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |s, _| s.is_exporting()));
+    answer(cx, "Abbrechen");
+    shell.update(cx, |s, cx| s.run_command(FILE_EXPORT, cx));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.is_exporting()));
+}

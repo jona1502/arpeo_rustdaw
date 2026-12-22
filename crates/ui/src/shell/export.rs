@@ -42,6 +42,11 @@ impl Shell {
         self.export.port = exporter;
     }
 
+    /// Ob das Fenster offen ist oder ein Export läuft.
+    pub(super) fn is_exporting(&self) -> bool {
+        self.export.requested || self.export.dialog.is_some() || self.export.job.is_some()
+    }
+
     /// Menü "Exportieren …".
     pub(super) fn request_export(&mut self, cx: &mut Context<Self>) {
         self.export.requested = true;
