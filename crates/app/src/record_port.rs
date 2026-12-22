@@ -218,7 +218,9 @@ pub fn mark_input(
     let motion = read_motion_bounded(position);
     let done = motion.is_some_and(|m| mark.observe(m));
     // Nur beim ersten Mal: Latenz von Eingang und Ausgabe zum Anfang der Datei.
-    mark.set_once(motion.map(|m| m.tick), input_micros, clock.lag_micros());
+    if !mark.is_set() {
+        mark.set_once(motion.map(|m| m.tick), input_micros, clock.lag_micros());
+    }
     done
 }
 
