@@ -177,3 +177,16 @@ fn a_running_process_is_not_a_crash_and_a_clean_end_leaves_no_marker() {
     store.closed();
     assert!(!own.exists());
 }
+
+#[test]
+fn a_half_written_backup_stays_out_of_the_move() {
+    let t = Tmp::new("part");
+    let (store, current, take) = session(&t);
+    let backup_dir = current.unsaved_session().unwrap().backup();
+    // Eine laufende Sicherung benennt sie gleich um, das Speichern darf nicht daran hängen.
+    fs::write(backup_dir.join(".backup-1.part"), b"halb").unwrap();
+    store
+        .save(&request(&t.path("Song/Song.rustdaw"), None, &[&take]))
+        .unwrap();
+    assert!(!t.path("Song/Backup/.backup-1.part").exists());
+}
