@@ -88,12 +88,15 @@ impl Project {
         }
     }
 
-    /// Übernimmt aus `old` alles, was man nicht hört: Marker, Eingangswahl, eingefrorenen Stand
+    /// Übernimmt aus `old` alles, was man nicht hört: Marker, Akkorde, Tonarten, Eingangswahl, eingefrorenen Stand
     /// (die Engine erfährt davon über den ersetzten Stand), Takes samt `Clip::comp_of` (es
     /// klingen nur die Clips) und die Kennungs Zähler. Sind beide Projekte danach gleich, hat
     /// sich am Klang nichts geändert. Alles, was hier nicht steht, gilt als hörbar.
     pub fn adopt_silent(&mut self, old: &Project) {
         self.markers.clone_from(&old.markers);
+        self.chords.clone_from(&old.chords);
+        self.keys.clone_from(&old.keys);
+        self.next_chord = old.next_chord;
         self.next_track = old.next_track;
         self.next_clip = old.next_clip;
         self.next_section = old.next_section;

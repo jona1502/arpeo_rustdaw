@@ -10,8 +10,14 @@ use crate::project::Project;
 use crate::time::Tick;
 
 /// Zahl der Tonklassen, sie laufen von 0 (C) bis 11 (H).
-#[allow(dead_code)]
 pub(crate) const PITCH_CLASSES: u8 = 12;
+
+/// `pitch` um `semitones` Halbtöne verschoben, als Tonklasse.
+fn shifted(pitch: u8, semitones: i32) -> u8 {
+    let classes = i32::from(PITCH_CLASSES);
+    let moved = (i32::from(pitch % PITCH_CLASSES) + semitones.rem_euclid(classes)) % classes;
+    u8::try_from(moved).unwrap_or(0)
+}
 
 /// Ein Akkord als Zahlen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -32,8 +38,11 @@ impl ChordSym {
     /// Der Akkord um `semitones` Halbtöne verschoben, die Art bleibt.
     #[must_use]
     pub fn transposed(self, semitones: i32) -> Self {
-        let _ = semitones;
-        self
+        Self {
+            root: shifted(self.root, semitones),
+            kind: self.kind,
+            bass: self.bass.map(|b| shifted(b, semitones)),
+        }
     }
 }
 
@@ -89,35 +98,106 @@ impl KeyChange {
     /// Die Tonart um `semitones` Halbtöne verschoben, Stelle und Geschlecht bleiben.
     #[must_use]
     pub fn transposed(self, semitones: i32) -> Self {
-        let _ = semitones;
-        self
+        Self {
+            tonic: shifted(self.tonic, semitones),
+            ..self
+        }
     }
 }
 
+/// Sortiert nach Beginn, kürzt jeden Akkord auf den Beginn des nächsten und entfernt leere.
+/// Von zweien an derselben Stelle gewinnt der spätere. `true`, wenn sich etwas geändert hat.
+pub(crate) fn tidy_chords(events: &mut Vec<ChordEvent>) -> bool {
+    let before = events.clone();
+    events.sort_by_key(|e| e.start);
+    let mut next_start = None;
+    for event in events.iter_mut().rev() {
+        if let Some(next) = next_start
+            && event.end() > next
+        {
+            event.length = next.saturating_sub(event.start);
+        }
+        next_start = Some(event.start);
+    }
+    events.retain(|e| e.length > Tick::ZERO);
+    *events != before
+}
+
+/// Sortiert die Tonart Wechsel; von zweien an derselben Stelle bleibt der spätere. `true`, wenn
+/// sich etwas geändert hat.
+pub(crate) fn tidy_keys(keys: &mut Vec<KeyChange>) -> bool {
+    let before = keys.clone();
+    keys.sort_by_key(|k| k.at);
+    keys.reverse();
+    keys.dedup_by_key(|k| k.at);
+    keys.reverse();
+    *keys != before
+}
+
 impl Project {
-    /// Setzt einen Akkord, `None` bei leerem Bereich.
+    /// Setzt einen Akkord von `start` mit `length`. Was im Bereich liegt, weicht: ganz
+    /// überdeckte Akkorde fallen weg, angeschnittene werden gekürzt, ein umschließender wird
+    /// in zwei geteilt. `None` bei leerem Bereich.
     pub fn insert_chord(
         &mut self,
-        _start: Tick,
-        _length: Tick,
-        _chord: Option<ChordSym>,
+        start: Tick,
+        length: Tick,
+        chord: Option<ChordSym>,
     ) -> Option<ChordId> {
-        None
+        let end = start.saturating_add(length);
+        if end <= start {
+            return None;
+        }
+        let mut kept = Vec::with_capacity(self.chords.len() + 2);
+        for event in std::mem::take(&mut self.chords) {
+            if event.end() <= start || event.start >= end {
+                kept.push(event);
+                continue;
+            }
+            let left = event.start < start;
+            if left {
+                kept.push(ChordEvent {
+                    length: start.saturating_sub(event.start),
+                    ..event
+                });
+            }
+            if event.end() > end {
+                kept.push(ChordEvent {
+                    id: if left { self.next_chord_id() } else { event.id },
+                    start: end,
+                    length: event.end().saturating_sub(end),
+                    chord: event.chord,
+                });
+            }
+        }
+        let id = self.next_chord_id();
+        kept.push(ChordEvent {
+            id,
+            start,
+            length,
+            chord,
+        });
+        kept.sort_by_key(|e| e.start);
+        self.chords = kept;
+        Some(id)
     }
 
     /// Der Akkord an der Stelle `at`.
     #[must_use]
-    pub fn chord_at(&self, _at: Tick) -> Option<&ChordEvent> {
-        None
+    pub fn chord_at(&self, at: Tick) -> Option<&ChordEvent> {
+        self.chords.iter().find(|e| e.start <= at && at < e.end())
     }
 
-    /// Setzt einen Tonart Wechsel.
-    pub fn set_key(&mut self, _key: KeyChange) {}
+    /// Setzt einen Tonart Wechsel, ein vorhandener an derselben Stelle wird ersetzt.
+    pub fn set_key(&mut self, key: KeyChange) {
+        self.keys.push(key);
+        tidy_keys(&mut self.keys);
+    }
 
     /// Die Tonart, die an der Stelle `at` gilt.
     #[must_use]
-    pub fn key_at(&self, _at: Tick) -> Option<&KeyChange> {
-        None
+    pub fn key_at(&self, at: Tick) -> Option<&KeyChange> {
+        self.keys.iter().filter(|k| k.at <= at).max_by_key(|k| k.at)
     }
 }
 
@@ -149,7 +229,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn inserting_keeps_the_events_sorted_and_allows_gaps() {
         let p = project(&[(2000, 500, 2), (0, 1000, 0)]);
         assert_eq!(spans(&p), [(0, 1000, 0), (2000, 500, 2)]);
@@ -158,7 +237,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn inserting_cuts_what_it_overlaps() {
         let mut p = project(&[(0, 1000, 0), (1000, 1000, 1), (2000, 1000, 2)]);
         p.insert_chord(Tick(500), Tick(2000), sym(7));
@@ -181,7 +259,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_range_inserts_nothing() {
         let mut p = project(&[(0, 1000, 0)]);
         assert_eq!(p.insert_chord(Tick(100), Tick(0), sym(1)), None);
@@ -189,7 +266,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn transposing_wraps_around_the_octave_in_both_directions() {
         let chord = ChordSym {
             root: 11,
@@ -213,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_key_holds_from_its_position_until_the_next() {
         let mut p = Project::new("x");
         let key = |at, tonic| KeyChange {

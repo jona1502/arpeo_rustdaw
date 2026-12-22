@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::automation::{AutoPoint, AutoTarget, LaneId, PointCurve};
+use crate::chord::{PITCH_CLASSES, tidy_chords, tidy_keys};
 use crate::clip::ClipContent;
 use crate::document::{InsertValues, ProjectDocument};
 use crate::id::{AssetId, ChordId, ClipId, MarkerId, SectionId, TakeGroupId, TakeId, TrackId};
@@ -164,6 +165,7 @@ impl ProjectDocument {
         repair_lanes(&mut self.project, &mut repairs);
         repair_notes(&mut self.project, &mut repairs);
         repair_takes(&mut self.project, &mut repairs);
+        repair_chords(&mut self.project, &mut repairs);
         repairs.extend(self.project.markers.tidy().into_iter().map(Repair::Marker));
         repair_frozen(&mut self.project, &mut repairs);
         if self
@@ -402,6 +404,33 @@ fn repair_takes(project: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
+/// Begrenzt Tonklassen und bringt Akkorde und Tonart Wechsel in ihre Ordnung. Unbekannte
+/// Akkordarten bleiben.
+fn repair_chords(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for event in &mut project.chords {
+        let Some(chord) = &mut event.chord else {
+            continue;
+        };
+        let before = *chord;
+        chord.root %= PITCH_CLASSES;
+        chord.bass = chord.bass.map(|b| b % PITCH_CLASSES);
+        if *chord != before {
+            repairs.push(Repair::Chord(event.id));
+        }
+    }
+    if tidy_chords(&mut project.chords) {
+        repairs.push(Repair::Chords);
+    }
+    let mut limited = false;
+    for key in &mut project.keys {
+        limited |= key.tonic >= PITCH_CLASSES;
+        key.tonic %= PITCH_CLASSES;
+    }
+    if tidy_keys(&mut project.keys) || limited {
+        repairs.push(Repair::Keys);
+    }
+}
+
 /// Setzt jeden Zähler mindestens hinter die höchste benutzte Kennung.
 fn restore_counters(p: &mut Project) {
     let above =
@@ -415,6 +444,7 @@ fn restore_counters(p: &mut Project) {
     );
     p.next_track = above(p.next_track, p.tracks.iter().map(|t| t.id.0).max());
     p.next_section = above(p.next_section, p.sections.iter().map(|s| s.id.0).max());
+    p.next_chord = above(p.next_chord, p.chords.iter().map(|c| c.id.0).max());
     let groups = p.tracks.iter().flat_map(|t| &t.take_groups);
     let takes = groups.clone().flat_map(|g| &g.takes);
     p.next_take = above(p.next_take, takes.map(|t| t.id.0).max());
@@ -468,6 +498,11 @@ fn check_ids(doc: &ProjectDocument) -> Result<(), ProjectError> {
         p.markers.all().iter().map(|m| m.id),
         |i| i.0,
         ProjectError::DuplicateMarker,
+    )?;
+    unique(
+        p.chords.iter().map(|c| c.id),
+        |i| i.0,
+        ProjectError::DuplicateChord,
     )?;
     let groups = || p.tracks.iter().flat_map(|t| &t.take_groups);
     let takes = || groups().flat_map(|g| &g.takes);

@@ -392,7 +392,6 @@ fn chord(id: u32, start: u64, length: u64, root: u8) -> ChordEvent {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn chords_and_keys_are_tidied_and_unknown_kinds_survive() {
     let mut doc = document();
     doc.project.chords = vec![
@@ -425,7 +424,6 @@ fn chords_and_keys_are_tidied_and_unknown_kinds_survive() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn chord_ids_are_unique() {
     let mut doc = document();
     doc.project.chords = vec![chord(1, 0, 10, 0), chord(1, 10, 10, 0)];

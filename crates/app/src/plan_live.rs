@@ -271,7 +271,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn chords_and_keys_need_no_new_plan() {
         use rustdaw_model::{KeyChange, KeyMode};
         let old = project();
