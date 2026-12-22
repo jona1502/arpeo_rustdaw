@@ -221,3 +221,16 @@ fn a_backup_that_cannot_be_written_costs_no_older_one() {
     assert_eq!(backups(&t.path("Song"), "Song"), kept);
     assert_eq!(fs::read(&file).unwrap(), saved);
 }
+
+#[test]
+fn an_autosave_holds_its_files_until_it_is_written() {
+    let t = Tmp::new("autosave-hold");
+    let (store, _, take) = session(&t);
+    let job = store.autosave(None, document(&[&take])).unwrap();
+    assert!(
+        crate::stretch_refs::is_held(&take),
+        "noch steht sie in keinem gespeicherten Stand"
+    );
+    job().unwrap();
+    assert!(!crate::stretch_refs::is_held(&take));
+}
