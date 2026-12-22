@@ -9,6 +9,10 @@
 
 use rustdaw_model::{AutoLane, AutoPoint, Clip, PointCurve, Project, Tick};
 
+/// Größte Zahl an Wiederholungen eines Eintrags, wie in der Pad Ansicht. Eine Datei mit mehr
+/// soll den Plan nicht sprengen.
+const MAX_REPEAT: u16 = 99;
+
 /// Das Projekt in der Reihenfolge des Pads.
 #[derive(Debug, Clone)]
 pub struct Played {
@@ -30,7 +34,7 @@ fn ranges(project: &Project) -> Option<Vec<(Tick, Tick)>> {
         if section.length == Tick::ZERO {
             continue;
         }
-        for _ in 0..item.repeat.max(1) {
+        for _ in 0..item.repeat.clamp(1, MAX_REPEAT) {
             out.push((section.start, section.end()));
         }
     }
@@ -286,6 +290,12 @@ mod tests {
         let got = plan(&with_pad(two_bars(), &[(1, 1), (3, 1)]));
         assert_eq!(got.song_end, Some(2 * BAR_S));
         assert_eq!(regions(&got), [(0, BAR_S, 0)]);
+    }
+
+    #[test]
+    fn repeats_stay_within_the_limit_of_the_pad_view() {
+        let got = played(&with_pad(two_bars(), &[(1, u16::MAX), (2, 0)])).expect("Pad");
+        assert_eq!(got.length, Tick(100 * BAR));
     }
 
     #[test]
