@@ -1238,11 +1238,11 @@ impl BridgeCore {
         if self.master_take_active {
             return;
         }
-        let start_tick = self.position_tick();
+        let at_request = self.position_tick();
         let mut fail = |why: &str| {
             self.master_take_failed.push(MasterTake {
                 result: Err(why.to_owned()),
-                start_tick,
+                start_tick: at_request,
             });
         };
         let Some(dir) = dir else {
@@ -1255,9 +1255,13 @@ impl BridgeCore {
         let Some(worker) = &self.capture_worker else {
             return fail("Mitschnitt Thread startet nicht");
         };
-        worker.start_take(dir);
+        // Erst nach dem Start des Threads lesen: er hat dann die alten Frames des Abgriffs
+        // verworfen. Tick und Frame stammen aus demselben Stand der Engine, die Datei beginnt
+        // damit genau am gemeldeten Tick, auch wenn der Thread erst später dran ist.
+        let anchor = self.position.anchor();
+        worker.start_take(dir, anchor.frame);
         self.master_take_active = true;
-        self.master_take_starts.push_back(start_tick);
+        self.master_take_starts.push_back(anchor.tick);
     }
 
     /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_master_takes`].
@@ -3853,23 +3857,13 @@ mod tests {
             1,
             "ein zweiter Start gilt nicht"
         );
-        // Der Start läuft im Capture Thread, und was die Engine davor rendert, gehört nicht zur
-        // Aufnahme (der Ring wird beim Start geleert). Der Thread bearbeitet seine Bitten der
-        // Reihe nach: Die Antwort auf eine Bitte um einen Mitschnitt (hier ein Fehler, der Logger
-        // ist aus) kommt also erst nach dem Start und zeigt, dass die Aufnahme läuft.
-        core.save_audio_log_in(Some(dir.clone()));
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while core.take_audio_logs().is_empty() {
-            assert!(
-                std::time::Instant::now() < until,
-                "Capture Thread antwortet nicht"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
         core.send(Command::Play);
+        // Ohne auf den Capture Thread zu warten: nichts seit der Bitte darf fehlen.
+        let mut out = Vec::new();
         let mut buf = vec![0.0f32; 2 * 512];
         for _ in 0..100 {
             engine.render(&mut buf);
+            out.extend_from_slice(&buf);
         }
         // Der Stopp leert den Abgriff ein letztes Mal, ein Warten auf den Takt ist unnötig.
         core.stop_master_take();
@@ -3886,7 +3880,18 @@ mod tests {
         };
         assert_eq!(take.start_tick, 0);
         let done = take.result.as_ref().expect("fertig");
-        assert!(done.frames > 0 && done.path.starts_with(&dir));
+        assert!(done.path.starts_with(&dir));
+        let skipped = engine.latency_samples();
+        assert_eq!(done.frames as usize, out.len() / 2 - skipped);
+        let got: Vec<f32> = hound::WavReader::open(&done.path)
+            .unwrap()
+            .samples::<f32>()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            got == out[2 * skipped..],
+            "die Datei ist der Ausgang seit dem Start"
+        );
         assert!(core.take_master_takes().is_empty());
         // Ohne Ordner scheitert der Start sofort und sichtbar.
         core.start_master_take_in(None);

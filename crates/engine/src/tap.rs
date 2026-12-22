@@ -33,6 +33,8 @@ pub struct MasterTap {
     consumer: Consumer<f32>,
     dropped: Arc<AtomicU64>,
     sample_rate: f32,
+    /// Bisher gelesene Frames.
+    read_frames: u64,
 }
 
 impl MasterTap {
@@ -45,12 +47,20 @@ impl MasterTap {
             return 0; // kann nicht vorkommen, frames passt in out
         };
         let (done, _) = self.consumer.pop_partial_slice(dst);
-        done.len() / 2
+        let got = done.len() / 2;
+        self.read_frames += got as u64;
+        got
     }
 
     /// Frames, die seit dem Anlegen wegen eines vollen Rings verworfen wurden.
     pub fn dropped_frames(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Nummer des Frames, das als naechstes gelesen wird, gezaehlt ab dem Anlegen der Engine
+    /// samt den verworfenen. Gilt genau, nachdem [`Self::read`] den Ring geleert hat.
+    pub fn next_frame(&self) -> u64 {
+        self.read_frames + self.dropped_frames()
     }
 
     /// Rate der Engine in Hz, mit der die Frames entstanden sind.
@@ -96,6 +106,7 @@ fn lane(sample_rate: f32, frames: usize) -> (Lane, MasterTap) {
             consumer,
             dropped,
             sample_rate,
+            read_frames: 0,
         },
     )
 }
@@ -168,6 +179,20 @@ mod tests {
         assert_eq!(tap.read(&mut out), 0);
         assert_eq!(tap.dropped_frames(), 0);
         assert_eq!(tap.sample_rate(), 48_000.0);
+    }
+
+    #[test]
+    fn the_next_frame_counts_read_and_dropped_frames() {
+        let (mut w, mut tap) = master_tap(48_000.0, 16);
+        assert_eq!(tap.next_frame(), 0);
+        let mut out = vec![0.0; 2 * 32];
+        w.write(&frames(0, 10));
+        assert_eq!(tap.read(&mut out), 10);
+        assert_eq!(tap.next_frame(), 10);
+        // 4 Frames passen nicht mehr: nach dem Leeren ist das naechste das 30. Frame.
+        w.write(&frames(10, 20));
+        assert_eq!(tap.read(&mut out), 16);
+        assert_eq!(tap.next_frame(), 30);
     }
 
     #[test]

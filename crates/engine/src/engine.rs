@@ -405,6 +405,8 @@ pub struct Engine {
     playhead: Arc<AtomicUsize>,
     /// Songposition fuer die Oberflaeche.
     position: PositionWriter,
+    /// Bisher gerenderte Frames, gezaehlt wie `MasterTap::next_frame`.
+    frames_rendered: u64,
     /// Plan, Songposition in Samples, Schleife und Ueberblendung (ADR 0019).
     playback: Playback,
     /// Pegel je Spur (Post Fader), je Plan Spur (nach ihrem Fader) und Master (nach dem
@@ -498,7 +500,8 @@ impl Engine {
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             master_inserts: InsertChain::new(sample_rate),
             playhead: Arc::new(AtomicUsize::new(0)),
-            position: PositionWriter::default(),
+            position: PositionWriter::new(latency as u64),
+            frames_rendered: 0,
             playback: Playback::new(sample_rate),
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             tap,
@@ -1043,7 +1046,9 @@ impl Engine {
         self.click_r = click_r;
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
-        self.position.write(self.playback.position());
+        self.frames_rendered += frames.len() as u64;
+        let sounds_at = self.frames_rendered + self.limiter.latency_samples() as u64;
+        self.position.write(self.playback.position(), sounds_at);
     }
 }
 
@@ -2092,6 +2097,24 @@ mod tests {
                 .zip(&out)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
+    }
+
+    #[test]
+    fn the_anchor_names_the_tap_frame_that_sounds_the_position() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let position = e.position();
+        let mut tap = e.take_capture_tap().unwrap();
+        let latency = e.latency_samples() as u64;
+        assert_eq!(position.anchor().frame, latency);
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 3_000];
+        e.render(&mut out);
+        let mut read = vec![0.0f32; 2 * 3_000];
+        assert_eq!(tap.read(&mut read), 3_000);
+        let anchor = position.anchor();
+        assert_eq!(anchor.tick, position.read().tick);
+        assert_eq!(anchor.frame, tap.next_frame() + latency);
+        assert_eq!(anchor.frame, 3_000 + latency);
     }
 
     #[test]
