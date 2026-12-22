@@ -33,10 +33,18 @@ Legt ein neuer Plan die Spuren in eine andere Reihenfolge, folgen während des A
 
 ### Ohne Knack
 
-* Ändert sich die Verzögerung eines Abgriffs, blendet er über `PARAM_RAMP_MS` vom alten zum neuen. Wird sie größer, wartet er vorher so viele Frames, wie dazukommen.
+* Ändert sich die Verzögerung eines Abgriffs, blendet er über `PARAM_RAMP_MS` vom alten zum neuen. Fehlt der Leitung die nötige Vorgeschichte, wartet er, bis sie da ist.
+* Nach einer geänderten Kette schalten die Abgriffe erst um, wenn die Änderung an ihrer Stelle ankommt: nach der Latenz eines neuen Effekts, auf einem schon verzögerten Weg dazu nach dessen Verzögerung (beim Dazukommen dahinter noch eine Überblendung). Ein Effekt auf einem kürzeren Weg verschiebt seine Spur so gar nicht.
 * Ein latenter Effekt, der in eine laufende Kette kommt: das Signal bleibt so lange unverändert, wie der Effekt verzögert, dann Überblendung auf den verzögerten Weg. Keine Lücke.
-* Wird ein latenter Effekt entfernt, springt die Spur selbst um seine Latenz nach vorn. Die Kette gleicht den Sprung des Pegels über `PARAM_RAMP_MS` aus.
+* Wird ein latenter Effekt vom längsten Weg entfernt, springt die Spur selbst um seine Latenz nach vorn. Die Kette gleicht den Sprung des Pegels über `PARAM_RAMP_MS` aus. Auf einem kürzeren Weg bleibt die Spur an ihrem Platz, was im Effekt steckte, fehlt aber: so lange wie seine Latenz klingt das Stück davor noch einmal.
 * Vor dem ersten Stück springt alles sofort auf die Zielwerte (Offline Render).
+
+### Planwechsel während der Wiedergabe
+
+* **Neue Spur, neuer Send:** ihre Abgriffe beginnen gleich an der Zielverzögerung.
+* **Send zwischen Pre und Post:** beide Leitungen einer Spur werden für alle ihre Sends geschrieben, der Wechsel hat die Vorgeschichte sofort.
+* **Gelöschte Spur:** ihre Leitungen und Abgriffe bleiben, bis das Ungehörte ausgespielt ist, mit dem letzten Ausgang und den letzten Sends (`delay_removed`). Die Ketten der Spur laufen dabei nicht weiter, wie ohne Ausgleich. Gab es das Ziel nicht mehr, geht der Ausgang in die Summe und der Send entfällt.
+* **Ausblendung des alten Plans:** während des Ausgleichs geht sie an dieselbe Spur statt an denselben Index, sie liegt so in der Leitung genau hinter dem, was schon darin ist.
 
 ### Bypass
 
@@ -72,7 +80,9 @@ Der Unterschied liegt in der Streuung, höchstens rund 1 µs bei 128 Spuren. Mit
 
 **Mit einem latenten Insert** (Begrenzer auf einer Spur, alle anderen laufen durch ihre Leitungen, zwei Läufe): 8 Spuren nur Clips 9 → 13 bis 14 µs, 64 Spuren 37 → 68 µs, 128 Spuren 70 → 131 µs. Das sind rund 0,5 µs je ausgeglichener Spur, bei 128 Spuren 2,3 % des Budgets. Mit EQ und Kompressor auf 128 Spuren geht es in der Streuung unter.
 
-**Speicher:** Die Leitungen reservieren rund 25 MiB (der Bench meldet 28,6 statt 3,2 MiB, weil sein Allokator die Nullen selbst schreibt).
+**Speicher:** Die Engine fordert 28,6 statt 3,2 MiB an, die Leitungen machen rund 25 MiB davon aus. Belegt wird beim Anlegen nur, was beschrieben ist.
+
+**Erster latenter Effekt während der Wiedergabe.** Die Leitungen werden dann zum ersten Mal beschrieben, die Seitenfehler fallen in den Callback. Gemessen (`first_blocks_after_inserting_a_latent_effect`, Begrenzer auf einer Spur, auf einen Kern festgelegt, Median aus 6 Aufrufen zu je 7 Engines), schlechtester der ersten 80 Blöcke: 16 Spuren 39 µs (danach 18), 64 Spuren 96 µs (danach 59), 128 Spuren 171 µs (danach 114). Mit vorab beschriebenen Leitungen kommen 40, 98 und 174 µs heraus, also dasselbe, bei rund 19 MiB mehr belegtem Speicher schon beim Anlegen. Ohne Transparent Huge Pages (`PR_SET_THP_DISABLE`) liegt der schlechteste Block bei 128 Spuren mit 221 µs gleichauf mit dem Lauf daneben mit ihnen (222 µs, andere Rechnerlast als oben). Höchstens rund 9 % des Budgets und nicht den Seitenfehlern zuzuschreiben: die Leitungen werden nicht vorab beschrieben.
 
 ## Offen
 

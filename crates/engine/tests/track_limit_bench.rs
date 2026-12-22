@@ -2,7 +2,7 @@
 //!
 //! Beides ist `#[ignore]`, die Zahlen haengen vom Rechner ab. Aufruf:
 //! `cargo test -p rustdaw-engine --release --test track_limit_bench -- --ignored --nocapture
-//! --test-threads=1`. Die Werte stehen in ADR 0053.
+//! --test-threads=1`. Die Werte stehen in ADR 0053 und 0055.
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget,
@@ -24,6 +24,12 @@ unsafe impl GlobalAlloc for Tracking {
         let now = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
         PEAK.fetch_max(now, Ordering::Relaxed);
         unsafe { System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // Wie ohne Zaehler: Nullen vom System, die Seiten entstehen erst beim Beschreiben.
+        let now = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+        PEAK.fetch_max(now, Ordering::Relaxed);
+        unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
@@ -185,4 +191,79 @@ fn callback_cost_by_track_count() {
         run("EQ+Kompressor", tracks, &fx, false);
     }
     run("EQ+Kompressor, ein latenter Insert", 128, &fx, true);
+}
+
+/// Speicher des Prozesses, der wirklich belegt ist, in MiB (Linux).
+fn resident_mib() -> f64 {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    let pages: f64 = statm
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    pages * 4096.0 / 1048576.0
+}
+
+/// Die ersten Bloecke nach dem Einsetzen eines latenten Effekts beschreiben die Leitungen zum
+/// ersten Mal: kommen dabei Seitenfehler im Callback zusammen (ADR 0055)?
+#[test]
+#[ignore = "Messung, siehe Moduldoku"]
+fn first_blocks_after_inserting_a_latent_effect() {
+    let before = resident_mib();
+    let engine = demo_engine(SR as f32);
+    eprintln!("Engine: {:.1} MiB resident", resident_mib() - before);
+    drop(engine);
+    for tracks in [16, 64, 128] {
+        let mut worst = Vec::new();
+        for _ in 0..7 {
+            // Spur 0 hat eine Kette, noch ohne Effekt: die Leitungen sind unberuehrt.
+            let (mut e, mut tx) = setup(tracks, &[], true);
+            send(
+                &mut e,
+                &mut tx,
+                Command::SetInsertKind {
+                    target: InsertTarget::Plan(0),
+                    slot: 0,
+                    kind: None,
+                },
+            );
+            let mut out = vec![0.0f32; 2 * BLOCK];
+            for _ in 0..400 {
+                e.render(&mut out);
+            }
+            let mut time = |e: &mut Engine, blocks: usize| {
+                (0..blocks)
+                    .map(|_| {
+                        let t = Instant::now();
+                        e.render(&mut out);
+                        t.elapsed().as_secs_f64() * 1e6
+                    })
+                    .collect::<Vec<_>>()
+            };
+            send(
+                &mut e,
+                &mut tx,
+                Command::SetInsertKind {
+                    target: InsertTarget::Plan(0),
+                    slot: 0,
+                    kind: Some(InsertKind::Limiter),
+                },
+            );
+            // 80 Bloecke beschreiben jede Leitung einmal ganz, danach ist alles da.
+            let first = time(&mut e, 80);
+            let mut later = time(&mut e, 80);
+            later.sort_by(f64::total_cmp);
+            worst.push((
+                first[0],
+                first.iter().copied().fold(0.0, f64::max),
+                later[later.len() / 2],
+            ));
+        }
+        worst.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (first, max, median) = worst[worst.len() / 2];
+        eprintln!(
+            "{tracks} Spuren: erster Block {first:.0} us, schlechtester der ersten 80 {max:.0} us, danach Median {median:.0} us, Budget {:.0} us",
+            BLOCK as f64 / SR as f64 * 1e6
+        );
+    }
 }
