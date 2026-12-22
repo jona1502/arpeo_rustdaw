@@ -24,6 +24,10 @@ pub trait Preferences {
     fn favorites(&self) -> Vec<PathBuf>;
     /// Merkt die Favoriten, ersetzt die bisherigen.
     fn set_favorites(&self, favorites: &[PathBuf]);
+    /// Die zuletzt benutzten Projektdateien, die neueste zuerst.
+    fn recent_projects(&self) -> Vec<PathBuf>;
+    /// Merkt die zuletzt benutzten Projektdateien, ersetzt die bisherigen.
+    fn set_recent_projects(&self, projects: &[PathBuf]);
     /// Eigene Plugin Ordner in ihrer Reihenfolge, ohne Angabe keine. Sie werden nach den
     /// Standardordnern nach CLAP Plugins durchsucht.
     fn plugin_dirs(&self) -> Vec<PathBuf>;
@@ -77,6 +81,7 @@ pub trait Preferences {
 pub struct MemoryPreferences {
     bpm: Cell<Option<BpmAnswer>>,
     favorites: RefCell<Vec<PathBuf>>,
+    recent: RefCell<Vec<PathBuf>>,
     plugin_dirs: RefCell<Vec<PathBuf>>,
     theme: Cell<ThemeMode>,
     auto_bpm: Cell<bool>,
@@ -95,6 +100,7 @@ impl Default for MemoryPreferences {
         Self {
             bpm: Cell::new(None),
             favorites: RefCell::new(Vec::new()),
+            recent: RefCell::new(Vec::new()),
             plugin_dirs: RefCell::new(Vec::new()),
             theme: Cell::new(ThemeMode::default()),
             auto_bpm: Cell::new(true),
@@ -125,6 +131,14 @@ impl Preferences for MemoryPreferences {
 
     fn set_favorites(&self, favorites: &[PathBuf]) {
         *self.favorites.borrow_mut() = favorites.to_vec();
+    }
+
+    fn recent_projects(&self) -> Vec<PathBuf> {
+        self.recent.borrow().clone()
+    }
+
+    fn set_recent_projects(&self, projects: &[PathBuf]) {
+        *self.recent.borrow_mut() = projects.to_vec();
     }
 
     fn plugin_dirs(&self) -> Vec<PathBuf> {
