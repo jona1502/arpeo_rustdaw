@@ -5,9 +5,11 @@
 //! [`TakeGroup::materialize`] leitet sie ab, sie stehen gespeichert in `Track::clips` und
 //! tragen in `Clip::comp_of` die Gruppe.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::clip::Clip;
+use crate::clip::{Clip, ClipContent, FadeCurve, Fades};
 use crate::id::{AssetId, ClipId, TakeGroupId, TakeId};
 use crate::serde_util::db;
 use crate::time::Tick;
@@ -93,22 +95,95 @@ impl TakeGroup {
         self.takes.iter().find(|t| t.id == id)
     }
 
-    /// Die Segmente, die gespielt werden können.
-    #[must_use]
-    pub fn playable_comp(&self) -> Vec<CompSegment> {
-        Vec::new()
+    /// Alle Takes nach Kennung, für viele Nachschläge.
+    fn takes_by_id(&self) -> HashMap<TakeId, &Take> {
+        self.takes.iter().map(|t| (t.id, t)).collect()
     }
 
-    /// Ein Clip je spielbarem Segment.
-    pub fn materialize(&self, _new_clip_id: impl FnMut() -> ClipId) -> Vec<Clip> {
-        Vec::new()
+    /// Die Segmente, die gespielt werden können: nach Beginn sortiert, auf die Gruppe und auf
+    /// das Material ihres Takes zugeschnitten, ohne Überlapp (das spätere beginnt, wo das
+    /// frühere endet). Leere und solche ohne Take fallen weg.
+    #[must_use]
+    pub fn playable_comp(&self) -> Vec<CompSegment> {
+        let mut sorted = self.comp.clone();
+        sorted.sort_by_key(|s| s.start);
+        let mut result = Vec::with_capacity(sorted.len());
+        let mut free_from = self.start;
+        let takes = self.takes_by_id();
+        for mut segment in sorted {
+            let Some(take) = takes.get(&segment.take) else {
+                continue;
+            };
+            let limit = self.end().min(self.start.saturating_add(take.length));
+            let start = segment.start.max(free_from);
+            let end = segment.end().min(limit);
+            if end <= start {
+                continue;
+            }
+            segment.start = start;
+            segment.length = end.saturating_sub(start);
+            free_from = end;
+            result.push(segment);
+        }
+        result
+    }
+
+    /// Ein Clip je spielbarem Segment. Grenzen zwei Segmente aneinander, reichen beide um die
+    /// halbe Überblendung über die Grenze, soweit ihr Material das hergibt.
+    pub fn materialize(&self, mut new_clip_id: impl FnMut() -> ClipId) -> Vec<Clip> {
+        let comp = self.playable_comp();
+        let mut clips = Vec::with_capacity(comp.len());
+        let takes = self.takes_by_id();
+        for (i, segment) in comp.iter().enumerate() {
+            let Some(take) = takes.get(&segment.take) else {
+                continue;
+            };
+            let touches_previous = i
+                .checked_sub(1)
+                .and_then(|p| comp.get(p))
+                .is_some_and(|p| p.end() == segment.start);
+            let touches_next = comp.get(i + 1).is_some_and(|n| n.start == segment.end());
+            let material_end = self.start.saturating_add(take.length).min(self.end());
+            let before = if touches_previous {
+                Tick(segment.fade_in.0 / 2).min(segment.start.saturating_sub(self.start))
+            } else {
+                Tick::ZERO
+            };
+            let after = if touches_next {
+                Tick(segment.fade_out.0 / 2).min(material_end.saturating_sub(segment.end()))
+            } else {
+                Tick::ZERO
+            };
+            let start = segment.start.saturating_sub(before);
+            let end = segment.end().saturating_add(after);
+            let length = end.saturating_sub(start);
+            let fades = Fades {
+                fade_in: segment.fade_in,
+                fade_out: segment.fade_out,
+                curve: FadeCurve::EqualPower,
+            };
+            clips.push(Clip {
+                id: new_clip_id(),
+                start,
+                length,
+                offset: take.offset.saturating_add(start.saturating_sub(self.start)),
+                name: take.name.clone(),
+                color: None,
+                content: ClipContent::Audio {
+                    asset: take.asset,
+                    gain_db: take.gain_db,
+                    fades: fades.clamped(length),
+                },
+                comp_of: Some(self.id),
+            });
+        }
+        clips
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clip::ClipContent;
 
     fn take(id: u32, offset: u64, length: u64) -> Take {
         Take {
@@ -158,7 +233,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn one_segment_over_the_whole_group_is_one_clip_of_the_take() {
         let clips = materialize(&group(vec![segment(1, 1000, 4000, 100)]));
         assert_eq!(spans(&clips), [(1000, 4000, 4000)]);
@@ -176,7 +250,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn touching_segments_cross_fade_half_over_the_border() {
         let clips = materialize(&group(vec![
             segment(0, 1000, 2000, 100),
@@ -187,7 +260,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gaps_stay_silent_and_are_not_extended() {
         let clips = materialize(&group(vec![
             segment(0, 1000, 500, 100),
@@ -197,7 +269,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn segments_are_cut_to_the_group_the_material_and_each_other() {
         let comp = group(vec![
             segment(1, 2000, 9000, 0),
@@ -216,7 +287,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_group_has_no_clips() {
         assert!(materialize(&group(Vec::new())).is_empty());
         let mut g = group(vec![segment(0, 1000, 100, 0)]);

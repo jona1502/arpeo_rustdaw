@@ -55,7 +55,7 @@ pub struct ProjectDocument {
 }
 
 impl ProjectDocument {
-    /// Die erste freie [`AssetId`]: über allen Einträgen der Tabelle und allen Clips.
+    /// Die erste freie [`AssetId`]: über allen Einträgen der Tabelle, allen Clips und Takes.
     #[must_use]
     pub fn next_asset_id(&self) -> AssetId {
         let clips = self
@@ -67,7 +67,17 @@ impl ProjectDocument {
                 ClipContent::Audio { asset, .. } => Some(asset),
                 ClipContent::Midi { .. } => None,
             });
-        let highest = clips.chain(self.assets.iter().map(|a| a.id)).max();
+        let takes = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.take_groups)
+            .flat_map(|g| &g.takes)
+            .map(|t| t.asset);
+        let highest = clips
+            .chain(takes)
+            .chain(self.assets.iter().map(|a| a.id))
+            .max();
         AssetId(highest.map_or(0, |a| a.0.saturating_add(1)))
     }
 }

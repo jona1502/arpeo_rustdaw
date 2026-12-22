@@ -313,7 +313,6 @@ fn take_group(id: u32, take: u32, asset: u32) -> TakeGroup {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn comps_are_cut_to_the_material_and_dangling_comp_of_is_cleared() {
     let mut doc = document();
     let mut group = take_group(2, 4, 9);
@@ -341,7 +340,6 @@ fn comps_are_cut_to_the_material_and_dangling_comp_of_is_cleared() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn take_ids_are_unique_in_the_whole_project() {
     let mut doc = document();
     doc.project.tracks[0].take_groups = vec![take_group(0, 0, 0)];
@@ -355,4 +353,24 @@ fn take_ids_are_unique_in_the_whole_project() {
     doc.project.tracks[1].take_groups = vec![take_group(1, 1, 0)];
     doc.project.tracks[1].take_groups[0].takes[0].gain_db = f32::NAN;
     assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
+}
+
+#[test]
+fn a_copied_track_gets_its_own_take_ids() {
+    let mut p = Project::new("x");
+    let group = p.next_take_group_id();
+    let take = p.next_take_id();
+    let mut track = Track::new(p.next_track_id(), "a", Rgb(0, 0, 0), TrackKind::Audio);
+    track.take_groups = vec![take_group(group.0, take.0, 0)];
+    let mut clip = audio(0, 0);
+    clip.comp_of = Some(group);
+    track.clips = vec![clip];
+    let mut copy = track.clone();
+    p.renumber_takes(&mut copy);
+    let new = &copy.take_groups[0];
+    assert_ne!(new.id, group);
+    assert_ne!(new.takes[0].id, take);
+    assert_eq!(new.comp[0].take, new.takes[0].id);
+    assert_eq!(copy.clips[0].comp_of, Some(new.id));
+    assert_eq!(track.clips[0].comp_of, Some(group), "das Original bleibt");
 }

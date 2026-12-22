@@ -1,5 +1,7 @@
 //! Das Projekt: Tempo Karte, Spuren, Abschnitte und Akkorde.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{AutoLane, LaneId};
@@ -89,6 +91,58 @@ impl Project {
         Self {
             name: name.into(),
             ..Self::default()
+        }
+    }
+
+    /// Übernimmt aus `old` alles, was man nicht hört: Marker, Eingangswahl, eingefrorenen Stand
+    /// (die Engine erfährt davon über den ersetzten Stand), Takes samt `Clip::comp_of` (es
+    /// klingen nur die Clips) und die Kennungs Zähler. Sind beide Projekte danach gleich, hat
+    /// sich am Klang nichts geändert. Alles, was hier nicht steht, gilt als hörbar.
+    pub fn adopt_silent(&mut self, old: &Project) {
+        self.markers.clone_from(&old.markers);
+        self.next_track = old.next_track;
+        self.next_clip = old.next_clip;
+        self.next_section = old.next_section;
+        self.next_lane = old.next_lane;
+        self.next_take = old.next_take;
+        self.next_take_group = old.next_take_group;
+        for track in &mut self.tracks {
+            let Some(before) = old.track(track.id) else {
+                continue;
+            };
+            track.input = before.input;
+            track.frozen.clone_from(&before.frozen);
+            track.take_groups.clone_from(&before.take_groups);
+            for (clip, was) in track.clips.iter_mut().zip(&before.clips) {
+                if clip.id == was.id {
+                    clip.comp_of = was.comp_of;
+                }
+            }
+        }
+    }
+
+    /// Gibt den Takes und Take Gruppen einer kopierten Spur neue Kennungen und zieht
+    /// `Clip::comp_of` mit, damit sie im Projekt eindeutig bleiben.
+    pub fn renumber_takes(&mut self, track: &mut Track) {
+        let mut groups = HashMap::new();
+        for group in &mut track.take_groups {
+            let new = self.next_take_group_id();
+            groups.insert(group.id, new);
+            group.id = new;
+            let mut takes = HashMap::new();
+            for take in &mut group.takes {
+                let new = self.next_take_id();
+                takes.insert(take.id, new);
+                take.id = new;
+            }
+            for segment in &mut group.comp {
+                if let Some(new) = takes.get(&segment.take) {
+                    segment.take = *new;
+                }
+            }
+        }
+        for clip in &mut track.clips {
+            clip.comp_of = clip.comp_of.and_then(|g| groups.get(&g).copied());
         }
     }
 

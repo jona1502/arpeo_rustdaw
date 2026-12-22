@@ -148,6 +148,7 @@ impl ProjectDocument {
         repair_routing(&mut self.project, &mut repairs);
         repair_lanes(&mut self.project, &mut repairs);
         repair_notes(&mut self.project, &mut repairs);
+        repair_takes(&mut self.project, &mut repairs);
         repairs.extend(self.project.markers.tidy().into_iter().map(Repair::Marker));
         repair_frozen(&mut self.project, &mut repairs);
         if self
@@ -244,6 +245,9 @@ fn visit_numbers(doc: &mut ProjectDocument, mut f: impl FnMut(&mut f32, Number, 
                 Number::Plain,
                 "Tempo der eingefrorenen Spur",
             );
+        }
+        for take in track.take_groups.iter_mut().flat_map(|g| &mut g.takes) {
+            f(&mut take.gain_db, Number::Db, "Take Verstärkung");
         }
         for clip in &mut track.clips {
             if let ClipContent::Audio { gain_db, .. } = &mut clip.content {
@@ -363,6 +367,26 @@ fn repair_frozen(project: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
+/// Schneidet jedes Comp auf das Spielbare zu und löst Clips von fehlenden Take Gruppen.
+fn repair_takes(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for track in &mut project.tracks {
+        for group in &mut track.take_groups {
+            let playable = group.playable_comp();
+            if playable != group.comp {
+                group.comp = playable;
+                repairs.push(Repair::Comp(group.id));
+            }
+        }
+        let groups: HashSet<TakeGroupId> = track.take_groups.iter().map(|g| g.id).collect();
+        for clip in &mut track.clips {
+            if clip.comp_of.is_some_and(|g| !groups.contains(&g)) {
+                clip.comp_of = None;
+                repairs.push(Repair::CompOf(clip.id));
+            }
+        }
+    }
+}
+
 /// Setzt jeden Zähler mindestens hinter die höchste benutzte Kennung.
 fn restore_counters(p: &mut Project) {
     let above =
@@ -376,6 +400,10 @@ fn restore_counters(p: &mut Project) {
     );
     p.next_track = above(p.next_track, p.tracks.iter().map(|t| t.id.0).max());
     p.next_section = above(p.next_section, p.sections.iter().map(|s| s.id.0).max());
+    let groups = p.tracks.iter().flat_map(|t| &t.take_groups);
+    let takes = groups.clone().flat_map(|g| &g.takes);
+    p.next_take = above(p.next_take, takes.map(|t| t.id.0).max());
+    p.next_take_group = above(p.next_take_group, groups.map(|g| g.id.0).max());
 }
 
 /// Jede Kennung einer Art höchstens einmal und nicht größer als [`MAX_ID`].
@@ -426,10 +454,20 @@ fn check_ids(doc: &ProjectDocument) -> Result<(), ProjectError> {
         |i| i.0,
         ProjectError::DuplicateMarker,
     )?;
-    for clip in clips() {
-        if let ClipContent::Audio { asset, .. } = clip.content
-            && asset.0 > MAX_ID
-        {
+    let groups = || p.tracks.iter().flat_map(|t| &t.take_groups);
+    let takes = || groups().flat_map(|g| &g.takes);
+    unique(
+        groups().map(|g| g.id),
+        |i| i.0,
+        ProjectError::DuplicateTakeGroup,
+    )?;
+    unique(takes().map(|t| t.id), |i| i.0, ProjectError::DuplicateTake)?;
+    let clip_assets = clips().filter_map(|c| match c.content {
+        ClipContent::Audio { asset, .. } => Some(asset),
+        ClipContent::Midi { .. } => None,
+    });
+    for asset in clip_assets.chain(takes().map(|t| t.asset)) {
+        if asset.0 > MAX_ID {
             return Err(ProjectError::IdTooLarge(asset.0));
         }
     }
@@ -460,6 +498,15 @@ fn check_positions(p: &Project) -> Result<(), ProjectError> {
     }
     for marker in p.markers.all() {
         within(&[marker.tick], "Marker")?;
+    }
+    for group in p.tracks.iter().flat_map(|t| &t.take_groups) {
+        within(&[group.start, group.length], "Take Gruppe")?;
+        for take in &group.takes {
+            within(&[take.offset, take.length], "Take")?;
+        }
+        for s in &group.comp {
+            within(&[s.start, s.length, s.fade_in, s.fade_out], "Comp")?;
+        }
     }
     for s in &p.sections {
         within(&[s.start, s.length], "Abschnitt")?;
