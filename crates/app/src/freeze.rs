@@ -282,6 +282,8 @@ mod port {
                 Some((insert_kind(kind), values))
             })?;
 
+            // Gedehnte Dateien darf bis zum Ende kein Aufräumen löschen.
+            let _held = crate::stretch_refs::hold(request.assets.iter().map(|a| a.path.clone()));
             // Alle Dateien der Spur ganz in den Speicher, auf die Rate der Engine.
             let mut loader = ClipLoader::new(rate, DEFAULT_WORKERS).map_err(|e| e.to_string())?;
             loader.set_stream_threshold(f64::INFINITY);

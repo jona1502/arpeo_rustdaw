@@ -107,6 +107,8 @@ impl Exporter for FileExporter {
         };
         check()?;
 
+        // Gedehnte Dateien darf bis zum Ende kein Aufräumen löschen.
+        let _held = crate::stretch_refs::hold(request.assets.iter().map(|a| a.path.clone()));
         let loader = load(request, progress)?;
         let timings: Vec<AssetTiming> = request
             .assets
