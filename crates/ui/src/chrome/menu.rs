@@ -8,14 +8,14 @@ use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_COPY, EDIT_CUT,
     EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_PASTE,
     EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP,
-    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
-    RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO,
-    TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE,
-    TRACK_EXPAND_ALL, TRACK_RENAME, TRACK_SETTINGS, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION,
-    VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
+    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_EXPORT, FILE_LOAD_DEMO, FILE_NEW_PROJECT,
+    HELP_SHORTCUTS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG,
+    TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE,
+    TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRACK_SETTINGS, VIEW_CHORDS, VIEW_FIT_ALL,
+    VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT,
+    VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW,
+    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
 };
 
 /// Ein Menü der Titelleiste.
@@ -72,7 +72,7 @@ impl Menu {
                 Disabled("Speichern"),
                 Disabled("Speichern unter …"),
                 Separator,
-                Disabled("Exportieren …"),
+                Command(FILE_EXPORT),
             ],
             Menu::Edit => &[
                 Command(EDIT_UNDO),
@@ -334,14 +334,15 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for title in [
-            "Projekt öffnen …",
-            "Speichern",
-            "Speichern unter …",
-            "Exportieren …",
-        ] {
+        for title in ["Projekt öffnen …", "Speichern", "Speichern unter …"] {
             assert!(disabled.contains(&title), "{title} ist nicht grau");
         }
+    }
+
+    #[test]
+    fn file_offers_the_export() {
+        use crate::commands::FILE_EXPORT;
+        assert!(Menu::File.items().contains(&MenuItem::Command(FILE_EXPORT)));
     }
 
     #[test]

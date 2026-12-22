@@ -9,6 +9,7 @@ pub mod colors;
 pub mod comp;
 pub mod comp_edit;
 pub mod demo;
+pub mod export;
 pub mod freeze;
 pub mod import;
 pub mod inserts;

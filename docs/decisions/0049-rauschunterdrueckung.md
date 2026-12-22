@@ -27,7 +27,7 @@ Parameter (`InsertKind::Denoise`, 2 Plätze): 0 Stärke 0..1 (Start 0,5), 1 Höh
 
 ## Folgen
 
-* **Latenz:** 1024 Frames (21 ms bei 48 kHz). `Denoise::latency_samples` meldet sie, die Engine gleicht Insert Latenz aber noch nicht aus (wie beim Limiter, dort 1 ms). Eine Spur mit Denoise ist deshalb 21 ms hinter den anderen. Ein späterer Latenzausgleich pro Insert (Aufgabe für Spur A, braucht Engine Umbau) behebt das für alle Effekte.
+* **Latenz:** 1024 Frames (21 ms bei 48 kHz). `Denoise::latency_samples` meldet sie, die Engine gleicht sie seit [0055-latenzausgleich.md](0055-latenzausgleich.md) aus, auch im Bypass.
 * **Grenzen:** Ein stationärer Ton (Brummen, Orgel) gilt nach etwa zwei Sekunden als Rauschen und wird abgesenkt. Der Effekt ist für Sprache und Gesang gedacht, nicht für Musikbusse. Das volle -30 dB der Absenkung wird je Bin erreicht, im Gesamtpegel bleiben rund -24 dB.
 * **Oberfläche:** Eine Absenkungsanzeige im Effektfenster gibt es nicht, die Engine meldet keine Pegel an die Oberfläche (der Kompressor hat dafür einen Platzhalter). `Denoise::gain_reduction_db` ist dafür vorbereitet.
 * **Eigenständig:** Verfahren, Name, Oberfläche und Code sind eigene Arbeit, nach der Literatur (Minimum Statistik nach Martin, Wiener Filter und entscheidungsgelenkte Schätzung nach Ephraim und Malah).
