@@ -2151,6 +2151,9 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     }
 }
 
+#[cfg(all(test, feature = "gui"))]
+mod recordwait_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
