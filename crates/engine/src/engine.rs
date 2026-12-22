@@ -1056,7 +1056,9 @@ impl Engine {
             self.click_line.write(cl, cr);
             let delay = self.latency.min(self.click_delay_max);
             if std::mem::replace(&mut self.clicks_started, true) {
-                self.click_tap.retarget(delay, self.click_line.filled());
+                let wait = delay.saturating_sub(self.click_tap.current());
+                self.click_tap
+                    .retarget(delay, self.click_line.filled(), wait);
             } else {
                 self.click_tap.snap(delay);
             }

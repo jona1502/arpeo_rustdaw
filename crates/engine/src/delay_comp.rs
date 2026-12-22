@@ -11,6 +11,11 @@
 //! und nicht zum Index im Plan: ein neuer Plan mit anderer Reihenfolge behaelt so die Signale.
 //! Alles wird beim Anlegen reserviert.
 //!
+//! **Uebergaenge.** Aendert sich die Latenz einer Kette, schalten die Abgriffe erst um, wenn die
+//! Aenderung an ihrer Stelle ankommt: nach der Latenz des neuen Effekts, hinter einem Weg, der
+//! schon verzoegert, dazu dessen Verzoegerung. Eine neue Spur und ein neuer Send beginnen gleich
+//! an ihrem Ziel. Eine geloeschte Spur spielt aus, was in ihren Leitungen steckt (`delay_removed`).
+//!
 //! **Ohne latente Effekte** sind alle Verzoegerungen 0, [`Compensation::begin`] liefert `false`
 //! und die Mischung geht den Weg ohne Leitungen: bitgleich und ohne messbare Kosten.
 
@@ -18,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::delay_line::{Line, Tap};
+use crate::delay_removed::Removed;
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{MAX_SENDS, Plan};
 use crate::plan_mix::PLAN_MIX_TRACKS;
@@ -83,8 +89,19 @@ pub(crate) struct Compensation {
     slot_was: Box<[usize]>,
     /// Je Spur der Index, den ihre Leitungen vor dem letzten [`Compensation::recompute`] hatten.
     from: Box<[usize]>,
-    /// Plaetze, die eine Insert Kette belegt.
-    claimed: Box<[bool]>,
+    /// Umkehrung: je Index von davor der Index danach.
+    to: Box<[usize]>,
+    /// Plaetze, die eine Spur des Plans belegt, jetzt und vor dem letzten Planwechsel.
+    used: Box<[bool]>,
+    used_was: Box<[bool]>,
+    /// Latenz der Kette je Platz beim letzten [`Compensation::recompute`].
+    chain: Box<[usize]>,
+    /// Wege und Fahnen geloeschter Spuren.
+    removed: Removed,
+    /// Spuren des Plans, so weit sie ueber Busse laufen. Die geloeschten liegen dahinter.
+    mixed: usize,
+    /// Frames, bis die Abgriffe nach der letzten Aenderung einer Kette umschalten.
+    wait: usize,
     arrival: Box<[usize]>,
     goal_content: Box<[usize]>,
     goal_out: Box<[usize]>,
@@ -118,7 +135,13 @@ impl Compensation {
             slot: (0..PLAN_MIX_TRACKS).collect(),
             slot_was: (0..PLAN_MIX_TRACKS).collect(),
             from: (0..PLAN_MIX_TRACKS).collect(),
-            claimed: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            to: (0..PLAN_MIX_TRACKS).collect(),
+            used: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            used_was: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            chain: zero(),
+            removed: Removed::new(),
+            mixed: 0,
+            wait: 0,
             arrival: zero(),
             goal_content: zero(),
             goal_out: zero(),
@@ -148,9 +171,16 @@ impl Compensation {
         let mixed = plan.tracks.len().min(PLAN_MIX_TRACKS);
         let valid = plan.mix_order.len() == mixed;
         self.slot_was.copy_from_slice(&self.slot);
+        self.used_was.copy_from_slice(&self.used);
+        self.mixed = mixed;
         self.assign_slots(plan, mixed);
         for (from, slot) in self.from.iter_mut().zip(self.slot.iter()) {
             *from = self.slot_was.iter().position(|s| s == slot).unwrap_or(0);
+        }
+        for (now, &from) in self.from.iter().enumerate() {
+            if let Some(to) = self.to.get_mut(from) {
+                *to = now;
+            }
         }
         self.arrival.fill(0);
         self.longest = 0;
@@ -188,6 +218,8 @@ impl Compensation {
         };
         let longest = self.longest;
         let arrival = &self.arrival;
+        let (slot, removed) = (&self.slot, &self.removed);
+        let (out_taps, send_taps) = (&self.out_taps, &self.send_taps);
         let at = |i: usize| arrival.get(i).copied().unwrap_or(0);
         for (i, ((content, out), sends)) in self
             .goal_content
@@ -200,6 +232,15 @@ impl Compensation {
             // Eine Spur, die der Plan nicht kennt (Monitoring), geht ohne Kette in die Summe.
             let Some(track) = track else {
                 *content = 0;
+                // Eine geloeschte Spur spielt mit ihren Verzoegerungen aus.
+                let s = slot.get(i).copied().unwrap_or(0);
+                if i >= mixed && removed.draining(s) {
+                    *out = out_taps.get(s).map_or(0, Tap::target);
+                    for (k, goal) in sends.iter_mut().enumerate() {
+                        *goal = send_taps.get(s * MAX_SENDS + k).map_or(0, Tap::target);
+                    }
+                    continue;
+                }
                 *out = clamp(longest);
                 sends.fill(0);
                 continue;
@@ -220,6 +261,117 @@ impl Compensation {
         self.goal_direct = clamp(longest);
         self.saturated = saturated;
         self.wanted = wanted;
+        self.follow_chains(mixed, &latency);
+        self.start_new(plan, mixed);
+    }
+
+    /// Merkt, wie lange die Abgriffe nach einer geaenderten Kette warten: bis ein neuer Effekt
+    /// Signal liefert, und hinter einem schon verzoegerten Weg, bis die Aenderung dort ankommt.
+    fn follow_chains(&mut self, mixed: usize, latency: &impl Fn(usize) -> usize) {
+        for i in 0..mixed {
+            let s = self.slot_of(i);
+            let known = self.used_was.get(s).copied().unwrap_or(false);
+            let Some(kept) = self.chain.get_mut(s) else {
+                continue;
+            };
+            let now = latency(i);
+            let old = if known { *kept } else { 0 };
+            *kept = now;
+            if now == old {
+                continue;
+            }
+            let path = if known {
+                self.out_taps.get(s).map_or(0, Tap::current)
+            } else {
+                0
+            };
+            let wait = match now.checked_sub(old) {
+                // Die Ueberblendung der Kette liegt ganz vor der des Abgriffs.
+                Some(added) => added.max(path + added.min(self.fade_len as usize)),
+                None => path,
+            };
+            self.wait = self.wait.max(wait);
+        }
+    }
+
+    /// Eine neue Spur und ein neuer Send haben nichts Gehoertes: ihre Abgriffe beginnen am Ziel.
+    fn start_new(&mut self, plan: &Plan, mixed: usize) {
+        for (i, track) in plan.tracks.iter().enumerate().take(mixed) {
+            let s = self.slot_of(i);
+            let new_track = !self.used_was.get(s).copied().unwrap_or(false);
+            if self.started {
+                if new_track {
+                    if let (Some(tap), Some(&goal)) =
+                        (self.content_taps.get_mut(s), self.goal_content.get(i))
+                    {
+                        tap.snap(goal);
+                    }
+                    if let (Some(tap), Some(&goal)) =
+                        (self.out_taps.get_mut(s), self.goal_out.get(i))
+                    {
+                        tap.snap(goal);
+                    }
+                }
+                for (k, send) in track.sends.iter().enumerate() {
+                    if send.is_some()
+                        && (new_track || !self.removed.had_send(s, k))
+                        && let (Some(tap), Some(&goal)) = (
+                            self.send_taps.get_mut(s * MAX_SENDS + k),
+                            self.goal_send.get(i * MAX_SENDS + k),
+                        )
+                    {
+                        tap.snap(goal);
+                    }
+                }
+            }
+            let slot = &self.slot;
+            self.removed.remember(s, track, |t| {
+                (t < mixed).then(|| slot.get(t).copied()).flatten()
+            });
+        }
+    }
+
+    /// Index der Spur des Plans auf Platz `s`.
+    fn index_of(&self, s: usize) -> Option<usize> {
+        self.slot.iter().take(self.mixed).position(|&x| x == s)
+    }
+
+    /// Die Indizes hinter dem Plan, auf denen geloeschte Spuren ausspielen koennen.
+    pub(crate) fn removed_range(&self) -> std::ops::Range<usize> {
+        self.mixed..PLAN_MIX_TRACKS
+    }
+
+    /// Ob auf Index `i` eine geloeschte Spur ausspielt.
+    pub(crate) fn is_removed(&self, i: usize) -> bool {
+        i >= self.mixed && self.removed.draining(self.slot_of(i))
+    }
+
+    /// Ausgang der geloeschten Spur auf Index `i`, `None` fuer die Summe.
+    pub(crate) fn removed_output(&self, i: usize) -> Option<usize> {
+        self.removed.output(self.slot_of(i), |s| self.index_of(s))
+    }
+
+    /// Sends der geloeschten Spur auf Index `i`: Ziel und Abgriff vor dem Fader.
+    pub(crate) fn removed_sends(&self, i: usize) -> [Option<(usize, bool)>; MAX_SENDS] {
+        self.removed.sends(self.slot_of(i), |s| self.index_of(s))
+    }
+
+    /// Die geloeschte Spur auf Index `i` ist ausgespielt.
+    pub(crate) fn finish_removed(&mut self, i: usize) {
+        let s = self.slot_of(i);
+        self.removed.set_draining(s, false);
+        self.reset_slot(s);
+    }
+
+    /// Ob die Leitungen des Platzes noch Signal tragen, das ein Abgriff verzoegert liest.
+    fn holds(&self, s: usize) -> bool {
+        let filled = |bank: &[Line]| bank.get(s).is_some_and(|l| l.filled() > 0);
+        let out = self.out_taps.get(s).is_some_and(Tap::busy);
+        let sends = self
+            .send_taps
+            .get(s * MAX_SENDS..(s + 1) * MAX_SENDS)
+            .is_some_and(|t| t.iter().any(Tap::busy));
+        (filled(&self.post) || filled(&self.pre)) && (out || sends)
     }
 
     /// Legt Werte je Spur (`stride` je Spur hintereinander) nach einem Planwechsel so um, dass
@@ -238,8 +390,20 @@ impl Compensation {
         }
     }
 
+    /// Wohin der Inhalt gehoert, den der alte Plan fuer seinen Index `old` liefert (Ausblendung
+    /// beim Planwechsel): zur selben Spur im neuen Plan, bei einer geloeschten dorthin, wo sie
+    /// ausspielt. So liegt die Ausblendung in der Leitung genau hinter dem, was schon drin ist.
+    /// Ohne Latenzausgleich bleibt der Index.
+    pub(crate) fn moved_to(&self, old: usize) -> usize {
+        if !self.wanted && !self.active {
+            return old;
+        }
+        self.to.get(old).copied().unwrap_or(old)
+    }
+
     /// Verteilt die Plaetze der Leitungen: eine Spur mit Insert Kette nimmt deren Nummer, die
-    /// anderen die uebrigen. Ein Platz, den eine Kette neu belegt, beginnt leer.
+    /// anderen die uebrigen. Ein Platz, den eine Spur neu belegt, beginnt leer. Die Plaetze
+    /// geloeschter Spuren mit Signal in den Leitungen kommen direkt hinter den Plan.
     fn assign_slots(&mut self, plan: &Plan, mixed: usize) {
         let mut taken = [false; PLAN_MIX_TRACKS];
         let mut placed = [false; PLAN_MIX_TRACKS];
@@ -254,20 +418,10 @@ impl Compensation {
                 *used = true;
             }
         }
-        for (c, &now) in taken.iter().enumerate() {
-            let before = self.claimed.get_mut(c).map(|b| std::mem::replace(b, now));
-            if now && before == Some(false) {
-                self.reset_slot(c);
-            }
-        }
         let mut free = 0;
-        for (i, (slot, &done)) in self.slot.iter_mut().zip(placed.iter()).enumerate() {
-            if done {
-                continue;
-            }
-            // Der eigene Index, wenn er frei ist, sonst der naechste freie Platz.
-            let own = taken.get(i) == Some(&false);
-            let pick = if own {
+        // Der eigene Index, wenn er frei ist, sonst der naechste freie Platz.
+        let mut pick = |i: usize, taken: &mut [bool; PLAN_MIX_TRACKS]| {
+            let at = if taken.get(i) == Some(&false) {
                 i
             } else {
                 while taken.get(free) == Some(&true) {
@@ -275,15 +429,46 @@ impl Compensation {
                 }
                 free
             };
-            if let Some(used) = taken.get_mut(pick) {
+            if let Some(used) = taken.get_mut(at) {
                 *used = true;
-                *slot = pick;
+            }
+            at
+        };
+        for (i, (slot, &done)) in self
+            .slot
+            .iter_mut()
+            .zip(placed.iter())
+            .enumerate()
+            .take(mixed)
+        {
+            if !done {
+                *slot = pick(i, &mut taken);
             }
         }
-        // Plaetze ohne Spur behalten nichts, was spaeter wieder auftauchen koennte.
-        for i in mixed..PLAN_MIX_TRACKS {
-            let slot = self.slot_of(i);
-            self.reset_slot(slot);
+        for (used, &now) in self.used.iter_mut().zip(taken.iter()) {
+            *used = now;
+        }
+        let mut next = mixed;
+        for s in 0..PLAN_MIX_TRACKS {
+            let gone = !taken.get(s).copied().unwrap_or(true)
+                && (self.used_was.get(s).copied().unwrap_or(false) || self.removed.draining(s))
+                && self.holds(s);
+            self.removed.set_draining(s, gone);
+            if gone && let (Some(slot), Some(used)) = (self.slot.get_mut(next), taken.get_mut(s)) {
+                *slot = s;
+                *used = true;
+                next += 1;
+            }
+        }
+        for (i, slot) in self.slot.iter_mut().enumerate().skip(next) {
+            *slot = pick(i, &mut taken);
+        }
+        for s in 0..PLAN_MIX_TRACKS {
+            let now = self.used.get(s).copied().unwrap_or(false);
+            let new = now && !self.used_was.get(s).copied().unwrap_or(false);
+            if new || (!now && !self.removed.draining(s)) {
+                self.reset_slot(s);
+            }
         }
     }
 
@@ -317,12 +502,13 @@ impl Compensation {
         pre: impl Fn(usize, usize) -> Option<bool>,
     ) -> bool {
         let started = std::mem::replace(&mut self.started, true);
+        let wait = std::mem::take(&mut self.wait);
         if !self.wanted && !self.active {
             return false;
         }
         let set = |tap: &mut Tap, goal: usize, filled: usize| {
             if started {
-                tap.retarget(goal, filled);
+                tap.retarget(goal, filled, wait);
             } else {
                 tap.snap(goal);
             }
@@ -330,7 +516,12 @@ impl Compensation {
         let mut busy = false;
         set(&mut self.direct_tap, self.goal_direct, self.direct.filled());
         busy |= self.direct_tap.busy();
+        busy |= self.removed_range().any(|i| self.is_removed(i));
         for i in 0..span.min(PLAN_MIX_TRACKS) {
+            // Geloeschte Spuren behalten ihre Verzoegerungen.
+            if self.is_removed(i) {
+                continue;
+            }
             let slot = self.slot_of(i);
             if let (Some(tap), Some(&goal), Some(line)) = (
                 self.content_taps.get_mut(slot),
@@ -449,7 +640,9 @@ impl Compensation {
             reach = tap.reach();
         }
         for k in 0..MAX_SENDS {
-            if sends(k) == Some(pre)
+            // Beide Leitungen halten die Vorgeschichte fuer alle Sends: wechselt einer den
+            // Abgriff, hat er sie sofort.
+            if sends(k).is_some()
                 && let Some(tap) = self.send_taps.get(slot * MAX_SENDS + k)
             {
                 reach = reach.max(tap.reach());

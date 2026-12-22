@@ -568,6 +568,8 @@ impl Playback {
                 if let Some(t) = &mut self.tail {
                     let g0 = t.gain * (self.fade_left - 1) as f32 / fade;
                     let dg = -t.gain / fade;
+                    // Ein alter Plan zaehlt seine Spuren anders.
+                    self.mixer.mix_old_plan(t.plan.is_some());
                     if let Some(plan) = t.plan.as_deref_mut().or(self.plan.as_deref_mut()) {
                         mix(
                             plan,
@@ -581,6 +583,7 @@ impl Playback {
                         );
                         mix_clicks(plan, self.rate, t.pos, kl, kr, g0, dg);
                     }
+                    self.mixer.mix_old_plan(false);
                     t.pos = t.pos.saturating_add(len as u64);
                 }
                 self.fade_left -= len as u32;

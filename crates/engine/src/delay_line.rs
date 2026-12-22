@@ -6,9 +6,9 @@
 //! nicht.
 //!
 //! Aendert sich die Verzoegerung eines Taps, blendet er ueber eine Rampe vom alten zum neuen
-//! Abgriff, ohne Knack. Wird sie groesser, wartet er vorher so viele Frames, wie dazukommen: so
-//! lange braucht ein neuer Effekt, bis er Signal liefert (siehe `insert`), und so lange fehlt der
-//! Leitung die Vorgeschichte.
+//! Abgriff, ohne Knack. Vorher wartet er so lange, wie der Aufrufer sagt (bis die Aenderung, die
+//! ihn betrifft, an seiner Stelle ankommt, siehe `delay_comp`), und mindestens, bis die Leitung
+//! die noetige Vorgeschichte hat.
 
 /// Stereo Ring. `filled` zaehlt, wie viele der zuletzt geschriebenen Frames gueltig sind, alles
 /// davor liest sich als Stille.
@@ -119,6 +119,16 @@ impl Tap {
         self.cur != 0 || self.next != 0
     }
 
+    /// Verzoegerung, die gerade klingt.
+    pub(crate) fn current(&self) -> usize {
+        self.cur
+    }
+
+    /// Verzoegerung, zu der der Tap unterwegs ist.
+    pub(crate) fn target(&self) -> usize {
+        self.next
+    }
+
     /// Groesste Verzoegerung, die der Tap liest.
     pub(crate) fn reach(&self) -> usize {
         self.cur.max(self.next)
@@ -135,16 +145,16 @@ impl Tap {
     }
 
     /// Neues Ziel. Eine laufende Ueberblendung laeuft erst zu Ende, das neue Ziel gilt danach.
-    /// `filled` ist die Vorgeschichte der Leitung.
-    pub(crate) fn retarget(&mut self, goal: usize, filled: usize) {
+    /// `filled` ist die Vorgeschichte der Leitung, `wait` die Frames bis zum Umschalten.
+    pub(crate) fn retarget(&mut self, goal: usize, filled: usize, wait: usize) {
         if self.fade > 0 || goal == self.next {
             return;
         }
         self.next = goal;
         self.hold = if goal > self.cur {
-            (goal - self.cur).max(goal.saturating_sub(filled))
+            wait.max(goal.saturating_sub(filled))
         } else {
-            0
+            wait
         };
     }
 
@@ -222,12 +232,12 @@ mod tests {
         let mut tap = Tap::default();
         let dc = [1.0f32; 64];
         run(&mut line, &mut tap, &dc[..8], 8);
-        tap.retarget(10, 0);
+        tap.retarget(10, 0, 0);
         let out = run(&mut line, &mut tap, &dc[..32], 8);
         // Gleichspannung: weder waehrend des Wartens noch beim Ueberblenden fehlt etwas.
         assert!(out.iter().all(|&v| v == 1.0), "{out:?}");
         assert_eq!((tap.cur, tap.next), (10, 10));
-        tap.retarget(2, line.filled());
+        tap.retarget(2, line.filled(), 0);
         let out = run(&mut line, &mut tap, &dc[..16], 8);
         assert!(out.iter().all(|&v| v == 1.0), "{out:?}");
         assert_eq!(tap.cur, 2);

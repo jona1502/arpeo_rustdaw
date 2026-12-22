@@ -278,6 +278,8 @@ pub(crate) struct PlanMixer {
     faders_was: Box<[(Ramp, Ramp)]>,
     send_ramps_was: Box<[(Ramp, Ramp)]>,
     content_was: Box<[bool]>,
+    /// Ob gerade die Ausblendung eines alten Plans mischt, siehe [`PlanMixer::mix_old_plan`].
+    old_plan: bool,
     /// Ob Plan oder Ketten sich geaendert haben und [`PlanMixer::update_latency`] neu rechnen muss.
     latency_dirty: bool,
 }
@@ -338,6 +340,7 @@ impl PlanMixer {
             override_len: 0,
             release_frames: (OVERRIDE_RELEASE_MS * ramp_frames_per_ms(sample_rate)).max(1.0),
             comp: Compensation::new(ramp),
+            old_plan: false,
             latency_dirty: true,
             faders_was: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
                 .into_boxed_slice(),
@@ -825,6 +828,10 @@ impl PlanMixer {
             .enumerate()
             .take(span)
         {
+            // Eine geloeschte Spur, die noch ausspielt, behaelt Fader und Sends.
+            if self.comp.is_removed(i) {
+                continue;
+            }
             let on_solo_path = self.soloed.get(i).copied() == Some(true)
                 || self.feeds_solo.get(i).copied() == Some(true);
             // Eine Mute Lane ersetzt das feste Mute der Spur, Solo bleibt.
@@ -922,9 +929,24 @@ impl PlanMixer {
         clear(&mut self.content, span);
     }
 
+    /// Solange `on`, meinen [`PlanMixer::bus`], [`PlanMixer::is_silent`] und
+    /// [`PlanMixer::mark_content`] die Indizes des Plans davor, siehe `Compensation::moved_to`.
+    pub(crate) fn mix_old_plan(&mut self, on: bool) {
+        self.old_plan = on;
+    }
+
+    fn track_of(&self, track: usize) -> usize {
+        if self.old_plan {
+            self.comp.moved_to(track)
+        } else {
+            track
+        }
+    }
+
     /// Merkt, dass die Spur im laufenden Stueck Inhalt hat, ohne in ihren Bus zu mischen (der
     /// Fader steht auf 0, siehe [`PlanMixer::is_silent`]).
     pub(crate) fn mark_content(&mut self, track: usize) {
+        let track = self.track_of(track);
         if let Some(c) = self.content.get_mut(track) {
             *c = true;
         }
@@ -936,6 +958,7 @@ impl PlanMixer {
     /// Ein Send der Spur, der noch Pegel hat oder ihn gerade abbaut, haelt sie wach: ein Send vor
     /// dem Fader hoert auch bei Fader 0 (ADR 0046).
     pub(crate) fn is_silent(&self, track: usize) -> bool {
+        let track = self.track_of(track);
         let fader_off = self.faders.get(track).is_none_or(|(l, r)| {
             l.is_settled() && r.is_settled() && l.get() == 0.0 && r.get() == 0.0
         });
@@ -949,6 +972,7 @@ impl PlanMixer {
     /// Bus der Spur fuer `n` Frames (hoechstens `NOTE_BLOCK`), beim ersten Zugriff im Stueck
     /// geleert. `None` fuer Spuren ab `PLAN_MIX_TRACKS`.
     pub(crate) fn bus(&mut self, track: usize, n: usize) -> Option<(&mut [f32], &mut [f32])> {
+        let track = self.track_of(track);
         let n = n.min(NOTE_BLOCK);
         let at = track.checked_mul(NOTE_BLOCK)?;
         let l = self.bus_l.get_mut(at..at + n)?;
@@ -1044,6 +1068,7 @@ impl PlanMixer {
             release_frames: _,
             comp,
             latency_dirty: _,
+            old_plan: _,
             faders_was: _,
             send_ramps_was: _,
             content_was: _,
@@ -1078,7 +1103,44 @@ impl PlanMixer {
                 }
             }
         }
+        // Geloeschte Spuren spielen aus, was in ihren Leitungen steckt, vor ihren Zielen.
+        if delays {
+            for i in comp.removed_range() {
+                if !comp.is_removed(i) {
+                    continue;
+                }
+                let routes = comp.removed_sends(i);
+                let ctx = SendCtx {
+                    routes: Some(&routes),
+                    src: i,
+                    n,
+                };
+                let target = comp.removed_output(i);
+                let (Some((fl, fr)), Some(ramps)) = (
+                    faders.get_mut(i),
+                    send_ramps.get_mut(i * MAX_SENDS..(i + 1) * MAX_SENDS),
+                ) else {
+                    continue; // kann nicht vorkommen
+                };
+                drain_removed(
+                    comp,
+                    &ctx,
+                    target,
+                    (fl, fr),
+                    ramps,
+                    bus_l,
+                    bus_r,
+                    used,
+                    content,
+                    out_l,
+                    out_r,
+                );
+            }
+        }
         for &i in order.iter().take(*span) {
+            if delays && comp.is_removed(i) {
+                continue;
+            }
             let (Some(&is_used), Some(&chain_no), Some(&target), Some((fl, fr)), Some(stats)) = (
                 used.get(i),
                 route.get(i),
@@ -1575,6 +1637,83 @@ fn delayed_sends(
         comp.read_send(ctx.src, k, pre, ctx.n, |f, l, r| {
             add_frame(dl, dr, f, l * ramp.0.tick(), r * ramp.1.tick());
         });
+    }
+}
+
+/// Spielt eine geloeschte Spur ein Stueck weit aus ihren Leitungen aus, mit ihrem letzten Weg
+/// (`target` und `ctx`). Im Bus liegt hoechstens noch die Ausblendung des alten Plans.
+#[allow(clippy::too_many_arguments)]
+fn drain_removed(
+    comp: &mut Compensation,
+    ctx: &SendCtx<'_>,
+    target: Option<usize>,
+    (fl, fr): (&mut Ramp, &mut Ramp),
+    ramps: &mut [(Ramp, Ramp)],
+    bus_l: &mut [f32],
+    bus_r: &mut [f32],
+    used: &mut [bool],
+    content: &mut [bool],
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
+    let (i, n) = (ctx.src, ctx.n);
+    let at = i * NOTE_BLOCK;
+    let tail = used.get_mut(i).is_some_and(std::mem::take);
+    let pre = {
+        let signal = tail
+            .then(|| bus_l.get(at..at + n).zip(bus_r.get(at..at + n)))
+            .flatten();
+        comp.feed(i, true, |k| ctx.pre(k), signal, n)
+    };
+    match pre {
+        Feed::Direct => send_taps(ctx, ramps, true, bus_l, bus_r, used, content),
+        Feed::Delayed => delayed_sends(comp, ctx, ramps, true, bus_l, bus_r, used, content),
+        Feed::Nothing => {}
+    }
+    if tail && let (Some(l), Some(r)) = (bus_at(bus_l, i, n), bus_at(bus_r, i, n)) {
+        for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+            *l *= fl.tick();
+            *r *= fr.tick();
+        }
+    }
+    let post = {
+        let signal = tail
+            .then(|| bus_l.get(at..at + n).zip(bus_r.get(at..at + n)))
+            .flatten();
+        comp.feed(i, false, |k| ctx.pre(k), signal, n)
+    };
+    match (target, post) {
+        (_, Feed::Nothing) => {}
+        (None, Feed::Direct) => {
+            if let (Some(l), Some(r)) = (bus_l.get(at..at + n), bus_r.get(at..at + n)) {
+                add_into(l, r, out_l, out_r);
+            }
+        }
+        (Some(b), Feed::Direct) => {
+            claim(bus_l, bus_r, used, content, b);
+            if let (Some((sl, dl)), Some((sr, dr))) =
+                (split_pair(bus_l, i, b, n), split_pair(bus_r, i, b, n))
+            {
+                add_into(sl, sr, dl, dr);
+            }
+        }
+        (None, Feed::Delayed) => {
+            comp.read_out(i, n, |k, l, r| add_frame(out_l, out_r, k, l, r));
+        }
+        (Some(b), Feed::Delayed) => {
+            claim(bus_l, bus_r, used, content, b);
+            if let (Some(dl), Some(dr)) = (bus_at(bus_l, b, n), bus_at(bus_r, b, n)) {
+                comp.read_out(i, n, |k, l, r| add_frame(dl, dr, k, l, r));
+            }
+        }
+    }
+    match post {
+        Feed::Direct => send_taps(ctx, ramps, false, bus_l, bus_r, used, content),
+        Feed::Delayed => delayed_sends(comp, ctx, ramps, false, bus_l, bus_r, used, content),
+        Feed::Nothing => {}
+    }
+    if pre == Feed::Nothing && post == Feed::Nothing {
+        comp.finish_removed(i);
     }
 }
 
