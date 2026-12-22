@@ -21,6 +21,7 @@ use crate::project_dirs::{
 use crate::project_file::{self, EXTENSION, Loaded};
 use crate::project_move::{self, Mode, Transfer, files_below};
 use crate::running;
+use crate::stretch_refs;
 
 /// Speichern und Öffnen über das Dateisystem.
 #[derive(Clone, Debug)]
@@ -338,6 +339,8 @@ impl ProjectStore for FileStore {
                 root.display()
             ));
         }
+        // Bis der neue Stand auf der Platte ist, kennt der Stretch Cache ihn nicht (Issue #334).
+        let _held = stretch_refs::hold(request.document.assets.iter().map(|a| a.path.clone()));
         let existed = root.exists();
         let mut transfer = Transfer::default();
         let dirs = ProjectDirs::new(root.clone());
