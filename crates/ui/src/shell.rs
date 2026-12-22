@@ -98,7 +98,9 @@ use crate::song::align::{TempoAlignEdit, align_status, differing_tempi};
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
+use crate::song::page_logic::recording_not_played_status;
 use crate::song::publish::{SongFeed, SongKey, SongSink};
+use crate::song::record_place::TakeTiming;
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
@@ -556,6 +558,11 @@ impl ShellState {
         before != (self.transport, self.meter)
     }
 
+    /// Siehe [`EngineLink::position_held`].
+    pub fn position_held(&self) -> bool {
+        self.link.position_held()
+    }
+
     /// Beginnt die Aufnahme (ADR 0027).
     pub fn record_start(&mut self) {
         self.link.start_recording();
@@ -639,6 +646,8 @@ impl ShellState {
 mod export;
 mod project;
 mod record;
+#[cfg(test)]
+mod record_input_tests;
 
 pub use project::FileCommand;
 use project::ProjectFiles;
@@ -1158,10 +1167,15 @@ impl Shell {
 
     /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
     fn sync_typing(&mut self, cx: &mut Context<Self>) {
-        let playing = self.state.transport.playing;
+        // Im Vorzähler spielt die Engine schon, die Position steht: Kopf und Aufnahme warten.
+        let held = self.state.position_held();
+        self.song_page
+            .update(cx, |page, cx| page.set_position_held(held, cx));
+        let playing = self.state.transport.playing && !held;
         let armed = self.chrome.recording;
         let playhead = self.song_page.read(cx).playhead_at(Instant::now(), cx);
         self.piano.update(cx, |piano, cx| {
+            piano.set_position_held(held);
             piano.set_transport(playing, armed, playhead, cx)
         });
     }
@@ -3005,9 +3019,7 @@ impl Shell {
         if self.chrome.recording && self.record_master {
             self.capturing = true;
             self.state.record_start_master();
-            if !self.state.transport.playing {
-                self.play(cx);
-            }
+            self.play_for_take(cx);
         } else if self.chrome.recording {
             if armed_audio_tracks(self.song_page.read(cx).project()).is_empty() {
                 self.status = Some((
@@ -3025,15 +3037,21 @@ impl Shell {
                     .then(|| self.song_page.read(cx).loop_range(cx))
                     .flatten();
                 self.state.record_start();
-                if !self.state.transport.playing {
-                    self.play(cx);
-                }
+                self.play_for_take(cx);
             }
         } else if self.capturing {
             self.capturing = false;
             self.state.record_stop();
         }
         cx.notify();
+    }
+
+    /// Die Wiedergabe für eine Aufnahme: startet sie, wenn sie steht. Ein schon wartendes Play
+    /// bleibt stehen, die Aufnahme wartet mit ihm (noch ein Play bräche es ab).
+    fn play_for_take(&mut self, cx: &mut Context<Self>) {
+        if !self.state.transport.playing && !self.state.play_waiting() {
+            self.play(cx);
+        }
     }
 
     /// Schaltet um, ob die Aufnahme den Master statt des Eingangs aufnimmt. Wirkt ab der
@@ -3088,12 +3106,25 @@ impl Shell {
             };
             match take.path {
                 Some(path) => {
+                    let Some(wait_micros) = take.wait_micros else {
+                        self.song_page
+                            .update(cx, |page, cx| page.clear_live_take(cx));
+                        let text = recording_not_played_status(&path, take.note.as_deref());
+                        self.status = Some((text.into(), Instant::now()));
+                        continue;
+                    };
                     match take.landing {
                         Landing::Armed => self.song_page.update(cx, |page, cx| {
-                            page.import_recording(path, take.start, take.lead_micros, punch, cx)
+                            let times = (take.lead_micros, wait_micros);
+                            page.import_recording(path, take.start, times, punch, cx)
                         }),
                         Landing::NewTrackStarting(name) => self.song_page.update(cx, |page, cx| {
-                            page.import_on_new_track(path, Anchor::Starts(take.start), name, cx);
+                            let anchor = Anchor::Take(TakeTiming {
+                                start: take.start,
+                                lead_micros: take.lead_micros,
+                                wait_micros,
+                            });
+                            page.import_on_new_track(path, anchor, name, cx);
                         }),
                         Landing::NewTrackEnding(name) => self.song_page.update(cx, |page, cx| {
                             page.import_on_new_track(path, Anchor::Ends(take.start), name, cx);
@@ -3763,6 +3794,7 @@ mod tests {
             path: Some("/r/rec-1.wav".into()),
             start: Tick(960),
             lead_micros: 0,
+            wait_micros: Some(0),
             note: None,
             landing: crate::link::Landing::Armed,
         };
@@ -3779,6 +3811,7 @@ mod tests {
         let live = crate::link::LiveTake {
             start: Tick(0),
             lead_micros: 0,
+            wait_micros: Some(0),
             sample_rate: 48_000,
             frames_per_peak: 256,
             peaks: vec![(-0.5, 0.5)],
