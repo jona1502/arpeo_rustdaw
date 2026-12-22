@@ -11,7 +11,6 @@ fn project() -> Arc<Project> {
     let id = p.next_track_id();
     let mut track = Track::new(id, "m", Rgb(0, 0, 0), TrackKind::Midi);
     track.clips.push(Clip {
-        comp_of: None,
         id: p.next_clip_id(),
         start: Tick(0),
         length: Tick(960),
@@ -19,6 +18,7 @@ fn project() -> Arc<Project> {
         name: "c".into(),
         color: None,
         content: ClipContent::Midi { notes: Vec::new() },
+        comp_of: None,
     });
     p.tracks.push(track);
     Arc::new(p)

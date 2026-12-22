@@ -303,7 +303,6 @@ mod tests {
         let id = p.next_track_id();
         let mut track = Track::new(id, "Bass", Rgb(0, 0, 0), TrackKind::Midi);
         track.clips.push(Clip {
-            comp_of: None,
             id: p.next_clip_id(),
             start: Tick(0),
             length: Tick(960),
@@ -311,6 +310,7 @@ mod tests {
             name: "c".into(),
             color: None,
             content: ClipContent::Midi { notes: Vec::new() },
+            comp_of: None,
         });
         p.tracks.push(track);
         p
