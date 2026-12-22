@@ -10,7 +10,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 /// Unterordner für alle Audiodateien des Projekts.
@@ -173,32 +173,90 @@ pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<
     removed
 }
 
-static SESSION: OnceLock<ProjectDirs> = OnceLock::new();
+/// Der Ordner des laufenden Projekts, gemeinsam für alle, die Audiodateien schreiben. Er
+/// wechselt mit "Neu", "Öffnen" und "Speichern unter".
+#[derive(Clone, Debug, Default)]
+pub struct CurrentProject {
+    state: Arc<Mutex<State>>,
+}
 
-/// Legt die Sitzung dieses Prozesses an, räumt alte leere Sitzungen weg und merkt sich den
-/// Ordner. Ohne Datenordner oder bei einem Fehler bleibt es bei den globalen Ordnern.
-pub fn start_session() -> Option<&'static ProjectDirs> {
-    if let Some(dirs) = SESSION.get() {
-        return Some(dirs);
+#[derive(Debug, Default)]
+struct State {
+    /// Wurzel der Sitzungen, `None` legt nie eine an (Mock Engine, Tests).
+    unsaved: Option<PathBuf>,
+    /// Ordner des laufenden Projekts und ob er ein Sitzungs Ordner ist.
+    dirs: Option<(ProjectDirs, bool)>,
+}
+
+impl CurrentProject {
+    /// Ein Projekt, das unter `unsaved` Sitzungen anlegt.
+    pub fn with_sessions(unsaved: PathBuf) -> Self {
+        let current = Self::default();
+        current.enable_sessions(unsaved);
+        current
     }
+
+    /// Ab jetzt entstehen neue Sitzungen unter `unsaved`.
+    pub fn enable_sessions(&self, unsaved: PathBuf) {
+        let _ = unsaved;
+    }
+
+    /// Ordner des laufenden Projekts.
+    pub fn dirs(&self) -> Option<ProjectDirs> {
+        None
+    }
+
+    /// Der Sitzungs Ordner, solange das Projekt nicht gespeichert ist.
+    pub fn unsaved_session(&self) -> Option<ProjectDirs> {
+        None
+    }
+
+    /// Das Projekt liegt jetzt in `dirs` (gespeichert oder geöffnet).
+    pub fn saved_at(&self, dirs: ProjectDirs) {
+        let _ = dirs;
+    }
+
+    /// Ein neues Projekt: eine Sitzung ohne Dateien bleibt, sonst entsteht eine neue. Ohne
+    /// Wurzel für Sitzungen gibt es keinen Ordner, es gelten die globalen.
+    pub fn start_new(&self, unix_secs: u64) {
+        let _ = unix_secs;
+    }
+}
+
+/// Der Ordner des laufenden Projekts dieses Prozesses.
+pub fn current() -> &'static CurrentProject {
+    static CURRENT: OnceLock<CurrentProject> = OnceLock::new();
+    CURRENT.get_or_init(CurrentProject::default)
+}
+
+/// Legt die Sitzung dieses Prozesses an und räumt alte leere Sitzungen weg. Ohne Datenordner
+/// oder bei einem Fehler bleibt es bei den globalen Ordnern.
+pub fn start_session() -> Option<ProjectDirs> {
     let unsaved = unsaved_root(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )?;
-    let secs = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let dirs = create_session(&unsaved, secs).ok()?;
+    current().enable_sessions(unsaved.clone());
+    current().start_new(unix_now());
+    let dirs = current().dirs()?;
     cleanup_unused(&unsaved, dirs.root(), STALE_AFTER);
-    Some(SESSION.get_or_init(|| dirs))
+    Some(dirs)
 }
 
-/// Der `Audio Files` Ordner der laufenden Sitzung, `None` ohne [`start_session`].
+/// Sekunden seit 1970, 0 bei einer Uhr davor.
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Der `Audio Files` Ordner des laufenden Projekts, `None` ohne Ordner.
 pub fn session_audio_dir() -> Option<PathBuf> {
-    SESSION.get().map(ProjectDirs::audio_files)
+    current().dirs().map(|d| d.audio_files())
 }
 
-/// Der Zielordner für Audiodateien: die Sitzung, sonst `fallback` (der alte globale Ordner).
+/// Der Zielordner für Audiodateien: der des Projekts, sonst `fallback` (der alte globale
+/// Ordner).
 pub fn audio_dir_or(fallback: Option<PathBuf>) -> Option<PathBuf> {
     session_audio_dir().or(fallback)
 }
@@ -299,6 +357,44 @@ mod tests {
             Some(PathBuf::from("/old"))
         );
         assert_eq!(audio_dir_or(None), None);
+    }
+
+    #[test]
+    fn a_new_project_reuses_an_empty_session_and_leaves_one_with_files() {
+        let unsaved = tmp("new");
+        let current = CurrentProject::with_sessions(unsaved.clone());
+        current.start_new(1);
+        let first = current.unsaved_session().unwrap();
+        assert!(first.root().starts_with(&unsaved));
+        current.start_new(2);
+        assert_eq!(current.unsaved_session().unwrap(), first, "leer: bleibt");
+        std::fs::write(first.audio_files().join("rec-1.wav"), b"x").unwrap();
+        current.start_new(3);
+        let second = current.unsaved_session().unwrap();
+        assert_ne!(second, first);
+        assert!(first.audio_files().join("rec-1.wav").exists(), "bleibt liegen");
+    }
+
+    #[test]
+    fn a_saved_project_takes_over_and_a_new_one_gets_a_session_again() {
+        let base = tmp("saved");
+        let current = CurrentProject::with_sessions(base.join("unsaved"));
+        current.start_new(1);
+        let song = ProjectDirs::new(base.join("Song"));
+        current.saved_at(song.clone());
+        assert_eq!(current.dirs(), Some(song.clone()));
+        assert_eq!(current.unsaved_session(), None);
+        current.start_new(2);
+        assert_ne!(current.dirs(), Some(song));
+        assert!(current.unsaved_session().is_some());
+    }
+
+    #[test]
+    fn without_a_sessions_root_a_new_project_has_no_folder() {
+        let current = CurrentProject::default();
+        current.saved_at(ProjectDirs::new(PathBuf::from("/p/Song")));
+        current.start_new(1);
+        assert_eq!(current.dirs(), None);
     }
 
     #[test]
