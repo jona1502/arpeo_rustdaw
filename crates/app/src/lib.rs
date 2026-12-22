@@ -5,6 +5,7 @@ pub mod audio_conf;
 pub mod audio_control;
 #[cfg(feature = "gui")]
 pub mod audio_probe;
+pub mod backup;
 pub mod bridge;
 #[cfg(feature = "gui")]
 pub mod buffer_watch;
