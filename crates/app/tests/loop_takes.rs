@@ -60,6 +60,20 @@ struct Wait {
     loading: usize,
     /// Vorzähler der Engine.
     count_in: usize,
+    /// Zur Hälfte des Vorzählers ein Sprung zum Start: er bricht den Vorzähler ab.
+    seek_in_count_in: bool,
+}
+
+impl Wait {
+    /// So viele Frames steht die Position.
+    fn held(&self) -> usize {
+        let count_in = if self.seek_in_count_in {
+            self.count_in / 2
+        } else {
+            self.count_in
+        };
+        self.loading + count_in
+    }
 }
 
 /// Ein Lauf: ab welchem Tick, mit Schleife oder ohne, wie lange die Position läuft.
@@ -114,8 +128,8 @@ fn render(
         }
     };
     tx.send(Command::SetLoop { on: run.looped }).unwrap();
-    // Beim Laden steht die Position erst woanders, der Sprung zum Start kommt unterwegs.
-    let first = if run.wait.loading > 0 {
+    // Beim Warten steht die Position erst woanders, der Sprung zum Start kommt unterwegs.
+    let first = if run.wait.loading > 0 || run.wait.seek_in_count_in {
         run.start + 960
     } else {
         run.start
@@ -126,7 +140,13 @@ fn render(
     tx.send(Command::Seek { tick: run.start }).unwrap();
     record(&mut engine, run.wait.loading - run.wait.loading / 2);
     tx.send(Command::Play).unwrap();
-    record(&mut engine, run.wait.count_in + run.frames);
+    if run.wait.seek_in_count_in {
+        record(&mut engine, run.wait.count_in / 2);
+        tx.send(Command::Seek { tick: run.start }).unwrap();
+        record(&mut engine, run.frames);
+    } else {
+        record(&mut engine, run.wait.count_in + run.frames);
+    }
     Rendered { out, latency, mark }
 }
 
@@ -201,7 +221,7 @@ fn loopback(start: u64, wait: Wait, punch: Option<(Tick, Tick)>) {
     assert_eq!(begin, Tick(start), "der Sprung beim Warten zählt");
     let lead_micros = mark.lag_micros().expect("Lag");
     let waited = mark.waited_frames().expect("die Position lief");
-    assert_eq!(waited as usize, wait.loading + wait.count_in);
+    assert_eq!(waited as usize, wait.held());
     let recorded = recorded.out;
 
     let mut assets = AssetTable::seeded_from(&project);
@@ -329,12 +349,14 @@ fn loopback(start: u64, wait: Wait, punch: Option<(Tick, Tick)>) {
 const COUNT_IN: Wait = Wait {
     loading: 0,
     count_in: 72_000,
+    seek_in_count_in: false,
 };
 
 /// 0,7 s "Lädt…".
 const LOADING: Wait = Wait {
     loading: 33_600,
     count_in: 0,
+    seek_in_count_in: false,
 };
 
 /// 0,2 s hinter dem Schleifenanfang: ein später erster Durchgang.
@@ -359,6 +381,15 @@ fn after_waiting_for_loading_files_every_take_lies_at_its_place() {
 #[test]
 fn a_start_in_the_middle_of_the_loop_keeps_the_count_in_out_of_the_first_take() {
     loopback(LOOP.0.0 + 1920, COUNT_IN, None);
+}
+
+#[test]
+fn a_seek_during_the_count_in_moves_the_takes_with_it() {
+    let jump = Wait {
+        seek_in_count_in: true,
+        ..COUNT_IN
+    };
+    loopback(LATE, jump, None);
 }
 
 #[test]
