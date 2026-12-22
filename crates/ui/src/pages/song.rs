@@ -105,6 +105,7 @@ mod clipboard;
 mod freeze;
 mod lanes;
 mod master;
+mod takes;
 mod tempo;
 mod transients;
 
@@ -165,6 +166,9 @@ pub enum SongEvent {
     /// Die Seite hat mehrere Clips gemeinsam bewegt, kopiert oder gelöscht, ein Schritt der
     /// Historie. Der Edit ist schon angewendet.
     ClipGroupEdit(Box<GroupClipEdit>),
+    /// Takes und Comp geändert (ADR 0038), auch eine Loop Aufnahme. Der Edit ist schon
+    /// angewendet.
+    CompEdit(Box<crate::song::comp_edit::CompEdit>),
     /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
     /// Der Edit ist schon angewendet.
     Insert(Box<InsertEdit>),
@@ -731,6 +735,7 @@ impl SongPage {
         start: Tick,
         lead_micros: u64,
         punch: Option<(Tick, Tick)>,
+        looped: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
         let probe = self.probe.clone();
@@ -738,7 +743,7 @@ impl SongPage {
         cx.spawn(async move |this, cx| {
             let probed = reading.await;
             this.update(cx, |page, cx| {
-                page.finish_recording(probed, start, lead_micros, punch, cx)
+                page.finish_recording(probed, start, lead_micros, punch, looped, cx)
             })
             .ok();
         })
@@ -804,12 +809,24 @@ impl SongPage {
         start: Tick,
         lead_micros: u64,
         punch: Option<(Tick, Tick)>,
+        looped: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
         let Some(file) = probed.into_iter().next() else {
             self.clear_live_take(cx);
             return;
         };
+        // Loop Aufnahme (ADR 0038): die Durchgänge werden Takes.
+        if let Some(range) = looped {
+            let timing = crate::song::loop_takes::LoopTiming {
+                range,
+                start,
+                lead_seconds: lead_micros as f64 / 1e6,
+            };
+            if self.finish_loop_recording(&file, timing, punch, cx) {
+                return;
+            }
+        }
         // Latenzausgleich: der Clip beginnt um Ein plus Ausgabe Latenz früher.
         let start = shift_earlier(&self.project, start, lead_micros as f64 / 1e6);
         let plan = plan_recording(
