@@ -32,6 +32,7 @@ use rustdaw_app::cached_probe::CachedProbe;
 use rustdaw_app::chord_decode::AnalysisChords;
 use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
+use rustdaw_app::export::FileExporter;
 use rustdaw_app::freeze::FileFreezer;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::plugin_port::UiPluginPort;
@@ -49,6 +50,7 @@ use rustdaw_ui::mock::{MockEngine, demo_rows};
 use rustdaw_ui::plugin_settings::{NoPlugins, PluginPort};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::song::clip_load::{ClipLoadPort, NoLoads};
+use rustdaw_ui::song::export::{Exporter, NoExporter};
 use rustdaw_ui::song::freeze::{NoFreezer, TrackFreezer};
 use rustdaw_ui::song::import::AudioProbe;
 use rustdaw_ui::song::publish::{NoSink, SongSink};
@@ -228,6 +230,12 @@ fn main() {
         Some(f) => Arc::new(f),
         None => Arc::new(NoFreezer),
     };
+    // Export (ADR 0054). Die Mock Engine dekodiert nichts und exportiert nicht.
+    let exporter: Arc<dyn Exporter> = if mock_requested() {
+        Arc::new(NoExporter)
+    } else {
+        Arc::new(FileExporter::for_user())
+    };
     // Die Suche nach Plugins liest nur den Cache und scannt auf Wunsch im Hintergrund. Die Mock
     // Engine legt keinen Cache an und scannt nichts.
     let plugins: Rc<dyn PluginPort> = if mock_requested() {
@@ -254,7 +262,7 @@ fn main() {
             chords,
             stretcher,
             freezer,
-            exporter: Arc::new(rustdaw_ui::song::export::NoExporter),
+            exporter,
             plugins,
         },
     );
