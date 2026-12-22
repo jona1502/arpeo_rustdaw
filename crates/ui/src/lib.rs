@@ -40,6 +40,7 @@ pub mod mock;
 pub mod monitor;
 pub mod pages;
 pub mod palette;
+pub mod persist;
 pub mod piano_roll;
 pub mod plugin_settings;
 pub mod popup;
