@@ -20,7 +20,7 @@ use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
     AnalysisTap, Command as EngineCommand, CommandSender, Engine, InsertKind, InsertTarget,
     LatencyReader, LiveNote, LiveNoteInput, MasterTap, MeterReader, MeterReading, MonitorControl,
-    MonitorInput, PositionReader, SongPosition, demo_engine,
+    MonitorInput, Motion, PositionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -29,9 +29,11 @@ use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 use crate::audio_conf::AudioConf;
 use crate::capture::{CaptureWorker, Saved};
 use crate::input_channels::InputChannels;
+use crate::latency::frames_to_micros;
 use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::midi_input::{MidiBackend, MidiHub, NoMidi};
 use crate::plan_link::PlanInbox;
+use crate::record::StartMark;
 use crate::spectrum_port::{Spectrum, SpectrumPort};
 #[cfg(feature = "audio")]
 use crate::stream_host::{Callback, Opened, StreamHost, StreamPlan, open_output};
@@ -714,6 +716,8 @@ pub struct MasterTake {
     pub result: Result<crate::record::Finished, String>,
     /// Songposition beim Start in Ticks.
     pub start_tick: u64,
+    /// Wie [`crate::record_port::Take::wait_micros`], `None`: die Position lief nie.
+    pub wait_micros: Option<u64>,
 }
 
 impl EngineHandle {
@@ -826,8 +830,9 @@ pub struct BridgeCore {
     audio_log_minutes: u32,
     /// Ob eine Aufnahme des Masters läuft.
     master_take_active: bool,
-    /// Startpositionen der Aufnahmen des Masters, deren Ergebnis noch aussteht.
-    master_take_starts: VecDeque<u64>,
+    /// Startpositionen der Aufnahmen des Masters, deren Ergebnis noch aussteht, samt der
+    /// Beobachtung, ab wann die Position lief (ADR 0027, Nachtrag Vorzähler).
+    master_take_starts: VecDeque<StartMark>,
     /// Aufnahmen des Masters, die ohne den Thread des Loggers scheiterten.
     master_take_failed: Vec<MasterTake>,
     /// Bitten um eine Sicherung, deren Datei noch aussteht: Position und Wiedergabe der Bitte.
@@ -1246,6 +1251,7 @@ impl BridgeCore {
             self.master_take_failed.push(MasterTake {
                 result: Err(why.to_owned()),
                 start_tick: at_request,
+                wait_micros: Some(0),
             });
         };
         let Some(dir) = dir else {
@@ -1261,14 +1267,38 @@ impl BridgeCore {
         // Erst nach dem Start des Threads lesen: er hat dann die alten Frames des Abgriffs
         // verworfen. Tick und Frame stammen aus demselben Stand der Engine, die Datei beginnt
         // damit genau am gemeldeten Tick, auch wenn der Thread erst später dran ist.
-        let anchor = self.position.anchor();
-        worker.start_take(dir, anchor.frame);
+        let motion = self.position.motion();
+        worker.start_take(dir, motion.frame);
         self.master_take_active = true;
-        self.master_take_starts.push_back(anchor.tick);
+        let mark = StartMark::default();
+        mark.set_once(Some(motion.tick), 0, 0);
+        self.master_take_starts.push_back(mark);
+        self.observe_master_take(motion);
+    }
+
+    /// Hält für die laufende Aufnahme des Masters fest, wie lange die Position noch steht
+    /// (Vorzähler, ladende Dateien). Ohne Play der Oberfläche steht sie, auch wenn die Engine
+    /// ein Stop noch nicht gelesen hat.
+    fn observe_master_take(&mut self, mut motion: Motion) {
+        if !self.master_take_active {
+            return;
+        }
+        motion.moving &= self.playing;
+        if let Some(mark) = self.master_take_starts.back() {
+            mark.observe(motion);
+        }
+    }
+
+    /// Ob Play geschickt ist, die Songposition aber noch steht (Vorzähler).
+    pub fn position_held(&self) -> bool {
+        // Ohne Plan (`plan` 0) meldet die Engine keine Position, dann steht nichts, worauf zu
+        // warten wäre.
+        self.playing && self.position.read().plan != 0 && !self.position.motion().moving
     }
 
     /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_master_takes`].
     pub fn stop_master_take(&mut self) {
+        self.observe_master_take(self.position.motion());
         if std::mem::take(&mut self.master_take_active)
             && let Some(worker) = &self.capture_worker
         {
@@ -1281,12 +1311,20 @@ impl BridgeCore {
         let mut out = std::mem::take(&mut self.master_take_failed);
         if let Some(worker) = &self.capture_worker {
             for result in worker.take_takes() {
-                // Ein Fehler beim Start kommt ohne Stopp, auch dann endet die Aufnahme.
-                if result.is_err() {
+                let mark = self.master_take_starts.pop_front().unwrap_or_default();
+                // Ein Fehler beim Start kommt ohne Stopp, auch dann endet die Aufnahme. Die
+                // Ergebnisse kommen in der Reihenfolge der Starts: steht danach noch einer aus,
+                // gehört der Fehler zu einer älteren, schon gestoppten Aufnahme.
+                if result.is_err() && self.master_take_starts.is_empty() {
                     self.master_take_active = false;
                 }
-                let start_tick = self.master_take_starts.pop_front().unwrap_or(0);
-                out.push(MasterTake { result, start_tick });
+                out.push(MasterTake {
+                    result,
+                    start_tick: mark.tick().unwrap_or(0),
+                    wait_micros: mark
+                        .waited_frames()
+                        .map(|frames| frames_to_micros(frames, self.sample_rate)),
+                });
             }
         }
         out
@@ -1478,6 +1516,7 @@ impl BridgeCore {
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
         self.deliver_plans();
         self.report_saturation();
+        self.observe_master_take(self.position.motion());
         while let Some(event) = self.pending.pop_front() {
             sink(event);
         }
@@ -1981,6 +2020,10 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         self.sync_monitor_stream();
     }
 
+    fn position_held(&self) -> bool {
+        self.core.borrow().position_held()
+    }
+
     fn set_monitor(&mut self, track: usize, on: bool) {
         self.core.borrow_mut().set_monitor(track, on);
         self.sync_monitor_stream();
@@ -2011,6 +2054,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         Some(rustdaw_ui::link::LiveTake {
             start: rustdaw_model::Tick(b.start_tick),
             lead_micros: b.lead_micros,
+            wait_micros: b.wait_micros,
             sample_rate: b.sample_rate,
             frames_per_peak: b.frames_per_peak,
             peaks: b.peaks,
@@ -2051,6 +2095,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
                 path: t.path,
                 start: rustdaw_model::Tick(t.start_tick),
                 lead_micros: 0,
+                wait_micros: m.wait_micros,
                 note: t.note,
                 landing: Landing::NewTrackStarting("Resample".to_owned()),
             }
@@ -2064,6 +2109,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
                 path,
                 start: rustdaw_model::Tick(log.end_tick),
                 lead_micros: 0,
+                wait_micros: Some(0),
                 note,
                 landing: if log.playing {
                     Landing::NewTrackEnding("Audio Log".to_owned())
@@ -2079,6 +2125,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
                 path: t.path,
                 start: rustdaw_model::Tick(t.start_tick),
                 lead_micros: t.lead_micros,
+                wait_micros: t.wait_micros,
                 note: t.note,
                 landing: Landing::Armed,
             })
@@ -2139,6 +2186,11 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         );
     }
 }
+
+#[cfg(all(test, feature = "gui"))]
+mod midiwait_tests;
+#[cfg(all(test, feature = "gui"))]
+mod recordwait_tests;
 
 #[cfg(test)]
 mod tests {
