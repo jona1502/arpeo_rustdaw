@@ -120,6 +120,34 @@ impl Markers {
         self.items.iter().find(|m| m.tick > tick).map(|m| m.tick)
     }
 
+    /// Der nächsten freien Kennung für eine Kopie.
+    pub(crate) fn fresh_id(&mut self) -> MarkerId {
+        let id = MarkerId(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+
+    /// Nimmt die Marker in `[start, end)` heraus.
+    pub(crate) fn take_range(&mut self, start: Tick, end: Tick) -> Vec<Marker> {
+        let from = self.items.partition_point(|m| m.tick < start);
+        let to = self.items.partition_point(|m| m.tick < end);
+        self.items.drain(from..to).collect()
+    }
+
+    /// Wendet `map` auf alle Marker ab `from` an. `map` muss die Reihenfolge erhalten.
+    pub(crate) fn map_from(&mut self, from: Tick, map: impl Fn(Tick) -> Tick) {
+        for marker in self.items.iter_mut().filter(|m| m.tick >= from) {
+            marker.tick = map(marker.tick);
+        }
+    }
+
+    /// Setzt `marker` ein, ein vorhandener an seiner Stelle weicht.
+    pub(crate) fn place(&mut self, marker: Marker) {
+        self.items.retain(|m| m.tick != marker.tick);
+        self.items.push(marker);
+        self.items.sort_by_key(|m| m.tick);
+    }
+
     /// Stellt nach dem Laden die Regeln her: sortiert, je Tick nur der erste, Zähler über der
     /// höchsten Kennung. Liefert die entfernten Marker.
     pub(crate) fn tidy(&mut self) -> Vec<MarkerId> {

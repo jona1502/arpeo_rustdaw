@@ -286,7 +286,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn sections_and_idle_pads_need_no_new_plan_but_the_played_one_does() {
         use rustdaw_model::{PadItem, ScratchPad, Section};
         let old = project();

@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{AutoLane, LaneId};
 use crate::chord::{ChordEvent, KeyChange};
+use crate::clip::Clip;
 use crate::id::{ChordId, ClipId, PadId, SectionId, TakeGroupId, TakeId, TrackId};
 use crate::marker::Markers;
 use crate::pad::ScratchPad;
 use crate::serde_util::slots;
+use crate::take::TakeGroup;
 use crate::time::{TempoMap, Tick};
 use crate::track::{INSERT_SLOTS, Rgb, Slot, Track};
 
@@ -109,6 +111,8 @@ impl Project {
         self.next_lane = old.next_lane;
         self.next_take = old.next_take;
         self.next_take_group = old.next_take_group;
+        self.next_pad = old.next_pad;
+        self.adopt_arrangement(old);
         for track in &mut self.tracks {
             let Some(before) = old.track(track.id) else {
                 continue;
@@ -124,11 +128,31 @@ impl Project {
         }
     }
 
+    /// Abschnitte und Pads klingen erst, wenn ein Pad gespielt wird: dann zählen dieses Pad und
+    /// die Abschnitte, aus denen es spielt.
+    fn adopt_arrangement(&mut self, old: &Project) {
+        match (self.active_pad, old.active_pad) {
+            (None, None) => {
+                self.sections.clone_from(&old.sections);
+                self.pads.clone_from(&old.pads);
+            }
+            (Some(new), Some(before)) if new == before && self.pad(new) == old.pad(before) => {
+                self.pads.clone_from(&old.pads);
+            }
+            _ => {}
+        }
+    }
+
     /// Gibt den Takes und Take Gruppen einer kopierten Spur neue Kennungen und zieht
     /// `Clip::comp_of` mit, damit sie im Projekt eindeutig bleiben.
     pub fn renumber_takes(&mut self, track: &mut Track) {
+        self.renumber_groups(&mut track.take_groups, &mut track.clips);
+    }
+
+    /// Wie [`Self::renumber_takes`] für lose Gruppen und ihre Clips.
+    pub(crate) fn renumber_groups(&mut self, take_groups: &mut [TakeGroup], clips: &mut [Clip]) {
         let mut groups = HashMap::new();
-        for group in &mut track.take_groups {
+        for group in take_groups {
             let new = self.next_take_group_id();
             groups.insert(group.id, new);
             group.id = new;
@@ -144,7 +168,7 @@ impl Project {
                 }
             }
         }
-        for clip in &mut track.clips {
+        for clip in clips {
             clip.comp_of = clip.comp_of.and_then(|g| groups.get(&g).copied());
         }
     }

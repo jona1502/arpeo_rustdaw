@@ -431,7 +431,6 @@ fn chord_ids_are_unique() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn pads_lose_what_no_longer_exists() {
     let mut doc = document();
     doc.project.sections = vec![crate::Section {

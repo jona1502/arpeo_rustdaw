@@ -144,7 +144,6 @@ fn assert_volume_moved(old: &Project, new: &Project, pairs: &[(u64, u64)]) {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_section_at_a_tick_is_the_one_that_began_last() {
     let (mut p, a, b) = song();
     assert_eq!(p.section_at(Tick(BAR - 1)).map(|s| s.id), Some(a));
@@ -155,7 +154,6 @@ fn the_section_at_a_tick_is_the_one_that_began_last() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn inserting_the_second_section_first_swaps_everything() {
     let (old, a, b) = song();
     let mut p = old.clone();
@@ -171,7 +169,8 @@ fn inserting_the_second_section_first_swaps_everything() {
     );
     assert_eq!(spans(&p.tracks[0]), [(0, BAR, 0), (BAR, BAR, 0)]);
     assert_eq!(roots(&p), [(0, 7), (BAR, 0)]);
-    assert_eq!(tonics(&p), [(0, 7), (BAR, 0)]);
+    // Hinter dem Bereich gilt weiter die Tonart, die dort vorher galt.
+    assert_eq!(tonics(&p), [(0, 7), (BAR, 0), (2 * BAR, 7)]);
     assert_eq!(marker_ticks(&p), [960, BAR]);
     assert_volume_moved(
         &old,
@@ -200,7 +199,6 @@ fn inserting_the_second_section_first_swaps_everything() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn overwriting_replaces_the_target_and_leaves_a_gap() {
     let (old, a, b) = song();
     let mut p = old.clone();
@@ -216,7 +214,6 @@ fn overwriting_replaces_the_target_and_leaves_a_gap() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn overwriting_trims_a_partly_covered_section() {
     let (mut p, a, _) = song();
     p.move_section(a, Tick(BAR + 960), MoveMode::Overwrite)
@@ -229,7 +226,6 @@ fn overwriting_trims_a_partly_covered_section() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_duplicate_gets_new_ids_and_pushes_the_rest_back() {
     let (old, a, b) = song();
     let mut p = old.clone();
@@ -266,7 +262,6 @@ fn a_duplicate_gets_new_ids_and_pushes_the_rest_back() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn deleting_can_close_the_gap_and_cleans_the_pads() {
     let (mut old, a, b) = song();
     let pad = old.next_pad_id();
@@ -305,7 +300,6 @@ fn deleting_can_close_the_gap_and_cleans_the_pads() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_take_group_is_split_with_its_comp() {
     let (mut p, _, b) = song();
     let group = p.next_take_group_id();

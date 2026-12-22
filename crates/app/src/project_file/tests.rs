@@ -712,7 +712,6 @@ fn damaged_version_1_chords_are_an_error_not_a_panic() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn scratch_pads_survive_the_round_trip() {
     use rustdaw_model::{PadItem, ScratchPad, Section};
     let mut p = Project::new("x");

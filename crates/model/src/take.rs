@@ -83,6 +83,82 @@ pub struct TakeGroup {
 }
 
 impl TakeGroup {
+    /// Wendet `map` auf den Beginn der Gruppe und ihres Comps an (verschieben).
+    pub(crate) fn shift(&mut self, map: impl Fn(Tick) -> Tick) {
+        self.start = map(self.start);
+        for segment in &mut self.comp {
+            segment.start = map(segment.start);
+        }
+    }
+
+    /// Teilt die Gruppe bei `at` (im Inneren). Die rechte heißt `right_id`, ihre Takes bekommen
+    /// neue Kennungen und beginnen entsprechend später in der Datei.
+    pub(crate) fn split(
+        &self,
+        at: Tick,
+        right_id: TakeGroupId,
+        mut new_take_id: impl FnMut() -> TakeId,
+    ) -> (Self, Self) {
+        let cut = at.saturating_sub(self.start);
+        let mut left = self.clone();
+        left.length = cut;
+        for take in &mut left.takes {
+            take.length = take.length.min(cut);
+        }
+        left.comp = self
+            .comp
+            .iter()
+            .filter(|s| s.start < at)
+            .map(|s| {
+                let mut s = *s;
+                if s.end() > at {
+                    s.length = at.saturating_sub(s.start);
+                    s.fade_out = Tick::ZERO;
+                }
+                s
+            })
+            .collect();
+        let mut renamed = HashMap::new();
+        let takes = self
+            .takes
+            .iter()
+            .filter(|t| t.length > cut)
+            .map(|t| {
+                let id = new_take_id();
+                renamed.insert(t.id, id);
+                Take {
+                    id,
+                    offset: t.offset.saturating_add(cut),
+                    length: t.length.saturating_sub(cut),
+                    ..t.clone()
+                }
+            })
+            .collect();
+        let comp = self
+            .comp
+            .iter()
+            .filter(|s| s.end() > at)
+            .filter_map(|s| {
+                let mut s = *s;
+                s.take = *renamed.get(&s.take)?;
+                if s.start < at {
+                    s.length = s.end().saturating_sub(at);
+                    s.start = at;
+                    s.fade_in = Tick::ZERO;
+                }
+                Some(s)
+            })
+            .collect();
+        let right = Self {
+            id: right_id,
+            start: at,
+            length: self.end().saturating_sub(at),
+            takes,
+            comp,
+        };
+        (left, right)
+    }
+
     /// Das Ende (exklusiv), sättigt.
     #[must_use]
     pub fn end(&self) -> Tick {

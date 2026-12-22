@@ -146,7 +146,67 @@ pub struct Clip {
     pub comp_of: Option<TakeGroupId>,
 }
 
+/// Teilt Noten bei `at` (relativ zum Clip): links bleibt, was vor dem Schnitt beginnt (eine
+/// kreuzende Note gekürzt), rechts kommt, was ab dem Schnitt klingt, zurückgesetzt um `at`.
+fn split_notes(notes: &[Note], at: u64) -> (Vec<Note>, Vec<Note>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for n in notes {
+        let end = n.start.0.saturating_add(n.length.0);
+        if n.start.0 >= at {
+            right.push(Note {
+                start: Tick(n.start.0 - at),
+                ..*n
+            });
+        } else if end <= at {
+            left.push(*n);
+        } else {
+            left.push(Note {
+                length: Tick(at - n.start.0),
+                ..*n
+            });
+            right.push(Note {
+                start: Tick::ZERO,
+                length: Tick(end - at),
+                ..*n
+            });
+        }
+    }
+    (left, right)
+}
+
 impl Clip {
+    /// Teilt bei `at` (strikt im Inneren, sonst `None`): der linke Teil behält Beginn und
+    /// Kennung, der rechte heißt `right_id` und beginnt am Schnitt. Bei Audio rückt sein
+    /// `offset` vor, bei MIDI werden die Noten aufgeteilt. Der Schnitt ist keine Blende, die
+    /// äußeren Blenden bleiben, begrenzt auf die neue Länge.
+    #[must_use]
+    pub fn split_at(&self, at: Tick, right_id: ClipId) -> Option<(Clip, Clip)> {
+        if !(self.start < at && at < self.end()) {
+            return None;
+        }
+        let cut = at.0 - self.start.0;
+        let mut left = self.clone();
+        let mut right = self.clone();
+        left.length = Tick(cut);
+        right.id = right_id;
+        right.start = at;
+        right.length = Tick(self.length.0 - cut);
+        match (&mut left.content, &mut right.content) {
+            (ClipContent::Midi { notes: l }, ClipContent::Midi { notes: r }) => {
+                (*l, *r) = split_notes(l, cut);
+            }
+            (ClipContent::Audio { fades: l, .. }, ClipContent::Audio { fades: r, .. }) => {
+                l.fade_out = Tick::ZERO;
+                r.fade_in = Tick::ZERO;
+                right.offset = Tick(self.offset.0.saturating_add(cut));
+            }
+            // Beide sind Kopien desselben Inhalts.
+            _ => {}
+        }
+        Some((left.clamp_fades(), right.clamp_fades()))
+    }
+
     /// Die Blenden eines Audio Clips, `None` bei MIDI.
     #[must_use]
     pub fn fades(&self) -> Option<Fades> {

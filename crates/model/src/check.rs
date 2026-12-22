@@ -177,6 +177,7 @@ impl ProjectDocument {
         repair_notes(&mut self.project, &mut repairs);
         repair_takes(&mut self.project, &mut repairs);
         repair_chords(&mut self.project, &mut repairs);
+        repair_pads(&mut self.project, &mut repairs);
         repairs.extend(self.project.markers.tidy().into_iter().map(Repair::Marker));
         repair_frozen(&mut self.project, &mut repairs);
         if self
@@ -381,6 +382,28 @@ fn repair_notes(project: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
+/// Entfernt Pad Einträge ohne Abschnitt und die Wahl eines fehlenden Pads.
+fn repair_pads(project: &mut Project, repairs: &mut Vec<Repair>) {
+    let sections: HashSet<SectionId> = project.sections.iter().map(|s| s.id).collect();
+    for pad in &mut project.pads {
+        let before = pad.items.clone();
+        pad.items.retain(|i| sections.contains(&i.section));
+        for item in &mut pad.items {
+            item.repeat = item.repeat.max(1);
+        }
+        if pad.items != before {
+            repairs.push(Repair::Pad(pad.id));
+        }
+    }
+    if project
+        .active_pad
+        .is_some_and(|id| project.pad(id).is_none())
+    {
+        project.active_pad = None;
+        repairs.push(Repair::ActivePad);
+    }
+}
+
 /// Verwirft einen eingefrorenen Stand, der auf kein spielbares Audio zeigt.
 fn repair_frozen(project: &mut Project, repairs: &mut Vec<Repair>) {
     for track in &mut project.tracks {
@@ -455,6 +478,7 @@ fn restore_counters(p: &mut Project) {
     );
     p.next_track = above(p.next_track, p.tracks.iter().map(|t| t.id.0).max());
     p.next_section = above(p.next_section, p.sections.iter().map(|s| s.id.0).max());
+    p.next_pad = above(p.next_pad, p.pads.iter().map(|p| p.id.0).max());
     p.next_chord = above(p.next_chord, p.chords.iter().map(|c| c.id.0).max());
     let groups = p.tracks.iter().flat_map(|t| &t.take_groups);
     let takes = groups.clone().flat_map(|g| &g.takes);
@@ -514,6 +538,11 @@ fn check_ids(doc: &ProjectDocument) -> Result<(), ProjectError> {
         p.chords.iter().map(|c| c.id),
         |i| i.0,
         ProjectError::DuplicateChord,
+    )?;
+    unique(
+        p.pads.iter().map(|p| p.id),
+        |i| i.0,
+        ProjectError::DuplicatePad,
     )?;
     let groups = || p.tracks.iter().flat_map(|t| &t.take_groups);
     let takes = || groups().flat_map(|g| &g.takes);
