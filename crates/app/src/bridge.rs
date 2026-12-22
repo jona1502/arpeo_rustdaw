@@ -1238,11 +1238,11 @@ impl BridgeCore {
         if self.master_take_active {
             return;
         }
-        let start_tick = self.position_tick();
+        let at_request = self.position_tick();
         let mut fail = |why: &str| {
             self.master_take_failed.push(MasterTake {
                 result: Err(why.to_owned()),
-                start_tick,
+                start_tick: at_request,
             });
         };
         let Some(dir) = dir else {
@@ -1255,9 +1255,13 @@ impl BridgeCore {
         let Some(worker) = &self.capture_worker else {
             return fail("Mitschnitt Thread startet nicht");
         };
-        worker.start_take(dir, 0);
+        // Erst nach dem Start des Threads lesen: er hat dann die alten Frames des Abgriffs
+        // verworfen. Tick und Frame stammen aus demselben Stand der Engine, die Datei beginnt
+        // damit genau am gemeldeten Tick, auch wenn der Thread erst später dran ist.
+        let anchor = self.position.anchor();
+        worker.start_take(dir, anchor.frame);
         self.master_take_active = true;
-        self.master_take_starts.push_back(start_tick);
+        self.master_take_starts.push_back(anchor.tick);
     }
 
     /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_master_takes`].

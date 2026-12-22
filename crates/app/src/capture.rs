@@ -15,6 +15,7 @@ use std::time::Duration;
 use rustdaw_engine::MasterTap;
 
 use crate::record;
+use crate::take_feed::TakeFeed;
 
 /// Kürzester Mitschnitt in Minuten.
 pub const MIN_MINUTES: u32 = 1;
@@ -43,6 +44,12 @@ impl History {
             head: 0,
             filled: 0,
         }
+    }
+
+    /// Vergisst alles, der Speicher bleibt.
+    pub fn clear(&mut self) {
+        self.head = 0;
+        self.filled = 0;
     }
 
     /// Hängt verschachtelte Samples an. Was nicht mehr hineinpasst, verdrängt das Älteste. Ein
@@ -97,7 +104,8 @@ pub struct CaptureCore {
     minutes: u32,
     history: Option<History>,
     /// Die laufende Aufnahme des Masters: Seite des Abgriffs und Schreiber.
-    take: Option<(record::InputSink, record::Recording)>,
+    /// Vorlauf und laufende Aufnahme des Masters.
+    feed: TakeFeed,
     rate: u32,
     buf: Vec<f32>,
 }
@@ -128,6 +136,7 @@ impl CaptureCore {
     /// Nimmt den Abgriff einer neuen Engine, mit deren Rate. Der Ring beginnt von vorn.
     pub fn attach(&mut self, mut tap: MasterTap) {
         while tap.read(&mut self.buf) == CHUNK_FRAMES {}
+        self.feed.reset(tap.next_frame());
         // `as` sättigt, die Rate der Engine ist immer endlich und positiv.
         self.rate = tap.sample_rate().round() as u32;
         self.tap = Some(tap);
@@ -164,22 +173,21 @@ impl CaptureCore {
                 if let Some(history) = &mut self.history {
                     history.push(frames);
                 }
-                if let Some((sink, _)) = &mut self.take {
-                    sink.push(frames);
-                }
+                self.feed.push(frames);
             }
             total += n;
             if n < CHUNK_FRAMES {
+                self.feed.resync(tap.next_frame());
                 return total;
             }
         }
     }
 
-    /// Beginnt eine Aufnahme des Masters nach `path` (ADR 0030, Resampling): ab jetzt landen alle
-    /// Frames des Abgriffs auch in der Datei, unabhängig vom Audio Logger. Läuft schon eine,
-    /// bleibt sie und der Aufruf ist ein Fehler.
-    pub fn start_take(&mut self, path: &Path, _from: u64) -> Result<(), String> {
-        if self.take.is_some() {
+    /// Beginnt eine Aufnahme des Masters nach `path` (ADR 0030, Resampling): ab dem Frame `from`
+    /// (`PositionReader::anchor` der Engine) landen alle Frames des Abgriffs auch in der Datei,
+    /// unabhängig vom Audio Logger. Läuft schon eine, bleibt sie und der Aufruf ist ein Fehler.
+    pub fn start_take(&mut self, path: &Path, from: u64) -> Result<(), String> {
+        if self.feed.taking() {
             return Err("Aufnahme des Masters läuft schon".to_owned());
         }
         if self.tap.is_none() {
@@ -190,27 +198,23 @@ impl CaptureCore {
             sample_rate: self.rate,
         };
         // Zwei Sekunden Puffer für einen blockierten Schreiber, wie bei der Aufnahme vom Eingang.
+        // Der Vorlauf des Zulaufs passt ganz hinein.
         let capacity = (self.rate as usize).saturating_mul(4);
         let (sink, recording) = record::start(path, format, capacity)?;
-        // Was vor dem Start im Ring des Abgriffs liegt, gehört nicht mehr dazu.
         self.step();
-        self.take = Some((sink, recording));
+        self.feed.begin(sink, recording, from);
         Ok(())
     }
 
     /// Ob eine Aufnahme des Masters läuft.
     pub fn taking(&self) -> bool {
-        self.take.is_some()
+        self.feed.taking()
     }
 
     /// Beendet die Aufnahme: leert den Abgriff ein letztes Mal und schließt die Datei.
     pub fn finish_take(&mut self) -> Result<record::Finished, String> {
         self.step();
-        let (_sink, recording) = self
-            .take
-            .take()
-            .ok_or_else(|| "keine Aufnahme des Masters".to_owned())?;
-        recording.finish()
+        self.feed.finish()
     }
 
     /// Schreibt den Ring als 32 Bit Float WAV nach `path` und liefert die Frames. Währenddessen
@@ -261,8 +265,10 @@ impl CaptureCore {
                     let n = tap.read(&mut self.buf);
                     if let Some(frames) = self.buf.get(..2 * n) {
                         pending.extend_from_slice(frames);
+                        self.feed.push(frames);
                     }
                     if n < CHUNK_FRAMES {
+                        self.feed.resync(tap.next_frame());
                         break;
                     }
                 }
@@ -288,7 +294,7 @@ enum Msg {
     Attach(MasterTap),
     Minutes(u32),
     Save(PathBuf),
-    StartTake(PathBuf),
+    StartTake(PathBuf, u64),
     StopTake,
 }
 
@@ -322,8 +328,8 @@ impl CaptureWorker {
                         Ok(Msg::Save(dir)) => {
                             let _ = done_tx.send(save_in(&mut core, &dir));
                         }
-                        Ok(Msg::StartTake(dir)) => {
-                            if let Err(why) = start_take_in(&mut core, &dir) {
+                        Ok(Msg::StartTake(dir, from)) => {
+                            if let Err(why) = start_take_in(&mut core, &dir, from) {
                                 let _ = takes_tx.send(Err(why));
                             }
                         }
@@ -367,10 +373,10 @@ impl CaptureWorker {
         self.send(Msg::Save(dir));
     }
 
-    /// Beginnt eine Aufnahme des Masters in eine neue WAV im Ordner `dir`. Ein Fehler kommt über
-    /// [`Self::take_takes`].
-    pub fn start_take(&self, dir: PathBuf, _from: u64) {
-        self.send(Msg::StartTake(dir));
+    /// Beginnt eine Aufnahme des Masters ab dem Frame `from` in eine neue WAV im Ordner `dir`.
+    /// Ein Fehler kommt über [`Self::take_takes`].
+    pub fn start_take(&self, dir: PathBuf, from: u64) {
+        self.send(Msg::StartTake(dir, from));
     }
 
     /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_takes`].
@@ -398,12 +404,12 @@ impl Drop for CaptureWorker {
     }
 }
 
-fn start_take_in(core: &mut CaptureCore, dir: &Path) -> Result<(), String> {
+fn start_take_in(core: &mut CaptureCore, dir: &Path, from: u64) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    core.start_take(&record::unique_path_named(dir, "resample", secs), 0)
+    core.start_take(&record::unique_path_named(dir, "resample", secs), from)
 }
 
 fn save_in(core: &mut CaptureCore, dir: &Path) -> Result<Saved, String> {

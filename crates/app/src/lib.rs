@@ -62,6 +62,8 @@ pub mod stream_host;
 pub mod stream_source;
 pub mod stretch_file;
 pub mod system_audio;
+/// Verteilt den Abgriff des Masters an die laufende Aufnahme (Resampling).
+mod take_feed;
 #[cfg(feature = "gui")]
 pub mod tempo_decode;
 pub mod tempo_ramp;
