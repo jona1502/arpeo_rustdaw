@@ -496,7 +496,10 @@ impl ProjectStore for FileStore {
                 UNTITLED.to_owned(),
             ),
         };
+        // Ab jetzt, nicht erst im Auftrag: bis dahin kann der Stretch Cache schon aufräumen.
+        let held = stretch_refs::hold(document.assets.iter().map(|a| a.path.clone()));
         Some(Box::new(move || {
+            let _held = held;
             // Einen verschwundenen Projekt Ordner legt die Sicherung nicht wieder an.
             if !root.is_dir() {
                 return Err(format!("{} ist nicht mehr da", root.display()));
