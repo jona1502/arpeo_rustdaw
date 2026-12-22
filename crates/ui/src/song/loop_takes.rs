@@ -29,6 +29,9 @@ pub struct LoopTiming {
     pub start: Tick,
     /// Latenzausgleich in Sekunden.
     pub lead_seconds: f64,
+    /// So viele Sekunden am Dateianfang entstanden, bevor die Position lief (Vorzähler,
+    /// ladende Dateien).
+    pub wait_seconds: f64,
 }
 
 /// Ein Take, noch ohne Kennung. Alle Werte wie in [`rustdaw_model::Take`].
@@ -180,6 +183,7 @@ mod tests {
             range: LOOP,
             start: Tick((start_s * 1920.0) as u64),
             lead_seconds,
+            wait_seconds: 0.0,
         }
     }
 
@@ -250,6 +254,52 @@ mod tests {
         assert_eq!(spans(&t), [(192, 0, 7680)]);
     }
 
+    /// Wie [`run`], mit `wait` Sekunden in der Datei, bevor die Position lief.
+    fn waited(
+        (start_s, lead, wait): (f64, f64, f64),
+        duration: f64,
+        punch: Option<(Tick, Tick)>,
+    ) -> Option<LoopTakes> {
+        let timing = LoopTiming {
+            wait_seconds: wait,
+            ..timing(start_s, lead)
+        };
+        loop_takes(&Project::new("t"), timing, duration, punch)
+    }
+
+    #[test]
+    fn a_wait_before_the_run_is_skipped_in_the_file() {
+        // Ab dem Schleifenanfang, 2 s Vorzähler, dann zwei Durchgänge.
+        let t = waited((1.0, 0.0, 2.0), 2.0 + 4.0 + 4.0, None).expect("Takes");
+        assert_eq!(spans(&t), [(3840, 0, 7680), (11_520, 0, 7680)]);
+        // Mit Latenz: auch sie liegt vor dem ersten Material in der Datei.
+        let t = waited((1.0, 0.1, 2.0), 2.0 + 4.1 + 4.0, None).expect("Takes");
+        assert_eq!(spans(&t), [(4032, 0, 7680), (11_712, 0, 7680)]);
+    }
+
+    #[test]
+    fn count_in_material_is_no_part_of_the_first_take() {
+        // Aus der Mitte (3 s): Take 1 beginnt um die Latenz davor, nicht um den Vorzähler.
+        let t = waited((3.0, 0.1, 2.0), 2.0 + 2.1 + 4.0, None).expect("Takes");
+        assert_eq!(spans(&t), [(3840, 3648, 7680), (7872, 0, 7680)]);
+    }
+
+    #[test]
+    fn punch_after_a_wait_cuts_at_the_punch_points() {
+        let punch = Some((Tick(3840), Tick(7680)));
+        let t = waited((1.0, 0.0, 1.5), 1.5 + 4.0 + 4.0, punch).expect("Takes");
+        assert_eq!((t.start, t.length), (Tick(3840), Tick(3840)));
+        assert_eq!(spans(&t), [(4800, 0, 3840), (12_480, 0, 3840)]);
+    }
+
+    #[test]
+    fn a_wait_counts_no_pass() {
+        // Die Datei ist lang genug für zwei Durchgänge, nach dem Vorzähler blieb aber nur einer.
+        assert_eq!(waited((1.0, 0.0, 6.0), 6.0 + 3.0, None), None);
+        // Gestoppt im Vorzähler.
+        assert_eq!(waited((1.0, 0.0, 6.0), 5.0, None), None);
+    }
+
     #[test]
     fn punch_cuts_the_range_of_the_group() {
         let t = loop_takes(
@@ -272,6 +322,7 @@ mod tests {
             range: (Tick(1920), Tick(5760)),
             start: Tick(1920),
             lead_seconds: 0.0,
+            wait_seconds: 0.0,
         };
         let t = loop_takes(&project, timing, 8.0, None).expect("Takes");
         assert_eq!(t.nominal_ticks, Tick(7680));
@@ -284,6 +335,7 @@ mod tests {
             range: (Tick(0), Tick(960)),
             start: Tick(0),
             lead_seconds: 0.0,
+            wait_seconds: 0.0,
         };
         let t = loop_takes(&Project::new("t"), timing, 500.0, None).expect("Takes");
         assert_eq!(t.takes.len(), MAX_TAKES);

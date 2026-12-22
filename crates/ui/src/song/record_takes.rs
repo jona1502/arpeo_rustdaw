@@ -147,6 +147,7 @@ mod tests {
             range: LOOP,
             start: Tick(start),
             lead_seconds: 0.0,
+            wait_seconds: 0.0,
         }
     }
 

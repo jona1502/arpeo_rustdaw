@@ -828,6 +828,7 @@ impl SongPage {
                 range,
                 start: timing.start,
                 lead_seconds: timing.lead_micros as f64 / 1e6,
+                wait_seconds: 0.0,
             };
             if self.finish_loop_recording(&file, looped_timing, punch, cx) {
                 return;

@@ -627,6 +627,8 @@ impl ShellState {
 }
 
 mod export;
+#[cfg(test)]
+mod loop_record_tests;
 mod record;
 #[cfg(test)]
 mod record_input_tests;

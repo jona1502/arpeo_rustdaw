@@ -18,6 +18,7 @@ use crate::song::comp_edit::{CompKind, create_group};
 use crate::song::comp_guard::BLOCKED;
 use crate::song::import::{AudioInfo, Probed};
 use crate::song::loop_takes::LoopTiming;
+use crate::song::record_place::TakeTiming;
 use crate::theme::Theme;
 use crate::timeline::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit};
 use crate::timeline::group::GroupClipEdit;
@@ -244,6 +245,7 @@ fn a_loop_recording_adds_the_takes_in_one_step_and_opens_the_lanes(cx: &mut Test
         range: (Tick(19_200), Tick(26_880)),
         start: Tick(19_200),
         lead_seconds: 0.0,
+        wait_seconds: 0.0,
     };
     let done = page.update(cx, |p, cx| p.finish_loop_recording(&file, timing, None, cx));
     cx.run_until_parked();
@@ -259,4 +261,35 @@ fn a_loop_recording_adds_the_takes_in_one_step_and_opens_the_lanes(cx: &mut Test
     assert_eq!(edits.len(), 1);
     edits[0].revert_project(&mut after);
     assert_eq!(after.tracks, before.tracks);
+}
+
+#[gpui::test]
+fn a_loop_recording_after_a_count_in_skips_the_waiting_time_in_the_file(cx: &mut TestAppContext) {
+    let (page, cx, _) = page(cx);
+    let file = Probed {
+        path: PathBuf::from("/r/rec.wav"),
+        result: Ok(AudioInfo {
+            duration_seconds: 10.0,
+            peaks: vec![0.5],
+            detail: None,
+        }),
+    };
+    // 2 s Vorzähler, dann zwei Durchgänge von je 4 s.
+    let timing = TakeTiming {
+        start: Tick(19_200),
+        lead_micros: 0,
+        wait_micros: 2_000_000,
+    };
+    let range = Some((Tick(19_200), Tick(26_880)));
+    page.update(cx, |p, cx| {
+        p.finish_recording(vec![file], timing, None, range, cx);
+    });
+    cx.run_until_parked();
+    let after = current(&page, cx);
+    let offsets: Vec<Tick> = after.tracks[0].take_groups[1]
+        .takes
+        .iter()
+        .map(|t| t.offset)
+        .collect();
+    assert_eq!(offsets, [Tick(3840), Tick(11_520)]);
 }
