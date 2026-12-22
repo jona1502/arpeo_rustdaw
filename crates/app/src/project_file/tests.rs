@@ -306,7 +306,6 @@ fn random_documents_survive_the_round_trip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_version_1_fixture_loads() {
     let loaded = decode(FIXTURE_V1.as_bytes(), &root()).expect("fixture");
     assert_eq!(loaded.repairs, []);
@@ -366,14 +365,14 @@ fn missing_fields_get_defaults_and_unknown_ones_are_ignored() {
 
 #[test]
 fn newer_versions_and_foreign_files_are_named_clearly() {
-    let newer = r#"{"format":"arpeo-project","version":2,"project":{"tracks":"anders"}}"#;
+    let newer = r#"{"format":"arpeo-project","version":3,"project":{"tracks":"anders"}}"#;
     let error = decode(newer.as_bytes(), &root()).unwrap_err();
     assert!(
         matches!(
             error,
             ProjectFileError::Newer {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             }
         ),
         "{error:?}"
@@ -567,19 +566,20 @@ fn save_and_load_go_through_the_file_system() {
 
 #[test]
 fn older_versions_run_through_every_step() {
-    fn one(v: &mut Value) -> Result<(), String> {
+    fn one(v: &mut Value) -> Result<Vec<Repair>, String> {
         v["eins"] = Value::from(true);
-        Ok(())
+        Ok(vec![Repair::Chords])
     }
-    fn two(v: &mut Value) -> Result<(), String> {
+    fn two(v: &mut Value) -> Result<Vec<Repair>, String> {
         if v["eins"] != true {
             return Err("Reihenfolge".into());
         }
         v["zwei"] = Value::from(true);
-        Ok(())
+        Ok(vec![Repair::Keys])
     }
     let mut value = serde_json::json!({});
-    migrate(&mut value, 1, &[one, two]).expect("migrate");
+    let repairs = migrate(&mut value, 1, &[one, two]).expect("migrate");
+    assert_eq!(repairs, [Repair::Chords, Repair::Keys]);
     assert_eq!(value, serde_json::json!({"eins": true, "zwei": true}));
     let mut value = serde_json::json!({});
     assert!(matches!(
@@ -620,7 +620,6 @@ fn markers_input_and_frozen_state_survive_the_round_trip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_version_1_file_without_the_new_fields_still_loads() {
     let doc = decode(FIXTURE_V1.as_bytes(), &root())
         .expect("fixture")
@@ -673,7 +672,6 @@ fn take_groups_survive_the_round_trip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn version_1_chord_names_become_chords_and_unreadable_ones_are_named() {
     let text = r#"{"format":"arpeo-project","version":1,"project":{"chords":[
         {"at":7680,"name":"H7b9"},{"at":0,"name":"Bbmaj7/D"},{"at":1920,"name":"Zauber"},
@@ -702,7 +700,6 @@ fn version_1_chord_names_become_chords_and_unreadable_ones_are_named() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn damaged_version_1_chords_are_an_error_not_a_panic() {
     for chords in ["5", r#"{"at":0}"#] {
         let text =
