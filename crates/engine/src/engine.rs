@@ -1087,7 +1087,7 @@ impl Engine {
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
         self.frames_rendered += frames.len() as u64;
-        let sounds_at = self.frames_rendered + self.limiter.latency_samples() as u64;
+        let sounds_at = self.frames_rendered + self.latency as u64;
         self.position.write(self.playback.position(), sounds_at);
     }
 }
