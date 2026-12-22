@@ -78,6 +78,16 @@ Release, 48 kHz, 128 Frames (Budget 2667 µs), Rechner mit anderen Builds ausgel
 
 Der Unterschied liegt in der Streuung, höchstens rund 1 µs bei 128 Spuren. Mit EQ und Kompressor ist er nicht zu sehen.
 
+Mit den Übergängen beim Planwechsel (siehe oben) noch einmal gemessen, 6 Läufe je Stand gleichzeitig auf zwei Kernen mit Tausch, Minimum / Median:
+
+| Spuren nur Clips | vorher | jetzt |
+|---|---|---|
+| 8 | 7,8 / 7,8 µs | 7,9 / 8,1 µs |
+| 64 | 37,9 / 38,2 µs | 39,4 / 40,2 µs |
+| 128 | 72,4 / 74,0 µs | 75,8 / 76,7 µs |
+
+Das sind rund 3 µs bei 128 Spuren, 0,1 % des Budgets. Mit EQ und Kompressor auf 128 Spuren liegen die Minima bei 1322 und 1324 µs.
+
 **Mit einem latenten Insert** (Begrenzer auf einer Spur, alle anderen laufen durch ihre Leitungen, zwei Läufe): 8 Spuren nur Clips 9 → 13 bis 14 µs, 64 Spuren 37 → 68 µs, 128 Spuren 70 → 131 µs. Das sind rund 0,5 µs je ausgeglichener Spur, bei 128 Spuren 2,3 % des Budgets. Mit EQ und Kompressor auf 128 Spuren geht es in der Streuung unter.
 
 **Speicher:** Die Engine fordert 28,6 statt 3,2 MiB an, die Leitungen machen rund 25 MiB davon aus. Belegt wird beim Anlegen nur, was beschrieben ist.
