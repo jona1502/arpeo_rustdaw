@@ -347,3 +347,5 @@ fn a_missing_file_of_the_session_is_reported_as_moved() {
     let release = saved.release.expect("die Sitzung zieht um");
     assert!(release.moved.iter().all(|m| m.from != gone));
 }
+
+mod autosave;

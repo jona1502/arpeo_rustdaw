@@ -7,26 +7,84 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustdaw_model::ProjectDocument;
-use rustdaw_ui::persist::{Moved, Opened, ProjectStore, Release, SaveRequest, Saved, Target};
+use rustdaw_ui::persist::{
+    AutosaveJob, Moved, Opened, ProjectStore, Recovery, Release, SaveRequest, Saved, Target,
+};
 
+use crate::backup;
 use crate::project_dirs::{
     AUDIO_FILES, BACKUP, BOUNCED_FILES, CurrentProject, ProjectDirs, unix_now,
 };
-use crate::project_file::{self, EXTENSION};
+use crate::project_file::{self, EXTENSION, Loaded};
 use crate::project_move::{self, Mode, Transfer, files_below};
+use crate::running;
 
 /// Speichern und Öffnen über das Dateisystem.
 #[derive(Clone, Debug)]
 pub struct FileStore {
     current: CurrentProject,
+    /// Merker für die Wiederherstellung nach einem Absturz, `None` führt keinen.
+    markers: Option<Arc<Markers>>,
 }
+
+/// Der eigene Merker und die, die abgestürzte Läufe hinterlassen haben.
+#[derive(Debug)]
+struct Markers {
+    dir: PathBuf,
+    pid: u32,
+    stale: Mutex<Vec<running::Marker>>,
+}
+
+impl Markers {
+    /// Löscht den Merker eines abgestürzten Laufs, nie den eigenen (Prozess Nummern kommen
+    /// wieder vor).
+    fn forget(&self, marker: &Path) {
+        if marker != self.dir.join(self.pid.to_string()) {
+            let _ = std::fs::remove_file(marker);
+        }
+        self.stale
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|m| m.path != marker);
+    }
+}
+
+/// Name der Sicherungen eines nie gespeicherten Projekts.
+const UNTITLED: &str = "Unbenannt";
 
 impl FileStore {
     /// Store, der den Ordner `current` des laufenden Projekts führt.
     pub fn new(current: CurrentProject) -> Self {
-        Self { current }
+        Self {
+            current,
+            markers: None,
+        }
+    }
+
+    /// Führt Merker im Ordner `dir` und bietet an, was abgestürzte Läufe hinterlassen haben.
+    #[must_use]
+    pub fn with_recovery(mut self, dir: PathBuf) -> Self {
+        let pid = std::process::id();
+        // Vor dem eigenen Merker lesen: die Nummer kann von einem abgestürzten Lauf stammen.
+        let stale = running::stale(&dir, |p| p != pid && running::process_alive(p));
+        self.markers = Some(Arc::new(Markers {
+            dir,
+            pid,
+            stale: Mutex::new(stale),
+        }));
+        if let Some(session) = self.current.unsaved_session() {
+            self.mark(session.root(), None);
+        }
+        self
+    }
+
+    fn mark(&self, root: &Path, file: Option<&Path>) {
+        if let Some(markers) = &self.markers {
+            running::set(&markers.dir, markers.pid, root, file);
+        }
     }
 
     /// Legt die Audiodateien des Auftrags in den neuen Ordner `root`. Ob danach die Quellen weg
@@ -125,6 +183,76 @@ fn project_files(dir: &Path) -> Vec<PathBuf> {
         .collect();
     files.sort();
     files
+}
+
+/// Das gelesene Projekt samt den Dateien, die fehlen.
+fn opened(file: PathBuf, loaded: Loaded) -> Opened {
+    let missing = loaded
+        .document
+        .assets
+        .iter()
+        .map(|a| &a.path)
+        .filter(|p| !p.is_file())
+        .cloned()
+        .collect();
+    Opened {
+        file,
+        missing,
+        repairs: loaded.repairs.iter().map(ToString::to_string).collect(),
+        document: loaded.document,
+    }
+}
+
+/// Legt den bisherigen Stand von `file` nach `dir`, bevor er überschrieben wird.
+fn keep_previous(file: &Path, dir: &Path) -> Result<(), String> {
+    if !file.is_file() {
+        return Ok(());
+    }
+    std::fs::read(file)
+        .and_then(|bytes| backup::write(dir, &name_of(file), unix_now(), &bytes))
+        .map(|_| ())
+        .map_err(|e| format!("Der bisherige Stand ließ sich nicht sichern: {e}"))
+}
+
+/// Der Projekt Ordner zu einer Datei in `Backup/`.
+fn root_of_backup(backup: &Path) -> Result<&Path, String> {
+    backup
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| "Die Sicherung liegt in keinem Projekt Ordner".to_owned())
+}
+
+/// Das Angebot zu einem liegen gebliebenen Merker: die neueste Sicherung, wenn sie jünger als
+/// die Projektdatei ist.
+fn offer(marker: &running::Marker) -> Option<Recovery> {
+    let name = marker
+        .file
+        .as_deref()
+        .map_or_else(|| UNTITLED.to_owned(), name_of);
+    let newest = backup::list(&ProjectDirs::new(marker.root.clone()).backup(), &name)
+        .into_iter()
+        .next()?;
+    let changed = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if let Some(saved) = marker.file.as_deref().and_then(changed)
+        && changed(&newest)? <= saved
+    {
+        return None;
+    }
+    let (stamp, _) = backup::parse(newest.file_name()?.to_str()?, &name)?;
+    Some(Recovery {
+        label: format!("{name}, {} UTC", clock(&stamp)),
+        backup: newest,
+        file: marker.file.clone(),
+        marker: marker.path.clone(),
+    })
+}
+
+/// `YYYY-MM-DD HH-MM-SS` mit Doppelpunkten in der Uhrzeit.
+fn clock(stamp: &str) -> String {
+    match stamp.split_once(' ') {
+        Some((date, time)) => format!("{date} {}", time.replace('-', ":")),
+        None => stamp.to_owned(),
+    }
 }
 
 fn name_of(path: &Path) -> String {
@@ -245,6 +373,7 @@ impl ProjectStore for FileStore {
                     }
                 }
                 document.project.name = name_of(&file);
+                keep_previous(&file, &dirs.backup())?;
                 if let Err(e) = project_file::save(&file, &document) {
                     if !is_written(&file, &document) {
                         return Err(e.to_string());
@@ -257,6 +386,7 @@ impl ProjectStore for FileStore {
                          Platte: {e}. Bitte noch einmal speichern."
                     ));
                 }
+                backup::prune(&dirs.backup(), &name_of(&file), backup::KEEP);
                 Ok((document, session, renamed))
             });
         let (document, session, renamed) = match result {
@@ -273,6 +403,7 @@ impl ProjectStore for FileStore {
             }
         };
         self.current.saved_at(dirs);
+        self.mark(&root, Some(&file));
         let mut moved: Vec<Moved> = transfer
             .moved()
             .iter()
@@ -331,20 +462,7 @@ impl ProjectStore for FileStore {
         };
         let file = std::path::absolute(file).map_err(|e| e.to_string())?;
         let loaded = project_file::load(&file).map_err(|e| e.to_string())?;
-        let missing = loaded
-            .document
-            .assets
-            .iter()
-            .map(|a| &a.path)
-            .filter(|p| !p.is_file())
-            .cloned()
-            .collect();
-        Ok(Opened {
-            file,
-            missing,
-            repairs: loaded.repairs.iter().map(ToString::to_string).collect(),
-            document: loaded.document,
-        })
+        Ok(opened(file, loaded))
     }
 
     fn adopt(&self, file: &Path) {
@@ -352,10 +470,94 @@ impl ProjectStore for FileStore {
         // Ein schreibgeschützter Ordner lässt sich öffnen, nur nicht ergänzen.
         let _ = dirs.create();
         self.current.saved_at(dirs);
+        self.mark(folder_of(file), Some(file));
     }
 
     fn start_new(&self) {
         self.current.start_new(unix_now());
+        match self.current.dirs() {
+            Some(dirs) => self.mark(dirs.root(), None),
+            None => self.closed(),
+        }
+    }
+
+    fn autosave(&self, file: Option<&Path>, document: ProjectDocument) -> Option<AutosaveJob> {
+        let (root, name) = match file {
+            Some(file) => (folder_of(file).to_path_buf(), name_of(file)),
+            None => (
+                self.current.unsaved_session()?.root().to_path_buf(),
+                UNTITLED.to_owned(),
+            ),
+        };
+        Some(Box::new(move || {
+            // Einen verschwundenen Projekt Ordner legt die Sicherung nicht wieder an.
+            if !root.is_dir() {
+                return Err(format!("{} ist nicht mehr da", root.display()));
+            }
+            let dir = ProjectDirs::new(root.clone()).backup();
+            let text = project_file::encode(&document, &root).map_err(|e| e.to_string())?;
+            backup::write(&dir, &name, unix_now(), text.as_bytes()).map_err(|e| e.to_string())?;
+            backup::prune(&dir, &name, backup::KEEP);
+            Ok(())
+        }))
+    }
+
+    fn recovery(&self) -> Option<Recovery> {
+        let markers = self.markers.as_ref()?;
+        let stale = markers
+            .stale
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for marker in stale {
+            match offer(&marker) {
+                Some(recovery) => return Some(recovery),
+                None => markers.forget(&marker.path),
+            }
+        }
+        None
+    }
+
+    fn restore(&self, recovery: &Recovery) -> Result<Opened, String> {
+        let root = root_of_backup(&recovery.backup)?;
+        let too_large = || "Die Sicherung ist zu groß".to_owned();
+        let meta = std::fs::metadata(&recovery.backup).map_err(|e| e.to_string())?;
+        if meta.len() > project_file::MAX_BYTES {
+            return Err(too_large());
+        }
+        let bytes = std::fs::read(&recovery.backup).map_err(|e| e.to_string())?;
+        let loaded = project_file::decode(&bytes, root).map_err(|e| e.to_string())?;
+        let file = recovery.file.as_deref().unwrap_or(&recovery.backup);
+        Ok(opened(file.to_path_buf(), loaded))
+    }
+
+    fn resume(&self, recovery: &Recovery) {
+        match &recovery.file {
+            Some(file) => self.adopt(file),
+            None => {
+                if let Ok(root) = root_of_backup(&recovery.backup) {
+                    let dirs = ProjectDirs::new(root.to_path_buf());
+                    let _ = dirs.create();
+                    self.current.resume_unsaved(dirs);
+                    self.mark(root, None);
+                }
+            }
+        }
+        if let Some(markers) = &self.markers {
+            markers.forget(&recovery.marker);
+        }
+    }
+
+    fn dismiss(&self, recovery: &Recovery) {
+        if let Some(markers) = &self.markers {
+            markers.forget(&recovery.marker);
+        }
+    }
+
+    fn closed(&self) {
+        if let Some(markers) = &self.markers {
+            running::clear(&markers.dir, markers.pid);
+        }
     }
 }
 

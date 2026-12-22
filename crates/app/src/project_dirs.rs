@@ -143,12 +143,12 @@ fn has_files(dir: &Path) -> bool {
     })
 }
 
-/// Hat der Ordner `Audio Files` mindestens eine Datei (auch in Unterordnern)?
-fn has_audio(session: &Path) -> bool {
-    has_files(&session.join(AUDIO_FILES))
+/// Hat die Sitzung etwas zu verlieren: Audiodateien oder Sicherungen (auch in Unterordnern)?
+fn has_content(session: &Path) -> bool {
+    has_files(&session.join(AUDIO_FILES)) || has_files(&session.join(BACKUP))
 }
 
-/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files`. Ausgenommen sind
+/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files` und `Backup`. Ausgenommen sind
 /// `current`, Ordner mit Audio (sie bleiben zur Wiederherstellung) und Ordner, die jünger als
 /// `min_age` sind. Gibt die gelöschten Ordner zurück.
 pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<PathBuf> {
@@ -159,7 +159,7 @@ pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<
     let mut removed = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path == current || !entry.file_type().is_ok_and(|t| t.is_dir()) || has_audio(&path) {
+        if path == current || !entry.file_type().is_ok_and(|t| t.is_dir()) || has_content(&path) {
             continue;
         }
         let old_enough = entry
@@ -219,6 +219,11 @@ impl CurrentProject {
             .as_ref()
             .filter(|(_, unsaved)| *unsaved)
             .map(|(dirs, _)| dirs.clone())
+    }
+
+    /// Das nie gespeicherte Projekt der Sitzung `dirs` läuft weiter (Wiederherstellung).
+    pub fn resume_unsaved(&self, dirs: ProjectDirs) {
+        self.lock().dirs = Some((dirs, true));
     }
 
     /// Das Projekt liegt jetzt in `dirs` (gespeichert oder geöffnet).

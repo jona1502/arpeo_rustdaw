@@ -238,7 +238,14 @@ fn main() {
     };
     // Speichern und Öffnen. Mit der Mock Engine gibt es keine Sitzungen, gespeichert wird nur, wo
     // der Nutzer es wählt.
-    let store = Arc::new(FileStore::new(rustdaw_app::project_dirs::current().clone()));
+    let mut store = FileStore::new(rustdaw_app::project_dirs::current().clone());
+    // Merker und Sicherungen für die Wiederherstellung nach einem Absturz.
+    if !mock_requested()
+        && let Some(dir) = rustdaw_app::running::default_dir()
+    {
+        store = store.with_recovery(dir);
+    }
+    let store = Arc::new(store);
     rustdaw_ui::run_with_ports(
         link,
         rows,

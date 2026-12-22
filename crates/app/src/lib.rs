@@ -59,6 +59,7 @@ pub mod record;
 pub mod record_port;
 #[cfg(feature = "audio")]
 pub mod rt_priority;
+pub mod running;
 #[cfg(feature = "gui")]
 pub mod song_port;
 pub mod spectrum_port;

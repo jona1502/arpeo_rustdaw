@@ -61,7 +61,10 @@ fn autosave_goes_to_backup_and_never_over_the_project_file() {
     let kept = backups(&t.path("Song"), "Song");
     assert_eq!(kept.len(), backup::KEEP);
     let text = fs::read_to_string(&kept[0]).unwrap();
-    assert!(text.contains("\"Audio Files/rec-1.wav\""), "relativ: {text}");
+    assert!(
+        text.contains("\"Audio Files/rec-1.wav\""),
+        "relativ: {text}"
+    );
 }
 
 #[test]
@@ -110,7 +113,11 @@ fn after_a_crash_the_unsaved_session_is_offered_and_resumed() {
     let store = restarted(&t, next.clone());
     let recovery = store.recovery().expect("ein Angebot");
     assert_eq!(recovery.file, None);
-    assert!(recovery.label.starts_with("Unbenannt"), "{}", recovery.label);
+    assert!(
+        recovery.label.starts_with("Unbenannt"),
+        "{}",
+        recovery.label
+    );
     let opened = store.restore(&recovery).unwrap();
     assert_eq!(opened.document.assets, document(&[&take]).assets);
     assert!(opened.missing.is_empty());

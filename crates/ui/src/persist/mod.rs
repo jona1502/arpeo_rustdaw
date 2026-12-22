@@ -75,6 +75,22 @@ pub struct Opened {
     pub missing: Vec<PathBuf>,
 }
 
+/// Eine Sicherung, die sich nach einem Absturz wiederherstellen lässt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovery {
+    /// Die Datei in `Backup/`.
+    pub backup: PathBuf,
+    /// Die Projektdatei, `None` bei einem nie gespeicherten Projekt.
+    pub file: Option<PathBuf>,
+    /// Name und Zeit für die Frage.
+    pub label: String,
+    /// Der Merker des abgestürzten Laufs.
+    pub marker: PathBuf,
+}
+
+/// Eine automatische Sicherung, für einen Hintergrund Task.
+pub type AutosaveJob = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
 /// Dateizugriffe für Projekte. Die app setzt ihn um.
 pub trait ProjectStore: Send + Sync {
     /// Ordner, in dem die Dateiauswahl beginnt. Kehrt sofort zurück.
@@ -99,6 +115,32 @@ pub trait ProjectStore: Send + Sync {
     /// Ein neues, noch nie gespeichertes Projekt beginnt. Kehrt sofort zurück: die Oberfläche
     /// ersetzt das Projekt im selben Zug.
     fn start_new(&self);
+
+    /// Sichert `document` nach `Backup/` des laufenden Projekts, nie über die Projektdatei.
+    /// Der Aufruf kehrt sofort zurück und legt den Ordner fest, geschrieben wird im Auftrag.
+    /// `None`, wenn es keinen Ordner gibt.
+    fn autosave(&self, _file: Option<&Path>, _document: ProjectDocument) -> Option<AutosaveJob> {
+        None
+    }
+
+    /// Nach einem Absturz: was sich wiederherstellen lässt.
+    fn recovery(&self) -> Option<Recovery> {
+        None
+    }
+
+    /// Liest die Sicherung, ohne etwas zu ändern.
+    fn restore(&self, _recovery: &Recovery) -> Result<Opened, String> {
+        Err("Wiederherstellen ist nicht angebunden".to_owned())
+    }
+
+    /// Die Sicherung ist jetzt das laufende Projekt.
+    fn resume(&self, _recovery: &Recovery) {}
+
+    /// Die Sicherung wird nicht wieder angeboten, sie bleibt aber liegen.
+    fn dismiss(&self, _recovery: &Recovery) {}
+
+    /// Das Programm endet ordentlich. Kehrt sofort zurück.
+    fn closed(&self) {}
 }
 
 /// Ohne app: nichts wird gelesen oder geschrieben.
