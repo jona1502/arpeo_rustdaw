@@ -4,4 +4,5 @@
 //! [`render`] rechnet, [`files`] benennt und schreibt. Beides kommt ohne `ui` aus und wird auch
 //! ohne das Feature `gui` getestet.
 
+pub mod files;
 pub mod render;
