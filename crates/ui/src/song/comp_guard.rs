@@ -11,18 +11,45 @@ use crate::timeline::group::GroupClipEdit;
 /// Der Hinweis, wenn ein Edit abgelehnt wird.
 pub const BLOCKED: &str = "Der Clip gehört zu einem Comp. Zum Bearbeiten erst „Comp auflösen“ (Take Zeilen der Spur oder Rechtsklick auf den Clip)";
 
+/// Ob der Edit einen abgeleiteten Clip ändert.
+fn changes_comp(edit: &ReplaceClipEdit) -> bool {
+    edit.before.as_ref().is_some_and(|before| {
+        before.clip.comp_of.is_some()
+            && (edit.after.as_ref() != Some(before) || edit.also.is_some())
+    })
+}
+
+/// Neu angelegte Clips gehören zu keiner Gruppe.
+fn unlink_new(edit: &mut ReplaceClipEdit) {
+    let old = edit.before.as_ref().map(|b| b.clip.id);
+    for placement in [edit.after.as_mut(), edit.also.as_mut()]
+        .into_iter()
+        .flatten()
+    {
+        if Some(placement.clip.id) != old {
+            placement.clip.comp_of = None;
+        }
+    }
+}
+
 /// Prüft den Edit vor dem Anwenden. `false`: er ändert einen abgeleiteten Clip und gilt nicht.
 /// Neu angelegte Clips (Kopien) verlieren die Gruppe.
 #[must_use]
 pub fn admit(edit: &mut ReplaceClipEdit) -> bool {
-    let _ = edit;
+    if changes_comp(edit) {
+        return false;
+    }
+    unlink_new(edit);
     true
 }
 
 /// Wie [`admit`] für mehrere Clips: betrifft einer ein Comp, gilt keiner.
 #[must_use]
 pub fn admit_group(edit: &mut GroupClipEdit) -> bool {
-    let _ = edit;
+    if edit.edits.iter().any(changes_comp) {
+        return false;
+    }
+    edit.edits.iter_mut().for_each(unlink_new);
     true
 }
 
@@ -68,7 +95,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn move_trim_delete_and_split_of_a_comp_clip_are_refused() {
         let derived = placement(1, 0, Some(5));
         for mut e in [
@@ -97,7 +123,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_copy_of_a_comp_clip_is_a_normal_clip() {
         for kind in [
             ClipEditKind::Copy,
@@ -111,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn normal_clips_and_unchanged_comp_clips_pass() {
         let mut e = edit(
             ClipEditKind::Move,
@@ -126,7 +150,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn one_comp_clip_refuses_the_whole_group_edit() {
         let normal = edit(
             ClipEditKind::Delete,
