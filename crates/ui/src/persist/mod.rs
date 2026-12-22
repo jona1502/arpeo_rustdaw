@@ -96,7 +96,8 @@ pub trait ProjectStore: Send + Sync {
     /// Das Projekt aus `file` ist jetzt das laufende: Aufnahmen gehen in seinen Ordner.
     fn adopt(&self, file: &Path);
 
-    /// Ein neues, noch nie gespeichertes Projekt beginnt.
+    /// Ein neues, noch nie gespeichertes Projekt beginnt. Kehrt sofort zurück: die Oberfläche
+    /// ersetzt das Projekt im selben Zug.
     fn start_new(&self);
 }
 

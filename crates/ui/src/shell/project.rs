@@ -443,14 +443,19 @@ async fn run(this: &WeakEntity<Shell>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::SaveAs => {
             save(this, true, cx).await;
         }
-        FileCommand::New => replace_with(this, loaded(empty_project()), cx).await,
-        FileCommand::Demo => replace_with(this, loaded(demo_project()), cx).await,
+        FileCommand::New => replace_with(this, &command, loaded(empty_project()), cx).await,
+        FileCommand::Demo => replace_with(this, &command, loaded(demo_project()), cx).await,
         FileCommand::Open(path) => open(this, path, cx).await,
         FileCommand::Close => {
-            if confirm_discard(this, cx).await {
-                flush_release(this, cx).await;
-                this.update_in(cx, |_, window, _| window.remove_window())
-                    .ok();
+            if confirm_leave(this, cx).await {
+                this.update_in(cx, |shell, window, cx| {
+                    // Während der Frage kann eine Aufnahme begonnen haben.
+                    match shell.blocked(&FileCommand::Close, cx) {
+                        Some(reason) => shell.say(reason, cx),
+                        None => window.remove_window(),
+                    }
+                })
+                .ok();
             }
         }
     }
@@ -463,33 +468,64 @@ async fn alert(cx: &mut AsyncWindowContext, level: PromptLevel, message: &str, d
         .ok();
 }
 
-/// Fragt bei ungespeicherten Änderungen: speichern, verwerfen oder abbrechen. `true`, wenn der
-/// Stand weg darf.
-async fn confirm_discard(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
-    let Ok((unsaved, name)) = this.update(cx, |shell, cx| {
-        (shell.is_unsaved(cx), shell.chrome.project_name.clone())
-    }) else {
-        return false;
-    };
-    if !unsaved {
-        return true;
+/// Fragt bei ungespeicherten Änderungen: speichern, verwerfen oder abbrechen. Gibt den Stand
+/// zurück, der weg darf, `None` wenn er bleiben soll.
+async fn confirm_discard(
+    this: &WeakEntity<Shell>,
+    cx: &mut AsyncWindowContext,
+) -> Option<ProjectDocument> {
+    loop {
+        let (unsaved, name, now) = this
+            .update(cx, |shell, cx| {
+                (
+                    shell.is_unsaved(cx),
+                    shell.chrome.project_name.clone(),
+                    shell.current_document(cx),
+                )
+            })
+            .ok()?;
+        if !unsaved {
+            return Some(now);
+        }
+        let answer = cx
+            .prompt(
+                PromptLevel::Warning,
+                &format!("Änderungen an „{name}“ speichern?"),
+                Some("Ohne Speichern gehen sie verloren."),
+                &[
+                    PromptButton::ok("Speichern"),
+                    PromptButton::new("Verwerfen"),
+                    PromptButton::cancel("Abbrechen"),
+                ],
+            )
+            .await;
+        match answer {
+            // Was sich während des Schreibens geändert hat, fragt die nächste Runde ab.
+            Ok(0) => {
+                if !save(this, false, cx).await {
+                    return None;
+                }
+            }
+            Ok(1) => return this.update(cx, |shell, cx| shell.current_document(cx)).ok(),
+            _ => return None,
+        }
     }
-    let answer = cx
-        .prompt(
-            PromptLevel::Warning,
-            &format!("Änderungen an „{name}“ speichern?"),
-            Some("Ohne Speichern gehen sie verloren."),
-            &[
-                PromptButton::ok("Speichern"),
-                PromptButton::new("Verwerfen"),
-                PromptButton::cancel("Abbrechen"),
-            ],
-        )
-        .await;
-    match answer {
-        Ok(0) => save(this, false, cx).await,
-        Ok(1) => true,
-        _ => false,
+}
+
+/// Fragt und entfernt die alten Dateien eines Verschiebens, bis sich seit der Antwort nichts
+/// mehr geändert hat. Bei `true` darf der Aufrufer ohne weiteres `await` ersetzen oder
+/// schließen.
+async fn confirm_leave(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
+    loop {
+        let Some(agreed) = confirm_discard(this, cx).await else {
+            return false;
+        };
+        flush_release(this, cx).await;
+        match this.update(cx, |shell, cx| shell.current_document(cx) == agreed) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
+        }
     }
 }
 
@@ -506,15 +542,15 @@ async fn flush_release(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
 }
 
 /// Neues Projekt oder Demo.
-async fn replace_with(this: &WeakEntity<Shell>, project: Project, cx: &mut AsyncWindowContext) {
-    if !confirm_discard(this, cx).await {
+async fn replace_with(
+    this: &WeakEntity<Shell>,
+    command: &FileCommand,
+    project: Project,
+    cx: &mut AsyncWindowContext,
+) {
+    if !confirm_leave(this, cx).await {
         return;
     }
-    flush_release(this, cx).await;
-    let Ok(store) = this.update(cx, |shell, _| shell.files.store.clone()) else {
-        return;
-    };
-    cx.background_spawn(async move { store.start_new() }).await;
     let document = ProjectDocument {
         project,
         assets: Vec::new(),
@@ -522,6 +558,13 @@ async fn replace_with(this: &WeakEntity<Shell>, project: Project, cx: &mut Async
         master_volume_db: 0.0,
     };
     this.update_in(cx, |shell, window, cx| {
+        // Während der Frage kann eine Aufnahme oder ein Import begonnen haben.
+        if let Some(reason) = shell.blocked(command, cx) {
+            shell.say(reason, cx);
+            return;
+        }
+        // Ohne `await` dazwischen: zwischen neuem Ordner und neuem Projekt beginnt nichts.
+        shell.files.store.start_new();
         shell.apply_document(&document, Vec::new(), None, window, cx);
     })
     .ok();
@@ -582,10 +625,9 @@ async fn open(this: &WeakEntity<Shell>, path: Option<PathBuf>, cx: &mut AsyncWin
             return;
         }
     };
-    if !confirm_discard(this, cx).await {
+    if !confirm_leave(this, cx).await {
         return;
     }
-    flush_release(this, cx).await;
     let Opened {
         file,
         document,
@@ -696,10 +738,19 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
     };
     // Ein älteres Verschieben erst abschließen.
     flush_release(this, cx).await;
-    let Ok(request) = this.update(cx, |shell, cx| {
+    let request = this.update(cx, |shell, cx| {
+        // Während Dialog und Rückfrage kann eine Aufnahme oder ein Import begonnen haben. Nur
+        // das Speichern in die eigene Datei bewegt nichts.
+        if shell.files.file.as_deref() != Some(file.as_path())
+            && let Some(reason) = shell.blocked(&FileCommand::SaveAs, cx)
+        {
+            shell.say(reason, cx);
+            return None;
+        }
         shell.files.saving = true;
-        shell.save_request(file.clone(), cx)
-    }) else {
+        Some(shell.save_request(file.clone(), cx))
+    });
+    let Ok(Some(request)) = request else {
         return false;
     };
     let writing = store.clone();
