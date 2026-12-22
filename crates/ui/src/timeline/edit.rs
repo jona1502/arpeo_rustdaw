@@ -491,6 +491,8 @@ pub enum ClipEditKind {
     Stretch,
     /// Auf den Takt ausgerichtet: der erste Taktanfang der Datei liegt auf einer Taktlinie.
     Align,
+    /// Aus der Zwischenablage eingefügt.
+    Paste,
 }
 
 /// Ersetzt einen Clip durch einen anderen: `before` fliegt raus, `after` kommt hinein. Mit nur
@@ -518,9 +520,10 @@ impl ReplaceClipEdit {
     /// Kennung des neu angelegten Clips bei Duplizieren und Kopieren.
     pub fn new_clip_id(&self) -> Option<ClipId> {
         match self.kind {
-            ClipEditKind::Duplicate | ClipEditKind::Copy | ClipEditKind::Create => {
-                self.after.as_ref().map(|a| a.clip.id)
-            }
+            ClipEditKind::Duplicate
+            | ClipEditKind::Copy
+            | ClipEditKind::Create
+            | ClipEditKind::Paste => self.after.as_ref().map(|a| a.clip.id),
             ClipEditKind::Split => self.also.as_ref().map(|a| a.clip.id),
             _ => None,
         }
@@ -638,6 +641,7 @@ impl Edit for ReplaceClipEdit {
             ClipEditKind::Quantize => "quantisieren",
             ClipEditKind::Stretch => "an Projekt Tempo anpassen",
             ClipEditKind::Align => "auf Takt ausrichten",
+            ClipEditKind::Paste => "einfügen",
         };
         if name.is_empty() {
             format!("Clip {what}")
