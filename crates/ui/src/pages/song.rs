@@ -88,6 +88,7 @@ use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::editmode::EditMode;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
+use crate::timeline::markers::MarkersEdit;
 use crate::timeline::overview_strip::{OverviewEvent, OverviewStrip};
 use crate::timeline::tempolane::TempoEdit;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
@@ -143,6 +144,8 @@ pub enum SongEvent {
     /// Shell zeichnet ihn auf und gleicht das Tempo der Transportleiste (Punkt bei Tick 0) ab, die
     /// Karte selbst geht mit dem nächsten Stand des Songs an die app.
     TempoEdit(Box<TempoEdit>),
+    /// Die Marker haben sich geändert. Der Edit ist schon angewendet.
+    MarkerEdit(Box<MarkersEdit>),
     /// Die Seite hat eine Automation Lane geändert (Punkte, Kurvenform, Modus). Der Edit ist
     /// schon angewendet, die Shell zeichnet ihn nur auf.
     LaneEdit(Box<LaneEdit>),
@@ -2091,6 +2094,11 @@ impl SongPage {
             TimelineEvent::TempoEdit(edit) => {
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::TempoEdit(edit.clone()));
+                self.project_edited(cx);
+            }
+            TimelineEvent::MarkerEdit(edit) => {
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::MarkerEdit(edit.clone()));
                 self.project_edited(cx);
             }
             // Die Zeitleiste hat eine Lane gezeichnet und gezogen: der Edit gilt erst hier am

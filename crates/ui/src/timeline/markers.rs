@@ -2,15 +2,16 @@
 //! Marker, Treffertest der Fähnchen, Ziehen und Schleife bis zum nächsten Marker (siehe ADR 0011,
 //! Nachtrag Marker).
 //!
-//! Marker sind Zustand der Oberfläche und nicht Teil des Modells, die Historie kennt sie nicht
-//! (ihr `Edit` arbeitet nur auf Befehlen an die Engine und dem Projekt). Sie wandern mit dem
-//! Speichern später ins Modell, dann mit Undo.
+//! Marker sind Teil des Projekts (`Project::markers`), jede Änderung ist ein [`MarkersEdit`]
+//! in der gemeinsamen Historie.
 
+pub use rustdaw_model::{Marker, MarkerId, Markers, next_marker_name as next_name};
 use rustdaw_model::{Project, Tick};
 
 use super::looprange::{LoopRange, snap_tick};
 use super::viewport::{Snap, Viewport, drag_snap};
 use crate::design::{MARKER_LANE_H, MARKER_LANE_TOP};
+use crate::history::{Commands, Edit};
 
 /// Höhe eines Fähnchens in Pixel, innerhalb der Markerspur.
 pub const FLAG_H: f32 = MARKER_LANE_H - 2.0;
@@ -29,123 +30,47 @@ pub const DRAG_SLOP_PX: f32 = 3.0;
 /// Lücke zwischen zwei Fähnchen in Pixel, wenn das erste vom nächsten gekürzt wird.
 pub const FLAG_GAP_PX: f32 = 1.0;
 
-/// Kennung eines Markers, nur innerhalb einer Sitzung eindeutig.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct MarkerId(pub u32);
-
-/// Ein Marker: Name an einem Tick.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Marker {
-    /// Kennung.
-    pub id: MarkerId,
-    /// Anzeigename.
-    pub name: String,
-    /// Position.
-    pub tick: Tick,
+/// Änderung an den Markern: anlegen, verschieben, umbenennen oder löschen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkersEdit {
+    /// Beschreibung für die Statusleiste.
+    pub label: &'static str,
+    /// Die Marker vor der Änderung.
+    pub before: Markers,
+    /// Die Marker danach.
+    pub after: Markers,
 }
 
-/// Die Marker, nach Tick sortiert. An einem Tick steht höchstens einer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Markers {
-    items: Vec<Marker>,
-    next_id: u32,
+impl Edit for MarkersEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+            + crate::history_size::markers_heap(&self.before)
+            + crate::history_size::markers_heap(&self.after)
+    }
+
+    fn apply(&self, _out: &mut Commands) {}
+
+    fn revert(&self, _out: &mut Commands) {}
+
+    fn apply_project(&self, project: &mut Project) {
+        project.markers = self.after.clone();
+    }
+
+    fn revert_project(&self, project: &mut Project) {
+        project.markers = self.before.clone();
+    }
+
+    fn label(&self) -> String {
+        self.label.to_string()
+    }
 }
 
-/// Name für einen neuen Marker: "Marker n" mit der kleinsten Zahl ab 1, die noch frei ist.
-pub fn next_name(markers: &[Marker]) -> String {
-    let n = (1u32..)
-        .find(|n| {
-            let name = format!("Marker {n}");
-            !markers.iter().any(|m| m.name == name)
-        })
-        .unwrap_or(1);
-    format!("Marker {n}")
-}
-
-impl Markers {
-    /// Leere Liste.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Alle Marker, nach Tick sortiert.
-    pub fn all(&self) -> &[Marker] {
-        &self.items
-    }
-
-    /// Der Marker mit dieser Kennung.
-    pub fn get(&self, id: MarkerId) -> Option<&Marker> {
-        self.items.iter().find(|m| m.id == id)
-    }
-
-    /// Legt einen Marker mit dem nächsten freien Namen bei `tick` an. Steht dort schon einer,
-    /// geschieht nichts und das Ergebnis ist `None`.
-    pub fn add(&mut self, tick: Tick) -> Option<MarkerId> {
-        if self.items.iter().any(|m| m.tick == tick) {
-            return None;
-        }
-        let id = MarkerId(self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
-        let name = next_name(&self.items);
-        self.items.push(Marker { id, name, tick });
-        self.items.sort_by_key(|m| m.tick);
-        Some(id)
-    }
-
-    /// Entfernt einen Marker. `true`, wenn er existierte.
-    pub fn remove(&mut self, id: MarkerId) -> bool {
-        let before = self.items.len();
-        self.items.retain(|m| m.id != id);
-        self.items.len() != before
-    }
-
-    /// Benennt um. Leerer (nach dem Kürzen) oder unveränderter Name ändert nichts: `false`.
-    pub fn rename(&mut self, id: MarkerId, name: &str) -> bool {
-        let name = name.trim();
-        match self.items.iter_mut().find(|m| m.id == id) {
-            Some(m) if !name.is_empty() && m.name != name => {
-                m.name = name.to_string();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Verschiebt einen Marker und hält die Reihenfolge. Ein Tick, an dem schon ein anderer
-    /// steht, wird abgelehnt: `false`, nichts ändert sich.
-    pub fn move_to(&mut self, id: MarkerId, tick: Tick) -> bool {
-        if self.items.iter().any(|m| m.tick == tick) {
-            return false;
-        }
-        let Some(m) = self.items.iter_mut().find(|m| m.id == id) else {
-            return false;
-        };
-        m.tick = tick;
-        self.items.sort_by_key(|m| m.tick);
-        true
-    }
-
-    /// Tick des letzten Markers echt vor `tick`.
-    pub fn prev_before(&self, tick: Tick) -> Option<Tick> {
-        self.items
-            .iter()
-            .rev()
-            .find(|m| m.tick < tick)
-            .map(|m| m.tick)
-    }
-
-    /// Tick des ersten Markers echt nach `tick`.
-    pub fn next_after(&self, tick: Tick) -> Option<Tick> {
-        self.items.iter().find(|m| m.tick > tick).map(|m| m.tick)
-    }
-
-    /// Schleifenbereich vom Marker bis zum nächsten. Beim letzten Marker endet er am Songende
-    /// `song_end`, liegt das nicht dahinter, gibt es keinen Bereich.
-    pub fn loop_to_next(&self, id: MarkerId, song_end: Tick) -> Option<LoopRange> {
-        let start = self.get(id)?.tick;
-        let end = self.next_after(start).unwrap_or(song_end);
-        (end > start).then(|| LoopRange::new(start, end)).flatten()
-    }
+/// Schleifenbereich vom Marker bis zum nächsten. Beim letzten Marker endet er am Songende
+/// `song_end`, liegt das nicht dahinter, gibt es keinen Bereich.
+pub fn loop_to_next(markers: &Markers, id: MarkerId, song_end: Tick) -> Option<LoopRange> {
+    let start = markers.get(id)?.tick;
+    let end = markers.next_after(start).unwrap_or(song_end);
+    (end > start).then(|| LoopRange::new(start, end)).flatten()
 }
 
 /// Ob `y` (lokal zur Zeitleiste) in der Markerspur liegt.
@@ -324,17 +249,17 @@ mod tests {
         let (a, b) = (m.all()[0].id, m.all()[1].id);
         let song_end = Tick(8 * BAR);
         assert_eq!(
-            m.loop_to_next(a, song_end),
+            loop_to_next(&m, a, song_end),
             LoopRange::new(Tick(BAR), Tick(3 * BAR))
         );
         assert_eq!(
-            m.loop_to_next(b, song_end),
+            loop_to_next(&m, b, song_end),
             LoopRange::new(Tick(3 * BAR), song_end)
         );
         // Liegt der letzte Marker am oder hinter dem Songende, gibt es nichts zu schleifen.
-        assert_eq!(m.loop_to_next(b, Tick(3 * BAR)), None);
-        assert_eq!(m.loop_to_next(b, Tick(BAR)), None);
-        assert_eq!(m.loop_to_next(MarkerId(99), song_end), None);
+        assert_eq!(loop_to_next(&m, b, Tick(3 * BAR)), None);
+        assert_eq!(loop_to_next(&m, b, Tick(BAR)), None);
+        assert_eq!(loop_to_next(&m, MarkerId(99), song_end), None);
     }
 
     #[test]
@@ -397,6 +322,25 @@ mod tests {
         // x = 120 ist die Stange des zweiten, das erste Fähnchen endet davor.
         assert_eq!(marker_hit(m.all(), &vp, 120.0, LANE_Y), Some(m.all()[1].id));
         assert_eq!(marker_hit(m.all(), &vp, 110.0, LANE_Y), Some(m.all()[0].id));
+    }
+
+    #[test]
+    fn a_marker_edit_changes_the_project_and_undo_restores_it() {
+        let before = markers(&[0]);
+        let mut after = before.clone();
+        after.add(Tick(BAR));
+        let edit = MarkersEdit {
+            label: "Marker setzen",
+            before: before.clone(),
+            after: after.clone(),
+        };
+        let mut p = Project::new("t");
+        p.markers = before.clone();
+        edit.apply_project(&mut p);
+        assert_eq!(p.markers, after);
+        edit.revert_project(&mut p);
+        assert_eq!(p.markers, before);
+        assert_eq!(edit.label(), "Marker setzen");
     }
 
     #[test]

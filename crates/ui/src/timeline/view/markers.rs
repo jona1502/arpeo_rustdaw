@@ -5,18 +5,19 @@
 use super::*;
 use crate::design::{MARKER_LANE_H, MARKER_LANE_TOP};
 use crate::timeline::markers::{
-    Marker, MarkerId, drag_target, flag_width, in_lane, is_click, marker_hit,
+    Marker, MarkerId, Markers, MarkersEdit, drag_target, flag_width, in_lane, is_click,
+    loop_to_next, marker_hit,
 };
 
 /// Breite des Markermenüs, sie fasst "Schleife bis zum nächsten Marker".
 pub(super) const MARKER_MENU_W: f32 = 232.0;
 
-/// Ein laufender Zug an einem Marker. Der Marker wandert schon beim Ziehen, `before` stellt ihn
-/// bei Escape wieder her. Ohne Weg über die Klickschwelle bleibt es ein Klick: der Abspielkopf
-/// springt dann beim Loslassen zum Marker.
+/// Ein laufender Zug an einem Marker. Der Marker wandert schon beim Ziehen, aber nur in
+/// `preview`, das Projekt ändert sich erst beim Loslassen. Ohne Weg über die Klickschwelle
+/// bleibt es ein Klick: der Abspielkopf springt dann beim Loslassen zum Marker.
 pub(super) struct MarkerDragState {
     id: MarkerId,
-    before: Tick,
+    preview: Markers,
     down_x: f32,
     moved: bool,
 }
@@ -30,23 +31,55 @@ pub(super) enum MarkerMenuItem {
 }
 
 impl TimelineView {
-    /// Die Marker, nach Tick sortiert.
+    /// Die Marker, nach Tick sortiert, während eines Zugs mit dem gezogenen an seiner neuen
+    /// Stelle.
     pub fn markers(&self) -> &[Marker] {
-        self.markers.all()
+        self.marker_drag
+            .as_ref()
+            .map_or(&self.project.markers, |drag| &drag.preview)
+            .all()
+    }
+
+    /// Ändert die Marker mit `change`. Hat sich etwas geändert, gilt es sofort in der Ansicht
+    /// und geht als Edit an den Besitzer.
+    fn change_markers(
+        &mut self,
+        label: &'static str,
+        change: impl FnOnce(&mut Markers),
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.project.markers.clone();
+        let mut after = before.clone();
+        change(&mut after);
+        if after.all() == before.all() {
+            return;
+        }
+        let edit = MarkersEdit {
+            label,
+            before,
+            after,
+        };
+        edit.apply_project(Arc::make_mut(&mut self.project));
+        cx.emit(TimelineEvent::MarkerEdit(Box::new(edit)));
+        cx.notify();
     }
 
     /// Setzt einen Marker am Abspielkopf. Steht dort schon einer, geschieht nichts.
     pub fn add_marker_at_playhead(&mut self, cx: &mut Context<Self>) {
         let tick = self.playhead_at(Instant::now());
-        if self.markers.add(tick).is_some() {
-            cx.notify();
-        }
+        self.change_markers(
+            "Marker setzen",
+            |markers| {
+                markers.add(tick);
+            },
+            cx,
+        );
     }
 
     /// Springt zum vorigen Marker vor dem Abspielkopf, ohne Marker davor bleibt alles stehen.
     pub fn seek_prev_marker(&mut self, cx: &mut Context<Self>) {
         let now = self.playhead_at(Instant::now());
-        if let Some(tick) = self.markers.prev_before(now) {
+        if let Some(tick) = self.project.markers.prev_before(now) {
             cx.emit(TimelineEvent::Seek(tick));
         }
     }
@@ -54,14 +87,14 @@ impl TimelineView {
     /// Springt zum nächsten Marker hinter dem Abspielkopf.
     pub fn seek_next_marker(&mut self, cx: &mut Context<Self>) {
         let now = self.playhead_at(Instant::now());
-        if let Some(tick) = self.markers.next_after(now) {
+        if let Some(tick) = self.project.markers.next_after(now) {
             cx.emit(TimelineEvent::Seek(tick));
         }
     }
 
     /// Der Marker unter `(x, y)`.
     pub(super) fn marker_at(&self, x: f32, y: f32) -> Option<MarkerId> {
-        marker_hit(self.markers.all(), &self.viewport, x, y)
+        marker_hit(self.markers(), &self.viewport, x, y)
     }
 
     /// Ob `y` in der Markerspur liegt.
@@ -83,10 +116,10 @@ impl TimelineView {
             self.begin_edit(EditSubject::Marker(id), window, cx);
             return;
         }
-        if let Some(marker) = self.markers.get(id) {
+        if self.project.markers.get(id).is_some() {
             self.marker_drag = Some(MarkerDragState {
                 id,
-                before: marker.tick,
+                preview: self.project.markers.clone(),
                 down_x: x,
                 moved: false,
             });
@@ -114,7 +147,7 @@ impl TimelineView {
         let id = state.id;
         let raw = self.viewport.x_to_tick(f64::from(x));
         let target = drag_target(&self.project, self.snap, event.modifiers.alt, raw);
-        if self.markers.move_to(id, target) {
+        if state.preview.move_to(id, target) {
             cx.notify();
         }
     }
@@ -124,31 +157,42 @@ impl TimelineView {
         let Some(state) = self.marker_drag.take() else {
             return;
         };
-        if !state.moved
-            && let Some(marker) = self.markers.get(state.id)
-        {
-            cx.emit(TimelineEvent::Seek(marker.tick));
+        if let Some(marker) = state.preview.get(state.id) {
+            let tick = marker.tick;
+            if state.moved {
+                self.change_markers(
+                    "Marker verschieben",
+                    |markers| {
+                        markers.move_to(state.id, tick);
+                    },
+                    cx,
+                );
+            } else {
+                cx.emit(TimelineEvent::Seek(tick));
+            }
         }
         cx.notify();
     }
 
-    /// Bricht den Zug ab und stellt den Marker wieder her. `true`, wenn einer lief.
+    /// Bricht den Zug ab, der Marker bleibt, wo er war. `true`, wenn einer lief.
     pub(super) fn cancel_marker_drag(&mut self) -> bool {
-        let Some(state) = self.marker_drag.take() else {
-            return false;
-        };
-        self.markers.move_to(state.id, state.before);
-        true
+        self.marker_drag.take().is_some()
     }
 
     /// Übernimmt den eingegebenen Namen.
-    pub(super) fn commit_marker_name(&mut self, id: MarkerId, text: &str) {
-        self.markers.rename(id, text);
+    pub(super) fn commit_marker_name(&mut self, id: MarkerId, text: &str, cx: &mut Context<Self>) {
+        self.change_markers(
+            "Marker umbenennen",
+            |markers| {
+                markers.rename(id, text);
+            },
+            cx,
+        );
     }
 
     /// Rahmen der Eingabe für den Namen: `(x, y, Breite, Höhe)`.
     pub(super) fn marker_input_rect(&self, id: MarkerId) -> Option<(f32, f32, f32, f32)> {
-        let marker = self.markers.get(id)?;
+        let marker = self.project.markers.get(id)?;
         let x = self.viewport.tick_to_x(marker.tick) as f32;
         Some((
             x,
@@ -175,7 +219,13 @@ impl TimelineView {
         match item {
             MarkerMenuItem::Rename => self.begin_edit(EditSubject::Marker(id), window, cx),
             MarkerMenuItem::Delete => {
-                self.markers.remove(id);
+                self.change_markers(
+                    "Marker löschen",
+                    |markers| {
+                        markers.remove(id);
+                    },
+                    cx,
+                );
             }
             MarkerMenuItem::LoopToNext => self.loop_to_next_marker(id, cx),
         }
@@ -186,7 +236,7 @@ impl TimelineView {
     /// und schaltet die Schleife ein, falls sie aus ist. Der Schalter liegt beim Besitzer.
     fn loop_to_next_marker(&mut self, id: MarkerId, cx: &mut Context<Self>) {
         let end = song_length(&self.project);
-        let Some(range) = self.markers.loop_to_next(id, end) else {
+        let Some(range) = loop_to_next(&self.project.markers, id, end) else {
             return;
         };
         self.loop_range = Some(range);

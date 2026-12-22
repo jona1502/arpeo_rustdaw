@@ -76,7 +76,7 @@ use super::lane_target::LaneOwner;
 use super::livetake::LiveFeed;
 use super::loading::load_phase;
 use super::looprange::LoopRange;
-use super::markers::{MarkerId, Markers};
+use super::markers::{MarkerId, MarkersEdit};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
@@ -127,6 +127,8 @@ pub enum TimelineEvent {
     /// Klick ins Lineal: der Abspielkopf soll hierhin (eingerastet auf das Snap Raster). Die
     /// Ansicht bewegt ihn nicht selbst, der Besitzer ruft [`TimelineView::set_playhead`].
     Seek(Tick),
+    /// Die Marker haben sich geändert. Die Ansicht hat den Edit schon selbst angewendet.
+    MarkerEdit(Box<MarkersEdit>),
     /// Auswahl hat sich geändert: Spur und Clip, oder `None` nach einem Klick ins Leere. Die
     /// Ansicht hat die Auswahl schon selbst übernommen.
     Select(Option<(TrackId, ClipId)>),
@@ -400,7 +402,6 @@ pub struct TimelineView {
     /// Mitlaufen mit dem Abspielkopf, siehe [`Follow`].
     follow: Follow,
     /// Marker, Zustand der Oberfläche und nicht im Modell (siehe ADR 0011, Nachtrag Marker).
-    markers: Markers,
     /// Laufender Zug an einem Marker.
     marker_drag: Option<markers::MarkerDragState>,
     /// Ladezustand der Audio Quellen aus der app, für die Ladeanzeige der Clips.
@@ -535,7 +536,6 @@ impl TimelineView {
             live: LiveFeed::default(),
             loop_drag: None,
             follow: Follow::new(),
-            markers: Markers::new(),
             marker_drag: None,
             clip_loads: Arc::new(ClipLoads::default()),
             frozen: Arc::default(),
@@ -619,6 +619,7 @@ impl TimelineView {
     pub fn set_project(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         self.drag.cancel();
         self.tempo_drag = None;
+        self.marker_drag = None;
         self.lane_drag = None;
         self.lane_hover = None;
         self.peaks.borrow_mut().retain_clips(|id| {
@@ -1702,6 +1703,7 @@ impl TimelineView {
                 .map(|p| p.clip.name)
                 .unwrap_or_default(),
             EditSubject::Marker(id) => self
+                .project
                 .markers
                 .get(id)
                 .map(|m| m.name.clone())
@@ -1742,7 +1744,9 @@ impl TimelineView {
                         cx.emit(TimelineEvent::Arrange(request));
                     }
                 }
-                EditSubject::Marker(id) => self.commit_marker_name(id, editing.field.text()),
+                EditSubject::Marker(id) => {
+                    self.commit_marker_name(id, editing.field.text(), cx);
+                }
                 EditSubject::Clip(id) => {
                     if let Some(edit) = rename_edit(&self.project, id, editing.field.text()) {
                         self.emit_edit(edit, cx);
@@ -2072,7 +2076,7 @@ impl Render for TimelineView {
             looping: self.looping,
             punch: self.punch,
             live: self.live.clone(),
-            markers: self.markers.all().to_vec(),
+            markers: self.markers().to_vec(),
             loads: self.clip_loads.clone(),
             load_phase: load_phase(self.load_epoch.elapsed()),
             transients: self.transient_on.then(|| self.transient_map.clone()),

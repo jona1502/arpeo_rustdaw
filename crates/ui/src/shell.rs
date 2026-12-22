@@ -802,6 +802,7 @@ impl Shell {
                     shell.state.record_tempo((**edit).clone());
                     shell.forward_events(cx);
                 }
+                SongEvent::MarkerEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::LaneEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::RecordLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
