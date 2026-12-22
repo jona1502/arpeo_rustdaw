@@ -408,3 +408,243 @@ fn the_position_anchor_counts_the_latency_of_the_inserts() {
     render(&mut e, 3_000, 256);
     assert_eq!(position.anchor().frame, 3_000 + latency);
 }
+
+// Uebergaenge waehrend der Wiedergabe mit laufendem Ausgleich.
+
+/// Rauschunterdrueckungen in Reihe auf den Plaetzen `0..count` der Kette `chain`.
+fn delays(tx: &mut CommandSender, chain: usize, count: usize) {
+    for slot in 0..count {
+        insert(tx, InsertTarget::Plan(chain), slot, InsertKind::Denoise);
+    }
+}
+
+/// Zwei Engines mit demselben Plan, eingeschwungen. Die zweite bleibt als Vergleich unberuehrt.
+fn twins(
+    plan: impl Fn() -> Box<Plan>,
+    effects: impl Fn(&mut CommandSender),
+) -> ((Engine, CommandSender), (Engine, CommandSender), f32) {
+    let make = || {
+        let (mut e, mut tx) = demo_engine(SR as f32);
+        tx.send(Command::SetMaster(1.0)).unwrap();
+        effects(&mut tx);
+        tx.set_plan(plan()).unwrap();
+        tx.send(Command::Play).unwrap();
+        e.prepare();
+        let settled = render(&mut e, 16_000, 256);
+        (e, tx, steepest(&settled[12_000..], 0))
+    };
+    let (e, tx, normal) = make();
+    let (reference, keep, _) = make();
+    ((e, tx), (reference, keep), normal)
+}
+
+/// Erster Frame ab `from`, in dem sich die Seiten `side` um mehr als `TOL` unterscheiden.
+fn differs(a: &[[f32; 2]], b: &[[f32; 2]], side: usize, from: usize, to: usize) -> Option<usize> {
+    (from..to.min(a.len())).find(|&i| (a[i][side] - b[i][side]).abs() > TOL)
+}
+
+/// Spur mit Pegel Wurzel 2 in der Mitte: vor und hinter dem Fader klingt sie gleich.
+fn unity(chain: usize) -> PlanTrack {
+    PlanTrack {
+        gain: std::f32::consts::SQRT_2,
+        ..track(0.0, chain)
+    }
+}
+
+#[test]
+fn a_deleted_track_plays_out_what_it_still_holds() {
+    // Spur 0 (links) wartet auf die latente Spur 1 und wird geloescht.
+    let plan = || {
+        plan_of(
+            1,
+            vec![track(-1.0, 0), track(1.0, 1)],
+            vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
+        )
+    };
+    let ((mut e, mut tx), (mut r, _keep), normal) = twins(plan, |tx| delays(tx, 1, 1));
+    let left = plan_of(2, vec![track(1.0, 1)], vec![region(0, 0, sine(LONG))]);
+    tx.set_plan(left).unwrap();
+    let out = render(&mut e, 8_000, 256);
+    let want = render(&mut r, 8_000, 256);
+    assert_eq!(differs(&out, &want, 0, 0, DENOISE), None, "Rest der Spur");
+    let s = steepest(&out, 0);
+    assert!(s < 2.0 * normal, "Knack: {s} {normal}");
+    assert!(
+        out[DENOISE + 256..].iter().all(|f| f[0].abs() < TOL),
+        "danach Stille"
+    );
+}
+
+#[test]
+fn a_deleted_group_member_plays_out_through_its_group_and_send() {
+    for pre in [false, true] {
+        // Spur 1 laeuft in die leise Gruppe 2 (links) und sendet in den Bus 3 (rechts).
+        let tracks = |deleted: bool| {
+            let mut member = unity(0);
+            member.output = Some(if deleted { 1 } else { 2 });
+            member.sends[0] = send(if deleted { 2 } else { 3 }, pre);
+            let group = PlanTrack {
+                gain: 0.5,
+                ..track(-1.0, 2)
+            };
+            let bus = track(1.0, 3);
+            // Die stumme latente Spur fuehrt in beide Busse: dorthin wartet die geloeschte.
+            let mut latent = PlanTrack {
+                gain: 0.0,
+                ..track(0.0, 1)
+            };
+            latent.output = Some(if deleted { 1 } else { 2 });
+            latent.sends[0] = send(if deleted { 2 } else { 3 }, false);
+            if deleted {
+                vec![latent, group, bus]
+            } else {
+                vec![member, latent, group, bus]
+            }
+        };
+        let plan = || plan_of(1, tracks(false), vec![region(0, 0, sine(LONG))]);
+        let ((mut e, mut tx), (mut r, _keep), normal) = twins(plan, |tx| delays(tx, 1, 1));
+        // Ohne jeden Bereich spielte wieder das Testmuster: die stumme Spur behaelt einen.
+        let silent = vec![region(0, 0, sine(LONG))];
+        tx.set_plan(plan_of(2, tracks(true), silent)).unwrap();
+        let out = render(&mut e, 8_000, 256);
+        let want = render(&mut r, 8_000, 256);
+        for side in 0..2 {
+            assert_eq!(
+                differs(&out, &want, side, 0, DENOISE),
+                None,
+                "Seite {side}, pre {pre}"
+            );
+            let s = steepest(&out, side);
+            assert!(s < 2.0 * normal.max(0.004), "Seite {side}, pre {pre}: {s}");
+        }
+    }
+}
+
+#[test]
+fn toggling_a_send_between_pre_and_post_fader_leaves_no_gap() {
+    for (from, to) in [(false, true), (true, false)] {
+        // Die dritte Spur ist latent und stumm und fuehrt in den Bus: der Send wartet auf sie.
+        let tracks = |pre: bool| {
+            let mut source = unity(1);
+            source.sends[0] = send(0, pre);
+            let mut latent = PlanTrack {
+                gain: 0.0,
+                ..track(0.0, 2)
+            };
+            latent.output = Some(0);
+            vec![track(1.0, 0), source, latent]
+        };
+        let plan = |pre| plan_of(1, tracks(pre), vec![region(1, 0, sine(LONG))]);
+        let ((mut e, mut tx), (mut r, _keep), _) = twins(|| plan(from), |tx| delays(tx, 2, 1));
+        tx.set_plan(plan(to)).unwrap();
+        let out = render(&mut e, 8_000, 256);
+        let want = render(&mut r, 8_000, 256);
+        for side in 0..2 {
+            assert_eq!(
+                differs(&out, &want, side, 0, 8_000),
+                None,
+                "Seite {side}, von pre {from}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_latent_insert_on_a_shorter_path_does_not_move_its_track() {
+    // Spur 1 haelt den laengsten Weg (zwei Stufen), Spur 0 bekommt eine dazu: sie bleibt, wo
+    // sie ist.
+    let plan = || {
+        plan_of(
+            1,
+            vec![track(-1.0, 0), track(1.0, 1)],
+            vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
+        )
+    };
+    for block in BLOCKS {
+        let ((mut e, mut tx), (mut r, _keep), _) = twins(plan, |tx| delays(tx, 1, 2));
+        delays(&mut tx, 0, 1);
+        let out = render(&mut e, 12_000, block);
+        let want = render(&mut r, 12_000, block);
+        assert_eq!(differs(&out, &want, 0, 0, 12_000), None, "Block {block}");
+    }
+}
+
+#[test]
+fn removing_a_latent_insert_from_a_shorter_path_switches_when_the_change_arrives() {
+    let plan = || {
+        plan_of(
+            1,
+            vec![track(-1.0, 0), track(1.0, 1)],
+            vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
+        )
+    };
+    // Spur 0: eine Stufe, ihr Abgriff wartet 2 * DENOISE. Spur 1 haelt drei Stufen.
+    let ((mut e, mut tx), (mut r, _keep), normal) = twins(plan, |tx| {
+        delays(tx, 1, 3);
+        delays(tx, 0, 1);
+    });
+    tx.send(Command::SetInsertKind {
+        target: InsertTarget::Plan(0),
+        slot: 0,
+        kind: None,
+    })
+    .unwrap();
+    let out = render(&mut e, 12_000, 256);
+    let want = render(&mut r, 12_000, 256);
+    // Was noch in der Leitung steckt, ist unveraendert, danach fehlt hoechstens die entfernte
+    // Stufe lang etwas: der Inhalt des Effekts ist weg.
+    assert_eq!(differs(&out, &want, 0, 0, 2 * DENOISE), None, "davor");
+    let settled = 3 * DENOISE + 1_000;
+    assert_eq!(differs(&out, &want, 0, settled, 12_000), None, "danach");
+    let s = steepest(&out, 0);
+    assert!(s < 2.0 * normal, "Knack: {s} {normal}");
+}
+
+#[test]
+fn a_track_added_while_playing_starts_at_its_delay() {
+    // Erst nur die latente Spur, dann kommt eine Spur dazu.
+    let both = |id| {
+        plan_of(
+            id,
+            vec![track(-1.0, 0), track(1.0, 1)],
+            vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
+        )
+    };
+    let one = || plan_of(1, vec![track(1.0, 1)], vec![region(0, 0, sine(LONG))]);
+    let ((mut e, mut tx), _, _) = twins(one, |tx| delays(tx, 1, 1));
+    let (_, (mut r, _keep), _) = twins(|| both(1), |tx| delays(tx, 1, 1));
+    tx.set_plan(both(2)).unwrap();
+    let out = render(&mut e, 8_000, 256);
+    let want = render(&mut r, 8_000, 256);
+    assert!(
+        out[..DENOISE].iter().all(|f| f[0].abs() < TOL),
+        "vorher nichts"
+    );
+    assert_eq!(differs(&out, &want, 0, DENOISE + 600, 8_000), None);
+}
+
+#[test]
+fn a_send_added_while_playing_starts_at_its_delay() {
+    let tracks = |with_send: bool| {
+        let mut source = unity(1);
+        if with_send {
+            source.sends[0] = send(0, false);
+        }
+        let mut latent = PlanTrack {
+            gain: 0.0,
+            ..track(0.0, 2)
+        };
+        latent.output = Some(0);
+        vec![track(1.0, 0), source, latent]
+    };
+    let plan = |with_send| plan_of(1, tracks(with_send), vec![region(1, 0, sine(LONG))]);
+    let ((mut e, mut tx), _, _) = twins(|| plan(false), |tx| delays(tx, 2, 1));
+    let (_, (mut r, _keep), _) = twins(|| plan(true), |tx| delays(tx, 2, 1));
+    tx.set_plan(plan(true)).unwrap();
+    let out = render(&mut e, 8_000, 256);
+    let want = render(&mut r, 8_000, 256);
+    for side in 0..2 {
+        // Der Pegel des neuen Sends blendet ein, danach liegt er genau auf seinem Platz.
+        assert_eq!(differs(&out, &want, side, 600, 8_000), None, "Seite {side}");
+    }
+}
