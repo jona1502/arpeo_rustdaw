@@ -419,4 +419,101 @@ mod tests {
         g.takes.clear();
         assert!(materialize(&g).is_empty());
     }
+
+    /// Gruppe 1000 bis 5000 mit drei Takes, deren Material bei 1000, 2500 und 3500 beginnt,
+    /// und ein Comp aus allen dreien.
+    fn late_group() -> TakeGroup {
+        let mut g = group(vec![
+            segment(0, 1000, 1500, 0),
+            segment(1, 2500, 1000, 0),
+            segment(2, 3500, 500, 0),
+            segment(0, 4000, 1000, 0),
+        ]);
+        g.takes = vec![take(0, 100, 4000), take(1, 5000, 4000), take(2, 9000, 4000)];
+        g.takes[1].lead = Tick(1500);
+        g.takes[2].lead = Tick(2500);
+        g
+    }
+
+    fn split_late(at: u64) -> (TakeGroup, TakeGroup) {
+        let mut next = 20;
+        late_group().split(Tick(at), TakeGroupId(8), || {
+            next += 1;
+            TakeId(next)
+        })
+    }
+
+    /// Versatz in der Datei, `lead` und `length` je Take.
+    fn material(group: &TakeGroup) -> Vec<(u64, u64, u64)> {
+        group
+            .takes
+            .iter()
+            .map(|t| (t.offset.0, t.lead.0, t.length.0))
+            .collect()
+    }
+
+    /// Was an jeder 50. Stelle klingt: Stelle, Take und Stelle in der Datei.
+    fn heard(groups: &[&TakeGroup]) -> Vec<(u64, String, u64)> {
+        let clips: Vec<Clip> = groups.iter().flat_map(|g| materialize(g)).collect();
+        (0..=6000)
+            .step_by(50)
+            .flat_map(|at| {
+                clips
+                    .iter()
+                    .filter(move |c| c.start.0 <= at && at < c.end().0)
+                    .map(move |c| (at, c.name.clone(), c.offset.0 + (at - c.start.0)))
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_split_group_plays_the_same_at_every_position() {
+        let whole = late_group();
+        // Vor, auf und hinter dem Beginn des Materials der späten Takes.
+        for at in [1050, 2000, 2500, 3000, 3500, 4500] {
+            let (left, right) = split_late(at);
+            assert_eq!(
+                heard(&[&left, &right]),
+                heard(&[&whole]),
+                "Schnitt bei {at}"
+            );
+            for half in [&left, &right] {
+                assert_eq!(half.playable_comp(), half.comp, "Schnitt bei {at}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_cut_inside_the_lead_keeps_the_rest_of_it_in_the_right_half() {
+        let (left, right) = split_late(2000);
+        assert_eq!(material(&left), [(100, 0, 1000)]);
+        assert_eq!(
+            material(&right),
+            [(1100, 0, 3000), (5000, 500, 3000), (9000, 1500, 3000)]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_cut_at_the_end_of_the_lead_leaves_no_lead_and_the_offset() {
+        let (left, right) = split_late(2500);
+        assert_eq!(material(&left), [(100, 0, 1500)]);
+        assert_eq!(
+            material(&right),
+            [(1600, 0, 2500), (5000, 0, 2500), (9000, 1000, 2500)]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_cut_behind_the_lead_moves_the_offset_only_by_what_lies_behind_it() {
+        let (left, right) = split_late(3000);
+        assert_eq!(material(&left), [(100, 0, 2000), (5000, 1500, 2000)]);
+        assert_eq!(
+            material(&right),
+            [(2100, 0, 2000), (5500, 0, 2000), (9000, 500, 2000)]
+        );
+    }
 }
