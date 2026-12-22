@@ -287,9 +287,7 @@ impl Edit for CompEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{
-        ClipContent, ClipId, CompSegment, Fades, Rgb, Take, Tick, TrackKind,
-    };
+    use rustdaw_model::{ClipContent, ClipId, CompSegment, Fades, Rgb, Take, Tick, TrackKind};
 
     fn plain_clip(project: &mut Project, start: u64) -> Clip {
         Clip {

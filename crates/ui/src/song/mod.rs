@@ -6,6 +6,7 @@ pub mod asset_peaks;
 pub mod chord_feed;
 pub mod clip_load;
 pub mod colors;
+pub mod comp;
 pub mod comp_edit;
 pub mod demo;
 pub mod freeze;
