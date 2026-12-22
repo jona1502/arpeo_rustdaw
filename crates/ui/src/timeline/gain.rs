@@ -223,7 +223,7 @@ pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClip
         asset,
         gain_db,
         fades,
-        ..
+        warp,
     } = before.clip.content
     else {
         return None;
@@ -235,7 +235,7 @@ pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClip
     let after = ClipPlacement {
         clip: Clip {
             content: ClipContent::Audio {
-                warp: None,
+                warp,
                 asset,
                 gain_db: db,
                 fades,
@@ -558,7 +558,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn gain_edit_keeps_the_source_tempo() {
         use rustdaw_model::{Warp, WarpQuality};
         let tempo = Some(Warp {

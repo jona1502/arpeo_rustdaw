@@ -191,7 +191,7 @@ pub fn fades_edit(project: &Project, clip: ClipId, fades: Fades) -> Option<Repla
         asset,
         gain_db,
         fades: old,
-        ..
+        warp,
     } = before.clip.content
     else {
         return None;
@@ -203,7 +203,7 @@ pub fn fades_edit(project: &Project, clip: ClipId, fades: Fades) -> Option<Repla
     let after = ClipPlacement {
         clip: rustdaw_model::Clip {
             content: ClipContent::Audio {
-                warp: None,
+                warp,
                 asset,
                 gain_db,
                 fades,
@@ -278,7 +278,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn changing_the_fades_keeps_the_source_tempo() {
         use rustdaw_model::{Warp, WarpQuality};
         let tempo = Some(Warp {
