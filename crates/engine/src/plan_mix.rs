@@ -50,6 +50,10 @@
 //! ausgibt (die Quellen eines Solo Busses). Mute eines Busses macht alle seine Eingaenge stumm.
 
 //!
+//! **Sends (ADR 0046).** Ein Send mischt einen Abgriff der Spur mit Pegel und Balance in den Bus
+//! seines Ziels. Die Balance ist kein Pan mit gleicher Leistung: die Mitte laesst beide Seiten
+//! bitgleich, ein Ausschlag daempft nur die Gegenseite. Beide Faktoren laufen als Rampe.
+//!
 //! **Automation (ADR 0040, Schritte 2 und 3).** Eine Lane im Plan (`Plan::lanes`) ersetzt den
 //! festen Wert ihres Ziels, solange sie Punkte hat. [`PlanMixer::begin_at`] wertet sie am Anfang
 //! und am Ende des Stuecks aus (Cursor je Lane in einem beim Anlegen reservierten Feld, bei Seek,
@@ -226,8 +230,9 @@ pub(crate) struct PlanMixer {
     /// Sends je Spur im laufenden Stueck, `MAX_SENDS` Plaetze hintereinander, aus
     /// [`PlanMixer::begin`].
     send_to: Box<[SendRoute]>,
-    /// Pegel je Send Platz als Rampe (auf 0 bei Mute, Solo anderswo oder freiem Platz).
-    send_ramps: Box<[Ramp]>,
+    /// Faktor links und rechts je Send Platz (Pegel und Balance) als Rampe, auf 0 bei Mute, Solo
+    /// anderswo oder freiem Platz.
+    send_ramps: Box<[(Ramp, Ramp)]>,
     /// Cursor je Lane des Plans (Index im Feld `Plan::lanes`), siehe `lane_eval`.
     lane_cursor: Box<[usize]>,
     /// Pegel Lane je Spur im laufenden Stueck: dB am Anfang und am Ende des Stuecks.
@@ -299,7 +304,11 @@ impl PlanMixer {
             soloed: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             feeds_solo: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             send_to: vec![None; PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
-            send_ramps: vec![Ramp::new(0.0, ramp); PLAN_MIX_TRACKS * MAX_SENDS].into_boxed_slice(),
+            send_ramps: vec![
+                (Ramp::new(0.0, ramp), Ramp::new(0.0, ramp));
+                PLAN_MIX_TRACKS * MAX_SENDS
+            ]
+            .into_boxed_slice(),
             lane_cursor: vec![0; PLAN_MAX_LANES].into_boxed_slice(),
             lane_gain: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
             lane_pan: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
@@ -828,26 +837,29 @@ impl PlanMixer {
             ) else {
                 continue;
             };
-            for (k, (route, ramp)) in routes.iter().zip(ramps.iter_mut()).enumerate() {
+            for (k, (route, (left, right))) in routes.iter().zip(ramps.iter_mut()).enumerate() {
                 // Eine Pegel Lane ersetzt den Pegel des Sends (Ziel am Ende des Stuecks, die
                 // Rampe glaettet), ein freier Platz bleibt still.
-                let level = match (
-                    self.lane_send.get(at + k).copied().flatten(),
-                    plan.tracks
-                        .get(i)
-                        .and_then(|t| t.sends.get(k).copied().flatten()),
-                ) {
+                let send = plan
+                    .tracks
+                    .get(i)
+                    .and_then(|t| t.sends.get(k).copied().flatten());
+                let level = match (self.lane_send.get(at + k).copied().flatten(), send) {
                     (Some((_, end)), Some(_)) => db_gain(end, MAX_TRACK_GAIN),
                     (_, Some(s)) => s.level,
                     (_, None) => 0.0,
                 };
-                ramp.set_target(if route.is_some() && audible {
+                let level = if route.is_some() && audible {
                     level
                 } else {
                     0.0
-                });
+                };
+                let (gl, gr) = balance_gains(send.map_or(0.0, |s| s.pan), level);
+                left.set_target(gl);
+                right.set_target(gr);
                 if !had_content {
-                    ramp.snap();
+                    left.snap();
+                    right.snap();
                 }
             }
         }
@@ -876,7 +888,7 @@ impl PlanMixer {
             && self
                 .send_ramps
                 .get(track * MAX_SENDS..(track + 1) * MAX_SENDS)
-                .is_none_or(|ramps| ramps.iter().all(|r| r.is_settled() && r.get() == 0.0))
+                .is_none_or(|ramps| ramps.iter().all(send_off))
     }
 
     /// Bus der Spur fuer `n` Frames (hoechstens `NOTE_BLOCK`), beim ersten Zugriff im Stueck
@@ -1011,7 +1023,10 @@ impl PlanMixer {
                 fl.snap();
                 fr.snap();
                 if let Some(ramps) = send_ramps.get_mut(i * MAX_SENDS..(i + 1) * MAX_SENDS) {
-                    ramps.iter_mut().for_each(Ramp::snap);
+                    for (left, right) in ramps {
+                        left.snap();
+                        right.snap();
+                    }
                 }
                 continue;
             }
@@ -1351,11 +1366,28 @@ struct SendCtx<'a> {
     n: usize,
 }
 
-/// Mischt die Sends der Quelle, deren Abgriff `pre` entspricht, mit ihrem Pegel in die Busse ihrer
-/// Ziele. Ein Send, dessen Rampe auf 0 steht, rechnet nicht und weckt sein Ziel nicht.
+/// Faktor links und rechts eines Sends: Balance. Die Mitte gibt auf beiden Seiten genau `level`
+/// (bitgleich zum Abgriff ohne Panorama), ein Ausschlag daempft nur die Gegenseite, linear bis 0.
+/// Nicht endlich zaehlt als Mitte.
+fn balance_gains(pan: f32, level: f32) -> (f32, f32) {
+    let pan = if pan.is_finite() {
+        pan.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    (level * (1.0 - pan).min(1.0), level * (1.0 + pan).min(1.0))
+}
+
+/// Ob ein Send ohne Rampe auf beiden Seiten auf 0 steht.
+fn send_off((left, right): &(Ramp, Ramp)) -> bool {
+    left.is_settled() && right.is_settled() && left.get() == 0.0 && right.get() == 0.0
+}
+
+/// Mischt die Sends der Quelle, deren Abgriff `pre` entspricht, mit Pegel und Balance in die Busse
+/// ihrer Ziele. Ein Send, dessen Rampen auf 0 stehen, rechnet nicht und weckt sein Ziel nicht.
 fn send_taps(
     ctx: &SendCtx<'_>,
-    ramps: &mut [Ramp],
+    ramps: &mut [(Ramp, Ramp)],
     pre: bool,
     bus_l: &mut [f32],
     bus_r: &mut [f32],
@@ -1365,7 +1397,7 @@ fn send_taps(
     let Some(routes) = ctx.routes else { return };
     for (route, ramp) in routes.iter().zip(ramps.iter_mut()) {
         let Some((b, is_pre)) = *route else { continue };
-        if is_pre != pre || (ramp.is_settled() && ramp.get() == 0.0) {
+        if is_pre != pre || send_off(ramp) {
             continue;
         }
         claim(bus_l, bus_r, used, content, b);
@@ -1381,9 +1413,8 @@ fn send_taps(
             .zip(sl.iter())
             .zip(sr.iter())
         {
-            let g = ramp.tick();
-            *dl += l * g;
-            *dr += r * g;
+            *dl += l * ramp.0.tick();
+            *dr += r * ramp.1.tick();
         }
     }
 }

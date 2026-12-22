@@ -42,8 +42,8 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         t.mute = o.mute;
         t.solo = o.solo;
         t.inserts.clone_from(&o.inserts);
-        // Sends vergleicht die Schleife unten über ihre Plan Sends (Pegel und Mute sind Live
-        // Werte, Panorama und Sends ohne Wirkung brauchen nichts).
+        // Sends vergleicht die Schleife unten über ihre Plan Sends (Pegel, Mute und Panorama sind
+        // Live Werte, Sends ohne Wirkung brauchen nichts).
         t.sends = o.sends;
     }
     // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan, solange
@@ -87,6 +87,9 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
                 (Some(a), Some(b)) if a.target == b.target && a.pre_fader == b.pre_fader => {
                     if a.level != b.level {
                         values.push((i, PlanTrackValue::SendLevel(slot, b.level)));
+                    }
+                    if a.pan != b.pan {
+                        values.push((i, PlanTrackValue::SendPan(slot, b.pan)));
                     }
                 }
                 (None, None) => {}

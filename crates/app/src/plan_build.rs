@@ -21,7 +21,7 @@
 //! * Sends (`Track::sends`) werden zu `PlanTrack::sends`, Platz für Platz ([`plan_sends`]): nur
 //!   von Audio und MIDI Spuren, nur auf Bus Spuren, die es gibt (nie auf die Spur selbst). Alles
 //!   andere fällt weg. Ein stummer Send bleibt mit Pegel 0 im Plan, so ist Mute ein Live Wert.
-//!   Das Panorama des Sends gibt es in der Engine nicht (ADR 0046).
+//!   Das Panorama des Sends ist in der Engine eine Balance (ADR 0046), ebenfalls ein Live Wert.
 //! * Automation Lanes (`Track::lanes`, `Project::master_lanes`) für Pegel, Pan, Mute, Sends,
 //!   Master und Insert Parameter werden zu `Plan::lanes`, siehe [`crate::plan_lanes`].
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
@@ -261,7 +261,7 @@ pub fn plan_sends(project: &Project, track: &Track) -> [Option<PlanSend>; MAX_SE
                 db_to_gain(send.level_db)
             },
             pre_fader: send.pre_fader,
-            pan: 0.0,
+            pan: send.pan,
         });
     }
     out
