@@ -881,7 +881,8 @@ impl Shell {
                     | SongEvent::ClipEdit(_)
                     | SongEvent::ClipGroupEdit(_)
             ) {
-                let used = shell.state.history().referenced_assets();
+                let mut used = shell.state.history().referenced_assets();
+                shell.song_page.read(cx).clipboard_assets(&mut used, cx);
                 shell
                     .song_page
                     .update(cx, |page, _| page.sweep_assets(&used));

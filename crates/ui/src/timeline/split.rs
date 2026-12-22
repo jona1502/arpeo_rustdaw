@@ -44,6 +44,12 @@ pub enum ClipMenuItem {
     StretchToTempo,
     /// Löschen.
     Delete,
+    /// Ausschneiden (Strg+X).
+    Cut,
+    /// Kopieren (Strg+C).
+    Copy,
+    /// Am Abspielkopf einfügen (Strg+V), nur bei gefüllter Zwischenablage.
+    Paste,
 }
 
 impl ClipMenuItem {
@@ -64,6 +70,9 @@ impl ClipMenuItem {
             Self::Quantize => "Quantisieren an Raster",
             Self::StretchToTempo => "Clip an Projekt Tempo anpassen",
             Self::Delete => "Löschen",
+            Self::Cut => "Ausschneiden",
+            Self::Copy => "Kopieren",
+            Self::Paste => "Einfügen",
         }
     }
 }
@@ -204,7 +213,12 @@ pub fn menu_items(
     let Some(c) = find(project, clip) else {
         return Vec::new();
     };
-    let mut items = vec![ClipMenuItem::Rename, ClipMenuItem::Duplicate];
+    let mut items = vec![
+        ClipMenuItem::Rename,
+        ClipMenuItem::Cut,
+        ClipMenuItem::Copy,
+        ClipMenuItem::Duplicate,
+    ];
     if can_split(project, clip, playhead) {
         items.push(ClipMenuItem::SplitAtPlayhead);
     }
@@ -424,6 +438,8 @@ mod tests {
             menu_items(&p, ClipId(10), Tick(2000), Tick(1500)),
             [
                 Rename,
+                Cut,
+                Copy,
                 Duplicate,
                 SplitAtPlayhead,
                 SplitAtMouse,
@@ -438,6 +454,8 @@ mod tests {
             menu_items(&p, ClipId(10), Tick(0), Tick(1000)),
             [
                 Rename,
+                Cut,
+                Copy,
                 Duplicate,
                 ResetGain,
                 DetectTempo,
@@ -450,6 +468,8 @@ mod tests {
             menu_items(&p, ClipId(20), Tick(500), Tick(500)),
             [
                 Rename,
+                Cut,
+                Copy,
                 Duplicate,
                 SplitAtPlayhead,
                 SplitAtMouse,

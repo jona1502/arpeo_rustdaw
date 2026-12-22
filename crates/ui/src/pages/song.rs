@@ -2105,6 +2105,7 @@ impl SongPage {
                 cx.emit(SongEvent::ClipEdit(edit.clone()));
                 self.project_edited(cx);
             }
+            TimelineEvent::PasteRequest => self.paste_clips(cx),
             TimelineEvent::GroupEdit(edit) => {
                 edit.reserve_ids(&mut self.project);
                 edit.apply_project(&mut self.project);
@@ -2365,7 +2366,7 @@ impl Render for SongPage {
         let sidebar = self
             .sidebar_track()
             .and_then(|id| track_sidebar::sidebar(self, id, &send_ui, cx));
-        div()
+        Self::clipboard_actions(div(), cx)
             .flex()
             .flex_col()
             .size_full()

@@ -1,19 +1,51 @@
 //! Kopieren, Ausschneiden und Einfügen von Clips auf der Song Seite. Die Zwischenablage liegt in
 //! der Zeitleiste, die Seite kennt die gewählte Spur und die Statuszeile.
 
-use gpui::Context;
+use std::collections::BTreeSet;
 
-use super::SongPage;
+use gpui::{App, Context, Div, InteractiveElement};
+use rustdaw_model::AssetId;
+
+use super::{SongEvent, SongPage};
+use crate::timeline::actions::{CopyClips, CutClips, PasteClips};
+use crate::timeline::clipboard::skipped_status;
 
 impl SongPage {
     /// Kopiert die gewählten Clips.
-    pub fn copy_clips(&mut self, _cx: &mut Context<Self>) {}
+    pub fn copy_clips(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, _| timeline.copy_selection());
+    }
 
     /// Schneidet die gewählten Clips aus (ein Undo Schritt).
-    pub fn cut_clips(&mut self, _cx: &mut Context<Self>) {}
+    pub fn cut_clips(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.cut_selection(cx));
+    }
 
-    /// Fügt die kopierten Clips am Abspielkopf ein.
-    pub fn paste_clips(&mut self, _cx: &mut Context<Self>) {}
+    /// Fügt die kopierten Clips am Abspielkopf ein, bei gewählter Spur ab dieser. Was nicht
+    /// passt, meldet die Statuszeile.
+    pub fn paste_clips(&mut self, cx: &mut Context<Self>) {
+        let track = self.selected_track();
+        let skipped = self
+            .timeline
+            .update(cx, |timeline, cx| timeline.paste_clipboard(track, cx));
+        if let Some(text) = skipped_status(skipped) {
+            cx.emit(SongEvent::Status(text));
+        }
+    }
+
+    /// Die Dateien der Zwischenablage, für das Aufräumen der Asset Tabelle.
+    pub fn clipboard_assets(&self, out: &mut BTreeSet<AssetId>, cx: &App) {
+        self.timeline.read(cx).clipboard_assets(out);
+    }
+
+    /// Hängt die Aktionen der Zwischenablage an das Element der Seite.
+    pub(super) fn clipboard_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(|page, _: &CopyClips, _, cx| page.copy_clips(cx)))
+            .on_action(cx.listener(|page, _: &CutClips, _, cx| page.cut_clips(cx)))
+            .on_action(cx.listener(|page, _: &PasteClips, _, cx| page.paste_clips(cx)))
+    }
 }
 
 #[cfg(test)]
@@ -26,8 +58,8 @@ mod tests {
 
     use super::super::SongEvent;
     use super::*;
-    use crate::theme::Theme;
     use crate::song::demo::demo_project;
+    use crate::theme::Theme;
 
     type Events = Rc<RefCell<Vec<SongEvent>>>;
 
