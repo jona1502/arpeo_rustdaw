@@ -6,8 +6,10 @@
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget,
-    MAX_COMPENSATION_FRAMES, Plan, PlanSend, PlanTrack, TempoTable, demo_engine,
+    MAX_COMPENSATION_FRAMES, Plan, PlanLane, PlanPoint, PlanSend, PlanTarget, PlanTrack,
+    TempoTable, demo_engine,
 };
+use rustdaw_model::PointCurve;
 use std::sync::Arc;
 
 const SR: u32 = 48_000;
@@ -647,4 +649,164 @@ fn a_send_added_while_playing_starts_at_its_delay() {
         // Der Pegel des neuen Sends blendet ein, danach liegt er genau auf seinem Platz.
         assert_eq!(differs(&out, &want, side, 600, 8_000), None, "Seite {side}");
     }
+}
+
+/// Groesster Betrag beider Kanaele.
+fn peak(out: &[[f32; 2]]) -> f32 {
+    out.iter()
+        .flat_map(|f| f.iter())
+        .fold(0.0, |m, v| m.max(v.abs()))
+}
+
+#[test]
+fn deleting_a_group_with_its_member_never_gets_louder() {
+    // Spur 0 laeuft in die leise oder stumme Gruppe und wartet darin auf die latente, stumme
+    // Spur 1. Mit `deep` liegt zwischen Spur 0 und der Gruppe noch eine zweite Gruppe. Mit
+    // `waits` wartet die Gruppe selbst auf eine latente Spur neben ihr.
+    for (level, mute) in [(0.0, true), (0.1, false), (0.5, false)] {
+        for (deep, waits) in [(false, false), (false, true), (true, false), (true, true)] {
+            for block in BLOCKS {
+                let what = format!("Pegel {level}, tief {deep}, wartet {waits}, Block {block}");
+                let silent = |chain, output| PlanTrack {
+                    gain: 0.0,
+                    output,
+                    ..track(0.0, chain)
+                };
+                let plan = || {
+                    // 0: Mitglied, 1: latent, 2: Gruppe, 3: latent daneben, 4: innere Gruppe.
+                    let mut member = unity(0);
+                    member.output = Some(if deep { 4 } else { 2 });
+                    let group = PlanTrack {
+                        gain: level,
+                        mute,
+                        ..track(-1.0, 2)
+                    };
+                    let beside = silent(3, None);
+                    let mut inner = unity(4);
+                    inner.output = Some(2);
+                    plan_of(
+                        1,
+                        vec![member, silent(1, member.output), group, beside, inner],
+                        vec![region(0, 0, sine(LONG))],
+                    )
+                };
+                let ((mut e, mut tx), (mut r, _keep), normal) = twins(plan, |tx| {
+                    delays(tx, 1, 1);
+                    if waits {
+                        delays(tx, 3, 2);
+                    }
+                });
+                let before = peak(&render(&mut r, 8_000, block));
+                // Es bleiben die stummen Spuren, ihr Bereich haelt das Testmuster fern.
+                let left = vec![silent(1, None), silent(3, None)];
+                tx.set_plan(plan_of(2, left, vec![region(0, 0, sine(LONG))]))
+                    .unwrap();
+                let out = render(&mut e, 8_000, block);
+                let after = peak(&out);
+                assert!(after <= before + TOL, "{what}: {after} statt {before}");
+                let s = steepest(&out, 0);
+                assert!(s <= 2.0 * normal + TOL, "{what}, Knack: {s} {normal}");
+            }
+        }
+    }
+}
+
+/// Lane mit festem Wert.
+fn flat(target: PlanTarget, value: f32) -> PlanLane {
+    PlanLane {
+        id: 1,
+        target,
+        points: Box::new([PlanPoint {
+            sample: 0,
+            value,
+            curve: PointCurve::Hold,
+        }]),
+        scale: None,
+    }
+}
+
+#[test]
+fn deleting_a_muted_track_with_a_lane_stays_silent() {
+    for lane in [PlanTarget::TrackVolume(0), PlanTarget::TrackPan(0)] {
+        for block in BLOCKS {
+            // Spur 0 ist stumm, wartet auf die latente stumme Spur 1 und wird geloescht.
+            let plan = || {
+                let muted = PlanTrack {
+                    mute: true,
+                    ..track(0.0, 0)
+                };
+                let latent = PlanTrack {
+                    gain: 0.0,
+                    ..track(0.0, 1)
+                };
+                let mut p = plan_of(1, vec![muted, latent], vec![region(0, 0, sine(LONG))]);
+                p.lanes = vec![flat(lane, 0.0)];
+                p
+            };
+            let ((mut e, mut tx), _, _) = twins(plan, |tx| delays(tx, 1, 1));
+            let latent = PlanTrack {
+                gain: 0.0,
+                ..track(0.0, 1)
+            };
+            tx.set_plan(plan_of(2, vec![latent], vec![region(0, 0, sine(LONG))]))
+                .unwrap();
+            let loudest = peak(&render(&mut e, 8_000, block));
+            assert!(loudest <= TOL, "{lane:?}, Block {block}: {loudest}");
+        }
+    }
+}
+
+#[test]
+fn a_second_change_during_the_crossfade_keeps_its_wait() {
+    // Spur 0 (links) wartet auf Spur 1. Der dritte Effekt kommt, waehrend ihr Abgriff vom
+    // ersten auf den zweiten ueberblendet: auch er ist erst 1024 Frames spaeter zu hoeren.
+    let plan = || {
+        plan_of(
+            1,
+            vec![track(-1.0, 0), track(1.0, 1)],
+            vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
+        )
+    };
+    let ((mut e, mut tx), (mut r, mut keep), _) = twins(plan, |tx| delays(tx, 1, 1));
+    insert(&mut tx, InsertTarget::Plan(1), 1, InsertKind::Denoise);
+    insert(&mut keep, InsertTarget::Plan(1), 1, InsertKind::Denoise);
+    let third = DENOISE + 16;
+    let mut out = render(&mut e, third, 16);
+    insert(&mut tx, InsertTarget::Plan(1), 2, InsertKind::Denoise);
+    out.extend(render(&mut e, 4_000, 16));
+    let want = render(&mut r, third + 4_000, 16);
+    assert_eq!(differs(&out, &want, 0, 0, third + DENOISE), None);
+}
+
+#[test]
+fn a_plan_change_during_the_wait_does_not_cut_it_short() {
+    // Spur 1 geht nach dem neuen Effekt noch waehrend des Wartens in den latenten Bus 2: Spur 0
+    // (links) wartet dann laenger, schaltet aber nicht vor dem neuen Effekt um.
+    let plan = |id, output| {
+        let mut right = track(1.0, 1);
+        right.output = output;
+        let bus = PlanTrack {
+            gain: std::f32::consts::SQRT_2,
+            ..track(0.0, 2)
+        };
+        plan_of(
+            id,
+            vec![track(-1.0, 0), right, bus],
+            vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
+        )
+    };
+    let ((mut e, mut tx), (mut r, mut keep), _) = twins(
+        || plan(1, None),
+        |tx| {
+            delays(tx, 1, 1);
+            delays(tx, 2, 1);
+        },
+    );
+    insert(&mut tx, InsertTarget::Plan(1), 1, InsertKind::Denoise);
+    insert(&mut keep, InsertTarget::Plan(1), 1, InsertKind::Denoise);
+    let mut out = render(&mut e, 512, 16);
+    tx.set_plan(plan(2, Some(2))).unwrap();
+    out.extend(render(&mut e, 4_000, 16));
+    let want = render(&mut r, 4_512, 16);
+    assert_eq!(differs(&out, &want, 0, 0, DENOISE), None);
 }
