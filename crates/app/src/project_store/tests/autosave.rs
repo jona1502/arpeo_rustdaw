@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::{backup, running};
-// Sicherungen, Autosave und Wiederherstellung.
 
 fn backups(folder: &Path, name: &str) -> Vec<PathBuf> {
     backup::list(&folder.join(BACKUP), name)

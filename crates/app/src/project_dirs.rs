@@ -148,9 +148,10 @@ fn has_content(session: &Path) -> bool {
     has_files(&session.join(AUDIO_FILES)) || has_files(&session.join(BACKUP))
 }
 
-/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files` und `Backup`. Ausgenommen sind
-/// `current`, Ordner mit Audio (sie bleiben zur Wiederherstellung) und Ordner, die jünger als
-/// `min_age` sind. Gibt die gelöschten Ordner zurück.
+/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files` und `Backup`.
+/// Ausgenommen sind `current`, Ordner mit Audio oder Sicherungen (sie bleiben zur
+/// Wiederherstellung) und Ordner, die jünger als `min_age` sind. Gibt die gelöschten Ordner
+/// zurück.
 pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(unsaved) else {
         return Vec::new();
