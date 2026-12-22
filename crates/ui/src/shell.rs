@@ -99,6 +99,7 @@ use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::publish::{SongFeed, SongKey, SongSink};
+use crate::song::record_place::TakeTiming;
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
@@ -3039,10 +3040,16 @@ impl Shell {
                 Some(path) => {
                     match take.landing {
                         Landing::Armed => self.song_page.update(cx, |page, cx| {
-                            page.import_recording(path, take.start, take.lead_micros, punch, cx)
+                            let times = (take.lead_micros, take.wait_micros.unwrap_or(0));
+                            page.import_recording(path, take.start, times, punch, cx)
                         }),
                         Landing::NewTrackStarting(name) => self.song_page.update(cx, |page, cx| {
-                            page.import_on_new_track(path, Anchor::Starts(take.start), name, cx);
+                            let anchor = Anchor::Take(TakeTiming {
+                                start: take.start,
+                                lead_micros: take.lead_micros,
+                                wait_micros: take.wait_micros.unwrap_or(0),
+                            });
+                            page.import_on_new_track(path, anchor, name, cx);
                         }),
                         Landing::NewTrackEnding(name) => self.song_page.update(cx, |page, cx| {
                             page.import_on_new_track(path, Anchor::Ends(take.start), name, cx);
@@ -3702,6 +3709,7 @@ mod tests {
             path: Some("/r/rec-1.wav".into()),
             start: Tick(960),
             lead_micros: 0,
+            wait_micros: Some(0),
             note: None,
             landing: crate::link::Landing::Armed,
         };
@@ -3718,6 +3726,7 @@ mod tests {
         let live = crate::link::LiveTake {
             start: Tick(0),
             lead_micros: 0,
+            wait_micros: Some(0),
             sample_rate: 48_000,
             frames_per_peak: 256,
             peaks: vec![(-0.5, 0.5)],

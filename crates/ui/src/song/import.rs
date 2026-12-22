@@ -10,6 +10,7 @@
 //! 3. [`plan_import`] baut daraus einen [`ImportAudioEdit`] und trägt die Dateien in die
 //!    [`AssetTable`] ein. Der Edit ist noch nicht angewendet.
 
+use super::record_place::{Placement, TakeTiming, place};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -824,9 +825,10 @@ pub fn plan_recording(
     project: &mut Project,
     assets: &mut AssetTable,
     probed: Probed,
-    start: Tick,
+    at: impl Into<Placement>,
     punch: Option<(Tick, Tick)>,
 ) -> ImportPlan {
+    let start = at.into().start;
     let mut report = ImportReport::default();
     let armed = armed_audio_tracks(project);
     let info = match probed.result {
@@ -917,6 +919,8 @@ pub enum Anchor {
     Starts(Tick),
     /// Der Clip endet an diesem Tick (der Beginn folgt aus der Länge der Datei, nie vor 0).
     Ends(Tick),
+    /// Eine Aufnahme: der Platz folgt aus ihrer Zeitlage (siehe [`place`]).
+    Take(TakeTiming),
 }
 
 /// Plant einen Clip der Datei `probed` auf einer neuen Audio Spur namens `track_name` (ADR 0030),
@@ -949,6 +953,7 @@ pub fn plan_new_track_clip(
             let map = &project.tempo_map;
             map.seconds_to_tick((map.tick_to_seconds(tick) - info.duration_seconds).max(0.0))
         }
+        Anchor::Take(timing) => place(project, timing).start,
     };
     let used: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
     let color = free_color_among(&used, &theme.track_palette);

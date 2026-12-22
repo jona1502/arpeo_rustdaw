@@ -5,6 +5,7 @@
 //! ([`start`]) leert den Ring und schreibt eine 32 Bit Float WAV. Ein Rückstau im Schreiber
 //! kostet Samples (gezählt), nie den Callback.
 
+use rustdaw_engine::Motion;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::BufWriter;
@@ -115,6 +116,17 @@ impl StartMark {
         self.set
             .load(Ordering::Acquire)
             .then(|| self.lag_micros.load(Ordering::Relaxed))
+    }
+
+    /// Beobachtet die Position, bis sie läuft. `true`, sobald nichts mehr zu beobachten ist.
+    pub fn observe(&self, _motion: Motion) -> bool {
+        false
+    }
+
+    /// Frames der Engine, die die Datei vor dem Lauf der Position hat, `None`, wenn die Position
+    /// noch nie lief.
+    pub fn waited_frames(&self) -> Option<u64> {
+        Some(0)
     }
 
     /// Eingabe Latenz in Mikrosekunden, 0 ohne Angabe.

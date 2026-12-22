@@ -714,6 +714,8 @@ pub struct MasterTake {
     pub result: Result<crate::record::Finished, String>,
     /// Songposition beim Start in Ticks.
     pub start_tick: u64,
+    /// Wie [`crate::record_port::Take::wait_micros`], `None`: die Position lief nie.
+    pub wait_micros: Option<u64>,
 }
 
 impl EngineHandle {
@@ -1246,6 +1248,7 @@ impl BridgeCore {
             self.master_take_failed.push(MasterTake {
                 result: Err(why.to_owned()),
                 start_tick: at_request,
+                wait_micros: Some(0),
             });
         };
         let Some(dir) = dir else {
@@ -1286,7 +1289,11 @@ impl BridgeCore {
                     self.master_take_active = false;
                 }
                 let start_tick = self.master_take_starts.pop_front().unwrap_or(0);
-                out.push(MasterTake { result, start_tick });
+                out.push(MasterTake {
+                    result,
+                    start_tick,
+                    wait_micros: Some(0),
+                });
             }
         }
         out
@@ -2011,6 +2018,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         Some(rustdaw_ui::link::LiveTake {
             start: rustdaw_model::Tick(b.start_tick),
             lead_micros: b.lead_micros,
+            wait_micros: b.wait_micros,
             sample_rate: b.sample_rate,
             frames_per_peak: b.frames_per_peak,
             peaks: b.peaks,
@@ -2051,6 +2059,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
                 path: t.path,
                 start: rustdaw_model::Tick(t.start_tick),
                 lead_micros: 0,
+                wait_micros: m.wait_micros,
                 note: t.note,
                 landing: Landing::NewTrackStarting("Resample".to_owned()),
             }
@@ -2064,6 +2073,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
                 path,
                 start: rustdaw_model::Tick(log.end_tick),
                 lead_micros: 0,
+                wait_micros: Some(0),
                 note,
                 landing: if log.playing {
                     Landing::NewTrackEnding("Audio Log".to_owned())
@@ -2079,6 +2089,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
                 path: t.path,
                 start: rustdaw_model::Tick(t.start_tick),
                 lead_micros: t.lead_micros,
+                wait_micros: t.wait_micros,
                 note: t.note,
                 landing: Landing::Armed,
             })

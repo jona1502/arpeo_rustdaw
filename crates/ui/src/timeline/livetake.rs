@@ -192,6 +192,7 @@ mod tests {
         LiveTake {
             start: Tick(start),
             lead_micros: lead,
+            wait_micros: Some(0),
             sample_rate: 48_000,
             frames_per_peak: 256,
             peaks,
