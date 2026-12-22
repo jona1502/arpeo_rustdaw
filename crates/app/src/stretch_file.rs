@@ -5,11 +5,13 @@
 //! Thread. Die Datei hat die Abtastrate der Engine (ist sie unbekannt, die der Quelle, zuletzt
 //! [`FALLBACK_RATE`]) und die Kanalzahl der Quelle: Mono bleibt Mono, sonst Stereo.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+use crate::stretch_refs::SavedStates;
 
 /// Abtastrate, wenn weder die Engine noch die Quelle eine nennt.
 pub const FALLBACK_RATE: u32 = 48_000;
@@ -177,7 +179,8 @@ struct Tracked {
 /// Buchführung über die gedehnten Dateien im Ordner `dir` (ADR 0041, Schritt 6, Issue #303).
 ///
 /// Jedes Dehnen schreibt eine neue WAV. Der Cache merkt sich genau diese Dateien und löscht sie,
-/// sobald kein Clip und kein Undo Schritt mehr auf sie zeigt ([`StretchCache::release_unused`]).
+/// sobald kein Clip und kein Undo Schritt mehr auf sie zeigt ([`StretchCache::release_unused`])
+/// und kein gespeicherter Stand im Projekt Ordner sie nennt.
 /// Gelöscht wird nur, was dieser Cache selbst geschrieben hat, direkt in `dir` liegt, auf `.wav`
 /// endet und eine gewöhnliche Datei ist (kein Link, kein Ordner). Nutzerdateien, Aufnahmen und
 /// alles aus früheren Läufen bleiben unberührt.
@@ -217,7 +220,9 @@ impl StretchCache {
     }
 
     /// Löscht gemerkte Dateien, die nicht in `referenced` stehen. Eine Datei, die noch nie
-    /// genutzt wurde, bleibt [`PENDING_GRACE`] lang liegen. Gibt die Zahl der gelöschten Dateien
+    /// genutzt wurde, bleibt [`PENDING_GRACE`] lang liegen. Nennt die Projektdatei oder eine
+    /// Sicherung eine Datei (Issue #334), bleibt sie für immer. Lässt sich ein Stand nicht
+    /// lesen, wird nichts aus diesem Projekt gelöscht. Gibt die Zahl der gelöschten Dateien
     /// zurück.
     pub fn release_unused(&self, referenced: &HashSet<PathBuf>) -> usize {
         self.release_unused_at(referenced, Instant::now())
@@ -247,6 +252,8 @@ impl StretchCache {
             .filter_map(|p| std::fs::canonicalize(p).ok())
             .collect();
         let mut removed = 0;
+        // Je Ordner einmal lesen, `None` heißt nicht lesbar.
+        let mut saved: HashMap<PathBuf, Option<SavedStates>> = HashMap::new();
         files.retain_mut(|t| {
             if !candidate(t) {
                 return true;
@@ -255,7 +262,19 @@ impl StretchCache {
                 t.seen = true;
                 return true;
             }
-            self.delete(&t.path, &mut removed)
+            let Some(dir) = t.path.parent() else {
+                return true;
+            };
+            match saved
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| SavedStates::read(dir).ok())
+            {
+                // Nicht lesbar: behalten und später noch einmal fragen.
+                None => true,
+                // Gespeichert: nicht mehr führen, also nie mehr löschen.
+                Some(states) if states.names(&t.path) => false,
+                Some(_) => self.delete(&t.path, &mut removed),
+            }
         });
         removed
     }
