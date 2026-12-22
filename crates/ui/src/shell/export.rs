@@ -49,6 +49,15 @@ impl Shell {
 
     /// Menü "Exportieren …".
     pub(super) fn request_export(&mut self, cx: &mut Context<Self>) {
+        // Speichern und Öffnen wechseln den Ordner, in den exportiert wird.
+        if self.is_file_command_running() {
+            self.status = Some((
+                "Erst das Speichern oder Öffnen abschließen".into(),
+                Instant::now(),
+            ));
+            cx.notify();
+            return;
+        }
         self.export.requested = true;
         cx.notify();
     }

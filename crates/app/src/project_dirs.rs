@@ -279,11 +279,6 @@ pub fn session_audio_dir() -> Option<PathBuf> {
     current().dirs().map(|d| d.audio_files())
 }
 
-/// Der `Bounced Files` Ordner des laufenden Projekts, `None` ohne Ordner.
-pub fn session_bounced_dir() -> Option<PathBuf> {
-    current().dirs().map(|d| d.bounced_files())
-}
-
 /// Der Zielordner für Audiodateien: der des Projekts, sonst `fallback` (der alte globale
 /// Ordner).
 pub fn audio_dir_or(fallback: Option<PathBuf>) -> Option<PathBuf> {
