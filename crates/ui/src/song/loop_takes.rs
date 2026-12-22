@@ -3,8 +3,10 @@
 //!
 //! Die Engine springt am Schleifenende zurück, der Schreiber läuft weiter: die Datei ist ein
 //! einziges langes Stück. Ihr Frame 0 klingt, linear gerechnet, bei `f` = Startposition minus
-//! Latenz. Der erste Sprung liegt damit `b - f` Sekunden hinter dem Dateibeginn, jeder weitere
-//! eine Schleifenlänge später. So zählt der Latenzausgleich für alle Durchgänge nur einmal.
+//! Latenz minus Wartezeit (Vorzähler, ladende Dateien: die Datei läuft da schon, die Position
+//! noch nicht). Der erste Sprung liegt damit `b - f` Sekunden hinter dem Dateibeginn, jeder
+//! weitere eine Schleifenlänge später. So zählen Latenzausgleich und Wartezeit für alle
+//! Durchgänge nur einmal. Was in der Wartezeit entstand, gehört zu keinem Take.
 //! Alles rechnet in Sekunden über die Tempo Karte, erst am Ende in Ticks.
 
 use rustdaw_model::{Project, Tick};
@@ -95,7 +97,9 @@ pub fn loop_takes(
         return None;
     }
     let (lo, hi) = (map.tick_to_seconds(from_tick), map.tick_to_seconds(to_tick));
-    let file_start = engine_start - timing.lead_seconds;
+    // Ab hier wurde zum Song gespielt, davor liegt in der Datei die Wartezeit.
+    let played_from = engine_start - timing.lead_seconds;
+    let file_start = played_from - timing.wait_seconds;
     let first_wrap = b - file_start;
     if duration <= first_wrap + EPS {
         return None;
@@ -107,9 +111,9 @@ pub fn loop_takes(
     let pass = |k: u64| {
         let raw = if k == 0 {
             Pass {
-                from: file_start,
+                from: played_from,
                 to: b.min(file_start + duration),
-                file: 0.0,
+                file: timing.wait_seconds,
             }
         } else {
             let file = first_wrap + (k - 1) as f64 * loop_len;

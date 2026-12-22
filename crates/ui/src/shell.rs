@@ -3149,7 +3149,11 @@ impl Shell {
 
     /// Schickt einen Sprung an die Engine. Die Zeitleiste zeigt den Kopf schon dort.
     pub(crate) fn seek(&mut self, tick: Tick, cx: &mut Context<Self>) {
-        self.forget_loop_take();
+        // Solange die Position noch steht (Laden, Vorzähler), verschiebt ein Sprung nur den
+        // Start der Aufnahme, die Datei passt weiter zu Durchgängen.
+        if !(self.state.play_waiting() || self.state.position_held()) {
+            self.forget_loop_take();
+        }
         // Eine laufende Aufnahme von Automation endet an dieser Stelle und beginnt am Ziel neu.
         self.rec_seek();
         self.state.seek(tick);
