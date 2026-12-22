@@ -6,6 +6,7 @@
 //! Keine Allokation, kein Mutex, kein Dateizugriff, keine Ausgabe.
 
 use crate::analysis::{ANALYSIS_FRAMES, AnalysisTap, ProbeControl, probe_pair};
+use crate::delay_comp::LatencyReader;
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::live::{LIVE_BLOCK_EVENTS, LiveNote, LiveNoteInput, LiveNoteReader, live_pair};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
@@ -444,6 +445,8 @@ pub struct Engine {
     click_delay_l: Vec<f32>,
     click_delay_r: Vec<f32>,
     click_delay_at: usize,
+    // Latenz des Ausgangs, wie andere Threads sie lesen.
+    latency_out: LatencyReader,
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
@@ -477,6 +480,8 @@ impl Engine {
         let mut limiter = Limiter::new(sample_rate, sample_rate, LIMITER_LOOKAHEAD_MS);
         limiter.set_ceiling_db(LIMITER_CEILING_DB);
         let latency = limiter.latency_samples();
+        let latency_out = LatencyReader::default();
+        latency_out.publish(latency, false);
         let (mon_in, mon_ctl, mon_reader) = monitor_pair();
         let (live_in, live_reader) = live_pair();
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
@@ -522,6 +527,7 @@ impl Engine {
             click_delay_l: vec![0.0; latency],
             click_delay_r: vec![0.0; latency],
             click_delay_at: 0,
+            latency_out,
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
             mon_l: vec![0.0; LIMITER_BLOCK],
@@ -610,6 +616,18 @@ impl Engine {
     /// zeigt, was das Geraet bekommt.
     pub fn latency_samples(&self) -> usize {
         self.limiter.latency_samples()
+    }
+
+    /// [`Engine::latency_samples`] fuer andere Threads. Wie `meters` vor dem Verschieben der
+    /// Engine in den Audio Callback holen.
+    pub fn latency_reader(&self) -> LatencyReader {
+        self.latency_out.clone()
+    }
+
+    /// Uebernimmt wartende Plaene und Befehle, ohne Audio zu rechnen. Danach stimmt
+    /// [`Engine::latency_samples`], das braucht ein Offline Render vor dem ersten Block.
+    pub fn prepare(&mut self) {
+        self.render(&mut []);
     }
 
     /// Aktueller Swing, 0.0 bis 1.0.
