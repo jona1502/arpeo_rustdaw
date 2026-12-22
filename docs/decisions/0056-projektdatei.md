@@ -42,6 +42,14 @@ Weil unbekannte Felder überlesen werden, verliert ein älteres Programm beim Sp
 
 Gespeichert wird nur, was sich wieder laden lässt: nicht endliche Zahlen werden vorher neutral, Widersprüche verhindern das Schreiben. Geschrieben wird atomar, die Datei gehört nur dem Nutzer (0600).
 
+## Nachträge zum Inhalt
+
+Alle neuen Felder haben Standardwerte, die Version bleibt.
+
+* `project.markers`: Marker (Name, Tick), je Tick höchstens einer. Sie lagen bisher nur in der Zeitleiste, jetzt im Modell und mit Undo.
+* `tracks[].input`: Eingangskanäle der Spur, `null` heißt die globale Wahl aus `audio.conf`. Die Aufnahme wertet das Feld noch nicht aus.
+* `tracks[].frozen`: eingefrorener Stand (Datei, Hash, Tempo, Länge, Rate), die Datei relativ zum Projekt Ordner. Ein Stand ohne Audio fällt beim Laden weg. Die Oberfläche trägt ihren Sitzungsstand noch nicht ein.
+
 ## Folgen
 
 * Jedes neue Feld im Modell braucht einen Standardwert und einen Test, dass Version 1 Dateien weiter laden (`crates/app/tests/fixtures/project_v1.rustdaw`).
