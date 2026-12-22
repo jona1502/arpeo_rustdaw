@@ -87,6 +87,8 @@ Der Schalter bleibt reiner Zustand der Oberfläche (nicht im Projekt, nicht gesp
 * **Kürzen statt wegwerfen.** Der Clip beginnt wie bisher um den Latenzausgleich vor dem Start, die Datei davor fällt per `offset` weg (kurze Blende an der Kante). Die Datei bleibt ganz, ein Auftakt aus dem Vorzähler lässt sich durch Aufziehen der linken Kante zurückholen. Eine Startmarke vor dem Start hätte das Material über die Stellen davor gelegt, und dort war nichts davon zu hören.
 * **Latenz genau einmal.** Die Wartezeit kommt zum Latenzausgleich hinzu, sie ersetzt ihn nicht. Vor Tick 0 kann kein Clip beginnen: dort geht auch der Latenzausgleich in den `offset` (vorher fiel er am Songanfang weg).
 * **Punch** kürzt danach wie bisher, gerechnet ab dem Beginn des Clips.
-* **Stopp vor dem Lauf** (im Vorzähler, beim Laden): kein Clip, die Datei bleibt, die Statuszeile nennt sie.
+* **Stopp vor dem Lauf** (im Vorzähler, beim Laden): kein Clip, die Datei bleibt, die Statuszeile nennt sie samt Hinweisen zu verlorenen Samples.
+* **Aufnahme beim Laden gedrückt:** das wartende Play bleibt stehen, die Aufnahme wartet mit ihm.
+* **Tastaturklavier** (Piano Roll): solange die Position trotz Play steht (`EngineLink::position_held`), wartet der Abspielkopf, und Anschläge werden nicht aufgenommen. Eine in den Start hinein gehaltene Taste beginnt dort. Beim Laden ist Play noch nicht geschickt, da wird ohnehin nichts aufgenommen.
 
-**Offen.** Ein Sprung während der Aufnahme bei laufender Wiedergabe verschiebt wie bisher nichts. Wie genau der Anfang der Datei sitzt, bestimmt wie bisher der erste Callback, die Wartezeit selbst zählt die Engine in Frames. Ein Wechsel der Engine (Gerät, Rate) während des Wartens wird nicht ausgeglichen.
+**Offen.** Ein Sprung während der Aufnahme bei laufender Wiedergabe verschiebt wie bisher nichts. Wie genau der Anfang der Datei sitzt, bestimmt wie bisher der erste Callback, die Wartezeit selbst zählt die Engine in Frames. Ein Wechsel der Engine (Gerät, Rate) während des Wartens wird nicht ausgeglichen. "MIDI erfassen" (ADR 0044) gibt Noten aus dem Vorzähler weiter die Startposition.

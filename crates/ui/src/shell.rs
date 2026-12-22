@@ -541,6 +541,11 @@ impl ShellState {
         before != (self.transport, self.meter)
     }
 
+    /// Siehe [`EngineLink::position_held`].
+    pub fn position_held(&self) -> bool {
+        self.link.position_held()
+    }
+
     /// Beginnt die Aufnahme (ADR 0027).
     pub fn record_start(&mut self) {
         self.link.start_recording();
@@ -623,6 +628,8 @@ impl ShellState {
 
 mod export;
 mod record;
+#[cfg(test)]
+mod record_input_tests;
 
 /// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
@@ -1138,10 +1145,15 @@ impl Shell {
 
     /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
     fn sync_typing(&mut self, cx: &mut Context<Self>) {
-        let playing = self.state.transport.playing;
+        // Im Vorzähler spielt die Engine schon, die Position steht: Kopf und Aufnahme warten.
+        let held = self.state.position_held();
+        self.song_page
+            .update(cx, |page, cx| page.set_position_held(held, cx));
+        let playing = self.state.transport.playing && !held;
         let armed = self.chrome.recording;
         let playhead = self.song_page.read(cx).playhead_at(Instant::now(), cx);
         self.piano.update(cx, |piano, cx| {
+            piano.set_position_held(held);
             piano.set_transport(playing, armed, playhead, cx)
         });
     }
@@ -2956,9 +2968,7 @@ impl Shell {
         if self.chrome.recording && self.record_master {
             self.capturing = true;
             self.state.record_start_master();
-            if !self.state.transport.playing {
-                self.play(cx);
-            }
+            self.play_for_take(cx);
         } else if self.chrome.recording {
             if armed_audio_tracks(self.song_page.read(cx).project()).is_empty() {
                 self.status = Some((
@@ -2976,15 +2986,21 @@ impl Shell {
                     .then(|| self.song_page.read(cx).loop_range(cx))
                     .flatten();
                 self.state.record_start();
-                if !self.state.transport.playing {
-                    self.play(cx);
-                }
+                self.play_for_take(cx);
             }
         } else if self.capturing {
             self.capturing = false;
             self.state.record_stop();
         }
         cx.notify();
+    }
+
+    /// Die Wiedergabe für eine Aufnahme: startet sie, wenn sie steht. Ein schon wartendes Play
+    /// bleibt stehen, die Aufnahme wartet mit ihm (noch ein Play bräche es ab).
+    fn play_for_take(&mut self, cx: &mut Context<Self>) {
+        if !self.state.transport.playing && !self.state.play_waiting() {
+            self.play(cx);
+        }
     }
 
     /// Schaltet um, ob die Aufnahme den Master statt des Eingangs aufnimmt. Wirkt ab der
@@ -3042,7 +3058,7 @@ impl Shell {
                     let Some(wait_micros) = take.wait_micros else {
                         self.song_page
                             .update(cx, |page, cx| page.clear_live_take(cx));
-                        let text = recording_not_played_status(&path);
+                        let text = recording_not_played_status(&path, take.note.as_deref());
                         self.status = Some((text.into(), Instant::now()));
                         continue;
                     };

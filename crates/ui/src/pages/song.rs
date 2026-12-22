@@ -1041,6 +1041,12 @@ impl SongPage {
             .update(cx, |timeline, cx| timeline.apply_engine_events(events, cx));
     }
 
+    /// Siehe [`TimelineView::set_position_held`].
+    pub fn set_position_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_position_held(held, cx));
+    }
+
     /// Position des Abspielkopfs zum Zeitpunkt `now`, dieselbe wie in der Zeitleiste. Die
     /// Zeitanzeige der Transportleiste liest sie.
     pub fn playhead_at(&self, now: Instant, cx: &App) -> Tick {

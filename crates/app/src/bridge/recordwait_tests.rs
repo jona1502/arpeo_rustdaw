@@ -210,3 +210,35 @@ fn stopping_a_master_take_during_the_count_in_makes_no_clip() {
     assert_eq!(take.wait_micros, None);
     assert_eq!(clip_of(&take, &data), None);
 }
+
+#[test]
+fn a_late_error_of_an_older_take_leaves_the_running_one_alone() {
+    let mut rig = Rig::new("stale-error", 2.0, 1.0);
+    // Take A: als Ordner dient eine Datei, der Thread kann nichts anlegen.
+    let blocked =
+        std::env::temp_dir().join(format!("arpeo-recordwait-blocked-{}", std::process::id()));
+    std::fs::write(&blocked, b"x").unwrap();
+    rig.core.start_master_take_in(Some(blocked.join("takes")));
+    rig.core.stop_master_take();
+    // Take B beginnt, bevor der Fehler von A abgeholt ist.
+    rig.record();
+    let until = Instant::now() + Duration::from_secs(10);
+    let failed = loop {
+        let takes = rig.core.take_master_takes();
+        if !takes.is_empty() || Instant::now() > until {
+            break takes;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let _ = std::fs::remove_file(blocked);
+    assert!(
+        matches!(failed.as_slice(), [MasterTake { result: Err(_), .. }]),
+        "{failed:?}"
+    );
+    assert!(rig.core.master_take_active, "B läuft noch");
+    // B wird weiter beobachtet (Vorzähler) und lässt sich stoppen.
+    rig.core.send(Command::Play);
+    rig.run(4.0);
+    let (take, data) = rig.stop();
+    assert_plays(&take, &data, 1.0);
+}
