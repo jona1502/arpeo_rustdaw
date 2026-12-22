@@ -1289,6 +1289,11 @@ impl BridgeCore {
         }
     }
 
+    /// Ob Play geschickt ist, die Songposition aber noch steht (Vorzähler).
+    pub fn position_held(&self) -> bool {
+        false
+    }
+
     /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_master_takes`].
     pub fn stop_master_take(&mut self) {
         self.observe_master_take(self.position.motion());
@@ -2013,6 +2018,10 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         self.sync_monitor_stream();
     }
 
+    fn position_held(&self) -> bool {
+        self.core.borrow().position_held()
+    }
+
     fn set_monitor(&mut self, track: usize, on: bool) {
         self.core.borrow_mut().set_monitor(track, on);
         self.sync_monitor_stream();
@@ -2176,6 +2185,8 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     }
 }
 
+#[cfg(all(test, feature = "gui"))]
+mod midiwait_tests;
 #[cfg(all(test, feature = "gui"))]
 mod recordwait_tests;
 

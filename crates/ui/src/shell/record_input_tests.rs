@@ -82,3 +82,26 @@ fn a_take_without_a_clip_still_reports_lost_samples(cx: &mut TestAppContext) {
         assert!(text.contains("12 Samples verloren"), "{text}");
     });
 }
+
+/// Im Vorzähler spielt die Engine schon, die Position steht: der Kopf wartet mit ihr.
+#[gpui::test]
+fn the_playhead_waits_while_the_position_is_held(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(cx);
+    probe.set_position_held(true);
+    probe.push_event(Event::Transport {
+        playing: true,
+        bpm: 120.0,
+    });
+    shell.update(cx, |shell, cx| {
+        shell.state.poll(0.0);
+        shell.forward_events(cx);
+        shell.sync_typing(cx);
+        let later = Instant::now() + Duration::from_secs(1);
+        assert_eq!(shell.song_page.read(cx).playhead_at(later, cx), Tick(0));
+        // Sobald die Position läuft, läuft auch der Kopf.
+        probe.set_position_held(false);
+        shell.sync_typing(cx);
+        let later = Instant::now() + Duration::from_secs(1);
+        assert!(shell.song_page.read(cx).playhead_at(later, cx) > Tick(0));
+    });
+}

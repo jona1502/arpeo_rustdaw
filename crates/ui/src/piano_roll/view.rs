@@ -93,6 +93,8 @@ mod paint;
 mod scale_lock;
 mod tools;
 mod typing;
+#[cfg(test)]
+mod typing_tests;
 
 use std::cell::Cell;
 use std::rc::Rc;

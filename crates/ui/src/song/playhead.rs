@@ -303,6 +303,9 @@ impl PlayheadClock {
         self.confirmed = tick;
     }
 
+    /// Hält den Kopf an, solange die Engine spielt, ihre Position aber noch steht (Vorzähler).
+    pub fn set_held(&mut self, _held: bool, _now: Instant) {}
+
     /// Setzt die Songlänge, nach der die Wiedergabe wieder bei 0 beginnt.
     pub fn set_song_len(&mut self, len: Tick) {
         self.song.set_len(len);

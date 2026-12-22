@@ -71,6 +71,9 @@ impl PianoRollView {
         }
     }
 
+    /// Ob die Position trotz Play noch steht (Vorzähler), vor [`Self::set_transport`].
+    pub fn set_position_held(&mut self, _held: bool) {}
+
     /// Ob jetzt aufgenommen wird (Tastaturklavier an, Wiedergabe, scharf, Clip offen).
     fn recording_active(&self) -> bool {
         is_recording(

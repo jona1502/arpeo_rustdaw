@@ -135,6 +135,11 @@ pub trait EngineLink: 'static {
     /// Beendet die Aufnahme. Die fertige Datei kommt später über [`Self::take_recordings`].
     fn stop_recording(&mut self) {}
 
+    /// Ob Play geschickt ist, die Songposition aber noch steht (Vorzähler).
+    fn position_held(&self) -> bool {
+        false
+    }
+
     /// Die seit dem letzten Aufruf neu berechneten Spitzen der laufenden Aufnahme, `None` ohne
     /// Aufnahme oder bevor der erste Block ankam. Wer sie nicht liefert, ignoriert es
     /// (Voreinstellung).
@@ -267,6 +272,7 @@ mod recording {
         live_takes: VecDeque<LiveTake>,
         analyzers: Vec<Option<(InsertOwner, usize)>>,
         spectra: VecDeque<SpectrumFrame>,
+        held: bool,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -363,6 +369,11 @@ mod recording {
             self.0.borrow_mut().live_takes.push_back(take);
         }
 
+        /// Ob die Position trotz Play noch stehen soll (Vorzähler).
+        pub(crate) fn set_position_held(&self, held: bool) {
+            self.0.borrow_mut().held = held;
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -420,6 +431,10 @@ mod recording {
 
         fn poll_spectrum(&mut self) -> Option<SpectrumFrame> {
             self.0.borrow_mut().spectra.pop_front()
+        }
+
+        fn position_held(&self) -> bool {
+            self.0.borrow().held
         }
 
         fn take_recordings(&mut self) -> Vec<Recorded> {
