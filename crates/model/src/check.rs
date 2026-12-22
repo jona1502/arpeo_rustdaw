@@ -13,7 +13,9 @@ use crate::automation::{AutoPoint, AutoTarget, LaneId, PointCurve};
 use crate::chord::{PITCH_CLASSES, tidy_chords, tidy_keys};
 use crate::clip::ClipContent;
 use crate::document::{InsertValues, ProjectDocument};
-use crate::id::{AssetId, ChordId, ClipId, MarkerId, SectionId, TakeGroupId, TakeId, TrackId};
+use crate::id::{
+    AssetId, ChordId, ClipId, MarkerId, PadId, SectionId, TakeGroupId, TakeId, TrackId,
+};
 use crate::project::Project;
 use crate::time::Tick;
 use crate::track::{INSERT_SLOTS, SEND_SLOTS, Send, TrackKind};
@@ -45,6 +47,8 @@ pub enum ProjectError {
     DuplicateMarker(MarkerId),
     /// Zwei Akkorde haben dieselbe Kennung.
     DuplicateChord(ChordId),
+    /// Zwei Scratch Pads haben dieselbe Kennung.
+    DuplicatePad(PadId),
     /// Zwei Takes haben dieselbe Kennung.
     DuplicateTake(TakeId),
     /// Zwei Take Gruppen haben dieselbe Kennung.
@@ -69,6 +73,7 @@ impl fmt::Display for ProjectError {
             Self::DuplicateAsset(id) => write!(f, "Datei Kennung {} ist doppelt", id.0),
             Self::DuplicateMarker(id) => write!(f, "Marker Kennung {} ist doppelt", id.0),
             Self::DuplicateChord(id) => write!(f, "Akkord Kennung {} ist doppelt", id.0),
+            Self::DuplicatePad(id) => write!(f, "Pad Kennung {} ist doppelt", id.0),
             Self::DuplicateTake(id) => write!(f, "Take Kennung {} ist doppelt", id.0),
             Self::DuplicateTakeGroup(id) => write!(f, "Take Gruppe {} ist doppelt", id.0),
             Self::RoutingCycle(id) => write!(f, "Kreis im Routing bei Spur {}", id.0),
@@ -105,6 +110,10 @@ pub enum Repair {
     Keys,
     /// Der Name eines Akkords aus einer älteren Datei war unlesbar, er fehlt an dieser Stelle.
     ChordName(Tick),
+    /// Einträge des Pads ohne Abschnitt entfernt oder ohne Wiederholung auf 1 gesetzt.
+    Pad(PadId),
+    /// Das gespielte Pad gab es nicht, es läuft das Hauptarrangement.
+    ActivePad,
     /// Das Comp der Gruppe wurde sortiert und auf das Material zugeschnitten.
     Comp(TakeGroupId),
     /// Der Clip verwies auf eine fehlende Take Gruppe und ist jetzt ein normaler Clip.
@@ -137,6 +146,8 @@ impl fmt::Display for Repair {
             Self::Chords => f.write_str("überlappende Akkorde zugeschnitten"),
             Self::Keys => f.write_str("Tonart Wechsel aufgeräumt"),
             Self::ChordName(at) => write!(f, "unlesbaren Akkord bei Tick {} verworfen", at.0),
+            Self::Pad(id) => write!(f, "Scratch Pad {} aufgeräumt", id.0),
+            Self::ActivePad => f.write_str("das gewählte Scratch Pad fehlt"),
             Self::Comp(id) => write!(f, "Comp der Take Gruppe {} zugeschnitten", id.0),
             Self::CompOf(id) => write!(f, "Clip {} gehört zu keiner Take Gruppe mehr", id.0),
             Self::Marker(id) => write!(f, "doppelten Marker {} entfernt", id.0),

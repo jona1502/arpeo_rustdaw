@@ -8,8 +8,8 @@
 use std::mem::size_of;
 
 use rustdaw_model::{
-    AutoLane, AutoPoint, Clip, ClipContent, Markers, Note, Project, Section, Slot, TakeGroup,
-    TempoMap, Track,
+    AutoLane, AutoPoint, Clip, ClipContent, Markers, Note, Project, ScratchPad, Section, Slot,
+    TakeGroup, TempoMap, Track,
 };
 
 /// Heap eines Insert Platzes: der Name des Plugins.
@@ -42,6 +42,11 @@ pub fn clip_heap(clip: &Clip) -> usize {
             ClipContent::Audio { .. } => 0,
             ClipContent::Midi { notes } => notes_heap(notes),
         }
+}
+
+/// Heap eines Scratch Pads: Name und Einträge.
+fn pad_heap(pad: &ScratchPad) -> usize {
+    pad.name.len() + std::mem::size_of_val(pad.items.as_slice())
 }
 
 /// Heap einer Take Gruppe: Takes samt Namen und das Comp.
@@ -90,6 +95,8 @@ pub fn project_heap(project: &Project) -> usize {
         + project.sections.iter().map(section_heap).sum::<usize>()
         + std::mem::size_of_val(project.chords.as_slice())
         + std::mem::size_of_val(project.keys.as_slice())
+        + std::mem::size_of_val(project.pads.as_slice())
+        + project.pads.iter().map(pad_heap).sum::<usize>()
         + project.master_inserts.iter().map(slot_heap).sum::<usize>()
         + lanes_heap(&project.master_lanes)
         + markers_heap(&project.markers)

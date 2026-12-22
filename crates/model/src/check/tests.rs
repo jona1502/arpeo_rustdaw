@@ -4,8 +4,8 @@ use crate::{
     PointCurve, Project, Rgb, Send, Track, TrackKind,
 };
 use crate::{
-    ChordEvent, ChordId, ChordSym, CompSegment, KeyChange, KeyMode, MarkerId, Take, TakeGroup,
-    TakeGroupId, TakeId,
+    ChordEvent, ChordId, ChordSym, CompSegment, KeyChange, KeyMode, MarkerId, PadId, PadItem,
+    ScratchPad, Take, TakeGroup, TakeGroupId, TakeId,
 };
 
 /// Drums (0, Audio), Hall (1, Bus), Gruppe (2, Bus).
@@ -428,4 +428,33 @@ fn chord_ids_are_unique() {
     let mut doc = document();
     doc.project.chords = vec![chord(1, 0, 10, 0), chord(1, 10, 10, 0)];
     assert_eq!(doc.check(), Err(ProjectError::DuplicateChord(ChordId(1))));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn pads_lose_what_no_longer_exists() {
+    let mut doc = document();
+    doc.project.sections = vec![crate::Section {
+        id: crate::SectionId(3),
+        name: "a".into(),
+        start: Tick(0),
+        length: Tick(10),
+        color: Rgb(0, 0, 0),
+    }];
+    let item = |section, repeat| PadItem {
+        section: crate::SectionId(section),
+        repeat,
+    };
+    doc.project.pads = vec![ScratchPad {
+        id: PadId(6),
+        name: "a".into(),
+        items: vec![item(3, 0), item(4, 2)],
+    }];
+    doc.project.active_pad = Some(PadId(7));
+    assert_eq!(doc.repair(), [Repair::Pad(PadId(6)), Repair::ActivePad]);
+    assert_eq!(doc.project.pads[0].items, [item(3, 1)]);
+    assert_eq!(doc.project.active_pad, None);
+    assert_eq!(doc.project.clone().next_pad_id(), PadId(7));
+    doc.project.pads.push(doc.project.pads[0].clone());
+    assert_eq!(doc.check(), Err(ProjectError::DuplicatePad(PadId(6))));
 }

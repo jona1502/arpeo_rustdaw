@@ -710,3 +710,36 @@ fn damaged_version_1_chords_are_an_error_not_a_panic() {
         ));
     }
 }
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn scratch_pads_survive_the_round_trip() {
+    use rustdaw_model::{PadItem, ScratchPad, Section};
+    let mut p = Project::new("x");
+    let section = p.next_section_id();
+    p.sections.push(Section {
+        id: section,
+        name: "Refrain".into(),
+        start: Tick(0),
+        length: Tick(3840),
+        color: Rgb(1, 2, 3),
+    });
+    let pad = p.next_pad_id();
+    p.pads.push(ScratchPad {
+        id: pad,
+        name: "Idee".into(),
+        items: vec![PadItem { section, repeat: 2 }],
+    });
+    p.active_pad = Some(pad);
+    let doc = ProjectDocument {
+        project: p,
+        ..ProjectDocument::default()
+    };
+    let text = encode(&doc, &root()).expect("encode");
+    let loaded = decode(text.as_bytes(), &root()).expect("decode");
+    assert_eq!(loaded.repairs, []);
+    assert_eq!(loaded.document, doc);
+    let old = decode(FIXTURE_V1.as_bytes(), &root()).expect("fixture");
+    assert!(old.document.project.pads.is_empty());
+    assert_eq!(old.document.project.active_pad, None);
+}

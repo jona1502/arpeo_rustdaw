@@ -286,6 +286,50 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn sections_and_idle_pads_need_no_new_plan_but_the_played_one_does() {
+        use rustdaw_model::{PadItem, ScratchPad, Section};
+        let old = project();
+        let mut new = old.clone();
+        let section = new.next_section_id();
+        new.sections.push(Section {
+            id: section,
+            name: "Refrain".into(),
+            start: Tick(0),
+            length: Tick(960),
+            color: rustdaw_model::Rgb(0, 0, 0),
+        });
+        let pad = new.next_pad_id();
+        new.pads.push(ScratchPad {
+            id: pad,
+            name: "Idee".into(),
+            items: Vec::new(),
+        });
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+
+        new.active_pad = Some(pad);
+        assert_eq!(mix_changes(&old, &new), None, "Pad gewählt");
+        let playing = new.clone();
+        new.pads[0].name = "Anders".into();
+        new.pads[0].items.push(PadItem { section, repeat: 1 });
+        assert_eq!(mix_changes(&playing, &new), None, "gespieltes Pad geändert");
+        let mut other = playing.clone();
+        let idle = other.next_pad_id();
+        other.pads.push(ScratchPad {
+            id: idle,
+            name: "Zweite".into(),
+            items: Vec::new(),
+        });
+        assert_eq!(mix_changes(&playing, &other), Some(Vec::new()));
+        other.sections[0].length = Tick(480);
+        assert_eq!(
+            mix_changes(&playing, &other),
+            None,
+            "Quelle des Pads geändert"
+        );
+    }
+
+    #[test]
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));

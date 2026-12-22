@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{AutoLane, LaneId};
 use crate::chord::{ChordEvent, KeyChange};
-use crate::id::{ChordId, ClipId, SectionId, TakeGroupId, TakeId, TrackId};
+use crate::id::{ChordId, ClipId, PadId, SectionId, TakeGroupId, TakeId, TrackId};
 use crate::marker::Markers;
+use crate::pad::ScratchPad;
 use crate::serde_util::slots;
 use crate::time::{TempoMap, Tick};
 use crate::track::{INSERT_SLOTS, Rgb, Slot, Track};
@@ -59,6 +60,10 @@ pub struct Project {
     pub chords: Vec<ChordEvent>,
     /// Tonart Wechsel, nach Stelle sortiert. Ohne Eintrag ist keine Tonart gesetzt.
     pub keys: Vec<KeyChange>,
+    /// Scratch Pads (ADR 0039).
+    pub pads: Vec<ScratchPad>,
+    /// Das gespielte Pad, `None` heißt Hauptarrangement.
+    pub active_pad: Option<PadId>,
     /// Marker auf der Zeitleiste.
     pub markers: Markers,
     /// Schleife als `[start, ende)`, `None` ohne Schleife.
@@ -76,6 +81,7 @@ pub struct Project {
     pub(crate) next_take: u32,
     pub(crate) next_take_group: u32,
     pub(crate) next_chord: u32,
+    pub(crate) next_pad: u32,
 }
 
 impl Project {
@@ -176,6 +182,11 @@ impl Project {
     /// Vergibt die nächste freie [`ChordId`], ab 0, sättigend.
     pub fn next_chord_id(&mut self) -> ChordId {
         ChordId(take_id(&mut self.next_chord))
+    }
+
+    /// Vergibt die nächste freie [`PadId`], ab 0, sättigend.
+    pub fn next_pad_id(&mut self) -> PadId {
+        PadId(take_id(&mut self.next_pad))
     }
 
     /// Setzt beim Laden alle Aufnahme Modi (Touch, Latch, Write) der Lanes auf `Read`, damit

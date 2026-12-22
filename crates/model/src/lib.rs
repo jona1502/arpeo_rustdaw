@@ -14,6 +14,7 @@
 
 #![deny(missing_docs)]
 
+mod arrange;
 mod automation;
 mod check;
 mod chord;
@@ -23,6 +24,7 @@ mod frozen;
 mod id;
 mod input;
 mod marker;
+mod pad;
 mod param;
 mod project;
 mod route;
@@ -31,6 +33,7 @@ mod take;
 mod time;
 mod track;
 
+pub use arrange::{MoveMode, SectionMove, Timeline, TrackTimeline};
 pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCurve};
 pub use check::{MAX_ID, MAX_TICK, ProjectError, Repair};
 pub use chord::{ChordEvent, ChordSym, KeyChange, KeyMode};
@@ -38,10 +41,11 @@ pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
 pub use document::{AssetEntry, InsertValues, ProjectDocument};
 pub use frozen::FrozenTrack;
 pub use id::{
-    AssetId, ChordId, ClipId, MarkerId, ParamId, SectionId, TakeGroupId, TakeId, TrackId,
+    AssetId, ChordId, ClipId, MarkerId, PadId, ParamId, SectionId, TakeGroupId, TakeId, TrackId,
 };
 pub use input::InputChannels;
 pub use marker::{Marker, Markers, next_marker_name};
+pub use pad::{PadItem, ScratchPad};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
 pub use project::{Project, Section};
 pub use route::RouteError;
