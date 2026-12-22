@@ -2,15 +2,37 @@
 //! auflösen", "Take löschen" und "Take als eigene Spur". Alle geben `None`, wenn es nichts zu
 //! tun gibt, und lassen den Edit noch nicht angewendet.
 
-use rustdaw_model::{Project, Rgb, TakeGroup, TakeGroupId, TakeId, Tick, TrackId};
+use rustdaw_model::{
+    Clip, ClipContent, Project, Rgb, TakeGroup, TakeGroupId, TakeId, Tick, TrackId,
+};
 
-use crate::song::comp_edit::{CompEdit, CompKind};
+use crate::song::comp::{delete_take, material};
+use crate::song::comp_edit::{CompEdit, CompKind, dissolve_change, replace_group};
+use crate::song::import::punch_fades;
+use crate::song::track_ops::duplicate_edit;
+use crate::timeline::edit::edge_fade_ticks;
+
+/// Die Gruppe `group` auf `track`.
+fn find(project: &Project, track: TrackId, group: TakeGroupId) -> Option<&TakeGroup> {
+    project
+        .track(track)?
+        .take_groups
+        .iter()
+        .find(|g| g.id == group)
+}
 
 /// Die kurze Blende der Comp Stücke dieser Gruppe.
 #[must_use]
 pub fn group_fade(project: &Project, group: &TakeGroup) -> Tick {
-    let _ = (project, group);
-    Tick::ZERO
+    edge_fade_ticks(project, group.start).min(edge_fade_ticks(project, group.end()))
+}
+
+fn single(kind: CompKind, change: crate::song::comp_edit::CompChange) -> CompEdit {
+    CompEdit {
+        kind,
+        changes: vec![change],
+        new_track: None,
+    }
 }
 
 /// Die Gruppe auf `track` wird zu `new` (Bereich, Grenze oder Überblendung, je nach `kind`).
@@ -20,15 +42,14 @@ pub fn change_comp(
     new: TakeGroup,
     kind: CompKind,
 ) -> Option<CompEdit> {
-    let _ = (project, track, new, kind);
-    None
+    let group = new.id;
+    replace_group(project, track, group, Some(new)).map(|c| single(kind, c))
 }
 
 /// "Comp auflösen": die Clips bleiben als normale Clips.
 #[must_use]
 pub fn dissolve(project: &Project, track: TrackId, group: TakeGroupId) -> Option<CompEdit> {
-    let _ = (project, track, group);
-    None
+    dissolve_change(project, track, group).map(|c| single(CompKind::Dissolve, c))
 }
 
 /// "Take löschen": seine Stücke füllen die anderen Takes, mit dem letzten fällt die Gruppe weg.
@@ -38,8 +59,10 @@ pub fn remove_take(
     group: TakeGroupId,
     take: TakeId,
 ) -> Option<CompEdit> {
-    let _ = (project, track, group, take);
-    None
+    let old = find(project, track, group)?;
+    old.take(take)?;
+    let new = delete_take(old, take, group_fade(project, old));
+    replace_group(project, track, group, new).map(|c| single(CompKind::DeleteTake, c))
 }
 
 /// "Take als eigene Spur": eine Kopie der Spur (Fader, Effekte, Automation) direkt darunter,
@@ -51,8 +74,40 @@ pub fn take_to_track(
     take: TakeId,
     color: Rgb,
 ) -> Option<CompEdit> {
-    let _ = (project, track, group, take, color);
-    None
+    let owner = project.track(track)?.name.clone();
+    let old = find(project, track, group)?;
+    let found = old.take(take)?.clone();
+    let (from, to) = material(old, &found);
+    if from >= to {
+        return None;
+    }
+    let length = to.saturating_sub(from);
+    let fades = punch_fades(project, from, length, true, true);
+    let mut copy = duplicate_edit(project, track, color)?.track;
+    copy.name = format!("{owner} {}", found.name);
+    copy.take_groups.clear();
+    copy.frozen = None;
+    copy.mute = false;
+    copy.solo = false;
+    copy.clips = vec![Clip {
+        id: project.next_clip_id(),
+        start: from,
+        length,
+        offset: found.offset,
+        name: found.name,
+        color: None,
+        content: ClipContent::Audio {
+            asset: found.asset,
+            gain_db: found.gain_db,
+            fades,
+        },
+        comp_of: None,
+    }];
+    Some(CompEdit {
+        kind: CompKind::TakeToTrack,
+        changes: Vec::new(),
+        new_track: Some((Some(track), copy)),
+    })
 }
 
 #[cfg(test)]
@@ -95,17 +150,11 @@ mod tests {
         };
         fill_gaps(&mut group, Tick(10));
         let change = create_group(&mut p, id, group).expect("Gruppe");
-        CompEdit {
-            kind: CompKind::Record,
-            changes: vec![change],
-            new_track: None,
-        }
-        .apply_project(&mut p);
+        single(CompKind::Record, change).apply_project(&mut p);
         (p, id, gid, ids)
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn deleting_a_take_fills_from_the_other_and_the_last_one_takes_the_group() {
         let (mut p, t, gid, [first, second]) = project();
         let before = p.clone();
@@ -126,7 +175,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_take_becomes_its_own_track_below_and_the_group_stays() {
         let (mut p, t, gid, [_, second]) = project();
         let before = p.clone();
@@ -149,7 +197,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn unknown_ids_and_unchanged_groups_do_nothing() {
         let (mut p, t, gid, [first, _]) = project();
         assert_eq!(remove_take(&mut p, t, gid, TakeId(99)), None);
@@ -165,7 +212,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dissolving_leaves_normal_clips() {
         let (mut p, t, gid, _) = project();
         let edit = dissolve(&p, t, gid).expect("auflösen");
