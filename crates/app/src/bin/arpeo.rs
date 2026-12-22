@@ -254,6 +254,7 @@ fn main() {
             chords,
             stretcher,
             freezer,
+            exporter: Arc::new(rustdaw_ui::song::export::NoExporter),
             plugins,
         },
     );
