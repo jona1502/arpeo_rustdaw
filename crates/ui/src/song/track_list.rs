@@ -252,6 +252,7 @@ pub fn header(
     inserts: SlotWindow,
     sends: SlotWindow,
     cols: ColumnWidths,
+    playing: bool,
     cx: &mut Context<SongPage>,
 ) -> Div {
     let t = *theme;
@@ -285,7 +286,7 @@ pub fn header(
         .child(
             column(cols.track)
                 .child(label("TRACK".to_string(), HEADER_TRACK_PAD_L))
-                .child(section_lane_label(&t, height)),
+                .child(section_lane_label(&t, height, playing, cx)),
         )
         // Ausgeblendete Spalten (0 breit) bekommen keinen Kopf.
         .when(cols.inserts > 0.0, |d| {
@@ -326,10 +327,31 @@ pub fn header(
         })
 }
 
-/// Beschriftung der Sektionsleiste: steht am rechten Rand der Spaltenkopfzeile, die auf der Höhe
+/// Beschriftung der Sektionsleiste mit dem Knopf der Pad Ansicht: steht am rechten Rand der Spaltenkopfzeile, die auf der Höhe
 /// der Leiste liegt. Der Hinweis zum Doppelklick steht im Tooltip.
-fn section_lane_label(theme: &Theme, height: f32) -> impl IntoElement {
+fn section_lane_label(
+    theme: &Theme,
+    height: f32,
+    playing: bool,
+    cx: &mut Context<SongPage>,
+) -> impl IntoElement {
     let t = *theme;
+    let pads = div()
+        .id("pad-toggle")
+        .mr(px(8.0))
+        .px(px(4.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(Hsla::from(if playing { t.accent } else { t.border }))
+        .when(playing, |d| d.text_color(Hsla::from(t.accent)))
+        .child(if playing { "Pads \u{25CF}" } else { "Pads" })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|page, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                page.toggle_pad_panel(event.position, cx);
+            }),
+        );
     div()
         .id("section-lane-label")
         .absolute()
@@ -340,6 +362,7 @@ fn section_lane_label(theme: &Theme, height: f32) -> impl IntoElement {
         .items_center()
         .text_size(px(FONT_SMALL))
         .text_color(Hsla::from(t.text_muted))
+        .child(pads)
         .child(SECTION_LANE_LABEL)
         .tooltip(move |_, cx| cx.new(|_| NameTip(SECTION_HINT.into(), t)).into())
 }

@@ -100,6 +100,7 @@ use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::clip_load::ClipLoads;
 use crate::song::import::{DropTarget, drop_target_in};
+use crate::song::pads::shown_tick;
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
@@ -668,6 +669,8 @@ impl TimelineView {
     /// von dort aus weiter, bis die Engine ein Ereignis schickt.
     pub fn set_playhead(&mut self, tick: Tick, cx: &mut Context<Self>) {
         self.clock.seek(tick, Instant::now());
+        // `tick` ist die Stelle der Wiedergabe, gezeichnet wird die, die gerade klingt.
+        let tick = shown_tick(&self.project, tick);
         if self.playhead != tick {
             self.playhead = tick;
             cx.notify();
@@ -686,7 +689,7 @@ impl TimelineView {
         for event in events {
             self.clock.apply_event(event, now);
         }
-        self.playhead = self.clock.now_tick(now);
+        self.playhead = shown_tick(&self.project, self.clock.now_tick(now));
         cx.notify();
     }
 
@@ -1988,7 +1991,7 @@ impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Der Kopf wird pro Bild aus der Uhr gelesen. Läuft die Wiedergabe, ruft das nächste Bild
         // diese Ansicht (nur sie, nicht die Shell) erneut auf, im Stillstand endet die Kette.
-        self.playhead = self.clock.now_tick(Instant::now());
+        self.playhead = shown_tick(&self.project, self.clock.now_tick(Instant::now()));
         if self.clock.is_running() {
             window.request_animation_frame();
         }

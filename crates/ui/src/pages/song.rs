@@ -49,6 +49,7 @@ use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::lane_rows::LanesShown;
 use crate::song::master_row_view;
 use crate::song::new_track::new_track_edit;
+use crate::song::pads::{PadRequest, READ_ONLY_NOTE, engine_tick};
 use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status, rename_key};
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::send_overlay::SendsView;
@@ -105,6 +106,7 @@ mod clipboard;
 mod freeze;
 mod lanes;
 mod master;
+mod pads;
 mod tempo;
 mod transients;
 
@@ -121,6 +123,9 @@ pub enum SongEvent {
     /// Die Seite hat die Farbe einer Spur geändert, eventuell mit Tausch. Der Edit ist schon
     /// angewendet.
     SetColor(Box<SetTrackColorEdit>),
+    /// Eine Absicht aus der Pad Ansicht. Die Shell lehnt sie ab oder gibt sie an
+    /// [`SongPage::apply_pad`].
+    PadRequest(PadRequest),
     /// Die Seite hat das ganze Projekt ersetzt (Demo laden). Der Edit ist schon angewendet.
     ReplaceProject(Box<ReplaceProjectEdit>),
     /// Die Seite hat ein neues, leeres Projekt angelegt (der Edit kam schon als
@@ -340,6 +345,7 @@ pub struct SongPage {
     restore_focus: Option<FocusHandle>,
     /// Die Eingabe ist zu Ende, der Fokus soll beim nächsten Zeichnen zurück.
     release_focus: bool,
+    pad_panel: pads::PadPanel,
     /// Laufendes Ziehen eines Spurkopfs.
     drag: Option<TrackDrag>,
     /// Die Master Zeile oben in der Spurliste (Sitzungszustand).
@@ -473,6 +479,7 @@ impl SongPage {
             focus_pending: false,
             restore_focus: None,
             release_focus: false,
+            pad_panel: pads::PadPanel::default(),
             menu: OpenMenu::None,
             drag: None,
             master: Default::default(),
@@ -677,6 +684,10 @@ impl SongPage {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
+        if self.pad_playing() {
+            cx.emit(SongEvent::Status(READ_ONLY_NOTE.to_owned()));
+            return;
+        }
         // Eine Zeile auf stderr, damit man sieht, dass die Ablage im UI Thread angekommen ist.
         eprintln!("{}", drop_log_line(paths.len()));
         if paths.is_empty() {
@@ -941,6 +952,10 @@ impl SongPage {
 
     /// Der Schleifenbereich der Zeitleiste, auch bei ausgeschalteter Schleife.
     pub fn loop_range(&self, cx: &App) -> Option<(Tick, Tick)> {
+        // Eine Schleife des Arrangements passt nicht zur Zeitleiste eines Pads.
+        if self.pad_playing() {
+            return None;
+        }
         self.timeline
             .read(cx)
             .loop_range()
@@ -1934,10 +1949,7 @@ impl SongPage {
             OverviewEvent::Show(lo, hi) => {
                 self.timeline.update(cx, |tl, cx| tl.show_ticks(lo, hi, cx))
             }
-            OverviewEvent::Seek(tick) => {
-                self.timeline.update(cx, |tl, cx| tl.set_playhead(tick, cx));
-                cx.emit(SongEvent::Seek(tick));
-            }
+            OverviewEvent::Seek(tick) => self.seek_to(tick, cx),
         }
     }
 
@@ -2028,15 +2040,13 @@ impl SongPage {
 
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
     fn on_timeline(&mut self, event: &TimelineEvent, cx: &mut Context<Self>) {
+        if self.refuse_read_only(event, cx) {
+            return;
+        }
         match event {
             // Der Kopf springt sofort in der Anzeige, die Shell schickt den Sprung an die Engine
             // (`Command::Seek`), deren Position ihn danach bestätigt.
-            TimelineEvent::Seek(tick) => {
-                let tick = *tick;
-                self.timeline
-                    .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
-                cx.emit(SongEvent::Seek(tick));
-            }
+            TimelineEvent::Seek(tick) => self.seek_to(*tick, cx),
             TimelineEvent::ChordLaneChanged { on, choice } => {
                 self.request_chord_lane(*on, *choice, cx)
             }
@@ -2134,6 +2144,20 @@ impl SongPage {
         self.project_edited(cx);
     }
 
+    /// Sprung an die Stelle `tick` der Zeitleiste. Während eines Pads geht er an die Stelle im
+    /// Pad, die sie spielt.
+    fn seek_to(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        let Some(engine) = engine_tick(&self.project, tick) else {
+            cx.emit(SongEvent::Status(
+                "Diese Stelle spielt das Scratch Pad nicht".to_owned(),
+            ));
+            return;
+        };
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_playhead(engine, cx));
+        cx.emit(SongEvent::Seek(engine));
+    }
+
     /// Mausrad über der Spurliste: scrollt beide Spalten. Die Zeitleiste klemmt, sie kennt die
     /// Höhe des Zeilenbereichs.
     fn on_list_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -2184,8 +2208,15 @@ impl Render for SongPage {
                 0.0
             };
         let cols = self.column_widths();
-        let header =
-            track_list::header(&t, header_h, self.insert_window, self.send_window, cols, cx);
+        let header = track_list::header(
+            &t,
+            header_h,
+            self.insert_window,
+            self.send_window,
+            cols,
+            self.pad_playing(),
+            cx,
+        );
         // Die Master Zeile steht fest unter der Kopfzeile, die Zeitleiste hat dafür eine leere
         // Spur gleicher Höhe (siehe `song::master_row`).
         let master_row = master_row_view::row(
@@ -2454,6 +2485,7 @@ impl Render for SongPage {
             .children(track_menu)
             .children(master_auto_menu)
             .children(lane_menu)
+            .children(self.pad_panel_view(cx))
             .children(self.send_overlay(window, cx))
     }
 }

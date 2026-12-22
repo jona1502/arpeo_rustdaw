@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::design::{MARKER_LANE_H, MARKER_LANE_TOP};
+use crate::song::pads::shown_tick;
 use crate::timeline::markers::{
     Marker, MarkerId, Markers, MarkersEdit, drag_target, flag_width, in_lane, is_click,
     loop_to_next, marker_hit,
@@ -66,7 +67,7 @@ impl TimelineView {
 
     /// Setzt einen Marker am Abspielkopf. Steht dort schon einer, geschieht nichts.
     pub fn add_marker_at_playhead(&mut self, cx: &mut Context<Self>) {
-        let tick = self.playhead_at(Instant::now());
+        let tick = shown_tick(&self.project, self.playhead_at(Instant::now()));
         self.change_markers(
             "Marker setzen",
             |markers| {
@@ -78,7 +79,7 @@ impl TimelineView {
 
     /// Springt zum vorigen Marker vor dem Abspielkopf, ohne Marker davor bleibt alles stehen.
     pub fn seek_prev_marker(&mut self, cx: &mut Context<Self>) {
-        let now = self.playhead_at(Instant::now());
+        let now = shown_tick(&self.project, self.playhead_at(Instant::now()));
         if let Some(tick) = self.project.markers.prev_before(now) {
             cx.emit(TimelineEvent::Seek(tick));
         }
@@ -86,7 +87,7 @@ impl TimelineView {
 
     /// Springt zum nächsten Marker hinter dem Abspielkopf.
     pub fn seek_next_marker(&mut self, cx: &mut Context<Self>) {
-        let now = self.playhead_at(Instant::now());
+        let now = shown_tick(&self.project, self.playhead_at(Instant::now()));
         if let Some(tick) = self.project.markers.next_after(now) {
             cx.emit(TimelineEvent::Seek(tick));
         }
