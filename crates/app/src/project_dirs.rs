@@ -277,6 +277,20 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_keeps_sessions_with_exports() {
+        let unsaved = tmp("bounced");
+        let current = create_session(&unsaved, 1).unwrap();
+        let exported = create_session(&unsaved, 2).unwrap();
+        std::fs::write(exported.bounced_files().join("Song.wav"), b"x").unwrap();
+
+        assert!(cleanup_unused(&unsaved, current.root(), Duration::ZERO).is_empty());
+        assert!(
+            exported.root().is_dir(),
+            "ein Export wird nie mit weggeräumt"
+        );
+    }
+
+    #[test]
     fn cleanup_keeps_young_sessions() {
         let unsaved = tmp("young");
         let current = create_session(&unsaved, 1).unwrap();
