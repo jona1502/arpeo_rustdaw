@@ -810,3 +810,39 @@ fn a_plan_change_during_the_wait_does_not_cut_it_short() {
     let want = render(&mut r, 4_512, 16);
     assert_eq!(differs(&out, &want, 0, 0, DENOISE), None);
 }
+
+#[test]
+fn a_first_pre_fader_send_added_while_playing_fades_in() {
+    // Vor dem ersten Send ist die Leitung vor dem Fader leer: die Rampe des Pegels wartet, bis
+    // dort Signal ankommt, statt vorher abzulaufen.
+    let tracks = |with_send: bool| {
+        let mut source = unity(1);
+        if with_send {
+            source.sends[0] = send(0, true);
+        }
+        let mut latent = PlanTrack {
+            gain: 0.0,
+            ..track(0.0, 2)
+        };
+        latent.output = Some(0);
+        vec![track(1.0, 0), source, latent]
+    };
+    let plan = |with_send| plan_of(1, tracks(with_send), vec![region(1, 0, sine(LONG))]);
+    let ((mut e, mut tx), _, _) = twins(|| plan(false), |tx| delays(tx, 2, 1));
+    let (_, (mut r, _keep), _) = twins(|| plan(true), |tx| delays(tx, 2, 1));
+    // Der Send kommt an einer Stelle an, an der der Sinus weit von 0 liegt.
+    render(&mut e, 50, 1);
+    render(&mut r, 50, 1);
+    tx.set_plan(plan(true)).unwrap();
+    let out = render(&mut e, 8_000, 256);
+    let want = render(&mut r, 8_000, 256);
+    for side in 0..2 {
+        let (s, normal) = (steepest(&out, side), steepest(&want, side));
+        assert!(s < 1.5 * normal, "Knack, Seite {side}: {s} {normal}");
+        assert_eq!(
+            differs(&out, &want, side, 2_000, 8_000),
+            None,
+            "Seite {side}"
+        );
+    }
+}
