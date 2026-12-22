@@ -341,7 +341,6 @@ fn comps_are_cut_to_the_material_and_dangling_comp_of_is_cleared() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_lead_of_a_take_is_checked_and_repair_cuts_the_comp_to_it() {
     let mut doc = document();
     let mut group = take_group(0, 0, 0);

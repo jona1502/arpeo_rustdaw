@@ -502,7 +502,7 @@ fn check_positions(p: &Project) -> Result<(), ProjectError> {
     for group in p.tracks.iter().flat_map(|t| &t.take_groups) {
         within(&[group.start, group.length], "Take Gruppe")?;
         for take in &group.takes {
-            within(&[take.offset, take.length], "Take")?;
+            within(&[take.offset, take.lead, take.length], "Take")?;
         }
         for s in &group.comp {
             within(&[s.start, s.length, s.fade_in, s.fade_out], "Comp")?;
