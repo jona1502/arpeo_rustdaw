@@ -785,7 +785,7 @@ pub fn punch_trim(
 
 /// Blenden eines Punch Clips: nur an den gekürzten Kanten eine kurze Blende
 /// ([`edge_fade_ticks`]), gleiche Leistung, nie länger als der Clip.
-fn punch_fades(
+pub(crate) fn punch_fades(
     project: &Project,
     start: Tick,
     length: Tick,
