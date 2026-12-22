@@ -9,33 +9,66 @@ use rustdaw_model::{ChordSym, KeyMode, Project, Tick};
 
 /// Der Akkord des Theorie Moduls, `None` bei unbekannter Art.
 pub fn to_theory(sym: ChordSym) -> Option<Chord> {
-        todo!()
-    }
+    let quality = *ChordQuality::ALL.get(usize::from(sym.kind))?;
+    let chord = Chord::new(PitchClass::new(sym.root), quality);
+    Some(match sym.bass {
+        Some(bass) => chord.with_bass(PitchClass::new(bass)),
+        None => chord,
+    })
+}
 
 /// Der Akkord als Zahlen.
 pub fn from_theory(chord: Chord) -> ChordSym {
-        todo!()
+    let kind = ChordQuality::ALL
+        .iter()
+        .position(|&q| q == chord.quality)
+        .and_then(|i| u8::try_from(i).ok())
+        .unwrap_or(0);
+    ChordSym {
+        root: chord.root.value(),
+        kind,
+        bass: chord.bass.map(PitchClass::value),
     }
+}
 
 /// Name wie "Cmaj7" oder "Am7/E", `flats` wählt Been statt Kreuze.
 pub fn chord_name(sym: ChordSym, flats: bool) -> String {
-        todo!()
+    if let Some(chord) = to_theory(sym) {
+        return chord.name(flats);
     }
+    let mut name = format!("{}(?{})", PitchClass::new(sym.root).name(flats), sym.kind);
+    if let Some(bass) = sym.bass {
+        name.push('/');
+        name.push_str(PitchClass::new(bass).name(flats));
+    }
+    name
+}
 
 /// Ob die Tonart mit Been geschrieben wird.
 pub fn key_flats(tonic: u8, mode: KeyMode) -> bool {
-        todo!()
-    }
+    let kind = match mode {
+        KeyMode::Major => ScaleKind::Major,
+        KeyMode::Minor => ScaleKind::NaturalMinor,
+    };
+    Scale::new(PitchClass::new(tonic), kind).prefers_flats()
+}
 
 /// Name der Tonart wie "F Dur" oder "A Moll".
 pub fn key_name(tonic: u8, mode: KeyMode) -> String {
-        todo!()
-    }
+    let root = PitchClass::new(tonic).name(key_flats(tonic, mode));
+    let mode = match mode {
+        KeyMode::Major => "Dur",
+        KeyMode::Minor => "Moll",
+    };
+    format!("{root} {mode}")
+}
 
 /// Die Schreibweise, die an der Stelle `at` gilt. Ohne Tonart Kreuze.
 pub fn flats_at(project: &Project, at: Tick) -> bool {
-        todo!()
-    }
+    project
+        .key_at(at)
+        .is_some_and(|k| key_flats(k.tonic, k.mode))
+}
 
 #[cfg(test)]
 mod tests {

@@ -28,38 +28,56 @@ pub struct ChordEdit {
 impl ChordEdit {
     /// Der Edit von den Akkorden des Projekts zu `after`, `None`, wenn sich nichts ändert.
     pub fn new(label: &'static str, project: &Project, after: Vec<ChordEvent>) -> Option<Self> {
-        todo!()
+        (project.chords != after).then(|| Self {
+            label,
+            before: project.chords.clone(),
+            after,
+            keys: None,
+        })
     }
 }
 
 /// Hält den Zähler des Projekts an den Kennungen vorbei, die eine Kopie vergeben hat.
 fn reserve(project: &mut Project, events: &[ChordEvent]) {
-        todo!()
+    let Some(max) = events.iter().map(|e| e.id).max() else {
+        return;
+    };
+    for _ in 0..MAX_RESERVE {
+        if project.next_chord_id() >= max {
+            break;
+        }
     }
+}
 
 impl Edit for ChordEdit {
     fn approx_bytes(&self) -> usize {
-        todo!()
+        std::mem::size_of_val(self)
+            + std::mem::size_of_val(self.before.as_slice())
+            + std::mem::size_of_val(self.after.as_slice())
+            + self.keys.as_ref().map_or(0, KeyEdit::heap)
     }
 
-    fn apply(&self, _out: &mut Commands) {
-        todo!()
-    }
+    fn apply(&self, _out: &mut Commands) {}
 
-    fn revert(&self, _out: &mut Commands) {
-        todo!()
-    }
+    fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        todo!()
+        reserve(project, &self.after);
+        project.chords = self.after.clone();
+        if let Some(keys) = &self.keys {
+            keys.apply_project(project);
+        }
     }
 
     fn revert_project(&self, project: &mut Project) {
-        todo!()
+        project.chords = self.before.clone();
+        if let Some(keys) = &self.keys {
+            keys.revert_project(project);
+        }
     }
 
     fn label(&self) -> String {
-        todo!()
+        self.label.to_string()
     }
 }
 
@@ -77,37 +95,37 @@ pub struct KeyEdit {
 impl KeyEdit {
     /// Der Edit von den Tonarten des Projekts zu `after`, `None`, wenn sich nichts ändert.
     pub fn new(label: &'static str, project: &Project, after: Vec<KeyChange>) -> Option<Self> {
-        todo!()
+        (project.keys != after).then(|| Self {
+            label,
+            before: project.keys.clone(),
+            after,
+        })
     }
 
     fn heap(&self) -> usize {
-        todo!()
+        std::mem::size_of_val(self.before.as_slice()) + std::mem::size_of_val(self.after.as_slice())
     }
 }
 
 impl Edit for KeyEdit {
     fn approx_bytes(&self) -> usize {
-        todo!()
+        std::mem::size_of_val(self) + self.heap()
     }
 
-    fn apply(&self, _out: &mut Commands) {
-        todo!()
-    }
+    fn apply(&self, _out: &mut Commands) {}
 
-    fn revert(&self, _out: &mut Commands) {
-        todo!()
-    }
+    fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        todo!()
+        project.keys = self.after.clone();
     }
 
     fn revert_project(&self, project: &mut Project) {
-        todo!()
+        project.keys = self.before.clone();
     }
 
     fn label(&self) -> String {
-        todo!()
+        self.label.to_string()
     }
 }
 
@@ -116,23 +134,69 @@ impl Edit for KeyEdit {
 /// umschließender wird geteilt (das rechte Stück bekommt eine Kennung aus `fresh`). Ein Ereignis
 /// ohne Länge ändert nichts.
 pub fn place(events: &mut Vec<ChordEvent>, event: ChordEvent, fresh: &mut dyn FnMut() -> ChordId) {
-        todo!()
+    let (start, end) = (event.start, event.end());
+    if end <= start {
+        return;
     }
+    let mut kept = Vec::with_capacity(events.len() + 2);
+    for old in events.drain(..) {
+        if old.end() <= start || old.start >= end {
+            kept.push(old);
+            continue;
+        }
+        let left = old.start < start;
+        if left {
+            kept.push(ChordEvent {
+                length: start.saturating_sub(old.start),
+                ..old
+            });
+        }
+        if old.end() > end {
+            kept.push(ChordEvent {
+                id: if left { fresh() } else { old.id },
+                start: end,
+                length: old.end().saturating_sub(end),
+                chord: old.chord,
+            });
+        }
+    }
+    kept.push(event);
+    kept.sort_by_key(|e| e.start);
+    *events = kept;
+}
 
 /// Wo ein neuer Akkord bei `at` endet: nach `preferred` Ticks, spätestens am nächsten Akkord.
 pub fn free_length(events: &[ChordEvent], at: Tick, preferred: Tick) -> Tick {
-        todo!()
-    }
+    events
+        .iter()
+        .filter(|e| e.start > at)
+        .map(|e| e.start.saturating_sub(at))
+        .min()
+        .map_or(preferred, |gap| gap.min(preferred))
+}
 
 /// Die Liste mit dem Akkord `chord` im Ereignis `id`.
 pub fn with_chord(events: &[ChordEvent], id: ChordId, chord: Option<ChordSym>) -> Vec<ChordEvent> {
-        todo!()
-    }
+    events
+        .iter()
+        .map(|e| {
+            if e.id == id {
+                ChordEvent { chord, ..*e }
+            } else {
+                *e
+            }
+        })
+        .collect()
+}
 
 /// Die Liste ohne die Ereignisse `ids`.
 pub fn without(events: &[ChordEvent], ids: &[ChordId]) -> Vec<ChordEvent> {
-        todo!()
-    }
+    events
+        .iter()
+        .filter(|e| !ids.contains(&e.id))
+        .copied()
+        .collect()
+}
 
 /// Die Liste, um `semitones` Halbtöne transponiert: die Ereignisse `ids`, bei `None` alle.
 pub fn transposed(
@@ -140,18 +204,33 @@ pub fn transposed(
     ids: Option<&[ChordId]>,
     semitones: i32,
 ) -> Vec<ChordEvent> {
-        todo!()
-    }
+    events
+        .iter()
+        .map(|e| {
+            if ids.is_none_or(|ids| ids.contains(&e.id)) {
+                ChordEvent {
+                    chord: e.chord.map(|c| c.transposed(semitones)),
+                    ..*e
+                }
+            } else {
+                *e
+            }
+        })
+        .collect()
+}
 
 /// Die Tonarten mit `key`, ein Wechsel an derselben Stelle wird ersetzt.
 pub fn with_key(keys: &[KeyChange], key: KeyChange) -> Vec<KeyChange> {
-        todo!()
-    }
+    let mut keys: Vec<KeyChange> = keys.iter().filter(|k| k.at != key.at).copied().collect();
+    keys.push(key);
+    keys.sort_by_key(|k| k.at);
+    keys
+}
 
 /// Die Tonarten ohne den Wechsel bei `at`.
 pub fn without_key(keys: &[KeyChange], at: Tick) -> Vec<KeyChange> {
-        todo!()
-    }
+    keys.iter().filter(|k| k.at != at).copied().collect()
+}
 
 #[cfg(test)]
 mod tests {
