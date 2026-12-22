@@ -22,6 +22,8 @@ Der Song muss als Datei herauskommen, so wie er klingt. Der Eintrag "Exportieren
 ### Formate
 
 * WAV in 16 oder 24 Bit Ganzzahl oder 32 Bit Float, bei 44,1, 48 oder 96 kHz. TPDF Dither bei 16 Bit, abschaltbar.
+* FLAC in 16 oder 24 Bit, mit denselben Samples (samt Dither) wie das WAV gleicher Auflösung.
+* Der FLAC Encoder ist ein eigener, kleiner in `rustdaw-io`, ohne neue Abhängigkeit (TECHSTACK.md lässt die Wahl offen): feste Vorhersager, Rice Codes, Stereo Aufteilung, MD5 und Prüfsummen nach RFC 9639. Geprüft wird bit für bit mit symphonia.
 
 ### Stems
 
@@ -42,3 +44,4 @@ Der Song muss als Datei herauskommen, so wie er klingt. Der Eintrag "Exportieren
 * Ein Export mit Stems rechnet den Song je Spur einmal, bei vielen Spuren dauert das entsprechend.
 * Ein einzelner Stem über -0,3 dBFS läuft in den Begrenzer, die Summe weicht dann vom Mix ab.
 * Lange Songs brauchen den Platz aller Dateien und des Ergebnisses im Speicher.
+* Ohne LPC und ohne Behandlung ungenutzter Bits sind die FLAC Dateien größer als mit dem Referenz Encoder, aber gleich im Inhalt.

@@ -4,13 +4,13 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rustdaw_io::{WavFormat, WriteOptions, write_wav_with};
+use rustdaw_io::{FlacDepth, WavFormat, WriteOptions, write_flac, write_wav_with};
 use rustdaw_model::{ClipContent, Project, Slot};
 use rustdaw_ui::fx_params::FxKind;
 use rustdaw_ui::fx_values::defaults;
 use rustdaw_ui::song::export::{
-    ExportDepth, ExportProgress, ExportRange, ExportRequest, ExportSettings, Exporter,
-    SAMPLE_RATES, export_blockers,
+    ExportDepth, ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportSettings,
+    Exporter, SAMPLE_RATES, export_blockers,
 };
 use rustdaw_ui::song::freeze::SlotValues;
 
@@ -89,6 +89,13 @@ impl Exporter for FileExporter {
         let rate = settings.sample_rate;
         if !SAMPLE_RATES.contains(&rate) {
             return Err(format!("Abtastrate {rate} wird nicht angeboten"));
+        }
+        if !settings.format.depths().contains(&settings.depth) {
+            return Err(format!(
+                "{} kann {} nicht",
+                settings.format.label(),
+                settings.depth.label()
+            ));
         }
         let blockers = export_blockers(project, settings.range);
         if !blockers.is_empty() {
@@ -178,7 +185,7 @@ impl Exporter for FileExporter {
         }
         .file_stem();
         let paths = parts
-            .publish(&base, "wav")
+            .publish(&base, settings.format.extension())
             .map_err(|e| folder_error(&settings.dir, &e))?;
         progress.set(1.0);
         Ok(paths)
@@ -278,18 +285,26 @@ fn write(
     settings: &ExportSettings,
     seed: u64,
 ) -> Result<(), String> {
-    let format = match settings.depth {
-        ExportDepth::Pcm16 => WavFormat::Pcm16,
-        ExportDepth::Pcm24 => WavFormat::Pcm24,
-        ExportDepth::Float32 => WavFormat::Float32,
-    };
     let base = WriteOptions::default();
     // Jede Datei bekommt eigenes Rauschen, sonst addierte es sich beim Summieren der Stems.
     let options = WriteOptions {
         dither: settings.dither && settings.depth == ExportDepth::Pcm16,
         seed: base.seed.wrapping_add(seed),
     };
-    write_wav_with(path, buffer, format, &options).map_err(|e| e.to_string())
+    let wav = |format| write_wav_with(path, buffer, format, &options);
+    let flac = |depth| write_flac(path, buffer, depth, &options);
+    match (settings.format, settings.depth) {
+        (ExportFormat::Wav, ExportDepth::Pcm16) => wav(WavFormat::Pcm16),
+        (ExportFormat::Wav, ExportDepth::Pcm24) => wav(WavFormat::Pcm24),
+        (ExportFormat::Wav, ExportDepth::Float32) => wav(WavFormat::Float32),
+        (ExportFormat::Flac, ExportDepth::Pcm16) => flac(FlacDepth::Bits16),
+        (ExportFormat::Flac, ExportDepth::Pcm24) => flac(FlacDepth::Bits24),
+        // Oben schon abgelehnt.
+        (ExportFormat::Flac, ExportDepth::Float32) => {
+            return Err("FLAC kennt kein 32 Bit Fließkomma".to_owned());
+        }
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

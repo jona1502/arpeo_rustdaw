@@ -19,7 +19,8 @@ use crate::design::{
     FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_POPUP_TITLE, POPUP_PAD_X, POPUP_RADIUS,
 };
 use crate::song::export::{
-    ExportDepth, ExportRange, ExportSettings, SAMPLE_RATES, export_blockers, rate_label,
+    ExportDepth, ExportFormat, ExportRange, ExportSettings, SAMPLE_RATES, export_blockers,
+    rate_label,
 };
 use crate::theme::Theme;
 
@@ -289,8 +290,19 @@ impl ExportDialog {
                 move |s| s.sample_rate = value,
             ));
         }
+        let mut format = labelled("Format");
+        for (i, value) in ExportFormat::ALL.into_iter().enumerate() {
+            format = format.child(chip(
+                ("export-format", i),
+                value.label().to_owned(),
+                s.format == value,
+                &t,
+                cx,
+                move |s| s.set_format(value),
+            ));
+        }
         let mut depth = labelled("Auflösung");
-        for (i, value) in ExportDepth::ALL.into_iter().enumerate() {
+        for (i, &value) in s.format.depths().iter().enumerate() {
             depth = depth.child(chip(
                 ("export-depth", i),
                 value.label().to_owned(),
@@ -350,12 +362,13 @@ impl ExportDialog {
         );
         let file = div()
             .text_size(px(FONT_CHIP))
-            .child(format!("Datei: {}.wav", s.file_stem()));
+            .child(format!("Datei: {}", s.file_name()));
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(range)
+            .child(format)
             .child(rate)
             .child(depth)
             .child(options)
