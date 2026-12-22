@@ -190,3 +190,31 @@ fn a_half_written_backup_stays_out_of_the_move() {
         .unwrap();
     assert!(!t.path("Song/Backup/.backup-1.part").exists());
 }
+
+#[test]
+fn a_backup_that_cannot_be_written_costs_no_older_one() {
+    let t = Tmp::new("backup-fails");
+    let (store, _, take) = session(&t);
+    let file = t.path("Song/Song.rustdaw");
+    let moved = t.path("Song/Audio Files/rec-1.wav");
+    store.save(&request(&file, None, &[&take])).unwrap();
+    for _ in 0..backup::KEEP {
+        store.autosave(Some(&file), document(&[])).unwrap()().unwrap();
+    }
+    let kept = backups(&t.path("Song"), "Song");
+    let saved = fs::read(&file).unwrap();
+    // Wie ein voller Datenträger: im Ordner lässt sich nichts Neues anlegen.
+    let dir = t.path("Song/Backup");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let autosaved = store.autosave(Some(&file), document(&[])).unwrap()();
+    let mut again = request(&file, Some(&file), &[&moved]);
+    again.document.master_volume_db = -6.0;
+    let result = store.save(&again);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(autosaved.is_err());
+    assert!(result.is_err());
+    assert_eq!(backups(&t.path("Song"), "Song"), kept);
+    assert_eq!(fs::read(&file).unwrap(), saved);
+}
