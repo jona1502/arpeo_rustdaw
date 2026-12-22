@@ -89,4 +89,4 @@ Der Schalter bleibt reiner Zustand der Oberfläche (nicht im Projekt, nicht gesp
 * **Punch** kürzt danach wie bisher, gerechnet ab dem Beginn des Clips.
 * **Stopp vor dem Lauf** (im Vorzähler, beim Laden): kein Clip, die Datei bleibt, die Statuszeile nennt sie.
 
-**Offen.** Ein Sprung während der Aufnahme bei laufender Wiedergabe verschiebt wie bisher nichts. Die Wartezeit ist auf einen Block des Eingangs genau beobachtet, gezählt wird sie in Frames der Engine. Ein Wechsel der Engine (Gerät, Rate) während des Wartens wird nicht ausgeglichen.
+**Offen.** Ein Sprung während der Aufnahme bei laufender Wiedergabe verschiebt wie bisher nichts. Wie genau der Anfang der Datei sitzt, bestimmt wie bisher der erste Callback, die Wartezeit selbst zählt die Engine in Frames. Ein Wechsel der Engine (Gerät, Rate) während des Wartens wird nicht ausgeglichen.
