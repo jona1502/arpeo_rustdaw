@@ -96,6 +96,8 @@ Abweichungen und Festlegungen:
 * `SectionMove` hält vorher und nachher (geänderte Spuren, Master Automation, Abschnitte, Akkorde, Tonarten, Marker, Pads) und hat `apply` und `revert`.
 * Mit wandern auch Take Gruppen (an der Grenze geteilt), Tonarten, Marker und Abschnitte, die ganz im Bereich liegen. Die Schleife bleibt.
 * Automation und Tonarten: außerhalb des Bereichs bleibt der Verlauf. An den Grenzen entstehen Punkte, gerade und gestufte Verläufe bleiben genau, gebogene ungefähr. Eine Lane mit nur einem Wert wird nicht angefasst.
+* Verschieben, Duplizieren oder Löschen eines Abschnitts ändert den Inhalt betroffener eingefrorener Spuren, ihr eingefrorener Stand (ADR 0043) ist danach veraltet. Die Oberfläche muss ihn verwerfen oder neu erzeugen. Der Hash des eingefrorenen Stands sieht geänderte Clips, geänderte Automation allein sieht er nicht.
+* Beim Teilen einer Take Gruppe behält jede Hälfte nur die Takes mit Material in ihr, `lead` und `offset` der rechten rücken mit (ADR 0038).
 * Überschreiben kürzt einen halb überdeckten Abschnitt am Ziel. Gelöschte Abschnitte fallen aus allen Pads.
 * Abschnitte und nicht gespielte Pads klingen nicht und bauen keinen neuen Plan. Den Plan Bau für ein gewähltes Pad (Schritt 4) gibt es noch nicht.
 

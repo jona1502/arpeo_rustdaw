@@ -50,6 +50,9 @@ Alle neuen Felder haben Standardwerte, die Version bleibt, außer bei den Akkord
 * `tracks[].input`: Eingangskanäle der Spur, `null` heißt die globale Wahl aus `audio.conf`. Die Aufnahme wertet das Feld noch nicht aus.
 * `tracks[].frozen`: eingefrorener Stand (Datei, Hash, Tempo, Länge, Rate), die Datei relativ zum Projekt Ordner. Ein Stand ohne Audio fällt beim Laden weg. Die Oberfläche trägt ihren Sitzungsstand noch nicht ein.
 * **Version 2:** `project.chords` sind `{id, start, length, chord: {root, kind, bass}}` statt `{at, name}`, dazu `project.keys` (ADR 0042). Der Schritt 1 zu 2 liest die Namen (`project_file/chords_v1.rs`); ein Akkord gilt bis zum nächsten, der letzte einen 4/4 Takt, ein unlesbarer Name wird verworfen und gemeldet.
+* `tracks[].take_groups` und `clips[].comp_of` (ADR 0038), `takes[].lead` mit Vorgabe 0.
+* `project.pads` und `active_pad` (ADR 0039). Pad Einträge ohne Abschnitt fallen beim Laden weg.
+* Audio Clips: `warp` (`source_bpm`, `follow`, `quality`, ADR 0041), Vorgabe `null`. `source_bpm` wird auf 20 bis 400 begrenzt.
 
 ## Folgen
 
