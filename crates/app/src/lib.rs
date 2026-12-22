@@ -39,6 +39,7 @@ pub mod metronome;
 pub mod midi_input;
 pub mod migrate;
 pub mod offline;
+pub mod pad_plan;
 #[cfg(feature = "gui")]
 pub mod peak_detail;
 pub mod plan_build;
