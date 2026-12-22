@@ -1,7 +1,5 @@
 //! Was ein gespeicherter Stand nennt, darf der Cache nicht löschen (Issue #334).
 
-use std::os::unix::fs::PermissionsExt;
-
 use super::*;
 
 /// Ein Projekt Ordner mit `Audio Files`, weg am Ende des Tests.
@@ -20,13 +18,12 @@ impl Folder {
     }
 
     /// Schreibt eine Projektdatei, die `asset` nennt, wie sie in der Datei steht.
-    fn state(&self, file: &str, asset: &str) -> PathBuf {
+    fn state(&self, file: &str, asset: &str) {
         let path = self.0.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let text =
             format!(r#"{{"format":"arpeo","assets":[{{"id":1,"path":"Audio Files/{asset}"}}]}}"#);
         std::fs::write(&path, text).unwrap();
-        path
     }
 }
 
@@ -77,12 +74,12 @@ fn a_file_named_only_by_a_backup_is_never_deleted() {
 fn a_saved_state_that_cannot_be_read_keeps_everything() {
     let folder = Folder::new("unreadable");
     let (cache, files) = used(&folder, &["a.wav"]);
-    let state = folder.state("Song.rustdaw", "b.wav");
-    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Kein UTF-8. Entzogene Rechte halten root nicht auf, und die CI läuft als root.
+    std::fs::write(folder.0.join("Song.rustdaw"), [0xff, 0xfe]).unwrap();
     assert_eq!(cache.release_unused(&HashSet::new()), 0);
     assert!(files[0].exists());
     // Wieder lesbar, nennt die Datei nicht: jetzt darf sie weg.
-    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
+    folder.state("Song.rustdaw", "b.wav");
     assert_eq!(cache.release_unused(&HashSet::new()), 1);
     assert!(!files[0].exists());
 }
