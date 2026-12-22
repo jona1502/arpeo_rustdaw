@@ -237,7 +237,16 @@ impl Shell {
         if *command != FileCommand::Close && self.song_page.read(cx).is_busy() {
             return Some("Erst läuft noch ein Import, Dehnen oder Einfrieren");
         }
+        // Das erste Speichern verschiebt `Bounced Files` und die Audiodateien des Exports.
+        if *command != FileCommand::Close && self.is_exporting() {
+            return Some("Erst den Export abschließen oder abbrechen");
+        }
         None
+    }
+
+    /// Ob ein Befehl aus dem Menü "Datei" noch läuft, auch während seiner Fragen.
+    pub(super) fn is_file_command_running(&self) -> bool {
+        self.files.busy
     }
 
     /// Ob gerade geschrieben wird. Solange beginnt keine Aufnahme.

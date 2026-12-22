@@ -152,6 +152,9 @@ pub fn render_track(
     tx.send(Command::SetMaster(1.0)).map_err(full)?;
     tx.send(Command::Play).map_err(full)?;
 
+    // Erst Plan und Befehle übernehmen, sonst fehlt die Latenz ihrer Inserts und die Datei
+    // beginnt mit einer Lücke.
+    engine.prepare();
     let latency = engine.latency_samples();
     let silence = (SILENCE_SECONDS * rate) as usize;
     let mut out_l: Vec<f32> = Vec::with_capacity(song_end + silence);
@@ -166,7 +169,7 @@ pub fn render_track(
         let slice = &mut block[..n * 2];
         engine.render(slice);
         for i in 0..n {
-            // Die ersten `latency` Frames sind Stille des Begrenzers.
+            // Die ersten `latency` Frames sind der Vorlauf der Engine.
             if rendered + i < latency {
                 continue;
             }
@@ -507,6 +510,37 @@ mod tests {
         let frozen = play_live(plan, &[], frames);
         let diff = max_diff(&live, &frozen);
         assert!(diff < 1e-6, "eingefroren weicht um {diff} ab");
+    }
+
+    /// Die Rauschunterdrueckung mit Staerke 0 verzoegert nur, um 1024 Frames (ADR 0055).
+    fn pure_delay() -> Vec<InsertSetting> {
+        vec![InsertSetting {
+            slot: 0,
+            kind: InsertKind::Denoise,
+            bypass: false,
+            values: vec![0.0, 0.0],
+        }]
+    }
+
+    #[test]
+    fn a_latent_insert_leaves_no_leading_gap_when_frozen_or_rendered_offline() {
+        let mut p = song();
+        p.tracks[0].inserts = std::array::from_fn(|_| Slot::Empty);
+        p.tracks[0].clips.truncate(1);
+        let plain = render_track(&p, TrackId(0), SR, &timing(), &[], source, &|_| {}).unwrap();
+        let ins = pure_delay();
+        let latent = render_track(&p, TrackId(0), SR, &timing(), &ins, source, &|_| {}).unwrap();
+        assert!(peak(&plain) > 0.1, "der Test braucht Signal");
+        assert_eq!(latent.left.len(), plain.left.len());
+        let diff = max_diff(&plain, &latent);
+        assert!(diff < 1e-5, "eingefroren versetzt, Abweichung {diff}");
+
+        let frames = 2 * SR as usize;
+        let plan = || build_plan(1, SR, &p, &timing(), source);
+        let plain = play_live(plan(), &[], frames);
+        let latent = play_live(plan(), &ins, frames);
+        let diff = max_diff(&plain, &latent);
+        assert!(diff < 1e-5, "Offline Render versetzt, Abweichung {diff}");
     }
 
     #[test]

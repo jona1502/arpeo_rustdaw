@@ -1,0 +1,254 @@
+//! "Exportieren …" in der Shell (ADR 0054): Fenster öffnen, die Reglerwerte der Inserts und den
+//! Master sammeln, den Export im Hintergrund laufen lassen. Das Rechnen erledigt die app
+//! (siehe [`Exporter`]).
+
+use std::time::Duration;
+
+use gpui::{PathPromptOptions, Subscription};
+
+use super::*;
+use crate::chrome::volume::db_to_gain;
+use crate::export_dialog::{ExportDialog, ExportDialogEvent};
+use crate::song::export::{ExportProgress, ExportRequest, ExportSettings, Exporter, NoExporter};
+
+/// Wie oft der Fortschritt ins Fenster geht.
+const PROGRESS_POLL: Duration = Duration::from_millis(100);
+
+/// Was die Shell zum Export hält.
+pub(super) struct ExportHost {
+    port: Arc<dyn Exporter>,
+    /// Ein Befehl will das Fenster öffnen, geöffnet wird beim nächsten Zeichnen.
+    pub(super) requested: bool,
+    /// Das offene Fenster samt Abo auf seine Meldungen.
+    pub(super) dialog: Option<(Entity<ExportDialog>, Subscription)>,
+    /// Der laufende Export.
+    job: Option<ExportProgress>,
+}
+
+impl Default for ExportHost {
+    fn default() -> Self {
+        Self {
+            port: Arc::new(NoExporter),
+            requested: false,
+            dialog: None,
+            job: None,
+        }
+    }
+}
+
+impl Shell {
+    /// Reicht den Export an die Shell weiter (siehe [`Exporter`]).
+    pub fn set_exporter(&mut self, exporter: Arc<dyn Exporter>) {
+        self.export.port = exporter;
+    }
+
+    /// Ob das Fenster offen ist oder ein Export läuft.
+    pub(super) fn is_exporting(&self) -> bool {
+        self.export.requested || self.export.dialog.is_some() || self.export.job.is_some()
+    }
+
+    /// Menü "Exportieren …".
+    pub(super) fn request_export(&mut self, cx: &mut Context<Self>) {
+        // Speichern und Öffnen wechseln den Ordner, in den exportiert wird.
+        if self.is_file_command_running() {
+            self.status = Some((
+                "Erst das Speichern oder Öffnen abschließen".into(),
+                Instant::now(),
+            ));
+            cx.notify();
+            return;
+        }
+        self.export.requested = true;
+        cx.notify();
+    }
+
+    /// Der Auftrag mit dem Song, wie die Engine ihn gerade hat.
+    fn export_request(&self, settings: ExportSettings, cx: &App) -> ExportRequest {
+        let snapshot = self.song_page.read(cx).song_snapshot(
+            0,
+            self.state.transport.bpm,
+            false,
+            self.chrome.click,
+            cx,
+        );
+        let values = |owner: InsertOwner, slots: &[Slot]| {
+            let mut out = Vec::new();
+            for (slot, s) in slots.iter().enumerate() {
+                if let Slot::Plugin { name, .. } = s
+                    && let Some(kind) = FxKind::from_name(name)
+                {
+                    let values = self.effects.values().values((owner, slot), kind);
+                    out.push(SlotValues { slot, kind, values });
+                }
+            }
+            out
+        };
+        let params = snapshot
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| {
+                values(InsertOwner::Track(t.id), &t.inserts)
+                    .into_iter()
+                    .map(|v| (t.id, v))
+            })
+            .collect();
+        let master_params = values(InsertOwner::Master, &snapshot.project.master_inserts);
+        ExportRequest {
+            params,
+            master_params,
+            master_gain: db_to_gain(self.chrome.master_db),
+            project: snapshot.project,
+            assets: snapshot.assets,
+            settings,
+        }
+    }
+
+    /// Öffnet das Fenster "Exportieren" mit Fokus darin.
+    pub(super) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let port = self.export.port.clone();
+        let settings = ExportSettings::new(
+            port.default_dir().unwrap_or_default(),
+            String::new(),
+            port.default_rate(),
+        );
+        let project = self.export_request(settings.clone(), cx).project;
+        let settings = ExportSettings {
+            name: port.default_name(&project.name),
+            ..settings
+        };
+        let theme = self.theme;
+        let dialog = cx.new(|cx| ExportDialog::new(settings, project, theme, cx));
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |shell, dialog, event: &ExportDialogEvent, window, cx| match event {
+                ExportDialogEvent::Start(settings) => {
+                    shell.start_export(settings.clone(), window, cx)
+                }
+                ExportDialogEvent::ChooseDir => choose_dir(dialog.clone(), cx),
+                ExportDialogEvent::Abort => {
+                    if let Some(job) = &shell.export.job {
+                        job.cancel();
+                    }
+                }
+                ExportDialogEvent::Close => shell.close_export_dialog(window, cx),
+            },
+        );
+        self.remember_focus(window, cx);
+        let focus = dialog.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.export.dialog = Some((dialog, sub));
+        cx.notify();
+    }
+
+    fn close_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export.dialog.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Rendert und schreibt in einem Hintergrund Task.
+    fn start_export(
+        &mut self,
+        settings: ExportSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.export.job.is_some() {
+            return;
+        }
+        let request = self.export_request(settings, cx);
+        let progress = ExportProgress::new();
+        self.export.job = Some(progress.clone());
+        let port = self.export.port.clone();
+        let job = progress.clone();
+        let work = cx.background_spawn(async move { port.export(&request, &job) });
+        let ticker = progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_POLL).await;
+                let running = this
+                    .update(cx, |shell, cx| {
+                        if shell.export.job.is_none() {
+                            return false;
+                        }
+                        if let Some((dialog, _)) = &shell.export.dialog {
+                            dialog.update(cx, |d, cx| d.set_progress(ticker.get(), cx));
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            this.update_in(cx, |shell, window, cx| {
+                shell.finish_export(result, &progress, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_export(
+        &mut self,
+        result: Result<Vec<PathBuf>, String>,
+        progress: &ExportProgress,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.job = None;
+        let text = match result {
+            Ok(files) => exported_message(&files),
+            Err(_) if progress.is_cancelled() => "Export abgebrochen".to_owned(),
+            Err(e) => {
+                if let Some((dialog, _)) = &self.export.dialog {
+                    dialog.update(cx, |d, cx| {
+                        d.set_failed(format!("Export fehlgeschlagen: {e}"), cx)
+                    });
+                }
+                return;
+            }
+        };
+        self.close_export_dialog(window, cx);
+        self.status = Some((text.into(), Instant::now()));
+        cx.notify();
+    }
+}
+
+/// Meldung nach dem Export: die erste Datei und wie viele dazukamen.
+fn exported_message(files: &[PathBuf]) -> String {
+    match files {
+        [] => "Nichts exportiert".to_owned(),
+        [one] => format!("Exportiert: {}", one.display()),
+        [first, rest @ ..] => format!("Exportiert: {} und {} Stems", first.display(), rest.len()),
+    }
+}
+
+/// Ordnerauswahl des Systems für das Fenster `dialog`.
+fn choose_dir(dialog: Entity<ExportDialog>, cx: &mut Context<Shell>) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Zielordner wählen".into()),
+    });
+    cx.spawn(async move |_, cx| {
+        if let Ok(Ok(Some(dirs))) = chosen.await
+            && let Some(dir) = dirs.into_iter().next()
+        {
+            dialog.update(cx, |d, cx| d.set_dir(dir, cx));
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+#[path = "export_tests.rs"]
+mod tests;

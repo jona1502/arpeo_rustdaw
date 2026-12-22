@@ -202,6 +202,8 @@ pub const TRACK_COLLAPSE_ALL: CommandId = CommandId("track.collapse_all");
 pub const TRACK_EXPAND_ALL: CommandId = CommandId("track.expand_all");
 /// Kennung: Demo Projekt laden.
 pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
+/// Kennung: den Song als Datei exportieren (ADR 0054).
+pub const FILE_EXPORT: CommandId = CommandId("file.export");
 /// Kennung: neues, leeres Projekt anlegen.
 pub const FILE_NEW_PROJECT: CommandId = CommandId("file.new_project");
 /// Kennung: ein Projekt öffnen.
@@ -223,7 +225,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 68] = [
+    const DEFAULTS: [CommandInfo; 69] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -629,6 +631,12 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: FILE_LOAD_DEMO,
             title: "Demo Projekt laden",
+            category: "Datei",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: FILE_EXPORT,
+            title: "Exportieren …",
             category: "Datei",
             default_keys: &[],
         },

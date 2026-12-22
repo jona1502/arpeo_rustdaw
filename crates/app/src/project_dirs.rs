@@ -143,15 +143,17 @@ fn has_files(dir: &Path) -> bool {
     })
 }
 
-/// Hat die Sitzung etwas zu verlieren: Audiodateien oder Sicherungen (auch in Unterordnern)?
+/// Hat die Sitzung etwas zu verlieren: Aufnahmen, Exporte oder Sicherungen (auch in
+/// Unterordnern)?
 fn has_content(session: &Path) -> bool {
-    has_files(&session.join(AUDIO_FILES)) || has_files(&session.join(BACKUP))
+    [AUDIO_FILES, BOUNCED_FILES, BACKUP]
+        .iter()
+        .any(|d| has_files(&session.join(d)))
 }
 
-/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files` und `Backup`.
-/// Ausgenommen sind `current`, Ordner mit Audio oder Sicherungen (sie bleiben zur
-/// Wiederherstellung) und Ordner, die jünger als `min_age` sind. Gibt die gelöschten Ordner
-/// zurück.
+/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Aufnahmen, Exporte und Sicherungen.
+/// Ausgenommen sind `current` und Ordner, die jünger als `min_age` sind. Gibt die gelöschten
+/// Ordner zurück.
 pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(unsaved) else {
         return Vec::new();
@@ -350,8 +352,6 @@ mod tests {
         let empty = create_session(&unsaved, 2).unwrap();
         let with_audio = create_session(&unsaved, 3).unwrap();
         std::fs::write(with_audio.audio_files().join("rec-1.wav"), b"x").unwrap();
-        // Exporte allein halten die Sitzung nicht, eine Sicherung schon.
-        std::fs::write(empty.bounced_files().join("mix.wav"), b"x").unwrap();
         let with_backup = create_session(&unsaved, 4).unwrap();
         std::fs::write(with_backup.backup().join("a.rustdaw"), b"x").unwrap();
 
@@ -361,6 +361,20 @@ mod tests {
         assert!(with_audio.root().is_dir(), "Audio bleibt");
         assert!(with_backup.root().is_dir(), "die Sicherung bleibt");
         assert!(!empty.root().exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_sessions_with_exports() {
+        let unsaved = tmp("bounced");
+        let current = create_session(&unsaved, 1).unwrap();
+        let exported = create_session(&unsaved, 2).unwrap();
+        std::fs::write(exported.bounced_files().join("Song.wav"), b"x").unwrap();
+
+        assert!(cleanup_unused(&unsaved, current.root(), Duration::ZERO).is_empty());
+        assert!(
+            exported.root().is_dir(),
+            "ein Export wird nie mit weggeräumt"
+        );
     }
 
     #[test]
