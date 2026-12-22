@@ -310,6 +310,7 @@ mod tests {
             name: "c".into(),
             color: None,
             content: ClipContent::Midi { notes: Vec::new() },
+            comp_of: None,
         });
         p.tracks.push(track);
         p
