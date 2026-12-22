@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rustdaw_io::{AudioBuffer, load_audio};
 use rustdaw_model::{AssetId, Rgb, Tick, Track, TrackKind};
+use rustdaw_ui::song::export::ExportFormat;
 use rustdaw_ui::song::publish::AssetSource;
 
 use super::*;
@@ -197,6 +198,28 @@ fn rate_depth_and_range_shape_the_file() {
     assert_eq!(reader.spec().bits_per_sample, 24);
     // Eine halbe Sekunde Loop.
     assert_eq!(reader.duration(), 48_000);
+}
+
+#[test]
+fn flac_files_hold_the_samples_of_the_wav_files() {
+    let dir = tmp("flac");
+    let mut r = request(&dir, tone);
+    r.settings.stems = true;
+    r.settings.depth = ExportDepth::Pcm16;
+    let wav = run(&r).unwrap();
+    r.settings.format = ExportFormat::Flac;
+    let flac = run(&r).unwrap();
+    assert_eq!(flac.len(), 3);
+    assert_eq!(flac[0], dir.join("out/Lied 48kHz 16bit.flac"));
+    for (w, f) in wav.iter().zip(&flac) {
+        assert_eq!(f.extension().unwrap(), "flac");
+        // Gleicher Startwert, also auch dasselbe Dither Rauschen.
+        assert_eq!(load_audio(f, SR).unwrap(), load_audio(w, SR).unwrap());
+    }
+    r.settings.depth = ExportDepth::Float32;
+    let err = run(&r).unwrap_err();
+    assert!(err.contains("FLAC"), "{err}");
+    assert_eq!(names(&dir.join("out")).len(), 6);
 }
 
 #[test]
