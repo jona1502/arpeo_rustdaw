@@ -129,7 +129,8 @@ Offene Grenzen:
 * An den Schnitten im Pad liegt keine Blende, ein Sprung im Material kann knacken.
 * Ein Schnitt durch eine MIDI Note schlägt sie im nächsten Stück neu an, wie beim Teilen.
 * Der Versatz eines geschnittenen Audio Clips rechnet wie beim Teilen. Bei Tempo Wechseln ist das für Dateien ohne eigenes Tempo ungenau, auch für eingefrorene Spuren im Pad.
-* Stretchen, Tempo Erkennung und Spur Verwaltung (etwa Spur löschen) sind während eines Pads nur über die Zeitleiste gesperrt, nicht über jeden anderen Weg.
+* Gesperrt sind die Änderungen aus Zeitleiste, Ablage, Piano Roll und MIDI Mitschnitt. Spur Verwaltung (etwa eine Spur löschen) und Wege daneben (etwa Stretch oder Tempo Erkennung über andere Ansichten) sind nicht gesperrt.
+* Eine Namenseingabe im Pad Feld endet nur mit Enter, Escape oder Schließen des Felds.
 * Geänderte Automation allein macht einen eingefrorenen Stand nicht veraltet.
 
 ## Offen (Fragen an Spur A)

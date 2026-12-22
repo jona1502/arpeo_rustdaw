@@ -2963,7 +2963,7 @@ impl Shell {
     /// bleibt die Wiedergabe, die fertige Datei wird in [`Self::collect_recordings`] zum Clip.
     pub(crate) fn toggle_recording(&mut self, cx: &mut Context<Self>) {
         // Die Aufnahme landet auf der Zeitleiste, während ein Pad spielt wäre ihre Stelle falsch.
-        if !self.chrome.recording && !self.record_master && self.song_page.read(cx).pad_playing() {
+        if !self.chrome.recording && self.song_page.read(cx).pad_playing() {
             self.status = Some((
                 "Aufnahme geht nicht, solange ein Scratch Pad spielt".into(),
                 Instant::now(),
