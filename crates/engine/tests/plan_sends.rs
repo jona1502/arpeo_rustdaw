@@ -32,6 +32,7 @@ fn send(target: usize, level: f32, pre_fader: bool) -> Option<PlanSend> {
         target,
         level,
         pre_fader,
+        pan: 0.0,
     })
 }
 
@@ -194,4 +195,77 @@ fn two_sends_to_the_same_bus_and_a_send_chain_sum_up_in_order() {
         let out = render(&mut e, 2048, block);
         assert!(all_close(&out, 0.4 + 0.4 * 0.75), "{block}: {:?}", out[0]);
     }
+}
+
+fn panned(target: usize, level: f32, pre_fader: bool, pan: f32) -> Option<PlanSend> {
+    send(target, level, pre_fader).map(|s| PlanSend { pan, ..s })
+}
+
+/// Eingeschwungener Ausgang einer Quelle (0.4, Fader zu, Send vor dem Fader mit Pegel 0.5) in
+/// einen Bus in Mittelstellung: nur der Send ist zu hoeren.
+fn send_only(pan: f32, block: usize) -> [f32; 2] {
+    let bus = PlanTrack::default();
+    let source = track(0.0, None, panned(0, 0.5, true, pan));
+    let p = plan(vec![bus, source], vec![dc(1, 0.4)]);
+    let (mut e, _tx) = playing(p, block);
+    let out = render(&mut e, 2048, block);
+    assert!(out.iter().all(|f| *f == out[0]), "eingeschwungen");
+    out[0]
+}
+
+#[test]
+fn a_panned_send_attenuates_only_the_opposite_side() {
+    for block in BLOCKS {
+        let centre = send_only(0.0, block);
+        assert!(centre[0] > 0.1 && centre[0] == centre[1], "{centre:?}");
+        // Balance: die eigene Seite bleibt bitgleich zur Mitte, die andere faellt linear.
+        for (pan, l, r) in [
+            (-1.0, 1.0, 0.0),
+            (-0.5, 1.0, 0.5),
+            (0.25, 0.75, 1.0),
+            (1.0, 0.0, 1.0),
+        ] {
+            let out = send_only(pan, block);
+            assert!(
+                (out[0] - centre[0] * l).abs() <= TOL,
+                "{block} {pan}: {out:?}"
+            );
+            assert!(
+                (out[1] - centre[1] * r).abs() <= TOL,
+                "{block} {pan}: {out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_send_pan_change_arrives_live_and_ramps() {
+    let source = track(0.0, None, panned(0, 0.5, true, 0.0));
+    let p = plan(vec![PlanTrack::default(), source], vec![dc(1, 0.4)]);
+    let (mut e, mut tx) = playing(p, 256);
+    let centre = render(&mut e, 2048, 256)[0];
+    tx.send(Command::SetPlanTrack {
+        track: 1,
+        value: PlanTrackValue::SendPan(0, 1.0),
+    })
+    .unwrap();
+    let out = render(&mut e, 4096, 256);
+    let last = out[out.len() - 1];
+    assert!(last[0].abs() <= TOL, "{last:?}");
+    assert!((last[1] - centre[1]).abs() <= TOL, "{last:?}");
+    // Kein Sprung: je Sample hoechstens ein Schritt der Rampe (10 ms bei 48 kHz sind 480).
+    let step = out
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(step > 0.0 && step < centre[0] / 100.0, "{step}");
+    // Ein nicht endlicher Wert und ein freier Platz aendern nichts.
+    for value in [
+        PlanTrackValue::SendPan(0, f32::NAN),
+        PlanTrackValue::SendPan(5, -1.0),
+    ] {
+        tx.send(Command::SetPlanTrack { track: 1, value }).unwrap();
+    }
+    let out = render(&mut e, 4096, 256);
+    assert!(out[out.len() - 1][0].abs() <= TOL);
 }

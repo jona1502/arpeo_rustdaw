@@ -130,6 +130,7 @@ fn plan() -> Box<Plan> {
                     target: 56 + i % 8,
                     level: 0.3,
                     pre_fader: i % 2 == 0,
+                    pan: 0.0,
                 });
             }
             t

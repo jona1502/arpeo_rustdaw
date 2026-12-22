@@ -10,9 +10,9 @@ Sends gibt es nur im Modell (`Track::sends`) und in der Oberfläche (Send Spur a
 
 ### Plan
 
-`PlanTrack::sends` ist ein Feld fester Größe, `[Option<PlanSend>; MAX_SENDS]` mit `MAX_SENDS = 10` (wie `SEND_SLOTS`), Platz für Platz wie im Modell. `PlanSend` hat das Ziel (Index der Plan Spur), den Pegel linear und `pre_fader`. `PlanTrack` bleibt `Copy`, kein Heap.
+`PlanTrack::sends` ist ein Feld fester Größe, `[Option<PlanSend>; MAX_SENDS]` mit `MAX_SENDS = 10` (wie `SEND_SLOTS`), Platz für Platz wie im Modell. `PlanSend` hat das Ziel (Index der Plan Spur), den Pegel linear, `pre_fader` und das Panorama `pan` (-1 bis 1). `PlanTrack` bleibt `Copy`, kein Heap.
 
-Der Plan Bauer (`plan_build::plan_sends`) übernimmt einen Send nur, wenn die sendende Spur Audio oder MIDI ist (ein Bus sendet nie), das Ziel eine andere, vorhandene Spur der Art Bus ist und der Send ein Ziel hat. Alles andere fällt weg. Ein stummer Send bleibt mit Pegel 0 im Plan, damit Mute ein Live Wert ist und keinen neuen Plan braucht. Das Panorama des Sends (`Send::pan`) kennt die Engine nicht: ein Send hat das Stereobild seines Abgriffs.
+Der Plan Bauer (`plan_build::plan_sends`) übernimmt einen Send nur, wenn die sendende Spur Audio oder MIDI ist (ein Bus sendet nie), das Ziel eine andere, vorhandene Spur der Art Bus ist und der Send ein Ziel hat. Alles andere fällt weg. Ein stummer Send bleibt mit Pegel 0 im Plan, damit Mute ein Live Wert ist und keinen neuen Plan braucht. Das Panorama des Sends (`Send::pan`) geht unverändert in den Plan, siehe unten.
 
 ### Kreise und Reihenfolge
 
@@ -31,9 +31,22 @@ In `PlanMixer::finish` läuft jede Spur in `mix_order`: Insert Kette, dann der A
 
 Eine Spur, deren Fader auf 0 steht, gilt nicht als still, solange einer ihrer Sends noch Pegel hat: ein Pre Fader Send bleibt auch bei Fader 0 hörbar.
 
+### Panorama je Send
+
+`Send::pan` wirkt als **Stereo Balance** auf den Abgriff, nicht als Pan mit gleicher Leistung:
+
+* links `level * min(1, 1 - pan)`, rechts `level * min(1, 1 + pan)`.
+* In der Mitte sind beide Faktoren genau `level`: ein Send ohne Panorama klingt bitgleich wie ohne diese Funktion, alle Goldens bleiben.
+* Ein Ausschlag dämpft nur die Gegenseite, linear bis 0 bei vollem Ausschlag. Die eigene Seite wird nicht lauter.
+* Ein Pan mit gleicher Leistung hätte in der Mitte -3 dB bedeutet und ein Stereo Signal nicht sinnvoll verschoben, der Abgriff hat schon ein Stereobild (Pan der Spur oder die Inserts).
+* Pre wie Post Fader: bei einem Post Fader Send kommt die Balance zum Pan der Spur dazu.
+* Die Pegel Lane eines Sends ersetzt nur den Pegel, die Balance gilt weiter. Eine Lane für das Send Panorama gibt es nicht.
+
+Jeder Send Platz hat dafür zwei Rampen (links und rechts), eine Änderung knackt nicht.
+
 ### Live Werte
 
-Der Pegel (und Mute) eines Sends ändert sich beim Ziehen des Reglers oft. Ein neuer Plan beendet gehaltene Noten, deshalb gibt es einen Live Wert: `PlanTrackValue::SendLevel(slot, level)` über den bestehenden Befehl `Command::SetPlanTrack`, derselbe Weg wie Pegel, Pan, Mute und Solo (`plan_live::mix_changes`). `mix_changes` vergleicht die Plan Sends zweier Projekte: unterscheiden sie sich nur im Pegel, ergibt das Werte, bei Ziel, Abgriff, Anlegen oder Entfernen einen neuen Plan (`None`). Das Panorama ändert nichts.
+Der Pegel (und Mute) eines Sends ändert sich beim Ziehen des Reglers oft. Ein neuer Plan beendet gehaltene Noten, deshalb gibt es einen Live Wert: `PlanTrackValue::SendLevel(slot, level)` und für das Panorama `PlanTrackValue::SendPan(slot, pan)` über den bestehenden Befehl `Command::SetPlanTrack`, derselbe Weg wie Pegel, Pan, Mute und Solo (`plan_live::mix_changes`). `mix_changes` vergleicht die Plan Sends zweier Projekte: unterscheiden sie sich nur in Pegel oder Panorama, ergibt das Werte, bei Ziel, Abgriff, Anlegen oder Entfernen einen neuen Plan (`None`).
 
 Die leeren `apply` und `revert` von `SetSendEdit` und `AddSendTrackEdit` stehen dem nicht im Weg: die Oberfläche meldet jeden Stand des Projekts (`apply_project`), der Song Thread vergleicht ihn mit dem letzten (`SongOwner::next_update`) und baut daraus Plan oder Live Werte, wie bei jedem Mixer Edit.
 
@@ -50,7 +63,7 @@ Die leeren `apply` und `revert` von `SetSendEdit` und `AddSendTrackEdit` stehen 
 
 ## Offen
 
-1. Panorama je Send (`Send::pan`): in der Engine ohne Wirkung. Ein Pan mit gleicher Leistung bei Mitte würde -3 dB bedeuten, das müsste eine Entscheidung sein (Balance statt Pan?).
+1. Panorama je Send (`Send::pan`): erledigt, als Balance (siehe oben).
 2. Sends von Bussen (Gruppen mit Hall) sind im Modell und in der Oberfläche in v1 ausgeschlossen. Die Engine könnte sie dank der Kreisprüfung, der Plan Bauer lässt sie nicht durch.
 3. Eine Pre Fader Quelle, die stumm ist, sendet nichts (siehe oben). Soll es ein "Pre mit eigenem Mute" geben, braucht es ein weiteres Feld im Modell (Zustimmung beider).
 4. Meter der Send Pegel gibt es nicht, nur den Meter des Ziel Busses.
