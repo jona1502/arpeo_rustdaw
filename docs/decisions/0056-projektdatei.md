@@ -1,0 +1,49 @@
+# 0056 Projektdatei Format (Vorschlag)
+
+Status: Vorschlag, braucht beide Personen.
+
+Ein Song lässt sich bisher nicht speichern. ADR 0051 legt den Projekt Ordner fest, hier geht es um den Inhalt der Projektdatei `*.rustdaw`.
+
+## Entscheidung
+
+### Aufbau
+
+JSON (serde), eingerückt und damit vergleichbar:
+
+```
+{
+  "format": "arpeo-project",
+  "version": 1,
+  "project": { ... },            das Project aus model, samt Kennungs Zählern
+  "assets": [ {"id", "path"} ],  Datei Tabelle zu den AssetId der Clips
+  "inserts": [ {"track", "slot", "effect", "values"} ],  Reglerwerte, track null = Master
+  "master_volume_db": 0.0
+}
+```
+
+`model` bekommt `serde` und den Typ `ProjectDocument` (Projekt, Datei Tabelle, Reglerwerte, Master Lautstärke), dazu das Prüfen und Aufräumen. Das Lesen und Schreiben samt JSON, Version und Pfaden liegt in `app` (`project_file.rs`). Die Oberfläche füllt und liest nur das `ProjectDocument`.
+
+`-inf` dB (stumm) steht als Text `"-inf"`, JSON kennt keine unendlichen Zahlen. Pfade im Projekt Ordner stehen relativ, andere absolut.
+
+### Versionen
+
+* Neue Felder bekommen einen Standardwert, unbekannte Felder werden überlesen. Dafür steigt die Version nicht.
+* Die Version steigt nur, wenn sich die Bedeutung vorhandener Felder ändert. Dann kommt ein Schritt in `MIGRATIONS`, der das JSON der alten Version umschreibt.
+* Eine neuere Version wird mit eigener Meldung abgelehnt.
+
+Weil unbekannte Felder überlesen werden, verliert ein älteres Programm beim Speichern, was ein neueres in derselben Version ergänzt hat. Vor der ersten Veröffentlichung ist das hingenommen.
+
+### Prüfen beim Laden
+
+* Fehler: doppelte Kennungen, Kreise über Ausgänge und Sends, nicht endliche Zahlen, Positionen über 2^48 Ticks, Kennungen über `u32::MAX / 2`, relative Pfade mit `..`, mehr als 10 Plätze, Dateien über 64 MiB.
+* Aufgeräumt und gemeldet: Sends ohne Zielspur (die Oberfläche lässt sie nach dem Löschen einer Spur stehen, damit Undo sie wiederfindet), Ausgänge ohne Bus, Automation ohne Ziel, Reglerwerte ohne Platz, leere Schleife, Noten über 127.
+* Ein Clip ohne Eintrag in der Datei Tabelle ist erlaubt, er bleibt stumm.
+* Die Kennungs Zähler liegen nach dem Laden über der höchsten benutzten Kennung. Aufnahme Modi der Automation werden zu `Read` (ADR 0040).
+
+Gespeichert wird nur, was sich wieder laden lässt: nicht endliche Zahlen werden vorher neutral, Widersprüche verhindern das Schreiben. Geschrieben wird atomar, die Datei gehört nur dem Nutzer (0600).
+
+## Folgen
+
+* Jedes neue Feld im Modell braucht einen Standardwert und einen Test, dass Version 1 Dateien weiter laden (`crates/app/tests/fixtures/project_v1.rustdaw`).
+* Feld und Varianten Namen im Modell sind jetzt Teil des Dateiformats. Umbenennen braucht `#[serde(alias)]` oder eine Migration.
+* Backup, Autosave, Speichern unter und die Wiederherstellung (ADR 0051) bauen auf `save` und `load` auf und fehlen noch.

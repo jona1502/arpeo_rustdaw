@@ -54,6 +54,8 @@ Mein Song/
 
 Stand Schritt 1: umgesetzt in `crates/app/src/project_dirs.rs`. `ProjectDirs` mit den drei Unterordnern, Sitzungs Ordner `unsaved/<Zeitstempel>/` beim Start der GUI, Aufnahme, Mitschnitte der Erfassung, Dehnen und Einfrieren schreiben nach `Audio Files/` (die globalen Ordner bleiben nur als Rückfall ohne Sitzung und für alte Dateien, nichts wird verschoben oder gelöscht). Der Start löscht Sitzungen ohne Dateien in `Audio Files/`, die älter als ein Tag sind, nie die laufende und nie solche mit Audio. Die Namen bleiben vorerst `rec-<Sekunden>.wav` mit laufender Nummer, lesbare Namen folgen mit der Spurzuordnung in Schritt 2. Die Wiederherstellung angebotener Sitzungen gehört zu Schritt 2.
 
+Stand Schritt 2: Die Projektdatei selbst (Format, Prüfen, relative Verweise, atomares Speichern) ist umgesetzt, siehe ADR 0056. Offen sind Speichern unter, Backup, Autosave, Wiederherstellung und Export nach `Bounced Files/`.
+
 ## Folgen
 
 * Ein Projekt ist ein Ordner, den man kopieren, sichern und weitergeben kann.

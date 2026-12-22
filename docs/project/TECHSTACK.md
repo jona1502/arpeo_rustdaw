@@ -80,7 +80,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 ### Datenmodell und Projekt
 * slotmap 1.1.1 für stabile IDs von Spuren, Clips und Parametern
 * uuid 1.29.3 für Projekte und Dateien
-* serde 1.0.230 mit JSON, lesbar, vergleichbar und gut für Versionsverwaltung
+* serde 1.0.230 mit JSON (serde_json 1.0.157), lesbar, vergleichbar und gut für Versionsverwaltung
 * zip 9.9.0 für das Archiv Format beim Sammeln und Teilen von Projekten
 * thiserror 2.0.21 für Fehlertypen
 * Projektformat ist ein Ordner mit Projektdatei, Audio Ordner und Cache Ordner, dazu ein Archiv zum Weitergeben. Jede Projektdatei trägt eine Versionsnummer, ältere werden beim Laden migriert
@@ -213,3 +213,4 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 * 16.12.2026 Toolchain auf Rust 1.100.1 statt 1.97 festgelegt, weil das die installierte stabile Version ist und es keinen Grund gibt, älter zu bauen
 * 17.12.2026 clack extensions 0.2.0 und rustix 1.1.6 aufgenommen, vom Nutzer freigegeben, für den Plugin Scan und den Plugin Prozess (ADR 0023)
 * 18.12.2026 `engine` hängt von `model` ab (Pfad Abhängigkeit im Workspace, keine neue externe), für `PointCurve::shape`, die gemeinsame Kurvenformel von Referenz und Engine (ADR 0040 Schritt 2). `model` hat selbst keine Abhängigkeiten, die Richtung bleibt nach unten
+* 22.12.2026 `model` hängt von serde ab, `app` zusätzlich von serde_json (beide MIT oder Apache 2.0, gepflegt, schon über gpui in der Lockdatei), für die Projektdatei (ADR 0056)
