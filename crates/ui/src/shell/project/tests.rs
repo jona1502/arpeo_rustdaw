@@ -429,3 +429,24 @@ fn another_project_starts_at_the_beginning(cx: &mut TestAppContext) {
     command(&shell, cx, FileCommand::New);
     shell.read_with(cx, |s, _| assert_eq!(s.state.position, Tick::ZERO));
 }
+
+#[gpui::test]
+fn saving_while_recording_only_writes_into_the_own_folder(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    add_track(&shell, cx);
+    shell.update(cx, |s, _| s.capturing = true);
+    // Das erste Speichern zöge Dateien um, während die Aufnahme in sie schreibt.
+    command(&shell, cx, FileCommand::Save);
+    assert!(!cx.did_prompt_for_new_path());
+    assert!(store.state().saves.is_empty());
+
+    shell.update(cx, |s, _| s.capturing = false);
+    command(&shell, cx, FileCommand::Save);
+    pick(cx, "/projects/Song");
+    add_track(&shell, cx);
+    shell.update(cx, |s, _| s.capturing = true);
+    command(&shell, cx, FileCommand::Save);
+    assert_eq!(store.state().saves.len(), 2);
+    command(&shell, cx, FileCommand::SaveAs);
+    assert!(!cx.did_prompt_for_new_path());
+}
