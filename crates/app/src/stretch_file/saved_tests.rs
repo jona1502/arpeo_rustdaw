@@ -95,3 +95,20 @@ fn a_name_with_quotes_is_found_as_the_file_writes_it() {
     assert_eq!(cache.release_unused(&HashSet::new()), 0);
     assert!(files[0].exists());
 }
+
+#[test]
+fn a_file_a_running_job_reads_is_not_deleted_until_the_job_is_done() {
+    let folder = Folder::new("job");
+    let (cache, files) = used(&folder, &["source.wav"]);
+    let first = crate::stretch_refs::hold([files[0].clone()]);
+    // Zwei Aufträge an derselben Datei, auch über einen anderen Weg genannt.
+    let other_way = folder.audio().join("..").join("Audio Files/source.wav");
+    let second = crate::stretch_refs::hold([other_way]);
+    assert_eq!(cache.release_unused(&HashSet::new()), 0);
+    drop(first);
+    assert_eq!(cache.release_unused(&HashSet::new()), 0, "einer liest noch");
+    assert!(files[0].exists());
+    drop(second);
+    assert_eq!(cache.release_unused(&HashSet::new()), 1);
+    assert!(!files[0].exists());
+}

@@ -3,7 +3,7 @@
 //! fragt hier, bevor er löscht. Läuft nie im Audio Thread.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::project_dirs::{AUDIO_FILES, BACKUP};
 
@@ -11,6 +11,16 @@ use crate::project_dirs::{AUDIO_FILES, BACKUP};
 const PROJECT_EXTENSION: &str = "rustdaw";
 /// Größer ist kein Stand, den das Lesen wert ist, er gilt als nicht lesbar.
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Solange er lebt, löscht kein Cache seine Dateien.
+#[derive(Debug)]
+#[must_use = "die Dateien sind nur gehalten, solange der Wert lebt"]
+pub(crate) struct Hold;
+
+/// Ein Auftrag liest `paths` und braucht sie bis zu seinem Ende.
+pub(crate) fn hold(_paths: impl IntoIterator<Item = PathBuf>) -> Hold {
+    Hold
+}
 
 /// Die Texte aller gespeicherten Stände eines Projekts.
 #[derive(Debug, Default)]
