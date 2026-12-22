@@ -28,6 +28,8 @@ struct Cell {
     seq: AtomicU32,
     tick: AtomicU64,
     plan: AtomicU32,
+    /// Frame im Abgriff, in dem `tick` klingt (siehe [`TapAnchor`]).
+    frame: AtomicU64,
 }
 
 /// Songposition samt der Stelle im Abgriff des Masters, an der sie klingt.
@@ -65,11 +67,22 @@ impl PositionReader {
     /// Liest Tick und Stelle im Abgriff als zusammengehoeriges Paar, wartet wie [`Self::read`]
     /// hoechstens einen Schreibvorgang ab.
     pub fn anchor(&self) -> TapAnchor {
-        TapAnchor::default()
+        self.consistent(|c| TapAnchor {
+            tick: c.tick.load(Ordering::Relaxed),
+            frame: c.frame.load(Ordering::Relaxed),
+        })
     }
 
     /// Liest Tick und Plan als zusammengehoeriges Paar.
     pub fn read(&self) -> SongPosition {
+        self.consistent(|c| SongPosition {
+            tick: c.tick.load(Ordering::Relaxed),
+            plan: c.plan.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Wiederholt `load`, bis kein Schreibvorgang dazwischen lag.
+    fn consistent<T>(&self, load: impl Fn(&Cell) -> T) -> T {
         let c = &*self.cell;
         loop {
             let before = c.seq.load(Ordering::Acquire);
@@ -77,12 +90,11 @@ impl PositionReader {
                 std::hint::spin_loop();
                 continue;
             }
-            let tick = c.tick.load(Ordering::Relaxed);
-            let plan = c.plan.load(Ordering::Relaxed);
-            // Die beiden Werte muessen gelesen sein, bevor der Zaehler erneut gelesen wird.
+            let value = load(c);
+            // Die Werte muessen gelesen sein, bevor der Zaehler erneut gelesen wird.
             fence(Ordering::Acquire);
             if c.seq.load(Ordering::Relaxed) == before {
-                return SongPosition { tick, plan };
+                return value;
             }
         }
     }
@@ -102,10 +114,17 @@ impl PositionWriter {
         }
     }
 
+    /// Eine Zelle, deren Ton erst `latency` Frames spaeter im Abgriff ankommt.
+    pub(crate) fn new(latency: u64) -> Self {
+        let writer = Self::default();
+        writer.cell.frame.store(latency, Ordering::Relaxed);
+        writer
+    }
+
     /// Schreibt ein neues Paar, ohne Allokation, Sperre oder Warten.
     ///
     /// Es gibt genau einen Schreiber (die Engine), deshalb reicht Laden und Speichern des Zaehlers.
-    pub(crate) fn write(&self, pos: SongPosition) {
+    pub(crate) fn write(&self, pos: SongPosition, frame: u64) {
         let c = &*self.cell;
         let seq = c.seq.load(Ordering::Relaxed);
         c.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
@@ -113,6 +132,7 @@ impl PositionWriter {
         fence(Ordering::Release);
         c.tick.store(pos.tick, Ordering::Relaxed);
         c.plan.store(pos.plan, Ordering::Relaxed);
+        c.frame.store(frame, Ordering::Relaxed);
         c.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 }
@@ -126,10 +146,13 @@ mod tests {
         let w = PositionWriter::default();
         let r = w.reader();
         assert_eq!(r.read(), SongPosition::default());
-        w.write(SongPosition {
-            tick: 1234,
-            plan: 7,
-        });
+        w.write(
+            SongPosition {
+                tick: 1234,
+                plan: 7,
+            },
+            0,
+        );
         assert_eq!(
             r.read(),
             SongPosition {
@@ -137,10 +160,13 @@ mod tests {
                 plan: 7
             }
         );
-        w.write(SongPosition {
-            tick: u64::MAX,
-            plan: u32::MAX,
-        });
+        w.write(
+            SongPosition {
+                tick: u64::MAX,
+                plan: u32::MAX,
+            },
+            0,
+        );
         assert_eq!(r.clone().read().tick, u64::MAX);
     }
 
@@ -148,7 +174,7 @@ mod tests {
     fn try_read_returns_the_pair_or_none_during_a_write_but_never_waits() {
         let w = PositionWriter::default();
         let r = w.reader();
-        w.write(SongPosition { tick: 5, plan: 2 });
+        w.write(SongPosition { tick: 5, plan: 2 }, 0);
         assert_eq!(r.try_read(), Some(SongPosition { tick: 5, plan: 2 }));
         // Ein halber Schreibvorgang: der Zähler ist ungerade.
         w.cell
@@ -176,10 +202,13 @@ mod tests {
         });
         for i in 0..200_000u32 {
             let plan = i % 4096;
-            w.write(SongPosition {
-                tick: u64::from(plan) << 20,
-                plan,
-            });
+            w.write(
+                SongPosition {
+                    tick: u64::from(plan) << 20,
+                    plan,
+                },
+                0,
+            );
         }
         done.store(true, Ordering::Relaxed);
         assert!(reader.join().unwrap() > 0);
