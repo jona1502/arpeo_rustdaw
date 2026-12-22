@@ -672,10 +672,9 @@ impl TimelineView {
     /// Siehe [`PlayheadClock::set_held`].
     pub fn set_position_held(&mut self, held: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.clock.set_held(held, now);
-        let head = self.clock.now_tick(now);
-        if self.playhead != head {
-            self.playhead = head;
+        // Der Takt der Shell ruft das jedes Mal, gezeichnet wird nur beim Wechsel.
+        if self.clock.set_held(held, now) {
+            self.playhead = self.clock.now_tick(now);
             cx.notify();
         }
     }

@@ -308,12 +308,14 @@ impl PlayheadClock {
 
     /// Hält den Kopf an, solange die Engine spielt, ihre Position aber noch steht (Vorzähler):
     /// ohne das liefe er bis zum nächsten Sechzehntel vor. Stehend wie losgehend gilt ab `now`
-    /// die zuletzt bestätigte Stelle.
-    pub fn set_held(&mut self, held: bool, now: Instant) {
-        if self.held != held {
+    /// die zuletzt bestätigte Stelle. `true`, wenn sich daran etwas geändert hat.
+    pub fn set_held(&mut self, held: bool, now: Instant) -> bool {
+        let changed = self.held != held;
+        if changed {
             self.held = held;
             self.jump(self.confirmed, now);
         }
+        changed
     }
 
     /// Setzt die Songlänge, nach der die Wiedergabe wieder bei 0 beginnt.
