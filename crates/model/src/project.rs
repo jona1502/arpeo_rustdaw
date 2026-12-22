@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{AutoLane, LaneId};
-use crate::id::{ClipId, SectionId, TakeGroupId, TakeId, TrackId};
+use crate::chord::{ChordEvent, KeyChange};
+use crate::id::{ChordId, ClipId, SectionId, TakeGroupId, TakeId, TrackId};
 use crate::marker::Markers;
 use crate::serde_util::slots;
 use crate::time::{TempoMap, Tick};
@@ -38,16 +39,6 @@ impl Section {
     }
 }
 
-/// Ein Akkord Name ab einer Position, gültig bis zum nächsten Akkord.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ChordMark {
-    /// Ab wann der Akkord gilt.
-    pub at: Tick,
-    /// Anzeigename, zum Beispiel `Cmaj` oder `Fmaj7`.
-    pub name: String,
-}
-
 /// Alle Daten eines Songs, wie die Song Seite sie zeigt.
 ///
 /// Die Oberfläche und die app besitzen das Projekt, die Engine bekommt später Schnappschüsse
@@ -64,8 +55,10 @@ pub struct Project {
     pub tracks: Vec<Track>,
     /// Abschnitte, nicht notwendig sortiert.
     pub sections: Vec<Section>,
-    /// Akkorde, nicht notwendig sortiert.
-    pub chords: Vec<ChordMark>,
+    /// Akkord Spur (ADR 0042), nach Beginn sortiert und ohne Überlapp.
+    pub chords: Vec<ChordEvent>,
+    /// Tonart Wechsel, nach Stelle sortiert. Ohne Eintrag ist keine Tonart gesetzt.
+    pub keys: Vec<KeyChange>,
     /// Marker auf der Zeitleiste.
     pub markers: Markers,
     /// Schleife als `[start, ende)`, `None` ohne Schleife.
@@ -82,6 +75,7 @@ pub struct Project {
     pub(crate) next_lane: u32,
     pub(crate) next_take: u32,
     pub(crate) next_take_group: u32,
+    pub(crate) next_chord: u32,
 }
 
 impl Project {
@@ -174,6 +168,11 @@ impl Project {
     /// Vergibt die nächste freie [`TakeGroupId`], ab 0, sättigend.
     pub fn next_take_group_id(&mut self) -> TakeGroupId {
         TakeGroupId(take_id(&mut self.next_take_group))
+    }
+
+    /// Vergibt die nächste freie [`ChordId`], ab 0, sättigend.
+    pub fn next_chord_id(&mut self) -> ChordId {
+        ChordId(take_id(&mut self.next_chord))
     }
 
     /// Setzt beim Laden alle Aufnahme Modi (Touch, Latch, Write) der Lanes auf `Read`, damit

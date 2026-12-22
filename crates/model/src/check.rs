@@ -12,7 +12,7 @@ use std::fmt;
 use crate::automation::{AutoPoint, AutoTarget, LaneId, PointCurve};
 use crate::clip::ClipContent;
 use crate::document::{InsertValues, ProjectDocument};
-use crate::id::{AssetId, ClipId, MarkerId, SectionId, TakeGroupId, TakeId, TrackId};
+use crate::id::{AssetId, ChordId, ClipId, MarkerId, SectionId, TakeGroupId, TakeId, TrackId};
 use crate::project::Project;
 use crate::time::Tick;
 use crate::track::{INSERT_SLOTS, SEND_SLOTS, Send, TrackKind};
@@ -42,6 +42,8 @@ pub enum ProjectError {
     DuplicateAsset(AssetId),
     /// Zwei Marker haben dieselbe Kennung.
     DuplicateMarker(MarkerId),
+    /// Zwei Akkorde haben dieselbe Kennung.
+    DuplicateChord(ChordId),
     /// Zwei Takes haben dieselbe Kennung.
     DuplicateTake(TakeId),
     /// Zwei Take Gruppen haben dieselbe Kennung.
@@ -65,6 +67,7 @@ impl fmt::Display for ProjectError {
             Self::DuplicateLane(id) => write!(f, "Lane Kennung {} ist doppelt", id.0),
             Self::DuplicateAsset(id) => write!(f, "Datei Kennung {} ist doppelt", id.0),
             Self::DuplicateMarker(id) => write!(f, "Marker Kennung {} ist doppelt", id.0),
+            Self::DuplicateChord(id) => write!(f, "Akkord Kennung {} ist doppelt", id.0),
             Self::DuplicateTake(id) => write!(f, "Take Kennung {} ist doppelt", id.0),
             Self::DuplicateTakeGroup(id) => write!(f, "Take Gruppe {} ist doppelt", id.0),
             Self::RoutingCycle(id) => write!(f, "Kreis im Routing bei Spur {}", id.0),
@@ -93,6 +96,14 @@ pub enum Repair {
     Lane(LaneId),
     /// Tonhöhe oder Anschlag einer Note im Clip wurden auf 127 begrenzt.
     Note(ClipId),
+    /// Grundton oder Basston des Akkords lag außerhalb der zwölf Tonklassen.
+    Chord(ChordId),
+    /// Akkorde wurden sortiert und auf ihre Nachbarn zugeschnitten.
+    Chords,
+    /// Tonart Wechsel wurden sortiert, doppelte entfernt oder begrenzt.
+    Keys,
+    /// Der Name eines Akkords aus einer älteren Datei war unlesbar, er fehlt an dieser Stelle.
+    ChordName(Tick),
     /// Das Comp der Gruppe wurde sortiert und auf das Material zugeschnitten.
     Comp(TakeGroupId),
     /// Der Clip verwies auf eine fehlende Take Gruppe und ist jetzt ein normaler Clip.
@@ -121,6 +132,10 @@ impl fmt::Display for Repair {
             }
             Self::Lane(id) => write!(f, "Automation Lane {} ohne Ziel entfernt", id.0),
             Self::Note(id) => write!(f, "Noten in Clip {} begrenzt", id.0),
+            Self::Chord(id) => write!(f, "Akkord {} begrenzt", id.0),
+            Self::Chords => f.write_str("überlappende Akkorde zugeschnitten"),
+            Self::Keys => f.write_str("Tonart Wechsel aufgeräumt"),
+            Self::ChordName(at) => write!(f, "unlesbaren Akkord bei Tick {} verworfen", at.0),
             Self::Comp(id) => write!(f, "Comp der Take Gruppe {} zugeschnitten", id.0),
             Self::CompOf(id) => write!(f, "Clip {} gehört zu keiner Take Gruppe mehr", id.0),
             Self::Marker(id) => write!(f, "doppelten Marker {} entfernt", id.0),
@@ -512,7 +527,10 @@ fn check_positions(p: &Project) -> Result<(), ProjectError> {
         within(&[s.start, s.length], "Abschnitt")?;
     }
     for c in &p.chords {
-        within(&[c.at], "Akkord")?;
+        within(&[c.start, c.length], "Akkord")?;
+    }
+    for k in &p.keys {
+        within(&[k.at], "Tonart")?;
     }
     if let Some((start, end)) = p.loop_range {
         within(&[start, end], "Schleife")?;

@@ -271,6 +271,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn chords_and_keys_need_no_new_plan() {
+        use rustdaw_model::{KeyChange, KeyMode};
+        let old = project();
+        let mut new = old.clone();
+        new.insert_chord(Tick(0), Tick(960), None);
+        new.set_key(KeyChange {
+            at: Tick(0),
+            tonic: 2,
+            mode: KeyMode::Minor,
+        });
+        assert!(!new.chords.is_empty() && !new.keys.is_empty());
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+    }
+
+    #[test]
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));

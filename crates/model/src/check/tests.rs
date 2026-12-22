@@ -3,7 +3,10 @@ use crate::{
     AutoLane, AutoMode, AutoPoint, AutoTarget, Clip, ClipContent, Fades, InsertValues, Note,
     PointCurve, Project, Rgb, Send, Track, TrackKind,
 };
-use crate::{CompSegment, MarkerId, Take, TakeGroup, TakeGroupId, TakeId};
+use crate::{
+    ChordEvent, ChordId, ChordSym, CompSegment, KeyChange, KeyMode, MarkerId, Take, TakeGroup,
+    TakeGroupId, TakeId,
+};
 
 /// Drums (0, Audio), Hall (1, Bus), Gruppe (2, Bus).
 fn document() -> ProjectDocument {
@@ -373,4 +376,58 @@ fn a_copied_track_gets_its_own_take_ids() {
     assert_eq!(new.comp[0].take, new.takes[0].id);
     assert_eq!(copy.clips[0].comp_of, Some(new.id));
     assert_eq!(track.clips[0].comp_of, Some(group), "das Original bleibt");
+}
+
+fn chord(id: u32, start: u64, length: u64, root: u8) -> ChordEvent {
+    ChordEvent {
+        id: ChordId(id),
+        start: Tick(start),
+        length: Tick(length),
+        chord: Some(ChordSym {
+            root,
+            kind: 200,
+            bass: Some(root),
+        }),
+    }
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn chords_and_keys_are_tidied_and_unknown_kinds_survive() {
+    let mut doc = document();
+    doc.project.chords = vec![
+        chord(4, 500, 100, 13),
+        chord(1, 0, 900, 2),
+        chord(2, 700, 0, 0),
+    ];
+    let key = |at, tonic| KeyChange {
+        at: Tick(at),
+        tonic,
+        mode: KeyMode::Major,
+    };
+    doc.project.keys = vec![key(960, 14), key(0, 1), key(0, 3)];
+    assert_eq!(
+        doc.repair(),
+        [Repair::Chord(ChordId(4)), Repair::Chords, Repair::Keys]
+    );
+    let spans: Vec<_> = doc
+        .project
+        .chords
+        .iter()
+        .map(|c| (c.id.0, c.start.0, c.length.0))
+        .collect();
+    assert_eq!(spans, [(1, 0, 500), (4, 500, 100)]);
+    let cut = doc.project.chords[1].chord.expect("chord");
+    assert_eq!((cut.root, cut.kind, cut.bass), (1, 200, Some(1)));
+    assert_eq!(doc.project.keys, [key(0, 3), key(960, 2)]);
+    assert_eq!(doc.repair(), []);
+    assert_eq!(doc.project.clone().next_chord_id(), ChordId(5));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn chord_ids_are_unique() {
+    let mut doc = document();
+    doc.project.chords = vec![chord(1, 0, 10, 0), chord(1, 10, 10, 0)];
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateChord(ChordId(1))));
 }
