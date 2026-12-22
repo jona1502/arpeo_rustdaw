@@ -46,18 +46,46 @@ pub enum Hit {
 
 /// Was bei `x` und der Höhe `y` (ab Oberkante der Spur) liegt.
 pub fn hit(project: &Project, viewport: &Viewport, x: f32, y: f32) -> Hit {
-        todo!()
+    let px = |t: Tick| viewport.tick_to_x(t) as f32;
+    if y < KEY_STRIP_H {
+        return project
+            .keys
+            .iter()
+            .rev()
+            .find(|k| x >= px(k.at) && x < px(k.at) + KEY_FLAG_W)
+            .map_or(Hit::KeyStrip, |k| Hit::Key(k.at));
     }
+    let Some(event) = project
+        .chords
+        .iter()
+        .find(|e| x >= px(e.start) && x < px(e.end()))
+    else {
+        return Hit::Empty;
+    };
+    let (left, right) = (px(event.start), px(event.end()));
+    // Schmale Blöcke bleiben in der Mitte greifbar.
+    let edge = EDGE_PX.min((right - left) / 3.0);
+    let part = if x < left + edge {
+        Part::Left
+    } else if x >= right - edge {
+        Part::Right
+    } else {
+        Part::Body
+    };
+    Hit::Chord(event.id, part)
+}
 
 /// Kleinste Länge eines Akkords beim Ziehen: eine Rasterweite, ohne Raster eine 32tel.
 fn min_length(project: &Project, snap: Snap, at: Tick) -> Tick {
-        todo!()
-    }
+    let map = &project.tempo_map;
+    let meter = map.time_sig_at_bar(map.tick_to_barbeat(at).bar);
+    Tick(snap.step_ticks(meter).unwrap_or(PPQ / 8))
+}
 
 /// `tick` um `delta` verschoben, nie unter 0.
 fn shifted(tick: Tick, delta: i64) -> Tick {
-        todo!()
-    }
+    Tick(tick.0.saturating_add_signed(delta))
+}
 
 /// Ein laufender Zug an Akkorden.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,7 +110,20 @@ impl ChordDrag {
         selected: &[ChordId],
         x: f32,
     ) -> Option<Self> {
-        todo!()
+        let primary = *project.chords.iter().find(|e| e.id == id)?;
+        let ids = if part == Part::Body && selected.contains(&id) {
+            selected.to_vec()
+        } else {
+            vec![id]
+        };
+        Some(Self {
+            part,
+            primary,
+            ids,
+            base: project.chords.clone(),
+            anchor_x: x,
+            to: None,
+        })
     }
 
     /// Führt den Zug auf `x` nach, gerastet auf `snap`, mit `alt` frei.
@@ -94,22 +135,80 @@ impl ChordDrag {
         x: f32,
         alt: bool,
     ) {
-        todo!()
+        if self.to.is_none() && (x - self.anchor_x).abs() < SLOP_PX {
+            return;
+        }
+        let snap = drag_snap(snap, alt);
+        let moved = f64::from(x - self.anchor_x) / viewport.px_per_tick();
+        // `as` sättigt und macht aus NaN 0.
+        let moved = moved.round() as i64;
+        let (start, end) = (self.primary.start, self.primary.end());
+        let to_grid = |t: Tick| snap_tick(project, snap, shifted(t, moved));
+        self.to = Some(match self.part {
+            Part::Body => {
+                let first = self
+                    .base
+                    .iter()
+                    .filter(|e| self.ids.contains(&e.id))
+                    .map(|e| e.start)
+                    .min()
+                    .unwrap_or(start);
+                // Die Auswahl läuft nicht vor den Anfang des Songs.
+                let new = to_grid(start).max(start.saturating_sub(first));
+                (new, new.saturating_add(self.primary.length))
+            }
+            Part::Left => {
+                let last = end.saturating_sub(min_length(project, snap, start));
+                (to_grid(start).min(last), end)
+            }
+            Part::Right => {
+                let first = start.saturating_add(min_length(project, snap, start));
+                (start, to_grid(end).max(first))
+            }
+        });
     }
 
     /// Ob sich gegenüber dem Anfang etwas verschoben hat.
     fn changed(&self) -> Option<(Tick, Tick)> {
-        todo!()
+        self.to
+            .filter(|&to| to != (self.primary.start, self.primary.end()))
     }
 
     /// Die Akkorde nach dem Zug, `None`, wenn sich nichts geändert hat.
     pub fn result(&self, fresh: &mut dyn FnMut() -> ChordId) -> Option<Vec<ChordEvent>> {
-        todo!()
+        let (start, end) = self.changed()?;
+        let delta = start.0 as i64 - self.primary.start.0 as i64;
+        let (moving, mut events): (Vec<ChordEvent>, Vec<ChordEvent>) = self
+            .base
+            .iter()
+            .copied()
+            .partition(|e| self.ids.contains(&e.id));
+        for event in moving {
+            let next = if self.part == Part::Body {
+                ChordEvent {
+                    start: shifted(event.start, delta),
+                    ..event
+                }
+            } else {
+                ChordEvent {
+                    start,
+                    length: end.saturating_sub(start),
+                    ..event
+                }
+            };
+            place(&mut events, next, fresh);
+        }
+        Some(events)
     }
 
     /// Die Vorschau: wie das Ergebnis, ohne Kennungen des Projekts zu verbrauchen.
     pub fn preview(&self) -> Vec<ChordEvent> {
-        todo!()
+        let mut next = u32::MAX;
+        self.result(&mut || {
+            next -= 1;
+            ChordId(next)
+        })
+        .unwrap_or_else(|| self.base.clone())
     }
 
     /// Der Edit beim Loslassen.
@@ -118,15 +217,41 @@ impl ChordDrag {
         project: &Project,
         fresh: &mut dyn FnMut() -> ChordId,
     ) -> Option<ChordEdit> {
-        todo!()
+        let label = if self.part == Part::Body {
+            "Akkorde verschieben"
+        } else {
+            "Akkord Länge ändern"
+        };
+        ChordEdit::new(label, project, self.result(fresh)?)
     }
 }
 
 /// Beginn und Länge eines neuen Akkords für einen Doppelklick bei `raw`: aufs Raster, ohne in
 /// den vorigen Akkord zu ragen, höchstens einen Takt lang und nicht über den nächsten.
 pub fn new_range(project: &Project, snap: Snap, raw: Tick) -> (Tick, Tick) {
-        todo!()
+    let after_previous = project
+        .chords
+        .iter()
+        .filter(|e| e.start <= raw)
+        .map(ChordEvent::end)
+        .max()
+        .map_or(Tick::ZERO, |end| end.min(raw));
+    let next = project
+        .chords
+        .iter()
+        .map(|e| e.start)
+        .filter(|s| *s > raw)
+        .min();
+    let mut start = snap_tick(project, snap, raw).max(after_previous);
+    if next.is_some_and(|next| start >= next) {
+        start = raw;
     }
+    let map = &project.tempo_map;
+    let bar = map
+        .time_sig_at_bar(map.tick_to_barbeat(start).bar)
+        .ticks_per_bar();
+    (start, free_length(&project.chords, start, Tick(bar)))
+}
 
 /// Was die Wahl ändert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,13 +282,38 @@ pub struct Draft {
 
 /// Der Akkord, mit dem ein neuer beginnt: der Dreiklang auf dem Grundton der Tonart.
 pub fn default_chord(project: &Project, at: Tick) -> ChordSym {
-        todo!()
+    let key = project.key_at(at);
+    ChordSym {
+        root: key.map_or(0, |k| k.tonic),
+        kind: u8::from(key.is_some_and(|k| k.mode == KeyMode::Minor)),
+        bass: None,
     }
+}
 
 impl Draft {
     /// Entwurf für `target`, mit den jetzigen Werten. `suggestion` gilt für neue Akkorde.
     pub fn new(project: &Project, target: PickTarget, suggestion: Option<ChordSym>) -> Self {
-        todo!()
+        let at = match target {
+            PickTarget::NewChord { start, .. } => start,
+            PickTarget::Key(at) => at,
+            PickTarget::Chord(id) => project
+                .chords
+                .iter()
+                .find(|e| e.id == id)
+                .map_or(Tick::ZERO, |e| e.start),
+        };
+        let chord = match target {
+            PickTarget::Chord(id) => project
+                .chords
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.chord),
+            _ => Some(suggestion.unwrap_or_else(|| default_chord(project, at))),
+        };
+        let key = project
+            .key_at(at)
+            .map_or((0, KeyMode::Major), |k| (k.tonic, k.mode));
+        Self { target, chord, key }
     }
 
     /// Der Edit an den Akkorden, `None` bei einer Tonart Wahl oder ohne Änderung.
@@ -172,12 +322,36 @@ impl Draft {
         project: &Project,
         fresh: &mut dyn FnMut() -> ChordId,
     ) -> Option<ChordEdit> {
-        todo!()
+        match self.target {
+            PickTarget::NewChord { start, length } => {
+                let mut after = project.chords.clone();
+                let id = fresh();
+                let event = ChordEvent {
+                    id,
+                    start,
+                    length,
+                    chord: self.chord,
+                };
+                place(&mut after, event, fresh);
+                ChordEdit::new("Akkord setzen", project, after)
+            }
+            PickTarget::Chord(id) => ChordEdit::new(
+                "Akkord ändern",
+                project,
+                with_chord(&project.chords, id, self.chord),
+            ),
+            PickTarget::Key(_) => None,
+        }
     }
 
     /// Der Edit an den Tonarten, `None` bei einer Akkord Wahl oder ohne Änderung.
     pub fn key_edit(&self, project: &Project) -> Option<KeyEdit> {
-        todo!()
+        let PickTarget::Key(at) = self.target else {
+            return None;
+        };
+        let (tonic, mode) = self.key;
+        let after = with_key(&project.keys, KeyChange { at, tonic, mode });
+        KeyEdit::new("Tonart setzen", project, after)
     }
 }
 

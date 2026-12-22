@@ -36,6 +36,7 @@ use crate::history::{
 use crate::mixer::FADER_RESET_DB;
 use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
+use crate::song::chord_edit::{ChordEdit, KeyEdit};
 use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::demo::{demo_project, empty_project, loaded};
@@ -146,6 +147,10 @@ pub enum SongEvent {
     TempoEdit(Box<TempoEdit>),
     /// Die Marker haben sich geändert. Der Edit ist schon angewendet.
     MarkerEdit(Box<MarkersEdit>),
+    /// Die Akkorde haben sich geändert (Akkord Spur, ADR 0042). Schon angewendet.
+    ChordEdit(Box<ChordEdit>),
+    /// Die Tonarten haben sich geändert. Schon angewendet.
+    KeyEdit(Box<KeyEdit>),
     /// Die Seite hat eine Automation Lane geändert (Punkte, Kurvenform, Modus). Der Edit ist
     /// schon angewendet, die Shell zeichnet ihn nur auf.
     LaneEdit(Box<LaneEdit>),
@@ -2101,6 +2106,8 @@ impl SongPage {
                 cx.emit(SongEvent::MarkerEdit(edit.clone()));
                 self.project_edited(cx);
             }
+            TimelineEvent::ChordEdit(edit) => self.apply_chord_edit((**edit).clone(), cx),
+            TimelineEvent::KeyEdit(edit) => self.apply_key_edit((**edit).clone(), cx),
             // Die Zeitleiste hat eine Lane gezeichnet und gezogen: der Edit gilt erst hier am
             // Projekt der Seite, danach folgt der neue Stand der Zeitleiste.
             TimelineEvent::LaneEdit(edit) => self.apply_lane_edit((**edit).clone(), cx),

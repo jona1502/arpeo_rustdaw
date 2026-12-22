@@ -57,7 +57,7 @@ const BOTTOM_TAB_H: f32 = 28.0;
 
 /// Meldung, wenn "Tempo erkennen" keinen Audio Clip mit Datei findet.
 const NO_TEMPO_SOURCE: &str = "Kein Audio Clip mit Datei gewählt";
-use crate::chords::{ChordAnalyzer, ChordFlow, NoAnalyzer};
+use crate::chords::{ChordAnalyzer, ChordFlow, ChordPanel, NoAnalyzer};
 use crate::chords_view::{ChordsEvent, ChordsView};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
@@ -95,6 +95,7 @@ use crate::settings::{Change, Settings};
 use crate::settings_view::{SettingsEvent, SettingsWindow};
 use crate::shortcuts_view::{ShortcutsEvent, ShortcutsOverlay};
 use crate::song::align::{TempoAlignEdit, align_status, differing_tempi};
+use crate::song::chord_import::ImportGrid;
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
@@ -803,6 +804,8 @@ impl Shell {
                     shell.forward_events(cx);
                 }
                 SongEvent::MarkerEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ChordEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::KeyEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::LaneEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::RecordLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
@@ -917,13 +920,19 @@ impl Shell {
             cx.new(|cx| MeteringView::new(theme, project, cx))
         };
         let chords = cx.new(|_| ChordsView::new(theme));
-        let chords_events = cx.subscribe(&chords, |shell, _view, event: &ChordsEvent, cx| {
-            let ChordsEvent::Seek(tick) = *event;
-            shell
-                .song_page
-                .update(cx, |page, cx| page.set_playhead(tick, cx));
-            shell.seek(tick, cx);
-        });
+        let chords_events =
+            cx.subscribe(
+                &chords,
+                |shell, _view, event: &ChordsEvent, cx| match *event {
+                    ChordsEvent::Seek(tick) => {
+                        shell
+                            .song_page
+                            .update(cx, |page, cx| page.set_playhead(tick, cx));
+                        shell.seek(tick, cx);
+                    }
+                    ChordsEvent::Import(grid) => shell.import_chords(grid, cx),
+                },
+            );
         let full_mixer_events = cx.subscribe(
             &full_mixer,
             |shell, _mixer, event: &FullMixerEvent, cx| match event {
@@ -1318,6 +1327,24 @@ impl Shell {
         self.chords.update(cx, |view, cx| {
             view.set_state(&panel, request.as_ref(), &tempo, cx)
         });
+    }
+
+    /// Knopf "Als Akkord Spur übernehmen" im Akkord Panel.
+    fn import_chords(&mut self, grid: ImportGrid, cx: &mut Context<Self>) {
+        let ChordPanel::Ready(report) = self.chord_flow.panel().clone() else {
+            return;
+        };
+        let done = self.song_page.update(cx, |page, cx| {
+            page.chord_request()
+                .is_some_and(|request| page.import_chords(&report, &request, grid, cx))
+        });
+        if !done {
+            self.status = Some((
+                "Keine sicheren Akkorde zu übernehmen".into(),
+                Instant::now(),
+            ));
+            cx.notify();
+        }
     }
 
     /// Zweiter Teil von [`Shell::sync_chords`] im UI Thread: nimmt das Ergebnis an.

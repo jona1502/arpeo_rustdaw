@@ -1,18 +1,12 @@
-//! Akkord Spur in der Zeitleiste: Anzeige ein und aus, Bezugsspur, Treffer, Klick und
-//! Doppelklick, Hinweis beim Überfahren und das Menü zur Wahl der Bezugsspur. Die Regeln stehen
-//! ohne gpui in [`super::super::chordlane`], die Blöcke rechnet die Song Seite aus der
-//! Erkennung. Die Spur ist abgeleitet und nie bearbeitbar.
+//! Akkord Spur in der Zeitleiste: Anzeige ein und aus, Bezugsspur, erkannte Blöcke und deren
+//! Hinweis beim Überfahren. Die Regeln stehen ohne gpui in [`super::super::chordlane`], die
+//! erkannten Blöcke rechnet die Song Seite aus der Erkennung. Sie sind nie Teil des Projekts, die
+//! Akkorde des Projekts bearbeitet [`super::chordedit`].
 
 use super::*;
 use crate::chords::ChordBlock;
 use crate::design::CHORD_LANE_H;
-use crate::timeline::canvas::ChordLaneInput;
-use crate::timeline::chordlane::{
-    audio_tracks, block_at, block_range, confidence_text, in_lane as lane_contains,
-};
-
-/// Breite des Menüs zur Wahl der Bezugsspur.
-const CHORD_MENU_W: f32 = 200.0;
+use crate::timeline::chordlane::{confidence_text, in_lane as lane_contains};
 
 impl TimelineView {
     /// Ob die Akkord Spur gezeigt wird.
@@ -108,30 +102,11 @@ impl TimelineView {
         lane_contains(y, self.header_h(), self.master_lane_h)
     }
 
-    /// Mausdruck in der Spur: ein Klick setzt den Abspielkopf (auf das Raster), ein Doppelklick
-    /// wählt den Zeitbereich des Akkords unter dem Zeiger als Schleifenbereich.
-    pub(super) fn on_chord_down(
-        &mut self,
-        x: f32,
-        clicks: usize,
-        alt: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let tick = self.ruler_tick(x, alt);
-        cx.emit(TimelineEvent::Seek(tick));
-        if clicks >= 2 {
-            let at = self.viewport.x_to_tick(f64::from(x));
-            if let Some(range) = block_at(&self.chord_blocks, at).and_then(block_range) {
-                self.loop_range = Some(range);
-                self.sync_loop_clock();
-            }
-        }
-    }
-
     /// Hinweis beim Überfahren: der Block unter dem Zeiger. `true`, wenn sich etwas änderte.
     pub(super) fn update_chord_hover(&mut self, x: f32, y: f32) -> bool {
-        let hover = if self.is_chord_lane(y) {
-            let at = self.viewport.x_to_tick(f64::from(x));
+        let at = self.viewport.x_to_tick(f64::from(x));
+        // Über einem Akkord des Projekts liegt die Erkennung verdeckt.
+        let hover = if self.is_chord_lane(y) && self.project.chord_at(at).is_none() {
             self.chord_blocks
                 .iter()
                 .position(|b| b.start <= at && at < b.end)
@@ -142,15 +117,6 @@ impl TimelineView {
         let changed = hover.map(|h| h.0) != self.chord_hover.map(|h| h.0);
         self.chord_hover = hover;
         changed
-    }
-
-    /// Was die Zeichnung der Spur braucht.
-    pub(super) fn chord_input(&self) -> Option<ChordLaneInput> {
-        self.chord_on.then(|| ChordLaneInput {
-            blocks: self.chord_blocks.clone(),
-            reference: self.chord_reference.clone(),
-            hover: self.chord_hover.map(|h| h.0),
-        })
     }
 
     /// Der Hinweis zum Block unter dem Zeiger mit Namen und Zuverlässigkeit.
@@ -178,81 +144,5 @@ impl TimelineView {
                     confidence_text(block.confidence)
                 )),
         )
-    }
-
-    /// Wählt eine Bezugsspur im Menü.
-    fn on_chord_menu(&mut self, track: TrackId, cx: &mut Context<Self>) {
-        self.menu = None;
-        self.set_chord_choice(Some(track), cx);
-        cx.notify();
-    }
-
-    /// Das Menü mit allen Audio Spuren als Bezugsspur, die gewählte trägt einen Haken.
-    pub(super) fn render_chord_menu(
-        &self,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = self.theme;
-        let current = crate::timeline::chordlane::reference_track(&self.project, self.chord_choice);
-        let tracks = audio_tracks(&self.project);
-        let mut panel = div()
-            .w(px(CHORD_MENU_W))
-            .py(px(4.0))
-            .bg(Hsla::from(t.panel))
-            .border_1()
-            .border_color(Hsla::from(t.border_strong))
-            .rounded(px(6.0))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .h(px(MENU_ROW_H))
-                    .flex()
-                    .items_center()
-                    .text_size(px(FONT_SMALL))
-                    .text_color(Hsla::from(t.text_muted))
-                    .child("Bezugsspur der Akkord Spur"),
-            );
-        if tracks.is_empty() {
-            panel = panel.child(
-                div()
-                    .px(px(10.0))
-                    .h(px(MENU_ROW_H))
-                    .flex()
-                    .items_center()
-                    .text_size(px(FONT_LABEL))
-                    .text_color(Hsla::from(t.text_muted))
-                    .child("Keine Audio Spur"),
-            );
-        }
-        for (ix, (id, name)) in tracks.into_iter().enumerate() {
-            let mark = if Some(id) == current {
-                "\u{2713} "
-            } else {
-                "    "
-            };
-            panel = panel.child(
-                div()
-                    .id(("chord-menu", ix))
-                    .flex()
-                    .items_center()
-                    .h(px(MENU_ROW_H))
-                    .px(px(10.0))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_size(px(FONT_LABEL))
-                    .text_color(Hsla::from(t.text))
-                    .hover(|s| s.bg(Hsla::from(t.control)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.on_chord_menu(id, cx);
-                        }),
-                    )
-                    .child(format!("{mark}{name}")),
-            );
-        }
-        menu_at(at, panel)
     }
 }

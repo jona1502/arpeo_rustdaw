@@ -41,7 +41,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, anchored, deferred, div, px,
 };
-use rustdaw_model::{AutoLane, ClipId, LaneId, Project, Rgb, SectionId, Tick, TrackId};
+use rustdaw_model::{AutoLane, ChordId, ClipId, LaneId, Project, Rgb, SectionId, Tick, TrackId};
 use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
@@ -58,6 +58,7 @@ use super::arrange::{
 use super::autolane_edit::LaneEdit;
 use super::canvas::{LaneTip, TimelineInput, timeline_canvas};
 use super::chordlane::header_height;
+use super::chordtrack::{ChordDrag, Draft, Hit as ChordHit};
 use super::clipboard::Clipboard;
 use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
@@ -97,6 +98,7 @@ use super::viewport::{DEFAULT_PX_PER_TICK, Snap, Viewport, drag_snap};
 use crate::design::{FONT_LABEL, FONT_SMALL};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
+use crate::song::chord_edit::{ChordEdit, KeyEdit};
 use crate::song::clip_load::ClipLoads;
 use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::{PlayheadClock, song_length};
@@ -104,6 +106,7 @@ use crate::theme::Theme;
 use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
 
 mod autolane;
+mod chordedit;
 mod chordlane;
 mod clipboard;
 mod fade;
@@ -129,6 +132,10 @@ pub enum TimelineEvent {
     Seek(Tick),
     /// Die Marker haben sich geändert. Die Ansicht hat den Edit schon selbst angewendet.
     MarkerEdit(Box<MarkersEdit>),
+    /// Die Akkorde haben sich geändert (ADR 0042). Die Ansicht hat den Edit schon angewendet.
+    ChordEdit(Box<ChordEdit>),
+    /// Die Tonarten haben sich geändert. Die Ansicht hat den Edit schon angewendet.
+    KeyEdit(Box<KeyEdit>),
     /// Auswahl hat sich geändert: Spur und Clip, oder `None` nach einem Klick ins Leere. Die
     /// Ansicht hat die Auswahl schon selbst übernommen.
     Select(Option<(TrackId, ClipId)>),
@@ -284,8 +291,12 @@ enum MenuTarget {
     Section(SectionId),
     /// Ein Marker.
     Marker(MarkerId),
-    /// Die Akkord Spur: Wahl der Bezugsspur.
-    ChordLane,
+    /// Die Akkord Spur: was unter dem Zeiger lag und wo.
+    ChordLane {
+        /// Die Stelle (ungerastet).
+        at: Tick,
+        hit: ChordHit,
+    },
     /// Ein Punkt der Tempo Spur: Verlauf und Löschen.
     TempoPoint(Tick),
     /// Taktart ab diesem Takt (Tempo Spur).
@@ -442,6 +453,12 @@ pub struct TimelineView {
     chord_blocks: Arc<Vec<crate::chords::ChordBlock>>,
     /// Block unter dem Zeiger und dessen x für den Hinweis.
     chord_hover: Option<(usize, f32)>,
+    /// Gewählte Akkorde der Akkord Spur.
+    chord_sel: Vec<ChordId>,
+    /// Laufender Zug an Akkorden, das Projekt bleibt bis zum Loslassen.
+    chord_drag: Option<ChordDrag>,
+    /// Die offene Akkord oder Tonart Wahl mit ihrem Ort.
+    chord_picker: Option<(Point<Pixels>, Draft)>,
     peaks: Rc<RefCell<PeakCache>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -555,6 +572,9 @@ impl TimelineView {
             chord_reference: None,
             chord_blocks: Arc::new(Vec::new()),
             chord_hover: None,
+            chord_sel: Vec::new(),
+            chord_drag: None,
+            chord_picker: None,
             peaks: Rc::new(RefCell::new(PeakCache::new(Box::new(PlaceholderPeaks)))),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -619,6 +639,7 @@ impl TimelineView {
         self.drag.cancel();
         self.tempo_drag = None;
         self.marker_drag = None;
+        self.chord_drag = None;
         self.lane_drag = None;
         self.lane_hover = None;
         self.peaks.borrow_mut().retain_clips(|id| {
@@ -628,6 +649,7 @@ impl TimelineView {
                 .any(|t| t.clips.iter().any(|c| c.id == id))
         });
         self.selection.retain_existing(&project);
+        self.retain_chord_selection(&project);
         // Die Songlänge folgt den Clips, die Wiedergabe schleift am Ende des letzten.
         self.clock.set_song_len(song_length(&project));
         self.project = project;
@@ -1070,6 +1092,7 @@ impl TimelineView {
             || self.marker_drag.is_some()
             || self.loop_drag.is_some()
             || self.tempo_drag.is_some()
+            || self.chord_drag.is_some()
             || self.lane_drag.is_some()
     }
 
@@ -1082,6 +1105,11 @@ impl TimelineView {
         if self.tempo_drag.is_some() {
             self.sync_width();
             self.on_tempo_move(event, cx);
+            return;
+        }
+        if self.chord_drag.is_some() {
+            self.sync_width();
+            self.on_chord_move(event, cx);
             return;
         }
         if self.marker_drag.is_some() {
@@ -1186,6 +1214,10 @@ impl TimelineView {
             self.finish_tempo_drag(cx);
             return;
         }
+        if self.chord_drag.is_some() {
+            self.finish_chord_drag(cx);
+            return;
+        }
         if self.marker_drag.is_some() {
             self.finish_marker_drag(cx);
             return;
@@ -1227,6 +1259,10 @@ impl TimelineView {
     /// Löscht die gewählten Clips in einem Schritt.
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
         if self.drag.is_dragging() {
+            return;
+        }
+        // Gewählte Akkorde gehen vor, sie sind nur nach einem Klick in ihre Spur gewählt.
+        if self.delete_selected_chords(cx) {
             return;
         }
         // Gewählte Punkte einer Automation Lane gehen vor.
@@ -1372,7 +1408,11 @@ impl TimelineView {
         self.spot_on_up = None;
         // Ein Klick außerhalb der Eingabe übernimmt sie.
         self.commit_editing(cx);
+        self.commit_chord_picker(cx);
         let (x, y) = self.local(event.position);
+        if !self.is_chord_lane(y) {
+            self.chord_sel.clear();
+        }
         // Ein Klick außerhalb der Automation Zeilen hebt die Wahl der Punkte auf.
         if self.lane_row_at(y).is_none() {
             self.lane_sel = None;
@@ -1388,10 +1428,9 @@ impl TimelineView {
             cx.notify();
             return;
         }
-        // Die Akkord Spur ist nur zum Ansehen: ein Klick setzt den Kopf, ein Doppelklick wählt
-        // den Bereich des Akkords.
+        // Die Akkord Spur gehört ihren Akkorden und Tonarten.
         if self.is_chord_lane(y) && x.is_finite() {
-            self.on_chord_down(x, event.click_count, event.modifiers.alt, cx);
+            self.on_chord_down(event, x, y, cx);
             cx.notify();
             return;
         }
@@ -1622,11 +1661,12 @@ impl TimelineView {
         if self.is_master_lane(y) {
             return;
         }
+        self.commit_chord_picker(cx);
+        if !self.is_chord_lane(y) {
+            self.chord_sel.clear();
+        }
         if self.is_chord_lane(y) {
-            self.menu = Some(Menu {
-                at: event.position,
-                target: MenuTarget::ChordLane,
-            });
+            self.on_chord_right(event, x, y);
             cx.notify();
             return;
         }
@@ -1822,6 +1862,11 @@ impl TimelineView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.chord_picker.is_some() && event.keystroke.key == "enter" {
+            self.commit_chord_picker(cx);
+            cx.stop_propagation();
+            return;
+        }
         let Some(editing) = self.editing.as_mut() else {
             return;
         };
@@ -2260,9 +2305,14 @@ impl Render for TimelineView {
         if let Some(tip) = self.render_chord_tip() {
             root = root.child(tip);
         }
+        if let Some(picker) = self.render_chord_picker(cx) {
+            root = root.child(picker);
+        }
         if let Some(menu) = &self.menu {
             root = match menu.target {
-                MenuTarget::ChordLane => root.child(self.render_chord_menu(menu.at, cx)),
+                MenuTarget::ChordLane { at, hit } => {
+                    root.child(self.render_chord_menu(menu.at, at, hit, cx))
+                }
                 MenuTarget::TempoPoint(_) | MenuTarget::TempoSig(_) => {
                     root.child(self.render_tempo_menu(menu.at, menu.target, cx))
                 }
