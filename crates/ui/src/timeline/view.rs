@@ -401,7 +401,6 @@ pub struct TimelineView {
     loop_drag: Option<looping::LoopDragState>,
     /// Mitlaufen mit dem Abspielkopf, siehe [`Follow`].
     follow: Follow,
-    /// Marker, Zustand der Oberfläche und nicht im Modell (siehe ADR 0011, Nachtrag Marker).
     /// Laufender Zug an einem Marker.
     marker_drag: Option<markers::MarkerDragState>,
     /// Ladezustand der Audio Quellen aus der app, für die Ladeanzeige der Clips.
