@@ -98,7 +98,6 @@ fn layout(p: &Project) -> Vec<(u32, u64)> {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_pad_is_created_filled_reordered_and_each_step_undoes() {
     let mut p = project();
     let original = p.clone();
@@ -158,7 +157,6 @@ fn a_pad_is_created_filled_reordered_and_each_step_undoes() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn requests_without_an_effect_make_no_edit() {
     let mut p = with_pad(project(), &[(1, 1)]);
     let pad = p.pads[0].id;
@@ -195,7 +193,6 @@ fn requests_without_an_effect_make_no_edit() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn applying_writes_the_pad_order_into_the_arrangement_in_one_step() {
     let mut p = with_pad(project(), &[(3, 1), (1, 2)]);
     let pad = p.pads[0].id;
@@ -232,7 +229,6 @@ fn applying_writes_the_pad_order_into_the_arrangement_in_one_step() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn applying_keeps_the_files_of_dropped_clips_for_undo() {
     let mut p = with_pad(project(), &[(1, 1)]);
     let pad = p.pads[0].id;
@@ -248,7 +244,6 @@ fn applying_keeps_the_files_of_dropped_clips_for_undo() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn applying_an_empty_pad_is_refused_and_changes_nothing() {
     let mut p = with_pad(project(), &[]);
     let pad = p.pads[0].id;
@@ -259,7 +254,6 @@ fn applying_an_empty_pad_is_refused_and_changes_nothing() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn while_recording_what_plays_stays() {
     let active = Some(PadId(1));
     let change = [
@@ -286,7 +280,6 @@ fn while_recording_what_plays_stays() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn playhead_and_seek_translate_between_pad_and_arrangement() {
     let mut p = with_pad(project(), &[(3, 1), (1, 2)]);
     assert_eq!(shown_tick(&p, Tick(10)), Tick(10), "ohne Pad");
