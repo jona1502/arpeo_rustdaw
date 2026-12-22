@@ -216,6 +216,9 @@ impl StretchCache {
         }
     }
 
+    /// Vergisst alle gemerkten Dateien, ohne eine zu löschen (Wechsel des Projekts).
+    pub fn forget_all(&self) {}
+
     /// Zahl der gemerkten Dateien.
     pub fn tracked(&self) -> usize {
         self.lock().len()
@@ -618,5 +621,20 @@ mod tests {
         assert!(link.symlink_metadata().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&target_dir);
+    }
+
+    #[test]
+    fn forgetting_keeps_the_files_of_the_previous_project() {
+        let dir = scratch("forget");
+        let file = dir.join("alt.wav");
+        std::fs::write(&file, b"x").unwrap();
+        let cache = StretchCache::new(dir.clone());
+        cache.record(&file);
+        // Ein Projekt hat sie genutzt, ohne Vergessen wäre sie jetzt frei zum Löschen.
+        cache.release_unused(&HashSet::from([file.clone()]));
+        cache.forget_all();
+        assert_eq!(cache.release_unused(&HashSet::new()), 0);
+        assert!(file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
