@@ -26,19 +26,20 @@ use crate::chrome::titlebar::{self, TitleBarProps};
 use crate::chrome::transport_bar::{self, TransportBarProps};
 use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
-    AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_MODE_GRID,
-    EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_QUANTIZE_AUDIO, EDIT_REDO,
-    EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP, EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO,
-    FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV,
-    MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
-    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRACK_SETTINGS, TRANSPORT_PAUSE,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
-    TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
-    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
+    AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_COPY, EDIT_CUT,
+    EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_PASTE,
+    EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP,
+    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, HELP_SHORTCUTS,
+    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
+    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    TRACK_SETTINGS, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
+    TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION,
+    VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW,
+    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
+    default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -881,7 +882,8 @@ impl Shell {
                     | SongEvent::ClipEdit(_)
                     | SongEvent::ClipGroupEdit(_)
             ) {
-                let used = shell.state.history().referenced_assets();
+                let mut used = shell.state.history().referenced_assets();
+                shell.song_page.read(cx).clipboard_assets(&mut used, cx);
                 shell
                     .song_page
                     .update(cx, |page, _| page.sweep_assets(&used));
@@ -2213,6 +2215,15 @@ impl Shell {
                 };
                 self.song_page
                     .update(cx, |page, cx| page.set_edit_mode(mode, cx));
+            }
+            EDIT_CUT if self.page == Page::Song => {
+                self.song_page.update(cx, |page, cx| page.cut_clips(cx))
+            }
+            EDIT_COPY if self.page == Page::Song => {
+                self.song_page.update(cx, |page, cx| page.copy_clips(cx))
+            }
+            EDIT_PASTE if self.page == Page::Song => {
+                self.song_page.update(cx, |page, cx| page.paste_clips(cx))
             }
             EDIT_SPOT_CLIP if self.page == Page::Song => {
                 self.song_page.update(cx, |page, cx| page.spot_selected(cx))

@@ -23,6 +23,12 @@ actions!(
         SplitClip,
         /// Wählt alle Clips (Strg+A).
         SelectAllClips,
+        /// Kopiert die gewählten Clips (Strg+C).
+        CopyClips,
+        /// Schneidet die gewählten Clips aus (Strg+X).
+        CutClips,
+        /// Fügt die kopierten Clips am Abspielkopf ein (Strg+V).
+        PasteClips,
         /// Bricht einen laufenden Zug oder Rahmen ab, sonst hebt sie die Auswahl auf (Escape).
         CancelClipDrag,
         /// Schaltet die Schleife ein oder aus (L).

@@ -12,6 +12,8 @@
 
 use gpui::{App, KeyBinding, actions};
 
+use crate::timeline::actions::{CopyClips, CutClips, PasteClips};
+
 /// Kontext auf der ganzen Song Seite (Spurliste und Zeitleiste).
 pub const NAV_CONTEXT: &str = "TrackNav";
 /// Kontext auf der Spurliste allein, für Pfeil links und rechts (in der Zeitleiste sind sie frei
@@ -68,6 +70,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-s", ToggleTrackSolo, nav),
         KeyBinding::new("shift-r", ToggleTrackArm, nav),
         KeyBinding::new("ctrl-shift-d", DuplicateTrack, nav),
+        // Die Zwischenablage der Clips gilt auch in der Spurliste: ein Klick auf eine Spur
+        // wählt das Ziel fürs Einfügen und holt den Fokus dorthin.
+        KeyBinding::new("ctrl-c", CopyClips, nav),
+        KeyBinding::new("ctrl-x", CutClips, nav),
+        KeyBinding::new("ctrl-v", PasteClips, nav),
         KeyBinding::new("left", CollapseTrack, list),
         KeyBinding::new("right", ExpandTrack, list),
     ]);

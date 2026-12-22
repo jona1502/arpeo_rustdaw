@@ -58,6 +58,7 @@ use super::arrange::{
 use super::autolane_edit::LaneEdit;
 use super::canvas::{LaneTip, TimelineInput, timeline_canvas};
 use super::chordlane::header_height;
+use super::clipboard::Clipboard;
 use super::edit::{
     DragState, GrabZone, Pointer, ReplaceClipEdit, clip_zone_in, delete_edit, duplicate_edit,
     placement_of, recolor_edit, rename_edit,
@@ -104,6 +105,7 @@ use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
 
 mod autolane;
 mod chordlane;
+mod clipboard;
 mod fade;
 mod gain;
 mod looping;
@@ -168,6 +170,9 @@ pub enum TimelineEvent {
     /// die Historie. Bei Kopie und Duplikat folgt danach ein [`TimelineEvent::Select`] auf den
     /// neuen Clip, bei Löschen eines auf `None`.
     Edit(Box<ReplaceClipEdit>),
+    /// Eintrag "Einfügen" im Clip Menü. Der Besitzer kennt die gewählte Spur und ruft
+    /// [`TimelineView::paste_clipboard`].
+    PasteRequest,
     /// Mehrere Clips wurden gemeinsam bewegt, kopiert oder gelöscht, ein Schritt für die
     /// Historie. Sonst wie [`TimelineEvent::Edit`], bei Kopien folgt ein
     /// [`TimelineEvent::Select`] auf den Hauptclip.
@@ -377,6 +382,8 @@ pub struct TimelineView {
     /// Fokus der Zeitleiste, legt die erste Darstellung an (die Ansicht braucht dafür ein
     /// `cx`, `new` hat keins).
     focus: Option<FocusHandle>,
+    /// Die kopierten Clips (Strg+C), Zustand der Oberfläche.
+    clipboard: Clipboard,
     /// Schleifenbereich, Zustand der Oberfläche und nicht im Modell (siehe ADR 0011, Nachtrag
     /// Schleifenbereich).
     loop_range: Option<LoopRange>,
@@ -521,6 +528,7 @@ impl TimelineView {
             drag_snap: Snap::Off,
             click_on_up: None,
             focus: None,
+            clipboard: Clipboard::default(),
             loop_range: None,
             looping: false,
             punch: false,
@@ -1225,6 +1233,11 @@ impl TimelineView {
         if self.delete_lane_points(cx) {
             return;
         }
+        self.delete_selected_clips(cx);
+    }
+
+    /// Löscht die gewählten Clips, ohne Rücksicht auf gewählte Punkte.
+    fn delete_selected_clips(&mut self, cx: &mut Context<Self>) {
         match self.selection.ids() {
             [] => {}
             [one] => self.delete_clip(*one, cx),
@@ -1958,6 +1971,11 @@ impl TimelineView {
                 self.quantize_clips(&clips, cx);
             }
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
+            ClipMenuItem::Copy if multi => self.copy_selection(),
+            ClipMenuItem::Copy => self.copy_to_clipboard(&[clip]),
+            ClipMenuItem::Cut if multi => self.cut_selection(cx),
+            ClipMenuItem::Cut => self.cut_clip(clip, cx),
+            ClipMenuItem::Paste => cx.emit(TimelineEvent::PasteRequest),
         }
         cx.notify();
     }
@@ -2319,6 +2337,12 @@ impl TimelineView {
             // Ein Klick im Menü soll die Zeitleiste nicht erreichen (er würde das Menü schließen).
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut items = menu_items(&self.project, clip, playhead, split);
+        // Einfügen steht nur im Menü, wenn etwas kopiert ist.
+        if !self.clipboard.is_empty()
+            && let Some(at) = items.iter().position(|i| *i == ClipMenuItem::Copy)
+        {
+            items.insert(at + 1, ClipMenuItem::Paste);
+        }
         // Audio Clips (sie haben die Tempo Erkennung) bekommen die Einträge der Transienten
         // vor dem Löschen.
         let is_audio = items.contains(&ClipMenuItem::DetectTempo);
