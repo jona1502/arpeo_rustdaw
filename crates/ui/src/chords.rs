@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustdaw_model::{ClipContent, ClipId, Project, TempoMap, Tick};
+use rustdaw_model::{ChordSym, ClipContent, ClipId, KeyMode, Project, TempoMap, Tick};
 
 use crate::song::import::AssetTable;
 
@@ -30,6 +30,8 @@ pub struct ChordSpan {
     pub end_sec: f64,
     /// Name des Akkords, `None` heißt "kein Akkord".
     pub label: Option<String>,
+    /// Der Akkord als Zahlen für die Akkord Spur, `None` wie beim Namen.
+    pub sym: Option<ChordSym>,
     /// Zuverlässigkeit in `[0, 1]`.
     pub confidence: f32,
 }
@@ -39,6 +41,8 @@ pub struct ChordSpan {
 pub struct ChordReport {
     /// Name der Tonart wie "C Dur", `None` ohne tonales Material.
     pub key: Option<String>,
+    /// Dieselbe Tonart als Grundton und Geschlecht.
+    pub key_sym: Option<(u8, KeyMode)>,
     /// Die Akkord Abschnitte in zeitlicher Reihenfolge.
     pub spans: Vec<ChordSpan>,
 }
@@ -158,6 +162,8 @@ pub struct ChordBlock {
     pub end: Tick,
     /// Name des Akkords, `None` heißt "kein Akkord".
     pub label: Option<String>,
+    /// Der Akkord als Zahlen.
+    pub sym: Option<ChordSym>,
     /// Zuverlässigkeit in `[0, 1]`.
     pub confidence: f32,
 }
@@ -182,6 +188,7 @@ pub fn blocks(report: &ChordReport, request: &ChordRequest, tempo: &TempoMap) ->
                 start,
                 end,
                 label: s.label.clone(),
+                sym: s.sym,
                 confidence: s.confidence,
             })
         })
@@ -409,6 +416,7 @@ mod tests {
             start_sec: start,
             end_sec: end,
             label: label.map(str::to_string),
+            sym: None,
             confidence: 0.8,
         }
     }
@@ -416,6 +424,7 @@ mod tests {
     fn report(spans: Vec<ChordSpan>) -> ChordReport {
         ChordReport {
             key: Some("C Dur".to_string()),
+            key_sym: None,
             spans,
         }
     }
