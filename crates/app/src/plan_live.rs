@@ -266,10 +266,13 @@ mod tests {
             mix_changes(&old, &new),
             Some(vec![(0, PlanTrackValue::SendLevel(1, 0.0))])
         );
-        // Das Panorama kennt die Engine nicht.
+        // Das Panorama ist ein Live Wert je Platz.
         let mut panned = old.clone();
         panned.tracks[0].sends[1].pan = 0.5;
-        assert_eq!(mix_changes(&old, &panned), Some(Vec::new()));
+        assert_eq!(
+            mix_changes(&old, &panned),
+            Some(vec![(0, PlanTrackValue::SendPan(1, 0.5))])
+        );
         // Anlegen, Entfernen, Ziel und Abgriff ändern den Plan.
         let mut created = old.clone();
         created.tracks[0].sends[2] = old.tracks[0].sends[1];
