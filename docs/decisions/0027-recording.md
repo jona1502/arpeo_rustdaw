@@ -76,3 +76,17 @@ Der Schalter bleibt reiner Zustand der Oberfläche (nicht im Projekt, nicht gesp
 * **Ende:** der wachsende Clip bleibt nach dem Stopp stehen, bis der echte Clip angelegt ist (oder die Aufnahme scheitert, oder die Datei nicht lesbar ist), dann verschwindet er im selben Schritt. Eine neue Aufnahme räumt einen Rest weg. Master Aufnahme (ADR 0030) zeigt keinen Live Clip, ihre Spur entsteht erst am Ende.
 
 **Offen.** Spitzen, die zwischen dem letzten Abruf und dem Stopp noch im Schreiber liegen, fehlen dem Live Clip (höchstens ein Takt der Shell), der echte Clip hat sie. Kein Live Clip für Aufnahmen mit anderer Rate des Geräts als der Engine, die Anzeige nimmt die Rate der Datei.
+
+## Nachtrag: Vorzähler und Warten auf ladende Dateien
+
+**Problem.** Die Datei wächst ab dem ersten Eingabe Callback, die Songposition steht aber noch, solange der Vorzähler läuft oder Play auf ladende Dateien wartet ("Lädt…"). Der Clip begann am Start und spielte damit alles um die ganze Wartezeit zu spät, beim Eingang wie beim Master (ADR 0030) und im wachsenden Clip.
+
+**Entscheidung.**
+
+* **Wartezeit messen.** Die Engine veröffentlicht neben der Position, ob sie läuft, wie viele Frames sie insgesamt stand und an welchem Tick der Lauf begann (`Motion`). Die Wartezeit ist die Differenz der gestandenen Frames zwischen dem Anfang der Datei und dem Lauf. Der Eingabe Callback liest das, bis die Position läuft (nur Atomics), der Master Take im Takt der Oberfläche. Start ist der Tick, an dem der Lauf begann, ein Sprung während des Wartens zählt also.
+* **Kürzen statt wegwerfen.** Der Clip beginnt wie bisher um den Latenzausgleich vor dem Start, die Datei davor fällt per `offset` weg (kurze Blende an der Kante). Die Datei bleibt ganz, ein Auftakt aus dem Vorzähler lässt sich durch Aufziehen der linken Kante zurückholen. Eine Startmarke vor dem Start hätte das Material über die Stellen davor gelegt, und dort war nichts davon zu hören.
+* **Latenz genau einmal.** Die Wartezeit kommt zum Latenzausgleich hinzu, sie ersetzt ihn nicht. Vor Tick 0 kann kein Clip beginnen: dort geht auch der Latenzausgleich in den `offset` (vorher fiel er am Songanfang weg).
+* **Punch** kürzt danach wie bisher, gerechnet ab dem Beginn des Clips.
+* **Stopp vor dem Lauf** (im Vorzähler, beim Laden): kein Clip, die Datei bleibt, die Statuszeile nennt sie.
+
+**Offen.** Ein Sprung während der Aufnahme bei laufender Wiedergabe verschiebt wie bisher nichts. Die Wartezeit ist auf einen Block des Eingangs genau beobachtet, gezählt wird sie in Frames der Engine. Ein Wechsel der Engine (Gerät, Rate) während des Wartens wird nicht ausgeglichen.
