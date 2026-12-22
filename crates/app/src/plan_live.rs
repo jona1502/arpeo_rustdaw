@@ -182,6 +182,56 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_marker_edit_needs_no_new_plan() {
+        let old = project();
+        let mut new = old.clone();
+        new.markers.add(Tick(960));
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()), "gesetzt");
+        let mut moved = new.clone();
+        let id = moved.markers.all()[0].id;
+        assert!(moved.markers.move_to(id, Tick(1920)));
+        assert_eq!(mix_changes(&new, &moved), Some(Vec::new()), "verschoben");
+        assert!(moved.markers.rename(id, "Refrain"));
+        assert_eq!(mix_changes(&new, &moved), Some(Vec::new()), "umbenannt");
+        assert_eq!(mix_changes(&new, &old), Some(Vec::new()), "gelöscht");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn an_input_choice_needs_no_new_plan() {
+        let old = project();
+        let mut new = old.clone();
+        new.tracks[1].input = Some(rustdaw_model::InputChannels::Mono(1));
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_frozen_state_needs_no_new_plan() {
+        let old = project();
+        let mut new = old.clone();
+        new.tracks[1].frozen = Some(rustdaw_model::FrozenTrack {
+            path: "/a.wav".into(),
+            hash: 1,
+            bpm: 120.0,
+            frames: 10,
+            sample_rate: 48_000,
+        });
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+        new.tracks[1].clips.push(Clip {
+            id: ClipId(1),
+            start: Tick(0),
+            length: Tick(960),
+            offset: Tick(0),
+            name: String::new(),
+            color: None,
+            content: ClipContent::Midi { notes: Vec::new() },
+        });
+        assert_eq!(mix_changes(&old, &new), None, "Klang geändert");
+    }
+
+    #[test]
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));
