@@ -82,19 +82,24 @@ pub fn write_wav_with(
     format: WavFormat,
     options: &WriteOptions,
 ) -> Result<(), WriteError> {
-    let path = path.as_ref();
     if buffer.left.len() != buffer.right.len() {
         return Err(WriteError::LengthMismatch);
     }
     if buffer.sample_rate == 0 {
         return Err(WriteError::InvalidRate);
     }
-    // Erst in <Pfad>.tmp schreiben, dann umbenennen: ein Fehler hinterlässt keine halbe Datei
+    atomic(path.as_ref(), |tmp| write_to(tmp, buffer, format, options))
+}
+
+/// Erst in `<Pfad>.tmp` schreiben, dann umbenennen: ein Fehler hinterlässt keine halbe Datei.
+pub(crate) fn atomic(
+    path: &Path,
+    write: impl FnOnce(&Path) -> Result<(), WriteError>,
+) -> Result<(), WriteError> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    let result = write_to(&tmp, buffer, format, options)
-        .and_then(|()| std::fs::rename(&tmp, path).map_err(WriteError::Io));
+    let result = write(&tmp).and_then(|()| std::fs::rename(&tmp, path).map_err(WriteError::Io));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -102,10 +107,10 @@ pub fn write_wav_with(
 }
 
 /// Kleiner, schneller Zufallsgenerator (SplitMix64), nur für Dither, kein Krypto.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -125,7 +130,7 @@ impl Rng {
 }
 
 /// Wandelt einen Sample in eine Ganzzahl mit `bits` Bit, mit Begrenzung und optionalem Dither.
-fn quantize(x: f32, bits: u32, rng: Option<&mut Rng>) -> i32 {
+pub(crate) fn quantize(x: f32, bits: u32, rng: Option<&mut Rng>) -> i32 {
     let x = if x.is_nan() { 0.0 } else { x.clamp(-1.0, 1.0) };
     let scale = (1i64 << (bits - 1)) as f64;
     let dither = rng.map_or(0.0, |r| r.tpdf() as f64);
