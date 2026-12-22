@@ -15,6 +15,10 @@ pub const KEEP: usize = 20;
 /// Endung der Sicherungen, wie die Projektdatei.
 const SUFFIX: &str = ".rustdaw";
 
+/// Anfang und Ende des Namens der Nebendatei.
+const PART_PREFIX: &str = ".backup-";
+const PART_SUFFIX: &str = ".part";
+
 /// Wann eine Sicherung entstand, zum Sortieren: Zeitstempel und laufende Nummer.
 pub type Stamp = (String, u32);
 
@@ -92,7 +96,8 @@ pub fn prune(dir: &Path, project: &str, keep: usize) -> usize {
 pub fn write(dir: &Path, project: &str, unix_secs: u64, bytes: &[u8]) -> io::Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
     rustdaw_plugins::private_fs::create_private_dir_all(dir)?;
-    let part = dir.join(format!(".backup-{}.part", std::process::id()));
+    let name = format!("{PART_PREFIX}{}{PART_SUFFIX}", std::process::id());
+    let part = dir.join(name);
     let _ = std::fs::remove_file(&part);
     let written = OpenOptions::new()
         .write(true)
@@ -106,6 +111,13 @@ pub fn write(dir: &Path, project: &str, unix_secs: u64, bytes: &[u8]) -> io::Res
         .and_then(|()| publish(dir, project, &stamp_text(unix_secs), &part));
     let _ = std::fs::remove_file(&part);
     written
+}
+
+/// Ob `path` die Nebendatei einer Sicherung ist, die gerade entsteht oder liegen blieb.
+pub fn is_part(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(PART_PREFIX) && n.ends_with(PART_SUFFIX))
 }
 
 /// Gibt der fertigen Nebendatei den ersten freien Namen.

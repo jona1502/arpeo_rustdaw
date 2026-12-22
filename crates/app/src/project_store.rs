@@ -112,6 +112,10 @@ impl FileStore {
                 }
                 for sub in [AUDIO_FILES, BACKUP, BOUNCED_FILES] {
                     for file in files_below(&from.join(sub)).map_err(io)? {
+                        // Eine laufende Sicherung benennt ihre Nebendatei gleich um.
+                        if backup::is_part(&file) {
+                            continue;
+                        }
                         place_below(transfer, &file, from, root, Mode::Link).map_err(io)?;
                     }
                 }
