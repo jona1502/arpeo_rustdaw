@@ -421,3 +421,11 @@ fn recording_blocks_replacing_the_project(cx: &mut TestAppContext) {
     assert_eq!(track_count(&shell, cx), 1);
     assert_eq!(store.state().started, 0);
 }
+
+#[gpui::test]
+fn another_project_starts_at_the_beginning(cx: &mut TestAppContext) {
+    let (shell, cx, _) = shell(cx);
+    shell.update(cx, |s, cx| s.seek(Tick(1920), cx));
+    command(&shell, cx, FileCommand::New);
+    shell.read_with(cx, |s, _| assert_eq!(s.state.position, Tick::ZERO));
+}
