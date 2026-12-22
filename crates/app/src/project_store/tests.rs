@@ -155,11 +155,11 @@ fn a_full_or_locked_target_keeps_everything() {
     let t = Tmp::new("locked");
     let (store, current, take) = session(&t);
     let audio = t.path("Song").join(AUDIO_FILES);
-    fs::create_dir_all(&audio).unwrap();
+    fs::create_dir_all(t.path("Song")).unwrap();
     fs::write(t.path("Song/Song.rustdaw"), b"alt").unwrap();
-    fs::set_permissions(&audio, fs::Permissions::from_mode(0o500)).unwrap();
+    // Eine Datei statt des Ordners scheitert auch als root, anders als entzogene Rechte.
+    fs::write(&audio, b"belegt").unwrap();
     let result = store.save(&request(&t.path("Song/Song.rustdaw"), None, &[&take]));
-    fs::set_permissions(&audio, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(result.is_err());
     assert_eq!(fs::read(t.path("Song/Song.rustdaw")).unwrap(), b"alt");
     assert_eq!(fs::read(&take).unwrap(), b"aufnahme");
@@ -316,6 +316,10 @@ fn files_stay_when_the_new_file_is_in_place_but_the_write_reports_an_error() {
     fs::create_dir(&root).unwrap();
     // Schreiben und Umbenennen gehen, erst das Sichern des Ordners scheitert (nicht lesbar).
     fs::set_permissions(&root, fs::Permissions::from_mode(0o300)).unwrap();
+    if fs::read_dir(&root).is_ok() {
+        eprintln!("übersprungen: root darf trotz entzogener Rechte alles");
+        return;
+    }
     let file = root.join("Song.rustdaw");
 
     let result = store.save(&request(&file, None, &[&take]));
