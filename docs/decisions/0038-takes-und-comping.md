@@ -89,6 +89,27 @@ Nachtrag `Take::lead` (Vorschlag, braucht wie jede Modelländerung beide Persone
 
 Takes selbst klingen nicht: eine Änderung nur an ihnen baut keinen neuen Plan. Wer Clips mit `comp_of` kopiert, verschiebt oder teilt (Oberfläche, Schritt 2 und 4), muss entscheiden, ob die Kopie zum Comp gehört.
 
+## Umgesetzt Schritte 2 bis 5
+
+**Undo (`ui`, `song/comp_edit.rs`).** `CompEdit` hält je betroffener Spur den Stand vorher und nachher (Gruppe mit Platz in `take_groups`, ihre Clips mit Platz in `clips`), dazu bei "Take als eigene Spur" die neue Spur. Ein Schritt ändert Gruppe und Clips zusammen, Zurücknehmen stellt Kennungen und Reihenfolge wieder her. Anders als oben skizziert hält er mehrere Spuren, damit eine Loop Aufnahme auf mehreren scharfen Spuren ein Schritt ist.
+
+**Aufnahme (`ui`, `song/loop_takes.rs`, `song/record_takes.rs`).** Die Planung liegt wie `plan_recording` in `ui`, nicht in `app`.
+
+* Die Datei läuft über den Sprung am Schleifenende durch. Der erste Sprung liegt `Schleifenende - Start - Latenz` hinter dem Dateianfang, danach einer je Schleifenlänge, die Latenz zählt also nur einmal. Ein Test lässt die echte Engine ohne Gerät eine Schleife rendern und prüft, dass jeder Take an seinem Platz dasselbe spielt.
+* Ein Durchgang zählt ab 0,5 s (oder einem Viertel des Bereichs, wenn das kürzer ist), damit ein Stopp kurz nach dem Schleifenende nicht den Anfang des Comps überschreibt. Höchstens 256 Takes, bei mehr zählen die letzten.
+* Zählt nur der erste Durchgang, bleibt alles wie ohne Schleife (ein Clip). Zählt nur ein späterer, entsteht ein normaler Clip an seiner Stelle. Ab zwei zählenden entsteht je scharfer Audio Spur eine Gruppe, alle auf derselben Datei.
+* **Comp nach der Aufnahme:** der letzte Take. Wo er kein Material hat (angefangener letzter Durchgang, später erster), füllt der jüngste Take, der dort etwas hat. Stille gibt es nur, wo kein Take Material hat.
+* Punch: die Gruppe reicht über den Schnitt aus Schleife und Punch Bereich.
+* Springen während der Aufnahme, die Schleife aus- und einschalten oder ein anderer Bereich: keine Takes, sondern wie bisher ein Clip.
+
+**Bedienung (`ui`).** Take Zeilen unter der Spur, auf- und zuklappbar (Spur Menü "Takes zeigen", Fußzeile "Zuklappen", Zustand der Ansicht, nach einer Loop Aufnahme offen). Ein Klick in eine Zeile holt das Stück an dieser Stelle aus dem Take, ein Zug den gerasteten Bereich. Ein Zug unten an einer Grenze verschiebt sie, der Griff oben an der Grenze stellt die Überblendung ein. "Als Spur" legt eine Kopie der Spur (Fader, Effekte, Automation) mit nur diesem Take als normalem Clip darunter, die Gruppe bleibt. Ein gelöschter Take wird im Comp von den anderen gefüllt, mit dem letzten fällt die Gruppe samt Clips weg. "Comp auflösen" (Fußzeile oder Clip Menü) macht aus den abgeleiteten Clips normale.
+
+**Regel für Clips mit `comp_of`.** Sie werden nicht direkt bearbeitet: Verschieben, Kürzen, Teilen, Löschen, Blende, Gain, Name, Farbe, Ausrichten, Quantisieren und Dehnen werden abgelehnt, die Statuszeile nennt "Comp auflösen". Sonst ginge die Änderung beim nächsten Comp Schritt verloren, und stilles Auflösen hätte die Takes unbemerkt abgekoppelt. Kopieren, Duplizieren und Einfügen gehen, die Kopie ist ein normaler Clip (`comp_of = None`). Die ganze Spur duplizieren behält die Gruppen mit neuen Kennungen, verschieben lässt sie, wie sie sind, löschen nimmt sie mit. Einfrieren ändert keine Clips, die eingefrorene Spur spielt ihr Comp.
+
+**Grenzen.** Eine zweite Loop Aufnahme an derselben Stelle legt eine zweite Gruppe an, beide klingen übereinander (wie zwei normale Aufnahmen auch), sie hängt ihre Takes nicht an die erste. Ein Edit, der im Modus Shuffle Clips eines Comps nachrücken ließe, und jeder gemeinsame Edit, zu dem einer davon gehört, werden ganz abgelehnt. Ausschneiden legt den Clip in die Zwischenablage, lässt ihn aber stehen.
+
+**Offen.** Viele kurze Stücke bedeuten viele Ströme (nicht gemessen). Ein Tempowechsel innerhalb der Schleife macht die Offsets im Comp leicht ungenau (sie sind über das Verhältnis des Bereichs gerechnet). Wartet die Wiedergabe nach dem Start (Einzähler, noch ladende Dateien), läuft die Aufnahmedatei schon, die Aufnahme liegt um diese Zeit daneben, auch ohne Takes (bestand schon vorher). Der wachsende Clip während der Loop Aufnahme läuft über das Schleifenende hinaus.
+
 ## Folgen
 
 ### Zurückwärts Kompatibilität
