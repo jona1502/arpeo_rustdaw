@@ -16,6 +16,7 @@ pub mod lane_rows_view;
 pub mod master_row;
 pub mod master_row_view;
 pub mod new_track;
+pub mod pads;
 pub mod page_logic;
 pub mod peak_levels;
 pub mod playhead;
