@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::delay_line::{Line, Tap};
-use crate::delay_removed::Removed;
+use crate::delay_removed::{Exit, Removed};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{MAX_SENDS, Plan};
 use crate::plan_mix::PLAN_MIX_TRACKS;
@@ -346,9 +346,21 @@ impl Compensation {
         i >= self.mixed && self.removed.draining(self.slot_of(i))
     }
 
-    /// Ausgang der geloeschten Spur auf Index `i`, `None` fuer die Summe.
-    pub(crate) fn removed_output(&self, i: usize) -> Option<usize> {
-        self.removed.output(self.slot_of(i), |s| self.index_of(s))
+    /// Ausgang der geloeschten Spur auf Index `i`.
+    pub(crate) fn removed_output(&self, i: usize) -> Exit {
+        self.removed.output(
+            self.slot_of(i),
+            |s| self.index_of(s),
+            |s| {
+                self.removed_range()
+                    .find(|&g| self.slot_of(g) == s && self.removed.draining(s))
+            },
+        )
+    }
+
+    /// Verbleibende Frames der Ausblendung auf Index `i`, danach um `n` weniger.
+    pub(crate) fn take_fade(&mut self, i: usize, n: usize) -> u32 {
+        self.removed.take_fade(self.slot_of(i), n)
     }
 
     /// Sends der geloeschten Spur auf Index `i`: Ziel und Abgriff vor dem Fader.
@@ -360,6 +372,7 @@ impl Compensation {
     pub(crate) fn finish_removed(&mut self, i: usize) {
         let s = self.slot_of(i);
         self.removed.set_draining(s, false);
+        self.removed.lose_target(s);
         self.reset_slot(s);
     }
 
@@ -448,16 +461,35 @@ impl Compensation {
         for (used, &now) in self.used.iter_mut().zip(taken.iter()) {
             *used = now;
         }
-        let mut next = mixed;
-        for s in 0..PLAN_MIX_TRACKS {
-            let gone = !taken.get(s).copied().unwrap_or(true)
+        // Uebernimmt eine Spur des Plans den Platz einer ausspielenden, ist diese als Ziel weg.
+        for (s, &planned) in taken.iter().enumerate() {
+            if planned && self.removed.draining(s) {
+                self.removed.lose_target(s);
+            }
+        }
+        let vanished = |s: usize| {
+            !taken.get(s).copied().unwrap_or(true)
                 && (self.used_was.get(s).copied().unwrap_or(false) || self.removed.draining(s))
-                && self.holds(s);
+        };
+        let mut gone: [bool; PLAN_MIX_TRACKS] =
+            std::array::from_fn(|s| vanished(s) && self.holds(s));
+        let depth = self.removed.keep_targets(&mut gone, vanished);
+        for (s, &gone) in gone.iter().enumerate() {
             self.removed.set_draining(s, gone);
-            if gone && let (Some(slot), Some(used)) = (self.slot.get_mut(next), taken.get_mut(s)) {
-                *slot = s;
-                *used = true;
-                next += 1;
+        }
+        // Quellen vor ihren Zielen: so liegt ihr Signal im Bus, bevor das Ziel ihn ausspielt.
+        let mut next = mixed;
+        let deepest = depth.iter().copied().max().unwrap_or(0);
+        for level in (0..=deepest).rev() {
+            for (s, (&gone, &at)) in gone.iter().zip(depth.iter()).enumerate() {
+                if gone
+                    && at == level
+                    && let (Some(slot), Some(used)) = (self.slot.get_mut(next), taken.get_mut(s))
+                {
+                    *slot = s;
+                    *used = true;
+                    next += 1;
+                }
             }
         }
         for (i, slot) in self.slot.iter_mut().enumerate().skip(next) {

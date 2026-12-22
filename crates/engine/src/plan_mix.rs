@@ -96,7 +96,9 @@
 //! der Wert zur Kurve (die Effekte glaetten selbst).
 
 use crate::delay_comp::{Compensation, Feed};
+use crate::delay_removed::Exit;
 use crate::engine::PARAM_RAMP_MS;
+use crate::engine::PLAN_FADE_FRAMES;
 use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
@@ -278,6 +280,8 @@ pub(crate) struct PlanMixer {
     faders_was: Box<[(Ramp, Ramp)]>,
     send_ramps_was: Box<[(Ramp, Ramp)]>,
     content_was: Box<[bool]>,
+    sweep_was: Box<[Option<Sweep>]>,
+    gates_was: Box<[Ramp]>,
     /// Ob gerade die Ausblendung eines alten Plans mischt, siehe [`PlanMixer::mix_old_plan`].
     old_plan: bool,
     /// Ob Plan oder Ketten sich geaendert haben und [`PlanMixer::update_latency`] neu rechnen muss.
@@ -350,6 +354,8 @@ impl PlanMixer {
             ]
             .into_boxed_slice(),
             content_was: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
+            sweep_was: vec![None; PLAN_MIX_TRACKS].into_boxed_slice(),
+            gates_was: vec![Ramp::new(1.0, ramp); PLAN_MIX_TRACKS].into_boxed_slice(),
         }
     }
 
@@ -640,6 +646,8 @@ impl PlanMixer {
             comp.follow(&mut self.faders, &mut self.faders_was, 1);
             comp.follow(&mut self.send_ramps, &mut self.send_ramps_was, MAX_SENDS);
             comp.follow(&mut self.content, &mut self.content_was, 1);
+            comp.follow(&mut self.sweep, &mut self.sweep_was, 1);
+            comp.follow(&mut self.gates, &mut self.gates_was, 1);
         }
         (self.comp.longest(), self.comp.saturated())
     }
@@ -1072,6 +1080,8 @@ impl PlanMixer {
             faders_was: _,
             send_ramps_was: _,
             content_was: _,
+            sweep_was: _,
+            gates_was: _,
         } = self;
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
@@ -1122,11 +1132,14 @@ impl PlanMixer {
                 ) else {
                     continue; // kann nicht vorkommen
                 };
+                // Fuehrte eine Lane die Spur, steckt ihr Mute und Solo nur im Tor.
+                let lane = sweep.get(i).is_some_and(Option::is_some);
                 drain_removed(
                     comp,
                     &ctx,
                     target,
                     (fl, fr),
+                    gates.get_mut(i).filter(|_| lane),
                     ramps,
                     bus_l,
                     bus_r,
@@ -1641,13 +1654,16 @@ fn delayed_sends(
 }
 
 /// Spielt eine geloeschte Spur ein Stueck weit aus ihren Leitungen aus, mit ihrem letzten Weg
-/// (`target` und `ctx`). Im Bus liegt hoechstens noch die Ausblendung des alten Plans.
+/// (`target` und `ctx`). Im Bus liegt hoechstens noch die Ausblendung des alten Plans, dazu bei
+/// einer geloeschten Gruppe, was ihre Mitglieder noch ausblenden. `gate` ist das Tor von Mute und
+/// Solo, falls eine Lane die Spur fuehrte.
 #[allow(clippy::too_many_arguments)]
 fn drain_removed(
     comp: &mut Compensation,
     ctx: &SendCtx<'_>,
-    target: Option<usize>,
+    target: Exit,
     (fl, fr): (&mut Ramp, &mut Ramp),
+    mut gate: Option<&mut Ramp>,
     ramps: &mut [(Ramp, Ramp)],
     bus_l: &mut [f32],
     bus_r: &mut [f32],
@@ -1672,8 +1688,9 @@ fn drain_removed(
     }
     if tail && let (Some(l), Some(r)) = (bus_at(bus_l, i, n), bus_at(bus_r, i, n)) {
         for (l, r) in l.iter_mut().zip(r.iter_mut()) {
-            *l *= fl.tick();
-            *r *= fr.tick();
+            let g = gate.as_deref_mut().map_or(1.0, Ramp::tick);
+            *l *= fl.tick() * g;
+            *r *= fr.tick() * g;
         }
     }
     let post = {
@@ -1683,13 +1700,13 @@ fn drain_removed(
         comp.feed(i, false, |k| ctx.pre(k), signal, n)
     };
     match (target, post) {
-        (_, Feed::Nothing) => {}
-        (None, Feed::Direct) => {
+        (Exit::Dropped, _) | (_, Feed::Nothing) => {}
+        (Exit::Master, Feed::Direct) => {
             if let (Some(l), Some(r)) = (bus_l.get(at..at + n), bus_r.get(at..at + n)) {
                 add_into(l, r, out_l, out_r);
             }
         }
-        (Some(b), Feed::Direct) => {
+        (Exit::Bus(b), Feed::Direct) => {
             claim(bus_l, bus_r, used, content, b);
             if let (Some((sl, dl)), Some((sr, dr))) =
                 (split_pair(bus_l, i, b, n), split_pair(bus_r, i, b, n))
@@ -1697,13 +1714,35 @@ fn drain_removed(
                 add_into(sl, sr, dl, dr);
             }
         }
-        (None, Feed::Delayed) => {
+        (Exit::Master, Feed::Delayed) => {
             comp.read_out(i, n, |k, l, r| add_frame(out_l, out_r, k, l, r));
         }
-        (Some(b), Feed::Delayed) => {
+        (Exit::Bus(b), Feed::Delayed) => {
             claim(bus_l, bus_r, used, content, b);
             if let (Some(dl), Some(dr)) = (bus_at(bus_l, b, n), bus_at(bus_r, b, n)) {
                 comp.read_out(i, n, |k, l, r| add_frame(dl, dr, k, l, r));
+            }
+        }
+        (Exit::Fading(b), Feed::Direct) => {
+            let fade = comp.take_fade(i, n);
+            claim(bus_l, bus_r, used, content, b);
+            if let (Some((sl, dl)), Some((sr, dr))) =
+                (split_pair(bus_l, i, b, n), split_pair(bus_r, i, b, n))
+            {
+                for (k, (&l, &r)) in sl.iter().zip(sr.iter()).enumerate() {
+                    let g = fade_gain(fade, k);
+                    add_frame(dl, dr, k, l * g, r * g);
+                }
+            }
+        }
+        (Exit::Fading(b), Feed::Delayed) => {
+            let fade = comp.take_fade(i, n);
+            claim(bus_l, bus_r, used, content, b);
+            if let (Some(dl), Some(dr)) = (bus_at(bus_l, b, n), bus_at(bus_r, b, n)) {
+                comp.read_out(i, n, |k, l, r| {
+                    let g = fade_gain(fade, k);
+                    add_frame(dl, dr, k, l * g, r * g);
+                });
             }
         }
     }
@@ -1715,6 +1754,11 @@ fn drain_removed(
     if pre == Feed::Nothing && post == Feed::Nothing {
         comp.finish_removed(i);
     }
+}
+
+/// Faktor der Ausblendung im Frame `k` eines Stuecks, das mit `left` verbleibenden Frames beginnt.
+fn fade_gain(left: u32, k: usize) -> f32 {
+    left.saturating_sub(k as u32) as f32 / PLAN_FADE_FRAMES as f32
 }
 
 /// Faktor links und rechts eines Sends: Balance. Die Mitte gibt auf beiden Seiten genau `level`
