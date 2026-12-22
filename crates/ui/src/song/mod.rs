@@ -32,6 +32,7 @@ pub mod sends;
 pub mod slot_widgets;
 pub mod stretch;
 pub mod take_rows;
+pub mod take_rows_view;
 pub mod track_actions;
 pub mod track_keys;
 pub mod track_layout;

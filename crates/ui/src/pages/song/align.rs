@@ -110,7 +110,9 @@ impl SongPage {
         if clips.is_empty() {
             clips.extend(self.selected.map(|(_, clip)| clip));
         }
-        cx.emit(SongEvent::AlignRequest(clips));
+        if !self.refuse_comp_clips(&clips, cx) {
+            cx.emit(SongEvent::AlignRequest(clips));
+        }
     }
 
     /// Richtet die Clips nach ihren Schlägen aus (Tempo `bpm`) und wendet den Edit an, ohne ihn

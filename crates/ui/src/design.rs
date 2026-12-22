@@ -59,6 +59,10 @@ pub const TEMPO_PAD: f32 = 7.0;
 pub const LANE_ROW_H: f32 = 64.0;
 /// Höhe der Zeile "+ Lane" unter den Automation Zeilen einer Spur.
 pub const LANE_ADD_ROW_H: f32 = 28.0;
+/// Höhe der Zeile eines Takes (ADR 0038), Spurliste und Zeitleiste gleich.
+pub const TAKE_ROW_H: f32 = 40.0;
+/// Höhe der Fußzeile unter den Takes einer Gruppe.
+pub const TAKE_FOOT_H: f32 = 26.0;
 /// Rand oben und unten um die Kurve einer Automation Zeile.
 pub const LANE_PAD: f32 = 8.0;
 /// Lücke zwischen zwei Sektionsblöcken (Entwurf: Block endet bei x=864, nächster beginnt 866).

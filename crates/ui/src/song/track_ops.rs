@@ -517,6 +517,10 @@ pub enum TrackMenuItem {
     ShowAutomation,
     /// Die Automation Zeilen unter der Spur verbergen.
     HideAutomation,
+    /// Die Take Zeilen unter der Spur aufklappen (ADR 0038).
+    ShowTakes,
+    /// Die Take Zeilen zuklappen.
+    HideTakes,
 }
 
 impl TrackMenuItem {
@@ -534,7 +538,22 @@ impl TrackMenuItem {
             Self::Unfreeze => "Auftauen",
             Self::ShowAutomation => "Automation zeigen",
             Self::HideAutomation => "Automation verbergen",
+            Self::ShowTakes => "Takes zeigen",
+            Self::HideTakes => "Takes verbergen",
         }
+    }
+
+    /// Hängt für eine Spur mit Takes den Eintrag zum Auf- oder Zuklappen an. `shown`: `None`
+    /// ohne Takes, sonst ob die Zeilen gerade offen sind.
+    pub fn with_takes(mut items: Vec<TrackMenuItem>, shown: Option<bool>) -> Vec<TrackMenuItem> {
+        if let Some(shown) = shown {
+            items.push(if shown {
+                Self::HideTakes
+            } else {
+                Self::ShowTakes
+            });
+        }
+        items
     }
 
     /// Die Einträge des Menüs einer Spur: die drei festen, die Einstellungen und je nach Zustand

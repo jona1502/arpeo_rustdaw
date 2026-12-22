@@ -42,7 +42,8 @@ use gpui::{
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::{
-    AutoLane, ClipId, LaneId, Project, Rgb, SectionId, TakeGroup, TakeGroupId, Tick, TrackId,
+    AutoLane, ClipId, LaneId, Project, Rgb, SectionId, TakeGroup, TakeGroupId, TakeId, Tick,
+    TrackId,
 };
 use rustdaw_protocol::Event;
 
@@ -445,6 +446,8 @@ pub struct TimelineView {
     lane_sel: Option<(LaneId, Vec<Tick>)>,
     /// Laufender Zug in einer Automation Zeile.
     lane_drag: Option<autolane::LaneDrag>,
+    /// Zug in einer Take Zeile (ADR 0038).
+    take_drag: Option<takes::TakeGesture>,
     /// Wert unter dem Zeiger in einer Automation Zeile.
     lane_hover: Option<(LaneId, LaneTip)>,
     /// Lanes mit laufender Aufnahme samt der neuen Strecke (Vorschau, nicht im Projekt).
@@ -567,6 +570,7 @@ impl TimelineView {
             master_lane_h: 0.0,
             lane_sel: None,
             lane_drag: None,
+            take_drag: None,
             lane_hover: None,
             lane_recording: Vec::new(),
             tempo_on: false,
@@ -638,6 +642,7 @@ impl TimelineView {
     /// Ereignis.
     pub fn set_project(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         self.drag.cancel();
+        self.take_drag = None;
         self.tempo_drag = None;
         self.marker_drag = None;
         self.lane_drag = None;
@@ -1092,9 +1097,15 @@ impl TimelineView {
             || self.loop_drag.is_some()
             || self.tempo_drag.is_some()
             || self.lane_drag.is_some()
+            || self.take_drag.is_some()
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.take_drag.is_some() {
+            self.sync_width();
+            self.on_take_move(event, cx);
+            return;
+        }
         if self.lane_drag.is_some() {
             self.sync_width();
             self.on_lane_move(event, cx);
@@ -1185,7 +1196,8 @@ impl TimelineView {
                 y,
             )
             .is_some_and(|(_, _, zone)| zone != GrabZone::Body)
-            || self.loop_edge_at(x, y);
+            || self.loop_edge_at(x, y)
+            || self.take_edge_at(x, y);
         let gain_hover = self.update_gain_hover(x, y);
         let fade_hover = self.update_fade_hover(x, y);
         let chord_hover = self.update_chord_hover(x, y);
@@ -1199,6 +1211,10 @@ impl TimelineView {
     /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Strg beim Loslassen
     /// macht aus dem Verschieben eine Kopie.
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.take_drag.is_some() {
+            self.finish_take_drag(event, cx);
+            return;
+        }
         if self.lane_drag.is_some() {
             self.finish_lane_drag(event.modifiers.shift, cx);
             return;
@@ -1427,6 +1443,14 @@ impl TimelineView {
             && let Some(id) = self.marker_at(x, y)
         {
             self.on_marker_down(id, x, event.click_count, window, cx);
+            cx.notify();
+            return;
+        }
+        // Eine Take Zeile ändert das Comp. Radierer und Schere gelten nur Clips.
+        if !matches!(self.tool, Tool::Eraser | Tool::Scissors)
+            && let Some(row) = self.take_row_at(y)
+        {
+            self.on_take_down(row, x, y);
             cx.notify();
             return;
         }
@@ -1995,7 +2019,15 @@ impl TimelineView {
                 self.quantize_clips(&clips, cx);
             }
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
-            ClipMenuItem::DissolveComp => {}
+            ClipMenuItem::DissolveComp => {
+                let found = self.project.tracks.iter().find_map(|t| {
+                    let group = t.clips.iter().find(|c| c.id == clip)?.comp_of?;
+                    Some((t.id, group))
+                });
+                if let Some((track, group)) = found {
+                    cx.emit(TimelineEvent::DissolveComp { track, group });
+                }
+            }
             ClipMenuItem::Copy if multi => self.copy_selection(),
             ClipMenuItem::Copy => self.copy_to_clipboard(&[clip]),
             ClipMenuItem::Cut if multi => self.cut_selection(cx),
@@ -2104,6 +2136,7 @@ impl Render for TimelineView {
             chords: self.chord_input(),
             tempo: self.tempo_input(),
             lanes: self.lane_input(),
+            comp_preview: self.comp_preview(),
             frozen: self.frozen.clone(),
         };
         let t = self.theme;

@@ -241,6 +241,9 @@ pub fn menu_items(
         items.push(ClipMenuItem::AlignToBeat);
         items.push(ClipMenuItem::StretchToTempo);
     }
+    if c.comp_of.is_some() {
+        items.push(ClipMenuItem::DissolveComp);
+    }
     items.push(ClipMenuItem::Delete);
     items
 }
@@ -555,7 +558,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn only_a_comp_clip_offers_to_dissolve() {
         let mut p = Project::new("t");
         let id = p.next_track_id();

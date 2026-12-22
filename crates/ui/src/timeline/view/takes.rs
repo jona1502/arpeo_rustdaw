@@ -1,6 +1,160 @@
-//! Die Take Zeilen in der Zeitleiste (ADR 0038).
+//! Die Take Zeilen in der Zeitleiste (ADR 0038): ein Klick oder Zug holt einen Bereich des Takes
+//! ins Comp, ein Zug an einer Grenze verschiebt sie, der Griff oben daran stellt die
+//! Überblendung. Die Regeln stehen ohne gpui in [`crate::timeline::takelane`].
 
 use super::*;
+use crate::song::comp_actions::group_fade;
+use crate::song::take_rows::is_take_row;
+use crate::timeline::looprange::snap_tick;
+use crate::timeline::takelane::{SLOP_PX, TakeDrag, TakeHit, take_hit};
+
+/// Ein laufender Zug in einer Take Zeile.
+pub(super) struct TakeGesture {
+    /// Die Spur der Gruppe (nicht die Platzhalter Spur).
+    track: TrackId,
+    /// Die Gruppe beim Drücken.
+    group: TakeGroup,
+    /// Der Take der Zeile.
+    take: TakeId,
+    /// Der Zug.
+    drag: TakeDrag,
+    /// x beim Drücken.
+    down_x: f32,
+    /// Die Gruppe, wie sie beim Loslassen wäre.
+    preview: Arc<TakeGroup>,
+}
+
+/// Eine Take Zeile unter dem Zeiger.
+pub(super) struct TakeRowHit {
+    /// Die Spur der Gruppe.
+    track: TrackId,
+    /// Die ganze Gruppe.
+    group: TakeGroup,
+    /// Der Take der Zeile.
+    take: TakeId,
+    /// Oberkante der Zeile.
+    top: f32,
+}
+
+impl TimelineView {
+    /// Die Take Zeile bei `y`, `None` außerhalb (auch in der Fußzeile).
+    pub(super) fn take_row_at(&self, y: f32) -> Option<TakeRowHit> {
+        let header = self.header_h();
+        if !y.is_finite() || y < header {
+            return None;
+        }
+        let index = row_at(
+            y - header,
+            self.project.tracks.len(),
+            &*self.rows,
+            self.scroll_y,
+        )?;
+        let row = self.project.tracks.get(index)?;
+        if !is_take_row(row.id) {
+            return None;
+        }
+        let shown = row.take_groups.first()?;
+        let take = shown.takes.first()?.id;
+        let (track, group) = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| !is_take_row(t.id))
+            .find_map(|t| {
+                t.take_groups
+                    .iter()
+                    .find(|g| g.id == shown.id)
+                    .map(|g| (t.id, g.clone()))
+            })?;
+        Some(TakeRowHit {
+            track,
+            group,
+            take,
+            top: header + row_top(index, &*self.rows, self.scroll_y),
+        })
+    }
+
+    /// Ob bei `(x, y)` eine Grenze oder ein Griff liegt (für den Zeiger).
+    pub(super) fn take_edge_at(&self, x: f32, y: f32) -> bool {
+        self.take_row_at(y).is_some_and(|row| {
+            matches!(
+                take_hit(&row.group, &self.viewport, x, y - row.top),
+                Some(TakeHit::Edge { .. } | TakeHit::Crossfade { .. })
+            )
+        })
+    }
+
+    /// Ein Druck in einer Take Zeile.
+    pub(super) fn on_take_down(&mut self, row: TakeRowHit, x: f32, y: f32) {
+        let Some(hit) = take_hit(&row.group, &self.viewport, x, y - row.top) else {
+            return;
+        };
+        let tick = self.viewport.x_to_tick(f64::from(x));
+        let drag = TakeDrag::begin(&row.group, hit, tick);
+        self.take_drag = Some(TakeGesture {
+            track: row.track,
+            preview: Arc::new(row.group.clone()),
+            group: row.group,
+            take: row.take,
+            drag,
+            down_x: x,
+        });
+    }
+
+    /// Rechnet die Vorschau des Zugs.
+    fn preview_take_drag(&mut self, x: f32, alt: bool) {
+        let tick = self.viewport.x_to_tick(f64::from(x));
+        let snap = self.edit_mode.clip_snap(self.snap, alt);
+        let project = self.project.clone();
+        let Some(gesture) = self.take_drag.as_mut() else {
+            return;
+        };
+        let far = (x - gesture.down_x).abs() > SLOP_PX;
+        gesture.drag.update(tick, far);
+        let fade = group_fade(&project, &gesture.group);
+        gesture.preview = Arc::new(gesture.drag.apply(
+            &gesture.group,
+            gesture.take,
+            |t| snap_tick(&project, snap, t),
+            fade,
+            fade,
+        ));
+    }
+
+    pub(super) fn on_take_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            // Die Taste wurde außerhalb losgelassen, ohne dass wir es erfuhren.
+            self.take_drag = None;
+            cx.notify();
+            return;
+        }
+        let (x, _) = self.local(event.position);
+        self.preview_take_drag(x, event.modifiers.alt);
+        cx.notify();
+    }
+
+    /// Beendet den Zug und meldet die neue Gruppe, falls sich etwas geändert hat.
+    pub(super) fn finish_take_drag(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let (x, _) = self.local(event.position);
+        self.preview_take_drag(x, event.modifiers.alt);
+        let Some(gesture) = self.take_drag.take() else {
+            return;
+        };
+        if *gesture.preview != gesture.group {
+            cx.emit(TimelineEvent::Comp {
+                track: gesture.track,
+                group: Box::new((*gesture.preview).clone()),
+                kind: gesture.drag.kind(),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Das Comp der Vorschau, für den Zeichner.
+    pub(super) fn comp_preview(&self) -> Option<Arc<TakeGroup>> {
+        self.take_drag.as_ref().map(|g| g.preview.clone())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -119,7 +273,6 @@ mod tests {
     // Zeile 0 ist die Spur, 1 und 2 sind die Takes.
 
     #[gpui::test]
-    #[ignore = "implemented in next commit"]
     fn a_click_in_a_take_row_takes_the_piece_from_that_take(cx: &mut TestAppContext) {
         let (view, cx, events) = open(cx);
         let spot = at(&view, cx, 1, 7000, 25.0);
@@ -131,7 +284,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "implemented in next commit"]
     fn a_drag_in_a_take_row_takes_the_range(cx: &mut TestAppContext) {
         let (view, cx, events) = open(cx);
         let from = at(&view, cx, 2, 2880, 25.0);
@@ -146,7 +298,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "implemented in next commit"]
     fn dragging_a_boundary_moves_it_and_the_handle_above_changes_the_fade(cx: &mut TestAppContext) {
         let (view, cx, events) = open(cx);
         let from = at(&view, cx, 1, 5760, 30.0);
@@ -164,7 +315,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore = "implemented in next commit"]
     fn the_footer_row_and_an_unchanged_click_report_nothing(cx: &mut TestAppContext) {
         let (view, cx, events) = open(cx);
         // Zeile 3 ist die Fußzeile, der Klick auf den schon gewählten Take ändert nichts.

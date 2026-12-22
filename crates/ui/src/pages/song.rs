@@ -38,6 +38,7 @@ use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
 use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
+use crate::song::comp_guard::{admit, admit_group};
 use crate::song::demo::{demo_project, empty_project, loaded};
 use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
@@ -1734,6 +1735,7 @@ impl SongPage {
             TrackMenuItem::ShowAutomation | TrackMenuItem::HideAutomation => {
                 self.toggle_lanes(track, cx);
             }
+            TrackMenuItem::ShowTakes | TrackMenuItem::HideTakes => self.toggle_takes(track, cx),
         }
         cx.notify();
     }
@@ -2089,9 +2091,17 @@ impl SongPage {
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 cx.emit(SongEvent::DetectTempo(path));
             }
-            TimelineEvent::AlignClips { clips } => cx.emit(SongEvent::AlignRequest(clips.clone())),
-            TimelineEvent::Comp { .. } | TimelineEvent::DissolveComp { .. } => {}
+            TimelineEvent::AlignClips { clips } => {
+                if !self.refuse_comp_clips(clips, cx) {
+                    cx.emit(SongEvent::AlignRequest(clips.clone()));
+                }
+            }
+            TimelineEvent::Comp { track, group, kind } => self.on_comp(*track, group, *kind, cx),
+            TimelineEvent::DissolveComp { track, group } => self.dissolve_comp(*track, *group, cx),
             TimelineEvent::StretchClip { clip } => {
+                if self.refuse_comp_clips(&[*clip], cx) {
+                    return;
+                }
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 let name = clip_name(&self.project, *clip);
                 cx.emit(SongEvent::StretchRequest {
@@ -2126,6 +2136,11 @@ impl SongPage {
             // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
             // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
             TimelineEvent::Edit(edit) => {
+                let mut edit = edit.clone();
+                if !admit(&mut edit) {
+                    self.refuse_comp_edit(cx);
+                    return;
+                }
                 edit.reserve_ids(&mut self.project);
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ClipEdit(edit.clone()));
@@ -2133,6 +2148,11 @@ impl SongPage {
             }
             TimelineEvent::PasteRequest => self.paste_clips(cx),
             TimelineEvent::GroupEdit(edit) => {
+                let mut edit = edit.clone();
+                if !admit_group(&mut edit) {
+                    self.refuse_comp_edit(cx);
+                    return;
+                }
                 edit.reserve_ids(&mut self.project);
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ClipGroupEdit(edit.clone()));
@@ -2254,8 +2274,9 @@ impl Render for SongPage {
                 let frozen = self.is_frozen(track);
                 let blocked = !frozen && self.freeze_blocker(track).is_some();
                 let lanes = self.lanes_shown.contains(track);
+                let takes = self.takes_menu_state(track);
                 Some(track_manage_view::context_menu(
-                    at, frozen, blocked, lanes, &t, cx,
+                    at, frozen, blocked, lanes, takes, &t, cx,
                 ))
             }
             _ => None,

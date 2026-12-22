@@ -123,7 +123,6 @@ fn only_hints(events: &Events) -> bool {
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn direct_edits_of_a_comp_clip_are_refused_with_a_hint(cx: &mut TestAppContext) {
     let (page, cx, events) = page(cx);
     let before = current(&page, cx);
@@ -148,7 +147,6 @@ fn direct_edits_of_a_comp_clip_are_refused_with_a_hint(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn a_duplicate_of_a_comp_clip_is_a_normal_clip(cx: &mut TestAppContext) {
     let (page, cx, _) = page(cx);
     let mut copy = derived(&current(&page, cx));
@@ -172,7 +170,6 @@ fn a_duplicate_of_a_comp_clip_is_a_normal_clip(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn a_comp_change_from_the_lanes_is_one_step_and_reverts(cx: &mut TestAppContext) {
     let (page, cx, events) = page(cx);
     let before = current(&page, cx);
@@ -196,7 +193,6 @@ fn a_comp_change_from_the_lanes_is_one_step_and_reverts(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn dissolve_from_the_clip_menu_keeps_the_clips(cx: &mut TestAppContext) {
     let (page, cx, events) = page(cx);
     let before = current(&page, cx);
@@ -214,7 +210,6 @@ fn dissolve_from_the_clip_menu_keeps_the_clips(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn the_take_lanes_open_and_close_without_a_history_step(cx: &mut TestAppContext) {
     let (page, cx, events) = page(cx);
     let rows = |page: &Entity<SongPage>, cx: &mut VisualTestContext| {
@@ -234,7 +229,6 @@ fn the_take_lanes_open_and_close_without_a_history_step(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn a_loop_recording_adds_the_takes_in_one_step_and_opens_the_lanes(cx: &mut TestAppContext) {
     let (page, cx, events) = page(cx);
     let before = current(&page, cx);

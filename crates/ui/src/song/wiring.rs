@@ -12,6 +12,7 @@ use rustdaw_model::{AutoLane, ClipId, Project, Rgb, Tick, Track, TrackId, TrackK
 use rustdaw_protocol::Event;
 
 use super::lane_rows::LanesShown;
+use super::take_rows::{TAKE_ROW_ID_BASE, TakeRow, is_take_row, take_row_track};
 use super::track_list::{ListRow, list_rows_with};
 use crate::chrome::time_display::step_to_tick;
 use crate::design::{HEADER_H, RULER_H, TRACK_HEADER_H};
@@ -53,7 +54,7 @@ pub const LANE_ROW_ID_BASE: u32 = 0xFFFF_0000;
 /// Ob `id` zu einer Platzhalter Spur der Zeitleiste gehört: der Zeile "+ Spur" oder einer
 /// Automation Zeile (auch "+ Lane"). Keine davon ist eine Spur des Projekts.
 pub fn is_placeholder(id: TrackId) -> bool {
-    id == GAP_TRACK_ID || is_lane_row(id)
+    id == GAP_TRACK_ID || is_lane_row(id) || is_take_row(id)
 }
 
 /// Ob `id` zu einer Automation Zeile oder der Zeile "+ Lane" gehört.
@@ -71,6 +72,12 @@ pub fn ordered_project(project: &Project, shown: &LanesShown) -> Project {
     // die Spuren in Listenreihenfolge neu legen.
     let mut ordered = project.clone();
     let mut lane_rows = 0_u32;
+    let mut take_count = 0_u32;
+    let mut next_take_row = || {
+        let id = TrackId(TAKE_ROW_ID_BASE + take_count);
+        take_count += 1;
+        id
+    };
     let mut next_id = || {
         let id = TrackId(LANE_ROW_ID_BASE + lane_rows);
         lane_rows += 1;
@@ -81,6 +88,19 @@ pub fn ordered_project(project: &Project, shown: &LanesShown) -> Project {
         .filter_map(|row| match row {
             ListRow::Track(track) => Some(track.clone()),
             ListRow::AddTrack => Some(gap_track()),
+            ListRow::Take { track, group, take } => Some(take_row_track(
+                next_take_row(),
+                track,
+                TakeRow {
+                    group,
+                    take: Some(take),
+                },
+            )),
+            ListRow::TakeFooter { track, group } => Some(take_row_track(
+                next_take_row(),
+                track,
+                TakeRow { group, take: None },
+            )),
             ListRow::Lane { track, lane } => Some(lane_row_track(next_id(), track, Some(lane))),
             ListRow::AddLane(track) => Some(lane_row_track(next_id(), track, None)),
             ListRow::MasterLane(lane) => Some(master_row_track(next_id(), Some(lane))),
@@ -714,6 +734,9 @@ mod tests {
                     assert_eq!(Some(t.id), owner);
                     assert_eq!(h, LANE_ADD_ROW_H);
                 }
+                ListRow::Take { .. } | ListRow::TakeFooter { .. } => {
+                    panic!("ohne aufgeklappte Takes keine Zeile")
+                }
                 ListRow::AddTrack | ListRow::AddSend => assert_eq!(h, TRACK_ROW_H),
             }
         }
@@ -818,5 +841,68 @@ mod tests {
         assert_eq!(nearest_gap(drums_block - 1.0, &blocks, rows), 1);
         assert_eq!(nearest_gap(1.0, &blocks, rows), 0);
         assert_eq!(nearest_gap(drums_block + 1.0, &blocks, rows), 1);
+    }
+
+    #[test]
+    fn take_rows_have_a_timeline_row_at_the_same_height() {
+        use crate::design::{TAKE_FOOT_H, TAKE_ROW_H};
+        use crate::song::track_layout::{Collapsed, row_layout, track_blocks};
+        use crate::timeline::rows::RowHeights;
+        use rustdaw_model::{AssetId, Take, TakeGroup};
+        let mut p = mixed();
+        let id = p.next_take_group_id();
+        let takes = (0..2)
+            .map(|i| Take {
+                id: p.next_take_id(),
+                name: format!("Take {}", i + 1),
+                asset: AssetId(0),
+                offset: Tick::ZERO,
+                lead: Tick::ZERO,
+                length: Tick(100),
+                gain_db: 0.0,
+            })
+            .collect();
+        p.tracks[0].take_groups.push(TakeGroup {
+            id,
+            start: Tick::ZERO,
+            length: Tick(100),
+            takes,
+            comp: Vec::new(),
+        });
+        let mut shown = LanesShown::default();
+        let closed = ordered_project(&p, &shown).tracks.len();
+        shown.show_takes(p.tracks[0].id);
+        let rows = list_rows_with(&p, &shown);
+        let ordered = ordered_project(&p, &shown);
+        let layout = row_layout(&p, &Collapsed::default(), &shown);
+        assert_eq!(
+            ordered.tracks.len(),
+            closed + 3,
+            "zwei Takes und die Fußzeile"
+        );
+        assert_eq!(ordered.tracks.len() + TRAILING_ROWS, rows.len());
+        for (i, (row, o)) in rows.iter().zip(&ordered.tracks).enumerate() {
+            let h = (&layout).height(i);
+            match row {
+                ListRow::Take { track, take, .. } => {
+                    assert!(is_placeholder(o.id) && !is_lane_row(o.id), "Zeile {i}");
+                    assert_eq!(o.take_groups[0].takes, std::slice::from_ref(*take));
+                    assert_eq!((o.color, h), (track.color, TAKE_ROW_H));
+                }
+                ListRow::TakeFooter { group, .. } => {
+                    assert!(is_placeholder(o.id), "Zeile {i}");
+                    assert_eq!(o.take_groups[0].id, group.id);
+                    assert!(o.take_groups[0].takes.is_empty());
+                    assert_eq!(h, TAKE_FOOT_H);
+                }
+                _ => {}
+            }
+        }
+        // Beim Ziehen einer Spur gehören ihre Take Zeilen zu ihrem Block.
+        let blocks = track_blocks(&p, &Collapsed::default(), &shown);
+        assert_eq!(
+            (&blocks).height(0),
+            TRACK_ROW_H + 2.0 * TAKE_ROW_H + TAKE_FOOT_H
+        );
     }
 }

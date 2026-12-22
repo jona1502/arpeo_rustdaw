@@ -94,7 +94,6 @@ fn one_step(
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn dissolve_is_one_undo_step(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     one_step(&shell, cx, |page, track, group, _, cx| {
@@ -103,7 +102,6 @@ fn dissolve_is_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn deleting_a_take_is_one_undo_step(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     one_step(&shell, cx, |page, track, group, [_, second], cx| {
@@ -112,7 +110,6 @@ fn deleting_a_take_is_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn a_take_as_its_own_track_is_one_undo_step(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     one_step(&shell, cx, |page, track, group, [first, _], cx| {
@@ -121,7 +118,6 @@ fn a_take_as_its_own_track_is_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "implemented in next commit"]
 fn a_duplicated_track_keeps_its_own_group_in_one_step(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     one_step(&shell, cx, |page, track, _, _, cx| {
