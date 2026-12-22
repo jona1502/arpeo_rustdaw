@@ -646,13 +646,14 @@ fn take_groups_survive_the_round_trip() {
             name: "Take 1".into(),
             asset: AssetId(0),
             offset: Tick(0),
+            lead: Tick(120),
             length: Tick(3840),
             gain_db: f32::NEG_INFINITY,
         }],
         comp: vec![CompSegment {
             take,
-            start: Tick(960),
-            length: Tick(3840),
+            start: Tick(1080),
+            length: Tick(3720),
             fade_in: Tick(10),
             fade_out: Tick(20),
         }],
@@ -669,6 +670,17 @@ fn take_groups_survive_the_round_trip() {
     assert_eq!(loaded.repairs, []);
     assert_eq!(loaded.document, doc);
     assert_eq!(doc.project.tracks[0].clips[0].comp_of, Some(group));
+
+    // Eine Datei von vor dem Feld `lead` lädt: das Material beginnt mit der Gruppe.
+    let mut old = serde_json::from_str::<serde_json::Value>(&text).expect("json");
+    let take = &mut old["project"]["tracks"][0]["take_groups"][0]["takes"][0];
+    assert_eq!(
+        take.as_object_mut().expect("Take").remove("lead"),
+        Some(120.into())
+    );
+    let loaded = decode(old.to_string().as_bytes(), &root()).expect("alte Datei");
+    let take = &loaded.document.project.tracks[0].take_groups[0].takes[0];
+    assert_eq!(take.lead, Tick::ZERO);
 }
 
 #[test]

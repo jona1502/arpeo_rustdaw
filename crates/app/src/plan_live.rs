@@ -259,6 +259,7 @@ mod tests {
                 name: "Take 1".into(),
                 asset: rustdaw_model::AssetId(1),
                 offset: Tick(0),
+                lead: Tick(0),
                 length: Tick(960),
                 gain_db: 0.0,
             }],

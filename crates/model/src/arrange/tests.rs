@@ -313,6 +313,7 @@ fn a_take_group_is_split_with_its_comp() {
             name: "Take 1".into(),
             asset: AssetId(0),
             offset: Tick(100),
+            lead: Tick(0),
             length: Tick(2 * BAR),
             gain_db: 0.0,
         }],
