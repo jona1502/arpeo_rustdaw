@@ -65,6 +65,14 @@ pub struct Motion {
     pub from: u64,
 }
 
+/// Lauf der Position, wie die Engine ihn mitschreibt (siehe [`Motion`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Run {
+    pub(crate) moving: bool,
+    pub(crate) held: u64,
+    pub(crate) from: u64,
+}
+
 /// Lesezugriff auf die Songposition, fuer jeden Thread. Klonen kopiert nur den `Arc`.
 #[derive(Debug, Clone)]
 pub struct PositionReader {
@@ -173,7 +181,7 @@ impl PositionWriter {
     /// Schreibt ein neues Paar, ohne Allokation, Sperre oder Warten.
     ///
     /// Es gibt genau einen Schreiber (die Engine), deshalb reicht Laden und Speichern des Zaehlers.
-    pub(crate) fn write(&self, pos: SongPosition, frame: u64) {
+    pub(crate) fn write(&self, pos: SongPosition, frame: u64, run: Run) {
         let c = &*self.cell;
         let seq = c.seq.load(Ordering::Relaxed);
         c.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
@@ -182,6 +190,9 @@ impl PositionWriter {
         c.tick.store(pos.tick, Ordering::Relaxed);
         c.plan.store(pos.plan, Ordering::Relaxed);
         c.frame.store(frame, Ordering::Relaxed);
+        c.moving.store(run.moving, Ordering::Relaxed);
+        c.held.store(run.held, Ordering::Relaxed);
+        c.from.store(run.from, Ordering::Relaxed);
         c.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 }
@@ -201,6 +212,7 @@ mod tests {
                 plan: 7,
             },
             0,
+            Run::default(),
         );
         assert_eq!(
             r.read(),
@@ -215,6 +227,7 @@ mod tests {
                 plan: u32::MAX,
             },
             0,
+            Run::default(),
         );
         assert_eq!(r.clone().read().tick, u64::MAX);
     }
@@ -223,7 +236,7 @@ mod tests {
     fn try_read_returns_the_pair_or_none_during_a_write_but_never_waits() {
         let w = PositionWriter::default();
         let r = w.reader();
-        w.write(SongPosition { tick: 5, plan: 2 }, 0);
+        w.write(SongPosition { tick: 5, plan: 2 }, 0, Run::default());
         assert_eq!(r.try_read(), Some(SongPosition { tick: 5, plan: 2 }));
         // Ein halber Schreibvorgang: der Zähler ist ungerade.
         w.cell
@@ -267,6 +280,7 @@ mod tests {
                     plan,
                 },
                 0,
+                Run::default(),
             );
         }
         done.store(true, Ordering::Relaxed);

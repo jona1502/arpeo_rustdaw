@@ -1090,7 +1090,9 @@ impl Engine {
         self.scratch_r = scratch_r;
         self.frames_rendered += frames.len() as u64;
         let sounds_at = self.frames_rendered + self.latency as u64;
-        self.position.write(self.playback.position(), sounds_at);
+        let run = self.playback.run(self.frames_rendered);
+        self.position
+            .write(self.playback.position(), sounds_at, run);
     }
 }
 
@@ -2111,7 +2113,7 @@ mod tests {
         let (mut e, mut tx) = demo_engine(SR);
         let position = e.position();
         tx.set_plan(counted_plan()).unwrap();
-        let mut render = |e: &mut Engine, frames: usize| {
+        let render = |e: &mut Engine, frames: usize| {
             let mut out = vec![0.0f32; 2 * frames];
             e.render(&mut out);
         };
