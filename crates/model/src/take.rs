@@ -5,7 +5,7 @@
 //! [`TakeGroup::materialize`] leitet sie ab, sie stehen gespeichert in `Track::clips` und
 //! tragen in `Clip::comp_of` die Gruppe.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -106,15 +106,18 @@ impl TakeGroup {
         mut new_take_id: impl FnMut() -> TakeId,
     ) -> (Self, Self) {
         let cut = at.saturating_sub(self.start);
+        // Jede Hälfte behält nur die Takes, die in ihr Material haben.
         let mut left = self.clone();
         left.length = cut;
+        left.takes.retain(|t| t.lead < cut);
         for take in &mut left.takes {
             take.length = take.length.min(cut);
         }
+        let kept: HashSet<TakeId> = left.takes.iter().map(|t| t.id).collect();
         left.comp = self
             .comp
             .iter()
-            .filter(|s| s.start < at)
+            .filter(|s| s.start < at && kept.contains(&s.take))
             .map(|s| {
                 let mut s = *s;
                 if s.end() > at {
@@ -132,9 +135,12 @@ impl TakeGroup {
             .map(|t| {
                 let id = new_take_id();
                 renamed.insert(t.id, id);
+                // In der Datei rückt nur vor, was vom Schnitt hinter dem Beginn des
+                // Materials liegt.
                 Take {
                     id,
-                    offset: t.offset.saturating_add(cut),
+                    offset: t.offset.saturating_add(cut.saturating_sub(t.lead)),
+                    lead: t.lead.saturating_sub(cut),
                     length: t.length.saturating_sub(cut),
                     ..t.clone()
                 }
@@ -467,7 +473,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_split_group_plays_the_same_at_every_position() {
         let whole = late_group();
         // Vor, auf und hinter dem Beginn des Materials der späten Takes.
@@ -485,7 +490,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_cut_inside_the_lead_keeps_the_rest_of_it_in_the_right_half() {
         let (left, right) = split_late(2000);
         assert_eq!(material(&left), [(100, 0, 1000)]);
@@ -496,7 +500,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_cut_at_the_end_of_the_lead_leaves_no_lead_and_the_offset() {
         let (left, right) = split_late(2500);
         assert_eq!(material(&left), [(100, 0, 1500)]);
@@ -507,7 +510,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_cut_behind_the_lead_moves_the_offset_only_by_what_lies_behind_it() {
         let (left, right) = split_late(3000);
         assert_eq!(material(&left), [(100, 0, 2000), (5000, 1500, 2000)]);

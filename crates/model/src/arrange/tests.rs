@@ -412,7 +412,6 @@ fn moves_that_change_nothing_are_refused() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn random_edits_keep_the_project_sound_and_revert_exactly() {
     for seed in 1..200_u64 {
         let mut state = seed;
