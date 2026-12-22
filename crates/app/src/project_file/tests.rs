@@ -595,7 +595,6 @@ fn a_version_1_file_without_the_new_fields_still_loads() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn take_groups_survive_the_round_trip() {
     use rustdaw_model::{CompSegment, Take, TakeGroup};
     let mut p = Project::new("x");

@@ -23,8 +23,8 @@ pub fn plan_track_ids(project: &Project) -> Vec<TrackId> {
 
 /// Die Live Werte, die von `old` zu `new` geändert sind, je Plan Spur, wenn sich die beiden
 /// Projekte nur in Lautstärke, Pan, Mute, Solo und Insert Plätzen von Spuren unterscheiden
-/// (Inserts ergeben keinen Wert). Marker, Eingangswahl und eingefrorener Stand klingen nicht
-/// und zählen ebenfalls nicht. `None`, wenn sich
+/// (Inserts ergeben keinen Wert). Was man nicht hört ([`Project::adopt_silent`]), zählt
+/// ebenfalls nicht. `None`, wenn sich
 /// noch etwas anderes geändert hat, dann braucht die Engine einen neuen Plan. Je Spur in der
 /// Reihenfolge Pegel, Pan, Mute, Solo, Pegel linear wie im Plan Bauer.
 ///
@@ -46,13 +46,9 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         // Sends vergleicht die Schleife unten über ihre Plan Sends (Pegel, Mute und Panorama sind
         // Live Werte, Sends ohne Wirkung brauchen nichts).
         t.sends = o.sends;
-        // Ohne Klang: die Eingangswahl gilt erst bei der Aufnahme, vom Einfrieren erfährt die
-        // Engine über den ersetzten Stand (andere Clips, leere Plätze).
-        t.input = o.input;
-        t.frozen.clone_from(&o.frozen);
     }
-    // Marker klingen nicht.
-    rest.markers.clone_from(&old.markers);
+    // Was man nicht hört (Marker, Eingangswahl, Einfrieren, Takes), braucht keinen Plan.
+    rest.adopt_silent(old);
     // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan, solange
     // keine Master Lane an der Art ihres Effekts hängt.
     rest.master_inserts.clone_from(&old.master_inserts);
@@ -237,7 +233,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn takes_need_no_new_plan_but_their_clips_do() {
         use rustdaw_model::{Take, TakeGroup};
         let mut old = project();
