@@ -36,7 +36,7 @@ use crate::monitor::{MonitorMask, mask_is_empty};
 use crate::notes::{NOTE_BLOCK, NoteBank};
 use crate::plan::{AudioRegion, MAX_CLICK_FRAMES, Plan, stream_cell};
 use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
-use crate::position::SongPosition;
+use crate::position::{Run, SongPosition};
 use std::f32::consts::FRAC_PI_4;
 
 /// Kleinster Abstand zwischen zwei Teilungen des Stuecks an Stufen von Lanes (Mute, `Hold`) in
@@ -102,6 +102,12 @@ pub(crate) struct Playback {
     /// Ein Wert, der nicht in `(pos, pos + LANE_MIN_STEP_FRAMES]` liegt, gilt nicht (Seek,
     /// Schleife, Stillstand).
     step_hold: u64,
+    /// Ob die Position im letzten Stueck lief (nicht bei Stop, Vorzaehler oder ohne Plan).
+    moving: bool,
+    /// Tick, an dem der letzte Lauf begann.
+    run_from: u64,
+    /// Frames, in denen die Position lief. Der Rest aller gerenderten Frames stand sie.
+    moved: u64,
 }
 
 impl Playback {
@@ -120,6 +126,9 @@ impl Playback {
             mixer: PlanMixer::new(sample_rate),
             master_lane: None,
             step_hold: 0,
+            moving: false,
+            run_from: 0,
+            moved: 0,
         }
     }
 
@@ -166,6 +175,26 @@ impl Playback {
     /// Ob ein Plan mit Bereichen oder Noten da ist. Dann schweigt das Testmuster.
     pub(crate) fn has_content(&self) -> bool {
         self.plan.as_ref().is_some_and(|p| p.has_content())
+    }
+
+    /// Lauf der Position fuer die Aufnahme (siehe [`crate::Motion`]), `rendered` sind alle
+    /// bisher gerenderten Frames.
+    pub(crate) fn run(&self, rendered: u64) -> Run {
+        Run {
+            moving: self.moving,
+            held: rendered.saturating_sub(self.moved),
+            from: self.run_from,
+        }
+    }
+
+    /// Ein Stueck von `len` Frames laeuft ab `pos`. Vor dem Vorschieben aufrufen: am Beginn
+    /// eines Laufs ist die aktuelle Stelle sein Tick.
+    fn note_moving(&mut self, len: usize) {
+        if !self.moving {
+            self.moving = true;
+            self.run_from = self.position().tick;
+        }
+        self.moved += len as u64;
     }
 
     /// Position in Ticks des aktuellen Plans, ohne Plan `(0, 0)`.
@@ -220,6 +249,8 @@ impl Playback {
     /// `Play`: blendet ab der stehenden Position ein.
     pub(crate) fn play(&mut self, was_playing: bool, rx: &mut CommandReceiver) {
         if !was_playing {
+            // Ein neuer Lauf, auch wenn Stop und Play im selben Block kamen.
+            self.moving = false;
             // Aus dem Stand: erst der Vorzaehler des Plans, falls er einen hat.
             self.count_in_left = self.plan.as_ref().map_or(0, |p| p.count_in_frames);
             self.count_in_done = 0;
@@ -425,6 +456,7 @@ impl Playback {
     ) {
         self.master_lane = None;
         if self.plan.is_none() {
+            self.moving = false;
             return;
         }
         let n = l.len().min(r.len());
@@ -471,6 +503,7 @@ impl Playback {
                     self.master_lane = self.mixer.master_gain_end();
                 }
                 self.mixer.finish(sl, sr);
+                self.moving = false;
                 self.count_in_done += len as u64;
                 self.count_in_left -= len as u64;
                 off += len;
@@ -538,6 +571,11 @@ impl Playback {
                     Some(&mut *master_chain),
                 );
                 self.master_lane = self.mixer.master_gain_end();
+            }
+            if playing {
+                self.note_moving(len);
+            } else {
+                self.moving = false;
             }
             if playing {
                 let (g0, dg) = if self.fade_left > 0 {

@@ -63,6 +63,7 @@ pub mod spectrum_port;
 pub mod stream_host;
 pub mod stream_source;
 pub mod stretch_file;
+mod stretch_refs;
 pub mod system_audio;
 /// Verteilt den Abgriff des Masters an die laufende Aufnahme (Resampling).
 mod take_feed;

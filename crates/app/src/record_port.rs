@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use rustdaw_engine::{MonitorInput, PositionReader};
+use rustdaw_engine::{MonitorInput, Motion, PositionReader};
 
 use crate::bridge::StreamHealth;
 use crate::input_channels::{Extractor, InputChannels};
-use crate::latency::{OutputTiming, lead_micros, output_lag_micros};
+use crate::latency::{OutputTiming, frames_to_micros, lead_micros, output_lag_micros};
 use crate::record::{self, Format, Recording, StartMark};
 use crate::stream_host::{InputCallback, StreamHost, open_input};
 
@@ -25,6 +25,9 @@ pub struct Take {
     pub start_tick: u64,
     /// Latenzausgleich: um so viele Mikrosekunden früher soll der Clip beginnen.
     pub lead_micros: u64,
+    /// So viele Mikrosekunden der Datei entstanden, bevor die Position lief (Vorzähler, Laden).
+    /// `None`: sie lief während der Aufnahme nie.
+    pub wait_micros: Option<u64>,
     /// Fehlertext, oder Hinweis auf verlorene Samples.
     pub note: Option<String>,
 }
@@ -85,8 +88,8 @@ impl OutputClock {
 /// Liest die Songposition im Audio Thread: ein paar Versuche, falls die Engine gerade
 /// schreibt (jeder Versuch wartet nicht). Ein einzelner Fehlversuch ließe sonst den Start auf
 /// den Rückfall fallen, der um die Zeit des Öffnens daneben liegt.
-pub fn read_position_bounded(position: &PositionReader) -> Option<u64> {
-    (0..8).find_map(|_| position.try_read()).map(|p| p.tick)
+pub fn read_motion_bounded(position: &PositionReader) -> Option<Motion> {
+    (0..8).find_map(|_| position.try_motion())
 }
 
 /// Der Eingang des Monitorings, ausgeliehen an den Eingabe Callback. Beim Fallenlassen (der
@@ -190,15 +193,56 @@ pub fn take_of(
             path: Some(done.path),
             start_tick,
             lead_micros: 0,
+            wait_micros: Some(0),
             note: note_of(done.dropped, stream_failed),
         },
         Err(err) => Take {
             path: None,
             start_tick,
             lead_micros: 0,
+            wait_micros: Some(0),
             note: Some(err),
         },
     }
+}
+
+/// Ein Callback des Eingangs vor dem Schreiben: hält beim ersten Start und Latenz fest und
+/// beobachtet die Position, bis sie läuft (Vorzähler, ladende Dateien). `true`, sobald dafür
+/// nichts mehr zu tun ist. Audio Thread: nur Atomics, ohne Warten.
+pub fn mark_input(
+    mark: &StartMark,
+    position: &PositionReader,
+    input_micros: u64,
+    clock: &OutputClock,
+) -> bool {
+    let motion = read_motion_bounded(position);
+    let done = motion.is_some_and(|m| mark.observe(m));
+    // Nur beim ersten Mal: Latenz von Eingang und Ausgabe zum Anfang der Datei.
+    if !mark.is_set() {
+        mark.set_once(motion.map(|m| m.tick), input_micros, clock.lag_micros());
+    }
+    done
+}
+
+/// Die [`Take`] einer beendeten Aufnahme mit dem, was der erste Callback und die Beobachtung der
+/// Position festgehalten haben.
+pub fn finish_take(
+    result: Result<record::Finished, String>,
+    mark: &StartMark,
+    fallback_tick: u64,
+    clock: &OutputClock,
+    stream_failed: bool,
+) -> Take {
+    let mut take = take_of(result, fallback_tick, stream_failed);
+    take.start_tick = mark.tick().unwrap_or(fallback_tick);
+    take.lead_micros = lead_micros(
+        mark.input_micros(),
+        mark.lag_micros().unwrap_or_else(|| clock.lag_micros()),
+    );
+    take.wait_micros = mark
+        .waited_frames()
+        .map(|frames| frames_to_micros(frames, clock.rate));
+    take
 }
 
 /// Neue Spitzenwerte der laufenden Aufnahme für die Anzeige (ADR 0027, Nachtrag Live Clip).
@@ -208,6 +252,8 @@ pub struct LiveBatch {
     pub start_tick: u64,
     /// Um so viele Mikrosekunden beginnt der Clip früher (wie bei [`Take::lead_micros`]).
     pub lead_micros: u64,
+    /// Wie [`Take::wait_micros`], `None`, solange die Position noch nicht lief.
+    pub wait_micros: Option<u64>,
     /// Rate der Datei.
     pub sample_rate: u32,
     /// Frames je Paar.
@@ -226,6 +272,7 @@ pub fn collect_live(
     mark: &StartMark,
     fallback_tick: u64,
     fallback_lag_micros: u64,
+    engine_rate: u32,
 ) -> Option<LiveBatch> {
     if !mark.is_set() {
         return None;
@@ -239,6 +286,9 @@ pub fn collect_live(
             mark.input_micros(),
             mark.lag_micros().unwrap_or(fallback_lag_micros),
         ),
+        wait_micros: mark
+            .waited_frames()
+            .map(|frames| frames_to_micros(frames, engine_rate)),
         sample_rate: rate,
         frames_per_peak: crate::live_peaks::FRAMES_PER_PEAK as u32,
         peaks: peaks.into_iter().map(|p| (p.min, p.max)).collect(),
@@ -249,8 +299,8 @@ pub fn collect_live(
 /// Zustand der Aufnahme auf der Seite der Oberfläche.
 pub struct RecordPort {
     /// Die laufende Aufnahme: Startposition beim Auftrag (gilt, wenn der erste Callback keine
-    /// Position lesen konnte) und die Uhr der Ausgabe (Rückfall für den Lag).
-    active: Option<(u64, OutputClock)>,
+    /// Position lesen konnte), die Uhr der Ausgabe (Rückfall für den Lag) und die Position.
+    active: Option<(u64, OutputClock, PositionReader)>,
     /// Vom ersten Eingabe Callback gefüllt (Position und Eingabe Latenz).
     mark: Arc<StartMark>,
     /// Der Eingang des Monitorings, wenn kein Stream ihn hat (ADR 0027).
@@ -364,7 +414,7 @@ impl RecordPort {
         if self.active.is_some() {
             return;
         }
-        self.active = Some((start_tick, clock.clone()));
+        self.active = Some((start_tick, clock.clone(), position.clone()));
         self.monitor_open = None;
         let monitor = Arc::clone(&self.monitor);
         self.mark = Arc::default();
@@ -403,17 +453,12 @@ impl RecordPort {
                             .then(|| MonitorLoan::take(&monitor, out_channels))
                             .flatten();
                         let mut extract = Extractor::new(sel, device_channels, EXTRACT_FRAMES);
-                        let mut first = true;
+                        let mut waiting = true;
                         // Audio Thread: ein Atomic Lesen und Schreiben, nichts weiter.
                         let callback: InputCallback = Box::new(move |data, latency| {
-                            if first {
-                                first = false;
+                            if waiting {
                                 let micros = latency.map_or(0, |d| d.as_micros() as u64);
-                                mark.set_once(
-                                    read_position_bounded(&position),
-                                    micros,
-                                    clock.lag_micros(),
-                                );
+                                waiting = !mark_input(&mark, &position, micros, &clock);
                             }
                             extract.for_each_block(data, |block| {
                                 sink.push(block);
@@ -445,9 +490,12 @@ impl RecordPort {
 
     /// Beendet die laufende Aufnahme. Das Ergebnis kommt über [`Self::take`].
     pub fn stop(&mut self, host: &StreamHost) {
-        let Some((start_tick, clock)) = self.active.take() else {
+        let Some((start_tick, clock, position)) = self.active.take() else {
             return;
         };
+        // Jetzt gelesen, bevor ein Stop die Engine anhält: lief sie erst nach dem letzten
+        // Callback los, zählt das noch.
+        let at_stop = read_motion_bounded(&position);
         let mark = Arc::clone(&self.mark);
         let shared = Arc::clone(&self.shared);
         let failed = Arc::clone(&self.failed);
@@ -455,17 +503,20 @@ impl RecordPort {
         host.run(move |slot| {
             // Erst der Stream, dann der Schreiber: kein Block geht nach dem Abschluss verloren.
             slot.stop_input();
+            // Ohne Stream gibt es nur noch diesen Schreiber der Marke.
+            if let Some(motion) = at_stop
+                && mark.is_set()
+            {
+                mark.observe(motion);
+            }
             let recording = shared.lock().ok().and_then(|mut g| g.take());
             if let Some(recording) = recording {
-                let mut take = take_of(
+                let take = finish_take(
                     recording.finish(),
+                    &mark,
                     start_tick,
+                    &clock,
                     failed.load(Ordering::Relaxed),
-                );
-                take.start_tick = mark.tick().unwrap_or(start_tick);
-                take.lead_micros = lead_micros(
-                    mark.input_micros(),
-                    mark.lag_micros().unwrap_or_else(|| clock.lag_micros()),
                 );
                 let _ = done.send(take);
             }
@@ -475,9 +526,15 @@ impl RecordPort {
     /// Die seit dem letzten Aufruf neu berechneten Spitzen der laufenden Aufnahme. `None` ohne
     /// Aufnahme, vor dem ersten Callback und wenn der Schreiber gerade angelegt wird.
     pub fn poll_live(&mut self) -> Option<LiveBatch> {
-        let (start_tick, clock) = self.active.as_ref()?;
+        let (start_tick, clock, _) = self.active.as_ref()?;
         let mut guard = self.shared.try_lock().ok()?;
-        collect_live(guard.as_mut()?, &self.mark, *start_tick, clock.lag_micros())
+        collect_live(
+            guard.as_mut()?,
+            &self.mark,
+            *start_tick,
+            clock.lag_micros(),
+            clock.rate,
+        )
     }
 
     /// Die seit dem letzten Aufruf beendeten Aufnahmen.
@@ -501,12 +558,12 @@ mod tests {
         };
         let (mut sink, mut rec) = record::start(&dir.join("l.wav"), fmt, 1 << 16).unwrap();
         let mark = StartMark::default();
-        assert_eq!(collect_live(&mut rec, &mark, 77, 480), None);
+        assert_eq!(collect_live(&mut rec, &mark, 77, 480, 48_000), None);
         mark.set_once(Some(960), 3_000, 10_000);
         sink.push(&vec![0.5; FRAMES_PER_PEAK * 2]);
         let mut peaks = Vec::new();
         for _ in 0..400 {
-            let b = collect_live(&mut rec, &mark, 77, 480).unwrap();
+            let b = collect_live(&mut rec, &mark, 77, 480, 48_000).unwrap();
             assert_eq!(b.start_tick, 960);
             assert_eq!(b.lead_micros, 13_000);
             assert_eq!((b.sample_rate, b.frames_per_peak), (48_000, 256));
@@ -521,7 +578,9 @@ mod tests {
         let blind = StartMark::default();
         blind.set_once(None, 0, 0);
         assert_eq!(
-            collect_live(&mut rec, &blind, 77, 0).unwrap().start_tick,
+            collect_live(&mut rec, &blind, 77, 0, 48_000)
+                .unwrap()
+                .start_tick,
             77
         );
         rec.finish().unwrap();
@@ -561,7 +620,7 @@ mod tests {
     fn the_position_read_retries_a_busy_writer_a_few_times() {
         let (_engine, _tx) = rustdaw_engine::demo_engine(48_000.0);
         let reader = _engine.position();
-        assert_eq!(read_position_bounded(&reader), Some(0));
+        assert_eq!(read_motion_bounded(&reader).map(|m| m.tick), Some(0));
     }
 
     #[test]

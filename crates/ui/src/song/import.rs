@@ -10,6 +10,7 @@
 //! 3. [`plan_import`] baut daraus einen [`ImportAudioEdit`] und trägt die Dateien in die
 //!    [`AssetTable`] ein. Der Edit ist noch nicht angewendet.
 
+use super::record_place::{Placement, TakeTiming, place};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -758,19 +759,33 @@ pub fn punch_trim(
     project: &Project,
     file_start: Tick,
     duration_seconds: f64,
-    (punch_in, punch_out): (Tick, Tick),
+    punch: (Tick, Tick),
+) -> Option<PunchTrim> {
+    window_trim(project, file_start.into(), duration_seconds, Some(punch))
+}
+
+/// Das Fenster einer Aufnahme: ab `at.start`, was davor in der Datei liegt fällt per Offset weg,
+/// mit `punch` nur im Punch Bereich.
+fn window_trim(
+    project: &Project,
+    at: Placement,
+    duration_seconds: f64,
+    punch: Option<(Tick, Tick)>,
 ) -> Option<PunchTrim> {
     let map = &project.tempo_map;
-    let file_s = map.tick_to_seconds(file_start);
-    let keep_from = map.tick_to_seconds(punch_in).max(file_s);
-    let keep_to = map
-        .tick_to_seconds(punch_out)
-        .min(file_s + duration_seconds);
+    let clip_s = map.tick_to_seconds(at.start);
+    let file_s = clip_s - at.skip_seconds;
+    let mut keep_from = clip_s;
+    let mut keep_to = file_s + duration_seconds;
+    if let Some((punch_in, punch_out)) = punch {
+        keep_from = keep_from.max(map.tick_to_seconds(punch_in));
+        keep_to = keep_to.min(map.tick_to_seconds(punch_out));
+    }
     let touches = keep_to > keep_from && duration_seconds > 0.0;
     if !touches {
         return None;
     }
-    let start = map.seconds_to_tick(keep_from).max(file_start);
+    let start = map.seconds_to_tick(keep_from).max(at.start);
     let end = map.seconds_to_tick(keep_to);
     let nominal = length_in_ticks(project, Tick::ZERO, duration_seconds);
     let offset = ((keep_from - file_s) / duration_seconds * nominal.0 as f64).round();
@@ -781,6 +796,30 @@ pub fn punch_trim(
         cut_start: keep_from > file_s,
         cut_end: keep_to < file_s + duration_seconds,
     })
+}
+
+/// Der Ausschnitt der Datei einer Aufnahme. Ohne etwas zu kürzen ist er die ganze Datei.
+fn recorded_trim(
+    project: &Project,
+    at: Placement,
+    duration_seconds: f64,
+    punch: Option<(Tick, Tick)>,
+) -> Option<PunchTrim> {
+    if punch.is_none() && at.skip_seconds <= 0.0 {
+        return Some(whole_file(project, at.start, duration_seconds));
+    }
+    window_trim(project, at, duration_seconds, punch)
+}
+
+/// Die ganze Datei ab `start`.
+fn whole_file(project: &Project, start: Tick, duration_seconds: f64) -> PunchTrim {
+    PunchTrim {
+        start,
+        length: length_in_ticks(project, start, duration_seconds),
+        offset: Tick::ZERO,
+        cut_start: false,
+        cut_end: false,
+    }
 }
 
 /// Blenden eines Punch Clips: nur an den gekürzten Kanten eine kurze Blende
@@ -820,9 +859,10 @@ pub fn plan_recording(
     project: &mut Project,
     assets: &mut AssetTable,
     probed: Probed,
-    start: Tick,
+    at: impl Into<Placement>,
     punch: Option<(Tick, Tick)>,
 ) -> ImportPlan {
+    let at = at.into();
     let mut report = ImportReport::default();
     let armed = armed_audio_tracks(project);
     let info = match probed.result {
@@ -838,17 +878,7 @@ pub fn plan_recording(
             return ImportPlan { edit: None, report };
         }
     };
-    let whole = PunchTrim {
-        start,
-        length: length_in_ticks(project, start, info.duration_seconds),
-        offset: Tick::ZERO,
-        cut_start: false,
-        cut_end: false,
-    };
-    let trim = match punch {
-        Some(range) => punch_trim(project, start, info.duration_seconds, range),
-        None => Some(whole),
-    };
+    let trim = recorded_trim(project, at, info.duration_seconds, punch);
     let Some(PunchTrim {
         start,
         length,
@@ -914,6 +944,8 @@ pub enum Anchor {
     Starts(Tick),
     /// Der Clip endet an diesem Tick (der Beginn folgt aus der Länge der Datei, nie vor 0).
     Ends(Tick),
+    /// Eine Aufnahme: der Platz folgt aus ihrer Zeitlage (siehe [`place`]).
+    Take(TakeTiming),
 }
 
 /// Plant einen Clip der Datei `probed` auf einer neuen Audio Spur namens `track_name` (ADR 0030),
@@ -940,12 +972,26 @@ pub fn plan_new_track_clip(
             return ImportPlan { edit: None, report };
         }
     };
-    let start = match anchor {
-        Anchor::Starts(tick) => tick,
+    let seconds = info.duration_seconds;
+    let trim = match anchor {
+        Anchor::Starts(tick) => Some(whole_file(project, tick, seconds)),
         Anchor::Ends(tick) => {
             let map = &project.tempo_map;
-            map.seconds_to_tick((map.tick_to_seconds(tick) - info.duration_seconds).max(0.0))
+            let start = map.seconds_to_tick((map.tick_to_seconds(tick) - seconds).max(0.0));
+            Some(whole_file(project, start, seconds))
         }
+        Anchor::Take(timing) => recorded_trim(project, place(project, timing), seconds, None),
+    };
+    let Some(PunchTrim {
+        start,
+        length,
+        offset,
+        cut_start,
+        cut_end,
+    }) = trim
+    else {
+        report.empty += 1;
+        return ImportPlan { edit: None, report };
     };
     let used: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
     let color = free_color_among(&used, &theme.track_palette);
@@ -968,14 +1014,14 @@ pub fn plan_new_track_clip(
         comp_of: None,
         id: project.next_clip_id(),
         start,
-        length: length_in_ticks(project, start, info.duration_seconds),
-        offset: Tick::ZERO,
+        length,
+        offset,
         name,
         color: None,
         content: ClipContent::Audio {
             asset,
             gain_db: 0.0,
-            fades: rustdaw_model::Fades::NONE,
+            fades: punch_fades(project, start, length, cut_start, cut_end),
         },
     };
     report.imported += 1;
