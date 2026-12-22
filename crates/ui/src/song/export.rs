@@ -52,8 +52,8 @@ impl ExportDepth {
 
 /// Die Abtastrate als Text, etwa "44.1kHz".
 pub fn rate_label(rate: u32) -> String {
-    let _ = rate;
-    String::new()
+    let khz = format!("{}", f64::from(rate) / 1000.0);
+    format!("{khz}kHz")
 }
 
 /// Die Angaben aus dem Fenster "Exportieren".
@@ -94,7 +94,12 @@ impl ExportSettings {
 
     /// Der Dateiname ohne Endung: Name, Rate und Auflösung.
     pub fn file_stem(&self) -> String {
-        String::new()
+        format!(
+            "{} {} {}",
+            self.name.trim(),
+            rate_label(self.sample_rate),
+            self.depth.label()
+        )
     }
 }
 
@@ -162,9 +167,35 @@ impl ExportProgress {
 /// Bereich oder Inserts, die offline nicht gerendert werden (fremde Plugins). Ein umgangener
 /// Platz klingt nicht und stört nicht.
 pub fn export_blockers(project: &Project, range: ExportRange) -> Vec<String> {
-    let _ = (project, range);
-    let _: Option<(Slot, FxKind)> = None;
-    Vec::new()
+    let mut found = Vec::new();
+    match range {
+        ExportRange::Song if project.tracks.iter().all(|t| t.clips.is_empty()) => {
+            found.push("Der Song ist leer".to_owned());
+        }
+        ExportRange::Loop if !project.loop_range.is_some_and(|(a, b)| a < b) => {
+            found.push("Es ist kein Loop Bereich gesetzt".to_owned());
+        }
+        _ => {}
+    }
+    let mut unknown = |place: &str, slots: &[Slot]| {
+        for slot in slots {
+            if let Slot::Plugin {
+                name,
+                bypass: false,
+            } = slot
+                && FxKind::from_name(name).is_none()
+            {
+                found.push(format!(
+                    "{place}: Plugin „{name}“ wird offline nicht gerendert"
+                ));
+            }
+        }
+    };
+    for track in &project.tracks {
+        unknown(&format!("Spur {}", track.name), &track.inserts);
+    }
+    unknown("Master", &project.master_inserts);
+    found
 }
 
 /// Rendert und schreibt den Export. Die app setzt das um (`rustdaw_app::export`), die
