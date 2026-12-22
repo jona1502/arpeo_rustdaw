@@ -2126,7 +2126,9 @@ impl SongPage {
     /// Sektion der Zeitleiste: macht aus der Absicht einen Edit, wendet ihn an und
     /// meldet ihn der Shell für die Historie.
     fn apply_arrange(&mut self, request: ArrangeRequest, cx: &mut Context<Self>) {
-        let edit = request.into_edit(&mut self.project);
+        let Some(edit) = request.into_edit(&mut self.project) else {
+            return;
+        };
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::Arrange(edit));
         self.project_edited(cx);

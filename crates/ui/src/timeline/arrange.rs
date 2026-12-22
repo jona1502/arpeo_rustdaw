@@ -7,8 +7,9 @@
 //!
 //! Alle Funktionen sind panikfrei, Rechnungen sättigen.
 
-use rustdaw_model::{Project, Rgb, Section, SectionId, Tick};
+use rustdaw_model::{MoveMode, Project, Rgb, Section, SectionId, Tick};
 
+use super::sectionedit::SectionEdit;
 use super::viewport::{Snap, Viewport};
 use crate::design::{HEADER_H, SECTION_TOP, SECTION_TRI_W, SECTION_TRI_X};
 use crate::history::{Commands, Edit};
@@ -186,16 +187,42 @@ pub enum ArrangeRequest {
         /// Zustand nachher.
         new: Section,
     },
-    /// Sektion löschen.
+    /// Nur den Abschnitt entfernen, der Inhalt bleibt.
     DeleteSection(Section),
+    /// Abschnitt samt Inhalt nach `to` verschieben.
+    MoveSection {
+        /// Der Abschnitt.
+        id: SectionId,
+        /// Ziel, Stelle vor der Bearbeitung.
+        to: Tick,
+        /// Einfügen oder überschreiben.
+        mode: MoveMode,
+    },
+    /// Abschnitt samt Inhalt nach `to` kopieren.
+    DuplicateSection {
+        /// Der Abschnitt.
+        id: SectionId,
+        /// Ziel, Stelle vor der Bearbeitung.
+        to: Tick,
+        /// Einfügen oder überschreiben.
+        mode: MoveMode,
+    },
+    /// Abschnitt samt Inhalt löschen.
+    DeleteContent {
+        /// Der Abschnitt.
+        id: SectionId,
+        /// Ob alles dahinter aufrückt.
+        close_gap: bool,
+    },
 }
 
 impl ArrangeRequest {
     /// Macht aus der Absicht einen Edit. Eine neue Sektion bekommt hier ihre Kennung aus dem
-    /// Projekt, sie wird nach einem Undo nicht wiederverwendet. Der Edit ist noch nicht
-    /// angewendet.
-    pub fn into_edit(self, project: &mut Project) -> ArrangeEdit {
-        match self {
+    /// Projekt, sie wird nach einem Undo nicht wiederverwendet. Änderungen am Inhalt führt das
+    /// Modell dabei gleich aus, [`Edit::apply_project`] danach ändert nichts mehr. `None`,
+    /// wenn sich nichts ändern würde.
+    pub fn into_edit(self, project: &mut Project) -> Option<ArrangeEdit> {
+        Some(match self {
             Self::AddSection {
                 start,
                 length,
@@ -213,12 +240,15 @@ impl ArrangeRequest {
             Self::DeleteSection(section) => {
                 ArrangeEdit::DeleteSection(DeleteSectionEdit { section })
             }
-        }
+            Self::MoveSection { .. }
+            | Self::DuplicateSection { .. }
+            | Self::DeleteContent { .. } => return None,
+        })
     }
 }
 
-/// Einer der drei Edits, als ein klonbarer Typ für Ereignisse an die Shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Einer der Edits, als ein klonbarer Typ für Ereignisse an die Shell.
+#[derive(Clone, Debug, PartialEq)]
 pub enum ArrangeEdit {
     /// Sektion anlegen.
     AddSection(AddSectionEdit),
@@ -226,6 +256,8 @@ pub enum ArrangeEdit {
     SetSection(SetSectionEdit),
     /// Sektion löschen.
     DeleteSection(DeleteSectionEdit),
+    /// Inhalt verschieben, kopieren oder löschen.
+    Section(Box<SectionEdit>),
 }
 
 impl ArrangeEdit {
@@ -235,6 +267,7 @@ impl ArrangeEdit {
             Self::AddSection(e) => e,
             Self::SetSection(e) => e,
             Self::DeleteSection(e) => e,
+            Self::Section(e) => e.as_ref(),
         }
     }
 }
@@ -254,6 +287,14 @@ impl Edit for ArrangeEdit {
 
     fn revert_project(&self, project: &mut Project) {
         self.inner().revert_project(project);
+    }
+
+    fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
+        self.inner().assets(out);
+    }
+
+    fn approx_bytes(&self) -> usize {
+        self.inner().approx_bytes()
     }
 
     fn label(&self) -> String {
@@ -916,17 +957,19 @@ mod tests {
             length: Tick(BAR),
             name: name.into(),
         };
-        let first = req("Intro").into_edit(&mut p);
+        let first = req("Intro").into_edit(&mut p).expect("Edit");
         first.apply_project(&mut p);
         // Nach Undo und neuem Anlegen wird die Kennung nicht wiederverwendet.
         first.revert_project(&mut p);
-        let second = req("Verse").into_edit(&mut p);
+        let second = req("Verse").into_edit(&mut p).expect("Edit");
         second.apply_project(&mut p);
         assert_eq!(p.sections.len(), 1);
         assert_eq!(p.sections[0].id, SectionId(1));
         assert_eq!(p.sections[0].name, "Verse");
 
-        let del = ArrangeRequest::DeleteSection(p.sections[0].clone()).into_edit(&mut p);
+        let del = ArrangeRequest::DeleteSection(p.sections[0].clone())
+            .into_edit(&mut p)
+            .expect("Edit");
         del.apply_project(&mut p);
         assert!(p.sections.is_empty());
         del.revert_project(&mut p);

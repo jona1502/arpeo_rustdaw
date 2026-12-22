@@ -41,6 +41,7 @@ pub mod overview_strip;
 pub mod peaks;
 pub mod rows;
 pub mod scissors;
+pub mod sectionedit;
 pub mod selection;
 pub mod shuffle;
 pub mod slip;
