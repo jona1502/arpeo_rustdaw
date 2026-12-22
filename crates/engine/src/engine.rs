@@ -2095,6 +2095,24 @@ mod tests {
     }
 
     #[test]
+    fn the_anchor_names_the_tap_frame_that_sounds_the_position() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let position = e.position();
+        let mut tap = e.take_capture_tap().unwrap();
+        let latency = e.latency_samples() as u64;
+        assert_eq!(position.anchor().frame, latency);
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 3_000];
+        e.render(&mut out);
+        let mut read = vec![0.0f32; 2 * 3_000];
+        assert_eq!(tap.read(&mut read), 3_000);
+        let anchor = position.anchor();
+        assert_eq!(anchor.tick, position.read().tick);
+        assert_eq!(anchor.frame, tap.next_frame() + latency);
+        assert_eq!(anchor.frame, 3_000 + latency);
+    }
+
+    #[test]
     fn capture_tap_is_a_second_bit_identical_copy_handed_out_once() {
         let mut e = busy_engine();
         let mut main = e.take_master_tap().unwrap();

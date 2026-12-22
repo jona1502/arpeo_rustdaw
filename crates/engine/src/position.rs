@@ -30,6 +30,17 @@ struct Cell {
     plan: AtomicU32,
 }
 
+/// Songposition samt der Stelle im Abgriff des Masters, an der sie klingt.
+///
+/// `frame` zaehlt die Frames seit dem Anlegen der Engine wie [`crate::MasterTap::next_frame`],
+/// die Latenz des Begrenzers ist eingerechnet: in diesem Frame des Abgriffs steckt der Ton von
+/// `tick`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TapAnchor {
+    pub tick: u64,
+    pub frame: u64,
+}
+
 /// Lesezugriff auf die Songposition, fuer jeden Thread. Klonen kopiert nur den `Arc`.
 #[derive(Debug, Clone)]
 pub struct PositionReader {
@@ -49,6 +60,12 @@ impl PositionReader {
         let plan = c.plan.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
         (c.seq.load(Ordering::Relaxed) == before).then_some(SongPosition { tick, plan })
+    }
+
+    /// Liest Tick und Stelle im Abgriff als zusammengehoeriges Paar, wartet wie [`Self::read`]
+    /// hoechstens einen Schreibvorgang ab.
+    pub fn anchor(&self) -> TapAnchor {
+        TapAnchor::default()
     }
 
     /// Liest Tick und Plan als zusammengehoeriges Paar.

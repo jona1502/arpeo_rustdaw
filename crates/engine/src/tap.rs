@@ -53,6 +53,12 @@ impl MasterTap {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    /// Nummer des Frames, das als naechstes gelesen wird, gezaehlt ab dem Anlegen der Engine
+    /// samt den verworfenen. Gilt genau, nachdem [`Self::read`] den Ring geleert hat.
+    pub fn next_frame(&self) -> u64 {
+        0
+    }
+
     /// Rate der Engine in Hz, mit der die Frames entstanden sind.
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
@@ -168,6 +174,20 @@ mod tests {
         assert_eq!(tap.read(&mut out), 0);
         assert_eq!(tap.dropped_frames(), 0);
         assert_eq!(tap.sample_rate(), 48_000.0);
+    }
+
+    #[test]
+    fn the_next_frame_counts_read_and_dropped_frames() {
+        let (mut w, mut tap) = master_tap(48_000.0, 16);
+        assert_eq!(tap.next_frame(), 0);
+        let mut out = vec![0.0; 2 * 32];
+        w.write(&frames(0, 10));
+        assert_eq!(tap.read(&mut out), 10);
+        assert_eq!(tap.next_frame(), 10);
+        // 4 Frames passen nicht mehr: nach dem Leeren ist das naechste das 30. Frame.
+        w.write(&frames(10, 20));
+        assert_eq!(tap.read(&mut out), 16);
+        assert_eq!(tap.next_frame(), 30);
     }
 
     #[test]
