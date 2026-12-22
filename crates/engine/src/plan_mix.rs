@@ -155,6 +155,9 @@ pub enum PlanTrackValue {
     /// Sendepegel linear des Sends auf dem Platz (0 bis 9), begrenzt auf `0..=MAX_TRACK_GAIN`.
     /// Nicht endlich wird ignoriert, ebenso ein freier oder unbekannter Platz.
     SendLevel(usize, f32),
+    /// Balance des Sends auf dem Platz (0 bis 9) von -1.0 links bis 1.0 rechts. Nicht endlich
+    /// wird ignoriert, ebenso ein freier oder unbekannter Platz.
+    SendPan(usize, f32),
 }
 
 /// Ziel und Abgriff eines belegten Send Platzes im laufenden Stueck: Index des Ziel Busses und ob
@@ -1421,7 +1424,15 @@ pub(crate) fn apply(track: &mut PlanTrack, value: PlanTrackValue) {
                 s.level = l.clamp(0.0, MAX_TRACK_GAIN);
             }
         }
-        PlanTrackValue::Gain(_) | PlanTrackValue::Pan(_) | PlanTrackValue::SendLevel(..) => {}
+        PlanTrackValue::SendPan(slot, p) if p.is_finite() => {
+            if let Some(Some(s)) = track.sends.get_mut(slot) {
+                s.pan = p.clamp(-1.0, 1.0);
+            }
+        }
+        PlanTrackValue::Gain(_)
+        | PlanTrackValue::Pan(_)
+        | PlanTrackValue::SendLevel(..)
+        | PlanTrackValue::SendPan(..) => {}
         PlanTrackValue::Mute(m) => track.mute = m,
         PlanTrackValue::Solo(s) => track.solo = s,
     }

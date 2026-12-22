@@ -435,7 +435,12 @@ fn apply(track: &mut PlanTrack, value: PlanTrackValue) {
                 s.level = l;
             }
         }
-        PlanTrackValue::SendLevel(..) => {}
+        PlanTrackValue::SendPan(slot, p) if p.is_finite() => {
+            if let Some(Some(s)) = track.sends.get_mut(slot) {
+                s.pan = p;
+            }
+        }
+        PlanTrackValue::SendLevel(..) | PlanTrackValue::SendPan(..) => {}
     }
 }
 

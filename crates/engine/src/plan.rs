@@ -324,6 +324,10 @@ pub struct PlanSend {
     pub level: f32,
     /// Abgriff nach den Inserts, aber vor Pegel, Pan, Mute und Solo der Spur. Sonst dahinter.
     pub pre_fader: bool,
+    /// Balance des Sends von -1.0 links bis 1.0 rechts, 0 Mitte. Die Mitte laesst beide Seiten
+    /// unveraendert, sonst wird nur die Gegenseite leiser. [`Plan::normalize`] begrenzt, nicht
+    /// endlich wird 0.
+    pub pan: f32,
 }
 
 /// Startwerte einer Plan Spur.
@@ -861,6 +865,7 @@ impl Plan {
                 *slot = slot
                     .map(|s| PlanSend {
                         level: finite_clamp(s.level, 0.0, MAX_TRACK_GAIN),
+                        pan: finite_clamp(s.pan, -1.0, 1.0),
                         ..s
                     })
                     .filter(|s| i < mixed && s.target < mixed && s.target != i);
@@ -1301,6 +1306,7 @@ mod tests {
             target,
             level,
             pre_fader: false,
+            pan: 0.0,
         })
     }
 

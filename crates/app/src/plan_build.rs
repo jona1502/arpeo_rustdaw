@@ -261,6 +261,7 @@ pub fn plan_sends(project: &Project, track: &Track) -> [Option<PlanSend>; MAX_SE
                 db_to_gain(send.level_db)
             },
             pre_fader: send.pre_fader,
+            pan: 0.0,
         });
     }
     out

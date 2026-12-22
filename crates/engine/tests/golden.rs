@@ -228,6 +228,7 @@ fn plan_sends_into_a_reverb_bus() {
             target: 0,
             level,
             pre_fader,
+            pan: 0.0,
         })
     };
     let mut clip = PlanTrack {

@@ -587,6 +587,7 @@ fn add_target_lanes(p: &mut rustdaw_engine::Plan) {
             target: 3,
             level: 0.5,
             pre_fader: t == 1,
+            pan: 0.0,
         });
     }
     let scale = || {
@@ -1176,6 +1177,7 @@ fn sends_with_live_level_changes_and_plan_swaps_neither_allocate_nor_free() {
                 target,
                 level,
                 pre_fader,
+                pan: 0.0,
             })
         };
         p.tracks[0].sends[0] = send(3, 0.5, false);
@@ -1898,6 +1900,7 @@ fn full_mixer_plan(id: u32, tracks: usize) -> Box<rustdaw_engine::Plan> {
                     target: bus,
                     level: 0.5,
                     pre_fader: i % 8 == 1,
+                    pan: 0.0,
                 });
             }
             t

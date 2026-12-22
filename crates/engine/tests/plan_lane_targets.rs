@@ -357,6 +357,7 @@ fn send_tracks(level: f32) -> Vec<PlanTrack> {
         target: 1,
         level,
         pre_fader: true,
+        pan: 0.0,
     });
     vec![source, left_track()]
 }

@@ -32,6 +32,7 @@ fn send(target: usize, level: f32, pre_fader: bool) -> Option<PlanSend> {
         target,
         level,
         pre_fader,
+        pan: 0.0,
     })
 }
 
