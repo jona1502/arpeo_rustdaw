@@ -50,7 +50,7 @@ Ein latenter Platz behält seine Verzögerung im Bypass: das Trockensignal läuf
 * Metronom Klicks (gleich lang verzögert wie die Musik),
 * Start der Master Aufnahme: der Frame in `PositionReader::anchor` ([0030](0030-audio-logger-und-resampling.md)) rechnet die Gesamtlatenz ein statt nur den Begrenzer,
 * Ende des Mitschnitts (`latency::output_tick`, der Abgriff liegt um die Latenz hinter der Position),
-* Offline Render und Einfrieren: erst `Engine::prepare`, dann die Latenz abschneiden. Keine Lücke am Anfang.
+* Offline Render, Einfrieren und Export ([0054-export.md](0054-export.md)): erst `Engine::prepare`, dann die Latenz abschneiden. Keine Lücke am Anfang.
 
 ### Ohne latente Effekte
 

@@ -386,6 +386,9 @@ pub fn render(
         )?;
     }
     push(&mut tx, &mut engine, Command::Play)?;
+    // Erst Plan und Befehle übernehmen, sonst fehlt die Latenz ihrer Inserts und die Datei
+    // beginnt mit einer Lücke (ADR 0055).
+    engine.prepare();
 
     let body = usize::try_from(end.saturating_sub(start))
         .map_err(|_| RenderError::Failed("Der Bereich ist zu lang".to_owned()))?;
