@@ -365,6 +365,7 @@ pub fn duplicate_edit(
     for clip in &mut copy.clips {
         clip.id = project.next_clip_id();
     }
+    project.renumber_takes(&mut copy);
     // Die Automation der Kopie gehört der Kopie: neue Kennungen, Ziele auf die neue Spur.
     for lane in &mut copy.lanes {
         lane.id = project.next_lane_id();

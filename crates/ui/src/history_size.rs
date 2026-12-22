@@ -9,7 +9,7 @@ use std::mem::size_of;
 
 use rustdaw_model::{
     AutoLane, AutoPoint, ChordMark, Clip, ClipContent, Markers, Note, Project, Section, Slot,
-    TempoMap, Track,
+    TakeGroup, TempoMap, Track,
 };
 
 /// Heap eines Insert Platzes: der Name des Plugins.
@@ -44,6 +44,13 @@ pub fn clip_heap(clip: &Clip) -> usize {
         }
 }
 
+/// Heap einer Take Gruppe: Takes samt Namen und das Comp.
+fn take_group_heap(group: &TakeGroup) -> usize {
+    std::mem::size_of_val(group.takes.as_slice())
+        + group.takes.iter().map(|t| t.name.len()).sum::<usize>()
+        + std::mem::size_of_val(group.comp.as_slice())
+}
+
 /// Heap einer Spur: Name, Plätze, Clips und Lanes.
 pub fn track_heap(track: &Track) -> usize {
     track.name.len()
@@ -51,6 +58,8 @@ pub fn track_heap(track: &Track) -> usize {
         + std::mem::size_of_val(track.clips.as_slice())
         + track.clips.iter().map(clip_heap).sum::<usize>()
         + lanes_heap(&track.lanes)
+        + std::mem::size_of_val(track.take_groups.as_slice())
+        + track.take_groups.iter().map(take_group_heap).sum::<usize>()
         + track
             .frozen
             .as_ref()
