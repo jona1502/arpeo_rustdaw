@@ -35,7 +35,7 @@ impl SongPage {
                     .and_then(|c| c.after.group.as_ref())
                     .map_or(0, |(_, g)| g.takes.len());
                 let text = format!("Aufnahme: {takes} Takes, im Comp liegt der letzte");
-                cx.emit(SongEvent::CompEdit(Box::new(edit)));
+                cx.emit(SongEvent::CompEdit(edit));
                 text
             }
             Some(LoopRecording::Clip(edit)) => {

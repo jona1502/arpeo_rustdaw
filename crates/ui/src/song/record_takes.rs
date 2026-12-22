@@ -17,7 +17,7 @@ use crate::timeline::edit::edge_fade_ticks;
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoopRecording {
     /// Je scharfer Spur eine Take Gruppe.
-    Takes(CompEdit),
+    Takes(Box<CompEdit>),
     /// Nur ein Durchgang trägt, aber nicht der erste: ein normaler Clip an seiner Stelle.
     Clip(ImportAudioEdit),
 }
@@ -101,11 +101,11 @@ pub fn plan_loop_recording(
         fill_gaps(&mut group, fade);
         changes.extend(create_group(project, track, group));
     }
-    Some(LoopRecording::Takes(CompEdit {
+    Some(LoopRecording::Takes(Box::new(CompEdit {
         kind: CompKind::Record,
         changes,
         new_track: None,
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -153,7 +153,7 @@ mod tests {
     fn takes(p: &mut Project, seconds: f64, start: u64) -> (CompEdit, AssetTable) {
         let mut assets = AssetTable::new();
         match plan_loop_recording(p, &mut assets, &file(seconds), timing(start), None) {
-            Some(LoopRecording::Takes(e)) => (e, assets),
+            Some(LoopRecording::Takes(e)) => (*e, assets),
             other => panic!("keine Takes: {other:?}"),
         }
     }

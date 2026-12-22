@@ -384,7 +384,7 @@ mod tests {
         let before = p.clone();
         e.apply_project(&mut p);
         let track = p.track(t).unwrap();
-        assert_eq!(track.take_groups, [g.clone()]);
+        assert_eq!(track.take_groups, std::slice::from_ref(&g));
         assert_eq!(track.clips.len(), 3);
         assert_eq!(track.clips[2].comp_of, Some(g.id));
         let done = p.clone();
