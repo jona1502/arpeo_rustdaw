@@ -1,8 +1,11 @@
 //! Spuren des Songs mit Mixer Zustand, Inserts und Sends.
 
+use serde::{Deserialize, Serialize};
+
 use crate::automation::AutoLane;
 use crate::clip::Clip;
 use crate::id::TrackId;
+use crate::serde_util::{db, slots};
 use crate::time::Tick;
 
 /// Anzahl der Insert Plätze pro Spur (A bis J).
@@ -12,13 +15,15 @@ pub const INSERT_SLOTS: usize = 10;
 pub const SEND_SLOTS: usize = 10;
 
 /// Eine Farbe in 8 Bit je Kanal (rot, grün, blau).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 /// Art einer Spur.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TrackKind {
     /// Spur mit Audio Clips.
+    #[default]
     Audio,
     /// Spur mit MIDI Clips, nur zur Anzeige.
     Midi,
@@ -29,7 +34,8 @@ pub enum TrackKind {
 /// Ein Insert Platz: leer oder mit einem Plugin belegt.
 ///
 /// Nur ein Platzhalter für die Anzeige, die Plugin Logik gehört nicht ins Modell.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Slot {
     /// Nichts eingesteckt.
     #[default]
@@ -37,18 +43,22 @@ pub enum Slot {
     /// Ein Plugin.
     Plugin {
         /// Anzeigename.
+        #[serde(default)]
         name: String,
         /// Plugin ist umgangen.
+        #[serde(default)]
         bypass: bool,
     },
 }
 
 /// Ein Send Platz: ein Pegel an eine andere Spur, meist einen Bus.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Send {
     /// Zielspur, `None` für einen freien Platz.
     pub target: Option<TrackId>,
     /// Sendepegel in Dezibel.
+    #[serde(with = "db")]
     pub level_db: f32,
     /// Panorama des Sends, -1 links bis 1 rechts, 0 Mitte.
     pub pan: f32,
@@ -72,36 +82,49 @@ impl Default for Send {
 }
 
 /// Eine Spur mit ihren Clips.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     /// Kennung, im Projekt eindeutig.
     pub id: TrackId,
     /// Anzeigename.
+    #[serde(default)]
     pub name: String,
     /// Spurfarbe.
+    #[serde(default)]
     pub color: Rgb,
     /// Audio, MIDI oder Bus.
+    #[serde(default)]
     pub kind: TrackKind,
     /// Spur ist stumm.
+    #[serde(default)]
     pub mute: bool,
     /// Spur ist solo.
+    #[serde(default)]
     pub solo: bool,
     /// Aufnahme ist scharf.
+    #[serde(default)]
     pub rec_arm: bool,
     /// Spurpegel in Dezibel.
+    #[serde(default, with = "db")]
     pub volume_db: f32,
     /// Panorama, -1 links bis 1 rechts, 0 Mitte.
+    #[serde(default)]
     pub pan: f32,
     /// Insert Plätze A bis J.
+    #[serde(default = "slots::empty", deserialize_with = "slots::deserialize")]
     pub inserts: [Slot; INSERT_SLOTS],
     /// Send Plätze A bis J.
+    #[serde(default = "slots::empty", deserialize_with = "slots::deserialize")]
     pub sends: [Send; SEND_SLOTS],
     /// Ausgang nach dem Fader: `None` für den Master, sonst eine Bus Spur. Erlaubte Ziele prüft
     /// `Project::check_output`. Ein älterer Stand ohne diese Angabe geht auf den Master.
+    #[serde(default)]
     pub output: Option<TrackId>,
     /// Clips in der Reihenfolge, in der sie angelegt wurden, nicht nach Zeit sortiert.
+    #[serde(default)]
     pub clips: Vec<Clip>,
     /// Automation Lanes mit Zielen dieser Spur, Standard leer.
+    #[serde(default)]
     pub lanes: Vec<AutoLane>,
 }
 

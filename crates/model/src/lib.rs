@@ -1,6 +1,6 @@
 //! Projektdaten, Parameter und IDs: das gemeinsame Gedächtnis von Oberfläche und Engine.
 //!
-//! Dieses Crate hängt von nichts anderem im Workspace ab. `rustdaw-protocol`, die Engine
+//! Dieses Crate hängt von nichts anderem im Workspace ab, von außen nur von `serde`. `rustdaw-protocol`, die Engine
 //! und die Oberfläche bauen darauf auf. Änderungen brauchen die Zustimmung beider Personen.
 //!
 //! * [`TrackId`] und [`ParamId`] sind kleine, kopierbare Kennungen.
@@ -10,6 +10,7 @@
 //!   Viertelnote) und rechnen in Sekunden und Takt und Zählzeit um.
 //! * [`Project`] sammelt Tempo Karte, [`Track`]s mit [`Clip`]s, Abschnitte und Akkorde, so wie
 //!   die Song Seite sie zeigt. Reine Daten, nur zur Anzeige und Bearbeitung in der Oberfläche.
+//! * [`ProjectDocument`] ist der Inhalt einer Projektdatei (ADR 0056).
 
 #![deny(missing_docs)]
 
@@ -21,6 +22,7 @@ mod id;
 mod param;
 mod project;
 mod route;
+mod serde_util;
 mod time;
 mod track;
 

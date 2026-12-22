@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Ticks pro Viertelnote.
 pub const PPQ: u64 = 960;
 
@@ -21,7 +23,9 @@ pub const MAX_BPM: f64 = 400.0;
 pub const DEFAULT_BPM: f64 = 120.0;
 
 /// Eine Zeitposition oder Länge in Ticks ([`PPQ`] Ticks pro Viertelnote).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
 pub struct Tick(pub u64);
 
 impl Tick {
@@ -68,10 +72,26 @@ impl std::error::Error for TimeSigError {}
 ///
 /// Die Felder sind privat, damit jede Taktart gültig ist: Zähler größer als 0, Nenner eine
 /// Zweierpotenz von 1 bis 128. Die Zählzeit ist die Note des Nenners (in 7/8 ein Achtel).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "TimeSigData")]
 pub struct TimeSig {
     num: u8,
     den: u8,
+}
+
+/// Ungeprüfte Taktart aus einer Datei.
+#[derive(Deserialize)]
+struct TimeSigData {
+    num: u8,
+    den: u8,
+}
+
+impl TryFrom<TimeSigData> for TimeSig {
+    type Error = TimeSigError;
+
+    fn try_from(data: TimeSigData) -> Result<Self, TimeSigError> {
+        Self::new(data.num, data.den)
+    }
 }
 
 impl TimeSig {
@@ -141,7 +161,8 @@ pub struct BarBeat {
 }
 
 /// Verlauf des Tempos von einem [`TempoPoint`] zum nächsten.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TempoCurve {
     /// Das Tempo bleibt bis zum nächsten Punkt konstant und springt dort.
     #[default]
@@ -152,7 +173,8 @@ pub enum TempoCurve {
 }
 
 /// Ein Tempo ab einem Tick, gültig bis zum nächsten Punkt (oder als Rampe zu ihm).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TempoPoint {
     /// Ab wann das Tempo gilt.
     pub tick: Tick,
@@ -163,7 +185,7 @@ pub struct TempoPoint {
 }
 
 /// Eine Taktart ab einem Takt, gültig bis zum nächsten Wechsel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeSigChange {
     /// Ab welchem Takt (ab 1) die Taktart gilt.
     pub bar: u32,
@@ -244,10 +266,65 @@ fn ramp_ticks(b0: f64, b1: f64, span: f64, secs: f64) -> f64 {
 /// aufsteigend sortiert. Das Tempo ist zwischen zwei Punkten konstant ([`TempoCurve::Step`])
 /// oder ändert sich linear ([`TempoCurve::Linear`]). Tempo Werte werden auf
 /// [`MIN_BPM`] bis [`MAX_BPM`] geklemmt, nicht endliche Werte werden zu [`DEFAULT_BPM`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "TempoMapData")]
 pub struct TempoMap {
     tempos: Vec<TempoPoint>,
     sigs: Vec<TimeSigChange>,
+}
+
+impl Default for TempoPoint {
+    fn default() -> Self {
+        Self {
+            tick: Tick::ZERO,
+            bpm: DEFAULT_BPM,
+            curve: TempoCurve::Step,
+        }
+    }
+}
+
+/// Ungeprüfte Tempo Karte aus einer Datei.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TempoMapData {
+    tempos: Vec<TempoPoint>,
+    sigs: Vec<TimeSigChange>,
+}
+
+impl From<TempoMapData> for TempoMap {
+    /// Stellt die Regeln der Karte her: sortiert, je Stelle gilt der letzte Eintrag, Tempi im
+    /// erlaubten Bereich, immer ein Tempo bei Tick 0 und eine Taktart ab Takt 1. Sortiert
+    /// einmal, statt Punkt für Punkt einzufügen, damit große Dateien nicht quadratisch kosten.
+    fn from(data: TempoMapData) -> Self {
+        let mut tempos = data.tempos;
+        for point in &mut tempos {
+            point.bpm = sanitize_bpm(point.bpm);
+        }
+        tempos.insert(0, TempoPoint::default());
+        tempos.sort_by_key(|p| p.tick);
+        keep_last(&mut tempos, |p| p.tick);
+        let mut sigs = data.sigs;
+        for change in &mut sigs {
+            change.bar = change.bar.max(1);
+        }
+        sigs.insert(
+            0,
+            TimeSigChange {
+                bar: 1,
+                sig: TimeSig::COMMON,
+            },
+        );
+        sigs.sort_by_key(|c| c.bar);
+        keep_last(&mut sigs, |c| c.bar);
+        Self { tempos, sigs }
+    }
+}
+
+/// Lässt von benachbarten Einträgen mit gleichem Schlüssel nur den letzten stehen.
+fn keep_last<T, K: PartialEq>(items: &mut Vec<T>, key: impl Fn(&T) -> K) {
+    items.reverse();
+    items.dedup_by_key(|i| key(i));
+    items.reverse();
 }
 
 impl Default for TempoMap {

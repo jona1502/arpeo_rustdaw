@@ -6,12 +6,16 @@
 //! * [`ProjectDocument::check`] meldet Widersprüche, die niemand raten darf (doppelte
 //!   Kennungen, Kreise im Routing, unbrauchbare Zahlen).
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::automation::LaneId;
-use crate::document::ProjectDocument;
+use crate::automation::{AutoPoint, AutoTarget, LaneId, PointCurve};
+use crate::clip::ClipContent;
+use crate::document::{InsertValues, ProjectDocument};
 use crate::id::{AssetId, ClipId, SectionId, TrackId};
+use crate::project::Project;
 use crate::time::Tick;
+use crate::track::{INSERT_SLOTS, SEND_SLOTS, Send, TrackKind};
 
 /// Größte Zeitposition oder Länge. Weit jenseits jedes Songs, klein genug, dass Rechnungen
 /// mit Ticks nicht überlaufen.
@@ -19,6 +23,9 @@ pub const MAX_TICK: Tick = Tick(1 << 48);
 
 /// Größte erlaubte Kennung. Darüber bleibt Platz für neue Kennungen.
 pub const MAX_ID: u32 = u32::MAX / 2;
+
+/// Größter Takt, ab dem eine Taktart wechseln darf.
+const MAX_BAR: u32 = 1_000_000;
 
 /// Warum ein Stand nicht geladen oder gespeichert werden kann.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,12 +112,32 @@ impl fmt::Display for Repair {
 
 impl ProjectDocument {
     /// Ersetzt nicht endliche Zahlen durch den neutralen Wert. `-inf` dB (stumm) bleibt.
-    pub fn sanitize_numbers(&mut self) {}
+    pub fn sanitize_numbers(&mut self) {
+        visit_numbers(self, |value, kind, _| {
+            if !kind.allows(*value) {
+                *value = 0.0;
+            }
+        });
+    }
 
     /// Räumt verwaiste Verweise und Werte außerhalb des Bereichs auf und meldet jede Änderung.
     /// Setzt außerdem die Kennungs Zähler über die höchste benutzte Kennung.
     pub fn repair(&mut self) -> Vec<Repair> {
-        Vec::new()
+        let mut repairs = Vec::new();
+        repair_routing(&mut self.project, &mut repairs);
+        repair_lanes(&mut self.project, &mut repairs);
+        repair_notes(&mut self.project, &mut repairs);
+        if self
+            .project
+            .loop_range
+            .is_some_and(|(start, end)| start >= end)
+        {
+            self.project.loop_range = None;
+            repairs.push(Repair::LoopRange);
+        }
+        self.repair_inserts(&mut repairs);
+        restore_counters(&mut self.project);
+        repairs
     }
 
     /// Prüft auf Widersprüche. Nach [`Self::repair`] aufrufen.
@@ -119,8 +146,332 @@ impl ProjectDocument {
     ///
     /// Siehe [`ProjectError`].
     pub fn check(&self) -> Result<(), ProjectError> {
-        Ok(())
+        check_ids(self)?;
+        check_positions(&self.project)?;
+        check_cycles(&self.project)?;
+        // Die Zahlen Prüfung läuft auf einer Kopie, weil sie sich die Felder mit
+        // `sanitize_numbers` teilt und beide dieselben Stellen sehen sollen.
+        let mut bad = None;
+        visit_numbers(&mut self.clone(), |value, kind, what| {
+            if !kind.allows(*value) {
+                bad = bad.or(Some(what));
+            }
+        });
+        bad.map_or(Ok(()), |what| Err(ProjectError::NotFinite(what)))
     }
+
+    /// Verwirft Reglerwerte ohne Platz, je Platz gilt der letzte Eintrag.
+    fn repair_inserts(&mut self, repairs: &mut Vec<Repair>) {
+        let tracks: HashSet<TrackId> = self.project.tracks.iter().map(|t| t.id).collect();
+        let mut seen = HashSet::new();
+        let mut kept: Vec<InsertValues> = Vec::new();
+        for values in std::mem::take(&mut self.inserts).into_iter().rev() {
+            let valid = usize::from(values.slot) < INSERT_SLOTS
+                && values.track.is_none_or(|t| tracks.contains(&t))
+                && seen.insert((values.track, values.slot));
+            if valid {
+                kept.push(values);
+            } else {
+                repairs.push(Repair::InsertValues {
+                    track: values.track,
+                    slot: values.slot,
+                });
+            }
+        }
+        kept.reverse();
+        self.inserts = kept;
+    }
+}
+
+/// Welche nicht endlichen Werte ein Feld haben darf.
+#[derive(Clone, Copy)]
+enum Number {
+    /// Dezibel: auch `-inf`.
+    Db,
+    /// Nur endliche Werte.
+    Plain,
+}
+
+impl Number {
+    fn allows(self, value: f32) -> bool {
+        value.is_finite() || (matches!(self, Self::Db) && value == f32::NEG_INFINITY)
+    }
+}
+
+/// Besucht jede Kommazahl des Dokuments außer den Tempi (die hält die [`crate::TempoMap`]
+/// selbst im Bereich).
+fn visit_numbers(doc: &mut ProjectDocument, mut f: impl FnMut(&mut f32, Number, &'static str)) {
+    f(&mut doc.master_volume_db, Number::Db, "Master Lautstärke");
+    for values in &mut doc.inserts {
+        for v in &mut values.values {
+            f(v, Number::Plain, "Reglerwert");
+        }
+    }
+    let p = &mut doc.project;
+    for track in &mut p.tracks {
+        f(&mut track.volume_db, Number::Db, "Spurpegel");
+        f(&mut track.pan, Number::Plain, "Panorama");
+        for send in &mut track.sends {
+            f(&mut send.level_db, Number::Db, "Sendepegel");
+            f(&mut send.pan, Number::Plain, "Send Panorama");
+        }
+        for clip in &mut track.clips {
+            if let ClipContent::Audio { gain_db, .. } = &mut clip.content {
+                f(gain_db, Number::Db, "Clip Verstärkung");
+            }
+        }
+    }
+    let lanes = p.tracks.iter_mut().flat_map(|t| &mut t.lanes);
+    for point in lanes.chain(&mut p.master_lanes).flat_map(|l| &mut l.points) {
+        f(&mut point.value, Number::Plain, "Automation Wert");
+        if let PointCurve::Bend(bend) = &mut point.curve {
+            f(bend, Number::Plain, "Automation Krümmung");
+        }
+    }
+}
+
+/// Ausgänge nur auf vorhandene Busse, Sends nur auf vorhandene Spuren.
+fn repair_routing(project: &mut Project, repairs: &mut Vec<Repair>) {
+    let kinds: HashMap<TrackId, TrackKind> =
+        project.tracks.iter().map(|t| (t.id, t.kind)).collect();
+    for track in &mut project.tracks {
+        if track
+            .output
+            .is_some_and(|o| kinds.get(&o) != Some(&TrackKind::Bus))
+        {
+            track.output = None;
+            repairs.push(Repair::Output(track.id));
+        }
+        for (slot, send) in (0u8..).zip(&mut track.sends) {
+            if send.target.is_some_and(|t| !kinds.contains_key(&t)) {
+                *send = Send::default();
+                repairs.push(Repair::Send {
+                    track: track.id,
+                    slot,
+                });
+            }
+        }
+    }
+}
+
+/// Entfernt Lanes ohne gültiges Ziel und stellt die Sortierung der Punkte her.
+fn repair_lanes(project: &mut Project, repairs: &mut Vec<Repair>) {
+    let tracks: HashSet<TrackId> = project.tracks.iter().map(|t| t.id).collect();
+    let insert = |slot: u8| usize::from(slot) < INSERT_SLOTS;
+    let valid = |target: AutoTarget| match target {
+        AutoTarget::TrackVolume(t) | AutoTarget::TrackPan(t) | AutoTarget::TrackMute(t) => {
+            tracks.contains(&t)
+        }
+        AutoTarget::Send { track, slot } => {
+            tracks.contains(&track) && usize::from(slot) < SEND_SLOTS
+        }
+        AutoTarget::Insert { track, slot, .. } => tracks.contains(&track) && insert(slot),
+        AutoTarget::MasterVolume => true,
+        AutoTarget::MasterInsert { slot, .. } => insert(slot),
+    };
+    let lists = project
+        .tracks
+        .iter_mut()
+        .map(|t| &mut t.lanes)
+        .chain([&mut project.master_lanes]);
+    for lanes in lists {
+        lanes.retain(|lane| {
+            let ok = valid(lane.target);
+            if !ok {
+                repairs.push(Repair::Lane(lane.id));
+            }
+            ok
+        });
+        for lane in lanes {
+            tidy_points(&mut lane.points);
+        }
+    }
+}
+
+/// Sortiert nach Tick, je Tick gilt der letzte Punkt, Werte in 0 bis 1. NaN und unendliche
+/// Werte bleiben stehen, damit [`ProjectDocument::check`] sie meldet.
+fn tidy_points(points: &mut Vec<AutoPoint>) {
+    points.sort_by_key(|p| p.tick);
+    points.reverse();
+    points.dedup_by_key(|p| p.tick);
+    points.reverse();
+    for point in points {
+        if point.value.is_finite() {
+            point.value = point.value.clamp(0.0, 1.0);
+        }
+    }
+}
+
+fn repair_notes(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for clip in project.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        let ClipContent::Midi { notes } = &mut clip.content else {
+            continue;
+        };
+        let mut changed = false;
+        for note in notes {
+            changed |= note.pitch > 127 || note.velocity > 127;
+            note.pitch = note.pitch.min(127);
+            note.velocity = note.velocity.min(127);
+        }
+        if changed {
+            repairs.push(Repair::Note(clip.id));
+        }
+    }
+}
+
+/// Setzt jeden Zähler mindestens hinter die höchste benutzte Kennung.
+fn restore_counters(p: &mut Project) {
+    let above =
+        |counter: u32, used: Option<u32>| counter.max(used.map_or(0, |id| id.saturating_add(1)));
+    let clips = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id.0);
+    p.next_clip = above(p.next_clip, clips.max());
+    let lanes = p.tracks.iter().flat_map(|t| &t.lanes);
+    p.next_lane = above(
+        p.next_lane,
+        lanes.chain(&p.master_lanes).map(|l| l.id.0).max(),
+    );
+    p.next_track = above(p.next_track, p.tracks.iter().map(|t| t.id.0).max());
+    p.next_section = above(p.next_section, p.sections.iter().map(|s| s.id.0).max());
+}
+
+/// Jede Kennung einer Art höchstens einmal und nicht größer als [`MAX_ID`].
+fn unique<T: Copy + std::hash::Hash + Eq>(
+    ids: impl Iterator<Item = T>,
+    raw: impl Fn(T) -> u32,
+    error: impl Fn(T) -> ProjectError,
+) -> Result<(), ProjectError> {
+    let mut seen = HashSet::new();
+    for id in ids {
+        if raw(id) > MAX_ID {
+            return Err(ProjectError::IdTooLarge(raw(id)));
+        }
+        if !seen.insert(id) {
+            return Err(error(id));
+        }
+    }
+    Ok(())
+}
+
+fn check_ids(doc: &ProjectDocument) -> Result<(), ProjectError> {
+    let p = &doc.project;
+    let clips = || p.tracks.iter().flat_map(|t| &t.clips);
+    let lanes = p
+        .tracks
+        .iter()
+        .flat_map(|t| &t.lanes)
+        .chain(&p.master_lanes);
+    unique(
+        p.tracks.iter().map(|t| t.id),
+        |i| i.0,
+        ProjectError::DuplicateTrack,
+    )?;
+    unique(clips().map(|c| c.id), |i| i.0, ProjectError::DuplicateClip)?;
+    unique(
+        p.sections.iter().map(|s| s.id),
+        |i| i.0,
+        ProjectError::DuplicateSection,
+    )?;
+    unique(lanes.map(|l| l.id), |i| i.0, ProjectError::DuplicateLane)?;
+    unique(
+        doc.assets.iter().map(|a| a.id),
+        |i| i.0,
+        ProjectError::DuplicateAsset,
+    )?;
+    for clip in clips() {
+        if let ClipContent::Audio { asset, .. } = clip.content
+            && asset.0 > MAX_ID
+        {
+            return Err(ProjectError::IdTooLarge(asset.0));
+        }
+    }
+    Ok(())
+}
+
+fn within(ticks: &[Tick], what: &'static str) -> Result<(), ProjectError> {
+    if ticks.iter().all(|t| *t <= MAX_TICK) {
+        Ok(())
+    } else {
+        Err(ProjectError::OutOfRange(what))
+    }
+}
+
+fn check_positions(p: &Project) -> Result<(), ProjectError> {
+    for clip in p.tracks.iter().flat_map(|t| &t.clips) {
+        within(&[clip.start, clip.length, clip.offset], "Clip")?;
+        match &clip.content {
+            ClipContent::Audio { fades, .. } => {
+                within(&[fades.fade_in, fades.fade_out], "Blende")?;
+            }
+            ClipContent::Midi { notes } => {
+                for note in notes {
+                    within(&[note.start, note.length], "Note")?;
+                }
+            }
+        }
+    }
+    for s in &p.sections {
+        within(&[s.start, s.length], "Abschnitt")?;
+    }
+    for c in &p.chords {
+        within(&[c.at], "Akkord")?;
+    }
+    if let Some((start, end)) = p.loop_range {
+        within(&[start, end], "Schleife")?;
+    }
+    let lanes = p
+        .tracks
+        .iter()
+        .flat_map(|t| &t.lanes)
+        .chain(&p.master_lanes);
+    for point in lanes.flat_map(|l| &l.points) {
+        within(&[point.tick], "Automation Punkt")?;
+    }
+    for point in p.tempo_map.tempo_points() {
+        within(&[point.tick], "Tempo Punkt")?;
+    }
+    if p.tempo_map.time_sigs().iter().any(|c| c.bar > MAX_BAR) {
+        return Err(ProjectError::OutOfRange("Taktart"));
+    }
+    Ok(())
+}
+
+/// Sucht einen Kreis über Ausgänge und Sends, ohne Rekursion.
+fn check_cycles(p: &Project) -> Result<(), ProjectError> {
+    let edges: HashMap<TrackId, Vec<TrackId>> = p
+        .tracks
+        .iter()
+        .map(|t| {
+            let sends = t.sends.iter().filter_map(|s| s.target);
+            (t.id, t.output.into_iter().chain(sends).collect())
+        })
+        .collect();
+    // Fertig geprüfte Spuren und die Spuren auf dem aktuellen Weg.
+    let mut done = HashSet::new();
+    let mut open = HashSet::new();
+    for start in p.tracks.iter().map(|t| t.id) {
+        let mut stack = vec![(start, false)];
+        while let Some((id, leaving)) = stack.pop() {
+            if leaving {
+                open.remove(&id);
+                done.insert(id);
+                continue;
+            }
+            if done.contains(&id) {
+                continue;
+            }
+            if !open.insert(id) {
+                return Err(ProjectError::RoutingCycle(id));
+            }
+            stack.push((id, true));
+            for &next in edges.get(&id).into_iter().flatten() {
+                if open.contains(&next) {
+                    return Err(ProjectError::RoutingCycle(next));
+                }
+                stack.push((next, false));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

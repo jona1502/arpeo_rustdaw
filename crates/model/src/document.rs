@@ -4,12 +4,15 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::clip::ClipContent;
 use crate::id::{AssetId, TrackId};
 use crate::project::Project;
+use crate::serde_util::db;
 
 /// Eine Audio Datei des Projekts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetEntry {
     /// Kennung, auf die die Clips zeigen.
     pub id: AssetId,
@@ -19,21 +22,25 @@ pub struct AssetEntry {
 }
 
 /// Die Reglerwerte eines Insert Platzes (ADR 0017).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InsertValues {
     /// Spur mit dem Insert, `None` für den Master.
+    #[serde(default)]
     pub track: Option<TrackId>,
     /// Insert Platz, 0 ist A.
     pub slot: u8,
     /// Name des Effekts, wie in `Slot::Plugin`. Passt er nicht mehr zum Platz, gelten die
     /// Werte nicht.
+    #[serde(default)]
     pub effect: String,
     /// Werte in der Reihenfolge der Engine Parameter.
+    #[serde(default)]
     pub values: Vec<f32>,
 }
 
 /// Alles, was eine Projektdatei enthält.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProjectDocument {
     /// Der Song.
     pub project: Project,
@@ -43,6 +50,7 @@ pub struct ProjectDocument {
     /// Reglerwerte der Inserts, nur Plätze mit eigenen Werten.
     pub inserts: Vec<InsertValues>,
     /// Master Lautstärke in dB, `f32::NEG_INFINITY` für stumm.
+    #[serde(with = "db")]
     pub master_volume_db: f32,
 }
 

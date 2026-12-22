@@ -61,7 +61,6 @@ fn audio(id: u32, asset: u32) -> Clip {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_clean_document_needs_no_repair_and_passes() {
     let mut doc = document();
     doc.project.tracks[0].output = Some(TrackId(2));
@@ -74,7 +73,6 @@ fn a_clean_document_needs_no_repair_and_passes() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn dangling_sends_and_outputs_are_cleared() {
     let mut doc = document();
     doc.project.tracks[0].output = Some(TrackId(9));
@@ -100,7 +98,6 @@ fn dangling_sends_and_outputs_are_cleared() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn lanes_notes_loops_and_insert_values_are_tidied() {
     let mut doc = document();
     let mut gone = AutoLane::new(LaneId(0), AutoTarget::TrackVolume(TrackId(7)));
@@ -146,7 +143,6 @@ fn lanes_notes_loops_and_insert_values_are_tidied() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn duplicate_ids_are_an_error() {
     let mut doc = document();
     doc.project.tracks[2].id = TrackId(1);
@@ -172,7 +168,6 @@ fn duplicate_ids_are_an_error() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn cycles_over_outputs_and_sends_are_an_error() {
     let mut doc = document();
     doc.project.tracks[1].output = Some(TrackId(2));
@@ -196,7 +191,6 @@ fn cycles_over_outputs_and_sends_are_an_error() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn unusable_numbers_are_an_error_and_sanitizing_removes_them() {
     let mut doc = document();
     doc.project.tracks[0].volume_db = f32::NEG_INFINITY;
@@ -219,7 +213,6 @@ fn unusable_numbers_are_an_error_and_sanitizing_removes_them() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn huge_positions_and_ids_are_an_error() {
     let mut doc = document();
     let mut c = audio(0, 0);
@@ -233,7 +226,6 @@ fn huge_positions_and_ids_are_an_error() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn id_counters_continue_above_the_highest_used_id() {
     let mut doc = document();
     doc.project.tracks[0].id = TrackId(40);

@@ -1,39 +1,41 @@
 //! Kennungen für Spuren und Parameter.
 
+use serde::{Deserialize, Serialize};
+
 /// Kennung einer Spur.
 ///
 /// Der Wert ist stabil über die Lebenszeit eines Projekts. Im Projekt vergibt
 /// `Project::next_track_id` die Kennungen, ob Lücken wiederverwendet werden, ist nicht
 /// festgelegt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TrackId(pub u32);
 
 /// Kennung eines Parameters.
 ///
 /// Der Wert ist stabil über die Lebenszeit eines Projekts. Die Vergabe ist noch nicht
 /// festgelegt und kommt in einer späteren Änderung.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ParamId(pub u32);
 
 /// Kennung eines Clips.
 ///
 /// Der Wert ist stabil über die Lebenszeit eines Projekts und im ganzen Projekt eindeutig, nicht
 /// nur pro Spur. `Project::next_clip_id` vergibt sie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ClipId(pub u32);
 
 /// Kennung einer Audio Datei im Projekt (ein Eintrag im späteren Datei Pool).
 ///
 /// Der Wert ist stabil über die Lebenszeit eines Projekts. Wie Dateien registriert und
 /// geladen werden, ist nicht Teil des Datenmodells der Song Seite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AssetId(pub u32);
 
 /// Kennung eines Abschnitts (Strophe, Refrain, Bridge) im Song.
 ///
 /// Der Wert ist stabil über die Lebenszeit eines Projekts. `Project::next_section_id`
 /// vergibt sie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SectionId(pub u32);
 
 #[cfg(test)]

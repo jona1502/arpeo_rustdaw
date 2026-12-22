@@ -1,22 +1,29 @@
 //! Das Projekt: Tempo Karte, Spuren, Abschnitte und Akkorde.
 
+use serde::{Deserialize, Serialize};
+
 use crate::automation::{AutoLane, LaneId};
 use crate::id::{ClipId, SectionId, TrackId};
+use crate::serde_util::slots;
 use crate::time::{TempoMap, Tick};
 use crate::track::{INSERT_SLOTS, Rgb, Slot, Track};
 
 /// Ein benannter Abschnitt des Songs (Strophe, Refrain, Bridge).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     /// Kennung, im Projekt eindeutig.
     pub id: SectionId,
     /// Anzeigename.
+    #[serde(default)]
     pub name: String,
     /// Beginn.
+    #[serde(default)]
     pub start: Tick,
     /// Länge.
+    #[serde(default)]
     pub length: Tick,
     /// Farbe in der Abschnittsleiste.
+    #[serde(default)]
     pub color: Rgb,
 }
 
@@ -29,7 +36,8 @@ impl Section {
 }
 
 /// Ein Akkord Name ab einer Position, gültig bis zum nächsten Akkord.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ChordMark {
     /// Ab wann der Akkord gilt.
     pub at: Tick,
@@ -42,7 +50,8 @@ pub struct ChordMark {
 /// Die Oberfläche und die app besitzen das Projekt, die Engine bekommt später Schnappschüsse
 /// (siehe ADR 0010). Die Listen sind öffentlich, damit Edit Befehle sie direkt ändern können.
 /// Kennungen vergeben die `next_*_id` Methoden, damit sie im Projekt eindeutig bleiben.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Project {
     /// Name des Songs.
     pub name: String,
@@ -58,13 +67,14 @@ pub struct Project {
     pub loop_range: Option<(Tick, Tick)>,
     /// Insert Plätze A bis J des Masters, hinter der Summe aller Spuren. Ein Projekt ohne
     /// diese Angabe (älterer Stand) hat lauter freie Plätze, siehe [`Default`].
+    #[serde(deserialize_with = "slots::deserialize")]
     pub master_inserts: [Slot; INSERT_SLOTS],
     /// Automation Lanes des Masters (Pegel, Master Inserts), Standard leer.
     pub master_lanes: Vec<AutoLane>,
-    next_track: u32,
-    next_clip: u32,
-    next_section: u32,
-    next_lane: u32,
+    pub(crate) next_track: u32,
+    pub(crate) next_clip: u32,
+    pub(crate) next_section: u32,
+    pub(crate) next_lane: u32,
 }
 
 impl Project {
