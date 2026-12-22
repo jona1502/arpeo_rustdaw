@@ -5,4 +5,9 @@
 //! ohne das Feature `gui` getestet.
 
 pub mod files;
+#[cfg(feature = "gui")]
+mod port;
 pub mod render;
+
+#[cfg(feature = "gui")]
+pub use port::FileExporter;
