@@ -62,7 +62,7 @@ Stand Schritt 2: Die Projektdatei selbst (Format, Prüfen, relative Verweise, at
 * Fehlt beim Öffnen eine Audiodatei, bleibt ihr Clip stumm im Projekt und die Oberfläche nennt die Datei.
 * Während einer Aufnahme lässt sich das Projekt nicht wechseln und nicht erstmals speichern.
 
-Offen: Kopieren beim Import, lesbare Dateinamen, "Projekt sammeln", die Wiederherstellung unbenutzter Sitzungen, der Zustand eingefrorener Spuren (nach dem Laden laufen sie live), die Regler fremder Plugins und das Muster der Beat Seite, das nicht im Modell liegt. Backup, Autosave und Export nach `Bounced Files/` folgen getrennt.
+Offen: Kopieren beim Import, lesbare Dateinamen, "Projekt sammeln", die Wiederherstellung unbenutzter Sitzungen, der Zustand eingefrorener Spuren (nach dem Laden laufen sie live; mit `Track::frozen` aus dem erweiterten Modell ist er beim Laden und Speichern noch mit `FrozenTracks` zu verbinden, auch nach verschobenen Pfaden), die Regler fremder Plugins und das Muster der Beat Seite, das nicht im Modell liegt. Backup, Autosave und Export nach `Bounced Files/` folgen getrennt.
 
 ## Folgen
 
