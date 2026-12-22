@@ -7,6 +7,7 @@
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::project_dirs::timestamp_name;
 
@@ -96,18 +97,21 @@ pub fn prune(dir: &Path, project: &str, keep: usize) -> usize {
 pub fn write(dir: &Path, project: &str, unix_secs: u64, bytes: &[u8]) -> io::Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
     rustdaw_plugins::private_fs::create_private_dir_all(dir)?;
-    let name = format!("{PART_PREFIX}{}{PART_SUFFIX}", std::process::id());
-    let part = dir.join(name);
-    let _ = std::fs::remove_file(&part);
-    let written = OpenOptions::new()
+    // Eigener Name je Aufruf: Speichern und Autosave können gleichzeitig schreiben.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let part = dir.join(format!(
+        "{PART_PREFIX}{}-{}{PART_SUFFIX}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&part)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
+        .open(&part)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
         .and_then(|()| publish(dir, project, &stamp_text(unix_secs), &part));
     let _ = std::fs::remove_file(&part);
     written
