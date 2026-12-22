@@ -191,17 +191,27 @@ mod tests {
         let r = w.reader();
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = Arc::clone(&done);
+        // Wie oft der Leser ein neues Paar gesehen hat, also neben dem Schreiber lief.
+        let seen = Arc::new(AtomicU32::new(0));
+        let changes = Arc::clone(&seen);
         let reader = std::thread::spawn(move || {
-            let mut reads = 0u64;
+            let mut last = 0;
             while !stop.load(Ordering::Relaxed) {
                 let p = r.read();
                 assert_eq!(p.tick, u64::from(p.plan) << 20, "gemischtes Paar {p:?}");
-                reads += 1;
+                if p.plan != last {
+                    last = p.plan;
+                    changes.fetch_add(1, Ordering::Relaxed);
+                }
             }
-            reads
         });
-        for i in 0..200_000u32 {
+        // Nicht nur eine feste Zahl von Runden: im Release sind 200_000 vorbei, bevor der Thread
+        // des Lesers anläuft. Endet der Leser vorzeitig (gemischtes Paar), endet auch der
+        // Schreiber.
+        let mut i = 0u32;
+        while !reader.is_finished() && (i < 200_000 || seen.load(Ordering::Relaxed) < 100) {
             let plan = i % 4096;
+            i = i.wrapping_add(1);
             w.write(
                 SongPosition {
                     tick: u64::from(plan) << 20,
@@ -211,6 +221,6 @@ mod tests {
             );
         }
         done.store(true, Ordering::Relaxed);
-        assert!(reader.join().unwrap() > 0);
+        reader.join().unwrap();
     }
 }
