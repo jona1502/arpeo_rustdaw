@@ -20,6 +20,7 @@ pub mod page_logic;
 pub mod peak_levels;
 pub mod playhead;
 pub mod publish;
+pub mod record_place;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;
