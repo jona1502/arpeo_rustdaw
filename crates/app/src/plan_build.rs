@@ -83,6 +83,9 @@ pub fn build_plan(
     assets: &[AssetTiming],
     mut audio: impl FnMut(AssetId) -> Option<Source>,
 ) -> Plan {
+    // Ein gewähltes Scratch Pad spielt seine Abschnitte statt der Zeitleiste (ADR 0039).
+    let played = crate::pad_plan::played(project);
+    let project = played.as_ref().map_or(project, |p| &p.project);
     let mut plan = Plan::new(id, sample_rate);
     plan.tempo = tempo_table(sample_rate, project);
     plan.tracks = project
@@ -175,6 +178,11 @@ pub fn build_plan(
         .map(|c| c.end())
         .max()
         .map(|end| plan.tempo.tick_to_sample(end.0));
+    if let Some(played) = &played {
+        // Auch die Stille am Ende gehört zum Pad.
+        plan.song_end =
+            (played.length > Tick::ZERO).then(|| plan.tempo.tick_to_sample(played.length.0));
+    }
     plan
 }
 

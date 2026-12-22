@@ -102,6 +102,8 @@ pub fn render_track(
     sub.tracks = vec![left, right];
     sub.master_inserts = std::array::from_fn(|_| Slot::Empty);
     sub.loop_range = None;
+    // Eingefroren wird die Zeitleiste, nicht die Reihenfolge eines Pads.
+    sub.active_pad = None;
     let mut plan = build_plan(1, sample_rate, &sub, assets, audio);
     if !plan.has_content() {
         return Err("Die Spur hat nichts zu rendern".to_owned());

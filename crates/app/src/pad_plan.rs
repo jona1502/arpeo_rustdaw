@@ -7,7 +7,7 @@
 //! Tempo Karte bleibt die des Projekts, sie gilt auf der Zeitleiste des Pads. Eine Schleife gibt
 //! es dabei nicht. An den Schnitten liegt keine Blende.
 
-use rustdaw_model::{Project, Tick};
+use rustdaw_model::{AutoLane, AutoPoint, Clip, PointCurve, Project, Tick};
 
 /// Das Projekt in der Reihenfolge des Pads.
 #[derive(Debug, Clone)]
@@ -18,9 +18,124 @@ pub struct Played {
     pub length: Tick,
 }
 
+/// Die Bereiche der Zeitleiste, die das gewählte Pad nacheinander spielt. `None` ohne gewähltes
+/// Pad, dann gilt das Projekt, wie es ist.
+fn ranges(project: &Project) -> Option<Vec<(Tick, Tick)>> {
+    let pad = project.pad(project.active_pad?)?;
+    let mut out = Vec::new();
+    for item in &pad.items {
+        let Some(section) = project.sections.iter().find(|s| s.id == item.section) else {
+            continue;
+        };
+        if section.length == Tick::ZERO {
+            continue;
+        }
+        for _ in 0..item.repeat.max(1) {
+            out.push((section.start, section.end()));
+        }
+    }
+    Some(out)
+}
+
+/// Das Stück von `clip` im Bereich `[from, to)`, `None` wenn er ihn nicht berührt.
+fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
+    let from = clip.start.max(from);
+    let to = clip.end().min(to);
+    if to <= from {
+        return None;
+    }
+    let mut piece = clip.clone();
+    if piece.start < from {
+        piece = piece.split_at(from, piece.id)?.1;
+    }
+    if to < piece.end() {
+        piece = piece.split_at(to, piece.id)?.0;
+    }
+    Some(piece)
+}
+
+/// Die Punkte einer Lane in der Reihenfolge der Bereiche. Eine gleichbleibende Lane bleibt, wie
+/// sie ist.
+fn rearrange_lane(lane: &mut AutoLane, ranges: &[(Tick, Tick)]) {
+    if lane.points.windows(2).all(|w| w[0].value == w[1].value) {
+        return;
+    }
+    let mut points: Vec<AutoPoint> = Vec::new();
+    let mut dest = 0u64;
+    for &(from, to) in ranges {
+        let length = to.0.saturating_sub(from.0);
+        let after = lane.points.partition_point(|p| p.tick <= from);
+        let curve = after
+            .checked_sub(1)
+            .and_then(|i| lane.points.get(i))
+            .map_or(PointCurve::Linear, |p| p.curve);
+        if let Some(value) = lane.value_at(from) {
+            points.push(AutoPoint {
+                tick: Tick(dest),
+                value,
+                curve,
+            });
+        }
+        let inner = lane.points.iter().filter(|p| from < p.tick && p.tick < to);
+        points.extend(inner.map(|p| AutoPoint {
+            tick: Tick(dest.saturating_add(p.tick.0 - from.0)),
+            ..*p
+        }));
+        // Der Wert kurz vor der Grenze, damit der nächste Bereich nicht hineinzieht.
+        let last = Tick(to.0.saturating_sub(1));
+        let end = Tick(dest.saturating_add(length.saturating_sub(1)));
+        if points.last().is_none_or(|p| p.tick < end)
+            && let Some(value) = lane.value_at(last)
+        {
+            points.push(AutoPoint {
+                tick: end,
+                value,
+                curve: PointCurve::Linear,
+            });
+        }
+        dest = dest.saturating_add(length);
+    }
+    lane.points = points;
+}
+
 /// Das Projekt, wie das gewählte Pad es spielt, `None` ohne gewähltes Pad.
-pub fn played(_project: &Project) -> Option<Played> {
-    None
+pub fn played(project: &Project) -> Option<Played> {
+    let ranges = ranges(project)?;
+    let mut out = project.clone();
+    out.active_pad = None;
+    out.loop_range = None;
+    // Jedes Stück braucht eine eigene Kennung, derselbe Clip kann mehrfach spielen.
+    let mut next_id = 0u32;
+    let mut length = Tick::ZERO;
+    for track in &mut out.tracks {
+        let source = std::mem::take(&mut track.clips);
+        let mut dest = 0u64;
+        for &(from, to) in &ranges {
+            for clip in &source {
+                if let Some(mut piece) = piece(clip, from, to) {
+                    piece.start = Tick(dest.saturating_add(piece.start.0 - from.0));
+                    piece.id.0 = next_id;
+                    next_id = next_id.saturating_add(1);
+                    track.clips.push(piece);
+                }
+            }
+            dest = dest.saturating_add(to.0.saturating_sub(from.0));
+        }
+        length = Tick(dest);
+        for lane in &mut track.lanes {
+            rearrange_lane(lane, &ranges);
+        }
+    }
+    if out.tracks.is_empty() {
+        length = Tick(ranges.iter().map(|(a, b)| b.0.saturating_sub(a.0)).sum());
+    }
+    for lane in &mut out.master_lanes {
+        rearrange_lane(lane, &ranges);
+    }
+    Some(Played {
+        project: out,
+        length,
+    })
 }
 
 #[cfg(test)]
@@ -37,7 +152,6 @@ mod tests {
     use crate::freeze::render_track;
     use crate::plan_build::build_plan;
     use crate::plan_build::tests::{add_clip, add_midi_clip, project};
-    use rustdaw_model::{AutoPoint, PointCurve};
 
     const SR: u32 = 48_000;
     const BAR: u64 = 3840;
@@ -114,7 +228,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn without_a_chosen_pad_nothing_changes() {
         let p = two_bars();
         assert!(played(&p).is_none());
@@ -130,7 +243,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_pad_plays_its_sections_one_after_another() {
         let mut p = with_pad(two_bars(), &[(2, 2), (1, 1)]);
         p.loop_range = Some((Tick::ZERO, Tick(BAR)));
@@ -159,7 +271,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_clip_is_cut_at_both_ends_of_a_section() {
         let mut p = two_bars();
         p.sections = vec![Section {
@@ -171,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn silence_at_the_end_of_the_pad_belongs_to_the_song() {
         let got = plan(&with_pad(two_bars(), &[(1, 1), (3, 1)]));
         assert_eq!(got.song_end, Some(2 * BAR_S));
@@ -179,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_empty_pad_plays_nothing() {
         let got = plan(&with_pad(two_bars(), &[]));
         assert!(got.regions.is_empty() && got.notes.is_empty());
@@ -187,7 +296,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn automation_follows_the_order_of_the_pad() {
         let mut p = two_bars();
         let track = p.tracks[0].id;
@@ -222,7 +330,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn freezing_renders_the_timeline_and_not_the_pad() {
         let p = two_bars();
         let q = with_pad(p.clone(), &[(2, 1)]);
