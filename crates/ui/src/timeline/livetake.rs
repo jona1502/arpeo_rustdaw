@@ -277,6 +277,7 @@ mod tests {
         let vp = Viewport::new(1000.0, 0.025);
         let span = (Tick(960), Tick(960 + 3840));
         let real = Clip {
+            comp_of: None,
             id: ClipId(1),
             start: span.0,
             length: Tick(3840),

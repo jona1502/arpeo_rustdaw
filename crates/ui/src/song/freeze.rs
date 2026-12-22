@@ -224,6 +224,7 @@ pub fn apply(
             nominal_ticks: length,
         });
         let clip = Clip {
+            comp_of: None,
             id: ClipId(next_clip),
             start: Tick::ZERO,
             length,
@@ -352,6 +353,7 @@ mod tests {
 
     fn audio_clip(id: u32, start: u64, len: u64, asset: u32) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(len),

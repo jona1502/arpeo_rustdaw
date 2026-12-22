@@ -930,6 +930,7 @@ mod tests {
         let mut project = Project::new("T");
         let mut track = Track::new(TrackId(1), "Keys", Rgb(1, 2, 3), TrackKind::Midi);
         track.clips.push(Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick::ZERO,
             length: LEN,

@@ -8,6 +8,7 @@ const SEC: u64 = 1920;
 
 fn audio(id: u32, start: u64, length: u64, offset: u64) -> Clip {
     Clip {
+        comp_of: None,
         id: ClipId(id),
         start: Tick(start),
         length: Tick(length),

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{AssetId, ClipId};
+use crate::id::{AssetId, ClipId, TakeGroupId};
 use crate::serde_util::db;
 use crate::time::Tick;
 use crate::track::Rgb;
@@ -140,6 +140,10 @@ pub struct Clip {
     pub color: Option<Rgb>,
     /// Audio oder Noten.
     pub content: ClipContent,
+    /// Die Take Gruppe, aus deren Comp der Clip abgeleitet ist (ADR 0038), `None` für einen
+    /// normalen Clip.
+    #[serde(default)]
+    pub comp_of: Option<TakeGroupId>,
 }
 
 impl Clip {
@@ -176,6 +180,7 @@ mod tests {
 
     fn audio_clip(start: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(start),
             length: Tick(length),

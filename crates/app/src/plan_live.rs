@@ -224,6 +224,7 @@ mod tests {
         });
         assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
         new.tracks[1].clips.push(Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(0),
             length: Tick(960),
@@ -233,6 +234,45 @@ mod tests {
             content: ClipContent::Midi { notes: Vec::new() },
         });
         assert_eq!(mix_changes(&old, &new), None, "Klang geändert");
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn takes_need_no_new_plan_but_their_clips_do() {
+        use rustdaw_model::{Take, TakeGroup};
+        let mut old = project();
+        let id = old.next_clip_id();
+        old.tracks[0].clips.push(Clip {
+            id,
+            start: Tick(0),
+            length: Tick(960),
+            offset: Tick(0),
+            name: String::new(),
+            color: None,
+            content: ClipContent::Midi { notes: Vec::new() },
+            comp_of: None,
+        });
+        let mut new = old.clone();
+        let group = new.next_take_group_id();
+        let take = new.next_take_id();
+        new.tracks[0].take_groups.push(TakeGroup {
+            id: group,
+            start: Tick(0),
+            length: Tick(960),
+            takes: vec![Take {
+                id: take,
+                name: "Take 1".into(),
+                asset: rustdaw_model::AssetId(1),
+                offset: Tick(0),
+                length: Tick(960),
+                gain_db: 0.0,
+            }],
+            comp: Vec::new(),
+        });
+        new.tracks[0].clips[0].comp_of = Some(group);
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+        new.tracks[0].clips[0].length = Tick(480);
+        assert_eq!(mix_changes(&old, &new), None);
     }
 
     #[test]
@@ -262,6 +302,7 @@ mod tests {
         let old = project();
         let mut clip = old.clone();
         clip.tracks[0].clips.push(Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(0),
             length: Tick(960),

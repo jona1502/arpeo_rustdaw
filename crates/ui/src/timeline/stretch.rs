@@ -85,6 +85,7 @@ mod tests {
         let mut a = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
         a.clips = vec![
             Clip {
+                comp_of: None,
                 id: ClipId(10),
                 start: Tick(1000),
                 length: Tick(3840),
@@ -102,6 +103,7 @@ mod tests {
                 },
             },
             Clip {
+                comp_of: None,
                 id: ClipId(11),
                 start: Tick(0),
                 length: Tick(100),
@@ -170,6 +172,7 @@ mod tests {
     fn with_next_clip_at(start: u64) -> Project {
         let mut p = project();
         p.tracks[0].clips.push(Clip {
+            comp_of: None,
             id: ClipId(12),
             start: Tick(start),
             length: Tick(500),

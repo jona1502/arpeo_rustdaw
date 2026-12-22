@@ -125,6 +125,7 @@ mod tests {
         assert_eq!(empty, 4);
         track.lanes.push(lane(100));
         track.clips.push(Clip {
+            comp_of: None,
             id: rustdaw_model::ClipId(1),
             start: Tick(0),
             length: Tick(10),

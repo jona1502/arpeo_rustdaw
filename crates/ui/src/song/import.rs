@@ -701,6 +701,7 @@ pub fn plan_import(
             detail: info.detail,
         });
         let clip = Clip {
+            comp_of: None,
             id: project.next_clip_id(),
             start: target.tick,
             length: length_in_ticks(project, target.tick, info.duration_seconds),
@@ -882,6 +883,7 @@ pub fn plan_recording(
             rename: None,
             track,
             clip: Clip {
+                comp_of: None,
                 id: project.next_clip_id(),
                 start,
                 length,
@@ -968,6 +970,7 @@ pub fn plan_new_track_clip(
         detail: info.detail,
     });
     let clip = Clip {
+        comp_of: None,
         id: project.next_clip_id(),
         start,
         length: length_in_ticks(project, start, info.duration_seconds),
@@ -1364,6 +1367,7 @@ mod tests {
     /// Hängt einen Clip an die Spur `index`, damit sie nicht mehr leer ist.
     fn with_clip(project: &mut Project, index: usize) {
         let clip = Clip {
+            comp_of: None,
             id: project.next_clip_id(),
             start: Tick::ZERO,
             length: Tick(960),
@@ -1831,6 +1835,7 @@ mod tests {
         let a = table.register(info("/a/a.wav", 2));
         let b = table.register(info("/a/b.wav", 2));
         let audio = |id: u32, asset: AssetId| Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick::ZERO,
             length: Tick(960),
@@ -1911,6 +1916,7 @@ mod tests {
         let mut track = Track::new(id, "t", Rgb(1, 2, 3), TrackKind::Audio);
         let clip_id = project.next_clip_id();
         track.clips.push(Clip {
+            comp_of: None,
             id: clip_id,
             start: Tick::ZERO,
             length: Tick(960),

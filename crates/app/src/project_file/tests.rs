@@ -124,6 +124,7 @@ fn random_clip(r: &mut Rng, project: &mut Project) -> Clip {
         }
     };
     Clip {
+        comp_of: None,
         id: project.next_clip_id(),
         start: r.tick(),
         length: r.tick(),
@@ -591,4 +592,46 @@ fn a_version_1_file_without_the_new_fields_still_loads() {
     for t in &doc.project.tracks {
         assert_eq!((t.input, &t.frozen), (None, &None));
     }
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn take_groups_survive_the_round_trip() {
+    use rustdaw_model::{CompSegment, Take, TakeGroup};
+    let mut p = Project::new("x");
+    let mut track = Track::new(p.next_track_id(), "a", Rgb(0, 0, 0), TrackKind::Audio);
+    let group = p.next_take_group_id();
+    let take = p.next_take_id();
+    let take_group = TakeGroup {
+        id: group,
+        start: Tick(960),
+        length: Tick(3840),
+        takes: vec![Take {
+            id: take,
+            name: "Take 1".into(),
+            asset: AssetId(0),
+            offset: Tick(0),
+            length: Tick(3840),
+            gain_db: f32::NEG_INFINITY,
+        }],
+        comp: vec![CompSegment {
+            take,
+            start: Tick(960),
+            length: Tick(3840),
+            fade_in: Tick(10),
+            fade_out: Tick(20),
+        }],
+    };
+    track.clips = take_group.materialize(|| p.next_clip_id());
+    track.take_groups = vec![take_group];
+    p.tracks.push(track);
+    let doc = ProjectDocument {
+        project: p,
+        ..ProjectDocument::default()
+    };
+    let text = encode(&doc, &root()).expect("encode");
+    let loaded = decode(text.as_bytes(), &root()).expect("decode");
+    assert_eq!(loaded.repairs, []);
+    assert_eq!(loaded.document, doc);
+    assert_eq!(doc.project.tracks[0].clips[0].comp_of, Some(group));
 }

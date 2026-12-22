@@ -291,6 +291,7 @@ mod tests {
         let mut p = Project::new("T");
         let mut t = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
         t.clips = vec![Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(start),
             length: Tick(length),

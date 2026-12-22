@@ -130,6 +130,7 @@ mod tests {
 
     fn audio_clip(asset: AssetId, offset: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick::ZERO,
             length: Tick(length),

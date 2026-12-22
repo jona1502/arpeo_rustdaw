@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::automation::{AutoLane, LaneId};
-use crate::id::{ClipId, SectionId, TrackId};
+use crate::id::{ClipId, SectionId, TakeGroupId, TakeId, TrackId};
 use crate::marker::Markers;
 use crate::serde_util::slots;
 use crate::time::{TempoMap, Tick};
@@ -78,6 +78,8 @@ pub struct Project {
     pub(crate) next_clip: u32,
     pub(crate) next_section: u32,
     pub(crate) next_lane: u32,
+    pub(crate) next_take: u32,
+    pub(crate) next_take_group: u32,
 }
 
 impl Project {
@@ -108,6 +110,16 @@ impl Project {
     /// Vergibt die nächste freie [`LaneId`], ab 0, sättigend.
     pub fn next_lane_id(&mut self) -> LaneId {
         LaneId(take_id(&mut self.next_lane))
+    }
+
+    /// Vergibt die nächste freie [`TakeId`], ab 0, sättigend.
+    pub fn next_take_id(&mut self) -> TakeId {
+        TakeId(take_id(&mut self.next_take))
+    }
+
+    /// Vergibt die nächste freie [`TakeGroupId`], ab 0, sättigend.
+    pub fn next_take_group_id(&mut self) -> TakeGroupId {
+        TakeGroupId(take_id(&mut self.next_take_group))
     }
 
     /// Setzt beim Laden alle Aufnahme Modi (Touch, Latch, Write) der Lanes auf `Read`, damit

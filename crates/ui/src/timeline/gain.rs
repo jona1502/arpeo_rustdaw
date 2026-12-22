@@ -321,6 +321,7 @@ mod tests {
 
     fn audio(id: u32, gain_db: f32) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(u64::from(id) * 1000),
             length: Tick(960),

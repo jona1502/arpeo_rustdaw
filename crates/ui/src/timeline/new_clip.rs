@@ -58,6 +58,7 @@ pub fn create_clip_edit(
             track,
             index: t.clips.len(),
             clip: Clip {
+                comp_of: None,
                 id: new_id,
                 start,
                 length,
@@ -87,6 +88,7 @@ mod tests {
 
     fn clip(id: u32, start: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(length),

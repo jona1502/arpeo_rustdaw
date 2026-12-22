@@ -12,7 +12,7 @@ use std::fmt;
 use crate::automation::{AutoPoint, AutoTarget, LaneId, PointCurve};
 use crate::clip::ClipContent;
 use crate::document::{InsertValues, ProjectDocument};
-use crate::id::{AssetId, ClipId, MarkerId, SectionId, TrackId};
+use crate::id::{AssetId, ClipId, MarkerId, SectionId, TakeGroupId, TakeId, TrackId};
 use crate::project::Project;
 use crate::time::Tick;
 use crate::track::{INSERT_SLOTS, SEND_SLOTS, Send, TrackKind};
@@ -42,6 +42,10 @@ pub enum ProjectError {
     DuplicateAsset(AssetId),
     /// Zwei Marker haben dieselbe Kennung.
     DuplicateMarker(MarkerId),
+    /// Zwei Takes haben dieselbe Kennung.
+    DuplicateTake(TakeId),
+    /// Zwei Take Gruppen haben dieselbe Kennung.
+    DuplicateTakeGroup(TakeGroupId),
     /// Ausgänge und Sends führen von der Spur wieder zu ihr zurück.
     RoutingCycle(TrackId),
     /// Eine Kennung ist größer als [`MAX_ID`].
@@ -61,6 +65,8 @@ impl fmt::Display for ProjectError {
             Self::DuplicateLane(id) => write!(f, "Lane Kennung {} ist doppelt", id.0),
             Self::DuplicateAsset(id) => write!(f, "Datei Kennung {} ist doppelt", id.0),
             Self::DuplicateMarker(id) => write!(f, "Marker Kennung {} ist doppelt", id.0),
+            Self::DuplicateTake(id) => write!(f, "Take Kennung {} ist doppelt", id.0),
+            Self::DuplicateTakeGroup(id) => write!(f, "Take Gruppe {} ist doppelt", id.0),
             Self::RoutingCycle(id) => write!(f, "Kreis im Routing bei Spur {}", id.0),
             Self::IdTooLarge(id) => write!(f, "Kennung {id} ist zu groß"),
             Self::NotFinite(what) => write!(f, "keine endliche Zahl: {what}"),
@@ -87,6 +93,10 @@ pub enum Repair {
     Lane(LaneId),
     /// Tonhöhe oder Anschlag einer Note im Clip wurden auf 127 begrenzt.
     Note(ClipId),
+    /// Das Comp der Gruppe wurde sortiert und auf das Material zugeschnitten.
+    Comp(TakeGroupId),
+    /// Der Clip verwies auf eine fehlende Take Gruppe und ist jetzt ein normaler Clip.
+    CompOf(ClipId),
     /// Der Marker lag auf der Stelle eines anderen und wurde entfernt.
     Marker(MarkerId),
     /// Der eingefrorene Stand der Spur war unbrauchbar, sie läuft wieder live.
@@ -111,6 +121,8 @@ impl fmt::Display for Repair {
             }
             Self::Lane(id) => write!(f, "Automation Lane {} ohne Ziel entfernt", id.0),
             Self::Note(id) => write!(f, "Noten in Clip {} begrenzt", id.0),
+            Self::Comp(id) => write!(f, "Comp der Take Gruppe {} zugeschnitten", id.0),
+            Self::CompOf(id) => write!(f, "Clip {} gehört zu keiner Take Gruppe mehr", id.0),
             Self::Marker(id) => write!(f, "doppelten Marker {} entfernt", id.0),
             Self::Frozen(t) => write!(f, "Spur {} ist nicht mehr eingefroren", t.0),
             Self::LoopRange => f.write_str("ungültige Schleife entfernt"),

@@ -1,9 +1,9 @@
 use super::*;
-use crate::MarkerId;
 use crate::{
     AutoLane, AutoMode, AutoPoint, AutoTarget, Clip, ClipContent, Fades, InsertValues, Note,
     PointCurve, Project, Rgb, Send, Track, TrackKind,
 };
+use crate::{CompSegment, MarkerId, Take, TakeGroup, TakeGroupId, TakeId};
 
 /// Drums (0, Audio), Hall (1, Bus), Gruppe (2, Bus).
 fn document() -> ProjectDocument {
@@ -26,6 +26,7 @@ fn document() -> ProjectDocument {
 
 fn clip(id: u32, content: ClipContent) -> Clip {
     Clip {
+        comp_of: None,
         id: ClipId(id),
         start: Tick(0),
         length: Tick(960),
@@ -285,5 +286,73 @@ fn a_frozen_state_without_audio_is_dropped_and_its_tempo_must_be_finite() {
     assert_eq!(doc.repair(), [Repair::Frozen(TrackId(0))]);
     assert_eq!(doc.project.tracks[0].frozen, None);
     doc.project.tracks[0].frozen = Some(frozen(48_000, f32::NAN));
+    assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
+}
+
+fn take_group(id: u32, take: u32, asset: u32) -> TakeGroup {
+    TakeGroup {
+        id: TakeGroupId(id),
+        start: Tick(0),
+        length: Tick(1000),
+        takes: vec![Take {
+            id: TakeId(take),
+            name: "Take 1".into(),
+            asset: AssetId(asset),
+            offset: Tick(0),
+            length: Tick(1000),
+            gain_db: 0.0,
+        }],
+        comp: vec![CompSegment {
+            take: TakeId(take),
+            start: Tick(0),
+            length: Tick(1000),
+            fade_in: Tick(0),
+            fade_out: Tick(0),
+        }],
+    }
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn comps_are_cut_to_the_material_and_dangling_comp_of_is_cleared() {
+    let mut doc = document();
+    let mut group = take_group(2, 4, 9);
+    group.comp[0].length = Tick(5000);
+    doc.project.tracks[0].take_groups = vec![group];
+    let mut own = audio(0, 9);
+    own.comp_of = Some(TakeGroupId(2));
+    let mut lost = audio(1, 9);
+    lost.comp_of = Some(TakeGroupId(3));
+    doc.project.tracks[0].clips = vec![own, lost];
+    assert_eq!(
+        doc.repair(),
+        [Repair::Comp(TakeGroupId(2)), Repair::CompOf(ClipId(1))]
+    );
+    assert_eq!(doc.check(), Ok(()));
+    assert_eq!(
+        doc.project.tracks[0].take_groups[0].comp[0].length,
+        Tick(1000)
+    );
+    assert_eq!(doc.project.tracks[0].clips[0].comp_of, Some(TakeGroupId(2)));
+    let mut p = doc.project.clone();
+    assert_eq!(p.next_take_id(), TakeId(5));
+    assert_eq!(p.next_take_group_id(), TakeGroupId(3));
+    assert_eq!(doc.next_asset_id(), AssetId(10), "auch Takes zählen");
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn take_ids_are_unique_in_the_whole_project() {
+    let mut doc = document();
+    doc.project.tracks[0].take_groups = vec![take_group(0, 0, 0)];
+    doc.project.tracks[1].take_groups = vec![take_group(1, 0, 0)];
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateTake(TakeId(0))));
+    doc.project.tracks[1].take_groups = vec![take_group(0, 1, 0)];
+    assert_eq!(
+        doc.check(),
+        Err(ProjectError::DuplicateTakeGroup(TakeGroupId(0)))
+    );
+    doc.project.tracks[1].take_groups = vec![take_group(1, 1, 0)];
+    doc.project.tracks[1].take_groups[0].takes[0].gain_db = f32::NAN;
     assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
 }

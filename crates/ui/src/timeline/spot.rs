@@ -161,6 +161,7 @@ mod tests {
 
     fn clip(n: u32, start: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(n),
             start: Tick(start),
             length: Tick(PPQ),

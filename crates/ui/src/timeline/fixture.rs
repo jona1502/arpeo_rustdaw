@@ -121,6 +121,7 @@ pub fn night_passage() -> Project {
                 },
             };
             track.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(start),
                 length: Tick(length),
@@ -179,6 +180,7 @@ pub fn stress(tracks: usize, clips_per_track: usize) -> Project {
                 }
             };
             track.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(c as u64 * 2 * BAR),
                 length: Tick(length),

@@ -753,6 +753,7 @@ mod tests {
         let clip_id = p.next_clip_id();
         if let Some(t) = p.track_mut(track) {
             t.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(start),
                 length: Tick(960),

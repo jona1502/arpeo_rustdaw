@@ -229,6 +229,7 @@ mod tests {
         let mut p = Project::default();
         let mut t = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
         t.clips.push(Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(0),
             length: Tick(1000),
@@ -364,6 +365,7 @@ mod tests {
 
     fn clip(start: u64, length: u64) -> (Clip, Project) {
         let c = Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(start),
             length: Tick(length),

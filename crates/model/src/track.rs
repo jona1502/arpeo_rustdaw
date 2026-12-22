@@ -8,6 +8,7 @@ use crate::frozen::FrozenTrack;
 use crate::id::TrackId;
 use crate::input::InputChannels;
 use crate::serde_util::{db, slots};
+use crate::take::TakeGroup;
 use crate::time::Tick;
 
 /// Anzahl der Insert Plätze pro Spur (A bis J).
@@ -134,6 +135,9 @@ pub struct Track {
     /// Eingefrorene Fassung der Spur (ADR 0043), `None` wenn sie live läuft.
     #[serde(default)]
     pub frozen: Option<FrozenTrack>,
+    /// Takes mit ihrem Comp (ADR 0038), Standard leer.
+    #[serde(default)]
+    pub take_groups: Vec<TakeGroup>,
 }
 
 impl Track {
@@ -158,6 +162,7 @@ impl Track {
             lanes: Vec::new(),
             input: None,
             frozen: None,
+            take_groups: Vec::new(),
         }
     }
 
@@ -179,6 +184,7 @@ mod tests {
 
     fn clip(id: u32, start: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(length),

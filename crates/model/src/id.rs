@@ -42,6 +42,14 @@ pub struct SectionId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MarkerId(pub u32);
 
+/// Kennung eines Takes, im Projekt eindeutig (`Project::next_take_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TakeId(pub u32);
+
+/// Kennung einer Take Gruppe, im Projekt eindeutig (`Project::next_take_group_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TakeGroupId(pub u32);
+
 #[cfg(test)]
 mod tests {
     use super::*;

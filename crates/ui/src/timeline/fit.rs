@@ -82,6 +82,7 @@ mod tests {
 
     fn clip(id: u32, start: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(length),
