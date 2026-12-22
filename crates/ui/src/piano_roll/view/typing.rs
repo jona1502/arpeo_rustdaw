@@ -59,6 +59,7 @@ impl PianoRollView {
             playhead,
         };
         if !self.typing_mode {
+            self.held_into_start = false;
             return;
         }
         let growing = self.sync_recording();
@@ -69,6 +70,12 @@ impl PianoRollView {
         if growing || ended || flags_changed {
             cx.notify();
         }
+    }
+
+    /// Ob die Position trotz Play noch steht (Vorzähler), vor [`Self::set_transport`].
+    pub fn set_position_held(&mut self, held: bool) {
+        self.held_into_start |= self.position_held && !held;
+        self.position_held = held;
     }
 
     /// Ob jetzt aufgenommen wird (Tastaturklavier an, Wiedergabe, scharf, Clip offen).
@@ -84,6 +91,7 @@ impl PianoRollView {
     /// Beginnt den Durchlauf oder führt ihn mit dem Abspielkopf nach, solange aufgenommen wird.
     /// `true`, wenn eine Taste gehalten wird (die Vorschau wächst dann mit dem Abspielkopf).
     fn sync_recording(&mut self) -> bool {
+        let starting = std::mem::take(&mut self.held_into_start);
         if !self.recording_active() {
             return false;
         }
@@ -94,6 +102,20 @@ impl PianoRollView {
         let session = self
             .record
             .get_or_insert_with(|| RecordSession::new(open.notes.clone()));
+        // Eine aus dem Vorzähler in den Start hinein gehaltene Taste beginnt dort.
+        let start = clip_local(self.transport.playhead, open.start, open.length);
+        if let Some(start) = start.filter(|_| starting) {
+            for pitch in self.typing.held_pitches() {
+                session.note_on(
+                    pitch,
+                    self.typing.velocity(),
+                    Some(start),
+                    open.length,
+                    self.grid,
+                    self.typing_quantize,
+                );
+            }
+        }
         session.advance(at, open.length, self.grid);
         self.record_at = at;
         let held = session.any_held();
