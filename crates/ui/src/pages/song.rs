@@ -41,7 +41,7 @@ use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
     clip_audio_path, drop_log_line, plan_import, plan_new_track_clip, plan_recording, probe_files,
-    shift_earlier, target_rejects_audio, tempo_source_path,
+    target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::lane_rows::LanesShown;
@@ -49,6 +49,7 @@ use crate::song::master_row_view;
 use crate::song::new_track::new_track_edit;
 use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status, rename_key};
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
+use crate::song::record_place::{TakeTiming, place};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
@@ -726,14 +727,21 @@ impl SongPage {
         &mut self,
         path: PathBuf,
         start: Tick,
-        lead_micros: u64,
+        (lead_micros, wait_micros): (u64, u64),
         punch: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
         let probe = self.probe.clone();
         self.background_job(
             async move { probe_files(probe.as_ref(), &[path]) },
-            move |page, probed, cx| page.finish_recording(probed, start, lead_micros, punch, cx),
+            move |page, probed, cx| {
+                let timing = TakeTiming {
+                    start,
+                    lead_micros,
+                    wait_micros,
+                };
+                page.finish_recording(probed, timing, punch, cx)
+            },
             cx,
         );
     }
@@ -790,8 +798,7 @@ impl SongPage {
     fn finish_recording(
         &mut self,
         probed: Vec<crate::song::import::Probed>,
-        start: Tick,
-        lead_micros: u64,
+        timing: TakeTiming,
         punch: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
@@ -800,12 +807,12 @@ impl SongPage {
             return;
         };
         // Latenzausgleich: der Clip beginnt um Ein plus Ausgabe Latenz früher.
-        let start = shift_earlier(&self.project, start, lead_micros as f64 / 1e6);
+        let at = place(&self.project, timing);
         let plan = plan_recording(
             &mut self.project,
             &mut self.assets.borrow_mut(),
             file,
-            start,
+            at,
             punch,
         );
         let text = match plan.edit {
@@ -1026,6 +1033,12 @@ impl SongPage {
     pub fn apply_engine_events(&mut self, events: &[Event], cx: &mut Context<Self>) {
         self.timeline
             .update(cx, |timeline, cx| timeline.apply_engine_events(events, cx));
+    }
+
+    /// Siehe [`TimelineView::set_position_held`].
+    pub fn set_position_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_position_held(held, cx));
     }
 
     /// Position des Abspielkopfs zum Zeitpunkt `now`, dieselbe wie in der Zeitleiste. Die

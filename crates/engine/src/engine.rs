@@ -1090,7 +1090,9 @@ impl Engine {
         self.scratch_r = scratch_r;
         self.frames_rendered += frames.len() as u64;
         let sounds_at = self.frames_rendered + self.latency as u64;
-        self.position.write(self.playback.position(), sounds_at);
+        let run = self.playback.run(self.frames_rendered);
+        self.position
+            .write(self.playback.position(), sounds_at, run);
     }
 }
 
@@ -2104,6 +2106,66 @@ mod tests {
         let left: Vec<f32> = out.chunks(2).skip(latency).map(|f| f[0]).collect();
         assert!(left[10] > 0.4, "der Vorzaehler beginnt von vorn");
         assert!(left[1_000].abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_position_says_when_it_moves_and_how_long_it_stood() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let position = e.position();
+        tx.set_plan(counted_plan()).unwrap();
+        let render = |e: &mut Engine, frames: usize| {
+            let mut out = vec![0.0f32; 2 * frames];
+            e.render(&mut out);
+        };
+        render(&mut e, 700);
+        let stopped = position.motion();
+        assert_eq!((stopped.moving, stopped.held), (false, 700));
+
+        tx.send(Command::Play).unwrap();
+        render(&mut e, 1_000);
+        let counting = position.motion();
+        assert_eq!(
+            (counting.moving, counting.held, counting.tick),
+            (false, 1_700, 0)
+        );
+
+        // Der Vorzaehler (4000) endet mitten im Block: nur er zaehlt als Stehen.
+        render(&mut e, 4_000);
+        let running = position.motion();
+        assert_eq!(
+            (running.moving, running.held, running.from),
+            (true, 4_700, 0)
+        );
+        assert!(running.tick > 0);
+        assert_eq!(position.try_motion(), Some(running));
+
+        render(&mut e, 500);
+        let later = position.motion();
+        assert_eq!((later.moving, later.held, later.from), (true, 4_700, 0));
+
+        tx.send(Command::Stop).unwrap();
+        render(&mut e, 300);
+        let halted = position.motion();
+        assert_eq!((halted.moving, halted.held), (false, 5_000));
+    }
+
+    #[test]
+    fn a_run_begins_where_it_started_even_after_a_seek_in_the_count_in() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let position = e.position();
+        tx.set_plan(counted_plan()).unwrap();
+        tx.send(Command::Seek { tick: 960 }).unwrap();
+        tx.send(Command::Play).unwrap();
+        let mut out = vec![0.0f32; 2 * 1_000];
+        e.render(&mut out);
+        assert_eq!(position.motion().tick, 960);
+        // Der Sprung bricht den Vorzaehler ab, der Lauf beginnt am Ziel.
+        tx.send(Command::Seek { tick: 1_920 }).unwrap();
+        e.render(&mut out);
+        let motion = position.motion();
+        assert!(motion.moving);
+        assert_eq!((motion.from, motion.held), (1_920, 1_000));
+        assert!(motion.tick > 1_920);
     }
 
     #[test]
