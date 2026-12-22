@@ -50,6 +50,42 @@ impl ExportDepth {
     }
 }
 
+/// Dateiformat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFormat {
+    /// WAV.
+    #[default]
+    Wav,
+    /// FLAC, verlustfrei gepackt.
+    Flac,
+}
+
+impl ExportFormat {
+    /// Alle Formate in der Reihenfolge des Fensters.
+    pub const ALL: [ExportFormat; 2] = [Self::Wav, Self::Flac];
+
+    /// Name im Fenster.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wav => "WAV",
+            Self::Flac => "FLAC",
+        }
+    }
+
+    /// Endung der Datei.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+        }
+    }
+
+    /// Die Auflösungen, die das Format kann. FLAC kennt nur Ganzzahl.
+    pub fn depths(self) -> &'static [ExportDepth] {
+        todo!()
+    }
+}
+
 /// Die Abtastrate als Text, etwa "44.1kHz".
 pub fn rate_label(rate: u32) -> String {
     let khz = format!("{}", f64::from(rate) / 1000.0);
@@ -63,6 +99,8 @@ pub struct ExportSettings {
     pub range: ExportRange,
     /// Abtastrate der Datei.
     pub sample_rate: u32,
+    /// Dateiformat.
+    pub format: ExportFormat,
     /// Auflösung.
     pub depth: ExportDepth,
     /// TPDF Dither, wirkt nur bei 16 Bit.
@@ -83,6 +121,7 @@ impl ExportSettings {
         Self {
             range: ExportRange::default(),
             sample_rate,
+            format: ExportFormat::default(),
             depth: ExportDepth::default(),
             dither: true,
             tail: true,
@@ -90,6 +129,16 @@ impl ExportSettings {
             dir,
             name,
         }
+    }
+
+    /// Wechselt das Format. Kann es die Auflösung nicht, gilt die Vorgabe.
+    pub fn set_format(&mut self, _format: ExportFormat) {
+        todo!()
+    }
+
+    /// Der Dateiname mit Endung.
+    pub fn file_name(&self) -> String {
+        todo!()
     }
 
     /// Der Dateiname ohne Endung: Name, Rate und Auflösung.
@@ -319,6 +368,25 @@ mod tests {
         assert_eq!(s.range, ExportRange::Song);
         assert_eq!(s.depth, ExportDepth::Pcm24);
         assert!(s.dither && s.tail && !s.stems);
+    }
+
+    #[test]
+    fn flac_offers_only_integer_depths() {
+        let mut s = ExportSettings::new("/x".into(), "Lied".into(), 48_000);
+        assert_eq!(s.format, ExportFormat::Wav);
+        assert_eq!(s.file_name(), "Lied 48kHz 24bit.wav");
+        assert_eq!(ExportFormat::Wav.depths(), ExportDepth::ALL);
+        assert_eq!(
+            ExportFormat::Flac.depths(),
+            [ExportDepth::Pcm16, ExportDepth::Pcm24]
+        );
+        s.depth = ExportDepth::Float32;
+        s.set_format(ExportFormat::Flac);
+        assert_eq!(s.depth, ExportDepth::Pcm24);
+        assert_eq!(s.file_name(), "Lied 48kHz 24bit.flac");
+        s.depth = ExportDepth::Pcm16;
+        s.set_format(ExportFormat::Flac);
+        assert_eq!(s.depth, ExportDepth::Pcm16);
     }
 
     #[test]
