@@ -7,8 +7,10 @@ pub const MAX_RECENT: usize = 8;
 
 /// `list` mit `file` vorn, ohne Doppelte, höchstens [`MAX_RECENT`].
 pub fn with_recent(list: &[PathBuf], file: &Path) -> Vec<PathBuf> {
-    let _ = file;
-    list.to_vec()
+    let mut out = vec![file.to_path_buf()];
+    out.extend(list.iter().filter(|p| *p != file).cloned());
+    out.truncate(MAX_RECENT);
+    out
 }
 
 #[cfg(test)]

@@ -115,6 +115,8 @@ pub struct UiConf {
     pub bpm_answer: Option<Answer>,
     /// Favoriten des Browsers (`favorite=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
     pub favorites: Vec<PathBuf>,
+    /// Zuletzt geöffnete Projekte (`recent=<Pfad>`, eine Zeile je Eintrag), neuestes zuerst.
+    pub recent: Vec<PathBuf>,
     /// Eigene Plugin Ordner (`plugin_dir=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
     pub plugin_dirs: Vec<PathBuf>,
     /// Theme beim Start (`theme=`), `None` heißt dunkel.
@@ -923,6 +925,19 @@ mod tests {
         let text = render(&conf);
         assert_eq!(text.matches("favorite=").count(), 1, "{text}");
         assert_eq!(parse(&text).conf.favorites, favs(&["/ok"]));
+    }
+
+    #[test]
+    fn recent_projects_round_trip_newest_first() {
+        let original = UiConf {
+            recent: favs(&["/m/Neu/Neu.rustdaw", "/m/Alt/Alt.rustdaw"]),
+            favorites: favs(&["/fav"]),
+            ..UiConf::default()
+        };
+        let loaded = parse(&render(&original));
+        assert_eq!(loaded.conf, original);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(parse("recent=rel\nrecent=\n").conf.recent, favs(&[]));
     }
 
     #[test]
