@@ -3,8 +3,8 @@
 //! Die Engine meldet als Songposition den Tick des nächsten Frames, den sie rendert
 //! (`Engine::position`). Gehört wird dieser Frame erst später:
 //!
-//! * die Engine selbst verspätet den Ausgang um `Engine::latency_samples` (Master Begrenzer,
-//!   Insert Latenz),
+//! * die Engine selbst verspätet den Ausgang um `Engine::latency_samples` (Master Begrenzer und
+//!   der Latenzausgleich der Inserts, ADR 0055; der Wert ändert sich mit den Effekten),
 //! * der Treiber spielt den Block erst `delay` nach dem Callback ab (cpal meldet das als
 //!   Zeitstempel Differenz, [`StreamHealth::output_delay`](crate::bridge::StreamHealth)),
 //! * die Position wird am Ende eines Blocks veröffentlicht: sie steht um einen ganzen Block
@@ -99,12 +99,16 @@ pub fn heard_tick_in(raw: u64, lag_micros: u64, table: &TempoTable, sample_rate:
 /// `engine_frames` dahinter. Ohne Tempo Tabelle gilt `bpm`.
 pub fn output_tick(
     raw: u64,
-    _engine_frames: u32,
-    _tempo: Option<(&TempoTable, u32)>,
-    _rate: u32,
-    _bpm: f32,
+    engine_frames: u32,
+    tempo: Option<(&TempoTable, u32)>,
+    rate: u32,
+    bpm: f32,
 ) -> u64 {
-    raw
+    let lag = frames_to_micros(u64::from(engine_frames), rate);
+    match tempo {
+        Some((table, table_rate)) => heard_tick_in(raw, lag, table, table_rate),
+        None => heard_tick(raw, lag, bpm),
+    }
 }
 
 /// Hält den angezeigten Tick während der Wiedergabe monoton.
