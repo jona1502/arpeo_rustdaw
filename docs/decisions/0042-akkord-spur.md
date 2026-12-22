@@ -63,6 +63,10 @@ fn import_chords(analysis: &ChordAnalysis, clip: &Clip, tempo: &TempoMap, opts: 
 * **Piano Roll:** Skalen Sperre und Hervorhebung aus `keys`, Akkordtöne als Hilfslinien aus dem Ereignis unter dem Cursor, "Akkord einfügen" erzeugt Noten.
 * **Transponieren:** `transpose(semitones)` auf `ChordSym` und `KeyChange` (Rechnung auf Tonklassen).
 
+## Umgesetzt Schritt 1
+
+`model` (`chord.rs`): `ChordSym`, `ChordEvent`, `KeyMode`, `KeyChange`, `ChordId`, `Project::chords` und `keys`, `insert_chord`, `chord_at`, `set_key`, `key_at`, `transposed`. `ChordMark` ist entfernt. Die offenen Fragen nach dem Vorschlag entschieden: `kind: u8` mit fester Tabelle (Test in `analysis/tests/theory.rs`), nur Dur und Moll, Ereignisse mit Dauer, Akkorde hängen an der Zeitleiste. Akkorde und Tonarten klingen nicht und bauen keinen neuen Plan. Die Projektdatei hat dafür Version 2 (ADR 0056).
+
 ## Folgen
 
 ### Rückwärts Kompatibilität
