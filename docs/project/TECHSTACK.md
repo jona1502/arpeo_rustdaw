@@ -91,7 +91,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 * symphonia 0.6.1 zum Dekodieren von WAV, FLAC, MP3, OGG und weiteren Formaten, Lizenz MPL 2.0, Änderungen an symphonia selbst müssten offengelegt werden, die Nutzung ist unkritisch
 * hound 3.5.1 zum Schreiben und Lesen von WAV
 * rubato 5.1.1, Lizenz MIT oder Apache 2.0, für hochwertiges Resampling
-* Encoder für FLAC, MP3 und OGG noch offen, vor allem wegen der Lizenzen
+* FLAC schreibt ein eigener kleiner Encoder in `io` (ADR 0054), ohne neue Abhängigkeit. Encoder für MP3 und OGG noch offen, vor allem wegen der Lizenzen
 * Status gewählt, Encoder offen
 
 ### DSP
