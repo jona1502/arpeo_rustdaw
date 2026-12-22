@@ -24,11 +24,17 @@ pub struct Take {
     pub name: String,
     /// Die Datei, bei Loop Aufnahme dieselbe für alle Takes.
     pub asset: AssetId,
-    /// Beginn des Takes in der Datei, wie `Clip::offset`. Entspricht dem Anfang der Gruppe.
+    /// Wo in der Datei das erste Material des Takes liegt, wie `Clip::offset`. Es gehört zu
+    /// `lead` hinter dem Anfang der Gruppe.
     #[serde(default)]
     pub offset: Tick,
-    /// So viel Material hat der Take ab dem Anfang der Gruppe. Ein angefangener letzter
-    /// Durchgang ist kürzer als die Gruppe.
+    /// So weit hinter dem Anfang der Gruppe beginnt das Material (ADR 0038): die Aufnahme lief
+    /// beim ersten Durchgang noch nicht, weil der Eingang erst nach dem Play öffnet oder
+    /// mitten in der Schleife aufgenommen wurde.
+    #[serde(default)]
+    pub lead: Tick,
+    /// Bis hierher reicht das Material, gemessen ab dem Anfang der Gruppe. Ein angefangener
+    /// letzter Durchgang endet vor der Gruppe. Ist `lead` nicht kleiner, ist nichts zu hören.
     #[serde(default)]
     pub length: Tick,
     /// Verstärkung in Dezibel.
@@ -191,6 +197,7 @@ mod tests {
             name: format!("Take {}", id + 1),
             asset: AssetId(7),
             offset: Tick(offset),
+            lead: Tick::ZERO,
             length: Tick(length),
             gain_db: -1.0,
         }
@@ -284,6 +291,46 @@ mod tests {
         // Take 0 ab Gruppenbeginn, Take 1 erst danach bis zum Gruppenende, Take 2 hat nur
         // Material bis 3000, der unbekannte Take fällt weg.
         assert_eq!(got, [(0, 1000, 1500), (1, 2500, 2500)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_take_that_starts_late_plays_only_from_its_lead() {
+        let mut g = group(vec![segment(0, 1000, 4000, 0)]);
+        g.takes[0].lead = Tick(300);
+        g.takes[0].offset = Tick(70);
+        // Erst ab 1300 gibt es Material, dort steht es bei `offset` in der Datei.
+        assert_eq!(spans(&materialize(&g)), [(1300, 3700, 70)]);
+        // Ein Segment dahinter rechnet ab dem Beginn des Materials.
+        g.comp = vec![segment(0, 2000, 500, 0)];
+        assert_eq!(spans(&materialize(&g)), [(2000, 500, 770)]);
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn the_cross_fade_does_not_reach_before_the_material_of_a_late_take() {
+        let mut g = group(vec![
+            segment(1, 1000, 1000, 200),
+            segment(0, 2000, 3000, 200),
+        ]);
+        g.takes[0].lead = Tick(970);
+        g.takes[0].offset = Tick(0);
+        // Von den 100 Ticks Verlängerung vor der Grenze hat Take 1 nur 30.
+        assert_eq!(
+            spans(&materialize(&g)),
+            [(1000, 1100, 4000), (1970, 3030, 0)]
+        );
+    }
+
+    #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_take_whose_lead_reaches_its_length_has_nothing_to_play() {
+        for lead in [2000, 5000] {
+            let mut g = group(vec![segment(2, 1000, 4000, 0)]);
+            g.takes[2].lead = Tick(lead);
+            assert_eq!(g.playable_comp(), []);
+            assert!(materialize(&g).is_empty());
+        }
     }
 
     #[test]

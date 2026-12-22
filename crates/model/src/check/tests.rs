@@ -299,6 +299,7 @@ fn take_group(id: u32, take: u32, asset: u32) -> TakeGroup {
             name: "Take 1".into(),
             asset: AssetId(asset),
             offset: Tick(0),
+            lead: Tick(0),
             length: Tick(1000),
             gain_db: 0.0,
         }],
@@ -337,6 +338,21 @@ fn comps_are_cut_to_the_material_and_dangling_comp_of_is_cleared() {
     assert_eq!(p.next_take_id(), TakeId(5));
     assert_eq!(p.next_take_group_id(), TakeGroupId(3));
     assert_eq!(doc.next_asset_id(), AssetId(10), "auch Takes zählen");
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn the_lead_of_a_take_is_checked_and_repair_cuts_the_comp_to_it() {
+    let mut doc = document();
+    let mut group = take_group(0, 0, 0);
+    group.takes[0].lead = Tick(400);
+    doc.project.tracks[0].take_groups = vec![group];
+    assert_eq!(doc.repair(), [Repair::Comp(TakeGroupId(0))]);
+    let comp = &doc.project.tracks[0].take_groups[0].comp;
+    assert_eq!((comp[0].start, comp[0].length), (Tick(400), Tick(600)));
+    assert_eq!(doc.check(), Ok(()));
+    doc.project.tracks[0].take_groups[0].takes[0].lead = Tick(u64::MAX);
+    assert!(matches!(doc.check(), Err(ProjectError::OutOfRange(_))));
 }
 
 #[test]
