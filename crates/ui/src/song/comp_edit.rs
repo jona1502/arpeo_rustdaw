@@ -65,57 +65,222 @@ pub struct CompEdit {
     pub new_track: Option<(Option<TrackId>, Track)>,
 }
 
-/// Der Stand von `track` zur Gruppe `group`, leer ohne Spur oder Gruppe.
-pub fn state_of(_project: &Project, _track: TrackId, _group: TakeGroupId) -> CompState {
-    CompState::default()
+/// Der Stand von `track` zur Gruppe `group`: die Gruppe und alle ihre Clips, leer ohne Spur
+/// oder Gruppe.
+#[must_use]
+pub fn state_of(project: &Project, track: TrackId, group: TakeGroupId) -> CompState {
+    let Some(track) = project.track(track) else {
+        return CompState::default();
+    };
+    CompState {
+        group: track
+            .take_groups
+            .iter()
+            .enumerate()
+            .find(|(_, g)| g.id == group)
+            .map(|(i, g)| (i, g.clone())),
+        clips: track
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.comp_of == Some(group))
+            .map(|(i, c)| (i, c.clone()))
+            .collect(),
+    }
 }
 
-/// Die Änderung, mit der auf `track` die Gruppe `group` durch `new` ersetzt wird: die Clips
-/// leitet `new` mit frischen Kennungen ab. `None` ohne Spur oder Gruppe oder ohne Änderung.
+/// Die Clips von `group` mit frischen Kennungen, ab `at` hintereinander in der Liste.
+fn derived(project: &mut Project, group: &TakeGroup, at: usize) -> Vec<(usize, Clip)> {
+    group
+        .materialize(|| project.next_clip_id())
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| (at.saturating_add(i), c))
+        .collect()
+}
+
+/// Die Änderung, mit der auf `track` die Gruppe `group` durch `new` ersetzt wird (`None`
+/// entfernt sie samt Clips): die Clips leitet `new` mit frischen Kennungen ab, sie liegen, wo
+/// der erste alte lag. `None` ohne Spur oder Gruppe oder ohne Änderung.
 pub fn replace_group(
-    _project: &mut Project,
-    _track: TrackId,
-    _group: TakeGroupId,
-    _new: Option<TakeGroup>,
+    project: &mut Project,
+    track: TrackId,
+    group: TakeGroupId,
+    new: Option<TakeGroup>,
 ) -> Option<CompChange> {
-    None
+    let before = state_of(project, track, group);
+    let (at, old) = before.group.as_ref()?;
+    let at = *at;
+    if new.as_ref() == Some(old) {
+        return None;
+    }
+    let first = before
+        .clips
+        .first()
+        .map(|(i, _)| *i)
+        .or_else(|| project.track(track).map(|t| t.clips.len()))?;
+    let after = match new {
+        Some(new) => {
+            let clips = derived(project, &new, first);
+            CompState {
+                group: Some((at, new)),
+                clips,
+            }
+        }
+        None => CompState::default(),
+    };
+    Some(CompChange {
+        track,
+        before,
+        after,
+    })
 }
 
-/// Die Änderung, mit der auf `track` die neue Gruppe `group` samt ihren Clips entsteht.
-pub fn create_group(
-    _project: &mut Project,
-    _track: TrackId,
-    _group: TakeGroup,
-) -> Option<CompChange> {
-    None
+/// Die Änderung, mit der auf `track` die neue Gruppe `group` samt ihren Clips entsteht, `None`
+/// ohne Spur.
+pub fn create_group(project: &mut Project, track: TrackId, group: TakeGroup) -> Option<CompChange> {
+    let (groups, clips) = project
+        .track(track)
+        .map(|t| (t.take_groups.len(), t.clips.len()))?;
+    let derived = derived(project, &group, clips);
+    Some(CompChange {
+        track,
+        before: CompState::default(),
+        after: CompState {
+            group: Some((groups, group)),
+            clips: derived,
+        },
+    })
 }
 
 /// "Comp auflösen": die Clips bleiben als normale Clips, die Gruppe fällt weg.
+#[must_use]
 pub fn dissolve_change(
-    _project: &Project,
-    _track: TrackId,
-    _group: TakeGroupId,
+    project: &Project,
+    track: TrackId,
+    group: TakeGroupId,
 ) -> Option<CompChange> {
-    None
+    let before = state_of(project, track, group);
+    before.group.as_ref()?;
+    let clips = before
+        .clips
+        .iter()
+        .map(|(i, c)| {
+            let mut c = c.clone();
+            c.comp_of = None;
+            (*i, c)
+        })
+        .collect();
+    Some(CompChange {
+        track,
+        before,
+        after: CompState { group: None, clips },
+    })
+}
+
+/// Ersetzt auf der Spur den Stand `from` durch `to`.
+fn swap(project: &mut Project, track: TrackId, from: &CompState, to: &CompState) {
+    let Some(track) = project.track_mut(track) else {
+        return;
+    };
+    track
+        .clips
+        .retain(|c| !from.clips.iter().any(|(_, old)| old.id == c.id));
+    if let Some((_, group)) = &from.group {
+        track.take_groups.retain(|g| g.id != group.id);
+    }
+    if let Some((at, group)) = &to.group
+        && !track.take_groups.iter().any(|g| g.id == group.id)
+    {
+        let at = (*at).min(track.take_groups.len());
+        track.take_groups.insert(at, group.clone());
+    }
+    // Aufsteigend eingefügt landet jeder wieder auf seinem Platz.
+    for (at, clip) in &to.clips {
+        if !track.clips.iter().any(|c| c.id == clip.id) {
+            let at = (*at).min(track.clips.len());
+            track.clips.insert(at, clip.clone());
+        }
+    }
+}
+
+impl CompState {
+    fn heap(&self) -> usize {
+        self.group.as_ref().map_or(0, |(_, g)| take_group_heap(g))
+            + std::mem::size_of_val(self.clips.as_slice())
+            + self.clips.iter().map(|(_, c)| clip_heap(c)).sum::<usize>()
+    }
+
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        if let Some((_, group)) = &self.group {
+            out.extend(group.takes.iter().map(|t| t.asset));
+        }
+        for (_, clip) in &self.clips {
+            clip_assets(clip, out);
+        }
+    }
 }
 
 impl Edit for CompEdit {
     fn approx_bytes(&self) -> usize {
         std::mem::size_of_val(self)
+            + std::mem::size_of_val(self.changes.as_slice())
+            + self
+                .changes
+                .iter()
+                .map(|c| c.before.heap() + c.after.heap())
+                .sum::<usize>()
+            + self.new_track.as_ref().map_or(0, |(_, t)| track_heap(t))
     }
 
-    fn assets(&self, _out: &mut BTreeSet<AssetId>) {}
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        for change in &self.changes {
+            change.before.assets(out);
+            change.after.assets(out);
+        }
+        if let Some((_, track)) = &self.new_track {
+            track_assets(track, out);
+        }
+    }
 
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn apply_project(&self, _project: &mut Project) {}
+    fn apply_project(&self, project: &mut Project) {
+        for c in &self.changes {
+            swap(project, c.track, &c.before, &c.after);
+        }
+        if let Some((behind, track)) = &self.new_track
+            && project.track(track.id).is_none()
+        {
+            match behind.and_then(|id| project.tracks.iter().position(|t| t.id == id)) {
+                Some(at) => project.tracks.insert(at + 1, track.clone()),
+                None => insert_track_in_order(project, track.clone()),
+            }
+        }
+    }
 
-    fn revert_project(&self, _project: &mut Project) {}
+    fn revert_project(&self, project: &mut Project) {
+        if let Some((_, track)) = &self.new_track {
+            project.tracks.retain(|t| t.id != track.id);
+        }
+        for c in self.changes.iter().rev() {
+            swap(project, c.track, &c.after, &c.before);
+        }
+    }
 
     fn label(&self) -> String {
-        String::new()
+        match self.kind {
+            CompKind::Record => "Takes aufnehmen",
+            CompKind::Select => "Comp ändern",
+            CompKind::Boundary => "Comp Grenze verschieben",
+            CompKind::Crossfade => "Comp Überblendung ändern",
+            CompKind::Dissolve => "Comp auflösen",
+            CompKind::DeleteTake => "Take löschen",
+            CompKind::TakeToTrack => "Take als eigene Spur",
+        }
+        .to_owned()
     }
 }
 
@@ -123,7 +288,7 @@ impl Edit for CompEdit {
 mod tests {
     use super::*;
     use rustdaw_model::{
-        ClipContent, ClipId, CompSegment, Fades, Rgb, Take, TakeId, Tick, TrackKind,
+        ClipContent, ClipId, CompSegment, Fades, Rgb, Take, Tick, TrackKind,
     };
 
     fn plain_clip(project: &mut Project, start: u64) -> Clip {
@@ -213,7 +378,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn creating_adds_group_and_clips_and_undo_restores_exactly() {
         let (mut p, t) = project();
         let g = group(&mut p, 2);
@@ -233,7 +397,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn replacing_keeps_the_place_in_the_clip_list_and_undo_restores_ids_and_order() {
         let (mut p, t, gid) = with_group();
         let before = p.clone();
@@ -266,7 +429,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_unchanged_group_gives_no_change() {
         let (mut p, t, gid) = with_group();
         let same = p.track(t).unwrap().take_groups[0].clone();
@@ -275,7 +437,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn dissolving_keeps_the_clips_and_undo_links_them_again() {
         let (mut p, t, gid) = with_group();
         let before = p.clone();
@@ -291,7 +452,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn removing_the_group_removes_its_clips_and_a_new_track_is_part_of_the_step() {
         let (mut p, t, gid) = with_group();
         let before = p.clone();
@@ -309,7 +469,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_edit_names_its_files_and_counts_its_size() {
         let (mut p, t) = project();
         let mut g = group(&mut p, 2);
