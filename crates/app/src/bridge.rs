@@ -1304,11 +1304,13 @@ impl BridgeCore {
         let mut out = std::mem::take(&mut self.master_take_failed);
         if let Some(worker) = &self.capture_worker {
             for result in worker.take_takes() {
-                // Ein Fehler beim Start kommt ohne Stopp, auch dann endet die Aufnahme.
-                if result.is_err() {
+                let mark = self.master_take_starts.pop_front().unwrap_or_default();
+                // Ein Fehler beim Start kommt ohne Stopp, auch dann endet die Aufnahme. Die
+                // Ergebnisse kommen in der Reihenfolge der Starts: steht danach noch einer aus,
+                // gehört der Fehler zu einer älteren, schon gestoppten Aufnahme.
+                if result.is_err() && self.master_take_starts.is_empty() {
                     self.master_take_active = false;
                 }
-                let mark = self.master_take_starts.pop_front().unwrap_or_default();
                 out.push(MasterTake {
                     result,
                     start_tick: mark.tick().unwrap_or(0),
