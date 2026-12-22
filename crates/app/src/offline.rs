@@ -1,4 +1,4 @@
-//! Offline Rendering der Engine, ausgerichtet um die Latenz des Master Begrenzers.
+//! Offline Rendering der Engine, ausgerichtet um ihre Latenz (Begrenzer und Inserts).
 
 use rustdaw_engine::Engine;
 use rustdaw_io::AudioBuffer;
@@ -12,6 +12,8 @@ const BLOCK_FRAMES: usize = 512;
 /// gerendert und vorn verworfen, damit der Ton an der richtigen Stelle beginnt und die Datei
 /// genau `frames` Frames lang ist.
 pub fn render_aligned(engine: &mut Engine, sample_rate: u32, frames: usize) -> AudioBuffer {
+    // Erst Plan und Befehle übernehmen, sonst fehlt die Latenz ihrer Inserts.
+    engine.prepare();
     let latency = engine.latency_samples();
     let total = frames + latency;
     let mut left = Vec::with_capacity(frames);
@@ -22,7 +24,7 @@ pub fn render_aligned(engine: &mut Engine, sample_rate: u32, frames: usize) -> A
         let n = (total - done).min(BLOCK_FRAMES);
         let slice = &mut block[..n * 2];
         engine.render(slice);
-        // Die ersten `latency` Frames sind Stille des Begrenzers und fallen weg
+        // Die ersten `latency` Frames sind der Vorlauf der Engine und fallen weg
         for i in latency.saturating_sub(done)..n {
             left.push(slice[2 * i]);
             right.push(slice[2 * i + 1]);
