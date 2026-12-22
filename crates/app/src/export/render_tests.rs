@@ -345,6 +345,67 @@ fn muted_tracks_get_no_stem_and_solo_keeps_its_path() {
     assert!(peak(&group) > 0.02);
 }
 
+/// Die Rauschunterdrückung mit Stärke 0 verzögert nur, um 1024 Frames (ADR 0055).
+fn pure_delay() -> InsertSetting {
+    InsertSetting {
+        slot: 0,
+        kind: InsertKind::Denoise,
+        bypass: false,
+        values: vec![0.0, 0.0],
+    }
+}
+
+#[test]
+fn a_latent_insert_neither_shifts_nor_shortens_the_mix() {
+    let p = song();
+    let t = timing();
+    let plain = whole(&job(&p, &t, &[], &[], 1.0));
+    assert!(peak(&plain) > 0.1, "der Test braucht Signal");
+    let ins = vec![(p.tracks[0].id, vec![pure_delay()])];
+    let track = whole(&job(&p, &t, &ins, &[], 1.0));
+    let diff = max_diff(&plain, &track);
+    assert!(diff < 1e-5, "Spur Insert: Abweichung {diff}");
+    let master = [pure_delay()];
+    let summed = whole(&job(&p, &t, &[], &master, 1.0));
+    let diff = max_diff(&plain, &summed);
+    assert!(diff < 1e-5, "Master Insert: Abweichung {diff}");
+}
+
+#[test]
+fn stems_stay_aligned_with_a_latent_track() {
+    let p = song();
+    let t = timing();
+    let plain_job = job(&p, &t, &[], &[], 1.0);
+    let mix = whole(&plain_job);
+    let len = mix.left.len();
+    let stem = |j: &ExportJob, i| run(j, Some(i), false, Length::Exact(len));
+    // Spur 0 geht in die Summe und in den Hall Bus, Spur 2 in die Gruppe.
+    for latent in [0, 2] {
+        let ins = vec![(p.tracks[latent].id, vec![pure_delay()])];
+        let j = job(&p, &t, &ins, &[], 1.0);
+        let mut sum = AudioBuffer {
+            sample_rate: SR,
+            left: vec![0.0; len],
+            right: vec![0.0; len],
+        };
+        for i in 0..5 {
+            let s = stem(&j, i);
+            let diff = max_diff(&s, &stem(&plain_job, i));
+            assert!(diff < 1e-5, "latent {latent}, Stem {i}: Abweichung {diff}");
+            // Spur 2 steckt in der Datei der Gruppe.
+            if i != 2 {
+                sum.left.iter_mut().zip(&s.left).for_each(|(a, b)| *a += b);
+                sum.right
+                    .iter_mut()
+                    .zip(&s.right)
+                    .for_each(|(a, b)| *a += b);
+            }
+        }
+        let diff = max_diff(&sum, &mix);
+        assert!(diff < 1e-5, "latent {latent}: Summe weicht um {diff} ab");
+    }
+}
+
 #[test]
 fn progress_climbs_and_cancel_stops_the_render() {
     let p = song();

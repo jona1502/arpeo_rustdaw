@@ -35,8 +35,8 @@ struct Cell {
 /// Songposition samt der Stelle im Abgriff des Masters, an der sie klingt.
 ///
 /// `frame` zaehlt die Frames seit dem Anlegen der Engine wie [`crate::MasterTap::next_frame`],
-/// die Latenz des Begrenzers ist eingerechnet: in diesem Frame des Abgriffs steckt der Ton von
-/// `tick`.
+/// die Latenz des Ausgangs ist eingerechnet (Begrenzer und Inserts, ADR 0055): in diesem Frame des
+/// Abgriffs steckt der Ton von `tick`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TapAnchor {
     pub tick: u64,
