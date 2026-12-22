@@ -41,9 +41,9 @@ Legt ein neuer Plan die Spuren in eine andere Reihenfolge, folgen während des A
 
 ### Planwechsel während der Wiedergabe
 
-* **Neue Spur, neuer Send:** ihre Abgriffe beginnen gleich an der Zielverzögerung.
+* **Neue Spur, neuer Send:** ihre Abgriffe beginnen gleich an der Zielverzögerung. Ist die Leitung eines Sends noch leer, wartet die Rampe seines Pegels auf das erste Signal.
 * **Send zwischen Pre und Post:** beide Leitungen einer Spur werden für alle ihre Sends geschrieben, der Wechsel hat die Vorgeschichte sofort.
-* **Gelöschte Spur:** ihre Leitungen und Abgriffe bleiben, bis das Ungehörte ausgespielt ist, mit dem letzten Ausgang und den letzten Sends (`delay_removed`). Die Ketten der Spur laufen dabei nicht weiter, wie ohne Ausgleich. Gab es das Ziel nicht mehr, geht der Ausgang in die Summe und der Send entfällt.
+* **Gelöschte Spur:** ihre Leitungen und Abgriffe bleiben, bis das Ungehörte ausgespielt ist, mit dem letzten Ausgang und den letzten Sends (`delay_removed`). Die Ketten der Spur laufen dabei nicht weiter, wie ohne Ausgleich. Gab es das Ziel eines Sends nicht mehr, entfällt der Send. Ist das Ziel des Ausgangs mit gelöscht (Gruppe samt Mitglied), spielt es mit aus: der Ausgang blendet über `PLAN_FADE_FRAMES` in dessen Bus aus und läuft über dessen Fader, der Rest entfällt. An der Gruppe vorbei in die Summe geht nichts, das wäre lauter als vorher. Mute und Solo wirken auf die Fahne auch dann, wenn eine Lane die Spur führte. Die Wartezeit nach einer geänderten Kette ist eine Frist: sie gilt auch für ein Ziel, das ein Abgriff erst während seiner Überblendung oder durch einen weiteren Planwechsel bekommt.
 * **Ausblendung des alten Plans:** während des Ausgleichs geht sie an dieselbe Spur statt an denselben Index, sie liegt so in der Leitung genau hinter dem, was schon darin ist.
 
 ### Bypass
@@ -92,4 +92,8 @@ Der Unterschied liegt in der Streuung, höchstens rund 1 µs bei 128 Spuren. Mit
 * Die Meter messen vor dem Ausgleich.
 * Die 2x Überabtastung der Sättigung meldet keine Latenz.
 * Die Oberfläche zeigt weder die Gesamtlatenz noch die Sättigung an (bräuchte `protocol`).
+* Löschen einer Instrumentenspur: die ausklingenden Stimmen gehen an den alten Index und damit womöglich an eine andere Spur, die eigene Leitung endet hart. Den falschen Index gab es schon ohne Ausgleich.
+* Bei Blöcken unter 64 Frames kann ein zweiter Planwechsel während der Überblendung die Ausblendung des ersten an die falsche Spur leiten.
+* Der eigene latente Insert einer gelöschten Spur läuft nicht weiter: was darin steckte, fehlt in der Fahne, der Übergang ist ein Schnitt.
+* Die Ausblendung in eine mit gelöschte Gruppe läuft an deren Inserts vorbei.
 * Zustimmung von Spur A für die Engine Änderung.
