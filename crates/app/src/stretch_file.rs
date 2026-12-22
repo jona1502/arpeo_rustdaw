@@ -342,6 +342,9 @@ impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
 }
 
 #[cfg(test)]
+mod saved_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
