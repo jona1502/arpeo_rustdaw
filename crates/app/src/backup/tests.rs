@@ -109,3 +109,13 @@ fn a_backup_that_cannot_be_written_is_an_error_and_leaves_nothing() {
     assert!(write(&file, "Song", NOON, b"x").is_err());
     assert_eq!(std::fs::read(&file).unwrap(), b"kein Ordner");
 }
+
+#[test]
+fn a_write_never_takes_over_the_side_file_of_another() {
+    let dir = TempDir::new("side");
+    // Speichern und Autosave laufen im selben Prozess und können sich überschneiden.
+    let other = dir.0.join(format!(".backup-{}.part", std::process::id()));
+    std::fs::write(&other, b"entsteht gerade").unwrap();
+    write(&dir.0, "Song", NOON, b"neu").unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"entsteht gerade");
+}
