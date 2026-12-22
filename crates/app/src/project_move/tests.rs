@@ -120,14 +120,17 @@ fn an_interrupted_transfer_is_undone_without_loss() {
 fn a_failed_write_leaves_source_and_target_folder_alone() {
     let t = Tmp::new("readonly");
     let a = t.src("a.wav", b"eins");
-    fs::set_permissions(t.dst(), fs::Permissions::from_mode(0o500)).unwrap();
+    // Eine Datei statt des Ordners scheitert auch als root, anders als entzogene Rechte.
+    let blocked = t.dst().join("belegt");
+    fs::write(&blocked, b"zwei").unwrap();
     for mode in [Mode::Link, Mode::Copy] {
         let mut transfer = Transfer::default();
-        assert!(transfer.place(&a, &t.dst(), mode).is_err(), "{mode:?}");
+        assert!(transfer.place(&a, &blocked, mode).is_err(), "{mode:?}");
         transfer.undo();
     }
     assert_eq!(read(&a), b"eins");
-    assert_eq!(fs::read_dir(t.dst()).unwrap().count(), 0);
+    assert_eq!(read(&blocked), b"zwei");
+    assert_eq!(fs::read_dir(t.dst()).unwrap().count(), 1);
 }
 
 #[test]
