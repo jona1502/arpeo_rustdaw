@@ -23,17 +23,26 @@ pub enum ImportGrid {
 
 impl ImportGrid {
     fn snap(self) -> Snap {
-        todo!()
+        match self {
+            Self::Beat => Snap::Beat,
+            Self::Bar => Snap::Bar,
+        }
     }
 
     /// Name für die Oberfläche.
     pub fn label(self) -> &'static str {
-        todo!()
+        match self {
+            Self::Beat => "Schlag",
+            Self::Bar => "Takt",
+        }
     }
 
     /// Das andere Raster.
     pub fn toggled(self) -> Self {
-        todo!()
+        match self {
+            Self::Beat => Self::Bar,
+            Self::Bar => Self::Beat,
+        }
     }
 }
 
@@ -50,7 +59,11 @@ pub struct ImportOpts {
 
 impl Default for ImportOpts {
     fn default() -> Self {
-        todo!()
+        Self {
+            min_confidence: 0.5,
+            min_length: Tick(PPQ),
+            grid: Some(ImportGrid::default()),
+        }
     }
 }
 
@@ -67,14 +80,33 @@ pub struct Imported {
 
 /// Fasst aneinander grenzende gleiche Akkorde zusammen.
 fn join_equal(list: &mut Vec<Imported>) {
-        todo!()
-    }
+    list.dedup_by(|next, prev| {
+        let joins = prev.end == next.start && prev.chord == next.chord;
+        if joins {
+            prev.end = next.end;
+        }
+        joins
+    });
+}
 
 /// Gibt jeden zu kurzen Abschnitt an den angrenzenden Vorgänger, sonst an den angrenzenden
 /// Nachfolger. Ohne Nachbarn fällt er weg.
 fn merge_short(list: &mut Vec<Imported>, min: Tick) {
-        todo!()
+    let mut i = 0;
+    while i < list.len() {
+        let item = list[i];
+        if item.end.saturating_sub(item.start) >= min {
+            i += 1;
+            continue;
+        }
+        if i > 0 && list[i - 1].end == item.start {
+            list[i - 1].end = item.end;
+        } else if i + 1 < list.len() && list[i + 1].start == item.end {
+            list[i + 1].start = item.start;
+        }
+        list.remove(i);
     }
+}
 
 /// Die Akkorde des Berichts als Abschnitte im Bereich des Clips, ohne Überlapp und nach Beginn
 /// sortiert. Unsichere Abschnitte und "kein Akkord" bleiben Lücken.
@@ -84,8 +116,41 @@ pub fn import_chords(
     project: &Project,
     opts: ImportOpts,
 ) -> Vec<Imported> {
-        todo!()
+    let mut list: Vec<Imported> = blocks(report, request, &project.tempo_map)
+        .into_iter()
+        .filter(|b| b.confidence >= opts.min_confidence)
+        .filter_map(|b| {
+            b.sym.map(|chord| Imported {
+                start: b.start,
+                end: b.end,
+                chord,
+            })
+        })
+        .collect();
+    list.sort_by_key(|i| i.start);
+    join_equal(&mut list);
+    merge_short(&mut list, opts.min_length);
+    join_equal(&mut list);
+    if let Some(grid) = opts.grid {
+        // Die Ränder des Clips bleiben, alles dazwischen rastet ein.
+        let to_grid = |t: Tick| {
+            if t == request.clip_start || t == request.clip_end {
+                t
+            } else {
+                snap_tick(project, grid.snap(), t)
+                    .max(request.clip_start)
+                    .min(request.clip_end)
+            }
+        };
+        for item in &mut list {
+            item.start = to_grid(item.start);
+            item.end = to_grid(item.end);
+        }
+        list.retain(|i| i.end > i.start);
+        join_equal(&mut list);
     }
+    list
+}
 
 /// Die Tonarten mit der erkannten Tonart im Bereich `start` bis `end`: Wechsel darin weichen,
 /// dahinter gilt wieder, was vorher galt.
@@ -95,8 +160,29 @@ fn keys_with(
     start: Tick,
     end: Tick,
 ) -> Vec<KeyChange> {
-        todo!()
+    let at = |t: Tick| keys.iter().filter(|k| k.at <= t).max_by_key(|k| k.at);
+    let resume = at(end).copied();
+    let previous = keys.iter().filter(|k| k.at < start).max_by_key(|k| k.at);
+    let mut out: Vec<KeyChange> = keys
+        .iter()
+        .filter(|k| k.at < start || k.at > end)
+        .copied()
+        .collect();
+    if previous.is_none_or(|k| (k.tonic, k.mode) != (tonic, mode)) {
+        out.push(KeyChange {
+            at: start,
+            tonic,
+            mode,
+        });
     }
+    if let Some(resume) = resume
+        && (resume.tonic, resume.mode) != (tonic, mode)
+    {
+        out.push(KeyChange { at: end, ..resume });
+    }
+    out.sort_by_key(|k| k.at);
+    out
+}
 
 /// Der Edit, der den Bereich des Clips durch die erkannten Akkorde (und die Tonart) ersetzt.
 /// `None`, wenn die Erkennung nichts Brauchbares fand oder sich nichts ändert.
@@ -106,8 +192,42 @@ pub fn import_edit(
     project: &Project,
     opts: ImportOpts,
 ) -> Option<ChordEdit> {
-        todo!()
+    const LABEL: &str = "Akkorde als Akkord Spur übernehmen";
+    let found = import_chords(report, request, project, opts);
+    if found.is_empty() {
+        return None;
     }
+    let mut scratch = project.clone();
+    let mut chords = std::mem::take(&mut scratch.chords);
+    // Den Bereich des Clips räumen, angeschnittene Akkorde bleiben außerhalb stehen.
+    let clear = ChordEvent {
+        id: ChordId(u32::MAX),
+        start: request.clip_start,
+        length: request.clip_end.saturating_sub(request.clip_start),
+        chord: None,
+    };
+    place(&mut chords, clear, &mut || scratch.next_chord_id());
+    chords.retain(|e| e.id != clear.id);
+    for item in found {
+        chords.push(ChordEvent {
+            id: scratch.next_chord_id(),
+            start: item.start,
+            length: item.end.saturating_sub(item.start),
+            chord: Some(item.chord),
+        });
+    }
+    chords.sort_by_key(|e| e.start);
+    let keys = report.key_sym.and_then(|key| {
+        let after = keys_with(&project.keys, key, request.clip_start, request.clip_end);
+        KeyEdit::new(LABEL, project, after)
+    });
+    Some(ChordEdit {
+        label: LABEL,
+        before: project.chords.clone(),
+        after: chords,
+        keys,
+    })
+}
 
 #[cfg(test)]
 mod tests {

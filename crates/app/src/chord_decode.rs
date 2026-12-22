@@ -5,10 +5,13 @@
 
 use std::path::Path;
 
+use rustdaw_analysis::theory::{self, ChordQuality, PitchClass};
 use rustdaw_analysis::{
-    ChordAnalysis, analyze_chords, chord_label, key_label,
+    Chord, ChordAnalysis, Key, Mode, Quality, analyze_chords, chord_label, key_label,
 };
+use rustdaw_model::{ChordSym, KeyMode};
 use rustdaw_ui::chords::{ChordAnalyzer, ChordReport, ChordSpan};
+use rustdaw_ui::song::chord_names::from_theory;
 
 use crate::tempo_decode::decode_mono;
 
@@ -16,13 +19,38 @@ use crate::tempo_decode::decode_mono;
 /// sehr langen Dateien (Mono, 44,1 kHz: rund 160 MB).
 pub const MAX_DECODE_SECONDS: f64 = 900.0;
 
+/// Der erkannte Akkord als Zahlen der Akkord Spur (ADR 0042).
+fn sym_of(chord: Chord) -> ChordSym {
+    let quality = match chord.quality {
+        Quality::Major => ChordQuality::Major,
+        Quality::Minor => ChordQuality::Minor,
+        Quality::Dominant7 => ChordQuality::Dominant7,
+        Quality::Major7 => ChordQuality::Major7,
+        Quality::Minor7 => ChordQuality::Minor7,
+        Quality::Diminished => ChordQuality::Diminished,
+        Quality::Augmented => ChordQuality::Augmented,
+        Quality::Sus2 => ChordQuality::Sus2,
+        Quality::Sus4 => ChordQuality::Sus4,
+    };
+    from_theory(theory::Chord::new(PitchClass::new(chord.root), quality))
+}
+
+/// Die erkannte Tonart als Grundton und Geschlecht.
+fn key_of(key: Key) -> (u8, KeyMode) {
+    let mode = match key.mode {
+        Mode::Major => KeyMode::Major,
+        Mode::Minor => KeyMode::Minor,
+    };
+    (key.tonic % 12, mode)
+}
+
 /// Ein Ergebnis der Analyse als Bericht für die Oberfläche: Namen in der Schreibweise der
 /// Tonart, Zeiten unverändert.
 pub fn report_from(analysis: &ChordAnalysis) -> ChordReport {
     let key = analysis.key;
     ChordReport {
         key: key.map(key_label),
-        key_sym: None,
+        key_sym: key.map(key_of),
         spans: analysis
             .segments
             .iter()
@@ -30,7 +58,7 @@ pub fn report_from(analysis: &ChordAnalysis) -> ChordReport {
                 start_sec: s.start_sec,
                 end_sec: s.end_sec,
                 label: s.chord.map(|c| chord_label(c, key)),
-                sym: None,
+                sym: s.chord.map(sym_of),
                 confidence: s.confidence,
             })
             .collect(),
@@ -65,8 +93,7 @@ impl ChordAnalyzer for AnalysisChords {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::KeyMode;
-    use rustdaw_analysis::{Chord, ChordSegment, Key, Mode, Quality};
+    use rustdaw_analysis::ChordSegment;
 
     fn segment(start: f64, end: f64, chord: Option<Chord>) -> ChordSegment {
         ChordSegment {
