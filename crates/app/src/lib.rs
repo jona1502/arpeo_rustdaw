@@ -50,6 +50,7 @@ pub mod plugin_port;
 pub mod proc_load;
 pub mod project_dirs;
 pub mod project_file;
+pub mod project_move;
 pub mod record;
 #[cfg(feature = "audio")]
 pub mod record_port;
