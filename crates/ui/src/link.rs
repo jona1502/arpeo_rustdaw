@@ -41,6 +41,9 @@ pub struct Recorded {
     pub start: Tick,
     /// Um wie viele Mikrosekunden der Clip früher beginnen soll (Latenzausgleich, ADR 0027).
     pub lead_micros: u64,
+    /// So viele Mikrosekunden der Datei entstanden, bevor die Songposition lief (Vorzähler,
+    /// Laden). `None`: sie lief während der Aufnahme nie, die Datei hat keinen Platz im Song.
+    pub wait_micros: Option<u64>,
     /// Verlorene Samples (Ring voll) oder der Fehlertext.
     pub note: Option<String>,
     /// Was mit der Datei geschieht.
@@ -55,6 +58,8 @@ pub struct LiveTake {
     pub start: Tick,
     /// Um so viele Mikrosekunden beginnt der Clip früher (Latenzausgleich).
     pub lead_micros: u64,
+    /// Wie [`Recorded::wait_micros`], `None`, solange die Position noch nicht lief.
+    pub wait_micros: Option<u64>,
     /// Sample Rate der Datei.
     pub sample_rate: u32,
     /// Frames je Spitzenpaar.

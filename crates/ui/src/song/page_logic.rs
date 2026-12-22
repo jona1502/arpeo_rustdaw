@@ -74,6 +74,15 @@ pub fn recording_status(tracks: Option<usize>, punch: bool) -> String {
     }
 }
 
+/// Meldung nach einer Aufnahme, während der die Songposition nie lief (Stopp im Vorzähler oder
+/// beim Laden): ihr Material gehört an keine Stelle im Song.
+pub fn recording_not_played_status(path: &std::path::Path) -> String {
+    format!(
+        "Aufnahme ohne Clip: die Wiedergabe lief noch nicht, die Datei bleibt: {}",
+        path.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +162,7 @@ mod tests {
         );
         assert!(recording_status(None, true).contains("Punch Bereich"));
         assert!(recording_status(None, false).contains("keine scharfe Audio Spur"));
+        let text = recording_not_played_status(std::path::Path::new("/r/rec-1.wav"));
+        assert!(text.contains("/r/rec-1.wav") && text.contains("lief noch nicht"));
     }
 }
