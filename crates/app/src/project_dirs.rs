@@ -338,19 +338,22 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_removes_only_old_sessions_without_audio() {
+    fn cleanup_removes_only_old_sessions_without_audio_or_backup() {
         let unsaved = tmp("cleanup");
         let current = create_session(&unsaved, 1).unwrap();
         let empty = create_session(&unsaved, 2).unwrap();
         let with_audio = create_session(&unsaved, 3).unwrap();
         std::fs::write(with_audio.audio_files().join("rec-1.wav"), b"x").unwrap();
-        // Dateien außerhalb von `Audio Files` zählen nicht.
-        std::fs::write(empty.backup().join("a.rustdaw"), b"x").unwrap();
+        // Exporte allein halten die Sitzung nicht, eine Sicherung schon.
+        std::fs::write(empty.bounced_files().join("mix.wav"), b"x").unwrap();
+        let with_backup = create_session(&unsaved, 4).unwrap();
+        std::fs::write(with_backup.backup().join("a.rustdaw"), b"x").unwrap();
 
         let removed = cleanup_unused(&unsaved, current.root(), Duration::ZERO);
         assert_eq!(removed, vec![empty.root().to_path_buf()]);
         assert!(current.root().is_dir(), "die laufende Sitzung bleibt");
         assert!(with_audio.root().is_dir(), "Audio bleibt");
+        assert!(with_backup.root().is_dir(), "die Sicherung bleibt");
         assert!(!empty.root().exists());
     }
 
