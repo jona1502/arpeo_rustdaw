@@ -57,10 +57,13 @@ fn project() -> Project {
 }
 
 fn starts(p: &Project) -> Vec<(u32, u64)> {
-    p.sections
+    let mut v: Vec<_> = p
+        .sections
         .iter()
         .map(|s| (s.id.0, s.start.0 / BAR))
-        .collect()
+        .collect();
+    v.sort_by_key(|s| s.1);
+    v
 }
 
 fn clip_starts(p: &Project) -> Vec<(u32, u64)> {
@@ -85,14 +88,12 @@ fn target(
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn shift_switches_the_move_mode() {
     assert_eq!(move_mode(false), MoveMode::Insert);
     assert_eq!(move_mode(true), MoveMode::Overwrite);
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn inserting_over_a_section_lands_before_or_after_it() {
     let p = project();
     // Zeiger über A, erste und zweite Hälfte.
@@ -104,7 +105,6 @@ fn inserting_over_a_section_lands_before_or_after_it() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn inserting_into_a_gap_snaps_to_the_bar() {
     let p = project();
     assert_eq!(
@@ -119,7 +119,6 @@ fn inserting_into_a_gap_snaps_to_the_bar() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_drag_without_an_effect_has_no_target() {
     let p = project();
     for copy in [false, true] {
@@ -133,7 +132,6 @@ fn a_drag_without_an_effect_has_no_target() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn overwrite_takes_the_bar_under_the_drag_even_inside_itself() {
     let p = project();
     assert_eq!(
@@ -143,7 +141,6 @@ fn overwrite_takes_the_bar_under_the_drag_even_inside_itself() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_copy_dragged_a_little_goes_behind_the_original() {
     let p = project();
     assert_eq!(
@@ -153,7 +150,6 @@ fn a_copy_dragged_a_little_goes_behind_the_original() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_drag_request_says_move_or_duplicate() {
     let p = project();
     let ask = |copy| {
@@ -185,7 +181,6 @@ fn the_drag_request_says_move_or_duplicate() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_preview_shows_what_the_move_will_do() {
     for copy in [false, true] {
         for mode in [MoveMode::Insert, MoveMode::Overwrite] {
@@ -197,9 +192,12 @@ fn the_preview_shows_what_the_move_will_do() {
                 p.move_section(SectionId(3), Tick(2 * BAR), mode);
             }
             let shape = |s: &[Section]| {
-                s.iter()
-                    .map(|s| (s.name.clone(), s.start, s.length))
-                    .collect::<Vec<_>>()
+                let mut v: Vec<_> = s
+                    .iter()
+                    .map(|s| (s.start, s.length, s.name.clone()))
+                    .collect();
+                v.sort();
+                v
             };
             assert_eq!(shape(&preview), shape(&p.sections), "{copy} {mode:?}");
             let ids: std::collections::BTreeSet<_> = preview.iter().map(|s| s.id).collect();
@@ -209,7 +207,6 @@ fn the_preview_shows_what_the_move_will_do() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_range_becomes_whole_bars_and_must_not_overlap() {
     let p = project();
     assert_eq!(
@@ -225,7 +222,6 @@ fn a_range_becomes_whole_bars_and_must_not_overlap() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_selection_range_covers_the_selected_clips() {
     let p = project();
     assert_eq!(
@@ -236,7 +232,6 @@ fn the_selection_range_covers_the_selected_clips() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_lane_menu_offers_only_what_works() {
     let p = project();
     let labels = |at: u64, lp: Option<(u64, u64)>, sel: &[ClipId]| {
@@ -258,7 +253,6 @@ fn the_lane_menu_offers_only_what_works() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn menu_items_ask_for_the_matching_change() {
     let p = project();
     let ask = |item: SectionMenuItem| item.request(&p, SectionId(2));
@@ -285,7 +279,6 @@ fn menu_items_ask_for_the_matching_change() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_colour_change_is_an_edit_of_the_section() {
     let p = project();
     assert_eq!(recolor_request(&p, SectionId(1), SECTION_COLOR), None);
@@ -305,7 +298,6 @@ fn run(p: &mut Project, history: &mut History, request: ArrangeRequest) -> Optio
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn moving_takes_the_clips_along_in_one_undo_step() {
     let mut p = project();
     let original = p.clone();
@@ -333,7 +325,6 @@ fn moving_takes_the_clips_along_in_one_undo_step() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn duplicate_and_delete_change_content_and_report_their_files() {
     let mut p = project();
     let original = p.clone();
@@ -373,7 +364,6 @@ fn duplicate_and_delete_change_content_and_report_their_files() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_request_without_an_effect_makes_no_edit() {
     let mut p = project();
     let original = p.clone();
@@ -394,7 +384,6 @@ fn a_request_without_an_effect_makes_no_edit() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn removing_only_the_section_also_drops_its_pad_entries() {
     use rustdaw_model::{PadId, PadItem, ScratchPad};
     let mut p = project();
@@ -428,7 +417,6 @@ fn removing_only_the_section_also_drops_its_pad_entries() {
 /// Während der Aufnahme sind Abschnitts Änderungen erlaubt wie jede andere Bearbeitung: der
 /// Take landet an seiner Stelle auf der Zeitleiste, die Schritte bleiben einzeln rücknehmbar.
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_move_during_a_recording_keeps_both_steps_undoable() {
     let mut p = project();
     let original = p.clone();
@@ -462,4 +450,11 @@ fn a_move_during_a_recording_keeps_both_steps_undoable() {
     history.undo_in(&mut p);
     assert_eq!(p.tracks, original.tracks);
     assert_eq!(p.sections, original.sections);
+}
+
+#[test]
+fn only_a_chosen_colour_tints_the_block() {
+    let theme = crate::theme::Theme::for_mode(crate::theme::ThemeMode::default());
+    assert_eq!(section_fill(&theme, SECTION_COLOR), theme.section_bg);
+    assert_ne!(section_fill(&theme, Rgb(200, 40, 40)), theme.section_bg);
 }
