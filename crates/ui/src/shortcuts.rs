@@ -140,6 +140,14 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Entf / Rücktaste", "Gewählte Clips löschen"),
             ("Strg+A", "Alle Clips wählen"),
             (
+                "Strg+C / Strg+X",
+                "Gewählte Clips kopieren oder ausschneiden",
+            ),
+            (
+                "Strg+V",
+                "Clips am Abspielkopf einfügen (bei gewählter Spur ab dieser, nur auf gleiche Spurart)",
+            ),
+            (
                 "Strg+D",
                 "Gewählte Clips direkt hinter der Auswahl duplizieren",
             ),
@@ -363,7 +371,7 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ),
             (
                 "Rechtsklick auf einen Clip",
-                "Menü: Umbenennen, Duplizieren, Teilen, Löschen, Farbe, Clip Gain zurücksetzen",
+                "Menü: Umbenennen, Ausschneiden, Kopieren, Einfügen, Duplizieren, Teilen, Löschen, Farbe, Clip Gain zurücksetzen",
             ),
             (
                 "Audiodatei ablegen",

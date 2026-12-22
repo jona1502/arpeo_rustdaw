@@ -217,7 +217,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 62] = [
+    const DEFAULTS: [CommandInfo; 65] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -449,6 +449,24 @@ pub fn default_registry() -> CommandRegistry {
         CommandInfo {
             id: EDIT_MODE_SPOT,
             title: "Edit Modus Spot",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_CUT,
+            title: "Clips ausschneiden",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_COPY,
+            title: "Clips kopieren",
+            category: "Bearbeiten",
+            default_keys: &[],
+        },
+        CommandInfo {
+            id: EDIT_PASTE,
+            title: "Clips einfügen",
             category: "Bearbeiten",
             default_keys: &[],
         },
