@@ -205,6 +205,10 @@ fn a_backup_that_cannot_be_written_costs_no_older_one() {
     // Wie ein voller Datenträger: im Ordner lässt sich nichts Neues anlegen.
     let dir = t.path("Song/Backup");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(dir.join("probe"), b"").is_ok() {
+        eprintln!("übersprungen: root darf trotz entzogener Rechte alles");
+        return;
+    }
 
     let autosaved = store.autosave(Some(&file), document(&[])).unwrap()();
     let mut again = request(&file, Some(&file), &[&moved]);
