@@ -541,6 +541,11 @@ impl ShellState {
         before != (self.transport, self.meter)
     }
 
+    /// Siehe [`EngineLink::position_held`].
+    pub fn position_held(&self) -> bool {
+        self.link.position_held()
+    }
+
     /// Beginnt die Aufnahme (ADR 0027).
     pub fn record_start(&mut self) {
         self.link.start_recording();
@@ -1140,10 +1145,15 @@ impl Shell {
 
     /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
     fn sync_typing(&mut self, cx: &mut Context<Self>) {
-        let playing = self.state.transport.playing;
+        // Im Vorzähler spielt die Engine schon, die Position steht: Kopf und Aufnahme warten.
+        let held = self.state.position_held();
+        self.song_page
+            .update(cx, |page, cx| page.set_position_held(held, cx));
+        let playing = self.state.transport.playing && !held;
         let armed = self.chrome.recording;
         let playhead = self.song_page.read(cx).playhead_at(Instant::now(), cx);
         self.piano.update(cx, |piano, cx| {
+            piano.set_position_held(held);
             piano.set_transport(playing, armed, playhead, cx)
         });
     }

@@ -233,6 +233,8 @@ pub struct PlayheadClock {
     /// Die Engine hat mindestens einmal [`Event::Position`] gemeldet. Dann gilt nur noch diese,
     /// Steps bewegen den Kopf nicht mehr und Stop lässt ihn stehen (ADR 0019).
     exact: bool,
+    /// Die Wiedergabe läuft, die Position steht aber noch (Vorzähler).
+    held: bool,
 }
 
 impl PlayheadClock {
@@ -249,6 +251,7 @@ impl PlayheadClock {
             confirmed: 0.0,
             song: SongPosition::new(),
             exact: false,
+            held: false,
         }
     }
 
@@ -271,7 +274,7 @@ impl PlayheadClock {
 
     /// Der Kopf zum Zeitpunkt `now` in Ticks, ohne Rundung.
     fn ticks_at(&self, now: Instant) -> f64 {
-        if !self.playing {
+        if !self.playing || self.held {
             return self.anchor;
         }
         // Eine Zeit vor dem Ankerpunkt zählt als der Ankerpunkt selbst.
@@ -303,8 +306,15 @@ impl PlayheadClock {
         self.confirmed = tick;
     }
 
-    /// Hält den Kopf an, solange die Engine spielt, ihre Position aber noch steht (Vorzähler).
-    pub fn set_held(&mut self, _held: bool, _now: Instant) {}
+    /// Hält den Kopf an, solange die Engine spielt, ihre Position aber noch steht (Vorzähler):
+    /// ohne das liefe er bis zum nächsten Sechzehntel vor. Stehend wie losgehend gilt ab `now`
+    /// die zuletzt bestätigte Stelle.
+    pub fn set_held(&mut self, held: bool, now: Instant) {
+        if self.held != held {
+            self.held = held;
+            self.jump(self.confirmed, now);
+        }
+    }
 
     /// Setzt die Songlänge, nach der die Wiedergabe wieder bei 0 beginnt.
     pub fn set_song_len(&mut self, len: Tick) {

@@ -288,6 +288,9 @@ pub struct PianoRollView {
     typing_quantize: bool,
     /// Der laufende Aufnahmedurchlauf, ein Undo Schritt.
     record: Option<RecordSession>,
+    /// Die Position steht trotz Play (Vorzähler), und ob sie seit dem letzten Takt losging.
+    position_held: bool,
+    held_into_start: bool,
     /// Letzte Position im Clip während des Durchlaufs, Ende für gehaltene Noten bei Stop.
     record_at: Tick,
     /// Transportstand vom Besitzer.
@@ -350,6 +353,8 @@ impl PianoRollView {
             typing: KeysPiano::new(),
             typing_quantize: false,
             record: None,
+            position_held: false,
+            held_into_start: false,
             record_at: Tick::ZERO,
             transport: TransportInfo::default(),
             board: None,

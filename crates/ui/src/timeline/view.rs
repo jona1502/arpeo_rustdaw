@@ -669,6 +669,17 @@ impl TimelineView {
         }
     }
 
+    /// Siehe [`PlayheadClock::set_held`].
+    pub fn set_position_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.clock.set_held(held, now);
+        let head = self.clock.now_tick(now);
+        if self.playhead != head {
+            self.playhead = head;
+            cx.notify();
+        }
+    }
+
     /// Führt den Abspielkopf mit Engine Ereignissen nach (Position, Play, Stop, Tempo). Solange
     /// die Wiedergabe läuft, zeichnet sich die Ansicht danach in jedem Bild neu und rechnet den
     /// Kopf zwischen den Ereignissen weiter, im Stillstand ruht sie.

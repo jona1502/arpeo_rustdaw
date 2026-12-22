@@ -1291,7 +1291,9 @@ impl BridgeCore {
 
     /// Ob Play geschickt ist, die Songposition aber noch steht (Vorzähler).
     pub fn position_held(&self) -> bool {
-        false
+        // Ohne Plan (`plan` 0) meldet die Engine keine Position, dann steht nichts, worauf zu
+        // warten wäre.
+        self.playing && self.position.read().plan != 0 && !self.position.motion().moving
     }
 
     /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_master_takes`].
