@@ -5,10 +5,12 @@
 //! Audio Thread.
 
 use std::fmt;
-use std::io;
-use std::path::Path;
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
 
 use rustdaw_model::{ProjectDocument, ProjectError, Repair};
+use rustdaw_plugins::private_fs::write_atomic;
+use serde::Serialize;
 use serde_json::Value;
 
 /// Kennzeichen im Feld `format`.
@@ -24,7 +26,6 @@ pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub type Migration = fn(&mut Value) -> Result<(), String>;
 
 /// Die Schritte bis [`VERSION`], in Version 1 noch keiner.
-#[allow(dead_code)]
 const MIGRATIONS: &[Migration] = &[];
 
 /// Warum eine Projektdatei nicht gelesen oder geschrieben werden konnte.
@@ -83,33 +84,152 @@ pub struct Loaded {
     pub repairs: Vec<Repair>,
 }
 
-/// Der Text der Projektdatei für den Projekt Ordner `root`.
-pub fn encode(_document: &ProjectDocument, _root: &Path) -> Result<String, ProjectFileError> {
-    Err(ProjectFileError::NotAProject)
+/// Aufbau der Datei beim Schreiben.
+#[derive(Serialize)]
+struct FileRef<'a> {
+    format: &'static str,
+    version: u32,
+    #[serde(flatten)]
+    document: &'a ProjectDocument,
+}
+
+/// Der Text der Projektdatei für den Projekt Ordner `root`. Nicht endliche Zahlen werden
+/// neutral, Verwaistes wird aufgeräumt.
+///
+/// # Errors
+///
+/// [`ProjectFileError::Invalid`] bei Widersprüchen: eine Datei, die sich nicht mehr laden
+/// ließe, wird nie geschrieben. [`ProjectFileError::Damaged`] bei einem Pfad, der kein UTF-8
+/// ist.
+pub fn encode(document: &ProjectDocument, root: &Path) -> Result<String, ProjectFileError> {
+    let mut document = document.clone();
+    document.sanitize_numbers();
+    document.repair();
+    document.check().map_err(ProjectFileError::Invalid)?;
+    let root = std::path::absolute(root)?;
+    for asset in &mut document.assets {
+        asset.path = stored_path(&std::path::absolute(&asset.path)?, &root);
+    }
+    let file = FileRef {
+        format: FORMAT,
+        version: VERSION,
+        document: &document,
+    };
+    let mut text = serde_json::to_string_pretty(&file)
+        .map_err(|e| ProjectFileError::Damaged(e.to_string()))?;
+    text.push('\n');
+    if text.len() as u64 > MAX_BYTES {
+        return Err(ProjectFileError::TooLarge);
+    }
+    Ok(text)
+}
+
+/// Relativ zum Projekt Ordner, wenn die Datei darin liegt, sonst absolut.
+fn stored_path(path: &Path, root: &Path) -> PathBuf {
+    match path.strip_prefix(root) {
+        Ok(inside) if is_inside(inside) => inside.to_path_buf(),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Ein relativer Pfad, der den Projekt Ordner nicht verlässt.
+fn is_inside(path: &Path) -> bool {
+    path.components().next().is_some()
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Liest den Inhalt einer Projektdatei aus dem Ordner `root`.
-pub fn decode(_bytes: &[u8], _root: &Path) -> Result<Loaded, ProjectFileError> {
-    Err(ProjectFileError::NotAProject)
+///
+/// # Errors
+///
+/// Siehe [`ProjectFileError`]. Kein Inhalt führt zu einer Panik.
+pub fn decode(bytes: &[u8], root: &Path) -> Result<Loaded, ProjectFileError> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(ProjectFileError::TooLarge);
+    }
+    let mut value: Value = serde_json::from_slice(bytes).map_err(|e| {
+        // Ein abgeschnittenes oder zerstörtes Projekt beginnt wie eines.
+        if bytes.trim_ascii_start().starts_with(b"{") {
+            ProjectFileError::Damaged(e.to_string())
+        } else {
+            ProjectFileError::NotAProject
+        }
+    })?;
+    if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
+        return Err(ProjectFileError::NotAProject);
+    }
+    let version = value
+        .get("version")
+        .and_then(Value::as_u64)
+        .filter(|&v| v >= 1)
+        .ok_or(ProjectFileError::NotAProject)?;
+    if version > u64::from(VERSION) {
+        return Err(ProjectFileError::Newer {
+            found: version,
+            supported: VERSION,
+        });
+    }
+    migrate(&mut value, version, MIGRATIONS)?;
+    let mut document: ProjectDocument =
+        serde_json::from_value(value).map_err(|e| ProjectFileError::Damaged(e.to_string()))?;
+    let root = std::path::absolute(root)?;
+    for asset in &mut document.assets {
+        if !asset.path.is_absolute() {
+            if !is_inside(&asset.path) {
+                return Err(ProjectFileError::Damaged(format!(
+                    "Pfad verlässt den Projekt Ordner: {}",
+                    asset.path.display()
+                )));
+            }
+            asset.path = root.join(&asset.path);
+        }
+    }
+    let repairs = document.repair();
+    document.check().map_err(ProjectFileError::Invalid)?;
+    document.project.normalise_lane_modes();
+    Ok(Loaded { document, repairs })
 }
 
-/// Schreibt das Projekt atomar nach `path`, sein Ordner ist der Projekt Ordner.
-pub fn save(_path: &Path, _document: &ProjectDocument) -> Result<(), ProjectFileError> {
-    Err(ProjectFileError::NotAProject)
+/// Der Projekt Ordner einer Projektdatei.
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Schreibt das Projekt atomar nach `path`, sein Ordner ist der Projekt Ordner. Die Datei
+/// gehört nur dem Nutzer (0600).
+///
+/// # Errors
+///
+/// Wie [`encode`], dazu [`ProjectFileError::Io`]. Bei einem Fehler bleibt die alte Datei.
+pub fn save(path: &Path, document: &ProjectDocument) -> Result<(), ProjectFileError> {
+    let text = encode(document, folder_of(path))?;
+    write_atomic(path, text.as_bytes())?;
+    Ok(())
 }
 
 /// Liest die Projektdatei `path`.
-pub fn load(_path: &Path) -> Result<Loaded, ProjectFileError> {
-    Err(ProjectFileError::NotAProject)
+///
+/// # Errors
+///
+/// Siehe [`ProjectFileError`].
+pub fn load(path: &Path) -> Result<Loaded, ProjectFileError> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path)?;
+    // Ein Byte mehr als erlaubt, damit [`decode`] zu große Dateien erkennt.
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    decode(&bytes, folder_of(path))
 }
 
 /// Hebt `value` von `version` mit den `steps` auf die neueste Version.
-fn migrate(
-    _value: &mut Value,
-    _version: u64,
-    _steps: &[Migration],
-) -> Result<(), ProjectFileError> {
-    Err(ProjectFileError::NotAProject)
+fn migrate(value: &mut Value, version: u64, steps: &[Migration]) -> Result<(), ProjectFileError> {
+    let done = usize::try_from(version.saturating_sub(1)).unwrap_or(usize::MAX);
+    for step in steps.iter().skip(done) {
+        step(value).map_err(ProjectFileError::Damaged)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

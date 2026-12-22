@@ -1,5 +1,4 @@
 use super::*;
-use std::path::PathBuf;
 
 use rustdaw_model::{
     AssetEntry, AssetId, AutoLane, AutoMode, AutoPoint, AutoTarget, ChordMark, Clip, ClipContent,
@@ -268,7 +267,6 @@ fn root() -> PathBuf {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn random_documents_survive_the_round_trip() {
     for seed in 0..300 {
         let doc = random_document(seed);
@@ -281,7 +279,6 @@ fn random_documents_survive_the_round_trip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_version_1_fixture_loads() {
     let loaded = decode(FIXTURE_V1.as_bytes(), &root()).expect("fixture");
     assert_eq!(loaded.repairs, []);
@@ -302,7 +299,7 @@ fn the_version_1_fixture_loads() {
     assert!(matches!(p.master_inserts[9], Slot::Plugin { .. }));
     assert_eq!(p.master_lanes.len(), 1);
     assert_eq!(doc.assets[0].path, root().join("Audio Files/Gitarre_1.wav"));
-    assert_eq!(doc.assets[1].path, PathBuf::from("/srv/samples/kick.wav"));
+    assert_eq!(doc.assets[1].path, Path::new("/srv/samples/kick.wav"));
     assert_eq!(doc.inserts.len(), 2);
     assert_eq!(doc.master_volume_db, -2.0);
     let mut p = doc.project.clone();
@@ -310,7 +307,6 @@ fn the_version_1_fixture_loads() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn missing_fields_get_defaults_and_unknown_ones_are_ignored() {
     let text = r#"{"format":"arpeo-project","version":1,"zukunft":{"a":[1]},
         "project":{"neu":true,"tracks":[{"id":7,"neu":1,
@@ -332,7 +328,6 @@ fn missing_fields_get_defaults_and_unknown_ones_are_ignored() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn newer_versions_and_foreign_files_are_named_clearly() {
     let newer = r#"{"format":"arpeo-project","version":2,"project":{"tracks":"anders"}}"#;
     let error = decode(newer.as_bytes(), &root()).unwrap_err();
@@ -372,7 +367,6 @@ fn in_project(body: &str) -> Result<Loaded, ProjectFileError> {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn contradictions_and_damage_are_errors() {
     for body in [
         r#""project":{"tracks":[{"id":1},{"id":1}]}"#,
@@ -407,7 +401,6 @@ fn contradictions_and_damage_are_errors() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn dangling_references_are_repaired_and_reported() {
     let loaded = in_project(r#""project":{"tracks":[{"id":1,"output":5,"sends":[{"target":6}]}]}"#)
         .expect("loads");
@@ -417,7 +410,6 @@ fn dangling_references_are_repaired_and_reported() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn recording_lane_modes_load_as_read() {
     let loaded = in_project(
         r#""project":{"master_lanes":[{"id":0,"target":"master_volume","mode":"write"}]}"#,
@@ -427,7 +419,6 @@ fn recording_lane_modes_load_as_read() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn unsorted_tempo_points_are_sorted() {
     let loaded = in_project(
         r#""project":{"tempo_map":{"tempos":[{"tick":960,"bpm":90},{"tick":480,"bpm":1},
@@ -440,7 +431,6 @@ fn unsorted_tempo_points_are_sorted() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn damaged_files_never_panic() {
     let bytes = FIXTURE_V1.as_bytes();
     for end in (0..bytes.len()).step_by(7) {
@@ -464,7 +454,6 @@ fn damaged_files_never_panic() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn saving_sanitizes_numbers_and_writes_paths_relative_to_the_folder() {
     let mut doc = ProjectDocument {
         assets: vec![
@@ -498,7 +487,6 @@ fn saving_sanitizes_numbers_and_writes_paths_relative_to_the_folder() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_contradicting_document_is_never_written() {
     let mut p = Project::new("x");
     for _ in 0..2 {
@@ -516,7 +504,6 @@ fn a_contradicting_document_is_never_written() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn save_and_load_go_through_the_file_system() {
     let dir = std::env::temp_dir().join(format!("arpeo-projectfile-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -542,14 +529,13 @@ fn save_and_load_go_through_the_file_system() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn older_versions_run_through_every_step() {
     fn one(v: &mut Value) -> Result<(), String> {
         v["eins"] = Value::from(true);
         Ok(())
     }
     fn two(v: &mut Value) -> Result<(), String> {
-        if v["eins"] != Value::from(true) {
+        if v["eins"] != true {
             return Err("Reihenfolge".into());
         }
         v["zwei"] = Value::from(true);
