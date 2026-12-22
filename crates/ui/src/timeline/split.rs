@@ -6,7 +6,7 @@
 //! Noten vor dem Schnitt bleiben links, Noten ab dem Schnitt gehen nach rechts und werden
 //! zurückgesetzt, eine Note über den Schnitt wird links gekürzt und rechts als Rest angelegt.
 
-use rustdaw_model::{Clip, ClipContent, ClipId, Fades, Note, Project, Tick};
+use rustdaw_model::{Clip, ClipContent, ClipId, Project, Tick};
 
 use super::edit::{ClipEditKind, ClipPlacement, ReplaceClipEdit, placement_of, snap_at};
 use super::fade::crossfade_edit;
@@ -96,43 +96,6 @@ pub fn split_tick(project: &Project, snap: Snap, alt: bool, tick: Tick) -> Tick 
     snap_at(project, drag_snap(snap, alt), tick)
 }
 
-/// Teilt Noten bei `at` (relativ zum Clip): links bleibt, was vor dem Schnitt beginnt (eine
-/// kreuzende Note gekürzt), rechts kommt, was ab dem Schnitt klingt, zurückgesetzt um `at`.
-fn split_notes(notes: &[Note], at: u64) -> (Vec<Note>, Vec<Note>) {
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    for n in notes {
-        let end = n.start.0.saturating_add(n.length.0);
-        if n.start.0 >= at {
-            right.push(Note {
-                start: Tick(n.start.0 - at),
-                ..*n
-            });
-        } else if end <= at {
-            left.push(*n);
-        } else {
-            left.push(Note {
-                length: Tick(at - n.start.0),
-                ..*n
-            });
-            right.push(Note {
-                start: Tick::ZERO,
-                length: Tick(end - at),
-                ..*n
-            });
-        }
-    }
-    (left, right)
-}
-
-/// `clip` mit geänderten Blenden (nur Audio), danach auf die Länge begrenzt.
-fn with_fades(mut clip: Clip, f: impl FnOnce(Fades) -> Fades) -> Clip {
-    if let ClipContent::Audio { fades, .. } = &mut clip.content {
-        *fades = f(*fades);
-    }
-    clip.clamp_fades()
-}
-
 /// Edit zum Teilen von `clip` bei `at` mit der Kennung `new_id` für den rechten Teil. `None`,
 /// wenn es den Clip nicht gibt oder `at` nicht strikt im Inneren liegt.
 pub fn split_edit(
@@ -142,49 +105,7 @@ pub fn split_edit(
     new_id: ClipId,
 ) -> Option<ReplaceClipEdit> {
     let before = placement_of(project, clip)?;
-    let c = &before.clip;
-    if !(c.start < at && at < c.end()) {
-        return None;
-    }
-    let cut = at.0 - c.start.0;
-    let (left_content, right_content, right_offset) = match &c.content {
-        ClipContent::Audio { .. } => (
-            c.content.clone(),
-            c.content.clone(),
-            Tick(c.offset.0.saturating_add(cut)),
-        ),
-        ClipContent::Midi { notes } => {
-            let (l, r) = split_notes(notes, cut);
-            (
-                ClipContent::Midi { notes: l },
-                ClipContent::Midi { notes: r },
-                c.offset,
-            )
-        }
-    };
-    let left = Clip {
-        length: Tick(cut),
-        content: left_content,
-        ..c.clone()
-    };
-    let right = Clip {
-        id: new_id,
-        start: at,
-        length: Tick(c.length.0 - cut),
-        offset: right_offset,
-        content: right_content,
-        ..c.clone()
-    };
-    // Der Schnitt ist keine Blende: links endet der Clip ohne Ausblendung, rechts beginnt er
-    // ohne Einblendung. Die äußeren Blenden bleiben, begrenzt auf die neue Länge.
-    let left = with_fades(left, |f| Fades {
-        fade_out: Tick::ZERO,
-        ..f
-    });
-    let right = with_fades(right, |f| Fades {
-        fade_in: Tick::ZERO,
-        ..f
-    });
+    let (left, right) = before.clip.split_at(at, new_id)?;
     Some(ReplaceClipEdit {
         kind: ClipEditKind::Split,
         after: Some(ClipPlacement {
