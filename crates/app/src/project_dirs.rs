@@ -2,15 +2,15 @@
 //! `Bounced Files`, dazu der Sitzungs Ordner des noch nicht gespeicherten Projekts unter
 //! `$XDG_DATA_HOME/arpeo/unsaved/<Zeitstempel>/`.
 //!
-//! Aufnahme, Dehnen, Einfrieren und die Mitschnitte der Erfassung schreiben nach
-//! `<Sitzung>/Audio Files/`, sobald die Sitzung mit [`start_session`] angelegt ist. Ohne
-//! Sitzung (Tests, Mock ohne HOME) bleibt der alte globale Ordner der Rückfall. Alte Dateien
-//! in den globalen Ordnern werden weder verschoben noch gelöscht. Projektdatei, Speichern,
-//! Backup Logik und Export gehören zu Schritt 2.
+//! Aufnahme, Dehnen, Einfrieren und die Mitschnitte der Erfassung schreiben in das `Audio
+//! Files` des laufenden Projekts ([`current`]): vor dem ersten Speichern in die Sitzung aus
+//! [`start_session`], danach in den gewählten Ordner. Ohne beides (Tests, Mock ohne HOME)
+//! bleibt der alte globale Ordner der Rückfall. Alte Dateien in den globalen Ordnern werden
+//! weder verschoben noch gelöscht. Die Projektdatei selbst liegt in [`crate::project_file`].
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// Unterordner für alle Audiodateien des Projekts.
@@ -131,19 +131,21 @@ pub fn create_session(unsaved: &Path, unix_secs: u64) -> std::io::Result<Project
     unreachable!("die Schleife endet nur mit return")
 }
 
+/// Liegt in `dir` oder darunter irgendeine Datei?
+fn has_files(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| match e.file_type() {
+        Ok(t) if t.is_dir() => has_files(&e.path()),
+        Ok(_) => true,
+        Err(_) => true,
+    })
+}
+
 /// Hat der Ordner `Audio Files` mindestens eine Datei (auch in Unterordnern)?
 fn has_audio(session: &Path) -> bool {
-    fn any_file(dir: &Path) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        entries.flatten().any(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => any_file(&e.path()),
-            Ok(_) => true,
-            Err(_) => true,
-        })
-    }
-    any_file(&session.join(AUDIO_FILES))
+    has_files(&session.join(AUDIO_FILES))
 }
 
 /// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files`. Ausgenommen sind
@@ -196,30 +198,48 @@ impl CurrentProject {
         current
     }
 
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Ab jetzt entstehen neue Sitzungen unter `unsaved`.
     pub fn enable_sessions(&self, unsaved: PathBuf) {
-        let _ = unsaved;
+        self.lock().unsaved = Some(unsaved);
     }
 
     /// Ordner des laufenden Projekts.
     pub fn dirs(&self) -> Option<ProjectDirs> {
-        None
+        self.lock().dirs.as_ref().map(|(dirs, _)| dirs.clone())
     }
 
     /// Der Sitzungs Ordner, solange das Projekt nicht gespeichert ist.
     pub fn unsaved_session(&self) -> Option<ProjectDirs> {
-        None
+        self.lock()
+            .dirs
+            .as_ref()
+            .filter(|(_, unsaved)| *unsaved)
+            .map(|(dirs, _)| dirs.clone())
     }
 
     /// Das Projekt liegt jetzt in `dirs` (gespeichert oder geöffnet).
     pub fn saved_at(&self, dirs: ProjectDirs) {
-        let _ = dirs;
+        self.lock().dirs = Some((dirs, false));
     }
 
     /// Ein neues Projekt: eine Sitzung ohne Dateien bleibt, sonst entsteht eine neue. Ohne
     /// Wurzel für Sitzungen gibt es keinen Ordner, es gelten die globalen.
     pub fn start_new(&self, unix_secs: u64) {
-        let _ = unix_secs;
+        let mut state = self.lock();
+        if let Some((dirs, true)) = &state.dirs
+            && !has_files(dirs.root())
+        {
+            return;
+        }
+        state.dirs = state
+            .unsaved
+            .as_deref()
+            .and_then(|unsaved| create_session(unsaved, unix_secs).ok())
+            .map(|dirs| (dirs, true));
     }
 }
 

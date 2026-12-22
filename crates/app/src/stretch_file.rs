@@ -198,7 +198,12 @@ impl StretchCache {
 
     /// Merkt eine soeben geschriebene Datei. Pfade außerhalb von `dir` merkt der Cache nicht.
     pub fn record(&self, path: &Path) {
-        if !self.is_cache_file_name(path) {
+        self.record_in(&self.dir, path);
+    }
+
+    /// Wie [`StretchCache::record`] für eine Datei im Ordner `dir` eines anderen Projekts.
+    pub fn record_in(&self, dir: &Path, path: &Path) {
+        if path.parent() != Some(dir) || !is_cache_file_name(path) {
             return;
         }
         let mut files = self.lock();
@@ -262,7 +267,7 @@ impl StretchCache {
 
     /// Löscht `path`, wenn es eine gewöhnliche Cache Datei ist. `false`: aus der Liste nehmen.
     fn delete(&self, path: &Path, removed: &mut usize) -> bool {
-        if !self.is_cache_file_name(path) {
+        if !is_cache_file_name(path) {
             return false;
         }
         match std::fs::symlink_metadata(path) {
@@ -279,15 +284,6 @@ impl StretchCache {
         }
     }
 
-    /// Liegt `path` direkt in `dir` und endet auf `.wav`?
-    fn is_cache_file_name(&self, path: &Path) -> bool {
-        let is_wav = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-        is_wav && path.parent() == Some(self.dir.as_path()) && path.file_name().is_some()
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Tracked>> {
         self.files
             .lock()
@@ -295,25 +291,40 @@ impl StretchCache {
     }
 }
 
+/// Endet `path` auf `.wav`?
+fn is_cache_file_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+}
+
 /// Die Dehnung der Oberfläche: schreibt in den Ordner `dir` (siehe [`stretched_dir`]).
 #[cfg(feature = "gui")]
 #[derive(Clone, Debug)]
 pub struct FileStretcher {
-    dir: PathBuf,
+    /// Fester Ordner, `None` folgt dem laufenden Projekt.
+    dir: Option<PathBuf>,
     cache: std::sync::Arc<StretchCache>,
 }
 
 #[cfg(feature = "gui")]
 impl FileStretcher {
-    /// Dehnung mit Ausgabeordner `dir`.
+    /// Dehnung mit festem Ausgabeordner `dir`.
     pub fn new(dir: PathBuf) -> Self {
-        let cache = std::sync::Arc::new(StretchCache::new(dir.clone()));
-        Self { dir, cache }
+        Self {
+            cache: std::sync::Arc::new(StretchCache::new(dir.clone())),
+            dir: Some(dir),
+        }
     }
 
-    /// Dehnung im Standardordner, `None` ohne `HOME` und `XDG_DATA_HOME`.
+    /// Dehnung in den Ordner des laufenden Projekts ([`default_dir`], bei jedem Dehnen neu
+    /// gefragt), `None` ohne `HOME` und `XDG_DATA_HOME`.
     pub fn for_user() -> Option<Self> {
-        default_dir().map(Self::new)
+        let dir = default_dir()?;
+        Some(Self {
+            cache: std::sync::Arc::new(StretchCache::new(dir)),
+            dir: None,
+        })
     }
 }
 
@@ -331,8 +342,13 @@ impl rustdaw_ui::song::stretch::ClipStretcher for FileStretcher {
             StretchAlgo::Beats => Algo::Wsola,
             StretchAlgo::Tonal => Algo::PhaseVocoder,
         };
-        let path = stretch_to_file(source, ratio, algo, &self.dir, file_name, engine_rate())?;
-        self.cache.record(&path);
+        let dir = self
+            .dir
+            .clone()
+            .or_else(default_dir)
+            .ok_or("kein Ordner für gedehnte Dateien")?;
+        let path = stretch_to_file(source, ratio, algo, &dir, file_name, engine_rate())?;
+        self.cache.record_in(&dir, &path);
         Ok(path)
     }
 
