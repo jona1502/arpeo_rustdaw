@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
     AnalysisTap, Command as EngineCommand, CommandSender, Engine, InsertKind, InsertTarget,
-    LiveNote, LiveNoteInput, MasterTap, MeterReader, MeterReading, MonitorControl, MonitorInput,
-    PositionReader, SongPosition, demo_engine,
+    LatencyReader, LiveNote, LiveNoteInput, MasterTap, MeterReader, MeterReading, MonitorControl,
+    MonitorInput, PositionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -688,8 +688,8 @@ pub struct EngineHandle {
     /// Abgriff für die Spektrum Anzeige des EQ Fensters (ADR 0050).
     analysis: Option<AnalysisTap>,
     sample_rate: u32,
-    /// Verzögerung des Master Begrenzers in Frames.
-    latency: usize,
+    /// Latenz der Engine (Begrenzer und Latenzausgleich), ändert sich mit den Inserts.
+    latency: LatencyReader,
     /// Eingang und Schalter des Monitorings (ADR 0027).
     monitor: Option<(MonitorInput, MonitorControl)>,
     /// Schreibseite des Live Noten Rings (ADR 0045).
@@ -731,7 +731,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let meters = engine.meters();
     let position = engine.position();
     let tap = engine.take_master_tap();
-    let latency = engine.latency_samples();
+    let latency = engine.latency_reader();
     let monitor = engine.take_monitor();
     let live = engine.take_live_notes();
     let capture_tap = engine.take_capture_tap();
@@ -839,10 +839,12 @@ pub struct BridgeCore {
     record_channels: Option<InputChannels>,
     /// Rate der laufenden Engine in Hz.
     sample_rate: u32,
-    /// Puffer des Ausgabestreams in Frames (0 unbekannt) und Latenz des Begrenzers, zusammen
+    /// Puffer des Ausgabestreams in Frames (0 unbekannt) und Latenz der Engine, zusammen
     /// die Ausgabe Latenz für den Latenzausgleich der Aufnahme.
     output_buffer: u32,
-    engine_latency: u32,
+    engine_latency: LatencyReader,
+    /// Ob schon gemeldet ist, dass der Latenzausgleich an seine Grenze stößt.
+    saturation_reported: bool,
     /// Der Eingang des Monitorings der aktuellen Engine, solange kein Eingabestream ihn hat.
     monitor_slot: MonitorSlot,
     /// Die Schreibseite des Live Noten Rings der aktuellen Engine (ADR 0045).
@@ -927,7 +929,8 @@ impl BridgeCore {
             record_input: None,
             record_channels: None,
             output_buffer: 0,
-            engine_latency: 0,
+            engine_latency: LatencyReader::default(),
+            saturation_reported: false,
             monitor_slot: Arc::default(),
             live_slot: Arc::clone(&live_slot),
             midi: MidiHub::new(Box::new(NoMidi), live_slot),
@@ -948,7 +951,7 @@ impl BridgeCore {
         self.meters = handle.meters;
         self.position = handle.position;
         self.sample_rate = handle.sample_rate;
-        self.engine_latency = u32::try_from(handle.latency).unwrap_or(u32::MAX);
+        self.engine_latency = handle.latency;
         // Die neue Engine hat einen neuen Eingang, ein alter Eingabestream behält den alten
         // (und gibt ihn in einen Platz zurück, der nicht mehr gilt, bis er endet).
         if let Some((input, ctl)) = handle.monitor {
@@ -1066,7 +1069,7 @@ impl BridgeCore {
     pub fn output_clock(&self) -> crate::record_port::OutputClock {
         crate::record_port::OutputClock {
             health: self.health.clone(),
-            engine_frames: self.engine_latency,
+            engine_frames: self.engine_latency.frames(),
             buffer_frames: self.output_buffer,
             rate: self.sample_rate,
         }
@@ -1210,7 +1213,7 @@ impl BridgeCore {
     }
 
     fn save_audio_log_in(&mut self, dir: Option<std::path::PathBuf>) {
-        let (end_tick, playing) = (self.position_tick(), self.playing);
+        let (end_tick, playing) = (self.output_tick(), self.playing);
         let Some(worker) = &self.capture_worker else {
             return;
         };
@@ -1474,6 +1477,7 @@ impl BridgeCore {
     /// aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
         self.deliver_plans();
+        self.report_saturation();
         while let Some(event) = self.pending.pop_front() {
             sink(event);
         }
@@ -1489,6 +1493,31 @@ impl BridgeCore {
         }
         let plan_tracks = self.plans.as_ref().map_or(&[][..], PlanInbox::tracks);
         meter_events_with_plan(&self.meters, &self.meter_tracks, plan_tracks, sink);
+    }
+
+    /// Meldet einmal je Überschreitung, dass der Latenzausgleich an seine Grenze stößt
+    /// (ADR 0055).
+    fn report_saturation(&mut self) {
+        let saturated = self.engine_latency.saturated();
+        if saturated && !self.saturation_reported {
+            eprintln!(
+                "arpeo: der Latenzausgleich reicht nur bis {} Frames, Spuren mit mehr Latenz \
+                 laufen versetzt",
+                rustdaw_engine::MAX_COMPENSATION_FRAMES
+            );
+        }
+        self.saturation_reported = saturated;
+    }
+
+    /// Der Tick des Materials, das gerade am Abgriff des Master Ausgangs ankommt.
+    fn output_tick(&self) -> u64 {
+        crate::latency::output_tick(
+            self.position_tick(),
+            self.engine_latency.frames(),
+            self.plans.as_ref().and_then(PlanInbox::tempo),
+            self.sample_rate,
+            self.bpm,
+        )
     }
 }
 
@@ -1552,7 +1581,7 @@ impl BridgeCore {
             return raw;
         };
         let lag = crate::latency::output_lag_micros(
-            &health.output_timing(self.engine_latency, self.output_buffer),
+            &health.output_timing(self.engine_latency.frames(), self.output_buffer),
             self.sample_rate,
         );
         // Mit dem Plan folgt die Anzeige der ganzen Tempo Karte (Wechsel, Rampen), ohne ihn
@@ -1573,9 +1602,9 @@ impl BridgeCore {
     /// Ausgabestream nur die Latenz der Engine.
     pub fn output_lag_micros(&self) -> u64 {
         let timing = match &self.health {
-            Some(h) => h.output_timing(self.engine_latency, self.output_buffer),
+            Some(h) => h.output_timing(self.engine_latency.frames(), self.output_buffer),
             None => crate::latency::OutputTiming {
-                engine_frames: self.engine_latency,
+                engine_frames: self.engine_latency.frames(),
                 ..Default::default()
             },
         };

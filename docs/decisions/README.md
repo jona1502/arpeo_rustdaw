@@ -55,6 +55,8 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0051 | Projekt Ordner mit Audio Files, Backup und Bounced Files (Vorschlag, braucht beide) | [0051-projekt-ordner.md](0051-projekt-ordner.md) |
 | 0052 | Unterspuren und Ordner Spuren (Vorschlag, braucht beide) | [0052-unterspuren.md](0052-unterspuren.md) |
 | 0053 | Spurlimit 128 und paralleles Rendern (Teil 1 umgesetzt, Teil 2 Vorschlag, braucht Spur A) | [0053-spurlimit-und-paralleles-rendern.md](0053-spurlimit-und-paralleles-rendern.md) |
+| 0054 | Song offline als WAV oder FLAC exportieren, Stems, nie überschreiben | [0054-export.md](0054-export.md) |
+| 0055 | Latenzausgleich der Inserts (braucht Spur A) | [0055-latenzausgleich.md](0055-latenzausgleich.md) |
 | 0056 | Projektdatei Format (Vorschlag, braucht beide) | [0056-projektdatei.md](0056-projektdatei.md) |
 
 ## Vorlage

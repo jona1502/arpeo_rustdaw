@@ -3,8 +3,8 @@
 //! Die Engine meldet als Songposition den Tick des nächsten Frames, den sie rendert
 //! (`Engine::position`). Gehört wird dieser Frame erst später:
 //!
-//! * die Engine selbst verspätet den Ausgang um `Engine::latency_samples` (Master Begrenzer,
-//!   Insert Latenz),
+//! * die Engine selbst verspätet den Ausgang um `Engine::latency_samples` (Master Begrenzer und
+//!   der Latenzausgleich der Inserts, ADR 0055; der Wert ändert sich mit den Effekten),
 //! * der Treiber spielt den Block erst `delay` nach dem Callback ab (cpal meldet das als
 //!   Zeitstempel Differenz, [`StreamHealth::output_delay`](crate::bridge::StreamHealth)),
 //! * die Position wird am Ende eines Blocks veröffentlicht: sie steht um einen ganzen Block
@@ -92,6 +92,23 @@ pub fn heard_tick_in(raw: u64, lag_micros: u64, table: &TempoTable, sample_rate:
     let lag_samples = (lag_micros as f64 * f64::from(sample_rate) / 1e6).round() as u64;
     let sample = table.tick_to_sample(raw).saturating_sub(lag_samples);
     table.sample_to_tick(sample).min(raw)
+}
+
+/// Der Tick des Materials, das die Engine gerade ausgibt: `raw` ist der Tick des nächsten
+/// gerechneten Frames, der Ausgang (und damit der Abgriff des Mitschnitts) liegt
+/// `engine_frames` dahinter. Ohne Tempo Tabelle gilt `bpm`.
+pub fn output_tick(
+    raw: u64,
+    engine_frames: u32,
+    tempo: Option<(&TempoTable, u32)>,
+    rate: u32,
+    bpm: f32,
+) -> u64 {
+    let lag = frames_to_micros(u64::from(engine_frames), rate);
+    match tempo {
+        Some((table, table_rate)) => heard_tick_in(raw, lag, table, table_rate),
+        None => heard_tick(raw, lag, bpm),
+    }
 }
 
 /// Hält den angezeigten Tick während der Wiedergabe monoton.
@@ -270,5 +287,16 @@ mod tests {
         assert_eq!(m.filter(200, 100), 200);
         m.reset();
         assert_eq!(m.filter(300, 50), 300);
+    }
+
+    #[test]
+    fn the_output_tick_lies_the_engine_latency_behind_the_position() {
+        // 120 BPM bei 48 kHz: 1024 Frames sind rund 21,3 ms, bei 960 Ticks je Viertel 41 Ticks.
+        let lag = frames_to_micros(1_024, 48_000);
+        let want = heard_tick(10_000, lag, 120.0);
+        assert!(want < 10_000);
+        assert_eq!(output_tick(10_000, 1_024, None, 48_000, 120.0), want);
+        assert_eq!(output_tick(10, 1_024, None, 48_000, 120.0), 0);
+        assert_eq!(output_tick(10_000, 0, None, 48_000, 120.0), 10_000);
     }
 }

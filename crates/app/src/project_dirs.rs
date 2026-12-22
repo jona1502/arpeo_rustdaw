@@ -143,14 +143,18 @@ fn has_files(dir: &Path) -> bool {
     })
 }
 
-/// Hat der Ordner `Audio Files` mindestens eine Datei (auch in Unterordnern)?
-fn has_audio(session: &Path) -> bool {
-    has_files(&session.join(AUDIO_FILES))
+/// Hat die Sitzung mindestens eine Datei in `Audio Files` oder `Bounced Files` (auch in
+/// Unterordnern)? Aufnahmen und Exporte darf man nie verlieren.
+fn has_content(session: &Path) -> bool {
+    [AUDIO_FILES, BOUNCED_FILES]
+        .iter()
+        .any(|d| has_files(&session.join(d)))
 }
 
-/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files`. Ausgenommen sind
-/// `current`, Ordner mit Audio (sie bleiben zur Wiederherstellung) und Ordner, die jünger als
-/// `min_age` sind. Gibt die gelöschten Ordner zurück.
+/// Löscht alte Sitzungs Ordner unter `unsaved` ohne Dateien in `Audio Files` und
+/// `Bounced Files`. Ausgenommen sind `current`, Ordner mit Audio (sie bleiben zur
+/// Wiederherstellung) oder Exporten und Ordner, die jünger als `min_age` sind. Gibt die
+/// gelöschten Ordner zurück.
 pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(unsaved) else {
         return Vec::new();
@@ -159,7 +163,7 @@ pub fn cleanup_unused(unsaved: &Path, current: &Path, min_age: Duration) -> Vec<
     let mut removed = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path == current || !entry.file_type().is_ok_and(|t| t.is_dir()) || has_audio(&path) {
+        if path == current || !entry.file_type().is_ok_and(|t| t.is_dir()) || has_content(&path) {
             continue;
         }
         let old_enough = entry
@@ -275,6 +279,11 @@ pub fn session_audio_dir() -> Option<PathBuf> {
     current().dirs().map(|d| d.audio_files())
 }
 
+/// Der `Bounced Files` Ordner des laufenden Projekts, `None` ohne Ordner.
+pub fn session_bounced_dir() -> Option<PathBuf> {
+    current().dirs().map(|d| d.bounced_files())
+}
+
 /// Der Zielordner für Audiodateien: der des Projekts, sonst `fallback` (der alte globale
 /// Ordner).
 pub fn audio_dir_or(fallback: Option<PathBuf>) -> Option<PathBuf> {
@@ -352,6 +361,20 @@ mod tests {
         assert!(current.root().is_dir(), "die laufende Sitzung bleibt");
         assert!(with_audio.root().is_dir(), "Audio bleibt");
         assert!(!empty.root().exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_sessions_with_exports() {
+        let unsaved = tmp("bounced");
+        let current = create_session(&unsaved, 1).unwrap();
+        let exported = create_session(&unsaved, 2).unwrap();
+        std::fs::write(exported.bounced_files().join("Song.wav"), b"x").unwrap();
+
+        assert!(cleanup_unused(&unsaved, current.root(), Duration::ZERO).is_empty());
+        assert!(
+            exported.root().is_dir(),
+            "ein Export wird nie mit weggeräumt"
+        );
     }
 
     #[test]

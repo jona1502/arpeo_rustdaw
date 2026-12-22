@@ -19,6 +19,7 @@ pub mod dnd;
 pub mod dock;
 pub mod eq_curve;
 pub mod eq_view;
+pub mod export_dialog;
 pub mod focus_guard;
 pub mod fx_params;
 pub mod fx_values;
@@ -238,6 +239,7 @@ pub fn run_with_detector(
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
+            exporter: Arc::new(song::export::NoExporter),
             plugins: Rc::new(plugin_settings::NoPlugins),
         },
     );
@@ -276,6 +278,8 @@ pub struct Ports {
     pub stretcher: Arc<dyn song::stretch::ClipStretcher>,
     /// Rendert Spuren offline für "Spur einfrieren" (siehe [`song::freeze::TrackFreezer`]).
     pub freezer: Arc<dyn song::freeze::TrackFreezer>,
+    /// Exportiert den Song (ADR 0054).
+    pub exporter: Arc<dyn song::export::Exporter>,
     /// Suche nach fremden Plugins für den Bereich "Plugins" der Einstellungen (siehe
     /// [`plugin_settings::PluginPort`]).
     pub plugins: Rc<dyn plugin_settings::PluginPort>,
@@ -300,6 +304,7 @@ impl Default for Ports {
             chords: Arc::new(chords::NoAnalyzer),
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
+            exporter: Arc::new(song::export::NoExporter),
             plugins: Rc::new(plugin_settings::NoPlugins),
         }
     }
@@ -327,6 +332,7 @@ pub fn run_with_ports(
         chords,
         stretcher,
         freezer,
+        exporter,
         plugins,
         store,
     } = ports;
@@ -368,6 +374,7 @@ pub fn run_with_ports(
                         shell.set_chord_analyzer(chords, cx);
                         shell.set_clip_stretcher(stretcher, cx);
                         shell.set_track_freezer(freezer, cx);
+                        shell.set_exporter(exporter);
                         shell.set_plugin_port(plugins);
                         shell.set_project_store(store);
                         shell

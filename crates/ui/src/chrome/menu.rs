@@ -8,15 +8,15 @@ use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_COPY, EDIT_CUT,
     EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_PASTE,
     EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP,
-    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_LOAD_DEMO, FILE_NEW_PROJECT, FILE_OPEN, FILE_SAVE,
-    FILE_SAVE_AS, HELP_SHORTCUTS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
-    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRACK_SETTINGS, VIEW_CHORDS,
-    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
-    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK,
-    VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW,
-    VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME,
-    VIEW_TOGGLE_TRANSIENTS,
+    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_EXPORT, FILE_LOAD_DEMO, FILE_NEW_PROJECT, FILE_OPEN,
+    FILE_SAVE, FILE_SAVE_AS, HELP_SHORTCUTS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
+    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    TRACK_SETTINGS, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING,
+    VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK,
+    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
 };
 
 /// Ein Menü der Titelleiste.
@@ -62,7 +62,7 @@ impl Menu {
 
     /// Die Einträge des Menüs von oben nach unten.
     pub fn items(self) -> &'static [MenuItem] {
-        use MenuItem::{Command, Disabled, Separator};
+        use MenuItem::{Command, Separator};
         match self {
             Menu::File => &[
                 Command(FILE_NEW_PROJECT),
@@ -73,7 +73,7 @@ impl Menu {
                 Command(FILE_SAVE),
                 Command(FILE_SAVE_AS),
                 Separator,
-                Disabled("Exportieren …"),
+                Command(FILE_EXPORT),
             ],
             Menu::Edit => &[
                 Command(EDIT_UNDO),
@@ -326,13 +326,18 @@ mod tests {
     }
 
     #[test]
-    fn file_offers_opening_and_saving_and_keeps_export_disabled() {
+    fn file_offers_opening_and_saving() {
         use crate::commands::{FILE_OPEN, FILE_SAVE, FILE_SAVE_AS};
         let items = Menu::File.items();
         for id in [FILE_OPEN, FILE_SAVE, FILE_SAVE_AS] {
             assert!(items.contains(&MenuItem::Command(id)), "{id:?} fehlt");
         }
-        assert!(items.contains(&MenuItem::Disabled("Exportieren …")));
+    }
+
+    #[test]
+    fn file_offers_the_export() {
+        use crate::commands::FILE_EXPORT;
+        assert!(Menu::File.items().contains(&MenuItem::Command(FILE_EXPORT)));
     }
 
     #[test]
