@@ -23,22 +23,35 @@ pub struct TakeRow<'a> {
 
 /// Die Zeilen der Spur in der Reihenfolge der Gruppen auf der Zeitleiste.
 pub fn take_rows(track: &Track) -> impl Iterator<Item = TakeRow<'_>> {
-    let _ = track;
-    std::iter::empty()
+    let mut groups: Vec<&TakeGroup> = track.take_groups.iter().collect();
+    groups.sort_by_key(|g| (g.start, g.id.0));
+    groups.into_iter().flat_map(|group| {
+        group
+            .takes
+            .iter()
+            .map(move |take| TakeRow {
+                group,
+                take: Some(take),
+            })
+            .chain(std::iter::once(TakeRow { group, take: None }))
+    })
 }
 
 /// Die Platzhalter Spur einer Take Zeile, Farbe der Spur.
 #[must_use]
 pub fn take_row_track(id: TrackId, owner: &Track, row: TakeRow<'_>) -> Track {
-    let _ = row;
-    Track::new(id, "", owner.color, TrackKind::Bus)
+    let mut track = Track::new(id, "", owner.color, TrackKind::Bus);
+    track.take_groups = vec![TakeGroup {
+        takes: row.take.cloned().into_iter().collect(),
+        ..row.group.clone()
+    }];
+    track
 }
 
 /// Ob `id` zu einer Take Zeile oder ihrer Fußzeile gehört.
 #[must_use]
 pub fn is_take_row(id: TrackId) -> bool {
-    let _ = id;
-    false
+    (TAKE_ROW_ID_BASE..crate::song::wiring::LANE_ROW_ID_BASE).contains(&id.0)
 }
 
 #[cfg(test)]
@@ -67,7 +80,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn one_row_per_take_and_a_footer_per_group_in_timeline_order() {
         let mut t = Track::new(TrackId(1), "a", Rgb(1, 2, 3), TrackKind::Audio);
         t.take_groups = vec![group(2, 500, 1), group(1, 0, 2)];
@@ -87,7 +99,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_placeholder_carries_only_its_take() {
         let mut t = Track::new(TrackId(1), "a", Rgb(1, 2, 3), TrackKind::Audio);
         t.take_groups = vec![group(1, 0, 2)];
