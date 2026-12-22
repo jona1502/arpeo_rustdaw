@@ -6,6 +6,9 @@
 //!
 //! "Ungespeichert" ist ein Vergleich des aktuellen Stands mit dem gespeicherten. Vor allem, was
 //! das Projekt wegwirft (Neu, Öffnen, Demo, Fenster schließen), fragt die Shell dann nach.
+//!
+//! Alle fünf Minuten geht ein geänderter Stand als Sicherung an den Store, nach einem Absturz
+//! bietet die Shell beim Start die neueste an (ADR 0051).
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +30,9 @@ const RESEND_AFTER: Duration = Duration::from_millis(400);
 /// So lange nach dem Verschieben bleiben die alten Dateien, nachdem die app den neuen Stand hat.
 const RELEASE_AFTER: Duration = Duration::from_secs(2);
 
+/// Abstand der automatischen Sicherungen.
+const AUTOSAVE_EVERY: Duration = Duration::from_secs(300);
+
 /// Ein Befehl aus dem Menü "Datei" oder vom Fenster.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileCommand {
@@ -42,6 +48,8 @@ pub enum FileCommand {
     SaveAs,
     /// Das Fenster schließen.
     Close,
+    /// Beim Start: nach einem Absturz die Sicherung anbieten.
+    Recover,
 }
 
 /// Woran sich billig erkennen lässt, ob der Stand neu zu vergleichen ist.
@@ -78,6 +86,12 @@ pub(super) struct ProjectFiles {
     resend: Option<Instant>,
     /// Ob das Schließen beim Fenster angemeldet ist.
     close_hooked: bool,
+    /// Wann die nächste automatische Sicherung fällig ist.
+    autosave_due: Option<Instant>,
+    /// Der zuletzt gesicherte Stand, derselbe wird nicht noch einmal gesichert.
+    autosaved: Option<ProjectDocument>,
+    /// Aus einer Sicherung wiederhergestellt und noch nicht gespeichert.
+    restored: bool,
 }
 
 impl ProjectFiles {
@@ -101,6 +115,9 @@ impl ProjectFiles {
             release: None,
             resend: None,
             close_hooked: false,
+            autosave_due: None,
+            autosaved: None,
+            restored: false,
         }
     }
 }
@@ -163,6 +180,7 @@ impl Shell {
                     .update(cx, |shell, cx| shell.may_close(cx))
                     .unwrap_or(true)
             });
+            self.files.request.get_or_insert(FileCommand::Recover);
         }
         let Some(command) = self.files.request.take() else {
             return;
@@ -198,6 +216,7 @@ impl Shell {
             self.file_command(FileCommand::Close, cx);
             return false;
         }
+        self.files.store.closed();
         true
     }
 
@@ -250,6 +269,9 @@ impl Shell {
 
     /// Ob sich seit dem letzten Speichern etwas geändert hat.
     pub(super) fn is_unsaved(&self, cx: &App) -> bool {
+        if self.files.restored {
+            return true;
+        }
         let now = self.current_document(cx);
         let saved = &self.files.saved;
         // Ein nie gespeichertes, unberührtes Projekt ist nichts wert: die Engine meldet etwa
@@ -279,8 +301,41 @@ impl Shell {
         std::mem::replace(&mut self.chrome.unsaved, unsaved) != unsaved
     }
 
-    /// Ein Takt des Timers: Marke, Reglerwerte nach einem Wechsel und das Aufräumen nach einem
-    /// Verschieben. `true`, wenn neu zu zeichnen ist.
+    /// Sichert einen geänderten Stand, wenn es wieder Zeit ist.
+    fn autosave_tick(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let due = *self.files.autosave_due.get_or_insert(now + AUTOSAVE_EVERY);
+        if now < due || self.files.busy || self.files.saving {
+            return;
+        }
+        self.files.autosave_due = Some(now + AUTOSAVE_EVERY);
+        if !self.is_unsaved(cx) {
+            return;
+        }
+        let document = self.current_document(cx);
+        if self.files.autosaved.as_ref() == Some(&document) {
+            return;
+        }
+        let file = self.files.file.as_deref();
+        let Some(job) = self.files.store.autosave(file, document.clone()) else {
+            return;
+        };
+        self.files.autosaved = Some(document);
+        let writing = cx.background_spawn(async move { job() });
+        cx.spawn(async move |this, cx| {
+            let Err(e) = writing.await else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                shell.files.autosaved = None;
+                shell.say(format!("Automatische Sicherung fehlgeschlagen: {e}"), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ein Takt des Timers: Marke, automatische Sicherung, Reglerwerte nach einem Wechsel und
+    /// das Aufräumen nach einem Verschieben. `true`, wenn neu zu zeichnen ist.
     pub(super) fn project_tick(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
         let settled = self.song_feed.is_current(self.song_key(cx));
         if settled && self.files.resend.is_some_and(|at| now >= at) {
@@ -299,6 +354,7 @@ impl Shell {
                     .detach();
             }
         }
+        self.autosave_tick(now, cx);
         self.refresh_unsaved(cx)
     }
 
@@ -364,6 +420,8 @@ impl Shell {
         self.send_all_params(cx);
         self.files.resend = Some(Instant::now() + RESEND_AFTER);
         self.files.file = file;
+        self.files.restored = false;
+        self.files.autosaved = None;
         self.reset_saved_state(cx);
         // Die Engine bestätigt das Tempo erst später, gespeichert ist das verlangte.
         self.files.saved = self.song_page.read(cx).project_document(
@@ -417,6 +475,8 @@ impl Shell {
         });
         self.chrome.project_name = name.clone();
         self.files.saved = saved.document;
+        self.files.restored = false;
+        self.files.autosaved = None;
         self.files.history_base = self.state.history().revision();
         self.files.file = Some(file.clone());
         self.files.release = saved.release.map(|r| (r, None));
@@ -452,12 +512,16 @@ async fn run(this: &WeakEntity<Shell>, command: FileCommand, cx: &mut AsyncWindo
                     // Während der Frage kann eine Aufnahme begonnen haben.
                     match shell.blocked(&FileCommand::Close, cx) {
                         Some(reason) => shell.say(reason, cx),
-                        None => window.remove_window(),
+                        None => {
+                            shell.files.store.closed();
+                            window.remove_window();
+                        }
                     }
                 })
                 .ok();
             }
         }
+        FileCommand::Recover => recover(this, cx).await,
     }
 }
 
@@ -648,6 +712,11 @@ async fn open(this: &WeakEntity<Shell>, path: Option<PathBuf>, cx: &mut AsyncWin
     if !matches!(applied, Ok(true)) {
         return;
     }
+    report(&missing, &repairs, cx).await;
+}
+
+/// Meldet, was beim Lesen fehlte oder repariert wurde.
+async fn report(missing: &[PathBuf], repairs: &[String], cx: &mut AsyncWindowContext) {
     if !missing.is_empty() {
         let lines: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
         let detail = format!(
@@ -657,9 +726,98 @@ async fn open(this: &WeakEntity<Shell>, path: Option<PathBuf>, cx: &mut AsyncWin
         alert(cx, PromptLevel::Warning, "Audiodateien fehlen", &detail).await;
     }
     if !repairs.is_empty() {
-        let detail = listing(&repairs);
+        let detail = listing(repairs);
         let message = "Beim Öffnen wurde die Datei repariert";
         alert(cx, PromptLevel::Warning, message, &detail).await;
+    }
+}
+
+/// Bietet nach einem Absturz die Sicherung an und macht sie zum laufenden Projekt.
+async fn recover(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
+    let Ok((store, probe)) = this.update(cx, |shell, cx| {
+        (
+            shell.files.store.clone(),
+            shell.song_page.read(cx).audio_probe(),
+        )
+    }) else {
+        return;
+    };
+    let looking = store.clone();
+    let found = cx.background_spawn(async move { looking.recovery() }).await;
+    let Some(recovery) = found else {
+        return;
+    };
+    let answer = cx
+        .prompt(
+            PromptLevel::Warning,
+            "Nach einem Absturz: ungespeicherten Stand wiederherstellen?",
+            Some(&recovery.label),
+            &[
+                PromptButton::ok("Wiederherstellen"),
+                PromptButton::new("Verwerfen"),
+            ],
+        )
+        .await;
+    match answer {
+        Ok(0) => {}
+        Ok(1) => {
+            cx.background_spawn(async move { store.dismiss(&recovery) })
+                .await;
+            return;
+        }
+        // Ohne Antwort fragt der nächste Start wieder.
+        _ => return,
+    }
+    let reading = {
+        let store = store.clone();
+        let recovery = recovery.clone();
+        cx.background_spawn(async move {
+            let opened = store.restore(&recovery)?;
+            let paths: Vec<PathBuf> = opened
+                .document
+                .assets
+                .iter()
+                .map(|a| a.path.clone())
+                .collect();
+            let probed = probe_files(probe.as_ref(), &paths);
+            Ok::<_, String>((opened, probed))
+        })
+    };
+    let (opened, probed) = match reading.await {
+        Ok(read) => read,
+        Err(e) => {
+            let message = "Wiederherstellen fehlgeschlagen";
+            alert(cx, PromptLevel::Critical, message, &e).await;
+            return;
+        }
+    };
+    if !confirm_leave(this, cx).await {
+        return;
+    }
+    let Opened {
+        document,
+        repairs,
+        missing,
+        ..
+    } = opened;
+    let applied = this.update_in(cx, |shell, window, cx| {
+        if let Some(reason) = shell.blocked(&FileCommand::Recover, cx) {
+            shell.say(reason, cx);
+            return false;
+        }
+        store.resume(&recovery);
+        let file = recovery.file.clone();
+        shell.apply_document(&document, probed, file.clone(), window, cx);
+        if let Some(file) = &file {
+            shell.remember_recent(file);
+        }
+        shell.files.restored = true;
+        shell.files.checked = None;
+        shell.refresh_unsaved(cx);
+        true
+    });
+    if matches!(applied, Ok(true)) {
+        report(&missing, &repairs, cx).await;
     }
 }
 

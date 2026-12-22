@@ -11,7 +11,7 @@ use rustdaw_model::{
 
 use super::*;
 use crate::mock::MockEngine;
-use crate::persist::{Target, document::effect_slots};
+use crate::persist::{AutosaveJob, Recovery, Target, document::effect_slots};
 use crate::song::import::{AudioInfo as FileInfo, ProbeError};
 
 #[derive(Default)]
@@ -27,6 +27,13 @@ struct FakeState {
     /// Ob das Speichern alte Dateien zum späteren Entfernen zurückgibt.
     moves: bool,
     released: usize,
+    autosaves: Vec<ProjectDocument>,
+    /// Grund, mit dem jede automatische Sicherung scheitert.
+    autosave_fail: Option<String>,
+    recovery: Option<crate::persist::Recovery>,
+    resumed: usize,
+    dismissed: usize,
+    closed: usize,
 }
 
 #[derive(Default)]
@@ -93,6 +100,37 @@ impl ProjectStore for FakeStore {
     fn start_new(&self) {
         self.state().started += 1;
     }
+
+    fn autosave(&self, _file: Option<&Path>, document: ProjectDocument) -> Option<AutosaveJob> {
+        let mut state = self.state();
+        state.autosaves.push(document);
+        let result = state.autosave_fail.clone().map_or(Ok(()), Err);
+        Some(Box::new(move || result))
+    }
+
+    fn recovery(&self) -> Option<Recovery> {
+        self.state().recovery.clone()
+    }
+
+    fn restore(&self, recovery: &Recovery) -> Result<Opened, String> {
+        let mut opened = self.load(&recovery.backup)?;
+        if let Some(file) = &recovery.file {
+            opened.file = file.clone();
+        }
+        Ok(opened)
+    }
+
+    fn resume(&self, _recovery: &Recovery) {
+        self.state().resumed += 1;
+    }
+
+    fn dismiss(&self, _recovery: &Recovery) {
+        self.state().dismissed += 1;
+    }
+
+    fn closed(&self) {
+        self.state().closed += 1;
+    }
 }
 
 /// Jede Datei ist zwei Sekunden lang, außer sie heißt `weg.wav`.
@@ -113,6 +151,15 @@ impl AudioProbe for FakeProbe {
 
 fn shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext, Arc<FakeStore>) {
     let store = Arc::new(FakeStore::default());
+    let (shell, cx) = shell_with(cx, &store);
+    (shell, cx, store)
+}
+
+/// Eine Shell über `store`, wie nach dem Start gezeichnet.
+fn shell_with<'a>(
+    cx: &'a mut TestAppContext,
+    store: &Arc<FakeStore>,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let port = store.clone();
     let (shell, cx) = cx.add_window_view(|_, cx| {
         let rows = crate::mock::demo_rows();
@@ -122,7 +169,7 @@ fn shell(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext, Arc
         shell
     });
     cx.run_until_parked();
-    (shell, cx, store)
+    (shell, cx)
 }
 
 fn command(shell: &Entity<Shell>, cx: &mut VisualTestContext, command: FileCommand) {
@@ -555,3 +602,5 @@ fn edits_made_while_old_files_are_removed_are_asked_about_again(cx: &mut TestApp
     assert_eq!(track_count(&shell, cx), 2, "noch nicht ersetzt");
     assert!(prompt_text(cx).contains("speichern"));
 }
+
+mod autosave;
