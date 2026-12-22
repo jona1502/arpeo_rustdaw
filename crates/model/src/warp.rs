@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-#[allow(unused_imports)]
 use crate::time::{MAX_BPM, MIN_BPM};
 
 /// Verfahren, mit dem ein folgender Clip gedehnt wird.
@@ -34,7 +33,10 @@ impl Warp {
     /// Tempo keine endliche Zahl ist.
     #[must_use]
     pub fn new(source_bpm: f64, follow: bool, quality: WarpQuality) -> Option<Self> {
-        let _ = (source_bpm, follow, quality);
-        None
+        source_bpm.is_finite().then(|| Self {
+            source_bpm: source_bpm.clamp(MIN_BPM, MAX_BPM),
+            follow,
+            quality,
+        })
     }
 }

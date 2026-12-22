@@ -494,7 +494,6 @@ fn bpm_of(clip: &Clip) -> Option<f64> {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_source_tempo_is_limited_and_must_be_finite() {
     let mut doc = document();
     doc.project.tracks[0].clips = vec![warped(0, 5.0), warped(1, 4000.0), warped(2, 90.0)];
@@ -512,7 +511,6 @@ fn the_source_tempo_is_limited_and_must_be_finite() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_new_warp_is_within_the_limits() {
     let bpm = |v| Warp::new(v, false, WarpQuality::Beats).map(|w| w.source_bpm);
     assert_eq!(bpm(1.0), Some(20.0));

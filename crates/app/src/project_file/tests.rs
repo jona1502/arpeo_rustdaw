@@ -757,7 +757,6 @@ fn scratch_pads_survive_the_round_trip() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn the_source_tempo_survives_the_round_trip_and_defaults_to_none() {
     use rustdaw_model::{Warp, WarpQuality};
     let old = decode(FIXTURE_V1.as_bytes(), &root())

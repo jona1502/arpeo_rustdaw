@@ -17,8 +17,9 @@ use crate::id::{
     AssetId, ChordId, ClipId, MarkerId, PadId, SectionId, TakeGroupId, TakeId, TrackId,
 };
 use crate::project::Project;
-use crate::time::Tick;
+use crate::time::{DEFAULT_BPM, MAX_BPM, MIN_BPM, Tick};
 use crate::track::{INSERT_SLOTS, SEND_SLOTS, Send, TrackKind};
+use crate::warp::Warp;
 
 /// Größte Zeitposition oder Länge. Weit jenseits jedes Songs, klein genug, dass Rechnungen
 /// mit Ticks nicht überlaufen.
@@ -169,6 +170,11 @@ impl ProjectDocument {
                 *value = 0.0;
             }
         });
+        for warp in warps(&mut self.project) {
+            if !warp.source_bpm.is_finite() {
+                warp.source_bpm = DEFAULT_BPM;
+            }
+        }
     }
 
     /// Räumt verwaiste Verweise und Werte außerhalb des Bereichs auf und meldet jede Änderung.
@@ -180,6 +186,7 @@ impl ProjectDocument {
         repair_notes(&mut self.project, &mut repairs);
         repair_takes(&mut self.project, &mut repairs);
         repair_chords(&mut self.project, &mut repairs);
+        repair_warp(&mut self.project, &mut repairs);
         repair_pads(&mut self.project, &mut repairs);
         repairs.extend(self.project.markers.tidy().into_iter().map(Repair::Marker));
         repair_frozen(&mut self.project, &mut repairs);
@@ -208,11 +215,15 @@ impl ProjectDocument {
         // Die Zahlen Prüfung läuft auf einer Kopie, weil sie sich die Felder mit
         // `sanitize_numbers` teilt und beide dieselben Stellen sehen sollen.
         let mut bad = None;
-        visit_numbers(&mut self.clone(), |value, kind, what| {
+        let mut copy = self.clone();
+        visit_numbers(&mut copy, |value, kind, what| {
             if !kind.allows(*value) {
                 bad = bad.or(Some(what));
             }
         });
+        if warps(&mut copy.project).any(|w| !w.source_bpm.is_finite()) {
+            bad = bad.or(Some("Original Tempo"));
+        }
         bad.map_or(Ok(()), |what| Err(ProjectError::NotFinite(what)))
     }
 
@@ -404,6 +415,33 @@ fn repair_pads(project: &mut Project, repairs: &mut Vec<Repair>) {
     {
         project.active_pad = None;
         repairs.push(Repair::ActivePad);
+    }
+}
+
+/// Die Tempo Bezüge aller Audio Clips.
+fn warps(project: &mut Project) -> impl Iterator<Item = &mut Warp> {
+    project
+        .tracks
+        .iter_mut()
+        .flat_map(|t| &mut t.clips)
+        .filter_map(|c| match &mut c.content {
+            ClipContent::Audio { warp, .. } => warp.as_mut(),
+            ClipContent::Midi { .. } => None,
+        })
+}
+
+/// Begrenzt das Original Tempo. Nicht endliche Werte bleiben, sie sind ein Fehler.
+fn repair_warp(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for clip in project.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        if let ClipContent::Audio {
+            warp: Some(warp), ..
+        } = &mut clip.content
+            && warp.source_bpm.is_finite()
+            && !(MIN_BPM..=MAX_BPM).contains(&warp.source_bpm)
+        {
+            warp.source_bpm = warp.source_bpm.clamp(MIN_BPM, MAX_BPM);
+            repairs.push(Repair::Warp(clip.id));
+        }
     }
 }
 

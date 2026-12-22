@@ -330,7 +330,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_new_source_tempo_needs_a_new_plan() {
         use rustdaw_model::{Warp, WarpQuality};
         let mut old = project();
