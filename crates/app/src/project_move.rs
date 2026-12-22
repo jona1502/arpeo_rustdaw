@@ -101,6 +101,11 @@ impl Transfer {
         &self.moved
     }
 
+    /// Die neu angelegten Ziele bleiben, auch nach [`Transfer::undo`].
+    pub fn keep(&mut self) {
+        self.created.clear();
+    }
+
     /// Nimmt die neu angelegten Ziele wieder weg, die Quellen waren nie weg.
     pub fn undo(self) {
         for path in self.created {

@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use rustdaw_model::ProjectDocument;
 use rustdaw_ui::persist::{Moved, Opened, ProjectStore, Release, SaveRequest, Saved, Target};
 
 use crate::project_dirs::{
@@ -91,6 +92,12 @@ fn place_below(
         _ => root.join(AUDIO_FILES),
     };
     transfer.place(file, &dir, mode).map(|_| ())
+}
+
+/// Ob `file` schon genau den Inhalt von `document` hat.
+fn is_written(file: &Path, document: &ProjectDocument) -> bool {
+    project_file::encode(document, folder_of(file))
+        .is_ok_and(|text| std::fs::read(file).is_ok_and(|b| b == text.as_bytes()))
 }
 
 /// Der Ordner einer Projektdatei.
@@ -208,6 +215,8 @@ impl ProjectStore for FileStore {
             .and_then(|()| self.place_files(request, &root, &mut transfer))
             .and_then(|session| {
                 let mut document = request.document.clone();
+                // Fehlende Dateien, die nur ihren Pfad wechseln.
+                let mut renamed = Vec::new();
                 let new_path: HashMap<&Path, &Path> = transfer
                     .moved()
                     .iter()
@@ -228,14 +237,29 @@ impl ProjectStore for FileStore {
                         .and_then(|old| asset.path.strip_prefix(old).ok())
                         .filter(|_| !asset.path.exists())
                     {
-                        asset.path = root.join(inside);
+                        let to = root.join(inside);
+                        renamed.push(Moved {
+                            from: std::mem::replace(&mut asset.path, to.clone()),
+                            to,
+                        });
                     }
                 }
                 document.project.name = name_of(&file);
-                project_file::save(&file, &document).map_err(|e| e.to_string())?;
-                Ok((document, session))
+                if let Err(e) = project_file::save(&file, &document) {
+                    if !is_written(&file, &document) {
+                        return Err(e.to_string());
+                    }
+                    // Der Fehler kam nach dem Umbenennen (Sichern des Ordners): die neue Datei
+                    // nennt die neuen Ziele, sie bleiben, die Quellen auch.
+                    transfer.keep();
+                    return Err(format!(
+                        "Die Projektdatei ist geschrieben, aber noch nicht sicher auf der \
+                         Platte: {e}. Bitte noch einmal speichern."
+                    ));
+                }
+                Ok((document, session, renamed))
             });
-        let (document, session) = match result {
+        let (document, session, renamed) = match result {
             Ok(done) => done,
             Err(e) => {
                 transfer.undo();
@@ -249,7 +273,7 @@ impl ProjectStore for FileStore {
             }
         };
         self.current.saved_at(dirs);
-        let moved: Vec<Moved> = transfer
+        let mut moved: Vec<Moved> = transfer
             .moved()
             .iter()
             .map(|m| Moved {
@@ -257,12 +281,14 @@ impl ProjectStore for FileStore {
                 to: m.to.clone(),
             })
             .collect();
+        let release = session.map(|folder| Release {
+            moved: moved.clone(),
+            folder,
+        });
+        moved.extend(renamed);
         Ok(Saved {
             document,
-            release: session.map(|folder| Release {
-                moved: moved.clone(),
-                folder,
-            }),
+            release,
             moved,
         })
     }
