@@ -339,7 +339,8 @@ impl Shell {
             .tempo_map
             .tempo_at(Tick::ZERO) as f32;
         let bpm = self.state.load_tempo(bpm);
-        self.forward_events(cx);
+        // Die Engine steht sonst noch dort, wo die Wiedergabe des alten Projekts begann.
+        self.seek(Tick::ZERO, cx);
         self.chrome.looping = false;
         self.song_page
             .update(cx, |page, cx| page.set_looping(false, cx));
