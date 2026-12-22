@@ -94,6 +94,19 @@ pub fn heard_tick_in(raw: u64, lag_micros: u64, table: &TempoTable, sample_rate:
     table.sample_to_tick(sample).min(raw)
 }
 
+/// Der Tick des Materials, das die Engine gerade ausgibt: `raw` ist der Tick des nächsten
+/// gerechneten Frames, der Ausgang (und damit der Abgriff des Mitschnitts) liegt
+/// `engine_frames` dahinter. Ohne Tempo Tabelle gilt `bpm`.
+pub fn output_tick(
+    raw: u64,
+    _engine_frames: u32,
+    _tempo: Option<(&TempoTable, u32)>,
+    _rate: u32,
+    _bpm: f32,
+) -> u64 {
+    raw
+}
+
 /// Hält den angezeigten Tick während der Wiedergabe monoton.
 ///
 /// Die Messung von Position und Blockbeginn ist nicht atomar: für Mikrosekunden pro Block
@@ -270,5 +283,16 @@ mod tests {
         assert_eq!(m.filter(200, 100), 200);
         m.reset();
         assert_eq!(m.filter(300, 50), 300);
+    }
+
+    #[test]
+    fn the_output_tick_lies_the_engine_latency_behind_the_position() {
+        // 120 BPM bei 48 kHz: 1024 Frames sind rund 21,3 ms, bei 960 Ticks je Viertel 41 Ticks.
+        let lag = frames_to_micros(1_024, 48_000);
+        let want = heard_tick(10_000, lag, 120.0);
+        assert!(want < 10_000);
+        assert_eq!(output_tick(10_000, 1_024, None, 48_000, 120.0), want);
+        assert_eq!(output_tick(10, 1_024, None, 48_000, 120.0), 0);
+        assert_eq!(output_tick(10_000, 0, None, 48_000, 120.0), 10_000);
     }
 }
