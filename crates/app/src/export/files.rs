@@ -4,11 +4,33 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Höchste laufende Nummer, die probiert wird.
+const MAX_NUMBER: u32 = 10_000;
 
 /// Macht aus einem freien Text einen Teil eines Dateinamens, höchstens `max` Bytes.
 pub fn sanitize_name(name: &str, max: usize) -> String {
-    let _ = (name, max);
-    String::new()
+    let mut out = String::new();
+    let cleaned = name.trim().chars().skip_while(|&c| c == '.').map(|c| {
+        if c == '/' || c == '\\' || c.is_control() {
+            '_'
+        } else {
+            c
+        }
+    });
+    for c in cleaned {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim();
+    if out.is_empty() {
+        "Export".to_owned()
+    } else {
+        out.to_owned()
+    }
 }
 
 /// Die noch namenlosen Dateien eines Exports im Zielordner. Wird sie fallen gelassen, ohne dass
@@ -16,6 +38,8 @@ pub fn sanitize_name(name: &str, max: usize) -> String {
 #[derive(Debug)]
 pub struct Parts {
     dir: PathBuf,
+    /// Unterscheidet die Zwischennamen gleichzeitiger Exporte.
+    id: u64,
     /// Zwischenname und Anhang an den Grundnamen.
     files: Vec<(PathBuf, String)>,
 }
@@ -23,23 +47,101 @@ pub struct Parts {
 impl Parts {
     /// Legt den Zielordner an, falls er fehlt.
     pub fn new(dir: &Path) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(dir)?;
         Ok(Self {
             dir: dir.to_owned(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             files: Vec::new(),
         })
     }
 
     /// Der Zwischenname der nächsten Datei. Ihr Name am Ende ist `<Grundname><tail>.<Endung>`.
     pub fn add(&mut self, tail: &str) -> PathBuf {
-        let path = self.dir.join(format!(".{tail}.part"));
+        let name = format!(
+            ".arpeo-export-{}-{}-{}.part",
+            std::process::id(),
+            self.id,
+            self.files.len()
+        );
+        let path = self.dir.join(name);
         self.files.push((path.clone(), tail.to_owned()));
         path
     }
 
     /// Gibt allen Dateien ihre Namen und liefert sie in der Reihenfolge von [`Parts::add`].
+    /// Ist einer der Namen belegt, bekommt der Grundname `(2)`, `(3)` und so weiter. Gelingt es
+    /// nicht für alle, bleibt keine Datei zurück.
     pub fn publish(self, base: &str, ext: &str) -> io::Result<Vec<PathBuf>> {
-        let _ = (base, ext);
-        Err(io::Error::other("noch nicht umgesetzt"))
+        if let Some((missing, _)) = self.files.iter().find(|(p, _)| !p.is_file()) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} fehlt", missing.display()),
+            ));
+        }
+        for n in 1..=MAX_NUMBER {
+            let number = if n == 1 {
+                String::new()
+            } else {
+                format!(" ({n})")
+            };
+            let targets: Vec<PathBuf> = self
+                .files
+                .iter()
+                .map(|(_, tail)| self.dir.join(format!("{base}{number}{tail}.{ext}")))
+                .collect();
+            if targets.iter().any(|t| t.symlink_metadata().is_ok()) {
+                continue;
+            }
+            if self.place(&targets)? {
+                return Ok(targets);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "kein freier Dateiname",
+        ))
+    }
+
+    /// Setzt jede Datei auf ihr Ziel. `false`, wenn inzwischen ein Ziel belegt ist, dann liegt
+    /// wieder keines da.
+    fn place(&self, targets: &[PathBuf]) -> io::Result<bool> {
+        for (i, ((part, _), target)) in self.files.iter().zip(targets).enumerate() {
+            if let Err(e) = place_new(part, target) {
+                for done in &targets[..i] {
+                    let _ = std::fs::remove_file(done);
+                }
+                return match e.kind() {
+                    io::ErrorKind::AlreadyExists => Ok(false),
+                    _ => Err(e),
+                };
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for Parts {
+    fn drop(&mut self) {
+        for (part, _) in &self.files {
+            let _ = std::fs::remove_file(part);
+            // Zwischendatei von `write_wav`, falls das Schreiben mittendrin endete.
+            let mut tmp = part.as_os_str().to_owned();
+            tmp.push(".tmp");
+            let _ = std::fs::remove_file(PathBuf::from(tmp));
+        }
+    }
+}
+
+/// Legt `part` unter `target` ab, ohne je eine vorhandene Datei zu ersetzen: ein harter Verweis
+/// scheitert dann. Kann das Dateisystem keine (FAT auf einem Stick), wird nach einem letzten
+/// Blick umbenannt. Der Zwischenname bleibt liegen, bis [`Parts`] fällt.
+fn place_new(part: &Path, target: &Path) -> io::Result<()> {
+    match std::fs::hard_link(part, target) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if target.symlink_metadata().is_err() => std::fs::rename(part, target),
+        Err(e) => Err(e),
     }
 }
 
