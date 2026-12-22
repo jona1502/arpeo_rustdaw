@@ -72,7 +72,9 @@ fn send(e: &mut Engine, tx: &mut CommandSender, cmd: Command) {
 }
 
 /// Engine mit `tracks` Spuren, einem Bereich je Spur und den Effekten `kinds` auf jeder Spur.
-fn setup(tracks: usize, kinds: &[InsertKind]) -> (Engine, CommandSender) {
+/// Mit `latent` bekommt die erste Spur dazu einen Begrenzer: alle anderen werden ausgeglichen
+/// (ADR 0055).
+fn setup(tracks: usize, kinds: &[InsertKind], latent: bool) -> (Engine, CommandSender) {
     let (mut e, mut tx) = demo_engine(SR as f32);
     let mut seed = 1u32;
     let noise: Vec<f32> = (0..LEN)
@@ -86,7 +88,7 @@ fn setup(tracks: usize, kinds: &[InsertKind]) -> (Engine, CommandSender) {
     p.tempo = TempoTable::constant(1.0);
     p.tracks = (0..tracks)
         .map(|i| PlanTrack {
-            inserts: (!kinds.is_empty()).then_some(i),
+            inserts: (!kinds.is_empty() || (latent && i == 0)).then_some(i),
             ..PlanTrack::default()
         })
         .collect();
@@ -115,18 +117,29 @@ fn setup(tracks: usize, kinds: &[InsertKind]) -> (Engine, CommandSender) {
             );
         }
     }
+    if latent {
+        send(
+            &mut e,
+            &mut tx,
+            Command::SetInsertKind {
+                target: InsertTarget::Plan(0),
+                slot: kinds.len(),
+                kind: Some(InsertKind::Limiter),
+            },
+        );
+    }
     tx.set_plan(Box::new(p)).unwrap();
     send(&mut e, &mut tx, Command::SetMaster(1.0));
     send(&mut e, &mut tx, Command::Play);
     (e, tx)
 }
 
-fn run(name: &str, tracks: usize, kinds: &[InsertKind]) {
+fn run(name: &str, tracks: usize, kinds: &[InsertKind], latent: bool) {
     if tracks > PLAN_MIX_TRACKS {
         eprintln!("{name}: uebersprungen ({tracks} Spuren > PLAN_MIX_TRACKS)");
         return;
     }
-    let (mut e, _tx) = setup(tracks, kinds);
+    let (mut e, _tx) = setup(tracks, kinds, latent);
     let mut out = vec![0.0f32; 2 * BLOCK];
     for _ in 0..200 {
         e.render(&mut out);
@@ -163,12 +176,13 @@ fn run(name: &str, tracks: usize, kinds: &[InsertKind]) {
 #[ignore = "Messung, siehe Moduldoku"]
 fn callback_cost_by_track_count() {
     eprintln!("PLAN_MIX_TRACKS={PLAN_MIX_TRACKS}");
-    run("nur Clips", 8, &[]);
-    run("nur Clips", 64, &[]);
-    run("nur Clips", 128, &[]);
     let fx = [InsertKind::Eq, InsertKind::Compressor];
-    run("EQ+Kompressor", 8, &fx);
-    run("EQ+Kompressor", 64, &fx);
-    run("EQ+Kompressor", 100, &fx);
-    run("EQ+Kompressor", 128, &fx);
+    for tracks in [8, 64, 128] {
+        run("nur Clips", tracks, &[], false);
+        run("nur Clips, ein latenter Insert", tracks, &[], true);
+    }
+    for tracks in [8, 64, 100, 128] {
+        run("EQ+Kompressor", tracks, &fx, false);
+    }
+    run("EQ+Kompressor, ein latenter Insert", 128, &fx, true);
 }
