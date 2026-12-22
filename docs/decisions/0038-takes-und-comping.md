@@ -79,6 +79,12 @@ Punch kürzt heute zerstörungsfrei den Clip. Mit Takes kürzt er den **Bereich 
 
 `plan_recording` kennt nach dem Stopp die Schleifenlänge und die Dauer der Datei. Bei Loop Aufnahme mit mindestens zwei vollen oder angefangenen Durchgängen legt es eine `TakeGroup` an (alle Takes, Comp = der letzte Take über den ganzen Bereich) und materialisiert die Clips. Ein angefangener letzter Durchgang wird ein Take mit kürzerem Material (Segment darf nur dort liegen, wo Material ist, siehe Offen).
 
+## Umgesetzt Schritt 1
+
+`model` (`take.rs`): `Take`, `CompSegment`, `TakeGroup`, `materialize`, `playable_comp`, `Track::take_groups`, `Clip::comp_of`, in der Projektdatei (ADR 0056). Offene Fragen nach dem Vorschlag entschieden: Takes sind Ausschnitte einer Datei, die Clips werden gespeichert, `comp_of` steht im Clip, ein Segment reicht nie über das Material seines Takes. Dazu hat `Take` das Feld `length` (Material ab Gruppenbeginn), sonst ließe sich das nicht prüfen. Die Überblendung zwischen Takes nutzt `EqualPower`, weil zwei Durchgänge verschiedenes Material sind.
+
+Takes selbst klingen nicht: eine Änderung nur an ihnen baut keinen neuen Plan. Wer Clips mit `comp_of` kopiert, verschiebt oder teilt (Oberfläche, Schritt 2 und 4), muss entscheiden, ob die Kopie zum Comp gehört.
+
 ## Folgen
 
 ### Zurückwärts Kompatibilität
