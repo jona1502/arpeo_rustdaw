@@ -136,6 +136,8 @@ impl ProjectDocument {
         repair_routing(&mut self.project, &mut repairs);
         repair_lanes(&mut self.project, &mut repairs);
         repair_notes(&mut self.project, &mut repairs);
+        repairs.extend(self.project.markers.tidy().into_iter().map(Repair::Marker));
+        repair_frozen(&mut self.project, &mut repairs);
         if self
             .project
             .loop_range
@@ -223,6 +225,13 @@ fn visit_numbers(doc: &mut ProjectDocument, mut f: impl FnMut(&mut f32, Number, 
         for send in &mut track.sends {
             f(&mut send.level_db, Number::Db, "Sendepegel");
             f(&mut send.pan, Number::Plain, "Send Panorama");
+        }
+        if let Some(frozen) = &mut track.frozen {
+            f(
+                &mut frozen.bpm,
+                Number::Plain,
+                "Tempo der eingefrorenen Spur",
+            );
         }
         for clip in &mut track.clips {
             if let ClipContent::Audio { gain_db, .. } = &mut clip.content {
@@ -328,6 +337,20 @@ fn repair_notes(project: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
+/// Verwirft einen eingefrorenen Stand, der auf kein spielbares Audio zeigt.
+fn repair_frozen(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for track in &mut project.tracks {
+        let unusable = track
+            .frozen
+            .as_ref()
+            .is_some_and(|f| f.sample_rate == 0 || f.frames == 0 || f.path.as_os_str().is_empty());
+        if unusable {
+            track.frozen = None;
+            repairs.push(Repair::Frozen(track.id));
+        }
+    }
+}
+
 /// Setzt jeden Zähler mindestens hinter die höchste benutzte Kennung.
 fn restore_counters(p: &mut Project) {
     let above =
@@ -386,6 +409,11 @@ fn check_ids(doc: &ProjectDocument) -> Result<(), ProjectError> {
         |i| i.0,
         ProjectError::DuplicateAsset,
     )?;
+    unique(
+        p.markers.all().iter().map(|m| m.id),
+        |i| i.0,
+        ProjectError::DuplicateMarker,
+    )?;
     for clip in clips() {
         if let ClipContent::Audio { asset, .. } = clip.content
             && asset.0 > MAX_ID
@@ -417,6 +445,9 @@ fn check_positions(p: &Project) -> Result<(), ProjectError> {
                 }
             }
         }
+    }
+    for marker in p.markers.all() {
+        within(&[marker.tick], "Marker")?;
     }
     for s in &p.sections {
         within(&[s.start, s.length], "Abschnitt")?;

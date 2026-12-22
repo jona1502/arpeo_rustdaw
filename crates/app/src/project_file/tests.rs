@@ -552,7 +552,6 @@ fn older_versions_run_through_every_step() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn markers_input_and_frozen_state_survive_the_round_trip() {
     let mut p = Project::new("x");
     let mut track = Track::new(p.next_track_id(), "a", Rgb(0, 0, 0), TrackKind::Audio);

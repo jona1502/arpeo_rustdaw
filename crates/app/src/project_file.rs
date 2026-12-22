@@ -107,8 +107,8 @@ pub fn encode(document: &ProjectDocument, root: &Path) -> Result<String, Project
     document.repair();
     document.check().map_err(ProjectFileError::Invalid)?;
     let root = std::path::absolute(root)?;
-    for asset in &mut document.assets {
-        asset.path = stored_path(&std::path::absolute(&asset.path)?, &root);
+    for path in file_paths(&mut document) {
+        *path = stored_path(&std::path::absolute(&*path)?, &root);
     }
     let file = FileRef {
         format: FORMAT,
@@ -122,6 +122,20 @@ pub fn encode(document: &ProjectDocument, root: &Path) -> Result<String, Project
         return Err(ProjectFileError::TooLarge);
     }
     Ok(text)
+}
+
+/// Alle Dateipfade des Dokuments: Datei Tabelle und eingefrorene Spuren.
+fn file_paths(document: &mut ProjectDocument) -> impl Iterator<Item = &mut PathBuf> {
+    let frozen = document
+        .project
+        .tracks
+        .iter_mut()
+        .filter_map(|t| t.frozen.as_mut().map(|f| &mut f.path));
+    document
+        .assets
+        .iter_mut()
+        .map(|a| &mut a.path)
+        .chain(frozen)
 }
 
 /// Relativ zum Projekt Ordner, wenn die Datei darin liegt, sonst absolut.
@@ -173,18 +187,19 @@ pub fn decode(bytes: &[u8], root: &Path) -> Result<Loaded, ProjectFileError> {
     let mut document: ProjectDocument =
         serde_json::from_value(value).map_err(|e| ProjectFileError::Damaged(e.to_string()))?;
     let root = std::path::absolute(root)?;
-    for asset in &mut document.assets {
-        if !asset.path.is_absolute() {
-            if !is_inside(&asset.path) {
+    // Erst aufräumen, dann die Pfade: ein leerer eingefrorener Stand fällt vorher weg.
+    let repairs = document.repair();
+    for path in file_paths(&mut document) {
+        if !path.is_absolute() {
+            if !is_inside(path) {
                 return Err(ProjectFileError::Damaged(format!(
                     "Pfad verlässt den Projekt Ordner: {}",
-                    asset.path.display()
+                    path.display()
                 )));
             }
-            asset.path = root.join(&asset.path);
+            *path = root.join(&*path);
         }
     }
-    let repairs = document.repair();
     document.check().map_err(ProjectFileError::Invalid)?;
     document.project.normalise_lane_modes();
     Ok(Loaded { document, repairs })

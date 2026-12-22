@@ -122,7 +122,6 @@ impl Markers {
 
     /// Stellt nach dem Laden die Regeln her: sortiert, je Tick nur der erste, Zähler über der
     /// höchsten Kennung. Liefert die entfernten Marker.
-    #[allow(dead_code)]
     pub(crate) fn tidy(&mut self) -> Vec<MarkerId> {
         self.items.sort_by_key(|m| m.tick);
         let mut removed = Vec::new();

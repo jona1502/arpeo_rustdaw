@@ -248,7 +248,6 @@ fn id_counters_continue_above_the_highest_used_id() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn markers_on_one_tick_are_tidied_and_bad_ones_rejected() {
     let mut doc = document();
     let marker = |id, tick| format!(r#"{{"id":{id},"name":"m","tick":{tick}}}"#);
@@ -273,7 +272,6 @@ fn markers_on_one_tick_are_tidied_and_bad_ones_rejected() {
 }
 
 #[test]
-#[ignore = "implemented in next commit"]
 fn a_frozen_state_without_audio_is_dropped_and_its_tempo_must_be_finite() {
     let frozen = |sample_rate, bpm| crate::FrozenTrack {
         path: "/a.wav".into(),
