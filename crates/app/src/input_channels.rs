@@ -6,90 +6,18 @@
 //! und nicht im Modell. Die Auswahl der Kanäle ([`Extractor`]) läuft im Eingabe Callback in
 //! einem vorab angelegten Puffer, ohne Allokation, Sperre oder Ausgabe.
 
-/// Welche Kanäle des Geräts gelten. Die Zahl ist der erste Kanal, null basiert.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputChannels {
-    /// Ein Kanal, einkanalige Aufnahme (wird mittig gespielt).
-    Mono(u16),
-    /// Zwei benachbarte Kanäle, zweikanalige Aufnahme.
-    Stereo(u16),
-}
+pub use rustdaw_model::InputChannels;
 
-impl InputChannels {
-    /// Voreinstellung: Mono 1 bei genau einem Kanal, sonst Stereo 1+2.
-    pub fn default_for(device_channels: u16) -> Self {
-        if device_channels == 1 {
-            Self::Mono(0)
-        } else {
-            Self::Stereo(0)
-        }
-    }
-
-    /// Alle Möglichkeiten eines Geräts: Mono je Kanal, dann Stereo Paare (1+2, 3+4, …).
-    pub fn options(device_channels: u16) -> Vec<Self> {
-        let monos = (0..device_channels).map(Self::Mono);
-        let pairs = (0..device_channels / 2).map(|p| Self::Stereo(2 * p));
-        monos.chain(pairs).collect()
-    }
-
-    /// Schlüssel in `audio.conf`: `mono1`, `mono2`, `stereo1`, `stereo3` (eins basiert).
-    pub fn key(&self) -> String {
-        match self {
-            Self::Mono(c) => format!("mono{}", c + 1),
-            Self::Stereo(c) => format!("stereo{}", c + 1),
-        }
-    }
-
-    /// Gegenstück zu [`Self::key`], `None` bei Unbrauchbarem.
-    pub fn from_key(key: &str) -> Option<Self> {
-        let (make, number): (fn(u16) -> Self, &str) = if let Some(n) = key.strip_prefix("mono") {
-            (Self::Mono, n)
-        } else {
-            (Self::Stereo, key.strip_prefix("stereo")?)
-        };
-        // Nur Ziffern: kein Vorzeichen, kein Leerraum.
-        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let n: u16 = number.parse().ok().filter(|&n| n > 0)?;
-        Some(make(n - 1))
-    }
-
-    /// Text für das Auswahlfeld, etwa "Mono Eingang 2" oder "Stereo 1+2".
-    pub fn label(&self) -> String {
-        match self {
-            Self::Mono(c) => format!("Mono Eingang {}", c + 1),
-            Self::Stereo(c) => format!("Stereo {}+{}", c + 1, c + 2),
-        }
-    }
-
-    /// Kanäle der Aufnahme und des Monitorings (1 oder 2).
-    pub fn out_channels(&self) -> u16 {
-        match self {
-            Self::Mono(_) => 1,
-            Self::Stereo(_) => 2,
-        }
-    }
-
-    /// Wie viele Gerätekanäle mindestens nötig sind.
-    pub fn needed(&self) -> u16 {
-        match self {
-            Self::Mono(c) => c.saturating_add(1),
-            Self::Stereo(c) => c.saturating_add(2),
-        }
-    }
-
-    /// Die gewählte Möglichkeit, wenn das Gerät sie hat, sonst die Voreinstellung.
-    pub fn resolve(wanted: Option<Self>, device_channels: u16) -> Self {
-        wanted
-            .filter(|w| w.needed() <= device_channels)
-            .unwrap_or_else(|| Self::default_for(device_channels))
-    }
-
+/// Auswahl der Kanäle aus den Blöcken des Geräts.
+pub trait ExtractChannels {
     /// Schreibt die gewählten Kanäle von `data` (interleaved, `device_channels` Kanäle) in `out`
     /// und liefert die Zahl der Frames. Es werden höchstens so viele Frames geschrieben, wie in
     /// `out` passen. Ohne Allokation, ohne Panic (alle Zugriffe sind geprüft).
-    pub fn extract(&self, data: &[f32], device_channels: usize, out: &mut [f32]) -> usize {
+    fn extract(&self, data: &[f32], device_channels: usize, out: &mut [f32]) -> usize;
+}
+
+impl ExtractChannels for InputChannels {
+    fn extract(&self, data: &[f32], device_channels: usize, out: &mut [f32]) -> usize {
         let (first, width) = match *self {
             Self::Mono(c) => (usize::from(c), 1),
             Self::Stereo(c) => (usize::from(c), 2),
