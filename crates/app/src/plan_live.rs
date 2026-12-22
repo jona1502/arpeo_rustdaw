@@ -23,7 +23,8 @@ pub fn plan_track_ids(project: &Project) -> Vec<TrackId> {
 
 /// Die Live Werte, die von `old` zu `new` geändert sind, je Plan Spur, wenn sich die beiden
 /// Projekte nur in Lautstärke, Pan, Mute, Solo und Insert Plätzen von Spuren unterscheiden
-/// (Inserts ergeben keinen Wert). `None`, wenn sich
+/// (Inserts ergeben keinen Wert). Marker, Eingangswahl und eingefrorener Stand klingen nicht
+/// und zählen ebenfalls nicht. `None`, wenn sich
 /// noch etwas anderes geändert hat, dann braucht die Engine einen neuen Plan. Je Spur in der
 /// Reihenfolge Pegel, Pan, Mute, Solo, Pegel linear wie im Plan Bauer.
 ///
@@ -45,7 +46,13 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         // Sends vergleicht die Schleife unten über ihre Plan Sends (Pegel, Mute und Panorama sind
         // Live Werte, Sends ohne Wirkung brauchen nichts).
         t.sends = o.sends;
+        // Ohne Klang: die Eingangswahl gilt erst bei der Aufnahme, vom Einfrieren erfährt die
+        // Engine über den ersetzten Stand (andere Clips, leere Plätze).
+        t.input = o.input;
+        t.frozen.clone_from(&o.frozen);
     }
+    // Marker klingen nicht.
+    rest.markers.clone_from(&old.markers);
     // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan, solange
     // keine Master Lane an der Art ihres Effekts hängt.
     rest.master_inserts.clone_from(&old.master_inserts);
@@ -182,7 +189,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn a_marker_edit_needs_no_new_plan() {
         let old = project();
         let mut new = old.clone();
@@ -198,7 +204,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn an_input_choice_needs_no_new_plan() {
         let old = project();
         let mut new = old.clone();
@@ -207,7 +212,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "implemented in next commit"]
     fn the_frozen_state_needs_no_new_plan() {
         let old = project();
         let mut new = old.clone();
