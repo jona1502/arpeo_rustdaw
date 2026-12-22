@@ -5,7 +5,7 @@ use crate::{
 };
 use crate::{
     ChordEvent, ChordId, ChordSym, CompSegment, KeyChange, KeyMode, MarkerId, PadId, PadItem,
-    ScratchPad, Take, TakeGroup, TakeGroupId, TakeId,
+    ScratchPad, Take, TakeGroup, TakeGroupId, TakeId, Warp, WarpQuality,
 };
 
 /// Drums (0, Audio), Hall (1, Bus), Gruppe (2, Bus).
@@ -58,6 +58,7 @@ fn audio(id: u32, asset: u32) -> Clip {
     clip(
         id,
         ClipContent::Audio {
+            warp: None,
             asset: AssetId(asset),
             gain_db: 0.0,
             fades: Fades::NONE,
@@ -471,4 +472,50 @@ fn pads_lose_what_no_longer_exists() {
     assert_eq!(doc.project.clone().next_pad_id(), PadId(7));
     doc.project.pads.push(doc.project.pads[0].clone());
     assert_eq!(doc.check(), Err(ProjectError::DuplicatePad(PadId(6))));
+}
+
+fn warped(id: u32, source_bpm: f64) -> Clip {
+    let mut clip = audio(id, 0);
+    if let ClipContent::Audio { warp, .. } = &mut clip.content {
+        *warp = Some(Warp {
+            source_bpm,
+            follow: true,
+            quality: WarpQuality::Tonal,
+        });
+    }
+    clip
+}
+
+fn bpm_of(clip: &Clip) -> Option<f64> {
+    match clip.content {
+        ClipContent::Audio { warp, .. } => warp.map(|w| w.source_bpm),
+        ClipContent::Midi { .. } => None,
+    }
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn the_source_tempo_is_limited_and_must_be_finite() {
+    let mut doc = document();
+    doc.project.tracks[0].clips = vec![warped(0, 5.0), warped(1, 4000.0), warped(2, 90.0)];
+    assert_eq!(
+        doc.repair(),
+        [Repair::Warp(ClipId(0)), Repair::Warp(ClipId(1))]
+    );
+    let bpm: Vec<_> = doc.project.tracks[0].clips.iter().map(bpm_of).collect();
+    assert_eq!(bpm, [Some(20.0), Some(400.0), Some(90.0)]);
+    doc.project.tracks[0].clips = vec![warped(0, f64::NAN)];
+    assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
+    doc.sanitize_numbers();
+    assert_eq!(bpm_of(&doc.project.tracks[0].clips[0]), Some(120.0));
+    assert_eq!(doc.check(), Ok(()));
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn a_new_warp_is_within_the_limits() {
+    let bpm = |v| Warp::new(v, false, WarpQuality::Beats).map(|w| w.source_bpm);
+    assert_eq!(bpm(1.0), Some(20.0));
+    assert_eq!(bpm(128.0), Some(128.0));
+    assert_eq!(bpm(f64::INFINITY), None);
 }

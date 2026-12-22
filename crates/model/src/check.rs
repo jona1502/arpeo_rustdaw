@@ -114,6 +114,8 @@ pub enum Repair {
     Pad(PadId),
     /// Das gespielte Pad gab es nicht, es läuft das Hauptarrangement.
     ActivePad,
+    /// Das Original Tempo des Clips lag außerhalb des erlaubten Bereichs.
+    Warp(ClipId),
     /// Das Comp der Gruppe wurde sortiert und auf das Material zugeschnitten.
     Comp(TakeGroupId),
     /// Der Clip verwies auf eine fehlende Take Gruppe und ist jetzt ein normaler Clip.
@@ -148,6 +150,7 @@ impl fmt::Display for Repair {
             Self::ChordName(at) => write!(f, "unlesbaren Akkord bei Tick {} verworfen", at.0),
             Self::Pad(id) => write!(f, "Scratch Pad {} aufgeräumt", id.0),
             Self::ActivePad => f.write_str("das gewählte Scratch Pad fehlt"),
+            Self::Warp(id) => write!(f, "Original Tempo von Clip {} begrenzt", id.0),
             Self::Comp(id) => write!(f, "Comp der Take Gruppe {} zugeschnitten", id.0),
             Self::CompOf(id) => write!(f, "Clip {} gehört zu keiner Take Gruppe mehr", id.0),
             Self::Marker(id) => write!(f, "doppelten Marker {} entfernt", id.0),

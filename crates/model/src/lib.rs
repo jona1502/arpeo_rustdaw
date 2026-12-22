@@ -32,6 +32,7 @@ mod serde_util;
 mod take;
 mod time;
 mod track;
+mod warp;
 
 pub use arrange::{MoveMode, SectionMove, Timeline, TrackTimeline};
 pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCurve};
@@ -55,3 +56,4 @@ pub use time::{
     TimeSigChange, TimeSigError,
 };
 pub use track::{INSERT_SLOTS, Rgb, SEND_SLOTS, Send, Slot, Track, TrackKind};
+pub use warp::{Warp, WarpQuality};

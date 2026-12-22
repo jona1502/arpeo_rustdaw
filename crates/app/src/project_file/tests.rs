@@ -100,6 +100,7 @@ fn random_lane(r: &mut Rng, project: &mut Project, target: AutoTarget) -> AutoLa
 fn random_clip(r: &mut Rng, project: &mut Project) -> Clip {
     let content = if r.flag() {
         ClipContent::Audio {
+            warp: None,
             asset: AssetId(r.below(6) as u32),
             gain_db: r.db(),
             fades: Fades {
@@ -753,4 +754,35 @@ fn scratch_pads_survive_the_round_trip() {
     let old = decode(FIXTURE_V1.as_bytes(), &root()).expect("fixture");
     assert!(old.document.project.pads.is_empty());
     assert_eq!(old.document.project.active_pad, None);
+}
+
+#[test]
+#[ignore = "implemented in next commit"]
+fn the_source_tempo_survives_the_round_trip_and_defaults_to_none() {
+    use rustdaw_model::{Warp, WarpQuality};
+    let old = decode(FIXTURE_V1.as_bytes(), &root())
+        .expect("fixture")
+        .document;
+    let audio: Vec<_> = old
+        .project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter_map(|c| match c.content {
+            ClipContent::Audio { warp, .. } => Some(warp),
+            ClipContent::Midi { .. } => None,
+        })
+        .collect();
+    assert!(!audio.is_empty() && audio.iter().all(Option::is_none));
+
+    let mut doc = old;
+    for clip in doc.project.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        if let ClipContent::Audio { warp, .. } = &mut clip.content {
+            *warp = Warp::new(93.5, true, WarpQuality::Tonal);
+        }
+    }
+    let text = encode(&doc, &root()).expect("encode");
+    let loaded = decode(text.as_bytes(), &root()).expect("decode");
+    assert_eq!(loaded.repairs, []);
+    assert_eq!(loaded.document, doc);
 }

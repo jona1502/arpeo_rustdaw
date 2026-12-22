@@ -704,6 +704,7 @@ pub fn plan_import(
             name,
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset,
                 gain_db: 0.0,
                 fades: rustdaw_model::Fades::NONE,
@@ -886,6 +887,7 @@ pub fn plan_recording(
                 name: name.clone(),
                 color: None,
                 content: ClipContent::Audio {
+                    warp: None,
                     asset,
                     gain_db: 0.0,
                     fades,
@@ -973,6 +975,7 @@ pub fn plan_new_track_clip(
         name,
         color: None,
         content: ClipContent::Audio {
+            warp: None,
             asset,
             gain_db: 0.0,
             fades: rustdaw_model::Fades::NONE,
@@ -1370,6 +1373,7 @@ mod tests {
             name: "alt".into(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(500),
                 gain_db: 0.0,
                 fades: rustdaw_model::Fades::NONE,
@@ -1838,6 +1842,7 @@ mod tests {
             name: String::new(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset,
                 gain_db: 0.0,
                 fades: rustdaw_model::Fades::NONE,
@@ -1919,6 +1924,7 @@ mod tests {
             name: String::new(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(7),
                 gain_db: 0.0,
                 fades: rustdaw_model::Fades::NONE,

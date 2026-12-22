@@ -351,6 +351,7 @@ mod tests {
             name: format!("C{n}"),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: 0.0,
                 fades: rustdaw_model::Fades::NONE,

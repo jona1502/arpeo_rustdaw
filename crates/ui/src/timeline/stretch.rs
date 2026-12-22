@@ -58,6 +58,7 @@ pub fn stretch_edit(
             length,
             offset: scaled(before.clip.offset, ratio),
             content: ClipContent::Audio {
+                warp: None,
                 asset: new_asset,
                 gain_db,
                 fades: fades.clamped(length),
@@ -93,6 +94,7 @@ mod tests {
                 name: "Loop".to_owned(),
                 color: None,
                 content: ClipContent::Audio {
+                    warp: None,
                     asset: AssetId(7),
                     gain_db: -3.0,
                     fades: Fades {
@@ -139,6 +141,7 @@ mod tests {
             asset,
             gain_db,
             fades,
+            ..
         } = c.content
         else {
             panic!("audio")
@@ -180,6 +183,7 @@ mod tests {
             name: "Next".to_owned(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(9),
                 gain_db: 0.0,
                 fades: Fades::NONE,

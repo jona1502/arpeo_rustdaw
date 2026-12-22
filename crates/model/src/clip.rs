@@ -6,6 +6,7 @@ use crate::id::{AssetId, ClipId, TakeGroupId};
 use crate::serde_util::db;
 use crate::time::Tick;
 use crate::track::Rgb;
+use crate::warp::Warp;
 
 /// Eine Note in einem MIDI Clip. Nur zur Anzeige, die Piano Roll gehört nicht zu v1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -108,6 +109,9 @@ pub enum ClipContent {
         /// Ein und Ausblendung am Rand des Clips.
         #[serde(default)]
         fades: Fades,
+        /// Original Tempo (ADR 0041), `None` ohne Tempo Bezug.
+        #[serde(default)]
+        warp: Option<Warp>,
     },
     /// Noten, nur zur Anzeige.
     Midi {
@@ -248,6 +252,7 @@ mod tests {
             name: "Take".to_string(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: 0.0,
                 fades: Fades::NONE,
@@ -301,6 +306,7 @@ mod tests {
     fn clip_clamp_fades_follows_a_shorter_length() {
         let mut c = audio_clip(0, 1000);
         c.content = ClipContent::Audio {
+            warp: None,
             asset: AssetId(1),
             gain_db: 0.0,
             fades: faded(400, 400),

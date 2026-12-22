@@ -15,6 +15,7 @@ fn audio(p: &mut Project, start: u64, length: u64) -> Clip {
         name: String::new(),
         color: None,
         content: ClipContent::Audio {
+            warp: None,
             asset: AssetId(0),
             gain_db: 0.0,
             fades: Fades::default(),

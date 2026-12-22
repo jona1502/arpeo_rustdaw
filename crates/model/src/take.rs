@@ -264,6 +264,7 @@ impl TakeGroup {
                 name: take.name.clone(),
                 color: None,
                 content: ClipContent::Audio {
+                    warp: None,
                     asset: take.asset,
                     gain_db: take.gain_db,
                     fades: fades.clamped(length),

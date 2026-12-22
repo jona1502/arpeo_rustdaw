@@ -232,6 +232,7 @@ pub fn apply(
             name: "Eingefroren".to_owned(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset,
                 gain_db: 0.0,
                 fades: Fades::NONE,
@@ -361,6 +362,7 @@ mod tests {
             name: format!("c{id}"),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(asset),
                 gain_db: 0.0,
                 fades: Fades::NONE,

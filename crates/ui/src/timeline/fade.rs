@@ -191,6 +191,7 @@ pub fn fades_edit(project: &Project, clip: ClipId, fades: Fades) -> Option<Repla
         asset,
         gain_db,
         fades: old,
+        ..
     } = before.clip.content
     else {
         return None;
@@ -202,6 +203,7 @@ pub fn fades_edit(project: &Project, clip: ClipId, fades: Fades) -> Option<Repla
     let after = ClipPlacement {
         clip: rustdaw_model::Clip {
             content: ClipContent::Audio {
+                warp: None,
                 asset,
                 gain_db,
                 fades,
@@ -244,6 +246,7 @@ mod tests {
 
     fn audio() -> ClipContent {
         ClipContent::Audio {
+            warp: None,
             asset: AssetId(1),
             gain_db: -2.0,
             fades: Fades::NONE,
@@ -275,6 +278,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn changing_the_fades_keeps_the_source_tempo() {
+        use rustdaw_model::{Warp, WarpQuality};
+        let tempo = Some(Warp {
+            source_bpm: 93.0,
+            follow: true,
+            quality: WarpQuality::Tonal,
+        });
+        let mut p = project(ClipContent::Audio {
+            asset: AssetId(1),
+            gain_db: 0.0,
+            fades: Fades::NONE,
+            warp: tempo,
+        });
+        let want = Fades {
+            fade_in: Tick(100),
+            ..Fades::NONE
+        };
+        let edit = fades_edit(&p, ClipId(1), want).expect("edit");
+        edit.apply_project(&mut p);
+        assert!(matches!(
+            p.tracks[0].clips[0].content,
+            ClipContent::Audio { warp, .. } if warp == tempo
+        ));
+    }
+
+    #[test]
     fn no_edit_for_midi_unknown_or_same() {
         let midi = project(ClipContent::Midi { notes: Vec::new() });
         assert!(fades_edit(&midi, ClipId(1), Fades::NONE).is_none());
@@ -287,6 +317,7 @@ mod tests {
     fn resize_clamps_fades_in_one_step() {
         use crate::timeline::edit::resize_edit;
         let mut p = project(ClipContent::Audio {
+            warp: None,
             asset: AssetId(1),
             gain_db: 0.0,
             fades: Fades {
@@ -373,6 +404,7 @@ mod tests {
             name: String::new(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: 0.0,
                 fades: Fades::NONE,

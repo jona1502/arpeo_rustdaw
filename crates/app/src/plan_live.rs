@@ -330,6 +330,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "implemented in next commit"]
+    fn a_new_source_tempo_needs_a_new_plan() {
+        use rustdaw_model::{Warp, WarpQuality};
+        let mut old = project();
+        let id = old.next_clip_id();
+        old.tracks[0].clips.push(Clip {
+            id,
+            start: Tick(0),
+            length: Tick(960),
+            offset: Tick(0),
+            name: String::new(),
+            color: None,
+            content: ClipContent::Audio {
+                asset: rustdaw_model::AssetId(1),
+                gain_db: 0.0,
+                fades: rustdaw_model::Fades::default(),
+                warp: None,
+            },
+            comp_of: None,
+        });
+        let mut new = old.clone();
+        if let ClipContent::Audio { warp, .. } = &mut new.tracks[0].clips[0].content {
+            *warp = Warp::new(100.0, true, WarpQuality::Beats);
+        }
+        assert_eq!(mix_changes(&old, &new), None);
+    }
+
+    #[test]
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));

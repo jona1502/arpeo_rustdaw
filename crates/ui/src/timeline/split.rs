@@ -188,6 +188,7 @@ mod tests {
             name: format!("Take {id}"),
             color: Some(Rgb(4, 5, 6)),
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(7),
                 gain_db: -3.0,
                 fades: rustdaw_model::Fades::NONE,
@@ -409,6 +410,7 @@ mod tests {
         assert!(at(&p, 10).contains(&ClipMenuItem::ResetGain));
         assert!(!at(&p, 20).contains(&ClipMenuItem::ResetGain), "MIDI");
         p.tracks[0].clips[1].content = ClipContent::Audio {
+            warp: None,
             asset: AssetId(7),
             gain_db: 0.0,
             fades: rustdaw_model::Fades::NONE,

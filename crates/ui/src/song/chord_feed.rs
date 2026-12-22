@@ -133,6 +133,7 @@ mod tests {
             name: String::new(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset,
                 gain_db: 0.0,
                 fades: Fades::NONE,
