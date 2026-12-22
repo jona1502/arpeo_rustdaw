@@ -104,6 +104,7 @@ use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
 
 mod autolane;
 mod chordlane;
+mod clipboard;
 mod fade;
 mod gain;
 mod looping;

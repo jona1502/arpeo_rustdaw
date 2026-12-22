@@ -100,6 +100,7 @@ use crate::widgets::slider::{Scale, SliderState};
 
 mod align;
 mod chords;
+mod clipboard;
 mod freeze;
 mod lanes;
 mod master;
