@@ -10,6 +10,7 @@ pub mod chord_names;
 pub mod clip_load;
 pub mod colors;
 pub mod demo;
+pub mod export;
 pub mod freeze;
 pub mod import;
 pub mod inserts;

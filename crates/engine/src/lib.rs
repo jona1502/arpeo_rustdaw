@@ -1,4 +1,7 @@
 pub mod analysis;
+mod delay_comp;
+mod delay_line;
+mod delay_removed;
 pub mod engine;
 pub mod graph;
 pub mod insert;
@@ -15,6 +18,7 @@ mod stream;
 pub mod tap;
 
 pub use analysis::{ANALYSIS_FRAMES, AnalysisTap};
+pub use delay_comp::{LatencyReader, MAX_COMPENSATION_FRAMES};
 pub use engine::{
     COMMAND_CAPACITY, Command, CommandQueueFull, CommandReceiver, CommandSender, Engine,
     NOTE_RELEASE_SECONDS, PARAM_RAMP_MS, PLAN_CAPACITY, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS, STEPS,
