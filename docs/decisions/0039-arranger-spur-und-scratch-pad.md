@@ -86,6 +86,21 @@ Arranger Spur über den Spuren: Blöcke je Abschnitt (Name, Farbe), Ziehen versc
 5. `ui`: Pad Ansicht und "Übernehmen".
 6. Nach ADR 0040 und 0042: Automation und Akkorde in `move_section` aufnehmen (eigener PR mit Test).
 
+## Umgesetzt Schritt 1, 3 und 6
+
+`model`: `arrange.rs` (`section_at`, `move_section`, `duplicate_section`, `delete_section`, `MoveMode`, `SectionMove`), `pad.rs` (`ScratchPad`, `PadItem`, `Project::pads`, `active_pad`). Offene Fragen nach dem Vorschlag: Clips über die Grenze werden geteilt, die Tempo Karte bleibt, ein Pad verweist nur auf Abschnitte, `active_pad` wird gespeichert.
+
+Abweichungen und Festlegungen:
+
+* `duplicate_section` hat wie das Verschieben einen `MoveMode`. Statt eines eigenen `IdSource` zählen die `next_*` Zähler des Projekts.
+* `SectionMove` hält vorher und nachher (geänderte Spuren, Master Automation, Abschnitte, Akkorde, Tonarten, Marker, Pads) und hat `apply` und `revert`.
+* Mit wandern auch Take Gruppen (an der Grenze geteilt), Tonarten, Marker und Abschnitte, die ganz im Bereich liegen. Die Schleife bleibt.
+* Automation und Tonarten: außerhalb des Bereichs bleibt der Verlauf. An den Grenzen entstehen Punkte, gerade und gestufte Verläufe bleiben genau, gebogene ungefähr. Eine Lane mit nur einem Wert wird nicht angefasst.
+* Verschieben, Duplizieren oder Löschen eines Abschnitts ändert den Inhalt betroffener eingefrorener Spuren, ihr eingefrorener Stand (ADR 0043) ist danach veraltet. Die Oberfläche muss ihn verwerfen oder neu erzeugen. Der Hash des eingefrorenen Stands sieht geänderte Clips, geänderte Automation allein sieht er nicht.
+* Beim Teilen einer Take Gruppe behält jede Hälfte nur die Takes mit Material in ihr, `lead` und `offset` der rechten rücken mit (ADR 0038).
+* Überschreiben kürzt einen halb überdeckten Abschnitt am Ziel. Gelöschte Abschnitte fallen aus allen Pads.
+* Abschnitte und nicht gespielte Pads klingen nicht und bauen keinen neuen Plan. Den Plan Bau für ein gewähltes Pad (Schritt 4) gibt es noch nicht.
+
 ## Offen (Fragen an Spur A)
 
 * Clips über Abschnittsgrenzen: teilen (Vorschlag) oder dem Abschnitt des Beginns zuordnen?

@@ -10,12 +10,16 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::automation::{AutoPoint, AutoTarget, LaneId, PointCurve};
+use crate::chord::{PITCH_CLASSES, tidy_chords, tidy_keys};
 use crate::clip::ClipContent;
 use crate::document::{InsertValues, ProjectDocument};
-use crate::id::{AssetId, ClipId, MarkerId, SectionId, TakeGroupId, TakeId, TrackId};
+use crate::id::{
+    AssetId, ChordId, ClipId, MarkerId, PadId, SectionId, TakeGroupId, TakeId, TrackId,
+};
 use crate::project::Project;
-use crate::time::Tick;
+use crate::time::{DEFAULT_BPM, MAX_BPM, MIN_BPM, Tick};
 use crate::track::{INSERT_SLOTS, SEND_SLOTS, Send, TrackKind};
+use crate::warp::Warp;
 
 /// Größte Zeitposition oder Länge. Weit jenseits jedes Songs, klein genug, dass Rechnungen
 /// mit Ticks nicht überlaufen.
@@ -42,6 +46,10 @@ pub enum ProjectError {
     DuplicateAsset(AssetId),
     /// Zwei Marker haben dieselbe Kennung.
     DuplicateMarker(MarkerId),
+    /// Zwei Akkorde haben dieselbe Kennung.
+    DuplicateChord(ChordId),
+    /// Zwei Scratch Pads haben dieselbe Kennung.
+    DuplicatePad(PadId),
     /// Zwei Takes haben dieselbe Kennung.
     DuplicateTake(TakeId),
     /// Zwei Take Gruppen haben dieselbe Kennung.
@@ -65,6 +73,8 @@ impl fmt::Display for ProjectError {
             Self::DuplicateLane(id) => write!(f, "Lane Kennung {} ist doppelt", id.0),
             Self::DuplicateAsset(id) => write!(f, "Datei Kennung {} ist doppelt", id.0),
             Self::DuplicateMarker(id) => write!(f, "Marker Kennung {} ist doppelt", id.0),
+            Self::DuplicateChord(id) => write!(f, "Akkord Kennung {} ist doppelt", id.0),
+            Self::DuplicatePad(id) => write!(f, "Pad Kennung {} ist doppelt", id.0),
             Self::DuplicateTake(id) => write!(f, "Take Kennung {} ist doppelt", id.0),
             Self::DuplicateTakeGroup(id) => write!(f, "Take Gruppe {} ist doppelt", id.0),
             Self::RoutingCycle(id) => write!(f, "Kreis im Routing bei Spur {}", id.0),
@@ -93,6 +103,20 @@ pub enum Repair {
     Lane(LaneId),
     /// Tonhöhe oder Anschlag einer Note im Clip wurden auf 127 begrenzt.
     Note(ClipId),
+    /// Grundton oder Basston des Akkords lag außerhalb der zwölf Tonklassen.
+    Chord(ChordId),
+    /// Akkorde wurden sortiert und auf ihre Nachbarn zugeschnitten.
+    Chords,
+    /// Tonart Wechsel wurden sortiert, doppelte entfernt oder begrenzt.
+    Keys,
+    /// Der Name eines Akkords aus einer älteren Datei war unlesbar, er fehlt an dieser Stelle.
+    ChordName(Tick),
+    /// Einträge des Pads ohne Abschnitt entfernt oder ohne Wiederholung auf 1 gesetzt.
+    Pad(PadId),
+    /// Das gespielte Pad gab es nicht, es läuft das Hauptarrangement.
+    ActivePad,
+    /// Das Original Tempo des Clips lag außerhalb des erlaubten Bereichs.
+    Warp(ClipId),
     /// Das Comp der Gruppe wurde sortiert und auf das Material zugeschnitten.
     Comp(TakeGroupId),
     /// Der Clip verwies auf eine fehlende Take Gruppe und ist jetzt ein normaler Clip.
@@ -121,6 +145,13 @@ impl fmt::Display for Repair {
             }
             Self::Lane(id) => write!(f, "Automation Lane {} ohne Ziel entfernt", id.0),
             Self::Note(id) => write!(f, "Noten in Clip {} begrenzt", id.0),
+            Self::Chord(id) => write!(f, "Akkord {} begrenzt", id.0),
+            Self::Chords => f.write_str("überlappende Akkorde zugeschnitten"),
+            Self::Keys => f.write_str("Tonart Wechsel aufgeräumt"),
+            Self::ChordName(at) => write!(f, "unlesbaren Akkord bei Tick {} verworfen", at.0),
+            Self::Pad(id) => write!(f, "Scratch Pad {} aufgeräumt", id.0),
+            Self::ActivePad => f.write_str("das gewählte Scratch Pad fehlt"),
+            Self::Warp(id) => write!(f, "Original Tempo von Clip {} begrenzt", id.0),
             Self::Comp(id) => write!(f, "Comp der Take Gruppe {} zugeschnitten", id.0),
             Self::CompOf(id) => write!(f, "Clip {} gehört zu keiner Take Gruppe mehr", id.0),
             Self::Marker(id) => write!(f, "doppelten Marker {} entfernt", id.0),
@@ -139,6 +170,11 @@ impl ProjectDocument {
                 *value = 0.0;
             }
         });
+        for warp in warps(&mut self.project) {
+            if !warp.source_bpm.is_finite() {
+                warp.source_bpm = DEFAULT_BPM;
+            }
+        }
     }
 
     /// Räumt verwaiste Verweise und Werte außerhalb des Bereichs auf und meldet jede Änderung.
@@ -149,6 +185,9 @@ impl ProjectDocument {
         repair_lanes(&mut self.project, &mut repairs);
         repair_notes(&mut self.project, &mut repairs);
         repair_takes(&mut self.project, &mut repairs);
+        repair_chords(&mut self.project, &mut repairs);
+        repair_warp(&mut self.project, &mut repairs);
+        repair_pads(&mut self.project, &mut repairs);
         repairs.extend(self.project.markers.tidy().into_iter().map(Repair::Marker));
         repair_frozen(&mut self.project, &mut repairs);
         if self
@@ -176,11 +215,15 @@ impl ProjectDocument {
         // Die Zahlen Prüfung läuft auf einer Kopie, weil sie sich die Felder mit
         // `sanitize_numbers` teilt und beide dieselben Stellen sehen sollen.
         let mut bad = None;
-        visit_numbers(&mut self.clone(), |value, kind, what| {
+        let mut copy = self.clone();
+        visit_numbers(&mut copy, |value, kind, what| {
             if !kind.allows(*value) {
                 bad = bad.or(Some(what));
             }
         });
+        if warps(&mut copy.project).any(|w| !w.source_bpm.is_finite()) {
+            bad = bad.or(Some("Original Tempo"));
+        }
         bad.map_or(Ok(()), |what| Err(ProjectError::NotFinite(what)))
     }
 
@@ -353,6 +396,55 @@ fn repair_notes(project: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
+/// Entfernt Pad Einträge ohne Abschnitt und die Wahl eines fehlenden Pads.
+fn repair_pads(project: &mut Project, repairs: &mut Vec<Repair>) {
+    let sections: HashSet<SectionId> = project.sections.iter().map(|s| s.id).collect();
+    for pad in &mut project.pads {
+        let before = pad.items.clone();
+        pad.items.retain(|i| sections.contains(&i.section));
+        for item in &mut pad.items {
+            item.repeat = item.repeat.max(1);
+        }
+        if pad.items != before {
+            repairs.push(Repair::Pad(pad.id));
+        }
+    }
+    if project
+        .active_pad
+        .is_some_and(|id| project.pad(id).is_none())
+    {
+        project.active_pad = None;
+        repairs.push(Repair::ActivePad);
+    }
+}
+
+/// Die Tempo Bezüge aller Audio Clips.
+fn warps(project: &mut Project) -> impl Iterator<Item = &mut Warp> {
+    project
+        .tracks
+        .iter_mut()
+        .flat_map(|t| &mut t.clips)
+        .filter_map(|c| match &mut c.content {
+            ClipContent::Audio { warp, .. } => warp.as_mut(),
+            ClipContent::Midi { .. } => None,
+        })
+}
+
+/// Begrenzt das Original Tempo. Nicht endliche Werte bleiben, sie sind ein Fehler.
+fn repair_warp(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for clip in project.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        if let ClipContent::Audio {
+            warp: Some(warp), ..
+        } = &mut clip.content
+            && warp.source_bpm.is_finite()
+            && !(MIN_BPM..=MAX_BPM).contains(&warp.source_bpm)
+        {
+            warp.source_bpm = warp.source_bpm.clamp(MIN_BPM, MAX_BPM);
+            repairs.push(Repair::Warp(clip.id));
+        }
+    }
+}
+
 /// Verwirft einen eingefrorenen Stand, der auf kein spielbares Audio zeigt.
 fn repair_frozen(project: &mut Project, repairs: &mut Vec<Repair>) {
     for track in &mut project.tracks {
@@ -387,6 +479,33 @@ fn repair_takes(project: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
+/// Begrenzt Tonklassen und bringt Akkorde und Tonart Wechsel in ihre Ordnung. Unbekannte
+/// Akkordarten bleiben.
+fn repair_chords(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for event in &mut project.chords {
+        let Some(chord) = &mut event.chord else {
+            continue;
+        };
+        let before = *chord;
+        chord.root %= PITCH_CLASSES;
+        chord.bass = chord.bass.map(|b| b % PITCH_CLASSES);
+        if *chord != before {
+            repairs.push(Repair::Chord(event.id));
+        }
+    }
+    if tidy_chords(&mut project.chords) {
+        repairs.push(Repair::Chords);
+    }
+    let mut limited = false;
+    for key in &mut project.keys {
+        limited |= key.tonic >= PITCH_CLASSES;
+        key.tonic %= PITCH_CLASSES;
+    }
+    if tidy_keys(&mut project.keys) || limited {
+        repairs.push(Repair::Keys);
+    }
+}
+
 /// Setzt jeden Zähler mindestens hinter die höchste benutzte Kennung.
 fn restore_counters(p: &mut Project) {
     let above =
@@ -400,6 +519,8 @@ fn restore_counters(p: &mut Project) {
     );
     p.next_track = above(p.next_track, p.tracks.iter().map(|t| t.id.0).max());
     p.next_section = above(p.next_section, p.sections.iter().map(|s| s.id.0).max());
+    p.next_pad = above(p.next_pad, p.pads.iter().map(|p| p.id.0).max());
+    p.next_chord = above(p.next_chord, p.chords.iter().map(|c| c.id.0).max());
     let groups = p.tracks.iter().flat_map(|t| &t.take_groups);
     let takes = groups.clone().flat_map(|g| &g.takes);
     p.next_take = above(p.next_take, takes.map(|t| t.id.0).max());
@@ -453,6 +574,16 @@ fn check_ids(doc: &ProjectDocument) -> Result<(), ProjectError> {
         p.markers.all().iter().map(|m| m.id),
         |i| i.0,
         ProjectError::DuplicateMarker,
+    )?;
+    unique(
+        p.chords.iter().map(|c| c.id),
+        |i| i.0,
+        ProjectError::DuplicateChord,
+    )?;
+    unique(
+        p.pads.iter().map(|p| p.id),
+        |i| i.0,
+        ProjectError::DuplicatePad,
     )?;
     let groups = || p.tracks.iter().flat_map(|t| &t.take_groups);
     let takes = || groups().flat_map(|g| &g.takes);
@@ -512,7 +643,10 @@ fn check_positions(p: &Project) -> Result<(), ProjectError> {
         within(&[s.start, s.length], "Abschnitt")?;
     }
     for c in &p.chords {
-        within(&[c.at], "Akkord")?;
+        within(&[c.start, c.length], "Akkord")?;
+    }
+    for k in &p.keys {
+        within(&[k.at], "Tonart")?;
     }
     if let Some((start, end)) = p.loop_range {
         within(&[start, end], "Schleife")?;

@@ -8,7 +8,7 @@
 use std::mem::size_of;
 
 use rustdaw_model::{
-    AutoLane, AutoPoint, ChordMark, Clip, ClipContent, Markers, Note, Project, Section, Slot,
+    AutoLane, AutoPoint, Clip, ClipContent, Markers, Note, Project, ScratchPad, Section, Slot,
     TakeGroup, TempoMap, Track,
 };
 
@@ -44,6 +44,11 @@ pub fn clip_heap(clip: &Clip) -> usize {
         }
 }
 
+/// Heap eines Scratch Pads: Name und Einträge.
+fn pad_heap(pad: &ScratchPad) -> usize {
+    pad.name.len() + std::mem::size_of_val(pad.items.as_slice())
+}
+
 /// Heap einer Take Gruppe: Takes samt Namen und das Comp.
 pub fn take_group_heap(group: &TakeGroup) -> usize {
     std::mem::size_of_val(group.takes.as_slice())
@@ -75,10 +80,6 @@ fn section_heap(section: &Section) -> usize {
     section.name.len()
 }
 
-fn chord_heap(chord: &ChordMark) -> usize {
-    chord.name.len()
-}
-
 /// Heap der Marker: die Liste und die Namen.
 pub fn markers_heap(markers: &Markers) -> usize {
     std::mem::size_of_val(markers.all()) + markers.all().iter().map(|m| m.name.len()).sum::<usize>()
@@ -93,7 +94,9 @@ pub fn project_heap(project: &Project) -> usize {
         + std::mem::size_of_val(project.sections.as_slice())
         + project.sections.iter().map(section_heap).sum::<usize>()
         + std::mem::size_of_val(project.chords.as_slice())
-        + project.chords.iter().map(chord_heap).sum::<usize>()
+        + std::mem::size_of_val(project.keys.as_slice())
+        + std::mem::size_of_val(project.pads.as_slice())
+        + project.pads.iter().map(pad_heap).sum::<usize>()
         + project.master_inserts.iter().map(slot_heap).sum::<usize>()
         + lanes_heap(&project.master_lanes)
         + markers_heap(&project.markers)

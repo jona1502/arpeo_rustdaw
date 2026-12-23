@@ -61,6 +61,7 @@ fn project(n: usize) -> Project {
             name: "c".into(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: -30.0,
                 fades: Fades::NONE,

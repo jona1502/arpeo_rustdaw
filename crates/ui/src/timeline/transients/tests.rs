@@ -16,6 +16,7 @@ fn audio(id: u32, start: u64, length: u64, offset: u64) -> Clip {
         name: format!("Take {id}"),
         color: None,
         content: ClipContent::Audio {
+            warp: None,
             asset: AssetId(7),
             gain_db: 0.0,
             fades: Fades::NONE,
@@ -257,6 +258,7 @@ fn splitting_without_inner_points_or_clip_does_nothing() {
 fn the_slices_keep_the_outer_fades_only() {
     let mut clip = audio(1, 0, 4000, 0);
     clip.content = ClipContent::Audio {
+        warp: None,
         asset: AssetId(7),
         gain_db: 0.0,
         fades: Fades {

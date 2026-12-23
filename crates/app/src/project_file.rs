@@ -16,17 +16,18 @@ use serde_json::Value;
 /// Kennzeichen im Feld `format`.
 pub const FORMAT: &str = "arpeo-project";
 /// Version, die dieses Programm schreibt.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Endung der Projektdatei.
 pub const EXTENSION: &str = "rustdaw";
 /// Größte Projektdatei, die gelesen wird.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Ein Schritt, der einen Stand der Version `i + 1` in die Version `i + 2` überführt.
-pub type Migration = fn(&mut Value) -> Result<(), String>;
+/// Ein Schritt, der einen Stand der Version `i + 1` in die Version `i + 2` überführt und
+/// meldet, was dabei nicht mitkommen konnte.
+pub type Migration = fn(&mut Value) -> Result<Vec<Repair>, String>;
 
-/// Die Schritte bis [`VERSION`], in Version 1 noch keiner.
-const MIGRATIONS: &[Migration] = &[];
+/// Die Schritte bis [`VERSION`].
+const MIGRATIONS: &[Migration] = &[chords_v1::migrate];
 
 /// Warum eine Projektdatei nicht gelesen oder geschrieben werden konnte.
 #[derive(Debug)]
@@ -183,12 +184,12 @@ pub fn decode(bytes: &[u8], root: &Path) -> Result<Loaded, ProjectFileError> {
             supported: VERSION,
         });
     }
-    migrate(&mut value, version, MIGRATIONS)?;
+    let mut repairs = migrate(&mut value, version, MIGRATIONS)?;
     let mut document: ProjectDocument =
         serde_json::from_value(value).map_err(|e| ProjectFileError::Damaged(e.to_string()))?;
     let root = std::path::absolute(root)?;
     // Erst aufräumen, dann die Pfade: ein leerer eingefrorener Stand fällt vorher weg.
-    let repairs = document.repair();
+    repairs.extend(document.repair());
     for path in file_paths(&mut document) {
         if !path.is_absolute() {
             if !is_inside(path) {
@@ -239,13 +240,20 @@ pub fn load(path: &Path) -> Result<Loaded, ProjectFileError> {
 }
 
 /// Hebt `value` von `version` mit den `steps` auf die neueste Version.
-fn migrate(value: &mut Value, version: u64, steps: &[Migration]) -> Result<(), ProjectFileError> {
+fn migrate(
+    value: &mut Value,
+    version: u64,
+    steps: &[Migration],
+) -> Result<Vec<Repair>, ProjectFileError> {
     let done = usize::try_from(version.saturating_sub(1)).unwrap_or(usize::MAX);
+    let mut repairs = Vec::new();
     for step in steps.iter().skip(done) {
-        step(value).map_err(ProjectFileError::Damaged)?;
+        repairs.extend(step(value).map_err(ProjectFileError::Damaged)?);
     }
-    Ok(())
+    Ok(repairs)
 }
+
+mod chords_v1;
 
 #[cfg(test)]
 mod tests;

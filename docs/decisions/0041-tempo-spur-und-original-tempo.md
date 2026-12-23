@@ -108,6 +108,10 @@ Stand 18.12.2026, `ui` (Spur B), ohne Änderung an `model`, `protocol` und `engi
 * **Weg zur Engine:** Die Karte liegt in `Project::tempo_map` der Song Seite und geht mit jedem Stand des Songs (`SongSnapshot`) an die app, dort baut `plan_build` die `TempoTable`. Das Tempo bei Tick 0 zeigt zusätzlich die Transportleiste: `TempoEdit::apply` und `revert` erzeugen dafür `Command::SetTempo` (nur wenn sich der Wert bei Tick 0 ändert), die Shell schickt es nach dem Aufzeichnen ohne zweiten Historien Schritt. Umgekehrt zieht `SongPage::set_tempo` den Punkt bei Tick 0 nach, wenn die Transportleiste ein neues Tempo meldet. `build_snapshot` setzt Tick 0 weiter auf das Tempo der Transportleiste, beide stimmen damit überein.
 * **Transportleiste:** zeigt das Tempo der Karte an der Abspielposition, am Songanfang das bestätigte Tempo der Engine.
 
+## Umgesetzt Schritt 1
+
+`model` (`warp.rs`): `Warp`, `WarpQuality`, `ClipContent::Audio::warp` (Standard `None`), in der Projektdatei. Nach dem Vorschlag als eigene `Option<Warp>`. Beim Laden wird `source_bpm` auf 20 bis 400 begrenzt, nicht endliche Werte sind ein Fehler. Jede Änderung baut einen neuen Plan, auch bei `follow: false`; gespielt wird der Wert erst ab Schritt 3.
+
 ## Offen (Fragen an Spur A)
 
 * `Warp` als `Option` am Audio Clip (Vorschlag) oder `source_bpm: Option<f64>` direkt? Die direkte Form ist einfacher, die Struktur trägt aber M5 besser.

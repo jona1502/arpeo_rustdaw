@@ -122,6 +122,7 @@ pub fn build_plan(
                     asset,
                     gain_db,
                     fades,
+                    ..
                 } => (*asset, *gain_db, *fades),
                 ClipContent::Midi { notes } => {
                     push_notes(&mut plan, index, clip, notes);
@@ -379,6 +380,7 @@ pub(crate) mod tests {
             name: "c".into(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(asset),
                 gain_db,
                 fades: rustdaw_model::Fades::NONE,
@@ -461,6 +463,7 @@ pub(crate) mod tests {
         // 960 Ticks = 24000 Samples bei 120 BPM. Clip 1920 Ticks lang.
         add_clip(&mut p, 0, 1, (960, 1920, 0), 0.0);
         p.tracks[0].clips[0].content = ClipContent::Audio {
+            warp: None,
             asset: AssetId(1),
             gain_db: 0.0,
             fades: rustdaw_model::Fades {

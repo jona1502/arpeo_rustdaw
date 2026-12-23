@@ -272,6 +272,91 @@ mod tests {
     }
 
     #[test]
+    fn chords_and_keys_need_no_new_plan() {
+        use rustdaw_model::{KeyChange, KeyMode};
+        let old = project();
+        let mut new = old.clone();
+        new.insert_chord(Tick(0), Tick(960), None);
+        new.set_key(KeyChange {
+            at: Tick(0),
+            tonic: 2,
+            mode: KeyMode::Minor,
+        });
+        assert!(!new.chords.is_empty() && !new.keys.is_empty());
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+    }
+
+    #[test]
+    fn sections_and_idle_pads_need_no_new_plan_but_the_played_one_does() {
+        use rustdaw_model::{PadItem, ScratchPad, Section};
+        let old = project();
+        let mut new = old.clone();
+        let section = new.next_section_id();
+        new.sections.push(Section {
+            id: section,
+            name: "Refrain".into(),
+            start: Tick(0),
+            length: Tick(960),
+            color: rustdaw_model::Rgb(0, 0, 0),
+        });
+        let pad = new.next_pad_id();
+        new.pads.push(ScratchPad {
+            id: pad,
+            name: "Idee".into(),
+            items: Vec::new(),
+        });
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+
+        new.active_pad = Some(pad);
+        assert_eq!(mix_changes(&old, &new), None, "Pad gewählt");
+        let playing = new.clone();
+        new.pads[0].name = "Anders".into();
+        new.pads[0].items.push(PadItem { section, repeat: 1 });
+        assert_eq!(mix_changes(&playing, &new), None, "gespieltes Pad geändert");
+        let mut other = playing.clone();
+        let idle = other.next_pad_id();
+        other.pads.push(ScratchPad {
+            id: idle,
+            name: "Zweite".into(),
+            items: Vec::new(),
+        });
+        assert_eq!(mix_changes(&playing, &other), Some(Vec::new()));
+        other.sections[0].length = Tick(480);
+        assert_eq!(
+            mix_changes(&playing, &other),
+            None,
+            "Quelle des Pads geändert"
+        );
+    }
+
+    #[test]
+    fn a_new_source_tempo_needs_a_new_plan() {
+        use rustdaw_model::{Warp, WarpQuality};
+        let mut old = project();
+        let id = old.next_clip_id();
+        old.tracks[0].clips.push(Clip {
+            id,
+            start: Tick(0),
+            length: Tick(960),
+            offset: Tick(0),
+            name: String::new(),
+            color: None,
+            content: ClipContent::Audio {
+                asset: rustdaw_model::AssetId(1),
+                gain_db: 0.0,
+                fades: rustdaw_model::Fades::default(),
+                warp: None,
+            },
+            comp_of: None,
+        });
+        let mut new = old.clone();
+        if let ClipContent::Audio { warp, .. } = &mut new.tracks[0].clips[0].content {
+            *warp = Warp::new(100.0, true, WarpQuality::Beats);
+        }
+        assert_eq!(mix_changes(&old, &new), None);
+    }
+
+    #[test]
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));

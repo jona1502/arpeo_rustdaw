@@ -1,9 +1,10 @@
 use super::*;
 
 use rustdaw_model::{
-    AssetEntry, AssetId, AutoLane, AutoMode, AutoPoint, AutoTarget, ChordMark, Clip, ClipContent,
-    ClipId, FadeCurve, Fades, InsertValues, Note, ParamId, PointCurve, Project, Rgb, Section, Send,
-    Slot, TempoCurve, TempoMap, Tick, TimeSig, Track, TrackId, TrackKind,
+    AssetEntry, AssetId, AutoLane, AutoMode, AutoPoint, AutoTarget, ChordEvent, ChordSym, Clip,
+    ClipContent, ClipId, FadeCurve, Fades, InsertValues, KeyChange, KeyMode, Note, ParamId,
+    PointCurve, Project, Rgb, Section, Send, Slot, TempoCurve, TempoMap, Tick, TimeSig, Track,
+    TrackId, TrackKind, Warp, WarpQuality,
 };
 
 const FIXTURE_V1: &str = include_str!("../../tests/fixtures/project_v1.rustdaw");
@@ -99,6 +100,15 @@ fn random_lane(r: &mut Rng, project: &mut Project, target: AutoTarget) -> AutoLa
 fn random_clip(r: &mut Rng, project: &mut Project) -> Clip {
     let content = if r.flag() {
         ClipContent::Audio {
+            warp: r.flag().then(|| Warp {
+                source_bpm: 20.0 + r.below(38_000) as f64 / 100.0,
+                follow: r.flag(),
+                quality: if r.flag() {
+                    WarpQuality::Beats
+                } else {
+                    WarpQuality::Tonal
+                },
+            }),
             asset: AssetId(r.below(6) as u32),
             gain_db: r.db(),
             fades: Fades {
@@ -221,12 +231,37 @@ fn random_document(seed: u64) -> ProjectDocument {
             color: r.color(),
         });
     }
-    p.chords = (0..r.below(4))
-        .map(|_| ChordMark {
-            at: r.tick(),
-            name: r.name(),
-        })
-        .collect();
+    let mut end = 0;
+    for _ in 0..r.below(4) {
+        let start = end + r.below(500);
+        let length = 1 + r.below(2000);
+        end = start + length;
+        let chord = r.flag().then(|| ChordSym {
+            root: r.below(12) as u8,
+            kind: r.below(40) as u8,
+            bass: r.flag().then(|| r.below(12) as u8),
+        });
+        let id = p.next_chord_id();
+        p.chords.push(ChordEvent {
+            id,
+            start: Tick(start),
+            length: Tick(length),
+            chord,
+        });
+    }
+    let mut at = 0;
+    for _ in 0..r.below(3) {
+        p.keys.push(KeyChange {
+            at: Tick(at),
+            tonic: r.below(12) as u8,
+            mode: if r.flag() {
+                KeyMode::Major
+            } else {
+                KeyMode::Minor
+            },
+        });
+        at += 1 + r.below(2000);
+    }
     p.loop_range = r.flag().then(|| (Tick(10), Tick(11 + r.below(1000))));
     p.master_inserts = std::array::from_fn(|_| random_slot(r));
     if r.flag() {
@@ -295,7 +330,16 @@ fn the_version_1_fixture_loads() {
     assert_eq!(p.tracks[0].clips[0].offset, Tick(120));
     assert_eq!(p.tracks[0].lanes[0].points[1].curve, PointCurve::Bend(0.5));
     assert_eq!(p.sections.len(), 1);
-    assert_eq!(p.chords.len(), 2);
+    let chords: Vec<_> = p
+        .chords
+        .iter()
+        .map(|c| (c.start.0, c.length.0, c.chord.map(|s| (s.root, s.kind))))
+        .collect();
+    assert_eq!(
+        chords,
+        [(0, 3840, Some((9, 9))), (3840, 3840, Some((5, 8)))],
+        "Am7 und Fmaj7"
+    );
     assert_eq!(p.loop_range, Some((Tick(3840), Tick(11_520))));
     assert!(matches!(p.master_inserts[9], Slot::Plugin { .. }));
     assert_eq!(p.master_lanes.len(), 1);
@@ -330,14 +374,14 @@ fn missing_fields_get_defaults_and_unknown_ones_are_ignored() {
 
 #[test]
 fn newer_versions_and_foreign_files_are_named_clearly() {
-    let newer = r#"{"format":"arpeo-project","version":2,"project":{"tracks":"anders"}}"#;
+    let newer = r#"{"format":"arpeo-project","version":3,"project":{"tracks":"anders"}}"#;
     let error = decode(newer.as_bytes(), &root()).unwrap_err();
     assert!(
         matches!(
             error,
             ProjectFileError::Newer {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             }
         ),
         "{error:?}"
@@ -531,19 +575,20 @@ fn save_and_load_go_through_the_file_system() {
 
 #[test]
 fn older_versions_run_through_every_step() {
-    fn one(v: &mut Value) -> Result<(), String> {
+    fn one(v: &mut Value) -> Result<Vec<Repair>, String> {
         v["eins"] = Value::from(true);
-        Ok(())
+        Ok(vec![Repair::Chords])
     }
-    fn two(v: &mut Value) -> Result<(), String> {
+    fn two(v: &mut Value) -> Result<Vec<Repair>, String> {
         if v["eins"] != true {
             return Err("Reihenfolge".into());
         }
         v["zwei"] = Value::from(true);
-        Ok(())
+        Ok(vec![Repair::Keys])
     }
     let mut value = serde_json::json!({});
-    migrate(&mut value, 1, &[one, two]).expect("migrate");
+    let repairs = migrate(&mut value, 1, &[one, two]).expect("migrate");
+    assert_eq!(repairs, [Repair::Chords, Repair::Keys]);
     assert_eq!(value, serde_json::json!({"eins": true, "zwei": true}));
     let mut value = serde_json::json!({});
     assert!(matches!(
@@ -645,4 +690,105 @@ fn take_groups_survive_the_round_trip() {
     let loaded = decode(old.to_string().as_bytes(), &root()).expect("alte Datei");
     let take = &loaded.document.project.tracks[0].take_groups[0].takes[0];
     assert_eq!(take.lead, Tick::ZERO);
+}
+
+#[test]
+fn version_1_chord_names_become_chords_and_unreadable_ones_are_named() {
+    let text = r#"{"format":"arpeo-project","version":1,"project":{"chords":[
+        {"at":7680,"name":"H7b9"},{"at":0,"name":"Bbmaj7/D"},{"at":1920,"name":"Zauber"},
+        {"at":3840,"name":"C6/9"},{"at":5760,"name":"F#m"},{"at":5760,"name":"Gbdim"}]}}"#;
+    let loaded = decode(text.as_bytes(), &root()).expect("loads");
+    assert_eq!(loaded.repairs, [Repair::ChordName(Tick(1920))]);
+    let chords: Vec<_> = loaded
+        .document
+        .project
+        .chords
+        .iter()
+        .map(|c| {
+            let s = c.chord.expect("chord");
+            (c.start.0, c.length.0, s.root, s.kind, s.bass)
+        })
+        .collect();
+    assert_eq!(
+        chords,
+        [
+            (0, 1920, 10, 8, Some(2)),
+            (3840, 1920, 0, 19, None),
+            (5760, 1920, 6, 2, None),
+            (7680, 3840, 11, 23, None),
+        ]
+    );
+}
+
+#[test]
+fn damaged_version_1_chords_are_an_error_not_a_panic() {
+    for chords in ["5", r#"{"at":0}"#] {
+        let text =
+            format!(r#"{{"format":"arpeo-project","version":1,"project":{{"chords":{chords}}}}}"#);
+        assert!(matches!(
+            decode(text.as_bytes(), &root()),
+            Err(ProjectFileError::Damaged(_))
+        ));
+    }
+}
+
+#[test]
+fn scratch_pads_survive_the_round_trip() {
+    use rustdaw_model::{PadItem, ScratchPad, Section};
+    let mut p = Project::new("x");
+    let section = p.next_section_id();
+    p.sections.push(Section {
+        id: section,
+        name: "Refrain".into(),
+        start: Tick(0),
+        length: Tick(3840),
+        color: Rgb(1, 2, 3),
+    });
+    let pad = p.next_pad_id();
+    p.pads.push(ScratchPad {
+        id: pad,
+        name: "Idee".into(),
+        items: vec![PadItem { section, repeat: 2 }],
+    });
+    p.active_pad = Some(pad);
+    let doc = ProjectDocument {
+        project: p,
+        ..ProjectDocument::default()
+    };
+    let text = encode(&doc, &root()).expect("encode");
+    let loaded = decode(text.as_bytes(), &root()).expect("decode");
+    assert_eq!(loaded.repairs, []);
+    assert_eq!(loaded.document, doc);
+    let old = decode(FIXTURE_V1.as_bytes(), &root()).expect("fixture");
+    assert!(old.document.project.pads.is_empty());
+    assert_eq!(old.document.project.active_pad, None);
+}
+
+#[test]
+fn the_source_tempo_survives_the_round_trip_and_defaults_to_none() {
+    let old = decode(FIXTURE_V1.as_bytes(), &root())
+        .expect("fixture")
+        .document;
+    let audio: Vec<_> = old
+        .project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter_map(|c| match c.content {
+            ClipContent::Audio { warp, .. } => Some(warp),
+            ClipContent::Midi { .. } => None,
+        })
+        .collect();
+    assert!(!audio.is_empty() && audio.iter().all(Option::is_none));
+
+    let mut doc = old;
+    for clip in doc.project.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        if let ClipContent::Audio { warp, .. } = &mut clip.content {
+            *warp = Warp::new(93.5, true, WarpQuality::Tonal);
+        }
+    }
+    let text = encode(&doc, &root()).expect("encode");
+    let loaded = decode(text.as_bytes(), &root()).expect("decode");
+    assert_eq!(loaded.repairs, []);
+    assert_eq!(loaded.document, doc);
 }

@@ -50,6 +50,14 @@ pub struct TakeId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TakeGroupId(pub u32);
 
+/// Kennung eines Akkords, im Projekt eindeutig (`Project::next_chord_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ChordId(pub u32);
+
+/// Kennung eines Scratch Pads, im Projekt eindeutig (`Project::next_pad_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PadId(pub u32);
+
 #[cfg(test)]
 mod tests {
     use super::*;

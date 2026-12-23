@@ -319,6 +319,7 @@ mod tests {
             name: String::new(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: rustdaw_model::AssetId(1),
                 gain_db: 0.0,
                 fades: Fades::NONE,

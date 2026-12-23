@@ -5,7 +5,7 @@
 //! [`TakeGroup::materialize`] leitet sie ab, sie stehen gespeichert in `Track::clips` und
 //! tragen in `Clip::comp_of` die Gruppe.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +89,88 @@ pub struct TakeGroup {
 }
 
 impl TakeGroup {
+    /// Wendet `map` auf den Beginn der Gruppe und ihres Comps an (verschieben).
+    pub(crate) fn shift(&mut self, map: impl Fn(Tick) -> Tick) {
+        self.start = map(self.start);
+        for segment in &mut self.comp {
+            segment.start = map(segment.start);
+        }
+    }
+
+    /// Teilt die Gruppe bei `at` (im Inneren). Die rechte heißt `right_id`, ihre Takes bekommen
+    /// neue Kennungen und beginnen entsprechend später in der Datei.
+    pub(crate) fn split(
+        &self,
+        at: Tick,
+        right_id: TakeGroupId,
+        mut new_take_id: impl FnMut() -> TakeId,
+    ) -> (Self, Self) {
+        let cut = at.saturating_sub(self.start);
+        // Jede Hälfte behält nur die Takes, die in ihr Material haben.
+        let mut left = self.clone();
+        left.length = cut;
+        left.takes.retain(|t| t.lead < cut);
+        for take in &mut left.takes {
+            take.length = take.length.min(cut);
+        }
+        let kept: HashSet<TakeId> = left.takes.iter().map(|t| t.id).collect();
+        left.comp = self
+            .comp
+            .iter()
+            .filter(|s| s.start < at && kept.contains(&s.take))
+            .map(|s| {
+                let mut s = *s;
+                if s.end() > at {
+                    s.length = at.saturating_sub(s.start);
+                    s.fade_out = Tick::ZERO;
+                }
+                s
+            })
+            .collect();
+        let mut renamed = HashMap::new();
+        let takes = self
+            .takes
+            .iter()
+            .filter(|t| t.length > cut)
+            .map(|t| {
+                let id = new_take_id();
+                renamed.insert(t.id, id);
+                // In der Datei rückt nur vor, was vom Schnitt hinter dem Beginn des
+                // Materials liegt.
+                Take {
+                    id,
+                    offset: t.offset.saturating_add(cut.saturating_sub(t.lead)),
+                    lead: t.lead.saturating_sub(cut),
+                    length: t.length.saturating_sub(cut),
+                    ..t.clone()
+                }
+            })
+            .collect();
+        let comp = self
+            .comp
+            .iter()
+            .filter(|s| s.end() > at)
+            .filter_map(|s| {
+                let mut s = *s;
+                s.take = *renamed.get(&s.take)?;
+                if s.start < at {
+                    s.length = s.end().saturating_sub(at);
+                    s.start = at;
+                    s.fade_in = Tick::ZERO;
+                }
+                Some(s)
+            })
+            .collect();
+        let right = Self {
+            id: right_id,
+            start: at,
+            length: self.end().saturating_sub(at),
+            takes,
+            comp,
+        };
+        (left, right)
+    }
+
     /// Das Ende (exklusiv), sättigt.
     #[must_use]
     pub fn end(&self) -> Tick {
@@ -182,6 +264,7 @@ impl TakeGroup {
                 name: take.name.clone(),
                 color: None,
                 content: ClipContent::Audio {
+                    warp: None,
                     asset: take.asset,
                     gain_db: take.gain_db,
                     fades: fades.clamped(length),
@@ -342,5 +425,98 @@ mod tests {
         let mut g = group(vec![segment(0, 1000, 100, 0)]);
         g.takes.clear();
         assert!(materialize(&g).is_empty());
+    }
+
+    /// Gruppe 1000 bis 5000 mit drei Takes, deren Material bei 1000, 2500 und 3500 beginnt,
+    /// und ein Comp aus allen dreien.
+    fn late_group() -> TakeGroup {
+        let mut g = group(vec![
+            segment(0, 1000, 1500, 0),
+            segment(1, 2500, 1000, 0),
+            segment(2, 3500, 500, 0),
+            segment(0, 4000, 1000, 0),
+        ]);
+        g.takes = vec![take(0, 100, 4000), take(1, 5000, 4000), take(2, 9000, 4000)];
+        g.takes[1].lead = Tick(1500);
+        g.takes[2].lead = Tick(2500);
+        g
+    }
+
+    fn split_late(at: u64) -> (TakeGroup, TakeGroup) {
+        let mut next = 20;
+        late_group().split(Tick(at), TakeGroupId(8), || {
+            next += 1;
+            TakeId(next)
+        })
+    }
+
+    /// Versatz in der Datei, `lead` und `length` je Take.
+    fn material(group: &TakeGroup) -> Vec<(u64, u64, u64)> {
+        group
+            .takes
+            .iter()
+            .map(|t| (t.offset.0, t.lead.0, t.length.0))
+            .collect()
+    }
+
+    /// Was an jeder 50. Stelle klingt: Stelle, Take und Stelle in der Datei.
+    fn heard(groups: &[&TakeGroup]) -> Vec<(u64, String, u64)> {
+        let clips: Vec<Clip> = groups.iter().flat_map(|g| materialize(g)).collect();
+        (0..=6000)
+            .step_by(50)
+            .flat_map(|at| {
+                clips
+                    .iter()
+                    .filter(move |c| c.start.0 <= at && at < c.end().0)
+                    .map(move |c| (at, c.name.clone(), c.offset.0 + (at - c.start.0)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_split_group_plays_the_same_at_every_position() {
+        let whole = late_group();
+        // Vor, auf und hinter dem Beginn des Materials der späten Takes.
+        for at in [1050, 2000, 2500, 3000, 3500, 4500] {
+            let (left, right) = split_late(at);
+            assert_eq!(
+                heard(&[&left, &right]),
+                heard(&[&whole]),
+                "Schnitt bei {at}"
+            );
+            for half in [&left, &right] {
+                assert_eq!(half.playable_comp(), half.comp, "Schnitt bei {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_inside_the_lead_keeps_the_rest_of_it_in_the_right_half() {
+        let (left, right) = split_late(2000);
+        assert_eq!(material(&left), [(100, 0, 1000)]);
+        assert_eq!(
+            material(&right),
+            [(1100, 0, 3000), (5000, 500, 3000), (9000, 1500, 3000)]
+        );
+    }
+
+    #[test]
+    fn a_cut_at_the_end_of_the_lead_leaves_no_lead_and_the_offset() {
+        let (left, right) = split_late(2500);
+        assert_eq!(material(&left), [(100, 0, 1500)]);
+        assert_eq!(
+            material(&right),
+            [(1600, 0, 2500), (5000, 0, 2500), (9000, 1000, 2500)]
+        );
+    }
+
+    #[test]
+    fn a_cut_behind_the_lead_moves_the_offset_only_by_what_lies_behind_it() {
+        let (left, right) = split_late(3000);
+        assert_eq!(material(&left), [(100, 0, 2000), (5000, 1500, 2000)]);
+        assert_eq!(
+            material(&right),
+            [(2100, 0, 2000), (5500, 0, 2000), (9000, 500, 2000)]
+        );
     }
 }

@@ -3,7 +3,10 @@ use crate::{
     AutoLane, AutoMode, AutoPoint, AutoTarget, Clip, ClipContent, Fades, InsertValues, Note,
     PointCurve, Project, Rgb, Send, Track, TrackKind,
 };
-use crate::{CompSegment, MarkerId, Take, TakeGroup, TakeGroupId, TakeId};
+use crate::{
+    ChordEvent, ChordId, ChordSym, CompSegment, KeyChange, KeyMode, MarkerId, PadId, PadItem,
+    ScratchPad, Take, TakeGroup, TakeGroupId, TakeId, Warp, WarpQuality,
+};
 
 /// Drums (0, Audio), Hall (1, Bus), Gruppe (2, Bus).
 fn document() -> ProjectDocument {
@@ -55,6 +58,7 @@ fn audio(id: u32, asset: u32) -> Clip {
     clip(
         id,
         ClipContent::Audio {
+            warp: None,
             asset: AssetId(asset),
             gain_db: 0.0,
             fades: Fades::NONE,
@@ -388,4 +392,128 @@ fn a_copied_track_gets_its_own_take_ids() {
     assert_eq!(new.comp[0].take, new.takes[0].id);
     assert_eq!(copy.clips[0].comp_of, Some(new.id));
     assert_eq!(track.clips[0].comp_of, Some(group), "das Original bleibt");
+}
+
+fn chord(id: u32, start: u64, length: u64, root: u8) -> ChordEvent {
+    ChordEvent {
+        id: ChordId(id),
+        start: Tick(start),
+        length: Tick(length),
+        chord: Some(ChordSym {
+            root,
+            kind: 200,
+            bass: Some(root),
+        }),
+    }
+}
+
+#[test]
+fn chords_and_keys_are_tidied_and_unknown_kinds_survive() {
+    let mut doc = document();
+    doc.project.chords = vec![
+        chord(4, 500, 100, 13),
+        chord(1, 0, 900, 2),
+        chord(2, 700, 0, 0),
+    ];
+    let key = |at, tonic| KeyChange {
+        at: Tick(at),
+        tonic,
+        mode: KeyMode::Major,
+    };
+    doc.project.keys = vec![key(960, 14), key(0, 1), key(0, 3)];
+    assert_eq!(
+        doc.repair(),
+        [Repair::Chord(ChordId(4)), Repair::Chords, Repair::Keys]
+    );
+    let spans: Vec<_> = doc
+        .project
+        .chords
+        .iter()
+        .map(|c| (c.id.0, c.start.0, c.length.0))
+        .collect();
+    assert_eq!(spans, [(1, 0, 500), (4, 500, 100)]);
+    let cut = doc.project.chords[1].chord.expect("chord");
+    assert_eq!((cut.root, cut.kind, cut.bass), (1, 200, Some(1)));
+    assert_eq!(doc.project.keys, [key(0, 3), key(960, 2)]);
+    assert_eq!(doc.repair(), []);
+    assert_eq!(doc.project.clone().next_chord_id(), ChordId(5));
+}
+
+#[test]
+fn chord_ids_are_unique() {
+    let mut doc = document();
+    doc.project.chords = vec![chord(1, 0, 10, 0), chord(1, 10, 10, 0)];
+    assert_eq!(doc.check(), Err(ProjectError::DuplicateChord(ChordId(1))));
+}
+
+#[test]
+fn pads_lose_what_no_longer_exists() {
+    let mut doc = document();
+    doc.project.sections = vec![crate::Section {
+        id: crate::SectionId(3),
+        name: "a".into(),
+        start: Tick(0),
+        length: Tick(10),
+        color: Rgb(0, 0, 0),
+    }];
+    let item = |section, repeat| PadItem {
+        section: crate::SectionId(section),
+        repeat,
+    };
+    doc.project.pads = vec![ScratchPad {
+        id: PadId(6),
+        name: "a".into(),
+        items: vec![item(3, 0), item(4, 2)],
+    }];
+    doc.project.active_pad = Some(PadId(7));
+    assert_eq!(doc.repair(), [Repair::Pad(PadId(6)), Repair::ActivePad]);
+    assert_eq!(doc.project.pads[0].items, [item(3, 1)]);
+    assert_eq!(doc.project.active_pad, None);
+    assert_eq!(doc.project.clone().next_pad_id(), PadId(7));
+    doc.project.pads.push(doc.project.pads[0].clone());
+    assert_eq!(doc.check(), Err(ProjectError::DuplicatePad(PadId(6))));
+}
+
+fn warped(id: u32, source_bpm: f64) -> Clip {
+    let mut clip = audio(id, 0);
+    if let ClipContent::Audio { warp, .. } = &mut clip.content {
+        *warp = Some(Warp {
+            source_bpm,
+            follow: true,
+            quality: WarpQuality::Tonal,
+        });
+    }
+    clip
+}
+
+fn bpm_of(clip: &Clip) -> Option<f64> {
+    match clip.content {
+        ClipContent::Audio { warp, .. } => warp.map(|w| w.source_bpm),
+        ClipContent::Midi { .. } => None,
+    }
+}
+
+#[test]
+fn the_source_tempo_is_limited_and_must_be_finite() {
+    let mut doc = document();
+    doc.project.tracks[0].clips = vec![warped(0, 5.0), warped(1, 4000.0), warped(2, 90.0)];
+    assert_eq!(
+        doc.repair(),
+        [Repair::Warp(ClipId(0)), Repair::Warp(ClipId(1))]
+    );
+    let bpm: Vec<_> = doc.project.tracks[0].clips.iter().map(bpm_of).collect();
+    assert_eq!(bpm, [Some(20.0), Some(400.0), Some(90.0)]);
+    doc.project.tracks[0].clips = vec![warped(0, f64::NAN)];
+    assert!(matches!(doc.check(), Err(ProjectError::NotFinite(_))));
+    doc.sanitize_numbers();
+    assert_eq!(bpm_of(&doc.project.tracks[0].clips[0]), Some(120.0));
+    assert_eq!(doc.check(), Ok(()));
+}
+
+#[test]
+fn a_new_warp_is_within_the_limits() {
+    let bpm = |v| Warp::new(v, false, WarpQuality::Beats).map(|w| w.source_bpm);
+    assert_eq!(bpm(1.0), Some(20.0));
+    assert_eq!(bpm(128.0), Some(128.0));
+    assert_eq!(bpm(f64::INFINITY), None);
 }

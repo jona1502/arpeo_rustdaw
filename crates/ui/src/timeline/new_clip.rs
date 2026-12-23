@@ -202,6 +202,7 @@ mod tests {
         let mut p = project();
         let mut audio = clip(20, 0, 3840);
         audio.content = ClipContent::Audio {
+            warp: None,
             asset: rustdaw_model::AssetId(1),
             gain_db: 0.0,
             fades: rustdaw_model::Fades::NONE,

@@ -684,3 +684,16 @@ fn voice_leading_extremes_stay_in_midi() {
     assert!(high.iter().all(|&n| n <= 127));
     assert!(!high.is_empty());
 }
+
+#[test]
+fn the_order_of_chord_qualities_is_fixed_for_project_files() {
+    // Die Projektdatei speichert den Index in `ALL` (ADR 0042): nur anhängen, nie umordnen.
+    const SYMBOLS: [&str; 30] = [
+        "", "m", "dim", "aug", "sus2", "sus4", "5", "7", "maj7", "m7", "mMaj7", "dim7", "m7b5",
+        "7#5", "7sus4", "6", "m6", "add9", "madd9", "6/9", "9", "maj9", "m9", "7b9", "7#9", "11",
+        "m11", "13", "maj13", "m13",
+    ];
+    for (index, symbol) in SYMBOLS.iter().enumerate() {
+        assert_eq!(ChordQuality::ALL[index].symbol(), *symbol, "{index}");
+    }
+}

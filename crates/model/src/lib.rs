@@ -14,14 +14,17 @@
 
 #![deny(missing_docs)]
 
+mod arrange;
 mod automation;
 mod check;
+mod chord;
 mod clip;
 mod document;
 mod frozen;
 mod id;
 mod input;
 mod marker;
+mod pad;
 mod param;
 mod project;
 mod route;
@@ -29,17 +32,23 @@ mod serde_util;
 mod take;
 mod time;
 mod track;
+mod warp;
 
+pub use arrange::{MoveMode, SectionMove, Timeline, TrackTimeline};
 pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCurve};
 pub use check::{MAX_ID, MAX_TICK, ProjectError, Repair};
+pub use chord::{ChordEvent, ChordSym, KeyChange, KeyMode};
 pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
 pub use document::{AssetEntry, InsertValues, ProjectDocument};
 pub use frozen::FrozenTrack;
-pub use id::{AssetId, ClipId, MarkerId, ParamId, SectionId, TakeGroupId, TakeId, TrackId};
+pub use id::{
+    AssetId, ChordId, ClipId, MarkerId, PadId, ParamId, SectionId, TakeGroupId, TakeId, TrackId,
+};
 pub use input::InputChannels;
 pub use marker::{Marker, Markers, next_marker_name};
+pub use pad::{PadItem, ScratchPad};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
-pub use project::{ChordMark, Project, Section};
+pub use project::{Project, Section};
 pub use route::RouteError;
 pub use take::{CompSegment, Take, TakeGroup};
 pub use time::{
@@ -47,3 +56,4 @@ pub use time::{
     TimeSigChange, TimeSigError,
 };
 pub use track::{INSERT_SLOTS, Rgb, SEND_SLOTS, Send, Slot, Track, TrackKind};
+pub use warp::{Warp, WarpQuality};
