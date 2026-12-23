@@ -65,6 +65,10 @@ pub struct ChromeState {
     pub open_menu: Option<Menu>,
     /// Projektname in der Titelleiste.
     pub project_name: String,
+    /// Ob es ungespeicherte Änderungen gibt, der Titel zeigt dann einen Punkt.
+    pub unsaved: bool,
+    /// Die zuletzt benutzten Projekte für das Menü "Datei", die neuesten zuerst.
+    pub recent: Vec<std::path::PathBuf>,
     /// Angaben zum Audio Gerät.
     pub audio: AudioInfo,
     /// Tempo und Taktart des Songs, hier nur für Zeitanzeige und Taktart.
@@ -103,6 +107,8 @@ impl ChromeState {
         Self {
             open_menu: None,
             project_name: PLACEHOLDER_PROJECT_NAME.to_owned(),
+            unsaved: false,
+            recent: Vec::new(),
             audio,
             tempo_map: TempoMap::default(),
             recording: false,

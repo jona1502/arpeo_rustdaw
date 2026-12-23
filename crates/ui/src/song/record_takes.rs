@@ -69,6 +69,7 @@ pub fn plan_loop_recording(
                         asset,
                         gain_db: 0.0,
                         fades,
+                        warp: None,
                     },
                     comp_of: None,
                 },

@@ -167,6 +167,12 @@ impl EffectLayer {
         &self.values
     }
 
+    /// Übernimmt die Werte eines anderen Projekts.
+    pub fn set_values(&mut self, values: FxValues) {
+        self.values.replace(values);
+        self.knobs.clear();
+    }
+
     /// Setzt alle Regler des Fensters auf ihren Standard. Liefert die Art, wenn das Fenster
     /// Regler hat.
     pub fn reset_params(&mut self, key: Key, cx: &mut Context<Shell>) -> Option<FxKind> {

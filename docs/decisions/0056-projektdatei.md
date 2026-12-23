@@ -58,4 +58,4 @@ Alle neuen Felder haben Standardwerte, die Version bleibt, außer bei den Akkord
 
 * Jedes neue Feld im Modell braucht einen Standardwert und einen Test, dass Version 1 Dateien weiter laden (`crates/app/tests/fixtures/project_v1.rustdaw`).
 * Feld und Varianten Namen im Modell sind jetzt Teil des Dateiformats. Umbenennen braucht `#[serde(alias)]` oder eine Migration.
-* Backup, Autosave, Speichern unter und die Wiederherstellung (ADR 0051) bauen auf `save` und `load` auf und fehlen noch.
+* Speichern, Speichern unter und Öffnen (ADR 0051) bauen auf `save` und `load` auf. Die Oberfläche kennt dafür nur das Trait `ProjectStore`, die app setzt es um. Backup, Autosave und Wiederherstellung fehlen noch.

@@ -20,7 +20,7 @@ use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
 use crate::freeze::InsertSetting;
 use crate::insert_model::insert_kind;
 use crate::plan_build::AssetTiming;
-use crate::project_dirs::{session_bounced_dir, timestamp_name};
+use crate::project_dirs::{self, CurrentProject, timestamp_name};
 use crate::stretch_file::engine_rate;
 
 /// So lange wartet der Export höchstens auf das Laden der Dateien.
@@ -36,31 +36,40 @@ const TRACK_BYTES: usize = 80;
 /// Export der Oberfläche.
 #[derive(Clone, Debug)]
 pub struct FileExporter {
-    /// Vorschlag für den Zielordner.
-    dir: Option<PathBuf>,
+    /// Das laufende Projekt, sein Ordner wechselt mit Speichern und Öffnen.
+    current: CurrentProject,
+    /// Vorschlag für den Zielordner, solange das Projekt keinen Ordner hat.
+    fallback: Option<PathBuf>,
 }
 
 impl FileExporter {
     /// Export mit dem Zielordner `dir` als Vorschlag.
     pub fn new(dir: Option<PathBuf>) -> Self {
-        Self { dir }
+        Self::following(CurrentProject::default(), dir)
     }
 
-    /// `Bounced Files` der Sitzung (ADR 0051), ohne Sitzung `~/.local/share/arpeo/bounced`.
+    /// Export in den Ordner des Projekts `current`, ohne Ordner nach `fallback`.
+    pub fn following(current: CurrentProject, fallback: Option<PathBuf>) -> Self {
+        Self { current, fallback }
+    }
+
+    /// `Bounced Files` des laufenden Projekts (ADR 0051), ohne Ordner
+    /// `~/.local/share/arpeo/bounced`.
     pub fn for_user() -> Self {
-        let fallback = || {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|h| h.is_absolute())
-                .map(|h| h.join(".local/share/arpeo/bounced"))
-        };
-        Self::new(session_bounced_dir().or_else(fallback))
+        let fallback = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute())
+            .map(|h| h.join(".local/share/arpeo/bounced"));
+        Self::following(project_dirs::current().clone(), fallback)
     }
 }
 
 impl Exporter for FileExporter {
     fn default_dir(&self) -> Option<PathBuf> {
-        self.dir.clone()
+        self.current
+            .dirs()
+            .map(|d| d.bounced_files())
+            .or_else(|| self.fallback.clone())
     }
 
     fn default_rate(&self) -> u32 {

@@ -14,8 +14,8 @@ fn open(cx: &mut TestAppContext) -> (Entity<Shell>, RecordingLink, &mut VisualTe
     let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(link, demo_rows(), cx));
     shell.update(cx, |shell, cx| {
         shell.song_page.update(cx, |page, cx| {
-            page.load_demo(cx);
             page.edit_project(cx, |project| {
+                *project = crate::song::demo::demo_project();
                 project
                     .tracks
                     .iter_mut()

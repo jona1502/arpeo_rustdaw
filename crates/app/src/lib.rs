@@ -5,6 +5,7 @@ pub mod audio_conf;
 pub mod audio_control;
 #[cfg(feature = "gui")]
 pub mod audio_probe;
+pub mod backup;
 pub mod bridge;
 #[cfg(feature = "gui")]
 pub mod buffer_watch;
@@ -52,11 +53,15 @@ pub mod plugin_port;
 pub mod proc_load;
 pub mod project_dirs;
 pub mod project_file;
+pub mod project_move;
+#[cfg(feature = "gui")]
+pub mod project_store;
 pub mod record;
 #[cfg(feature = "audio")]
 pub mod record_port;
 #[cfg(feature = "audio")]
 pub mod rt_priority;
+pub mod running;
 #[cfg(feature = "gui")]
 pub mod song_port;
 pub mod spectrum_port;

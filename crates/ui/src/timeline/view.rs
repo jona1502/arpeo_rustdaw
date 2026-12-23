@@ -119,6 +119,7 @@ mod fade;
 mod gain;
 mod looping;
 mod markers;
+mod project;
 mod sections;
 mod takes;
 mod tempolane;

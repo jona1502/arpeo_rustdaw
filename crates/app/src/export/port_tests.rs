@@ -265,3 +265,17 @@ fn the_suggestions_follow_adr_0051() {
     assert_eq!(name.len(), "a_b 2026-12-22".len(), "{name}");
     assert!(SAMPLE_RATES.contains(&exporter.default_rate()));
 }
+
+#[test]
+fn the_suggested_folder_follows_the_project() {
+    use crate::project_dirs::{CurrentProject, ProjectDirs};
+    let current = CurrentProject::default();
+    let exporter = FileExporter::following(current.clone(), Some("/global".into()));
+    assert_eq!(exporter.default_dir(), Some("/global".into()));
+    current.saved_at(ProjectDirs::new("/p/Song".into()));
+    assert_eq!(
+        exporter.default_dir(),
+        Some("/p/Song/Bounced Files".into()),
+        "nach dem Speichern der neue Ordner"
+    );
+}

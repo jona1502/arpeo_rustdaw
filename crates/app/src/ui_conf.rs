@@ -2,7 +2,8 @@
 //!
 //! Eine einfache Schlüssel=Wert Datei nur mit `std`, wie `audio.conf` (siehe [`crate::audio_conf`]):
 //! `bpm_answer` (`detect`, `skip` oder leer für "immer fragen"), `favorite=<Pfad>` (eine Zeile
-//! je Favorit des Browsers in ihrer Reihenfolge), `plugin_dir=<Pfad>` (eine Zeile je eigenem
+//! je Favorit des Browsers in ihrer Reihenfolge), `recent=<Pfad>` (eine Zeile je zuletzt
+//! benutztem Projekt, das neueste zuerst), `plugin_dir=<Pfad>` (eine Zeile je eigenem
 //! Plugin Ordner, nach den Standardordnern durchsucht) und die Einstellungen `theme` (`dark`, `light`),
 //! `auto_bpm`, `warp_import` (Loops beim Import ans Projekt Tempo anpassen) und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`), dazu
 //! die Ansicht der Spurliste mit `track_inserts` und `track_sends` (`on`, `off`) und `track_view`
@@ -115,6 +116,8 @@ pub struct UiConf {
     pub bpm_answer: Option<Answer>,
     /// Favoriten des Browsers (`favorite=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
     pub favorites: Vec<PathBuf>,
+    /// Zuletzt geöffnete Projekte (`recent=<Pfad>`, eine Zeile je Eintrag), neuestes zuerst.
+    pub recent: Vec<PathBuf>,
     /// Eigene Plugin Ordner (`plugin_dir=<Pfad>`, eine Zeile je Eintrag), in ihrer Reihenfolge.
     pub plugin_dirs: Vec<PathBuf>,
     /// Theme beim Start (`theme=`), `None` heißt dunkel.
@@ -191,6 +194,11 @@ pub fn parse(text: &str) -> Loaded {
                 let mut list = std::mem::take(&mut loaded.conf.favorites);
                 parse_path_line(&mut loaded.warnings, &mut list, "favorite", number, value);
                 loaded.conf.favorites = list;
+            }
+            "recent" => {
+                let mut list = std::mem::take(&mut loaded.conf.recent);
+                parse_path_line(&mut loaded.warnings, &mut list, "recent", number, value);
+                loaded.conf.recent = list;
             }
             "plugin_dir" => {
                 let mut list = std::mem::take(&mut loaded.conf.plugin_dirs);
@@ -329,6 +337,11 @@ pub fn render(conf: &UiConf) -> String {
     let mut text = format!("# Arpeo Oberfläche, leer heißt Standard\nbpm_answer={value}\n");
     for text_path in conf.favorites.iter().filter_map(|p| storable(p)) {
         text.push_str("favorite=");
+        text.push_str(text_path);
+        text.push('\n');
+    }
+    for text_path in conf.recent.iter().filter_map(|p| storable(p)) {
+        text.push_str("recent=");
         text.push_str(text_path);
         text.push('\n');
     }
@@ -519,6 +532,14 @@ mod file_prefs {
 
         fn set_favorites(&self, favorites: &[PathBuf]) {
             self.update(|conf| conf.favorites = favorites.to_vec());
+        }
+
+        fn recent_projects(&self) -> Vec<PathBuf> {
+            self.conf.borrow().recent.clone()
+        }
+
+        fn set_recent_projects(&self, projects: &[PathBuf]) {
+            self.update(|conf| conf.recent = projects.to_vec());
         }
 
         fn set_bpm_answer(&self, answer: Option<BpmAnswer>) {
@@ -923,6 +944,19 @@ mod tests {
         let text = render(&conf);
         assert_eq!(text.matches("favorite=").count(), 1, "{text}");
         assert_eq!(parse(&text).conf.favorites, favs(&["/ok"]));
+    }
+
+    #[test]
+    fn recent_projects_round_trip_newest_first() {
+        let original = UiConf {
+            recent: favs(&["/m/Neu/Neu.rustdaw", "/m/Alt/Alt.rustdaw"]),
+            favorites: favs(&["/fav"]),
+            ..UiConf::default()
+        };
+        let loaded = parse(&render(&original));
+        assert_eq!(loaded.conf, original);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(parse("recent=rel\nrecent=\n").conf.recent, favs(&[]));
     }
 
     #[test]

@@ -36,6 +36,7 @@ use rustdaw_app::export::FileExporter;
 use rustdaw_app::freeze::FileFreezer;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::plugin_port::UiPluginPort;
+use rustdaw_app::project_store::FileStore;
 use rustdaw_app::song_port;
 use rustdaw_app::stretch_file::{self, FileStretcher};
 use rustdaw_app::tempo_decode::{AnalysisDetector, AnalysisTransients};
@@ -243,11 +244,22 @@ fn main() {
     } else {
         Rc::new(UiPluginPort::for_user())
     };
+    // Speichern und Öffnen. Mit der Mock Engine gibt es keine Sitzungen, gespeichert wird nur, wo
+    // der Nutzer es wählt.
+    let mut store = FileStore::new(rustdaw_app::project_dirs::current().clone());
+    // Merker und Sicherungen für die Wiederherstellung nach einem Absturz.
+    if !mock_requested()
+        && let Some(dir) = rustdaw_app::running::default_dir()
+    {
+        store = store.with_recovery(dir);
+    }
+    let store = Arc::new(store);
     rustdaw_ui::run_with_ports(
         link,
         rows,
         audio,
         Ports {
+            store,
             probe,
             devices,
             prefs,

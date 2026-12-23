@@ -1,10 +1,10 @@
 //! Reglerwerte der Insert Effekte je Platz.
 //!
 //! Das Modell kennt keine Parameter (`Slot::Plugin` hat nur Name und Bypass, ADR 0017). Die
-//! Werte leben deshalb als Zustand der Oberfläche, je Spur und Platz, für die Sitzung. Sie sind
-//! nicht Teil des Projekts, nicht im Verlauf (kein Undo) und werden nicht gespeichert. Ein
-//! Wert gehört zu einer Effektart: wechselt die Art im Platz, beginnt der Platz bei den
-//! Standardwerten.
+//! Werte leben deshalb als Zustand der Oberfläche, je Spur und Platz. Sie sind nicht Teil von
+//! `Project` und nicht im Verlauf (kein Undo), die Projektdatei speichert sie neben dem Projekt
+//! (ADR 0056). Ein Wert gehört zu einer Effektart: wechselt die Art im Platz, beginnt der Platz
+//! bei den Standardwerten.
 
 use std::collections::HashMap;
 
@@ -99,6 +99,12 @@ impl FxValues {
             self.revision = self.revision.wrapping_add(1);
         }
         changed
+    }
+
+    /// Ersetzt alle Werte, etwa beim Öffnen eines Projekts. Die Revision steigt weiter.
+    pub fn replace(&mut self, other: Self) {
+        self.slots = other.slots;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Setzt alle Werte des Platzes auf den Standard. Liefert `true`, wenn etwas abwich.

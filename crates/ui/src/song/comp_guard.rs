@@ -74,6 +74,7 @@ mod tests {
                     asset: AssetId(0),
                     gain_db: 0.0,
                     fades: Fades::NONE,
+                    warp: None,
                 },
                 comp_of: comp.map(TakeGroupId),
             },

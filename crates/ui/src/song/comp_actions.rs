@@ -100,6 +100,7 @@ pub fn take_to_track(
             asset: found.asset,
             gain_db: found.gain_db,
             fades,
+            warp: None,
         },
         comp_of: None,
     }];

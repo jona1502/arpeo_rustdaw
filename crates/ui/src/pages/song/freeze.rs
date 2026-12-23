@@ -130,14 +130,11 @@ impl SongPage {
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            this.update(cx, |page, cx| {
-                page.finish_freeze(track, name, hash, bpm, result, cx)
-            })
-            .ok();
-        })
-        .detach();
+        self.background_job(
+            work,
+            move |page, result, cx| page.finish_freeze(track, name, hash, bpm, result, cx),
+            cx,
+        );
     }
 
     /// Zweiter Teil von [`SongPage::start_freeze`] im UI Thread.

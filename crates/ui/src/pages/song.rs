@@ -30,9 +30,7 @@ use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
 use crate::design::{CHORD_LANE_H, RULER_H, TEMPO_LANE_H, TRACK_HEADER_H};
-use crate::history::{
-    AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
-};
+use crate::history::{AddTrackEdit, Edit, SetTrackColorEdit, TrackFlag, TrackFlagEdit};
 use crate::mixer::FADER_RESET_DB;
 use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
@@ -40,7 +38,7 @@ use crate::song::chord_edit::{ChordEdit, KeyEdit};
 use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::comp_guard::{admit, admit_group};
-use crate::song::demo::{demo_project, empty_project, loaded};
+use crate::song::demo::{empty_project, loaded};
 use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
@@ -110,6 +108,7 @@ mod freeze;
 mod lanes;
 mod master;
 mod pads;
+mod project;
 mod takes;
 mod tempo;
 mod transients;
@@ -130,11 +129,6 @@ pub enum SongEvent {
     /// Eine Absicht aus der Pad Ansicht. Die Shell lehnt sie ab oder gibt sie an
     /// [`SongPage::apply_pad`].
     PadRequest(PadRequest),
-    /// Die Seite hat das ganze Projekt ersetzt (Demo laden). Der Edit ist schon angewendet.
-    ReplaceProject(Box<ReplaceProjectEdit>),
-    /// Die Seite hat ein neues, leeres Projekt angelegt (der Edit kam schon als
-    /// [`SongEvent::ReplaceProject`]). Die Shell setzt den Projektnamen zurück.
-    NewProject,
     /// Das Kürzel für die Schleife in der Zeitleiste wurde gedrückt. Die Shell schaltet
     /// `chrome.looping` um und gibt es mit `SongPage::set_looping` zurück.
     ToggleLoop,
@@ -295,6 +289,10 @@ pub struct InsertMenu {
 /// Die Song Seite mit Spurliste.
 pub struct SongPage {
     pub(crate) theme: Theme,
+    /// Zählt die Projektwechsel (siehe [`SongPage::epoch`]).
+    epoch: u64,
+    /// Laufende Aufträge im Hintergrund (siehe [`SongPage::is_busy`]).
+    jobs: usize,
     pub(crate) project: Project,
     insert_window: SlotWindow,
     send_window: SlotWindow,
@@ -461,6 +459,8 @@ impl SongPage {
         ];
         Self {
             theme,
+            epoch: 0,
+            jobs: 0,
             assets,
             probe: Arc::new(NoProbe),
             stretcher: Arc::new(NoStretcher),
@@ -593,21 +593,24 @@ impl SongPage {
         cx.emit(SongEvent::Status(format!("{stem} wird gedehnt…")));
         let stretcher = self.stretcher.clone();
         let probe = self.probe.clone();
-        let work = cx.background_spawn(async move {
+        let work = async move {
             let path = stretcher.stretch(&source, ratio, algo, &file_name)?;
             let probed = probe_files(probe.as_ref(), std::slice::from_ref(&path));
             Ok::<_, String>((path, probed))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            // Schlägt das fehl, ist die Seite weg und es gibt nichts umzustellen.
-            this.update(cx, |page, cx| {
+        };
+        self.background_job(
+            work,
+            move |page, result, cx| {
                 let align = beats.map(|b| (crate::song::warp::scale_beats(&b, ratio), project_bpm));
                 page.finish_stretch(clip, ratio, align, result, cx)
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
+    }
+
+    /// Vergisst die gedehnten Dateien, ohne sie zu löschen (siehe [`ClipStretcher::forget_all`]).
+    pub(crate) fn forget_stretched_files(&self) {
+        self.stretcher.forget_all();
     }
 
     /// Zweiter Teil von [`SongPage::start_stretch`] im UI Thread.
@@ -716,14 +719,11 @@ impl SongPage {
             return;
         }
         let probe = self.probe.clone();
-        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &paths) });
-        cx.spawn(async move |this, cx| {
-            let probed = reading.await;
-            // Schlägt das fehl, ist die Seite weg und es gibt nichts mehr anzulegen.
-            this.update(cx, |page, cx| page.finish_import(probed, target, cx))
-                .ok();
-        })
-        .detach();
+        self.background_job(
+            async move { probe_files(probe.as_ref(), &paths) },
+            move |page, probed, cx| page.finish_import(probed, target, cx),
+            cx,
+        );
     }
 
     /// Zeigt den wachsenden Clip der laufenden Aufnahme, siehe
@@ -757,20 +757,18 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) {
         let probe = self.probe.clone();
-        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &[path]) });
-        cx.spawn(async move |this, cx| {
-            let probed = reading.await;
-            this.update(cx, |page, cx| {
+        self.background_job(
+            async move { probe_files(probe.as_ref(), &[path]) },
+            move |page, probed, cx| {
                 let timing = TakeTiming {
                     start,
                     lead_micros,
                     wait_micros,
                 };
                 page.finish_recording(probed, timing, punch, looped, cx)
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     /// Legt eine fertige Datei als Clip auf eine neue Audio Spur `name` (ein Undo Schritt, ADR
@@ -783,15 +781,11 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) {
         let probe = self.probe.clone();
-        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &[path]) });
-        cx.spawn(async move |this, cx| {
-            let probed = reading.await;
-            this.update(cx, |page, cx| {
-                page.finish_on_new_track(probed, anchor, &name, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.background_job(
+            async move { probe_files(probe.as_ref(), &[path]) },
+            move |page, probed, cx| page.finish_on_new_track(probed, anchor, &name, cx),
+            cx,
+        );
     }
 
     /// Zweiter Teil von [`SongPage::import_on_new_track`] im UI Thread.
@@ -1275,39 +1269,6 @@ impl SongPage {
             edit.apply_project(&mut self.project);
             cx.emit(SongEvent::SetColor(Box::new(edit)));
         }
-        self.project_edited(cx);
-    }
-
-    /// Ersetzt das Projekt durch das Demo Projekt "Night Passage". Das ist ein Edit, Undo
-    /// bringt das bisherige Projekt zurück.
-    pub fn load_demo(&mut self, cx: &mut Context<Self>) {
-        self.menu.take_color();
-        self.drop_picker();
-        let edit = ReplaceProjectEdit {
-            label: "Demo Projekt laden".to_string(),
-            old: Box::new(self.project.clone()),
-            new: Box::new(loaded(demo_project())),
-        };
-        edit.apply_project(&mut self.project);
-        cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
-        self.project_edited(cx);
-    }
-
-    /// Ersetzt das Projekt durch ein leeres (Befehl `file.new_project`). Wie
-    /// [`SongPage::load_demo`] ein Edit, damit ein Fehlklick rückgängig zu machen ist, solange
-    /// es kein Speichern gibt. [`SongEvent::NewProject`] setzt danach den Titel zurück.
-    pub fn new_project(&mut self, cx: &mut Context<Self>) {
-        self.menu.take_color();
-        self.drop_picker();
-        let edit = ReplaceProjectEdit {
-            label: "Neues Projekt".to_string(),
-            old: Box::new(self.project.clone()),
-            new: Box::new(loaded(empty_project())),
-        };
-        edit.apply_project(&mut self.project);
-        self.track_sel = None;
-        cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
-        cx.emit(SongEvent::NewProject);
         self.project_edited(cx);
     }
 
@@ -2551,6 +2512,7 @@ impl Render for SongPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::song::demo::demo_project;
     use gpui::TestAppContext;
 
     /// Eine Seite mit dem Demo Projekt und alle Ereignisse, die sie meldet.

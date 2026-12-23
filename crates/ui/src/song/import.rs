@@ -21,6 +21,7 @@ use rustdaw_model::{
 use crate::design::HEADER_H;
 use crate::dnd::is_audio_path;
 use crate::history::{Commands, Edit, insert_track_in_order};
+use crate::persist::Moved;
 use crate::song::colors::free_color_among;
 use crate::song::peak_levels::PeakLevels;
 use crate::song::wiring::is_placeholder;
@@ -136,6 +137,30 @@ impl AssetTable {
         Self {
             assets: HashMap::new(),
             next: used.last().map_or(0, |h| h.0.saturating_add(1)),
+        }
+    }
+
+    /// Tabelle aus einer Projektdatei: die Kennungen bleiben, neue beginnen ab `next`.
+    pub fn restore(entries: impl IntoIterator<Item = (AssetId, AssetInfo)>, next: AssetId) -> Self {
+        let assets = entries
+            .into_iter()
+            .map(|(id, mut info)| {
+                info.peaks = limit_peaks(&info.peaks, MAX_ASSET_PEAKS);
+                (id, info)
+            })
+            .collect();
+        Self {
+            assets,
+            next: next.0,
+        }
+    }
+
+    /// Stellt die Pfade nach dem Verschieben von Dateien um, die Kennungen bleiben.
+    pub fn relocate(&mut self, moved: &[Moved]) {
+        for info in self.assets.values_mut() {
+            if let Some(m) = moved.iter().find(|m| m.from == info.path) {
+                info.path.clone_from(&m.to);
+            }
         }
     }
 

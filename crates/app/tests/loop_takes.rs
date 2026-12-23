@@ -48,6 +48,7 @@ fn clip(project: &mut Project, asset: u32, length: u64) -> Clip {
             asset: AssetId(asset),
             gain_db: 0.0,
             fades: Fades::NONE,
+            warp: None,
         },
         comp_of: None,
     }

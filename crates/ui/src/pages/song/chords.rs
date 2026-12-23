@@ -145,6 +145,7 @@ mod tests {
     use super::*;
     use crate::chords::ChordSpan;
     use crate::history::History;
+    use crate::song::demo::demo_project;
     use gpui::TestAppContext;
     use rustdaw_model::{ChordSym, Tick};
 

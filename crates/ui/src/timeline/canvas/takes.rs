@@ -55,6 +55,7 @@ pub(super) fn paint_take_row(
             asset: take.asset,
             gain_db: take.gain_db,
             fades: Fades::NONE,
+            warp: None,
         },
         comp_of: None,
     };

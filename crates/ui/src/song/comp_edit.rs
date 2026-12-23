@@ -301,6 +301,7 @@ mod tests {
                 asset: AssetId(9),
                 gain_db: 0.0,
                 fades: Fades::NONE,
+                warp: None,
             },
             comp_of: None,
         }

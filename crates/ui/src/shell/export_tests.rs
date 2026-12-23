@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::commands::FILE_EXPORT;
+use crate::commands::{FILE_EXPORT, FILE_LOAD_DEMO};
 use crate::mock::{MockEngine, demo_rows};
 use crate::song::export::ExportRange;
 
@@ -46,9 +46,10 @@ fn open(
     let port = fake.clone();
     shell.update(cx, |shell, cx| {
         shell.set_exporter(port);
-        shell.song_page.update(cx, |page, cx| page.load_demo(cx));
-        shell.run_command(FILE_EXPORT, cx);
+        shell.run_command(FILE_LOAD_DEMO, cx);
     });
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| shell.run_command(FILE_EXPORT, cx));
     cx.run_until_parked();
     (shell, fake, cx)
 }
