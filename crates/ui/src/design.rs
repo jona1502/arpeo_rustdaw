@@ -44,9 +44,9 @@ pub const MARKER_LANE_H: f32 = 14.0;
 /// hoch wie der Kopf der Spurliste samt Lineal Platz, damit die Zeilen beider Seiten auf einer
 /// Höhe beginnen.
 pub const HEADER_H: f32 = SECTION_TOP + SECTION_H;
-/// Höhe der Akkord Spur (erkannte Akkorde der Bezugsspur) unter den Sektionen. Sie vergrößert
+/// Höhe der Akkord Spur (Tonart Streifen und Akkorde, ADR 0042) unter den Sektionen. Sie vergrößert
 /// den Kopfbereich der Zeitleiste und der Spurliste nur, solange sie eingeschaltet ist.
-pub const CHORD_LANE_H: f32 = 20.0;
+pub const CHORD_LANE_H: f32 = 34.0;
 /// Höhe der Tempo Spur (Tempo Punkte und Taktart Wechsel, ADR 0041) unter der Akkord Spur. Sie
 /// vergrößert den Kopfbereich der Zeitleiste und der Spurliste nur, solange sie eingeschaltet
 /// ist.

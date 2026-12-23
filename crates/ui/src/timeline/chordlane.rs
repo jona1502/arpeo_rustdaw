@@ -176,6 +176,7 @@ mod tests {
             start: Tick(start),
             end: Tick(end),
             label: label.map(str::to_string),
+            sym: None,
             confidence,
         }
     }
@@ -185,6 +186,7 @@ mod tests {
             start_sec: start,
             end_sec: end,
             label: label.map(str::to_string),
+            sym: None,
             confidence: 0.8,
         }
     }
@@ -199,7 +201,11 @@ mod tests {
                 clip_start: Tick(start),
                 clip_end: Tick(end),
             },
-            Arc::new(ChordReport { key: None, spans }),
+            Arc::new(ChordReport {
+                key: None,
+                key_sym: None,
+                spans,
+            }),
         )
     }
 

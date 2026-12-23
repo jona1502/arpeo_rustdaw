@@ -17,6 +17,7 @@ pub mod autolane_edit;
 pub mod autorec;
 pub mod canvas;
 pub mod chordlane;
+pub mod chordtrack;
 pub mod clipboard;
 pub mod edit;
 pub mod editmode;
