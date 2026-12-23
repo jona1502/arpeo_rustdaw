@@ -9,7 +9,8 @@
 //! an Ort und Stelle), ändert das Projekt aber nie. Sie meldet eine [`ArrangeRequest`], der
 //! Besitzer macht daraus mit [`ArrangeRequest::into_edit`] einen Edit, wendet ihn an, zeichnet
 //! ihn auf und gibt das neue Projekt mit [`TimelineView::set_project`] zurück. Die Logik steht in
-//! [`super::arrange`].
+//! [`super::arrange`]. Ein Zug am ganzen Abschnitt nimmt seinen Inhalt mit (Umschalt
+//! überschreibt, Alt oder Strg kopiert), siehe [`super::sectionedit`].
 //!
 //! # Clips bearbeiten
 //!
@@ -55,8 +56,8 @@ use super::actions::{
 };
 use super::arrange::{
     ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
-    commit_name, delete_section_request, drag_section, finish_section_drag, header_hit,
-    initial_text, next_section_name, plan_section,
+    commit_name, drag_section, finish_section_drag, header_hit, initial_text, next_section_name,
+    plan_section,
 };
 use super::autolane_edit::LaneEdit;
 use super::canvas::{LaneTip, TimelineInput, timeline_canvas};
@@ -105,6 +106,7 @@ use crate::song::chord_edit::{ChordEdit, KeyEdit};
 use crate::song::clip_load::ClipLoads;
 use crate::song::comp_edit::CompKind;
 use crate::song::import::{DropTarget, drop_target_in};
+use crate::song::pads::shown_tick;
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
@@ -117,6 +119,7 @@ mod fade;
 mod gain;
 mod looping;
 mod markers;
+mod sections;
 mod takes;
 mod tempolane;
 mod tools;
@@ -269,7 +272,10 @@ pub struct FilesDropped {
 /// Was gerade gezogen wird.
 #[derive(Clone, Copy, Debug)]
 enum DragTarget {
+    /// Ein Rand eines Abschnitts, ändert nur seine Länge.
     Section(SectionId, SectionDrag),
+    /// Ein ganzer Abschnitt, samt Inhalt.
+    SectionMove(SectionId),
 }
 
 /// Ein laufendes Ziehen. Das Projekt bleibt unberührt, gezeichnet wird die Vorschau.
@@ -311,6 +317,8 @@ struct Editing {
 #[derive(Clone, Copy, Debug)]
 enum MenuTarget {
     Section(SectionId),
+    /// Die freie Fläche der Arranger Spur an dieser Stelle.
+    SectionLane(Tick),
     /// Ein Marker.
     Marker(MarkerId),
     /// Die Akkord Spur: was unter dem Zeiger lag und wo.
@@ -345,8 +353,6 @@ struct Menu {
     target: MenuTarget,
 }
 
-/// Breite des Kontextmenüs.
-const MENU_W: f32 = 132.0;
 /// Breite des Clip Kontextmenüs, sie fasst die Zeile mit den Farbfeldern.
 const CLIP_MENU_W: f32 = 204.0;
 /// Kantenlänge eines Farbfelds im Clip Kontextmenü.
@@ -711,6 +717,8 @@ impl TimelineView {
     /// von dort aus weiter, bis die Engine ein Ereignis schickt.
     pub fn set_playhead(&mut self, tick: Tick, cx: &mut Context<Self>) {
         self.clock.seek(tick, Instant::now());
+        // `tick` ist die Stelle der Wiedergabe, gezeichnet wird die, die gerade klingt.
+        let tick = shown_tick(&self.project, tick);
         if self.playhead != tick {
             self.playhead = tick;
             cx.notify();
@@ -739,7 +747,7 @@ impl TimelineView {
         for event in events {
             self.clock.apply_event(event, now);
         }
-        self.playhead = self.clock.now_tick(now);
+        self.playhead = shown_tick(&self.project, self.clock.now_tick(now));
         cx.notify();
     }
 
@@ -1274,7 +1282,7 @@ impl TimelineView {
             return;
         }
         if self.arrange_drag.is_some() {
-            self.finish_arrange_drag(event.position, cx);
+            self.finish_arrange_drag(event.position, event.modifiers, cx);
             return;
         }
         if self.gain_drag.is_some() {
@@ -1662,10 +1670,10 @@ impl TimelineView {
                 self.begin_edit(EditSubject::Arrange(EditTarget::Section(id)), window, cx);
             }
             HeaderHit::Section { id, zone } => {
-                let kind = match zone {
-                    SectionZone::Left => SectionDrag::ResizeLeft,
-                    SectionZone::Right => SectionDrag::ResizeRight,
-                    SectionZone::Triangle | SectionZone::Body => SectionDrag::Move,
+                let target = match zone {
+                    SectionZone::Left => DragTarget::Section(id, SectionDrag::ResizeLeft),
+                    SectionZone::Right => DragTarget::Section(id, SectionDrag::ResizeRight),
+                    SectionZone::Triangle | SectionZone::Body => DragTarget::SectionMove(id),
                 };
                 let start = self
                     .project
@@ -1674,7 +1682,7 @@ impl TimelineView {
                     .find(|s| s.id == id)
                     .map_or(Tick::ZERO, |s| s.start);
                 self.arrange_drag = Some(Drag {
-                    target: DragTarget::Section(id, kind),
+                    target,
                     grab: tick.saturating_sub(start),
                     snap: Snap::Bar,
                     preview: None,
@@ -1776,7 +1784,12 @@ impl TimelineView {
             }
             Hit::Header => match self.header_hit(x, y) {
                 HeaderHit::Section { id, .. } => Some(MenuTarget::Section(id)),
-                _ => None,
+                HeaderHit::SectionEmpty => {
+                    let tick = self.viewport.x_to_tick(f64::from(x));
+                    (!self.section_lane_entries(tick).is_empty())
+                        .then_some(MenuTarget::SectionLane(tick))
+                }
+                HeaderHit::None => None,
             },
             _ => None,
         };
@@ -1954,73 +1967,6 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Mausbewegung: während des Ziehens die Vorschau nachführen. Ist die Taste schon
-    /// losgelassen (Loslassen außerhalb verpasst), endet das Ziehen hier.
-    fn on_arrange_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.arrange_drag.is_none() {
-            return;
-        }
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_arrange_drag(event.position, cx);
-            return;
-        }
-        self.sync_width();
-        let pointer = self.pointer_tick(event.position);
-        let Some(drag) = self.arrange_drag.as_mut() else {
-            return;
-        };
-        // Alt wird bei jeder Bewegung neu gelesen: mit Alt ist der Zug frei.
-        drag.snap = drag_snap(Snap::Bar, event.modifiers.alt);
-        drag.preview = match drag.target {
-            DragTarget::Section(id, kind) => {
-                drag_section(&self.project, id, kind, pointer, drag.grab, drag.snap)
-                    .map(|to| ArrangePreview::section(&self.project, id, to))
-            }
-        };
-        cx.notify();
-    }
-
-    fn pointer_tick(&self, position: gpui::Point<Pixels>) -> Tick {
-        let (x, _) = self.local(position);
-        self.viewport.x_to_tick(f64::from(x))
-    }
-
-    /// Beendet ein Ziehen und meldet die Änderung, wenn es eine gibt.
-    fn finish_arrange_drag(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drag) = self.arrange_drag.take() else {
-            return;
-        };
-        self.sync_width();
-        let pointer = self.pointer_tick(position);
-        let request = match drag.target {
-            DragTarget::Section(id, kind) => {
-                finish_section_drag(&self.project, id, kind, pointer, drag.grab, drag.snap)
-            }
-        };
-        if let Some(request) = request {
-            cx.emit(TimelineEvent::Arrange(request));
-        }
-        cx.notify();
-    }
-
-    /// Wählt einen Eintrag des Sektionsmenüs.
-    fn on_menu(&mut self, rename: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.menu.take() else {
-            return;
-        };
-        let MenuTarget::Section(id) = menu.target else {
-            return;
-        };
-        if rename {
-            self.begin_edit(EditSubject::Arrange(EditTarget::Section(id)), window, cx);
-            return;
-        }
-        if let Some(request) = delete_section_request(&self.project, id) {
-            cx.emit(TimelineEvent::Arrange(request));
-        }
-        cx.notify();
-    }
-
     /// Wählt einen Eintrag des Clip Menüs.
     fn on_clip_menu(&mut self, item: ClipMenuItem, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Menu {
@@ -2154,7 +2100,7 @@ impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Der Kopf wird pro Bild aus der Uhr gelesen. Läuft die Wiedergabe, ruft das nächste Bild
         // diese Ansicht (nur sie, nicht die Shell) erneut auf, im Stillstand endet die Kette.
-        self.playhead = self.clock.now_tick(Instant::now());
+        self.playhead = shown_tick(&self.project, self.clock.now_tick(Instant::now()));
         if self.clock.is_running() {
             window.request_animation_frame();
         }
@@ -2384,7 +2330,10 @@ impl Render for TimelineView {
                 MenuTarget::Lane { owner, lane, hit } => {
                     root.child(self.render_lane_menu(menu.at, owner, lane, hit, cx))
                 }
-                MenuTarget::Section(_) => root.child(self.render_menu(menu.at, cx)),
+                MenuTarget::Section(id) => root.child(self.render_section_menu(menu.at, id, cx)),
+                MenuTarget::SectionLane(tick) => {
+                    root.child(self.render_section_lane_menu(menu.at, tick, cx))
+                }
                 MenuTarget::Marker(_) => root.child(self.render_marker_menu(menu.at, cx)),
                 MenuTarget::Clip {
                     clip,
@@ -2395,42 +2344,6 @@ impl Render for TimelineView {
             };
         }
         root
-    }
-}
-
-impl TimelineView {
-    /// Das Kontextmenü mit Umbenennen und Löschen.
-    fn render_menu(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let row = |ix: usize, label: &'static str, rename: bool, cx: &mut Context<Self>| {
-            div()
-                .id(("arrange-menu", ix))
-                .flex()
-                .items_center()
-                .h(px(MENU_ROW_H))
-                .px(px(10.0))
-                .text_size(px(FONT_LABEL))
-                .text_color(Hsla::from(t.text))
-                .hover(|s| s.bg(Hsla::from(t.control)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.on_menu(rename, window, cx);
-                    }),
-                )
-                .child(label)
-        };
-        let panel = div()
-            .w(px(MENU_W))
-            .py(px(4.0))
-            .bg(Hsla::from(t.panel))
-            .border_1()
-            .border_color(Hsla::from(t.border_strong))
-            .rounded(px(6.0))
-            .child(row(0, "Umbenennen", true, cx))
-            .child(row(1, "Löschen", false, cx));
-        menu_at(at, panel)
     }
 }
 

@@ -7,8 +7,9 @@
 //!
 //! Alle Funktionen sind panikfrei, Rechnungen sättigen.
 
-use rustdaw_model::{Project, Rgb, Section, SectionId, Tick};
+use rustdaw_model::{MoveMode, Project, Rgb, ScratchPad, Section, SectionId, SectionMove, Tick};
 
+use super::sectionedit::SectionEdit;
 use super::viewport::{Snap, Viewport};
 use crate::design::{HEADER_H, SECTION_TOP, SECTION_TRI_W, SECTION_TRI_X};
 use crate::history::{Commands, Edit};
@@ -89,21 +90,19 @@ pub fn plan_section(project: &Project, at: Tick) -> Option<(Tick, Tick)> {
     (length > Tick::ZERO).then_some((start, length))
 }
 
-/// Wie eine Sektion gezogen wird.
+/// Welcher Rand einer Sektion gezogen wird. Die ganze Sektion zu verschieben nimmt den Inhalt
+/// mit und läuft über [`super::sectionedit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionDrag {
-    /// Ganze Sektion verschieben.
-    Move,
     /// Linken Rand ziehen, das Ende bleibt.
     ResizeLeft,
     /// Rechten Rand ziehen, der Anfang bleibt.
     ResizeRight,
 }
 
-/// Neuer Beginn und neue Länge der Sektion `id`, wenn der Zeiger bei `pointer` steht. `grab` ist
-/// der Abstand des Zeigers zum Sektionsanfang beim Anfassen (nur für [`SectionDrag::Move`]).
-/// Alles rastet auf Taktgrenzen (ohne Alt), die Sektion schlägt an den Nachbarn an und ist mindestens
-/// einen Takt (frei: einen Tick) lang. `None` bei unbekannter Kennung.
+/// Neuer Beginn und neue Länge der Sektion `id`, wenn ihr Rand `kind` bei `pointer` steht.
+/// Alles rastet auf Taktgrenzen (ohne Alt), die Sektion schlägt an den Nachbarn an und ist
+/// mindestens einen Takt (frei: einen Tick) lang. `None` bei unbekannter Kennung.
 ///
 /// `snap` ist das Raster des Zugs: [`Snap::Bar`] rastet auf Takte, [`Snap::Off`] (Alt gedrückt,
 /// siehe `drag_snap`) macht den Zug Tick genau mit einem Tick als Mindestlänge.
@@ -112,7 +111,6 @@ pub fn drag_section(
     id: SectionId,
     kind: SectionDrag,
     pointer: Tick,
-    grab: Tick,
     snap: Snap,
 ) -> Option<(Tick, Tick)> {
     // Frei (Alt): der Zeigerstand gilt Tick genau, sonst der nächste Taktanfang.
@@ -138,11 +136,6 @@ pub fn drag_section(
         .min();
     let clamp = |v: Tick, lo: Tick, hi: Tick| Tick(v.0.max(lo.0).min(hi.0.max(lo.0)));
     match kind {
-        SectionDrag::Move => {
-            let want = round(pointer.saturating_sub(grab));
-            let hi = upper.map_or(Tick(u64::MAX), |u| u.saturating_sub(orig.length));
-            Some((clamp(want, lower, hi), orig.length))
-        }
         SectionDrag::ResizeRight => {
             let want = round(pointer);
             let shortest = if free {
@@ -186,16 +179,42 @@ pub enum ArrangeRequest {
         /// Zustand nachher.
         new: Section,
     },
-    /// Sektion löschen.
+    /// Nur den Abschnitt entfernen, der Inhalt bleibt.
     DeleteSection(Section),
+    /// Abschnitt samt Inhalt nach `to` verschieben.
+    MoveSection {
+        /// Der Abschnitt.
+        id: SectionId,
+        /// Ziel, Stelle vor der Bearbeitung.
+        to: Tick,
+        /// Einfügen oder überschreiben.
+        mode: MoveMode,
+    },
+    /// Abschnitt samt Inhalt nach `to` kopieren.
+    DuplicateSection {
+        /// Der Abschnitt.
+        id: SectionId,
+        /// Ziel, Stelle vor der Bearbeitung.
+        to: Tick,
+        /// Einfügen oder überschreiben.
+        mode: MoveMode,
+    },
+    /// Abschnitt samt Inhalt löschen.
+    DeleteContent {
+        /// Der Abschnitt.
+        id: SectionId,
+        /// Ob alles dahinter aufrückt.
+        close_gap: bool,
+    },
 }
 
 impl ArrangeRequest {
     /// Macht aus der Absicht einen Edit. Eine neue Sektion bekommt hier ihre Kennung aus dem
-    /// Projekt, sie wird nach einem Undo nicht wiederverwendet. Der Edit ist noch nicht
-    /// angewendet.
-    pub fn into_edit(self, project: &mut Project) -> ArrangeEdit {
-        match self {
+    /// Projekt, sie wird nach einem Undo nicht wiederverwendet. Änderungen am Inhalt führt das
+    /// Modell dabei gleich aus, [`Edit::apply_project`] danach ändert nichts mehr. `None`,
+    /// wenn sich nichts ändern würde.
+    pub fn into_edit(self, project: &mut Project) -> Option<ArrangeEdit> {
+        Some(match self {
             Self::AddSection {
                 start,
                 length,
@@ -210,15 +229,41 @@ impl ArrangeRequest {
                 },
             }),
             Self::SetSection { old, new } => ArrangeEdit::SetSection(SetSectionEdit { old, new }),
-            Self::DeleteSection(section) => {
-                ArrangeEdit::DeleteSection(DeleteSectionEdit { section })
+            Self::DeleteSection(section) => ArrangeEdit::DeleteSection(DeleteSectionEdit {
+                pads: project.pads.clone(),
+                section,
+            }),
+            Self::MoveSection { id, to, mode } => {
+                let name = section_name(project, id)?;
+                let change = project.move_section(id, to, mode)?;
+                content_edit(change, format!("Sektion {name} verschieben"))
             }
-        }
+            Self::DuplicateSection { id, to, mode } => {
+                let name = section_name(project, id)?;
+                let change = project.duplicate_section(id, to, mode)?;
+                content_edit(change, format!("Sektion {name} duplizieren"))
+            }
+            Self::DeleteContent { id, close_gap } => {
+                let name = section_name(project, id)?;
+                let change = project.delete_section(id, close_gap)?;
+                let gap = if close_gap { ", Lücke schließen" } else { "" };
+                content_edit(change, format!("Sektion {name} löschen{gap}"))
+            }
+        })
     }
 }
 
-/// Einer der drei Edits, als ein klonbarer Typ für Ereignisse an die Shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+fn section_name(project: &Project, id: SectionId) -> Option<String> {
+    let section = project.sections.iter().find(|s| s.id == id)?;
+    Some(section.name.clone())
+}
+
+fn content_edit(change: SectionMove, label: String) -> ArrangeEdit {
+    ArrangeEdit::Section(Box::new(SectionEdit::new(change, label)))
+}
+
+/// Einer der Edits, als ein klonbarer Typ für Ereignisse an die Shell.
+#[derive(Clone, Debug, PartialEq)]
 pub enum ArrangeEdit {
     /// Sektion anlegen.
     AddSection(AddSectionEdit),
@@ -226,6 +271,8 @@ pub enum ArrangeEdit {
     SetSection(SetSectionEdit),
     /// Sektion löschen.
     DeleteSection(DeleteSectionEdit),
+    /// Inhalt verschieben, kopieren oder löschen.
+    Section(Box<SectionEdit>),
 }
 
 impl ArrangeEdit {
@@ -235,6 +282,7 @@ impl ArrangeEdit {
             Self::AddSection(e) => e,
             Self::SetSection(e) => e,
             Self::DeleteSection(e) => e,
+            Self::Section(e) => e.as_ref(),
         }
     }
 }
@@ -256,15 +304,17 @@ impl Edit for ArrangeEdit {
         self.inner().revert_project(project);
     }
 
+    fn assets(&self, out: &mut std::collections::BTreeSet<rustdaw_model::AssetId>) {
+        self.inner().assets(out);
+    }
+
+    fn approx_bytes(&self) -> usize {
+        self.inner().approx_bytes()
+    }
+
     fn label(&self) -> String {
         self.inner().label()
     }
-}
-
-/// Löschen der Sektion `id`, `None` bei unbekannter Kennung.
-pub fn delete_section_request(project: &Project, id: SectionId) -> Option<ArrangeRequest> {
-    let section = project.sections.iter().find(|s| s.id == id)?;
-    Some(ArrangeRequest::DeleteSection(section.clone()))
 }
 
 /// Ergebnis eines Ziehens an einer Sektion beim Loslassen, `None` wenn sich nichts ändert.
@@ -273,10 +323,9 @@ pub fn finish_section_drag(
     id: SectionId,
     kind: SectionDrag,
     pointer: Tick,
-    grab: Tick,
     snap: Snap,
 ) -> Option<ArrangeRequest> {
-    let (start, length) = drag_section(project, id, kind, pointer, grab, snap)?;
+    let (start, length) = drag_section(project, id, kind, pointer, snap)?;
     let old = project.sections.iter().find(|s| s.id == id)?;
     if old.start == start && old.length == length {
         return None;
@@ -512,6 +561,8 @@ impl Edit for SetSectionEdit {
         let (old, new) = (&self.old, &self.new);
         if old.name != new.name {
             format!("Sektion {} in {} umbenennen", old.name, new.name)
+        } else if old.color != new.color {
+            format!("Farbe von Sektion {} ändern", new.name)
         } else if old.length != new.length {
             format!("Länge von Sektion {} ändern", new.name)
         } else {
@@ -520,11 +571,14 @@ impl Edit for SetSectionEdit {
     }
 }
 
-/// Löscht eine Sektion. Zurücknehmen fügt sie wieder ein.
+/// Löscht eine Sektion, ihr Inhalt bleibt. Die Pad Einträge auf sie fallen mit weg,
+/// Zurücknehmen stellt beides wieder her.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteSectionEdit {
     /// Die gelöschte Sektion.
     pub section: Section,
+    /// Die Scratch Pads davor.
+    pub pads: Vec<ScratchPad>,
 }
 
 impl Edit for DeleteSectionEdit {
@@ -534,12 +588,16 @@ impl Edit for DeleteSectionEdit {
 
     fn apply_project(&self, project: &mut Project) {
         project.sections.retain(|s| s.id != self.section.id);
+        for pad in &mut project.pads {
+            pad.items.retain(|item| item.section != self.section.id);
+        }
     }
 
     fn revert_project(&self, project: &mut Project) {
         if project.sections.iter().all(|s| s.id != self.section.id) {
             insert_section(&mut project.sections, self.section.clone());
         }
+        project.pads.clone_from(&self.pads);
     }
 
     fn label(&self) -> String {
@@ -659,56 +717,6 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_section_snaps_to_bars() {
-        let p = three();
-        // Anfasser 100 Ticks im Block, Zeiger bei 5 Takten plus 100: Anfang bei Takt 5.
-        let got = drag_section(
-            &p,
-            SectionId(2),
-            SectionDrag::Move,
-            Tick(5 * BAR + 100),
-            Tick(100),
-            Snap::Bar,
-        );
-        assert_eq!(got, Some((Tick(5 * BAR), Tick(2 * BAR))));
-    }
-
-    #[test]
-    fn moving_a_section_stops_at_its_neighbours() {
-        let p = three();
-        // Weit nach rechts: B endet an C (Takt 8), also Anfang bei Takt 6.
-        let right = drag_section(
-            &p,
-            SectionId(2),
-            SectionDrag::Move,
-            Tick(20 * BAR),
-            Tick(0),
-            Snap::Bar,
-        );
-        assert_eq!(right, Some((Tick(6 * BAR), Tick(2 * BAR))));
-        // Weit nach links: B beginnt am Ende von A (Takt 2).
-        let left = drag_section(
-            &p,
-            SectionId(2),
-            SectionDrag::Move,
-            Tick(0),
-            Tick(0),
-            Snap::Bar,
-        );
-        assert_eq!(left, Some((Tick(2 * BAR), Tick(2 * BAR))));
-        // Die letzte Sektion darf nach rechts frei wandern, die erste nicht vor Tick 0.
-        let free = drag_section(
-            &p,
-            SectionId(3),
-            SectionDrag::Move,
-            Tick(30 * BAR),
-            Tick(0),
-            Snap::Bar,
-        );
-        assert_eq!(free, Some((Tick(30 * BAR), Tick(2 * BAR))));
-    }
-
-    #[test]
     fn resizing_the_right_edge_snaps_to_bars_and_keeps_one_bar() {
         let p = three();
         let longer = drag_section(
@@ -716,7 +724,6 @@ mod tests {
             SectionId(2),
             SectionDrag::ResizeRight,
             Tick(7 * BAR + 100),
-            Tick(0),
             Snap::Bar,
         );
         assert_eq!(longer, Some((Tick(4 * BAR), Tick(3 * BAR))));
@@ -724,7 +731,6 @@ mod tests {
             &p,
             SectionId(2),
             SectionDrag::ResizeRight,
-            Tick(0),
             Tick(0),
             Snap::Bar,
         );
@@ -735,7 +741,6 @@ mod tests {
             SectionId(2),
             SectionDrag::ResizeRight,
             Tick(40 * BAR),
-            Tick(0),
             Snap::Bar,
         );
         assert_eq!(far, Some((Tick(4 * BAR), Tick(4 * BAR))));
@@ -749,7 +754,6 @@ mod tests {
             SectionId(2),
             SectionDrag::ResizeLeft,
             Tick(5 * BAR),
-            Tick(0),
             Snap::Bar,
         );
         assert_eq!(shorter, Some((Tick(5 * BAR), Tick(BAR))));
@@ -759,7 +763,6 @@ mod tests {
             SectionId(2),
             SectionDrag::ResizeLeft,
             Tick(9 * BAR),
-            Tick(0),
             Snap::Bar,
         );
         assert_eq!(over, Some((Tick(5 * BAR), Tick(BAR))));
@@ -768,7 +771,6 @@ mod tests {
             &p,
             SectionId(2),
             SectionDrag::ResizeLeft,
-            Tick(0),
             Tick(0),
             Snap::Bar,
         );
@@ -782,8 +784,7 @@ mod tests {
             drag_section(
                 &p,
                 SectionId(99),
-                SectionDrag::Move,
-                Tick(0),
+                SectionDrag::ResizeRight,
                 Tick(0),
                 Snap::Bar
             ),
@@ -794,29 +795,20 @@ mod tests {
     #[test]
     fn finishing_a_drag_without_change_reports_nothing() {
         let p = three();
-        assert_eq!(
+        let finish = |pointer| {
             finish_section_drag(
                 &p,
                 SectionId(2),
-                SectionDrag::Move,
-                Tick(4 * BAR),
-                Tick(0),
-                Snap::Bar
-            ),
-            None
-        );
-        let moved = finish_section_drag(
-            &p,
-            SectionId(2),
-            SectionDrag::Move,
-            Tick(5 * BAR),
-            Tick(0),
-            Snap::Bar,
-        );
-        let mut new = section(2, "B", 5, 2);
+                SectionDrag::ResizeRight,
+                Tick(pointer),
+                Snap::Bar,
+            )
+        };
+        assert_eq!(finish(6 * BAR), None);
+        let mut new = section(2, "B", 4, 3);
         new.color = SECTION_COLOR;
         assert_eq!(
-            moved,
+            finish(7 * BAR),
             Some(ArrangeRequest::SetSection {
                 old: p.sections[1].clone(),
                 new
@@ -889,6 +881,7 @@ mod tests {
         assert_eq!(p.sections, three().sections);
 
         let del = DeleteSectionEdit {
+            pads: Vec::new(),
             section: p.sections[1].clone(),
         };
         del.apply_project(&mut p);
@@ -916,27 +909,23 @@ mod tests {
             length: Tick(BAR),
             name: name.into(),
         };
-        let first = req("Intro").into_edit(&mut p);
+        let first = req("Intro").into_edit(&mut p).expect("Edit");
         first.apply_project(&mut p);
         // Nach Undo und neuem Anlegen wird die Kennung nicht wiederverwendet.
         first.revert_project(&mut p);
-        let second = req("Verse").into_edit(&mut p);
+        let second = req("Verse").into_edit(&mut p).expect("Edit");
         second.apply_project(&mut p);
         assert_eq!(p.sections.len(), 1);
         assert_eq!(p.sections[0].id, SectionId(1));
         assert_eq!(p.sections[0].name, "Verse");
 
-        let del = ArrangeRequest::DeleteSection(p.sections[0].clone()).into_edit(&mut p);
+        let del = ArrangeRequest::DeleteSection(p.sections[0].clone())
+            .into_edit(&mut p)
+            .expect("Edit");
         del.apply_project(&mut p);
         assert!(p.sections.is_empty());
         del.revert_project(&mut p);
         assert_eq!(p.sections.len(), 1);
-
-        assert_eq!(
-            delete_section_request(&p, SectionId(1)),
-            Some(ArrangeRequest::DeleteSection(p.sections[0].clone()))
-        );
-        assert_eq!(delete_section_request(&p, SectionId(9)), None);
     }
 
     fn hit(p: &Project, x: f32, y: f32) -> HeaderHit {
@@ -966,31 +955,6 @@ mod tests {
     }
 
     #[test]
-    fn alt_moves_a_section_by_single_ticks() {
-        let p = three();
-        let free = drag_snap(Snap::Bar, true);
-        let got = drag_section(
-            &p,
-            SectionId(2),
-            SectionDrag::Move,
-            Tick(5 * BAR + 100),
-            Tick(0),
-            free,
-        );
-        assert_eq!(got, Some((Tick(5 * BAR + 100), Tick(2 * BAR))));
-        // Die Nachbarn halten auch den freien Zug auf: B endet spätestens an C.
-        let stop = drag_section(
-            &p,
-            SectionId(2),
-            SectionDrag::Move,
-            Tick(40 * BAR),
-            Tick(0),
-            free,
-        );
-        assert_eq!(stop, Some((Tick(6 * BAR), Tick(2 * BAR))));
-    }
-
-    #[test]
     fn alt_resizes_a_section_by_single_ticks_and_keeps_one_tick() {
         let p = three();
         let free = drag_snap(Snap::Bar, true);
@@ -999,25 +963,16 @@ mod tests {
             SectionId(2),
             SectionDrag::ResizeRight,
             Tick(7 * BAR + 100),
-            Tick(0),
             free,
         );
         assert_eq!(right, Some((Tick(4 * BAR), Tick(3 * BAR + 100))));
-        let tiny = drag_section(
-            &p,
-            SectionId(2),
-            SectionDrag::ResizeRight,
-            Tick(0),
-            Tick(0),
-            free,
-        );
+        let tiny = drag_section(&p, SectionId(2), SectionDrag::ResizeRight, Tick(0), free);
         assert_eq!(tiny, Some((Tick(4 * BAR), Tick(1))));
         let left = drag_section(
             &p,
             SectionId(2),
             SectionDrag::ResizeLeft,
             Tick(5 * BAR + 100),
-            Tick(0),
             free,
         );
         assert_eq!(left, Some((Tick(5 * BAR + 100), Tick(BAR - 100))));
@@ -1030,13 +985,12 @@ mod tests {
         let got = finish_section_drag(
             &p,
             SectionId(2),
-            SectionDrag::Move,
-            Tick(4 * BAR + 7),
-            Tick(0),
+            SectionDrag::ResizeRight,
+            Tick(6 * BAR + 7),
             free,
         );
         let mut new = section(2, "B", 4, 2);
-        new.start = Tick(4 * BAR + 7);
+        new.length = Tick(2 * BAR + 7);
         new.color = SECTION_COLOR;
         assert_eq!(
             got,

@@ -99,7 +99,39 @@ Abweichungen und Festlegungen:
 * Verschieben, Duplizieren oder Löschen eines Abschnitts ändert den Inhalt betroffener eingefrorener Spuren, ihr eingefrorener Stand (ADR 0043) ist danach veraltet. Die Oberfläche muss ihn verwerfen oder neu erzeugen. Der Hash des eingefrorenen Stands sieht geänderte Clips, geänderte Automation allein sieht er nicht.
 * Beim Teilen einer Take Gruppe behält jede Hälfte nur die Takes mit Material in ihr, `lead` und `offset` der rechten rücken mit (ADR 0038).
 * Überschreiben kürzt einen halb überdeckten Abschnitt am Ziel. Gelöschte Abschnitte fallen aus allen Pads.
-* Abschnitte und nicht gespielte Pads klingen nicht und bauen keinen neuen Plan. Den Plan Bau für ein gewähltes Pad (Schritt 4) gibt es noch nicht.
+* Abschnitte und nicht gespielte Pads klingen nicht und bauen keinen neuen Plan.
+
+## Umgesetzt Schritt 2, 4 und 5
+
+Arranger Spur (`ui`: `timeline/sectionedit.rs`, `timeline/view/sections.rs`):
+
+* Die vorhandene Abschnitts Leiste ist die Arranger Spur, es gibt keine neue Zeile. Ziehen am Block verschiebt den Abschnitt samt Inhalt, an den Rändern ändert es weiter nur die Länge.
+* Ohne Taste gilt `Insert`, mit Umschalt `Overwrite`, Alt oder Strg kopiert. Ziele sind Taktanfänge. Im Modus `Insert` gilt über einem anderen Abschnitt dessen Anfang oder Ende (je nach Hälfte). Ein kleiner Versatz in eine freie Stelle daneben geht im Modus `Insert` nicht, dafür gibt es Umschalt.
+* Kontextmenü: Farbe, Umbenennen, Duplizieren, Löschen, Löschen mit Lücke schließen, Nur Abschnitt entfernen (Inhalt bleibt, Pad Einträge fallen weg). Auf freier Fläche: Abschnitt anlegen, aus Schleife, aus Auswahl (auf ganze Takte erweitert, ohne Überschneidung).
+* Ein Undo Schritt je Aktion (`SectionEdit` um `SectionMove`). Während einer Aufnahme sind diese Änderungen erlaubt wie jede andere Bearbeitung, der Take landet an seiner Stelle auf der Zeitleiste.
+* Eingefrorene Spuren folgen der vorhandenen Regel: geänderte Clips machen den Stand veraltet, die Spur läuft wieder live, Undo macht ihn wieder gültig.
+
+Plan Bau (`app`: `pad_plan.rs`):
+
+* Mit `active_pad` baut der Plan Bauer aus einem umgestellten Projekt: Clips an den Abschnittsgrenzen geschnitten, MIDI Noten und Automation mit ihnen, Songende am Ende des Pads (auch bei Stille), keine Schleife, Tempo Karte unverändert. Ohne `active_pad` bleibt der Weg wie vorher. Export nutzt denselben Plan Bauer. Einfrieren rendert weiter die Zeitleiste.
+* Wiederholungen sind auf 99 begrenzt.
+
+Pad Ansicht (`ui`: `song/pads.rs`, `pages/song/pads.rs`, `shell/pads.rs`):
+
+* Ein Feld über den Knopf "Pads" neben der Arranger Spur: anlegen, umbenennen, löschen, Abschnitte anhängen, ordnen, wiederholen, wählen, "Übernehmen". Jede Änderung ist ein Undo Schritt (`PadEdit`).
+* "Übernehmen" baut das Arrangement so um, dass es spielt wie das Pad, mit `move_section`, `duplicate_section` und `delete_section`: das erste Vorkommen eines Abschnitts behält seine Kennung, weitere sind Kopien. Was das Pad nicht spielt, ist danach weg (ein Undo holt alles zurück). Das Pad bleibt, gewählt ist danach das Arrangement.
+* Während ein Pad spielt, sind die Spuren nur lesbar: Zeitleiste, Ablage von Dateien, Piano Roll und MIDI Mitschnitt lehnen ab, mit Hinweis in der Statuszeile. Regler, Mute, Solo, Effekte, Marker und Tempo bleiben bedienbar.
+* Abspielkopf: die Engine läuft auf der Zeitleiste des Pads. Die Zeitleiste zeigt die Stelle, die gerade klingt, die Zeitanzeige die Zeit im Pad. Ein Sprung geht an die erste Stelle im Pad, die sie spielt, außerhalb des Pads geschieht nichts. Ein Wechsel, was spielt, springt an den Anfang. Eine Schleife gibt es nicht.
+* Aufnahme: während eines Pads startet keine, während einer Aufnahme ändert sich nicht, was spielt. Wählt Undo oder Redo dabei ein Pad, endet die Aufnahme. Automation wird während eines Pads nicht geschrieben.
+
+Offene Grenzen:
+
+* An den Schnitten im Pad liegt keine Blende, ein Sprung im Material kann knacken.
+* Ein Schnitt durch eine MIDI Note schlägt sie im nächsten Stück neu an, wie beim Teilen.
+* Der Versatz eines geschnittenen Audio Clips rechnet wie beim Teilen. Bei Tempo Wechseln ist das für Dateien ohne eigenes Tempo ungenau, auch für eingefrorene Spuren im Pad.
+* Gesperrt sind die Änderungen aus Zeitleiste, Ablage, Piano Roll und MIDI Mitschnitt. Spur Verwaltung (etwa eine Spur löschen) und Wege daneben (etwa Stretch oder Tempo Erkennung über andere Ansichten) sind nicht gesperrt.
+* Eine Namenseingabe im Pad Feld endet nur mit Enter, Escape oder Schließen des Felds.
+* Geänderte Automation allein macht einen eingefrorenen Stand nicht veraltet.
 
 ## Offen (Fragen an Spur A)
 

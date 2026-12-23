@@ -92,7 +92,8 @@ impl Shell {
         let now = Instant::now();
         Frame {
             tick: self.song_page.read(cx).playhead_at(now, cx),
-            playing: self.state.transport.playing,
+            // Während eines Pads ist die Stelle die des Pads, Automation wird nicht geschrieben.
+            playing: self.state.transport.playing && !self.song_page.read(cx).pad_playing(),
             now,
         }
     }

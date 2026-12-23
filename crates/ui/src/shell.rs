@@ -630,6 +630,7 @@ impl ShellState {
 mod export;
 #[cfg(test)]
 mod loop_record_tests;
+mod pads;
 mod record;
 #[cfg(test)]
 mod record_input_tests;
@@ -818,6 +819,7 @@ impl Shell {
                 }
                 SongEvent::AudioImported(paths) => shell.on_audio_imported(paths, cx),
                 SongEvent::Arrange(edit) => shell.state.record(edit.clone()),
+                SongEvent::PadRequest(request) => shell.apply_pad(request.clone(), cx),
                 SongEvent::TempoEdit(edit) => {
                     shell.state.record_tempo((**edit).clone());
                     shell.forward_events(cx);
@@ -2781,6 +2783,9 @@ impl Shell {
 
     /// "MIDI erfassen": legt die letzte live gespielte Phrase als MIDI Clip an (ein Undo Schritt).
     fn capture_midi(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_while_pad_plays(cx) {
+            return;
+        }
         let now = Instant::now();
         let playing = self.state.transport.playing;
         let playhead = self.song_page.read(cx).playhead_at(now, cx);
@@ -2838,6 +2843,9 @@ impl Shell {
         else {
             return self.apply_clip_length(event, cx);
         };
+        if self.refuse_while_pad_plays(cx) {
+            return;
+        }
         let edit = NotesEdit {
             track: *track,
             clip: *clip,
@@ -2858,6 +2866,9 @@ impl Shell {
         let PianoRollEvent::ClipLength { clip, length, .. } = event else {
             return;
         };
+        if self.refuse_while_pad_plays(cx) {
+            return;
+        }
         let Some(edit) = resize_edit(self.song_page.read(cx).project(), *clip, *length) else {
             return;
         };
@@ -3003,6 +3014,15 @@ impl Shell {
     /// Master, auch ohne scharfe Spur. Die Wiedergabe startet, wenn sie nicht läuft. Beim Ausschalten
     /// bleibt die Wiedergabe, die fertige Datei wird in [`Self::collect_recordings`] zum Clip.
     pub(crate) fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        // Die Aufnahme landet auf der Zeitleiste, während ein Pad spielt wäre ihre Stelle falsch.
+        if !self.chrome.recording && self.song_page.read(cx).pad_playing() {
+            self.status = Some((
+                "Aufnahme geht nicht, solange ein Scratch Pad spielt".into(),
+                Instant::now(),
+            ));
+            cx.notify();
+            return;
+        }
         self.chrome.recording = !self.chrome.recording;
         if self.chrome.recording && self.record_master {
             self.capturing = true;
@@ -3240,6 +3260,7 @@ impl Shell {
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.undo_in(p)));
         self.mirror(&cmds, cx);
+        self.stop_capture_for_pad(cx);
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
@@ -3248,6 +3269,7 @@ impl Shell {
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
         self.mirror(&cmds, cx);
+        self.stop_capture_for_pad(cx);
     }
 
     /// Ob ein Fenster offen ist, das den Fokus an sich nimmt.

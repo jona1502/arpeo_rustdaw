@@ -68,6 +68,7 @@ use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
 use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window, zoom_level};
 use super::rows::{ROW_SEPARATOR_H, RowHeights, RowLayout, group_end_rows, separator_height};
 use super::scissors::Cut;
+use super::sectionedit::section_fill;
 use super::tempolane::{EMPTY_HINT, POINT_R, Scale as TempoScale, sig_strip_top};
 use super::transients::TransientMap;
 use super::viewport::{GridKind, Snap, Viewport};
@@ -1252,7 +1253,7 @@ fn paint_header(
         window.paint_quad(quad(
             bounds,
             Corners::all(px(SECTION_RADIUS)),
-            hsla(t.section_bg),
+            hsla(section_fill(t, section.color)),
             Edges::all(px(0.0)),
             transparent_black(),
             BorderStyle::Solid,
