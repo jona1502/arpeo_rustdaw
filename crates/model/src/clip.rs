@@ -1,11 +1,15 @@
 //! Clips auf einer Spur: Audio Ausschnitte und MIDI Noten (nur zur Anzeige).
 
-use crate::id::{AssetId, ClipId};
+use serde::{Deserialize, Serialize};
+
+use crate::id::{AssetId, ClipId, TakeGroupId};
+use crate::serde_util::db;
 use crate::time::Tick;
 use crate::track::Rgb;
 
 /// Eine Note in einem MIDI Clip. Nur zur Anzeige, die Piano Roll gehört nicht zu v1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Note {
     /// Beginn relativ zum Anfang des Clips.
     pub start: Tick,
@@ -19,7 +23,8 @@ pub struct Note {
 
 /// Form einer Ein oder Ausblendung. Beide Kurven laufen von 0 nach 1 (Einblendung) und
 /// gespiegelt von 1 nach 0 (Ausblendung).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FadeCurve {
     /// Gerade Linie. Standard: Zwei gleiche Quellen (ein Schnitt im selben Material) ergeben
     /// bei einer Überblendung genau Gain 1, und eine einzelne Ein oder Ausblendung ist die
@@ -36,7 +41,8 @@ pub enum FadeCurve {
 /// Die Einblendung beginnt am Anfang des Clips, die Ausblendung endet an seinem Ende. Beide
 /// zusammen sind nie länger als der Clip ([`Fades::clamped`]). Das Modell erzwingt das nicht
 /// selbst, wer Felder schreibt, ruft [`Clip::clamp_fades`] auf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Fades {
     /// Länge der Einblendung am Clip Anfang, 0 heißt keine.
     pub fade_in: Tick,
@@ -89,42 +95,55 @@ impl Fades {
 }
 
 /// Was ein Clip enthält.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClipContent {
     /// Ein Ausschnitt einer Audio Datei.
     Audio {
         /// Die Datei.
         asset: AssetId,
         /// Verstärkung des Clips in Dezibel.
+        #[serde(default, with = "db")]
         gain_db: f32,
         /// Ein und Ausblendung am Rand des Clips.
+        #[serde(default)]
         fades: Fades,
     },
     /// Noten, nur zur Anzeige.
     Midi {
         /// Die Noten, Beginn relativ zum Clip.
+        #[serde(default)]
         notes: Vec<Note>,
     },
 }
 
 /// Ein Clip auf der Zeitleiste einer Spur.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     /// Kennung, im ganzen Projekt eindeutig.
     pub id: ClipId,
     /// Beginn auf der Zeitleiste.
+    #[serde(default)]
     pub start: Tick,
     /// Länge auf der Zeitleiste.
+    #[serde(default)]
     pub length: Tick,
     /// Wie weit der Clip in sein Material hineinreicht, zum Beispiel nach einem Schnitt
     /// am Anfang.
+    #[serde(default)]
     pub offset: Tick,
     /// Anzeigename.
+    #[serde(default)]
     pub name: String,
     /// Eigene Farbe, sonst gilt die der Spur.
+    #[serde(default)]
     pub color: Option<Rgb>,
     /// Audio oder Noten.
     pub content: ClipContent,
+    /// Die Take Gruppe, aus deren Comp der Clip abgeleitet ist (ADR 0038), `None` für einen
+    /// normalen Clip.
+    #[serde(default)]
+    pub comp_of: Option<TakeGroupId>,
 }
 
 impl Clip {
@@ -161,6 +180,7 @@ mod tests {
 
     fn audio_clip(start: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(start),
             length: Tick(length),

@@ -125,6 +125,7 @@ pub fn demo_project() -> Project {
                 }
             };
             track.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(start * PPQ),
                 length,

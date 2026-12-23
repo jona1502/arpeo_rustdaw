@@ -163,7 +163,7 @@ impl SongPage {
                         FrozenTrack {
                             path: file.path,
                             hash,
-                            bpm_bits: bpm.to_bits(),
+                            bpm,
                             frames: file.frames,
                             sample_rate: file.sample_rate,
                         },

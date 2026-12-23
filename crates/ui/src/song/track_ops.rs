@@ -365,6 +365,7 @@ pub fn duplicate_edit(
     for clip in &mut copy.clips {
         clip.id = project.next_clip_id();
     }
+    project.renumber_takes(&mut copy);
     // Die Automation der Kopie gehört der Kopie: neue Kennungen, Ziele auf die neue Spur.
     for lane in &mut copy.lanes {
         lane.id = project.next_lane_id();
@@ -516,6 +517,10 @@ pub enum TrackMenuItem {
     ShowAutomation,
     /// Die Automation Zeilen unter der Spur verbergen.
     HideAutomation,
+    /// Die Take Zeilen unter der Spur aufklappen (ADR 0038).
+    ShowTakes,
+    /// Die Take Zeilen zuklappen.
+    HideTakes,
 }
 
 impl TrackMenuItem {
@@ -533,7 +538,22 @@ impl TrackMenuItem {
             Self::Unfreeze => "Auftauen",
             Self::ShowAutomation => "Automation zeigen",
             Self::HideAutomation => "Automation verbergen",
+            Self::ShowTakes => "Takes zeigen",
+            Self::HideTakes => "Takes verbergen",
         }
+    }
+
+    /// Hängt für eine Spur mit Takes den Eintrag zum Auf- oder Zuklappen an. `shown`: `None`
+    /// ohne Takes, sonst ob die Zeilen gerade offen sind.
+    pub fn with_takes(mut items: Vec<TrackMenuItem>, shown: Option<bool>) -> Vec<TrackMenuItem> {
+        if let Some(shown) = shown {
+            items.push(if shown {
+                Self::HideTakes
+            } else {
+                Self::ShowTakes
+            });
+        }
+        items
     }
 
     /// Die Einträge des Menüs einer Spur: die drei festen, die Einstellungen und je nach Zustand
@@ -753,6 +773,7 @@ mod tests {
         let clip_id = p.next_clip_id();
         if let Some(t) = p.track_mut(track) {
             t.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(start),
                 length: Tick(960),

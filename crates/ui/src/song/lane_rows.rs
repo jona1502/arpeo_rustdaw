@@ -16,6 +16,7 @@ use crate::timeline::lane_target::{LaneOwner, has_free_target, owner_of};
 pub struct LanesShown {
     tracks: HashSet<TrackId>,
     master: bool,
+    takes: HashSet<TrackId>,
 }
 
 impl LanesShown {
@@ -66,9 +67,30 @@ impl LanesShown {
         self.master
     }
 
+    /// Ob die Take Zeilen der Spur gezeigt werden (ADR 0038).
+    pub fn takes_shown(&self, track: TrackId) -> bool {
+        self.takes.contains(&track)
+    }
+
+    /// Klappt die Take Zeilen auf oder zu. Gibt zurück, ob sie danach gezeigt werden.
+    pub fn toggle_takes(&mut self, track: TrackId) -> bool {
+        if self.takes.remove(&track) {
+            false
+        } else {
+            self.takes.insert(track);
+            true
+        }
+    }
+
+    /// Klappt die Take Zeilen auf, etwa nach einer Loop Aufnahme.
+    pub fn show_takes(&mut self, track: TrackId) {
+        self.takes.insert(track);
+    }
+
     /// Vergisst Spuren, die es im Projekt nicht mehr gibt.
     pub fn retain_existing(&mut self, project: &Project) {
         self.tracks.retain(|id| project.track(*id).is_some());
+        self.takes.retain(|id| project.track(*id).is_some());
     }
 
     /// Anzahl der Spuren mit gezeigten Zeilen (ohne den Master).
@@ -78,7 +100,7 @@ impl LanesShown {
 
     /// Ob weder eine Spur noch der Master seine Zeilen zeigt.
     pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty() && !self.master
+        self.tracks.is_empty() && !self.master && self.takes.is_empty()
     }
 }
 

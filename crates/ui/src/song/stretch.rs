@@ -279,6 +279,7 @@ mod tests {
         let mut p = Project::new("T");
         let mut t = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
         let original = Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(0),
             length: Tick(4 * PPQ),

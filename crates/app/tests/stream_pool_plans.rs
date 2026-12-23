@@ -53,6 +53,7 @@ fn project(n: usize) -> Project {
     for i in 0..n {
         let id = p.next_clip_id();
         p.tracks[0].clips.push(Clip {
+            comp_of: None,
             id,
             start: Tick(0),
             length: Tick(4800),

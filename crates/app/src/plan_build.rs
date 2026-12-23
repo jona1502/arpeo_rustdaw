@@ -371,6 +371,7 @@ pub(crate) mod tests {
     ) {
         let id = p.next_clip_id();
         p.tracks[track].clips.push(Clip {
+            comp_of: None,
             id,
             start: Tick(start),
             length: Tick(length),
@@ -395,6 +396,7 @@ pub(crate) mod tests {
     ) {
         let id = p.next_clip_id();
         p.tracks[track].clips.push(Clip {
+            comp_of: None,
             id,
             start: Tick(start),
             length: Tick(length),

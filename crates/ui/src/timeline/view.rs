@@ -41,7 +41,10 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, anchored, deferred, div, px,
 };
-use rustdaw_model::{AutoLane, ClipId, LaneId, Project, Rgb, SectionId, Tick, TrackId};
+use rustdaw_model::{
+    AutoLane, ClipId, LaneId, Project, Rgb, SectionId, TakeGroup, TakeGroupId, TakeId, Tick,
+    TrackId,
+};
 use rustdaw_protocol::Event;
 
 use self::gain::GainDragState;
@@ -76,7 +79,7 @@ use super::lane_target::LaneOwner;
 use super::livetake::LiveFeed;
 use super::loading::load_phase;
 use super::looprange::LoopRange;
-use super::markers::{MarkerId, Markers};
+use super::markers::{MarkerId, MarkersEdit};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
 use super::rows::{RowHeights, RowLayout};
@@ -98,6 +101,7 @@ use crate::design::{FONT_LABEL, FONT_SMALL};
 use crate::dnd::DragPayload;
 use crate::history::Edit;
 use crate::song::clip_load::ClipLoads;
+use crate::song::comp_edit::CompKind;
 use crate::song::import::{DropTarget, drop_target_in};
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
@@ -110,6 +114,7 @@ mod fade;
 mod gain;
 mod looping;
 mod markers;
+mod takes;
 mod tempolane;
 mod tools;
 mod transients;
@@ -127,6 +132,8 @@ pub enum TimelineEvent {
     /// Klick ins Lineal: der Abspielkopf soll hierhin (eingerastet auf das Snap Raster). Die
     /// Ansicht bewegt ihn nicht selbst, der Besitzer ruft [`TimelineView::set_playhead`].
     Seek(Tick),
+    /// Die Marker haben sich geändert. Die Ansicht hat den Edit schon selbst angewendet.
+    MarkerEdit(Box<MarkersEdit>),
     /// Auswahl hat sich geändert: Spur und Clip, oder `None` nach einem Klick ins Leere. Die
     /// Ansicht hat die Auswahl schon selbst übernommen.
     Select(Option<(TrackId, ClipId)>),
@@ -173,6 +180,23 @@ pub enum TimelineEvent {
     /// Eintrag "Einfügen" im Clip Menü. Der Besitzer kennt die gewählte Spur und ruft
     /// [`TimelineView::paste_clipboard`].
     PasteRequest,
+    /// Das Comp einer Take Gruppe wurde in den Take Zeilen geändert (ADR 0038). Die Zeitleiste
+    /// ändert nichts selbst, der Besitzer baut den Edit.
+    Comp {
+        /// Die Spur der Gruppe.
+        track: TrackId,
+        /// Die Gruppe, wie sie sein soll.
+        group: Box<TakeGroup>,
+        /// Art der Änderung.
+        kind: CompKind,
+    },
+    /// Eintrag "Comp auflösen" im Clip Menü.
+    DissolveComp {
+        /// Die Spur der Gruppe.
+        track: TrackId,
+        /// Die Gruppe.
+        group: TakeGroupId,
+    },
     /// Mehrere Clips wurden gemeinsam bewegt, kopiert oder gelöscht, ein Schritt für die
     /// Historie. Sonst wie [`TimelineEvent::Edit`], bei Kopien folgt ein
     /// [`TimelineEvent::Select`] auf den Hauptclip.
@@ -399,8 +423,6 @@ pub struct TimelineView {
     loop_drag: Option<looping::LoopDragState>,
     /// Mitlaufen mit dem Abspielkopf, siehe [`Follow`].
     follow: Follow,
-    /// Marker, Zustand der Oberfläche und nicht im Modell (siehe ADR 0011, Nachtrag Marker).
-    markers: Markers,
     /// Laufender Zug an einem Marker.
     marker_drag: Option<markers::MarkerDragState>,
     /// Ladezustand der Audio Quellen aus der app, für die Ladeanzeige der Clips.
@@ -424,6 +446,8 @@ pub struct TimelineView {
     lane_sel: Option<(LaneId, Vec<Tick>)>,
     /// Laufender Zug in einer Automation Zeile.
     lane_drag: Option<autolane::LaneDrag>,
+    /// Zug in einer Take Zeile (ADR 0038).
+    take_drag: Option<takes::TakeGesture>,
     /// Wert unter dem Zeiger in einer Automation Zeile.
     lane_hover: Option<(LaneId, LaneTip)>,
     /// Lanes mit laufender Aufnahme samt der neuen Strecke (Vorschau, nicht im Projekt).
@@ -535,7 +559,6 @@ impl TimelineView {
             live: LiveFeed::default(),
             loop_drag: None,
             follow: Follow::new(),
-            markers: Markers::new(),
             marker_drag: None,
             clip_loads: Arc::new(ClipLoads::default()),
             frozen: Arc::default(),
@@ -547,6 +570,7 @@ impl TimelineView {
             master_lane_h: 0.0,
             lane_sel: None,
             lane_drag: None,
+            take_drag: None,
             lane_hover: None,
             lane_recording: Vec::new(),
             tempo_on: false,
@@ -618,7 +642,9 @@ impl TimelineView {
     /// Ereignis.
     pub fn set_project(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         self.drag.cancel();
+        self.take_drag = None;
         self.tempo_drag = None;
+        self.marker_drag = None;
         self.lane_drag = None;
         self.lane_hover = None;
         self.peaks.borrow_mut().retain_clips(|id| {
@@ -1081,9 +1107,15 @@ impl TimelineView {
             || self.loop_drag.is_some()
             || self.tempo_drag.is_some()
             || self.lane_drag.is_some()
+            || self.take_drag.is_some()
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.take_drag.is_some() {
+            self.sync_width();
+            self.on_take_move(event, cx);
+            return;
+        }
         if self.lane_drag.is_some() {
             self.sync_width();
             self.on_lane_move(event, cx);
@@ -1174,7 +1206,8 @@ impl TimelineView {
                 y,
             )
             .is_some_and(|(_, _, zone)| zone != GrabZone::Body)
-            || self.loop_edge_at(x, y);
+            || self.loop_edge_at(x, y)
+            || self.take_edge_at(x, y);
         let gain_hover = self.update_gain_hover(x, y);
         let fade_hover = self.update_fade_hover(x, y);
         let chord_hover = self.update_chord_hover(x, y);
@@ -1188,6 +1221,10 @@ impl TimelineView {
     /// Beendet den Zug und meldet den Edit, falls sich etwas geändert hat. Strg beim Loslassen
     /// macht aus dem Verschieben eine Kopie.
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.take_drag.is_some() {
+            self.finish_take_drag(event, cx);
+            return;
+        }
         if self.lane_drag.is_some() {
             self.finish_lane_drag(event.modifiers.shift, cx);
             return;
@@ -1416,6 +1453,14 @@ impl TimelineView {
             && let Some(id) = self.marker_at(x, y)
         {
             self.on_marker_down(id, x, event.click_count, window, cx);
+            cx.notify();
+            return;
+        }
+        // Eine Take Zeile ändert das Comp. Radierer und Schere gelten nur Clips.
+        if !matches!(self.tool, Tool::Eraser | Tool::Scissors)
+            && let Some(row) = self.take_row_at(y)
+        {
+            self.on_take_down(row, x, y);
             cx.notify();
             return;
         }
@@ -1712,6 +1757,7 @@ impl TimelineView {
                 .map(|p| p.clip.name)
                 .unwrap_or_default(),
             EditSubject::Marker(id) => self
+                .project
                 .markers
                 .get(id)
                 .map(|m| m.name.clone())
@@ -1752,7 +1798,9 @@ impl TimelineView {
                         cx.emit(TimelineEvent::Arrange(request));
                     }
                 }
-                EditSubject::Marker(id) => self.commit_marker_name(id, editing.field.text()),
+                EditSubject::Marker(id) => {
+                    self.commit_marker_name(id, editing.field.text(), cx);
+                }
                 EditSubject::Clip(id) => {
                     if let Some(edit) = rename_edit(&self.project, id, editing.field.text()) {
                         self.emit_edit(edit, cx);
@@ -1981,6 +2029,15 @@ impl TimelineView {
                 self.quantize_clips(&clips, cx);
             }
             ClipMenuItem::Delete => self.delete_clip(clip, cx),
+            ClipMenuItem::DissolveComp => {
+                let found = self.project.tracks.iter().find_map(|t| {
+                    let group = t.clips.iter().find(|c| c.id == clip)?.comp_of?;
+                    Some((t.id, group))
+                });
+                if let Some((track, group)) = found {
+                    cx.emit(TimelineEvent::DissolveComp { track, group });
+                }
+            }
             ClipMenuItem::Copy if multi => self.copy_selection(),
             ClipMenuItem::Copy => self.copy_to_clipboard(&[clip]),
             ClipMenuItem::Cut if multi => self.cut_selection(cx),
@@ -2082,13 +2139,14 @@ impl Render for TimelineView {
             looping: self.looping,
             punch: self.punch,
             live: self.live.clone(),
-            markers: self.markers.all().to_vec(),
+            markers: self.markers().to_vec(),
             loads: self.clip_loads.clone(),
             load_phase: load_phase(self.load_epoch.elapsed()),
             transients: self.transient_on.then(|| self.transient_map.clone()),
             chords: self.chord_input(),
             tempo: self.tempo_input(),
             lanes: self.lane_input(),
+            comp_preview: self.comp_preview(),
             frozen: self.frozen.clone(),
         };
         let t = self.theme;

@@ -229,11 +229,12 @@ pub fn context_menu(
     frozen: bool,
     blocked: bool,
     automation: bool,
+    takes: Option<bool>,
     t: &Theme,
     cx: &mut Context<SongPage>,
 ) -> AnyElement {
     let t = *t;
-    let items = TrackMenuItem::for_track(frozen, automation)
+    let items = TrackMenuItem::with_takes(TrackMenuItem::for_track(frozen, automation), takes)
         .into_iter()
         .enumerate()
         .map(|(i, item)| {

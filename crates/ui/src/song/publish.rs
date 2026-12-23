@@ -342,6 +342,7 @@ mod tests {
 
     fn audio_clip(id: u32, asset: AssetId) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(0),
             length: Tick(960),

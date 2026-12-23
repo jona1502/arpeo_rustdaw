@@ -22,7 +22,9 @@ pub struct Take {
     pub id: TakeId,
     pub name: String,            // "Take 3"
     pub asset: AssetId,          // bei Loop Aufnahme dieselbe Datei für alle Takes
-    pub offset: Tick,            // Beginn in der Datei, wie Clip::offset
+    pub offset: Tick,            // erstes Material in der Datei, wie Clip::offset
+    pub lead: Tick,              // Material beginnt so weit hinter der Gruppe (Nachtrag)
+    pub length: Tick,            // Material reicht bis hier, ab Gruppenbeginn
     pub gain_db: f32,
 }
 
@@ -78,6 +80,36 @@ Punch kürzt heute zerstörungsfrei den Clip. Mit Takes kürzt er den **Bereich 
 ### Ablauf der Aufnahme (Spur A, `app`)
 
 `plan_recording` kennt nach dem Stopp die Schleifenlänge und die Dauer der Datei. Bei Loop Aufnahme mit mindestens zwei vollen oder angefangenen Durchgängen legt es eine `TakeGroup` an (alle Takes, Comp = der letzte Take über den ganzen Bereich) und materialisiert die Clips. Ein angefangener letzter Durchgang wird ein Take mit kürzerem Material (Segment darf nur dort liegen, wo Material ist, siehe Offen).
+
+## Umgesetzt Schritt 1
+
+`model` (`take.rs`): `Take`, `CompSegment`, `TakeGroup`, `materialize`, `playable_comp`, `Track::take_groups`, `Clip::comp_of`, in der Projektdatei (ADR 0056). Offene Fragen nach dem Vorschlag entschieden: Takes sind Ausschnitte einer Datei, die Clips werden gespeichert, `comp_of` steht im Clip, ein Segment reicht nie über das Material seines Takes. Dazu hat `Take` das Feld `length` (Material ab Gruppenbeginn), sonst ließe sich das nicht prüfen. Die Überblendung zwischen Takes nutzt `EqualPower`, weil zwei Durchgänge verschiedenes Material sind.
+
+Nachtrag `Take::lead` (Vorschlag, braucht wie jede Modelländerung beide Personen): Der Eingabestream öffnet erst nach dem Play. Eine Aufnahme ab dem Schleifenanfang beginnt deshalb einige Millisekunden spät, der erste Durchgang hat am Anfang der Gruppe noch kein Material, und seine Stelle in der Datei dort wäre negativ. Dasselbe gilt, wenn mitten in der Schleife aufgenommen wird. `lead` sagt, wie weit hinter dem Anfang der Gruppe das Material beginnt (Vorgabe 0, alte Dateien laden unverändert), `offset` ist die Stelle dieses ersten Materials in der Datei, `length` bleibt ab dem Anfang der Gruppe gemessen. `playable_comp` klemmt jedes Segment auf `[start + lead, start + length]`, `materialize` rechnet `offset + (t - start - lead)` und verlängert die Überblendung vor einem Segment höchstens bis `start + lead`. Ist `lead` nicht kleiner als `length`, klingt der Take nicht.
+
+Takes selbst klingen nicht: eine Änderung nur an ihnen baut keinen neuen Plan. Wer Clips mit `comp_of` kopiert, verschiebt oder teilt (Oberfläche, Schritt 2 und 4), muss entscheiden, ob die Kopie zum Comp gehört.
+
+## Umgesetzt Schritte 2 bis 5
+
+**Undo (`ui`, `song/comp_edit.rs`).** `CompEdit` hält je betroffener Spur den Stand vorher und nachher (Gruppe mit Platz in `take_groups`, ihre Clips mit Platz in `clips`), dazu bei "Take als eigene Spur" die neue Spur. Ein Schritt ändert Gruppe und Clips zusammen, Zurücknehmen stellt Kennungen und Reihenfolge wieder her. Anders als oben skizziert hält er mehrere Spuren, damit eine Loop Aufnahme auf mehreren scharfen Spuren ein Schritt ist.
+
+**Aufnahme (`ui`, `song/loop_takes.rs`, `song/record_takes.rs`).** Die Planung liegt wie `plan_recording` in `ui`, nicht in `app`.
+
+* Die Datei läuft über den Sprung am Schleifenende durch. Der erste Sprung liegt `Schleifenende - Start + Latenz + Wartezeit` hinter dem Dateianfang, danach einer je Schleifenlänge, Latenz und Wartezeit zählen also nur einmal. Ein Test lässt die echte Engine ohne Gerät eine Schleife rendern, auch mit Vorzähler und Warten auf ladende Dateien, und prüft, dass jeder Take an seinem Platz dasselbe spielt.
+* **Warten vor dem Lauf** (Vorzähler, ladende Dateien, ADR 0027): die Datei läuft schon, die Position noch nicht. Diese Zeit bleibt in der Datei, der erste Durchgang beginnt frühestens beim späteren von Schleifenanfang und `Start - Latenz`, Material aus dem Vorzähler gehört zu keinem Take. Ein Sprung beim Warten verschiebt nur den Start, ein Stopp beim Warten legt weder Takes noch Clip an.
+* Ein Durchgang zählt ab 0,5 s (oder einem Viertel des Bereichs, wenn das kürzer ist), damit ein Stopp kurz nach dem Schleifenende nicht den Anfang des Comps überschreibt. Höchstens 256 Takes, bei mehr zählen die letzten.
+* Zählt nur der erste Durchgang, bleibt alles wie ohne Schleife (ein Clip). Zählt nur ein späterer, entsteht ein normaler Clip an seiner Stelle. Ab zwei zählenden entsteht je scharfer Audio Spur eine Gruppe, alle auf derselben Datei.
+* **Comp nach der Aufnahme:** der letzte Take. Wo er kein Material hat (angefangener letzter Durchgang, später erster), füllt der jüngste Take, der dort etwas hat. Stille gibt es nur, wo kein Take Material hat.
+* Punch: die Gruppe reicht über den Schnitt aus Schleife und Punch Bereich.
+* Springen während der Aufnahme (bei laufender Position), die Schleife aus- und einschalten oder ein anderer Bereich: keine Takes, sondern wie bisher ein Clip.
+
+**Bedienung (`ui`).** Take Zeilen unter der Spur, auf- und zuklappbar (Spur Menü "Takes zeigen", Fußzeile "Zuklappen", Zustand der Ansicht, nach einer Loop Aufnahme offen). Ein Klick in eine Zeile holt das Stück an dieser Stelle aus dem Take, ein Zug den gerasteten Bereich. Ein Zug unten an einer Grenze verschiebt sie, der Griff oben an der Grenze stellt die Überblendung ein. "Als Spur" legt eine Kopie der Spur (Fader, Effekte, Automation) mit nur diesem Take als normalem Clip darunter, die Gruppe bleibt. Ein gelöschter Take wird im Comp von den anderen gefüllt, mit dem letzten fällt die Gruppe samt Clips weg. "Comp auflösen" (Fußzeile oder Clip Menü) macht aus den abgeleiteten Clips normale.
+
+**Regel für Clips mit `comp_of`.** Sie werden nicht direkt bearbeitet: Verschieben, Kürzen, Teilen, Löschen, Blende, Gain, Name, Farbe, Ausrichten, Quantisieren und Dehnen werden abgelehnt, die Statuszeile nennt "Comp auflösen". Sonst ginge die Änderung beim nächsten Comp Schritt verloren, und stilles Auflösen hätte die Takes unbemerkt abgekoppelt. Kopieren, Duplizieren und Einfügen gehen, die Kopie ist ein normaler Clip (`comp_of = None`). Die ganze Spur duplizieren behält die Gruppen mit neuen Kennungen, verschieben lässt sie, wie sie sind, löschen nimmt sie mit. Einfrieren ändert keine Clips, die eingefrorene Spur spielt ihr Comp.
+
+**Grenzen.** Eine zweite Loop Aufnahme an derselben Stelle legt eine zweite Gruppe an, beide klingen übereinander (wie zwei normale Aufnahmen auch), sie hängt ihre Takes nicht an die erste. Ein Edit, der im Modus Shuffle Clips eines Comps nachrücken ließe, und jeder gemeinsame Edit, zu dem einer davon gehört, werden ganz abgelehnt. Ausschneiden legt den Clip in die Zwischenablage, lässt ihn aber stehen.
+
+**Offen.** Viele kurze Stücke bedeuten viele Ströme (nicht gemessen). Ein Tempowechsel innerhalb der Schleife macht die Offsets im Comp leicht ungenau (sie sind über das Verhältnis des Bereichs gerechnet). Der wachsende Clip während der Loop Aufnahme läuft über das Schleifenende hinaus.
 
 ## Folgen
 

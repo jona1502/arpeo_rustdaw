@@ -1,0 +1,650 @@
+{
+  "format": "arpeo-project",
+  "version": 1,
+  "project": {
+    "name": "Nachtfahrt",
+    "tempo_map": {
+      "tempos": [
+        {
+          "tick": 0,
+          "bpm": 96.5,
+          "curve": "linear"
+        },
+        {
+          "tick": 7680,
+          "bpm": 120.0,
+          "curve": "step"
+        }
+      ],
+      "sigs": [
+        {
+          "bar": 1,
+          "sig": {
+            "num": 4,
+            "den": 4
+          }
+        },
+        {
+          "bar": 9,
+          "sig": {
+            "num": 7,
+            "den": 8
+          }
+        }
+      ]
+    },
+    "tracks": [
+      {
+        "id": 0,
+        "name": "Gitarre",
+        "color": [
+          10,
+          20,
+          30
+        ],
+        "kind": "audio",
+        "mute": true,
+        "solo": false,
+        "rec_arm": false,
+        "volume_db": -4.5,
+        "pan": -0.25,
+        "inserts": [
+          {
+            "plugin": {
+              "name": "EQ",
+              "bypass": true
+            }
+          },
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty"
+        ],
+        "sends": [
+          {
+            "target": 2,
+            "level_db": -12.0,
+            "pan": 0.5,
+            "mute": false,
+            "pre_fader": true
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          }
+        ],
+        "output": 1,
+        "clips": [
+          {
+            "id": 0,
+            "start": 3840,
+            "length": 7680,
+            "offset": 120,
+            "name": "Riff",
+            "color": [
+              200,
+              100,
+              0
+            ],
+            "content": {
+              "audio": {
+                "asset": 0,
+                "gain_db": -3.0,
+                "fades": {
+                  "fade_in": 0,
+                  "fade_out": 240,
+                  "curve": "equal_power"
+                }
+              }
+            }
+          },
+          {
+            "id": 1,
+            "start": 15360,
+            "length": 960,
+            "offset": 0,
+            "name": "",
+            "color": null,
+            "content": {
+              "audio": {
+                "asset": 1,
+                "gain_db": "-inf",
+                "fades": {
+                  "fade_in": 0,
+                  "fade_out": 0,
+                  "curve": "linear"
+                }
+              }
+            }
+          }
+        ],
+        "lanes": [
+          {
+            "id": 0,
+            "target": {
+              "track_volume": 0
+            },
+            "mode": "read",
+            "points": [
+              {
+                "tick": 0,
+                "value": 0.75,
+                "curve": "linear"
+              },
+              {
+                "tick": 3840,
+                "value": 0.5,
+                "curve": {
+                  "bend": 0.5
+                }
+              }
+            ]
+          },
+          {
+            "id": 1,
+            "target": {
+              "insert": {
+                "track": 0,
+                "slot": 0,
+                "param": 2
+              }
+            },
+            "mode": "off",
+            "points": [
+              {
+                "tick": 0,
+                "value": 1.0,
+                "curve": "s_curve"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "name": "Gruppe",
+        "color": [
+          10,
+          20,
+          30
+        ],
+        "kind": "bus",
+        "mute": false,
+        "solo": false,
+        "rec_arm": false,
+        "volume_db": "-inf",
+        "pan": 0.0,
+        "inserts": [
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty"
+        ],
+        "sends": [
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          }
+        ],
+        "output": null,
+        "clips": [],
+        "lanes": []
+      },
+      {
+        "id": 2,
+        "name": "Hall",
+        "color": [
+          10,
+          20,
+          30
+        ],
+        "kind": "bus",
+        "mute": false,
+        "solo": true,
+        "rec_arm": false,
+        "volume_db": 0.0,
+        "pan": 0.0,
+        "inserts": [
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty"
+        ],
+        "sends": [
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          }
+        ],
+        "output": null,
+        "clips": [],
+        "lanes": []
+      },
+      {
+        "id": 3,
+        "name": "Keys",
+        "color": [
+          10,
+          20,
+          30
+        ],
+        "kind": "midi",
+        "mute": false,
+        "solo": false,
+        "rec_arm": true,
+        "volume_db": 0.0,
+        "pan": 0.0,
+        "inserts": [
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty",
+          "empty"
+        ],
+        "sends": [
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          },
+          {
+            "target": null,
+            "level_db": 0.0,
+            "pan": 0.0,
+            "mute": false,
+            "pre_fader": false
+          }
+        ],
+        "output": null,
+        "clips": [
+          {
+            "id": 2,
+            "start": 0,
+            "length": 3840,
+            "offset": 0,
+            "name": "Akkorde",
+            "color": null,
+            "content": {
+              "midi": {
+                "notes": [
+                  {
+                    "start": 0,
+                    "length": 480,
+                    "pitch": 60,
+                    "velocity": 100
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "lanes": []
+      }
+    ],
+    "sections": [
+      {
+        "id": 0,
+        "name": "Intro",
+        "start": 0,
+        "length": 15360,
+        "color": [
+          1,
+          2,
+          3
+        ]
+      }
+    ],
+    "chords": [
+      {
+        "at": 0,
+        "name": "Am7"
+      },
+      {
+        "at": 3840,
+        "name": "Fmaj7"
+      }
+    ],
+    "loop_range": [
+      3840,
+      11520
+    ],
+    "master_inserts": [
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      {
+        "plugin": {
+          "name": "Limiter",
+          "bypass": false
+        }
+      }
+    ],
+    "master_lanes": [
+      {
+        "id": 2,
+        "target": "master_volume",
+        "mode": "read",
+        "points": [
+          {
+            "tick": 0,
+            "value": 0.8,
+            "curve": "hold"
+          }
+        ]
+      }
+    ],
+    "next_track": 4,
+    "next_clip": 3,
+    "next_section": 1,
+    "next_lane": 3
+  },
+  "assets": [
+    {
+      "id": 0,
+      "path": "Audio Files/Gitarre_1.wav"
+    },
+    {
+      "id": 1,
+      "path": "/srv/samples/kick.wav"
+    }
+  ],
+  "inserts": [
+    {
+      "track": 0,
+      "slot": 0,
+      "effect": "EQ",
+      "values": [
+        100.0,
+        0.7,
+        3.5
+      ]
+    },
+    {
+      "track": null,
+      "slot": 9,
+      "effect": "Limiter",
+      "values": [
+        -1.0,
+        100.0
+      ]
+    }
+  ],
+  "master_volume_db": -2.0
+}

@@ -23,7 +23,8 @@ pub fn plan_track_ids(project: &Project) -> Vec<TrackId> {
 
 /// Die Live Werte, die von `old` zu `new` geändert sind, je Plan Spur, wenn sich die beiden
 /// Projekte nur in Lautstärke, Pan, Mute, Solo und Insert Plätzen von Spuren unterscheiden
-/// (Inserts ergeben keinen Wert). `None`, wenn sich
+/// (Inserts ergeben keinen Wert). Was man nicht hört ([`Project::adopt_silent`]), zählt
+/// ebenfalls nicht. `None`, wenn sich
 /// noch etwas anderes geändert hat, dann braucht die Engine einen neuen Plan. Je Spur in der
 /// Reihenfolge Pegel, Pan, Mute, Solo, Pegel linear wie im Plan Bauer.
 ///
@@ -46,6 +47,8 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         // Live Werte, Sends ohne Wirkung brauchen nichts).
         t.sends = o.sends;
     }
+    // Was man nicht hört (Marker, Eingangswahl, Einfrieren, Takes), braucht keinen Plan.
+    rest.adopt_silent(old);
     // Die Master Plätze gehen eigene Wege (`master_sync`), sie brauchen keinen Plan, solange
     // keine Master Lane an der Art ihres Effekts hängt.
     rest.master_inserts.clone_from(&old.master_inserts);
@@ -182,6 +185,93 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_edit_needs_no_new_plan() {
+        let old = project();
+        let mut new = old.clone();
+        new.markers.add(Tick(960));
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()), "gesetzt");
+        let mut moved = new.clone();
+        let id = moved.markers.all()[0].id;
+        assert!(moved.markers.move_to(id, Tick(1920)));
+        assert_eq!(mix_changes(&new, &moved), Some(Vec::new()), "verschoben");
+        assert!(moved.markers.rename(id, "Refrain"));
+        assert_eq!(mix_changes(&new, &moved), Some(Vec::new()), "umbenannt");
+        assert_eq!(mix_changes(&new, &old), Some(Vec::new()), "gelöscht");
+    }
+
+    #[test]
+    fn an_input_choice_needs_no_new_plan() {
+        let old = project();
+        let mut new = old.clone();
+        new.tracks[1].input = Some(rustdaw_model::InputChannels::Mono(1));
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_frozen_state_needs_no_new_plan() {
+        let old = project();
+        let mut new = old.clone();
+        new.tracks[1].frozen = Some(rustdaw_model::FrozenTrack {
+            path: "/a.wav".into(),
+            hash: 1,
+            bpm: 120.0,
+            frames: 10,
+            sample_rate: 48_000,
+        });
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+        new.tracks[1].clips.push(Clip {
+            comp_of: None,
+            id: ClipId(1),
+            start: Tick(0),
+            length: Tick(960),
+            offset: Tick(0),
+            name: String::new(),
+            color: None,
+            content: ClipContent::Midi { notes: Vec::new() },
+        });
+        assert_eq!(mix_changes(&old, &new), None, "Klang geändert");
+    }
+
+    #[test]
+    fn takes_need_no_new_plan_but_their_clips_do() {
+        use rustdaw_model::{Take, TakeGroup};
+        let mut old = project();
+        let id = old.next_clip_id();
+        old.tracks[0].clips.push(Clip {
+            id,
+            start: Tick(0),
+            length: Tick(960),
+            offset: Tick(0),
+            name: String::new(),
+            color: None,
+            content: ClipContent::Midi { notes: Vec::new() },
+            comp_of: None,
+        });
+        let mut new = old.clone();
+        let group = new.next_take_group_id();
+        let take = new.next_take_id();
+        new.tracks[0].take_groups.push(TakeGroup {
+            id: group,
+            start: Tick(0),
+            length: Tick(960),
+            takes: vec![Take {
+                id: take,
+                name: "Take 1".into(),
+                asset: rustdaw_model::AssetId(1),
+                offset: Tick(0),
+                lead: Tick(0),
+                length: Tick(960),
+                gain_db: 0.0,
+            }],
+            comp: Vec::new(),
+        });
+        new.tracks[0].clips[0].comp_of = Some(group);
+        assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+        new.tracks[0].clips[0].length = Tick(480);
+        assert_eq!(mix_changes(&old, &new), None);
+    }
+
+    #[test]
     fn an_unchanged_project_gives_no_values() {
         let p = project();
         assert_eq!(mix_changes(&p, &p.clone()), Some(Vec::new()));
@@ -208,6 +298,7 @@ mod tests {
         let old = project();
         let mut clip = old.clone();
         clip.tracks[0].clips.push(Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(0),
             length: Tick(960),

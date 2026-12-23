@@ -680,7 +680,7 @@ mod ui_tests {
             FrozenTrack {
                 path: PathBuf::from("/x/f.wav"),
                 hash: track_hash(p, TrackId(0)).unwrap(),
-                bpm_bits: 120.0f32.to_bits(),
+                bpm: 120.0,
                 frames: 3 * SR as u64,
                 sample_rate: SR,
             },

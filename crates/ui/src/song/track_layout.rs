@@ -10,7 +10,10 @@ use rustdaw_model::{Project, TrackId};
 
 use super::lane_rows::LanesShown;
 use super::track_list::{ListRow, list_rows_with};
-use crate::design::{INSERTS_W, LANE_ADD_ROW_H, LANE_ROW_H, SENDS_W, TRACK_NAME_W, TRACK_ROW_H};
+use crate::design::{
+    INSERTS_W, LANE_ADD_ROW_H, LANE_ROW_H, SENDS_W, TAKE_FOOT_H, TAKE_ROW_H, TRACK_NAME_W,
+    TRACK_ROW_H,
+};
 use crate::timeline::rows::RowLayout;
 
 /// Höhe einer eingeklappten Spurzeile: Pfeil, Farbe, Name und M, S, Rec bleiben sichtbar.
@@ -79,6 +82,8 @@ pub fn row_layout(project: &Project, collapsed: &Collapsed, shown: &LanesShown) 
         .into_iter()
         .map(|row| match row {
             ListRow::Track(t) if collapsed.contains(t.id) => COLLAPSED_ROW_H,
+            ListRow::Take { .. } => TAKE_ROW_H,
+            ListRow::TakeFooter { .. } => TAKE_FOOT_H,
             ListRow::Lane { .. } | ListRow::MasterLane(_) => LANE_ROW_H,
             ListRow::AddLane(_) | ListRow::MasterAddLane => LANE_ADD_ROW_H,
             _ => TRACK_ROW_H,
@@ -112,6 +117,16 @@ pub fn track_blocks(project: &Project, collapsed: &Collapsed, shown: &LanesShown
     for row in list_rows_with(project, shown) {
         match row {
             ListRow::MasterLane(_) | ListRow::MasterAddLane => {}
+            ListRow::Take { .. } => {
+                if let Some(last) = heights.last_mut() {
+                    *last += TAKE_ROW_H;
+                }
+            }
+            ListRow::TakeFooter { .. } => {
+                if let Some(last) = heights.last_mut() {
+                    *last += TAKE_FOOT_H;
+                }
+            }
             ListRow::Lane { .. } => {
                 if let Some(last) = heights.last_mut() {
                     *last += LANE_ROW_H;

@@ -10,6 +10,8 @@ publish = false
 
 [workspace.dependencies]
 rtrb = "0.4.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 hound = "3.5"
 realfft = "3.5.1"
 ebur128 = "0.1.11"

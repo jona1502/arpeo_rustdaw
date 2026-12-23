@@ -10,6 +10,7 @@ const RATE: u32 = 48_000;
 
 fn clip(id: u32, asset: AssetId, start: u64, length: u64, offset: u64) -> Clip {
     Clip {
+        comp_of: None,
         id: ClipId(id),
         start: Tick(start),
         length: Tick(length),

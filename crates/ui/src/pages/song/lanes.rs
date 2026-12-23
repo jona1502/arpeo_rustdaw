@@ -33,7 +33,7 @@ impl SongPage {
 
     /// Gibt der Zeitleiste die Zeilen, die zu den gezeigten Lanes passen. Das Projekt bleibt
     /// unberührt, die Revision auch.
-    fn refresh_lane_rows(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_lane_rows(&mut self, cx: &mut Context<Self>) {
         let snapshot = Arc::new(ordered_project(&self.project, &self.lanes_shown));
         self.timeline
             .update(cx, |timeline, cx| timeline.set_project(snapshot, cx));

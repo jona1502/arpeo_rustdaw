@@ -8,8 +8,8 @@
 use std::mem::size_of;
 
 use rustdaw_model::{
-    AutoLane, AutoPoint, ChordMark, Clip, ClipContent, Note, Project, Section, Slot, TempoMap,
-    Track,
+    AutoLane, AutoPoint, ChordMark, Clip, ClipContent, Markers, Note, Project, Section, Slot,
+    TakeGroup, TempoMap, Track,
 };
 
 /// Heap eines Insert Platzes: der Name des Plugins.
@@ -44,6 +44,13 @@ pub fn clip_heap(clip: &Clip) -> usize {
         }
 }
 
+/// Heap einer Take Gruppe: Takes samt Namen und das Comp.
+pub fn take_group_heap(group: &TakeGroup) -> usize {
+    std::mem::size_of_val(group.takes.as_slice())
+        + group.takes.iter().map(|t| t.name.len()).sum::<usize>()
+        + std::mem::size_of_val(group.comp.as_slice())
+}
+
 /// Heap einer Spur: Name, Plätze, Clips und Lanes.
 pub fn track_heap(track: &Track) -> usize {
     track.name.len()
@@ -51,6 +58,12 @@ pub fn track_heap(track: &Track) -> usize {
         + std::mem::size_of_val(track.clips.as_slice())
         + track.clips.iter().map(clip_heap).sum::<usize>()
         + lanes_heap(&track.lanes)
+        + std::mem::size_of_val(track.take_groups.as_slice())
+        + track.take_groups.iter().map(take_group_heap).sum::<usize>()
+        + track
+            .frozen
+            .as_ref()
+            .map_or(0, |f| f.path.as_os_str().len())
 }
 
 /// Heap der Tempo Karte: Tempo Punkte und Taktart Wechsel.
@@ -66,6 +79,11 @@ fn chord_heap(chord: &ChordMark) -> usize {
     chord.name.len()
 }
 
+/// Heap der Marker: die Liste und die Namen.
+pub fn markers_heap(markers: &Markers) -> usize {
+    std::mem::size_of_val(markers.all()) + markers.all().iter().map(|m| m.name.len()).sum::<usize>()
+}
+
 /// Heap eines Projekts: alles, was es besitzt.
 pub fn project_heap(project: &Project) -> usize {
     project.name.len()
@@ -78,6 +96,7 @@ pub fn project_heap(project: &Project) -> usize {
         + project.chords.iter().map(chord_heap).sum::<usize>()
         + project.master_inserts.iter().map(slot_heap).sum::<usize>()
         + lanes_heap(&project.master_lanes)
+        + markers_heap(&project.markers)
 }
 
 #[cfg(test)]
@@ -115,6 +134,7 @@ mod tests {
         assert_eq!(empty, 4);
         track.lanes.push(lane(100));
         track.clips.push(Clip {
+            comp_of: None,
             id: rustdaw_model::ClipId(1),
             start: Tick(0),
             length: Tick(10),

@@ -1,6 +1,6 @@
 //! Projektdaten, Parameter und IDs: das gemeinsame Gedächtnis von Oberfläche und Engine.
 //!
-//! Dieses Crate hängt von nichts anderem im Workspace ab. `rustdaw-protocol`, die Engine
+//! Dieses Crate hängt von nichts anderem im Workspace ab, von außen nur von `serde`. `rustdaw-protocol`, die Engine
 //! und die Oberfläche bauen darauf auf. Änderungen brauchen die Zustimmung beider Personen.
 //!
 //! * [`TrackId`] und [`ParamId`] sind kleine, kopierbare Kennungen.
@@ -10,24 +10,38 @@
 //!   Viertelnote) und rechnen in Sekunden und Takt und Zählzeit um.
 //! * [`Project`] sammelt Tempo Karte, [`Track`]s mit [`Clip`]s, Abschnitte und Akkorde, so wie
 //!   die Song Seite sie zeigt. Reine Daten, nur zur Anzeige und Bearbeitung in der Oberfläche.
+//! * [`ProjectDocument`] ist der Inhalt einer Projektdatei (ADR 0056).
 
 #![deny(missing_docs)]
 
 mod automation;
+mod check;
 mod clip;
+mod document;
+mod frozen;
 mod id;
+mod input;
+mod marker;
 mod param;
 mod project;
 mod route;
+mod serde_util;
+mod take;
 mod time;
 mod track;
 
 pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCurve};
+pub use check::{MAX_ID, MAX_TICK, ProjectError, Repair};
 pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
-pub use id::{AssetId, ClipId, ParamId, SectionId, TrackId};
+pub use document::{AssetEntry, InsertValues, ProjectDocument};
+pub use frozen::FrozenTrack;
+pub use id::{AssetId, ClipId, MarkerId, ParamId, SectionId, TakeGroupId, TakeId, TrackId};
+pub use input::InputChannels;
+pub use marker::{Marker, Markers, next_marker_name};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
 pub use project::{ChordMark, Project, Section};
 pub use route::RouteError;
+pub use take::{CompSegment, Take, TakeGroup};
 pub use time::{
     BarBeat, DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, TempoCurve, TempoMap, TempoPoint, Tick, TimeSig,
     TimeSigChange, TimeSigError,

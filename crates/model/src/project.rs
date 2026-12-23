@@ -1,22 +1,32 @@
 //! Das Projekt: Tempo Karte, Spuren, Abschnitte und Akkorde.
 
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
 use crate::automation::{AutoLane, LaneId};
-use crate::id::{ClipId, SectionId, TrackId};
+use crate::id::{ClipId, SectionId, TakeGroupId, TakeId, TrackId};
+use crate::marker::Markers;
+use crate::serde_util::slots;
 use crate::time::{TempoMap, Tick};
 use crate::track::{INSERT_SLOTS, Rgb, Slot, Track};
 
 /// Ein benannter Abschnitt des Songs (Strophe, Refrain, Bridge).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     /// Kennung, im Projekt eindeutig.
     pub id: SectionId,
     /// Anzeigename.
+    #[serde(default)]
     pub name: String,
     /// Beginn.
+    #[serde(default)]
     pub start: Tick,
     /// Länge.
+    #[serde(default)]
     pub length: Tick,
     /// Farbe in der Abschnittsleiste.
+    #[serde(default)]
     pub color: Rgb,
 }
 
@@ -29,7 +39,8 @@ impl Section {
 }
 
 /// Ein Akkord Name ab einer Position, gültig bis zum nächsten Akkord.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ChordMark {
     /// Ab wann der Akkord gilt.
     pub at: Tick,
@@ -42,7 +53,8 @@ pub struct ChordMark {
 /// Die Oberfläche und die app besitzen das Projekt, die Engine bekommt später Schnappschüsse
 /// (siehe ADR 0010). Die Listen sind öffentlich, damit Edit Befehle sie direkt ändern können.
 /// Kennungen vergeben die `next_*_id` Methoden, damit sie im Projekt eindeutig bleiben.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Project {
     /// Name des Songs.
     pub name: String,
@@ -54,17 +66,22 @@ pub struct Project {
     pub sections: Vec<Section>,
     /// Akkorde, nicht notwendig sortiert.
     pub chords: Vec<ChordMark>,
+    /// Marker auf der Zeitleiste.
+    pub markers: Markers,
     /// Schleife als `[start, ende)`, `None` ohne Schleife.
     pub loop_range: Option<(Tick, Tick)>,
     /// Insert Plätze A bis J des Masters, hinter der Summe aller Spuren. Ein Projekt ohne
     /// diese Angabe (älterer Stand) hat lauter freie Plätze, siehe [`Default`].
+    #[serde(deserialize_with = "slots::deserialize")]
     pub master_inserts: [Slot; INSERT_SLOTS],
     /// Automation Lanes des Masters (Pegel, Master Inserts), Standard leer.
     pub master_lanes: Vec<AutoLane>,
-    next_track: u32,
-    next_clip: u32,
-    next_section: u32,
-    next_lane: u32,
+    pub(crate) next_track: u32,
+    pub(crate) next_clip: u32,
+    pub(crate) next_section: u32,
+    pub(crate) next_lane: u32,
+    pub(crate) next_take: u32,
+    pub(crate) next_take_group: u32,
 }
 
 impl Project {
@@ -74,6 +91,58 @@ impl Project {
         Self {
             name: name.into(),
             ..Self::default()
+        }
+    }
+
+    /// Übernimmt aus `old` alles, was man nicht hört: Marker, Eingangswahl, eingefrorenen Stand
+    /// (die Engine erfährt davon über den ersetzten Stand), Takes samt `Clip::comp_of` (es
+    /// klingen nur die Clips) und die Kennungs Zähler. Sind beide Projekte danach gleich, hat
+    /// sich am Klang nichts geändert. Alles, was hier nicht steht, gilt als hörbar.
+    pub fn adopt_silent(&mut self, old: &Project) {
+        self.markers.clone_from(&old.markers);
+        self.next_track = old.next_track;
+        self.next_clip = old.next_clip;
+        self.next_section = old.next_section;
+        self.next_lane = old.next_lane;
+        self.next_take = old.next_take;
+        self.next_take_group = old.next_take_group;
+        for track in &mut self.tracks {
+            let Some(before) = old.track(track.id) else {
+                continue;
+            };
+            track.input = before.input;
+            track.frozen.clone_from(&before.frozen);
+            track.take_groups.clone_from(&before.take_groups);
+            for (clip, was) in track.clips.iter_mut().zip(&before.clips) {
+                if clip.id == was.id {
+                    clip.comp_of = was.comp_of;
+                }
+            }
+        }
+    }
+
+    /// Gibt den Takes und Take Gruppen einer kopierten Spur neue Kennungen und zieht
+    /// `Clip::comp_of` mit, damit sie im Projekt eindeutig bleiben.
+    pub fn renumber_takes(&mut self, track: &mut Track) {
+        let mut groups = HashMap::new();
+        for group in &mut track.take_groups {
+            let new = self.next_take_group_id();
+            groups.insert(group.id, new);
+            group.id = new;
+            let mut takes = HashMap::new();
+            for take in &mut group.takes {
+                let new = self.next_take_id();
+                takes.insert(take.id, new);
+                take.id = new;
+            }
+            for segment in &mut group.comp {
+                if let Some(new) = takes.get(&segment.take) {
+                    segment.take = *new;
+                }
+            }
+        }
+        for clip in &mut track.clips {
+            clip.comp_of = clip.comp_of.and_then(|g| groups.get(&g).copied());
         }
     }
 
@@ -95,6 +164,16 @@ impl Project {
     /// Vergibt die nächste freie [`LaneId`], ab 0, sättigend.
     pub fn next_lane_id(&mut self) -> LaneId {
         LaneId(take_id(&mut self.next_lane))
+    }
+
+    /// Vergibt die nächste freie [`TakeId`], ab 0, sättigend.
+    pub fn next_take_id(&mut self) -> TakeId {
+        TakeId(take_id(&mut self.next_take))
+    }
+
+    /// Vergibt die nächste freie [`TakeGroupId`], ab 0, sättigend.
+    pub fn next_take_group_id(&mut self) -> TakeGroupId {
+        TakeGroupId(take_id(&mut self.next_take_group))
     }
 
     /// Setzt beim Laden alle Aufnahme Modi (Touch, Latch, Write) der Lanes auf `Read`, damit

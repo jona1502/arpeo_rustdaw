@@ -44,6 +44,8 @@ pub enum ClipMenuItem {
     StretchToTempo,
     /// Löschen.
     Delete,
+    /// Die Gruppe des Comps auflösen, der der Clip gehört (ADR 0038).
+    DissolveComp,
     /// Ausschneiden (Strg+X).
     Cut,
     /// Kopieren (Strg+C).
@@ -70,6 +72,7 @@ impl ClipMenuItem {
             Self::Quantize => "Quantisieren an Raster",
             Self::StretchToTempo => "Clip an Projekt Tempo anpassen",
             Self::Delete => "Löschen",
+            Self::DissolveComp => "Comp auflösen",
             Self::Cut => "Ausschneiden",
             Self::Copy => "Kopieren",
             Self::Paste => "Einfügen",
@@ -238,6 +241,9 @@ pub fn menu_items(
         items.push(ClipMenuItem::AlignToBeat);
         items.push(ClipMenuItem::StretchToTempo);
     }
+    if c.comp_of.is_some() {
+        items.push(ClipMenuItem::DissolveComp);
+    }
     items.push(ClipMenuItem::Delete);
     items
 }
@@ -259,6 +265,7 @@ mod tests {
 
     fn audio(id: u32, start: u64, length: u64, offset: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(length),
@@ -548,5 +555,22 @@ mod tests {
         assert_eq!(ClipMenuItem::DetectTempo.label(), "Tempo aus Clip erkennen");
         assert!(!midi.contains(&ClipMenuItem::AlignToBeat));
         assert_eq!(ClipMenuItem::AlignToBeat.label(), "Auf Takt ausrichten");
+    }
+
+    #[test]
+    fn only_a_comp_clip_offers_to_dissolve() {
+        let mut p = Project::new("t");
+        let id = p.next_track_id();
+        let mut track = Track::new(id, "a", Rgb(0, 0, 0), TrackKind::Audio);
+        let normal = audio(1, 0, 1000, 0);
+        let mut derived = audio(2, 2000, 1000, 0);
+        derived.comp_of = Some(rustdaw_model::TakeGroupId(0));
+        track.clips = vec![normal, derived];
+        p.tracks.push(track);
+        let has = |clip| {
+            menu_items(&p, ClipId(clip), Tick(0), Tick(0)).contains(&ClipMenuItem::DissolveComp)
+        };
+        assert!(!has(1));
+        assert!(has(2));
     }
 }

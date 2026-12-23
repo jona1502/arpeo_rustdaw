@@ -627,9 +627,13 @@ impl ShellState {
 }
 
 mod export;
+#[cfg(test)]
+mod loop_record_tests;
 mod record;
 #[cfg(test)]
 mod record_input_tests;
+#[cfg(test)]
+mod takes_tests;
 
 /// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
@@ -642,6 +646,9 @@ pub struct Shell {
     record_master: bool,
     /// Punch Bereich der laufenden Aufnahme, beim Start festgehalten.
     punch_take: Option<(Tick, Tick)>,
+    /// Schleife der laufenden Aufnahme, beim Start festgehalten (ADR 0038). `None`, wenn sie
+    /// aus war oder sich während der Aufnahme etwas am Lauf geändert hat.
+    loop_take: Option<(Tick, Tick)>,
     /// Ring der live gespielten Noten für "MIDI erfassen" (ADR 0044).
     capture: CaptureRing,
     /// Nullpunkt der Wanduhrzeit im Ring.
@@ -814,6 +821,7 @@ impl Shell {
                     shell.state.record_tempo((**edit).clone());
                     shell.forward_events(cx);
                 }
+                SongEvent::MarkerEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::LaneEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::RecordLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
@@ -821,6 +829,7 @@ impl Shell {
                 SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
                     InsertEdit::Move(e) => shell.state.record(e.clone()),
@@ -893,6 +902,7 @@ impl Shell {
                     | SongEvent::Manage(_)
                     | SongEvent::ClipEdit(_)
                     | SongEvent::ClipGroupEdit(_)
+                    | SongEvent::CompEdit(_)
             ) {
                 let mut used = shell.state.history().referenced_assets();
                 shell.song_page.read(cx).clipboard_assets(&mut used, cx);
@@ -972,6 +982,7 @@ impl Shell {
             capturing: false,
             record_master: false,
             punch_take: None,
+            loop_take: None,
             mode: ThemeMode::default(),
             theme,
             state: ShellState::new(link),
@@ -1927,6 +1938,7 @@ impl Shell {
     /// Setzt die Schleife und gibt sie an die Zeitleiste weiter, die beim Einschalten ohne
     /// Bereich den Standardbereich anlegt.
     pub(crate) fn set_looping(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.forget_loop_take();
         self.chrome.looping = on;
         self.song_page
             .update(cx, |page, cx| page.set_looping(on, cx));
@@ -2985,6 +2997,11 @@ impl Shell {
                     .punch
                     .then(|| self.song_page.read(cx).loop_range(cx))
                     .flatten();
+                self.loop_take = self
+                    .chrome
+                    .looping
+                    .then(|| self.song_page.read(cx).loop_range(cx))
+                    .flatten();
                 self.state.record_start();
                 self.play_for_take(cx);
             }
@@ -3048,10 +3065,10 @@ impl Shell {
     /// Legt beendete Aufnahmen als Clips an oder meldet, warum es keine gibt.
     fn collect_recordings(&mut self, cx: &mut Context<Self>) {
         for take in self.state.take_recordings() {
-            let punch = if take.landing == Landing::Armed {
-                self.punch_take.take()
+            let (punch, looped) = if take.landing == Landing::Armed {
+                (self.punch_take.take(), self.loop_take.take())
             } else {
-                None
+                (None, None)
             };
             match take.path {
                 Some(path) => {
@@ -3065,7 +3082,7 @@ impl Shell {
                     match take.landing {
                         Landing::Armed => self.song_page.update(cx, |page, cx| {
                             let times = (take.lead_micros, wait_micros);
-                            page.import_recording(path, take.start, times, punch, cx)
+                            page.import_recording(path, take.start, times, punch, looped, cx)
                         }),
                         Landing::NewTrackStarting(name) => self.song_page.update(cx, |page, cx| {
                             let anchor = Anchor::Take(TakeTiming {
@@ -3132,6 +3149,11 @@ impl Shell {
 
     /// Schickt einen Sprung an die Engine. Die Zeitleiste zeigt den Kopf schon dort.
     pub(crate) fn seek(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        // Solange die Position noch steht (Laden, Vorzähler), verschiebt ein Sprung nur den
+        // Start der Aufnahme, die Datei passt weiter zu Durchgängen.
+        if !(self.state.play_waiting() || self.state.position_held()) {
+            self.forget_loop_take();
+        }
         // Eine laufende Aufnahme von Automation endet an dieser Stelle und beginnt am Ziel neu.
         self.rec_seek();
         self.state.seek(tick);
@@ -3149,7 +3171,18 @@ impl Shell {
     /// Gibt den Schleifenbereich der Zeitleiste an die Engine, wenn er sich geändert hat.
     fn sync_loop_range(&mut self, cx: &mut Context<Self>) {
         let range = self.song_page.read(cx).loop_range(cx);
+        if range != self.loop_take {
+            self.forget_loop_take();
+        }
         self.state.sync_loop_range(range);
+    }
+
+    /// Ein Sprung oder eine andere Schleife während der Aufnahme: die Datei passt nicht mehr zu
+    /// Durchgängen, sie wird wie ohne Schleife ein Clip.
+    fn forget_loop_take(&mut self) {
+        if self.capturing {
+            self.loop_take = None;
+        }
     }
 
     /// Leertaste: wie [`Shell::play`], während der Wiedergabe Stop, während des Wartens Abbruch.

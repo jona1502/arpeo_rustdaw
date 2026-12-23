@@ -1005,6 +1005,7 @@ mod tests {
             let clip_id = p.next_clip_id();
             let mut track = Track::new(id, format!("T{i}"), Rgb(1, 2, 3), TrackKind::Audio);
             track.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(start),
                 length: Tick(length),

@@ -1628,6 +1628,7 @@ mod tests {
 
     fn audio_clip(id: u32, asset: u32) -> rustdaw_model::Clip {
         rustdaw_model::Clip {
+            comp_of: None,
             id: rustdaw_model::ClipId(id),
             start: rustdaw_model::Tick::ZERO,
             length: rustdaw_model::Tick(960),

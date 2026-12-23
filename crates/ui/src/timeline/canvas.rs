@@ -29,6 +29,7 @@
 //! * [`TimelineInput`] hält das Projekt als `Arc`, ein Frame kopiert nur den Zeiger.
 
 mod lanes;
+mod takes;
 
 pub use lanes::{LaneInput, LaneTip};
 
@@ -43,8 +44,8 @@ use gpui::{
     font, point, px, quad, size, transparent_black,
 };
 use rustdaw_model::{
-    Clip, ClipContent, ClipId, Fades, Project, Rgb, TempoCurve, TempoMap, Tick, TimeSig, Track,
-    TrackId, TrackKind,
+    Clip, ClipContent, ClipId, Fades, Project, Rgb, TakeGroup, TempoCurve, TempoMap, Tick, TimeSig,
+    Track, TrackId, TrackKind,
 };
 
 use super::arrange::ArrangePreview;
@@ -82,6 +83,7 @@ use crate::design::{
 };
 use crate::song::clip_load::{ClipLoad, ClipLoads};
 use crate::song::import::armed_audio_tracks;
+use crate::song::take_rows::is_take_row;
 use crate::song::wiring::{GAP_TRACK_ID, is_lane_row};
 use crate::theme::{Color, Theme};
 
@@ -161,6 +163,8 @@ pub struct TimelineInput {
     pub tempo: Option<TempoLaneInput>,
     /// Zustand der Automation Zeilen: Auswahl, Vorschau beim Ziehen, Wert unter dem Zeiger.
     pub lanes: LaneInput,
+    /// Das Comp während eines Zugs in einer Take Zeile, es gilt statt dem der Gruppe.
+    pub comp_preview: Option<Arc<TakeGroup>>,
 }
 
 /// Was die Tempo Spur zum Zeichnen braucht.
@@ -388,6 +392,20 @@ fn paint_rows(
         let Some(track) = project.tracks.get(index) else {
             continue;
         };
+        // Take Zeilen sind Platzhalter Spuren ohne Clips, sie tragen ihre Gruppe.
+        if is_take_row(track.id) {
+            takes::paint_take_row(
+                track,
+                (top, row_h),
+                input,
+                viewport,
+                peaks,
+                frame,
+                window,
+                cx,
+            );
+            continue;
+        }
         // Automation Zeilen sind Platzhalter Spuren ohne Clips, sie tragen ihre Lane.
         if is_lane_row(track.id) {
             lanes::paint_lane_row(

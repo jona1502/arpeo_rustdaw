@@ -348,6 +348,7 @@ pub fn plan_clip(
     };
     let track = existing.or(new_track.as_ref().map(|t| t.id))?;
     let clip = Clip {
+        comp_of: None,
         id: project.next_clip_id(),
         start: phrase.start,
         length: phrase.length,
