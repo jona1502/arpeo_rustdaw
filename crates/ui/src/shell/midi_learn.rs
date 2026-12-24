@@ -11,6 +11,7 @@ use gpui::{AnyElement, Pixels, Point, anchored};
 use rustdaw_model::AutoTarget;
 
 use super::*;
+use crate::assets::FONT_FAMILY;
 use crate::design::{
     FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, TITLEBAR_H,
     TRANSPORT_H,
@@ -414,6 +415,8 @@ impl Shell {
             .border_1()
             .border_color(Hsla::from(t.border_strong))
             .bg(Hsla::from(t.panel))
+            // Aufgeschobene Elemente erben die Schrift der Oberfläche nicht.
+            .font_family(FONT_FAMILY)
             .text_size(px(FONT_CHIP))
             .text_color(Hsla::from(t.text))
             .on_mouse_down_out(cx.listener(|shell, _: &MouseDownEvent, _, cx| {
@@ -469,6 +472,7 @@ impl Shell {
             .border_1()
             .border_color(Hsla::from(t.accent))
             .bg(Hsla::from(t.panel))
+            .font_family(FONT_FAMILY)
             .text_size(px(FONT_CHIP))
             .text_color(Hsla::from(t.text))
             .child(format!("Regler am MIDI Gerät bewegen für {name}"))
