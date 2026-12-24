@@ -5,18 +5,22 @@ use std::sync::Arc;
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, ExternalFx, ExternalNote,
-    ExternalTransport, InsertTarget, Plan, PlanKey, PlanTap, PlanTrack, demo_engine,
+    ExternalTransport, InsertTarget, NoteEvent, Plan, PlanKey, PlanTap, PlanTrack, demo_engine,
 };
 
 const SR: u32 = 48_000;
 const LEN: usize = 48_000;
 
 /// Gibt den Sidechain aus, ohne Quelle Stille. Der weitere Ausgang `n` liefert den Eingang mal
-/// `n + 2`.
+/// `n + 2`. Eine gehaltene Note kommt zu beidem dazu, `drone` nur zum weiteren Ausgang.
+#[derive(Default)]
 struct Fake {
     token: u64,
     latency: usize,
     last: Vec<f32>,
+    instrument: bool,
+    held: f32,
+    drone: f32,
 }
 
 impl ExternalFx for Fake {
@@ -27,7 +31,7 @@ impl ExternalFx for Fake {
         self.latency
     }
     fn takes_notes(&self) -> bool {
-        false
+        self.instrument
     }
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.process_keyed(left, right, None);
@@ -49,13 +53,19 @@ impl ExternalFx for Fake {
                 right.fill(0.0);
             }
         }
+        for x in left.iter_mut().chain(right) {
+            *x += self.held;
+        }
     }
     fn tap(&mut self, output: usize, left: &mut [f32], right: &mut [f32]) {
         for ((l, r), x) in left.iter_mut().zip(right.iter_mut()).zip(&self.last) {
-            (*l, *r) = (x * (output + 2) as f32, x * (output + 2) as f32);
+            *l = x * (output + 2) as f32 + self.held + self.drone;
+            *r = *l;
         }
     }
-    fn note(&mut self, _: ExternalNote) {}
+    fn note(&mut self, note: ExternalNote) {
+        self.held = if note.on { note.velocity } else { 0.0 };
+    }
     fn all_notes_off(&mut self) {}
     fn set_param(&mut self, _: u32, _: f32) -> bool {
         true
@@ -98,7 +108,7 @@ fn start(plan: Plan, slots: &[(usize, usize, usize)]) -> (Engine, CommandSender)
         let fx = Fake {
             token: token as u64 + 1,
             latency,
-            last: Vec::new(),
+            ..Fake::default()
         };
         tx.install_external(InsertTarget::Plan(chain), slot, Box::new(fx))
             .unwrap();
@@ -230,6 +240,185 @@ fn a_tap_counts_the_latency_of_its_plugin() {
     let base = demo_engine(SR as f32).0.latency_samples();
     level(&mut e);
     assert_eq!(e.latency_samples() - base, 600);
+}
+
+/// Eine Spur mit einem Instrument als Plugin, das die ganze Zeit eine Note haelt.
+fn with_note(mut plan: Plan, connect: impl FnOnce(&mut Plan)) -> (Engine, CommandSender) {
+    plan.notes = vec![NoteEvent {
+        sample: 0,
+        track: 0,
+        on: true,
+        pitch: 60,
+        velocity: 0.2,
+    }];
+    connect(&mut plan);
+    let (mut e, mut tx) = start(plan, &[(1, 0, 0)]);
+    let fx = Fake {
+        token: 99,
+        instrument: true,
+        ..Fake::default()
+    };
+    tx.install_external(InsertTarget::Plan(0), 0, Box::new(fx))
+        .unwrap();
+    e.render(&mut []);
+    (e, tx)
+}
+
+#[test]
+fn a_muted_instrument_still_plays_its_key() {
+    for solo in [false, true] {
+        let (mut e, _tx) = with_note(plan(vec![]), |p| {
+            p.tracks[0].mute = !solo;
+            p.tracks[1].solo = solo;
+            p.keys = vec![PlanKey {
+                track: 1,
+                slot: 0,
+                source: 0,
+            }];
+        });
+        assert!(near(level(&mut e), reference(0.2)), "Solo: {solo}");
+    }
+}
+
+#[test]
+fn a_tap_follows_the_solo_of_either_side() {
+    // Solo auf dem Ziel: nur der Abgriff. Auf der Quelle: beides.
+    for (solo, want) in [(2, 0.2), (0, 0.4)] {
+        let (mut e, _tx) = with_note(plan(vec![region(1, 0.1)]), |p| {
+            p.tracks[solo].solo = true;
+            p.taps = vec![PlanTap {
+                track: 0,
+                slot: 0,
+                output: 0,
+                target: 2,
+            }];
+        });
+        let got = level(&mut e);
+        assert!(near(got, reference(want)), "Solo auf {solo}: {got}");
+    }
+}
+
+/// Wann der Impuls bei `AT` am Ausgang ankommt, nach Abzug der gemeldeten Latenz.
+fn arrival(p: Plan, slots: &[(usize, usize, usize)]) -> usize {
+    let (mut e, _tx) = start(p, slots);
+    let mut out = vec![0.0f32; 48_000 * 2];
+    for block in out.chunks_mut(2 * 512) {
+        e.render(block);
+    }
+    let left = out.iter().step_by(2).map(|x| x.abs());
+    let (at, _) = left
+        .enumerate()
+        .fold((0, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+    at - e.latency_samples()
+}
+
+#[test]
+fn a_tap_arrives_together_with_every_other_path() {
+    const AT: usize = 24_000;
+    let mut click = vec![0.0; LEN];
+    click[AT] = 0.2;
+    let mut impulse = region(0, 0.0);
+    impulse.audio = Arc::new(ClipAudio::mono(click));
+    let make = |output: Option<usize>| {
+        let mut p = plan(vec![impulse.clone()]);
+        p.tracks[2].output = output;
+        p.taps = vec![PlanTap {
+            track: 0,
+            slot: 0,
+            output: 0,
+            target: 1,
+        }];
+        p
+    };
+    let plain = arrival(make(None), &[(0, 0, 0)]);
+    // Ein anderer Weg ins Ziel ist spaeter.
+    assert_eq!(arrival(make(Some(1)), &[(0, 0, 0), (2, 0, 1000)]), plain);
+    // Hinter dem Plugin sitzt ein Effekt mit Latenz, den der Abgriff nicht sieht.
+    assert_eq!(arrival(make(None), &[(0, 0, 0), (0, 1, 700)]), plain);
+    // Das Plugin selbst ist latent: hier verzoegert die Attrappe nicht, der Abgriff ist zu frueh.
+    assert_eq!(arrival(make(None), &[(0, 0, 300)]) + 300, plain);
+}
+
+#[test]
+fn a_chain_stays_awake_for_its_taps_and_its_key() {
+    let mut p = plan(vec![]);
+    p.taps = vec![PlanTap {
+        track: 0,
+        slot: 0,
+        output: 0,
+        target: 1,
+    }];
+    let (mut e, mut tx) = start(p, &[]);
+    let fx = Fake {
+        token: 9,
+        drone: 0.2,
+        ..Fake::default()
+    };
+    tx.install_external(InsertTarget::Plan(0), 0, Box::new(fx))
+        .unwrap();
+    for _ in 0..40 {
+        level(&mut e);
+    }
+    assert!(near(level(&mut e), reference(0.2)), "weiterer Ausgang");
+
+    // Die Quelle beginnt erst, wenn die Kette am Ziel laengst schlaeft.
+    let mut late = region(0, 0.2);
+    late.start_sample = 480_000;
+    let mut p = plan(vec![late]);
+    p.tracks[0].mute = true;
+    p.keys = vec![PlanKey {
+        track: 1,
+        slot: 0,
+        source: 0,
+    }];
+    let (mut e, _tx) = start(p, &[(1, 0, 0)]);
+    for _ in 0..40 {
+        level(&mut e);
+    }
+    assert!(near(level(&mut e), reference(0.2)), "Schluessel");
+}
+
+#[test]
+fn a_bypass_fades_the_taps() {
+    for latency in [0, 200] {
+        let mut p = plan(vec![region(0, 0.2)]);
+        p.tracks[0].mute = true;
+        p.taps = vec![PlanTap {
+            track: 0,
+            slot: 0,
+            output: 0,
+            target: 1,
+        }];
+        let (mut e, mut tx) = start(p, &[(0, 0, latency)]);
+        level(&mut e);
+        tx.send(Command::SetInsertBypass {
+            target: InsertTarget::Plan(0),
+            slot: 0,
+            bypass: true,
+        })
+        .unwrap();
+        let mut out = vec![0.0f32; 2 * 4096];
+        e.render(&mut out);
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        let jump = left.windows(2).map(|w| (w[1] - w[0]).abs());
+        let jump = jump.fold(0.0, f32::max);
+        assert!(left[0] > 0.1 && left[4095] == 0.0, "Latenz {latency}");
+        assert!(jump < 0.02, "Latenz {latency}: Sprung {jump}");
+    }
+}
+
+#[test]
+fn a_dropped_second_key_leaves_no_trace() {
+    let mut p = plan(vec![]);
+    let key = |track, slot, source| PlanKey {
+        track,
+        slot,
+        source,
+    };
+    // Bliebe die Kante 2 nach 0 stehen, fiele die letzte als Kreis weg.
+    p.keys = vec![key(0, 3, 1), key(0, 3, 2), key(2, 0, 0)];
+    p.normalize();
+    assert_eq!(p.keys, vec![key(0, 3, 1), key(2, 0, 0)]);
 }
 
 #[test]
