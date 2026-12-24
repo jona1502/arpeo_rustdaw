@@ -36,6 +36,7 @@ pub mod master_loudness;
 pub mod meter;
 pub mod metering;
 pub mod metering_view;
+pub mod midi_learn;
 pub mod mixer;
 pub mod mock;
 pub mod monitor;
