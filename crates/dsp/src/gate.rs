@@ -53,6 +53,7 @@ pub struct Gate {
     lpf_hz: f32,
     // Abgeleitete Werte
     attack_step: f32,
+    soft_step: f32,
     release_step: f32,
     hold_samples: u32,
     detector_decay: f32,
@@ -66,11 +67,32 @@ pub struct Gate {
     open: bool,
     hold_left: u32,
     reduction_db: f32,
+    /// Pegel der letzten Zeit, faellt langsam.
+    recent: f32,
+    recent_decay: f32,
+    /// So lange gilt ein Regler noch als gerade gedreht, in Samples.
+    turned: u32,
+    /// Die Absenkung geht wegen eines gedrehten Reglers zurueck, nicht wegen eines Anschlags.
+    soft: bool,
     /// Ob schon ein Frame lief. Bis dahin steht das Gate ganz zu, egal wie tief.
     primed: bool,
 }
 
+/// So lange nach dem Drehen oeffnet das Gate fuer einen anliegenden Ton weich, in Sekunden.
+const TURNED_SECS: f32 = 0.05;
+/// Kuerzester Anstieg dabei in Millisekunden.
+const SOFT_ATTACK_MS: f32 = 20.0;
+
 impl Gate {
+    /// Setzt einen Wert der Kennlinie und merkt sich, dass er sich bewegt hat.
+    fn turn(&mut self, slot: fn(&mut Self) -> &mut f32, value: f32, lo: f32, hi: f32) {
+        let before = *slot(self);
+        set_clamped(slot(self), value, lo, hi);
+        if self.primed && *slot(self) != before {
+            self.turned = (TURNED_SECS * self.sr) as u32;
+        }
+    }
+
     /// Neues Gate: -40 dB, 80 dB Tiefe, hart, 1 ms, 50 ms Hold, 100 ms, 3 dB Hysterese.
     /// Es startet geschlossen.
     pub fn new(sample_rate: f32) -> Self {
@@ -93,6 +115,7 @@ impl Gate {
             hpf_hz: 0.0,
             lpf_hz: 0.0,
             attack_step: 0.0,
+            soft_step: 0.0,
             release_step: 0.0,
             hold_samples: 0,
             detector_decay: 0.0,
@@ -104,6 +127,10 @@ impl Gate {
             open: false,
             hold_left: 0,
             reduction_db: MAX_RANGE_DB,
+            recent: 0.0,
+            recent_decay: 0.0,
+            turned: 0,
+            soft: false,
             primed: false,
         };
         g.update_coefs();
@@ -113,12 +140,12 @@ impl Gate {
 
     /// Schwelle in dB, begrenzt auf -80 bis 0.
     pub fn set_threshold_db(&mut self, db: f32) {
-        set_clamped(&mut self.threshold_db, db, -80.0, 0.0);
+        self.turn(|g| &mut g.threshold_db, db, -80.0, 0.0);
     }
 
     /// Tiefe in dB (0 bis 80): so weit senkt das geschlossene Gate ab.
     pub fn set_range_db(&mut self, db: f32) {
-        set_clamped(&mut self.range_db, db, 0.0, MAX_RANGE_DB);
+        self.turn(|g| &mut g.range_db, db, 0.0, MAX_RANGE_DB);
         if !self.primed {
             self.reduction_db = self.range_db;
         }
@@ -126,7 +153,7 @@ impl Gate {
 
     /// Verhaeltnis des Expanders, 1 bis 100. Ab 100 ist das Gate hart.
     pub fn set_ratio(&mut self, ratio: f32) {
-        set_clamped(&mut self.ratio, ratio, 1.0, RATIO_HARD);
+        self.turn(|g| &mut g.ratio, ratio, 1.0, RATIO_HARD);
     }
 
     /// Anstiegszeit in Millisekunden (0,01 bis 500) fuer einen Weg von 80 dB.
@@ -149,7 +176,7 @@ impl Gate {
 
     /// Hysterese in dB (0 bis 24): das Gate schliesst erst so weit unter der Schwelle.
     pub fn set_hysteresis_db(&mut self, db: f32) {
-        set_clamped(&mut self.hysteresis_db, db, 0.0, 24.0);
+        self.turn(|g| &mut g.hysteresis_db, db, 0.0, 24.0);
     }
 
     /// Hochpass im Detektor in Hz (20 bis 2000), 0 oder weniger schaltet ihn aus.
@@ -223,8 +250,10 @@ impl Gate {
     fn update_coefs(&mut self) {
         let per_ms = self.sr * 0.001;
         self.attack_step = MAX_RANGE_DB / (self.attack_ms * per_ms);
+        self.soft_step = MAX_RANGE_DB / (SOFT_ATTACK_MS * per_ms);
         self.release_step = MAX_RANGE_DB / (self.release_ms * per_ms);
         self.hold_samples = (self.hold_ms * per_ms).round() as u32;
+        self.recent_decay = (-1.0 / (TURNED_SECS * self.sr)).exp();
         self.detector_decay = (-1.0 / (DETECTOR_RELEASE_SECS * self.sr)).exp();
     }
 
@@ -247,6 +276,10 @@ impl Gate {
         self.env = flush_denormal(peak.max(self.env * self.detector_decay));
         let level_db = 20.0 * self.env.max(MIN_LEVEL).log10();
 
+        self.turned = self.turned.saturating_sub(1);
+        if !self.open {
+            self.soft = self.turned > 0;
+        }
         // Zustand offen/zu mit Hysterese und Haltezeit.
         if self.open {
             if level_db >= self.threshold_db - self.hysteresis_db {
@@ -258,8 +291,12 @@ impl Gate {
             }
         } else if level_db > self.threshold_db {
             self.open = true;
+            // War es eben schon so laut, oeffnet der Regler und kein Anschlag.
+            self.soft &= 20.0 * self.recent.max(MIN_LEVEL).log10() > self.threshold_db;
             self.hold_left = self.hold_samples;
         }
+
+        self.recent = flush_denormal(self.env.max(self.recent * self.recent_decay));
 
         // Ziel der Absenkung (>= 0 dB) und Weg dorthin mit fester Steigung.
         let target = if self.open {
@@ -271,7 +308,12 @@ impl Gate {
         };
         self.primed = true;
         self.reduction_db = if target < self.reduction_db {
-            (self.reduction_db - self.attack_step).max(target)
+            let step = if self.soft {
+                self.attack_step.min(self.soft_step)
+            } else {
+                self.attack_step
+            };
+            (self.reduction_db - step).max(target)
         } else {
             (self.reduction_db + self.release_step).min(target)
         };
@@ -295,6 +337,10 @@ impl Effect for Gate {
         self.env = 0.0;
         self.open = false;
         self.hold_left = 0;
+        self.recent = 0.0;
+        self.turned = 0;
+        self.soft = false;
+        self.primed = false;
         self.reduction_db = self.range_db;
     }
 
