@@ -241,12 +241,13 @@ impl Channel {
             let pair = [self.shape(a, d), self.shape(b, d)];
             std::mem::replace(&mut self.pad, self.inner.down(pair))
         });
-        let y = self.outer.down(wide);
+        // Erst der Pegel, dann die Gleichanteil Sperre: sonst hebt ein Wechsel der Art ihren Rest an.
+        let y = self.outer.down(wide) * d.level;
         self.dc += dc_k * (y - self.dc);
         for state in [&mut self.low, &mut self.top, &mut self.dc] {
             *state = flush_denormal(*state);
         }
-        let y = self.tone.process_sample((y - self.dc) * d.level);
+        let y = self.tone.process_sample(y - self.dc);
         let wet = self.lows.process_sample(y);
         let dry = self
             .dry
