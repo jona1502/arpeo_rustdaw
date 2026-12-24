@@ -119,6 +119,8 @@ mod takes;
 mod tempo;
 mod transients;
 
+pub use align::ClipPlace;
+
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SongEvent {
@@ -625,6 +627,7 @@ impl SongPage {
         cx.emit(SongEvent::Status(format!("{stem} wird gedehnt…")));
         let stretcher = self.stretcher.clone();
         let probe = self.probe.clone();
+        let place = self.clip_places(&[clip]);
         let work = async move {
             let path = stretcher.stretch(&source, ratio, algo, &file_name)?;
             let probed = probe_files(probe.as_ref(), std::slice::from_ref(&path));
@@ -633,6 +636,8 @@ impl SongPage {
         self.background_job(
             work,
             move |page, result, cx| {
+                // Wer den Clip inzwischen verschoben hat, will ihn dort haben.
+                let beats = beats.filter(|_| page.moved_since(&place).is_empty());
                 let align = beats.map(|b| (crate::song::warp::scale_beats(&b, ratio), project_bpm));
                 page.finish_stretch(clip, ratio, align, result, cx)
             },
