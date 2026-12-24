@@ -362,6 +362,9 @@ pub struct Declick {
     level_k: f32,
     forget: f32,
     now: usize,
+    /// Samples nach dem Start, bis links der Pruefstelle genug Verlauf fuer das Modell liegt. So
+    /// lange repariert er nichts, sonst haelt er einen einsetzenden Ton fuer einen Knackser.
+    filling: usize,
     channels: [Channel; 2],
     work: Work,
     mix: Ramp,
@@ -390,6 +393,7 @@ impl Declick {
             level_k: coef(0.004, sr),
             forget: 1.0 - coef(0.05, sr),
             now: 0,
+            filling: left + sizes.ahead,
             channels: [0, 1].map(|_| Channel {
                 raw: Ring::new(len),
                 fixed: Ring::new(len),
@@ -423,7 +427,7 @@ impl Declick {
             return;
         }
         let here = ch.fixed.detail(at);
-        if here > FLOOR + limits.ratio * ch.level && here > 2.0 * ch.rejected {
+        if limits.ready && here > FLOOR + limits.ratio * ch.level && here > 2.0 * ch.rejected {
             match Self::try_repair(ch, work, sizes, at, limits) {
                 Verdict::Skip(rest) => {
                     ch.skip = rest;
@@ -502,6 +506,8 @@ enum Verdict {
 /// Einstellungen der Erkennung fuer einen Block.
 #[derive(Clone, Copy)]
 struct Limits {
+    /// Ob schon genug Verlauf da ist.
+    ready: bool,
     ratio: f32,
     longest: usize,
     level_k: f32,
@@ -513,6 +519,7 @@ impl Effect for Declick {
         self.primed = false;
         self.mix.snap();
         self.now = 0;
+        self.filling = context(LEFT_MS, self.sample_rate) + self.sizes.ahead;
         self.channels.iter_mut().for_each(Channel::clear);
     }
 
@@ -528,7 +535,8 @@ impl Effect for Declick {
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.primed = true;
-        let limits = Limits {
+        let mut limits = Limits {
+            ready: false,
             ratio: self.ratio,
             longest: self.longest,
             level_k: self.level_k,
@@ -537,6 +545,8 @@ impl Effect for Declick {
         let latency = self.sizes.latency();
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let mix = self.mix.tick();
+            limits.ready = self.filling == 0;
+            self.filling = self.filling.saturating_sub(1);
             let at = self.now.wrapping_sub(self.sizes.ahead);
             let old = self.now.wrapping_sub(latency);
             for (ch, io) in self.channels.iter_mut().zip([l, r]) {
