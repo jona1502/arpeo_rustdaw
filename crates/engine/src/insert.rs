@@ -122,8 +122,8 @@
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
 //! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //!
-//! **Latenz (ADR 0055).** Der Limiter (Vorausschau 1 ms) und die Rauschunterdrueckung (FFT
-//! Groesse, 1024 Frames) verzoegern. Jede Instanz meldet das ([`InsertFx::latency_samples`]),
+//! **Latenz (ADR 0055).** Der Limiter (Vorausschau 0,5 ms) und die Rauschunterdrueckung (128 Frames
+//! bei 48 kHz) verzoegern. Jede Instanz meldet das ([`InsertFx::latency_samples`]),
 //! die Kette die Summe ([`InsertChain::latency`]), der Mixer gleicht die anderen Wege danach aus.
 //! Ein latenter Platz behaelt seine Verzoegerung auch im Bypass: das Trockensignal laeuft dann
 //! durch eine eigene Leitung gleicher Laenge ([`DryDelay`]), die Spur springt nicht in der Zeit.
@@ -188,7 +188,7 @@ const MOD_DELAY_MAX_MS: f32 = 30.0;
 /// vier Sekunden decken lange Echos.
 const EXTERNAL_GAP_MS: f32 = 4000.0;
 /// Vorausschau des Insert Limiters in Millisekunden.
-const LIMITER_LOOKAHEAD_MS: f32 = 1.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 0.5;
 /// Groesstes Stueck einer Bypass Ueberblendung in Frames, so lang ist der Puffer fuer das
 /// Trockensignal.
 const FADE_BLOCK: usize = 256;
@@ -243,16 +243,27 @@ impl DryDelay {
     }
 }
 
-/// Gleicht den Pegelsprung aus, der beim Entfernen eines latenten Effekts entsteht: der erste
+/// Gleicht den Pegelsprung aus, der beim Entfernen oder Ersetzen eines Effekts entsteht: der erste
 /// Frame danach beginnt beim letzten Ausgang davor, der Unterschied faellt linear auf 0.
 #[derive(Clone, Copy, Default)]
 struct Declick {
-    /// Letzter Frame des Ausgangs.
-    last: (f32, f32),
+    /// Die letzten drei Frames des Ausgangs, der neueste zuerst.
+    last: [(f32, f32); 3],
     pending: bool,
     offset: (f32, f32),
     left: u32,
     len: u32,
+}
+
+/// Wo ein glattes Signal nach `c`, `b`, `a` weiterginge. Bei Hoehen sagt die Steigung nichts, dann
+/// bleibt der letzte Wert.
+fn expect(a: f32, b: f32, c: f32) -> f32 {
+    let slope = a - b;
+    if (slope - (b - c)).abs() < 0.5 * slope.abs() {
+        a + slope
+    } else {
+        a
+    }
 }
 
 impl Declick {
@@ -265,7 +276,8 @@ impl Declick {
             && let (Some(&l), Some(&r)) = (left.first(), right.first())
         {
             self.pending = false;
-            self.offset = (self.last.0 - l, self.last.1 - r);
+            let [a, b, c] = self.last;
+            self.offset = (expect(a.0, b.0, c.0) - l, expect(a.1, b.1, c.1) - r);
             self.left = self.len;
         }
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
@@ -277,8 +289,9 @@ impl Declick {
             *r += self.offset.1 * g;
             self.left -= 1;
         }
-        if let (Some(&l), Some(&r)) = (left.last(), right.last()) {
-            self.last = (l, r);
+        let tail = left.len().saturating_sub(self.last.len());
+        for (&l, &r) in left.iter().zip(right.iter()).skip(tail) {
+            self.last = [(l, r), self.last[0], self.last[1]];
         }
     }
 
@@ -726,6 +739,12 @@ struct Mix {
     intro_wait: usize,
     /// Verzoegerung der alten Stelle, 0 bei einem neuen Effekt.
     intro_from: usize,
+    /// Anteil des Eingangs, den ein latenter Effekt nach dem Start bekommt.
+    feed: Ramp,
+    /// Derselbe Anteil am Ausgang des verzoegerten Wegs, den Rest fuellt das Trockensignal.
+    fed: Ramp,
+    /// Frames, bis `fed` steigt.
+    fed_wait: usize,
     /// Anteil des Effekts beim Umschalten der Latenz, 0 ist der Trockenweg.
     duck: Ramp,
 }
@@ -742,8 +761,24 @@ impl Mix {
             intro: Ramp::new(1.0, fade),
             intro_wait: 0,
             intro_from: 0,
+            feed: Ramp::new(1.0, fade),
+            fed: Ramp::new(1.0, fade),
+            fed_wait: 0,
             duck: Ramp::new(1.0, fade),
         }
+    }
+
+    /// Fuehrt den Eingang eines latenten Effekts weich ein. Ein harter Anfang kaeme aus seinen
+    /// Leitungen erst wieder heraus, wenn er schon zu hoeren ist. Ist er nicht `alone`, fuellt ein
+    /// Vorgaenger die Luecke.
+    fn feed_in(&mut self, latency: usize, alone: bool) {
+        for ramp in [&mut self.feed, &mut self.fed] {
+            ramp.set_target(0.0);
+            ramp.snap();
+        }
+        self.feed.set_target(1.0);
+        self.fed_wait = latency;
+        self.alone = alone;
     }
 
     /// Laesst das Signal um `from` verzoegert stehen, bis der Weg mit `from + added` gefuellt ist.
@@ -759,7 +794,8 @@ impl Mix {
 
     /// Ob das Signal an seiner Stelle angekommen ist.
     fn arrived(&self) -> bool {
-        self.intro_wait == 0 && self.intro.is_settled()
+        let fed = self.fed_wait == 0 && self.fed.is_settled();
+        self.intro_wait == 0 && self.intro.is_settled() && fed
     }
 
     /// Ob das Signal auch ohne Latenz den Weg durch die Leitung braucht.
@@ -778,6 +814,7 @@ impl Mix {
         for (wait, ramp) in [
             (&mut self.wet_wait, &mut self.wet),
             (&mut self.intro_wait, &mut self.intro),
+            (&mut self.fed_wait, &mut self.fed),
         ] {
             if *wait > 0 {
                 *wait -= 1;
@@ -1120,6 +1157,9 @@ impl InsertChain {
         let fade = self.declick.len as usize;
         let working = s.leaving.as_mut().filter(|old| old.left == fade);
         if latency > 0 {
+            if self.primed {
+                s.mix.feed_in(latency, working.is_none());
+            }
             if let Some(old) = working {
                 old.wait = latency;
             } else if self.primed {
@@ -1229,6 +1269,7 @@ impl InsertChain {
                 if primed && latency > 0 {
                     // Erst so lange mitrechnen, wie der Effekt verzoegert, dann ueberblenden.
                     s.mix.wet_wait = latency;
+                    s.mix.feed_in(latency, true);
                 } else {
                     s.mix.wet.set_target(1.0);
                 }
@@ -1605,6 +1646,13 @@ fn run_mixed(
         if let Some(dry) = fx.dry_mut() {
             dry.process([dl, dr], mix.intro_from, [wl, wr], latency);
         }
+        if !mix.feed.is_settled() {
+            for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+                let feed = ease(mix.feed.tick());
+                *l *= feed;
+                *r *= feed;
+            }
+        }
         // Fertig im Bypass steht der Effekt still.
         if !mix.is_off() {
             run_fx(fx, place, l, r, cables, done);
@@ -1620,6 +1668,11 @@ fn run_mixed(
             let g = mix.wet.tick() * ease(mix.duck.tick());
             let h = ease(mix.intro.tick());
             *gain = g * h;
+            let missing = 1.0 - ease(mix.fed.tick());
+            if missing > 0.0 && mix.alone {
+                *l += wl * missing;
+                *r += wr * missing;
+            }
             *l = crossfade(dl, crossfade(wl, *l, g), h);
             *r = crossfade(dr, crossfade(wr, *r, g), h);
             mix.count();
@@ -1652,6 +1705,15 @@ fn run_mixed(
             for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
                 *l *= g;
                 *r *= g;
+            }
+        } else {
+            // Eine Leitung im Effekt gaebe einen harten Anfang des Eingangs erst nach ihrer Zeit
+            // wieder, wenn die Blende laengst vorbei ist. Der Eingang eilt der Blende voraus, damit
+            // der Pegel dabei kaum sinkt.
+            for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
+                let feed = g * (2.0 - g);
+                *l *= feed;
+                *r *= feed;
             }
         }
         run_fx(fx, place, l, r, cables, done);
@@ -2366,5 +2428,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Werte vor dem ersten Block gelten sofort: eine frische Instanz klingt wie eine, deren Regler
+    /// laengst angekommen sind. Sonst rutscht beim Einsetzen der Pegel.
+    #[test]
+    fn values_set_before_the_first_block_apply_at_once_in_every_kind() {
+        const SR: f32 = 48_000.0;
+        let tone = |i: usize| 0.25 * (std::f32::consts::TAU * 220.0 * i as f32 / SR).sin();
+        let input: Vec<f32> = (0..2_400).map(tone).collect();
+        let other: Vec<f32> = (0..2_400).map(|i| 0.7 * tone(3 * i)).collect();
+        let play = |fx: &mut InsertFx| {
+            let (mut l, mut r) = (input.clone(), other.clone());
+            fx.process(&mut l, &mut r);
+            l.append(&mut r);
+            l
+        };
+        let built_in = [
+            InsertKind::Eq,
+            InsertKind::Delay,
+            InsertKind::Reverb,
+            InsertKind::Limiter,
+            InsertKind::Compressor,
+            InsertKind::Chorus,
+            InsertKind::Flanger,
+            InsertKind::Phaser,
+            InsertKind::Saturation,
+            InsertKind::Bitcrusher,
+            InsertKind::Gate,
+            InsertKind::DeEsser,
+            InsertKind::Denoise,
+        ];
+        let rack = RackKind::ALL.iter().map(|&k| InsertKind::Rack(k));
+        let mut found = Vec::new();
+        for kind in built_in.into_iter().chain(rack) {
+            for param in 0..kind.param_count() {
+                let ends = match kind {
+                    InsertKind::Rack(k) => {
+                        let p = k.params()[usize::from(param)];
+                        [p.min, p.max]
+                    }
+                    // Die Effekte begrenzen selbst.
+                    _ => [-1e6, 1e6],
+                };
+                for value in ends {
+                    let mut fresh = InsertFx::new(kind, SR);
+                    fresh.set_param(param, value);
+                    let mut settled = InsertFx::new(kind, SR);
+                    settled.set_param(param, value);
+                    for _ in 0..4 {
+                        settled.process(&mut [0.0; 2_400], &mut [0.0; 2_400]);
+                    }
+                    settled.reset();
+                    let (a, b) = (play(&mut fresh), play(&mut settled));
+                    let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs());
+                    let off = off.fold(0.0, f32::max);
+                    if off > 1e-3 {
+                        found.push(format!("{kind:?} {param} auf {value}: {off}"));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
     }
 }

@@ -126,7 +126,8 @@ fn the_notes_meet_the_voice_on_the_sample() {
 
 #[test]
 fn latency_before_the_effect_is_counted() {
-    let cases: [(&str, fn(&mut CommandSender)); 3] = [
+    type Turn = fn(&mut CommandSender);
+    let cases: [(&str, Turn); 3] = [
         ("davor in der Kette", |tx| {
             denoise(tx, VOICE, 0);
             tx.install(VOICE, 1, probe(LATE)).unwrap();
@@ -240,4 +241,25 @@ fn a_singer_who_hears_the_song_late_gets_the_notes_late() {
     // Einmal vom Song bis zum Ohr, einmal vom Mikrofon bis zum Ausgang.
     let want = notes()[0].0 as usize + 2 * latency;
     assert_eq!(first, want, "Latenz {latency}");
+}
+
+/// "I" bleibt nach der Aufnahme an: der Clip klingt dann wie ohne und wie im Export.
+#[test]
+fn a_clip_on_a_monitored_track_keeps_its_notes() {
+    let (mut e, mut tx) = demo_engine(SR as f32);
+    let (mut input, ctl) = e.take_monitor().unwrap();
+    tx.send(Command::SetMaster(1.0)).unwrap();
+    tx.install(VOICE, 0, probe(0)).unwrap();
+    denoise(&mut tx, InsertTarget::Plan(2), 0);
+    tx.set_plan(Box::new(plan(1))).unwrap();
+    ctl.set_track(0, true);
+    e.prepare();
+    assert!(e.latency_samples() > 0);
+    tx.send(Command::Play).unwrap();
+    let mut out = Vec::new();
+    for _ in 0..150 {
+        input.push(&[0.0; 2 * 256], 2);
+        out.extend(render(&mut e, 256, 256));
+    }
+    assert!(rests(&out) <= JUMP, "{}", rests(&out));
 }

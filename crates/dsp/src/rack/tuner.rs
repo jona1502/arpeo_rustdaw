@@ -9,6 +9,15 @@
 //! gleichmaessig und braucht nur eine halbe Periode Vorlauf. Die Latenz von 20 ms gleicht zugleich
 //! die Verspaetung der Erkennung aus.
 //!
+//! Mit "Live" meldet der Effekt 0 Samples Latenz und liest nur Vergangenes. Stimmloses und richtig
+//! begonnene Toene laufen ohne Verzoegerung durch. Solange korrigiert wird, liegt die Stimme aber
+//! im Mittel etwa eine Periode zurueck, bei 110 Hz also 8 bis 10 ms. Naeher am Jetzt gibt es den
+//! Puls noch nicht, der wiederholt werden muss. Ohne Vorausschau sitzen Marken weniger genau, der
+//! Klang ist etwas rauer als ohne "Live".
+//!
+//! Singt jemand alle Toene gleich weit daneben, zieht die Notenwahl diesen Versatz ab, sobald die
+//! feste Tonleiter ihn eindeutig macht. Wer langsam wegrutscht, behaelt seine Note eine Weile.
+//!
 //! Zwei Arten: "Hart" legt den Ausgang genau auf die Note, auch Vibrato verschwindet, und springt
 //! mit der naechsten Periode. "Natuerlich" verschiebt die Stimme nur um das, was der Mitte des Tons
 //! fehlt, getrennt schnell im Ton und beim Wechsel. Was unter "Toleranz" liegt, bleibt stehen, und
@@ -82,7 +91,7 @@ const SCALE_BITS: [u16; 9] = [
 const RANGES: [(f32, f32); 5] = [
     (62.0, 400.0),
     (62.0, 1_100.0),
-    (190.0, 1_100.0),
+    (150.0, 1_100.0),
     (90.0, 600.0),
     (130.0, 800.0),
 ];
@@ -210,7 +219,15 @@ const SHORT_SECS: f64 = 0.002;
 /// Dann liegt eine Marke mindestens so viele Perioden zurueck. Naeher am Jetzt waere sie nur
 /// geschaetzt.
 const BEHIND: f64 = 0.5;
-const GRAINS: usize = 10;
+/// Mehr als das zaehlen die Stuecke in der Mitte eines Pulses zusammen nicht. So wird keiner viel
+/// lauter als der Eingang, auch wenn sich beim Umschalten oder Transponieren mehrere ueberlagern.
+/// Begrenzt wird jedes Stueck fuer sich: eine Grenze je Sample knickt und zerrt.
+const MOST: f32 = 1.15;
+/// So viele Halbtoene hebt eine Melodie die Stimme hoechstens, darueber gilt ihre Note eine Oktave
+/// tiefer. Bei 28 liegen elf Stuecke zugleich uebereinander.
+const HIGHEST: f32 = 28.0;
+/// Platz dafuer und fuer Vibrato, Stimmung und den Wechsel der Periode.
+const GRAINS: usize = 16;
 
 /// Was der Effekt gerade hoert und tut, fuer die Anzeige.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,10 +276,34 @@ struct Grain {
     /// Derselbe Abstand mit Bruchteil.
     lag: f64,
     kernel: [f32; TAPS],
-    /// Lesegeschwindigkeit, 1 laesst die Formanten stehen.
+    /// Lesegeschwindigkeit, 1 laesst die Formanten stehen, und die Tabelle dazu.
     speed: f64,
+    table: usize,
     gain: f32,
+    /// Verstaerkung, bevor [`MOST`] sie begrenzt.
+    wanted: f32,
     on: bool,
+}
+
+impl Grain {
+    /// Verlauf der beiden Flanken zur Zeit `at`, 1 dazwischen.
+    fn weight(&self, at: f64) -> f64 {
+        let (away, gone) = (at - self.centre, at - self.fall.0);
+        if away <= -self.left || gone >= self.fall.1 {
+            return 0.0;
+        }
+        let rise = if away < 0.0 {
+            hann(-away / self.left)
+        } else {
+            1.0
+        };
+        let fall = if gone > 0.0 {
+            hann(gone / self.fall.1)
+        } else {
+            1.0
+        };
+        rise * fall
+    }
 }
 
 /// Anteil des unveraenderten Signals.
@@ -300,6 +341,8 @@ pub struct Tuner {
     /// Zeit in Samples ab 0.
     now: u64,
     grains: [Grain; GRAINS],
+    /// Note der Melodie und um wie viele Oktaven sie tiefer gilt.
+    lowered: (i32, i32),
     /// Mitte des naechsten Stuecks.
     next: f64,
     /// Breite der naechsten steigenden Flanke in Perioden, `None` solange sich die Stuecke ganz
@@ -321,6 +364,8 @@ pub struct Tuner {
     centre: (f32, f32),
     /// Geglaetteter Abstand zur Note fuer "Flex".
     apart: f32,
+    /// Dauerhafte Verstimmung der Stimme in Halbtoenen.
+    lean: f32,
     /// Zusatz fuer das gesungene Vibrato.
     sung: f32,
     turn: f32,
@@ -370,9 +415,12 @@ impl Tuner {
                 lag: 0.0,
                 kernel: [0.0; TAPS],
                 speed: 1.0,
+                table: 0,
                 gain: 0.0,
+                wanted: 0.0,
                 on: false,
             }; GRAINS],
+            lowered: (0, 0),
             next: 0.0,
             flank: None,
             width: 1.0,
@@ -385,6 +433,7 @@ impl Tuner {
             heard: [0.0; 3],
             centre: (0.0, 0.0),
             apart: 0.0,
+            lean: 0.0,
             sung: 0.0,
             turn: 0.0,
             shift: 0.0,
@@ -465,9 +514,18 @@ impl Tuner {
             self.notes = self.finder.notes();
         }
         let hard = self.choice(MODE) == 1;
-        // Wer durchweg etwas zu hoch oder zu tief singt, meint trotzdem die Noten.
-        let lean = Some(self.finder.offset()).filter(|o| o.abs() < LEAN);
-        let lean = lean.unwrap_or(0.0);
+        // Wer durchweg zu hoch oder zu tief singt, meint trotzdem die Noten. Auch das wechselt nie
+        // mitten in einem Ton.
+        if new || self.melody.wavers() {
+            self.lean = if self.auto() {
+                Some(self.finder.offset())
+                    .filter(|o| o.abs() < LEAN)
+                    .unwrap_or(0.0)
+            } else {
+                self.finder.lean(self.notes)
+            };
+        }
+        let lean = self.lean;
         let patience = if hard {
             HARD_PATIENCE
         } else {
@@ -483,6 +541,7 @@ impl Tuner {
             let exact = self.choice(OCTAVE) == 1;
             (self.guide).follow((cue, at, self.sr), pitch, (new, late), exact, hop)
         });
+        let guided = guided.map(|note| self.within_reach(note, pitch, new));
         // Ein neuer Ton beginnt gleich auf der Note, ein laufender gleitet hin.
         self.path = guided.map(|note| match self.path {
             _ if new => note as f32,
@@ -515,6 +574,18 @@ impl Tuner {
         let swell = ease((self.melody.age() - delay) / SWELL_SECS);
         let sway = depth * swell * (std::f32::consts::TAU * self.turn).sin();
         self.finish(pitch, Some(note), sway + self.sung, tuning, hop);
+    }
+
+    /// Die Note der Melodie, um Oktaven tiefer, wenn sie zu weit ueber der Stimme liegt. Im selben
+    /// Ton kommt sie nicht wieder hoch.
+    fn within_reach(&mut self, note: i32, pitch: f32, new: bool) -> i32 {
+        let far = note as f32 + self.values[TRANSPOSE].round() - pitch - HIGHEST;
+        let least = (far / 12.0).ceil().max(0.0) as i32;
+        self.lowered = match self.lowered {
+            (held, octaves) if held == note && !new => (note, octaves.max(least)),
+            _ => (note, least),
+        };
+        note - 12 * self.lowered.1
     }
 
     /// Fuehrt `shift` im Modus "Natuerlich" nach.
@@ -611,6 +682,11 @@ impl Tuner {
                     mark += period;
                 }
                 let centre = mark + latency;
+                // Verschobene Formanten lesen auch hinter der Marke, bei "Live" fehlt das noch.
+                let speed = self.speed();
+                if self.is_live() && speed != 1.0 {
+                    mark -= (Self::span(speed, period) / period).ceil() * period;
+                }
                 self.launch(mark, centre, period, target);
                 self.dry = Dry::Out(centre, period.min(centre - now));
             }
@@ -656,17 +732,27 @@ impl Tuner {
         self.choice(LIVE) == 1
     }
 
+    /// Lesegeschwindigkeit der Stuecke, 1 laesst die Formanten stehen.
+    fn speed(&self) -> f64 {
+        f64::from((self.formant.get() / 12.0).exp2())
+    }
+
+    /// So weit liest ein Stueck mit dieser Geschwindigkeit naeher am Jetzt als an seiner Marke.
+    fn span(speed: f64, period: f64) -> f64 {
+        (1.0 - speed.min(1.0 / speed)) * period + TAPS as f64
+    }
+
     /// Juengste Marke, deren Stueck um `centre` nie in die Zukunft liest. Der Rueckstand liegt
     /// zwischen 0 und einer Periode, mit verschobenen Formanten bis zu einer halben mehr.
     fn past_mark(&mut self, centre: f64, period: f64) -> f64 {
-        let speed = f64::from((self.formant.get() / 12.0).exp2());
+        let speed = self.speed();
         let least = if speed == 1.0 {
             // Eine Stimme, die schon richtig ist, soll nicht um eine Periode kippen.
             let near = if self.mix.get() < 1.0 { NEAR.1 } else { NEAR.0 };
             let steady = 100.0 * self.effort < IN_TUNE.1;
             (if steady { -near } else { BEHIND }) * period
         } else {
-            (1.0 - speed.min(1.0 / speed)) * period + TAPS as f64
+            Self::span(speed, period)
         };
         let last = centre - least;
         let mark = self.tracker.mark_near(last);
@@ -694,7 +780,7 @@ impl Tuner {
         let whole = back.ceil();
         // Hoehere Formanten: schneller lesen und im selben Mass kuerzer, sonst laegen vier Perioden
         // im Stueck.
-        let speed = f64::from((self.formant.get() / 12.0).exp2());
+        let speed = self.speed();
         let reach = period / speed.max(1.0);
         let ratio = spacing / period;
         let left = period.min(centre - now).max(1.0).min(reach);
@@ -708,6 +794,18 @@ impl Tuner {
                 .max(SHORT_SECS * f64::from(self.sr) / period)
                 .min(1.0)
         });
+        // Wurzel, damit eine hoehere Stimme mit weniger Teiltoenen gleich laut bleibt.
+        let wanted = if self.flank.is_some() {
+            1.0
+        } else {
+            (ratio * speed.max(1.0)).sqrt() as f32
+        };
+        // Was die Stuecke davor in der Mitte noch beitragen, bringt danach das naechste noch einmal.
+        let before: f64 = (self.grains.iter().filter(|g| g.on))
+            .map(|g| f64::from(g.wanted) * g.weight(centre))
+            .sum();
+        let sides = if self.flank.is_some() { 1.0 } else { 2.0 };
+        let total = wanted + (sides * before) as f32;
         let grain = Grain {
             centre,
             left,
@@ -717,15 +815,12 @@ impl Tuner {
                 None => (centre, reach),
             },
             speed,
+            table: Sinc::table(speed),
             back: whole as u64,
             lag: back,
             kernel: self.sinc.kernel((whole - back) as f32),
-            // Wurzel, damit eine hoehere Stimme mit weniger Teiltoenen gleich laut bleibt.
-            gain: if self.flank.is_some() {
-                1.0
-            } else {
-                (ratio * speed.max(1.0)).sqrt() as f32
-            },
+            gain: wanted * MOST / total.max(MOST),
+            wanted,
             on: true,
         };
         if let Some(slot) = self.grains.iter_mut().find(|g| !g.on) {
@@ -765,13 +860,7 @@ impl Tuner {
             if away < -g.left {
                 continue;
             }
-            let mut w = g.gain;
-            if away < 0.0 {
-                w *= hann(-away / g.left) as f32;
-            }
-            if gone > 0.0 {
-                w *= hann(gone / g.fall.1) as f32;
-            }
+            let w = g.gain * g.weight(now) as f32;
             if g.speed == 1.0 {
                 let at = self.now.wrapping_sub(g.back);
                 for (out, line) in wet.iter_mut().zip(&self.lines) {
@@ -782,7 +871,7 @@ impl Tuner {
             // Zeit der Marke plus Weg im Stueck, in Samples vor jetzt.
             let back = (g.lag + away * (1.0 - g.speed)).clamp(TAPS as f64, self.reach);
             let whole = back.ceil();
-            let kernel = self.sinc.kernel((whole - back) as f32);
+            let kernel = self.sinc.kernel_from(g.table, (whole - back) as f32);
             let at = self.now.wrapping_sub(whole as u64);
             for (out, line) in wet.iter_mut().zip(&self.lines) {
                 *out += w * line.read(at, &kernel);
@@ -808,7 +897,8 @@ impl Effect for Tuner {
         self.melody.clear();
         self.guide.clear();
         (self.target, self.tone, self.path) = (None, None, None);
-        (self.shift, self.effort) = (0.0, 0.0);
+        (self.shift, self.effort, self.lean) = (0.0, 0.0, 0.0);
+        self.lowered = (0, 0);
         self.notes = if self.auto() {
             self.finder.notes()
         } else {
@@ -1058,6 +1148,28 @@ mod tests {
         assert_eq!(names[31..], ["Ziel", "Oktave", "Quelle"]);
     }
 
+    /// Tief, Mittel und Hoch reichten zuerst von 62 bis 400, 90 bis 700 und 150 bis 1100 Hz.
+    #[test]
+    fn the_first_three_voices_still_reach_their_old_ends() {
+        for (range, hz) in [
+            (0, 65.0),
+            (0, 390.0),
+            (1, 95.0),
+            (1, 680.0),
+            (2, 155.0),
+            (2, 1_050.0),
+        ] {
+            let mut fx = Tuner::new(SR);
+            fx.set_param(MODE, 1.0);
+            fx.set_param(RANGE, range as f32);
+            let note = (69.0 + 12.0 * (hz / 440.0f64).log2()).round();
+            let x = voice(SR, 1.0, |_| note_hz(note + 0.3));
+            let (l, _) = run(&mut fx, &x);
+            let off = cents_off(&l[24_000..], SR, note_hz(note));
+            assert!(off.abs() < 3.0, "Lage {range}, {hz} Hz: {off:.1} Cent");
+        }
+    }
+
     #[test]
     fn tuning_follows_the_scale_and_fine_tune() {
         let mut fx = Tuner::new(SR);
@@ -1142,10 +1254,20 @@ mod tests {
     #[test]
     fn half_mix_of_a_voice_in_tune_does_not_comb() {
         let mut worst = (0.0f64, f64::MIN);
-        for (note, off) in [(40.0, 0.0), (57.0, 0.01), (60.0, -0.01), (69.0, 0.0)] {
+        for (note, off) in [
+            (40.0, 0.0),
+            (45.0, 0.01),
+            (57.0, 0.0),
+            (57.0, 0.01),
+            (60.0, -0.01),
+            (64.0, 0.0),
+            (69.0, 0.0),
+        ] {
             let x = voice(SR, 1.0, |_| note_hz(note + off));
             let mut fx = Tuner::new(SR);
-            for (i, v) in [(MODE, 1.0), (MIX, 0.5)] {
+            // Die Stimmlagen von damals: Tief und Mittel.
+            let range = if note < 45.0 { 0.0 } else { 1.0 };
+            for (i, v) in [(MODE, 1.0), (RANGE, range), (MIX, 0.5)] {
                 fx.set_param(i, v);
             }
             let (l, _) = run(&mut fx, &x);
@@ -1335,6 +1457,29 @@ mod tests {
                 assert!(s.cents.0 < 1.5 && s.cents.1 < most, "{s:?}");
                 assert!(s.clicks == 0 && s.unvoiced < -150.0, "{s:?}");
             }
+        }
+    }
+
+    /// Wer nicht trifft, soll in "Hart" trotzdem auf der gemeinten Note landen.
+    #[test]
+    fn untrained_voices_land_on_the_meant_notes() {
+        for (name, most, flutter) in [
+            ("-30 Cent", 1.0, 1),
+            // Bis der Versatz bekannt ist, sind die ersten Toene falsch.
+            ("-80 Cent", 14.0, 3),
+            ("-120 Cent", 22.0, 4),
+            ("rutscht 100", 4.0, 2),
+            ("zittert 40", 5.0, 6),
+        ] {
+            let style = bench::untrained().iter().find(|s| s.0 == name).unwrap().1;
+            let take = bench::sing(&bench::tune(57.0), style, 4);
+            let mut fx = Tuner::new(SR);
+            for (index, v) in [HARD, (ROOT, 9.0), (SCALE, 1.0)] {
+                fx.set_param(index, v);
+            }
+            let s = bench::judge(&mut fx, &take).0;
+            println!("{name}: {s:.2?}");
+            assert!(s.wrong_note < most && s.flutter <= flutter, "{name}: {s:?}");
         }
     }
 

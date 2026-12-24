@@ -1635,7 +1635,7 @@ fn following_a_melody_neither_allocates_nor_frees() {
         }
         plan.loop_range = Some((1_000, 21_000 + u64::from(id)));
         let notes = (0..200u64).map(|i| (i * 3_000, i * 3_000 + 2_500, 50 + (i * 5 % 17) as u8));
-        if id % 3 != 0 {
+        if !id.is_multiple_of(3) {
             plan.guides = vec![Guide::new(note_probe::SOURCE, 48_000, notes.collect())];
         }
         Box::new(plan)
@@ -1643,13 +1643,20 @@ fn following_a_melody_neither_allocates_nor_frees() {
     tx.set_plan(plan(1)).unwrap();
     for track in 0..2 {
         let target = InsertTarget::Plan(track);
-        let kind = Some(InsertKind::Rack(RackKind::Tuner));
-        tx.install(target, 0, InsertFx::new(kind.unwrap(), 48_000.0))
+        let kind = InsertKind::Rack(RackKind::Tuner);
+        tx.install(target, 0, InsertFx::new(kind, 48_000.0))
             .unwrap();
         tx.install(target, 1, note_probe::probe(64)).unwrap();
         let source = (note_probe::SOURCE + 1) as f32;
         // Live auf der ersten Spur, dazu Ziel, Oktave und Quelle.
-        for (param, value) in [(30, 1.0 - track as f32), (31, 1.0), (32, 0.0), (33, source)] {
+        for (name, value) in [
+            ("Live", 1.0 - track as f32),
+            ("Ziel", 1.0),
+            ("Oktave", 0.0),
+            ("Quelle", source),
+        ] {
+            let params = RackKind::Tuner.params();
+            let param = params.iter().position(|p| p.name == name).unwrap() as u8;
             tx.send(Command::SetInsertParam {
                 target,
                 slot: 0,

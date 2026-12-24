@@ -1,7 +1,7 @@
 //! Messung, wie weit der Ausgang hinter der Stimme liegt, und wie schnell ein Einsatz sitzt.
 
 use super::Tuner;
-use super::bench::clicks;
+use super::bench::{cases, clicks, phrase, sing};
 use super::probe::{cents_off, db, level_at, note_hz, run, voice};
 use crate::effect::Effect;
 use crate::rack::RackEffect;
@@ -203,6 +203,74 @@ fn uneven_periods_do_not_sound_an_octave_low() {
         println!("Live {live}: zwischen den Teiltoenen {rest:.1} dB");
         assert!(rest < -30.0, "{live}: {rest}");
     }
+}
+
+/// Mit verschobenen Formanten liest ein Stueck auch hinter seiner Marke, dort fehlt "Live" das
+/// Signal. Es darf deshalb nicht knicken.
+#[test]
+fn moved_formants_do_not_kink_in_live() {
+    let take = sing(&phrase(55.0)[..3], cases()[1].1, 1);
+    for formant in [-12.0, 12.0] {
+        let [normal, live] = [(false, 960), (true, 0)].map(|(live, late)| {
+            let mut fx = hard(live);
+            fx.set_param(super::FORMANT, formant);
+            let y = run(&mut fx, &take.x).0;
+            (y[late..].windows(4).zip(&take.pitch))
+                .filter(|(_, pitch)| **pitch > 0.0)
+                .fold(0.0, |m, (w, _)| {
+                    f32::max(m, (w[3] - 3.0 * w[2] + 3.0 * w[1] - w[0]).abs())
+                })
+        });
+        println!("Formant {formant}: Knick {normal:.4} und {live:.4}");
+        assert!(live < 1.3 * normal, "{formant}: {live} statt {normal}");
+    }
+}
+
+/// Beim Springen um zwei Oktaven liegen kurz viele laute Stuecke uebereinander.
+#[test]
+fn no_pulse_gets_louder_than_the_voice() {
+    let take = sing(&phrase(50.0)[..5], cases()[1].1, 3);
+    for (live, late) in [(false, 960), (true, 0)] {
+        let mut fx = hard(live);
+        let (mut l, mut r) = (take.x.clone(), take.x.clone());
+        for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+            if n % 60 == 0 {
+                let up = if n / 60 % 2 == 0 { 12.0 } else { -12.0 };
+                fx.set_param(super::TRANSPOSE, up);
+            }
+            fx.process(l, r);
+        }
+        let mut most = 0.0f32;
+        for (at, y) in l[late..].iter().enumerate().skip(4_800) {
+            if at % 40 == 0 {
+                let near = &take.x[at - 1_200..(at + 1_200).min(take.x.len())];
+                let top = near.iter().fold(0.02, |m, v| f32::max(m, v.abs()));
+                let here = l[late + at..].iter().take(40);
+                most = most.max(here.fold(y.abs(), |m, v| m.max(v.abs())) / top);
+            }
+        }
+        println!("Live {live}: lautester Puls {most:.2} mal der Eingang");
+        assert!(most < 1.2, "{live}: {most}");
+    }
+}
+
+/// Schneller gelesene Hoehen lagen sonst gespiegelt im Hoerbaren.
+#[test]
+fn higher_formants_do_not_fold_treble_back() {
+    let sine = |i: usize, hz: f64| (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin();
+    let x = voice(SR, 1.0, |_| note_hz(57.0));
+    let with: Vec<f32> = (x.iter().enumerate())
+        .map(|(i, v)| v + 0.1 * sine(i, 19_000.0) as f32)
+        .collect();
+    let y = [&x, &with].map(|x| {
+        let mut fx = hard(false);
+        fx.set_param(super::FORMANT, 12.0);
+        run(&mut fx, x).0
+    });
+    let more: Vec<f32> = y[0].iter().zip(&y[1]).map(|(a, b)| b - a).collect();
+    let rest = db(super::probe::rms(&more[24_000..]) / 0.0707);
+    println!("Gespiegelte Hoehen: {rest:.1} dB");
+    assert!(rest < -20.0, "{rest}");
 }
 
 #[test]

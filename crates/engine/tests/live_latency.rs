@@ -10,12 +10,13 @@ use rustdaw_engine::{
     TempoTable, demo_engine,
 };
 use rustdaw_model::{ParamDescriptor, ParamId, PointCurve};
-use switched::{KIND, LATE, LEVEL, LIVE, switched};
+use switched::{KIND, LATE, LEVEL, LIVE, delay, switched};
 
 const SR: u32 = 48_000;
 const TOL: f32 = 1e-4;
 const LONG: usize = 200_000;
-const DENOISE: usize = 1024;
+/// Latenz eines Effekts auf dem laengeren Weg.
+const WAIT: usize = 1024;
 const BLOCKS: [usize; 4] = [1, 37, 256, 1000];
 const TUNE: InsertTarget = InsertTarget::Plan(1);
 /// Groesster Schritt des Sinus von Frame zu Frame.
@@ -60,11 +61,8 @@ fn pair(start: u64, samples: &[f32]) -> Box<Plan> {
     Box::new(p)
 }
 
-fn denoise(tx: &mut CommandSender, target: InsertTarget, slot: usize) {
-    let kind = Some(InsertKind::Denoise);
-    tx.send(Command::SetInsertKind { target, slot, kind })
-        .unwrap();
-    set(tx, target, slot, 0, 0.0);
+fn wait(tx: &mut CommandSender, target: InsertTarget, slot: usize) {
+    tx.install(target, slot, delay(WAIT)).unwrap();
 }
 
 fn set(tx: &mut CommandSender, target: InsertTarget, slot: usize, param: u8, value: f32) {
@@ -163,15 +161,15 @@ fn switching_while_playing_neither_clicks_nor_loses_the_place_in_the_song() {
 #[test]
 fn switching_on_a_shorter_path_does_not_move_the_song() {
     // Die andere Spur haelt den laengsten Weg.
-    let more = |tx: &mut CommandSender| denoise(tx, InsertTarget::Plan(0), 0);
+    let more = |tx: &mut CommandSender| wait(tx, InsertTarget::Plan(0), 0);
     let (mut e, mut tx) = start(pair(0, &sine()), TUNE, more);
     let mut out = render(&mut e, 12_000, 256);
     for on in [true, false] {
         let done = out.len();
         live(&mut tx, TUNE, on);
         out.extend(render(&mut e, 12_000, 256));
-        assert_eq!(e.latency_samples(), base() + DENOISE);
-        assert_in_place(&out[done..], done, base() + DENOISE, &format!("Live {on}"));
+        assert_eq!(e.latency_samples(), base() + WAIT);
+        assert_in_place(&out[done..], done, base() + WAIT, &format!("Live {on}"));
         let s = steepest(&out[done - 1..], 1);
         assert!(s < 2.0 * STEP, "Live {on}: {s}");
     }
@@ -299,16 +297,16 @@ fn a_monitored_track_with_live_does_not_wait_for_other_tracks() {
     for others in [0, 1, 3] {
         let (mut e, mut tx, mut input, _ctl) = monitored(|tx| {
             for slot in 0..others {
-                denoise(tx, InsertTarget::Plan(0), slot);
+                wait(tx, InsertTarget::Plan(0), slot);
             }
         });
         // Ohne "Live" gilt der Ausgleich wie immer.
         let normal = heard_after(&mut e, &mut input);
-        assert_eq!(normal, LATE.max(others * DENOISE), "{others}");
+        assert_eq!(normal, LATE.max(others * WAIT), "{others}");
         live(&mut tx, TUNE, true);
         assert_eq!(heard_after(&mut e, &mut input), 0, "{others}");
         // Die Latenz des Ausgangs bleibt, die anderen Spuren liegen richtig.
-        assert_eq!(e.latency_samples(), base() + others * DENOISE);
+        assert_eq!(e.latency_samples(), base() + others * WAIT);
     }
 }
 
@@ -317,24 +315,24 @@ fn a_monitored_track_with_live_still_waits_in_its_group() {
     let mut plan = pair(0, &[0.0]);
     plan.tracks.push(track(1.0, 2));
     plan.tracks[1].output = Some(2);
-    let (mut e, mut tx) = start(plan, TUNE, |tx| denoise(tx, InsertTarget::Plan(0), 0));
+    let (mut e, mut tx) = start(plan, TUNE, |tx| wait(tx, InsertTarget::Plan(0), 0));
     let (mut input, ctl) = e.take_monitor().unwrap();
     ctl.set_track(1, true);
     live(&mut tx, TUNE, true);
     // Die Gruppe traegt auch andere Spuren, ihr Ausgang wartet weiter.
-    assert_eq!(heard_after(&mut e, &mut input), DENOISE);
+    assert_eq!(heard_after(&mut e, &mut input), WAIT);
 }
 
 #[test]
 fn a_monitored_track_with_live_still_waits_for_the_master_inserts() {
-    let (mut e, mut tx, mut input, _ctl) = monitored(|tx| denoise(tx, InsertTarget::Master, 0));
+    let (mut e, mut tx, mut input, _ctl) = monitored(|tx| wait(tx, InsertTarget::Master, 0));
     live(&mut tx, TUNE, true);
-    assert_eq!(heard_after(&mut e, &mut input), DENOISE);
+    assert_eq!(heard_after(&mut e, &mut input), WAIT);
 }
 
 #[test]
 fn the_end_of_monitoring_brings_the_compensation_back() {
-    let more = |tx: &mut CommandSender| denoise(tx, InsertTarget::Plan(0), 0);
+    let more = |tx: &mut CommandSender| wait(tx, InsertTarget::Plan(0), 0);
     let (mut e, mut tx) = start(pair(0, &sine()), TUNE, more);
     let (mut input, ctl) = e.take_monitor().unwrap();
     live(&mut tx, TUNE, true);
@@ -350,7 +348,7 @@ fn the_end_of_monitoring_brings_the_compensation_back() {
     ctl.set_track(1, false);
     let done = out.len();
     out.extend(render(&mut e, 12_000, 256));
-    assert_in_place(&out[done..], done, base() + DENOISE, "danach");
+    assert_in_place(&out[done..], done, base() + WAIT, "danach");
     let s = steepest(&out[6_000..], 1);
     assert!(s < 2.0 * STEP, "Knack: {s}");
 }
@@ -425,7 +423,7 @@ fn a_held_tone_on_every_path_survives_wild_switching() {
         let more = |tx: &mut CommandSender| {
             tx.install(InsertTarget::Plan(4), 0, switched()).unwrap();
             tx.install(InsertTarget::Master, 0, switched()).unwrap();
-            denoise(tx, InsertTarget::Plan(3), 0);
+            wait(tx, InsertTarget::Plan(3), 0);
             // Der Effekt klingt anders als das Trockensignal, ohne "Live" am lautesten.
             for target in [TUNE, InsertTarget::Plan(4), InsertTarget::Master] {
                 set(tx, target, 0, LEVEL, 1.25);
@@ -609,15 +607,11 @@ fn the_old_effect_works_until_the_latent_one_is_ready() {
             }
             out.extend(render(&mut e, 9_600, block));
             let got = loudest(&out);
-            // Der frische Kompressor gleitet selbst von 0 auf -20 dB. Mit Trockensignal in der
-            // Blende waere es das Vierfache.
-            let most = if back.is_some() { 2.5 } else { 1.1 };
             assert!(
-                got < most * want,
+                got < 1.1 * want,
                 "Block {block}, {back:?}: {got} statt {want}"
             );
-            // Die Kruemmung darf nur mit dem Pegel wachsen.
-            let limit = 1.1 * most * bend(&calm)[1];
+            let limit = 1.2 * bend(&calm)[1];
             let heard = bend(&out)[1];
             assert!(
                 heard < limit,

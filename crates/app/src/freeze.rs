@@ -704,6 +704,7 @@ mod ui_tests {
         frozen_file_name, track_hash,
     };
     use rustdaw_ui::song::publish::AssetSource;
+    use rustdaw_ui::tune_melody::Leads;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -738,7 +739,7 @@ mod ui_tests {
             TrackId(0),
             FrozenTrack {
                 path: PathBuf::from("/x/f.wav"),
-                hash: track_hash(p, TrackId(0)).unwrap(),
+                hash: track_hash(p, TrackId(0), &Leads::default()).unwrap(),
                 bpm: 120.0,
                 frames: 3 * SR as u64,
                 sample_rate: SR,

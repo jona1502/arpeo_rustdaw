@@ -432,6 +432,9 @@ fn main_window_bounds(restore: Bounds<gpui::Pixels>) -> WindowBounds {
 }
 
 #[cfg(test)]
+mod layout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{KeyContext, Keystroke};

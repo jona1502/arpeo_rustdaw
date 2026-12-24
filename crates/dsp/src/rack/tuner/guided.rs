@@ -391,13 +391,52 @@ fn jumps_of_the_song_do_not_click() {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let at = 256 * n as i64;
             if n % 9 == 8 {
-                let song = Some(u64::from(seed >> 15)).filter(|_| n % 4 != 0);
+                let song = (n % 4 != 0).then_some(u64::from(seed >> 15));
                 spans.push(Span { at, song });
             }
             fx.process_cued(l, r, &Cue::new(&steps, &spans, at));
         }
         let found = clicks(&l[4_800..], &x[4_800..]);
         assert_eq!(found, 0, "Hart {hard}, Live {live}");
+    }
+}
+
+/// Schiefe Stimmen in allen Lagen, waehrend jemand an den Reglern dreht und das Ziel umschaltet.
+#[test]
+fn turning_knobs_during_the_melody_does_not_click() {
+    use super::{FLEX, FORMANT, GOAL, MODE, NATURAL, OCTAVE, TEMPO};
+    for live in [false, true] {
+        for (root, miss) in [(41, 300.0), (50, 150.0), (60, 80.0)] {
+            let (x, written) = take(root, Miss::Cents(miss), 0.0, real(), root as u32);
+            let steps = steps(&written);
+            let mut fx = build(false, live, true);
+            let spans = [Span {
+                at: 0,
+                song: Some(0),
+            }];
+            let mut y = x.clone();
+            for (n, l) in y.chunks_mut(240).enumerate() {
+                if n % 20 == 19 {
+                    let turn = n / 20;
+                    let on = f32::from(u8::from(turn / 7 % 2 == 0));
+                    let (knob, value) = [
+                        (GOAL, 1.0 - on),
+                        (MODE, on),
+                        (GOAL, on),
+                        (OCTAVE, on),
+                        // Hellere Formanten knicken von sich aus schaerfer, der Pruefer sieht dann Knackser.
+                        (FORMANT, -4.0 * on),
+                        (TEMPO, 200.0 * on),
+                        ([NATURAL, FLEX][turn / 7 % 2], on),
+                    ][turn % 7];
+                    fx.set_param(knob, value);
+                }
+                let mut r = l.to_vec();
+                fx.process_cued(l, &mut r, &Cue::new(&steps, &spans, 240 * n as i64));
+            }
+            let found = clicks(&y, &x);
+            assert_eq!(found, 0, "Live {live}, {root}");
+        }
     }
 }
 
@@ -501,7 +540,9 @@ fn zz_loss() {
                 let sh = -(early * 1e3) as isize;
                 let sang = |w: &Written| {
                     (w.0 / 48).saturating_add_signed(sh)
-                        ..((w.1 / 48).min(h.len())).saturating_add_signed(sh).min(h.len())
+                        ..((w.1 / 48).min(h.len()))
+                            .saturating_add_signed(sh)
+                            .min(h.len())
                 };
                 for ms in (0..h.len()).filter(|&m| s[m] > 0.0) {
                     let ons: Vec<_> = w
@@ -539,15 +580,78 @@ fn zz_loss() {
                 }
             }
             let p = |i: usize| 100.0 * b[i] as f64 / b[0] as f64;
-            println!("H{hard} L{live} {early:+.2} {miss:?}: richtig {:.1} | stumm {:.1} gebunden {:.1} einsatz {:.1} ende {:.1} mitte {:.1} daneben {:.1}",
-                100.0 - (1..7).map(p).sum::<f64>(), p(1), p(2), p(3), p(4), p(5), p(6));
+            println!(
+                "H{hard} L{live} {early:+.2} {miss:?}: richtig {:.1} | stumm {:.1} gebunden {:.1} einsatz {:.1} ende {:.1} mitte {:.1} daneben {:.1}",
+                100.0 - (1..7).map(p).sum::<f64>(),
+                p(1),
+                p(2),
+                p(3),
+                p(4),
+                p(5),
+                p(6)
+            );
         }
     }
-    for (name, st) in [("echt", real()), ("ohne Schleifen", Style { scoop: 0.0, ..real() })] {
-        let m: Vec<f64> = [41, 48, 53, 60].iter().map(|&r| {
-            let (x, w) = take(r, Miss::Cents(0.0), 0.0, st, r as u32 * 7 + 3);
-            judge(&x, &x, &w, 0.0).right
-        }).collect();
+    for (name, st) in [
+        ("echt", real()),
+        (
+            "ohne Schleifen",
+            Style {
+                scoop: 0.0,
+                ..real()
+            },
+        ),
+    ] {
+        let m: Vec<f64> = [41, 48, 53, 60]
+            .iter()
+            .map(|&r| {
+                let (x, w) = take(r, Miss::Cents(0.0), 0.0, st, r as u32 * 7 + 3);
+                judge(&x, &x, &w, 0.0).right
+            })
+            .collect();
         println!("unbearbeitet richtig gesungen {name}: {m:.1?}");
+    }
+}
+
+/// Eine Melodie weit ueber der Stimme braucht viele Stuecke zugleich. Keines darf fehlen, sonst
+/// hat der Pegel Loecher.
+#[test]
+fn a_melody_far_above_the_voice_leaves_no_holes() {
+    let x = voice(SR, 1.2, |_| 110.0);
+    for (note, transpose) in [
+        (72, 0.0),
+        (74, 0.0),
+        (79, 0.0),
+        (96, 0.0),
+        (69, 12.0),
+        (76, 12.0),
+    ] {
+        for (hard, live) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut fx = build(hard, live, true);
+            fx.set_param(super::OCTAVE, 1.0);
+            fx.set_param(super::TRANSPOSE, transpose);
+            let step = [NoteStep {
+                at: 0,
+                notes: 1 << note,
+            }];
+            let y = play(&mut fx, &x, &step);
+            // Bis zwei Oktaven und eine Terz genau, darueber dieselbe Note in tieferer Oktave.
+            let mut goal = f64::from(note) + f64::from(transpose);
+            while goal - 45.0 > 28.0 {
+                goal -= 12.0;
+            }
+            let off = cents_off(&y[24_000..52_800], SR, note_hz(goal));
+            // Pegel ueber ganze Perioden, rund 10 ms: glatt, ohne Loecher.
+            let period = 48_000.0 / note_hz(goal);
+            let part = (period * (480.0 / period).round()).round() as usize;
+            let levels = y[24_000..52_800].chunks_exact(part).map(rms);
+            let (least, most) = levels.fold((f64::MAX, 0.0f64), |(a, b), v| (a.min(v), b.max(v)));
+            let hole = db(least / most);
+            println!(
+                "Note {note}{transpose:+}, Hart {hard}, Live {live}: {hole:.1} dB, {off:.1} Cent"
+            );
+            assert!(hole > -0.3, "{note}{transpose:+}: {hole:.1} dB");
+            assert!(off.abs() < 3.0, "{note}{transpose:+}: {off:.1} Cent");
+        }
     }
 }
