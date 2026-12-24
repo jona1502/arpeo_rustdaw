@@ -759,6 +759,8 @@ impl ShellState {
 }
 
 mod chains;
+#[cfg(test)]
+mod clip_tempo_tests;
 mod export;
 #[cfg(test)]
 mod font_tests;
