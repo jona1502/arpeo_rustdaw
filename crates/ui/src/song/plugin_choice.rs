@@ -82,14 +82,6 @@ impl Choice {
         }
     }
 
-    /// Name in Listen, die nur eine Spalte haben.
-    pub fn label(&self) -> String {
-        match self {
-            Self::BuiltIn(i) => EFFECTS[*i].long.to_owned(),
-            Self::Plugin(p) => p.name.clone(),
-        }
-    }
-
     /// Der belegte Platz. Ein Plugin bekommt jedes Mal eine neue Instanz.
     pub fn slot(&self) -> Slot {
         match self {

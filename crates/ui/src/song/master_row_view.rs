@@ -17,21 +17,21 @@ use gpui::{
 use rustdaw_model::Project;
 
 use crate::design::{
-    CHIP_GAP, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
-    INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, MENU_MAX_H, SLIDER_THUMB,
-    SLIDER_THUMB_RING, SLIDER_TRACK_H, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
-    TRACK_NAME_GAP, TRACK_SWATCH,
+    CHIP_GAP, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, FONT_TRACK, INSERT_MENU_ITEM_H,
+    INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, MENU_MAX_H, SLIDER_THUMB, SLIDER_THUMB_RING,
+    SLIDER_TRACK_H, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP,
+    TRACK_SWATCH,
 };
 use crate::fx_chains::CHAINS_ENTRY;
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource};
 use crate::midi_learn::ControlTarget;
 use crate::mixer::format_db;
+use crate::mixer::{SlotMenu, slot_menu_of};
 use crate::pages::song::{SongEvent, SongPage};
 use crate::popup::effect_logic::InsertOwner;
 use crate::shell::midi_learn::midi_click;
-use crate::song::master_row::{
-    MASTER_LABEL, MASTER_ROW_H, MenuItem, cells, menu_detail, menu_items, menu_label,
-};
+use crate::song::effect_menu::EffectMenu;
+use crate::song::master_row::{MASTER_LABEL, MASTER_ROW_H, MenuItem, cells, menu_label};
 use crate::song::slot_widgets;
 use crate::song::track_layout::ColumnWidths;
 use crate::song::track_list::{CHEVRON_GAP, CHEVRON_PAD_L, CHEVRON_W, SlotWindow};
@@ -365,9 +365,33 @@ pub fn menu(
 ) -> Option<AnyElement> {
     let t = *theme;
     let (slot, at) = state.menu?;
-    let items = menu_items(project, slot);
-    if items.is_empty() {
-        return None;
+    let place = |panel: AnyElement| {
+        deferred(
+            anchored()
+                .position(at)
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(panel),
+        )
+        .with_priority(4)
+        .into_any_element()
+    };
+    if let SlotMenu::Free { instruments } = slot_menu_of(&project.master_inserts, slot)? {
+        let owner = InsertOwner::Master;
+        let panel = EffectMenu::new(
+            format!("master-menu-{slot}"),
+            instruments,
+            &t,
+            cx.listener(|page, index: &usize, _, cx| {
+                page.pick_master_item(MenuItem::Effect(*index), cx);
+            }),
+            cx.listener(|page, _: &(), _, cx| page.close_master_menu(cx)),
+        )
+        .with_chains(cx.listener(move |page, _: &(), _, cx| {
+            page.close_master_menu(cx);
+            cx.emit(SongEvent::OpenChains { owner, at });
+        }));
+        return Some(place(panel.into_any_element()));
     }
     let mut panel = div()
         .id("master-menu")
@@ -404,19 +428,15 @@ pub fn menu(
                 cx.emit(SongEvent::OpenChains { owner, at });
             })),
     );
-    for item in items {
-        let id = match item {
-            MenuItem::Effect(i) => format!("master-menu-effect-{i}"),
-            MenuItem::Bypass => "master-menu-bypass".to_string(),
-            MenuItem::Remove => "master-menu-remove".to_string(),
-        };
-        let detail = menu_detail(item);
+    for (id, item) in [
+        ("master-menu-bypass", MenuItem::Bypass),
+        ("master-menu-remove", MenuItem::Remove),
+    ] {
         panel = panel.child(
             div()
                 .id(id)
                 .flex()
                 .items_center()
-                .justify_between()
                 .h(px(INSERT_MENU_ITEM_H))
                 .px(px(INSERT_MENU_PAD_X))
                 .text_size(px(FONT_CHIP))
@@ -424,28 +444,10 @@ pub fn menu(
                 .text_color(Hsla::from(t.text))
                 .hover(move |s| s.bg(Hsla::from(t.control)))
                 .child(menu_label(project, slot, item))
-                .when(!detail.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_size(px(FONT_LABEL.min(FONT_SMALL)))
-                            .text_color(Hsla::from(t.text_muted))
-                            .child(detail),
-                    )
-                })
                 .on_click(cx.listener(move |page, _, _, cx| page.pick_master_item(item, cx))),
         );
     }
-    Some(
-        deferred(
-            anchored()
-                .position(at)
-                .anchor(Anchor::TopLeft)
-                .snap_to_window_with_margin(px(8.0))
-                .child(panel),
-        )
-        .with_priority(4)
-        .into_any_element(),
-    )
+    Some(place(panel.into_any_element()))
 }
 
 /// Das Kontextmenü der Master Zeile: "Automation zeigen" oder "Automation verbergen" (`shown`
