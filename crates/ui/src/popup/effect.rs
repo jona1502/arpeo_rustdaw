@@ -25,7 +25,7 @@ use gpui::{
 };
 use rustdaw_model::{KeyMode, Project};
 
-use crate::assets::{FONT_FAMILY, Icon, icon};
+use crate::assets::{Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
 use crate::fx_look;
 use crate::fx_params::FxKind;
@@ -771,8 +771,6 @@ fn effect_window(
         .flex()
         .flex_col()
         .w(px(width))
-        // Aufgeschobene Elemente erben die Schrift der Oberfläche nicht.
-        .font_family(FONT_FAMILY)
         .rounded(px(POPUP_RADIUS))
         .border_1()
         .border_color(Hsla::from(t.border_strong))

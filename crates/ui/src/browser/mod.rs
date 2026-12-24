@@ -15,10 +15,9 @@ use nav::{Item, Selection, Step};
 use tree::{RowKind, TreeState, default_places, name_matches};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, px,
+    App, ClickEvent, Context, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 
 use crate::assets::{Icon, icon};
@@ -28,6 +27,7 @@ use crate::prefs::{MemoryPreferences, Preferences};
 use crate::song::inserts::EFFECTS;
 use crate::song::plugin_choice::{Choice, choice, choices};
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 
 /// Ergebnis eines Hinzufügens von Dateien zum Browser.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,9 +198,9 @@ fn file_row(
         .cursor_grab()
         .hover(|s| s.bg(Hsla::from(t.background)))
         .on_click(on_click)
-        .on_drag(payload, move |_payload, _pos, _window, cx| {
-            let label = preview_label.clone();
-            cx.new(|_| DragPreview { label, theme: t })
+        .drag_image(payload, move |_| DragPreview {
+            label: preview_label.clone(),
+            theme: t,
         })
         .child(name);
     if selected {

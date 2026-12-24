@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
+    Render, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::TrackId;
 use rustdaw_protocol::{Command, Event};
@@ -19,6 +19,7 @@ use crate::beat::pads::{PAD_H, PAD_W, STEPS_PER_BEAT, pad_x, pads_width};
 use crate::design::{FONT_LABEL, FONT_SMALL, TRACK_BUTTON};
 use crate::pages::beat::{placeholder_button, placeholder_field, placeholder_tip, row_color};
 use crate::theme::{Color, Theme};
+use crate::widgets::floating::Floating;
 use crate::widgets::slider::Scale;
 
 /// Breite der Spalte mit dem Spurnamen in Pixeln.
@@ -828,7 +829,7 @@ impl StepGrid {
                             .text_color(Hsla::from(t.text_dim))
                             .child("0.0 dB"),
                     )
-                    .tooltip(placeholder_tip(Placeholder::ChannelVolume, t)),
+                    .hint(placeholder_tip(Placeholder::ChannelVolume, t)),
             )
             .child(
                 div()
@@ -851,7 +852,7 @@ impl StepGrid {
                             .text_color(Hsla::from(t.text_dim))
                             .child("C"),
                     )
-                    .tooltip(placeholder_tip(Placeholder::ChannelPan, t)),
+                    .hint(placeholder_tip(Placeholder::ChannelPan, t)),
             )
     }
 }
