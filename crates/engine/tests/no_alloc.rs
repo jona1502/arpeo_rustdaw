@@ -273,6 +273,34 @@ fn render_with_sidechain_and_all_kinds_does_not_allocate() {
 }
 
 #[test]
+fn studio_effects_do_not_allocate() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{InsertChain, InsertFx, InsertKind};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for &kind in RackKind::ALL {
+        let mut chain = InsertChain::new(48_000.0);
+        chain.install(0, Box::new(InsertFx::new(InsertKind::Rack(kind), 48_000.0)));
+        let mut left: Vec<f32> = (0..24_000)
+            .map(|i| ((i % 109) as f32 / 54.5 - 1.0) * 0.5)
+            .collect();
+        let mut right = left.clone();
+        let count = InsertKind::Rack(kind).param_count();
+        let before = allocs();
+        for (i, (l, r)) in left.chunks_mut(512).zip(right.chunks_mut(512)).enumerate() {
+            let p = i % kind.params().len();
+            let range = kind.params()[p];
+            let value = range.min + (range.max - range.min) * (i % 5) as f32 / 4.0;
+            chain.set_param(0, (p as u8).min(count), value);
+            chain.set_bypass(0, i % 17 == 16);
+            chain.process(l, r);
+        }
+        chain.reset_light();
+        chain.reset_buffers();
+        assert_eq!(allocs(), before, "{kind:?}");
+    }
+}
+
+#[test]
 fn graph_process_does_not_allocate() {
     use rustdaw_engine::graph::{Edge, Graph, GraphProcessor, Node, Ports, Sidechain};
 
