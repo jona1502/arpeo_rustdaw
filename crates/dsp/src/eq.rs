@@ -276,7 +276,7 @@ impl Effect for ParametricEq {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, gain_db_at, rms, sine, turn_click};
+    use crate::testutil::{SR, gain_db_at, rms, run_with_change, sine, turn_click};
 
     #[test]
     fn flat_by_default() {
@@ -454,5 +454,80 @@ mod tests {
         fresh.set_band(PEAK_1, last);
         let (a, b) = (gain_db_at(&mut eq, 200.0), gain_db_at(&mut fresh, 200.0));
         assert!((a - b).abs() < 1e-3, "{a} {b}");
+    }
+
+    /// Groesster Pegel, waehrend sich ein Band von `from` nach `to` bewegt, im Verhaeltnis zum
+    /// groessten Pegel davor, danach und im Eingang.
+    fn burst(hz: f32, change: impl Fn(&mut ParametricEq, bool)) -> f32 {
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let mut eq = ParametricEq::new(SR);
+        change(&mut eq, false);
+        let input: Vec<f32> = sine(hz, 96_000).iter().map(|x| x * 0.3).collect();
+        let out = run_with_change(&mut eq, &input, 48_017, |eq| change(eq, true));
+        let steady = peak(&out[38_400..48_000])
+            .max(peak(&out[86_400..]))
+            .max(0.3);
+        peak(&out[48_000..86_400]) / steady
+    }
+
+    /// Tiefe Baender mit viel Anhebung schwingen lange ein. Das darf in der Blende nicht lauter
+    /// sein als der Klang davor oder danach.
+    #[test]
+    fn low_loud_bands_do_not_burst() {
+        for band in 0..NUM_BANDS {
+            for freq in [20.0, 45.0, 100.0] {
+                for gain in [24.0, 36.0, -36.0] {
+                    for hz in [41.3, 223.7, 1_003.0, 5_001.0] {
+                        let to = BandParams::new(freq, 0.7, gain);
+                        let flat = BandParams::new(freq, 0.7, 0.0);
+                        let turned =
+                            burst(hz, |eq, on| eq.set_band(band, if on { to } else { flat }));
+                        assert!(
+                            turned < 1.15,
+                            "Band {band}, {freq} Hz, {gain} dB, Ton {hz}: gedreht {turned}"
+                        );
+                        let switched = burst(hz, |eq, on| {
+                            eq.set_band(band, to);
+                            eq.set_enabled(band, on);
+                        });
+                        assert!(
+                            switched < 1.15,
+                            "Band {band}, {freq} Hz, {gain} dB, Ton {hz}: geschaltet {switched}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ein Band, das aus war, kommt nur mit seinen neuen Werten wieder, auch wenn es mitten in
+    /// einer Blende ausging.
+    #[test]
+    fn a_band_changed_while_off_comes_back_without_its_old_filter() {
+        for (fade, late) in [(false, false), (true, false), (false, true)] {
+            let mut eq = ParametricEq::new(SR);
+            eq.set_band(PEAK_2, BandParams::new(1_000.0, 1.0, 24.0));
+            let input: Vec<f32> = sine(1_000.0, 48_000).iter().map(|x| x * 0.1).collect();
+            let mut out = input.clone();
+            for (n, l) in out.chunks_mut(480).enumerate() {
+                match n {
+                    // Die Blende zu den letzten Werten laeuft noch, wenn das Band schon aus ist.
+                    30 => eq.set_enabled(PEAK_2, false),
+                    31 if fade => eq.set_band(PEAK_2, BandParams::new(1_000.0, 1.0, 12.0)),
+                    40 if !late => eq.set_band(PEAK_2, BandParams::new(1_000.0, 1.0, 0.0)),
+                    50 => {
+                        // Aendern und Einschalten vor demselben Block.
+                        eq.set_band(PEAK_2, BandParams::new(1_000.0, 1.0, 0.0));
+                        eq.set_enabled(PEAK_2, true);
+                    }
+                    _ => {}
+                }
+                let mut r = l.to_vec();
+                eq.process(l, &mut r);
+            }
+            let off = out[40 * 480..].iter().zip(&input[40 * 480..]);
+            let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 1e-3, "in der Blende {fade}, spaet {late}: {off}");
+        }
     }
 }
