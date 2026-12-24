@@ -3578,6 +3578,32 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_effect_sounds_the_same_once_its_knobs_are_sent_for_the_new_slot() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![eq_on(4, 2)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let flat = last_left(&mut engine, 4800);
+        core.set_insert_param(TrackId(4), 2, InsertKind::Eq, 2, 6.0);
+        let boosted = last_left(&mut engine, 4800);
+        assert!((boosted / flat - 2.0).abs() < 0.05, "{flat} {boosted}");
+        // Der Wert gehört zum Platz: im neuen beginnt der EQ sonst neutral.
+        out.send_inserts(vec![eq_on(4, 3)]);
+        let _ = events(&mut core);
+        let moved = last_left(&mut engine, 4800);
+        assert!((moved - flat).abs() < 0.01, "{flat} {moved}");
+        // Die Oberfläche schickt ihn deshalb für den neuen Platz, noch vor dem Song Stand.
+        core.set_insert_param(TrackId(4), 5, InsertKind::Eq, 2, 6.0);
+        out.send_inserts(vec![eq_on(4, 5)]);
+        let _ = events(&mut core);
+        let moved = last_left(&mut engine, 4800);
+        assert!((moved - boosted).abs() < 0.01, "{boosted} {moved}");
+    }
+
+    #[test]
     fn the_analyzer_follows_the_chain_of_a_song_track_and_the_master() {
         use rustdaw_engine::InsertTarget;
         let (mut core, mut engine) = BridgeCore::demo(SR);
