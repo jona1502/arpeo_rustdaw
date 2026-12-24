@@ -71,8 +71,10 @@ pub fn is_audio_path(path: &Path) -> bool {
 }
 
 /// Ob der Pfad nach seiner Endung eine MIDI Datei ist (mid, midi), wie bei [`is_audio_path`].
-pub fn is_midi_path(_: &Path) -> bool {
-    false
+pub fn is_midi_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
 }
 
 /// Ob die Song Seite mit der Datei etwas anfangen kann: Audio oder MIDI.
