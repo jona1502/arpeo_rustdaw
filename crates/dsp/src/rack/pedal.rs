@@ -453,7 +453,7 @@ mod tests {
     use super::super::tuner::probe;
     use super::*;
     use crate::rack::checks;
-    use crate::testutil::{SR, noise, rms, sine, to_db};
+    use crate::testutil::{SR, noise, rms, run_with_change, sine, to_db};
 
     fn pedal(settings: &[(usize, f32)]) -> Pedal {
         let mut fx = Pedal::new(SR);
@@ -569,6 +569,22 @@ mod tests {
             let change = default_level_change(&mut pedal(&[(KIND, kind as f32)]));
             println!("{kind}: {change:.1} dB");
             assert!(change.abs() < 3.0, "{kind}: {change}");
+        }
+    }
+
+    #[test]
+    fn switching_kinds_does_not_overshoot() {
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let x = scaled(&sine(220.0, 14_400), 0.3);
+        for drive in [0.0, 1.0] {
+            for (from, to) in (0..16).map(|i| (i / 4, i % 4)).filter(|(a, b)| a != b) {
+                let mut fx = pedal(&[(KIND, from as f32), (DRIVE, drive)]);
+                let change = |fx: &mut Pedal| fx.set_param(KIND, to as f32);
+                let out = run_with_change(&mut fx, &x, 7_207, change);
+                let calm = peak(&out[4_800..7_200]).max(peak(&out[12_000..]));
+                let worst = to_db(peak(&out[7_207..]) / calm);
+                assert!(worst < 2.0, "{from} auf {to}, Drive {drive}: {worst:.1} dB");
+            }
         }
     }
 
