@@ -14,7 +14,7 @@
 
 use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
-use crate::smooth::{Smoothed, clamp_finite, coef};
+use crate::smooth::{Smoothed, Switched, clamp_finite, coef, ramp_len};
 use std::f32::consts::TAU;
 
 /// Laenge der Leitungen in Millisekunden.
@@ -29,6 +29,8 @@ const MAX_FEEDBACK: f32 = 0.8;
 const VOICE_SCALE: [f32; 3] = [1.0, 1.17, 0.87];
 /// Zeitkonstante der Parameterglaettung in Sekunden.
 const SMOOTH_SECS: f32 = 0.02;
+/// Dauer jeder Blende beim Wechsel eines Wahlwerts in Sekunden.
+const SWITCH_SECS: f32 = 0.008;
 const MIN_SR: f32 = 8_000.0;
 
 /// Stereo Chorus mit zwei oder drei Stimmen pro Seite.
@@ -41,7 +43,7 @@ pub struct Chorus {
     smooth_k: f32,
     primed: bool,
     phase: f32,
-    voices: usize,
+    voices: Switched<usize>,
     rate: Smoothed,
     depth: Smoothed,
     delay_ms: Smoothed,
@@ -79,7 +81,7 @@ impl Chorus {
             smooth_k: 0.0,
             primed: false,
             phase: 0.0,
-            voices: 3,
+            voices: Switched::new(3, 1),
             rate: Smoothed::new(0.8),
             depth: Smoothed::new(0.5),
             delay_ms: Smoothed::new(12.0),
@@ -124,12 +126,12 @@ impl Chorus {
 
     /// Stimmen pro Seite, begrenzt auf 2 oder 3.
     pub fn set_voices(&mut self, voices: usize) {
-        self.voices = voices.clamp(2, 3);
+        self.voices.set(voices.clamp(2, 3), !self.primed);
     }
 
     /// Aktuelle Zahl der Stimmen pro Seite.
     pub fn voices(&self) -> usize {
-        self.voices
+        self.voices.wanted()
     }
 
     fn snap_all(&mut self) {
@@ -139,6 +141,7 @@ impl Chorus {
         self.feedback.snap();
         self.mix.snap();
         self.spread.snap();
+        self.voices.snap();
     }
 }
 
@@ -155,6 +158,7 @@ impl Effect for Chorus {
     fn set_sample_rate(&mut self, sr: f32) {
         self.sample_rate = clamp_finite(self.sample_rate, sr, MIN_SR, self.max_sample_rate);
         self.smooth_k = coef(SMOOTH_SECS, self.sample_rate);
+        self.voices.set_len(ramp_len(SWITCH_SECS, self.sample_rate));
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
@@ -162,8 +166,6 @@ impl Effect for Chorus {
         let len = self.buf_l.len();
         let max_delay = (len - 3) as f32;
         let ms_to_samples = self.sample_rate / 1000.0;
-        let voices = self.voices;
-        let inv_voices = 1.0 / voices as f32;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let in_l = sanitize(*l);
             let in_r = sanitize(*r);
@@ -172,7 +174,10 @@ impl Effect for Chorus {
             let depth_ms = self.depth.next(k) * MAX_DEPTH_MS;
             let base = self.delay_ms.next(k);
             let fb = self.feedback.next(k);
-            let mix = self.mix.next(k);
+            let (share, _) = self.voices.tick();
+            let voices = self.voices.get();
+            let inv_voices = 1.0 / voices as f32;
+            let mix = self.mix.next(k) * share;
             let spread = self.spread.next(k);
 
             let side_offset = 0.5 * spread;
@@ -192,10 +197,10 @@ impl Effect for Chorus {
             self.phase = (self.phase + rate / self.sample_rate).fract();
 
             if let Some(slot) = self.buf_l.get_mut(self.write) {
-                *slot = sanitize(in_l + wet_l * fb);
+                *slot = sanitize(in_l + wet_l * fb * share);
             }
             if let Some(slot) = self.buf_r.get_mut(self.write) {
-                *slot = sanitize(in_r + wet_r * fb);
+                *slot = sanitize(in_r + wet_r * fb * share);
             }
             self.write = (self.write + 1) % len;
 
