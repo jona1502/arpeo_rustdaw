@@ -220,6 +220,26 @@ mod tests {
     }
 
     #[test]
+    fn invisible_and_direction_characters_do_not_stay_in_a_name() {
+        for (input, want) in [
+            ("War\u{200B}m", "Warm"),
+            ("\u{FEFF}Warm\u{200E}", "Warm"),
+            // Vertauscht die Anzeige: sähe sonst aus wie ein anderer Name.
+            ("abc\u{202E}fdp", "abcfdp"),
+            ("\u{2066}a\u{2069}\u{2060}b", "ab"),
+            ("wei\u{AD}ch\u{34F}", "weich"),
+            ("a\u{E0041}\u{3164}\u{115F}\u{FFA0}\u{2800}b", "ab"),
+            // Ein Punkt dahinter darf die Datei nicht verstecken.
+            ("\u{200B}.versteckt", "versteckt"),
+            ("a.\u{200B}", "a"),
+            ("\u{200B}\u{202E}\u{3164} \u{2060}", ""),
+            ("Größe 🎵 é", "Größe 🎵 é"),
+        ] {
+            assert_eq!(clean_name(input).unwrap_or_default(), want, "{input:?}");
+        }
+    }
+
+    #[test]
     fn a_clean_name_fits_into_a_file_name_and_stays_as_it_is() {
         for input in [
             "x".repeat(500),
