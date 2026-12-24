@@ -16,12 +16,16 @@ pub mod amp;
 pub mod auto_filter;
 /// Bass durch Obertoene auf kleinen Lautsprechern hoerbar machen.
 pub mod bass_enhancer;
+/// Atemgeraeusche zwischen den Worten einer Stimme senken.
+pub mod breath;
 /// Hochpass, Gate, EQ und Kompressor in einem.
 pub mod channel_strip;
 /// Waerme und Uebersprechen eines Mischpults.
 pub mod console;
 /// Knackser entfernen.
 pub mod declick;
+/// Raumhall in einer Aufnahme senken.
+pub mod dereverb;
 /// Zusaetzliche Stimmen mit kleiner Verstimmung und Verzoegerung.
 pub mod doubler;
 /// Equalizer, dessen Baender auf den Pegel reagieren.
@@ -34,6 +38,8 @@ pub mod hum_remover;
 pub mod imager;
 /// Leises anheben und Lautes senken mit zwei Reglern.
 pub mod level_lift;
+/// Equalizer ohne Phasendrehung.
+pub mod linear_eq;
 /// Lautheit mit fester Obergrenze.
 pub mod maximizer;
 /// Kompressor mit vier Baendern.
@@ -42,6 +48,8 @@ pub mod multiband;
 pub mod noise_fader;
 /// Sanfter EQ, der im selben Bereich zugleich hebt und senkt.
 pub mod passive_eq;
+/// Verzerrer nach Art von Bodenpedalen.
+pub mod pedal;
 /// Tonhoehe und Formanten verschieben.
 pub mod pitch_shifter;
 /// Hallplatte.
@@ -50,6 +58,10 @@ pub mod plate;
 pub mod preamp73;
 /// Haelt eine Stimme auf gleichem Pegel.
 pub mod rider;
+/// Raumhall durch Faltung mit berechneten Raeumen.
+pub mod room;
+/// Aus Mono ein breites Stereosignal machen, das in Mono unveraendert bleibt.
+pub mod stereo_maker;
 /// Klang einer Bandmaschine.
 pub mod tape;
 /// Echo mit Bandklang.
@@ -62,6 +74,8 @@ pub mod tremolo;
 pub mod tuner;
 /// Kompressor mit den Kennlinien alter Studiogeraete.
 pub mod vintage_comp;
+/// Fuenf Baender mit Obertoenen und Breite auffrischen.
+pub mod vital;
 /// Kompressor fuer Stimmen mit einem Regler.
 pub mod vocal_comp;
 /// Stimme auf einen eingebauten Klang legen.
