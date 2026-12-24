@@ -34,6 +34,7 @@ use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::export::FileExporter;
 use rustdaw_app::freeze::FileFreezer;
+use rustdaw_app::midi_files::StandardMidi;
 use rustdaw_app::plan_link::plan_channel;
 use rustdaw_app::plugin_catalog::{PluginCatalog, ScannedCatalog};
 use rustdaw_app::plugin_port::{UiPluginInstances, UiPluginPort};
@@ -298,7 +299,8 @@ fn main() {
             stretcher,
             freezer,
             exporter,
-            midi: Arc::new(rustdaw_ui::song::midi_files::NoMidiFiles),
+            // Auch mit der Mock Engine: gelesen und geschrieben wird nur, was der Nutzer wählt.
+            midi: Arc::new(StandardMidi),
             plugins,
             plugin_instances,
         },

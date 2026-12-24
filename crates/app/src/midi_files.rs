@@ -3,36 +3,163 @@
 
 use std::path::Path;
 
-use rustdaw_io::{MidiFile, MidiTrack};
-use rustdaw_model::Project;
-use rustdaw_ui::song::midi_files::{MidiFiles, MidiSong, MidiWritten};
+use rustdaw_io::{MidiFile, MidiNote, MidiTempo, MidiTimeSig, MidiTrack, read_midi, write_midi};
+use rustdaw_model::{ClipContent, Note, PPQ, Project, Tick, TimeSig, Track, TrackKind};
+use rustdaw_ui::song::midi_files::{MidiDropped, MidiFiles, MidiPart, MidiSong, MidiWritten};
+
+use crate::tempo_ramp::tempo_changes;
+
+/// Mikrosekunden pro Minute.
+const MINUTE: f64 = 60_000_000.0;
 
 /// Liest und schreibt MIDI Dateien für die Oberfläche.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StandardMidi;
 
 impl MidiFiles for StandardMidi {
-    fn read(&self, _: &Path) -> Result<MidiSong, String> {
-        Err("noch nicht umgesetzt".to_owned())
+    fn read(&self, path: &Path) -> Result<MidiSong, String> {
+        let file = read_midi(path, PPQ).map_err(|e| e.to_string())?;
+        let stem = path
+            .file_stem()
+            .map_or_else(|| "MIDI".into(), |s| s.to_string_lossy());
+        Ok(song_from(file, &stem))
     }
 
     fn write(&self, path: &Path, project: &Project) -> Result<MidiWritten, String> {
-        let _ = (path, file_from(project), part_names(&[], ""));
+        let file = file_from(project);
+        let notes = file.tracks.iter().map(|t| t.notes.len()).sum();
+        if notes == 0 {
+            return Err("keine Instrumentenspur mit Noten".to_owned());
+        }
+        write_midi(path, &file, PPQ).map_err(|e| e.to_string())?;
         Ok(MidiWritten {
-            tracks: 0,
-            notes: 0,
+            tracks: file.tracks.len(),
+            notes,
         })
     }
 }
 
-/// Die Namen der Spuren.
-fn part_names(_: &[MidiTrack], _: &str) -> Vec<String> {
-    Vec::new()
+/// Die Spuren mit Noten, Tempo und Taktart einer Datei namens `stem`.
+fn song_from(file: MidiFile, stem: &str) -> MidiSong {
+    let tracks: Vec<MidiTrack> = file
+        .tracks
+        .into_iter()
+        .filter(|t| !t.notes.is_empty())
+        .collect();
+    let names = part_names(&tracks, stem);
+    let parts = tracks.into_iter().zip(names).map(|(track, name)| MidiPart {
+        name,
+        notes: track.notes.into_iter().map(note_from).collect(),
+    });
+    let skipped = file.skipped;
+    MidiSong {
+        parts: parts.collect(),
+        tempos: file
+            .tempos
+            .iter()
+            .map(|t| (Tick(t.tick), MINUTE / f64::from(t.micros_per_quarter)))
+            .collect(),
+        time_sigs: file
+            .time_sigs
+            .iter()
+            .filter_map(|s| Some((Tick(s.tick), TimeSig::new(s.num, s.den).ok()?)))
+            .collect(),
+        dropped: MidiDropped {
+            controllers: skipped.controllers,
+            pitch_bends: skipped.pitch_bends,
+            pressure: skipped.pressure,
+            programs: skipped.programs,
+            sysex: skipped.sysex,
+            other: skipped.other,
+            time_sigs: 0,
+        },
+    }
 }
 
-/// Die Instrumentenspuren des Projekts mit Tempo und Taktart.
-fn file_from(_: &Project) -> MidiFile {
-    MidiFile::default()
+fn note_from(note: MidiNote) -> Note {
+    Note {
+        start: Tick(note.start),
+        length: Tick(note.length),
+        pitch: note.pitch,
+        velocity: note.velocity,
+    }
+}
+
+/// Die Namen der Spuren. Ohne eigenen Namen heißt eine wie die Datei, bei mehreren dazu ihr Kanal
+/// oder, wenn zwei denselben haben, ihre Nummer.
+fn part_names(tracks: &[MidiTrack], stem: &str) -> Vec<String> {
+    let same_channel = |channel| tracks.iter().filter(|t| t.channel == channel).count();
+    let name = |(index, track): (usize, &MidiTrack)| match (&track.name, track.channel) {
+        (Some(name), _) => name.clone(),
+        (None, _) if tracks.len() == 1 => stem.to_owned(),
+        (None, Some(channel)) if same_channel(Some(channel)) == 1 => {
+            format!("{stem} Kanal {}", channel + 1)
+        }
+        (None, _) => format!("{stem} {}", index + 1),
+    };
+    tracks.iter().enumerate().map(name).collect()
+}
+
+/// Die Instrumentenspuren des Projekts mit Tempo und Taktart. Rampen im Tempo werden wie für die
+/// Engine zu kleinen Stufen, das Format kennt nur Sprünge.
+fn file_from(project: &Project) -> MidiFile {
+    let map = &project.tempo_map;
+    let mut tempos: Vec<MidiTempo> = tempo_changes(map, PPQ)
+        .into_iter()
+        .map(|(tick, bpm)| MidiTempo {
+            tick,
+            micros_per_quarter: (MINUTE / bpm).round() as u32,
+        })
+        .collect();
+    tempos.dedup_by_key(|t| t.micros_per_quarter);
+    MidiFile {
+        name: Some(project.name.clone()),
+        tracks: project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Midi)
+            .map(track_from)
+            .collect(),
+        tempos,
+        time_sigs: map
+            .time_sigs()
+            .iter()
+            .map(|c| MidiTimeSig {
+                tick: map.bar_start_tick(c.bar).0,
+                num: c.sig.num(),
+                den: c.sig.den(),
+            })
+            .collect(),
+        ..MidiFile::default()
+    }
+}
+
+/// Alle Noten der Spur auf der Zeitleiste, wie die Engine sie spielt: am Ende ihres Clips
+/// abgeschnitten.
+fn track_from(track: &Track) -> MidiTrack {
+    let mut notes = Vec::new();
+    for clip in &track.clips {
+        let ClipContent::Midi { notes: content } = &clip.content else {
+            continue;
+        };
+        for note in content {
+            let end = note.start.saturating_add(note.length).min(clip.length);
+            if end > note.start {
+                notes.push(MidiNote {
+                    start: clip.start.saturating_add(note.start).0,
+                    pitch: note.pitch,
+                    length: end.saturating_sub(note.start).0,
+                    velocity: note.velocity,
+                });
+            }
+        }
+    }
+    notes.sort_unstable();
+    MidiTrack {
+        name: Some(track.name.clone()),
+        channel: None,
+        notes,
+    }
 }
 
 #[cfg(test)]
