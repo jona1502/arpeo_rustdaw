@@ -613,6 +613,13 @@ mod tests {
     }
 
     #[test]
+    fn an_amount_in_decibel_has_no_sign() {
+        let amount = KnobSpec::new(0.0, 40.0, 14.0, Mapping::Linear, Unit::Db);
+        assert_eq!(amount.format(14.0), "14,0 dB");
+        assert_eq!(DB.format(14.0), "+14,0 dB");
+    }
+
+    #[test]
     fn a_knob_around_zero_draws_from_the_middle() {
         let arc = |unit, value| {
             let spec = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, unit);
