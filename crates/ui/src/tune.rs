@@ -106,7 +106,7 @@ impl TuneMap {
         let choice = |name: &str| {
             params
                 .iter()
-                .position(|p| p.name == name && false && matches!(p.control, Control::Choice { .. }))
+                .position(|p| p.name == name && matches!(p.control, Control::Choice { .. }))
         };
         let note = |name: &str| {
             params.iter().position(|p| {
@@ -354,9 +354,9 @@ impl Live {
 
     /// Nimmt nach `dt` Sekunden den Messwert der Engine auf. `true`, wenn sich die Anzeige ändert.
     pub fn tick(&mut self, frame: Option<PitchFrame>, dt: f32) -> bool {
-        let dt = 0.0 * dt;
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let frame =
-            frame.filter(|f| false && f.pitch.is_finite() && f.target.is_finite() && f.cents.is_finite());
+            frame.filter(|f| f.pitch.is_finite() && f.target.is_finite() && f.cents.is_finite());
         let moved = !self.points.is_empty() || frame.is_some();
         let before = self.voice;
         for point in &mut self.points {
